@@ -398,8 +398,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
 
     const acceptRanges =
       remote.status === 206 || /\bbytes\b/i.test(remote.headers.get("Accept-Ranges") || "");
-    const validator = normalizeRangeValidator(remote.headers.get("ETag")) ||
-      normalizeRangeValidator(remote.headers.get("Last-Modified"));
+    const validator = normalizeRangeValidator(remote.headers.get("ETag"));
     const contentType = (remote.headers.get("Content-Type") || "application/octet-stream").split(";")[0].trim();
     const fileName = resolveFileName(
       finalUrl,
@@ -409,7 +408,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
       explicitFileName
     );
 
-    const canRangeChunk = Boolean(isAuthenticated && env?.img_url && acceptRanges && totalBytes > 0);
+    const canRangeChunk = Boolean(isAuthenticated && env?.img_url && acceptRanges && validator && totalBytes > 0);
     let storage = requested;
     let maxBytes = getRemoteUploadLimit(requested === "auto" ? "telegram" : requested, env);
     let exceedsLimit = false;
@@ -593,7 +592,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       ? parseByteLength(remote.headers.get("Content-Length")) : null;
     const totalBytes = declared > 0 ? declared : null;
     const acceptRanges = /\bbytes\b/i.test(remote.headers.get("Accept-Ranges") || "");
-    const validator = remote.headers.get("ETag") || remote.headers.get("Last-Modified") || "";
+    const validator = normalizeRangeValidator(remote.headers.get("ETag"));
 
     let storage;
     let maxBytes;
@@ -958,6 +957,7 @@ async function* readRemoteChunks(response, options) {
   const tryAutoResume = async () => {
     if (
       !acceptRanges ||
+      !validator ||
       !resumeUrl ||
       totalBytes === null ||
       received <= 0 ||
@@ -991,7 +991,8 @@ async function* readRemoteChunks(response, options) {
           retries: 1,
         })
       );
-      if (resumed.response.status !== 206) {
+      if (resumed.response.status !== 206 || resumed.finalUrl !== resumeUrl ||
+          normalizeRangeValidator(resumed.response.headers.get("ETag")) !== validator) {
         void resumed.response.body?.cancel().catch(() => {});
         return false;
       }

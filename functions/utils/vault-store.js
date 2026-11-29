@@ -112,7 +112,8 @@ function formatRecord(row, { metaOnly = false } = {}) {
     };
   }
   const base = {
-    exists: true,
+    exists: Number(row.byteSize ?? row.byte_size) !== 0,
+    deleted: Number(row.byteSize ?? row.byte_size) === 0,
     revision: Number(row.revision) || 1,
     updatedAt: Number(row.updatedAt ?? row.updated_at) || 0,
     updatedBy: String(row.updatedBy ?? row.updated_by ?? ''),
@@ -312,7 +313,7 @@ export async function getVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY, metaOn
  *
  * - `expectedRevision === 0`：仅当云端尚无记录时创建（revision = 1），否则返回 conflict + 当前最新记录；
  * - `expectedRevision >= 1`：仅当云端当前 revision 严格等于 `expectedRevision` 时推进至 `revision + 1`，否则返回 conflict + 当前最新记录；
- * - `force === true`：跳过版本比对强制写入（仅用于显式覆盖/重置主密码确认后的场景）。
+ * - 删除标记只能由读取了其版本的显式新建请求替换。
  */
 export async function putVaultRecord(
   env,
@@ -321,11 +322,11 @@ export async function putVaultRecord(
     envelope,
     expectedRevision = 0,
     deviceId = '',
-    force = false,
+    recreate = false,
   } = {}
 ) {
   const key = normalizeVaultKey(vaultKey);
-  const { envelope: validEnv, serialized, byteSize } = validateVaultEnvelope(envelope);
+  const { serialized, byteSize } = validateVaultEnvelope(envelope);
   const expected = Math.max(0, Math.floor(Number(expectedRevision) || 0));
   const actor = normalizeDeviceId(deviceId);
   const now = Date.now();
@@ -337,7 +338,7 @@ export async function putVaultRecord(
     }
 
     // 首次创建前检查是否存在可迁移的历史数据，避免新设备误建空库把历史数据藏住
-    if (expected === 0 && !force) {
+    if (expected === 0) {
       const preExisting = await readRawRecord(env, key, { metaOnly: false });
       if (preExisting) {
         return {
@@ -346,28 +347,6 @@ export async function putVaultRecord(
           current: formatRecord(preExisting, { metaOnly: false }),
         };
       }
-    }
-
-    if (force) {
-      await env.DB.prepare(
-        `INSERT INTO vault_records (
-           vault_key, revision, envelope, updated_at, updated_by, byte_size
-         ) VALUES (?, 1, ?, ?, ?, ?)
-         ON CONFLICT(vault_key) DO UPDATE SET
-           revision   = vault_records.revision + 1,
-           envelope   = excluded.envelope,
-           updated_at = excluded.updated_at,
-           updated_by = excluded.updated_by,
-           byte_size  = excluded.byte_size`
-      ).bind(key, serialized, now, actor, byteSize).run();
-
-      const saved = await env.DB.prepare(
-        'SELECT vault_key, revision, updated_at, updated_by, byte_size FROM vault_records WHERE vault_key = ? LIMIT 1'
-      ).bind(key).first();
-      return {
-        ok: true,
-        ...formatRecord(saved, { metaOnly: true }),
-      };
     }
 
     if (expected === 0) {
@@ -405,8 +384,8 @@ export async function putVaultRecord(
               updated_at = ?,
               updated_by = ?,
               byte_size  = ?
-        WHERE vault_key = ? AND revision = ?`
-    ).bind(serialized, now, actor, byteSize, key, expected).run();
+        WHERE vault_key = ? AND revision = ? AND (byte_size > 0 OR ? = 1)`
+    ).bind(serialized, now, actor, byteSize, key, expected, recreate ? 1 : 0).run();
 
     if (changedCount(res) === 1) {
       return {
@@ -429,62 +408,21 @@ export async function putVaultRecord(
     };
   }
 
-  if (isKvEnabled(env)) {
-    const existing = await readRawRecord(env, key, { metaOnly: false });
-    const currentRev = existing ? Math.max(1, Number(existing.revision) || 1) : 0;
-
-    if (!force && currentRev !== expected) {
-      return {
-        ok: false,
-        conflict: true,
-        current: formatRecord(existing, { metaOnly: false }),
-      };
-    }
-
-    const nextRev = currentRev + 1;
-    const record = {
-      revision: nextRev,
-      envelope: validEnv,
-      updatedAt: now,
-      updatedBy: actor,
-      byteSize,
-    };
-    await env.img_url.put(kvKey(key), JSON.stringify(record));
-    return {
-      ok: true,
-      exists: true,
-      revision: nextRev,
-      updatedAt: now,
-      updatedBy: actor,
-      byteSize,
-    };
-  }
-
-  throw new Error('未配置 D1（DB）或 KV（img_url）存储绑定，无法保存密码库。');
+  throw Object.assign(new Error('云端保存需要配置 D1（DB）。本地编辑和导出仍可用。'), { status: 503 });
 }
 
 export async function deleteVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY } = {}) {
   const key = normalizeVaultKey(vaultKey);
-  let deleted = false;
-
-  if (isD1Enabled(env)) {
-    const schema = await ensureSchema(env);
-    if (!schema.ok && !schema.skipped) {
-      throw new Error(schema.error || 'D1 schema 初始化失败，无法删除密码库。');
-    }
-    const res = await env.DB.prepare('DELETE FROM vault_records WHERE vault_key = ?')
-      .bind(key)
-      .run();
-    deleted = changedCount(res) > 0;
+  if (!isD1Enabled(env)) {
+    throw Object.assign(new Error('删除云端密码库需要配置 D1（DB）。'), { status: 503 });
   }
-
-  if (isKvEnabled(env)) {
-    const existing = await env.img_url.get(kvKey(key));
-    if (existing != null) {
-      await env.img_url.delete(kvKey(key));
-      deleted = true;
-    }
-  }
-
-  return { ok: true, deleted };
+  if (!(await ensureSchema(env)).ok) throw new Error('D1 schema 初始化失败，无法删除密码库。');
+  const result = await env.DB.prepare(
+    `INSERT INTO vault_records (vault_key, revision, envelope, updated_at, updated_by, byte_size)
+     VALUES (?, 1, '{}', ?, '', 0)
+     ON CONFLICT(vault_key) DO UPDATE SET revision = vault_records.revision + 1,
+       envelope = '{}', updated_at = excluded.updated_at, updated_by = '', byte_size = 0
+     WHERE vault_records.byte_size > 0`
+  ).bind(key, Date.now()).run();
+  return { ok: true, deleted: changedCount(result) > 0 };
 }

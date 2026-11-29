@@ -65,10 +65,11 @@ const BYTE_CACHE_VERSION = 'v2';
  * 字节，白白翻倍回源与存储。两者的差异只有 Content-Disposition，而那是在
  * 缓存之外逐请求改写的。
  */
-export function buildByteCacheKey(requestUrl, fileId) {
+export function buildByteCacheKey(requestUrl, fileId, contentVersion) {
   const url = new URL(requestUrl);
   url.search = '';
   url.pathname = `/__kvault-bytecache/${BYTE_CACHE_VERSION}/${encodeURIComponent(String(fileId || ''))}`;
+  if (contentVersion) url.searchParams.set('content', contentVersion);
   return new Request(url.toString(), { method: 'GET' });
 }
 

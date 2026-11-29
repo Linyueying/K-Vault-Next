@@ -57,7 +57,7 @@ export async function onRequest(context) {
 
   // 缩略图必须挂在一个**真实存在**的文件上，否则任何人都能拿任意 key
   // 往 KV / R2 里堆垃圾对象（这正是本端点不接受匿名写入的原因之一）。
-  const { record } = await getRecordWithKey(env, key);
+  const { record } = await getRecordWithKey(env, key, { fresh: true });
   if (!record?.metadata) return json({ error: '目标文件不存在。' }, 404);
 
   const result = await putThumb(env, key, buffer, { contentType });

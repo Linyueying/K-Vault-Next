@@ -1,3 +1,4 @@
+import { r2CompletionKey, readR2Completion } from '../../utils/chunk-state.js';
 /**
  * Complete chunked upload request.
  * POST /api/chunked-upload/complete
@@ -242,6 +243,13 @@ export async function onRequestPost(context) {
     // 3. 读取并校验任务
     // ============================================
     taskData = await env.img_url.get(`upload:${uploadId}`, { type: 'json' });
+    if (!taskData || taskData.storageMode === 'r2' || isChunkTaskExpired(taskData)) {
+      const receipt = await readR2Completion(env, uploadId);
+      if (receipt) {
+        if (receipt.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+        return jsonResponse(receipt.body);
+      }
+    }
     if (!taskData || isChunkTaskExpired(taskData)) {
       // 任务已删除 ≠ 一定失败：成功完成后的 10 分钟内留有响应快照。
       // 网络抖动导致客户端没收到首次响应而重发 complete 时，
@@ -1079,6 +1087,18 @@ export async function onRequestPost(context) {
     if (isTelegramChunked) {
       await cleanupCommittedTelegramTask(context, uploadId, taskData);
       return jsonResponse(finalResponse);
+    }
+
+    if (storageType === 'r2') {
+      try {
+        await env.R2_BUCKET.put(r2CompletionKey(uploadId), JSON.stringify({
+          phase: 'done', body: finalResponse, ownerId, fileId: taskData.fileId,
+          folderPath: taskData.folderPath || '', storageMode: storageType,
+        }), { httpMetadata: { contentType: 'application/json' } });
+      } catch (error) {
+        console.warn('R2 completion receipt failed:', error?.message || error);
+        return jsonResponse({ error: '上传已合并，完成回执暂不可用，请重试', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
+      }
     }
 
     await env.img_url

@@ -595,7 +595,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
   // ---------- 路径 A：D1 优先 ----------
   if (isD1Enabled(env) && !options.skipIndex) {
     const id = deriveIndexId(value, prefixes);
-    const hit = await getFileRecord(env, id);
+    const hit = await getFileRecord(env, id, { strict: options.strictIndex === true });
     if (hit) {
       if (hit.trashedAt) return trashLookup(hit, hit.trashedAt, options);
       if (!options.fresh && !options.includeTrashed) await writeRecordCache(env, value, hit, options.background);

@@ -52,22 +52,32 @@ export function wrapAsD1(db) {
   const wrap = (sql, params = []) => ({
     bind(...args) { return wrap(sql, args); },
     async first() {
-      const r = db.prepare(sql).get(...params);
-      return r === undefined ? null : r;
+      return db.prepare(sql).get(...params) ?? null;
     },
     async all() {
       return { results: db.prepare(sql).all(...params) };
     },
-    async run() {
-      const info = db.prepare(sql).run(...params);
-      // ⚠️ 只给 meta.changes —— 真实 D1 的顶层**没有** changes。
-      //    这里若顺手再塞一个顶层 changes，生产代码写成 `res.changes` 也能过测试，
-      //    而这正是曾经真实发生过的 bug（更新成功被判成"没这行"）。
-      //    替身必须比现实更严格，不能更宽容。
-      return { success: true, meta: { changes: info.changes } };
+    execute() {
+      if (/^\s*SELECT\b/i.test(sql)) return { results: db.prepare(sql).all(...params) };
+      const { changes } = db.prepare(sql).run(...params);
+      return { success: true, meta: { changes } };
     },
+    async run() { return this.execute(); },
   });
-  return { prepare: (sql) => wrap(sql) };
+  return {
+    prepare: sql => wrap(sql),
+    async batch(statements) {
+      db.exec('BEGIN');
+      try {
+        const results = statements.map(statement => statement.execute());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
 }
 
 /**

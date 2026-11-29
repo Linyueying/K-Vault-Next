@@ -148,7 +148,7 @@ function metadataToColumns(metadata = {}, kvKey = '') {
   const extra = {};
   for (const k of [
     'discordChannelId', 'discordMessageId', 'discordAttachmentId',
-    'discordUploadMode', 'discordSourceUrl', 'webdavEtag',
+    'discordUploadMode', 'discordSourceUrl', 'webdavEtag', 'contentVersion',
     'telegramFileId', 'telegramMessageId',
     'telegramChunked', 'telegramChunkSize', 'telegramChunks',
   ]) {
@@ -201,15 +201,45 @@ function metadataToColumns(metadata = {}, kvKey = '') {
  * @param {object} metadata - 与 KV metadata 同结构
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
-export async function putFileRecord(env, id, kvKey, metadata, { expectedLocation } = {}) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
-
+export function prepareFileRecord(env, id, kvKey, metadata, {
+  expectedLocation, expectedMount, expectedParent, preserveShare = false, requireAbsent = false, atomic = false,
+} = {}) {
   const c = metadataToColumns(metadata, kvKey);
   const ts = now();
 
-  try {
-    const result = await env.DB.prepare(
+  const guards = [];
+  const guardBindings = [];
+  if (expectedLocation) {
+    guards.push('EXISTS (SELECT 1 FROM files WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL AND folder_path IS ? AND file_name = ? AND storage_key IS ?)');
+    guardBindings.push(id, expectedLocation.folderPath, expectedLocation.fileName, expectedLocation.storageKey);
+  }
+  if (expectedMount) {
+    guards.push('EXISTS (SELECT 1 FROM webdav_mount WHERE id = 1 AND root_path = ? AND invalidated = 0)');
+    guardBindings.push(expectedMount);
+  }
+  if (expectedParent) {
+    guards.push("EXISTS (SELECT 1 FROM files WHERE id = 'folder:' || ? AND is_folder = 1 AND trashed_at IS NULL)");
+    guardBindings.push(expectedParent);
+  }
+  if (requireAbsent) {
+    guards.push(`NOT EXISTS (SELECT 1 FROM files WHERE id = ? OR (
+      trashed_at IS NULL AND is_folder = 0 AND folder_path IS ? AND file_name = ?
+    ))`);
+    guardBindings.push(id, c.is_folder ? metadata.parentPath || null : c.folder_path,
+      c.is_folder ? c.file_name.split('/').at(-1) : c.file_name);
+    if (!c.is_folder) {
+      guards.push("NOT EXISTS (SELECT 1 FROM files WHERE id = 'folder:' || ? AND trashed_at IS NULL)");
+      guardBindings.push((c.folder_path ? c.folder_path + '/' : '') + c.file_name);
+    }
+  }
+  const guarded = guards.join(' AND ') || '1';
+  // Violate the storage NOT NULL constraint so a stale write rolls back the entire D1 batch.
+  const storageValue = atomic ? `CASE WHEN ${guarded} THEN ? ELSE NULL END` : '?';
+  const shareAssignments = preserveShare ? '' : [
+    'share_slug', 'share_password_salt', 'share_password_hash', 'share_expires_at',
+    'share_max_downloads', 'share_title', 'share_description',
+  ].map(column => `${column} = excluded.${column},`).join(' ');
+  return env.DB.prepare(
       `INSERT INTO files (
          id, kv_key, is_folder, storage, storage_key, storage_extra, file_type,
          file_name, file_size, mime, folder_path, uploaded_at, content_sha,
@@ -218,8 +248,8 @@ export async function putFileRecord(env, id, kvKey, metadata, { expectedLocation
          share_expires_at, share_max_downloads,
          share_title, share_description,
          created_at, updated_at
-       ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-       ${expectedLocation ? 'WHERE EXISTS (SELECT 1 FROM files WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL AND folder_path IS ? AND file_name = ? AND storage_key IS ?)' : 'WHERE 1'}
+       ) SELECT ?,?,?,${storageValue},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+       WHERE ${atomic ? '1' : guarded}
        ON CONFLICT(id) DO UPDATE SET
          kv_key = excluded.kv_key,
          is_folder = excluded.is_folder,
@@ -236,26 +266,28 @@ export async function putFileRecord(env, id, kvKey, metadata, { expectedLocation
          list_type = excluded.list_type,
          label = excluded.label,
          liked = excluded.liked,
-         share_slug = excluded.share_slug,
-         share_password_salt = excluded.share_password_salt,
-         share_password_hash = excluded.share_password_hash,
-         share_expires_at = excluded.share_expires_at,
-         share_max_downloads = excluded.share_max_downloads,
-         share_title = excluded.share_title,
-         share_description = excluded.share_description,
+         ${shareAssignments}
          updated_at = excluded.updated_at
        WHERE files.trashed_at IS NULL`
     ).bind(
-      id, kvKey || null, c.is_folder, c.storage, c.storage_key, c.storage_extra, c.file_type,
+      id, kvKey || null, c.is_folder, ...(atomic ? guardBindings : []), c.storage, c.storage_key, c.storage_extra, c.file_type,
       c.file_name, c.file_size, c.mime, c.folder_path, c.uploaded_at, c.content_sha,
       c.list_type, c.label, c.liked,
       c.share_slug, c.share_password_salt, c.share_password_hash,
       c.share_expires_at, c.share_max_downloads,
       c.share_title, c.share_description,
       ts, ts,
-      ...(expectedLocation ? [id, expectedLocation.folderPath, expectedLocation.fileName, expectedLocation.storageKey] : [])
-    ).run();
-    if (expectedLocation && !changedCount(result)) return { ok: false, error: 'file-changed' };
+      ...(atomic ? [] : guardBindings)
+    );
+}
+
+export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
+  await ensureSchema(env);
+  if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
+  const { expectedLocation, expectedMount } = options;
+  try {
+    const result = await prepareFileRecord(env, id, kvKey, metadata, options).run();
+    if ((expectedLocation || expectedMount) && !changedCount(result)) return { ok: false, error: 'file-changed' };
 
     // 记录内容刚被整体重写（可能是改名、换存储键、改分享设置）→
     // 记录快路径缓存里的旧副本必须立刻作废，否则读侧会在 TTL 内继续拿到旧值。

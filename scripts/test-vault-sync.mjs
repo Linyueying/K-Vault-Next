@@ -20,6 +20,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequestGet, onRequestPut, onRequestDelete } from '../functions/api/manage/vault.js';
 import { resetSchemaCache } from '../functions/utils/schema.js';
 import { createPaste } from '../functions/utils/paste-store.js';
@@ -325,9 +326,14 @@ async function run() {
     assert.equal(r6.action, 'pushed');
     assert.equal(r6.revision, 4);
 
-    const r7 = await devB.sync({ doc: r3.doc, key: openedB.key, kdf: openedB.kdf, revision: 3, hasLocalChanges: false });
+    const r7 = await devB.sync({ doc: r3.doc, key: openedB.key, kdf: openedB.kdf, revision: 3, hasLocalChanges: true });
     assert.equal(r7.action, 'reauth_required');
     assert.equal(r7.revision, 4);
+    const copies = devB.readRecovery();
+    assert.equal(copies.length, 1);
+    const recovered = await VaultCore.openVault('MasterPass!2026', copies[0]).catch(() => null);
+    assert.ok(recovered);
+
     console.log('[OK] 3. 主密码变更触发另一端安全重新解锁通过');
   }
 
@@ -377,7 +383,7 @@ async function run() {
     console.log('[OK] 5. D1 写入失败诚实报错（杜绝假同步成功）通过');
   }
 
-  // 6) 纯 KV 兜底模式（未绑定 D1）双端同步与冲突合并
+  // 6) 纯 KV 兜底模式（未绑定 D1）保留旧库读取，禁止无原子 CAS 的写入
   {
     resetSchemaCache();
     const kvEnv = { img_url: createMockKv() };
@@ -387,18 +393,50 @@ async function run() {
 
     const doc = makeDoc([{ id: 'k1', type: 'note', name: 'KV Note', createdAt: 10, updatedAt: 10, note: {}, passwordHistory: [] }]);
     const sealed = await VaultCore.sealVault(doc, 'KvOnlyPass!2026', FAST_ITERS);
-    const r1 = await devA.sync({ doc, key: sealed.key, kdf: sealed.kdf, revision: 0, hasLocalChanges: true });
-    assert.equal(r1.revision, 1);
+    await kvEnv.img_url.put('vault:record:default', JSON.stringify({
+      envelope: sealed.envelope, revision: 1, byteSize: JSON.stringify(sealed.envelope).length,
+    }));
+    await assert.rejects(devA.sync({ doc, key: sealed.key, kdf: sealed.kdf, revision: 1, hasLocalChanges: true }), /D1/);
+    assert.equal(devA.readLocalState().pendingPush, true);
 
     const pB = await devB.pull({ metaOnly: false });
     assert.equal(pB.exists, true);
+    assert.equal(pB.writable, false);
     assert.equal(pB.revision, 1);
     const openedB = await VaultCore.openVault('KvOnlyPass!2026', pB.envelope);
     assert.equal(openedB.doc.items[0].name, 'KV Note');
-    console.log('[OK] 6. 纯 KV 兜底模式双端同步通过');
+    console.log('[OK] 6. 纯 KV 读取与本地待同步保存通过');
   }
 
-  console.log('\n全部密码库同步回归测试通过（6/6）！');
+  // 7) Real SQLite verifies old Paste migration, versioned deletion and explicit recreation.
+  {
+    resetSchemaCache();
+    const env = { ...makeMigratedEnv(), img_url: createMockKv() };
+    try {
+      const fetchImpl = createVaultFetch(env);
+      const client = VaultSync.createClient({ storage: createMemoryStorage(), fetchImpl, core: VaultCore });
+      const doc = makeDoc([]);
+      const sealed = await VaultCore.sealVault(doc, 'TombstonePass!123', FAST_ITERS);
+      await env.img_url.put('paste:retainedvault', JSON.stringify({
+        id: 'retainedvault', content: JSON.stringify(sealed.envelope), language: 'kvault-vault-v1', createdAt: 1000,
+      }), { metadata: { id: 'retainedvault', language: 'kvault-vault-v1', createdAt: 1000 } });
+      const legacy = await client.pull();
+      assert.equal(legacy.exists, true);
+      assert.equal((await fetchImpl('./api/manage/vault', { method: 'DELETE' })).status, 200);
+      const tombstone = await client.pull();
+      assert.equal(tombstone.deleted, true);
+      assert.equal(tombstone.revision, legacy.revision + 1);
+      const offline = await client.sync({ doc, key: sealed.key, kdf: sealed.kdf, revision: legacy.revision, hasLocalChanges: true });
+      assert.equal(offline.action, 'deleted');
+      assert.equal((await client.pull()).deleted, true);
+      const created = await client.push({ envelope: sealed.envelope, expectedRevision: tombstone.revision, recreate: true });
+      assert.equal(created.revision, tombstone.revision + 1);
+    } finally {
+      env._db.close();
+    }
+  }
+
+  console.log('\n全部密码库同步回归测试通过（7/7）！');
 }
 
 run().catch((err) => {

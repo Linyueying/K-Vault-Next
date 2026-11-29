@@ -2994,6 +2994,7 @@ html[data-perf="low"] .dock{transition:none}
           <p class="cfg-head__sub">控制访客上传权限与 D1/KV 元数据写入方式，修改后自动生效。</p>
         </div>
         <div class="cfg-head__right">
+          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="ui-btn" @click="flushAutoSave('guest')">重试保存</button>
           <span v-if="settingsSaving" class="cfg-pill cfg-pill--custom">
             <i class="fas fa-circle-notch fa-spin"></i> 保存中…
           </span>
@@ -3107,6 +3108,7 @@ html[data-perf="low"] .dock{transition:none}
           <p class="cfg-head__sub">上传时在浏览器生成 WebP 预览图，加快图库与列表加载，修改后自动生效。</p>
         </div>
         <div class="cfg-head__right">
+          <button v-if="cfgSaveFailed.thumb && thumbDirty" type="button" class="ui-btn" @click="flushAutoSave('thumb')">重试保存</button>
           <span v-if="thumbSaving" class="cfg-pill cfg-pill--custom">
             <i class="fas fa-circle-notch fa-spin"></i> 保存中…
           </span>
@@ -3410,7 +3412,8 @@ html[data-perf="low"] .dock{transition:none}
         <p class="cfg-head__sub">跨设备扫码或输入连接码瞬时传输文件，经中转节点送达后自动释放，修改后自动生效。</p>
       </div>
       <div class="cfg-head__right">
-        <span v-if="airdropSaving" class="cfg-pill cfg-pill--custom">
+        <button v-if="cfgSaveFailed.airdrop && airdropDirty" type="button" class="ui-btn" @click="flushAutoSave('airdrop')">重试保存</button>
+          <span v-if="airdropSaving" class="cfg-pill cfg-pill--custom">
           <i class="fas fa-circle-notch fa-spin"></i> 保存中…
         </span>
         <template v-else>
@@ -4049,7 +4052,8 @@ html[data-perf="low"] .dock{transition:none}
         <p class="cfg-head__sub">自定义全站显示名称与浏览器标签标题，修改后自动生效。</p>
       </div>
       <div class="cfg-head__right">
-        <span v-if="brandingSaving" class="cfg-pill cfg-pill--custom">
+        <button v-if="cfgSaveFailed.branding && brandingDirty" type="button" class="ui-btn" @click="flushAutoSave('branding')">重试保存</button>
+          <span v-if="brandingSaving" class="cfg-pill cfg-pill--custom">
           <i class="fas fa-circle-notch fa-spin"></i> 保存中…
         </span>
         <template v-else>
@@ -4101,7 +4105,8 @@ html[data-perf="low"] .dock{transition:none}
         <p class="cfg-head__sub">控制公开影像展 /show 的视觉样式、交互开关与封面文案，修改后自动生效。</p>
       </div>
       <div class="cfg-head__right">
-        <span v-if="showConfigSaving" class="cfg-pill cfg-pill--custom">
+        <button v-if="cfgSaveFailed.show && showDirty" type="button" class="ui-btn" @click="flushAutoSave('show')">重试保存</button>
+          <span v-if="showConfigSaving" class="cfg-pill cfg-pill--custom">
           <i class="fas fa-circle-notch fa-spin"></i> 保存中…
         </span>
         <template v-else>
@@ -5390,6 +5395,7 @@ const __kvApp = Vue.createApp({
     shareBundleSearch: '',
 
     /* ---------- 设置卡片修改快照（仅改动后显示保存/恢复默认） ---------- */
+    cfgSaveFailed: {},
     cfgSnapshots: {
       guest: '',
       thumb: '',
@@ -7909,7 +7915,7 @@ const __kvApp = Vue.createApp({
       this.cfgSnapshots.airdrop = JSON.stringify(this.airdropForm);
     },
 
-    async saveAirdropSettings() {
+    async saveAirdropSettings(submitted) {
       const mb = Number(this.airdropForm.maxFileSizeMb);
       const daily = Number(this.airdropForm.dailyLimit);
       const ttl = Number(this.airdropForm.ttlMinutes);
@@ -7941,8 +7947,9 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applyAirdropView(data);
+        const saved = this.applyAutoSaveResult('airdrop', submitted, data);
         this.showToast('隔空投送设置已保存', 'success');
+        return saved;
       } catch (e) {
         this.showToast(e.message || '保存失败', 'error');
       } finally {
@@ -8050,130 +8057,136 @@ const __kvApp = Vue.createApp({
     },
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
-    applySettingsView(data) {
-      const guest = data.guest || {};
-      this.settingsSource = guest.source === 'kv' ? 'kv' : 'env';
-      this.settingsEnvBaseline = {
-        enabled: Boolean(data.envBaseline && data.envBaseline.enabled),
-        maxFileSize: (data.envBaseline && data.envBaseline.maxFileSize) || 5 * 1024 * 1024,
-        dailyLimit: (data.envBaseline && data.envBaseline.dailyLimit) || 10
-      };
-      this.guestForm = {
-        enabled: Boolean(guest.enabled),
-        maxFileSizeMb: Math.max(1, Math.round((guest.maxFileSize || 5 * 1024 * 1024) / 1024 / 1024)),
-        dailyLimit: Number(guest.dailyLimit) || 10
-      };
-
-      // 存储回滚模式：只有明确返回 false 才算"已停写"，其余一律按开启处理
-      // —— 与后端 `writeKvLegacy !== false` 的判定保持同一口径，
-      // 避免"后端说开着、前端显示关了"这类显示层错配。
-      const storage = data.storage || {};
-      this.storageSource = storage.source === 'kv' ? 'kv' : 'env';
-      this.storageEnvBaseline = {
-        writeKvLegacy: !(data.storageEnvBaseline && data.storageEnvBaseline.writeKvLegacy === false)
-      };
-      this.storageForm = { writeKvLegacy: storage.writeKvLegacy !== false };
-      this.hasD1Binding = Boolean(data.hasD1Binding);
-
-      // WebDAV 服务端：密码永不下发明文，前端只知"是否已设置"
-      const webdav = data.webdav || {};
-      const webdavBaseline = data.webdavEnvBaseline || {};
-      this.webdavSource = webdav.source === 'kv' ? 'kv' : 'env';
-      this.webdavEnvBaseline = {
-        enabled: Boolean(webdavBaseline.enabled),
-        username: webdavBaseline.username || '',
-        hasPassword: Boolean(webdavBaseline.hasPassword),
-        readOnly: Boolean(webdavBaseline.readOnly),
-        backend: webdavBaseline.backend || 'telegram'
-      };
-      this.webdavHasPassword = Boolean(webdav.hasPassword);
-      // password 始终留空（留空 = 不修改），避免把占位符当成真实值回传
-      this.webdavForm = {
-        enabled: webdav.enabled === true,
-        username: webdav.username || '',
-        password: '',
-        readOnly: webdav.readOnly === true,
-        backend: webdav.backend || 'telegram'
-      };
-
-      // 站点品牌：站点显示名与浏览器标题，缺省回落 K-Vault-NEXT
-      const branding = data.branding || {};      this.brandingSource = branding.source === 'kv' ? 'kv' : 'env';
-      this.brandingEnvBaseline = {
-        siteName: (data.brandingEnvBaseline && data.brandingEnvBaseline.siteName) || 'K-Vault-NEXT',
-        siteTitle: (data.brandingEnvBaseline && data.brandingEnvBaseline.siteTitle) || 'K-Vault-NEXT'
-      };
-      this.brandingForm = {
-        siteName: branding.siteName || 'K-Vault-NEXT',
-        siteTitle: branding.siteTitle || 'K-Vault-NEXT'
-      };
-
-      // MCP 端点：总开关 + 工具级禁用清单。
-      // 工具目录由后端下发（data.mcp.tools），前端只做展示与翻译，
-      // 不自己维护工具名清单 —— 那是最容易与后端 tools.js 漂移的地方。
-      const mcp = data.mcp || {};
-      this.mcpSource = mcp.source === 'kv' ? 'kv' : 'env';
-      this.mcpEnvBaseline = {
-        enabled: !!(data.mcpEnvBaseline && data.mcpEnvBaseline.enabled)
-      };
-      this.mcpForm = {
-        enabled: mcp.enabled === true,
-        disabledTools: Array.isArray(mcp.disabledTools) ? [...mcp.disabledTools] : []
-      };
-      // 把后端下发的工具目录补上中文标签与 scope 说明（仅用于展示）
-      const MCP_TOOL_META = {
-        kvault_capabilities:  { label:'探测服务端能力',   scope:'公开' },
-        kvault_token_info:    { label:'查看当前 Token',   scope:'任意 Token' },
-        kvault_upload_file:   { label:'上传文件',         scope:'upload' },
-        kvault_import_url:    { label:'从 URL 导入',      scope:'upload' },
-        kvault_list_files:    { label:'列出文件',         scope:'read' },
-        kvault_get_file_info: { label:'查看文件详情',     scope:'read' },
-        kvault_get_file:      { label:'下载文件内容',     scope:'read' },
-        kvault_manage_share:  { label:'管理分享链接',     scope:'share' },
-        kvault_delete_file:   { label:'删除文件',         scope:'delete' },
-        kvault_create_paste:  { label:'创建文本粘贴',     scope:'paste' },
-        kvault_list_pastes:   { label:'列出文本粘贴',     scope:'read' }
-      };
-      this.mcpTools = (Array.isArray(mcp.tools) ? mcp.tools : []).map((t) => {
-        const meta = MCP_TOOL_META[t.name] || {};
-        return {
-          name: t.name,
-          label: meta.label || t.name,
-          scope: meta.scope || '—',
-          enabled: t.enabled !== false
+    applySettingsView(data, group) {
+      if (!group || group === 'guest') {
+        const guest = data.guest || {};
+        this.settingsSource = guest.source === 'kv' ? 'kv' : 'env';
+        this.settingsEnvBaseline = {
+          enabled: Boolean(data.envBaseline && data.envBaseline.enabled),
+          maxFileSize: (data.envBaseline && data.envBaseline.maxFileSize) || 5 * 1024 * 1024,
+          dailyLimit: (data.envBaseline && data.envBaseline.dailyLimit) || 10
         };
-      });
+        this.guestForm = {
+          enabled: Boolean(guest.enabled),
+          maxFileSizeMb: Math.max(1, Math.round((guest.maxFileSize || 5 * 1024 * 1024) / 1024 / 1024)),
+          dailyLimit: Number(guest.dailyLimit) || 10
+        };
 
-      // Show 公开影像展设置
-      const show = data.show || {};
-      const showBase = data.showEnvBaseline || {};
-      this.showConfigSource = show.source === 'kv' ? 'kv' : 'env';
-      this.showConfigEnvBaseline = {
-        enabled: showBase.enabled !== false,
-        style: showBase.style || 'journal',
-        title: showBase.title || 'Show',
-        eyebrow: showBase.eyebrow || '影像手记',
-        intro: showBase.intro || '用照片和视频记录值得分享的片刻。',
-        pageSize: Number(showBase.pageSize) || 12,
-        showShareButton: showBase.showShareButton !== false,
-        showTagFilter: showBase.showTagFilter !== false,
-        showCaptions: showBase.showCaptions !== false,
-        allowDownload: showBase.allowDownload === true
-      };
-      this.showForm = {
-        enabled: show.enabled !== false,
-        style: show.style || this.showConfigEnvBaseline.style,
-        title: show.title || this.showConfigEnvBaseline.title,
-        eyebrow: show.eyebrow || this.showConfigEnvBaseline.eyebrow,
-        intro: show.intro || this.showConfigEnvBaseline.intro,
-        pageSize: Number(show.pageSize) || this.showConfigEnvBaseline.pageSize,
-        showShareButton: show.showShareButton !== false,
-        showTagFilter: show.showTagFilter !== false,
-        showCaptions: show.showCaptions !== false,
-        allowDownload: show.allowDownload === true
-      };
-      this.cfgSnapshots.guest = JSON.stringify({ g: this.guestForm, s: this.storageForm });
-      this.cfgSnapshots.branding = JSON.stringify(this.brandingForm);
-      this.cfgSnapshots.show = JSON.stringify(this.showForm);
+        // 存储回滚模式：只有明确返回 false 才算"已停写"，其余一律按开启处理
+        // —— 与后端 `writeKvLegacy !== false` 的判定保持同一口径，
+        // 避免"后端说开着、前端显示关了"这类显示层错配。
+        const storage = data.storage || {};
+        this.storageSource = storage.source === 'kv' ? 'kv' : 'env';
+        this.storageEnvBaseline = {
+          writeKvLegacy: !(data.storageEnvBaseline && data.storageEnvBaseline.writeKvLegacy === false)
+        };
+        this.storageForm = { writeKvLegacy: storage.writeKvLegacy !== false };
+        this.hasD1Binding = Boolean(data.hasD1Binding);
+        this.cfgSnapshots.guest = this.settingsDraft("guest");
+      }
+      if (!group || group === 'webdav') {
+        // WebDAV 服务端：密码永不下发明文，前端只知"是否已设置"
+        const webdav = data.webdav || {};
+        const webdavBaseline = data.webdavEnvBaseline || {};
+        this.webdavSource = webdav.source === 'kv' ? 'kv' : 'env';
+        this.webdavEnvBaseline = {
+          enabled: Boolean(webdavBaseline.enabled),
+          username: webdavBaseline.username || '',
+          hasPassword: Boolean(webdavBaseline.hasPassword),
+          readOnly: Boolean(webdavBaseline.readOnly),
+          backend: webdavBaseline.backend || 'telegram'
+        };
+        this.webdavHasPassword = Boolean(webdav.hasPassword);
+        // password 始终留空（留空 = 不修改），避免把占位符当成真实值回传
+        this.webdavForm = {
+          enabled: webdav.enabled === true,
+          username: webdav.username || '',
+          password: '',
+          readOnly: webdav.readOnly === true,
+          backend: webdav.backend || 'telegram'
+        };
+      }
+      if (!group || group === 'branding') {
+        // 站点品牌：站点显示名与浏览器标题，缺省回落 K-Vault-NEXT
+        const branding = data.branding || {};      this.brandingSource = branding.source === 'kv' ? 'kv' : 'env';
+        this.brandingEnvBaseline = {
+          siteName: (data.brandingEnvBaseline && data.brandingEnvBaseline.siteName) || 'K-Vault-NEXT',
+          siteTitle: (data.brandingEnvBaseline && data.brandingEnvBaseline.siteTitle) || 'K-Vault-NEXT'
+        };
+        this.brandingForm = {
+          siteName: branding.siteName || 'K-Vault-NEXT',
+          siteTitle: branding.siteTitle || 'K-Vault-NEXT'
+        };
+        this.cfgSnapshots.branding = this.settingsDraft("branding");
+      }
+      if (!group || group === 'mcp') {
+        // MCP 端点：总开关 + 工具级禁用清单。
+        // 工具目录由后端下发（data.mcp.tools），前端只做展示与翻译，
+        // 不自己维护工具名清单 —— 那是最容易与后端 tools.js 漂移的地方。
+        const mcp = data.mcp || {};
+        this.mcpSource = mcp.source === 'kv' ? 'kv' : 'env';
+        this.mcpEnvBaseline = {
+          enabled: !!(data.mcpEnvBaseline && data.mcpEnvBaseline.enabled)
+        };
+        this.mcpForm = {
+          enabled: mcp.enabled === true,
+          disabledTools: Array.isArray(mcp.disabledTools) ? [...mcp.disabledTools] : []
+        };
+        // 把后端下发的工具目录补上中文标签与 scope 说明（仅用于展示）
+        const MCP_TOOL_META = {
+          kvault_capabilities:  { label:'探测服务端能力',   scope:'公开' },
+          kvault_token_info:    { label:'查看当前 Token',   scope:'任意 Token' },
+          kvault_upload_file:   { label:'上传文件',         scope:'upload' },
+          kvault_import_url:    { label:'从 URL 导入',      scope:'upload' },
+          kvault_list_files:    { label:'列出文件',         scope:'read' },
+          kvault_get_file_info: { label:'查看文件详情',     scope:'read' },
+          kvault_get_file:      { label:'下载文件内容',     scope:'read' },
+          kvault_manage_share:  { label:'管理分享链接',     scope:'share' },
+          kvault_delete_file:   { label:'删除文件',         scope:'delete' },
+          kvault_create_paste:  { label:'创建文本粘贴',     scope:'paste' },
+          kvault_list_pastes:   { label:'列出文本粘贴',     scope:'read' }
+        };
+        this.mcpTools = (Array.isArray(mcp.tools) ? mcp.tools : []).map((t) => {
+          const meta = MCP_TOOL_META[t.name] || {};
+          return {
+            name: t.name,
+            label: meta.label || t.name,
+            scope: meta.scope || '—',
+            enabled: t.enabled !== false
+          };
+        });
+      }
+      if (!group || group === 'show') {
+        // Show 公开影像展设置
+        const show = data.show || {};
+        const showBase = data.showEnvBaseline || {};
+        this.showConfigSource = show.source === 'kv' ? 'kv' : 'env';
+        this.showConfigEnvBaseline = {
+          enabled: showBase.enabled !== false,
+          style: showBase.style || 'journal',
+          title: showBase.title || 'Show',
+          eyebrow: showBase.eyebrow || '影像手记',
+          intro: showBase.intro || '用照片和视频记录值得分享的片刻。',
+          pageSize: Number(showBase.pageSize) || 12,
+          showShareButton: showBase.showShareButton !== false,
+          showTagFilter: showBase.showTagFilter !== false,
+          showCaptions: showBase.showCaptions !== false,
+          allowDownload: showBase.allowDownload === true
+        };
+        this.showForm = {
+          enabled: show.enabled !== false,
+          style: show.style || this.showConfigEnvBaseline.style,
+          title: show.title || this.showConfigEnvBaseline.title,
+          eyebrow: show.eyebrow || this.showConfigEnvBaseline.eyebrow,
+          intro: show.intro || this.showConfigEnvBaseline.intro,
+          pageSize: Number(show.pageSize) || this.showConfigEnvBaseline.pageSize,
+          showShareButton: show.showShareButton !== false,
+          showTagFilter: show.showTagFilter !== false,
+          showCaptions: show.showCaptions !== false,
+          allowDownload: show.allowDownload === true
+        };
+        this.cfgSnapshots.show = this.settingsDraft("show");
+      }
     },
 
     /* ================= 设置项即点即生效（自动保存） ================= */
@@ -8185,27 +8198,51 @@ const __kvApp = Vue.createApp({
       }, 650);
     },
 
-    async flushAutoSave(key) {
-      if (this._cfgSaveTimers && this._cfgSaveTimers[key]) {
-        clearTimeout(this._cfgSaveTimers[key]);
-        delete this._cfgSaveTimers[key];
+    settingsDraft(key) {
+      return JSON.stringify(key === 'guest' ? { g: this.guestForm, s: this.storageForm } : this[key + 'Form']);
+    },
+
+    applyAutoSaveResult(key, submitted, data) {
+      const draft = this.settingsDraft(key);
+      if (key === 'thumb') this.applyThumbView(data);
+      else if (key === 'airdrop') this.applyAirdropView(data);
+      else this.applySettingsView(data, key);
+
+      if (draft !== submitted) {
+        const current = JSON.parse(draft);
+        if (key === 'guest') {
+          this.guestForm = current.g;
+          this.storageForm = current.s;
+        } else {
+          this[key + 'Form'] = current;
+        }
       }
-      const dirtyMap = {
-        guest: this.guestDirty,
-        thumb: this.thumbDirty,
-        airdrop: this.airdropDirty,
-        branding: this.brandingDirty,
-        show: this.showDirty
-      };
-      if (!dirtyMap[key]) return;
-      const fnMap = {
-        guest: () => this.saveGuestSettings(),
-        thumb: () => this.saveThumbSettings(),
-        airdrop: () => this.saveAirdropSettings(),
-        branding: () => this.saveBrandingSettings(),
-        show: () => this.saveShowSettings()
-      };
-      if (fnMap[key]) await fnMap[key]();
+      return true;
+    },
+
+    async flushAutoSave(key) {
+      clearTimeout(this._cfgSaveTimers?.[key]);
+      if (this._cfgSaveTimers) delete this._cfgSaveTimers[key];
+      if (!this._cfgSaveInFlight) this._cfgSaveInFlight = {};
+      if (this._cfgSaveInFlight[key] || !this[key + 'Dirty']) return;
+
+      const save = {
+        guest: this.saveGuestSettings,
+        thumb: this.saveThumbSettings,
+        airdrop: this.saveAirdropSettings,
+        branding: this.saveBrandingSettings,
+        show: this.saveShowSettings
+      }[key];
+      this._cfgSaveInFlight[key] = true;
+      try {
+        while (this[key + 'Dirty']) {
+          const submitted = this.settingsDraft(key);
+          this.cfgSaveFailed[key] = !(await save.call(this, submitted));
+          if (this.settingsDraft(key) === submitted || !this[key + 'Dirty']) break;
+        }
+      } finally {
+        delete this._cfgSaveInFlight[key];
+      }
     },
 
     selectShowStyle(style) {
@@ -8214,20 +8251,21 @@ const __kvApp = Vue.createApp({
       this.flushAutoSave('show');
     },
 
-    async saveGuestSettings() {
-      const mb = Number(this.guestForm.maxFileSizeMb);
-      const limit = Number(this.guestForm.dailyLimit);
+    async saveGuestSettings(submitted) {
+      const { g: guest, s: storage } = JSON.parse(submitted);
+      const mb = Number(guest.maxFileSizeMb);
+      const limit = Number(guest.dailyLimit);
       if (!Number.isFinite(mb) || mb <= 0) { this.showToast('单文件上限需为正数（MB）', 'error'); return; }
       if (!Number.isInteger(limit) || limit <= 0) { this.showToast('每日次数需为正整数', 'error'); return; }
 
       // 关闭双写是不可逆风险操作 —— 先让用户确认一次
-      if (!this.storageForm.writeKvLegacy && this.storageSource !== 'kv') {
+      if (!storage.writeKvLegacy && this.storageSource !== 'kv') {
         const ok = await this.askConfirm(
           '关闭后文件元数据将只写入 D1，KV 不再保留副本。请确认 D1 已正常工作 —— 若 D1 出问题，KV 里的旧记录不足以恢复新上传的文件。确定关闭吗？',
           '关闭 KV 双写'
         );
         if (!ok) {
-          this.storageForm.writeKvLegacy = true;
+          if (this.settingsDraft("guest") === submitted) this.storageForm.writeKvLegacy = true;
           return;
         }
       }
@@ -8240,24 +8278,25 @@ const __kvApp = Vue.createApp({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             guest: {
-              enabled: this.guestForm.enabled,
+              enabled: guest.enabled,
               maxFileSize: Math.round(mb * 1024 * 1024),
               dailyLimit: limit
             },
             storage: {
-              writeKvLegacy: this.storageForm.writeKvLegacy
+              writeKvLegacy: storage.writeKvLegacy
             }
           })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applySettingsView(data);
+        const saved = this.applyAutoSaveResult('guest', submitted, data);
         this.showToast(
-          this.storageForm.writeKvLegacy
+          storage.writeKvLegacy
             ? '设置已保存，立即生效'
             : '设置已保存：KV 双写已关闭，仅写 D1',
           'success'
         );
+        return saved;
       } catch (e) {
         this.showToast(e.message || '保存失败', 'error');
       } finally {
@@ -8279,13 +8318,13 @@ const __kvApp = Vue.createApp({
         const res = await fetch('/api/manage/settings?group=guest', { method: 'DELETE', credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '重置失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'guest');
 
         if (this.storageSource === 'kv') {
           const res2 = await fetch('/api/manage/settings?group=storage', { method: 'DELETE', credentials: 'include' });
           const data2 = await res2.json();
           if (!res2.ok) throw new Error(KVault.errorMessage(data2, '重置存储设置失败'));
-          this.applySettingsView(data2);
+          this.applySettingsView(data2, 'guest');
         }
 
         this.showToast('已恢复为环境变量配置', 'success');
@@ -8350,7 +8389,7 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'webdav');
         this.showToast(
           this.webdavForm.enabled ? 'WebDAV 服务端已开启，立即生效' : 'WebDAV 服务端已关闭',
           'success'
@@ -8374,7 +8413,7 @@ const __kvApp = Vue.createApp({
         const res = await fetch('/api/manage/settings?group=webdav', { method: 'DELETE', credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '重置失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'webdav');
         this.showToast('已恢复为环境变量配置', 'success');
       } catch (e) {
         this.showToast(e.message || '重置失败', 'error');
@@ -8502,7 +8541,7 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'mcp');
         this.showToast(
           this.mcpForm.enabled ? 'MCP 已开启，立即生效' : 'MCP 已关闭',
           'success'
@@ -8526,7 +8565,7 @@ const __kvApp = Vue.createApp({
         const res = await fetch('/api/manage/settings?group=mcp', { method: 'DELETE', credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '重置失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'mcp');
         this.showToast('已恢复为环境变量配置', 'success');
       } catch (e) {
         this.showToast(e.message || '重置失败', 'error');
@@ -8579,7 +8618,7 @@ const __kvApp = Vue.createApp({
       this.cfgSnapshots.thumb = JSON.stringify(this.thumbForm);
     },
 
-    async saveThumbSettings() {
+    async saveThumbSettings(submitted) {
       const edge = Number(this.thumbForm.maxEdge);
       const quality = Number(this.thumbForm.quality);
       if (!Number.isInteger(edge) || edge < 64 || edge > 2048) {
@@ -8606,8 +8645,9 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applyThumbView(data);
+        const saved = this.applyAutoSaveResult('thumb', submitted, data);
         this.showToast('缩略图设置已保存', 'success');
+        return saved;
       } catch (e) {
         this.showToast(e.message || '保存失败', 'error');
       } finally {
@@ -8632,7 +8672,7 @@ const __kvApp = Vue.createApp({
 
     /* ================= 站点品牌（自定义网站名 / 标题） ================= */
     openBrandingPanel() { this.goSection('system'); },    closeBrandingPanel() { /* no-op：内联后无关闭语义 */ },
-    async saveBrandingSettings() {
+    async saveBrandingSettings(submitted) {
       const name = String(this.brandingForm.siteName || '').trim();
       const title = String(this.brandingForm.siteTitle || '').trim();
       if (!name) { this.showToast('网站名字不能为空', 'error'); return; }
@@ -8654,9 +8694,10 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applySettingsView(data);
+        const saved = this.applyAutoSaveResult('branding', submitted, data);
         this.showToast('网站信息已保存，立即生效', 'success');
-        this.closeBrandingPanel();
+        if (!this.brandingDirty) this.closeBrandingPanel();
+        return saved;
       } catch (e) {
         this.showToast(e.message || '保存失败', 'error');
       } finally {
@@ -8679,7 +8720,7 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '恢复失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'branding');
         this.showToast('已恢复为默认网站信息', 'success');
         this.closeBrandingPanel();
       } catch (e) {
@@ -8690,7 +8731,7 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= Show 公开影像展设置 ================= */
-    async saveShowSettings() {
+    async saveShowSettings(submitted) {
       const pageSize = Number(this.showForm.pageSize);
       if (!Number.isInteger(pageSize) || pageSize < 6 || pageSize > 36) {
         this.showToast('每页加载作品数需为 6 ~ 36 之间的整数', 'error');
@@ -8731,8 +8772,9 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        this.applySettingsView(data);
+        const saved = this.applyAutoSaveResult('show', submitted, data);
         this.showToast('Show 设置已保存，立即生效', 'success');
+        return saved;
       } catch (e) {
         this.showToast(e.message || '保存失败', 'error');
       } finally {
@@ -8755,7 +8797,7 @@ const __kvApp = Vue.createApp({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '恢复失败'));
-        this.applySettingsView(data);
+        this.applySettingsView(data, 'show');
         this.showToast('已恢复为默认 Show 设置', 'success');
       } catch (e) {
         this.showToast(e.message || '恢复失败', 'error');
@@ -9803,7 +9845,8 @@ const __kvApp = Vue.createApp({
     window.addEventListener('storage', this.loadTransferRecords);
     window.addEventListener('pageshow', this.loadTransferRecords);
     this.activeSection = this.sectionFromPath();
-    try { history.replaceState(null, '', '/admin/' + this.activeSection); } catch (e) { /* noop */ }
+    if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
+    try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search); } catch (e) { /* noop */ }
     this.onSectionEnter(this.activeSection);
     /* pushState 不触发 hashchange，历史回退走 popstate */
     this._popHandler = () => {
@@ -9823,7 +9866,7 @@ const __kvApp = Vue.createApp({
     try {
       const a = await fetch('/api/auth/check', { credentials: 'include' }).then(r => r.json());
       if (a.authRequired && !a.authenticated) {
-        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname);
+        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
         return;
       }
     } catch (e) {

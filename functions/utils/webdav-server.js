@@ -1,3 +1,4 @@
+import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js';
 /**
  * WebDAV **服务端** 核心逻辑。
  *
@@ -37,8 +38,9 @@
 
 import { envValue } from './env-config.js';
 import { isDavFolderPath, isDavSegment, readWebdavMount } from './webdav-mount.js';
-import { isD1Enabled, rowToRecord, updateFileMetadataFields } from './metadata-d1.js';
+import { isD1Enabled, prepareFileRecord, rowToRecord, updateFileMetadataFields } from './metadata-d1.js';
 import { safeStringEqual } from './auth.js';
+import { invalidateFileList } from './file-list.js';
 import {
   getWebdavServerConfig,
   normalizeWebdavBackend,
@@ -46,6 +48,7 @@ import {
 import {
   getRecordWithKey,
   deriveIndexId,
+  invalidateFileLookup,
   removeFileRecord,
   registerFileRecord,
   putKvFileMetadata,
@@ -377,9 +380,10 @@ export async function statDavPath(env, davPath, scoped = false) {
   if (!normalized) return { type: 'folder' };
 
   // 1) 先当文件查
+  let legacy;
   if (!scoped) {
     const { record, kvKey } = await getRecordWithKey(env, normalized, { fresh: true });
-    if (record?.metadata && !record.metadata.folderMarker) return { type: 'file', record, kvKey };
+    if (record?.metadata && !record.metadata.folderMarker) legacy = { type: 'file', record, kvKey };
   }
 
   if (isD1Enabled(env)) {
@@ -397,6 +401,8 @@ export async function statDavPath(env, davPath, scoped = false) {
     };
     if (scoped) return { type: 'none' };
   }
+
+  if (legacy) return legacy;
 
   // 2) 再当目录查（兼容旧标记）
   const markers = await listMarkers(env);
@@ -523,6 +529,15 @@ async function putToBackend(buffer, fileName, mime, backend, env) {
 /**
  * 删除后端对象（尽最大努力；元数据删除不因它失败而回滚）。
  */
+async function discardDavContent(env, key, metadata) {
+  if (metadata.storageType === 'telegram') {
+    const ids = metadata.telegramChunks?.map(part => part.msgId) || [metadata.telegramMessageId];
+    await deleteTelegramMessagesBatch(env, ids.filter(Boolean));
+  } else {
+    await deleteFromBackend(key, metadata, env);
+  }
+}
+
 async function deleteFromBackend(kvKey, metadata, env) {
   const storage = String(metadata?.storageType || metadata?.storage || '').toLowerCase();
   try {
@@ -596,11 +611,6 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
     throw error;
   }
   const existed = existing.type === 'file';
-
-  // 覆盖时先把旧的后端对象清掉，避免存储侧留下孤儿对象
-  if (!scoped && !existing.id && existed && existing.kvKey && existing.kvKey !== normalized) {
-    await deleteFromBackend(existing.kvKey, existing.record?.metadata, env);
-  }
 
   const stored = await putToBackend(buffer, name, mime, backend, env);
 
@@ -767,9 +777,16 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
       err.code = 'PRECONDITION_FAILED';
       throw err;
     }
-    // 覆盖：先删目标
-    if (destStat.type === 'folder') await davDeleteCollection(env, dest, scoped);
-    else await davDeleteFileByPath(env, dest, scoped);
+    if (srcStat.type === 'folder' && destStat.type === 'folder' && env.DB?.batch) {
+      return overwriteDavDirectory(env, source, dest, scoped);
+    }
+    if (srcStat.type !== 'file' || destStat.type !== 'file' || !srcStat.id || !destStat.id || !env.DB?.batch) {
+      const error = new Error('当前无法安全覆盖此目标。');
+      error.code = 'PRECONDITION_FAILED';
+      throw error;
+    }
+    if (srcStat.id === destStat.id) return { overwritten: false };
+    return overwriteDavFileByMove(env, srcStat, destStat, scoped);
   }
 
   if (srcStat.type === 'folder') {
@@ -820,6 +837,132 @@ export async function davMovePath(env, sourcePath, destPath, overwrite = false, 
   return { overwritten: destStat.type !== 'none' };
 }
 
+async function overwriteDavDirectory(env, source, target, mount) {
+  if (source.startsWith(target + '/') || target.startsWith(source + '/')) {
+    const error = new Error('不能覆盖源目录的父目录或子目录。');
+    error.code = 'PRECONDITION_FAILED';
+    throw error;
+  }
+
+  const srcTree = "(src.folder_path = ?1 OR instr(src.folder_path, ?1 || '/') = 1)";
+  const dstTree = "(dst.folder_path = ?2 OR instr(dst.folder_path, ?2 || '/') = 1)";
+  const translated = '?2 || substr(src.folder_path, length(?1) + 1)';
+  const guard = `(?3 IS NULL OR EXISTS (
+    SELECT 1 FROM webdav_mount WHERE id = 1 AND root_path = ?3 AND invalidated = 0
+  )) AND EXISTS (
+    SELECT 1 FROM files WHERE id = 'folder:' || ?1 AND is_folder = 1 AND trashed_at IS NULL
+  ) AND NOT EXISTS (
+    SELECT 1 FROM files
+    WHERE is_folder = 0 AND trashed_at IS NULL
+      AND (folder_path IN (?1, ?2) OR instr(folder_path, ?1 || '/') = 1 OR instr(folder_path, ?2 || '/') = 1)
+    GROUP BY folder_path, file_name HAVING COUNT(*) > 1
+  )`;
+  const version = crypto.randomUUID();
+  const args = [source, target, mount || null];
+  const movedVersion = "json_extract(dst.storage_extra, '$.contentVersion') = ?4";
+  const statement = (sql, ...values) => {
+    const bound = [];
+    const query = sql.replace(/\?(\d+)/g, (_, index) => {
+      bound.push(values[Number(index) - 1]);
+      return '?';
+    });
+    return env.DB.prepare(query).bind(...bound);
+  };
+  const [sourceRows, targetRows, , , , moved, currentRows] = await env.DB.batch([
+    statement(`SELECT * FROM files AS src WHERE trashed_at IS NULL AND ${srcTree} AND ${guard}`, ...args),
+    statement(`SELECT * FROM files AS dst WHERE trashed_at IS NULL AND ${dstTree} AND ${guard}`, ...args),
+    statement(`UPDATE files AS dst
+      SET storage = src.storage, storage_key = src.storage_key,
+          storage_extra = json_set(COALESCE(src.storage_extra, '{}'), '$.contentVersion', ?4),
+          file_type = src.file_type, file_size = src.file_size, mime = src.mime,
+          content_sha = NULL, uploaded_at = ?5, updated_at = ?5
+      FROM files AS src
+      WHERE src.is_folder = 0 AND dst.is_folder = 0 AND src.trashed_at IS NULL AND dst.trashed_at IS NULL
+        AND ${srcTree} AND dst.folder_path = ${translated} AND dst.file_name = src.file_name AND ${guard}`, ...args, version, Date.now()
+    ),
+    statement(`DELETE FROM files AS dst WHERE trashed_at IS NULL AND ${dstTree} AND ${guard}
+      AND json_extract(dst.storage_extra, '$.contentVersion') IS NOT ?4`, ...args, version),
+    statement(`DELETE FROM files AS src WHERE is_folder = 0 AND trashed_at IS NULL AND ${srcTree} AND ${guard}
+      AND EXISTS (SELECT 1 FROM files AS dst WHERE dst.is_folder = 0 AND dst.trashed_at IS NULL
+        AND dst.folder_path = ${translated} AND dst.file_name = src.file_name AND ${movedVersion})`, ...args, version),
+    statement(`UPDATE files AS src SET folder_path = ${translated},
+      id = CASE WHEN is_folder = 1 THEN 'folder:' || (${translated}) ELSE id END,
+      kv_key = CASE WHEN is_folder = 1 THEN 'folder:' || (${translated}) ELSE kv_key END,
+      updated_at = ?4
+      WHERE trashed_at IS NULL AND ${srcTree} AND ${guard}`, ...args, Date.now()),
+    statement("SELECT * FROM files WHERE trashed_at IS NULL AND (folder_path = ?1 OR instr(folder_path, ?1 || '/') = 1)", target),
+  ]);
+  if (!moved?.meta?.changes) {
+    const error = new Error('源目录或挂载目录已变更。');
+    error.code = 'PRECONDITION_FAILED';
+    throw error;
+  }
+
+  const current = new Map(currentRows.results.map(row => [row.kv_key || row.id, row]));
+  const storageKeys = new Set(currentRows.results.map(row => row.storage + ':' + row.storage_key));
+  await Promise.allSettled([...sourceRows.results, ...targetRows.results].map(async row => {
+    const key = row.kv_key || row.id;
+    if (!current.has(key)) await env.img_url?.delete?.(key);
+    await invalidateFileLookup(env, key);
+  }));
+  await Promise.allSettled([...current].map(([key, row]) => putKvFileMetadata(env, key, rowToRecord(row).metadata)));
+  await Promise.allSettled(targetRows.results.filter(row => !row.is_folder && !storageKeys.has(row.storage + ':' + row.storage_key))
+    .map(row => deleteFromBackend(row.kv_key || row.id, rowToRecord(row).metadata, env)));
+  invalidateFileList();
+  return { overwritten: true };
+}
+
+async function overwriteDavFileByMove(env, source, target, mount) {
+  const version = crypto.randomUUID();
+  const sourceLocation = source.location;
+  const targetLocation = target.location;
+  const mountCondition = mount
+    ? 'AND EXISTS (SELECT 1 FROM webdav_mount WHERE id = 1 AND root_path = ? AND invalidated = 0)'
+    : '';
+  const [updated] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE files AS target
+          SET storage = source.storage, storage_key = source.storage_key,
+              storage_extra = json_set(COALESCE(source.storage_extra, '{}'), '$.contentVersion', ?),
+              file_type = source.file_type, file_size = source.file_size, mime = source.mime,
+              content_sha = NULL, uploaded_at = ?, updated_at = ?
+         FROM files AS source
+        WHERE target.id = ? AND target.trashed_at IS NULL
+          AND target.folder_path IS ? AND target.file_name = ? AND target.storage_key IS ?
+          AND source.id = ? AND source.trashed_at IS NULL
+          AND source.folder_path IS ? AND source.file_name = ? AND source.storage_key IS ?
+          ${mountCondition}`
+    ).bind(version, Date.now(), Date.now(),
+      target.id, targetLocation.folderPath, targetLocation.fileName, targetLocation.storageKey,
+      source.id, sourceLocation.folderPath, sourceLocation.fileName, sourceLocation.storageKey,
+      ...(mount ? [mount] : [])),
+    env.DB.prepare(
+      `DELETE FROM files WHERE id = ? AND EXISTS (
+         SELECT 1 FROM files WHERE id = ? AND json_extract(storage_extra, '$.contentVersion') = ?
+       )`
+    ).bind(source.id, target.id, version),
+  ]);
+  if (!updated?.meta?.changes) {
+    const error = new Error('源文件、目标文件或挂载目录已变更。');
+    error.code = 'PRECONDITION_FAILED';
+    throw error;
+  }
+
+  invalidateFileList();
+  const row = await env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(target.id).first();
+  await Promise.allSettled([
+    invalidateFileLookup(env, source.kvKey),
+    invalidateFileLookup(env, target.kvKey),
+    env.img_url?.delete?.(source.kvKey),
+    row && putKvFileMetadata(env, target.kvKey, rowToRecord(row).metadata),
+  ]);
+  if (targetLocation.storageKey !== sourceLocation.storageKey ||
+      target.record.metadata.storageType !== source.record.metadata.storageType) {
+    await deleteFromBackend(target.kvKey, target.record.metadata, env);
+  }
+  return { overwritten: true };
+}
+
 /**
  * 复制文件（跨路径）。目录复制由路由层展开为逐文件复制。
  *
@@ -842,38 +985,157 @@ export async function davCopyFile(env, sourcePath, destPath, overwrite = false, 
       err.code = 'PRECONDITION_FAILED';
       throw err;
     }
-    if (destStat.type === 'folder') await davDeleteCollection(env, dest, scoped);
-    else if (!scoped && !destStat.id) await davDeleteFileByPath(env, dest, scoped);
+    if (destStat.type === 'folder') {
+      const error = new Error('无法用文件覆盖目录。');
+      error.code = 'PRECONDITION_FAILED';
+      throw error;
+    }
   }
 
-  // 读出源文件内容（用于 COPY）
-  const buffer = await readBackendBytes(env, source, srcStat);
-  if (!buffer) throw new Error('读取源文件失败。');
+  const metadata = await prepareDavCopy(env, srcStat, dest, scoped);
+  await storeDavFile(env, dest, metadata, destStat, scoped);
+  return { created: destStat.type === 'none' };
+}
 
+async function prepareDavCopy(env, srcStat, dest, scoped) {
   const { folderPath, name } = splitDavPath(dest, scoped);
-  const mime = srcStat.record?.metadata?.mime || 'application/octet-stream';
-  const stored = await putToBackend(buffer, name, mime, srcStat.record?.metadata?.storageType || 'telegram', env);
-  const metadata = {
+  const sourceMetadata = srcStat.record.metadata;
+  const mime = sourceMetadata.mime || 'application/octet-stream';
+  let stored, fileSize;
+  if (sourceMetadata.telegramChunked && Array.isArray(sourceMetadata.telegramChunks)) {
+    const manifest = readTelegramManifest(sourceMetadata);
+    const telegramChunks = [];
+    try {
+      for (const chunk of manifest.chunks) {
+        const bytes = await readTelegramBytes(env, chunk.fileId);
+        if (!bytes || bytes.byteLength !== chunk.size) throw new Error('Telegram 分片长度不匹配。');
+        const part = await putToTelegram(bytes, name + '.part', 'application/octet-stream', env);
+        telegramChunks.push({ i: chunk.i, size: chunk.size, fileId: part.extra.telegramFileId,
+          msgId: part.extra.telegramMessageId });
+      }
+    } catch (error) {
+      await deleteTelegramMessagesBatch(env, telegramChunks.map(part => part.msgId).filter(Boolean)).catch(() => {});
+      throw error;
+    }
+    fileSize = manifest.totalSize;
+    stored = { backend: 'telegram', extra: {
+      telegramChunked: true, telegramChunks, telegramChunkSize: sourceMetadata.telegramChunkSize,
+      telegramFileId: telegramChunks[0].fileId, telegramMessageId: telegramChunks[0].msgId,
+    } };
+  } else {
+    const buffer = await readBackendBytes(env, srcStat);
+    if (!buffer || (sourceMetadata.fileSize != null && buffer.byteLength !== Number(sourceMetadata.fileSize))) {
+      throw new Error('读取源文件失败或长度不匹配。');
+    }
+    fileSize = buffer.byteLength;
+    stored = await putToBackend(buffer, name, mime, sourceMetadata.storageType || 'telegram', env);
+  }
+  return {
     TimeStamp: Date.now(),
     ListType: 'None',
     Label: 'None',
     liked: false,
     fileName: name,
-    fileSize: buffer.byteLength,
+    fileSize,
     storageType: stored.backend,
     mime,
     ...(folderPath ? { folderPath } : {}),
     ...stored.extra,
   };
-  await storeDavFile(env, dest, metadata, destStat, scoped);
-  return { created: destStat.type === 'none' };
+}
+
+export async function davCopyDirectory(env, source, destination, overwrite, mount) {
+  if (source === destination || destination.startsWith(source + '/')) {
+    const error = new Error('不能把目录复制到自身或其子目录。');
+    error.code = 'PRECONDITION_FAILED';
+    throw error;
+  }
+  const entries = [];
+  const statements = [];
+  let replacing;
+  let committing = false;
+  async function stage(path, target) {
+    const current = await statDavPath(env, target, mount);
+    const targetPath = splitDavPath(target, mount);
+    if ((current.type !== 'none' && !overwrite) || current.type === 'file') {
+      const error = new Error('目标目录已存在或同名文件发生冲突。');
+      error.code = 'PRECONDITION_FAILED';
+      throw error;
+    }
+    if (target === destination) replacing = current.type === 'folder';
+    if (current.type === 'none') {
+      const key = FOLDER_PREFIX + target;
+      const metadata = { folderMarker: true, folderPath: target, parentPath: targetPath.folderPath, TimeStamp: Date.now() };
+      statements.push(prepareFileRecord(env, key, key, metadata, {
+        atomic: true, expectedMount: mount, expectedParent: mount ? targetPath.folderPath : null, requireAbsent: true,
+      }));
+      entries.push({ key, metadata });
+    }
+    const { items } = await listDavChildren(env, path, mount);
+    for (const item of items) {
+      const childSource = joinDavPath(path, item.name);
+      const childTarget = joinDavPath(target, item.name);
+      if (item.isFolder) {
+        await stage(childSource, childTarget);
+        continue;
+      }
+      const existing = await statDavPath(env, childTarget, mount);
+      const original = await statDavPath(env, childSource, mount);
+      if (original.type !== 'file' || existing.type === 'folder' ||
+          (existing.type === 'file' && (!overwrite || !existing.id))) {
+        const error = new Error('源文件或目标已发生变化。');
+        error.code = 'PRECONDITION_FAILED';
+        throw error;
+      }
+      const metadata = await prepareDavCopy(env, original, childTarget, mount);
+      metadata.contentVersion = crypto.randomUUID();
+      const key = existing.kvKey || 'dav-' + crypto.randomUUID();
+      entries.push({ key, metadata, existing });
+      statements.push(prepareFileRecord(env, existing.id || key, key, metadata, {
+        atomic: true, expectedMount: mount, expectedParent: mount ? target : null,
+        expectedLocation: existing.location, requireAbsent: existing.type === 'none', preserveShare: Boolean(existing.id),
+      }));
+    }
+  }
+
+  try {
+    await stage(source, destination);
+    committing = true;
+    if (statements.length) await env.DB.batch(statements);
+  } catch (error) {
+    // Preserve staged content when D1 may have committed before the response was lost.
+    if (!committing) {
+      await Promise.allSettled(entries.filter(entry => !entry.metadata.folderMarker).map(entry =>
+        discardDavContent(env, entry.key, entry.metadata)));
+    }
+    throw error;
+  }
+  await Promise.allSettled(entries.map(async ({ key, metadata, existing }) => {
+    const record = await getRecordWithKey(env, key, { fresh: true });
+    await putKvFileMetadata(env, key, record.record?.metadata || metadata);
+    await invalidateFileLookup(env, key);
+    if (existing?.type === 'file') await deleteFromBackend(key, existing.record.metadata, env);
+  }));
+  invalidateFileList();
+  return replacing;
 }
 
 async function storeDavFile(env, path, metadata, existing, scoped) {
-  if (!scoped && !existing.id) {
-    await putKvFileMetadata(env, path, metadata);
-    await registerFileRecord(env, path, metadata);
-    return path;
+  metadata.contentVersion = crypto.randomUUID();
+  const existingMetadata = existing.record?.metadata || {};
+  for (const field of Object.keys(existingMetadata)) {
+    if (field.startsWith('share')) metadata[field] = existingMetadata[field];
+  }
+  if (!isD1Enabled(env)) {
+    const key = existing.kvKey || path;
+    try {
+      if (!(await putKvFileMetadata(env, key, metadata))) throw new Error('WebDAV KV write unavailable.');
+    } catch (error) {
+      await discardDavContent(env, key, metadata).catch(() => {});
+      throw error;
+    }
+    if (existing.type === 'file') await deleteFromBackend(key, existingMetadata, env);
+    return key;
   }
 
   // A record can keep its old key after a web UI move. Allocate a new key independently
@@ -888,26 +1150,32 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
       ? 'dav-' + crypto.randomUUID()
       : key;
   }
-  const id = replacing ? existing.id : deriveIndexId(kvKey);
+  const id = existing.id || deriveIndexId(kvKey);
   if (scoped) {
     const mount = await readWebdavMount(env).catch(() => null);
     if (mount?.status !== 'ready' || mount.rootPath !== scoped) {
-      await deleteFromBackend(kvKey, metadata, env);
+      await discardDavContent(env, kvKey, metadata).catch(() => {});
       const error = new Error('挂载根目录已变更，请检查 WebDAV 设置后重试。');
       error.code = 'MOUNT_UNAVAILABLE';
       throw error;
     }
   }
-  const options = { indexId: id, expectedLocation: scoped && replacing ? existing.location : undefined };
+  const options = {
+    indexId: id,
+    expectedLocation: replacing ? existing.location : undefined,
+    expectedMount: scoped || undefined,
+    preserveShare: Boolean(existing.id),
+  };
   const registered = await registerFileRecord(env, kvKey, metadata, options);
   if (!registered.ok) {
-    await deleteFromBackend(kvKey, metadata, env);
+    if (registered.error === 'file-changed') await discardDavContent(env, kvKey, metadata).catch(() => {});
     const error = new Error(registered.error === 'file-changed' ? '目标文件已发生变化，请重试。' : 'WebDAV file metadata write failed.');
     if (registered.error === 'file-changed') error.code = 'PRECONDITION_FAILED';
     throw error;
   }
-  await putKvFileMetadata(env, kvKey, metadata);
+  await putKvFileMetadata(env, kvKey, metadata).catch(error => console.warn('WebDAV KV mirror failed:', error));
   if (replacing) await deleteFromBackend(kvKey, existing.record.metadata, env);
+  invalidateFileList();
   return kvKey;
 }
 
@@ -915,7 +1183,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
  * 读取某文件在后端的字节（用于 COPY）。
  * 仅支持 r2 与 telegram（WebDAV 可写后端）。
  */
-async function readBackendBytes(env, davPath, stat) {
+async function readBackendBytes(env, stat) {
   const metadata = stat.record?.metadata || {};
   const storage = String(metadata.storageType || metadata.storage || '').toLowerCase();
 
@@ -933,17 +1201,20 @@ async function readBackendBytes(env, davPath, stat) {
 
   if (storage === 'telegram') {
     const fileId = metadata.telegramFileId || String(stat.kvKey).split('.')[0];
-    const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`);
-    const data = await res.json().catch(() => null);
-    const filePath = data?.result?.file_path;
-    if (!filePath) return null;
-    const origin = envValue(env, 'TG_API_BASE') || 'https://api.telegram.org';
-    const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`);
-    if (!binRes.ok) return null;
-    return await binRes.arrayBuffer();
+    return readTelegramBytes(env, fileId);
   }
 
   return null;
+}
+
+async function readTelegramBytes(env, fileId) {
+  const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`);
+  const data = await res.json().catch(() => null);
+  const filePath = data?.result?.file_path;
+  if (!res.ok || !filePath) return null;
+  const origin = envValue(env, 'TG_API_BASE') || 'https://api.telegram.org';
+  const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`);
+  return binRes.ok ? binRes.arrayBuffer() : null;
 }
 
 export { MB };

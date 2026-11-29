@@ -212,10 +212,9 @@ async function fetchRemoteRange(initialUrl, { start, end, totalSize, referer, va
       continue;
     }
 
-    if (validator && (response.status === 200 || response.status === 206)) {
-      const header = validator.startsWith('"') ? 'ETag' : 'Last-Modified';
-      const returned = normalizeRangeValidator(response.headers.get(header));
-      if (returned && returned !== validator) {
+    if (validator && response.status === 206) {
+      const returned = normalizeRangeValidator(response.headers.get('ETag'));
+      if (returned !== validator || currentUrl.href !== initialUrl.href) {
         void response.body?.cancel().catch(() => {});
         throw new RangeFetchError(409, '远程源文件版本已变更，请重试转存', 'SOURCE_CHANGED', false);
       }
@@ -485,10 +484,11 @@ export async function onRequestPost(context) {
     const partNumber = chunkIndex + 1;
 
     // 1) 幂等复用：已落库的分片直接返回，零源站流量、零重复上传
+    const sourceId = await rangeUploadSourceId(remoteUrl.href, validator);
+    if (!sourceId || sourceId !== taskData.remoteSourceId) {
+      return jsonResponse({ error: '远程源文件版本无法验证，请重新开始转存', code: 'SOURCE_CHANGED' }, 409);
+    }
     if (isTelegramChunked) {
-      if (taskData.remoteSourceId && await rangeUploadSourceId(remoteUrl.href, validator) !== taskData.remoteSourceId) {
-        return jsonResponse({ error: '远程源文件版本已变更，请重试转存', code: 'SOURCE_CHANGED' }, 409);
-      }
       const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
       if (!start.release) return jsonResponse(start.body, start.status);
       releaseTelegramPart = start.release;

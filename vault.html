@@ -149,6 +149,7 @@
                 <span role="status">{{ syncText }}</span>
                 <i aria-hidden="true" class="fas fa-rotate" :class="{'fa-spin': syncState==='syncing'}"></i>
               </button>
+              <button v-if="syncState==='deleted'" type="button" class="text-btn" @click="startNewVault">新建云端密码库</button>
             </p>
           </div>
         </div>
@@ -717,6 +718,13 @@
           <button class="gen-tab" :class="{active:ioTab==='import'}" @click="ioTab='import'">导入</button>
         </div>
 
+        <form v-if="recoveryCount" @submit.prevent="recoverPendingVault">
+          <label>恢复改密前的待同步编辑
+            <input class="input" type="password" v-model="recoveryPassword" autocomplete="off" placeholder="旧主密码">
+          </label>
+          <button type="submit" class="text-btn" :disabled="busy || !recoveryPassword">解锁并合并</button>
+        </form>
+
         <template v-if="ioTab==='export'">
           <div class="field">
             <label>导出格式</label>
@@ -922,6 +930,9 @@ setTimeout(function () {
 
         // 同步
         syncState: "idle",
+        cloudWritable: true,
+        recoveryPassword: "",
+        recoveryCount: 0,
 
         // 验证码
         totpMap: {},
@@ -1037,6 +1048,8 @@ setTimeout(function () {
         return n > 0 ? n : 0;
       },
       syncText: function () {
+        if (!this.cloudWritable) return "仅本地保存（云端保存需要 D1）";
+        if (this.syncState === "deleted") return "云端密码库已删除";
         if (this.syncState === "syncing") return "同步中…";
         if (this.syncState === "synced") return this.syncRevision > 0 ? ("已同步 v" + this.syncRevision) : "刚刚同步";
         if (this.syncState === "failed") return "同步失败（点此重试）";
@@ -1287,6 +1300,8 @@ setTimeout(function () {
 
         // 版本号优先于设备本地时钟，避免多端时钟偏差误选旧版本；
         // 若本地有尚未推送的离线修改（pendingPush），先保留本地信封，解锁后立刻自动与云端合并推送。
+        this.cloudWritable = !cloud || cloud.writable;
+        this.recoveryCount = SYNC.readRecovery().length;
         var chosenEnv = localState.envelope;
         var chosenRev = localState.revision;
         var pending = localState.pendingPush;
@@ -1303,7 +1318,7 @@ setTimeout(function () {
               pendingPush: false
             });
           }
-        } else if (cloud && !cloud.exists && localState.envelope) {
+        } else if (cloud && !cloud.exists && !cloud.deleted && localState.envelope) {
           // 云端为空但本地有数据：标记待推，解锁后补传到云端
           chosenRev = 0;
           pending = true;
@@ -1415,7 +1430,15 @@ setTimeout(function () {
             hasLocalChanges: shouldPush
           });
 
+          if (result.action === "deleted") {
+            this.syncState = "deleted";
+            return result;
+          }
           if (result.action === "reauth_required") {
+            if (!detached && this.doc && this.editRevision !== editRevision) {
+              SYNC.preserveRecovery(await READ.encryptVault(this.doc, key, kdf));
+            }
+            this.recoveryCount = SYNC.readRecovery().length;
             this.envelope = result.envelope || this.envelope;
             this.syncRevision = result.revision || this.syncRevision;
             this.syncState = "idle";
@@ -1524,6 +1547,21 @@ setTimeout(function () {
         var lv = READ.estimateStrength(pw);
         return lv >= 3 ? "ok" : (lv === 2 ? "warn" : "danger");
       },
+      startNewVault: async function () {
+        if (this.busy || this.syncState !== "deleted" || !this.doc) return;
+        this.busy = true;
+        try {
+          await this.saveChain;
+          SYNC.preserveRecovery(await READ.encryptVault(this.doc, this.key, this.kdf));
+          this.recoveryCount = SYNC.readRecovery().length;
+          this.lock({ save: false });
+          this.phase = "setup";
+        } catch (error) {
+          this.showToast("无法保留本地副本：" + error.message, "error");
+        } finally {
+          this.busy = false;
+        }
+      },
       setupVault: async function () {
         if (this.busy) return;
         this.lockError = "";
@@ -1550,15 +1588,22 @@ setTimeout(function () {
 
           var doc = emptyDoc();
           var sealed = await READ.sealVault(doc, this.masterPassword, READ.KDF_ITERATIONS);
+          if (existingCloud?.deleted) {
+            var created = await SYNC.push({ envelope: sealed.envelope, expectedRevision: existingCloud.revision, recreate: true });
+            if (created.status !== "ok") throw new Error("云端版本已更新，请重新打开页面。");
+            existingCloud = created;
+          } else {
+            existingCloud = null;
+          }
           this.key = sealed.key; this.kdf = sealed.kdf; this.envelope = sealed.envelope; this.doc = doc;
-          this.syncRevision = 0;
-          this.hasPendingLocalChanges = true;
-          SYNC.writeLocalState({ revision: 0, envelope: sealed.envelope, updatedAt: doc.updatedAt, pendingPush: true });
+          this.syncRevision = existingCloud?.revision || 0;
+          this.hasPendingLocalChanges = !existingCloud;
+          SYNC.writeLocalState({ revision: this.syncRevision, envelope: sealed.envelope, updatedAt: doc.updatedAt, pendingPush: this.hasPendingLocalChanges });
           this.resetUnlockGuard();
           this.phase = "unlocked";
           this.masterPassword = ""; this.masterPassword2 = "";
           this.afterUnlock();
-          await this.syncNow({ push: true });
+          if (this.hasPendingLocalChanges) await this.syncNow({ push: true });
           if (!this.hasPendingLocalChanges) {
             this.showToast("密码库已创建并同步至云端", "success");
           }
@@ -1595,6 +1640,27 @@ setTimeout(function () {
             : "解锁失败：主密码错误或数据已损坏。（剩余 " + this.unlockFailsLeft + " 次尝试）";
         } finally { this.busy = false; }
       },
+      recoverPendingVault: async function () {
+        if (this.busy || !this.doc) return;
+        this.busy = true;
+        try {
+          for (var copy of SYNC.readRecovery()) {
+            var opened;
+            try { opened = await READ.openVault(this.recoveryPassword, copy); } catch (_) { continue; }
+            this.doc = normalizeDoc(READ.mergeVaultDocs(this.doc, opened.doc));
+            this.hasPendingLocalChanges = true;
+            var result = await this.syncNow({ push: true });
+            if (result && ["pushed", "merged"].includes(result.action)) SYNC.removeRecovery(copy);
+            this.recoveryCount = SYNC.readRecovery().length;
+            this.showToast("已合并待同步编辑", "success");
+            return;
+          }
+          this.showToast("旧主密码无法解锁待同步副本", "error");
+        } finally {
+          this.recoveryPassword = "";
+          this.busy = false;
+        }
+      },
       afterUnlock: function () {
         this.resetAutoLock();
         this.tickTotp();
@@ -1616,6 +1682,7 @@ setTimeout(function () {
         this.closeGenerator();
         this.closeSecurity();
         this.closeIo();
+        this.recoveryPassword = "";
         this.closeSettings();
         this.toasts = [];
         if (this.lockTimer) { clearTimeout(this.lockTimer); this.lockTimer = null; }

@@ -680,3 +680,21 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
   };
 }
 
+
+export function readTelegramManifest(metadata) {
+  const parts = [...metadata.telegramChunks].sort((a, b) => Number(a?.i) - Number(b?.i));
+  let totalSize = 0;
+  const chunks = parts.map((part, i) => {
+    const size = Number(part?.size);
+    if (!part?.fileId || Number(part.i) !== i || !Number.isSafeInteger(size) || size <= 0) {
+      throw new Error('Corrupted Telegram chunk manifest');
+    }
+    const offset = totalSize;
+    totalSize += size;
+    return { i, fileId: String(part.fileId), size, offset, end: totalSize - 1 };
+  });
+  if (!totalSize || (metadata.fileSize && totalSize !== Number(metadata.fileSize))) {
+    throw new Error('Telegram chunk manifest length mismatch');
+  }
+  return { chunks, totalSize };
+}

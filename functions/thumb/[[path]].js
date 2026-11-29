@@ -68,6 +68,10 @@ async function handle(context, headOnly) {
   if (background.length && typeof context.waitUntil === 'function') {
     context.waitUntil(Promise.allSettled(background));
   }
+  if (lookup?.unavailable) {
+    if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
+    return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+  }
   if (lookup?.trashedAt) {
     if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
@@ -133,13 +137,13 @@ function buildThumbEtag(key, thumb, metadata) {
   return `"th-${(hash >>> 0).toString(16)}-${size}"`;
 }
 
-/** 取文件元数据；失败不抛出（读不到就当"没有保护"，因为此时缩略图本身也在被否决的边缘） */
+/** 文件状态不可用时暂停缩略图读取。 */
 async function readMetadata(env, key, background = null) {
   try {
-    return await getRecordWithKey(env, key, { background, fresh: true });
+    return await getRecordWithKey(env, key, { background, fresh: true, strictIndex: true });
   } catch (error) {
     console.warn('thumb: read metadata failed:', error?.message || error);
-    return null;
+    return { unavailable: true };
   }
 }
 

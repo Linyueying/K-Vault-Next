@@ -228,6 +228,7 @@ test('readRemoteChunks auto-resumes mid-stream drop via Range + If-Range without
       status: 206,
       headers: {
         'Content-Range': 'bytes 4-9/10',
+        ETag: '"etag-v1"',
         'Content-Length': '6',
         'Content-Type': 'application/octet-stream',
       },
@@ -494,6 +495,7 @@ test('URL probe advertises 2GB Telegram and 10GB R2 Range-chunked mode when Acce
     status: 200,
     headers: {
       'Content-Length': String(size25G),
+      ETag: '"huge-v1"',
       'Accept-Ranges': 'bytes',
       'Content-Type': 'application/octet-stream',
     },
@@ -723,12 +725,21 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
   const kv = makeKv();
   const uploadedParts = [];
   let completedParts = null;
+  const receipt = new Map();
+  let failReceipt = true;
+  let completedCount = 0;
+  const source = { url: 'https://origin.example/backup.bin', validator: '"backup-v1"' };
 
   const env = {
     BASIC_USER: 'test',
     BASIC_PASS: 'test',
     img_url: kv,
     R2_BUCKET: {
+      async put(key, value) {
+        if (failReceipt) throw new Error('Simulated durable receipt failure');
+        receipt.set(key, value);
+      },
+      async get(key) { return receipt.has(key) ? { json: () => JSON.parse(receipt.get(key)) } : null; },
       async createMultipartUpload(key) {
         return { uploadId: 'r2-mp-url-1', key };
       },
@@ -740,6 +751,7 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
             return { partNumber, etag: `r2-etag-${partNumber}` };
           },
           async complete(parts) {
+            completedCount++;
             completedParts = parts;
           },
           async abort() {},
@@ -767,6 +779,7 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
       totalChunks: 2,
       chunkSize,
       storageMode: 'r2',
+      rangeSource: source,
     }),
     env,
   })).json();
@@ -775,7 +788,7 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
   // 1. Origin ignores Range and returns 200 -> 422 RANGE_NOT_SUPPORTED
   t.mock.method(globalThis, 'fetch', async () => new Response('full-body', { status: 200 }));
   const ignoredRes = await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 0, url: 'https://origin.example/backup.bin' }),
+    request: postJson('url-chunk', { uploadId, chunkIndex: 0, ...source }),
     env,
   });
   assert.equal(ignoredRes.status, 422);
@@ -784,10 +797,10 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
   // 2. Origin returns mismatched Content-Range total -> 409 SOURCE_CHANGED
   t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(5 * MB), {
     status: 206,
-    headers: { 'Content-Range': `bytes 0-${5 * MB - 1}/${9 * MB}` },
+    headers: { ETag: source.validator, 'Content-Range': `bytes 0-${5 * MB - 1}/${9 * MB}` },
   }));
   const changedRes = await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 0, url: 'https://origin.example/backup.bin' }),
+    request: postJson('url-chunk', { uploadId, chunkIndex: 0, ...source }),
     env,
   });
   assert.equal(changedRes.status, 409);
@@ -800,22 +813,22 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
     const end = Number(e);
     return new Response(new Uint8Array(end - start + 1), {
       status: 206,
-      headers: { 'Content-Range': `bytes ${start}-${end}/${fileSize}` },
+      headers: { ETag: source.validator, 'Content-Range': `bytes ${start}-${end}/${fileSize}` },
     });
   });
 
   const p0 = await (await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 0, url: 'https://origin.example/backup.bin' }),
+    request: postJson('url-chunk', { uploadId, chunkIndex: 0, ...source }),
     env,
   })).json();
   const p1 = await (await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 1, url: 'https://origin.example/backup.bin' }),
+    request: postJson('url-chunk', { uploadId, chunkIndex: 1, ...source }),
     env,
   })).json();
   assert.equal(p0.success, true);
   assert.equal(p1.success, true);
 
-  const compRes = await completeChunks({
+  const complete = () => completeChunks({
     request: postJson('complete', {
       uploadId,
       parts: [
@@ -825,7 +838,15 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
     }),
     env,
   });
+  assert.equal((await complete()).status, 503);
+  assert.ok(await kv.get(`upload:${uploadId}`));
+  failReceipt = false;
+  const compRes = await complete();
   assert.equal(compRes.status, 200);
+  const completed = await compRes.json();
+  await kv.delete(`upload-done:${uploadId}`);
+  assert.deepEqual(await (await complete()).json(), completed);
+  assert.equal(completedCount, 1);
   assert.deepEqual(uploadedParts, [
     { partNumber: 1, len: 5 * MB },
     { partNumber: 2, len: 2 * MB },

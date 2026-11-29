@@ -73,7 +73,22 @@ test('D1 trash preserves the original row and prevents cached downloads until re
 
   assert.equal((await manage(env, { id, action: 'trash' }, { loggedIn: false })).status, 401);
   assert.equal((await manage(env, { id, action: 'trash' }, { source: 'https://other.test' })).status, 403);
+  _db.exec(`CREATE TRIGGER fail_trash BEFORE UPDATE OF trashed_at ON files
+    WHEN NEW.trashed_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'Injected D1 failure'); END`);
+  assert.equal((await manage(env, { id, action: 'trash' })).status, 500);
+  assert.equal(kv.records.get(id).metadata.trashedAt, undefined);
+  _db.exec('DROP TRIGGER fail_trash');
+
+  const put = kv.put;
+  kv.put = async (key, ...args) => {
+    if (key === id) throw new Error('Injected KV failure');
+    return put(key, ...args);
+  };
   const moved = await (await manage(env, { id, action: 'trash' })).json();
+  assert.equal(kv.records.get(id).metadata.trashedAt, undefined);
+  assert.equal((await fileRequest(download, env, id)).status, 404);
+  assert.equal(_db.prepare('SELECT pending FROM file_trash_mirror WHERE file_id = ?').get('trash-test.png').pending, 1);
+  kv.put = put;
   const { trashedAt } = moved.entry;
   assert.equal(moved.entry.folderPath, metadata.folderPath);
   assert.equal((await (await manage(env, { id, action: 'trash' })).json()).entry.trashedAt, trashedAt);

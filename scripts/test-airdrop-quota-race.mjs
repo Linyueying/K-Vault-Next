@@ -91,7 +91,7 @@ function makeDb(sessions = new Map()) {
             return { success: true, meta: { changes: 1 } };
           }
           if (/SET receiver_token/i.test(s)) {
-            const [receiverToken, , code] = stmt._args;
+            const [receiverToken, code] = stmt._args;
             const row = sessions.get(code);
             // 模拟 "WHERE ... AND receiver_token IS NULL"：已被抢占则不生效
             if (row && !row.receiver_token) {

@@ -41,6 +41,8 @@
  */
 import { onRequest } from '../functions/api/manage/editName/[id].js';
 
+import { makeMigratedEnv } from './test-utils.mjs';
+
 let pass = 0;
 let fail = 0;
 const check = (label, cond, detail = '') => {
@@ -66,83 +68,6 @@ function makeKv(initial = {}) {
     async delete(key) { store.delete(key); },
   };
 }
-
-// ---------------------------------------------------------------- D1 桩
-/**
- * files 表桩。只认本套件用到的三类语句：
- *   - SELECT * FROM files WHERE id = ?         （getFileRecord）
- *   - UPDATE files SET ... WHERE id = ?        （updateFileMetadataFields）
- *   - INSERT INTO files ... ON CONFLICT ...    （putFileRecord / UPSERT）
- *   - PRAGMA / ALTER / CREATE ...              （迁移噪声，无害回落）
- */
-function makeDb(rows = []) {
-  const table = new Map(rows.map(r => [r.id, { ...r }]));
-  let failUpsert = false;
-
-  const api = {
-    _table: table,
-    _failUpsert: (v) => { failUpsert = v; },
-    prepare(sql) {
-      const s = String(sql);
-      const stmt = {
-        _args: [],
-        bind(...args) { this._args = args; return this; },
-        async first() {
-          if (/FROM\s+files\s+WHERE\s+id\s*=\s*\?/i.test(s)) {
-            const row = table.get(String(this._args[0]));
-            return row ? { ...row } : null;
-          }
-          return null; // PRAGMA / sqlite_master 等 → 无结果
-        },
-        async all() {
-          if (/FROM\s+files/i.test(s)) return { results: [...table.values()] };
-          return { results: [] };
-        },
-        async run() {
-          // UPDATE files SET ... WHERE id = ?
-          if (/^UPDATE\s+files\s+SET/i.test(s.trim())) {
-            const id = String(this._args[this._args.length - 1]);
-            const row = table.get(id);
-            if (!row) return { success: true, meta: { changes: 0 } };
-            // 按 SET 子句顺序回填（file_name / folder_path 在前，updated_at 次之）
-            const sets = s.match(/SET\s+(.+?)\s+WHERE/is)?.[1] || '';
-            const cols = [...sets.matchAll(/(\w+)\s*=\s*\?/g)].map(m => m[1]);
-            cols.forEach((col, i) => {
-              if (col === 'updated_at') return;
-              row[col] = this._args[i];
-            });
-            return { success: true, meta: { changes: 1 } };
-          }
-          // INSERT INTO files ... ON CONFLICT (upsert)
-          if (/INSERT\s+INTO\s+files/i.test(s)) {
-            if (failUpsert) return { success: false, meta: { changes: 0 } };
-            // 列名取「INSERT INTO files ( ... ) VALUES」里第一组括号的内容。
-            // ⚠️ 不能写成 /\(([^)]+)\)\s*VALUES/ —— 那样会先撞上
-            //    ON CONFLICT(id) 的括号（它在 VALUES 之后但正则回溯时可能先匹配到
-            //    别的括号组）。这里锚定在 INSERT INTO files 之后取，最稳。
-            const colsPart = s.match(/INSERT\s+INTO\s+files\s*\(([\s\S]*?)\)\s*VALUES/i)?.[1] || '';
-            const cols = colsPart.split(',').map(c => c.trim().replace(/^["`]|["`]$/g, ''));
-            const row = {};
-            cols.forEach((c, i) => { row[c] = this._args[i]; });
-            const id = String(row.id ?? '');
-            if (!id) return { success: false, meta: { changes: 0 } };
-            const existed = table.has(id);
-            // ON CONFLICT(id) DO UPDATE = upsert：已存在则覆盖，不存在则插入
-            table.set(id, { ...(table.get(id) || {}), ...row });
-            return { success: true, meta: { changes: existed ? 1 : 1 } };
-          }
-          return { success: true, meta: { changes: 0 } }; // 迁移噪声
-        },
-      };
-      return stmt;
-    },
-  };
-  return api;
-}
-
-const json = (body) => new Response(JSON.stringify(body), {
-  status: 200, headers: { 'Content-Type': 'application/json' },
-});
 
 /** 构造一次 editName 请求上下文。 */
 async function rename(env, fileId, newName) {
@@ -178,15 +103,15 @@ const TG_META = {
 console.log('\n[1] 老文件（D1 无行）→ 补插后改名成功');
 {
   // 关键前提：KV 查得到（所以列表里看得见），D1 表里空
-  const env = { DB: makeDb([]), img_url: makeKv({ [TG_KEY]: TG_META }) };
+  const env = { ...makeMigratedEnv(), img_url: makeKv({ [TG_KEY]: TG_META }) };
   const { status, body } = await rename(env, TG_KEY, '新名字.md');
 
   check('返回 200（不再报 Image metadata not found）', status === 200, `status=${status}`);
   check('success = true', body.success === true, JSON.stringify(body));
   check('新文件名已返回', body.fileName === '新名字.md', JSON.stringify(body.fileName));
 
-  const row = env.DB._table.get(TG_D1_ID);
-  check('D1 里补出了这一行', !!row, `表中只有: ${[...env.DB._table.keys()].join(', ') || '(空)'}`);
+  const row = env._db.prepare("SELECT * FROM files WHERE id = ?").get(TG_D1_ID);
+  check('D1 里补出了这一行', !!row, 'SQLite 没有对应文件行');
   check('补出的行带着新名字', row?.file_name === '新名字.md', JSON.stringify(row?.file_name));
   check('补出的行未丢原始大小', Number(row?.file_size) === 8192, JSON.stringify(row?.file_size));
 }
@@ -194,22 +119,26 @@ console.log('\n[1] 老文件（D1 无行）→ 补插后改名成功');
 console.log('\n[2] 正常文件（D1 已有行）→ 走 UPDATE，不产生重复');
 {
   const env = {
-    DB: makeDb([{ id: TG_D1_ID, kv_key: TG_KEY, file_name: '旧名.md', file_size: 8192, storage: 'telegram' }]),
+    ...makeMigratedEnv(),
     img_url: makeKv({ [TG_KEY]: TG_META }),
   };
-  const before = env.DB._table.size;
+  env._db.prepare(`INSERT INTO files (id, kv_key, file_name, file_size, storage, uploaded_at, created_at, updated_at)
+    VALUES (?, ?, ?, 8192, 'telegram', 1, 1, 1)`).run(TG_D1_ID, TG_KEY, '旧名.md');
+  const count = env._db.prepare('SELECT count(*) AS total FROM files');
+  const before = count.get().total;
   const { status, body } = await rename(env, TG_KEY, '改后.md');
 
   check('返回 200', status === 200, `status=${status}`);
   check('success = true', body.success === true, JSON.stringify(body));
-  check('行数不变（未插重复行）', env.DB._table.size === before, `${before} → ${env.DB._table.size}`);
-  check('文件名已更新', env.DB._table.get(TG_D1_ID)?.file_name === '改后.md');
+  check('行数不变（未插重复行）', count.get().total === before, `${before} → ${count.get().total}`);
+  check('文件名已更新', env._db.prepare("SELECT * FROM files WHERE id = ?").get(TG_D1_ID)?.file_name === '改后.md');
 }
 
 console.log('\n[3] 补插失败 → 回落 KV，仍返回成功（不阻断改名）');
 {
-  const env = { DB: makeDb([]), img_url: makeKv({ [TG_KEY]: TG_META }) };
-  env.DB._failUpsert(true);
+  const env = { ...makeMigratedEnv(), img_url: makeKv({ [TG_KEY]: TG_META }) };
+  env._db.exec(`CREATE TRIGGER fail_backfill BEFORE INSERT ON files
+    BEGIN SELECT RAISE(ABORT, 'Simulated insert failure'); END`);
   const { status, body } = await rename(env, TG_KEY, '兜底名.md');
 
   check('返回 200（D1 抖动不该阻断改名）', status === 200, `status=${status}`);
@@ -220,7 +149,7 @@ console.log('\n[3] 补插失败 → 回落 KV，仍返回成功（不阻断改�
 
 console.log('\n[4] 文件真的不存在（KV 也查不到）→ 仍然 404');
 {
-  const env = { DB: makeDb([]), img_url: makeKv({}) };
+  const env = { ...makeMigratedEnv(), img_url: makeKv({}) };
   const { status, body } = await rename(env, 'nonexistent-id.md', '随便.md');
 
   check('返回 404（不能把"查不到"也当成功）', status === 404, `status=${status}`);

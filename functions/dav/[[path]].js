@@ -39,6 +39,7 @@
 import {
   authenticateWebdav,
   buildMultiStatus,
+  davCopyDirectory,
   davCopyFile,
   davDeleteCollection,
   davDeleteFileByPath,
@@ -451,8 +452,9 @@ async function handleCopy(env, request, davPath, destination, scoped) {
     let overwritten = false;
 
     if (stat.type === 'folder') {
-      // 目录复制：递归展开为「建目录 + 逐文件复制」
-      overwritten = await copyTree(env, davPath, dest, overwrite, scoped);
+      overwritten = env.DB?.batch
+        ? await davCopyDirectory(env, davPath, dest, overwrite, scoped)
+        : await copyTree(env, davPath, dest, overwrite, scoped);
     } else {
       const result = await davCopyFile(env, davPath, dest, overwrite, scoped);
       overwritten = !result.created;

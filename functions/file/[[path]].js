@@ -1,3 +1,4 @@
+import { readTelegramManifest } from '../utils/telegram.js';
 import { createS3Client } from '../utils/s3client.js';
 import { parseByteLength, upstreamByteLength, withDownloadLength } from '../utils/download-length.js';
 import { buildByteCacheKey, BYTE_CACHE_TTL_SECONDS, BYTE_CACHE_MAX_BYTES } from '../utils/byte-cache.js';
@@ -137,6 +138,7 @@ export async function entityTagFor(metadata, kvKey) {
   const seed = [
     String(kvKey || ''),
     String(metadata?.fileSize || ''),
+    ...(metadata?.contentVersion ? [metadata.contentVersion] : []),
     String(metadata?.updatedAt || metadata?.uploadTime || metadata?.uploadedAt || ''),
     String(
       metadata?.telegramFileId ||
@@ -344,7 +346,7 @@ async function tryByteCacheMatch(context) {
   if (method !== 'GET' && method !== 'HEAD') return null;
   if (context.__kvBundleAccess || context.__kvSignedLink) return null;
 
-  const baseKey = buildByteCacheKey(request.url, requestFileId(context));
+  const baseKey = buildByteCacheKey(request.url, requestFileId(context), context.__kvFileMetadata?.contentVersion);
   const rangeHeader = method === 'GET' ? request.headers.get('Range') : null;
 
   try {
@@ -453,7 +455,7 @@ async function storeByteCache(context, response) {
   const declared = Number(response.headers.get('Content-Length'));
   if (Number.isFinite(declared) && declared > BYTE_CACHE_MAX_BYTES) return response;
 
-  const cacheKey = buildByteCacheKey(request.url, requestFileId(context));
+  const cacheKey = buildByteCacheKey(request.url, requestFileId(context), context.__kvFileMetadata?.contentVersion);
   const cacheUrl = cacheKey.url;
 
   // 单飞去重：同 isolate 上已有同键在缓冲写缓存，后续并发请求直接透传不再重复占内存
@@ -791,6 +793,8 @@ if (!fileId) {
       fileId = decodeURIComponent(fileId);
     } catch (e) {}
 
+    if (/^(?:r2:)?__kvault_internal\//.test(fileId)) return errorResponse('File not found', 404);
+
     // background 收集器提前初始化：保证签名直链与普通路径都能通过 waitUntil 落地记录缓存回填。
     const background = ensureBackground(context);
 
@@ -1006,7 +1010,7 @@ function headOnlyResponse(fileName, mimeType, contentLength) {
 async function getRecordWithKey(env, fileId, options = {}) {
   // 统一走 utils/file-record.js：带前缀 ID 行为不变，裸 ID 走索引加速；
   // 透传 options.background，确保 L2 记录缓存回填挂入 context.waitUntil 不被提前回收。
-  return findRecordWithKey(env, fileId, { ...options, fresh: true });
+  return findRecordWithKey(env, fileId, { ...options, fresh: true, strictIndex: true });
 }
 
 function getSharePassword(request) {
@@ -1591,32 +1595,13 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   const fileName = metadata.fileName || fileId;
   const mimeType = getMimeType(fileName);
 
-  const rawChunks = [...metadata.telegramChunks].sort(
-    (a, b) => Number(a?.i ?? 0) - Number(b?.i ?? 0)
-  );
-  const chunks = [];
-  let totalSize = 0;
-
-  for (let idx = 0; idx < rawChunks.length; idx += 1) {
-    const c = rawChunks[idx];
-    const size = Number(c?.size);
-    const chunkFileId = c?.fileId ? String(c.fileId) : '';
-    if (!chunkFileId || !Number.isInteger(size) || size <= 0) {
-      return errorResponse('Corrupted Telegram chunk manifest', 500);
-    }
-    chunks.push({
-      i: idx,
-      fileId: chunkFileId,
-      size,
-      offset: totalSize,
-      end: totalSize + size - 1,
-    });
-    totalSize += size;
+  let manifest;
+  try {
+    manifest = readTelegramManifest(metadata);
+  } catch (error) {
+    return errorResponse(error.message, 500);
   }
-
-  if (totalSize <= 0) {
-    return errorResponse('Empty Telegram chunk manifest', 500);
-  }
+  const { chunks, totalSize } = manifest;
 
   const nominalChunkSize =
     Number.isInteger(Number(metadata.telegramChunkSize)) && Number(metadata.telegramChunkSize) > 0

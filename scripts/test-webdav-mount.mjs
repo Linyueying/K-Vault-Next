@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { onRequest as dav } from '../functions/dav/[[path]].js';
 import { onRequestGet, onRequestPut } from '../functions/api/manage/webdav-root.js';
 import { onRequestDelete as deleteFolder } from '../functions/api/manage/folders.js';
-import { upsertFolderMarker, moveFolderTree } from '../functions/utils/metadata-d1.js';
+import { upsertFolderMarker, moveFolderTree, putFileRecord } from '../functions/utils/metadata-d1.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
 const origin = 'https://vault.example';
@@ -100,6 +100,91 @@ await expectStatus(call('GET', source), 404);
 assert.equal(await (await expectStatus(call('GET', '/dav/phone/renamed.txt'), 200)).text(), 'backup content');
 await expectStatus(call('DELETE', '/dav/copied.txt'), 204);
 assert.equal(env._db.prepare("SELECT COUNT(*) AS n FROM files WHERE file_name = 'copied.txt'").get().n, 0);
+
+const live = '/dav/phone/renamed.txt';
+const passwordHash = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('salt:share-test'))).toString('hex');
+const shareHeaders = { headers: { 'X-File-Password': 'share-test' } };
+env._db.exec(`UPDATE files SET share_slug = 'backup-share', share_max_downloads = 9,
+  share_download_count = 2, share_password_salt = 'salt', share_password_hash = '${passwordHash}',
+  share_expires_at = 2000000000000 WHERE file_name = 'renamed.txt'`);
+env._db.exec(`CREATE TRIGGER fail_dav_replace BEFORE UPDATE OF storage_key ON files
+  WHEN OLD.file_name = 'renamed.txt'
+  BEGIN SELECT RAISE(ABORT, 'Injected DAV commit failure'); END`);
+await expectStatus(call('PUT', live, { body: 'replacement' }), 500);
+assert.equal(await (await expectStatus(call('GET', live, shareHeaders), 200)).text(), 'backup content');
+env._db.exec("DROP TRIGGER fail_dav_replace; UPDATE files SET share_download_count = 2 WHERE file_name = 'renamed.txt'");
+await expectStatus(call('PUT', '/dav/move-source.txt', { body: 'replacement' }), 201);
+await expectStatus(call('MOVE', '/dav/move-source.txt', { headers: { Destination: live } }), 204);
+await expectStatus(call('GET', '/dav/move-source.txt'), 404);
+const preserved = env._db.prepare("SELECT * FROM files WHERE file_name = 'renamed.txt'").get();
+assert.equal(preserved.share_slug, 'backup-share');
+assert.equal(preserved.share_password_hash, passwordHash);
+assert.equal(preserved.share_max_downloads, 9);
+assert.equal(preserved.share_download_count, 2);
+assert.equal(preserved.share_expires_at, 2000000000000);
+assert.equal(await (await expectStatus(call('GET', live, shareHeaders), 200)).text(), 'replacement');
+
+await mkdir(root + '/telegram');
+env.TG_BOT_TOKEN = 'test-token';
+env.TG_CHAT_ID = '1';
+const fragments = new Map([['first', 'first fragment'], ['last', ' and last fragment']]);
+await putFileRecord(env, 'virtual.bin', 'virtual.bin', {
+  storageType: 'telegram', telegramFileId: 'first', telegramChunked: true,
+  telegramChunks: [...fragments].map(([fileId, bytes], i) => ({ fileId, i, size: bytes.length })),
+  fileSize: [...fragments.values()].join('').length,
+  fileName: 'virtual.bin', folderPath: root + '/telegram', TimeStamp: Date.now(),
+});
+const previousFetch = globalThis.fetch;
+let failLastPart = false;
+let tempId = 0;
+try {
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/getFile')) {
+      return Response.json({ ok: true, result: { file_path: url.searchParams.get('file_id') } });
+    }
+    if (url.pathname.endsWith('/sendDocument')) {
+      const resultId = 'part-' + ++tempId;
+      fragments.set(resultId, await options.body.get('document').text());
+      return Response.json({ ok: true, result: { document: { file_id: resultId }, message_id: tempId } });
+    }
+    const id = url.pathname.split('/').at(-1);
+    if (id === 'last' && failLastPart) return new Response(null, { status: 502 });
+    return new Response(fragments.get(id));
+  };
+  await expectStatus(call('PUT', '/dav/old.bin', { body: 'precious' }), 201);
+  failLastPart = true;
+  await expectStatus(call('COPY', '/dav/telegram/virtual.bin', { headers: { Destination: '/dav/old.bin' } }), 500);
+  assert.equal(await (await expectStatus(call('GET', '/dav/old.bin'), 200)).text(), 'precious');
+  failLastPart = false;
+  await expectStatus(call('COPY', '/dav/telegram', { headers: { Destination: '/dav/telegram-copy' } }), 201);
+  const copy = env._db.prepare("SELECT storage_extra FROM files WHERE folder_path = ? AND is_folder = 0").get(root + '/telegram-copy');
+  const bytes = JSON.parse(copy.storage_extra).telegramChunks.map(part => fragments.get(part.fileId)).join('');
+  const hash = value => crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  assert.deepEqual(await hash(bytes), await hash(fragments.get('first') + fragments.get('last')));
+} finally {
+  globalThis.fetch = previousFetch;
+}
+
+await expectStatus(call('MKCOL', '/dav/from-folder'), 201);
+await expectStatus(call('MKCOL', '/dav/to-folder'), 201);
+await expectStatus(call('MKCOL', '/dav/from-folder/nested'), 201);
+await expectStatus(call('PUT', '/dav/from-folder/nested/file.txt', { body: 'nested' }), 201);
+await expectStatus(call('PUT', '/dav/from-folder/common.txt', { body: 'new bytes' }), 201);
+await expectStatus(call('PUT', '/dav/to-folder/common.txt', { body: 'old bytes' }), 201);
+env._db.prepare("UPDATE files SET share_slug = 'dir-share' WHERE folder_path = ? AND file_name = 'common.txt'").run(root + '/to-folder');
+env._db.exec(`CREATE TRIGGER fail_directory_copy BEFORE INSERT ON files
+  WHEN NEW.file_name = 'common.txt' AND NEW.folder_path LIKE '%/to-folder'
+  BEGIN SELECT RAISE(ABORT, 'Injected DAV batch failure'); END`);
+await expectStatus(call('COPY', '/dav/from-folder', { headers: { Destination: '/dav/to-folder' } }), 500);
+env._db.exec('DROP TRIGGER fail_directory_copy');
+assert.equal(await (await expectStatus(call('GET', '/dav/to-folder/common.txt'), 200)).text(), 'old bytes');
+await expectStatus(call('GET', '/dav/to-folder/nested/file.txt'), 404);
+await expectStatus(call('MOVE', '/dav/from-folder', { headers: { Destination: '/dav/to-folder' } }), 204);
+assert.equal(await (await expectStatus(call('GET', '/dav/to-folder/common.txt'), 200)).text(), 'new bytes');
+assert.equal(await (await expectStatus(call('GET', '/dav/to-folder/nested/file.txt'), 200)).text(), 'nested');
+assert.equal(env._db.prepare("SELECT file_name FROM files WHERE share_slug = 'dir-share'").get().file_name, 'common.txt');
+await expectStatus(call('GET', '/dav/from-folder/common.txt'), 404);
 
 await removeFolder(root, true);
 assert.equal(env._db.prepare("SELECT folder_path FROM files WHERE file_name = 'renamed.txt'").get().folder_path, null);

@@ -1,3 +1,4 @@
+import { readR2Completion } from '../../utils/chunk-state.js';
 /**
  * Initialize chunked upload task.
  * POST /api/chunked-upload/init
@@ -333,7 +334,7 @@ export async function onRequestPost(context) {
         ? 'telegram'
         : 'kv';
     let remoteSourceId = null;
-    if (isTelegramChunked && body?.rangeSource !== undefined) {
+    if ((isTelegramChunked || chunkBackend === 'r2') && body?.rangeSource !== undefined) {
       remoteSourceId = await rangeUploadSourceId(body.rangeSource?.url, body.rangeSource?.validator);
       if (!remoteSourceId) {
         return jsonResponse({ error: 'URL 转存来源无效', code: 'INVALID_RANGE_SOURCE' }, 400);
@@ -725,7 +726,7 @@ function jsonResponse(body, status = 200) {
  *
  * fileId 会拼进 KV key（`resume-map:<ownerId>:<fileId>`），
  * 因此必须限制字符集，避免构造出越界的 key（例如带上 ':' 去命中别人的映射）。
- * 前端 computeFileId 产出的是 32 位 hex + `-` + size，稳定落在这个范围内。
+ * 兼容客户端文件标识和内容指纹。
  */
 function normalizeFileId(value) {
   if (typeof value !== 'string') return null;
@@ -777,7 +778,8 @@ async function tryResumeTask(env, ownerId, req) {
     const telegramOutcome = req.storageMode === 'telegram'
       ? await readTelegramUploadOutcome(env, candidateId)
       : null;
-    const completed = snapshot || (telegramOutcome?.phase === 'done' ? telegramOutcome : null);
+    const r2Outcome = req.storageMode === 'r2' ? await readR2Completion(env, candidateId) : null;
+    const completed = r2Outcome || snapshot || (telegramOutcome?.phase === 'done' ? telegramOutcome : null);
     if (completed?.ownerId === ownerId && completed.fileId === req.fileId &&
         completed.storageMode === req.storageMode && completed.folderPath === (req.folderPath || '') &&
         completed.body?.fileName === req.fileName && Number(completed.body.fileSize) === req.fileSize &&

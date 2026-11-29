@@ -582,3 +582,12 @@ export async function deleteResumeMap(env, ownerId, fileId, expectedUploadId) {
     console.error("deleteResumeMap error:", error);
   }
 }
+
+export function r2CompletionKey(uploadId) {
+  return `__kvault_internal/upload-completions/${uploadId}.json`;
+}
+
+export async function readR2Completion(env, uploadId) {
+  const object = await env.R2_BUCKET?.get?.(r2CompletionKey(uploadId));
+  return object ? object.json() : null;
+}

@@ -1647,19 +1647,19 @@
       },
       async computeFileId(file) {
         if (!file) return "";
-        const SAMPLE = 1024 * 1024;
+        const blockSize = 8 * 1024 * 1024;
         try {
-          const head = await file.slice(0, Math.min(SAMPLE, file.size)).arrayBuffer();
-          const tailStart = Math.max(0, file.size - SAMPLE);
-          const tail = await file.slice(tailStart, file.size).arrayBuffer();
-          const merged = new Uint8Array(head.byteLength + tail.byteLength);
-          merged.set(new Uint8Array(head), 0);
-          merged.set(new Uint8Array(tail), head.byteLength);
-          const digest = await crypto.subtle.digest("SHA-256", merged);
-          const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
-          return `${hex.slice(0, 32)}-${file.size}`;
+          const hashes = new Uint8Array(Math.ceil(file.size / blockSize) * 32);
+          for (let offset = 0; offset < file.size; offset += blockSize) {
+            const block = await file.slice(offset, offset + blockSize).arrayBuffer();
+            const hash = await crypto.subtle.digest("SHA-256", block);
+            hashes.set(new Uint8Array(hash), (offset / blockSize) * 32);
+          }
+          const digest = await crypto.subtle.digest("SHA-256", hashes);
+          const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+          return `sha256-blocks-${hex}-${file.size}`;
         } catch (_) {
-          return `m-${file.name}-${file.size}-${file.lastModified || 0}`;
+          return `fresh-${crypto.randomUUID()}`;
         }
       },
       resumeKey(fileId) { return `chunkResume:${fileId}`; },
@@ -2797,10 +2797,8 @@
             shareOptions: task.shareOptions,
             fileId,
             uploadId: task.uploadId || undefined,
-            ...(probe.storage === "telegram" ? {
-              rangeSource: { url: probe.finalUrl || task.url, validator: probe.validator || "" },
-              recoverCompleted: Boolean(task.uploadId),
-            } : {}),
+            rangeSource: { url: probe.finalUrl || task.url, validator: probe.validator || "" },
+            recoverCompleted: Boolean(task.uploadId),
           }),
         });
         const initData = await initRes.json().catch(() => null);
@@ -2934,7 +2932,7 @@
                   continue;
                 }
 
-                if (task.storage === "telegram" && data?.code === "SOURCE_CHANGED") {
+                if (data?.code === "SOURCE_CHANGED") {
                   task.uploadId = "";
                   task.probeMeta = null;
                   void this.abortUrlChunkSession(uploadId);
@@ -3509,9 +3507,10 @@
 
         this.transferRetryChecking = true;
         try {
-          const fileId = record.fileId ? await this.computeFileId(file) : null;
+          const fileId = await this.computeFileId(file);
+          const trustedResume = record.fileId?.startsWith("sha256-blocks-") && fileId.startsWith("sha256-blocks-");
           if (file.name !== record.name || file.size !== record.size ||
-              file.lastModified !== record.lastModified || (record.fileId && fileId !== record.fileId)) {
+              file.lastModified !== record.lastModified || (trustedResume && fileId !== record.fileId)) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
             return;
           }
@@ -3526,7 +3525,7 @@
             transferId: record.id,
             folderPath: record.folderPath,
             fileId,
-            uploadId: record.uploadId,
+            uploadId: trustedResume ? record.uploadId : null,
             chunkSize: record.chunkSize,
           });
           this.uploadingFiles.push(item);
@@ -4408,7 +4407,7 @@
                   folderPath: item.folderPath ?? this.folderPath,
                   shareOptions: this.buildShareOptions(),
                   fileId: item.fileId, resume: sessionAttempt === 1, uploadId: item.uploadId || undefined,
-                  recoverCompleted: Boolean(item.uploadId && (mode === "telegram" || this.transferRetryId)),
+                  recoverCompleted: Boolean(item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
                 }),
               });
               initData = await initRes.json().catch(() => null);

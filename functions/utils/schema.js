@@ -593,6 +593,23 @@ const M0023_WEBDAV_MOUNT = [
   END`,
 ];
 
+const M0024_TRASH_MIRROR = [
+  `CREATE TABLE IF NOT EXISTS file_trash_mirror (
+    file_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL DEFAULT 1,
+    pending INTEGER NOT NULL DEFAULT 1,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS file_trash_mirror_on_change
+   AFTER UPDATE OF trashed_at ON files
+   WHEN OLD.trashed_at IS NOT NEW.trashed_at
+   BEGIN
+     INSERT INTO file_trash_mirror (file_id) VALUES (NEW.id)
+     ON CONFLICT(file_id) DO UPDATE SET version = version + 1, pending = 1;
+   END`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -660,6 +677,7 @@ export const MIGRATIONS = [
   { id: '0021_vault_records', statements: M0021_VAULT_RECORDS },
   { id: '0022_telegram_upload_guards', statements: M0022_TELEGRAM_UPLOAD_GUARDS },
   { id: '0023_webdav_mount', statements: M0023_WEBDAV_MOUNT },
+  { id: '0024_trash_mirror', statements: M0024_TRASH_MIRROR },
 ];
 
 // ============================================================================

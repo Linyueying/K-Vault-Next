@@ -162,6 +162,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
   let headCalls = 0;
 
   const r2 = {
+    async put() {},
     async list() { return { objects: [], truncated: false }; },
     async createMultipartUpload(key) {
       const uploadId = `r2-mp-${Date.now()}`;
@@ -554,6 +555,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
     BASIC_USER: 'admin',
     BASIC_PASS: 'secret',
     R2_BUCKET: {
+      async put() {},
       resumeMultipartUpload(key) {
         return {
           async complete() {
@@ -650,6 +652,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
       BASIC_USER: 'admin',
       BASIC_PASS: 'secret',
       R2_BUCKET: {
+        async put() {},
         resumeMultipartUpload() {
           return {
             async complete() { throw new Error('already completed by concurrent retry'); },
@@ -691,6 +694,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
     BASIC_USER: 'admin',
     BASIC_PASS: 'secret',
     R2_BUCKET: {
+      async put() {},
       resumeMultipartUpload(key) {
         return {
           async complete() {

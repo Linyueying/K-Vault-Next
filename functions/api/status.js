@@ -1,3 +1,4 @@
+import { sweepTelegramUploads } from '../utils/telegram-upload-state.js';
 import { envValue } from '../utils/env-config.js';
 import { createS3Client } from '../utils/s3client.js';
 import { checkDiscordConnection } from '../utils/discord.js';
@@ -142,6 +143,10 @@ export async function onRequestGet(context) {
       status.uploadLimits[key] = publicLimit(value);
     }
     return jsonResponse(status);
+  }
+
+  if (authConfigured && typeof context.waitUntil === 'function') {
+    context.waitUntil(sweepTelegramUploads(env).catch(error => console.warn('Telegram upload cleanup deferred:', error?.message || error)));
   }
 
   status.capabilities = [

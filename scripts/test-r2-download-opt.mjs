@@ -173,7 +173,7 @@ test('Single-RTT R2 Range (bounded, open-ended, suffix), 416, and ranged HEAD', 
   assert.equal(resHead.headers.get('Content-Length'), String(payload.length));
 });
 
-test('RFC 9110 If-Range, If-Modified-Since, CORS headers, and record-cache background waitUntil forwarding', async () => {
+test('RFC 9110 If-Range, If-Modified-Since, and CORS headers', async () => {
   clearRecordCacheMemory();
   const payload = 'hello-conditional-world';
   const r2 = makeR2(payload);
@@ -197,7 +197,7 @@ test('RFC 9110 If-Range, If-Modified-Since, CORS headers, and record-cache backg
   assert.equal(matchesIfRange(new Date(ts).toUTCString(), expectedEtag, ts), true);
   assert.equal(matchesIfRange(new Date(ts - 10000).toUTCString(), expectedEtag, ts), false);
 
-  // 1. Range + matching If-Range -> 206 + registers reccache write in waitUntil!
+  // 1. Range + matching If-Range -> 206
   const jobs = [];
   const resMatch = await fileDownload({
     params: { path: 'r2:cond.txt' },
@@ -210,7 +210,7 @@ test('RFC 9110 If-Range, If-Modified-Since, CORS headers, and record-cache backg
   await Promise.allSettled(jobs);
   assert.equal(resMatch.status, 206);
   assert.equal(await resMatch.text(), 'hello');
-  assert.ok(kv.stats.putKeys.includes('reccache:r2:cond.txt'), 'options.background must be forwarded so reccache:* persists via waitUntil');
+  assert.ok(!kv.stats.putKeys.includes('reccache:r2:cond.txt'), 'authoritative downloads must bypass the record cache');
   assert.match(resMatch.headers.get('Access-Control-Expose-Headers') || '', /ETag/);
   assert.match(resMatch.headers.get('Access-Control-Allow-Headers') || '', /If-Range/);
 
@@ -529,4 +529,36 @@ test('airdrop download: R2 Range 206/416, transient retry, and 503 Retry-After',
   });
   assert.equal(res503.status, 503);
   assert.equal(res503.headers.get('Retry-After'), '1');
+});
+
+test('an overwrite with the same file ID bypasses old cached GET, HEAD, Range and ETag responses', async (t) => {
+  const previous = globalThis.caches;
+  t.after(() => { globalThis.caches = previous; });
+  const key = 'r2:overwrite.txt';
+  const metadata = { fileName: 'overwrite.txt', fileSize: 5, storageType: 'r2', r2Key: 'old.txt' };
+  const kv = makeKv({ [key]: { value: '', metadata } });
+  const env = { img_url: kv, R2_BUCKET: makeR2('newer') };
+  const oldTag = await entityTagFor(metadata, key);
+  globalThis.caches = { default: {
+    async match(request) {
+      if (new URL(request.url).searchParams.has('content')) return undefined;
+      return new Response('older', { headers: { 'Content-Length': '5', ETag: oldTag } });
+    },
+    async put() {},
+  } };
+  const read = (method, headers) => fileDownload({
+    params: { path: key },
+    request: new Request('https://example.test/file/' + key, { method, headers }),
+    env, waitUntil() {},
+  });
+  assert.equal(await (await read('GET')).text(), 'older');
+  await kv.put(key, '', { metadata: { ...metadata, contentVersion: 'new-version', r2Key: 'new.txt' } });
+  const updated = await read('GET', { 'If-None-Match': oldTag });
+  assert.equal(updated.status, 200);
+  assert.notEqual(updated.headers.get('ETag'), oldTag);
+  assert.equal(await updated.text(), 'newer');
+  assert.equal((await read('HEAD')).headers.get('X-KVault-Byte-Cache'), 'BYPASS');
+  const ranged = await read('GET', { Range: 'bytes=1-3' });
+  assert.equal(ranged.status, 206);
+  assert.equal(await ranged.text(), 'ewe');
 });

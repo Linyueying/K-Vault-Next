@@ -34,7 +34,7 @@ export async function onRequestGet(context) {
     const url = new URL(request.url);
     const metaOnly = url.searchParams.get('metaOnly') === '1' || url.searchParams.get('metaOnly') === 'true';
     const record = await getVaultRecord(env, { vaultKey: DEFAULT_VAULT_KEY, metaOnly });
-    return jsonResponse({ ok: true, ...record }, 200);
+    return jsonResponse({ ok: true, ...record, writable: Boolean(env.DB?.prepare) }, 200);
   } catch (error) {
     const status = Number(error?.status) || 500;
     return jsonResponse({ ok: false, error: error?.message || '读取云端密码库失败。' }, status);
@@ -57,7 +57,7 @@ export async function onRequestPut(context) {
       envelope: body?.envelope,
       expectedRevision: body?.expectedRevision ?? 0,
       deviceId: body?.deviceId || '',
-      force: body?.force === true,
+      recreate: body?.recreate === true,
     });
 
     if (result.conflict) {

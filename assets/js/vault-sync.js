@@ -61,6 +61,9 @@
       if (!storage) {
         return { revision: 0, envelope: null, updatedAt: 0, pendingPush: false };
       }
+      var pending = null;
+      try { pending = safeJsonParse(storage.getItem(LS_STATE_V2 + ":pending"), null); } catch (_) {}
+      if (pending && isValidEnvelope(pending.envelope)) return pending;
       var raw = null;
       try { raw = storage.getItem(LS_STATE_V2); } catch (e) {}
       var parsed = safeJsonParse(raw, null);
@@ -96,6 +99,10 @@
         pendingPush: Boolean(next && next.pendingPush),
       };
       try {
+        if (payload.pendingPush && payload.envelope) {
+          storage.setItem(LS_STATE_V2 + ":pending", JSON.stringify(payload));
+          return;
+        }
         if (payload.envelope) {
           storage.setItem(LS_STATE_V2, JSON.stringify(payload));
           storage.removeItem(LS_LEGACY_ENVELOPE);
@@ -103,6 +110,7 @@
         } else {
           storage.removeItem(LS_STATE_V2);
         }
+        storage.removeItem(LS_STATE_V2 + ":pending");
       } catch (e) {}
     }
 
@@ -123,6 +131,27 @@
     }
 
     /** 拉取云端记录（或仅元信息） */
+    function readRecovery() {
+      try {
+        return safeJsonParse(storage.getItem(LS_STATE_V2 + ":recovery"), []);
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function preserveRecovery(envelope) {
+      var copies = readRecovery();
+      if (!copies.some(function (copy) { return copy.ct === envelope.ct; })) {
+        storage.setItem(LS_STATE_V2 + ":recovery", JSON.stringify(copies.concat(envelope)));
+      }
+    }
+
+    function removeRecovery(envelope) {
+      storage.setItem(LS_STATE_V2 + ":recovery", JSON.stringify(readRecovery().filter(function (copy) {
+        return copy.ct !== envelope.ct;
+      })));
+    }
+
     async function pull(pullOpts) {
       var metaOnly = Boolean(pullOpts && pullOpts.metaOnly);
       var sep = endpoint.indexOf("?") > -1 ? "&" : "?";
@@ -136,6 +165,8 @@
       }
       return {
         exists: Boolean(res.data.exists),
+        deleted: res.data.deleted === true,
+        writable: res.data.writable !== false,
         revision: Math.max(0, Number(res.data.revision) || 0),
         updatedAt: Number(res.data.updatedAt) || 0,
         updatedBy: String(res.data.updatedBy || ""),
@@ -149,7 +180,7 @@
       var env = params && params.envelope;
       if (!isValidEnvelope(env)) throw new Error("待同步的密文信封无效。");
       var expectedRevision = Math.max(0, Number(params && params.expectedRevision) || 0);
-      var force = Boolean(params && params.force);
+      var recreate = Boolean(params && params.recreate);
 
       var res = await requestJson(endpoint, {
         method: "PUT",
@@ -157,7 +188,7 @@
           envelope: env,
           expectedRevision: expectedRevision,
           deviceId: deviceId,
-          force: force,
+          recreate: recreate,
         },
       });
 
@@ -166,6 +197,7 @@
           status: "conflict",
           remote: {
             exists: Boolean(res.data.exists !== false),
+            deleted: res.data.deleted === true,
             revision: Math.max(0, Number(res.data.revision) || 0),
             updatedAt: Number(res.data.updatedAt) || 0,
             updatedBy: String(res.data.updatedBy || ""),
@@ -237,6 +269,7 @@
       // 情况 A：仅拉取检查（本地无未推送变更）
       if (!hasLocalChanges && !localState.pendingPush && !force) {
         var meta = await pull({ metaOnly: true });
+        if (meta.deleted) return { action: "deleted", revision: meta.revision };
         if (!meta.exists) {
           // 云端尚无记录而本地已有内容 → 立刻补推到云端，避免“仅本地孤岛”
           if (doc) {
@@ -288,7 +321,7 @@
         var pushRes = await push({
           envelope: env,
           expectedRevision: expectedRev,
-          force: force && attempt === 0,
+
         });
 
         if (pushRes.status === "ok") {
@@ -309,6 +342,7 @@
 
         // 409 冲突：解密云端最新版并做条目级无损合并，下一轮以新 revision 重试
         var remote = pushRes.remote;
+        if (remote && remote.deleted) return { action: "deleted", revision: remote.revision };
         if (!remote || !remote.envelope) {
           // 极端情况：服务端记录被清空，退回 revision 0 重试
           expectedRev = 0;
@@ -320,6 +354,8 @@
           conflictRemoteDoc = await decryptRemoteEnvelope(remote.envelope, key, kdf);
         } catch (e) {
           if (e.code === "KDF_CHANGED" || e.code === "DECRYPT_FAILED") {
+            preserveRecovery(env);
+            writeLocalState({ revision: remote.revision, envelope: remote.envelope, updatedAt: remote.updatedAt, pendingPush: false });
             return {
               action: "reauth_required",
               revision: remote.revision,
@@ -343,6 +379,9 @@
       deviceId: deviceId,
       endpoint: endpoint,
       readLocalState: readLocalState,
+      readRecovery: readRecovery,
+      preserveRecovery: preserveRecovery,
+      removeRecovery: removeRecovery,
       writeLocalState: writeLocalState,
       pull: pull,
       push: push,
