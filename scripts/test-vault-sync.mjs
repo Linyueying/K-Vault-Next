@@ -54,6 +54,7 @@ function loadClientModules() {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(REPO, 'assets/js/vault-envelope.js'), 'utf8'), sandbox, { filename: 'vault-envelope.js' });
   vm.runInContext(fs.readFileSync(path.join(REPO, 'assets/js/vault-core.js'), 'utf8'), sandbox, { filename: 'vault-core.js' });
   vm.runInContext(fs.readFileSync(path.join(REPO, 'assets/js/vault-sync.js'), 'utf8'), sandbox, { filename: 'vault-sync.js' });
   return { VaultCore: sandbox.VaultCore, VaultSync: sandbox.VaultSync };
@@ -211,8 +212,8 @@ function createVaultFetch(env) {
     });
     const method = req.method.toUpperCase();
     if (method === 'GET') return onRequestGet({ request: req, env });
-    if (method === 'PUT') return onRequestPut({ request: req, env });
-    if (method === 'DELETE') return onRequestDelete({ request: req, env });
+    if (method === 'PUT') return onRequestPut({ request: req, env, data: { manageAuth: { reason: 'basic-auth' } } });
+    if (method === 'DELETE') return onRequestDelete({ request: req, env, data: { manageAuth: { reason: 'basic-auth' } } });
     throw new Error('Unexpected method: ' + method);
   };
 }
@@ -372,7 +373,7 @@ async function run() {
 
     await assert.rejects(
       () => devA.sync({ doc, key: sealed.key, kdf: sealed.kdf, revision: 0, hasLocalChanges: true }),
-      /Simulated D1 write outage/,
+      error => error.status === 500 && error.code === 'VAULT_REQUEST_FAILED',
       'D1 写失败必须向上抛错，绝不能显示同步成功'
     );
     await assert.rejects(
@@ -422,14 +423,15 @@ async function run() {
       }), { metadata: { id: 'retainedvault', language: 'kvault-vault-v1', createdAt: 1000 } });
       const legacy = await client.pull();
       assert.equal(legacy.exists, true);
-      assert.equal((await fetchImpl('./api/manage/vault', { method: 'DELETE' })).status, 200);
+      assert.equal((await fetchImpl('./api/manage/vault', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: legacy.revision, confirm: 'delete' }) })).status, 200);
       const tombstone = await client.pull();
       assert.equal(tombstone.deleted, true);
       assert.equal(tombstone.revision, legacy.revision + 1);
       const offline = await client.sync({ doc, key: sealed.key, kdf: sealed.kdf, revision: legacy.revision, hasLocalChanges: true });
       assert.equal(offline.action, 'deleted');
       assert.equal((await client.pull()).deleted, true);
-      const created = await client.push({ envelope: sealed.envelope, expectedRevision: tombstone.revision, recreate: true });
+      const upgraded = await VaultCore.sealVault(doc, 'TombstonePass!123');
+      const created = await client.commitEnvelope(doc, upgraded.key, upgraded.kdf, tombstone, true);
       assert.equal(created.revision, tombstone.revision + 1);
     } finally {
       env._db.close();

@@ -1,0 +1,7 @@
+<div class="vault-seal" :class="{ 'seal-compact': compact }" v-seal-motion aria-hidden="true">
+      <div class="seal-dial">
+        <span class="seal-orbit"></span>
+        <span class="seal-orbit"></span>
+        <span class="seal-core"><i class="fas fa-lock"></i></span>
+      </div>
+    </div>

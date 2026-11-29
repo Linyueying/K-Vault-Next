@@ -275,6 +275,7 @@ export async function checkAuthentication(context) {
       reason: 'session',
       token: sessionToken,
       user: sessionData.user,
+      createdAt: sessionData.createdAt,
     };
   }
 

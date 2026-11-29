@@ -283,6 +283,16 @@ async function harden(response, context) {
 
   const extra = { ...SECURITY_HEADERS };
 
+  const pathname = normalizePathname(new URL(context.request.url).pathname).replace(/\/+$/, '').toLowerCase();
+  if (pathname === '/vault' || pathname === '/vault.html') {
+    extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'";
+    extra['X-Frame-Options'] = 'DENY';
+    extra['Referrer-Policy'] = 'no-referrer';
+    extra['Cache-Control'] = 'no-store';
+  } else if (response.headers.get('Content-Security-Policy') === "sandbox; default-src 'none'") {
+    extra['Content-Security-Policy'] = "sandbox; default-src 'none'";
+  }
+
   // 兜底收敛 CORS：把散落在各处写死的 `*` 拉回白名单。
   //
   // `functions/file/[[path]].js`、`api/share-info.js` 等历史代码在响应里

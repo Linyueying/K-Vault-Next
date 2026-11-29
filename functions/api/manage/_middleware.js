@@ -73,6 +73,7 @@ async function errorHandling(context) {
     const authResult = await checkAuthentication(context);
 
     if (authResult.authenticated) {
+        context.data = { ...context.data, manageAuth: authResult };
         return context.next();
     }
 

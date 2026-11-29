@@ -46,7 +46,7 @@
   }
 
   function isValidEnvelope(env) {
-    return Boolean(env && typeof env === "object" && Number(env.v) === 1 && env.kdf && env.enc && typeof env.ct === "string" && env.ct);
+    return global.VaultEnvelope.validate(env);
   }
 
   function createClient(options) {
@@ -56,6 +56,7 @@
     var fetchImpl = opts.fetchImpl || (typeof global.fetch === "function" ? global.fetch.bind(global) : null);
     var core = opts.core || global.VaultCore;
     var deviceId = opts.deviceId || getOrCreateDeviceId(storage);
+    var writerId = core?.uuid();
 
     function readLocalState() {
       if (!storage) {
@@ -91,15 +92,19 @@
     }
 
     function writeLocalState(next) {
-      if (!storage) return;
+      if (!storage) throw new Error("无法访问浏览器存储，草稿尚未保存。");
       var payload = {
         revision: Math.max(0, Number(next && next.revision) || 0),
         envelope: next && isValidEnvelope(next.envelope) ? next.envelope : null,
         updatedAt: Number(next && next.updatedAt) || 0,
         pendingPush: Boolean(next && next.pendingPush),
+        writer: writerId,
       };
       try {
         if (payload.pendingPush && payload.envelope) {
+          var existing = safeJsonParse(storage.getItem(LS_STATE_V2 + ":pending"), null);
+          if (existing?.writer && existing.writer !== writerId && isValidEnvelope(existing.envelope) &&
+              existing.envelope.ct !== payload.envelope.ct) preserveRecovery(existing.envelope);
           storage.setItem(LS_STATE_V2 + ":pending", JSON.stringify(payload));
           return;
         }
@@ -110,8 +115,15 @@
         } else {
           storage.removeItem(LS_STATE_V2);
         }
-        storage.removeItem(LS_STATE_V2 + ":pending");
-      } catch (e) {}
+        var pending = safeJsonParse(storage.getItem(LS_STATE_V2 + ":pending"), null);
+        if (!pending?.writer || pending.writer === writerId) storage.removeItem(LS_STATE_V2 + ":pending");
+      } catch (_) { throw new Error("无法保存本地密文，请导出加密备份。"); }
+    }
+
+    async function deleteCloud(revision) {
+      var result = await requestJson(endpoint, { method: "DELETE", body: { expectedRevision: revision, confirm: "delete" } });
+      if (!result.ok) throw syncFailure(result.data?.code, result.data?.error || "删除云端密码库失败。");
+      return result.data;
     }
 
     async function requestJson(url, reqOpts) {
@@ -161,9 +173,13 @@
         var msg = (res.data && (res.data.error || res.data.message)) || ("HTTP " + res.status);
         var err = new Error(msg);
         err.status = res.status;
+        err.code = res.data?.code;
         throw err;
       }
       return {
+        metaOnly: metaOnly,
+        digest: res.data.digest,
+        envelopeVersion: Number(res.data.envelopeVersion) || 1,
         exists: Boolean(res.data.exists),
         deleted: res.data.deleted === true,
         writable: res.data.writable !== false,
@@ -189,6 +205,7 @@
           expectedRevision: expectedRevision,
           deviceId: deviceId,
           recreate: recreate,
+          ...(recreate ? { confirm: "recreate" } : {}),
         },
       });
 
@@ -211,6 +228,7 @@
         var msg = (res.data && (res.data.error || res.data.message)) || ("HTTP " + res.status);
         var err = new Error(msg);
         err.status = res.status;
+        err.code = res.data?.code;
         throw err;
       }
 
@@ -243,10 +261,164 @@
       try {
         return await core.decryptVault(remoteEnv, key);
       } catch (e) {
-        var decErr = new Error("无法使用当前密钥解密云端数据（可能主密码已在其他设备变更）。");
+        var decErr = new Error("云端密文无法通过认证，已保留本地副本。");
         decErr.code = "DECRYPT_FAILED";
         throw decErr;
       }
+    }
+
+    function syncFailure(code, message) {
+      return Object.assign(new Error(message), { code: code });
+    }
+
+    function readAnchor() {
+      return safeJsonParse(storage?.getItem(LS_STATE_V2 + ":anchor"), null);
+    }
+
+    async function inspectRemote(remote) {
+      var anchor = readAnchor();
+      if (anchor && (remote.revision < anchor.revision || (remote.revision === anchor.revision && remote.deleted))) {
+        throw syncFailure("VAULT_REPLAY", "云端版本倒退，已暂停同步。");
+      }
+      if (!remote.exists || !remote.envelope) {
+        if (remote.exists && !remote.metaOnly) throw syncFailure("VAULT_CORRUPT", "云端密文格式无效。");
+        if (anchor && remote.revision === anchor.revision && remote.digest !== anchor.digest) {
+          throw syncFailure("VAULT_REPLAY", "云端版本摘要不一致，已暂停同步。");
+        }
+        return null;
+      }
+      var envelope = remote.envelope;
+      var context = envelope.context;
+      if (envelope.v === 2 && (context.purpose !== "sync" || context.revision !== remote.revision)) {
+        throw syncFailure("VAULT_REPLAY", "云端密文与提交版本不匹配。");
+      }
+      var digest = await global.VaultEnvelope.digest(envelope);
+      assertAnchor(readAnchor(), remote, digest);
+      return digest;
+    }
+
+    function assertAnchor(anchor, remote, digest) {
+      if (!anchor) return;
+      var envelope = remote.envelope;
+      var context = envelope.context;
+      if (remote.revision < anchor.revision) throw syncFailure("VAULT_REPLAY", "云端版本倒退，已暂停同步。");
+      var changedSameGeneration = anchor && context?.generation === anchor.generation && anchor.salt &&
+        (envelope.kdf.salt !== anchor.salt || envelope.kdf.iterations !== anchor.iterations);
+      if (anchor && (envelope.v !== 2 || context.id !== anchor.id || context.generation < anchor.generation ||
+          changedSameGeneration ||
+          (remote.revision === anchor.revision && digest !== anchor.digest) ||
+          (remote.revision === anchor.revision + 1 && context.parent !== anchor.digest))) {
+        throw syncFailure("VAULT_REPLAY", "云端密码库历史不一致，已保留本地副本。");
+      }
+    }
+
+    async function acceptRemote(remote, keepPending) {
+      var digest = await inspectRemote(remote);
+      if (remote.envelope) assertAnchor(readAnchor(), remote, digest);
+      if (remote.envelope?.v === 2) {
+        var context = remote.envelope.context;
+        storage.setItem(LS_STATE_V2 + ":anchor", JSON.stringify({
+          id: context.id, generation: context.generation, revision: context.revision, digest: digest,
+          salt: remote.envelope.kdf.salt, iterations: remote.envelope.kdf.iterations,
+        }));
+      }
+      if (!keepPending) writeLocalState({
+        revision: remote.revision, envelope: remote.envelope, updatedAt: remote.updatedAt, pendingPush: false,
+      });
+    }
+
+    async function commitEnvelope(doc, key, kdf, base, recreate) {
+      await inspectRemote(base);
+      var prior = base.envelope?.context;
+      var sameKey = prior && base.envelope.kdf.salt === core.b64encode(kdf.salt) &&
+        base.envelope.kdf.iterations === kdf.iterations;
+      var parent = base.deleted ? await global.VaultEnvelope.tombstoneDigest(base.revision) :
+        base.envelope ? await global.VaultEnvelope.digest(base.envelope) : "";
+      var envelope = await core.encryptVault(doc, key, kdf, {
+        purpose: "sync", id: prior?.id || core.uuid(), generation: prior ? prior.generation + (sameKey ? 0 : 1) : 1,
+        revision: base.revision + 1, parent: parent,
+      });
+      // Confirm the serialized format and key before making this version authoritative.
+      await core.decryptVault(envelope, key);
+      var result = await push({ envelope: envelope, expectedRevision: base.revision, recreate: recreate });
+      if (result.status !== "ok") return result;
+      if (result.revision !== envelope.context.revision) throw syncFailure("VAULT_CHAIN", "服务器返回了意外版本。");
+      var committed = { ...result, exists: true, envelope: envelope };
+      if (recreate && (readAnchor()?.revision || 0) <= base.revision) storage.removeItem(LS_STATE_V2 + ":anchor");
+      await acceptRemote(committed);
+      return committed;
+    }
+
+    async function secureSync(params) {
+      var { doc, key, kdf } = params;
+      var local = readLocalState();
+      var pending = Boolean(params.hasLocalChanges || local.pendingPush);
+      var baseRaw = safeJsonParse(storage?.getItem(LS_STATE_V2), null);
+      var baseDoc = null;
+      var comparedRevision = params.revision;
+      if (baseRaw?.envelope) {
+        try { baseDoc = await decryptRemoteEnvelope(baseRaw.envelope, key, kdf); } catch (_) { /* key changed */ }
+      }
+
+      if (pending) {
+        var localContext = kdf.iterations >= global.VaultEnvelope.MIN_ITERATIONS ? {
+          purpose: "local", id: core.uuid(), generation: 1, revision: 0, parent: "",
+        } : null;
+        var staged = await core.encryptVault(doc, key, kdf, localContext);
+        writeLocalState({ revision: params.revision, envelope: staged, updatedAt: doc.updatedAt, pendingPush: true });
+      } else if (readAnchor() && !params.upgrade) {
+        var meta = await pull({ metaOnly: true });
+        await inspectRemote(meta);
+        if (meta.deleted) return { action: "deleted", revision: meta.revision };
+        if (meta.revision === params.revision && meta.revision === readAnchor()?.revision) {
+          return { action: "noop", revision: meta.revision, updatedAt: meta.updatedAt };
+        }
+      }
+
+      var remote = await pull();
+      if (!remote.exists && !remote.deleted && !readAnchor() && params.revision === 0 && local.envelope) {
+        pending = true;
+      }
+      for (var attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt += 1) {
+        await inspectRemote(remote);
+        if (remote.deleted) return { action: "deleted", revision: remote.revision };
+        if (remote.exists) {
+          var remoteDoc;
+          try {
+            remoteDoc = await decryptRemoteEnvelope(remote.envelope, key, kdf);
+          } catch (error) {
+            if (error.code !== "KDF_CHANGED") throw error;
+            if (pending) preserveRecovery(readLocalState().envelope);
+            return { action: "reauth_required", ...remote };
+          }
+          if (remote.envelope.v === 2 && (!pending || JSON.stringify(doc) === JSON.stringify(remoteDoc))) {
+            await acceptRemote(remote);
+            return { action: "pulled", doc: remoteDoc, ...remote };
+          }
+          if (pending && remote.revision !== comparedRevision) {
+            doc = core.mergeProtected(doc, remoteDoc, baseDoc);
+            baseDoc = remoteDoc;
+            comparedRevision = remote.revision;
+          } else if (!pending) {
+            doc = remoteDoc;
+          }
+        }
+
+        if (!remote.writable || remote.envelopeVersion < 2) {
+          if (!pending && remote.envelope) await acceptRemote(remote);
+          return { action: "local", doc: doc, envelope: pending ? readLocalState().envelope : remote.envelope, revision: remote.revision };
+        }
+        var target = params.upgrade && (!remote.envelope || remote.envelope.v === 1) ? params.upgrade : { key, kdf };
+        if (target.kdf.iterations < global.VaultEnvelope.MIN_ITERATIONS || (!pending && !remote.exists)) {
+          return { action: "local", revision: params.revision };
+        }
+        var result = await commitEnvelope(doc, target.key, target.kdf, remote);
+        if (result.status === "ok") {
+          return { action: "pushed", doc: doc, key: target.key, kdf: target.kdf, ...result };
+        }
+        remote = { ...result.remote, writable: remote.writable, envelopeVersion: remote.envelopeVersion };
+      }
+      throw syncFailure("VAULT_CONFLICT", "其他设备正在更新密码库，请稍后重试。");
     }
 
     /**
@@ -258,6 +430,7 @@
      */
     async function sync(params) {
       if (!core) throw new Error("VaultCore 未加载。");
+      if (opts.protocol === 2) return secureSync(params);
       var doc = params.doc;
       var key = params.key;
       var kdf = params.kdf;
@@ -383,6 +556,10 @@
       preserveRecovery: preserveRecovery,
       removeRecovery: removeRecovery,
       writeLocalState: writeLocalState,
+      deleteCloud: deleteCloud,
+      inspectRemote: inspectRemote,
+      acceptRemote: acceptRemote,
+      commitEnvelope: commitEnvelope,
       pull: pull,
       push: push,
       sync: sync,

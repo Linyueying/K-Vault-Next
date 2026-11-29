@@ -21,6 +21,7 @@
  * @module vault-store
  */
 
+import '../../assets/js/vault-envelope.js';
 import { changedCount } from './d1-result.js';
 import { ensureSchema } from './schema.js';
 
@@ -67,17 +68,8 @@ export function validateVaultEnvelope(rawEnvelope) {
       throw Object.assign(new Error('密文信封不是有效的 JSON。'), { status: 400 });
     }
   }
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
-    throw Object.assign(new Error('密文信封格式无效。'), { status: 400 });
-  }
-  if (Number(envelope.v) !== 1) {
-    throw Object.assign(new Error('不支持的密码库信封版本。'), { status: 400 });
-  }
-  if (!envelope.kdf || !envelope.kdf.salt || !Number(envelope.kdf.iterations)) {
-    throw Object.assign(new Error('密文信封缺少 KDF 参数。'), { status: 400 });
-  }
-  if (!envelope.enc || !envelope.enc.iv || typeof envelope.ct !== 'string' || !envelope.ct) {
-    throw Object.assign(new Error('密文信封缺少加密数据。'), { status: 400 });
+  if (!globalThis.VaultEnvelope.validate(envelope)) {
+    throw Object.assign(new Error('密码库信封格式或密码学参数无效。'), { status: 400, code: 'VAULT_ENVELOPE' });
   }
 
   const serialized = JSON.stringify(envelope);
@@ -94,7 +86,7 @@ function parseStoredEnvelope(raw) {
   if (typeof raw === 'object') return raw;
   try {
     const parsed = JSON.parse(String(raw));
-    return parsed && Number(parsed.v) === 1 && parsed.ct ? parsed : null;
+    return parsed && (parsed.v === 1 || parsed.v === 2) && parsed.ct ? parsed : null;
   } catch {
     return null;
   }
@@ -326,7 +318,9 @@ export async function putVaultRecord(
   } = {}
 ) {
   const key = normalizeVaultKey(vaultKey);
-  const { serialized, byteSize } = validateVaultEnvelope(envelope);
+  const validated = validateVaultEnvelope(envelope);
+  const { serialized, byteSize } = validated;
+  envelope = validated.envelope;
   const expected = Math.max(0, Math.floor(Number(expectedRevision) || 0));
   const actor = normalizeDeviceId(deviceId);
   const now = Date.now();
@@ -335,6 +329,38 @@ export async function putVaultRecord(
     const schema = await ensureSchema(env);
     if (!schema.ok && !schema.skipped) {
       throw new Error(schema.error || 'D1 schema 初始化失败，无法保存密码库。');
+    }
+
+    const protocol = globalThis.VaultEnvelope;
+    if (envelope.v === 2 || expected > 0) {
+      const previous = await readRawRecord(env, key, { metaOnly: false });
+      const current = formatRecord(previous, { metaOnly: false });
+      if (current.revision !== expected) {
+        if (envelope.v === 2 && current.envelope?.v === 2 && current.revision === expected + 1 &&
+            envelope.context.revision === current.revision &&
+            await protocol.digest(envelope) === await protocol.digest(current.envelope)) {
+          const { envelope: committed, ...metadata } = current;
+          return { ok: true, ...metadata };
+        }
+        return { ok: false, conflict: true, current };
+      }
+      if (current.envelope?.v === 2 && envelope.v !== 2) {
+        throw Object.assign(new Error('此密码库已升级，请刷新页面后再保存。'), { status: 409, code: 'VAULT_UPGRADE_REQUIRED' });
+      }
+      if (current.deleted && (envelope.v !== 2 || !recreate)) return { ok: false, conflict: true, current };
+      if (envelope.v === 2) {
+        const next = envelope.context;
+        const before = current.envelope?.context;
+        const parent = current.deleted ? await protocol.tombstoneDigest(expected) :
+          current.envelope ? await protocol.digest(current.envelope) : '';
+        const sameKdf = before && envelope.kdf.salt === current.envelope.kdf.salt &&
+          envelope.kdf.iterations === current.envelope.kdf.iterations;
+        if (next.purpose !== 'sync' || next.revision !== expected + 1 || next.parent !== parent ||
+            (before ? (next.id !== before.id || next.generation !== before.generation + (sameKdf ? 0 : 1))
+              : next.generation !== 1)) {
+          throw Object.assign(new Error('密文提交与当前密码库版本不匹配。'), { status: 409, code: 'VAULT_CHAIN' });
+        }
+      }
     }
 
     // 首次创建前检查是否存在可迁移的历史数据，避免新设备误建空库把历史数据藏住
@@ -411,18 +437,16 @@ export async function putVaultRecord(
   throw Object.assign(new Error('云端保存需要配置 D1（DB）。本地编辑和导出仍可用。'), { status: 503 });
 }
 
-export async function deleteVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY } = {}) {
+export async function deleteVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY, expectedRevision } = {}) {
   const key = normalizeVaultKey(vaultKey);
   if (!isD1Enabled(env)) {
     throw Object.assign(new Error('删除云端密码库需要配置 D1（DB）。'), { status: 503 });
   }
   if (!(await ensureSchema(env)).ok) throw new Error('D1 schema 初始化失败，无法删除密码库。');
   const result = await env.DB.prepare(
-    `INSERT INTO vault_records (vault_key, revision, envelope, updated_at, updated_by, byte_size)
-     VALUES (?, 1, '{}', ?, '', 0)
-     ON CONFLICT(vault_key) DO UPDATE SET revision = vault_records.revision + 1,
-       envelope = '{}', updated_at = excluded.updated_at, updated_by = '', byte_size = 0
-     WHERE vault_records.byte_size > 0`
-  ).bind(key, Date.now()).run();
+    `UPDATE vault_records SET revision = revision + 1,
+       envelope = '{}', updated_at = ?, updated_by = '', byte_size = 0
+     WHERE vault_key = ? AND revision = ? AND byte_size > 0`
+  ).bind(Date.now(), key, expectedRevision).run();
   return { ok: true, deleted: changedCount(result) > 0 };
 }

@@ -104,8 +104,10 @@
   function deriveKey(password, saltBytes, iterations) {
     if (!isWebCryptoAvailable()) return Promise.reject(new Error("当前环境不支持 Web Crypto，无法加密。"));
     var iters = Math.max(1, Math.floor(Number(iterations) || KDF_ITERATIONS));
+    var passwordBytes = enc.encode(String(password || ""));
     return global.crypto.subtle
-      .importKey("raw", enc.encode(String(password || "")), { name: "PBKDF2" }, false, ["deriveKey"])
+      .importKey("raw", passwordBytes, { name: "PBKDF2" }, false, ["deriveKey"])
+      .finally(function () { passwordBytes.fill(0); })
       .then(function (baseKey) {
         return global.crypto.subtle.deriveKey(
           { name: "PBKDF2", salt: saltBytes, iterations: iters, hash: "SHA-256" },
@@ -123,46 +125,60 @@
    * @param {CryptoKey} key  派生密钥
    * @param {{iterations:number, salt:Uint8Array}} kdf  KDF 参数（写进信封，非敏感）
    */
-  function encryptVault(doc, key, kdf) {
+  async function encryptVault(doc, key, kdf, context) {
     var iv = randomBytes(IV_BYTES);
     var plaintext = enc.encode(JSON.stringify(doc));
-    return global.crypto.subtle
-      .encrypt({ name: "AES-GCM", iv: iv, tagLength: 128 }, key, plaintext)
-      .then(function (cipherBuf) {
-        return {
-          v: 1,
-          kdf: { name: "PBKDF2", hash: "SHA-256", iterations: kdf.iterations, salt: b64encode(kdf.salt) },
-          enc: { name: "AES-GCM", iv: b64encode(iv), tagLength: 128 },
-          ct: b64encode(new Uint8Array(cipherBuf)),
-          meta: {
-            itemCount: (doc.items || []).length,
-            folderCount: (doc.folders || []).length,
-            deletedCount: (doc.deleted || []).length,
-            updatedAt: Number(doc.updatedAt || 0),
-          },
-        };
-      });
+    var envelope = {
+      v: context ? 2 : 1,
+      kdf: { name: "PBKDF2", hash: "SHA-256", iterations: kdf.iterations, salt: b64encode(kdf.salt) },
+      enc: { name: "AES-GCM", iv: b64encode(iv), tagLength: 128 },
+    };
+    var params = { name: "AES-GCM", iv: iv, tagLength: 128 };
+    if (context) {
+      envelope.context = context;
+      params.additionalData = global.VaultEnvelope.aad(envelope);
+    } else {
+      envelope.meta = {
+        itemCount: (doc.items || []).length, folderCount: (doc.folders || []).length,
+        deletedCount: (doc.deleted || []).length, updatedAt: Number(doc.updatedAt || 0),
+      };
+    }
+    try {
+      envelope.ct = b64encode(new Uint8Array(await global.crypto.subtle.encrypt(params, key, plaintext)));
+      if (context && !global.VaultEnvelope.validate(envelope)) throw new Error("密码库超过信封容量或参数无效。");
+      return envelope;
+    } finally {
+      plaintext.fill(0);
+    }
   }
 
   /** 解密信封 -> 明文 VaultDoc。密码错误与密文损坏同会抛 OperationError。 */
   function decryptVault(envelope, key) {
-    if (!envelope || Number(envelope.v) !== 1 || !envelope.enc || !envelope.ct) {
+    if (!global.VaultEnvelope.validate(envelope)) {
       return Promise.reject(new Error("密码库格式不受支持或已损坏。"));
     }
     var iv = b64decode(envelope.enc.iv);
     var ct = b64decode(envelope.ct);
-    return global.crypto.subtle
-      .decrypt({ name: "AES-GCM", iv: iv, tagLength: envelope.enc.tagLength || 128 }, key, ct)
-      .then(function (plainBuf) {
-        return JSON.parse(new TextDecoder().decode(plainBuf));
-      });
+    var params = { name: "AES-GCM", iv: iv, tagLength: 128 };
+    if (envelope.v === 2) params.additionalData = global.VaultEnvelope.aad(envelope);
+    return global.crypto.subtle.decrypt(params, key, ct).then(function (plainBuf) {
+      var bytes = new Uint8Array(plainBuf);
+      try {
+        var document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+        if (!document || !Array.isArray(document.items) || !Array.isArray(document.folders) ||
+            !Array.isArray(document.deleted)) throw new Error("密码库文档结构无效。");
+        return document;
+      }
+      finally { bytes.fill(0); }
+    });
   }
 
   /**
    * 解锁：主密码 + 信封 -> { key, kdf, doc }。
    * 抛错即「主密码错误或数据已损坏」（AES-GCM 无法区分二者）。
    */
-  function openVault(password, envelope) {
+  async function openVault(password, envelope) {
+    if (!global.VaultEnvelope.validate(envelope)) throw new Error("密码库信封无效。");
     var salt = b64decode(envelope.kdf.salt);
     var iterations = Number(envelope.kdf.iterations) || KDF_ITERATIONS;
     return deriveKey(password, salt, iterations).then(function (key) {
@@ -176,11 +192,11 @@
    * 首次封库：生成新盐、派生新密钥并加密。
    * @returns {Promise<{key, kdf, envelope}>}
    */
-  function sealVault(doc, password, iterations) {
+  function sealVault(doc, password, iterations, context) {
     var iters = Math.max(1, Math.floor(Number(iterations) || KDF_ITERATIONS));
     var salt = randomBytes(SALT_BYTES);
     return deriveKey(password, salt, iters).then(function (key) {
-      return encryptVault(doc, key, { iterations: iters, salt: salt }).then(function (envelope) {
+      return encryptVault(doc, key, { iterations: iters, salt: salt }, context).then(function (envelope) {
         return { key: key, kdf: { iterations: iters, salt: salt }, envelope: envelope };
       });
     });
@@ -923,7 +939,7 @@
     var historyLimit = Number(settings.passwordHistoryLimit) || 5;
 
     // 2) 文件夹与文件夹墓碑合并
-    var folderState = {};
+    var folderState = Object.create(null);
     function touchFolder(id, state, ts, payload) {
       if (!id) return;
       var cur = folderState[id];
@@ -946,7 +962,7 @@
 
     var mergedFolders = [];
     var mergedDeletedFolders = [];
-    var validFolderIds = {};
+    var validFolderIds = Object.create(null);
     Object.keys(folderState).forEach(function (id) {
       var entry = folderState[id];
       if (entry.state === "active" && entry.payload) {
@@ -960,7 +976,7 @@
     if (mergedDeletedFolders.length > 200) mergedDeletedFolders = mergedDeletedFolders.slice(0, 200);
 
     // 3) 条目、回收站、永久清除墓碑合并
-    var itemRecords = {};
+    var itemRecords = Object.create(null);
     function ensureRec(id) {
       if (!itemRecords[id]) {
         itemRecords[id] = { active: null, activeTs: -1, deleted: null, deletedTs: -1, purgedTs: -1, histories: [] };
@@ -1050,6 +1066,52 @@
     };
   }
 
+  function mergeProtected(local, remote, base) {
+    var result = mergeVaultDocs(local, remote);
+    var buckets = ["items", "deleted", "purged"];
+    function states(doc) {
+      var map = new Map();
+      buckets.forEach(function (bucket) {
+        (doc?.[bucket] || []).forEach(function (item) { map.set(item.id, { bucket: bucket, item: item }); });
+      });
+      return map;
+    }
+    var ours = states(local);
+    var theirs = states(remote);
+    var original = states(base);
+    var equals = function (a, b) { return JSON.stringify(a) === JSON.stringify(b); };
+    new Set([...ours.keys(), ...theirs.keys(), ...original.keys()]).forEach(function (id) {
+      var a = ours.get(id), b = theirs.get(id), ancestor = original.get(id);
+      if (equals(a, b)) return;
+      var winner = b;
+      var conflict = false;
+      if (base && equals(b, ancestor)) winner = a;
+      else if (base && equals(a, ancestor)) winner = b;
+      else if (a && !b && !ancestor) winner = a;
+      else if (a && b) conflict = true;
+      buckets.forEach(function (bucket) {
+        result[bucket] = result[bucket].filter(function (item) { return item.id !== id; });
+      });
+      if (winner) result[winner.bucket].push(cloneJson(winner.item));
+      if (conflict && a.bucket !== "purged") {
+        var copy = cloneJson(a.item);
+        copy.id = uuid();
+        copy.name = (copy.name || "条目") + "（同步冲突副本）";
+        copy.conflictOf = id;
+        result[a.bucket].push(copy);
+      } else if (conflict && a.bucket === "purged" && b.bucket !== "purged") {
+        // Keep the remote content under a fresh ID while retaining the original deletion.
+        var retained = result[b.bucket].pop();
+        retained.id = uuid();
+        retained.name = (retained.name || "条目") + "（删除冲突副本）";
+        retained.conflictOf = id;
+        result[b.bucket].push(retained);
+        result.purged.push(cloneJson(a.item));
+      }
+    });
+    return result;
+  }
+
   /* ================================================================== *
    * 导出
    * ================================================================== */
@@ -1088,6 +1150,7 @@
     analyzePasswords: analyzePasswords,
     // sync merge
     mergeVaultDocs: mergeVaultDocs,
+    mergeProtected: mergeProtected,
     // portable
     TYPE_TO_BW: TYPE_TO_BW,
     BW_TO_TYPE: BW_TO_TYPE,

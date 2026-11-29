@@ -124,7 +124,23 @@ export async function onRequest(context) {
   const final = applyDownloadDisposition(context, streamed);
   flushBackground(context);
 
-  return withDownloadLength(withTiming(context, final, startedAt));
+  return withDownloadLength(withTiming(context, isolateDownload(final), startedAt));
+}
+
+const ACTIVE_DOWNLOAD_TYPE = /^(?:text\/(?:html|css|javascript|ecmascript|xml|xsl)|application\/(?:xhtml\+xml|javascript|ecmascript|xml|xslt\+xml)|image\/svg\+xml|multipart\/related)$/i;
+
+function isolateDownload(response) {
+  if (response.status !== 200 && response.status !== 206) return response;
+  const headers = new Headers(response.headers);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  const mime = (headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  if (mime === 'application/octet-stream' || ACTIVE_DOWNLOAD_TYPE.test(mime) || mime.endsWith('+xml')) {
+    const disposition = headers.get('Content-Disposition');
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('Content-Disposition', disposition?.includes(';') ? 'attachment' + disposition.slice(disposition.indexOf(';')) : 'attachment');
+    headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  }
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 /**
