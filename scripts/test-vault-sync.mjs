@@ -205,15 +205,17 @@ function createMockD1({ failWrites = false } = {}) {
 function createVaultFetch(env) {
   return async (url, init = {}) => {
     const fullUrl = url.startsWith('http') ? url : new URL(url.replace(/^\.\//, '/'), 'https://vault.test').toString();
+    const headers = new Headers(init.headers);
+    if (env.BASIC_USER) headers.set('Authorization', 'Basic ' + btoa(env.BASIC_USER + ':' + env.BASIC_PASS));
     const req = new Request(fullUrl, {
       method: init.method || 'GET',
-      headers: init.headers,
+      headers,
       body: init.body,
     });
     const method = req.method.toUpperCase();
     if (method === 'GET') return onRequestGet({ request: req, env });
-    if (method === 'PUT') return onRequestPut({ request: req, env, data: { manageAuth: { reason: 'basic-auth' } } });
-    if (method === 'DELETE') return onRequestDelete({ request: req, env, data: { manageAuth: { reason: 'basic-auth' } } });
+    if (method === 'PUT') return onRequestPut({ request: req, env });
+    if (method === 'DELETE') return onRequestDelete({ request: req, env });
     throw new Error('Unexpected method: ' + method);
   };
 }
@@ -412,7 +414,7 @@ async function run() {
   // 7) Real SQLite verifies old Paste migration, versioned deletion and explicit recreation.
   {
     resetSchemaCache();
-    const env = { ...makeMigratedEnv(), img_url: createMockKv() };
+    const env = { ...makeMigratedEnv(), img_url: createMockKv(), BASIC_USER: 'vault-test', BASIC_PASS: 'synthetic site password' };
     try {
       const fetchImpl = createVaultFetch(env);
       const client = VaultSync.createClient({ storage: createMemoryStorage(), fetchImpl, core: VaultCore });

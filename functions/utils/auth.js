@@ -3,18 +3,13 @@
  * 支持 Cookie-based 会话认证和 Basic Auth
  */
 
+import { SESSION_DURATION, verifySession } from './auth-sessions.js';
+
+export { createSession, deleteSession, generateSessionToken, verifySession } from './auth-sessions.js';
+
 const SESSION_COOKIE_NAME = 'k_vault_session';
 const LEGACY_SESSION_COOKIE_NAME = 'katelya_session';
-const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24小时
-
-/**
- * 生成会话令牌
- */
-export function generateSessionToken() {
-  const array = new Uint8Array(32);
-  crypto.getRandomValues(array);
-  return Array.from(array, byte => byte.toString(16).padStart(2, '0')).join('');
-}
+const requestAuthentication = new WeakMap();
 
 /**
  * 验证 Basic Auth 凭据
@@ -52,65 +47,16 @@ export function getSessionFromCookie(request) {
   const cookieHeader = request.headers.get('Cookie');
   if (!cookieHeader) return null;
 
-  const cookies = cookieHeader.split(';').map(c => c.trim());
-  for (const cookie of cookies) {
-    const [name, ...valueParts] = cookie.split('=');
-    const value = valueParts.join('=');
-    if (name === SESSION_COOKIE_NAME || name === LEGACY_SESSION_COOKIE_NAME) {
-      return value;
-    }
+  let legacyToken = null;
+  for (const cookie of cookieHeader.split(';')) {
+    const separator = cookie.indexOf('=');
+    if (separator < 0) continue;
+    const name = cookie.slice(0, separator).trim();
+    const value = cookie.slice(separator + 1).trim();
+    if (name === SESSION_COOKIE_NAME) return value;
+    if (name === LEGACY_SESSION_COOKIE_NAME) legacyToken = value;
   }
-  return null;
-}
-
-/**
- * 验证会话令牌
- */
-export async function verifySession(sessionToken, env) {
-  if (!sessionToken || !env.img_url) return null;
-
-  try {
-    const sessionData = await env.img_url.get(`session:${sessionToken}`, { type: 'json' });
-    if (!sessionData) return null;
-
-    // 检查会话是否过期
-    if (Date.now() > sessionData.expiresAt) {
-      await env.img_url.delete(`session:${sessionToken}`);
-      return null;
-    }
-
-    return sessionData;
-  } catch (e) {
-    console.error('Session verify error:', e);
-    return null;
-  }
-}
-
-/**
- * 创建会话
- */
-export async function createSession(user, env) {
-  const token = generateSessionToken();
-  const sessionData = {
-    user,
-    createdAt: Date.now(),
-    expiresAt: Date.now() + SESSION_DURATION
-  };
-
-  await env.img_url.put(`session:${token}`, JSON.stringify(sessionData), {
-    expirationTtl: Math.floor(SESSION_DURATION / 1000)
-  });
-
-  return token;
-}
-
-/**
- * 删除会话
- */
-export async function deleteSession(sessionToken, env) {
-  if (sessionToken && env.img_url) {
-    await env.img_url.delete(`session:${sessionToken}`);
-  }
+  return legacyToken;
 }
 
 /**
@@ -258,28 +204,43 @@ export function previewAccessGuard(request, env) {
 /**
  * 综合认证检查
  */
-export async function checkAuthentication(context) {
-  const { request, env } = context;
+export function checkAuthentication({ request, env }) {
+  const cached = requestAuthentication.get(request);
+  if (cached?.env === env) return cached.result;
 
-  // 如果没有配置认证，直接放行
+  const result = authenticate(request, env);
+  requestAuthentication.set(request, { env, result });
+  return result;
+}
+
+async function authenticate(request, env) {
   if (!isAuthRequired(env)) {
     return { authenticated: true, reason: 'no-auth-required' };
   }
 
-  // 检查 Cookie 会话
-  const sessionToken = getSessionFromCookie(request);
-  const sessionData = sessionToken ? await verifySession(sessionToken, env) : null;
-  if (sessionData) {
-    return {
-      authenticated: true,
-      reason: 'session',
-      token: sessionToken,
-      user: sessionData.user,
-      createdAt: sessionData.createdAt,
-    };
+  const token = getSessionFromCookie(request);
+  if (token) {
+    try {
+      const session = await verifySession(token, env);
+      if (session) {
+        return {
+          authenticated: true,
+          reason: 'session',
+          sessionId: session.id,
+          credentialTag: session.credentialTag,
+          method: session.method,
+          passkeyId: session.passkeyId,
+          user: session.user,
+          createdAt: session.createdAt,
+        };
+      }
+      return { authenticated: false, reason: 'session-invalid' };
+    } catch (error) {
+      console.error('Session verification unavailable:', error);
+      return { authenticated: false, reason: 'session-unavailable' };
+    }
   }
 
-  // 检查 Basic Auth
   const basicAuth = verifyBasicAuth(request, env);
   if (basicAuth) {
     return { authenticated: true, reason: 'basic-auth', user: basicAuth.user };

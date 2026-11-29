@@ -13,7 +13,10 @@
 <link rel="stylesheet" href="/assets/css/design-system.css">
 <link rel="stylesheet" href="/assets/css/theme.css">
 <script src="/assets/js/theme.js?v=20260305"></script>
+<link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
+<script src="/assets/vendor/webauthn/browser.js"></script>
+<script src="/assets/js/passkey.js"></script>
 <script src="/assets/js/vault-wordlist.js"></script>
 <script src="/assets/js/vault-envelope.js"></script>
 <script src="/assets/js/vault-core.js"></script>
@@ -68,7 +71,7 @@
   <!-- 未登录 -->
   <div v-else-if="!authenticated" class="vault-surface empty-state">
     <i aria-hidden="true" class="fas fa-lock"></i>
-    <div>需要登录后才能使用密码库。</div>
+    <div>{{ sessionExpired ? '登录会话已失效，密码库已锁定。' : '需要登录后才能使用密码库。' }}</div>
     <div class="btn-row" style="justify-content:center;margin-top:14px">
       <a class="btn btn--primary" href="./login.html?redirect=%2Fvault.html"><i aria-hidden="true" class="fas fa-right-to-bracket"></i>前往登录</a>
     </div>

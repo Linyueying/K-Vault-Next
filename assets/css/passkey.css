@@ -1,0 +1,25 @@
+.kv-step-up {
+  box-sizing: border-box;
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 1.25rem;
+  color: var(--text-main);
+  background: var(--bg-body);
+}
+.kv-step-up::backdrop { background: rgb(0 0 0 / 55%); }
+.kv-step-up h2 { margin: 0; font-size: 1.2rem; }
+.kv-step-up form, .kv-step-up label { display: grid; gap: .75rem; }
+.kv-step-up [role="status"]:empty { display: none; }
+.kv-step-up [hidden] { display: none; }
+.kv-passkey-login { margin-top: .75rem; }
+.kv-passkey-login[hidden] { display: none; }
+
+.kv-passkey-form,
+.kv-step-up-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+}
+.kv-passkey-form .input { flex: 1 1 12rem; }
+.kv-step-up-actions { justify-content: flex-end; }

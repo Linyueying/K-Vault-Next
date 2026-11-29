@@ -123,7 +123,7 @@ export async function onRequestPost(context) {
       if (passMatch) {
         // 登录成功：清零失败计数
         await resetFailures(env, username, 'login-account');
-        const sessionToken = await createSession(username, env);
+        const sessionToken = await createSession(username, env, request);
 
         return new Response(JSON.stringify({
           success: true,
@@ -131,6 +131,7 @@ export async function onRequestPost(context) {
         }), {
           headers: {
             'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
             'Set-Cookie': createSessionCookieHeader(sessionToken)
           }
         });
@@ -174,7 +175,7 @@ export async function onRequestPost(context) {
     console.error('Login error:', error);
     return new Response(JSON.stringify({
       success: false,
-      message: '登录失败：' + error.message
+      message: '登录失败，请稍后重试。'
     }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' }

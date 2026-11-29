@@ -1,3 +1,4 @@
+import { tokenStepUpError } from '../../../../utils/step-up.js';
 import { rotateApiToken } from '../../../../utils/api-token.js';
 import { apiError, apiSuccess, decodePathParam, tokenErrorResponse } from '../../../../utils/api-v1.js';
 import { writeAuditLog, AUDIT_EVENTS } from '../../../../utils/audit.js';
@@ -16,6 +17,8 @@ export async function onRequestPost(context) {
   }
 
   try {
+    const stepUpError = await tokenStepUpError(context, 'api-token:rotate:' + tokenId);
+    if (stepUpError) return stepUpError;
     const rotated = await rotateApiToken(tokenId, env);
     if (!rotated) {
       return apiError('TOKEN_NOT_FOUND', 'API Token not found.', 404);

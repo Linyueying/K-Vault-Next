@@ -1,3 +1,4 @@
+import { hasStepUp } from '../../utils/step-up.js';
 /**
  * 密码库专用同步接口（继承 `/api/manage/**` fail-closed 管理员会话鉴权）。
  *
@@ -34,7 +35,6 @@ function jsonResponse(body, status = 200) {
 import { fixedWindowRateLimit } from '../../utils/ratelimit.js';
 
 const MAX_REQUEST_BYTES = MAX_VAULT_BYTES + 16 * 1024;
-const RECENT_AUTH_MS = 10 * 60 * 1000;
 
 function requestError(status, code, message) {
   return Object.assign(new Error(message), { status, code });
@@ -48,12 +48,9 @@ function requireSameOrigin(request) {
   }
 }
 
-function requireRecentAuth(context) {
-  const auth = context.data?.manageAuth;
-  if (auth?.reason === 'basic-auth') return;
-  const age = Date.now() - Number(auth?.createdAt);
-  if (auth?.reason !== 'session' || !(age >= 0 && age <= RECENT_AUTH_MS)) {
-    throw requestError(403, 'VAULT_REAUTH', '请重新登录站点，再确认此操作。');
+async function requireVaultStepUp(context, action, revision) {
+  if (!await hasStepUp(context, 'vault:' + action + ':' + revision)) {
+    throw requestError(403, 'VAULT_REAUTH', '请先完成二次认证。');
   }
 }
 
@@ -126,7 +123,7 @@ export async function onRequestPut(context) {
     const body = await readMutation(context);
     if (body.recreate === true) {
       if (body.confirm !== 'recreate') throw requestError(400, 'VAULT_CONFIRM', '请明确确认重建。');
-      requireRecentAuth(context);
+      await requireVaultStepUp(context, 'recreate', body.expectedRevision);
     }
     const result = await putVaultRecord(env, {
       vaultKey: DEFAULT_VAULT_KEY,
@@ -159,7 +156,7 @@ export async function onRequestDelete(context) {
   try {
     const body = await readMutation(context);
     if (body.confirm !== 'delete') throw requestError(400, 'VAULT_CONFIRM', '请明确确认删除。');
-    requireRecentAuth(context);
+    await requireVaultStepUp(context, 'delete', body.expectedRevision);
     const result = await deleteVaultRecord(context.env, { expectedRevision: body.expectedRevision });
     if (result.deleted) console.info("vault_delete", { revision: body.expectedRevision + 1 });
     return jsonResponse(result.deleted ? { ok: true, deleted: true } :

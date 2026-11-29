@@ -138,7 +138,7 @@ const SECURITY_HEADERS = {
   // 摄像头**必须**放行 —— 隔空投送的二维码扫码用 getUserMedia({video})
   'Permissions-Policy':
     'camera=(self), geolocation=(), microphone=(), payment=(), usb=(), ' +
-    'serial=(), xr-spatial-tracking=(), interest-cohort=()',
+    'serial=(), xr-spatial-tracking=(), interest-cohort=(), publickey-credentials-create=(self), publickey-credentials-get=(self)',
   // 不带 includeSubDomains：把兄弟子域一起纳入 HSTS 会在混合部署的域名上
   // 造成不可逆的副作用；确认全部子域都是 HTTPS 后再自行加上
   'Strict-Transport-Security': 'max-age=31536000',

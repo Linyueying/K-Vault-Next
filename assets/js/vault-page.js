@@ -50,8 +50,12 @@ setTimeout(function () {
   }
 
   var READ = typeof VaultCore !== "undefined" && VaultCore || null;
+  var invalidateVaultSession;
   var SYNC = typeof VaultSync !== "undefined" && VaultSync
-    ? VaultSync.createClient({ endpoint: VAULT_API, core: READ, protocol: 2 })
+    ? VaultSync.createClient({
+        endpoint: VAULT_API, core: READ, protocol: 2,
+        onUnauthorized: function () { invalidateVaultSession?.(); }
+      })
     : null;
 
   var vaultApp = Vue.createApp({
@@ -60,6 +64,7 @@ setTimeout(function () {
       return {
         phase: "loading",       // loading | setup | locked | unlocked | unsupported
         authenticated: false,
+        sessionExpired: false,
         cryptoOk: READ ? READ.isWebCryptoAvailable() : false,
         busy: false,
 
@@ -267,6 +272,7 @@ setTimeout(function () {
 
     mounted: function () {
       var self = this;
+      invalidateVaultSession = function () { self.invalidateSession(); };
       this.enqueueSave = KVault.debounce(function () { self._runSave(); }, 900);
       this.restoreUi();
       try { localStorage.removeItem("kvault.vault.iconCache"); } catch (e) {}
@@ -365,6 +371,7 @@ setTimeout(function () {
         try {
           var response = await fetch("./api/auth/logout", { method: "POST", credentials: "include" });
           if (!response.ok) throw new Error();
+          this.invalidateSession();
           location.href = "./login.html";
         } catch (e) {
           this.showToast("退出登录失败，请重试", "error");
@@ -497,6 +504,8 @@ setTimeout(function () {
           cloud = null;
         }
 
+        if (!this.authenticated) return;
+
         // 版本号优先于设备本地时钟，避免多端时钟偏差误选旧版本；
         // 若本地有尚未推送的离线修改（pendingPush），先保留本地信封，解锁后立刻自动与云端合并推送。
         if (cloud) this.cloudWritable = cloud.writable;
@@ -540,15 +549,26 @@ setTimeout(function () {
           if (error.code) this.syncAlert = error.message;
         }
       },
+      invalidateSession: function () {
+        if (this.sessionExpired) return;
+        this.authenticated = false;
+        this.sessionExpired = true;
+        SYNC?.stop();
+        this.lock({ save: false, broadcast: false });
+        this.phase = "locked";
+        this.syncState = "idle";
+      },
       checkAuth: async function () {
         try {
           var data = await KVault.fetchJSON("./api/auth/check");
           this.authenticated = Boolean(data && data.authenticated) || !(data && data.authRequired);
           if (data && data.authRequired && !data.authenticated) {
+            this.invalidateSession();
             location.href = "./login.html?redirect=" + encodeURIComponent("/vault.html");
           }
         } catch (e) {
           this.authenticated = false;
+          this.phase = "locked";
         }
       },
 
@@ -588,6 +608,7 @@ setTimeout(function () {
         return this.saveChain;
       },
       _performSync: async function (opts) {
+        if (!this.authenticated) return null;
         if (opts.epoch != null && opts.epoch !== this.unlockEpoch && !opts.detached) return null;
         var epoch = this.unlockEpoch;
         var doc = (opts && opts.doc) || this.doc;
@@ -760,7 +781,8 @@ setTimeout(function () {
         }
       },
       setupVault: async function () {
-        if (this.busy) return;
+        if (!this.authenticated || this.busy) return;
+        var epoch = this.unlockEpoch;
         this.lockError = "";
         if (String(this.masterPassword).length < 12) { this.lockError = "主密码至少 12 位。"; return; }
         if (this.masterPassword !== this.masterPassword2) { this.lockError = "两次输入的主密码不一致。"; return; }
@@ -769,6 +791,7 @@ setTimeout(function () {
           // 创建前再次检查云端是否已在另一台设备建库，防止双端各自建空库分叉
           var existingCloud = await SYNC.pull({ metaOnly: false });
           await SYNC.inspectRemote(existingCloud);
+          if (epoch !== this.unlockEpoch) return;
           if (existingCloud.exists && existingCloud.envelope) {
             this.pendingRemote = existingCloud;
             this.envelope = existingCloud.envelope;
@@ -781,14 +804,18 @@ setTimeout(function () {
 
           var doc = emptyDoc();
           var sealed = await READ.sealVault(doc, this.masterPassword, READ.KDF_ITERATIONS);
+          if (epoch !== this.unlockEpoch) return;
           if (existingCloud?.deleted) {
             if (!window.confirm("确认创建新的云端密码库？")) return;
-            var created = await SYNC.commitEnvelope(doc, sealed.key, sealed.kdf, existingCloud, true);
+            var grant = await KVaultPasskey.stepUp("vault:recreate:" + existingCloud.revision);
+            if (epoch !== this.unlockEpoch) return;
+            var created = await SYNC.commitEnvelope(doc, sealed.key, sealed.kdf, existingCloud, true, { [KVaultPasskey.header]: grant });
             if (created.status !== "ok") throw new Error("云端版本已更新，请重新打开页面。");
             existingCloud = created;
           } else {
             existingCloud = null;
           }
+          if (epoch !== this.unlockEpoch) return;
           this.key = sealed.key; this.kdf = sealed.kdf; this.envelope = existingCloud?.envelope || sealed.envelope; this.doc = doc;
           this.syncRevision = existingCloud?.revision || 0;
           this.hasPendingLocalChanges = !existingCloud;
@@ -802,7 +829,7 @@ setTimeout(function () {
             this.showToast("密码库已创建并同步至云端", "success");
           }
         } catch (e) {
-          this.lockError = "创建失败：" + e.message;
+          if (e.name !== "AbortError") this.lockError = "创建失败：" + e.message;
         } finally { this.busy = false; }
       },
       useLocalVault: function () {
@@ -818,7 +845,7 @@ setTimeout(function () {
         this.masterPassword = "";
       },
       unlock: async function () {
-        if (this.busy) return;
+        if (!this.authenticated || this.busy) return;
         this.lockError = "";
         if (this.unlockLockedSeconds > 0) {
           this.lockError = "尝试过于频繁，请 " + this.formatDuration(this.unlockLockedSeconds * 1000) + "后再试。";
@@ -887,6 +914,7 @@ setTimeout(function () {
       },
       lock: function (options) {
         this.unlockEpoch += 1;
+        window.KVaultPasskey?.cancelStepUp();
         this.lockDeadline = 0;
         this.generatorResult = "";
         this.masterPassword2 = "";
@@ -942,13 +970,16 @@ setTimeout(function () {
           var copy = await READ.encryptVault(this.doc, this.key, this.kdf);
           SYNC.preserveRecovery(copy);
           if (epoch !== this.unlockEpoch) return;
-          await SYNC.deleteCloud(this.syncRevision);
+          var revision = this.syncRevision;
+          var grant = await KVaultPasskey.stepUp("vault:delete:" + revision);
+          if (epoch !== this.unlockEpoch) return;
+          await SYNC.deleteCloud(revision, { [KVaultPasskey.header]: grant });
           if (epoch !== this.unlockEpoch) return;
           this.recoveryCount = SYNC.readRecovery().length;
           this.syncState = "deleted";
           this.showToast("云端密码库已删除，本地副本已保留", "success");
         } catch (error) {
-          this.showToast(error.message, "error");
+          if (error.name !== "AbortError") this.showToast(error.message, "error");
         } finally {
           this.busy = false;
         }

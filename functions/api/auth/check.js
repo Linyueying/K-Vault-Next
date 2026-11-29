@@ -1,3 +1,4 @@
+import { passkeySite } from '../../utils/passkey-store.js';
 /**
  * 检查认证状态 API
  * GET /api/auth/check
@@ -59,6 +60,9 @@ export async function onRequestGet(context) {
     }
 
     const authResult = await checkAuthentication(context);
+    if (authResult.reason === 'session-unavailable') {
+      return jsonResponse({ authenticated: false, authRequired: true, error: 'Session verification unavailable' }, 503);
+    }
 
     // 未登录响应只留「能不能进」的判定依据。
     //
@@ -82,6 +86,7 @@ export async function onRequestGet(context) {
       return jsonResponse({
         authenticated: false,
         authRequired: true,
+        passkeyAvailable: Boolean(passkeySite(context.request, env)),
         airdrop: {
           enabled: airdrop.enabled,
           guestAllowed: airdrop.guestAllowed,
@@ -96,6 +101,7 @@ export async function onRequestGet(context) {
     return jsonResponse({
       authenticated: true,
       authRequired: true,
+      passkeyAvailable: Boolean(passkeySite(context.request, env)),
       guestUpload: guestConfig,
       airdrop
     });

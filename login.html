@@ -12,7 +12,10 @@
   <link rel="stylesheet" href="/assets/css/design-system.css">
   <link rel="stylesheet" href="/assets/css/theme.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
+  <link rel="stylesheet" href="/assets/css/passkey.css">
   <script src="/assets/js/app-core.js"></script>
+  <script src="/assets/vendor/webauthn/browser.js"></script>
+  <script src="/assets/js/passkey.js"></script>
   <script defer src="/assets/js/branding.js"></script>
   <style>
     /* 设计令牌 / 通用组件 / 动效关键帧 统一取自 /design-system.css，本文件不再重复定义 */
@@ -460,6 +463,9 @@
           <i class="fas fa-sign-in-alt"></i>
           <span>登 录</span>
         </button>
+        <button type="button" class="btn login-btn kv-passkey-login" id="passkeyLoginBtn" hidden>
+          使用 Passkey 登录
+        </button>
       </form>
 
       <p class="footer-text">
@@ -503,6 +509,9 @@
           return;
         }
         
+        if (data.passkeyAvailable && KVaultPasskey.supported()) {
+          document.getElementById('passkeyLoginBtn').hidden = false;
+        }
         if (data.authenticated) {
           // 已认证，跳转到目标页面
           redirectToTarget();
@@ -593,6 +602,7 @@
 
     function setLoading(loading) {
       const btn = document.getElementById('loginBtn');
+      document.getElementById('passkeyLoginBtn').disabled = loading;
       if (loading) {
         btn.disabled = true;
         btn.innerHTML = '<div class="spinner spinner--sm spinner--on-primary"></div><span>登录中...</span>';
@@ -604,6 +614,7 @@
 
     async function handleLogin(event) {
       event.preventDefault();
+      if (document.getElementById('loginBtn').disabled) return;
       hideError();
       
       const username = document.getElementById('username').value.trim();
@@ -640,6 +651,18 @@
         setLoading(false);
       }
     }
+
+    document.getElementById('passkeyLoginBtn').addEventListener('click', async function () {
+      hideError();
+      setLoading(true);
+      try {
+        await KVaultPasskey.login();
+        redirectToTarget();
+      } catch (error) {
+        showError(error.name === 'NotAllowedError' ? 'Passkey 登录已取消或此设备没有可用凭据。' : error.message);
+        setLoading(false);
+      }
+    });
 
     // 回车键提交
     document.getElementById('password').addEventListener('keypress', function(e) {

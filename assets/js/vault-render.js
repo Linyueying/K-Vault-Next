@@ -694,10 +694,10 @@ return function render(_ctx, _cache) {
             class: "fas fa-circle-notch fa-spin"
           }, null, -1), _createTextVNode(" 正在校验登录状态… ")])))
         : (!authenticated)
-          ? (_openBlock(), _createElementBlock("div", _hoisted_9, _cache[7] || (_cache[7] = [_createElementVNode("i", {
+          ? (_openBlock(), _createElementBlock("div", _hoisted_9, [_cache[7] || (_cache[7] = _createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-lock"
-            }, null, -1), _createElementVNode("div", null, "需要登录后才能使用密码库。", -1), _createElementVNode("div", {
+            }, null, -1)), _createElementVNode("div", null, _toDisplayString(sessionExpired ? '登录会话已失效，密码库已锁定。' : '需要登录后才能使用密码库。'), 1), _cache[8] || (_cache[8] = _createElementVNode("div", {
               class: "btn-row",
               style: {"justify-content":"center","margin-top":"14px"}
             }, [_createElementVNode("a", {
@@ -706,9 +706,9 @@ return function render(_ctx, _cache) {
             }, [_createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-right-to-bracket"
-            }), _createTextVNode("前往登录")])], -1)])))
+            }), _createTextVNode("前往登录")])], -1))]))
           : (!cryptoOk || phase==='unsupported')
-            ? (_openBlock(), _createElementBlock("div", _hoisted_10, _cache[8] || (_cache[8] = [_createElementVNode("i", {
+            ? (_openBlock(), _createElementBlock("div", _hoisted_10, _cache[9] || (_cache[9] = [_createElementVNode("i", {
                 "aria-hidden": "true",
                 class: "fas fa-triangle-exclamation"
               }, null, -1), _createElementVNode("div", null, "当前环境不支持 Web Crypto，无法加密密码库。", -1), _createElementVNode("div", {
@@ -720,7 +720,7 @@ return function render(_ctx, _cache) {
                     key: 0,
                     class: "vault-gateway",
                     "data-busy": busy
-                  }, [_createElementVNode("section", _hoisted_12, [_createVNode(_component_vault_seal, { class: "gateway-art" }), _cache[9] || (_cache[9] = _createElementVNode("div", { class: "gateway-copy" }, [_createElementVNode("h1", { id: "vault-title" }, "密码库"), _createElementVNode("p", null, "在此设备解锁你的登录信息与私密记录。云端同步仅传输密文。"), _createElementVNode("div", { class: "gateway-features" }, [_createElementVNode("span", null, [_createElementVNode("i", {
+                  }, [_createElementVNode("section", _hoisted_12, [_createVNode(_component_vault_seal, { class: "gateway-art" }), _cache[10] || (_cache[10] = _createElementVNode("div", { class: "gateway-copy" }, [_createElementVNode("h1", { id: "vault-title" }, "密码库"), _createElementVNode("p", null, "在此设备解锁你的登录信息与私密记录。云端同步仅传输密文。"), _createElementVNode("div", { class: "gateway-features" }, [_createElementVNode("span", null, [_createElementVNode("i", {
                     "aria-hidden": "true",
                     class: "fas fa-lock"
                   }), _createTextVNode(" AES-GCM 加密")]), _createElementVNode("span", null, [_createElementVNode("i", {
@@ -732,13 +732,13 @@ return function render(_ctx, _cache) {
                         class: "vault-surface lock-wrap",
                         onSubmit: _withModifiers(setupVault, ["prevent"])
                       }, [
-                        _cache[12] || (_cache[12] = _createElementVNode("div", { class: "lock-icon" }, [_createElementVNode("i", {
+                        _cache[13] || (_cache[13] = _createElementVNode("div", { class: "lock-icon" }, [_createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-user-shield"
                         })], -1)),
-                        _cache[13] || (_cache[13] = _createElementVNode("h2", { class: "gate-title" }, "创建主密码", -1)),
-                        _cache[14] || (_cache[14] = _createElementVNode("div", { class: "card-desc" }, "请设置至少 12 位的主密码。忘记主密码后，已加密的内容将无法找回。", -1)),
-                        _createElementVNode("div", _hoisted_14, [_cache[10] || (_cache[10] = _createElementVNode("label", { for: "setup-master" }, "主密码", -1)), _withDirectives(_createElementVNode("input", {
+                        _cache[14] || (_cache[14] = _createElementVNode("h2", { class: "gate-title" }, "创建主密码", -1)),
+                        _cache[15] || (_cache[15] = _createElementVNode("div", { class: "card-desc" }, "请设置至少 12 位的主密码。忘记主密码后，已加密的内容将无法找回。", -1)),
+                        _createElementVNode("div", _hoisted_14, [_cache[11] || (_cache[11] = _createElementVNode("label", { for: "setup-master" }, "主密码", -1)), _withDirectives(_createElementVNode("input", {
                           id: "setup-master",
                           class: "input",
                           type: "password",
@@ -752,7 +752,7 @@ return function render(_ctx, _cache) {
                               class: _normalizeClass(["field-help", strengthAdviceClass(masterPassword)])
                             }, _toDisplayString(strengthAdviceText(masterPassword)), 3))
                           : _createCommentVNode("", true)]),
-                        _createElementVNode("div", _hoisted_16, [_cache[11] || (_cache[11] = _createElementVNode("label", { for: "setup-confirm" }, "确认主密码", -1)), _withDirectives(_createElementVNode("input", {
+                        _createElementVNode("div", _hoisted_16, [_cache[12] || (_cache[12] = _createElementVNode("label", { for: "setup-confirm" }, "确认主密码", -1)), _withDirectives(_createElementVNode("input", {
                           id: "setup-confirm",
                           class: "input",
                           type: "password",
@@ -776,13 +776,13 @@ return function render(_ctx, _cache) {
                         class: "vault-surface lock-wrap",
                         onSubmit: _withModifiers(unlock, ["prevent"])
                       }, [
-                        _cache[18] || (_cache[18] = _createElementVNode("div", { class: "lock-icon" }, [_createElementVNode("i", {
+                        _cache[19] || (_cache[19] = _createElementVNode("div", { class: "lock-icon" }, [_createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-lock"
                         })], -1)),
-                        _cache[19] || (_cache[19] = _createElementVNode("h2", { class: "gate-title" }, "解锁密码库", -1)),
-                        _cache[20] || (_cache[20] = _createElementVNode("div", { class: "card-desc" }, "输入主密码，在此设备查看和编辑记录。", -1)),
-                        _createElementVNode("div", _hoisted_21, [_cache[15] || (_cache[15] = _createElementVNode("label", { for: "unlock-master" }, "主密码", -1)), _withDirectives(_createElementVNode("input", {
+                        _cache[20] || (_cache[20] = _createElementVNode("h2", { class: "gate-title" }, "解锁密码库", -1)),
+                        _cache[21] || (_cache[21] = _createElementVNode("div", { class: "card-desc" }, "输入主密码，在此设备查看和编辑记录。", -1)),
+                        _createElementVNode("div", _hoisted_21, [_cache[16] || (_cache[16] = _createElementVNode("label", { for: "unlock-master" }, "主密码", -1)), _withDirectives(_createElementVNode("input", {
                           id: "unlock-master",
                           class: "input",
                           type: "password",
@@ -792,7 +792,7 @@ return function render(_ctx, _cache) {
                           disabled: busy || unlockLockedSeconds > 0
                         }, null, 8, _hoisted_22), [[_vModelText, masterPassword]])]),
                         (unlockLockedSeconds > 0)
-                          ? (_openBlock(), _createElementBlock("div", _hoisted_23, [_cache[16] || (_cache[16] = _createElementVNode("i", {
+                          ? (_openBlock(), _createElementBlock("div", _hoisted_23, [_cache[17] || (_cache[17] = _createElementVNode("i", {
                               "aria-hidden": "true",
                               class: "fas fa-hourglass-half"
                             }, null, -1)), _createTextVNode(" 尝试过于频繁，请 " + _toDisplayString(formatDuration(unlockLockedSeconds * 1000)) + "后再试。 ", 1)]))
@@ -816,7 +816,7 @@ return function render(_ctx, _cache) {
                             }, "使用此设备的加密副本", 8, _hoisted_29))
                           : _createCommentVNode("", true),
                         (unlockGuard.fails > 0 && unlockLockedSeconds === 0)
-                          ? (_openBlock(), _createElementBlock("div", _hoisted_30, [_cache[17] || (_cache[17] = _createElementVNode("i", {
+                          ? (_openBlock(), _createElementBlock("div", _hoisted_30, [_cache[18] || (_cache[18] = _createElementVNode("i", {
                               "aria-hidden": "true",
                               class: "fas fa-triangle-exclamation"
                             }, null, -1)), _createTextVNode(" 已连续失败 " + _toDisplayString(unlockGuard.fails) + " 次，剩余 " + _toDisplayString(unlockFailsLeft) + " 次尝试后进入冷却。 ", 1)]))
@@ -825,10 +825,10 @@ return function render(_ctx, _cache) {
                           ? (_openBlock(), _createElementBlock("span", _hoisted_32, " · " + _toDisplayString(envelope.meta.itemCount || 0) + " 条记录", 1))
                           : _createCommentVNode("", true)])
                       ], 40, _hoisted_20))], 8, _hoisted_11))
-                : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [_createElementVNode("section", _hoisted_33, [_createElementVNode("div", _hoisted_34, [_cache[23] || (_cache[23] = _createElementVNode("span", {
+                : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [_createElementVNode("section", _hoisted_33, [_createElementVNode("div", _hoisted_34, [_cache[24] || (_cache[24] = _createElementVNode("span", {
                     class: "workspace-mark",
                     "aria-hidden": "true"
-                  }, [_createElementVNode("i", { class: "fas fa-shield-halved" })], -1)), _createElementVNode("div", null, [_cache[22] || (_cache[22] = _createElementVNode("h1", { id: "workspace-title" }, "密码库", -1)), _createElementVNode("p", _hoisted_35, [_cache[21] || (_cache[21] = _createElementVNode("span", null, [_createElementVNode("i", {
+                  }, [_createElementVNode("i", { class: "fas fa-shield-halved" })], -1)), _createElementVNode("div", null, [_cache[23] || (_cache[23] = _createElementVNode("h1", { id: "workspace-title" }, "密码库", -1)), _createElementVNode("p", _hoisted_35, [_cache[22] || (_cache[22] = _createElementVNode("span", null, [_createElementVNode("i", {
                     "aria-hidden": "true",
                     class: "fas fa-shield-halved"
                   }), _createTextVNode(" 已解锁")], -1)), _createElementVNode("button", {
@@ -855,28 +855,28 @@ return function render(_ctx, _cache) {
                     _createElementVNode("button", {
                       class: "btn btn--sm",
                       onClick: $event => (openGenerator())
-                    }, _cache[24] || (_cache[24] = [_createElementVNode("i", {
+                    }, _cache[25] || (_cache[25] = [_createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-wand-magic-sparkles"
                     }, null, -1), _createTextVNode("生成器")]), 8, _hoisted_40),
                     _createElementVNode("button", {
                       class: "btn btn--sm",
                       onClick: $event => (openSecurity())
-                    }, _cache[25] || (_cache[25] = [_createElementVNode("i", {
+                    }, _cache[26] || (_cache[26] = [_createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-stethoscope"
                     }, null, -1), _createTextVNode("安全检查")]), 8, _hoisted_41),
                     _createElementVNode("button", {
                       class: "btn btn--sm",
                       onClick: $event => (showIo=true)
-                    }, _cache[26] || (_cache[26] = [_createElementVNode("i", {
+                    }, _cache[27] || (_cache[27] = [_createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-file-import"
                     }, null, -1), _createTextVNode("导入导出")]), 8, _hoisted_42),
                     _createElementVNode("button", {
                       class: "btn btn--sm",
                       onClick: $event => (showSettings=true)
-                    }, _cache[27] || (_cache[27] = [_createElementVNode("i", {
+                    }, _cache[28] || (_cache[28] = [_createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-gear"
                     }, null, -1), _createTextVNode("设置")]), 8, _hoisted_43)
@@ -884,40 +884,40 @@ return function render(_ctx, _cache) {
                     class: "vault-shell",
                     "data-view": uiView
                   }, [_createElementVNode("aside", _hoisted_45, [_createElementVNode("div", _hoisted_46, [
-                    _cache[36] || (_cache[36] = _createElementVNode("div", { class: "side-label" }, "视图", -1)),
+                    _cache[37] || (_cache[37] = _createElementVNode("div", { class: "side-label" }, "视图", -1)),
                     _createElementVNode("button", {
                       class: _normalizeClass(["side-item", {active:filterType==='all' && !filterFolder}]),
                       "aria-pressed": filterType==='all' && !filterFolder,
                       onClick: $event => (setFilter('all'))
-                    }, [_cache[28] || (_cache[28] = _createElementVNode("i", {
+                    }, [_cache[29] || (_cache[29] = _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-inbox si"
-                    }, null, -1)), _cache[29] || (_cache[29] = _createTextVNode("全部项目")), _createElementVNode("span", _hoisted_48, _toDisplayString(liveCount('all')), 1)], 10, _hoisted_47),
+                    }, null, -1)), _cache[30] || (_cache[30] = _createTextVNode("全部项目")), _createElementVNode("span", _hoisted_48, _toDisplayString(liveCount('all')), 1)], 10, _hoisted_47),
                     _createElementVNode("button", {
                       class: _normalizeClass(["side-item", {active:filterType==='favorites'}]),
                       "aria-pressed": filterType==='favorites',
                       onClick: $event => (setFilter('favorites'))
-                    }, [_cache[30] || (_cache[30] = _createElementVNode("i", {
+                    }, [_cache[31] || (_cache[31] = _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-star si"
-                    }, null, -1)), _cache[31] || (_cache[31] = _createTextVNode("收藏")), _createElementVNode("span", _hoisted_50, _toDisplayString(liveCount('favorites')), 1)], 10, _hoisted_49),
+                    }, null, -1)), _cache[32] || (_cache[32] = _createTextVNode("收藏")), _createElementVNode("span", _hoisted_50, _toDisplayString(liveCount('favorites')), 1)], 10, _hoisted_49),
                     _createElementVNode("button", {
                       class: _normalizeClass(["side-item", {active:filterType==='totp'}]),
                       "aria-pressed": filterType==='totp',
                       onClick: $event => (setFilter('totp'))
-                    }, [_cache[32] || (_cache[32] = _createElementVNode("i", {
+                    }, [_cache[33] || (_cache[33] = _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-clock-rotate-left si"
-                    }, null, -1)), _cache[33] || (_cache[33] = _createTextVNode("验证码")), _createElementVNode("span", _hoisted_52, _toDisplayString(totpItems.length), 1)], 10, _hoisted_51),
+                    }, null, -1)), _cache[34] || (_cache[34] = _createTextVNode("验证码")), _createElementVNode("span", _hoisted_52, _toDisplayString(totpItems.length), 1)], 10, _hoisted_51),
                     _createElementVNode("button", {
                       class: _normalizeClass(["side-item", {active:filterType==='trash'}]),
                       "aria-pressed": filterType==='trash',
                       onClick: $event => (setFilter('trash'))
-                    }, [_cache[34] || (_cache[34] = _createElementVNode("i", {
+                    }, [_cache[35] || (_cache[35] = _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-trash-can si"
-                    }, null, -1)), _cache[35] || (_cache[35] = _createTextVNode("回收站")), _createElementVNode("span", _hoisted_54, _toDisplayString(doc.deleted.length), 1)], 10, _hoisted_53)
-                  ]), _createElementVNode("div", _hoisted_55, [_cache[37] || (_cache[37] = _createElementVNode("div", { class: "side-label" }, "类型", -1)), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(typeList, (t) => {
+                    }, null, -1)), _cache[36] || (_cache[36] = _createTextVNode("回收站")), _createElementVNode("span", _hoisted_54, _toDisplayString(doc.deleted.length), 1)], 10, _hoisted_53)
+                  ]), _createElementVNode("div", _hoisted_55, [_cache[38] || (_cache[38] = _createElementVNode("div", { class: "side-label" }, "类型", -1)), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(typeList, (t) => {
                     return (_openBlock(), _createElementBlock("button", {
                       class: _normalizeClass(["side-item", {active:filterType===t.key}]),
                       key: t.key,
@@ -927,12 +927,12 @@ return function render(_ctx, _cache) {
                       "aria-hidden": "true",
                       class: _normalizeClass(["fas si", t.icon])
                     }, null, 2), _createTextVNode(_toDisplayString(t.label), 1), _createElementVNode("span", _hoisted_57, _toDisplayString(liveCount(t.key)), 1)], 10, _hoisted_56))
-                  }), 128))]), _createElementVNode("div", _hoisted_58, [_createElementVNode("div", _hoisted_59, [_cache[39] || (_cache[39] = _createTextVNode("文件夹")), _createElementVNode("button", {
+                  }), 128))]), _createElementVNode("div", _hoisted_58, [_createElementVNode("div", _hoisted_59, [_cache[40] || (_cache[40] = _createTextVNode("文件夹")), _createElementVNode("button", {
                     class: "icon-btn",
                     onClick: startAddFolder,
                     title: "新建文件夹",
                     "aria-label": "新建文件夹"
-                  }, _cache[38] || (_cache[38] = [_createElementVNode("i", {
+                  }, _cache[39] || (_cache[39] = [_createElementVNode("i", {
                     "aria-hidden": "true",
                     class: "fas fa-plus"
                   }, null, -1)]), 8, _hoisted_60)]), addingFolder
@@ -953,7 +953,7 @@ return function render(_ctx, _cache) {
                       class: _normalizeClass(["side-item", {active:filterFolder===f.id}]),
                       "aria-pressed": filterFolder===f.id,
                       onClick: $event => (setFolder(f.id))
-                    }, [_cache[40] || (_cache[40] = _createElementVNode("i", {
+                    }, [_cache[41] || (_cache[41] = _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-folder si"
                     }, null, -1)), _createElementVNode("span", null, _toDisplayString(f.name), 1)], 10, _hoisted_63), _createElementVNode("span", _hoisted_64, [_createElementVNode("button", {
@@ -961,7 +961,7 @@ return function render(_ctx, _cache) {
                       onClick: $event => (renameFolder(f)),
                       title: "重命名文件夹",
                       "aria-label": '重命名 ' + f.name
-                    }, _cache[41] || (_cache[41] = [_createElementVNode("i", {
+                    }, _cache[42] || (_cache[42] = [_createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-pen"
                     }, null, -1)]), 8, _hoisted_65), _createElementVNode("button", {
@@ -969,7 +969,7 @@ return function render(_ctx, _cache) {
                       onClick: $event => (deleteFolder(f)),
                       title: "删除文件夹",
                       "aria-label": '删除 ' + f.name
-                    }, _cache[42] || (_cache[42] = [_createElementVNode("i", {
+                    }, _cache[43] || (_cache[43] = [_createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-trash"
                     }, null, -1)]), 8, _hoisted_66)])]))
@@ -983,7 +983,7 @@ return function render(_ctx, _cache) {
                     onClick: toggleNewMenu,
                     "aria-expanded": menuNew,
                     "aria-controls": "vault-new-options"
-                  }, _cache[43] || (_cache[43] = [_createElementVNode("i", {
+                  }, _cache[44] || (_cache[44] = [_createElementVNode("i", {
                     "aria-hidden": "true",
                     class: "fas fa-plus"
                   }, null, -1), _createTextVNode("新建")]), 8, _hoisted_73), menuNew
@@ -997,7 +997,7 @@ return function render(_ctx, _cache) {
                           class: _normalizeClass(["fas", t.icon])
                         }, null, 2), _createTextVNode(_toDisplayString(t.label), 1)], 8, _hoisted_75))
                       }), 128))]))
-                    : _createCommentVNode("", true)], 40, _hoisted_72)]), _createElementVNode("div", _hoisted_76, [_createElementVNode("div", _hoisted_77, [_cache[45] || (_cache[45] = _createElementVNode("i", {
+                    : _createCommentVNode("", true)], 40, _hoisted_72)]), _createElementVNode("div", _hoisted_76, [_createElementVNode("div", _hoisted_77, [_cache[46] || (_cache[46] = _createElementVNode("i", {
                     "aria-hidden": "true",
                     class: "fas fa-magnifying-glass"
                   }, null, -1)), _withDirectives(_createElementVNode("input", {
@@ -1014,7 +1014,7 @@ return function render(_ctx, _cache) {
                         onClick: clearSearch,
                         title: "清空搜索",
                         "aria-label": "清空搜索"
-                      }, _cache[44] || (_cache[44] = [_createElementVNode("i", {
+                      }, _cache[45] || (_cache[45] = [_createElementVNode("i", {
                         "aria-hidden": "true",
                         class: "fas fa-xmark"
                       }, null, -1)]), 8, _hoisted_79))
@@ -1023,9 +1023,9 @@ return function render(_ctx, _cache) {
                     "onUpdate:modelValue": $event => ((sort) = $event),
                     title: "排序",
                     "aria-label": "排序"
-                  }, _cache[46] || (_cache[46] = [_createElementVNode("option", { value: "edited" }, "最近修改", -1), _createElementVNode("option", { value: "created" }, "最近创建", -1), _createElementVNode("option", { value: "name" }, "名称 A–Z", -1)]), 8, _hoisted_80), [[_vModelSelect, sort]])])]), (filterType==='totp')
+                  }, _cache[47] || (_cache[47] = [_createElementVNode("option", { value: "edited" }, "最近修改", -1), _createElementVNode("option", { value: "created" }, "最近创建", -1), _createElementVNode("option", { value: "name" }, "名称 A–Z", -1)]), 8, _hoisted_80), [[_vModelSelect, sort]])])]), (filterType==='totp')
                     ? (_openBlock(), _createElementBlock("div", _hoisted_81, [(!visibleTotpItems.length)
-                        ? (_openBlock(), _createElementBlock("div", _hoisted_82, [_cache[47] || (_cache[47] = _createElementVNode("i", {
+                        ? (_openBlock(), _createElementBlock("div", _hoisted_82, [_cache[48] || (_cache[48] = _createElementVNode("i", {
                             "aria-hidden": "true",
                             class: "fas fa-clock-rotate-left"
                           }, null, -1)), _createElementVNode("div", null, _toDisplayString(search ? '没有匹配的验证码' : '没有绑定 TOTP 的登录项'), 1)]))
@@ -1034,7 +1034,7 @@ return function render(_ctx, _cache) {
                           key: 't'+it.id,
                           class: "totp-card"
                         }, [
-                          _createElementVNode("div", _hoisted_83, [_cache[48] || (_cache[48] = _createElementVNode("i", {
+                          _createElementVNode("div", _hoisted_83, [_cache[49] || (_cache[49] = _createElementVNode("i", {
                             "aria-hidden": "true",
                             class: "fas fa-shield-halved"
                           }, null, -1)), (itemIcon(it))
@@ -1054,7 +1054,7 @@ return function render(_ctx, _cache) {
                             class: "totp-code",
                             key: totpMap[it.id]?.code
                           }, _toDisplayString(formatTotp(totpMap[it.id] && totpMap[it.id].code)), 1))]),
-                          _createElementVNode("div", _hoisted_87, [(_openBlock(), _createElementBlock("svg", _hoisted_88, [_cache[49] || (_cache[49] = _createElementVNode("circle", {
+                          _createElementVNode("div", _hoisted_87, [(_openBlock(), _createElementBlock("svg", _hoisted_88, [_cache[50] || (_cache[50] = _createElementVNode("circle", {
                             class: "bg",
                             cx: "17",
                             cy: "17",
@@ -1072,7 +1072,7 @@ return function render(_ctx, _cache) {
                             onClick: $event => (copyField(totpMap[it.id] && totpMap[it.id].code, '验证码已复制', true)),
                             disabled: !totpMap[it.id],
                             title: "复制验证码"
-                          }, _cache[50] || (_cache[50] = [_createElementVNode("i", {
+                          }, _cache[51] || (_cache[51] = [_createElementVNode("i", {
                             "aria-hidden": "true",
                             class: "fas fa-copy"
                           }, null, -1)]), 8, _hoisted_90)
@@ -1108,7 +1108,7 @@ return function render(_ctx, _cache) {
                             ? (_openBlock(), _createElementBlock("i", _hoisted_97))
                             : _createCommentVNode("", true)], 10, _hoisted_91))
                         }), 128))]))
-                      : (_openBlock(), _createElementBlock("div", _hoisted_98, [_cache[51] || (_cache[51] = _createElementVNode("i", {
+                      : (_openBlock(), _createElementBlock("div", _hoisted_98, [_cache[52] || (_cache[52] = _createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-inbox"
                         }, null, -1)), (filterType==='trash')
@@ -1120,7 +1120,7 @@ return function render(_ctx, _cache) {
                         key: 0,
                         class: "btn btn--sm pane-back",
                         onClick: backToList
-                      }, _cache[52] || (_cache[52] = [_createElementVNode("i", {
+                      }, _cache[53] || (_cache[53] = [_createElementVNode("i", {
                         "aria-hidden": "true",
                         class: "fas fa-chevron-left"
                       }, null, -1), _createTextVNode("返回列表 ")]), 8, _hoisted_103))
@@ -1144,14 +1144,14 @@ return function render(_ctx, _cache) {
                           class: "fas fa-star",
                           style: _normalizeStyle(draft.favorite?'color:#f59e0b':'')
                         }, null, 4)], 8, _hoisted_107)])], 8, _hoisted_104),
-                        _createElementVNode("div", _hoisted_108, [_createElementVNode("div", _hoisted_109, [_cache[53] || (_cache[53] = _createElementVNode("label", { for: "record-name" }, "名称", -1)), _withDirectives(_createElementVNode("input", {
+                        _createElementVNode("div", _hoisted_108, [_createElementVNode("div", _hoisted_109, [_cache[54] || (_cache[54] = _createElementVNode("label", { for: "record-name" }, "名称", -1)), _withDirectives(_createElementVNode("input", {
                           ref: "recordName",
                           id: "record-name",
                           class: "input",
                           "onUpdate:modelValue": $event => ((draft.name) = $event),
                           placeholder: "例如：GitHub",
                           onKeyup: _withKeys(saveDraft, ["enter"])
-                        }, null, 40, _hoisted_110), [[_vModelText, draft.name]])]), _createElementVNode("div", _hoisted_111, [_cache[54] || (_cache[54] = _createElementVNode("label", null, "文件夹", -1)), _withDirectives(_createElementVNode("select", {
+                        }, null, 40, _hoisted_110), [[_vModelText, draft.name]])]), _createElementVNode("div", _hoisted_111, [_cache[55] || (_cache[55] = _createElementVNode("label", null, "文件夹", -1)), _withDirectives(_createElementVNode("select", {
                           class: "select",
                           "onUpdate:modelValue": $event => ((draft.folderId) = $event)
                         }, [_createElementVNode("option", { value: null }, "无文件夹", 8, _hoisted_113), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(sortedFolders, (f) => {
@@ -1162,20 +1162,20 @@ return function render(_ctx, _cache) {
                         }), 128))], 8, _hoisted_112), [[_vModelSelect, draft.folderId]])])]),
                         (draft.type==='login')
                           ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
-                              _cache[62] || (_cache[62] = _createElementVNode("div", { class: "hr" }, null, -1)),
-                              _cache[63] || (_cache[63] = _createElementVNode("div", {
+                              _cache[63] || (_cache[63] = _createElementVNode("div", { class: "hr" }, null, -1)),
+                              _cache[64] || (_cache[64] = _createElementVNode("div", {
                                 class: "card-title",
                                 style: {"font-size":".85rem"}
                               }, [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-key"
                               }), _createTextVNode("登录信息")], -1)),
-                              _createElementVNode("div", _hoisted_115, [_cache[55] || (_cache[55] = _createElementVNode("label", null, "用户名", -1)), _withDirectives(_createElementVNode("input", {
+                              _createElementVNode("div", _hoisted_115, [_cache[56] || (_cache[56] = _createElementVNode("label", null, "用户名", -1)), _withDirectives(_createElementVNode("input", {
                                 class: "input",
                                 "onUpdate:modelValue": $event => ((draft.login.username) = $event),
                                 autocomplete: "off"
                               }, null, 8, _hoisted_116), [[_vModelText, draft.login.username]])]),
-                              _createElementVNode("div", _hoisted_117, [_cache[57] || (_cache[57] = _createElementVNode("label", null, "密码", -1)), _createElementVNode("div", _hoisted_118, [_withDirectives(_createElementVNode("input", {
+                              _createElementVNode("div", _hoisted_117, [_cache[58] || (_cache[58] = _createElementVNode("label", null, "密码", -1)), _createElementVNode("div", _hoisted_118, [_withDirectives(_createElementVNode("input", {
                                 class: "input mono",
                                 type: draft._revealPw?'text':'password',
                                 "onUpdate:modelValue": $event => ((draft.login.password) = $event),
@@ -1193,11 +1193,11 @@ return function render(_ctx, _cache) {
                                 onClick: $event => (openGenerator('password', true)),
                                 type: "button",
                                 title: "生成密码"
-                              }, _cache[56] || (_cache[56] = [_createElementVNode("i", {
+                              }, _cache[57] || (_cache[57] = [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-wand-magic-sparkles"
                               }, null, -1)]), 8, _hoisted_121)])]),
-                              _createElementVNode("div", _hoisted_122, [_cache[58] || (_cache[58] = _createElementVNode("label", null, "TOTP 密钥", -1)), _withDirectives(_createElementVNode("input", {
+                              _createElementVNode("div", _hoisted_122, [_cache[59] || (_cache[59] = _createElementVNode("label", null, "TOTP 密钥", -1)), _withDirectives(_createElementVNode("input", {
                                 class: "input mono",
                                 type: "password",
                                 "onUpdate:modelValue": $event => ((draft.login.totp) = $event),
@@ -1206,7 +1206,7 @@ return function render(_ctx, _cache) {
                               }, null, 8, _hoisted_123), [[_vModelText, draft.login.totp]]), draftTotpPreview
                                 ? (_openBlock(), _createElementBlock("div", _hoisted_124, _toDisplayString(draftTotpPreview), 1))
                                 : _createCommentVNode("", true)]),
-                              _createElementVNode("div", _hoisted_125, [_cache[61] || (_cache[61] = _createElementVNode("label", null, "网址", -1)), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(draft.login.uris, (u, idx) => {
+                              _createElementVNode("div", _hoisted_125, [_cache[62] || (_cache[62] = _createElementVNode("label", null, "网址", -1)), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(draft.login.uris, (u, idx) => {
                                 return (_openBlock(), _createElementBlock("div", {
                                   class: "uris-row",
                                   key: 'u'+idx
@@ -1218,38 +1218,38 @@ return function render(_ctx, _cache) {
                                   class: "icon-btn danger",
                                   onClick: $event => (draft.login.uris.splice(idx,1)),
                                   title: "移除"
-                                }, _cache[59] || (_cache[59] = [_createElementVNode("i", {
+                                }, _cache[60] || (_cache[60] = [_createElementVNode("i", {
                                   "aria-hidden": "true",
                                   class: "fas fa-xmark"
                                 }, null, -1)]), 8, _hoisted_127)]))
                               }), 128)), _createElementVNode("button", {
                                 class: "text-btn",
                                 onClick: $event => (draft.login.uris.push({uri:'',match:null}))
-                              }, _cache[60] || (_cache[60] = [_createElementVNode("i", {
+                              }, _cache[61] || (_cache[61] = [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-plus"
                               }, null, -1), _createTextVNode(" 添加网址")]), 8, _hoisted_128)])
                             ], 64))
                           : (draft.type==='card')
-                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [_cache[71] || (_cache[71] = _createElementVNode("div", { class: "hr" }, null, -1)), _cache[72] || (_cache[72] = _createElementVNode("div", {
+                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [_cache[72] || (_cache[72] = _createElementVNode("div", { class: "hr" }, null, -1)), _cache[73] || (_cache[73] = _createElementVNode("div", {
                                 class: "card-title",
                                 style: {"font-size":".85rem"}
                               }, [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-credit-card"
                               }), _createTextVNode("银行卡详情")], -1)), _createElementVNode("div", _hoisted_129, [
-                                _createElementVNode("div", _hoisted_130, [_cache[64] || (_cache[64] = _createElementVNode("label", null, "持卡人姓名", -1)), _withDirectives(_createElementVNode("input", {
+                                _createElementVNode("div", _hoisted_130, [_cache[65] || (_cache[65] = _createElementVNode("label", null, "持卡人姓名", -1)), _withDirectives(_createElementVNode("input", {
                                   class: "input",
                                   "onUpdate:modelValue": $event => ((draft.card.cardholderName) = $event)
                                 }, null, 8, _hoisted_131), [[_vModelText, draft.card.cardholderName]])]),
-                                _createElementVNode("div", _hoisted_132, [_cache[65] || (_cache[65] = _createElementVNode("label", null, "卡号", -1)), _withDirectives(_createElementVNode("input", {
+                                _createElementVNode("div", _hoisted_132, [_cache[66] || (_cache[66] = _createElementVNode("label", null, "卡号", -1)), _withDirectives(_createElementVNode("input", {
                                   class: "input mono",
                                   "onUpdate:modelValue": $event => ((draft.card.number) = $event)
                                 }, null, 8, _hoisted_133), [[_vModelText, draft.card.number]])]),
-                                _createElementVNode("div", _hoisted_134, [_cache[67] || (_cache[67] = _createElementVNode("label", null, "品牌", -1)), _withDirectives(_createElementVNode("select", {
+                                _createElementVNode("div", _hoisted_134, [_cache[68] || (_cache[68] = _createElementVNode("label", null, "品牌", -1)), _withDirectives(_createElementVNode("select", {
                                   class: "select",
                                   "onUpdate:modelValue": $event => ((draft.card.brand) = $event)
-                                }, _cache[66] || (_cache[66] = [
+                                }, _cache[67] || (_cache[67] = [
                                   _createElementVNode("option", { value: "" }, "未指定", -1),
                                   _createElementVNode("option", null, "Visa", -1),
                                   _createElementVNode("option", null, "Mastercard", -1),
@@ -1261,17 +1261,17 @@ return function render(_ctx, _cache) {
                                   _createElementVNode("option", null, "UnionPay", -1),
                                   _createElementVNode("option", null, "RuPay", -1)
                                 ]), 8, _hoisted_135), [[_vModelSelect, draft.card.brand]])]),
-                                _createElementVNode("div", _hoisted_136, [_cache[68] || (_cache[68] = _createElementVNode("label", null, "安全码 (CVV)", -1)), _withDirectives(_createElementVNode("input", {
+                                _createElementVNode("div", _hoisted_136, [_cache[69] || (_cache[69] = _createElementVNode("label", null, "安全码 (CVV)", -1)), _withDirectives(_createElementVNode("input", {
                                   class: "input mono",
                                   "onUpdate:modelValue": $event => ((draft.card.code) = $event)
                                 }, null, 8, _hoisted_137), [[_vModelText, draft.card.code]])]),
-                                _createElementVNode("div", _hoisted_138, [_cache[69] || (_cache[69] = _createElementVNode("label", null, "有效期月", -1)), _withDirectives(_createElementVNode("input", {
+                                _createElementVNode("div", _hoisted_138, [_cache[70] || (_cache[70] = _createElementVNode("label", null, "有效期月", -1)), _withDirectives(_createElementVNode("input", {
                                   class: "input",
                                   "onUpdate:modelValue": $event => ((draft.card.expMonth) = $event),
                                   placeholder: "MM",
                                   maxlength: "2"
                                 }, null, 8, _hoisted_139), [[_vModelText, draft.card.expMonth]])]),
-                                _createElementVNode("div", _hoisted_140, [_cache[70] || (_cache[70] = _createElementVNode("label", null, "有效期年", -1)), _withDirectives(_createElementVNode("input", {
+                                _createElementVNode("div", _hoisted_140, [_cache[71] || (_cache[71] = _createElementVNode("label", null, "有效期年", -1)), _withDirectives(_createElementVNode("input", {
                                   class: "input",
                                   "onUpdate:modelValue": $event => ((draft.card.expYear) = $event),
                                   placeholder: "YYYY",
@@ -1279,7 +1279,7 @@ return function render(_ctx, _cache) {
                                 }, null, 8, _hoisted_141), [[_vModelText, draft.card.expYear]])])
                               ])], 64))
                             : (draft.type==='identity')
-                              ? (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [_cache[73] || (_cache[73] = _createElementVNode("div", { class: "hr" }, null, -1)), _cache[74] || (_cache[74] = _createElementVNode("div", {
+                              ? (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [_cache[74] || (_cache[74] = _createElementVNode("div", { class: "hr" }, null, -1)), _cache[75] || (_cache[75] = _createElementVNode("div", {
                                   class: "card-title",
                                   style: {"font-size":".85rem"}
                                 }, [_createElementVNode("i", {
@@ -1294,7 +1294,7 @@ return function render(_ctx, _cache) {
                                     "onUpdate:modelValue": $event => ((draft.identity[f.key]) = $event)
                                   }, null, 8, _hoisted_143), [[_vModelText, draft.identity[f.key]]])], 2))
                                 }), 128))])], 64))
-                              : (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [_cache[75] || (_cache[75] = _createElementVNode("div", { class: "hr" }, null, -1)), _cache[76] || (_cache[76] = _createElementVNode("div", {
+                              : (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [_cache[76] || (_cache[76] = _createElementVNode("div", { class: "hr" }, null, -1)), _cache[77] || (_cache[77] = _createElementVNode("div", {
                                   class: "card-title",
                                   style: {"font-size":".85rem"}
                                 }, [_createElementVNode("i", {
@@ -1307,14 +1307,14 @@ return function render(_ctx, _cache) {
                                   style: {"min-height":"120px"}
                                 }, null, 8, _hoisted_145), [[_vModelText, draft.notes]])])], 64)),
                         (draft.type!=='note')
-                          ? (_openBlock(), _createElementBlock("div", _hoisted_146, [_cache[78] || (_cache[78] = _createElementVNode("div", { class: "hr" }, null, -1)), _createElementVNode("div", _hoisted_147, [_cache[77] || (_cache[77] = _createElementVNode("label", null, "备注", -1)), _withDirectives(_createElementVNode("textarea", {
+                          ? (_openBlock(), _createElementBlock("div", _hoisted_146, [_cache[79] || (_cache[79] = _createElementVNode("div", { class: "hr" }, null, -1)), _createElementVNode("div", _hoisted_147, [_cache[78] || (_cache[78] = _createElementVNode("label", null, "备注", -1)), _withDirectives(_createElementVNode("textarea", {
                               class: "textarea",
                               "onUpdate:modelValue": $event => ((draft.notes) = $event),
                               style: {"min-height":"80px"}
                             }, null, 8, _hoisted_148), [[_vModelText, draft.notes]])])]))
                           : _createCommentVNode("", true),
-                        _cache[86] || (_cache[86] = _createElementVNode("div", { class: "hr" }, null, -1)),
-                        _cache[87] || (_cache[87] = _createElementVNode("div", {
+                        _cache[87] || (_cache[87] = _createElementVNode("div", { class: "hr" }, null, -1)),
+                        _cache[88] || (_cache[88] = _createElementVNode("div", {
                           class: "card-title",
                           style: {"font-size":".85rem"}
                         }, [_createElementVNode("i", {
@@ -1334,7 +1334,7 @@ return function render(_ctx, _cache) {
                             class: "select",
                             style: {"width":"86px"},
                             "onUpdate:modelValue": $event => ((f.type) = $event)
-                          }, _cache[79] || (_cache[79] = [_createElementVNode("option", { value: "text" }, "文本", -1), _createElementVNode("option", { value: "hidden" }, "隐藏", -1), _createElementVNode("option", { value: "boolean" }, "布尔", -1)]), 8, _hoisted_151), [[_vModelSelect, f.type]]), (f.type!=='boolean')
+                          }, _cache[80] || (_cache[80] = [_createElementVNode("option", { value: "text" }, "文本", -1), _createElementVNode("option", { value: "hidden" }, "隐藏", -1), _createElementVNode("option", { value: "boolean" }, "布尔", -1)]), 8, _hoisted_151), [[_vModelSelect, f.type]]), (f.type!=='boolean')
                             ? _withDirectives((_openBlock(), _createElementBlock("input", {
                                 key: 0,
                                 class: "input",
@@ -1345,11 +1345,11 @@ return function render(_ctx, _cache) {
                             : (_openBlock(), _createElementBlock("label", _hoisted_153, [_withDirectives(_createElementVNode("input", {
                                 type: "checkbox",
                                 "onUpdate:modelValue": $event => ((f.value) = $event)
-                              }, null, 8, _hoisted_154), [[_vModelCheckbox, f.value]]), _cache[80] || (_cache[80] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[81] || (_cache[81] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]))]), _createElementVNode("button", {
+                              }, null, 8, _hoisted_154), [[_vModelCheckbox, f.value]]), _cache[81] || (_cache[81] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[82] || (_cache[82] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]))]), _createElementVNode("button", {
                             class: "icon-btn danger cf-del",
                             onClick: $event => (draft.fields.splice(idx,1)),
                             title: "移除"
-                          }, _cache[82] || (_cache[82] = [_createElementVNode("i", {
+                          }, _cache[83] || (_cache[83] = [_createElementVNode("i", {
                             "aria-hidden": "true",
                             class: "fas fa-xmark"
                           }, null, -1)]), 8, _hoisted_155)]))
@@ -1358,7 +1358,7 @@ return function render(_ctx, _cache) {
                           class: "text-btn",
                           style: {"margin-top":"8px"},
                           onClick: addCustomField
-                        }, _cache[83] || (_cache[83] = [_createElementVNode("i", {
+                        }, _cache[84] || (_cache[84] = [_createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-plus"
                         }, null, -1), _createTextVNode(" 添加字段")]), 8, _hoisted_156),
@@ -1366,7 +1366,7 @@ return function render(_ctx, _cache) {
                           class: "btn btn--primary",
                           disabled: busy,
                           onClick: saveDraft
-                        }, _cache[84] || (_cache[84] = [_createElementVNode("i", {
+                        }, _cache[85] || (_cache[85] = [_createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-check"
                         }, null, -1), _createTextVNode("保存")]), 8, _hoisted_158), _createElementVNode("button", {
@@ -1377,7 +1377,7 @@ return function render(_ctx, _cache) {
                               key: 0,
                               class: "btn btn--danger",
                               onClick: $event => (deleteItem(draft.id))
-                            }, _cache[85] || (_cache[85] = [_createElementVNode("i", {
+                            }, _cache[86] || (_cache[86] = [_createElementVNode("i", {
                               "aria-hidden": "true",
                               class: "fas fa-trash"
                             }, null, -1), _createTextVNode("删除")]), 8, _hoisted_160))
@@ -1411,12 +1411,12 @@ return function render(_ctx, _cache) {
                             tabindex: "-1",
                             class: "detail-name"
                           }, _toDisplayString(selected.name || '（无名称）'), 513), _createElementVNode("div", _hoisted_164, [_createTextVNode(_toDisplayString(typeLabel(selected.type)) + " ", 1), (folderName(selected.folderId))
-                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [_cache[88] || (_cache[88] = _createTextVNode(" · ")), _cache[89] || (_cache[89] = _createElementVNode("i", {
+                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [_cache[89] || (_cache[89] = _createTextVNode(" · ")), _cache[90] || (_cache[90] = _createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-folder"
                               }, null, -1)), _createTextVNode(" " + _toDisplayString(folderName(selected.folderId)), 1)], 64))
                             : _createCommentVNode("", true), (selected.favorite)
-                            ? (_openBlock(), _createElementBlock("span", _hoisted_165, _cache[90] || (_cache[90] = [_createElementVNode("i", {
+                            ? (_openBlock(), _createElementBlock("span", _hoisted_165, _cache[91] || (_cache[91] = [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-star"
                               }, null, -1), _createTextVNode("收藏")])))
@@ -1432,14 +1432,14 @@ return function render(_ctx, _cache) {
                               }, null, 4)], 8, _hoisted_167), _createElementVNode("button", {
                                 class: "btn btn--sm",
                                 onClick: $event => (editItem(selected))
-                              }, _cache[91] || (_cache[91] = [_createElementVNode("i", {
+                              }, _cache[92] || (_cache[92] = [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-pen"
                               }, null, -1), _createTextVNode("编辑")]), 8, _hoisted_168), _createElementVNode("button", {
                                 class: "icon-btn danger",
                                 onClick: $event => (deleteItem(selected.id)),
                                 title: "删除"
-                              }, _cache[92] || (_cache[92] = [_createElementVNode("i", {
+                              }, _cache[93] || (_cache[93] = [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-trash"
                               }, null, -1)]), 8, _hoisted_169)]))
@@ -1448,7 +1448,7 @@ return function render(_ctx, _cache) {
                             ? (_openBlock(), _createElementBlock("div", _hoisted_170, [_createElementVNode("p", null, "已于 " + _toDisplayString(formatTime(selected.deletedAt)) + "移入回收站", 1), _createElementVNode("div", _hoisted_171, [_createElementVNode("button", {
                                 class: "btn btn--primary btn--sm",
                                 onClick: $event => (restoreItem(selected))
-                              }, _cache[93] || (_cache[93] = [_createElementVNode("i", {
+                              }, _cache[94] || (_cache[94] = [_createElementVNode("i", {
                                 "aria-hidden": "true",
                                 class: "fas fa-rotate-left"
                               }, null, -1), _createTextVNode("恢复")]), 8, _hoisted_172), _createElementVNode("button", {
@@ -1459,17 +1459,17 @@ return function render(_ctx, _cache) {
                           (selected.type==='login')
                             ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
                                 (selected.login.username)
-                                  ? (_openBlock(), _createElementBlock("div", _hoisted_174, [_cache[95] || (_cache[95] = _createElementVNode("div", { class: "fb-label" }, "用户名", -1)), _createElementVNode("div", _hoisted_175, [_createElementVNode("span", _hoisted_176, _toDisplayString(selected.login.username), 1), _createElementVNode("button", {
+                                  ? (_openBlock(), _createElementBlock("div", _hoisted_174, [_cache[96] || (_cache[96] = _createElementVNode("div", { class: "fb-label" }, "用户名", -1)), _createElementVNode("div", _hoisted_175, [_createElementVNode("span", _hoisted_176, _toDisplayString(selected.login.username), 1), _createElementVNode("button", {
                                       class: "icon-btn",
                                       onClick: $event => (copyField(selected.login.username,'用户名已复制')),
                                       title: "复制"
-                                    }, _cache[94] || (_cache[94] = [_createElementVNode("i", {
+                                    }, _cache[95] || (_cache[95] = [_createElementVNode("i", {
                                       "aria-hidden": "true",
                                       class: "fas fa-copy"
                                     }, null, -1)]), 8, _hoisted_177)])]))
                                   : _createCommentVNode("", true),
                                 (selected.login.password)
-                                  ? (_openBlock(), _createElementBlock("div", _hoisted_178, [_cache[97] || (_cache[97] = _createElementVNode("div", { class: "fb-label" }, "密码", -1)), _createElementVNode("div", _hoisted_179, [
+                                  ? (_openBlock(), _createElementBlock("div", _hoisted_178, [_cache[98] || (_cache[98] = _createElementVNode("div", { class: "fb-label" }, "密码", -1)), _createElementVNode("div", _hoisted_179, [
                                       _createElementVNode("span", { class: _normalizeClass(["val mono", {'mask-letter':!isRevealed('pw')}]) }, _toDisplayString(isRevealed('pw') ? selected.login.password : maskSecret(selected.login.password)), 3),
                                       _createElementVNode("button", {
                                         class: "icon-btn",
@@ -1483,7 +1483,7 @@ return function render(_ctx, _cache) {
                                         class: "icon-btn",
                                         onClick: $event => (copyPassword(selected.login.password)),
                                         title: "复制密码"
-                                      }, _cache[96] || (_cache[96] = [_createElementVNode("i", {
+                                      }, _cache[97] || (_cache[97] = [_createElementVNode("i", {
                                         "aria-hidden": "true",
                                         class: "fas fa-copy"
                                       }, null, -1)]), 8, _hoisted_181),
@@ -1491,12 +1491,12 @@ return function render(_ctx, _cache) {
                                     ])]))
                                   : _createCommentVNode("", true),
                                 (selected.login.totp)
-                                  ? (_openBlock(), _createElementBlock("div", _hoisted_182, [_cache[99] || (_cache[99] = _createElementVNode("div", { class: "fb-label" }, "两步验证码", -1)), _createElementVNode("div", _hoisted_183, [_createElementVNode("span", _hoisted_184, _toDisplayString(formatTotp(totpMap[selected.id] && totpMap[selected.id].code)), 1), _createElementVNode("span", _hoisted_185, _toDisplayString(totpMap[selected.id] && totpMap[selected.id].secondsLeft || 0) + "s 后刷新", 1), _createElementVNode("button", {
+                                  ? (_openBlock(), _createElementBlock("div", _hoisted_182, [_cache[100] || (_cache[100] = _createElementVNode("div", { class: "fb-label" }, "两步验证码", -1)), _createElementVNode("div", _hoisted_183, [_createElementVNode("span", _hoisted_184, _toDisplayString(formatTotp(totpMap[selected.id] && totpMap[selected.id].code)), 1), _createElementVNode("span", _hoisted_185, _toDisplayString(totpMap[selected.id] && totpMap[selected.id].secondsLeft || 0) + "s 后刷新", 1), _createElementVNode("button", {
                                       class: "icon-btn",
                                       disabled: !totpMap[selected.id],
                                       onClick: $event => (copyField(totpMap[selected.id] && totpMap[selected.id].code,'验证码已复制', true)),
                                       title: "复制验证码"
-                                    }, _cache[98] || (_cache[98] = [_createElementVNode("i", {
+                                    }, _cache[99] || (_cache[99] = [_createElementVNode("i", {
                                       "aria-hidden": "true",
                                       class: "fas fa-copy"
                                     }, null, -1)]), 8, _hoisted_186)])]))
@@ -1513,7 +1513,7 @@ return function render(_ctx, _cache) {
                                         target: "_blank",
                                         rel: "noopener noreferrer",
                                         title: "打开网址"
-                                      }, _cache[100] || (_cache[100] = [_createElementVNode("i", {
+                                      }, _cache[101] || (_cache[101] = [_createElementVNode("i", {
                                         "aria-hidden": "true",
                                         class: "fas fa-arrow-up-right-from-square"
                                       }, null, -1)]), 8, _hoisted_190))
@@ -1521,7 +1521,7 @@ return function render(_ctx, _cache) {
                                     class: "icon-btn",
                                     onClick: $event => (copyField(u.uri,'网址已复制')),
                                     title: "复制"
-                                  }, _cache[101] || (_cache[101] = [_createElementVNode("i", {
+                                  }, _cache[102] || (_cache[102] = [_createElementVNode("i", {
                                     "aria-hidden": "true",
                                     class: "fas fa-copy"
                                   }, null, -1)]), 8, _hoisted_191)])]))
@@ -1544,7 +1544,7 @@ return function render(_ctx, _cache) {
                                         class: "icon-btn",
                                         onClick: $event => (copyField(selected.card[f.key], f.label+'已复制', f.key==='number' || f.key==='code')),
                                         title: "复制"
-                                      }, _cache[102] || (_cache[102] = [_createElementVNode("i", {
+                                      }, _cache[103] || (_cache[103] = [_createElementVNode("i", {
                                         "aria-hidden": "true",
                                         class: "fas fa-copy"
                                       }, null, -1)]), 8, _hoisted_197)])]))
@@ -1557,18 +1557,18 @@ return function render(_ctx, _cache) {
                                           class: "icon-btn",
                                           onClick: $event => (copyField(selected.identity[f.key], f.label+'已复制')),
                                           title: "复制"
-                                        }, _cache[103] || (_cache[103] = [_createElementVNode("i", {
+                                        }, _cache[104] || (_cache[104] = [_createElementVNode("i", {
                                           "aria-hidden": "true",
                                           class: "fas fa-copy"
                                         }, null, -1)]), 8, _hoisted_202)])]))
                                       : _createCommentVNode("", true)], 64))
                                   }), 128))
-                                : (_openBlock(), _createElementBlock("div", _hoisted_203, [_cache[104] || (_cache[104] = _createElementVNode("div", { class: "fb-label" }, "内容", -1)), _createElementVNode("div", _hoisted_204, [_createElementVNode("span", _hoisted_205, _toDisplayString(selected.notes), 1)])])),
+                                : (_openBlock(), _createElementBlock("div", _hoisted_203, [_cache[105] || (_cache[105] = _createElementVNode("div", { class: "fb-label" }, "内容", -1)), _createElementVNode("div", _hoisted_204, [_createElementVNode("span", _hoisted_205, _toDisplayString(selected.notes), 1)])])),
                           (selected.type!=='note' && selected.notes)
-                            ? (_openBlock(), _createElementBlock("div", _hoisted_206, [_cache[105] || (_cache[105] = _createElementVNode("div", { class: "fb-label" }, "备注", -1)), _createElementVNode("div", _hoisted_207, [_createElementVNode("span", _hoisted_208, _toDisplayString(selected.notes), 1)])]))
+                            ? (_openBlock(), _createElementBlock("div", _hoisted_206, [_cache[106] || (_cache[106] = _createElementVNode("div", { class: "fb-label" }, "备注", -1)), _createElementVNode("div", _hoisted_207, [_createElementVNode("span", _hoisted_208, _toDisplayString(selected.notes), 1)])]))
                             : _createCommentVNode("", true),
                           ((selected.fields||[]).length)
-                            ? (_openBlock(), _createElementBlock("div", _hoisted_209, [_cache[107] || (_cache[107] = _createElementVNode("div", { class: "fb-label" }, "自定义字段", -1)), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(selected.fields, (f) => {
+                            ? (_openBlock(), _createElementBlock("div", _hoisted_209, [_cache[108] || (_cache[108] = _createElementVNode("div", { class: "fb-label" }, "自定义字段", -1)), (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(selected.fields, (f) => {
                                 return (_openBlock(), _createElementBlock("div", {
                                   key: f.id,
                                   style: {"margin-top":"8px"}
@@ -1590,14 +1590,14 @@ return function render(_ctx, _cache) {
                                     class: "icon-btn",
                                     onClick: $event => (copyField(f.type==='boolean'?(f.value?'true':'false'):f.value,'已复制', f.type==='hidden')),
                                     title: "复制"
-                                  }, _cache[106] || (_cache[106] = [_createElementVNode("i", {
+                                  }, _cache[107] || (_cache[107] = [_createElementVNode("i", {
                                     "aria-hidden": "true",
                                     class: "fas fa-copy"
                                   }, null, -1)]), 8, _hoisted_213)
                                 ])]))
                               }), 128))]))
                             : _createCommentVNode("", true),
-                          _createElementVNode("div", _hoisted_214, [_cache[108] || (_cache[108] = _createElementVNode("div", { class: "fb-label" }, "项目历史", -1)), _createElementVNode("div", _hoisted_215, [_createElementVNode("span", null, "创建：" + _toDisplayString(formatTime(selected.createdAt)), 1), _createElementVNode("span", null, "最后修改：" + _toDisplayString(formatTime(selected.updatedAt)), 1)])]),
+                          _createElementVNode("div", _hoisted_214, [_cache[109] || (_cache[109] = _createElementVNode("div", { class: "fb-label" }, "项目历史", -1)), _createElementVNode("div", _hoisted_215, [_createElementVNode("span", null, "创建：" + _toDisplayString(formatTime(selected.createdAt)), 1), _createElementVNode("span", null, "最后修改：" + _toDisplayString(formatTime(selected.updatedAt)), 1)])]),
                           (selected.passwordHistory.length)
                             ? (_openBlock(), _createElementBlock("details", {
                                 key: selected.id,
@@ -1618,7 +1618,7 @@ return function render(_ctx, _cache) {
                                   class: "icon-btn",
                                   onClick: $event => (copyPassword(entry.password)),
                                   title: "复制旧密码"
-                                }, _cache[109] || (_cache[109] = [_createElementVNode("i", {
+                                }, _cache[110] || (_cache[110] = [_createElementVNode("i", {
                                   "aria-hidden": "true",
                                   class: "fas fa-copy"
                                 }, null, -1)]), 8, _hoisted_221)])]))
@@ -1628,8 +1628,8 @@ return function render(_ctx, _cache) {
                       : (_openBlock(), _createElementBlock("div", _hoisted_222, [_createVNode(_component_vault_seal, {
                           class: "pane-art",
                           compact: ""
-                        }), _cache[110] || (_cache[110] = _createElementVNode("h2", null, "查看记录", -1)), _cache[111] || (_cache[111] = _createElementVNode("p", null, "从列表选择一条记录，或使用「新建」添加记录。", -1))]))])], 8, _hoisted_44)], 64))], 64))]),
-      _cache[184] || (_cache[184] = _createElementVNode("footer", { class: "kv-footer kv-footer--flush" }, [_createElementVNode("div", { class: "kv-footer__meta" }, [_createElementVNode("span", { class: "kv-footer__brand" }, [_createElementVNode("img", {
+                        }), _cache[111] || (_cache[111] = _createElementVNode("h2", null, "查看记录", -1)), _cache[112] || (_cache[112] = _createElementVNode("p", null, "从列表选择一条记录，或使用「新建」添加记录。", -1))]))])], 8, _hoisted_44)], 64))], 64))]),
+      _cache[185] || (_cache[185] = _createElementVNode("footer", { class: "kv-footer kv-footer--flush" }, [_createElementVNode("div", { class: "kv-footer__meta" }, [_createElementVNode("span", { class: "kv-footer__brand" }, [_createElementVNode("img", {
         src: "/assets/img/logo-64.png",
         alt: "K-Vault-Next"
       }), _createElementVNode("span", { "data-brand-name": "" }, "K-Vault-Next")]), _createElementVNode("span", {
@@ -1667,18 +1667,18 @@ return function render(_ctx, _cache) {
             "aria-labelledby": "generator-title",
             onCancel: _withModifiers(closeGenerator, ["prevent"]),
             onClick: _withModifiers(closeGenerator, ["self"])
-          }, [_createElementVNode("div", _hoisted_224, [_createElementVNode("div", _hoisted_225, [_cache[113] || (_cache[113] = _createElementVNode("i", {
+          }, [_createElementVNode("div", _hoisted_224, [_createElementVNode("div", _hoisted_225, [_cache[114] || (_cache[114] = _createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-wand-magic-sparkles",
             style: {"color":"var(--primary)"}
-          }, null, -1)), _cache[114] || (_cache[114] = _createElementVNode("div", {
+          }, null, -1)), _cache[115] || (_cache[115] = _createElementVNode("div", {
             id: "generator-title",
             class: "modal-title"
           }, "密码生成器", -1)), _createElementVNode("div", _hoisted_226, [_createElementVNode("button", {
             class: "icon-btn",
             "aria-label": "关闭",
             onClick: closeGenerator
-          }, _cache[112] || (_cache[112] = [_createElementVNode("i", {
+          }, _cache[113] || (_cache[113] = [_createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-xmark"
           }, null, -1)]), 8, _hoisted_227)])]), _createElementVNode("div", _hoisted_228, [
@@ -1689,14 +1689,14 @@ return function render(_ctx, _cache) {
               class: "btn btn--primary",
               style: {"flex":"1"},
               onClick: regenerate
-            }, _cache[115] || (_cache[115] = [_createElementVNode("i", {
+            }, _cache[116] || (_cache[116] = [_createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-rotate"
             }, null, -1), _createTextVNode("重新生成")]), 8, _hoisted_233), _createElementVNode("button", {
               class: "btn",
               style: {"flex":"1"},
               onClick: copyGenerator
-            }, _cache[116] || (_cache[116] = [_createElementVNode("i", {
+            }, _cache[117] || (_cache[117] = [_createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-copy"
             }, null, -1), _createTextVNode("复制")]), 8, _hoisted_234), generatorTarget
@@ -1706,7 +1706,7 @@ return function render(_ctx, _cache) {
                   onClick: applyGeneratorToDraft
                 }, "用于当前条目", 8, _hoisted_235))
               : _createCommentVNode("", true)]),
-            _cache[139] || (_cache[139] = _createElementVNode("div", { class: "hr" }, null, -1)),
+            _cache[140] || (_cache[140] = _createElementVNode("div", { class: "hr" }, null, -1)),
             _createElementVNode("div", _hoisted_236, [_createElementVNode("button", {
               class: _normalizeClass(["gen-tab", {active:gen.mode==='password'}]),
               onClick: $event => {gen.mode='password';regenIfNeeded()}
@@ -1735,27 +1735,27 @@ return function render(_ctx, _cache) {
                     type: "checkbox",
                     "onUpdate:modelValue": $event => ((gen.uppercase) = $event),
                     onChange: regenerate
-                  }, null, 40, _hoisted_245), [[_vModelCheckbox, gen.uppercase]]), _cache[117] || (_cache[117] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[118] || (_cache[118] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[119] || (_cache[119] = _createElementVNode("span", null, "大写字母 (A-Z)", -1))]),
+                  }, null, 40, _hoisted_245), [[_vModelCheckbox, gen.uppercase]]), _cache[118] || (_cache[118] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[119] || (_cache[119] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[120] || (_cache[120] = _createElementVNode("span", null, "大写字母 (A-Z)", -1))]),
                   _createElementVNode("label", _hoisted_246, [_createElementVNode("span", _hoisted_247, [_withDirectives(_createElementVNode("input", {
                     type: "checkbox",
                     "onUpdate:modelValue": $event => ((gen.lowercase) = $event),
                     onChange: regenerate
-                  }, null, 40, _hoisted_248), [[_vModelCheckbox, gen.lowercase]]), _cache[120] || (_cache[120] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[121] || (_cache[121] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[122] || (_cache[122] = _createElementVNode("span", null, "小写字母 (a-z)", -1))]),
+                  }, null, 40, _hoisted_248), [[_vModelCheckbox, gen.lowercase]]), _cache[121] || (_cache[121] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[122] || (_cache[122] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[123] || (_cache[123] = _createElementVNode("span", null, "小写字母 (a-z)", -1))]),
                   _createElementVNode("label", _hoisted_249, [_createElementVNode("span", _hoisted_250, [_withDirectives(_createElementVNode("input", {
                     type: "checkbox",
                     "onUpdate:modelValue": $event => ((gen.numbers) = $event),
                     onChange: regenerate
-                  }, null, 40, _hoisted_251), [[_vModelCheckbox, gen.numbers]]), _cache[123] || (_cache[123] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[124] || (_cache[124] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[125] || (_cache[125] = _createElementVNode("span", null, "数字 (0-9)", -1))]),
+                  }, null, 40, _hoisted_251), [[_vModelCheckbox, gen.numbers]]), _cache[124] || (_cache[124] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[125] || (_cache[125] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[126] || (_cache[126] = _createElementVNode("span", null, "数字 (0-9)", -1))]),
                   _createElementVNode("label", _hoisted_252, [_createElementVNode("span", _hoisted_253, [_withDirectives(_createElementVNode("input", {
                     type: "checkbox",
                     "onUpdate:modelValue": $event => ((gen.special) = $event),
                     onChange: regenerate
-                  }, null, 40, _hoisted_254), [[_vModelCheckbox, gen.special]]), _cache[126] || (_cache[126] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[127] || (_cache[127] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[128] || (_cache[128] = _createElementVNode("span", null, "特殊字符 (!@#$…)", -1))])
+                  }, null, 40, _hoisted_254), [[_vModelCheckbox, gen.special]]), _cache[127] || (_cache[127] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[128] || (_cache[128] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[129] || (_cache[129] = _createElementVNode("span", null, "特殊字符 (!@#$…)", -1))])
                 ]), _createElementVNode("label", _hoisted_255, [_createElementVNode("span", _hoisted_256, [_withDirectives(_createElementVNode("input", {
                   type: "checkbox",
                   "onUpdate:modelValue": $event => ((gen.avoidAmbiguous) = $event),
                   onChange: regenerate
-                }, null, 40, _hoisted_257), [[_vModelCheckbox, gen.avoidAmbiguous]]), _cache[129] || (_cache[129] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[130] || (_cache[130] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[131] || (_cache[131] = _createElementVNode("span", null, "避免易混淆字符 (I L O l o 0 1 |)", -1))])], 64))
+                }, null, 40, _hoisted_257), [[_vModelCheckbox, gen.avoidAmbiguous]]), _cache[130] || (_cache[130] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[131] || (_cache[131] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[132] || (_cache[132] = _createElementVNode("span", null, "避免易混淆字符 (I L O l o 0 1 |)", -1))])], 64))
               : (gen.mode==='passphrase')
                 ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
                     _createElementVNode("div", _hoisted_258, [_createElementVNode("label", null, "单词数量：" + _toDisplayString(gen.words), 1), _withDirectives(_createElementVNode("input", {
@@ -1771,7 +1771,7 @@ return function render(_ctx, _cache) {
                       void 0,
                       { number: true }
                     ]])]),
-                    _createElementVNode("div", _hoisted_260, [_createElementVNode("div", _hoisted_261, [_cache[132] || (_cache[132] = _createElementVNode("label", null, "单词分隔符", -1)), _withDirectives(_createElementVNode("input", {
+                    _createElementVNode("div", _hoisted_260, [_createElementVNode("div", _hoisted_261, [_cache[133] || (_cache[133] = _createElementVNode("label", null, "单词分隔符", -1)), _withDirectives(_createElementVNode("input", {
                       class: "input",
                       "onUpdate:modelValue": $event => ((gen.separator) = $event),
                       maxlength: "3",
@@ -1781,12 +1781,12 @@ return function render(_ctx, _cache) {
                       type: "checkbox",
                       "onUpdate:modelValue": $event => ((gen.capitalize) = $event),
                       onChange: regenerate
-                    }, null, 40, _hoisted_265), [[_vModelCheckbox, gen.capitalize]]), _cache[133] || (_cache[133] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[134] || (_cache[134] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[135] || (_cache[135] = _createElementVNode("span", null, "首字母大写", -1))]),
+                    }, null, 40, _hoisted_265), [[_vModelCheckbox, gen.capitalize]]), _cache[134] || (_cache[134] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[135] || (_cache[135] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[136] || (_cache[136] = _createElementVNode("span", null, "首字母大写", -1))]),
                     _createElementVNode("label", _hoisted_266, [_createElementVNode("span", _hoisted_267, [_withDirectives(_createElementVNode("input", {
                       type: "checkbox",
                       "onUpdate:modelValue": $event => ((gen.includeNumber) = $event),
                       onChange: regenerate
-                    }, null, 40, _hoisted_268), [[_vModelCheckbox, gen.includeNumber]]), _cache[136] || (_cache[136] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[137] || (_cache[137] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[138] || (_cache[138] = _createElementVNode("span", null, "包含数字", -1))])
+                    }, null, 40, _hoisted_268), [[_vModelCheckbox, gen.includeNumber]]), _cache[137] || (_cache[137] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[138] || (_cache[138] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))]), _cache[139] || (_cache[139] = _createElementVNode("span", null, "包含数字", -1))])
                   ], 64))
                 : (_openBlock(), _createElementBlock("div", _hoisted_269, [_createElementVNode("label", null, "PIN 长度：" + _toDisplayString(gen.pinLength), 1), _withDirectives(_createElementVNode("input", {
                     type: "range",
@@ -1801,7 +1801,7 @@ return function render(_ctx, _cache) {
                     void 0,
                     { number: true }
                   ]])])),
-            _cache[140] || (_cache[140] = _createElementVNode("div", {
+            _cache[141] || (_cache[141] = _createElementVNode("div", {
               class: "hint",
               style: {"margin-top":"14px"}
             }, [_createElementVNode("i", {
@@ -1817,22 +1817,22 @@ return function render(_ctx, _cache) {
             "aria-labelledby": "security-title",
             onCancel: _withModifiers(closeSecurity, ["prevent"]),
             onClick: _withModifiers(closeSecurity, ["self"])
-          }, [_createElementVNode("div", _hoisted_272, [_createElementVNode("div", _hoisted_273, [_cache[142] || (_cache[142] = _createElementVNode("i", {
+          }, [_createElementVNode("div", _hoisted_272, [_createElementVNode("div", _hoisted_273, [_cache[143] || (_cache[143] = _createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-stethoscope",
             style: {"color":"var(--primary)"}
-          }, null, -1)), _cache[143] || (_cache[143] = _createElementVNode("div", {
+          }, null, -1)), _cache[144] || (_cache[144] = _createElementVNode("div", {
             id: "security-title",
             class: "modal-title"
           }, "密码安全检查", -1)), _createElementVNode("div", _hoisted_274, [_createElementVNode("button", {
             class: "icon-btn",
             "aria-label": "关闭",
             onClick: closeSecurity
-          }, _cache[141] || (_cache[141] = [_createElementVNode("i", {
+          }, _cache[142] || (_cache[142] = [_createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-xmark"
           }, null, -1)]), 8, _hoisted_275)])]), _createElementVNode("div", _hoisted_276, [securityLoading
-            ? (_openBlock(), _createElementBlock("div", _hoisted_277, _cache[144] || (_cache[144] = [_createElementVNode("i", {
+            ? (_openBlock(), _createElementBlock("div", _hoisted_277, _cache[145] || (_cache[145] = [_createElementVNode("i", {
                 "aria-hidden": "true",
                 class: "fas fa-circle-notch fa-spin"
               }, null, -1), _createTextVNode(" 正在检查…")])))
@@ -1841,34 +1841,34 @@ return function render(_ctx, _cache) {
                   class: _normalizeClass(["st", {active:secFilter==='weak'}]),
                   "aria-pressed": secFilter==='weak',
                   onClick: $event => (secFilter = secFilter==='weak'?'all':'weak')
-                }, [_createElementVNode("b", _hoisted_280, _toDisplayString(security.weak), 1), _cache[145] || (_cache[145] = _createElementVNode("span", null, "弱密码", -1))], 10, _hoisted_279), _createElementVNode("button", {
+                }, [_createElementVNode("b", _hoisted_280, _toDisplayString(security.weak), 1), _cache[146] || (_cache[146] = _createElementVNode("span", null, "弱密码", -1))], 10, _hoisted_279), _createElementVNode("button", {
                   class: _normalizeClass(["st", {active:secFilter==='reused'}]),
                   "aria-pressed": secFilter==='reused',
                   onClick: $event => (secFilter = secFilter==='reused'?'all':'reused')
-                }, [_createElementVNode("b", _hoisted_282, _toDisplayString(security.reused), 1), _cache[146] || (_cache[146] = _createElementVNode("span", null, "重复使用", -1))], 10, _hoisted_281), _createElementVNode("button", {
+                }, [_createElementVNode("b", _hoisted_282, _toDisplayString(security.reused), 1), _cache[147] || (_cache[147] = _createElementVNode("span", null, "重复使用", -1))], 10, _hoisted_281), _createElementVNode("button", {
                   class: _normalizeClass(["st", {active:secFilter==='all'}]),
                   "aria-pressed": secFilter==='all',
                   onClick: $event => (secFilter='all')
-                }, [_createElementVNode("b", null, _toDisplayString(security.checked), 1), _cache[147] || (_cache[147] = _createElementVNode("span", null, "已检查", -1))], 10, _hoisted_283)]), (filteredSecurityResults.length)
+                }, [_createElementVNode("b", null, _toDisplayString(security.checked), 1), _cache[148] || (_cache[148] = _createElementVNode("span", null, "已检查", -1))], 10, _hoisted_283)]), (filteredSecurityResults.length)
                   ? (_openBlock(), _createElementBlock("div", _hoisted_284, [(_openBlock(true), _createElementBlock(_Fragment, null, _renderList(filteredSecurityResults, (r) => {
                       return (_openBlock(), _createElementBlock("div", {
                         class: "vault-item",
                         style: {"cursor":"default"},
                         key: r.id
                       }, [
-                        _cache[151] || (_cache[151] = _createElementVNode("div", { class: "vi-icon" }, [_createElementVNode("i", {
+                        _cache[152] || (_cache[152] = _createElementVNode("div", { class: "vi-icon" }, [_createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-key"
                         })], -1)),
                         _createElementVNode("div", _hoisted_285, [_createElementVNode("div", _hoisted_286, _toDisplayString(r.name), 1), _createElementVNode("div", _hoisted_287, _toDisplayString(isRevealed('sec:'+r.id) ? r.password : maskSecret(r.password)), 1)]),
                         (r.weak)
-                          ? (_openBlock(), _createElementBlock("span", _hoisted_288, _cache[148] || (_cache[148] = [_createElementVNode("i", {
+                          ? (_openBlock(), _createElementBlock("span", _hoisted_288, _cache[149] || (_cache[149] = [_createElementVNode("i", {
                               "aria-hidden": "true",
                               class: "fas fa-triangle-exclamation"
                             }, null, -1), _createTextVNode("弱")])))
                           : _createCommentVNode("", true),
                         (r.reused)
-                          ? (_openBlock(), _createElementBlock("span", _hoisted_289, [_cache[149] || (_cache[149] = _createElementVNode("i", {
+                          ? (_openBlock(), _createElementBlock("span", _hoisted_289, [_cache[150] || (_cache[150] = _createElementVNode("i", {
                               "aria-hidden": "true",
                               class: "fas fa-clone"
                             }, null, -1)), _createTextVNode("重复 " + _toDisplayString(r.reusedCount), 1)]))
@@ -1885,16 +1885,16 @@ return function render(_ctx, _cache) {
                           class: "icon-btn",
                           onClick: $event => (jumpToItem(r.id)),
                           title: "查看条目"
-                        }, _cache[150] || (_cache[150] = [_createElementVNode("i", {
+                        }, _cache[151] || (_cache[151] = [_createElementVNode("i", {
                           "aria-hidden": "true",
                           class: "fas fa-arrow-right"
                         }, null, -1)]), 8, _hoisted_291)
                       ]))
                     }), 128))]))
-                  : (_openBlock(), _createElementBlock("div", _hoisted_292, [_cache[152] || (_cache[152] = _createElementVNode("i", {
+                  : (_openBlock(), _createElementBlock("div", _hoisted_292, [_cache[153] || (_cache[153] = _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-circle-check"
-                    }, null, -1)), _createElementVNode("div", null, _toDisplayString(security.checked ? '未发现密码风险。' : '没有可检查的登录项。'), 1)])), _cache[153] || (_cache[153] = _createElementVNode("div", {
+                    }, null, -1)), _createElementVNode("div", null, _toDisplayString(security.checked ? '未发现密码风险。' : '没有可检查的登录项。'), 1)])), _cache[154] || (_cache[154] = _createElementVNode("div", {
                   class: "hint",
                   style: {"margin-top":"12px"}
                 }, [_createElementVNode("i", {
@@ -1904,7 +1904,7 @@ return function render(_ctx, _cache) {
               : _createCommentVNode("", true)]), _createElementVNode("div", _hoisted_293, [_createElementVNode("button", {
             class: "btn",
             onClick: runSecurityCheck
-          }, _cache[154] || (_cache[154] = [_createElementVNode("i", {
+          }, _cache[155] || (_cache[155] = [_createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-rotate"
           }, null, -1), _createTextVNode("重新检查")]), 8, _hoisted_294), _createElementVNode("button", {
@@ -1919,18 +1919,18 @@ return function render(_ctx, _cache) {
             "aria-labelledby": "io-title",
             onCancel: _withModifiers(closeIo, ["prevent"]),
             onClick: _withModifiers(closeIo, ["self"])
-          }, [_createElementVNode("div", _hoisted_297, [_createElementVNode("div", _hoisted_298, [_cache[156] || (_cache[156] = _createElementVNode("i", {
+          }, [_createElementVNode("div", _hoisted_297, [_createElementVNode("div", _hoisted_298, [_cache[157] || (_cache[157] = _createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-file-import",
             style: {"color":"var(--primary)"}
-          }, null, -1)), _cache[157] || (_cache[157] = _createElementVNode("div", {
+          }, null, -1)), _cache[158] || (_cache[158] = _createElementVNode("div", {
             id: "io-title",
             class: "modal-title"
           }, "导入 / 导出", -1)), _createElementVNode("div", _hoisted_299, [_createElementVNode("button", {
             class: "icon-btn",
             "aria-label": "关闭",
             onClick: closeIo
-          }, _cache[155] || (_cache[155] = [_createElementVNode("i", {
+          }, _cache[156] || (_cache[156] = [_createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-xmark"
           }, null, -1)]), 8, _hoisted_300)])]), _createElementVNode("div", _hoisted_301, [_createElementVNode("div", _hoisted_302, [_createElementVNode("button", {
@@ -1943,7 +1943,7 @@ return function render(_ctx, _cache) {
             ? (_openBlock(), _createElementBlock("form", {
                 key: 0,
                 onSubmit: _withModifiers(recoverPendingVault, ["prevent"])
-              }, [_createElementVNode("label", null, [_cache[158] || (_cache[158] = _createTextVNode("恢复改密前的待同步编辑 ")), _withDirectives(_createElementVNode("input", {
+              }, [_createElementVNode("label", null, [_cache[159] || (_cache[159] = _createTextVNode("恢复改密前的待同步编辑 ")), _withDirectives(_createElementVNode("input", {
                 class: "input",
                 type: "password",
                 "onUpdate:modelValue": $event => ((recoveryPassword) = $event),
@@ -1955,16 +1955,16 @@ return function render(_ctx, _cache) {
                 disabled: busy || !recoveryPassword
               }, "解锁并合并", 8, _hoisted_307)], 40, _hoisted_305))
             : _createCommentVNode("", true), (ioTab==='export')
-            ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [_createElementVNode("div", _hoisted_308, [_cache[160] || (_cache[160] = _createElementVNode("label", null, "导出格式", -1)), _withDirectives(_createElementVNode("select", {
+            ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [_createElementVNode("div", _hoisted_308, [_cache[161] || (_cache[161] = _createElementVNode("label", null, "导出格式", -1)), _withDirectives(_createElementVNode("select", {
                 class: "select",
                 "onUpdate:modelValue": $event => ((exportFormat) = $event)
-              }, _cache[159] || (_cache[159] = [
+              }, _cache[160] || (_cache[160] = [
                 _createElementVNode("option", { value: "encrypted" }, "K-Vault 加密备份 (JSON)", -1),
                 _createElementVNode("option", { value: "native" }, "K-Vault 明文 (JSON)", -1),
                 _createElementVNode("option", { value: "bitwarden_json" }, "Bitwarden (JSON)", -1),
                 _createElementVNode("option", { value: "bitwarden_csv" }, "Bitwarden (CSV)", -1)
               ]), 8, _hoisted_309), [[_vModelSelect, exportFormat]])]), (exportFormat==='encrypted')
-                ? (_openBlock(), _createElementBlock("div", _hoisted_310, [_cache[161] || (_cache[161] = _createElementVNode("label", { for: "vault-backup-export" }, "备份密码", -1)), _withDirectives(_createElementVNode("input", {
+                ? (_openBlock(), _createElementBlock("div", _hoisted_310, [_cache[162] || (_cache[162] = _createElementVNode("label", { for: "vault-backup-export" }, "备份密码", -1)), _withDirectives(_createElementVNode("input", {
                     id: "vault-backup-export",
                     class: "input",
                     type: "password",
@@ -1972,7 +1972,7 @@ return function render(_ctx, _cache) {
                     autocomplete: "new-password",
                     placeholder: "至少 12 位"
                   }, null, 8, _hoisted_311), [[_vModelText, backupPassword]])]))
-                : (_openBlock(), _createElementBlock("div", _hoisted_312, _cache[162] || (_cache[162] = [
+                : (_openBlock(), _createElementBlock("div", _hoisted_312, _cache[163] || (_cache[163] = [
                     _createElementVNode("i", {
                       "aria-hidden": "true",
                       class: "fas fa-triangle-exclamation",
@@ -1985,29 +1985,29 @@ return function render(_ctx, _cache) {
                 class: "btn btn--primary btn--block",
                 onClick: doExport,
                 disabled: busy
-              }, _cache[163] || (_cache[163] = [_createElementVNode("i", {
+              }, _cache[164] || (_cache[164] = [_createElementVNode("i", {
                 "aria-hidden": "true",
                 class: "fas fa-download"
               }, null, -1), _createTextVNode("导出并下载")]), 8, _hoisted_314)])], 64))
             : (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
-                _createElementVNode("div", _hoisted_315, [_cache[165] || (_cache[165] = _createElementVNode("label", null, "导入格式", -1)), _withDirectives(_createElementVNode("select", {
+                _createElementVNode("div", _hoisted_315, [_cache[166] || (_cache[166] = _createElementVNode("label", null, "导入格式", -1)), _withDirectives(_createElementVNode("select", {
                   class: "select",
                   "onUpdate:modelValue": $event => ((importFormat) = $event)
-                }, _cache[164] || (_cache[164] = [
+                }, _cache[165] || (_cache[165] = [
                   _createElementVNode("option", { value: "auto" }, "自动识别", -1),
                   _createElementVNode("option", { value: "encrypted" }, "K-Vault 加密备份 (JSON)", -1),
                   _createElementVNode("option", { value: "native" }, "K-Vault 密码库 (JSON)", -1),
                   _createElementVNode("option", { value: "bitwarden_json" }, "Bitwarden (JSON)", -1),
                   _createElementVNode("option", { value: "bitwarden_csv" }, "Bitwarden / 通用 (CSV)", -1)
                 ]), 8, _hoisted_316), [[_vModelSelect, importFormat]])]),
-                _createElementVNode("div", _hoisted_317, [_cache[166] || (_cache[166] = _createElementVNode("label", null, "选择文件", -1)), _createElementVNode("input", {
+                _createElementVNode("div", _hoisted_317, [_cache[167] || (_cache[167] = _createElementVNode("label", null, "选择文件", -1)), _createElementVNode("input", {
                   class: "input",
                   type: "file",
                   accept: ".json,.csv,.txt",
                   onChange: onImportFile
                 }, null, 40, _hoisted_318)]),
                 (importFormat==='encrypted' || importFormat==='auto')
-                  ? (_openBlock(), _createElementBlock("div", _hoisted_319, [_cache[167] || (_cache[167] = _createElementVNode("label", { for: "vault-backup-import" }, "备份密码（仅加密备份）", -1)), _withDirectives(_createElementVNode("input", {
+                  ? (_openBlock(), _createElementBlock("div", _hoisted_319, [_cache[168] || (_cache[168] = _createElementVNode("label", { for: "vault-backup-import" }, "备份密码（仅加密备份）", -1)), _withDirectives(_createElementVNode("input", {
                       id: "vault-backup-import",
                       class: "input",
                       type: "password",
@@ -2015,7 +2015,7 @@ return function render(_ctx, _cache) {
                       autocomplete: "off"
                     }, null, 8, _hoisted_320), [[_vModelText, backupPassword]])]))
                   : _createCommentVNode("", true),
-                _cache[169] || (_cache[169] = _createElementVNode("div", { class: "hint" }, [_createTextVNode("导入会"), _createElementVNode("strong", null, "合并"), _createTextVNode("到当前密码库（不覆盖已有条目）。")], -1)),
+                _cache[170] || (_cache[170] = _createElementVNode("div", { class: "hint" }, [_createTextVNode("导入会"), _createElementVNode("strong", null, "合并"), _createTextVNode("到当前密码库（不覆盖已有条目）。")], -1)),
                 _createElementVNode("div", _hoisted_321, [_createElementVNode("button", {
                   class: "btn btn--primary btn--block",
                   disabled: !importFile || busy,
@@ -2023,7 +2023,7 @@ return function render(_ctx, _cache) {
                 }, [_createElementVNode("i", {
                   "aria-hidden": "true",
                   class: _normalizeClass(["fas", busy?'fa-circle-notch fa-spin':'fa-file-import'])
-                }, null, 2), _cache[168] || (_cache[168] = _createTextVNode("导入 "))], 8, _hoisted_322)])
+                }, null, 2), _cache[169] || (_cache[169] = _createTextVNode("导入 "))], 8, _hoisted_322)])
               ], 64))])])], 40, _hoisted_296)), [[_directive_vault_dialog]])
         : _createCommentVNode("", true),
       showSettings
@@ -2033,22 +2033,22 @@ return function render(_ctx, _cache) {
             "aria-labelledby": "settings-title",
             onCancel: _withModifiers(closeSettings, ["prevent"]),
             onClick: _withModifiers(closeSettings, ["self"])
-          }, [_createElementVNode("div", _hoisted_324, [_createElementVNode("div", _hoisted_325, [_cache[171] || (_cache[171] = _createElementVNode("i", {
+          }, [_createElementVNode("div", _hoisted_324, [_createElementVNode("div", _hoisted_325, [_cache[172] || (_cache[172] = _createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-gear",
             style: {"color":"var(--primary)"}
-          }, null, -1)), _cache[172] || (_cache[172] = _createElementVNode("div", {
+          }, null, -1)), _cache[173] || (_cache[173] = _createElementVNode("div", {
             id: "settings-title",
             class: "modal-title"
           }, "密码库设置", -1)), _createElementVNode("div", _hoisted_326, [_createElementVNode("button", {
             class: "icon-btn",
             "aria-label": "关闭",
             onClick: closeSettings
-          }, _cache[170] || (_cache[170] = [_createElementVNode("i", {
+          }, _cache[171] || (_cache[171] = [_createElementVNode("i", {
             "aria-hidden": "true",
             class: "fas fa-xmark"
           }, null, -1)]), 8, _hoisted_327)])]), _createElementVNode("div", _hoisted_328, [
-            _createElementVNode("div", _hoisted_329, [_cache[173] || (_cache[173] = _createElementVNode("div", null, [_createElementVNode("div", { style: {"font-weight":"700","font-size":".85rem"} }, "自动锁定"), _createElementVNode("div", { class: "hint" }, "无操作多久后自动锁定密码库")], -1)), _withDirectives(_createElementVNode("select", {
+            _createElementVNode("div", _hoisted_329, [_cache[174] || (_cache[174] = _createElementVNode("div", null, [_createElementVNode("div", { style: {"font-weight":"700","font-size":".85rem"} }, "自动锁定"), _createElementVNode("div", { class: "hint" }, "无操作多久后自动锁定密码库")], -1)), _withDirectives(_createElementVNode("select", {
               class: "select",
               style: {"width":"130px"},
               "aria-label": "自动锁定",
@@ -2067,7 +2067,7 @@ return function render(_ctx, _cache) {
               void 0,
               { number: true }
             ]])]),
-            _createElementVNode("div", _hoisted_336, [_cache[174] || (_cache[174] = _createElementVNode("div", null, [_createElementVNode("div", { style: {"font-weight":"700","font-size":".85rem"} }, "剪贴板清除"), _createElementVNode("div", { class: "hint" }, "浏览器已授权读取剪贴板时，自动清除尚未替换的密码")], -1)), _withDirectives(_createElementVNode("select", {
+            _createElementVNode("div", _hoisted_336, [_cache[175] || (_cache[175] = _createElementVNode("div", null, [_createElementVNode("div", { style: {"font-weight":"700","font-size":".85rem"} }, "剪贴板清除"), _createElementVNode("div", { class: "hint" }, "浏览器已授权读取剪贴板时，自动清除尚未替换的密码")], -1)), _withDirectives(_createElementVNode("select", {
               class: "select",
               style: {"width":"130px"},
               "aria-label": "剪贴板清除",
@@ -2085,22 +2085,22 @@ return function render(_ctx, _cache) {
               void 0,
               { number: true }
             ]])]),
-            _createElementVNode("div", _hoisted_342, [_cache[177] || (_cache[177] = _createElementVNode("div", null, [_createElementVNode("div", { style: {"font-weight":"700","font-size":".85rem"} }, "显示网站图标"), _createElementVNode("div", { class: "hint" }, "开启后，浏览器会直接向登录项对应的网站请求图标")], -1)), _createElementVNode("label", _hoisted_343, [_withDirectives(_createElementVNode("input", {
+            _createElementVNode("div", _hoisted_342, [_cache[178] || (_cache[178] = _createElementVNode("div", null, [_createElementVNode("div", { style: {"font-weight":"700","font-size":".85rem"} }, "显示网站图标"), _createElementVNode("div", { class: "hint" }, "开启后，浏览器会直接向登录项对应的网站请求图标")], -1)), _createElementVNode("label", _hoisted_343, [_withDirectives(_createElementVNode("input", {
               type: "checkbox",
               "aria-label": "显示网站图标，会向条目网站发起请求",
               "onUpdate:modelValue": $event => ((doc.settings.showFavicons) = $event),
               disabled: busy,
               onChange: onSettingsChange
-            }, null, 40, _hoisted_344), [[_vModelCheckbox, doc.settings.showFavicons]]), _cache[175] || (_cache[175] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[176] || (_cache[176] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))])]),
-            _cache[182] || (_cache[182] = _createElementVNode("div", { class: "hr" }, null, -1)),
-            _cache[183] || (_cache[183] = _createElementVNode("div", {
+            }, null, 40, _hoisted_344), [[_vModelCheckbox, doc.settings.showFavicons]]), _cache[176] || (_cache[176] = _createElementVNode("span", { class: "switch__track" }, null, -1)), _cache[177] || (_cache[177] = _createElementVNode("span", { class: "switch__thumb" }, null, -1))])]),
+            _cache[183] || (_cache[183] = _createElementVNode("div", { class: "hr" }, null, -1)),
+            _cache[184] || (_cache[184] = _createElementVNode("div", {
               class: "card-title",
               style: {"font-size":".85rem"}
             }, [_createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-key"
             }), _createTextVNode("修改主密码")], -1)),
-            _createElementVNode("div", _hoisted_345, [_cache[178] || (_cache[178] = _createElementVNode("label", null, "新主密码", -1)), _withDirectives(_createElementVNode("input", {
+            _createElementVNode("div", _hoisted_345, [_cache[179] || (_cache[179] = _createElementVNode("label", null, "新主密码", -1)), _withDirectives(_createElementVNode("input", {
               class: "input",
               type: "password",
               "onUpdate:modelValue": $event => ((newMaster) = $event),
@@ -2113,7 +2113,7 @@ return function render(_ctx, _cache) {
                   class: _normalizeClass(["field-help", strengthAdviceClass(newMaster)])
                 }, _toDisplayString(strengthAdviceText(newMaster)), 3))
               : _createCommentVNode("", true)]),
-            _createElementVNode("div", _hoisted_347, [_cache[179] || (_cache[179] = _createElementVNode("label", null, "确认新主密码", -1)), _withDirectives(_createElementVNode("input", {
+            _createElementVNode("div", _hoisted_347, [_cache[180] || (_cache[180] = _createElementVNode("label", null, "确认新主密码", -1)), _withDirectives(_createElementVNode("input", {
               class: "input",
               type: "password",
               "onUpdate:modelValue": $event => ((newMaster2) = $event),
@@ -2125,7 +2125,7 @@ return function render(_ctx, _cache) {
               class: "btn",
               onClick: changeMasterPassword,
               disabled: busy
-            }, _cache[180] || (_cache[180] = [_createElementVNode("i", {
+            }, _cache[181] || (_cache[181] = [_createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-key"
             }, null, -1), _createTextVNode("修改主密码")]), 8, _hoisted_351), (cloudWritable && syncRevision > 0 && syncState !== 'deleted')
@@ -2138,7 +2138,7 @@ return function render(_ctx, _cache) {
               : _createCommentVNode("", true), _createElementVNode("button", {
               class: "btn btn--danger",
               onClick: lockAndClose
-            }, _cache[181] || (_cache[181] = [_createElementVNode("i", {
+            }, _cache[182] || (_cache[182] = [_createElementVNode("i", {
               "aria-hidden": "true",
               class: "fas fa-lock"
             }, null, -1), _createTextVNode("立即锁定")]), 8, _hoisted_353)])

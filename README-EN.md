@@ -89,6 +89,18 @@ TG_CHAT_ID=your_channel_or_group_chat_id
 - Open `https://your-domain/admin/files`: sign in with `BASIC_USER` / `BASIC_PASS`.
 - Open `https://your-domain/api/status`: verify configured storage backends report available.
 
+### Devices and sessions
+
+With the existing `DB` D1 binding, open **Settings → Devices and sessions** in the admin dashboard to see browser sessions, their sign-in and last activity times, and the current session. You can sign out one session or all other sessions. The session table is created automatically. Sessions expire after 24 hours and last activity updates at most once every five minutes.
+
+After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Sessions created before this upgrade require a fresh sign-in. KV-only installations still support sign-in. The device list and cross-device revocation require D1.
+
+### Administrator Passkeys
+
+On your usual HTTPS hostname, open **Settings → Passkey** in the admin dashboard. Confirm with the site password or an existing passkey before adding a credential. Each hostname supports up to 20 credentials. Revoking one signs out the sessions it created. Password login remains available for recovery. This uses the existing `DB` binding with automatic schema setup. Local testing works on `http://localhost`.
+
+Credential changes, signing out other sessions, D1-backed API token changes, and deleting or recreating the cloud Vault require step-up authentication in the browser. A passkey or the site password can authorize the operation. The grant is specific to the session and operation, expires after two minutes, and works once. The Vault master password and encryption format remain independent.
+
 ---
 
 ## Local Development

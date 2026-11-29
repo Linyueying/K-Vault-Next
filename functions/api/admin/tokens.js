@@ -1,3 +1,5 @@
+import { hasSessionDatabase } from '../../utils/auth-sessions.js';
+import { tokenStepUpError } from '../../utils/step-up.js';
 import {
   createApiToken,
   getApiTokenScopes,
@@ -24,6 +26,7 @@ export async function onRequest(context) {
     return apiSuccess({
       tokens,
       scopes: getApiTokenScopes(),
+      stepUpRequired: hasSessionDatabase(env),
     });
   }
 
@@ -44,6 +47,8 @@ export async function onRequest(context) {
   }
 
   try {
+    const stepUpError = await tokenStepUpError(context, 'api-token:create');
+    if (stepUpError) return stepUpError;
     const expiry = parseTokenExpiryFromBody(body);
     const expiresAt = expiry.kind === 'iso'
       ? parseExpiryInput(expiry.value)

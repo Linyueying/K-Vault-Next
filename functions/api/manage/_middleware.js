@@ -72,6 +72,13 @@ async function errorHandling(context) {
     // 使用统一的认证检查（支持 Cookie session 和 Basic Auth）
     const authResult = await checkAuthentication(context);
 
+    if (authResult.reason === 'session-unavailable') {
+        return apiError('SESSION_UNAVAILABLE', '暂时无法校验会话，请稍后重试。', 503);
+    }
+    if (authResult.reason === 'session-invalid') {
+        return apiError('SESSION_INVALID', '登录会话已失效，请重新登录。', 401);
+    }
+
     if (authResult.authenticated) {
         context.data = { ...context.data, manageAuth: authResult };
         return context.next();

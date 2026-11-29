@@ -54,7 +54,7 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
-  Permissions-Policy: camera=(self), geolocation=(), microphone=(), payment=(), usb=(), serial=(), xr-spatial-tracking=(), interest-cohort=()
+  Permissions-Policy: camera=(self), geolocation=(), microphone=(), payment=(), usb=(), serial=(), xr-spatial-tracking=(), interest-cohort=(), publickey-credentials-create=(self), publickey-credentials-get=(self)
   Strict-Transport-Security: max-age=31536000
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
 

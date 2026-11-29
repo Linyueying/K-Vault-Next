@@ -49,7 +49,7 @@ PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html'
          'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 # 各页引用的样式表。页面自己的 <style> 单独处理。
-COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css',
+COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css', 'assets/css/passkey.css',
               'assets/css/mobile-refactor.css', 'assets/css/index.css', 'assets/css/show.css',
               'assets/vendor/glassfx/glass.css']
 

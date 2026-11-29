@@ -57,6 +57,11 @@
     var core = opts.core || global.VaultCore;
     var deviceId = opts.deviceId || getOrCreateDeviceId(storage);
     var writerId = core?.uuid();
+    var sessionController = opts.onUnauthorized ? new AbortController() : null;
+
+    function stop() {
+      sessionController?.abort();
+    }
 
     function readLocalState() {
       if (!storage) {
@@ -120,8 +125,8 @@
       } catch (_) { throw new Error("无法保存本地密文，请导出加密备份。"); }
     }
 
-    async function deleteCloud(revision) {
-      var result = await requestJson(endpoint, { method: "DELETE", body: { expectedRevision: revision, confirm: "delete" } });
+    async function deleteCloud(revision, headers) {
+      var result = await requestJson(endpoint, { method: "DELETE", headers: headers, body: { expectedRevision: revision, confirm: "delete" } });
       if (!result.ok) throw syncFailure(result.data?.code, result.data?.error || "删除云端密码库失败。");
       return result.data;
     }
@@ -136,9 +141,19 @@
       }
       init.headers = headers;
 
+      var signal = sessionController?.signal;
+      signal?.throwIfAborted();
+      if (signal) init.signal = signal;
       var res = await fetchImpl(url, init);
+      if (res.status === 401 && signal && !signal.aborted) {
+        stop();
+        opts.onUnauthorized();
+        throw Object.assign(new Error("登录会话已失效，请重新登录。"), { status: 401, code: "SESSION_INVALID" });
+      }
+      signal?.throwIfAborted();
       var data = null;
       try { data = await res.json(); } catch (e) { data = null; }
+      signal?.throwIfAborted();
       return { status: res.status, ok: res.ok, data: data };
     }
 
@@ -200,6 +215,7 @@
 
       var res = await requestJson(endpoint, {
         method: "PUT",
+        headers: params?.headers,
         body: {
           envelope: env,
           expectedRevision: expectedRevision,
@@ -327,7 +343,7 @@
       });
     }
 
-    async function commitEnvelope(doc, key, kdf, base, recreate) {
+    async function commitEnvelope(doc, key, kdf, base, recreate, headers) {
       await inspectRemote(base);
       var prior = base.envelope?.context;
       var sameKey = prior && base.envelope.kdf.salt === core.b64encode(kdf.salt) &&
@@ -340,7 +356,7 @@
       });
       // Confirm the serialized format and key before making this version authoritative.
       await core.decryptVault(envelope, key);
-      var result = await push({ envelope: envelope, expectedRevision: base.revision, recreate: recreate });
+      var result = await push({ envelope: envelope, expectedRevision: base.revision, recreate: recreate, headers: headers });
       if (result.status !== "ok") return result;
       if (result.revision !== envelope.context.revision) throw syncFailure("VAULT_CHAIN", "服务器返回了意外版本。");
       var committed = { ...result, exists: true, envelope: envelope };
@@ -551,6 +567,7 @@
     return {
       deviceId: deviceId,
       endpoint: endpoint,
+      stop: stop,
       readLocalState: readLocalState,
       readRecovery: readRecovery,
       preserveRecovery: preserveRecovery,

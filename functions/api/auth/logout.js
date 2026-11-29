@@ -20,6 +20,7 @@ export async function onRequestPost(context) {
 
     const headers = new Headers({
       "Content-Type": "application/json",
+      "Cache-Control": "no-store",
       "Set-Cookie": createClearSessionCookieHeader(),
     });
     headers.append("Set-Cookie", createLegacyClearSessionCookieHeader());

@@ -1,3 +1,4 @@
+import { tokenStepUpError } from '../../../utils/step-up.js';
 import {
   deleteApiToken,
   getRecordById,
@@ -34,6 +35,8 @@ export async function onRequest(context) {
     }
 
     try {
+      const stepUpError = await tokenStepUpError(context, 'api-token:update:' + tokenId);
+      if (stepUpError) return stepUpError;
       const patch = {};
       if (Object.prototype.hasOwnProperty.call(body, 'enabled')) {
         patch.enabled = body.enabled;
@@ -112,6 +115,8 @@ export async function onRequest(context) {
     }
 
     try {
+      const stepUpError = await tokenStepUpError(context, 'api-token:rotate:' + tokenId);
+      if (stepUpError) return stepUpError;
       const rotated = await rotateApiToken(tokenId, env);
       if (!rotated) {
         return apiError('TOKEN_NOT_FOUND', 'API Token not found.', 404);
@@ -133,6 +138,8 @@ export async function onRequest(context) {
   }
 
   if (request.method === 'DELETE') {
+    const stepUpError = await tokenStepUpError(context, 'api-token:delete:' + tokenId);
+    if (stepUpError) return stepUpError;
     const deleted = await deleteApiToken(tokenId, env);
     if (!deleted) {
       return apiError('TOKEN_NOT_FOUND', 'API Token not found.', 404);

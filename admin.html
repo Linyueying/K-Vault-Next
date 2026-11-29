@@ -14,7 +14,10 @@
 <link rel="stylesheet" href="/assets/css/design-system.css">
 <link rel="stylesheet" href="/assets/css/theme.css">
 <script src="/assets/js/theme.js?v=20260305"></script>
+<link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
+<script src="/assets/vendor/webauthn/browser.js"></script>
+<script src="/assets/js/passkey.js"></script>
 <script src="/assets/js/transfer-records.js"></script>
 <style>
 /* =========================================================
@@ -3662,6 +3665,73 @@ html[data-perf="low"] .dock{transition:none}
     </div>
   </section>
 
+  <section class="liquid-card card-panel" aria-labelledby="account-sessions-title">
+    <div class="cfg-head">
+      <div class="cfg-head__text">
+        <h2 class="cfg-head__title" id="account-sessions-title">
+          <i class="fas fa-laptop" aria-hidden="true"></i>
+          <span>设备与会话</span>
+        </h2>
+      </div>
+      <div class="cfg-head__right">
+        <button type="button" class="btn btn--sm" :disabled="sessionsBusy" @click="loadSessions">
+          <i class="fas fa-rotate" aria-hidden="true"></i><span>刷新</span>
+        </button>
+        <button type="button" class="btn btn--sm btn--danger-solid"
+          :disabled="sessionsBusy || !accountSessions.some(session => !session.current)" @click="revokeSession()">
+          退出其他会话
+        </button>
+      </div>
+    </div>
+    <div class="access-overview" :aria-busy="sessionsBusy">
+      <p class="ui-note" role="status" v-if="sessionsError">{{ sessionsError }}</p>
+      <p class="ui-note" role="status" v-else-if="sessionsBusy && !accountSessions.length">正在读取会话…</p>
+      <p class="ui-note" v-else-if="!accountSessions.length">没有活动会话。</p>
+      <div class="ui-group" v-if="accountSessions.length">
+        <div class="ui-row" v-for="session in accountSessions" :key="session.id">
+          <span class="ui-row__body">
+            <span class="ui-row__title">{{ sessionDeviceName(session.userAgent) }}{{ session.method === 'passkey' ? ' · Passkey' : '' }}</span>
+            <span class="ui-row__sub">登录于 {{ formatDateTime(session.createdAt) }} · 最近活动 {{ formatDateTime(session.lastSeenAt) }}</span>
+          </span>
+          <span v-if="session.current" class="ui-badge is-on">当前会话</span>
+          <button v-else type="button" class="ui-btn ui-btn--danger" :disabled="sessionsBusy"
+            :aria-label="'退出 ' + sessionDeviceName(session.userAgent) + ' 会话'" @click="revokeSession(session)">
+            退出
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="liquid-card card-panel" v-if="passkeyAvailable" aria-labelledby="passkey-title">
+    <div class="cfg-head">
+      <div class="cfg-head__text">
+        <h2 class="cfg-head__title" id="passkey-title">Passkey</h2>
+        <p class="cfg-head__sub" v-if="passkeyRp">登录域名 {{ passkeyRp }}</p>
+      </div>
+    </div>
+    <div class="access-overview" :aria-busy="passkeyBusy">
+      <form class="kv-passkey-form" v-if="passkeyBrowserSupported" @submit.prevent="addPasskey">
+        <input class="input" v-model.trim="passkeyLabel" maxlength="60" required aria-label="Passkey 名称" placeholder="Passkey 名称">
+        <button class="btn btn--primary btn--sm" :disabled="passkeyBusy">添加 Passkey</button>
+      </form>
+      <p class="ui-note" v-else>此浏览器无法注册 Passkey。</p>
+      <p class="ui-note" role="status" v-if="passkeyError">{{ passkeyError }}</p>
+      <p class="ui-note" v-else-if="!passkeyBusy && !passkeys.length">此域名尚未登记 Passkey。</p>
+      <div class="ui-group" v-if="passkeys.length">
+        <div class="ui-row" v-for="key in passkeys" :key="key.id">
+          <span class="ui-row__body">
+            <span class="ui-row__title">{{ key.label }}</span>
+            <span class="ui-row__sub">登记于 {{ formatDateTime(key.createdAt) }} · 最近使用 {{ key.lastUsedAt ? formatDateTime(key.lastUsedAt) : '尚未使用' }}</span>
+          </span>
+          <button class="ui-btn ui-btn--danger" type="button" :disabled="passkeyBusy" @click="removePasskey(key.id)">
+            撤销
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ===== 接入与凭据 ===== -->
   <section class="liquid-card card-panel">
     <div class="cfg-head">
@@ -5010,6 +5080,17 @@ const __kvApp = Vue.createApp({
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
     activeSection: 'files',
+    accountSessions: [],
+    sessionsBusy: false,
+    sessionsError: '',
+    passkeyAvailable: false,
+    passkeyBrowserSupported: window.KVaultPasskey.supported(),
+    passkeyBusy: false,
+    passkeyLabel: '',
+    passkeyRp: '',
+    passkeyError: '',
+    passkeys: [],
+    tokenStepUpRequired: false,
     trashItems: [],
     trashNext: null,
     trashLoading: false,
@@ -6701,12 +6782,12 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 通用对话框 ================= */
-    askConfirm(message, title = '操作确认', danger = false) {
+    askConfirm(message, title = '操作确认', danger = false, okText = danger ? '确认删除' : '确定') {
       return new Promise(resolve => {
         this.dialog = {
           visible: true, title, message: message || '', html: '',
           input: false, value: '', placeholder: '',
-          okText: danger ? '确认删除' : '确定',
+          okText,
           danger, showCancel: true, resolve
         };
       });
@@ -7077,6 +7158,8 @@ const __kvApp = Vue.createApp({
       } else if (name === 'transfers') {
         this.loadTransferRecords();
       } else if (name === 'system') {
+        this.loadSessions();
+        if (this.passkeyAvailable) this.loadPasskeys();
         this.loadSettings();
         this.loadWebdavMountRoot();
         this.tokenSecret = null;
@@ -8838,6 +8921,7 @@ const __kvApp = Vue.createApp({
         const res = await fetch('/api/admin/tokens', { credentials: 'include' });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(KVault.errorMessage(data, 'HTTP ' + res.status));
+        this.tokenStepUpRequired = data.stepUpRequired === true;
         this.tokens = Array.isArray(data.tokens) ? data.tokens : [];
       } catch (e) {
         this.showToast('读取 Token 列表失败：' + (e.message || ''), 'error');
@@ -8905,7 +8989,7 @@ const __kvApp = Vue.createApp({
           const res = await fetch('/api/admin/tokens/' + encodeURIComponent(this.tokenEditingId), {
             method: 'PATCH',
             credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await this.tokenStepUp('update:' + this.tokenEditingId) },
             body: JSON.stringify(payload)
           });
           const data = await res.json().catch(() => ({}));
@@ -8917,7 +9001,7 @@ const __kvApp = Vue.createApp({
           const res = await fetch('/api/admin/tokens', {
             method: 'POST',
             credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...await this.tokenStepUp('create') },
             body: JSON.stringify(payload)
           });
           const data = await res.json().catch(() => ({}));
@@ -8928,7 +9012,7 @@ const __kvApp = Vue.createApp({
         }
         await this.loadTokens();
       } catch (e) {
-        this.showToast('提交失败：' + (e.message || ''), 'error');
+        if (e.name !== 'AbortError') this.showToast('提交失败：' + (e.message || ''), 'error');
       } finally {
         this.tokenSubmitting = false;
       }
@@ -8938,7 +9022,7 @@ const __kvApp = Vue.createApp({
         const res = await fetch('/api/admin/tokens/' + encodeURIComponent(token.id), {
           method: 'PATCH',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...await this.tokenStepUp('update:' + token.id) },
           body: JSON.stringify({ enabled: !token.enabled })
         });
         const data = await res.json().catch(() => ({}));
@@ -8946,7 +9030,7 @@ const __kvApp = Vue.createApp({
         token.enabled = !token.enabled;
         this.showToast(token.id + (token.enabled ? ' 已启用' : ' 已禁用'), 'success');
       } catch (e) {
-        this.showToast('操作失败：' + (e.message || ''), 'error');
+        if (e.name !== 'AbortError') this.showToast('操作失败：' + (e.message || ''), 'error');
       }
     },
     /* 原来用 window.confirm，与全站玻璃拟态弹窗不一致且会阻塞主线程，已改为 askConfirm */
@@ -8960,7 +9044,8 @@ const __kvApp = Vue.createApp({
       try {
         const res = await fetch('/api/admin/tokens/' + encodeURIComponent(token.id) + '/rotate', {
           method: 'POST',
-          credentials: 'include'
+          credentials: 'include',
+          headers: await this.tokenStepUp('rotate:' + token.id),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(KVault.errorMessage(data, 'HTTP ' + res.status));
@@ -8968,7 +9053,7 @@ const __kvApp = Vue.createApp({
         this.showToast('已轮换，请立即保存新密钥', 'success');
         await this.loadTokens();
       } catch (e) {
-        this.showToast('轮换失败：' + (e.message || ''), 'error');
+        if (e.name !== 'AbortError') this.showToast('轮换失败：' + (e.message || ''), 'error');
       }
     },
     async deleteToken(token) {
@@ -8981,7 +9066,8 @@ const __kvApp = Vue.createApp({
       try {
         const res = await fetch('/api/admin/tokens/' + encodeURIComponent(token.id), {
           method: 'DELETE',
-          credentials: 'include'
+          credentials: 'include',
+          headers: await this.tokenStepUp('delete:' + token.id),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.success) throw new Error(KVault.errorMessage(data, 'HTTP ' + res.status));
@@ -8989,7 +9075,7 @@ const __kvApp = Vue.createApp({
         if (this.tokenEditingId === token.id) this.resetTokenForm();
         this.showToast('已删除 ' + token.id, 'success');
       } catch (e) {
-        this.showToast('删除失败：' + (e.message || ''), 'error');
+        if (e.name !== 'AbortError') this.showToast('删除失败：' + (e.message || ''), 'error');
       }
     },
     isTokenExpired(token) {
@@ -9584,11 +9670,118 @@ const __kvApp = Vue.createApp({
 
     goHome() { location.href = '/'; },
 
+    async loadPasskeys() {
+      this.passkeyBusy = true;
+      this.passkeyError = '';
+      try {
+        const data = await KVaultPasskey.list();
+        this.passkeys = data.credentials;
+        this.passkeyRp = data.rpID;
+      } catch (error) {
+        this.passkeyError = error.message;
+      } finally {
+        this.passkeyBusy = false;
+      }
+    },
+
+    async addPasskey() {
+      if (this.passkeyBusy || !this.passkeyLabel) return;
+      this.passkeyBusy = true;
+      try {
+        await KVaultPasskey.register(this.passkeyLabel);
+        this.passkeyLabel = '';
+        await this.loadPasskeys();
+      } catch (error) {
+        if (error.name !== 'AbortError') this.showToast(error.message, 'error');
+      } finally {
+        this.passkeyBusy = false;
+      }
+    },
+
+    async removePasskey(id) {
+      if (this.passkeyBusy || !await this.askConfirm(
+        '撤销此 Passkey 并退出使用它登录的会话？', '撤销 Passkey', true, '确认撤销'
+      )) return;
+      this.passkeyBusy = true;
+      try {
+        const result = await KVaultPasskey.revoke(id);
+        if (result.signedOut) {
+          location.replace('/login.html?redirect=%2Fadmin%2Fsystem');
+          return;
+        }
+        await Promise.all([this.loadPasskeys(), this.loadSessions()]);
+      } catch (error) {
+        if (error.name !== 'AbortError') this.showToast(error.message, 'error');
+      } finally {
+        this.passkeyBusy = false;
+      }
+    },
+
+    async tokenStepUp(target) {
+      return this.tokenStepUpRequired
+        ? { [KVaultPasskey.header]: await KVaultPasskey.stepUp('api-token:' + target) }
+        : {};
+    },
+
+    sessionDeviceName(userAgent) {
+      const ua = userAgent || '';
+      const platforms = [
+        [/iPhone|iPad|iPod/i, 'iOS'], [/Android/i, 'Android'], [/Windows/i, 'Windows'],
+        [/Macintosh|Mac OS X/i, 'macOS'], [/CrOS/i, 'ChromeOS'], [/Linux/i, 'Linux'],
+      ];
+      const browsers = [
+        [/Edg(?:e|A|iOS)?\//i, 'Edge'], [/OPR\//i, 'Opera'], [/Firefox\/|FxiOS\//i, 'Firefox'],
+        [/Chrome\/|CriOS\//i, 'Chrome'], [/Safari\//i, 'Safari'],
+      ];
+      return [platforms.find(([pattern]) => pattern.test(ua))?.[1],
+        browsers.find(([pattern]) => pattern.test(ua))?.[1]].filter(Boolean).join(' · ') || '未知设备';
+    },
+
+    async loadSessions() {
+      if (this.sessionsBusy) return;
+      this.sessionsBusy = true;
+      this.sessionsError = '';
+      try {
+        const data = await KVault.fetchJSON('/api/auth/sessions');
+        this.accountSessions = data.sessions;
+      } catch (error) {
+        this.accountSessions = [];
+        this.sessionsError = error.message || '无法读取设备列表。';
+      } finally {
+        this.sessionsBusy = false;
+      }
+    },
+
+    async revokeSession(session) {
+      if (this.sessionsBusy) return;
+      const title = session ? '退出此会话' : '退出其他会话';
+      const message = session
+        ? '确定退出 ' + this.sessionDeviceName(session.userAgent) + ' 上的这个登录会话吗？'
+        : '确定退出除当前会话外的所有登录会话吗？';
+      if (!await this.askConfirm(message, title, true, '确认退出') || this.sessionsBusy) return;
+      this.sessionsBusy = true;
+      try {
+        const target = session ? 'id=' + encodeURIComponent(session.id) : 'scope=others';
+        const grant = await KVaultPasskey.stepUp('session:revoke:' + (session ? session.id : 'others'));
+        await KVault.fetchJSON('/api/auth/sessions?' + target, {
+          method: 'DELETE', headers: { [KVaultPasskey.header]: grant },
+        });
+        this.accountSessions = this.accountSessions.filter(row => row.current || (session && row.id !== session.id));
+        this.showToast('会话已退出', 'success');
+      } catch (error) {
+        if (error.name !== 'AbortError') this.showToast(error.message || '退出会话失败', 'error');
+      } finally {
+        this.sessionsBusy = false;
+      }
+      await this.loadSessions();
+    },
+
     async logout() {
       const ok = await this.askConfirm('确定要退出当前登录状态吗？', '退出登录', false);
       if (!ok) return;
       try {
-        await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+        const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+        if (!response.ok) throw new Error('退出失败');
         sessionStorage.clear();
         this.showToast('已退出登录', 'success');
         setTimeout(() => location.replace('/login.html'), 300);
@@ -9865,6 +10058,8 @@ const __kvApp = Vue.createApp({
     /* 登录校验 */
     try {
       const a = await fetch('/api/auth/check', { credentials: 'include' }).then(r => r.json());
+      this.passkeyAvailable = a.passkeyAvailable === true;
+      if (this.passkeyAvailable && this.activeSection === 'system') this.loadPasskeys();
       if (a.authRequired && !a.authenticated) {
         location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
         return;

@@ -610,6 +610,64 @@ const M0024_TRASH_MIRROR = [
    END`,
 ];
 
+const M0025_AUTH_SESSIONS = [
+  `CREATE TABLE IF NOT EXISTS auth_sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    token_digest TEXT UNIQUE NOT NULL,
+    username TEXT NOT NULL,
+    credential_tag TEXT NOT NULL,
+    auth_method TEXT NOT NULL,
+    user_agent TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_sessions_account
+    ON auth_sessions (username, credential_tag, last_seen_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions (expires_at)`,
+];
+
+const M0026_SESSION_PASSKEY = [
+  `ALTER TABLE auth_sessions ADD COLUMN passkey_id TEXT`,
+];
+
+const M0027_PASSKEYS = [
+  `CREATE TABLE IF NOT EXISTS auth_passkeys (
+    id TEXT PRIMARY KEY NOT NULL,
+    username TEXT NOT NULL,
+    rp_id TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    counter INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_passkeys_account
+    ON auth_passkeys (username, rp_id, created_at) WHERE revoked_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_sessions_passkey
+    ON auth_sessions (passkey_id) WHERE passkey_id IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS auth_passkey_transactions (
+    digest TEXT PRIMARY KEY NOT NULL,
+    purpose TEXT NOT NULL,
+    username TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    passkey_id TEXT,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_auth_passkey_transactions_expiry
+    ON auth_passkey_transactions (expires_at)`,
+  `CREATE TRIGGER IF NOT EXISTS auth_passkey_revoke_sessions
+    AFTER UPDATE OF revoked_at ON auth_passkeys
+    WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+    BEGIN
+      DELETE FROM auth_sessions WHERE passkey_id = NEW.id;
+    END`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -678,6 +736,13 @@ export const MIGRATIONS = [
   { id: '0022_telegram_upload_guards', statements: M0022_TELEGRAM_UPLOAD_GUARDS },
   { id: '0023_webdav_mount', statements: M0023_WEBDAV_MOUNT },
   { id: '0024_trash_mirror', statements: M0024_TRASH_MIRROR },
+  { id: '0025_auth_sessions', statements: M0025_AUTH_SESSIONS },
+  {
+    id: '0026_session_passkey',
+    guard: { type: 'column', table: 'auth_sessions', column: 'passkey_id' },
+    statements: M0026_SESSION_PASSKEY,
+  },
+  { id: '0027_passkeys', statements: M0027_PASSKEYS },
 ];
 
 // ============================================================================
