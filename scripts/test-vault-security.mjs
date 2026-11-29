@@ -101,6 +101,14 @@ test('SQLite v1 to v2 migration, versioned writes, legacy downgrade, stale DELET
   assert.equal(r.revision, 2);
   assert.equal(r.envelope.context.parent, await VaultEnvelope.digest(legacy.envelope));
   assert.deepEqual((await VaultCore.openVault(password, r.envelope)).doc, doc);
+  const meta = await (await fetch(endpoint + '?metaOnly=1')).json();
+  assert.equal(meta.revision, r.revision);
+  assert.equal(meta.digest, await VaultEnvelope.digest(r.envelope));
+  assert.equal(Object.hasOwn(meta, 'envelope'), false);
+  const beforePoll = client.readLocalState();
+  const poll = await client.sync({ doc, key: upgrade.key, kdf: upgrade.kdf, revision: r.revision });
+  assert.equal(poll.action, 'noop');
+  assert.deepEqual(client.readLocalState(), beforePoll);
   const replay = await fetch(endpoint, request('PUT', { expectedRevision: 2, envelope: r.envelope }));
   assert.equal((await replay.json()).code, 'VAULT_CHAIN');
   const downgrade = await fetch(endpoint, request('PUT', { expectedRevision: 2, envelope: legacy.envelope }));

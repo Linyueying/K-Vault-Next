@@ -247,15 +247,13 @@ async function migrateLegacyVaultIfFound(env, vaultKey) {
  * 规范读写接口
  * ============================================================================ */
 
-async function readRawRecord(env, vaultKey, { metaOnly = false } = {}) {
+async function readRawRecord(env, vaultKey) {
   if (isD1Enabled(env)) {
     const schema = await ensureSchema(env);
     if (!schema.ok && !schema.skipped) {
       throw new Error(schema.error || 'D1 schema 初始化失败，无法读取密码库。');
     }
-    const sql = metaOnly
-      ? 'SELECT vault_key, revision, updated_at, updated_by, byte_size FROM vault_records WHERE vault_key = ? LIMIT 1'
-      : 'SELECT vault_key, revision, envelope, updated_at, updated_by, byte_size FROM vault_records WHERE vault_key = ? LIMIT 1';
+    const sql = 'SELECT vault_key, revision, envelope, updated_at, updated_by, byte_size FROM vault_records WHERE vault_key = ? LIMIT 1';
     const row = await env.DB.prepare(sql).bind(vaultKey).first();
     if (row) return row;
 
@@ -296,8 +294,16 @@ async function readRawRecord(env, vaultKey, { metaOnly = false } = {}) {
 
 export async function getVaultRecord(env, { vaultKey = DEFAULT_VAULT_KEY, metaOnly = false } = {}) {
   const key = normalizeVaultKey(vaultKey);
-  const raw = await readRawRecord(env, key, { metaOnly });
-  return formatRecord(raw, { metaOnly });
+  const raw = await readRawRecord(env, key);
+  const record = formatRecord(raw, { metaOnly });
+  if (metaOnly && record.exists) {
+    // Bind the digest to the same stored row as the returned revision.
+    const envelope = parseStoredEnvelope(raw.envelope);
+    if (envelope?.v === 2) {
+      record.digest = await globalThis.VaultEnvelope.digest(validateVaultEnvelope(envelope).envelope);
+    }
+  }
+  return record;
 }
 
 /**
@@ -333,7 +339,7 @@ export async function putVaultRecord(
 
     const protocol = globalThis.VaultEnvelope;
     if (envelope.v === 2 || expected > 0) {
-      const previous = await readRawRecord(env, key, { metaOnly: false });
+      const previous = await readRawRecord(env, key);
       const current = formatRecord(previous, { metaOnly: false });
       if (current.revision !== expected) {
         if (envelope.v === 2 && current.envelope?.v === 2 && current.revision === expected + 1 &&
@@ -365,7 +371,7 @@ export async function putVaultRecord(
 
     // 首次创建前检查是否存在可迁移的历史数据，避免新设备误建空库把历史数据藏住
     if (expected === 0) {
-      const preExisting = await readRawRecord(env, key, { metaOnly: false });
+      const preExisting = await readRawRecord(env, key);
       if (preExisting) {
         return {
           ok: false,
