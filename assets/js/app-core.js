@@ -1740,6 +1740,27 @@
    *   2. 胶囊内滑动指示器（跟随悬停 / 聚焦 / 当前页）
    *   3. 移动端汉堡按钮展开 / 收起（点击外部、Esc、点链接自动收起）
    * ------------------------------------------------------------------ */
+  // 用 WeakSet（而非 data-* DOM 属性）记录已绑定顶栏，避免 Vue 挂载前编译模板时把
+  // data-kv-nav-bound 复制进新节点导致事件监听器丢失且不再重新绑定。
+  var boundNavHeaders = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  function isNavHeaderBound(headerEl) {
+    if (!headerEl) return true;
+    return boundNavHeaders ? boundNavHeaders.has(headerEl) : !!headerEl.__kvNavBound;
+  }
+  function markNavHeaderBound(headerEl) {
+    if (!headerEl) return;
+    if (boundNavHeaders) boundNavHeaders.add(headerEl);
+    else headerEl.__kvNavBound = true;
+  }
+  function hasUnboundNavbar(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    var headers = scope.querySelectorAll("[data-kv-header]");
+    for (var i = 0; i < headers.length; i++) {
+      if (!isNavHeaderBound(headers[i])) return true;
+    }
+    return false;
+  }
+
   function initNavbar(root) {
     var scope = root && root.querySelectorAll ? root : document;
     var headers = scope.querySelectorAll("[data-kv-header]");
@@ -1749,14 +1770,18 @@
   }
 
   function bindSingleNavbar(headerEl) {
-    if (!headerEl || headerEl.dataset.kvNavBound === "1") return;
-    headerEl.dataset.kvNavBound = "1";
+    if (!headerEl || isNavHeaderBound(headerEl)) return;
+    markNavHeaderBound(headerEl);
 
     var wrapEl = headerEl.closest(".kv-header-wrap");
     var isStatic = !!(wrapEl && wrapEl.classList.contains("kv-header-wrap--static"));
     if (!isStatic) {
       var lastScrolled = false;
       function syncHeaderGlass() {
+        if (!headerEl.isConnected) {
+          window.removeEventListener("scroll", syncHeaderGlass);
+          return;
+        }
         var y = window.scrollY || window.pageYOffset || 0;
         var scrolled = lastScrolled ? y > 8 : y > 18;
         if (scrolled === lastScrolled) return;
@@ -1834,13 +1859,23 @@
         e.stopPropagation();
         setOpen(!wrap.classList.contains("is-nav-open"));
       });
-      document.addEventListener("click", function (e) {
+      function onDocClick(e) {
+        if (!wrap.isConnected) {
+          document.removeEventListener("click", onDocClick);
+          return;
+        }
         if (!wrap.classList.contains("is-nav-open")) return;
         if (!wrap.contains(e.target)) setOpen(false);
-      });
-      document.addEventListener("keydown", function (e) {
+      }
+      function onDocKeydown(e) {
+        if (!wrap.isConnected) {
+          document.removeEventListener("keydown", onDocKeydown);
+          return;
+        }
         if (e.key === "Escape" && wrap.classList.contains("is-nav-open")) setOpen(false);
-      });
+      }
+      document.addEventListener("click", onDocClick);
+      document.addEventListener("keydown", onDocKeydown);
       if (nav) {
         nav.addEventListener("click", function (e) {
           if (e.target && e.target.closest("a")) setOpen(false);
@@ -1897,7 +1932,7 @@
       setTimeout(function () { try { initNavbar(document); } catch (e) { /* noop */ } }, 250);
       if (typeof MutationObserver !== "undefined" && document.body) {
         var navObs = new MutationObserver(function () {
-          if (document.querySelector("[data-kv-header]:not([data-kv-nav-bound='1'])")) {
+          if (hasUnboundNavbar(document)) {
             try { initNavbar(document); } catch (e) { /* noop */ }
           }
         });
