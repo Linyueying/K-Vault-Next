@@ -1,6 +1,8 @@
 import { ensureSchema } from './schema.js';
 
 const AUTHORITY_KEY = 'config:d1-authority';
+// Keep the marker after cutover so a stale authority read cannot reopen KV during a D1 outage.
+const MIGRATION_KEY = 'config:d1-migration';
 const CACHE_MS = 10_000;
 const authorityCache = new WeakMap();
 const databaseCache = new WeakMap();
@@ -29,6 +31,21 @@ export async function recordD1Authority(env, databaseId) {
   }
 }
 
+export async function beginD1Maintenance(env, databaseId) {
+  const current = await env.img_url.get(MIGRATION_KEY);
+  if (current === databaseId) return;
+  if (current) throw d1Unavailable();
+  await env.img_url.put(MIGRATION_KEY, databaseId);
+}
+
+export async function endD1Maintenance(env, databaseId) {
+  try {
+    if (await env.img_url.get(MIGRATION_KEY) === databaseId) await env.img_url.delete(MIGRATION_KEY);
+  } catch (error) {
+    console.warn('D1 maintenance marker cleanup deferred:', error?.name || 'Error');
+  }
+}
+
 function configuredD1Required(env) {
   return /^(1|true)$/i.test(String(env?.KVAULT_REQUIRE_D1 || ''));
 }
@@ -45,7 +62,21 @@ export function d1Unavailable() {
 
 export async function requireOperationalD1(env) {
   const authority = await readD1Authority(env);
-  if (!authority && !configuredD1Required(env)) return;
+  if (!authority && !configuredD1Required(env)) {
+    let upgrade;
+    try {
+      upgrade = await env.DB?.prepare?.(
+        "SELECT ready_at, json_extract(state, '$.active') AS active FROM deployment_d1_upgrade WHERE singleton = 1"
+      ).first();
+    } catch {
+      // A compatible deployment may still use KV when D1 is unavailable.
+      if (await env.img_url?.get?.(MIGRATION_KEY)) throw d1Unavailable();
+      return;
+    }
+    if (upgrade?.active || upgrade?.ready_at) throw d1Unavailable();
+    if (!hasD1Binding(env) && await env.img_url?.get?.(MIGRATION_KEY)) throw d1Unavailable();
+    return;
+  }
   if (!hasD1Binding(env) || !authority) throw d1Unavailable();
   const cached = databaseCache.get(env.DB);
   if (cached?.databaseId === authority.databaseId && cached.expires > Date.now()) return;

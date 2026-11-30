@@ -16,7 +16,10 @@ export async function onRequest({ request, env }) {
     }
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object') return json({ error: '无效的升级请求。' }, 400);
-    return json(await advanceD1Upgrade(env, { retry: body.retry === true }));
+    if (!['start', 'continue', 'pause', 'cleanup', 'cleanup_restart'].includes(body.action)) {
+      return json({ error: '请选择迁移操作。' }, 400);
+    }
+    return json(await advanceD1Upgrade(env, body.action));
   } catch (error) {
     console.warn('D1 upgrade step deferred:', error?.name || 'Error');
     return json({ phase: 'unavailable', error: '暂时无法推进升级，请稍后重试。' }, 503);

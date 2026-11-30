@@ -17,8 +17,8 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
  */
 
 import { parsePositiveInt } from './api-v1.js';
-import { putRecordIndex, readDownloadCount } from './file-record.js';
-import { findFileOwnerBySlug } from './metadata-d1.js';
+import { deriveIndexId, putRecordIndex, readDownloadCount } from './file-record.js';
+import { findFileOwnerBySlug, updateShareOptions } from './metadata-d1.js';
 
 export const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 
@@ -178,7 +178,7 @@ function randomSalt() {
  * @returns The metadata that was written.
  * @throws When the requested slug is already taken by another file.
  */
-export async function applyShareOptions(env, key, originalMetadata, options) {
+export async function applyShareOptions(env, key, originalMetadata, options, { registerFile = false } = {}) {
   const nextMetadata = { ...(originalMetadata || {}) };
   const oldSlug = sanitizeShareSlug(originalMetadata?.shareSlug || '');
 
@@ -208,6 +208,12 @@ export async function applyShareOptions(env, key, originalMetadata, options) {
     if (owner && owner !== String(key)) {
       throw new Error('自定义短链标识已被占用。');
     }
+  }
+
+  if (await isD1Required(env)) {
+    if (registerFile) await putRecordIndex(env, key, { metadata: nextMetadata });
+    else await writeIndexedShare(env, key, originalMetadata, nextMetadata);
+    return nextMetadata;
   }
 
   // Cloudflare KV metadata 硬上限 1024 字节：像 Telegram 虚拟分片清单
@@ -249,7 +255,7 @@ export async function applyShareOptions(env, key, originalMetadata, options) {
   // —— 此前这里漏了这一步，导致经分享路径写入的文件在按裸 ID 访问时
   // 退化成"逐前缀串行探测"，虽然结果正确但多花 5~10 次 KV 读。
   // 顺带把 nextMetadata 交给 D1，省掉登记时的 KV 回读。
-  await putRecordIndex(env, key, { metadata: nextMetadata });
+  await putRecordIndex(env, key, { metadata: nextMetadata, preserveContentSha: !registerFile });
 
   if (options.slug && oldSlug && oldSlug !== options.slug) {
     try {
@@ -355,6 +361,15 @@ const SHARE_METADATA_FIELDS = [
   'shareDescription',
 ];
 
+async function writeIndexedShare(env, key, previous, next, { clear = false } = {}) {
+  const patch = Object.fromEntries(SHARE_METADATA_FIELDS
+    .filter(field => field !== 'shareDownloadCount' && (clear || previous?.[field] !== next[field]))
+    .map(field => [field, next[field] ?? null]));
+  const result = await updateShareOptions(env, deriveIndexId(key), key, patch);
+  if (result.conflict) throw new Error('自定义短链标识已被占用。');
+  if (!result.ok) throw d1Unavailable();
+}
+
 /** 分享标题 / 描述的字数上限（与合集侧 LIMITS 保持一致）。 */
 export const SHARE_TEXT_LIMITS = { title: 200, description: 2000 };
 
@@ -424,8 +439,9 @@ export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '') {
  */
 export async function clearShareOptions(env, key, metadata = {}) {
   const nextMetadata = { ...(metadata || {}) };
+  const required = await isD1Required(env);
 
-  await cleanupShareSlugMapping(env, nextMetadata, key);
+  if (!required) await cleanupShareSlugMapping(env, nextMetadata, key);
 
   // 必须在剥离字段**之前**取值：`readDownloadCount` 需要读内联值做回落。
   const preservedCount = await readDownloadCount(env, key, metadata);
@@ -440,7 +456,9 @@ export async function clearShareOptions(env, key, metadata = {}) {
     nextMetadata.shareDownloadCount = preservedCount;
   }
 
-  if (env?.img_url) {
+  if (required) {
+    await writeIndexedShare(env, key, metadata, nextMetadata, { clear: true });
+  } else if (env?.img_url) {
     await env.img_url.put(key, '', { metadata: nextMetadata });
   }
 
@@ -592,9 +610,14 @@ export async function patchShareOptions(env, key, metadata = {}, patch = {}) {
     }
   }
 
+  if (await isD1Required(env)) {
+    await writeIndexedShare(env, key, metadata, nextMetadata);
+    return nextMetadata;
+  }
+
   await env.img_url.put(key, '', { metadata: nextMetadata });
   // 顺带把 nextMetadata 交给 D1，省掉登记时的 KV 回读
-  await putRecordIndex(env, key, { metadata: nextMetadata });
+  await putRecordIndex(env, key, { metadata: nextMetadata, preserveContentSha: true });
 
   // 旧 slug 的映射在「改名」与「清除 slug」两种情况下都要回收。
   if (oldSlug && oldSlug !== newSlug) {

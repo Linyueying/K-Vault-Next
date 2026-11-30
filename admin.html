@@ -2035,8 +2035,8 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
         <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
       </ul>
     </div>
-    <button v-if="['review','unavailable','binding_mismatch','unknown'].includes(d1Upgrade.phase)" class="btn btn--sm"
-            type="button" :disabled="d1UpgradeBusy" @click="checkD1Upgrade({ retry: d1Upgrade.phase === 'review' })">重新检查</button>
+    <button v-if="['idle','checking','review','unavailable','binding_mismatch','unknown'].includes(d1Upgrade.phase)" class="btn btn--sm"
+            type="button" @click="goSection('system')">查看迁移</button>
   </aside>
 
   <main class="section-host" :class="{'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
@@ -2785,12 +2785,14 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
           <div class="cfg-row cfg-row--switch">
             <div class="cfg-row__meta">
               <strong>KV + D1 双写备份</strong>
-              <span>开启时同时写入 KV 作为回滚副本；关闭后仅写 D1，节省 KV 写额度</span>
+              <span>{{ d1Upgrade?.phase === 'ready' ? 'D1 已接管，文件元数据仅写入 D1。' : '兼容模式下可同时写入 KV 作为回滚副本。' }}</span>
             </div>
             <div class="cfg-row__ctrl">
               <label class="switch">
-                <input type="checkbox" v-model="storageForm.writeKvLegacy" role="switch"
-                       :aria-checked="String(storageForm.writeKvLegacy)"
+                <input type="checkbox" role="switch"
+                       :checked="d1Upgrade?.phase !== 'ready' && storageForm.writeKvLegacy"
+                       :disabled="d1Upgrade?.phase === 'ready'"
+                       @input="storageForm.writeKvLegacy = $event.target.checked"
                        @change="flushAutoSave('guest')" />
                 <span class="switch__track"></span>
                 <span class="switch__thumb"></span>
@@ -2799,7 +2801,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
           </div>
         </div>
 
-        <div class="cfg-alert" v-if="!storageForm.writeKvLegacy && hasD1Binding">
+        <div class="cfg-alert" v-if="d1Upgrade?.phase !== 'ready' && !storageForm.writeKvLegacy && hasD1Binding">
           <i class="fas fa-triangle-exclamation"></i>
           <span>当前仅写入 D1：请确认 D1 运行正常，需要回滚备份时随时重新开启上方开关。</span>
         </div>
@@ -3366,7 +3368,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
       </div>
       <div class="cfg-head__right">
         <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
-          @click="checkD1Upgrade({ statusOnly: true })">
+          @click="checkD1Upgrade()">
           <i class="fas fa-rotate" aria-hidden="true"></i><span>刷新状态</span>
         </button>
       </div>
@@ -3391,9 +3393,18 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
     <ul v-if="d1Upgrade?.phase === 'review'" class="database-status__issues">
       <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
     </ul>
-    <div v-if="d1Upgrade?.phase === 'review'" class="cfg-actions">
+    <div v-if="['idle','checking','review'].includes(d1Upgrade?.phase) || (d1Upgrade?.phase === 'ready' && (d1Upgrade.cleanup?.phase !== 'done' || d1Upgrade.cleanup?.retained > 0))" class="cfg-actions">
       <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
-        @click="checkD1Upgrade({ retry: true })">重新核对历史记录</button>
+        v-if="d1Upgrade.phase === 'idle' || d1Upgrade.phase === 'review'"
+        @click="startD1Upgrade">{{ d1Upgrade.phase === 'review' ? '重新开始迁移' : '开始一次性迁移' }}</button>
+      <template v-if="d1Upgrade.phase === 'checking'">
+        <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
+          @click="checkD1Upgrade({ action: 'continue' })">继续迁移</button>
+        <button v-if="d1Upgrade.canPause" type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
+          @click="checkD1Upgrade({ action: 'pause' })">暂停迁移</button>
+      </template>
+      <button v-if="d1Upgrade.phase === 'ready'" type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
+        @click="startD1Cleanup">{{ d1Upgrade.cleanup?.phase === 'done' ? '重新检查保留项' : ['running', 'paused'].includes(d1Upgrade.cleanup?.phase) ? '继续清理旧 KV 数据' : '清理旧 KV 数据' }}</button>
     </div>
   </section>
 
@@ -5514,33 +5525,43 @@ const __kvApp = Vue.createApp({
     },
     d1UpgradeTitle() {
       return {
-        ready: 'D1 强制模式',
-        kv: '纯 KV 兼容模式', checking: '正在核对 D1 数据',
+        ready: '迁移成功 · D1 已接管',
+        idle: '待开始一次性迁移', kv: '纯 KV 兼容模式', checking: '迁移进行中',
         review: 'D1 切换等待处理', binding_mismatch: 'D1 绑定不匹配', unavailable: 'D1 暂不可用',
         unknown: '无法读取状态',
       }[this.d1Upgrade?.phase] || '正在读取状态…';
     },
     d1UpgradeD1Label() {
       return {
-        ready: '已接管业务', kv: '未绑定', checking: '核对中', review: '等待处理',
+        ready: '已接管业务', idle: '已绑定', kv: '未绑定', checking: '迁移中', review: '等待处理',
         binding_mismatch: '绑定不匹配', unavailable: '暂不可用',
       }[this.d1Upgrade?.phase] || '待确认';
     },
     d1UpgradeKvLabel() {
       return {
-        ready: '配置与临时数据', kv: '兼容模式数据源', checking: '历史数据核对来源',
+        ready: '配置与临时数据', idle: '迁移来源', kv: '兼容模式数据源', checking: '历史数据核对来源',
         review: '历史数据核对来源', binding_mismatch: '已读取切换标记',
       }[this.d1Upgrade?.phase] || '待确认';
     },
     d1UpgradeDetail() {
       const status = this.d1Upgrade;
       switch (status?.phase) {
-        case 'ready':
-          return status.readyAt ? '核对通过并切换于 ' + this.formatDateTime(status.readyAt) : '数据核对已通过。';
+        case 'ready': {
+          const switched = '切换时间 ' + this.formatDateTime(status.readyAt) + '。';
+          const cleanup = status.cleanup;
+          if (cleanup?.phase === 'done') {
+            return switched + `旧 KV 清理结束，已删除 ${cleanup.deleted} 条，保留 ${cleanup.retained} 条无法确认的历史记录。`;
+          }
+          if (cleanup?.phase === 'running') return switched + `旧 KV 清理进行中，已删除 ${cleanup.deleted} 条。`;
+          if (cleanup?.phase === 'paused') return switched + `旧 KV 清理暂时失败，已删除 ${cleanup.deleted} 条，可从断点继续。`;
+          return switched + '可清理已确认由 D1 接管的旧 KV 数据。';
+        }
+        case 'idle':
+          return '请选择业务低峰期，等待在途上传与写入完成，再开始迁移。迁移期间业务接口暂停。';
         case 'kv':
-          return '在 Cloudflare Pages 绑定 D1 数据库（DB），保留 KV（img_url），然后重新部署。下次打开后台会自动核对。纯 KV 下，单文件永久删除及部分依赖 D1 的功能不可用。';
+          return '保留原 KV（img_url），在 Cloudflare Pages 绑定 D1（DB）并重新部署后，可在此手动发起迁移。';
         case 'checking':
-          return `已检查 ${status.scanned || 0} 个 KV 键，补录 ${status.imported || 0} 条记录。核对完成后自动切换。`;
+          return `已检查 ${status.scanned || 0} 个 KV 键，补录 ${status.imported || 0} 条记录。核对完成后 D1 接管业务。`;
         case 'review':
           return '历史记录需要处理，D1 切换已暂停。';
         case 'binding_mismatch':
@@ -6738,39 +6759,66 @@ const __kvApp = Vue.createApp({
     d1UpgradeIssue(kind) {
       return {
         file_identity: '同一文件标识对应不同存储记录',
+        file_metadata: '文件的 D1 与 KV 元数据不一致，需确认目录、回收与分享状态',
+        file_origin: '旧文件来源未确认，需避免恢复已删除的文件记录',
         file_identity_or_slug: '文件标识或分享短链冲突',
         bundle_slug: '文件短链和合集短链冲突',
         bundle: '合集缺少成员或旧元数据不完整',
+        bundle_origin: '旧合集来源未确认，需避免恢复已删除的分享',
+        folder_origin: '旧目录来源未确认，需避免恢复已删除或移动的目录',
         token_origin: '旧 Token 来源未确认，需避免恢复已撤销的凭据',
         paste_origin: '旧粘贴来源未确认，需避免恢复已删除的内容',
         token: '旧 Token 缺少凭据摘要',
         vault: '旧密码库密文格式无法识别',
+        vault_revision: 'KV 密码库修订更新，或同一修订的密文不一致',
         kv_trash: 'KV 回收站仍有目录任务或归档，请先在回收站处理',
         schema: '数据库表结构未通过核对',
         invalid_record: '旧记录格式无法识别',
       }[kind] || '待核对的历史记录';
     },
-    async checkD1Upgrade({ retry = false, statusOnly = false } = {}) {
-      if (this.d1UpgradeBusy || this._d1UpgradeStopped) return;
-      clearTimeout(this._d1UpgradeTimer);
+    async startD1Upgrade() {
+      if (await this.askConfirm(
+        '请先等待在途上传与写入完成。迁移期间业务接口暂停，核对通过后 D1 接管。关闭后台后可手动继续。',
+        '一次性迁移到 D1', false, '开始迁移'
+      )) await this.checkD1Upgrade({ action: 'start' });
+    },
+    async startD1Cleanup() {
+      const phase = this.d1Upgrade?.cleanup?.phase;
+      if (['idle', 'done'].includes(phase) && !await this.askConfirm(
+        '将永久删除已确认由 D1 接管的旧 KV 记录。来源不明的记录、运行配置和上传暂存会保留。',
+        '清理旧 KV 数据', true, '开始清理'
+      )) return;
+      await this.checkD1Upgrade({ action: phase === 'done' ? 'cleanup_restart' : 'cleanup' });
+    },
+    async checkD1Upgrade({ action } = {}) {
+      if (this._d1UpgradeStopped) return;
+      if (this.d1UpgradeBusy) {
+        if (action) this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade({ action }), 750);
+        return;
+      }
+      if (action) clearTimeout(this._d1UpgradeTimer);
       this.d1UpgradeBusy = true;
       const previous = this.d1Upgrade?.phase;
       try {
         const result = await KVault.fetchJSON('/api/admin/d1-upgrade',
-          statusOnly ? undefined : { method: 'POST', body: { retry } });
+          action ? { method: 'POST', body: { action } } : undefined);
         if (this._d1UpgradeStopped) return;
         this.d1Upgrade = result;
-        if (result.phase === 'checking') {
-          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), result.retryAfter || 500);
-        } else if (result.phase === 'unavailable') {
-          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), 30000);
-        } else if (result.phase === 'ready' && previous && previous !== 'ready') {
+        if (action === 'start' || action === 'continue') {
+          const nextAction = result.busy ? action : 'continue';
+          if (result.busy || result.phase === 'checking') {
+            this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade({ action: nextAction }), result.retryAfter || 750);
+          }
+        } else if (['cleanup', 'cleanup_restart'].includes(action) && (result.busy || result.cleanup?.phase === 'running')) {
+          const nextAction = result.busy ? action : 'cleanup';
+          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade({ action: nextAction }), result.retryAfter || 750);
+        }
+        if ((result.phase === 'ready' && previous && previous !== 'ready') || (action === 'pause' && result.phase === 'idle')) {
           await this.refresh();
         }
       } catch (error) {
         if (!this._d1UpgradeStopped) {
           this.d1Upgrade = { phase: error.data?.phase === 'unavailable' ? 'unavailable' : 'unknown' };
-          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), 30000);
         }
       } finally {
         this.d1UpgradeBusy = false;
@@ -7111,7 +7159,7 @@ const __kvApp = Vue.createApp({
       } else if (name === 'transfers') {
         this.loadTransferRecords();
       } else if (name === 'system') {
-        if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade({ statusOnly: true });
+        if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade();
         this.loadSessions();
         if (this.passkeyAvailable) this.loadPasskeys();
         this.loadSettings();

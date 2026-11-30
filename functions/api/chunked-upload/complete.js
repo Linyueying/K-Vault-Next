@@ -1465,7 +1465,7 @@ async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions) {
     // ⚠️ shareOptions 分支的 metadata 大小校验由
     //    utils/share-options.js 负责。
     // 返回落库后的 metadata，供调用方构造回传给前端的分享摘要。
-    return await applyShareOptions(env, metadataKey, fileMetadata, shareOptions);
+    return await applyShareOptions(env, metadataKey, fileMetadata, shareOptions, { registerFile: true });
   }
 
   const value = JSON.stringify(fileMetadata);

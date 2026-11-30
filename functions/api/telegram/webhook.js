@@ -14,6 +14,7 @@ import {
   SIGNED_LINK_SECRET_MISSING_MESSAGE,
 } from '../../utils/telegram.js';
 import { putRecordIndex } from '../../utils/file-record.js';
+import { isD1Required } from '../../utils/d1-authority.js';
 
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -156,7 +157,7 @@ export async function onRequestPost(context) {
       fromWebhook: true,
       signedLink: useSigned,
     };
-    await env.img_url.put(telegramKvKey, '', { metadata: recordMetadata });
+    if (!await isD1Required(env)) await env.img_url.put(telegramKvKey, '', { metadata: recordMetadata });
     await putRecordIndex(env, telegramKvKey, { metadata: recordMetadata });
   }
 

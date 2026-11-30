@@ -125,6 +125,7 @@ export const STORAGE_PREFIXES = [
  */
 export async function putKvFileMetadata(env, kvKey, metadata, value = '') {
   if (!env?.img_url?.put || !kvKey) return false;
+  if (await isD1Required(env)) return false;
 
   // 先试零成本判定；未命中镜像才付一次 KV 读。
   const mirrored = shouldWriteKvLegacySync(env);

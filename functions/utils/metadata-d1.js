@@ -118,7 +118,7 @@ export function rowToRecord(row) {
  * @param {string} [kvKey] - 实际 KV key，用于兜底推导存储键
  * @returns {object} 列名 → 值
  */
-function metadataToColumns(metadata = {}, kvKey = '') {
+export function metadataToColumns(metadata = {}, kvKey = '') {
   const folderMarker = metadata.folderMarker === true
     || String(kvKey || '').startsWith('folder:');
   const storage = folderMarker
@@ -203,7 +203,8 @@ function metadataToColumns(metadata = {}, kvKey = '') {
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
 export function prepareFileRecord(env, id, kvKey, metadata, {
-  expectedLocation, expectedMount, expectedParent, preserveShare = false, requireAbsent = false, atomic = false, insertOnly = false, initialTrash = null,
+  expectedLocation, expectedMount, expectedParent, preserveShare = false, preserveContentSha = false,
+  requireAbsent = false, atomic = false, insertOnly = false, initialTrash = null,
 } = {}) {
   const c = metadataToColumns(metadata, kvKey);
   const ts = now();
@@ -263,7 +264,7 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
          mime = excluded.mime,
          folder_path = excluded.folder_path,
          uploaded_at = excluded.uploaded_at,
-         content_sha = excluded.content_sha,
+         ${preserveContentSha ? '' : 'content_sha = excluded.content_sha,'}
          list_type = excluded.list_type,
          label = excluded.label,
          liked = excluded.liked,
@@ -727,41 +728,34 @@ export async function deleteFileRecord(env, id, { expectedLocation } = {}) {
 }
 
 /**
- * 覆盖分享设置（密码 / 过期 / 限次 / slug）。
- * 只更新分享相关列，不触碰文件本体字段。
+ * 更新指定的分享字段。显式 null 清除该字段，下载计数留在原记录。
  *
  * @param {any} env
  * @param {string} id
+ * @param {string} kvKey
  * @param {object} sharePatch - 形如 { shareSlug, sharePasswordSalt, ... }
  * @returns {Promise<{ok: boolean, conflict?: boolean, error?: string}>}
  */
-export async function updateShareOptions(env, id, sharePatch = {}) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
+export async function updateShareOptions(env, id, kvKey, sharePatch) {
+  if (!id || !kvKey || !(await ensureSchema(env)).ok) return { ok: false, error: 'd1-disabled' };
+  const columns = {
+    shareSlug: 'share_slug', sharePasswordSalt: 'share_password_salt', sharePasswordHash: 'share_password_hash',
+    shareExpiresAt: 'share_expires_at', shareMaxDownloads: 'share_max_downloads',
+    shareTitle: 'share_title', shareDescription: 'share_description',
+  };
+  const fields = Object.keys(columns).filter(field => Object.hasOwn(sharePatch, field));
+  if (!fields.length) return { ok: true };
 
   try {
-    await env.DB.prepare(
-      `UPDATE files SET
-         share_slug = COALESCE(?, share_slug),
-         share_password_salt = COALESCE(?, share_password_salt),
-         share_password_hash = COALESCE(?, share_password_hash),
-         share_expires_at = COALESCE(?, share_expires_at),
-         share_max_downloads = COALESCE(?, share_max_downloads),
-         updated_at = ?
-       WHERE id = ?`
+    const result = await env.DB.prepare(
+      `UPDATE files SET ${fields.map(field => columns[field] + ' = ?').join(', ')}, updated_at = ?
+       WHERE id = ? AND COALESCE(kv_key, id) = ? AND is_folder = 0 AND trashed_at IS NULL`
     ).bind(
-      sharePatch.shareSlug ?? null,
-      sharePatch.sharePasswordSalt ?? null,
-      sharePatch.sharePasswordHash ?? null,
-      sharePatch.shareExpiresAt ?? null,
-      sharePatch.shareMaxDownloads ?? null,
-      now(),
-      String(id)
+      ...fields.map(field => sharePatch[field] ?? (field === 'shareMaxDownloads' ? 0 : null)),
+      now(), id, kvKey
     ).run();
-
-    // 密码 / 有效期 / 配额刚变：这是最不能陈旧的一类数据。
-    await forgetRecordCache(env, String(id)).catch(() => {});
-
+    if (!changedCount(result)) return { ok: false, error: 'file-changed' };
+    await forgetRecordCache(env, [id, kvKey]).catch(() => {});
     return { ok: true };
   } catch (error) {
     const message = error?.message || '';

@@ -7,7 +7,8 @@ import { uploadToDiscord } from "./utils/discord.js";
 import { hasHuggingFaceConfig, uploadToHuggingFace } from "./utils/huggingface.js";
 import { hasWebDAVConfig, normalizeWebDAVPath, uploadToWebDAV } from "./utils/webdav.js";
 import { hasGitHubConfig, normalizeGitHubStoragePath, uploadToGitHub } from "./utils/github.js";
-import { putRecordIndex, putKvFileMetadata } from "./utils/file-record.js";
+import { getRecordWithKey, putRecordIndex, putKvFileMetadata } from "./utils/file-record.js";
+import { isD1Required } from "./utils/d1-authority.js";
 import { normalizeFolderPath } from "./utils/file-list.js";
 import {
   buildTelegramDirectLink,
@@ -356,7 +357,9 @@ async function attachShareOptions(env, response, options) {
     return errorResponse("无法定位刚上传的文件，分享设置未生效。", 502);
   }
 
-  const record = await env.img_url.getWithMetadata(key);
+  const record = await isD1Required(env)
+    ? (await getRecordWithKey(env, key, { fresh: true })).record
+    : await env.img_url.getWithMetadata(key);
   if (!record?.metadata) {
     return errorResponse(
       "该存储未写入元数据（可能启用了低 KV 写入模式），无法设置有效期 / 密码 / 短链。",
@@ -465,7 +468,7 @@ function appendCommonMetadata(metadata, folderPath) {
 
 async function persistUploadMetadata(env, key, metadata) {
   if (metadata.storageType === "telegram") {
-    await env.img_url.put(key, "", { metadata });
+    if (!await isD1Required(env)) await env.img_url.put(key, "", { metadata });
   } else {
     await putKvFileMetadata(env, key, metadata);
   }

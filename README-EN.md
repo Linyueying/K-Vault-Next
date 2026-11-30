@@ -93,7 +93,7 @@ TG_CHAT_ID=your_channel_or_group_chat_id
 ### Required D1 and existing deployments
 
 - Bind both `DB` and `img_url` for new deployments. Set `KVAULT_REQUIRE_D1=1` to keep business APIs unavailable until the initial audit succeeds.
-- Existing deployments with both bindings are audited during normal admin dashboard use. The audit pages through KV and fetches values only for missing D1 records. It preserves existing D1 data and switches to required mode automatically after verification.
+- Start the one-time migration from **Settings → D1 / KV status** after in-flight uploads and writes finish. Business API traffic pauses during migration. After the dashboard confirms that D1 has taken over, you can confirm cleanup of verified legacy KV copies from the same card.
 - Existing KV-only deployments retain compatibility features and receive an upgrade notice. Keep the current KV namespace when adding D1. Permanent deletion of individual files and device management require D1.
 - After cutover, requests return 503 if the original `DB` binding is missing or points to a different database. The admin diagnostics and upgrade endpoints remain available for recovery.
 
