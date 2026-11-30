@@ -1864,6 +1864,9 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .cfg-head__right{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-size:.7rem;font-weight:660;white-space:nowrap}
 .cfg-pill--custom{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
+.database-status__mode{white-space:normal}
+.database-status__detail,.database-status__issues{margin:10px 4px 0;color:var(--text-muted);font-size:.78rem;line-height:1.5}
+.database-status__issues{padding-inline-start:1.4em}
 .cfg-group-label{margin:16px 0 7px 4px;color:var(--text-muted);font-size:.73rem;font-weight:720;letter-spacing:.01em}
 .cfg-group-label--first{margin-top:2px}
 .cfg-group{border-radius:var(--group-radius);background:var(--group-bg);border:1px solid var(--hairline);overflow:hidden}
@@ -1930,6 +1933,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 @media (max-width:640px){
   .cfg-row{flex-direction:column;align-items:stretch;gap:10px;padding:12px 13px}
   .cfg-row--switch{flex-direction:row;align-items:center}
+  .database-status .cfg-row{flex-direction:row;align-items:center}
   .cfg-row__ctrl{justify-content:flex-end}
   .cfg-input,.cfg-select:not(.cfg-select--sm),.cfg-num-wrap{width:100%}
   .cfg-num-wrap{justify-content:space-between}
@@ -2023,20 +2027,16 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
        文件浏览 / 分享管理 / 存储与上传 / 系统设置。
        用 v-show 而非 v-if —— 切板块不重挂载，保留搜索词、列表与滚动位置，
        也不会重播首屏动画。 -->
-  <aside v-if="d1Upgrade && d1Upgrade.phase !== 'ready'" class="liquid-card d1-upgrade-notice" role="status">
+  <aside v-if="activeSection !== 'system' && d1Upgrade && d1Upgrade.phase !== 'ready'" class="liquid-card d1-upgrade-notice" role="status">
     <div>
       <strong>{{ d1UpgradeTitle }}</strong>
-      <p v-if="d1Upgrade.phase === 'kv'">当前使用纯 KV 兼容模式。请在 Cloudflare Pages 绑定 D1 数据库（DB），保留 KV（img_url），然后重新部署。下次打开后台会自动核对并补齐缺失记录。纯 KV 下，单文件永久删除及部分依赖 D1 的功能不可用。</p>
-      <p v-else-if="d1Upgrade.phase === 'checking'">已检查 {{ d1Upgrade.scanned || 0 }} 个 KV 键，补录 {{ d1Upgrade.imported || 0 }} 条记录。核对完成后自动启用 D1 强制模式。</p>
-      <p v-else-if="d1Upgrade.phase === 'review'">发现需要处理的旧记录。切换已暂停，现有记录和配置已保留。</p>
-      <p v-else-if="d1Upgrade.phase === 'binding_mismatch'">DB 指向的数据库与此前启用的数据库不一致。请恢复原绑定，避免连接到空库或错误数据库。</p>
-      <p v-else>请检查 DB 绑定、数据库用量和迁移状态。恢复后可继续核对。</p>
+      <p>{{ d1UpgradeDetail }}</p>
       <ul v-if="d1Upgrade.phase === 'review'">
         <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
       </ul>
     </div>
-    <button v-if="['review','unavailable','binding_mismatch'].includes(d1Upgrade.phase)" class="btn btn--sm"
-            type="button" :disabled="d1UpgradeBusy" @click="checkD1Upgrade(true)">重新检查</button>
+    <button v-if="['review','unavailable','binding_mismatch','unknown'].includes(d1Upgrade.phase)" class="btn btn--sm"
+            type="button" :disabled="d1UpgradeBusy" @click="checkD1Upgrade({ retry: d1Upgrade.phase === 'review' })">重新检查</button>
   </aside>
 
   <main class="section-host" :class="{'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
@@ -3356,6 +3356,47 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 
   <!-- ④ 系统设置 -->
   <section class="section" data-section="system" v-show="activeSection==='system'">
+  <section class="liquid-card card-panel database-status" aria-labelledby="database-status-title">
+    <div class="cfg-head">
+      <div class="cfg-head__text">
+        <h2 class="cfg-head__title" id="database-status-title">
+          <i class="fas fa-database" aria-hidden="true"></i>
+          <span>D1 / KV 状态</span>
+        </h2>
+      </div>
+      <div class="cfg-head__right">
+        <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
+          @click="checkD1Upgrade({ statusOnly: true })">
+          <i class="fas fa-rotate" aria-hidden="true"></i><span>刷新状态</span>
+        </button>
+      </div>
+    </div>
+    <div class="cfg-group">
+      <div class="cfg-row" role="status">
+        <div class="cfg-row__meta"><strong>运行模式</strong></div>
+        <span class="cfg-pill database-status__mode" :class="{ 'cfg-pill--custom': d1Upgrade?.phase === 'ready' }">
+          {{ d1UpgradeTitle }}
+        </span>
+      </div>
+      <div class="cfg-row">
+        <div class="cfg-row__meta"><strong>D1</strong><span>DB</span></div>
+        <span class="cfg-pill">{{ d1UpgradeD1Label }}</span>
+      </div>
+      <div class="cfg-row">
+        <div class="cfg-row__meta"><strong>KV</strong><span>img_url</span></div>
+        <span class="cfg-pill">{{ d1UpgradeKvLabel }}</span>
+      </div>
+    </div>
+    <p v-if="d1UpgradeDetail" class="database-status__detail">{{ d1UpgradeDetail }}</p>
+    <ul v-if="d1Upgrade?.phase === 'review'" class="database-status__issues">
+      <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
+    </ul>
+    <div v-if="d1Upgrade?.phase === 'review'" class="cfg-actions">
+      <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
+        @click="checkD1Upgrade({ retry: true })">重新核对历史记录</button>
+    </div>
+  </section>
+
   <!-- ===== 系统连接状态 ===== -->
   <section class="liquid-card card-panel">
     <div class="cfg-head cfg-head--compact">
@@ -5473,9 +5514,44 @@ const __kvApp = Vue.createApp({
     },
     d1UpgradeTitle() {
       return {
+        ready: 'D1 强制模式',
         kv: '纯 KV 兼容模式', checking: '正在核对 D1 数据',
         review: 'D1 切换等待处理', binding_mismatch: 'D1 绑定不匹配', unavailable: 'D1 暂不可用',
-      }[this.d1Upgrade?.phase] || '';
+        unknown: '无法读取状态',
+      }[this.d1Upgrade?.phase] || '正在读取状态…';
+    },
+    d1UpgradeD1Label() {
+      return {
+        ready: '已接管业务', kv: '未绑定', checking: '核对中', review: '等待处理',
+        binding_mismatch: '绑定不匹配', unavailable: '暂不可用',
+      }[this.d1Upgrade?.phase] || '待确认';
+    },
+    d1UpgradeKvLabel() {
+      return {
+        ready: '配置与临时数据', kv: '兼容模式数据源', checking: '历史数据核对来源',
+        review: '历史数据核对来源', binding_mismatch: '已读取切换标记',
+      }[this.d1Upgrade?.phase] || '待确认';
+    },
+    d1UpgradeDetail() {
+      const status = this.d1Upgrade;
+      switch (status?.phase) {
+        case 'ready':
+          return status.readyAt ? '核对通过并切换于 ' + this.formatDateTime(status.readyAt) : '数据核对已通过。';
+        case 'kv':
+          return '在 Cloudflare Pages 绑定 D1 数据库（DB），保留 KV（img_url），然后重新部署。下次打开后台会自动核对。纯 KV 下，单文件永久删除及部分依赖 D1 的功能不可用。';
+        case 'checking':
+          return `已检查 ${status.scanned || 0} 个 KV 键，补录 ${status.imported || 0} 条记录。核对完成后自动切换。`;
+        case 'review':
+          return '历史记录需要处理，D1 切换已暂停。';
+        case 'binding_mismatch':
+          return 'DB 指向的数据库与此前启用的数据库不一致。请恢复原绑定。';
+        case 'unavailable':
+          return '请检查 DB 绑定、数据库用量和迁移状态。恢复后可继续核对。';
+        case 'unknown':
+          return '状态请求失败，请稍后刷新。';
+        default:
+          return '';
+      }
     },
     fileWorkspaceError() {
       return [this.loadError, this.folderLoadError].filter(Boolean).join('。');
@@ -6674,13 +6750,14 @@ const __kvApp = Vue.createApp({
         invalid_record: '旧记录格式无法识别',
       }[kind] || '待核对的历史记录';
     },
-    async checkD1Upgrade(retry = false) {
+    async checkD1Upgrade({ retry = false, statusOnly = false } = {}) {
       if (this.d1UpgradeBusy || this._d1UpgradeStopped) return;
       clearTimeout(this._d1UpgradeTimer);
       this.d1UpgradeBusy = true;
       const previous = this.d1Upgrade?.phase;
       try {
-        const result = await KVault.fetchJSON('/api/admin/d1-upgrade', { method: 'POST', body: { retry } });
+        const result = await KVault.fetchJSON('/api/admin/d1-upgrade',
+          statusOnly ? undefined : { method: 'POST', body: { retry } });
         if (this._d1UpgradeStopped) return;
         this.d1Upgrade = result;
         if (result.phase === 'checking') {
@@ -6692,7 +6769,7 @@ const __kvApp = Vue.createApp({
         }
       } catch (error) {
         if (!this._d1UpgradeStopped) {
-          this.d1Upgrade = { phase: 'unavailable' };
+          this.d1Upgrade = { phase: error.data?.phase === 'unavailable' ? 'unavailable' : 'unknown' };
           this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), 30000);
         }
       } finally {
@@ -7034,6 +7111,7 @@ const __kvApp = Vue.createApp({
       } else if (name === 'transfers') {
         this.loadTransferRecords();
       } else if (name === 'system') {
+        if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade({ statusOnly: true });
         this.loadSessions();
         if (this.passkeyAvailable) this.loadPasskeys();
         this.loadSettings();
