@@ -78,13 +78,20 @@ async function handle(context, headOnly) {
   }
   if (!thumb) return fallbackToFile(request, key);
   const metadata = lookup?.record?.metadata;
+  if (!metadata && isThumbnailOnly(request)) {
+    thumb.body?.cancel().catch(() => {});
+    return thumbnailMissing();
+  }
 
   const guarded = isShareGuarded(metadata);
 
   if (guarded) {
     // 只有受保护文件才付一次会话校验的代价；绝大多数文件走不到这里。
     const isAdmin = isAuthRequired(env) && (await isAdminRequest(context));
-    if (!isAdmin) return fallbackToFile(request, key);
+    if (!isAdmin) {
+      thumb.body?.cancel().catch(() => {});
+      return fallbackToFile(request, key);
+    }
   }
 
   const etag = buildThumbEtag(key, thumb, metadata);
@@ -160,7 +167,7 @@ async function readMetadata(env, key, background = null) {
  */
 function isShareGuarded(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
-  if (metadata.sharePasswordHash) return true;
+  if (metadata.sharePasswordHash || Number(metadata.shareExpiresAt || 0) > 0) return true;
   if (Number(metadata.shareMaxDownloads || 0) > 0) return true;
   return false;
 }
@@ -174,11 +181,20 @@ async function isAdminRequest(context) {
   }
 }
 
+function isThumbnailOnly(request) {
+  return new URL(request.url).searchParams.get('thumbOnly') === '1';
+}
+
+function thumbnailMissing() {
+  return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+}
+
 /**
  * 回退到原文件直链，并**原样透传 query**（`password` / `dl` 等）。
  * /file/ 会用自己的鉴权与错误语义处理这次请求。
  */
 function fallbackToFile(request, key) {
+  if (isThumbnailOnly(request)) return thumbnailMissing();
   const url = new URL(request.url);
   const target = new URL(`/file/${encodeURI(String(key || ''))}`, url.origin);
   target.search = url.search;

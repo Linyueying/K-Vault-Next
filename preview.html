@@ -55,87 +55,6 @@
       flex-direction: column;
     }
 
-    /* ===== 首屏入场编排（与 index / admin / paste / share / webdav 同一套 riseIn / riseInSm） ===== */
-    .topbar { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-    .file-panel { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
-    .viewer-wrap { animation: riseIn 0.52s var(--ease-fluid) 0.09s backwards; }
-    .pill { animation: pop 0.3s var(--ease-spring) backwards; }
-    .pill:nth-child(2) { animation-delay: 0.12s; }
-    .pill:nth-child(3) { animation-delay: 0.16s; }
-
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 16px 24px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--line);
-    }
-
-    .title-group {
-      min-width: 0;
-    }
-
-    .title-group h1 {
-      margin: 0;
-      font-size: 18px;
-      line-height: 1.35;
-      font-weight: 700;
-    }
-
-    .title-group p {
-      margin: 3px 0 0;
-      color: var(--muted);
-      font-size: 13px;
-    }
-
-    .actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-
-
-    .file-panel {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 16px;
-      align-items: center;
-      margin: 18px auto 0;
-      width: min(1180px, calc(100% - 32px));
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      padding: 14px 16px;
-      box-shadow: var(--shadow);
-    }
-
-    .file-name {
-      margin: 0;
-      font-size: 16px;
-      line-height: 1.4;
-      overflow-wrap: anywhere;
-    }
-
-    .file-meta {
-      margin-top: 6px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      color: var(--muted);
-      font-size: 13px;
-    }
-
-    .pill {
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      padding: 2px 9px;
-      background: #f8fafc;
-    }
-
     .viewer-wrap {
       flex: 1;
       width: min(1180px, calc(100% - 32px));
@@ -179,6 +98,31 @@
     .preview-audio {
       width: min(720px, calc(100% - 40px));
     }
+
+    .preview-image-placeholder {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+
+    .preview-pdf-open,
+    .preview-budget {
+      position: sticky;
+      bottom: 0;
+      flex-shrink: 0;
+      align-self: flex-end;
+      padding: .5rem .75rem;
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    .viewer:has(.preview-pdf-open),
+    .viewer:has(.preview-budget) { flex-direction: column; }
+    .preview-budget .btn { margin-inline-start: .5rem; }
 
     .preview-pdf {
       width: 100%;
@@ -346,11 +290,6 @@
       background: #070b12;
     }
 
-    body.embed .topbar,
-    body.embed .file-panel {
-      display: none;
-    }
-
     body.embed .viewer-wrap {
       width: 100%;
       margin: 0;
@@ -399,37 +338,6 @@
     .theme-floating-toggle,
     [data-theme-toggle] {
       display: none !important;
-    }
-
-    .topbar {
-      min-height: 68px;
-      padding: 14px 24px;
-      background: rgba(251, 252, 255, 0.92);
-      -webkit-backdrop-filter: blur(18px);
-      backdrop-filter: blur(18px);
-    }
-
-    .title-group h1 {
-      font-size: 17px;
-    }
-
-    .title-group p {
-      max-width: 62vw;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-
-    .file-panel {
-      border-radius: 8px;
-      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.09);
-    }
-
-    .pill {
-      border-radius: 7px;
-      background: #f3f6fa;
-      font-weight: 650;
     }
 
     .viewer {
@@ -875,14 +783,6 @@
         linear-gradient(180deg, #f4fbfa 0%, #edf7f5 100%);
     }
 
-    .topbar {
-      min-height: 64px;
-      border-bottom-color: rgba(15, 143, 138, 0.16);
-      background: rgba(255, 255, 255, 0.88);
-    }
-
-
-    .file-panel,
     .viewer,
     .markdown-page,
     .data-page,
@@ -1071,25 +971,9 @@
     }
 
     @media (max-width: 720px) {
-      .topbar {
-        align-items: stretch;
-        flex-direction: column;
-        padding: 14px;
-      }
-
-      .actions {
-        justify-content: stretch;
-      }
-
       .btn {
         flex: 1;
         min-width: 0;
-      }
-
-      .file-panel {
-        grid-template-columns: 1fr;
-        width: calc(100% - 20px);
-        margin-top: 10px;
       }
 
       .viewer-wrap {
@@ -1177,88 +1061,44 @@
        换主题时弹层颜色不跟随；现统一走共享层的令牌版。 */
   </style>
   <link rel="stylesheet" href="/assets/css/mobile-refactor.css">
+  <link rel="stylesheet" href="/assets/css/quick-look.css">
 </head>
-<body>
+<body class="ql-reader">
   <div class="shell">
-    <div class="kv-header-wrap kv-header-wrap--flush kv-header-wrap--static">
-        <header class="kv-header" data-kv-header>
-          <a class="kv-brand" href="/">
-            <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
-            <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
-            <span class="kv-brand__tag"><span id="subtitle">文件预览</span></span>
-          </a>
-          <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
-            <a href="/">首页</a>
-            <a href="/upload.html">上传</a>
-            <a href="/show">Show</a>
-            <a href="/vault.html">密码库</a>
-            <a href="/webdav.html">接入</a>
-            <a href="/admin/files">后台</a>
-          </nav>
-          <div class="kv-actions">
-            <button class="kv-pill-btn" type="button" id="copyBtn">复制直链</button>
-            <button class="kv-pill-btn" type="button" id="openBtn">新标签打开</button>
-            <button class="kv-pill-btn kv-pill-btn--primary" type="button" id="downloadBtn">下载文件</button>
-            <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
-              <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-              </svg>
-              <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-            </button>
-            <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
-            </button>
-          </div>
-        </header>
-      </div>
-
-    <section class="file-panel">
-      <div>
-        <h2 class="file-name" id="fileName">-</h2>
-        <div class="file-meta">
-          <span class="pill" id="fileType">未知类型</span>
-          <span class="pill" id="fileSize" hidden></span>
-          <span class="pill" id="storageHint">本地预览</span>
+    <header class="ql-reader-bar">
+      <a class="ql-button" href="/" id="previewBack" aria-label="返回" title="返回">
+        <i class="fas fa-chevron-left" aria-hidden="true"></i>
+      </a>
+      <div class="ql-heading">
+        <h1 class="ql-title" id="fileName">文件预览</h1>
+        <div class="ql-meta ql-reader-meta">
+          <span id="fileType"></span>
+          <span id="fileSize" hidden></span>
         </div>
       </div>
-    </section>
+      <button class="ql-button" type="button" id="copyBtn" title="复制直链" aria-label="复制直链">
+        <i class="fas fa-link" aria-hidden="true"></i><span class="ql-button__label">复制直链</span>
+      </button>
+      <button class="ql-button" type="button" id="openBtn" title="新标签打开" aria-label="新标签打开">
+        <i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i>
+      </button>
+      <button class="ql-button ql-button--primary" type="button" id="downloadBtn" title="下载文件" aria-label="下载文件">
+        <i class="fas fa-arrow-down" aria-hidden="true"></i><span class="ql-button__label">下载</span>
+      </button>
+    </header>
 
     <main class="viewer-wrap">
       <div class="viewer" id="viewer">
-        <div class="status">
-          <div class="spinner"></div>
+        <div class="status" role="status">
+          <div class="spinner" aria-hidden="true"></div>
           <strong>正在加载预览</strong>
-          <span>请稍候</span>
         </div>
       </div>
     </main>
-    <footer class="kv-footer kv-footer--flush">
-        <div class="kv-footer__meta">
-          <span class="kv-footer__brand">
-            <img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" />
-            <span data-brand-name>K-Vault-Next</span>
-          </span>
-          <span class="kv-footer__dot" aria-hidden="true">·</span>
-          <a class="kv-footer__license" href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/LICENSE" target="_blank" rel="noopener noreferrer">© 2026 Linyueying · AGPL-3.0 开源协议</a>
-        </div>
-        <nav class="kv-footer__links" aria-label="页脚导航">
-          <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener noreferrer">
-            <svg class="kv-footer__gh-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
-            <span>GitHub</span>
-          </a>
-          <a href="/promo.html">宣传页</a>
-          <a href="/show">Show</a>
-          <a href="/vault.html">密码库</a>
-          <a href="/webdav.html">WebDAV / MCP</a>
-          <a href="/admin/files">管理后台</a>
-        </nav>
-      </footer>
   </div>
 
+  <script src="/assets/js/preview-gestures.js"></script>
+  <script src="/assets/js/preview-read.js"></script>
   <script>
     (() => {
       "use strict";
@@ -1314,8 +1154,9 @@
         /* 带密码的请求地址：所有对 /file/:id 的读取都用它，state.fileUrl 保持干净用于复制直链 */
         authUrl: "",
         password: String(params.get("password") || ""),
-        needsPassword: false,
-        linkExpired: false,
+        requiresDescription: false,
+        textLimit: KVaultPreviewRead.INITIAL_BYTES,
+        textTruncated: false,
         fileName: "",
         fileSize: Number(params.get("size") || 0),
         contentType: "",
@@ -1330,8 +1171,6 @@
         fileName: document.getElementById("fileName"),
         fileType: document.getElementById("fileType"),
         fileSize: document.getElementById("fileSize"),
-        storageHint: document.getElementById("storageHint"),
-        subtitle: document.getElementById("subtitle"),
         copyBtn: document.getElementById("copyBtn"),
         openBtn: document.getElementById("openBtn"),
         downloadBtn: document.getElementById("downloadBtn")
@@ -1341,12 +1180,50 @@
         document.body.classList.add("embed");
       }
 
+      const inQuickLook = params.get("quickLook") === "1" && window.parent !== window;
+      function requestQuickLookAction(action) {
+        if (inQuickLook) window.parent.postMessage({ type: "kvault-quick-look", action }, location.origin);
+      }
+      const back = document.getElementById("previewBack");
+      back.addEventListener("click", event => {
+        if (!document.referrer || new URL(document.referrer).origin !== location.origin) return;
+        event.preventDefault();
+        history.back();
+      });
+      window.addEventListener("keydown", event => {
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key !== "Escape" &&
+            event.target.closest?.("input, textarea, select, [contenteditable], video, audio")) return;
+        const action = { Escape: "close", ArrowLeft: "previous", ArrowRight: "next" }[event.key];
+        if (inQuickLook && action) {
+          if (action !== "close" && event.target.closest?.(".table-scroll, .text-view, .data-code")) return;
+          event.preventDefault();
+          requestQuickLookAction(action);
+        }
+        if (imageGestures && ["+", "=", "-", "0"].includes(event.key)) {
+          event.preventDefault();
+          imageGestures.zoom({ "+": 1.35, "=": 1.35, "-": 1 / 1.35, "0": 0 }[event.key]);
+        }
+      });
+
       els.copyBtn.addEventListener("click", copyDirectLink);
       els.openBtn.addEventListener("click", () => {
         if (state.authUrl) window.open(state.authUrl, "_blank", "noopener,noreferrer");
       });
       els.downloadBtn.addEventListener("click", downloadFile);
 
+      let previewRequests = new AbortController();
+      let imageGestures = null;
+      window.addEventListener("pagehide", () => {
+        previewRequests.abort();
+        clearViewer();
+      });
+      window.addEventListener("pageshow", event => {
+        if (event.persisted) {
+          previewRequests = new AbortController();
+          init();
+        }
+      });
       init();
 
       async function init() {
@@ -1356,32 +1233,38 @@
             showStatus("缺少预览参数", "请提供 file、f 或 url 参数。", "error");
             return;
           }
+          if (getLocalFileId(state.fileUrl)) {
+            const url = new URL(state.fileUrl);
+            state.password ||= url.searchParams.get("password") || "";
+            url.searchParams.delete("password");
+            url.searchParams.delete("dl");
+            state.fileUrl = url.href;
+          }
           setFilePassword(state.password);
-
-          await hydrateFileInfo();
-
-          // 后端在读取时强制校验：401 = 需要密码，410 = 已过期 / 已达下载上限
-          if (state.needsPassword) {
-            renderPasswordGate();
-            return;
+          const title = params.get("title") || params.get("name");
+          state.fileName = title || fileNameFromUrl(state.fileUrl) || "download";
+          updatePreviewKind();
+          state.requiresDescription = (Boolean(getLocalFileId(state.fileUrl)) && !title) || state.kind === "unsupported";
+          if (state.requiresDescription && !state.defer) {
+            await hydrateFileInfo();
+            updatePreviewKind();
           }
-          if (state.linkExpired) {
-            showStatus("链接已失效", "该分享链接已过期或已达下载次数上限。", "error");
-            return;
-          }
-
-          state.extension = getExtension(state.fileName) || getExtension(urlPathName(state.fileUrl));
-          state.kind = getPreviewKind(state.extension, state.contentType);
-          updateHeader();
-          if (state.defer) {
-            renderDeferredGate();
-            return;
-          }
-          await renderPreview();
+          if (state.defer) renderDeferredGate();
+          else await renderPreview();
         } catch (error) {
-          console.error("Preview failed:", error);
-          showStatus("预览加载失败", error.message || "文件无法预览。", "error");
+          handlePreviewError(error);
         }
+      }
+
+      function updatePreviewKind() {
+        state.extension = getExtension(state.fileName) || getExtension(urlPathName(state.fileUrl));
+        state.kind = getPreviewKind(state.extension, state.contentType);
+        updateHeader();
+      }
+
+      function handlePreviewError(error) {
+        if (error.name === "AbortError" || error.name === "PreviewAccessError") return;
+        showStatus("预览加载失败", error.message || "文件无法预览。", "error");
       }
 
       function resolveRequestedUrl() {
@@ -1396,63 +1279,46 @@
 
       function toAbsoluteUrl(value) {
         try {
-          return new URL(value, window.location.origin).href;
+          const url = new URL(value, window.location.origin);
+          return ["http:", "https:", "blob:", "data:"].includes(url.protocol) ? url.href : "";
         } catch {
           return "";
         }
       }
 
       async function hydrateFileInfo() {
-        const hintedTitle = params.get("title") || params.get("name");
-        const fileId = getLocalFileId(state.fileUrl);
-        let metadata = null;
+        const url = new URL(state.authUrl || state.fileUrl);
+        if (!/^https?:$/.test(url.protocol)) return;
+        if (getLocalFileId(url.href)) url.searchParams.set("preview", "1");
+        const response = await fetch(url, { method: "HEAD", credentials: "include", signal: previewRequests.signal });
+        if (handleAccessResponse(response)) throw previewAccessError();
+        if (!response.ok) throw new Error("无法获取文件信息：HTTP " + response.status);
+        state.requiresDescription = false;
+        state.contentType = response.headers.get("Content-Type") || "";
+        const size = Number(response.headers.get("Content-Length"));
+        if (size > 0 && Number.isSafeInteger(size)) state.fileSize = size;
+        const name = parseContentDisposition(response.headers.get("Content-Disposition") || "");
+        if (name && !params.get("title") && !params.get("name")) state.fileName = name;
+      }
 
-        if (fileId) {
-          metadata = await fetchFileInfo(fileId);
+      function previewAccessError() {
+        return Object.assign(new Error("预览访问受限"), { name: "PreviewAccessError" });
+      }
+
+      function handleAccessResponse(response) {
+        if (getLocalFileId(state.fileUrl) &&
+            (response.status === 401 || (response.status === 403 && state.password))) {
+          const message = state.password ? "密码不正确，请重试。" : "";
+          setFilePassword("");
+          renderPasswordGate(message);
+          return true;
         }
-
-        state.fileName = hintedTitle
-          || metadata?.fileName
-          || metadata?.originalName
-          || fileNameFromUrl(state.fileUrl)
-          || fileId
-          || "download";
-
-        const hintedSize = Number(params.get("size") || 0);
-        state.fileSize = Number(metadata?.fileSize || hintedSize || state.fileSize || 0);
-
-        try {
-          const response = await fetch(state.authUrl || state.fileUrl, {
-            method: "HEAD",
-            credentials: "include"
-          });
-          if (response.status === 401) {
-            state.needsPassword = true;
-            return;
-          }
-          if (response.status === 410) {
-            state.linkExpired = true;
-            return;
-          }
-          if (response.status === 403 && state.password) {
-            // 带了密码仍被拒：视为密码错误，交回给密码面板
-            state.needsPassword = true;
-            state.password = "";
-            return;
-          }
-          if (response.ok || response.status === 206) {
-            state.contentType = response.headers.get("Content-Type") || "";
-            const contentLength = Number(response.headers.get("Content-Length") || 0);
-            if (!state.fileSize && Number.isFinite(contentLength)) state.fileSize = contentLength;
-
-            if (!hintedTitle && !metadata?.fileName) {
-              const headerName = parseContentDisposition(response.headers.get("Content-Disposition") || "");
-              if (headerName) state.fileName = headerName;
-            }
-          }
-        } catch (error) {
-          console.warn("HEAD request skipped:", error);
+        if (response.status === 410) {
+          setFilePassword("");
+          showStatus("链接已失效", "该分享链接已过期或已达下载次数上限。", "error");
+          return true;
         }
+        return false;
       }
 
       /**
@@ -1477,19 +1343,19 @@
       }
 
       /** 所有对文件内容的读取都走这里，统一把 401/410 变成可交互的提示。 */
-      async function fetchFileContent(label) {
-        const response = await fetch(state.authUrl || state.fileUrl, { credentials: "include" });
-        if (response.status === 401 || response.status === 403) {
-          state.password = "";
-          state.authUrl = state.fileUrl;
-          renderPasswordGate();
-          throw new Error("该文件需要访问密码");
+      async function fetchFileContent(label, options = {}) {
+        const response = await fetch(state.authUrl || state.fileUrl, {
+          credentials: "include", signal: previewRequests.signal, ...options
+        });
+        if (handleAccessResponse(response)) {
+          response.body?.cancel().catch(() => {});
+          throw previewAccessError();
         }
-        if (response.status === 410) {
-          showStatus("链接已失效", "该分享链接已过期或已达下载次数上限。", "error");
-          throw new Error("链接已失效");
+        if (!response.ok && !(options.headers && response.status === 416 &&
+            response.headers.get("Content-Range") === "bytes */0")) {
+          response.body?.cancel().catch(() => {});
+          throw new Error(`${label}读取失败：HTTP ${response.status}`);
         }
-        if (!response.ok) throw new Error(`${label}读取失败：HTTP ${response.status}`);
         return response;
       }
 
@@ -1552,56 +1418,17 @@
           submit.disabled = true;
           errorBox.hidden = true;
 
-          let probe = null;
           try {
-            probe = await fetch(state.authUrl, { method: "HEAD", credentials: "include" });
+            await hydrateFileInfo();
+            updatePreviewKind();
+            await renderPreview();
           } catch (error) {
-            console.warn("Password probe failed:", error);
+            handlePreviewError(error);
           }
-
-          if (probe && (probe.status === 401 || probe.status === 403)) {
-            setFilePassword("");
-            submit.disabled = false;
-            errorBox.hidden = false;
-            errorBox.textContent = "密码不正确，请重试。";
-            input.select();
-            return;
-          }
-          if (probe && probe.status === 410) {
-            showStatus("链接已失效", "该分享链接已过期或已达下载次数上限。", "error");
-            return;
-          }
-
-          state.needsPassword = false;
-          clearViewer();
-          state.extension = getExtension(state.fileName) || getExtension(urlPathName(state.fileUrl));
-          state.kind = getPreviewKind(state.extension, state.contentType);
-          updateHeader();
-          await renderPreview();
         });
 
         els.viewer.appendChild(gate);
         input.focus();
-      }
-
-      async function fetchFileInfo(fileId) {
-        try {
-          // 文件元数据接口现在要求授权：管理员会话、API Token，或一份有效的
-          // 分享授权。带密码的分享必须把密码一起带上，否则会被判为 401 而
-          // 拿不到原始文件名（页面会退化成显示 ID，功能不受影响但不好看）。
-          const headers = {};
-          if (state.password) headers["X-Share-Password"] = state.password;
-
-          const response = await fetch(`/api/file-info/${encodeURIComponent(fileId)}`, {
-            credentials: "include",
-            headers
-          });
-          if (!response.ok) return null;
-          return await response.json();
-        } catch (error) {
-          console.warn("File info request skipped:", error);
-          return null;
-        }
       }
 
       function getLocalFileId(fileUrl) {
@@ -1682,10 +1509,6 @@
         document.title = `${state.fileName} | K-Vault`;
         els.fileName.textContent = state.fileName;
         els.fileType.textContent = displayTypeName(state.kind, state.extension);
-        els.subtitle.textContent = state.fileUrl;
-        if (els.storageHint) {
-          els.storageHint.textContent = shouldUseEnhancedViewer() ? "增强预览" : "本地预览";
-        }
         if (state.fileSize > 0) {
           els.fileSize.hidden = false;
           els.fileSize.textContent = formatSize(state.fileSize);
@@ -1742,10 +1565,13 @@
         button.addEventListener("click", async () => {
           state.defer = false;
           try {
+            if (state.requiresDescription) {
+              await hydrateFileInfo();
+              updatePreviewKind();
+            }
             await renderPreview();
           } catch (error) {
-            console.error("Deferred preview failed:", error);
-            showStatus("预览加载失败", error.message || "文件无法预览。", "error");
+            handlePreviewError(error);
           }
         });
 
@@ -1799,7 +1625,7 @@
       }
 
       function shouldUseEnhancedViewer() {
-        if (!ENHANCED_VIEWER_EXTS.has(state.extension)) return false;
+        if (state.kind === "pdf" || !ENHANCED_VIEWER_EXTS.has(state.extension)) return false;
         if (params.get("engine") === "local") return false;
         if (/^data:/i.test(state.fileUrl)) return false;
         return true;
@@ -1812,7 +1638,6 @@
         clearViewer();
         els.viewer.className = "viewer enhanced";
         els.viewer.dataset.kind = state.kind;
-        if (els.storageHint) els.storageHint.textContent = "增强预览";
 
         const wrapper = document.createElement("div");
         wrapper.className = "enhanced-view";
@@ -1867,18 +1692,76 @@
       }
 
       function clearViewer() {
+        imageGestures?.dispose();
+        imageGestures = null;
+        for (const media of els.viewer.querySelectorAll("video, audio")) {
+          media.onerror = null;
+          media.removeAttribute("src");
+          media.load();
+        }
         els.viewer.replaceChildren();
+      }
+
+      async function showNativeFailure(element, title, detail) {
+        if (!element.isConnected || previewRequests.signal.aborted) return;
+        if (getLocalFileId(state.fileUrl)) {
+          try {
+            await hydrateFileInfo();
+          } catch (error) {
+            if (error.name === "AbortError" || error.name === "PreviewAccessError") return;
+          }
+        }
+        if (element.isConnected) showStatus(title, detail, "error");
       }
 
       function renderImage() {
         clearViewer();
+        const surface = document.createElement("div");
+        surface.className = "ql-image-surface";
         const image = document.createElement("img");
         image.className = "preview-image";
         image.alt = state.fileName;
-        image.src = state.authUrl || state.fileUrl;
         image.decoding = "async";
-        image.onerror = () => showStatus("图片加载失败", "文件不存在、无权限或浏览器不支持该图片格式。", "error");
-        els.viewer.appendChild(image);
+        image.draggable = false;
+        image.onerror = () => showNativeFailure(image, "图片加载失败", "文件不存在、无权限或浏览器不支持该图片格式。");
+        let thumb = null;
+        const source = new URL(state.fileUrl);
+        if (params.get("thumb") === "1" && getLocalFileId(source.href) && !source.search && !state.password) {
+          thumb = document.createElement("img");
+          thumb.className = "preview-image-placeholder";
+          thumb.alt = "";
+          thumb.onerror = () => thumb.remove();
+          thumb.src = KVault.thumbUrl(source.href) + "?thumbOnly=1";
+          surface.appendChild(thumb);
+        }
+        const controls = document.createElement("div");
+        controls.className = "ql-zoom-tools ql-inline-zoom";
+        controls.hidden = true;
+        controls.innerHTML = `
+          <button class="ql-button" type="button" aria-label="缩小" title="缩小"><span class="ql-glyph" aria-hidden="true">−</span></button>
+          <button class="ql-button ql-zoom-value" type="button" aria-label="还原缩放" title="还原缩放">100%</button>
+          <button class="ql-button" type="button" aria-label="放大" title="放大"><i class="fas fa-plus" aria-hidden="true"></i></button>`;
+        const [smaller, reset, larger] = controls.children;
+        smaller.disabled = reset.disabled = true;
+        smaller.onclick = () => imageGestures?.zoom(1 / 1.35);
+        reset.onclick = () => imageGestures?.zoom(0);
+        larger.onclick = () => imageGestures?.zoom(1.35);
+        image.onload = () => {
+          if (!image.isConnected) return;
+          thumb?.remove();
+          controls.hidden = false;
+          imageGestures = KVaultPreviewGestures.attach(surface, image, {
+            swipe: requestQuickLookAction,
+            changed(scale) {
+              reset.textContent = Math.round(scale * 100) + "%";
+              smaller.disabled = reset.disabled = scale <= 1;
+              larger.disabled = scale >= 6;
+            },
+          });
+        };
+        surface.appendChild(image);
+        els.viewer.append(surface, controls);
+        image.src = state.authUrl || state.fileUrl;
       }
 
       function renderVideo() {
@@ -1892,7 +1775,7 @@
         video.preload = "metadata";
         video.autoplay = state.autoplay;
         video.src = state.authUrl || state.fileUrl;
-        video.onerror = () => showStatus("视频加载失败", "请确认文件为浏览器可播放的 mp4/webm/mov 编码，并且直链可访问。", "error");
+        video.onerror = () => showNativeFailure(video, "视频加载失败", "请确认浏览器支持该视频编码，或下载后播放。");
         frame.appendChild(video);
         els.viewer.appendChild(frame);
       }
@@ -1932,7 +1815,7 @@
         audio.preload = "metadata";
         audio.autoplay = state.autoplay;
         audio.src = state.authUrl || state.fileUrl;
-        audio.onerror = () => showStatus("音频加载失败", "请确认文件为浏览器可播放的 mp3/wav/ogg/m4a 编码，并且直链可访问。", "error");
+        audio.onerror = () => showNativeFailure(audio, "音频加载失败", "请确认浏览器支持该音频编码，或下载后播放。");
         panel.append(head, wave, audio);
         els.viewer.appendChild(panel);
       }
@@ -1942,8 +1825,20 @@
         const iframe = document.createElement("iframe");
         iframe.className = "preview-pdf";
         iframe.title = state.fileName;
-        iframe.src = `${state.authUrl || state.fileUrl}#toolbar=1&navpanes=0&view=FitH`;
-        els.viewer.appendChild(iframe);
+        const source = new URL(state.authUrl || state.fileUrl);
+        if (!/^https?:$/.test(source.protocol) && !/^data:application\/pdf[;,]/i.test(source.href)) {
+          showStatus("此 PDF 来源无法内嵌", "可以下载后使用本地阅读器打开。", "info");
+          return;
+        }
+        source.hash = "toolbar=1&navpanes=0&view=FitH";
+        iframe.src = source.href;
+        const open = document.createElement("a");
+        open.className = "preview-pdf-open";
+        open.href = state.authUrl || state.fileUrl;
+        open.target = "_blank";
+        open.rel = "noopener noreferrer";
+        open.textContent = "在新标签页打开 PDF";
+        els.viewer.append(iframe, open);
       }
 
       async function renderText() {
@@ -1953,8 +1848,21 @@
       }
 
       async function fetchText(label) {
-        const response = await fetchFileContent(label);
-        return response.text();
+        const url = new URL(state.authUrl || state.fileUrl);
+        const headers = /^https?:$/.test(url.protocol) ? { Range: `bytes=0-${state.textLimit - 1}` } : {};
+        const response = await fetchFileContent(label, { headers });
+        if (response.status === 416) {
+          state.textTruncated = false;
+          response.body?.cancel().catch(() => {});
+          return "";
+        }
+        const result = await KVaultPreviewRead.readTextPrefix(response, state.textLimit);
+        state.textTruncated = result.truncated;
+        if (Number.isSafeInteger(result.total) && result.total >= 0) {
+          state.fileSize = result.total;
+          updateHeader();
+        }
+        return result.text;
       }
 
       function showTextView(text, className = "") {
@@ -1963,6 +1871,33 @@
         pre.className = `text-view ${className}`.trim();
         pre.textContent = text;
         els.viewer.appendChild(pre);
+        appendTextBudgetNotice();
+      }
+
+      function appendTextBudgetNotice() {
+        if (!state.textTruncated) return;
+        const notice = document.createElement("div");
+        notice.className = "preview-budget";
+        notice.textContent = "已显示文件开头。";
+        if (state.textLimit < KVaultPreviewRead.EXPANDED_BYTES) {
+          const more = document.createElement("button");
+          more.type = "button";
+          more.className = "btn btn--sm";
+          more.textContent = "多看一些";
+          more.onclick = async () => {
+            state.textLimit = KVaultPreviewRead.EXPANDED_BYTES;
+            try { await renderPreview(); } catch (error) { handlePreviewError(error); }
+          };
+          notice.appendChild(more);
+        } else {
+          const download = document.createElement("button");
+          download.type = "button";
+          download.className = "btn btn--sm";
+          download.textContent = "下载完整文件";
+          download.onclick = downloadFile;
+          notice.appendChild(download);
+        }
+        els.viewer.appendChild(notice);
       }
 
       async function renderMarkdown() {
@@ -1977,6 +1912,7 @@
         appendMarkdown(page, text);
         wrapper.appendChild(page);
         els.viewer.appendChild(wrapper);
+        appendTextBudgetNotice();
       }
 
       function appendMarkdown(page, source) {
@@ -2101,6 +2037,7 @@
         let valid = false;
 
         try {
+          if (state.textTruncated) throw new Error("仅显示文件开头");
           const parsed = JSON.parse(stripJsonComments(text));
           formatted = JSON.stringify(parsed, null, 2);
           summary = summarizeJsonValue(parsed);
@@ -2111,7 +2048,7 @@
 
         const wrapper = createPagedView("data-view", "data-page");
         const page = wrapper.firstElementChild;
-        appendPageHeading(page, valid ? "JSON 结构预览" : "JSON 源码预览", valid ? "已格式化为只读结构，适合快速检查 API 响应、配置和元数据。" : "文件不是严格 JSON，已按源码安全展示。");
+        appendPageHeading(page, valid ? "JSON 结构预览" : "JSON 源码预览", valid ? "已格式化为只读结构，适合快速检查 API 响应、配置和元数据。" : "以只读源码展示。");
         page.appendChild(createDataSummary([
           ["状态", valid ? "解析成功" : "回退源码"],
           ["结构", summary],
@@ -2126,6 +2063,7 @@
 
         clearViewer();
         els.viewer.appendChild(wrapper);
+        appendTextBudgetNotice();
       }
 
       function stripJsonComments(text) {
@@ -2147,10 +2085,11 @@
         showStatus("正在读取表格数据", "CSV/TSV 会转换成可横向滚动的只读表格。");
         const text = await fetchText("表格");
         const delimiter = state.extension === "tsv" ? "\t" : ",";
-        const rows = parseDelimited(text, delimiter).filter((row) => row.some((cell) => cell !== ""));
+        const rows = parseDelimited(text, delimiter, state.textTruncated).filter((row) => row.some((cell) => cell !== ""));
 
         if (!rows.length) {
-          showStatus("表格为空", "没有读取到可展示的行。");
+          showStatus("暂无完整表格行", "当前读取范围内没有完整数据行。", "info");
+          appendTextBudgetNotice();
           return;
         }
 
@@ -2160,7 +2099,7 @@
         const page = wrapper.firstElementChild;
         appendPageHeading(page, `${state.extension.toUpperCase()} 表格预览`, "只渲染前 260 行和前 40 列，避免大文件阻塞浏览器。");
         page.appendChild(createDataSummary([
-          ["总行数", String(rows.length)],
+          [state.textTruncated ? "已读取行数" : "总行数", String(rows.length)],
           ["预览行", String(previewRows.length)],
           ["列数", String(maxCols)],
           ["大小", state.fileSize > 0 ? formatSize(state.fileSize) : "未知"]
@@ -2198,9 +2137,10 @@
 
         clearViewer();
         els.viewer.appendChild(wrapper);
+        appendTextBudgetNotice();
       }
 
-      function parseDelimited(text, delimiter) {
+      function parseDelimited(text, delimiter, truncated) {
         const rows = [];
         let row = [];
         let cell = "";
@@ -2236,8 +2176,10 @@
           cell += char;
         }
 
-        row.push(cell);
-        rows.push(row);
+        if (!truncated) {
+          row.push(cell);
+          rows.push(row);
+        }
         return rows;
       }
 
@@ -2498,7 +2440,7 @@
         }
 
         showStatus("正在解析邮件", "会在浏览器本地提取头信息、正文和附件清单。");
-        const text = await fetchText("邮件");
+        const text = await (await fetchFileContent("邮件")).text();
         const mailText = state.extension === "mbox" ? firstMboxMessage(text) : text;
         const parsed = parseEmailMessage(mailText);
         clearViewer();
@@ -3224,6 +3166,7 @@
         clearViewer();
         const status = document.createElement("div");
         status.className = `status ${variant}`.trim();
+        status.setAttribute("role", variant === "error" ? "alert" : "status");
         if (!variant) {
           const spinner = document.createElement("div");
           spinner.className = "spinner";

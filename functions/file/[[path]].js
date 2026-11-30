@@ -290,7 +290,10 @@ function withTiming(context, response, startedAt) {
   try {
     if (!response?.headers) return response;
     const headers = new Headers(response.headers);
-    headers.set('Server-Timing', `app;dur=${Date.now() - startedAt}`);
+    const timings = [`app;dur=${Date.now() - startedAt}`];
+    if (context.__kvMetadataMs != null) timings.push(`metadata;dur=${context.__kvMetadataMs}`);
+    if (context.__kvStorageMs != null) timings.push(`storage;dur=${context.__kvStorageMs}`);
+    headers.set('Server-Timing', timings.join(', '));
     if (context.__kvByteCache) headers.set('X-KVault-Byte-Cache', context.__kvByteCache);
     if (context.__kvTgPathSource) headers.set('X-KVault-TgPath', context.__kvTgPathSource);
     return new Response(response.body, {
@@ -822,6 +825,9 @@ if (!fileId) {
     if (bundleAccess?.slug) context.__kvBundleAccess = true;
 
     context.__kvByteCache = 'BYPASS';
+    const previewDescription = request.method === 'HEAD' &&
+      new URL(request.url).searchParams.get('preview') === '1' && !isExplicitDownload(request);
+    const metadataStarted = Date.now();
     const signedTelegramMeta = await parseSignedTelegramFileId(fileId, env);
     if (signedTelegramMeta) {
       // 签名直链自带有效期，同样不进公共缓存
@@ -839,6 +845,7 @@ if (!fileId) {
       // signedMetadata 恒为 null —— 分享闸门全部静默跳过。
       if (signedRecord?.trashedAt) return errorResponse('File not found', 404);
       const signedMetadata = signedRecord?.record?.metadata || null;
+      context.__kvMetadataMs = Date.now() - metadataStarted;
 
       let signedShareAccess = null;
       if (signedMetadata) {
@@ -848,7 +855,14 @@ if (!fileId) {
         }
       }
 
+      if (previewDescription) {
+        const name = signedMetadata?.fileName || signedTelegramMeta.fileName ||
+          `${signedTelegramMeta.fileId}.${signedTelegramMeta.fileExtension || 'bin'}`;
+        return previewHeadResponse(context, name, signedMetadata?.fileSize ?? signedTelegramMeta.fileSize, signedMetadata, signedRecord?.kvKey);
+      }
+      const storageStarted = Date.now();
       const signedResponse = await handleSignedTelegramFile(context, signedTelegramMeta);
+      context.__kvStorageMs = Date.now() - storageStarted;
 
       // 计次不在分支里做：等外层确认「字节真的开始流出」再计。
       rememberTrackTargets(context, signedShareAccess, bundleAccess);
@@ -857,6 +871,7 @@ if (!fileId) {
     }
 
     const recordResult = await getRecordWithKey(env, fileId, { background });
+    context.__kvMetadataMs = Date.now() - metadataStarted;
     const record = recordResult?.record;
     const kvKey = recordResult?.kvKey || fileId;
 
@@ -873,6 +888,11 @@ if (!fileId) {
       if (shareAccess?.response) {
         return shareAccess.response;
       }
+    }
+
+    if (previewDescription && record?.metadata) {
+      const name = record.metadata.fileName || fileId;
+      return previewHeadResponse(context, name, record.metadata.fileSize, record.metadata, kvKey);
     }
 
     if (isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
@@ -909,6 +929,7 @@ if (!fileId) {
       }
     }
 
+    const storageStarted = Date.now();
     const storageType = inferStorageType(fileId, record?.metadata || {});
     let response;
     if (storageType === 'r2') {
@@ -928,6 +949,7 @@ if (!fileId) {
       response = await handleTelegramFile(context, fileId, record);
     }
 
+    context.__kvStorageMs = Date.now() - storageStarted;
     rememberTrackTargets(context, shareAccess, bundleAccess);
 
     return response;
@@ -1021,6 +1043,17 @@ function headOnlyResponse(fileName, mimeType, contentLength) {
   const length = parseByteLength(contentLength);
   if (length !== null) headers.set('Content-Length', String(length));
   return new Response(null, { status: 200, headers });
+}
+
+async function previewHeadResponse(context, name, size, metadata, key) {
+  const response = headOnlyResponse(name, getMimeType(name), size);
+  response.headers.set('Cache-Control', 'private, no-store');
+  // A description is not a storage probe. Range support is learned from actual byte responses.
+  response.headers.delete('Accept-Ranges');
+  if (metadata) {
+    response.headers.set('ETag', await entityTagFor(metadata, key || requestFileId(context)));
+  }
+  return response;
 }
 
 async function getRecordWithKey(env, fileId, options = {}) {

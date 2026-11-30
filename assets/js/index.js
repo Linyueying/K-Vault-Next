@@ -1,4 +1,3 @@
-  const LOCAL_PREVIEW_PAGE = "/preview.html";
 
   /* ===== 统一自定义对话框：默认配置（替代 alert / confirm / prompt） ===== */
   const DLG_DEFAULTS = {
@@ -655,7 +654,6 @@
         dlgQueue: [],
         dlgBusy: false,
 
-        previewData: null,
         toasts: [],
         toastKey: 0,
 
@@ -5689,9 +5687,9 @@
         this.resultMenuFor = null;
         if (!this.resultSelectMode) this.uploadedFiles.forEach((f) => (f.selected = false));
       },
-      onResultRowTap(file) {
+      onResultRowTap(file, source) {
         if (this.resultSelectMode) file.selected = !file.selected;
-        else this.openPreview(file);
+        else this.openPreview(file, source);
       },
       toggleFileMenu(idx) {
         this.resultFormatMenuOpen = false;
@@ -6029,41 +6027,18 @@
         }
         this.triggerDownload(rawUrl, fileName);
       },
-      previewImage(file) {
-        const url = this.getCleanFileUrl(file);
-        this.previewData = { type: "native-image", url, fileName: this.getDisplayName(file) };
-      },
-      openPreview(file) {
-        const name = this.getDisplayName(file);
-        const url = this.getCleanFileUrl(file);
-        const ext = name.split(".").pop().toLowerCase();
-        if (["jpg", "jpeg", "png", "webp", "gif", "svg"].includes(ext)) { this.previewData = { type: "native-image", url, fileName: name }; return; }
-        /* 站内预览页的 iframe 地址。所有非图片格式都走这里，
-           由 preview.html 依据扩展名自行选择渲染器。 */
-        const iframeUrl = `${LOCAL_PREVIEW_PAGE}?url=${encodeURIComponent(url)}&title=${encodeURIComponent(name)}&embed=1`;
-        if (["mp4", "webm", "mp3", "wav", "pdf"].includes(ext)) { this.previewData = { type: "iframe", iframeUrl, url, fileName: name }; return; }
-        /* Office 系列（docx/xlsx/pptx 及兼容格式）同样在站内弹层里预览。
-           之前这些格式不在白名单里，会掉进 downloadFile —— 于是「预览」和
-           「下载」变成同一条路：都只是打开文件直链，再被增强预览接管。
-           现在预览留在站内弹层，下载则明确走 buildDownloadUrl 的 dl=1 附件流。 */
-        if (["docx", "doc", "docm", "dotx", "dotm", "dot", "rtf", "odt",
-             "xlsx", "xls", "xlsm", "xlsb", "xlt", "xltm", "ods", "fods",
-             "pptx", "ppt", "pptm", "ppsx", "ppsm", "potx", "potm", "odp"].includes(ext)) {
-          this.previewData = { type: "iframe", iframeUrl, url, fileName: name };
-          return;
-        }
-        /* 其余未知格式仍退回下载：没有可用渲染器，站内预览只会给一片空白 */
-        this.downloadFile(file);
-      },
-      closePreview() {
-        if (this.$refs.previewIframe) this.$refs.previewIframe.src = "about:blank";
-        this.previewData = null;
-      },
-      copyPreviewLink() {
-        if (this.previewData) { return this.copyLinkText(this.previewData.url, "直链已复制"); }
-      },
-      downloadPreviewFile() {
-        if (this.previewData) this.triggerDownload(this.previewData.url, this.previewData.fileName || "file");
+      openPreview(file, source, siblings = this.uploadedFiles) {
+        const files = siblings.includes(file) ? siblings : [file];
+        KVaultQuickLook.open(files, files.indexOf(file), source, item => {
+          const url = this.getCleanFileUrl(item);
+          const name = this.getDisplayName(item);
+          return {
+            key: url, url, name, size: item.metadata?.fileSize || item.size,
+            nativeImage: true,
+            copyUrl: url,
+            download: () => this.triggerDownload(url, name),
+          };
+        });
       },
 
       /* ===== 历史管理 ===== */
@@ -6230,7 +6205,7 @@
         const text = list.map((it) => this.formatLink(it)).join("\n");
         return this.copyLinkText(text, `已复制 ${list.length} 条链接`);
       },
-      historyPreview(item) { this.openPreview(item); },
+      historyPreview(item, source) { this.openPreview(item, source, this.historySorted); },
       historyDownload(item) { this.triggerDownload(this.getCleanFileUrl(item), this.getDisplayName(item)); },
       addHistorySelectedToResults() {
         const list = this.historySorted.filter((it) => it.selected);

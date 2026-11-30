@@ -16,6 +16,9 @@
 <link rel="stylesheet" href="/assets/css/theme.css">
 <script src="/assets/js/theme.js?v=20260305"></script>
 <script src="/assets/js/app-core.js"></script>
+  <link rel="stylesheet" href="/assets/css/quick-look.css">
+  <script defer src="/assets/js/preview-gestures.js"></script>
+  <script defer src="/assets/js/quick-look.js"></script>
 <style>
   /* 设计令牌 / 通用组件 / 动效关键帧 统一取自 /design-system.css，本文件不再重复定义 */
 
@@ -216,26 +219,6 @@
     font-size: var(--fs-xs);
     color: var(--text-muted);
   }
-  .preview-block {
-    border-top: 1px solid var(--glass-border);
-    padding: var(--sp-3) var(--sp-4) var(--sp-4);
-  }
-  .preview-frame {
-    display: block;
-    width: 100%;
-    height: 420px;
-    border: 0;
-    border-radius: var(--r-md);
-    background: var(--surface-2);
-  }
-  @media (max-width: 680px) { .preview-frame { height: 300px; } }
-  .preview-hint {
-    padding: 34px 0;
-    text-align: center;
-    font-size: var(--fs-sm);
-    color: var(--text-muted);
-  }
-
   /* ===== 主区：合集工具栏 =====
      改成允许换行。原来是 nowrap：窄屏上搜索框被压到只剩几十像素，排序框与
      方向按钮被挤出卡片边界，而外层 .card 的 overflow:hidden 会直接把它们裁掉 ——
@@ -320,12 +303,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  /* ⚠️ flex-wrap: wrap 是关键。
-     这一行原来只有 display:flex 没有 wrap，而成员预览 .bitem__preview 是第 5 个
-     flex item —— 它既没有 flex-basis:100% 也没有换行规则，于是被并排塞进同一行，
-     整行高度被 420px 的 iframe 撑开；其余三项因为 align-items:center 垂直居中，
-     浮在预览区正中间 —— 这就是「UI 重叠」的真正来源。
-     让容器允许换行 + 预览独占整行，问题从根上消失。 */
   .bitem {
     display: flex;
     align-items: center;
@@ -381,15 +358,6 @@
     font-size: var(--fs-sm);
     color: var(--text-muted);
   }
-  /* 成员预览独占整行（配合 .bitem 的 flex-wrap）。
-     width 而非 flex-basis：行内还有 flex:1 的主区，用 flex-basis:100% 会在
-     某些浏览器下被 flex-shrink 折算掉，width 更稳。 */
-  .bitem__preview {
-    flex: 0 0 100%;
-    width: 100%;
-    margin-top: 8px;
-  }
-
   /* ===== 分享说明（分享者自定义的一句话）=====
      没有它，分享者想说一句"原图未压缩"都无处可写，只能靠文件名挤字。
      留白换行（pre-wrap）：有人会写多行，压成一行就白写了。 */
@@ -796,26 +764,13 @@
             </div>
 
             <div class="preview-bar">
-              <button class="btn btn--sm" type="button" @click="togglePreview" :disabled="previewLoading">
-                <i :class="showPreview ? 'fas fa-chevron-up' : 'fas fa-eye'"></i>
-                <span v-text="previewLoading ? '加载中…' : (showPreview ? '收起预览' : '预览')"></span>
+              <button class="btn btn--sm" type="button" @click="openPreview(info, $event.currentTarget)">
+                <i class="fas fa-eye" aria-hidden="true"></i>
+                <span>预览</span>
               </button>
               <span class="preview-bar__hint">预览不计入下载次数</span>
             </div>
 
-            <div class="preview-block" v-if="showPreview">
-              <iframe
-                v-if="previewSrc"
-                class="preview-frame"
-                :src="previewSrc"
-                allow="fullscreen; autoplay; clipboard-write"
-                referrerpolicy="same-origin"
-              ></iframe>
-              <div v-else class="preview-hint">
-                <div class="spinner" style="margin: 0 auto 12px;"></div>
-                正在准备预览…
-              </div>
-            </div>
           </template>
 
           <!-- 合集 -->
@@ -885,7 +840,7 @@
 
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
             <ul class="blist" v-if="bundleView === 'list'">
-              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" class="bitem" :class="{ 'is-picked': f.selected }">
+              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem" :class="{ 'is-picked': f.selected }">
                 <span class="check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
@@ -901,10 +856,9 @@
                 </span>
                 <span class="bitem__acts">
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="togglePreviewOf(f)"
-                          :disabled="previewLoading"
-                          :title="showPreview && previewKey === f.fileUrl ? '收起预览' : '预览'">
-                    <i :class="showPreview && previewKey === f.fileUrl ? 'fas fa-chevron-up' : 'fas fa-eye'"></i>
+                          @click.stop="openPreview(f, $event.currentTarget.closest('li'))"
+                          title="预览" :aria-label="'预览 ' + f.fileName">
+                    <i class="fas fa-eye" aria-hidden="true"></i>
                   </button>
                   <a class="btn btn--ghost btn--icon btn--sm"
                      :href="fileDownloadUrl(f)"
@@ -915,19 +869,6 @@
                   </a>
                 </span>
 
-                <div class="bitem__preview" v-if="showPreview && previewKey === f.fileUrl">
-                  <iframe
-                    v-if="previewSrc"
-                    class="preview-frame"
-                    :src="previewSrc"
-                    allow="fullscreen; autoplay; clipboard-write"
-                    referrerpolicy="same-origin"
-                  ></iframe>
-                  <div v-else class="preview-hint">
-                    <div class="spinner" style="margin: 0 auto 12px;"></div>
-                    正在准备预览…
-                  </div>
-                </div>
               </li>
               <li v-if="!filteredFiles.length" class="blist-empty">
                 <i class="fas fa-magnifying-glass" style="opacity: .6;"></i>
@@ -936,7 +877,7 @@
             </ul>
 
             <ul class="bgrid" v-else>
-              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName"
+              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
                   class="bcell" :class="[toneOf(f), { 'is-picked': f.selected }]">
                 <img v-if="isImage(f)" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError($event, f)" />
                 <div v-else class="bcell__ph"><i :class="iconOf(f)"></i></div>
@@ -945,7 +886,7 @@
                 </span>
                 <span class="bcell__acts">
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="togglePreviewOf(f)" title="预览">
+                          @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览">
                     <i class="fas fa-eye"></i>
                   </button>
                   <a class="btn btn--ghost btn--icon btn--sm"
@@ -963,21 +904,6 @@
               </li>
             </ul>
 
-            <!-- 网格单元塞不进 iframe，预览单独挂在清单下方。
-                 列表视图里预览跟在对应行后面（见 .bitem__preview），两者互斥。 -->
-            <div class="preview-block" v-if="gridPreviewVisible">
-              <iframe
-                v-if="previewSrc"
-                class="preview-frame"
-                :src="previewSrc"
-                allow="fullscreen; autoplay; clipboard-write"
-                referrerpolicy="same-origin"
-              ></iframe>
-              <div v-else class="preview-hint">
-                <div class="spinner" style="margin: 0 auto 12px;"></div>
-                正在准备预览…
-              </div>
-            </div>
           </template>
         </section>
 
@@ -1325,14 +1251,10 @@ setTimeout(function () {
         errorTone: 'danger',
 
         // 预览
-        showPreview: false,
-        previewLoading: false,
-        previewSrc: '',
         /* 合集模式下记录当前展开的是**哪个成员**。
            原来是 filteredFiles 的下标 —— 排序或搜索一变，同一个下标就指向
            另一个文件，预览会被挂到错误的文件上（而且看起来"像 bug 又不报错"）。
            改用 fileUrl 作键，顺序怎么变都不会错位。单文件模式恒为空串。 */
-        previewKey: '',
         // 二维码浮层
         qrVisible: false,
 
@@ -1378,22 +1300,6 @@ setTimeout(function () {
           return this.bundleTitle;
         }
         return this.info.fileName || '未命名文件';
-      },
-
-      /**
-       * 网格视图下方的预览块是否该显示。
-       *
-       * 预览块是**独立于清单**的一块（网格单元塞不进 iframe），所以搜索把
-       * 被预览的文件过滤掉时，它不会跟着消失 —— 会留下一个"预览着另一个文件"
-       * 的孤儿块。这里显式要求被预览的成员仍在当前筛选结果里。
-       */
-      gridPreviewVisible: function () {
-        if (this.bundleView !== 'grid' || !this.showPreview || !this.previewKey) return false;
-        var key = this.previewKey;
-        for (var i = 0; i < this.filteredFiles.length; i += 1) {
-          if (this.filteredFiles[i].fileUrl === key) return true;
-        }
-        return false;
       },
 
       /** 分享说明：没有就返回空串，模板用 v-if 收掉整块，不留空白。 */
@@ -1783,8 +1689,7 @@ setTimeout(function () {
           this.state = 'ready';
           this.now = Date.now();
 
-          // 静默刷新（下载后更新剩余次数）时不动 previewSrc，避免正在预览的
-          // iframe 被重建、用户刚拖动到的视频进度被重置。
+          // 弹层持有当前文件序列，静默刷新不重建正在预览的 iframe。
           return;
         }
 
@@ -1862,62 +1767,16 @@ setTimeout(function () {
       reload: function () { window.location.reload(); },
 
       // ---------- 预览 ----------
-      togglePreview: function () {
-        if (this.showPreview) {
-          this.showPreview = false;
-          return;
-        }
-        this.showPreview = true;
-        // 单文件模式没有"成员"概念，previewKey 恒为空串，
-        // 这样合集切回单文件时不会残留一个指向旧成员的预览块。
-        this.previewKey = '';
-        // 懒加载：只在用户真的点预览时才请求文件，避免无谓的流量
-        if (this.previewSrc) return;
-        this.preparePreview(this.info, -1);
-      },
-
-      /**
-       * 合集模式下切换某个成员的预览。
-       *
-       * 定位键是 fileUrl 而不是下标：清单会随搜索 / 排序 / 升降序重排，
-       * 同一个下标在不同时刻指向不同文件 —— 预览挂错文件比不挂更难受。
-       *
-       * 同一个 iframe 复用：切换成员时重建 src。这里**不**缓存 previewSrc
-       * 跨成员 —— 缓存会让第二次点另一个文件时先闪出上一个文件的内容。
-       */
-      togglePreviewOf: function (file) {
-        var key = file && file.fileUrl ? file.fileUrl : '';
-        if (this.showPreview && this.previewKey === key) {
-          this.showPreview = false;
-          this.previewKey = '';
-          return;
-        }
-        this.showPreview = true;
-        this.previewKey = key;
-        this.previewSrc = '';
-        this.preparePreview(file, -1);
-      },
-
-      /**
-       * 拼出预览地址并交给 iframe。
-       *
-       * 复用 preview.html 的渲染能力，用 embed 模式去掉它自己的顶栏与信息面板。
-       */
-      preparePreview: function (file, index) {
-        var self = this;
-        this.previewLoading = true;
-        var url = this.fileStreamUrl(file);
-        var previewUrl = '/preview.html?url=' + encodeURIComponent(url)
-          + '&title=' + encodeURIComponent(file.fileName)
-          + '&name=' + encodeURIComponent(file.fileName)
-          + '&size=' + encodeURIComponent(String(file.fileSize || 0))
-          + '&embed=1';
-
-        // 给 iframe 一点加载时间再撤掉 loading 文案，否则会闪一下
-        setTimeout(function () {
-          self.previewSrc = previewUrl;
-          self.previewLoading = false;
-        }, 60);
+      openPreview: function (file, source) {
+        const files = this.isBundle ? this.filteredFiles : [this.info];
+        const index = files.findIndex(item => item.fileUrl === file.fileUrl);
+        KVaultQuickLook.open(files, index, source, item => ({
+          key: item.fileUrl, url: this.fileStreamUrl(item), name: item.fileName, size: item.fileSize,
+          nativeImage: !this.isBundle && !this.info.filePasswordRequired,
+          useStoredThumbnail: !this.isBundle && !this.info.filePasswordRequired,
+          downloadUrl: this.fileDownloadUrl(item),
+          onDownload: () => this.onDownloadClick(),
+        }));
       },
 
       // ---------- 下载 ----------

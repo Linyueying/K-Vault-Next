@@ -16,6 +16,9 @@
 <script src="/assets/js/theme.js?v=20260305"></script>
 <link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
+  <link rel="stylesheet" href="/assets/css/quick-look.css">
+  <script defer src="/assets/js/preview-gestures.js"></script>
+  <script defer src="/assets/js/quick-look.js"></script>
 <script src="/assets/vendor/webauthn/browser.js"></script>
 <script src="/assets/js/passkey.js"></script>
 <script src="/assets/js/transfer-records.js"></script>
@@ -650,7 +653,7 @@ z-index(1000) 高于 dock(100)，堆叠顺序天然正确。
 .dock-act.danger i{color:var(--c-danger-strong)}
 .dock-act.danger:hover{background:var(--c-danger-soft)}
 /* =========================================================
-弹层（对齐 index .modal-mask / .modal--dialog / .modal--preview）
+弹层（对齐上传页的对话框）
 ========================================================= */
 /* 通用确认/输入/信息对话框（askConfirm / askPrompt / showInfo）。
    .overlay / .dialog-panel / .dialog-title / .dialog-message / .dialog-actions /
@@ -1093,15 +1096,6 @@ html[data-theme="dark"] .move-item.active{background:linear-gradient(135deg,rgba
 .move-item:hover i{transform:scale(1.15)}
 .move-item .cnt{margin-left:auto;font-size:var(--fs-xs);color:var(--text-muted);font-weight:600}
 .move-item .mi-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 预览灯箱 */
-.lightbox{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:var(--sp-5);}
-.lightbox img{max-width:92vw;max-height:76dvh;border-radius:var(--r-md);box-shadow:var(--shadow-elevated)}
-.lightbox iframe{width:92vw;height:76dvh;border:0;background:#000;border-radius:var(--r-md);overflow:hidden}
-.lightbox-close{position:absolute;top:18px;right:18px;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);color:#fff;font-size:1.1rem;cursor:pointer;transition:background .3s var(--ease-apple),transform .45s var(--ease-spring),border-color .3s var(--ease-apple);display:flex;align-items:center;justify-content:center;}
-.lightbox-close:hover{background:rgba(239,68,68,.85);border-color:transparent;transform:rotate(90deg)}
-.lightbox-close:active{transform:rotate(90deg) scale(.9)}
-.lightbox-bar{display:flex;align-items:center;gap:10px;margin-top:var(--sp-4);padding:9px var(--sp-4);border-radius:var(--r-pill);background:rgba(255,255,255,.12);backdrop-filter:blur(var(--sp-4));-webkit-backdrop-filter:blur(var(--sp-4));border:1px solid rgba(255,255,255,.2);color:#fff;max-width:92vw;flex-wrap:wrap;justify-content:center;}
-.lightbox-bar .fname{font-size:.83rem;font-weight:600;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* =========================================================
 Toast —— 顶部堆叠，支持「撤销」动作按钮
 （原单条 fixed 版本在出现撤销提示时会遮挡上一条，改为容器堆叠）
@@ -1357,21 +1351,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .card-thumb{height:118px}
   .card-body{padding:var(--sp-2) var(--sp-3)}
   .row-actions{flex-wrap:nowrap}
-  /* 灯箱底栏：改为「文件名一行 + 两个等宽按钮一行」。
-     此前是单行 flex + flex-wrap，窄屏折行后按钮被 justify-content:center
-     推到中间，于是「下载」孤零零居中、整个容器被撑成一个夸张的大药丸。
-     改 grid 后按钮等宽对齐，容器也回到正常圆角与留白。 */
-  .lightbox-bar{
-    display:grid;grid-template-columns:1fr 1fr;
-    gap:8px 10px;padding:10px 12px 12px;
-    width:min(92vw,420px);border-radius:var(--r-lg);
-    justify-items:stretch;align-items:center;
-  }
-  .lightbox-bar .fname{
-    grid-column:1 / -1;max-width:none;text-align:center;
-    font-size:.76rem;color:rgba(255,255,255,.82);
-  }
-  .lightbox-bar .btn{width:100%}
   .kv-ops-grid{grid-template-columns:repeat(2,1fr)}
   /* 工具箱的紧凑化规则已上移到本媒体查询开头（与 .toolbar-card 相邻），此处不再重复 */
   .filter-sheet{grid-template-columns:1fr;padding:var(--sp-3);gap:11px}
@@ -2451,7 +2430,11 @@ html[data-perf="low"] .dock{transition:none}
                animation: pop 承担进场（见 .card-picked 定义处的注释）。 -->
           <span v-if="item.selected" class="card-picked" aria-hidden="true"><i class="fas fa-check"></i></span>
 
-          <div class="card-thumb" @click="onCardTap(item, () => openPreview(item))">
+          <div class="card-thumb" :data-ql-key="item.name" tabindex="0" role="button"
+              :aria-label="'预览 ' + (item.metadata.fileName || item.name)"
+              @click="onCardTap(item, () => openPreview(item, $event.currentTarget))"
+              @keydown.enter.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))"
+              @keydown.space.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))">
             <img v-if="type(item.name)==='image'" :src="thumbOf(item)" loading="lazy" decoding="async" draggable="false"
                  :alt="item.metadata.fileName || item.name" @error="onThumbError($event, item)">
             <i v-else :class="icon(item.name)"></i>
@@ -2565,7 +2548,11 @@ html[data-perf="low"] .dock{transition:none}
           <!-- 文件分支：与卡片视图同规则 —— 勾选框移除（长按多选）、
                下载并入「…」菜单。选中态靠 .vault-row.selected 描边表示。 -->
           <template v-else>
-            <div class="row-thumb" @click="onCardTap(item, () => openPreview(item))">
+            <div class="row-thumb" :data-ql-key="item.name" tabindex="0" role="button"
+              :aria-label="'预览 ' + (item.metadata.fileName || item.name)"
+              @click="onCardTap(item, () => openPreview(item, $event.currentTarget))"
+              @keydown.enter.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))"
+              @keydown.space.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))">
               <img v-if="type(item.name)==='image'" :src="thumbOf(item)" loading="lazy" decoding="async" draggable="false"
                    :alt="item.metadata.fileName || item.name" @error="onThumbError($event, item)">
               <i v-else :class="icon(item.name)"></i>
@@ -4746,32 +4733,6 @@ html[data-perf="low"] .dock{transition:none}
   </div>
   </transition>
 
-  <!-- ===== 预览灯箱（淡入，关闭按钮悬停旋转 90°）
-       注意：sandbox 限制预览内容的越权能力；彻底隔离请把 preview.html 放到独立子域
-       ============================================================ -->
-  <transition name="veil">
-  <div class="lightbox" v-if="preview" @click.self="closePreview">
-    <button class="lightbox-close" @click="closePreview"><i class="fas fa-xmark"></i></button>
-    <img v-if="preview.type==='image'" :src="preview.url" @click.stop" :alt="preview.fileName">
-    <iframe v-else :src="preview.url"
-            sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-modals allow-downloads"
-            referrerpolicy="no-referrer"
-            allow="clipboard-write;autoplay;fullscreen;encrypted-media"
-            allowfullscreen
-            :title="preview.fileName"
-            @click.stop></iframe>
-    <div class="lightbox-bar" @click.stop>
-      <span class="fname">{{ preview.fileName }}</span>
-      <button class="btn btn--sm btn--primary" @click="copyPreview">
-        <i class="fas fa-copy"></i> 复制直链
-      </button>
-      <button class="btn btn--sm" @click="downloadPreview">
-        <i class="fas fa-download"></i> 下载
-      </button>
-    </div>
-  </div>
-  </transition>
-
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
   <nav class="dock glass glass-refract"
        ref="dockEl"
@@ -5140,7 +5101,6 @@ const __kvApp = Vue.createApp({
     logoSrc: '/assets/img/logo-64.png',
 
     drag: { ids: [], folderPath: '', target: null },
-    preview: null,
 
     moveVisible: false, moveFiles: [], moveFolderSources: [], moveTarget: '', moveSearch: '', newFolder: '',
 
@@ -7129,7 +7089,7 @@ const __kvApp = Vue.createApp({
       this.activeSection = name;
       try { history.pushState(null, '', '/admin/' + name); }
       catch (e) { /* 极端环境下 pushState 不可用：状态照切，只是地址栏不同步 */ }
-      this.preview = null;          // 切板块收起预览灯箱，避免悬浮在新板块上
+      KVaultQuickLook.close();
       this.openMenu = null;
       this.closeAccessSheet();
       window.scrollTo(0, 0);
@@ -7880,26 +7840,19 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 预览 ================= */
-    openPreview(item) {
-      const t = this.type(item.name);
-      const url = this.baseURL + '/file/' + item.name;
-      const name = item.metadata.fileName || item.name;
-      if (t === 'image') {
-        this.preview = { type: 'image', url, fileName: name, fileUrl: url };
-      } else {
-        const p = new URLSearchParams({ url, title: name, embed: '1', type: t });
-        this.preview = { type: 'iframe', url: this.baseURL + '/preview.html?' + p, fileName: name, fileUrl: url };
-      }
-    },
-    closePreview() { this.preview = null; },
-    copyPreview() {
-      if (!this.preview) return;
-      this.copyText(this.preview.fileUrl || this.preview.url);
-      this.showToast('直链已复制', 'success');
-    },
-    downloadPreview() {
-      if (!this.preview) return;
-      this.triggerDownload(this.preview.fileUrl || this.preview.url, this.preview.fileName);
+    openPreview(item, source) {
+      if (item.__isFolder) return;
+      const entries = this.pageEntries.filter(file => !file.__isFolder);
+      const files = entries.includes(item) ? entries : [item];
+      KVaultQuickLook.open(files, files.indexOf(item), source, file => {
+        const url = this.baseURL + '/file/' + file.name;
+        const name = file.metadata.fileName || file.name;
+        return {
+          key: file.name, url, name, size: file.metadata.fileSize, nativeImage: true,
+          copyUrl: url,
+          download: () => this.triggerDownload(url, name),
+        };
+      });
     },
 
     /* ================= 批量菜单 ================= */
@@ -10022,7 +9975,6 @@ const __kvApp = Vue.createApp({
     this._escHandler = (e) => {
       if (e.key !== 'Escape') return;
       if (this.accessSheet) { this.closeAccessSheet(); return; }
-      if (this.preview) { this.closePreview(); return; }
       if (this.qrVisible) { this.qrVisible = false; return; }
       if (this.bundleVisible) { this.closeBundleShare(); return; }
       if (this.moveVisible) { this.moveVisible = false; return; }
@@ -10046,7 +9998,7 @@ const __kvApp = Vue.createApp({
       const s = this.sectionFromPath();
       if (s !== this.activeSection) {
         this.activeSection = s;
-        this.preview = null;
+        KVaultQuickLook.close();
         this.openMenu = null;
         this.closeAccessSheet();
         window.scrollTo(0, 0);
