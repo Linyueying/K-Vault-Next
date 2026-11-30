@@ -124,6 +124,31 @@
     .viewer:has(.preview-budget) { flex-direction: column; }
     .preview-budget .btn { margin-inline-start: .5rem; }
 
+    .office-online-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: .5rem;
+    }
+
+    .viewer.office-online {
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    .office-online-frame {
+      width: 100%;
+      height: calc(100dvh - 112px);
+      min-height: 240px;
+      border: 0;
+      background: var(--ql-paper);
+    }
+
+    .office-online > .office-online-actions {
+      padding: .5rem;
+      background: var(--ql-glass);
+    }
+
     .preview-pdf {
       width: 100%;
       height: calc(100vh - 220px);
@@ -1155,6 +1180,7 @@
         authUrl: "",
         password: String(params.get("password") || ""),
         requiresDescription: false,
+        skipOfficeOnline: false,
         textLimit: KVaultPreviewRead.INITIAL_BYTES,
         textTruncated: false,
         fileName: "",
@@ -1580,6 +1606,12 @@
 
       async function renderPreview() {
         setViewerClass();
+        const officeSource = getOfficeOnlineSource();
+        if (officeSource && await canUseOfficeOnline(officeSource)) {
+          renderOfficeOnlineChoice(officeSource);
+          return;
+        }
+        if (previewRequests.signal.aborted) return;
 
         if (shouldUseEnhancedViewer()) {
           try {
@@ -1622,6 +1654,84 @@
         } else {
           showStatus("此格式暂不支持在线预览", "可以直接下载后用本地应用打开。");
         }
+      }
+
+      function getOfficeOnlineSource() {
+        if (state.skipOfficeOnline || state.password || params.get("engine") === "local" ||
+            !/^(docx?|xlsx?|pptx?)$/.test(state.extension) || !getLocalFileId(state.fileUrl)) return null;
+        const source = new URL(state.fileUrl);
+        return source.protocol === "https:" && !source.search && !source.hash &&
+          !source.username && !source.password ? source : null;
+      }
+
+      async function canUseOfficeOnline(source) {
+        const probe = new URL(source.href);
+        probe.search = "?preview=1&office=1";
+        try {
+          const response = await fetch(probe, {
+            method: "HEAD", credentials: "omit", cache: "no-store",
+            referrerPolicy: "no-referrer", signal: previewRequests.signal,
+          });
+          return response.ok && response.headers.get("X-KVault-Office-Online") === "1";
+        } catch {
+          return false;
+        }
+      }
+
+      function officePreviewButton(label, action, primary = false) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = primary ? "btn btn--primary" : "btn";
+        button.textContent = label;
+        button.onclick = action;
+        return button;
+      }
+
+      async function useExistingOfficePreview() {
+        state.skipOfficeOnline = true;
+        try {
+          await renderPreview();
+        } catch (error) {
+          handlePreviewError(error);
+        }
+      }
+
+      function renderOfficeOnlineChoice(source) {
+        showStatus("Office 文档预览", "使用在线预览时，Microsoft 将读取此公开文档。", "info");
+        const actions = document.createElement("div");
+        actions.className = "office-online-actions";
+        const online = officePreviewButton("使用 Microsoft 在线预览", async () => {
+          online.disabled = true;
+          // Recheck eligibility before sending the URL, in case settings or access changed.
+          const available = await canUseOfficeOnline(source);
+          if (!actions.isConnected || previewRequests.signal.aborted) return;
+          if (available) renderOfficeOnlineFrame(source);
+          else await useExistingOfficePreview();
+        }, true);
+        actions.append(online, officePreviewButton("使用原有预览", useExistingOfficePreview));
+        els.viewer.querySelector(".status").appendChild(actions);
+      }
+
+      function renderOfficeOnlineFrame(source) {
+        clearViewer();
+        els.viewer.classList.add("office-online");
+
+        const viewer = new URL("https://view.officeapps.live.com/op/embed.aspx");
+        viewer.searchParams.set("src", source.href);
+        const frame = document.createElement("iframe");
+        frame.className = "office-online-frame";
+        frame.title = "Microsoft Office 在线预览 · " + state.fileName;
+        frame.referrerPolicy = "no-referrer";
+        frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+        frame.src = viewer.href;
+
+        const actions = document.createElement("div");
+        actions.className = "office-online-actions";
+        actions.append(
+          officePreviewButton("使用原有预览", useExistingOfficePreview),
+          officePreviewButton("下载文件", downloadFile)
+        );
+        els.viewer.append(frame, actions);
       }
 
       function shouldUseEnhancedViewer() {

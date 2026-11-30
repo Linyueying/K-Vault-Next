@@ -125,7 +125,7 @@ export const DEFAULT_SHOW_ALLOW_DOWNLOAD = false;
  * 那是分钟级操作；而把开关留给用户，等于把「默认该不该开」这个决策
  * 推给了绝大多数并不想配置它的人。
  */
-export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show'];
+export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office'];
 
 const DEFAULT_GUEST_MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const DEFAULT_GUEST_DAILY_LIMIT = 10;
@@ -487,6 +487,11 @@ const GROUPS = {
       backend: normalizeThumbBackend(env?.THUMB_BACKEND)
     }),
     normalize: (raw, base) => normalizeThumbConfig(raw, base)
+  },
+  office: {
+    key: 'config:office',
+    fromEnv: () => ({ enabled: false }),
+    normalize: (raw) => ({ enabled: raw?.enabled === true })
   },
   show: {
     key: SHOW_CONFIG_KEY,

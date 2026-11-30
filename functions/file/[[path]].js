@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from '../utils/runtime-config.js';
 import { readTelegramManifest } from '../utils/telegram.js';
 import { createS3Client } from '../utils/s3client.js';
 import { parseByteLength, upstreamByteLength, withDownloadLength } from '../utils/download-length.js';
@@ -892,7 +893,15 @@ if (!fileId) {
 
     if (previewDescription && record?.metadata) {
       const name = record.metadata.fileName || fileId;
-      return previewHeadResponse(context, name, record.metadata.fileSize, record.metadata, kvKey);
+      const description = await previewHeadResponse(context, name, record.metadata.fileSize, record.metadata, kvKey);
+      // Only advertise the external viewer for the same credential-free URL Microsoft can fetch.
+      const url = new URL(request.url);
+      if (url.protocol === 'https:' && url.search === '?preview=1&office=1' &&
+          isImmutablePublic(record.metadata) && !context.__kvBundleAccess &&
+          /\.(docx?|xlsx?|pptx?)$/i.test(name) && (await getRuntimeConfig(env, 'office')).enabled === true) {
+        description.headers.set('X-KVault-Office-Online', '1');
+      }
+      return description;
     }
 
     if (isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {

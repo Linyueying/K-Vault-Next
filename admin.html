@@ -4151,6 +4151,23 @@ html[data-perf="low"] .dock{transition:none}
     </div>
   </section>
 
+  <section class="liquid-card panel-inline" aria-labelledby="office-online-title">
+    <div class="cfg-head">
+      <div class="cfg-head__text">
+        <h2 class="cfg-head__title" id="office-online-title">Microsoft Office 在线预览</h2>
+        <p class="cfg-head__sub">仅适用于可公开读取的 HTTPS 文件。访客选择在线预览时，Microsoft 会读取该文件。</p>
+      </div>
+      <div class="cfg-head__right">
+        <label class="ui-switch">
+          <input type="checkbox" role="switch" aria-labelledby="office-online-title"
+                 :checked="officeOnlineEnabled" :disabled="settingsLoading || officeOnlineSaving"
+                 @change="saveOfficeOnline($event.target.checked)">
+          <span></span>
+        </label>
+      </div>
+    </div>
+  </section>
+
   <!-- ===== 系统设置：Show 公开影像展 ===== -->
   <section class="liquid-card panel-inline">
     <div class="cfg-head">
@@ -5364,6 +5381,9 @@ const __kvApp = Vue.createApp({
     brandingSource: 'env',
     brandingEnvBaseline: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
     brandingForm: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
+
+    officeOnlineEnabled: false,
+    officeOnlineSaving: false,
 
     /* ---------- Show 公开影像展设置 ---------- */
     showConfigSaving: false,
@@ -8094,6 +8114,7 @@ const __kvApp = Vue.createApp({
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
     applySettingsView(data, group) {
+      if (!group && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
       if (!group || group === 'guest') {
         const guest = data.guest || {};
         this.settingsSource = guest.source === 'kv' ? 'kv' : 'env';
@@ -8763,6 +8784,24 @@ const __kvApp = Vue.createApp({
         this.showToast(e.message || '恢复失败', 'error');
       } finally {
         this.brandingSaving = false;
+      }
+    },
+
+    async saveOfficeOnline(enabled) {
+      const previous = this.officeOnlineEnabled;
+      this.officeOnlineEnabled = enabled;
+      this.officeOnlineSaving = true;
+      try {
+        const data = await KVault.fetchJSON('/api/manage/settings', {
+          method: 'POST', body: { office: { enabled } },
+        });
+        this.officeOnlineEnabled = data.office?.enabled === true;
+        this.showToast('Office 在线预览设置已保存', 'success');
+      } catch (error) {
+        this.officeOnlineEnabled = previous;
+        this.showToast(error.message || '保存 Office 在线预览设置失败', 'error');
+      } finally {
+        this.officeOnlineSaving = false;
       }
     },
 

@@ -57,7 +57,7 @@ function json(data, status = 200) {
 
 /** 组装给前端的完整视图 */
 async function buildView(env) {
-    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show] = await Promise.all([
+    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office] = await Promise.all([
         getRuntimeConfig(env, 'guest'),
         getRuntimeConfig(env, 'cors'),
         getRuntimeConfig(env, 'upload'),
@@ -67,7 +67,8 @@ async function buildView(env) {
         getRuntimeConfig(env, 'webdav'),
         getRuntimeConfig(env, 'mcp'),
         getRuntimeConfig(env, 'thumb'),
-        getRuntimeConfig(env, 'show')
+        getRuntimeConfig(env, 'show'),
+        getRuntimeConfig(env, 'office')
     ]);
 
     return {
@@ -145,6 +146,7 @@ async function buildView(env) {
             source: thumb.source,
             available: availableThumbBackends(env)
         },
+        office: { enabled: office.enabled === true },
         show: {
             enabled: show.enabled !== false,
             style: show.style,
@@ -596,9 +598,13 @@ export async function onRequestPost(context) {
     const mcpInput = body?.mcp;
     const thumbInput = body?.thumb;
     const showInput = body?.show;
+    const officeInput = body?.office;
+    if (officeInput !== undefined && typeof officeInput?.enabled !== 'boolean') {
+        return json({ error: 'office.enabled 必须是布尔值。' }, 400);
+    }
 
-    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput) {
-        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show）。' }, 400);
+    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput) {
+        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show / office）。' }, 400);
     }
 
     // 先做全量校验，避免「前半组写进去、后半组校验失败」的半更新状态
@@ -613,6 +619,7 @@ export async function onRequestPost(context) {
     if (mcpInput) checks.push(['mcp', validateMcp(mcpInput), mcpInput]);
     if (thumbInput) checks.push(['thumb', validateThumb(thumbInput, env), thumbInput]);
     if (showInput) checks.push(['show', validateShow(showInput), showInput]);
+    if (officeInput) checks.push(['office', { value: { enabled: officeInput.enabled } }, officeInput]);
 
     for (const [, result] of checks) {
         if (result.error) return json({ error: result.error }, 400);

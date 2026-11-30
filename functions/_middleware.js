@@ -291,6 +291,8 @@ async function harden(response, context) {
     extra['Cache-Control'] = 'no-store';
   } else if (response.headers.get('Content-Security-Policy') === "sandbox; default-src 'none'") {
     extra['Content-Security-Policy'] = "sandbox; default-src 'none'";
+  } else if (pathname === '/preview' || pathname === '/preview.html') {
+    extra['Content-Security-Policy'] += "; frame-src 'self' https://*.officeapps.live.com";
   }
 
   // 兜底收敛 CORS：把散落在各处写死的 `*` 拉回白名单。
