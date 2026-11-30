@@ -44,7 +44,7 @@ In the Cloudflare Dashboard sidebar, create the resources you need:
 
 1. **KV Namespace (Required)**: `Workers & Pages → KV → Create a namespace` (e.g. `kvault-kv`).
 2. **R2 Bucket (Recommended for up to 10GB files)**: `R2 → Create bucket`.
-3. **D1 Database (Recommended to minimize free-tier KV writes and enable Airdrop / full metadata)**: `Workers & Pages → D1 → Create database` (tables auto-migrate on first request; no manual SQL needed).
+3. **D1 Database (Required for new installs. Provides file indexing and full administration)**: `Workers & Pages → D1 → Create database` (tables auto-migrate on first request; no manual SQL needed).
 
 ### Step 2: Fork & Create Pages Project
 
@@ -63,7 +63,7 @@ Go to project `Settings → Functions` (or `Settings → Bindings`) and attach b
 | :--- | :--- | :---: | :--- |
 | **KV Namespace** | `img_url` | **Required** | Sessions, tokens, upload tasks, runtime settings |
 | **R2 Bucket** | `R2_BUCKET` | Recommended | R2 object storage (single files up to 10GB) |
-| **D1 Database** | `DB` | Recommended | File metadata, chunk states, share bundles, Airdrop, audit logs |
+| **D1 Database** | `DB` | Required for new installs, compatibility for existing KV-only installs | File and trash indexes, upload parts, sharing, sessions, audit logs |
 
 ### Step 4: Set Environment Variables
 
@@ -73,6 +73,7 @@ Go to project `Settings → Environment variables` and add the **minimal require
 # 1. Admin credentials (required for public deployment; admin APIs fail closed with 503 if unset)
 BASIC_USER=admin
 BASIC_PASS=replace_with_a_strong_password
+KVAULT_REQUIRE_D1=1
 
 # 2. At least one storage backend (free Telegram example; optional if R2_BUCKET is already bound)
 TG_BOT_TOKEN=your_bot_token
@@ -88,6 +89,15 @@ TG_CHAT_ID=your_channel_or_group_chat_id
 - Open `https://your-domain/`: upload a test file and confirm you get a working link.
 - Open `https://your-domain/admin/files`: sign in with `BASIC_USER` / `BASIC_PASS`.
 - Open `https://your-domain/api/status`: verify configured storage backends report available.
+
+### Required D1 and existing deployments
+
+- Bind both `DB` and `img_url` for new deployments. Set `KVAULT_REQUIRE_D1=1` to keep business APIs unavailable until the initial audit succeeds.
+- Existing deployments with both bindings are audited during normal admin dashboard use. The audit pages through KV and fetches values only for missing D1 records. It preserves existing D1 data and switches to required mode automatically after verification.
+- Existing KV-only deployments retain compatibility features and receive an upgrade notice. Keep the current KV namespace when adding D1. Permanent deletion of individual files and device management require D1.
+- After cutover, requests return 503 if the original `DB` binding is missing or points to a different database. The admin diagnostics and upgrade endpoints remain available for recovery.
+
+[Data ownership and historical conflict handling](docs/guides/d1-migration-checklist.md)
 
 ### Devices and sessions
 

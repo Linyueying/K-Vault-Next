@@ -1,3 +1,4 @@
+import { isD1Required } from './d1-authority.js';
 /**
  * 分片上传状态统一模块（D1 优先 / KV 并发回落）
  *
@@ -228,6 +229,8 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
       console.warn(`D1 recordUploadedPart failed (uploadId=${uploadId}, part=${partNumber}), falling back to KV:`, err?.message || err);
     }
   }
+
+  if (await isD1Required(env)) return { ok: false, store: 'd1' };
 
   if (env?.img_url) {
     try {

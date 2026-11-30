@@ -38,6 +38,7 @@
  */
 
 import { getRecordWithKey } from '../utils/file-record.js';
+import { d1Unavailable, isD1Required } from '../utils/d1-authority.js';
 import { getFileRecordByShareSlug } from '../utils/metadata-d1.js';
 import {
   buildShareRecord,
@@ -124,10 +125,14 @@ export async function onRequest(context) {
     let d1Hit = null;
     const normalizedSlug = sanitizeShareSlug(rawValue);
     if (normalizedSlug) {
-      d1Hit = await getFileRecordByShareSlug(env, normalizedSlug);
+      const required = await isD1Required(env);
+      d1Hit = await getFileRecordByShareSlug(env, normalizedSlug, { strict: required }).catch(error => {
+        if (required) throw d1Unavailable();
+        throw error;
+      });
       if (d1Hit) {
         fileId = d1Hit.kvKey || fileId;
-      } else {
+      } else if (!required) {
         // D1 未命中仍回落 KV：D1 写入失败过的存量记录可能只有 KV 有映射。
         const mapped = await findShareSlugOwner(env, normalizedSlug);
         if (mapped) fileId = mapped;
@@ -238,9 +243,9 @@ export async function onRequest(context) {
       uploadTime: shareRecord.createdAt,
     });
   } catch (error) {
-    console.error('share-info error:', error);
-    // 细节只在服务端留痕：这是**无需登录**就能访问的端点，
-    // 回显 error.message 等于把内部报错广播给互联网
+    if (error?.code === 'D1_UNAVAILABLE') {
+      return jsonResponse({ error: error.code, message: error.message }, 503);
+    }
     console.error('share-info error:', error);
     return jsonResponse({ error: 'SHARE_INFO_FAILED', message: '分享信息获取失败。' }, 500);
   }

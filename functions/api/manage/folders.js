@@ -1,4 +1,5 @@
-﻿import {
+﻿import { isD1Required } from '../../utils/d1-authority.js';
+import {
   listFolderStats,
   listMarkers,
   ensureFolderMarker,
@@ -10,7 +11,7 @@
 } from '../../utils/file-record.js';
 // nodesFromFolderMap 已下沉到 file-list.js：/api/manage/list 把 folders
 // 下推给 SQL 之后也要用同一份转换，两处必须产出完全一致的目录树。
-import { nodesFromFolderMap } from '../../utils/file-list.js';
+import { invalidateFileList, listAllKeys as listSharedKeys, nodesFromFolderMap } from '../../utils/file-list.js';
 
 /** D1 是否可用（绑定名 DB）。 */
 function isD1Enabled(env) {
@@ -165,7 +166,7 @@ function buildFolderSnapshot(allKeys) {
   };
 
   for (const item of allKeys) {
-    if (isFolderMarker(item)) {
+    if (isFolderMarker(item) && !item.metadata?.trashedAt) {
       const markerPath = normalizeFolderPath(
         item.metadata?.folderPath
         || (String(item.name || '').startsWith('folder:') ? String(item.name).slice('folder:'.length) : '')
@@ -253,6 +254,7 @@ async function writeFolderSnapshot(env, snapshot) {
  * 失效文件夹快照。任何会改变文件夹结构的写操作后调用，使下次读取重建。
  */
 async function invalidateFolderSnapshot(env) {
+  invalidateFileList();
   try {
     await env.img_url.delete(FSTAT_KEY);
   } catch (error) {
@@ -295,6 +297,10 @@ function folderStartsWith(pathValue, parentPath) {
   return normalizedPath === normalizedParent || normalizedPath.startsWith(`${normalizedParent}/`);
 }
 
+function folderIndexUnavailable() {
+  return json({ success: false, error: '目录索引暂不可用，请稍后重试。' }, 503);
+}
+
 export async function onRequestGet(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -330,8 +336,11 @@ export async function onRequestGet(context) {
   //   D1 不受该限制，保留该条件只会让筛选请求白白退化成全量扫描。）
   // ==========================================================================
   const d1Stats = await listFolderStats(env, { storage: storageFilter });
-  if (!d1Stats.disabled) {
+  const required = await isD1Required(env);
+  if (required && (d1Stats.disabled || d1Stats.error)) return folderIndexUnavailable();
+  if (!d1Stats.disabled && !d1Stats.error) {
     const markers = await listMarkers(env);
+    if (required && (markers.disabled || markers.error)) return folderIndexUnavailable();
     const nodes = nodesFromFolderMap(d1Stats.folders, markers.folders || []);
     return baseResponse(nodes);
   }
@@ -356,7 +365,7 @@ export async function onRequestGet(context) {
   }
 
   // 回落：全量扫描。是否需要顺带重建快照见下方 rebuildSnapshot 的判定。
-  const allKeys = await listAllKeys(env);
+  const allKeys = await listSharedKeys(env);
   const fileRecords = allKeys
     .filter(shouldIncludeFileRecord)
     .map((item) => ({
@@ -370,7 +379,7 @@ export async function onRequestGet(context) {
     .filter((item) => matchStorage(item.metadata?.storageType, storageFilter));
 
   const folderMarkers = allKeys
-    .filter(isFolderMarker)
+    .filter(item => isFolderMarker(item) && !item.metadata?.trashedAt)
     .filter((item) => matchStorage(inferStorageType(item.name, item.metadata || {}), storageFilter));
 
   // 重建条件：无筛选（快照不含 storage 维度，写回会丢语义）
@@ -405,6 +414,7 @@ export async function onRequestPost(context) {
 
   // D1 优先；未绑定时回落 KV（并失效快照）
   const d1 = await ensureFolderMarker(env, path);
+  if ((d1.disabled || !d1.ok) && await isD1Required(env)) return folderIndexUnavailable();
   if (d1.disabled) {
     await env.img_url.put(`folder:${path}`, '', {
       metadata: {
@@ -446,7 +456,12 @@ export async function onRequestPut(context) {
   //     开销与目录大小无关
   // ==========================================================================
   const moved = await moveFolder(env, sourcePath, targetPath);
+  if (moved.disabled && await isD1Required(env)) return folderIndexUnavailable();
   if (!moved.disabled) {
+    if (moved.error) return json({ success: false, error: '目录无法移动，请确认目标目录是否有同名项。' }, 409);
+    if (!moved.updatedFiles && !moved.updatedMarkers) {
+      return json({ success: false, error: '找不到可移动的源目录。' }, 404);
+    }
     // 目标目录本身要存在（源目录为空时子路径不会产生任何行）
     await ensureFolderMarker(env, targetPath);
     return json({
@@ -482,7 +497,7 @@ export async function onRequestPut(context) {
       continue;
     }
 
-    if (isFolderMarker(item)) {
+    if (isFolderMarker(item) && !item.metadata?.trashedAt) {
       const markerPath = normalizeFolderPath(
         item.metadata?.folderPath
         || (String(item.name || '').startsWith('folder:') ? String(item.name).slice('folder:'.length) : '')
@@ -550,6 +565,7 @@ export async function onRequestDelete(context) {
   // 路径 A：D1 —— 用 SQL 做前置校验 + 批量改写
   // ==========================================================================
   const content = await folderHasContent(env, path);
+  if (content.disabled && await isD1Required(env)) return folderIndexUnavailable();
   if (!content.disabled) {
     if (!recursive) {
       if (content.hasFiles) {
@@ -598,7 +614,7 @@ export async function onRequestDelete(context) {
   });
 
   const markersInFolder = allKeys.filter((item) => {
-    if (!isFolderMarker(item)) return false;
+    if (!isFolderMarker(item) || item.metadata?.trashedAt) return false;
     const markerPath = normalizeFolderPath(
       item.metadata?.folderPath
       || (String(item.name || '').startsWith('folder:') ? String(item.name).slice('folder:'.length) : '')

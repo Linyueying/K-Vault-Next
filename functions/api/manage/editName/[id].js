@@ -1,3 +1,4 @@
+import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
 import { updateFileMetadataFields } from '../../../utils/metadata-d1.js';
 import { purgeByteCache } from '../../../utils/byte-cache.js';
@@ -99,6 +100,8 @@ export async function onRequest(context) {
     }
     // 更新失败 → 落到 KV 兜底，不让一次 D1 抖动阻断改名
   }
+
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // ---------- 路径 B：KV 兜底 ----------
   if (!env?.img_url) {

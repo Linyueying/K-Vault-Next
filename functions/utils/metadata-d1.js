@@ -148,7 +148,8 @@ function metadataToColumns(metadata = {}, kvKey = '') {
   const extra = {};
   for (const k of [
     'discordChannelId', 'discordMessageId', 'discordAttachmentId',
-    'discordUploadMode', 'discordSourceUrl', 'webdavEtag', 'contentVersion',
+    'discordUploadMode', 'discordSourceUrl', 'githubMode', 'githubPath', 'githubAssetId', 'githubReleaseId',
+    'githubAssetName', 'webdavEtag', 'contentVersion',
     'telegramFileId', 'telegramMessageId',
     'telegramChunked', 'telegramChunkSize', 'telegramChunks',
   ]) {
@@ -202,7 +203,7 @@ function metadataToColumns(metadata = {}, kvKey = '') {
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
 export function prepareFileRecord(env, id, kvKey, metadata, {
-  expectedLocation, expectedMount, expectedParent, preserveShare = false, requireAbsent = false, atomic = false,
+  expectedLocation, expectedMount, expectedParent, preserveShare = false, requireAbsent = false, atomic = false, insertOnly = false, initialTrash = null,
 } = {}) {
   const c = metadataToColumns(metadata, kvKey);
   const ts = now();
@@ -246,11 +247,11 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
          list_type, label, liked,
          share_slug, share_password_salt, share_password_hash,
          share_expires_at, share_max_downloads,
-         share_title, share_description,
-         created_at, updated_at
-       ) SELECT ?,?,?,${storageValue},?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+         share_title, share_description, share_download_count,
+         created_at, updated_at, trashed_at
+       ) SELECT ?,?,?,${storageValue},${Array(23).fill('?').join(',')}
        WHERE ${atomic ? '1' : guarded}
-       ON CONFLICT(id) DO UPDATE SET
+       ${insertOnly ? 'ON CONFLICT DO NOTHING' : `ON CONFLICT(id) DO UPDATE SET
          kv_key = excluded.kv_key,
          is_folder = excluded.is_folder,
          storage = excluded.storage,
@@ -268,15 +269,15 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
          liked = excluded.liked,
          ${shareAssignments}
          updated_at = excluded.updated_at
-       WHERE files.trashed_at IS NULL`
+       WHERE files.trashed_at IS NULL`}`
     ).bind(
       id, kvKey || null, c.is_folder, ...(atomic ? guardBindings : []), c.storage, c.storage_key, c.storage_extra, c.file_type,
       c.file_name, c.file_size, c.mime, c.folder_path, c.uploaded_at, c.content_sha,
       c.list_type, c.label, c.liked,
       c.share_slug, c.share_password_salt, c.share_password_hash,
       c.share_expires_at, c.share_max_downloads,
-      c.share_title, c.share_description,
-      ts, ts,
+      c.share_title, c.share_description, insertOnly ? (Number(metadata.shareDownloadCount) || 0) : 0,
+      ts, ts, insertOnly ? initialTrash : null,
       ...(atomic ? [] : guardBindings)
     );
 }
@@ -352,7 +353,7 @@ export async function getFileRecord(env, id, { strict = false } = {}) {
  * @returns {Promise<{record: {metadata: object}, kvKey: string}|null>}
  *   未命中 / D1 未绑定 / 查询失败均返回 null —— 调用方据此回落 KV。
  */
-export async function getFileRecordByShareSlug(env, slug) {
+export async function getFileRecordByShareSlug(env, slug, { strict = false } = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return null;
 
@@ -364,6 +365,7 @@ export async function getFileRecordByShareSlug(env, slug) {
     if (!row) return null;
     return { record: rowToRecord(row), kvKey: row.kv_key || String(row.id || '') };
   } catch (error) {
+    if (strict) throw error;
     console.warn('D1 getFileRecordByShareSlug failed:', error?.message || error);
     return null;
   }
@@ -865,7 +867,7 @@ export async function listFolderMarkers(env) {
   try {
     const rows = await env.DB.prepare(
       `SELECT id, folder_path, kv_key FROM files
-        WHERE is_folder = 1 AND folder_path IS NOT NULL AND folder_path != ''
+        WHERE is_folder = 1 AND trashed_at IS NULL AND folder_path IS NOT NULL AND folder_path != ''
         ORDER BY folder_path ASC`
     ).all();
 
@@ -1010,13 +1012,13 @@ export async function deleteFolderMarkers(env, path, recursive = false) {
     if (recursive) {
       const res = await env.DB.prepare(
         `DELETE FROM files
-          WHERE is_folder = 1
+          WHERE is_folder = 1 AND trashed_at IS NULL
             AND (folder_path = ? OR substr(folder_path, 1, length(?)) = ?)`
       ).bind(path, path + '/', path + '/').run();
       return changedCount(res);
     }
     const res = await env.DB.prepare(
-      `DELETE FROM files WHERE is_folder = 1 AND folder_path = ?`
+      `DELETE FROM files WHERE is_folder = 1 AND trashed_at IS NULL AND folder_path = ?`
     ).bind(path).run();
     return changedCount(res);
   } catch (error) {
@@ -1056,22 +1058,20 @@ export async function moveFolderTree(env, sourcePath, targetPath) {
   const ts = now();
 
   try {
-    const files = await env.DB.prepare(sql)
-      .bind(targetPath, sourcePath, ts, 0, sourcePath, sourcePrefix, sourcePrefix)
-      .run();
-    const markers = await env.DB.prepare(sql)
-      .bind(targetPath, sourcePath, ts, 1, sourcePath, sourcePrefix, sourcePrefix)
-      .run();
-
-    // 标记的 id 与 kv_key 都内嵌了路径，必须同步改写；
-    // 否则下次 upsertFolderMarker 会插入新 id，旧行残留成幽灵目录。
-    await env.DB.prepare(
-      `UPDATE files
-          SET id = 'folder:' || folder_path,
-              kv_key = 'folder:' || folder_path
-        WHERE is_folder = 1
-          AND (folder_path = ? OR substr(folder_path, 1, length(?)) = ?)`
-    ).bind(targetPath, targetPath + '/', targetPath + '/').run();
+    // 文件路径、目录路径与标记键须在一次事务中变更。
+    const [files, markers] = await env.DB.batch([
+      env.DB.prepare(sql).bind(targetPath, sourcePath, ts, 0, sourcePath, sourcePrefix, sourcePrefix),
+      env.DB.prepare(
+        `WITH moved AS MATERIALIZED (
+          SELECT id, ? || substr(folder_path, length(?) + 1) AS next_path
+            FROM files WHERE is_folder = 1 AND trashed_at IS NULL
+              AND (folder_path = ? OR instr(folder_path, ?) = 1)
+        )
+        UPDATE files SET folder_path = moved.next_path, file_name = moved.next_path,
+          id = 'folder:' || moved.next_path, kv_key = 'folder:' || moved.next_path, updated_at = ?
+          FROM moved WHERE files.id = moved.id`
+      ).bind(targetPath, sourcePath, sourcePath, sourcePrefix, ts),
+    ]);
 
     return {
       updatedFiles: changedCount(files),

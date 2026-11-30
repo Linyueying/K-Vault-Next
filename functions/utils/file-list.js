@@ -16,7 +16,7 @@ import { listAllRecords, listRecordsPage } from './file-record.js';
 import { inferFileType } from './file-type.js';
 
 // idxt: 为记录索引键、dlc: 为下载计数键 —— 均属内部辅助数据，不得出现在文件列表中。
-export const INVALID_PREFIXES = ['session:', 'chunk:', 'upload:', 'temp:', 'idxt:', 'dlc:'];
+export const INVALID_PREFIXES = ['session:', 'chunk:', 'upload:', 'temp:', 'idxt:', 'dlc:', 'trash-tree:', 'trash-tree-page:'];
 
 // 判定下沉到 file-type.js（metadata-d1.js 写库时也要用同一份），
 // 此处 re-export 是为了不动既有 import 方。
@@ -123,22 +123,33 @@ export function invalidateFileList() {
 export async function listAllKeys(env, prefix = '') {
   const cacheKey = prefix || '';
   const cached = listCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < LIST_CACHE_TTL_MS) {
-    return cached.keys;
+  if (cached && (cached.pending || Date.now() - cached.ts < LIST_CACHE_TTL_MS)) {
+    return cached.pending || cached.keys;
   }
 
-  const allKeys = [];
-  let cursor = undefined;
-  let guard = 0;
+  const scan = { pending: scanKeys(env, prefix) };
+  listCache.set(cacheKey, scan);
+  try {
+    const keys = await scan.pending;
+    if (listCache.get(cacheKey) === scan) listCache.set(cacheKey, { ts: Date.now(), keys });
+    return keys;
+  } catch (error) {
+    if (listCache.get(cacheKey) === scan) listCache.delete(cacheKey);
+    throw error;
+  }
+}
 
+async function scanKeys(env, prefix) {
+  const allKeys = [];
+  let cursor;
+  let guard = 0;
   do {
     const page = await env.img_url.list({ limit: 1000, cursor, prefix: prefix || undefined });
     allKeys.push(...(page.keys || []));
     cursor = page.list_complete ? undefined : page.cursor;
     guard += 1;
   } while (cursor && guard < 10000);
-
-  listCache.set(cacheKey, { ts: Date.now(), keys: allKeys });
+  if (cursor) throw new Error('文件列表扫描尚未完成');
   return allKeys;
 }
 

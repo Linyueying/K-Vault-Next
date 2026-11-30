@@ -1,3 +1,4 @@
+import { d1Unavailable, isD1Required } from './d1-authority.js';
 /**
  * Share options for the browser upload path.
  *
@@ -139,6 +140,7 @@ export async function findShareSlugOwner(env, slug) {
   // ---------- 路径 A：D1 ----------
   const d1 = await findFileOwnerBySlug(env, normalized);
   if (!d1.disabled) return d1.owner;
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // ---------- 路径 B：KV 兜底 ----------
   if (!env?.img_url) return '';

@@ -44,7 +44,7 @@
 
 1. **KV 命名空间（必需）**：`Workers & Pages → KV → Create a namespace`（例如命名 `kvault-kv`）。
 2. **R2 存储桶（推荐，开启 10GB 大文件）**：`R2 → Create bucket`。
-3. **D1 数据库（推荐，大幅节省免费版 KV 写入并启用隔空投送 / 完整管理能力）**：`Workers & Pages → D1 → Create database`（首次访问会自动建表迁移，无需手动执行 SQL）。
+3. **D1 数据库（新部署必需，提供文件索引与完整管理能力）**：`Workers & Pages → D1 → Create database`（首次访问会自动建表迁移，无需手动执行 SQL）。
 
 ### 第 2 步：Fork 并创建 Pages 项目
 
@@ -63,7 +63,7 @@
 | :--- | :--- | :---: | :--- |
 | **KV Namespace** | `img_url` | **必需** | 会话、Token、分片任务、运行时配置 |
 | **R2 Bucket** | `R2_BUCKET` | 推荐 | R2 对象存储（单文件最高 10GB） |
-| **D1 Database** | `DB` | 推荐 | 文件元数据、分片状态、分享合集、隔空投送、审计日志 |
+| **D1 Database** | `DB` | 新部署必需，纯 KV 存量兼容 | 文件与回收站索引、分片状态、分享、会话、审计日志 |
 
 ### 第 4 步：配置环境变量
 
@@ -73,6 +73,7 @@
 # 1. 管理员账密（公网部署必填，不配则管理后台 fail-closed 返回 503）
 BASIC_USER=admin
 BASIC_PASS=请替换为强密码
+KVAULT_REQUIRE_D1=1
 
 # 2. 至少配置一个存储后端（以免费的 Telegram 为例；若已绑 R2 可选填）
 TG_BOT_TOKEN=你的_Bot_Token
@@ -88,6 +89,15 @@ TG_CHAT_ID=你的频道或群组_Chat_ID
 - 访问 `https://你的域名/`：进入站点并上传测试文件，确认拿到直链。
 - 访问 `https://你的域名/admin/files`：用 `BASIC_USER` / `BASIC_PASS` 登录后台。
 - 访问 `https://你的域名/api/status`：检查各存储后端可用状态。
+
+### D1 强制模式与存量升级
+
+- 新部署请同时绑定 `DB` 和 `img_url`，并设置 `KVAULT_REQUIRE_D1=1`，让业务 API 等待核对完成。
+- 已有双绑定实例在日常打开管理后台时自动核对。程序分批读取 KV 列表，只回读和补录 D1 缺失的记录。已有记录保留，核对通过便自动切换，无需导出、重新导入或手动运行 SQL。
+- 纯 KV 实例仍可使用兼容功能。后台会提示可用范围。绑定 D1 后仍应使用原 KV 命名空间。单文件永久删除、设备管理等功能需要 D1。
+- 切换后若 `DB` 丢失或指向其他数据库，业务 API 将返回 503。管理诊断和升级接口仍可用，恢复原绑定即可继续。
+
+[查看数据分工和历史冲突处理说明](docs/guides/d1-migration-checklist.md)
 
 ### 设备与会话
 

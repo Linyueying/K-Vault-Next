@@ -1,3 +1,4 @@
+import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 ﻿import {
   getRecordWithKey as findRecordWithKey,
   putRecordIndex,
@@ -75,6 +76,14 @@ async function getRecordWithKey(env, fileId) {
     return located;
   }
 
+  if (await isD1Required(env)) {
+    const rows = await env.DB.prepare(
+      'SELECT id FROM files WHERE is_folder = 0 AND trashed_at IS NULL AND file_name = ? LIMIT 2'
+    ).bind(normalizedId).all();
+    if (rows.results?.length === 1) return findRecordWithKey(env, rows.results[0].id, { fresh: true });
+    return { record: null, kvKey: normalizedId };
+  }
+
   // 原有兜底：按 fileName 全量扫描（保留原语义，仅在前述路径未命中时触发）
   let cursor = undefined;
   let matched = null;
@@ -123,6 +132,7 @@ export async function onRequestPost(context) {
     return jsonResponse({ success: false, error: '缺少要移动的文件 ID。' }, 400);
   }
 
+  const required = await isD1Required(env);
   let moved = 0;
   const notFound = [];
 
@@ -157,6 +167,7 @@ export async function onRequestPost(context) {
     // 注意这里**不受回滚模式开关约束**：D1 没写成，KV 是唯一记录，
     // 此时停写等于把这次移动彻底丢掉。开关管的是「D1 已成功后要不要
     // 再冗余写一份」，不是「拒绝一切 KV 写」。
+    if (!handledByD1 && required) throw d1Unavailable();
     if (!handledByD1 && env?.img_url?.put) {
       await env.img_url.put(kvKey, '', { metadata });
       moved += 1;

@@ -1,4 +1,7 @@
-import { changeTrash, listTrash } from '../../utils/file-trash.js';
+import { changeFolderTrash, changeTrash, listTrash, purgeFile, trashFolder } from '../../utils/file-trash.js';
+
+import { isTreeJobId } from '../../utils/kv-folder-trash.js';
+import { normalizeFolderPath } from '../../utils/file-list.js';
 
 function json(body, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -20,15 +23,34 @@ export async function onRequestPost({ request, env }) {
     return json({ success: false, error: '请求须使用 JSON。' }, 415);
   }
   const body = await request.json().catch(() => null);
-  const { id, action, trashedAt: expected } = body || {};
+  const { id, action, kind = 'file', trashedAt: expected, operation } = body || {};
   if (typeof id !== 'string' || !id || new TextEncoder().encode(id).byteLength > 512 ||
-      !['trash', 'restore'].includes(action) ||
-      (action === 'restore' && (!Number.isSafeInteger(expected) || expected <= 0))) {
+      !['file', 'folder'].includes(kind) || !['trash', 'restore', 'purge', 'resume'].includes(action) ||
+      (action === 'resume' && (kind !== 'folder' || !isTreeJobId(id))) ||
+      (operation !== undefined && !isTreeJobId(operation)) ||
+      (action !== 'trash' && (!Number.isSafeInteger(expected) || expected <= 0))) {
     return json({ success: false, error: '无效的回收站操作。' }, 400);
   }
+  if (kind === 'folder' && action === 'trash' && normalizeFolderPath(id) !== id) {
+    return json({ success: false, error: '无效的目录路径。' }, 400);
+  }
 
-  const result = await changeTrash(env, { id, action, expected, origin });
-  if (result.status === 404) return json({ success: false, error: '找不到该文件。' }, 404);
-  if (result.status === 409) return json({ success: false, error: '文件状态已变化，请刷新回收站后重试。' }, 409);
-  return json({ success: true, entry: result.entry });
+  const options = { id, action, expected, origin };
+  const result = kind === 'folder'
+    ? (action === 'trash' ? await trashFolder(env, id, operation || 'tree:' + crypto.randomUUID(), origin) : await changeFolderTrash(env, options))
+    : (action === 'purge' ? await purgeFile(env, options) : await changeTrash(env, options));
+  if (result.status !== 200) {
+    const error = result.error || (result.status === 404
+      ? '找不到该项目。' : '项目状态已变化，请刷新后重试。');
+    return json({ success: false, error }, result.status);
+  }
+  return json({
+    success: true,
+    entry: result.entry,
+    restoredPath: result.restoredPath,
+    restoredFilePath: result.restoredFilePath,
+    pending: result.pending,
+    retryAfter: result.retryAfter,
+    completedAction: result.completedAction,
+  });
 }

@@ -1,3 +1,4 @@
+import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
 /**
  * 合集分享（bundle share）—— 把多个文件聚合成**一个**分享链接。
  *
@@ -165,6 +166,7 @@ export async function isBundleSlugAvailable(env, slug, options = {}) {
   // D1 优先：两条主键查询即可判定，无需维护 `bundle_slug:` 索引键
   const d1 = await isSlugTaken(env, normalized);
   if (!d1.disabled) return !d1.taken;
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // KV 兜底
   try {
@@ -260,8 +262,9 @@ export async function readBundle(env, slug) {
   if (!normalized || !env?.img_url) return null;
 
   // D1 优先：miss 时回落到 KV（D1 写入失败 / 存量数据）
-  const d1 = await readBundleRecord(env, normalized);
-  if (d1) return d1;
+  const strict = await isD1Required(env);
+  const d1 = await readBundleRecord(env, normalized, { strict });
+  if (d1 || strict) return d1;
 
   try {
     const record = await env.img_url.getWithMetadata(`${BUNDLE_KEY_PREFIX}${normalized}`);
@@ -313,6 +316,20 @@ export async function readBundle(env, slug) {
  * @returns 实际写入的合集对象。
  * @throws 当 `env` 未配置 KV 绑定。
  */
+async function persistBundle(env, metadata) {
+  if (hasD1Binding(env) || await isD1Required(env)) {
+    const saved = await writeBundleRecord(env, metadata);
+    if (!saved.ok) throw d1Unavailable();
+  } else {
+    const { slug } = metadata;
+    await env.img_url.put(BUNDLE_KEY_PREFIX + slug, '', { metadata });
+    await env.img_url.put(BUNDLE_SLUG_KEY_PREFIX + slug, slug, {
+      metadata: { slug, updatedAt: Date.now() },
+    });
+  }
+  return metadata;
+}
+
 export async function writeBundle(env, bundle) {
   if (!env?.img_url) throw new Error('KV binding img_url is not configured.');
 
@@ -341,15 +358,7 @@ export async function writeBundle(env, bundle) {
       description: sanitizeBundleText(bundle.description, TEXT_LIMITS.description),
     };
 
-    await env.img_url.put(`${BUNDLE_KEY_PREFIX}${slug}`, '', { metadata });
-    await env.img_url.put(`${BUNDLE_SLUG_KEY_PREFIX}${slug}`, slug, {
-      metadata: { slug, updatedAt: Date.now() },
-    });
-
-    // D1 镜像（失败不致命，KV 已是事实来源）
-    await writeBundleRecord(env, metadata);
-
-    return { ...metadata };
+    return persistBundle(env, metadata);
   }
 
   // ---------- 文件快照型合集：fileIds 必填且非空 ----------
@@ -375,15 +384,7 @@ export async function writeBundle(env, bundle) {
     description: sanitizeBundleText(bundle.description, TEXT_LIMITS.description),
   };
 
-  await env.img_url.put(`${BUNDLE_KEY_PREFIX}${slug}`, '', { metadata });
-  await env.img_url.put(`${BUNDLE_SLUG_KEY_PREFIX}${slug}`, slug, {
-    metadata: { slug, updatedAt: Date.now() },
-  });
-
-  // D1 镜像（失败不致命）
-  await writeBundleRecord(env, metadata);
-
-  return { ...metadata };
+  return persistBundle(env, metadata);
 }
 
 /**
@@ -399,13 +400,12 @@ export async function deleteBundle(env, slug) {
   if (!normalized || !env?.img_url) return;
 
   // D1 优先（disabled 时静默跳过），KV 侧一并清理以兼容存量数据
-  await deleteBundleRecord(env, normalized);
+  const required = await isD1Required(env);
+  if (!required) await env.img_url.delete(BUNDLE_KEY_PREFIX + normalized);
+  const result = await deleteBundleRecord(env, normalized);
+  if ((hasD1Binding(env) || required) && !result.ok) throw d1Unavailable();
+  if (required) return;
 
-  try {
-    await env.img_url.delete(`${BUNDLE_KEY_PREFIX}${normalized}`);
-  } catch (error) {
-    console.warn('Failed to delete bundle:', error?.message || error);
-  }
   try {
     await env.img_url.delete(`${BUNDLE_SLUG_KEY_PREFIX}${normalized}`);
   } catch (error) {
@@ -546,7 +546,9 @@ export function isBundleActive(bundle = {}) {
  * @returns `{ok, limited, notFound, disabled, count, error?}`。
  */
 export async function consumeBundleDownloadQuota(env, slug) {
-  return consumeBundleQuota(env, slug);
+  const result = await consumeBundleQuota(env, slug);
+  if (!result.ok && !result.limited && await isD1Required(env)) throw d1Unavailable();
+  return result;
 }
 
 /** 通过 D1 原子归还一次预占配额，D1 disabled/error 均明确返回。 */
@@ -570,6 +572,7 @@ export async function incrementBundleDownloadCount(env, slug) {
   // D1 优先：单条 UPDATE 原子自增，不再有 KV 版的读-改-写丢计数问题
   const d1 = await incrementBundleCount(env, slug);
   if (!d1.disabled) return d1.count;
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // KV 兜底：读-改-写（并发下可能丢计数，属已知取舍）
   const bundle = await readBundle(env, slug);
@@ -735,5 +738,7 @@ export function readBundleFileIds(body = {}) {
  */
 export async function listAllBundles(env) {
   if (!env?.img_url) return { bundles: [], disabled: true };
-  return listBundleRecords(env);
+  const result = await listBundleRecords(env);
+  if ((result.disabled || result.error) && await isD1Required(env)) throw d1Unavailable();
+  return result;
 }

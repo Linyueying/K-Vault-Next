@@ -1,0 +1,24 @@
+import { advanceD1Upgrade, d1UpgradeStatus } from '../../utils/d1-upgrade.js';
+
+function json(body, status = 200) {
+  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+export async function onRequest({ request, env }) {
+  try {
+    if (request.method === 'GET') return json(await d1UpgradeStatus(env));
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== new URL(request.url).origin) return json({ error: '无效的请求来源。' }, 403);
+    if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return json({ error: '请求须使用 JSON。' }, 415);
+    }
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') return json({ error: '无效的升级请求。' }, 400);
+    return json(await advanceD1Upgrade(env, { retry: body.retry === true }));
+  } catch (error) {
+    console.warn('D1 upgrade step deferred:', error?.name || 'Error');
+    return json({ phase: 'unavailable', error: '暂时无法推进升级，请稍后重试。' }, 503);
+  }
+}

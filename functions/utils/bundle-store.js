@@ -83,7 +83,7 @@ export function rowToBundle(row, fileIds = []) {
  * @param {string} slug
  * @returns {Promise<object|null>} D1 不可用时返回 null（调用方回落 KV）
  */
-export async function readBundleRecord(env, slug) {
+export async function readBundleRecord(env, slug, { strict = false } = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return null;
 
@@ -104,6 +104,7 @@ export async function readBundleRecord(env, slug) {
 
     return rowToBundle(row, fileIds);
   } catch (error) {
+    if (strict) throw error;
     console.warn('D1 readBundleRecord failed:', error?.message || error);
     return null;
   }
@@ -128,7 +129,7 @@ export async function writeBundleRecord(env, bundle) {
 
   const type = bundle?.type === 'folder' ? 'folder' : 'files';
   const fileIds = Array.isArray(bundle?.fileIds)
-    ? bundle.fileIds.map((id) => String(id || '')).filter(Boolean)
+    ? [...new Set(bundle.fileIds.map((id) => String(id || '')).filter(Boolean))]
     : [];
 
   if (type === 'files' && !fileIds.length) {
@@ -139,7 +140,7 @@ export async function writeBundleRecord(env, bundle) {
   const createdAt = Number(bundle?.createdAt) || ts;
 
   try {
-    await env.DB.prepare(
+    const save = env.DB.prepare(
       `INSERT INTO bundles (
          slug, type, folder_path, include_subfolders,
          expires_at, max_downloads, download_count,
@@ -174,25 +175,15 @@ export async function writeBundleRecord(env, bundle) {
       ts,
       String(bundle?.title || ''),
       String(bundle?.description || '')
-    ).run();
-
-    // 成员全量替换（仅快照型有意义）
+    );
+    const clearMembers = env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?').bind(slug);
+    const statements = [save, clearMembers];
     if (type === 'files') {
-      await env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?')
-        .bind(slug).run();
-
-      for (let i = 0; i < fileIds.length; i += 1) {
-        await env.DB.prepare(
-          `INSERT INTO bundle_files (bundle_slug, position, file_id)
-           VALUES (?,?,?)
-           ON CONFLICT(bundle_slug, file_id) DO NOTHING`
-        ).bind(slug, i, fileIds[i]).run();
-      }
-    } else {
-      // 实时型不持有成员，清掉可能残留的旧快照成员
-      await env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?')
-        .bind(slug).run();
+      statements.push(env.DB.prepare(
+        'INSERT INTO bundle_files (bundle_slug, position, file_id) SELECT ?, key, value FROM json_each(?)'
+      ).bind(slug, JSON.stringify(fileIds)));
     }
+    await env.DB.batch(statements);
 
     return { ok: true };
   } catch (error) {
@@ -212,10 +203,10 @@ export async function deleteBundleRecord(env, slug) {
   if (!isD1Enabled(env) || !slug) return { ok: false, disabled: true };
 
   try {
-    await env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?')
-      .bind(String(slug)).run();
-    await env.DB.prepare('DELETE FROM bundles WHERE slug = ?')
-      .bind(String(slug)).run();
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM bundle_files WHERE bundle_slug = ?').bind(String(slug)),
+      env.DB.prepare('DELETE FROM bundles WHERE slug = ?').bind(String(slug)),
+    ]);
     return { ok: true };
   } catch (error) {
     console.warn('D1 deleteBundleRecord failed:', error?.message || error);

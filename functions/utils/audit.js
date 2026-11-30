@@ -22,6 +22,7 @@
  * 保留期语义由 `audit-store.js` 在写入时顺带清理来复刻。
  */
 
+import { isD1Required } from './d1-authority.js';
 import { redactSecrets } from './redact.js';
 import { writeAuditRecord } from './audit-store.js';
 
@@ -77,7 +78,7 @@ export async function writeAuditLog(env, entry = {}) {
     if (!d1.disabled) return d1.ok;
 
     // ---------- 路径 B：KV 兜底（D1 未绑定） ----------
-    if (!env?.img_url) return false;
+    if (!env?.img_url || await isD1Required(env)) return false;
     const key = `${AUDIT_KEY_PREFIX}${Date.now().toString(36)}:${shortRandom()}`;
     await env.img_url.put(key, JSON.stringify(record), {
       expirationTtl: AUDIT_TTL_SECONDS,

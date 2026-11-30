@@ -1,4 +1,4 @@
-import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
+import { checkAuthentication, isAuthRequired, verifyBasicAuth } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
 import { handleApiPreflight } from '../../utils/cors.js';
 
@@ -37,6 +37,9 @@ export async function onRequest(context) {
     );
   }
 
+  const pathname = new URL(request.url).pathname.replace(/\/+$/, '').toLowerCase();
+  const recovery = ['/api/admin/d1-upgrade', '/api/admin/db-status'].includes(pathname);
+  if (recovery && verifyBasicAuth(request, env)) return context.next();
   const authResult = await checkAuthentication(context);
   if (!authResult.authenticated) {
     return apiError('UNAUTHORIZED', 'Admin authentication required.', 401);

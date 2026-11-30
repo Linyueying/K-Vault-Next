@@ -104,11 +104,13 @@ strong.k,code{font-family:'JetBrains Mono',monospace}
 /* =========================================================
 App 布局
 ========================================================= */
-#app{position:relative;z-index:2;max-width:1320px;margin:0 auto;
+#app{
+  --admin-bottom-safe-area:env(safe-area-max-inset-bottom,env(safe-area-inset-bottom,0px));
+  position:relative;z-index:2;max-width:1320px;margin:0 auto;
   padding:
     calc(var(--sp-4) + env(safe-area-inset-top,0px))
     calc(var(--sp-5) + env(safe-area-inset-right,0px))
-    calc(156px + env(safe-area-inset-bottom,0px))
+    calc(156px + var(--admin-bottom-safe-area))
     calc(var(--sp-5) + env(safe-area-inset-left,0px));}
 /* 顶栏 */
 .micro-topbar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);margin-bottom:18px;padding:var(--sp-1);flex-wrap:wrap}
@@ -146,28 +148,30 @@ html[data-theme="dark"] .brand-logo-wrap{background:linear-gradient(135deg,rgba(
 /* =========================================================
 工具栏：搜索 → 筛选 + 工具条 → 统计
 ========================================================= */
-/* 桌面端：搜索行与操作行**并排成一行**（原先上下各占一行）。
-   .toolbar-top 吃掉剩余宽度（搜索框在里面 flex:1），.toolbar-tools 靠右收尾；
-   窄屏在下方媒体查询里恢复竖排，元素多时自动折行。 */
-.toolbar-card{padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-4);display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:var(--sp-2) 10px;overflow:visible;z-index:10}
-/* nowrap：搜索收起为图标后，这一行只剩「面包屑 + 搜索 + 视图切换」（左）与
-   「新建 / 筛选 / 同步点」（右），任何视口都放得下，不允许再折行。
-   换行只应发生在筛选抽屉/生效条件展开时 —— 它们自带 flex:1 0 100%。
-   flex-basis 用 0（而非 auto）：auto 会让「搜索展开」时工具栏以输入框的
-   内容宽度为基准，挤不下就把右半排推去第二行；0 则让它始终由剩余空间
-   决定宽度，展开输入框也只是自身收缩，行数不变。
-   justify-content:flex-end：面包屑合并进行后，搜索收起时本容器只剩两个
-   小图标，右对齐才能让它们贴住 .toolbar-tools，而不是孤悬在面包屑旁边；
-   搜索展开时 .search-box（flex:1）填满容器，该属性不产生影响。 */
-.toolbar-top{display:flex;align-items:center;gap:10px;flex-wrap:nowrap;flex:1 1 0;min-width:0;justify-content:flex-end}
-/* 展开态的搜索框：flex:1 吃掉 toolbar-top 的剩余宽度。
-   min-width:0（而非原来的 200px）—— 它现在是可伸缩的浮层式控件，
-   固定下限会在窄屏把同一行的视图切换顶出去。 */
+.toolbar-card{padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-4);display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2) 10px;overflow:visible;z-index:10}
+.file-toolbar-path{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);width:100%;min-width:0}
+.file-shortcuts{display:flex;flex:none;align-items:center;gap:var(--sp-1)}
+.file-shortcuts .tool-btn{font-size:var(--fs-xs);white-space:nowrap}
+.toolbar-top{display:flex;align-items:center;gap:10px;flex:1 1 260px;min-width:0}
+.d1-upgrade-notice{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-3);padding:var(--sp-3);margin-bottom:var(--sp-4);font-size:var(--fs-sm)}
+.d1-upgrade-notice p,.d1-upgrade-notice ul{margin-top:var(--sp-1);color:var(--text-sub)}
+.d1-upgrade-notice ul{padding-inline-start:1.5em}
+.d1-upgrade-notice button{flex:none}
+.file-workspace-error{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);color:var(--c-danger-text);font-size:var(--fs-sm)}
+.file-result-count{font-size:var(--fs-xs);color:var(--text-muted)}
+.file-view-options{display:flex;align-items:center;gap:var(--sp-2)}
+.file-sort{display:flex;align-items:center;gap:6px;color:var(--text-sub);font-size:var(--fs-xs)}
+.file-sort select,.crumb-ancestors{max-width:100%;background:var(--glass-subtle);border:1px solid var(--glass-border-ice);border-radius:var(--r-pill);padding:5px 8px;color:var(--text-main);font:inherit}
+.crumb-ancestors{display:none}
 .search-box{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:var(--sp-2);padding:9px var(--sp-4);border-radius:var(--r-pill);background:var(--glass-subtle);border:1px solid var(--glass-border-ice);transition:border-color var(--dur-base) var(--ease-apple),box-shadow var(--dur-base) var(--ease-apple);}
 .search-box:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.12)}
 .search-box>i{color:var(--text-muted);font-size:var(--fs-sm);flex-shrink:0}
 .search-box input{flex:1;min-width:0;border:none;background:transparent;outline:none;color:var(--text-main);font-size:var(--fs-md);font-family:inherit}
 .search-box input::placeholder{color:var(--text-muted)}
+.search-box select{max-width:45%;border:0;border-inline-start:1px solid var(--hairline);padding:2px 4px;background:transparent;color:var(--text-sub);font:inherit;font-size:var(--fs-xs)}
+.entry-location{padding:0;background:none;border:0;font:inherit;color:var(--primary-text);text-align:start;cursor:pointer}
+.entry-location:hover{text-decoration:underline}
+.entry-location:focus-visible,.vault-card:focus-visible,.vault-row:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .search-clear{cursor:pointer;color:var(--text-muted);font-size:var(--fs-sm);transition:color var(--dur-fast),transform .2s var(--ease-spring)}
 .search-clear:hover{color:var(--c-danger);transform:scale(1.15)}
 .search-clear:active{transform:scale(.9)}
@@ -281,17 +285,13 @@ html[data-theme="dark"] .filter-sheet{background:rgba(255,255,255,.035)}
 .filter-trigger .badge-count{position:absolute;top:-4px;right:-4px}
 /* 目录操作组：靠左聚拢 */
 .dir-actions{display:inline-flex;align-items:center;gap:var(--sp-1);flex-wrap:nowrap}
+.dir-actions .file-new-folder{width:auto;padding-inline:var(--sp-3);border-radius:var(--r-pill);white-space:nowrap}
 /* 下拉面板：transform-origin 决定「从触发点长出来」的方向感 */
 .dropdown-panel{position:absolute;top:calc(100% + 8px);left:0;min-width:190px;z-index:999;padding:6px;border-radius:var(--r-md);background:var(--glass-elevated);backdrop-filter:blur(28px) saturate(1.8);-webkit-backdrop-filter:blur(28px) saturate(1.8);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);transform-origin:top left;}
 .dropdown-panel.right{left:auto;right:0;transform-origin:top right}
 /* 贴近视口底部时向上展开，避免菜单被裁切（menuUp 由 toggleMenu 动态设置） */
 .dropdown-panel.up{top:auto;bottom:calc(100% + 8px);transform-origin:bottom left}
 .dropdown-panel.right.up{transform-origin:bottom right}
-/* L2：行/卡菜单已脱离 <transition name="menu">（它在 v-for 内，N 个条目就是 N 个
-   Transition 实例）。这个类负责挂载时播同一个 menuIn —— 与 Vue 版观感一致，
-   只是少了离场动画。不能挂在 .dropdown-panel 上：筛选抽屉那三个菜单仍走 Vue
-   <transition name="menu">，两套同时在会打架。 */
-.act-menu--anim{animation:menuIn .3s var(--ease-spring) both;transform-origin:inherit}
 .dropdown-item{width:100%;display:flex;align-items:center;gap:9px;padding:8px 11px;border-radius:9px;border:none;background:transparent;color:var(--text-sub);font-size:.83rem;font-weight:600;font-family:inherit;cursor:pointer;transition:background var(--dur-fast) var(--ease-apple),color var(--dur-fast) var(--ease-apple),transform .1s var(--ease-press);text-align:left;}
 .dropdown-item i:first-child{width:15px;font-size:.8rem;color:var(--text-muted);text-align:center;transition:color var(--dur-fast) var(--ease-apple)}
 .dropdown-item:hover{background:rgba(var(--primary-rgb),.09);color:var(--primary)}
@@ -461,10 +461,10 @@ html[data-theme="dark"] .folder-crumb{color:var(--primary-light)}
    hover 的 transform 又会为每张卡再建一次合成层 —— admin 列表是本项目最大单项开销。
    底色改用 --glass-surface-flat（不透明度高一档，补偿没有 blur 时的对比度损失）。 */
 .vault-card{position:relative;background:var(--glass-surface-flat);border:1px solid var(--glass-border);border-radius:var(--r-lg);transition:border-color .3s var(--ease-apple),transform .38s var(--ease-spring),box-shadow .38s var(--ease-apple),background .45s var(--ease-apple);display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
-@media(hover:hover){.vault-card:hover{border-color:var(--primary-light);transform:translateY(-3px) scale(1.006);box-shadow:0 10px 26px -6px rgba(var(--primary-rgb),.22)}}
+@media(hover:hover){.vault-card:hover{border-color:var(--primary-light);box-shadow:0 6px 16px -8px rgba(var(--primary-rgb),.25)}}
 .vault-card:active{transform:translateY(-1px) scale(.985);transition-duration:.1s}
-.vault-card.selected{border-color:var(--primary);box-shadow:0 0 0 2px rgba(var(--primary-rgb),.2)}
-.vault-card.dragging{opacity:.45;transform:scale(.97)}
+.vault-card.selected,.vault-row.selected{border-color:var(--primary);background:var(--primary-surface);box-shadow:0 0 0 1px rgba(var(--primary-rgb),.12)}
+.vault-card.dragging,.vault-row.dragging{opacity:.45}
 .vault-card.drop-target{border-color:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,.28)}
 /* 卡片右上角下载按钮（原 .card-fav 是收藏遗留类名，语义已归位） */
 /* 卡片选中角标：替换原先常显的圆形勾选框。
@@ -478,7 +478,7 @@ html[data-theme="dark"] .folder-crumb{color:var(--primary-light)}
 .vault-card:hover .card-thumb img{transform:scale(1.08)}
 .card-thumb>i{font-size:2.6rem;color:var(--primary);opacity:.55}
 .card-badge{position:absolute;bottom:7px;right:7px;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:2px var(--sp-2);border-radius:var(--r-pill);background:rgba(15,23,42,.55);color:#fff;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:pop .28s var(--ease-apple) backwards}
-.card-body{padding:var(--sp-2) var(--sp-3) 2px;flex:1;min-width:0}
+.card-body{padding:var(--sp-2) var(--sp-3) var(--sp-3);flex:1;min-width:0}
 .card-name{font-size:.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card-meta{display:flex;gap:var(--sp-2);font-size:var(--fs-xs);color:var(--text-muted);margin-top:var(--sp-1);font-weight:600}
 .card-meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -546,11 +546,10 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 /* 列表视图（错峰入场，见动画应用层） */
 .vault-list{display:flex;flex-direction:column;gap:7px;width:100%;flex:1}
 /* 同 .vault-card：列表行数量随数据量增长，逐行模糊扛不住。 */
-.vault-row{display:flex;align-items:center;gap:var(--sp-3);min-height:64px;padding:var(--sp-2) var(--sp-3);border-radius:var(--r-lg);border:1px solid var(--glass-border);background:var(--glass-surface-flat);transition:border-color .3s var(--ease-apple),transform .34s var(--ease-spring),box-shadow .34s var(--ease-apple),background .45s var(--ease-apple);width:100%;box-sizing:border-box;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
-@media(hover:hover){.vault-row:hover{border-color:var(--primary-light);transform:translateX(3px)}}
+.vault-row{min-height:64px;padding:var(--sp-2) var(--sp-3);border-radius:var(--r-lg);border:1px solid var(--glass-border);background:var(--glass-surface-flat);transition:border-color .3s var(--ease-apple),transform .34s var(--ease-spring),box-shadow .34s var(--ease-apple),background .45s var(--ease-apple);width:100%;box-sizing:border-box;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
+@media(hover:hover){.vault-row:hover{border-color:var(--primary-light)}}
 .vault-row:active{transform:scale(.99);transition-duration:.1s}
-.vault-row.selected{border-color:var(--primary);background:var(--primary-surface)}
-.row-thumb{width:44px;height:44px;border-radius:var(--r-sm);flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--glass-subtle);border:1px solid var(--glass-border-ice);color:var(--primary);font-size:1.1rem;cursor:pointer;transition:transform .3s var(--ease-spring);}
+.row-thumb{position:relative;width:44px;height:44px;border-radius:var(--r-sm);flex-shrink:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--glass-subtle);border:1px solid var(--glass-border-ice);color:var(--primary);font-size:1.1rem;cursor:pointer;transition:transform .3s var(--ease-spring);}
 .vault-row:hover .row-thumb{transform:scale(1.06)}
 .row-thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .row-info{flex:1;min-width:0}
@@ -560,7 +559,23 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 /* 行/卡片操作区：40px 触控目标，热区撑到 44px（HIG） */
 .row-actions,.card-actions{display:flex;align-items:center;gap:2px;flex:none;flex-wrap:nowrap;justify-content:flex-end}
 /* 卡片操作区不再贴边 */
-.card-actions{padding:0 6px 8px}
+.card-actions{position:absolute;inset:6px 6px auto auto}
+.card-actions .act{background:var(--glass-surface-flat);color:var(--text-main)}
+.file-entry-primary{min-width:0}
+.vault-row .file-entry-primary{display:flex;align-items:center;gap:var(--sp-2)}
+.file-entry-subtitle{min-width:0;font-size:var(--fs-xs);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-entry-subtitle:not(:empty){margin-top:3px}
+.file-entry-subtitle .entry-location{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-list-heading,.vault-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
+.file-list-heading{padding:0 var(--sp-3);color:var(--text-muted);font-size:var(--fs-xs);font-weight:600}
+.file-list-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-xs);color:var(--text-sub)}
+.file-compact-details{display:none}
+.row-thumb .card-picked{inset:auto 2px 2px auto;width:17px;height:17px;font-size:.55rem}
+@media (max-width:680px){
+  .file-list-heading,.file-list-detail{display:none}
+  .vault-row{grid-template-columns:minmax(0,1fr) 44px}
+  .file-compact-details{display:inline}
+}
 .act{position:relative;width:40px;height:40px;flex:none;border:none;border-radius:50%;background:transparent;color:var(--text-muted);font-size:.95rem;font-family:inherit;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .3s var(--ease-apple),color .3s var(--ease-apple),transform .34s var(--ease-spring);}
 .act::after{content:'';position:absolute;top:50%;left:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
 .act:hover{background:rgba(var(--primary-rgb),.1);color:var(--primary);transform:scale(1.1)}
@@ -573,34 +588,6 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 .vault-card.picking,.vault-row.picking{cursor:pointer}
 .vault-card.picking:active,.vault-row.picking:active{transform:scale(.985)}
 .act.liked{color:#b45309}
-/* 卡片/行操作弹出菜单 */
-.act-wrap{position:relative;display:inline-flex;flex:none}
-.act-menu{min-width:172px;padding:var(--sp-1);
-  /* 限高 + 滚动：条目多时（文件菜单有 7 项）菜单会比屏幕还高，
-     钻到底部 dock 底下、被裁掉一半（用户实测截图）。
-     限高后超出部分滚动，overscroll-behavior 防止滚到头时带动整页。 */
-  max-height:min(56vh,430px);overflow-y:auto;overscroll-behavior:contain;
-  -webkit-overflow-scrolling:touch;scrollbar-width:thin;
-  /* 兜底钳制：JS 的 .up 翻转依赖一帧测量，慢设备/字体晚到时可能测不准；
-     这里用 dvh 直接把它钉死在可视高度内 —— 方向没翻对也绝不会「突破背景层」。
-     56vh 限高 + 8px 锚点间距 + 24px 余量 → 取 100dvh - 96px 足够宽松。
-     vh 兜底给不支持 dvh 的旧内核（移动端地址栏伸缩时 vh 偏大，故 dvh 优先）。 */
-  max-height:min(56vh,430px,calc(100vh - 96px))}
-@supports (height:100dvh){
-  .act-menu{max-height:min(56vh,430px,calc(100dvh - 96px))}
-}
-.act-menu .dropdown-item{padding:10px var(--sp-3);border-radius:var(--r-sm);font-size:.83rem}
-/* 菜单打开的那一项（卡片/行）浮到同级最上层。
-   若不做提升，后面那些卡/行（同为定位元素、按 DOM 序绘制）会把菜单盖住。
-   这条 z-index 提升是菜单可见性的唯一保障：原先卡片自身带 backdrop-filter 会
-   顺带形成堆叠上下文，但真正挡住的是「兄弟元素的绘制顺序」，两者都不解决问题，
-   所以 L3 移除列表项毛玻璃后这条规则照旧生效，不依赖 backdrop-filter。
-   .vault-card 是 grid item、.vault-row 是 flex item，z-index 无需 position 即生效，
-   这里显式给出 position:relative 只是保证跨浏览器一致。
-   ⚠️ z-index 必须压过底部导航 dock(100) 和批量栏(1000)：
-   该元素是菜单的堆叠上下文，菜单自身的 z-index(999/1200) 出不了这个壳 ——
-   之前用 40，菜单下半截被 dock 盖住、还在 dock 底下露出一条白边（实测截图）。 */
-.vault-card.menu-open,.vault-row.menu-open{position:relative;z-index:1001}
 /* 分页 */
 .pager{display:flex;align-items:center;justify-content:center;gap:var(--sp-3);flex-wrap:wrap;margin-top:6px}
 .pager-pages{display:flex;gap:5px;align-items:center}
@@ -609,39 +596,12 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 .page-btn:active:not(:disabled){transform:scale(.92);transition-duration:.09s;transition-timing-function:var(--ease-press)}
 .page-btn.active{background:linear-gradient(135deg,var(--primary),var(--primary-dark));color:#fff;border-color:transparent;box-shadow:0 4px var(--sp-3) rgba(var(--primary-rgb),.3)}
 .page-btn:disabled{opacity:.35;cursor:not-allowed}
-/* =========================================================
-底部批量操作栏
----------------------------------------------------------
-两个锚点，保证【任何环境】下与 dock 的间隙都是 12px：
-
-  无安全区：95px
-  = dock 底距(16) + dock 实测高(67) + 间隙(12)
-
-  有安全区：env() + 79px
-  dock 自身底距会变成 max(16, env()) —— 在安全区生效的环境里就是 env()。
-  要使间隙恒为 12，批量栏底距必须 = dock底距 + 67 + 12 = env() + 79。
-  这样两式相减，env() 项自动抵消，差值恒为 67 + 12 = 79，间隙恒 12px。
-
-dock 高度 67 不是估值：padding 6×2 + 按钮 55 = 67（实测于 390 / 1280
-两个视口，且 680 断点下 padding 与字号同步缩小，高度不变）。
-关键点：必须让两栏共用同一套 env() 语义 —— 若各自用 max() 兜底，
-安全区变化时两项的差值会漂移，12px 间隙就被吃掉了（旧写法的 bug）。
-
-z-index(1000) 高于 dock(100)，堆叠顺序天然正确。
-========================================================= */
-/* dock 底边定位改为 top:100dvh + translateY（见 .dock 处注释），
-   但 .batch-dock 的 bottom 基准是「视口底边 + 固定距离」，与 dock 的
-   实际底边位置解耦了 —— 原设计用的是「dock 底距 16 + dock 高 67 + 间隙 12」
-   的绝对量，只要 dock 仍在视口底边上方 16px，二者间距就依然成立。
-   注意：多选态下若页面处于过渡中（innerHeight 抖动），batch-dock 仍可能
-   被顶偏 —— 但它只在用户主动多选后出现，且多选与视图切换极少同时发生，
-   故暂不动它（动它要连带改 barIn/barOut 两个关键帧里的 translateX(-50%)，
-   收益小、风险大）。 */
-.batch-dock{position:fixed;left:50%;bottom:max(95px,calc(env(safe-area-inset-bottom,0px) + 79px));transform:translateX(-50%);
+/* 批量栏与导航共用安全区锚点，95px = 导航底距 16px + 实测高度 67px + 间隙 12px。 */
+.batch-dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 95px);transform:translateX(-50%);
   width:min(680px,calc(100% - var(--sp-5) - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px)));
-  padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);border-radius:var(--r-lg);background:var(--glass-elevated);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);z-index:1000;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;}
-.batch-dock::-webkit-scrollbar{display:none}
+  padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);border-radius:var(--r-lg);background:var(--glass-elevated);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);z-index:1000;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:nowrap;}
 .batch-dock__info{font-size:var(--fs-md);font-weight:700;color:var(--primary-text);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.batch-dock__info small{font-size:var(--fs-xs);font-weight:500;color:var(--text-sub)}
 .batch-dock__info strong{font-family:'JetBrains Mono',monospace}
 .batch-dock__actions{display:flex;align-items:center;gap:var(--sp-1);flex:none}
 .dock-act{width:52px;height:44px;border-radius:var(--r-sm);border:none;background:transparent;color:var(--text-sub);display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-family:inherit;font-size:.66rem;font-weight:600;cursor:pointer;transition:background .3s var(--ease-apple),color .3s var(--ease-apple),transform .34s var(--ease-spring);flex:none}
@@ -652,6 +612,13 @@ z-index(1000) 高于 dock(100)，堆叠顺序天然正确。
 .dock-act:active{transform:scale(.92);transition-duration:.09s;transition-timing-function:var(--ease-press)}
 .dock-act.danger i{color:var(--c-danger-strong)}
 .dock-act.danger:hover{background:var(--c-danger-soft)}
+.dock-act:disabled{opacity:.4;cursor:default;pointer-events:none}
+@media (max-width:540px){
+  .batch-dock{display:grid;gap:var(--sp-1);padding:var(--sp-2)}
+  .batch-dock__info{padding-inline:var(--sp-1)}
+  .batch-dock__actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+  .batch-dock .dock-act{width:100%;height:44px}
+}
 /* =========================================================
 弹层（对齐上传页的对话框）
 ========================================================= */
@@ -1087,7 +1054,7 @@ html[data-theme="dark"] .badge-env{color:#fbbf24}
 .kv-code{font-family:'JetBrains Mono',monospace;background:var(--glass-subtle);padding:1px 5px;border-radius:var(--r-xs)}
 /* 移动目录 */
 .move-list{max-height:260px;overflow:auto;margin:var(--sp-2) 0 var(--sp-3);border:1px solid var(--glass-border-ice);border-radius:var(--r-md);padding:5px;background:var(--glass-subtle)}
-.move-item{padding:9px 11px;cursor:pointer;display:flex;gap:9px;align-items:center;border-radius:9px;font-size:.83rem;font-weight:600;color:var(--text-sub);transition:background .2s var(--ease-apple),color .2s var(--ease-apple),transform .16s var(--ease-press)}
+.move-item{width:100%;border:0;background:transparent;font-family:inherit;text-align:start;padding:9px 11px;cursor:pointer;display:flex;gap:9px;align-items:center;border-radius:9px;font-size:.83rem;font-weight:600;color:var(--text-sub);transition:background .2s var(--ease-apple),color .2s var(--ease-apple),transform .16s var(--ease-press)}
 .move-item:hover{background:rgba(var(--primary-rgb),.08);color:var(--primary)}
 .move-item:active{transform:scale(.985)}
 .move-item.active{background:linear-gradient(135deg,rgba(224,242,254,.95),rgba(186,230,253,.55));color:var(--primary-dark)}
@@ -1167,9 +1134,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    但 absolute 的另一面是离场瞬间舞台高度塌陷（实测 3388→1941），同样会
    引起滚动条抖动与重排。min-height 锁高正是补上这一面：切换瞬间由 JS
    写入切换前实测高度（--stage-lock-h），舞台只涨不塌，滚动条全程稳定。
-   两侧合起来 → scrollHeight 与 innerHeight 全程恒定 → dock 零重排。
-   dock 自身也已改造为不依赖视口高度（top:100dvh + translateY，见 .dock），
-   这里是第二道保险。 */
+   这样切换时不会因离场视图的加入或移除而突变页面高度。 */
 .view-stage.is-locking{min-height:var(--stage-lock-h,0px)}
 /* 解锁沉降：锁高移除时若新内容更矮，把 min-height 从旧锁定高度渐变到
    新内容高度（340ms rAF 逐帧，见 unlockStageHeight）—— scrollHeight
@@ -1309,7 +1274,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
     padding:
       calc(var(--sp-3) + env(safe-area-inset-top,0px))
       calc(var(--sp-3) + env(safe-area-inset-right,0px))
-      calc(230px + env(safe-area-inset-bottom,0px))
+      calc(230px + var(--admin-bottom-safe-area))
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
   }
   .brand-text-wrap h1{font-size:1.02rem}
@@ -1331,7 +1296,17 @@ Apple 风格动效 · 应用层（首屏错峰入场）
      桌面端 crumbs 在行首、图标贴右没有问题；但窄屏面包屑独占整行后，这一行再让
      两个小图标贴住右端，行首会空出约 100px（375px 实测）——「左空右挤」正是
      移动端失衡感的来源。恢复左端起始，中间空隙由 flex:1 1 0 的容器吞掉。 */
-  .toolbar-top{gap:8px;flex-wrap:nowrap;justify-content:flex-start}
+  .toolbar-top{gap:8px;flex:1 0 100%;justify-content:flex-start}
+  .file-toolbar-path .toolbar-crumbs{flex:1 1 0}
+  .toolbar-crumbs .crumb-middle{display:none}
+  .crumb-ancestors{display:block;flex:none;max-width:108px;font-size:var(--fs-xs)}
+  .file-shortcuts .tool-btn{width:36px;height:36px;min-height:36px;padding:0;justify-content:center}
+  .file-shortcuts .tool-btn span{display:none}
+  .file-view-options{gap:var(--sp-1)}
+  .file-sort>span,.file-new-folder>span{display:none}
+  .file-sort select{max-width:104px}
+  .dir-actions .file-new-folder{width:34px;padding:0}
+  .toolbar-card .toolbar-tools{flex:1 1 100%;justify-content:space-between;flex-wrap:wrap}
   .search-box{padding:5px 11px;min-width:0;height:34px}
   .search-box input{font-size:.82rem}
   .search-box>i{font-size:.78rem}
@@ -1358,8 +1333,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .dropdown-panel{max-height:min(60vh,360px);overflow-y:auto;-webkit-overflow-scrolling:touch;z-index:1200;padding:var(--sp-2);}
   .dropdown-item{padding:11px 13px;font-size:.85rem}
   .dropdown-item i:first-child{font-size:.88rem;width:var(--sp-5)}
-  .act-menu{min-width:184px;padding:var(--sp-2)}
-  .act-menu .dropdown-item{padding:12px 13px;font-size:.87rem}
   .card-actions,.row-actions{gap:0}
   /* 与 (pointer:coarse) 保持一致：不再缩到 38px */
   .act{width:44px;height:44px;font-size:.9rem}
@@ -1372,9 +1345,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .view-back-enter-from,.view-back-leave-to{filter:none}
 }
 @media (max-width:360px){
-  .dock-act{width:48px}
-  .dock-act span{display:none}
-  .batch-dock{padding:var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3)}
   .toast__action{padding:5px 10px}
   /* 360px 下再收紧一档 */
   .tool-btn{padding:5px 8px}
@@ -1404,8 +1374,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .dock__btn{padding:var(--sp-1);gap:2px}
   .dock__btn i{font-size:.98rem}
   .dock__btn span{font-size:.68rem}
-  /* Dock 显隐不做淡入：瞬隐变体已带着错误位置可见，立即出现等视口稳定后再恢复淡入 */
-  .dock{transition:none}
 }
 
 /* =========================================================
@@ -1482,24 +1450,8 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    ========================================================= */
 .dock{
   position:fixed;
-  /* 底边定位（v3，2026-10-02 定案）。
-     ── 为什么不再用 bottom ──
-     position:fixed 的包含块始终是「视口」，而移动端内核在过渡期间会临时
-     扩展 window.innerHeight（实测 844 → 881，+37 = 工具栏高；同一时刻
-     documentElement.clientHeight 恒为 844）。bottom:16px 基于视口底边，
-     视口一涨 dock 立刻跟着下沉 37px，等过渡完才弹回 —— 这正是用户报的
-     「每次切换视图都下沉」，也是 v1/v2 的门控与 lift 都无法察觉的第三种
-     形态（既非 resize、也非 dvh 悬浮）。
-     ── 现方案 ──
-     top:100dvh + translateY(-100%)：dvh 是「动态视口」，不随过渡期的
-     innerHeight 膨胀而变，且这正是前述 dvh 探针使用的同一基准，两者天然
-     一致。--dock-drop = 16px + safe-area + lift，由 translateY 负向位移
-     把底边抬到该距离 —— translateY 的 % 只依赖 dock 自身高度（恒定 67），
-     不依赖视口，因此 innerHeight 怎么抖都不会牵连它。
-     不支持 dvh 的内核（旧版）回落 top:100vh，行为与改造前一致。 */
-  top:100vh;
-  top:100dvh;
-  transform:translateY(calc(-100% - 16px - env(safe-area-inset-bottom,0px) - var(--dock-lift,0px)));
+  /* 让浏览器随工具栏更新固定底边，安全区只参与 bottom 的计算。 */
+  bottom:calc(env(safe-area-inset-bottom,0px) + 16px);
   /* 水平定位（v4，2026-10-02）。
      ── 问题 ──
      切换视图时 window.innerWidth 会从 393 涨到 410（+17 = 滚动条宽，
@@ -1562,14 +1514,10 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 @media (min-width:524px){
   .dock{
     left:0;right:auto;
-    transform:translateX(calc((100vw - 100%) / 2))
-              translateY(calc(-100% - 16px - env(safe-area-inset-bottom,0px) - var(--dock-lift,0px)));
+    transform:translateX(calc((100vw - 100%) / 2));
   }
 }
 
-/* 批量栏上浮由 .batch-dock 自身的 bottom 承担（见上方注释），
-   dock 保持原位不动 —— 旧规则抬高的对象反了，会把导航顶到批量栏之上。
-   （不依赖 :has()，旧浏览器忽略该选择器时布局依然正确。） */
 .dock__btn{
   position:relative;z-index:1;   /* 抬到指示器之上，保证命中区不被盖 */
   display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -1647,42 +1595,15 @@ html[data-theme="dark"] .dock__indicator{
     0 6px 16px -4px rgba(0,0,0,.5),
     0 0 0 1px rgba(56,189,248,.12);
 }
-/* dock 首屏显现：视口稳定门控 + 纯透明度过渡（无 keyframes、无位移）。
-   ── 为什么不能再「mount 即播淡入动画」（adminDockIn 已删）──
-   手机浏览器（带底部工具栏的内核）首帧常以「全屏视口」布局：底部工具栏
-   悬浮在页面内容之上，position:fixed + bottom 的 dock 被锚到屏幕物理底边，
-   整条被工具栏裁掉一截（用户实测截图：只剩上半截）；随后浏览器把工具栏
-   收进布局，视口高度收缩约一个工具栏高，dock 整体上弹才「恢复正常」。
-   页内 CSS 拦不住这次视口跳变 —— 唯一对策是错开它：布局视口高度连续
-   STABLE_MS 不变（或超时兜底）后，mounted() 才摘掉 .dock-hold，
-   dock 以 opacity 过渡淡入。沉下去的中间态从未被绘制，自然无从「回弹」。
-   ⚠️ 门控 class 必须同时存在于 :class 绑定（'dock-hold': dockHold）里：
-   is-booted 在 780ms 落地时会触发根节点 class 重写（patchClass 整体赋值），
-   纯外部 classList.add 的 dock-hold 会被冲掉 —— 绑定通道保证重写后仍在。
-   摘门控时依旧双通道（响应式 + 直接 DOM），理由同 is-booted 兜底。
-   ── 悬浮遮挡补偿（--dock-lift）──
-   有些内核（Quark 系）加载期把底部工具栏「悬浮」在页面上：布局视口始终
-   全屏、全程无 resize —— 门控等不到信号，dock 显示时仍被工具栏盖住下半。
-   对策：dvh 探针测「被遮深度」（clientHeight - dvh）写入 --dock-lift，
-   bottom 公式自动抬升；工具栏收起后 dvh 追平、lift 归零、dock 平滑落回。
-   正常浏览器（Chrome resize 模式/iOS/桌面）clientHeight==dvh，零影响。 */
-/* dock 首屏显现：视口稳定门控 + 纯透明度过渡。
-   ⚠️ 这里只做 opacity —— 绝不给 bottom/top/transform 加过渡。
-   历史上曾给 bottom 加 .35s 过渡，结果把「重排导致的瞬时错位」拉长成
-   350ms 可见动画（实测顶偏 37px 再弹回），放大了用户报的「切换视图下沉」。
-   同理，--dock-lift 现在作用在 transform 上，若给 transform 加过渡，
-   又会把重排错位拉长 —— 故 lift 变化只依赖自身离散更新，不加过渡。
-   （防下沉主体见上方 .dock-hold 门控与 mounted 的视口状态机；
-   切换视图那条路径的机理与修法见 .dock 底边定位注释与 .view-stage 锁高。） */
+/* 首次挂载时淡入，工具栏收放期间由浏览器直接更新底边。 */
 .dock{transition:opacity .5s var(--ease-fluid)}
-#app.dock-hold .dock{opacity:0}
-/* 瞬隐变体（显示后自愈用）：dock 已带着错误位置可见，不能再播 0.5s 淡出
-   —— 立即消失，等视口稳定后先摘本类再摘 dock-hold，恢复淡入 */
-#app.dock-hold.dock-hold--snap .dock{transition:none}
-/* 降级：低性能模式 / 减动效下不要淡入过程，视口一稳定立即出现。
-   归入上方「减动效例外」的同一媒体查询（.dock：无 spinner 关键词的块会被
-   check_style.py 判为重复定义全站冻结规则）。 */
+.dock-appear-enter-from{opacity:0}
 html[data-perf="low"] .dock{transition:none}
+html[data-perf="low"] .dock-appear-enter-from{opacity:1}
+@media (prefers-reduced-motion: reduce){
+  .dock{transition:none}
+  .dock-appear-enter-from{opacity:1}
+}
 
 /* =========================================================
    Apple 接入页：首屏摘要 + 二级 Sheet
@@ -1918,8 +1839,19 @@ html[data-perf="low"] .dock{transition:none}
 .trash-panel__hint { color:var(--text-sub); font-size:var(--fs-sm); }
 .trash-list { list-style:none; padding:0; margin:0; }
 .trash-row { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); border-top:1px solid var(--glass-border); padding:var(--sp-3) 0; }
-.trash-row__detail { min-width:0; overflow-wrap:anywhere; }
+.trash-row__detail { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; }
 .trash-row .btn { flex:none; }
+.trash-row__actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:var(--sp-1); }
+.file-action-dialog { position:fixed;inset:0;width:min(360px,calc(100% - 24px));margin:auto;border:1px solid var(--glass-border-ice);background:var(--glass-elevated);color:var(--text-main); }
+.file-action-dialog.is-positioned { inset:var(--actions-top) auto auto var(--actions-left);margin:0; }
+.file-action-dialog::backdrop { background:rgba(15,23,42,.30); }
+.file-action-dialog .dropdown-item { min-height:42px; }
+.file-action-dialog h3 { margin-bottom:var(--sp-2);overflow-wrap:anywhere; }
+.file-action-dialog.is-sheet { inset:auto 0 calc(env(safe-area-inset-bottom,0px) + 12px);width:min(480px,calc(100% - 24px));max-height:min(70vh,520px);max-height:min(70svh,520px); }
+.file-action-group + .file-action-group { border-top:1px solid var(--hairline); margin-top:var(--sp-1); padding-top:var(--sp-1); }
+@media (pointer:coarse){
+  .trash-row { flex-wrap:wrap; }
+}
 /* =========================================================
    统一设置面板样式（存储 / 分享 / 设置共用，Apple HIG 分组列表）
    ========================================================= */
@@ -2037,53 +1969,7 @@ html[data-perf="low"] .dock{transition:none}
   </div>
 </noscript>
 
-<script>
-/* dock 防下沉 · 早期视口监测 + dvh 探针（mount 前哨）。
-   两件事：
-   1) 盯 documentElement.clientHeight，把「工具栏收进布局」级收缩
-      （16~150px）记入 window.__dockEarly.seen，mounted() 接手后并入
-      corrected —— Vue bundle 加载期间的视口变化不再是无信号盲区。
-   2) 造一个 100dvh 探针。有些国产内核（Quark 系实测）加载期把底部工具栏
-      「悬浮」在页面之上：布局视口始终全屏、全程没有 resize —— dock 钉在
-      被工具栏盖住的屏幕底边，直到工具栏收起才「恢复正常」，事件门控对
-      这种模式天然失聪。而 dvh（动态视口）会随浏览器动态 UI 伸缩：
-      clientHeight - dvh 正是「被遮深度」。mounted 侧据此计算 --dock-lift
-      抬高 dock，工具栏收起后 lift 自动归零、dock 平滑落回。
-   3s 后停表：正常情况 mounted 远早于此；即使 Vue 加载极慢，后续修正由
-   mounted 侧的自愈保护期与永久 lift 监听兜住。50ms 轮询、只比较整数，
-   开销可忽略。 */
-(function () {
-  try {
-    var supportsDvh = window.CSS && CSS.supports && CSS.supports('height', '100dvh');
-    var probe = null;
-    if (supportsDvh) {
-      probe = document.createElement('div');
-      probe.id = 'dvhProbe';
-      probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100dvh;visibility:hidden;pointer-events:none;z-index:-1';
-      (document.body || document.documentElement).appendChild(probe);
-    }
-    var st = { seen: false, h: document.documentElement.clientHeight,
-               t0: Date.now(), probe: probe,
-               dvh: function () { return probe ? probe.offsetHeight : 0; },
-               stop: function () { clearInterval(iv); } };
-    var iv = setInterval(function () {
-      try {
-        var h = document.documentElement.clientHeight;
-        if (h !== st.h) {
-          var shrink = st.h - h;
-          if (shrink >= 16 && shrink <= 150) st.seen = true;
-          st.h = h;
-        }
-        if (Date.now() - st.t0 > 3000) clearInterval(iv);
-      } catch (e) { clearInterval(iv); }
-    }, 50);
-    st.stop = function () { clearInterval(iv); };
-    window.__dockEarly = st;
-  } catch (e) {}
-})();
-</script>
-
-<div id="app" v-cloak :class="{'is-booted': booted, 'dock-hold': dockHold, 'dock-hold--snap': dockSnap}">
+<div id="app" v-cloak :class="{'is-booted': booted}">
 
   <!-- ===== 顶栏 ===== -->
   <div class="kv-header-wrap kv-header-wrap--static">
@@ -2137,86 +2023,100 @@ html[data-perf="low"] .dock{transition:none}
        文件浏览 / 分享管理 / 存储与上传 / 系统设置。
        用 v-show 而非 v-if —— 切板块不重挂载，保留搜索词、列表与滚动位置，
        也不会重播首屏动画。 -->
-  <main class="section-host" :class="{'has-batch-dock': selectedFiles.length}">
+  <aside v-if="d1Upgrade && d1Upgrade.phase !== 'ready'" class="liquid-card d1-upgrade-notice" role="status">
+    <div>
+      <strong>{{ d1UpgradeTitle }}</strong>
+      <p v-if="d1Upgrade.phase === 'kv'">当前使用纯 KV 兼容模式。请在 Cloudflare Pages 绑定 D1 数据库（DB），保留 KV（img_url），然后重新部署。下次打开后台会自动核对并补齐缺失记录。纯 KV 下，单文件永久删除及部分依赖 D1 的功能不可用。</p>
+      <p v-else-if="d1Upgrade.phase === 'checking'">已检查 {{ d1Upgrade.scanned || 0 }} 个 KV 键，补录 {{ d1Upgrade.imported || 0 }} 条记录。核对完成后自动启用 D1 强制模式。</p>
+      <p v-else-if="d1Upgrade.phase === 'review'">发现需要处理的旧记录。切换已暂停，现有记录和配置已保留。</p>
+      <p v-else-if="d1Upgrade.phase === 'binding_mismatch'">DB 指向的数据库与此前启用的数据库不一致。请恢复原绑定，避免连接到空库或错误数据库。</p>
+      <p v-else>请检查 DB 绑定、数据库用量和迁移状态。恢复后可继续核对。</p>
+      <ul v-if="d1Upgrade.phase === 'review'">
+        <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
+      </ul>
+    </div>
+    <button v-if="['review','unavailable','binding_mismatch'].includes(d1Upgrade.phase)" class="btn btn--sm"
+            type="button" :disabled="d1UpgradeBusy" @click="checkD1Upgrade(true)">重新检查</button>
+  </aside>
+
+  <main class="section-host" :class="{'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
 
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
 
   <!-- ===== 工具栏（面包屑 + 搜索 / 视图切换 / 目录操作 / 筛选，合为一体） ===== -->
   <section class="liquid-card toolbar-card">
-    <!-- 面包屑：由独立卡片合并进行。桌面端位居行首，flex:0 1 auto 可收缩，
-         空间被搜索框挤占时内部逐级截断；工具组沿右缘收尾。
-         窄屏（≤680）在媒体查询里降级为整行，工具组折至第二行。 -->
-    <div class="toolbar-crumbs">
-      <i class="fas fa-location-arrow"></i>
-      <span class="folder-crumb" @click="selectFolder('')">
-        <i class="fas fa-house crumb-home"></i> 根目录
-      </span>
-      <template v-for="(c, i) in crumbs" :key="c.path">
-        <i class="fas fa-chevron-right folder-crumb-sep"></i>
-        <span class="folder-crumb" @click="selectFolder(c.path)">{{ c.name }}</span>
-      </template>
+    <div class="file-toolbar-path">
+      <nav class="toolbar-crumbs" aria-label="当前目录路径">
+        <button v-if="folderPath" type="button" class="entry-location" aria-label="返回上一级"
+                @click="selectFolder(folderPath.split('/').slice(0,-1).join('/'))">
+          <i class="fas fa-arrow-left" aria-hidden="true"></i>
+        </button>
+        <button type="button" class="folder-crumb entry-location" @click="selectFolder('')">
+          <i class="fas fa-house crumb-home"></i> 根目录
+        </button>
+        <select v-if="crumbs.length > 1" class="crumb-ancestors" aria-label="跳转到上级目录"
+                @change="selectFolder($event.target.value);$event.target.selectedIndex=0">
+          <option value="" disabled selected>上级目录</option>
+          <option v-for="c in crumbs.slice(0,-1)" :key="c.path" :value="c.path">{{ c.name }}</option>
+        </select>
+        <template v-for="(c, index) in crumbs" :key="c.path">
+          <i class="fas fa-chevron-right folder-crumb-sep" :class="{'crumb-middle':index < crumbs.length - 1}" aria-hidden="true"></i>
+          <button type="button" class="folder-crumb entry-location" :class="{'crumb-middle':index < crumbs.length - 1}"
+                  :aria-current="c.path===folderPath ? 'location' : null" @click="selectFolder(c.path)">{{ c.name }}</button>
+        </template>
+      </nav>
+      <div class="file-shortcuts">
+        <button class="tool-btn" type="button" @click="goSection('trash')" aria-label="回收站" title="回收站">
+          <i class="fas fa-trash" aria-hidden="true"></i><span>回收站</span>
+        </button>
+        <button class="tool-btn" type="button" @click="goSection('transfers')" aria-label="传输记录" title="传输记录">
+          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i><span>传输记录</span>
+        </button>
+      </div>
     </div>
 
-    <!-- 搜索默认收成一个图标：常驻的宽输入框是这一行里唯一的「大件」，
-         收掉它工具栏才压得进一行。点击展开、失焦即收（有搜索词时保持展开，
-         否则筛选条件被藏起来、用户会看不懂列表为何变少）。 -->
     <div class="toolbar-top">
-      <button v-if="!searchOpen" class="tool-btn search-toggle" @click="openSearch"
-              title="搜索文件名" aria-label="搜索">
-        <i class="fas fa-magnifying-glass"></i>
-      </button>
-      <div v-else class="search-box">
-        <i class="fas fa-magnifying-glass"></i>
-        <input ref="searchInput" type="text" v-model="search" placeholder="搜索文件名…"
-               @input="currentPage=1" @keydown.esc="closeSearch" @blur="onSearchBlur">
-        <i class="fas fa-circle-xmark search-clear" v-if="search" @click="search='';currentPage=1"></i>
-      </div>
-      <!-- 视图切换：方向感知（网格 ⇄ 列表），选中态用胶囊滑块回弹跟进。
-           .view-toggle__thumb 是纯展示层（pointer-events:none），位置由 --vt-pos 驱动：
-           0 = 平铺视图，1 = 详细视图；位移公式详见 CSS 里该类的注释。 -->
-      <div class="view-toggle" :style="{'--vt-pos': viewMode==='grid' ? 0 : 1}">
-        <span class="view-toggle__thumb" aria-hidden="true"></span>
-        <button :class="{active: viewMode==='grid'}" @click="setView('grid','back')" title="平铺视图"><i class="fas fa-grip"></i></button>
-        <button :class="{active: viewMode==='list'}" @click="setView('list','forward')" title="详细视图"><i class="fas fa-list"></i></button>
+      <div class="search-box">
+        <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+        <input ref="searchInput" type="search" v-model="search" placeholder="搜索文件和文件夹"
+               aria-label="搜索文件和文件夹" @keydown.esc="onSearchEscape">
+        <select v-if="search.trim()" v-model="searchScope" aria-label="搜索范围">
+          <option value="folder">当前目录</option>
+          <option value="all">全部目录</option>
+        </select>
       </div>
     </div>
 
     <!-- 第二层：目录操作 + 筛选入口 + 统计 -->
     <div class="toolbar-tools">
-      <!-- 目录操作组：操作对象是「当前目录」（folderPath 为空即根目录）。
-           原先这些按钮挂在左侧目录树面板上，面板移除后迁到这里，
-           与新目录的建立/改名/删除/分享入口保持同一位置。 -->
-      <!-- 目录操作只留主操作「新建文件夹」。
-           重命名 / 分享 / 删除当前文件夹 / 刷新 / 选择 已按需求从工具栏删除：
-             · 重命名与删除在左侧目录树的文件夹行上各有一份入口
-               （handleRenameFolderNode / handleDeleteFolderNode）
-             · 多选仍可用 —— 桌面端**右键**文件卡片、触屏端**长按**卡片即可进入
-             · 刷新在列表空态另有一个按钮，平时用浏览器刷新即可 -->
       <div class="dir-actions">
-        <!-- 只有一个图标、不加实心底色：它是这一排的普通一员，
-             用蓝色实心会把它抬成「主操作」，在一排图标里反而突出得没有道理。
-             形状由 .search-toggle/.filter-trigger/.dir-actions .tool-btn 的统一规则
-             收成正圆（见样式区）。 -->
-        <button class="tool-btn" @click="createFolder" title="在当前目录下新建文件夹" aria-label="新建文件夹">
-          <i class="fas fa-folder-plus"></i>
-        </button>
-        <button class="tool-btn" type="button" @click="goSection('trash')" title="回收站" aria-label="回收站">
-          <i class="fas fa-trash" aria-hidden="true"></i>
-        </button>
-        <button class="tool-btn" type="button" @click="goSection('transfers')" title="传输记录" aria-label="传输记录">
-          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
+        <button ref="fileSelectionToggle" type="button" class="tool-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
+        <button class="tool-btn file-new-folder" type="button" @click="createFolder" aria-label="新建文件夹" title="新建文件夹">
+          <i class="fas fa-folder-plus" aria-hidden="true"></i><span>新建文件夹</span>
         </button>
       </div>
 
-      <!-- 筛选：文字去掉，收成与「搜索」同规格的图标按钮。
-           生效条数以徽标叠加在右上角（绝对定位，不参与按钮宽度）；
-           展开状态由 .active 的配色表达，故不再需要 caret 箭头。 -->
-      <button class="tool-btn filter-trigger" :class="{active: filterSheetOpen}"
-              @click.stop="filterSheetOpen = !filterSheetOpen" title="筛选" aria-label="筛选">
-        <i class="fas fa-sliders"></i>
-        <span class="badge-count" v-if="activeFilterCount" :key="activeFilterCount">{{ activeFilterCount }}</span>
-      </button>
+      <div class="file-view-options" role="group" aria-label="显示选项">
+        <div class="view-toggle" :style="{'--vt-pos': viewMode==='grid' ? 0 : 1}">
+          <span class="view-toggle__thumb" aria-hidden="true"></span>
+          <button type="button" :class="{active: viewMode==='grid'}" :aria-pressed="viewMode==='grid'"
+                  @click="setView('grid','back')" title="平铺视图" aria-label="平铺视图"><i class="fas fa-grip" aria-hidden="true"></i></button>
+          <button type="button" :class="{active: viewMode==='list'}" :aria-pressed="viewMode==='list'"
+                  @click="setView('list','forward')" title="列表视图" aria-label="列表视图"><i class="fas fa-list" aria-hidden="true"></i></button>
+        </div>
+        <label class="file-sort">
+          <span>排序</span>
+          <select aria-label="排序方式" :value="sort" @change="setSort($event.target.value)">
+            <option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+        <button class="tool-btn filter-trigger" :class="{active: filterSheetOpen}"
+                @click.stop="filterSheetOpen = !filterSheetOpen" title="筛选" aria-label="筛选" :aria-expanded="filterSheetOpen" aria-controls="file-filters">
+          <i class="fas fa-sliders"></i>
+          <span class="badge-count" v-if="activeFilterCount" :key="activeFilterCount">{{ activeFilterCount }}</span>
+        </button>
+      </div>
 
       <!-- 同步状态点：黄=同步中 / 绿=已同步 / 红=失败；无动作时隐藏。
            点击查看「延迟为何不可避免」。
@@ -2231,11 +2131,11 @@ html[data-perf="low"] .dock{transition:none}
 
     <!-- 筛选抽屉 -->
     <transition name="drop">
-    <div class="filter-sheet" v-if="filterSheetOpen">
+    <div id="file-filters" class="filter-sheet" v-if="filterSheetOpen">
       <div class="filter-field">
         <label>文件类型</label>
         <div class="dropdown-wrap">
-          <button class="filter-select" :class="{on: fileType!=='all'}" @click.stop="toggleMenu('type')">
+          <button class="filter-select" :class="{on: fileType!=='all'}" @click.stop="toggleMenu('type', $event.currentTarget)">
             <i :class="typeIcon"></i>
             <span>{{ typeLabel }}</span>
             <i class="fas fa-chevron-down caret" :style="{transform: openMenu==='type' ? 'rotate(180deg)' : 'none'}"></i>
@@ -2256,7 +2156,7 @@ html[data-perf="low"] .dock{transition:none}
       <div class="filter-field">
         <label>存储节点</label>
         <div class="dropdown-wrap">
-          <button class="filter-select" :class="{on: storage!=='all'}" @click.stop="toggleMenu('storage')">
+          <button class="filter-select" :class="{on: storage!=='all'}" @click.stop="toggleMenu('storage', $event.currentTarget)">
             <i :class="storageIcon"></i>
             <span>{{ storageLabelOf(storage) }}</span>
             <i class="fas fa-chevron-down caret" :style="{transform: openMenu==='storage' ? 'rotate(180deg)' : 'none'}"></i>
@@ -2274,27 +2174,6 @@ html[data-perf="low"] .dock{transition:none}
         </div>
       </div>
 
-      <div class="filter-field">
-        <label>排序方式</label>
-        <div class="dropdown-wrap">
-          <button class="filter-select" @click.stop="toggleMenu('sort')">
-            <i :class="sortIcon"></i>
-            <span>{{ sortLabel }}</span>
-            <i class="fas fa-chevron-down caret" :style="{transform: openMenu==='sort' ? 'rotate(180deg)' : 'none'}"></i>
-          </button>
-          <transition name="menu">
-          <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='sort'">
-            <button class="dropdown-item" v-for="o in sortOptions" :key="o.value"
-                    :class="{active: sort===o.value}" @click="setSort(o.value)">
-              <i :class="o.icon"></i>
-              <span>{{ o.label }}</span>
-              <i class="fas fa-check tick" v-if="sort===o.value"></i>
-            </button>
-          </div>
-          </transition>
-        </div>
-      </div>
-
       <!-- 收藏：开关（与 index .switch 对齐，带回弹 + 拉伸） -->
       <div class="filter-field">
         <label>范围</label>
@@ -2305,7 +2184,7 @@ html[data-perf="low"] .dock{transition:none}
           </span>
           <label class="switch">
             <input type="checkbox" :checked="filter==='favorites'"
-                   @change="setFilter(filter==='favorites'?'all':'favorites')">
+                   aria-label="仅看收藏" @change="setFilter(filter==='favorites'?'all':'favorites')">
             <span class="switch__track"></span><span class="switch__thumb"></span>
           </label>
         </div>
@@ -2318,7 +2197,7 @@ html[data-perf="low"] .dock{transition:none}
          再放一个 chip 属于重复信息，且会把工具栏挤成第二行。
          这里只回显「筛选抽屉」里设置的条件 —— 抽屉收起后它们没有别的可见处。 -->
     <transition-group name="pop" tag="div" class="active-filters" v-if="activeFilterCount">
-      <span class="af-label" key="af-label">已启用</span>
+      <span class="af-label" key="af-label">仅显示符合条件的文件</span>
       <button class="filter-pill" v-if="fileType!=='all'" key="af-type" @click="setType('all')">
         <i :class="typeIcon"></i>{{ typeLabel }}<i class="fas fa-xmark"></i>
       </button>
@@ -2328,8 +2207,8 @@ html[data-perf="low"] .dock{transition:none}
       <button class="filter-pill" v-if="filter==='favorites'" key="af-fav" @click="setFilter('all')">
         <i class="fas fa-bookmark"></i>仅收藏<i class="fas fa-xmark"></i>
       </button>
-      <button class="filter-pill clear-all" v-if="activeFilterCount > 1" key="af-clear" @click="clearAllFilters">
-        全部清除
+      <button class="filter-pill clear-all" v-if="activeFilterCount > 1" key="af-clear" @click="clearFileFilters">
+        清除筛选
       </button>
     </transition-group>
   </section>
@@ -2344,288 +2223,116 @@ html[data-perf="low"] .dock{transition:none}
     <!-- 内容区 -->
     <section class="content-area">
 
-      <!-- ===== 视图转场舞台：目录进出 ⇄ 网格/列表 的方向感知非线性切换 ===== -->
+      <div v-if="pageEntries.length && fileWorkspaceError" class="file-workspace-error" role="alert">
+        <span>{{ fileWorkspaceError }}</span><button type="button" class="btn btn--sm" @click="refresh">重试</button>
+      </div>
+      <div v-if="viewMode==='list' && pageEntries.length" class="file-list-heading" aria-hidden="true">
+        <span>名称</span><span>上传时间</span><span>大小</span><span>存储节点</span><span></span>
+      </div>
       <div class="view-stage" ref="viewStage" :class="{'is-locking': stageLocking, 'is-settling': stageSettling}">
-
-      <!-- 网格视图 -->
-      <!-- 视图分支 key = 视图模式 + navSeq（导航序号，见 data 注释）：
-           · 切目录（selectFolder 进入/退出、deleteFolderAt 删当前目录回父级）时
-             navSeq++ → key 变 → 分支重挂载，走方向感知转场：进入子目录用
-             view-forward（新目录从右侧推入、旧目录向左退出），返回用 view-back，
-             缓动均为 cubic-bezier 非线性曲线（--ease-fluid/--ease-apple/--ease-press），
-             入场逐格错峰由 .view-*-enter-active > * 的 paneItemIn 负责。
-           · 空态（empty-state）在分支内部，与卡片同 key 空间：空目录 ⇄ 非空目录
-             切换也走同一套转场，离场视图 position:absolute 脱流（见 CSS 注释），
-             不会把入场内容挤下 —— 早年「空态独立分支 + 缺 absolute」的堆叠跳动
-             已从结构上消除。
-           · 翻页 / 搜索 / 筛选 / 排序 / 重命名当前目录：navSeq 不变 → key 不变
-             → 分支不重挂载，零转场、零高度 FLIP。
-           · grid ⇄ list 视图切换换分支，由 setView() 设方向触发同一套转场。
-           首屏错峰入场仍由 #app:not(.is-booted) 门控的 riseIn 负责
-           （is-booted 在挂载即触发、稳定关闭，不会重播）。 -->
-      <transition :name="viewTransition">
-      <div v-if="viewMode==='grid'" class="vault-grid" :key="'grid:' + navSeq">
-        <template v-if="pageEntries.length">
-        <div v-for="item in pageEntries" :key="item.name"
-             class="vault-card"
-             :class="{selected:item.selected, 'is-folder':item.__isFolder, 'picking':longPressActive, dragging: drag.ids.indexOf(item.id||item.name)>-1, 'menu-open': openMenu==='card:'+item.name, 'is-deleting': deletingNames.indexOf(item.name)>-1, 'is-restoring': restoringNames.indexOf(item.name)>-1}"
-             :draggable="true"
-             @dragstart="dragStart(item,$event)"
-             @dragend="dragEnd"
-             @pointerdown="onCardPressStart(item, $event)"
-             @pointermove="onCardPressMove($event)"
-             @pointerup="onCardPressEnd()"
-             @pointercancel="onCardPressEnd()"
-             @pointerleave="onCardPressEnd()"
-             @contextmenu.prevent="selectItemOnContext(item)"
-             @dragover.prevent="item.__isFolder && (drag.target=item.path)"
-             @dragleave="item.__isFolder && (drag.target=null)"
-             @drop.prevent="item.__isFolder && dropFolder(item.path,$event)">
-
-          <!-- ===== 文件夹分支 =====
-               文件夹没有下载 / 预览 / 大小 / 存储后端这些文件属性，
-               因此不复用文件卡片的元信息区，只保留「名称 + 计数 + 进入」，
-               并给出重命名 / 删除入口。整张卡片可点即进入该目录。 -->
-          <template v-if="item.__isFolder">
-            <span v-if="item.selected" class="card-picked" aria-hidden="true"><i class="fas fa-check"></i></span>
-            <div class="card-thumb card-thumb--folder" @click="onCardTap(item, () => selectFolder(item.path))"
-                 :class="{ 'drop-target': drag.target===item.path }">
-              <i class="fas fa-folder"></i>
-              <span class="card-badge">文件夹</span>
-            </div>
-            <div class="card-body" @click="onCardTap(item, () => selectFolder(item.path))">
-              <div class="card-name" :title="item.folderName">{{ item.folderName }}</div>
-              <div class="card-meta">
-                <span><i class="fas fa-folder-open"></i> {{ item.fileCount }} 个文件</span>
-              </div>
-            </div>
-            <!-- 文件夹操作收敛为单个「…」：整张卡片点一下即进入该目录，
-                 「打开」按钮冗余；重命名 / 删除早已在菜单里有，无需再摆一份。 -->
-            <div class="card-actions">
-              <div class="act-wrap">
-                <button class="act" :class="{on:openMenu==='card:'+item.name}" @click.stop="toggleMenu('card:'+item.name)" title="更多操作">
-                  <i class="fas fa-ellipsis"></i>
-                </button>
-                <!-- L2：原本包一层 <transition name="menu"> —— 它在 v-for 内，
-                     N 个条目就是 N 个 Transition 实例。改由 .act-menu--anim
-                     在挂载时播同一个 menuIn。 -->
-                <div :class="['dropdown-panel','right','act-menu','act-menu--anim',{'up':menuUp}]" v-if="openMenu==='card:'+item.name">
-                  <button class="dropdown-item" @click.stop="openFolderShare(item.path, item.folderName)"><i class="fas fa-share-nodes"></i><span>分享文件夹</span></button>
-                  <button class="dropdown-item" @click.stop="openMoveFolder(item.path, item.folderName)"><i class="fas fa-folder-tree"></i><span>移动到目录</span></button>
-                  <button class="dropdown-item" @click.stop="handleRenameFolderNode({path:item.path,name:item.folderName})"><i class="fas fa-pen"></i><span>重命名</span></button>
-                  <div class="dropdown-divider"></div>
-                  <button class="dropdown-item danger-item" @click.stop="handleDeleteFolderNode({path:item.path,name:item.folderName})"><i class="fas fa-trash"></i><span>删除文件夹</span></button>
+        <transition :name="viewTransition" @before-leave="disableOutgoingFileEntries">
+          <div data-entry-collection :class="viewMode==='grid' ? 'vault-grid' : 'vault-list'"
+               :key="viewMode + ':' + navSeq" :role="pageEntries.length ? 'list' : null"
+               :aria-label="pageEntries.length ? '文件和文件夹' : null">
+            <div v-for="(item, index) in pageEntries" :key="entryKey(item)"
+                 :class="[
+                   viewMode==='grid' ? 'vault-card' : 'vault-row',
+                   {
+                     selected:item.selected, 'is-folder':item.__isFolder, picking:longPressActive,
+                     dragging:item.__isFolder ? drag.folderPath===item.path : drag.ids.includes(item.id || item.name),
+                     'drop-target':item.__isFolder && drag.target===item.path,
+                     'is-deleting':deletingNames.includes(item.name), 'is-restoring':restoringNames.includes(item.name)
+                   }
+                 ]"
+                 role="listitem" :tabindex="fileTabIndex(item)" data-file-entry
+                 @focusin="focusedEntryKey = entryKey(item)"
+                 :aria-label="entryName(item) + (item.__isFolder ? '，文件夹' : '') + (item.selected ? '，已选中' : '')"
+                 :data-ql-key="item.__isFolder ? null : item.name"
+                 :draggable="desktopDrag"
+                 @click="onEntryClick(item, $event)"
+                 @dblclick="onEntryDoubleClick(item, $event)"
+                 @keydown.self="onEntryKey(item, index, $event)"
+                 @contextmenu.prevent.stop="openEntryContext(item, $event)"
+                 @pointerdown="onCardPressStart(item, $event)"
+                 @pointermove="onCardPressMove($event)"
+                 @pointerup="onCardPressEnd()"
+                 @pointercancel="onCardPressEnd()"
+                 @pointerleave="onCardPressEnd()"
+                 @dragstart="dragStart(item, $event)"
+                 @dragend="dragEnd"
+                 @dragover="onEntryDragOver(item, $event)"
+                 @dragleave="onEntryDragLeave(item, $event)"
+                 @drop="item.__isFolder && dropFolder(item.path, $event)">
+              <div class="file-entry-primary">
+                <div :class="viewMode==='grid'
+                       ? ['card-thumb', {'card-thumb--folder':item.__isFolder}]
+                       : ['row-thumb', {'row-thumb--folder':item.__isFolder}]">
+                  <img v-if="!item.__isFolder && type(item.name)==='image'" :src="thumbOf(item)"
+                       loading="lazy" decoding="async" draggable="false" alt="" @error="onThumbError($event, item)">
+                  <i v-else :class="item.__isFolder ? 'fas fa-folder' : icon(item.name)" aria-hidden="true"></i>
+                  <span v-if="item.selected" class="card-picked" aria-hidden="true"><i class="fas fa-check"></i></span>
+                </div>
+                <div :class="viewMode==='grid' ? 'card-body' : 'row-info'">
+                  <div :class="viewMode==='grid' ? 'card-name' : 'row-name'" :title="entryName(item)">{{ entryName(item) }}</div>
+                  <div class="file-entry-subtitle">
+                    <button v-if="searchAcrossFolders" type="button" class="entry-location" :tabindex="fileTabIndex(item)"
+                            :title="'前往所在文件夹：' + (entryParent(item) || '根目录')"
+                            @click.stop="revealEntryFolder(item)">{{ entryParent(item) || '根目录' }}</button>
+                    <span v-else-if="item.__isFolder">{{ item.fileCount }} 个文件</span>
+                    <span v-else-if="viewMode==='list'" class="file-compact-details">
+                      {{ formatSize(item.metadata.fileSize || 0) }} · {{ storageLabelOf(item.metadata.storageType || storageType(item.name)) }}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          </template>
-
-          <!-- ===== 文件分支 =====
-               勾选框已移除：多选改为「长按卡片」进入（见 onCardPressStart）。
-               左上角选中态仍用 .card-picked 角标表示，不再常显控件占位。
-               下载按钮从卡片右上角收进「…」菜单。 -->
-          <template v-else>
-          <!-- L2：选中角标原本包在 <transition name="pop"> 里，它在 v-for 内 ——
-               N 个条目就是 N 个 Transition 实例。改由 .card-picked 自身的
-               animation: pop 承担进场（见 .card-picked 定义处的注释）。 -->
-          <span v-if="item.selected" class="card-picked" aria-hidden="true"><i class="fas fa-check"></i></span>
-
-          <div class="card-thumb" :data-ql-key="item.name" tabindex="0" role="button"
-              :aria-label="'预览 ' + (item.metadata.fileName || item.name)"
-              @click="onCardTap(item, () => openPreview(item, $event.currentTarget))"
-              @keydown.enter.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))"
-              @keydown.space.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))">
-            <img v-if="type(item.name)==='image'" :src="thumbOf(item)" loading="lazy" decoding="async" draggable="false"
-                 :alt="item.metadata.fileName || item.name" @error="onThumbError($event, item)">
-            <i v-else :class="icon(item.name)"></i>
-            <span class="card-badge">{{ typeLabelOf(item.name) }}</span>
-          </div>
-
-          <div class="card-body" @click="onCardTap(item)">
-            <div class="card-name" :title="item.metadata.fileName||item.name">{{ item.metadata.fileName||item.name }}</div>
-            <div class="card-meta">
-              <span><i class="fas fa-weight-hanging"></i> {{ formatSize(item.metadata.fileSize||0) }}</span>
-              <span class="push"><i class="fas fa-database"></i> {{ storageLabel(item.name) }}</span>
-            </div>
-          </div>
-
-          <!-- 卡片操作收敛为单个「…」：预览 / 下载 / 删除全部并入菜单，
-               避免卡片右上角堆叠多个图标按钮（窄屏尤其拥挤）。 -->
-          <div class="card-actions">
-            <div class="act-wrap">
-              <button class="act" :class="{on:openMenu==='card:'+item.name}" @click.stop="toggleMenu('card:'+item.name)" title="更多操作">
-                <i class="fas fa-ellipsis"></i>
-              </button>
-              <!-- L2：同上，去掉 v-for 内每行一个的 <transition name="menu"> -->
-              <div :class="['dropdown-panel','right','act-menu','act-menu--anim',{'up':menuUp}]" v-if="openMenu==='card:'+item.name">
-                <button class="dropdown-item" @click.stop="menuRun('preview',item)"><i class="fas fa-eye"></i><span>预览</span></button>
-                <button class="dropdown-item" @click.stop="menuRun('download',item)"><i class="fas fa-download"></i><span>下载</span></button>
-                <div class="dropdown-divider"></div>
-                <button class="dropdown-item" @click.stop="menuRun('copy',item)"><i class="fas fa-link"></i><span>复制直链</span></button>
-                <button class="dropdown-item" @click.stop="menuRun('rename',item)"><i class="fas fa-pen"></i><span>重命名</span></button>
-                <button class="dropdown-item" @click.stop="menuRun('like',item)">
-                  <i :class="item.metadata.liked?'fas fa-bookmark':'far fa-bookmark'"></i>
-                  <span>{{ item.metadata.liked?'取消收藏':'收藏' }}</span>
+              <template v-if="viewMode==='list'">
+                <span class="file-list-detail">{{ item.metadata?.TimeStamp ? formatDateTime(item.metadata.TimeStamp) : '—' }}</span>
+                <span class="file-list-detail">{{ item.__isFolder ? '—' : formatSize(item.metadata.fileSize || 0) }}</span>
+                <span class="file-list-detail">{{ item.__isFolder ? '—' : storageLabelOf(item.metadata.storageType || storageType(item.name)) }}</span>
+              </template>
+              <div :class="viewMode==='grid' ? 'card-actions' : 'row-actions'">
+                <button class="act" type="button" :tabindex="fileTabIndex(item)" :aria-label="entryName(item) + '的更多操作'" aria-haspopup="dialog"
+                        @click.stop="showFileActions(item, $event.currentTarget, $event)">
+                  <i class="fas fa-ellipsis" aria-hidden="true"></i>
                 </button>
-                <button v-if="isShowMedia(item)" class="dropdown-item" :disabled="showBusy" @click.stop="menuRun('show',item)">
-                  <i class="fas fa-images" aria-hidden="true"></i><span>添加到 Show</span>
-                </button>
-                <button class="dropdown-item" @click.stop="menuRun('move',item)"><i class="fas fa-folder-tree"></i><span>移动到目录</span></button>
-                <div class="dropdown-divider"></div>
-                <button class="dropdown-item danger-item" @click.stop="menuRun('delete',item)"><i class="fas fa-trash"></i><span>删除</span></button>
               </div>
             </div>
+            <div v-if="!pageEntries.length" class="liquid-card empty-state">
+              <template v-if="loadingMore || folderLoading">
+                <div class="spinner-ring" aria-hidden="true"></div>
+                <span role="status">正在加载文件和文件夹…</span>
+              </template>
+              <template v-else-if="fileWorkspaceError">
+                <span role="alert">{{ fileWorkspaceError }}</span>
+                <button class="btn btn--primary" type="button" @click="refresh">重试</button>
+              </template>
+              <template v-else-if="search.trim() || activeFilterCount">
+                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+                <span>没有符合条件的项目</span>
+                <button class="btn" type="button" @click="clearAllFilters">清除搜索和筛选</button>
+              </template>
+              <template v-else>
+                <i class="fas fa-folder-open" aria-hidden="true"></i>
+                <span>此文件夹为空</span>
+                <button class="btn" type="button" @click="createFolder">新建文件夹</button>
+              </template>
+            </div>
           </div>
-          </template>
-        </div>
-        </template>
-        <!-- 空态 / 加载中 / 失败重试：并入分支内部，与卡片同 key 空间 ——
-             切目录（含空目录 ⇄ 非空目录）不换分支、零转场；见上方注释。 -->
-        <div v-else class="liquid-card empty-state">
-          <template v-if="loadError">
-            <i class="fas fa-triangle-exclamation"></i>
-            <span>加载失败：{{ loadError }}</span>
-            <button class="btn btn--primary" @click="refresh">
-              <i class="fas fa-rotate"></i> 重试
-            </button>
-          </template>
-          <template v-else>
-            <div class="spinner-ring" v-if="folderLoading || loadingMore"></div>
-            <i class="fas fa-folder-open" v-else></i>
-            <span>{{ (folderLoading || loadingMore) ? '正在加载文件...' : '当前目录下没有符合条件的文件' }}</span>
-          </template>
-        </div>
+        </transition>
       </div>
 
-      <!-- 列表视图（key 规则同网格分支：模式 + navSeq） -->
-      <div v-else class="vault-list" :key="'list:' + navSeq">
-        <template v-if="pageEntries.length">
-        <div v-for="item in pageEntries" :key="item.name"
-             class="vault-row"
-             :class="{selected:item.selected, 'is-folder':item.__isFolder, 'picking':longPressActive, 'menu-open': openMenu==='row:'+item.name, 'is-deleting': deletingNames.indexOf(item.name)>-1, 'is-restoring': restoringNames.indexOf(item.name)>-1}"
-             :draggable="true"
-             @dragstart="dragStart(item,$event)"
-             @dragend="dragEnd"
-             @pointerdown="onCardPressStart(item, $event)"
-             @pointermove="onCardPressMove($event)"
-             @pointerup="onCardPressEnd()"
-             @pointercancel="onCardPressEnd()"
-             @pointerleave="onCardPressEnd()"
-             @contextmenu.prevent="selectItemOnContext(item)"
-             @dragover.prevent="item.__isFolder && (drag.target=item.path)"
-             @dragleave="item.__isFolder && (drag.target=null)"
-             @drop.prevent="item.__isFolder && dropFolder(item.path,$event)">
-          <!-- 文件夹分支：无下载 / 大小 / 存储，整行可点进入 -->
-          <template v-if="item.__isFolder">
-            <div class="row-thumb row-thumb--folder" @click="onCardTap(item, () => selectFolder(item.path))">
-              <i class="fas fa-folder"></i>
-            </div>
-            <div class="row-info" @click="onCardTap(item, () => selectFolder(item.path))">
-              <div class="row-name" :title="item.folderName">{{ item.folderName }}</div>
-              <div class="row-meta">
-                <span class="tag">文件夹</span>
-                <span>{{ item.fileCount }} 个文件</span>
-              </div>
-            </div>
-            <!-- 文件夹操作收敛为单个「…」，与卡片视图保持一致 -->
-            <div class="row-actions">
-              <div class="act-wrap">
-                <button class="act" :class="{on:openMenu==='row:'+item.name}" @click.stop="toggleMenu('row:'+item.name)" title="更多操作">
-                  <i class="fas fa-ellipsis"></i>
-                </button>
-                <!-- L2：同上，去掉 v-for 内每行一个的 <transition name="menu"> -->
-                <div :class="['dropdown-panel','right','act-menu','act-menu--anim',{'up':menuUp}]" v-if="openMenu==='row:'+item.name">
-                  <button class="dropdown-item" @click.stop="openFolderShare(item.path, item.folderName)"><i class="fas fa-share-nodes"></i><span>分享文件夹</span></button>
-                  <button class="dropdown-item" @click.stop="openMoveFolder(item.path, item.folderName)"><i class="fas fa-folder-tree"></i><span>移动到目录</span></button>
-                  <button class="dropdown-item" @click.stop="handleRenameFolderNode({path:item.path,name:item.folderName})"><i class="fas fa-pen"></i><span>重命名</span></button>
-                  <div class="dropdown-divider"></div>
-                  <button class="dropdown-item danger-item" @click.stop="handleDeleteFolderNode({path:item.path,name:item.folderName})"><i class="fas fa-trash"></i><span>删除文件夹</span></button>
-                </div>
-              </div>
-            </div>
-          </template>
-
-          <!-- 文件分支：与卡片视图同规则 —— 勾选框移除（长按多选）、
-               下载并入「…」菜单。选中态靠 .vault-row.selected 描边表示。 -->
-          <template v-else>
-            <div class="row-thumb" :data-ql-key="item.name" tabindex="0" role="button"
-              :aria-label="'预览 ' + (item.metadata.fileName || item.name)"
-              @click="onCardTap(item, () => openPreview(item, $event.currentTarget))"
-              @keydown.enter.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))"
-              @keydown.space.self.prevent="onCardTap(item, () => openPreview(item, $event.currentTarget))">
-              <img v-if="type(item.name)==='image'" :src="thumbOf(item)" loading="lazy" decoding="async" draggable="false"
-                   :alt="item.metadata.fileName || item.name" @error="onThumbError($event, item)">
-              <i v-else :class="icon(item.name)"></i>
-            </div>
-            <div class="row-info" @click="onCardTap(item)">
-              <div class="row-name" :title="item.metadata.fileName||item.name">{{ item.metadata.fileName||item.name }}</div>
-              <div class="row-meta">
-                <span class="tag">{{ typeLabelOf(item.name) }}</span>
-                <span>{{ formatSize(item.metadata.fileSize||0) }}</span>
-                <span>{{ storageLabel(item.name) }}</span>
-                <span v-if="item.metadata.folderPath">/{{ item.metadata.folderPath }}</span>
-              </div>
-            </div>
-            <div class="row-actions">
-              <div class="act-wrap">
-                <button class="act" :class="{on:openMenu==='row:'+item.name}" @click.stop="toggleMenu('row:'+item.name)" title="更多操作">
-                  <i class="fas fa-ellipsis"></i>
-                </button>
-                <!-- L2：同上，去掉 v-for 内每行一个的 <transition name="menu"> -->
-                <div :class="['dropdown-panel','right','act-menu','act-menu--anim',{'up':menuUp}]" v-if="openMenu==='row:'+item.name">
-                  <button class="dropdown-item" @click.stop="menuRun('preview',item)"><i class="fas fa-eye"></i><span>预览</span></button>
-                  <button class="dropdown-item" @click.stop="menuRun('download',item)"><i class="fas fa-download"></i><span>下载</span></button>
-                  <div class="dropdown-divider"></div>
-                  <button class="dropdown-item" @click.stop="menuRun('copy',item)"><i class="fas fa-link"></i><span>复制直链</span></button>
-                  <button class="dropdown-item" @click.stop="menuRun('rename',item)"><i class="fas fa-pen"></i><span>重命名</span></button>
-                  <button class="dropdown-item" @click.stop="menuRun('like',item)">
-                    <i :class="item.metadata.liked?'fas fa-bookmark':'far fa-bookmark'"></i>
-                    <span>{{ item.metadata.liked?'取消收藏':'收藏' }}</span>
-                  </button>
-                  <button v-if="isShowMedia(item)" class="dropdown-item" :disabled="showBusy" @click.stop="menuRun('show',item)">
-                    <i class="fas fa-images" aria-hidden="true"></i><span>添加到 Show</span>
-                  </button>
-                  <button class="dropdown-item" @click.stop="menuRun('move',item)"><i class="fas fa-folder-tree"></i><span>移动到目录</span></button>
-                  <div class="dropdown-divider"></div>
-                  <button class="dropdown-item danger-item" @click.stop="menuRun('delete',item)"><i class="fas fa-trash"></i><span>删除</span></button>
-                </div>
-              </div>
-            </div>
-          </template>
-        </div>
-        </template>
-        <!-- 空态 / 加载中 / 失败重试：同网格分支，并入分支内部保证切目录零转场 -->
-        <div v-else class="liquid-card empty-state">
-          <template v-if="loadError">
-            <i class="fas fa-triangle-exclamation"></i>
-            <span>加载失败：{{ loadError }}</span>
-            <button class="btn btn--primary" @click="refresh">
-              <i class="fas fa-rotate"></i> 重试
-            </button>
-          </template>
-          <template v-else>
-            <div class="spinner-ring" v-if="folderLoading || loadingMore"></div>
-            <i class="fas fa-folder-open" v-else></i>
-            <span>{{ (folderLoading || loadingMore) ? '正在加载文件...' : '当前目录下没有符合条件的文件' }}</span>
-          </template>
-        </div>
-      </div>
-      </transition>
-      </div><!-- /.view-stage -->
-
-      <!-- 分页（nextCursor 在 loadList 中恒为 null，「加载更多」永远不会出现，
-           原 v-if 里的 `|| nextCursor` 是死条件，已移除） -->
-      <div class="pager" v-if="entriesTotal > pageSize">
-        <div class="pager-pages">
-          <button class="page-btn" :disabled="currentPage<=1" @click="currentPage--">
+      <div class="pager" v-if="entriesTotal">
+        <span class="file-result-count" aria-live="polite">共 {{ entriesTotal }} 项</span>
+        <nav class="pager-pages" v-if="entriesTotal > pageSize" aria-label="文件分页">
+          <button class="page-btn" aria-label="上一页" :disabled="currentPage<=1" @click="currentPage--">
             <i class="fas fa-chevron-left"></i>
           </button>
           <button class="page-btn" v-for="p in pageNumbers" :key="p"
-                  :class="{active:p===currentPage}" @click="currentPage=p">{{ p }}</button>
-          <button class="page-btn" :disabled="currentPage>=totalPages" @click="currentPage++">
+                  :class="{active:p===currentPage}" :aria-current="p===currentPage ? 'page' : null" @click="currentPage=p">{{ p }}</button>
+          <button class="page-btn" aria-label="下一页" :disabled="currentPage>=totalPages" @click="currentPage++">
             <i class="fas fa-chevron-right"></i>
           </button>
-        </div>
+        </nav>
       </div>
 
     </section>
@@ -2635,24 +2342,40 @@ html[data-perf="low"] .dock{transition:none}
   <!-- /① 文件浏览（工具栏 + 工具箱 + 文件列表） -->
 
   <section class="section" data-section="trash" v-show="activeSection==='trash'">
-    <section class="liquid-card card-panel trash-panel" aria-labelledby="trash-title">
+    <section class="liquid-card card-panel trash-panel" aria-labelledby="trash-title" :aria-busy="trashBusy || trashLoading">
       <div class="trash-panel__head">
         <h2 id="trash-title">回收站</h2>
         <button type="button" class="btn btn--sm" @click="goSection('files')">返回文件</button>
       </div>
-      <p class="trash-panel__hint">恢复文件会放回原目录，原分享链接按原有效期和权限恢复访问。</p>
+      <p class="trash-panel__hint">可恢复文件和整个文件夹。目录优先还原到原路径，同名目录会另存。</p>
+      <p v-if="trashBusy" class="trash-panel__hint" role="status">正在处理所选项目…</p>
       <p v-if="trashError" role="alert">{{ trashError }}
         <button type="button" class="btn btn--sm" :disabled="trashLoading" @click="loadTrash()">重试</button>
       </p>
       <p v-else-if="!trashItems.length" class="trash-panel__hint" role="status">{{ trashLoading ? '正在加载…' : '回收站是空的。' }}</p>
+      <div v-if="selectedTrashItems.length" class="trash-row__actions">
+        <button type="button" class="btn btn--sm" :disabled="trashBusy || selectedTrashItems.some(item => item.purging || item.processing)"
+                @click="applyTrash('restore', selectedTrashItems)">恢复所选项</button>
+        <button type="button" class="btn btn--sm btn--danger" :disabled="trashBusy || selectedTrashItems.some(item => item.processing)"
+                @click="confirmPurge(...selectedTrashItems)">彻底删除 {{ selectedTrashItems.length }} 项</button>
+      </div>
       <ul v-if="trashItems.length" class="trash-list">
-        <li v-for="item in trashItems" :key="item.id" class="trash-row">
+        <li v-for="item in trashItems" :key="trashKey(item)" class="trash-row">
+          <input type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
+                 :aria-label="'选择 ' + item.name">
           <div class="trash-row__detail">
             <strong>{{ item.name }}</strong>
-            <p class="trash-panel__hint">{{ item.folderPath || '根目录' }} · {{ formatSize(item.size) }} · {{ item.storage }}</p>
+            <p class="trash-panel__hint">{{ item.folderPath || '根目录' }} · {{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) + ' · ' + item.storage }}</p>
             <p class="trash-panel__hint">移入时间 {{ new Date(item.trashedAt).toLocaleString() }}</p>
           </div>
-          <button type="button" class="btn btn--sm btn--primary" :disabled="trashBusy" @click="applyTrash('restore', [item])">恢复</button>
+          <div class="trash-row__actions">
+            <button v-if="item.processing" type="button" class="btn btn--sm btn--primary" :disabled="trashBusy"
+                    @click="applyTrash('resume', [item])">继续{{ {trash:'回收', restore:'恢复', purge:'彻底删除'}[item.operation] || '处理' }}</button>
+            <template v-else>
+              <button type="button" class="btn btn--sm btn--primary" :disabled="trashBusy || item.purging" @click="applyTrash('restore', [item])">恢复</button>
+              <button type="button" class="btn btn--sm btn--danger" :disabled="trashBusy" @click="confirmPurge(item)">{{ item.purging ? '继续彻底删除' : '彻底删除' }}</button>
+            </template>
+          </div>
         </li>
       </ul>
       <div v-if="trashNext !== null">
@@ -4388,18 +4111,29 @@ html[data-perf="low"] .dock{transition:none}
        :duration 直接给出 { enter: 340, leave: 200 }，与两个关键帧严格对齐，
        Vue 改用定时器收尾，不再嗅探、不再依赖事件是否真的派发 -->
   <transition name="bar" :duration="{ enter: 340, leave: 200 }">
-  <div class="batch-dock" v-if="longPressActive || selectedCount">
-    <span class="batch-dock__info"><i class="fas fa-check-circle"></i> 已选 <strong>{{ selectedCount }}</strong> 项</span>
+  <div class="batch-dock" v-if="activeSection==='files' && (longPressActive || selectedCount)" role="group" aria-label="批量操作">
+    <div class="batch-dock__info" role="status">
+      <span>已选 <strong>{{ selectedCount }}</strong> 项</span>
+      <small v-if="offPageSelectionCount">{{ offPageSelectionCount }} 项在其他页</small>
+    </div>
     <div class="batch-dock__actions">
-      <button class="dock-act" @click="toggleSelectAllPage" :title="allPageSelected ? '取消全选当前页' : '全选当前页项目'"><i class="fas fa-check-double"></i><span>{{ allPageSelected ? '全不选' : '全选' }}</span></button>
-      <button v-if="selectedCount === 1" class="dock-act" @click="renameSelectedSingle" title="重命名所选项"><i class="fas fa-pen"></i><span>重命名</span></button>
-      <button v-if="selectedFiles.length" class="dock-act" @click="batchCopy" title="复制所选文件的直链"><i class="fas fa-link"></i><span>复制链接</span></button>
-      <button v-if="selectedFiles.some(isShowMedia)" class="dock-act" @click="publishShow()" :disabled="showBusy" title="将所选图片和视频发布到 Show"><i class="fas fa-images" aria-hidden="true"></i><span>添加到 Show</span></button>
-      <button v-if="selectedFiles.length || (selectedFolders.length === 1 && !selectedFiles.length)" class="dock-act" @click="shareSelected" title="生成分享链接"><i class="fas fa-share-nodes"></i><span>分享</span></button>
-      <button v-if="selectedCount" class="dock-act" @click="openMoveSelected" title="将所选文件或文件夹移动到其它目录"><i class="fas fa-folder-tree"></i><span>移动到</span></button>
-      <button v-if="selectedFiles.length" class="dock-act" @click="batchDownload" title="批量下载"><i class="fas fa-download"></i><span>下载</span></button>
-      <button v-if="selectedCount" class="dock-act danger" @click="batchDeleteSelected" title="删除所选项"><i class="fas fa-trash"></i><span>删除</span></button>
-      <button class="dock-act" @click="clearSelection" title="退出多选"><i class="fas fa-xmark"></i><span>取消</span></button>
+      <button class="dock-act" type="button" :disabled="!pageEntries.length" @click="toggleSelectAllPage()"
+              :aria-label="allPageSelected ? '取消选中本页' : '全选本页'">
+        <i class="fas fa-check-double" aria-hidden="true"></i><span>{{ allPageSelected ? '取消本页' : '全选本页' }}</span>
+      </button>
+      <button v-if="canShareSelection" class="dock-act" type="button" @click="shareSelected()">
+        <i class="fas fa-share-nodes" aria-hidden="true"></i><span>分享</span>
+      </button>
+      <button v-if="selectedCount" class="dock-act" type="button" @click="openMoveSelected">
+        <i class="fas fa-folder-tree" aria-hidden="true"></i><span>移动到</span>
+      </button>
+      <button v-if="selectedCount" class="dock-act" type="button" aria-haspopup="dialog"
+              @click="showFileActions(null, $event.currentTarget, $event)">
+        <i class="fas fa-ellipsis" aria-hidden="true"></i><span>更多</span>
+      </button>
+      <button class="dock-act" type="button" @click="finishFileSelection" aria-label="退出选择">
+        <i class="fas fa-xmark" aria-hidden="true"></i><span>完成</span>
+      </button>
     </div>
   </div>
   </transition>
@@ -4428,6 +4162,20 @@ html[data-perf="low"] .dock{transition:none}
           <a href="/admin/files">管理后台</a>
         </nav>
       </footer>
+
+  <dialog ref="fileActionDialog" class="dialog-panel file-action-dialog" aria-labelledby="file-action-title"
+          @click.self="$refs.fileActionDialog.close()" @close="restoreFileActionFocus">
+    <h3 id="file-action-title">{{ fileActionItem ? entryName(fileActionItem) : `已选 ${selectedCount} 项` }}</h3>
+    <div v-for="group in fileActionGroups" :key="group[0].id" class="file-action-group">
+      <button v-for="action in group" :key="action.id" type="button"
+              :class="['dropdown-item', {'danger-item': action.danger}]" @click="runFileAction(action)">
+        <i :class="['fas', action.icon]" aria-hidden="true"></i><span>{{ action.label }}</span>
+      </button>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn--sm" @click="$refs.fileActionDialog.close()">关闭</button>
+    </div>
+  </dialog>
 
   <dialog ref="showPublishDialog" class="dialog-panel show-manager" aria-labelledby="show-publish-title"
           @cancel="showBusy && $event.preventDefault()" @close="showPublishFiles = []">
@@ -4521,9 +4269,10 @@ html[data-perf="low"] .dock{transition:none}
   </transition>
   <!-- ===== 移动文件对话框 ===== -->
   <transition name="dialog">
-  <div class="overlay" v-if="moveVisible" @click.self="moveVisible=false">
-    <div class="dialog-panel">
-      <h2 class="dialog-title">
+  <div class="overlay" v-if="moveVisible" @click.self="closeMovePicker">
+    <div class="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="move-picker-title"
+         :aria-busy="moveBusy" @keydown.tab="keepMovePickerFocus">
+      <h2 id="move-picker-title" ref="movePickerHeading" class="dialog-title" tabindex="-1">
         <i class="fas fa-folder-tree"></i>
         <span>{{ moveFolderSources.length && !moveFiles.length ? '移动文件夹' : (moveFolderSources.length ? '移动已选项目' : '移动文件') }}</span>
       </h2>
@@ -4536,34 +4285,34 @@ html[data-perf="low"] .dock{transition:none}
 
       <div class="search-box mb-sm">
         <i class="fas fa-magnifying-glass"></i>
-        <input type="text" v-model="moveSearch" placeholder="搜索目录...">
-        <i class="fas fa-circle-xmark search-clear" v-if="moveSearch" @click="moveSearch=''"></i>
+        <input ref="moveSearchInput" type="search" v-model="moveSearch" placeholder="搜索目标文件夹" aria-label="搜索目标文件夹">
       </div>
 
       <div class="move-list">
         <transition-group name="list">
-          <div v-for="f in moveOptions" :key="f.path"
-               class="move-item"
-               :class="{active: moveTarget===f.path}"
-               @click="moveTarget=f.path">
+          <button v-for="f in moveOptions" :key="f.path" type="button" class="move-item"
+                  :class="{active: moveTarget===f.path}" :aria-pressed="moveTarget===f.path"
+                  :disabled="moveBusy" @click="moveTarget=f.path">
             <i :class="f.path ? 'fas fa-folder' : 'fas fa-house'"></i>
             <span class="mi-label">{{ f.label }}</span>
             <span class="cnt">{{ f.count }}</span>
-          </div>
+          </button>
         </transition-group>
+        <p v-if="!moveOptions.length" class="empty-state" role="status">没有匹配的目标文件夹</p>
       </div>
 
       <div class="row-inline mb-md">
-        <input class="dialog-input mb0 grow" v-model="newFolder" placeholder="新目录路径，如 相册/2026">
-        <button class="btn shrink0" @click="createAndMove">
+        <input class="dialog-input mb0 grow" v-model="newFolder" aria-label="新文件夹路径" :disabled="moveBusy" placeholder="新目录路径，如 相册/2026">
+        <button class="btn shrink0" type="button" :disabled="moveBusy || !newFolder.trim()" @click="createAndMove">
           <i class="fas fa-folder-plus"></i> 新建并移动
         </button>
       </div>
 
+      <p v-if="moveError" class="dialog-error" role="alert">{{ moveError }}</p>
       <div class="dialog-actions">
-        <button class="btn" @click="moveVisible=false">取消</button>
-        <button class="btn btn--primary" @click="confirmMove">
-          <i class="fas fa-check"></i> 确认移动
+        <button class="btn" type="button" :disabled="moveBusy" @click="closeMovePicker">取消</button>
+        <button class="btn btn--primary" type="button" :disabled="moveBusy" @click="confirmMove">
+          {{ moveBusy ? '正在移动…' : '确认移动' }}
         </button>
       </div>
     </div>
@@ -4751,35 +4500,37 @@ html[data-perf="low"] .dock{transition:none}
   </transition>
 
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
-  <nav class="dock glass glass-refract"
-       ref="dockEl"
-       :class="{ 'is-dragging': dockDragActive }"
-       :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
-       @pointerdown="onDockPointerDown"
-       @pointermove="onDockPointerMove"
-       @pointerup="onDockPointerUp"
-       @pointercancel="onDockPointerCancel">
-    <span class="dock__indicator" aria-hidden="true"></span>
+  <transition appear name="dock-appear" type="transition">
+    <nav class="dock glass glass-refract"
+         ref="dockEl"
+         :class="{ 'is-dragging': dockDragActive }"
+         :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
+         @pointerdown="onDockPointerDown"
+         @pointermove="onDockPointerMove"
+         @pointerup="onDockPointerUp"
+         @pointercancel="onDockPointerCancel">
+      <span class="dock__indicator" aria-hidden="true"></span>
 
-    <button class="dock__btn" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash' || activeSection==='transfers'}"
-            @click="onDockClick(0, () => goSection('files'))">
-      <i class="fas fa-folder-open"></i><span>文件</span>
-    </button>
-    <button class="dock__btn" data-dock-slot="1" :class="{active: activeSection==='shares'}"
-            @click="onDockClick(1, () => goSection('shares'))">
-      <i class="fas fa-share-nodes"></i><span>分享</span>
-    </button>
-    <button class="dock__btn" data-dock-slot="2" :class="{active: activeSection==='storage'}"
-            @click="onDockClick(2, () => goSection('storage'))">
-      <i class="fas fa-cloud-arrow-up"></i><span>存储</span>
-    </button>
-    <button class="dock__btn" data-dock-slot="3" :class="{active: activeSection==='system'}"
-            @click="onDockClick(3, () => goSection('system'))">
-      <!-- fa-gear 不在 FontAwesome 子集内（见 scripts/subset-fontawesome.py
-           的裁剪白名单），改用子集内已有的 fa-sliders。 -->
-      <i class="fas fa-sliders"></i><span>设置</span>
-    </button>
-  </nav>
+      <button class="dock__btn" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash' || activeSection==='transfers'}"
+              @click="onDockClick(0, () => goSection('files'))">
+        <i class="fas fa-folder-open"></i><span>文件</span>
+      </button>
+      <button class="dock__btn" data-dock-slot="1" :class="{active: activeSection==='shares'}"
+              @click="onDockClick(1, () => goSection('shares'))">
+        <i class="fas fa-share-nodes"></i><span>分享</span>
+      </button>
+      <button class="dock__btn" data-dock-slot="2" :class="{active: activeSection==='storage'}"
+              @click="onDockClick(2, () => goSection('storage'))">
+        <i class="fas fa-cloud-arrow-up"></i><span>存储</span>
+      </button>
+      <button class="dock__btn" data-dock-slot="3" :class="{active: activeSection==='system'}"
+              @click="onDockClick(3, () => goSection('system'))">
+        <!-- fa-gear 不在 FontAwesome 子集内（见 scripts/subset-fontawesome.py
+             的裁剪白名单），改用子集内已有的 fa-sliders。 -->
+        <i class="fas fa-sliders"></i><span>设置</span>
+      </button>
+    </nav>
+  </transition>
 
   <!-- ===== Toast（顶部堆叠，可带撤销动作） =====
        容器不做 v-if：条件销毁会在最后一条离场时把整个堆叠（连同 leave 动画）
@@ -5036,14 +4787,6 @@ const __kvApp = Vue.createApp({
     currentTheme: 'light',
     baseURL: location.origin,
 
-    /* dock 首屏防下沉门控：dockHold=true 时 dock 整条隐藏；dockSnap=true
-       表示瞬隐（自愈场景，不播 0.5s 淡出）。mounted() 里的状态机负责
-       摘/挂，两个 class 都走「响应式 + 直接 DOM」双通道 —— 响应式失效的
-       坑见 is-booted 兜底注释；is-booted 落地触发 patchClass 整体重写时，
-       绑定通道保证门控 class 不被冲掉。 */
-    dockHold: true,
-    dockSnap: false,
-
     /* 视图切换锁高：true 时 .view-stage 带 min-height（值由 --stage-lock-h
        提供）。见 lockStageHeight 的说明。 */
     stageLocking: false,
@@ -5070,6 +4813,7 @@ const __kvApp = Vue.createApp({
     passkeys: [],
     tokenStepUpRequired: false,
     trashItems: [],
+    trashChecked: [],
     trashNext: null,
     trashLoading: false,
     trashError: '',
@@ -5104,11 +4848,11 @@ const __kvApp = Vue.createApp({
        动画由类标记驱动：删除先播 is-deleting 收缩淡出、动画结束后才真正
        从数据移除；撤销时清标记改播 is-restoring 淡入。 */
     deletingNames: [], restoringNames: [],
-    loadError: '',
+    loadError: '', folderLoadError: '',
+    d1Upgrade: null, d1UpgradeBusy: false,
 
-    search: '', currentPage: 1, pageSize: 24,
+    search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
     /* 搜索框是否展开：默认收起为一个图标（工具栏要压成一行） */
-    searchOpen: false,
     sort: 'dateDesc', filter: 'all', fileType: 'all', storage: 'all', viewMode: 'grid',
 
     folderPath: '', folderLoading: false,
@@ -5117,9 +4861,13 @@ const __kvApp = Vue.createApp({
 
     logoSrc: '/assets/img/logo-64.png',
 
+    fileActionItem: null,
+    focusedEntryKey: null,
+    selectionAnchor: null,
+    desktopDrag: false,
     drag: { ids: [], folderPath: '', target: null },
 
-    moveVisible: false, moveFiles: [], moveFolderSources: [], moveTarget: '', moveSearch: '', newFolder: '',
+    moveVisible: false, moveBusy: false, moveError: '', moveFiles: [], moveFolderSources: [], moveTarget: '', moveSearch: '', newFolder: '',
 
     /* 合集分享：把选中文件聚合成一个分享链接 */
     bundleVisible: false,
@@ -5205,6 +4953,9 @@ const __kvApp = Vue.createApp({
     ],
 
     sortOptions: [
+      { value:'nameDesc', label:'按名称降序', icon:'fas fa-arrow-down-a-z' },
+      { value:'sizeAsc',  label:'按大小升序', icon:'fas fa-arrow-down-wide-short' },
+      { value:'dateAsc',  label:'按时间升序', icon:'fas fa-clock-rotate-left' },
       { value:'dateDesc', label:'按时间倒序', icon:'fas fa-clock-rotate-left' },
       { value:'nameAsc',  label:'按名称升序', icon:'fas fa-arrow-down-a-z' },
       { value:'sizeDesc', label:'按大小倒序', icon:'fas fa-arrow-down-wide-short' }
@@ -5652,26 +5403,28 @@ const __kvApp = Vue.createApp({
       const curFolder = this.normalizeFolderPath(this.folderPath);
       return this.files.filter(f => {
         const fileFolder = this.normalizeFolderPath((f.metadata && f.metadata.folderPath) || '');
-        if (fileFolder !== curFolder) return false;
+        if (!this.searchAcrossFolders && fileFolder !== curFolder) return false;
 
         const n = String(f.metadata.fileName || f.name || '').toLowerCase();
         if (s && !n.includes(s) && !String(f.name).toLowerCase().includes(s)) return false;
         if (this.filter === 'favorites' && !f.metadata.liked) return false;
         const t = this.type(f.name);
         if (this.fileType === 'document' ? t !== 'file' : (this.fileType !== 'all' && t !== this.fileType)) return false;
-        if (this.storage !== 'all' && this.storageType(f.name) !== this.storage) return false;
+        if (this.storage !== 'all' && (f.metadata.storageType || this.storageType(f.name)) !== this.storage) return false;
         return true;
       });
     },
+    searchAcrossFolders() { return Boolean(this.search.trim()) && this.searchScope === 'all'; },
     sorted() {
-      const a = this.filtered.slice();
-      if (this.sort === 'nameAsc') a.sort((x, y) => String(x.name).localeCompare(String(y.name), 'zh-CN'));
-      else if (this.sort === 'sizeDesc') a.sort((x, y) => (y.metadata.fileSize || 0) - (x.metadata.fileSize || 0));
-      else a.sort((x, y) => (y.metadata.TimeStamp || 0) - (x.metadata.TimeStamp || 0));
-      return a;
-    },
-    pageData() {
-      return this.sorted.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
+      const entries = this.filtered.slice();
+      const order = this.sort;
+      return entries.sort((a, b) => {
+        const field = order.startsWith('size') ? 'fileSize' : 'TimeStamp';
+        const difference = order.startsWith('name') ? 0 : (Number(a.metadata[field]) || 0) - (Number(b.metadata[field]) || 0);
+        const byName = this.compareEntryNames(a.metadata.fileName, b.metadata.fileName);
+        return (order.endsWith('Desc') ? -difference : difference) ||
+          (order === 'nameDesc' ? -byName : byName) || this.compareEntryNames(a.name, b.name);
+      });
     },
     /* ===== 当前目录下的条目：子文件夹 + 文件，混排 =====
        标准云盘（百度网盘 / 阿里云盘）的浏览方式：文件夹不单独占一栏导航，
@@ -5685,19 +5438,18 @@ const __kvApp = Vue.createApp({
          · name 用 `dir:<path>` 前缀  →  保证与真实文件名不冲突（:key 唯一）
          · id 同样是 `dir:<path>`，拖拽时不会被误当成文件 id */
     currentFolders() {
+      if (this.activeFilterCount) return [];
       const cur = this.normalizeFolderPath(this.folderPath);
       const prefix = cur ? cur + '/' : '';
+      const term = this.search.trim().toLowerCase();
       const out = [];
       (this.folders || []).forEach(f => {
         const p = this.normalizeFolderPath(f.path || f.folderPath || '');
         if (!p) return;
-        /* 只取「当前目录的直接子目录」：剥掉当前前缀后不含 '/' */
-        if (cur) {
-          if (!p.startsWith(prefix)) return;
-          if (p.slice(prefix.length).includes('/')) return;
-        } else if (p.includes('/')) {
-          return;
+        if (!this.searchAcrossFolders) {
+          if (!p.startsWith(prefix) || p === cur || p.slice(prefix.length).includes('/')) return;
         }
+        if (term && !(f.name || p.split('/').pop()).toLowerCase().includes(term)) return;
         out.push({
           __isFolder: true,
           id: 'dir:' + p,
@@ -5708,7 +5460,9 @@ const __kvApp = Vue.createApp({
           selected: this.selectedFolders.indexOf(p) > -1,
         });
       });
-      return out.sort((a, b) => a.folderName.localeCompare(b.folderName, 'zh-CN'));
+      const direction = this.sort === 'nameDesc' ? -1 : 1;
+      return out.sort((a, b) => direction * this.compareEntryNames(a.folderName, b.folderName) ||
+        this.compareEntryNames(a.path, b.path));
     },
     /* 文件夹在前 + 文件在后，作为内容区的统一数据源 */
     currentEntries() {
@@ -5716,6 +5470,20 @@ const __kvApp = Vue.createApp({
     },
     pageEntries() {
       return this.currentEntries.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
+    },
+    d1UpgradeTitle() {
+      return {
+        kv: '纯 KV 兼容模式', checking: '正在核对 D1 数据',
+        review: 'D1 切换等待处理', binding_mismatch: 'D1 绑定不匹配', unavailable: 'D1 暂不可用',
+      }[this.d1Upgrade?.phase] || '';
+    },
+    fileWorkspaceError() {
+      return [this.loadError, this.folderLoadError].filter(Boolean).join('。');
+    },
+    fileTabStopKey() {
+      const entries = this.pageEntries;
+      if (entries.some(item => this.entryKey(item) === this.focusedEntryKey)) return this.focusedEntryKey;
+      return entries.length ? this.entryKey(entries[0]) : null;
     },
     entriesTotal() { return this.currentEntries.length; },
     totalPages() { return Math.max(1, Math.ceil(this.entriesTotal / this.pageSize)); },
@@ -5728,7 +5496,6 @@ const __kvApp = Vue.createApp({
       return out;
     },
     selectedFiles() { return this.files.filter(f => f.selected); },
-    isAllSelected() { return this.pageData.length > 0 && this.pageData.every(f => f.selected); },
 
     activeFilterCount() {
       let n = 0;
@@ -5810,6 +5577,77 @@ const __kvApp = Vue.createApp({
     },
     selectedCount() {
       return this.selectedFiles.length + this.selectedFolders.length;
+    },
+    selectedTrashItems() {
+      return this.trashItems.filter(item => this.trashChecked.includes(this.trashKey(item)));
+    },
+    offPageSelectionCount() {
+      return this.selectedCount - this.pageEntries.filter(item => item.selected).length;
+    },
+    canShareSelection() {
+      return this.selectedFolders.length === 0 ? this.selectedFiles.length > 0
+        : this.selectedFolders.length === 1 && this.selectedFiles.length === 0;
+    },
+    fileActionGroups() {
+      const item = this.fileActionItem;
+      const action = (id, label, icon, run, danger = false) => ({ id, label, icon, run, danger });
+      if (item?.__isFolder) return [
+        [action('open', '打开', 'fa-folder-open', () => this.openEntry(item))],
+        [action('share', '分享文件夹', 'fa-share-nodes', () => this.openFolderShare(item.path, item.folderName))],
+        [
+          action('rename', '重命名', 'fa-pen', () => this.renameFolderAt(item.path)),
+          action('move', '移动到…', 'fa-folder-tree', () => this.openMoveFolder(item.path)),
+        ],
+        [action('trash', '移入回收站', 'fa-trash', () => this.deleteFolderAt(item.path), true)],
+      ];
+      if (item) {
+        const sharing = [
+          action('share', '分享', 'fa-share-nodes', () => this.openBundleShare([item])),
+          action('copy', '复制直链', 'fa-link', () => this.copy(item)),
+        ];
+        if (this.isShowMedia(item) && !this.showBusy) sharing.push(
+          action('show', '添加到 Show', 'fa-images', () => this.publishShow([item]))
+        );
+        return [
+          [
+            action('preview', '预览', 'fa-eye', trigger => this.openEntry(item, trigger)),
+            action('download', '下载', 'fa-download', () => this.triggerDownload(this.baseURL + '/file/' + item.name, this.entryName(item))),
+          ],
+          sharing,
+          [
+            action('rename', '重命名', 'fa-pen', () => this.editName(item)),
+            action('like', item.metadata.liked ? '取消收藏' : '收藏', 'fa-bookmark', () => this.toggleLike(item)),
+            action('move', '移动到…', 'fa-folder-tree', () => this.openMove(item)),
+          ],
+          [action('trash', '移入回收站', 'fa-trash', () => this.deleteFile(item), true)],
+        ];
+      }
+      if (!this.selectedCount) return [];
+      const files = this.selectedFiles.length;
+      const share = [];
+      if (files) {
+        share.push(
+          action('share-files', `分享 ${files} 个文件`, 'fa-share-nodes', () => this.openBundleShare()),
+          action('copy', `复制 ${files} 个文件的直链`, 'fa-link', () => this.batchCopy())
+        );
+      }
+      if (this.selectedFolders.length === 1) {
+        const path = this.selectedFolders[0];
+        share.push(action('share-folder', '分享所选文件夹', 'fa-share-nodes', () => this.openFolderShare(path, path.split('/').pop())));
+      }
+      const showFiles = this.selectedFiles.filter(file => this.isShowMedia(file)).length;
+      if (showFiles && !this.showBusy) share.push(
+        action('show', `添加 ${showFiles} 项到 Show`, 'fa-images', () => this.publishShow())
+      );
+
+      const organize = [action('move', '移动到…', 'fa-folder-tree', () => this.openMoveSelected())];
+      if (this.selectedCount === 1) organize.unshift(action('rename', '重命名', 'fa-pen', () => this.renameSelectedSingle()));
+      return [
+        files ? [action('download', `下载 ${files} 个文件`, 'fa-download', () => this.batchDownload())] : [],
+        share,
+        organize,
+        [action('trash', '移入回收站', 'fa-trash', () => this.batchDeleteSelected(), true)],
+      ].filter(group => group.length);
     },
     allPageSelected() {
       const entries = this.pageEntries || [];
@@ -5901,19 +5739,16 @@ const __kvApp = Vue.createApp({
         discord:'fab fa-discord', huggingface:'fas fa-robot', webdav:'fas fa-hard-drive', github:'fab fa-github'
       }[this.storage] || 'fas fa-database';
     },
-    sortIcon() {
-      return this.sort === 'nameAsc' ? 'fas fa-arrow-down-a-z'
-           : this.sort === 'sizeDesc' ? 'fas fa-arrow-down-wide-short'
-           : 'fas fa-clock-rotate-left';
-    },
-    sortLabel() {
-      return { dateDesc:'时间倒序', nameAsc:'名称升序', sizeDesc:'大小倒序' }[this.sort] || '排序';
-    }
   },
 
   created() {
     /* 实例级（非响应式）状态 */
     this._toastSeq = 0;
+    const dragPointer = matchMedia('(any-hover: hover) and (any-pointer: fine)');
+    this._updateDragPointer = () => { this.desktopDrag = dragPointer.matches; };
+    this._updateDragPointer();
+    dragPointer.addEventListener?.('change', this._updateDragPointer);
+    this._detachDragPointer = () => dragPointer.removeEventListener?.('change', this._updateDragPointer);
     this._trashListSeq = 0;
 
     /* 同步状态点：状态机在共享层，这里只创建 + 订阅。
@@ -5929,8 +5764,6 @@ const __kvApp = Vue.createApp({
         fetcher: () => fetch('/api/manage/folders?fresh=1&_t=' + Date.now(), { credentials: 'include' })
           .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
         onApply: (folders) => {
-          /* 证据数据是云端真实状态，直接应用；storage 过滤模式下语义不同，退回普通刷新 */
-          if (this.storage !== 'all') { this.loadFolders({ fresh: 1 }); return; }
           if (!this.folderDataIsStale(Array.isArray(folders) ? folders : [])) {
             this.folders = Array.isArray(folders) ? folders : [];
           }
@@ -5970,10 +5803,6 @@ const __kvApp = Vue.createApp({
       if ('mp3 wav ogg flac aac m4a opus'.split(' ').includes(e)) return 'audio';
       return 'file';
     },
-    /* 徽标改为中文，避免全中文界面里冒出 IMG / AUD */
-    typeLabelOf(n) {
-      return { image:'图片', video:'视频', audio:'音频', file:'文件' }[this.type(n)] || '文件';
-    },
     icon(n) {
       const t = this.type(n);
       return t === 'image' ? 'fas fa-file-image'
@@ -6009,12 +5838,6 @@ const __kvApp = Vue.createApp({
       if (n.startsWith('github:')) return 'github';
       return 'telegram';
     },
-    storageLabel(n) {
-      return {
-        telegram:'Telegram', r2:'R2', s3:'S3', discord:'Discord',
-        huggingface:'HuggingFace', webdav:'WebDAV', github:'GitHub'
-      }[this.storageType(n)];
-    },
     storageLabelOf(v) {
       return {
         all:'全部存储', telegram:'Telegram', r2:'Cloudflare R2', s3:'Amazon S3',
@@ -6037,81 +5860,24 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 交互 ================= */
-    toggleMenu(name) {
-      if (this.openMenu === name) {
-        this.openMenu = null;
-        this.menuUp = false;
-        return;
-      }
-      this.openMenu = name;
+    toggleMenu(name, trigger) {
+      this.openMenu = this.openMenu === name ? null : name;
       this.menuUp = false;
-      // ⚠️ 四个必须同时处理的坑（前三个各踩了一轮实测）：
-      //   1. **不能用 this.$el.querySelector**：本页是 Vue 3 全局构建 + 多根节点，
-      //      this.$el 不是单个 DOM 元素，.querySelector 直接抛 TypeError ——
-      //      measure() 从第一帧就炸，翻转逻辑一行都没跑到，
-      //      这就是「菜单永远往下翻、钻到 dock 底下」的根因。
-      //   2. 菜单**曾经**包在 <transition name="menu"> 里，插入 DOM 要等 1~2 帧 ——
-      //      $nextTick 时 .dropdown-panel 还不存在（实测面板 121ms 才出现），
-      //      所以要用 rAF 轮询等它真正出现，最多等 20 帧（约 330ms）。
-      //      （L2 已把行/卡菜单的 <transition> 去掉，现在首帧就能查到；轮询本身
-      //       保留 —— 它对两种情况都成立，筛选抽屉那三个菜单仍在 transition 内。）
-      //   3. **不能写死预留量**：底部障碍是「导航 dock」与「批量操作栏」两层
-      //      fixed 悬浮物，批量栏只在多选时出现 —— 写死 150px 时批量栏在场就
-      //      不够了（实测批量栏顶 687px，需要让出 157px+）。
-      //      必须**量出**每个可见障碍的顶边取最小，才是真实的下边界。
-      //   4. **两边都放不下时不能「放弃、保持向下」**：那等于原样越界
-      //      （实测底缘 865 > 批量栏顶 687）。此时选更宽敞的一边，
-      //      并把高度**钳到可用空间**，超出部分滚动 —— 保证绝不突破背景层。
-      const GAP = 8;
-      // 量某个 fixed 悬浮物当前的顶边；不可见/不存在则视为无限制
-      const obstacleTop = (sel) => {
-        const el = document.querySelector(sel);
-        if (!el) return Infinity;
-        const r = el.getBoundingClientRect();
-        if (r.height <= 0 || r.bottom <= 0 || r.top >= window.innerHeight) return Infinity;
-        return r.top;
-      };
-      const measure = (tries = 0) => {
-        // 关旧开新时旧面板可能还在 leave 过渡里没摘掉 —— 优先取「本次该开的
-        // 那一个」（带 .menu-open 的锚点内部），避免量到正在淡出的旧面板。
-        const panel = document.querySelector(
-          '.vault-card.menu-open .dropdown-panel, .vault-row.menu-open .dropdown-panel'
-        ) || document.querySelector('.dropdown-panel');
-        if (!panel || !panel.parentElement) {
-          if (tries < 20) requestAnimationFrame(() => measure(tries + 1));
-          return;
-        }
-        // 若已不是同一个菜单（用户快速连点切换），放弃，别覆盖新状态
+      if (!this.openMenu) return;
+      this.$nextTick(() => {
         if (this.openMenu !== name) return;
-
-        const rect = panel.parentElement.getBoundingClientRect();
-        // 清掉上一轮可能留下的钳制，量出「自然高度」（CSS 已限 430px）
-        panel.style.maxHeight = '';
-        const ph = panel.offsetHeight || 240;
-
-        const bottomLimit = Math.min(
-          window.innerHeight - GAP, obstacleTop('.dock'), obstacleTop('.batch-dock')
-        );
-        const spaceBelow = bottomLimit - rect.bottom - GAP;
-        const spaceAbove = rect.top - GAP - GAP;   // 上边界只留 8px 呼吸
-
-        if (ph <= spaceBelow) {
-          this.menuUp = false;                      // 下面放得下 → 照常向下
-        } else if (ph <= spaceAbove) {
-          this.menuUp = true;                       // 下面不够、上面够 → 上翻
-        } else {
-          // 两边都不够：挑宽敞的一边，钳到可用高度（内部滚动）
-          const up = spaceAbove > spaceBelow;
-          this.menuUp = up;
-          const room = Math.max(120, up ? spaceAbove : spaceBelow);
-          panel.style.maxHeight = Math.round(room) + 'px';
-        }
-      };
-      this.$nextTick(() => measure());
-    },
-    closeMenus() { this.openMenu = null; },
-    toggleSelect(item) {
-      item.selected = !item.selected;
+        const panel = trigger.nextElementSibling;
+        if (!panel?.matches('.dropdown-panel')) return;
+        const rect = trigger.getBoundingClientRect();
+        const height = document.documentElement.clientHeight;
+        const obstacles = [...document.querySelectorAll('.dock, .batch-dock')]
+          .map(element => element.getBoundingClientRect())
+          .filter(bounds => bounds.height && bounds.top > 0 && bounds.top < height);
+        const below = Math.min(height, ...obstacles.map(bounds => bounds.top)) - rect.bottom - 8;
+        const above = rect.top - 8;
+        this.menuUp = panel.offsetHeight > below && above > below;
+        panel.style.maxHeight = Math.max(56, this.menuUp ? above : below) + 'px';
+      });
     },
 
     /* ================= 长按选择（替代常显的圆形勾选框） =================
@@ -6127,38 +5893,180 @@ const __kvApp = Vue.createApp({
       else if (!selected && idx > -1) this.selectedFolders.splice(idx, 1);
     },
 
-    toggleFolderSelect(path) {
-      const p = this.normalizeFolderPath(path || '');
-      if (!p) return;
-      this.setFolderSelected(p, this.selectedFolders.indexOf(p) === -1);
+    entryKey(item) {
+      return item.__isFolder ? 'folder:' + item.path : 'file:' + item.name;
     },
+    entryName(item) {
+      return item.__isFolder ? item.folderName : (item.metadata.fileName || item.name);
+    },
+    entryParent(item) {
+      return item.__isFolder ? item.path.split('/').slice(0, -1).join('/') : (item.metadata.folderPath || '');
+    },
+    setEntrySelected(item, selected) {
+      if (item.__isFolder) this.setFolderSelected(item.path, selected);
+      else item.selected = selected;
+    },
+    openEntry(item, trigger) {
+      if (item.__isFolder) this.selectFolder(item.path);
+      else this.openPreview(item, trigger);
+    },
+    fileTabIndex(item) {
+      return this.entryKey(item) === this.fileTabStopKey ? 0 : -1;
+    },
+    disableOutgoingFileEntries(element) {
+      element.inert = true;
+      element.setAttribute('aria-hidden', 'true');
+    },
+    focusFileEntry(index) {
+      const list = this.$refs.viewStage?.querySelector('[data-entry-collection]:not([inert])');
+      const entry = list?.children[index];
+      if (entry?.hasAttribute('data-file-entry')) entry.focus();
+      else this.$refs.searchInput?.focus();
+    },
+    async revealEntryFolder(item) {
+      const key = this.entryKey(item);
+      this.search = '';
+      this.selectFolder(this.entryParent(item));
+      await this.$nextTick();
+      const index = this.currentEntries.findIndex(entry => this.entryKey(entry) === key);
+      if (index < 0) return;
+      const entry = this.currentEntries[index];
+      this.setEntrySelected(entry, true);
+      this.selectionAnchor = key;
+      this.currentPage = Math.floor(index / this.pageSize) + 1;
+      await this.$nextTick();
+      this.focusFileEntry(index % this.pageSize);
+    },
+    selectEntry(item, event) {
+      const additive = event.metaKey || event.ctrlKey || event.key === ' ' || this.longPressActive;
+      const key = this.entryKey(item);
+      const anchor = this.selectionAnchor;
+      const wasSelected = Boolean(item.selected);
+      if (!additive) this.clearSelection();
+      if (event.shiftKey && anchor) {
+        const entries = this.currentEntries;
+        const keys = entries.map(this.entryKey);
+        const start = keys.indexOf(anchor);
+        const end = keys.indexOf(key);
+        if (start >= 0 && end >= 0) {
+          for (const entry of entries.slice(Math.min(start, end), Math.max(start, end) + 1)) {
+            this.setEntrySelected(entry, true);
+          }
+          this.selectionAnchor = anchor;
+          return;
+        }
+      }
+      this.setEntrySelected(item, additive ? !wasSelected : true);
+      this.selectionAnchor = key;
+    },
+    onEntryClick(item, event) {
+      const key = this.entryKey(item);
+      if (this._pressFiredId === key) {
+        this._pressFiredId = null;
+        return;
+      }
+      const pointer = event.pointerType || this._entryPointerType;
+      if (this.longPressActive || (pointer === 'mouse' && event.detail)) this.selectEntry(item, event);
+      else this.openEntry(item, event.currentTarget);
+    },
+    onEntryDoubleClick(item, event) {
+      if (!this.longPressActive && this._entryPointerType === 'mouse' &&
+          !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.target.closest('button, a, input')) {
+        this.openEntry(item, event.currentTarget);
+      }
+    },
+    onEntryKey(item, index, event) {
+      const source = event.currentTarget;
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'ContextMenu' ||
+          (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault();
+        if (event.key === 'Enter') {
+          this.openEntry(item, source);
+          if (item.__isFolder) this.$nextTick(() => this.focusFileEntry(0));
+        } else if (event.key === ' ') this.selectEntry(item, event);
+        else this.openEntryContext(item, event);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        this.toggleSelectAllPage(true);
+        return;
+      }
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const grid = this.viewMode === 'grid';
+      const columns = grid ? getComputedStyle(source.parentElement).gridTemplateColumns.split(/\s+/).length : 1;
+      const offsets = { ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -1, ArrowRight: 1 };
+      if (!grid && ['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? this.pageEntries.length - 1 : index + offsets[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      const target = source.parentElement.children[next];
+      if (!target?.hasAttribute('data-file-entry')) return;
+      target.focus();
+      if (event.shiftKey) {
+        this.selectionAnchor ||= this.entryKey(item);
+        this.selectEntry(this.pageEntries[next], event);
+      }
+    },
+    showFileActions(item, trigger, event) {
+      const dialog = this.$refs.fileActionDialog;
+      if (!dialog || dialog.open) return;
+      this.openMenu = null;
+      this.fileActionItem = item?.selected && this.selectedCount > 1 ? null : item;
+      this._fileActionTrigger = trigger;
+      const touch = event?.pointerType
+        ? ['touch', 'pen'].includes(event.pointerType)
+        : matchMedia('(pointer: coarse)').matches;
+      this.$nextTick(() => {
+        if (dialog.open || !dialog.isConnected) return;
+        dialog.classList.remove('is-positioned');
+        dialog.classList.toggle('is-sheet', touch);
+        dialog.showModal();
+        if (touch || !trigger) return;
 
-    selectItemOnContext(item) {
-      if (!item) return;
-      if (item.__isFolder) this.setFolderSelected(item.path, true);
-      else item.selected = true;
-      this.longPressActive = true;
+        const rect = trigger.getBoundingClientRect();
+        const atPointer = event?.type === 'contextmenu' && (event.clientX || event.clientY);
+        const x = atPointer ? event.clientX : rect.left;
+        const y = atPointer ? event.clientY : rect.bottom;
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        dialog.style.setProperty('--actions-left', Math.max(12, Math.min(x, width - dialog.offsetWidth - 12)) + 'px');
+        dialog.style.setProperty('--actions-top', Math.max(12, Math.min(y, height - dialog.offsetHeight - 12)) + 'px');
+        dialog.classList.add('is-positioned');
+      });
+    },
+    openEntryContext(item, event) {
+      if (event.type === 'contextmenu' && ['touch', 'pen'].includes(event.pointerType || this._entryPointerType)) return;
+      this.showFileActions(item, event.currentTarget, event);
+    },
+    runFileAction(action) {
+      const trigger = this._fileActionTrigger;
+      this.$refs.fileActionDialog.close();
+      this.restoreFileActionFocus();
+      action.run(trigger?.closest('[data-file-entry]') || trigger);
+    },
+    restoreFileActionFocus() {
+      if (this.$refs.fileActionDialog?.open) return;
+      this._fileActionTrigger?.focus({ preventScroll:true });
+      this._fileActionTrigger = null;
+      this.fileActionItem = null;
     },
 
     onCardPressStart(item, event) {
-      if (!item) return;
-      // 点击右上角菜单按钮或内部交互控件时不触发长按
-      if (event && event.target && event.target.closest('button, a, input, .act-wrap')) return;
-      // 只响应主键 / 触摸 / 笔，右键交给 @contextmenu
-      if (event && event.button != null && event.button !== 0) return;
+      this._entryPointerType = event.pointerType;
+      this._pressFiredId = null;
       this.cancelCardPress();
-      const point = { x: event?.clientX ?? 0, y: event?.clientY ?? 0 };
-      this._pressStart = point;
+      if (event.pointerType === 'mouse' || !event.isPrimary || event.button !== 0 ||
+          event.target.closest('button, a, input')) return;
+      this._pressStart = { x: event.clientX, y: event.clientY };
       this._pressTimer = setTimeout(() => {
         this._pressTimer = null;
-        this._pressFiredAt = Date.now();   // 供 onCardTap 吞掉紧随其后的 click
-        this._pressFiredId = item?.name ?? null;  // 只吞「这一项」的补发 click
+        this._pressFiredId = this.entryKey(item);
+        this.selectionAnchor = this._pressFiredId;
         this.openMenu = null;
-        // 长按 = 选中该项（文件或文件夹）并进入多选模式
-        if (item.__isFolder) this.setFolderSelected(item.path, true);
-        else item.selected = true;
+        this.setEntrySelected(item, true);
         this.longPressActive = true;
-        if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} }
+        try { navigator.vibrate?.(12); } catch (error) {}
       }, LONG_PRESS_MS);
     },
 
@@ -6170,15 +6078,9 @@ const __kvApp = Vue.createApp({
       if (dx > 14 || dy > 14) this.cancelCardPress();
     },
 
-    toggleSelectAllPage() {
-      const entries = this.pageEntries || [];
-      if (!entries.length) return;
-      const next = !this.allPageSelected;
-      entries.forEach(entry => {
-        if (entry.__isFolder) this.setFolderSelected(entry.path, next);
-        else entry.selected = next;
-      });
-      this.longPressActive = true;
+    toggleSelectAllPage(selected = !this.allPageSelected) {
+      if (!this.pageEntries.length) return;
+      this.pageEntries.forEach(entry => this.setEntrySelected(entry, selected));
     },
 
     renameSelectedSingle() {
@@ -6190,11 +6092,11 @@ const __kvApp = Vue.createApp({
     },
 
     shareSelected() {
-      if (this.selectedFolders.length === 1 && !this.selectedFiles.length) {
-        const p = this.selectedFolders[0];
-        this.openFolderShare(p, p.split('/').pop() || p);
-      } else if (this.selectedFiles.length) {
-        this.openBundleShare();
+      if (!this.canShareSelection) return;
+      if (this.selectedFiles.length) this.openBundleShare();
+      else {
+        const path = this.selectedFolders[0];
+        this.openFolderShare(path, path.split('/').pop());
       }
     },
 
@@ -6209,84 +6111,34 @@ const __kvApp = Vue.createApp({
     },
 
     async batchDeleteSelected() {
-      const folders = this.selectedFolders.slice();
-      const files = this.selectedFiles.slice();
-      if (!folders.length && !files.length) return;
-      if (!folders.length) {
-        return this.batchDelete();
-      }
-      const parts = [];
-      if (folders.length) parts.push(`${folders.length} 个文件夹`);
-      if (files.length) parts.push(`${files.length} 个文件`);
+      const selected = this.selectedFolders.slice().sort((a, b) => a.length - b.length);
+      const folders = selected.filter(path => !selected.some(parent => path.startsWith(parent + '/')));
+      const files = this.selectedFiles.filter(item => {
+        const path = this.normalizeFolderPath(item.metadata.folderPath || '');
+        return !folders.some(folder => path === folder || path.startsWith(folder + '/'));
+      });
+      const items = [
+        ...folders.map(id => ({ id, kind: 'folder' })),
+        ...files.map(item => ({ id: item.name, kind: 'file', name: item.metadata.fileName || item.name })),
+      ];
+      if (!items.length || this.trashBusy) return;
       const ok = await this.askConfirm(
-        `确定删除已选的 ${parts.join(' 和 ')}？<br><span style="color:var(--text-muted);font-size:.8rem">文件夹内的文件将移回根目录（直链不失效），所选文件将移入回收站。</span>`,
-        '批量删除',
-        true
+        `将 ${folders.length} 个文件夹和 ${files.length} 个独立文件移入回收站？文件夹内的全部内容和目录层级将一并保留。`,
+        '移入回收站', true
       );
-      if (!ok) return;
-
-      let deletedFolders = 0;
-      for (const path of folders) {
-        try {
-          const r = await fetch('/api/manage/folders?path=' + encodeURIComponent(path) + '&recursive=1', {
-            method: 'DELETE', credentials: 'include'
-          }).then(res => res.json());
-          if (r && r.success) deletedFolders += 1;
-        } catch (e) {}
-      }
-
-      let deletedFiles = 0;
-      for (const item of files) {
-        try {
-          const r = await fetch('/api/manage/delete/' + encodeURIComponent(item.name), {
-            method: 'DELETE', credentials: 'include'
-          }).then(res => res.json());
-          if (r && r.success) deletedFiles += 1;
-        } catch (e) {}
-      }
-
-      this.clearSelection();
-      const summary = [];
-      if (deletedFolders) summary.push(`${deletedFolders} 个文件夹`);
-      if (deletedFiles) summary.push(`${deletedFiles} 个文件`);
-      this.showToast(summary.length ? `已删除 ${summary.join('、')}` : '未能删除所选项目', summary.length ? 'success' : 'error');
-      await this.refresh();
+      if (ok) await this.applyTrash('trash', items);
     },
 
-    /* 抬起：结束本次按压。
-       注意【不要】在这里清掉 _pressFired —— click 事件总在 pointerup 之后送达，
-       若此处复位，紧接着的 onCardTap 就会误判为「普通点击」，
-       把刚长按选中的那张又切回未选中（实测就是这个 bug）。
-       改由时间戳记录长按发生时刻，onCardTap 在 800ms 窗口内直接吞掉这次 click。 */
     onCardPressEnd() {
       this.cancelCardPress();
-      /* pointerup 之后浏览器还会补发一次 click；若不清掉计时器，
-         某些浏览器会在 click 之后仍触发 pointerleave，导致状态残留。 */
       this._pressStart = null;
     },
 
     cancelCardPress() {
-      if (this._pressTimer) { clearTimeout(this._pressTimer); this._pressTimer = null; }
-    },
-
-    /* 卡片/行的普通点击：处于多选模式时点一下就是切换选中，否则走原有行为。
-       _pressFiredAt/_pressFiredId 是长按触发的时刻与条目：长按后浏览器补发的
-       那次 click（只落在长按的那一项上）必须被吞掉，否则会把刚选中的项
-       立即反选。⚠️ 只按「同一项」吞 —— 之前按时间窗吞全部点击，
-       长按后 800ms 内快速点下一个文件会被误吞，表现为「点了没反应」。 */
-    onCardTap(item, fallback) {
-      if (this._pressFiredAt && Date.now() - this._pressFiredAt < 800
-          && (this._pressFiredId ?? null) === (item?.name ?? null)) {
-        this._pressFiredAt = 0;
-        this._pressFiredId = null;
-        return;                               // 长按刚触发，忽略本次 click
+      if (this._pressTimer) {
+        clearTimeout(this._pressTimer);
+        this._pressTimer = null;
       }
-      if (this.longPressActive) {
-        if (item && item.__isFolder) this.toggleFolderSelect(item.path);
-        else if (item) item.selected = !item.selected;
-        return;
-      }
-      if (typeof fallback === 'function') fallback();
     },
 
     /* 工具栏「选择」按钮：桌面端的多选入口（触屏用长按）。
@@ -6302,18 +6154,6 @@ const __kvApp = Vue.createApp({
       this.longPressActive = false;
       this.clearSelection();
     },
-    menuRun(action, item) {
-      this.openMenu = null;
-      if (action === 'copy') this.copy(item);
-      else if (action === 'rename') this.editName(item);
-      else if (action === 'like') this.toggleLike(item);
-      else if (action === 'preview') this.openPreview(item);
-      else if (action === 'download') this.triggerDownload(this.baseURL + '/file/' + item.name, item.metadata.fileName || item.name);
-      else if (action === 'move') this.openMove(item);
-      else if (action === 'show') this.publishShow([item]);
-      else if (action === 'delete') this.deleteFile(item);
-    },
-
     isShowMedia(item) {
       const kind = item.metadata?.fileType || this.type(item.name);
       return (kind === 'image' || kind === 'video') &&
@@ -6427,6 +6267,16 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 筛选 ================= */
+    compareEntryNames(a, b) {
+      const left = String(a || ''), right = String(b || '');
+      return left.localeCompare(right, 'zh-CN', { numeric: true, sensitivity: 'base' }) ||
+        (left < right ? -1 : left > right ? 1 : 0);
+    },
+    resetFileQuerySelection() {
+      this.clearSelection();
+      this.selectionAnchor = null;
+      this.currentPage = 1;
+    },
     setType(v) {
       this.fileType = v;
       this.currentPage = 1;
@@ -6437,7 +6287,6 @@ const __kvApp = Vue.createApp({
       this.storage = v;
       this.currentPage = 1;
       this.openMenu = null;
-      this.refresh();
     },
     setSort(v) {
       this.sort = v;
@@ -6449,13 +6298,16 @@ const __kvApp = Vue.createApp({
       this.currentPage = 1;
       this.openMenu = null;
     },
-    clearAllFilters() {
+    clearFileFilters() {
       this.fileType = 'all';
       this.storage = 'all';
       this.filter = 'all';
-      this.search = '';
       this.currentPage = 1;
       this.openMenu = null;
+    },
+    clearAllFilters() {
+      this.clearFileFilters();
+      this.search = '';
     },
 
     /* ================= 主题（带非线性色彩过渡） ================= */
@@ -6807,46 +6659,89 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 数据加载 ================= */
+    d1UpgradeIssue(kind) {
+      return {
+        file_identity: '同一文件标识对应不同存储记录',
+        file_identity_or_slug: '文件标识或分享短链冲突',
+        bundle_slug: '文件短链和合集短链冲突',
+        bundle: '合集缺少成员或旧元数据不完整',
+        token_origin: '旧 Token 来源未确认，需避免恢复已撤销的凭据',
+        paste_origin: '旧粘贴来源未确认，需避免恢复已删除的内容',
+        token: '旧 Token 缺少凭据摘要',
+        vault: '旧密码库密文格式无法识别',
+        kv_trash: 'KV 回收站仍有目录任务或归档，请先在回收站处理',
+        schema: '数据库表结构未通过核对',
+        invalid_record: '旧记录格式无法识别',
+      }[kind] || '待核对的历史记录';
+    },
+    async checkD1Upgrade(retry = false) {
+      if (this.d1UpgradeBusy || this._d1UpgradeStopped) return;
+      clearTimeout(this._d1UpgradeTimer);
+      this.d1UpgradeBusy = true;
+      const previous = this.d1Upgrade?.phase;
+      try {
+        const result = await KVault.fetchJSON('/api/admin/d1-upgrade', { method: 'POST', body: { retry } });
+        if (this._d1UpgradeStopped) return;
+        this.d1Upgrade = result;
+        if (result.phase === 'checking') {
+          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), result.retryAfter || 500);
+        } else if (result.phase === 'unavailable') {
+          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), 30000);
+        } else if (result.phase === 'ready' && previous && previous !== 'ready') {
+          await this.refresh();
+        }
+      } catch (error) {
+        if (!this._d1UpgradeStopped) {
+          this.d1Upgrade = { phase: 'unavailable' };
+          this._d1UpgradeTimer = setTimeout(() => this.checkD1Upgrade(), 30000);
+        }
+      } finally {
+        this.d1UpgradeBusy = false;
+      }
+    },
+
     async loadList() {
+      const sequence = this._fileLoadSeq = (this._fileLoadSeq || 0) + 1;
       this.loadingMore = true;
       this.loadError = '';
-      const p = new URLSearchParams();
-      p.set('_t', Date.now());
-      p.set('limit', '1000');
-      p.set('includeStats', '1');
-      p.set('sort', 'sizeAsc');
-      if (this.storage !== 'all') p.set('storage', this.storage);
-
       try {
-        /* 文件列表是读操作，【不】走同步状态点 —— 绿点只由用户写操作驱动，
-           否则后台刷新的成功/失败会稀释「我的操作已同步」的语义 */
-        const res = await fetch('/api/manage/list?' + p, { credentials: 'include' });
-        const r = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(r, `列表获取失败（HTTP ${res.status}）`));
-        const arr = (r.keys || []).map(x => ({
-          ...x,
-          selected: false,
-          metadata: Object.assign({ liked:false, fileName:x.name, fileSize:0, TimeStamp:0 }, x.metadata || {})
-        }));
-        this.files = arr;
+        const files = [];
+        let after = null;
+        do {
+          const params = new URLSearchParams({ view: 'browser' });
+          if (after) params.set('after', after);
+          const result = await KVault.fetchJSON('/api/manage/list?' + params);
+          if (sequence !== this._fileLoadSeq) return;
+          for (const item of result.keys) {
+            files.push({
+              ...item,
+              selected: false,
+              metadata: Object.assign({ liked:false, fileName:item.name, fileSize:0, TimeStamp:0 }, item.metadata)
+            });
+          }
+          after = result.after;
+        } while (after);
+        const selected = new Set(this.selectedFiles.map(item => item.name));
+        files.forEach(item => { item.selected = selected.has(item.name); });
+        this.files = files;
         this.nextCursor = null;
-        this.total = arr.length;
+        this.total = files.length;
+        this.currentPage = Math.min(this.currentPage, this.totalPages);
       } catch (e) {
-        this.loadError = e.message || '网络异常';
-        this.files = [];
-        this.total = 0;
-        this.showToast('加载文件失败', 'error');
+        if (sequence !== this._fileLoadSeq) return;
+        this.loadError = '文件列表加载失败：' + (e.message || '网络异常');
       } finally {
-        this.loadingMore = false;
+        if (sequence === this._fileLoadSeq) this.loadingMore = false;
       }
     },
 
     async loadFolders(opts = {}) {
+      const sequence = this._folderLoadSeq = (this._folderLoadSeq || 0) + 1;
       this.folderLoading = true;
+      this.folderLoadError = '';
       try {
         const p = new URLSearchParams();
         p.set('_t', Date.now());
-        if (this.storage !== 'all') p.set('storage', this.storage);
         /* fresh=1：写操作成功后的静默校正专用。绕开后端 fstat: 快照直扫 KV ——
            快照键在 KV 最终一致/边缘缓存（最长 60s）下可能读到旧值，
            把刚删的目录刷回界面。读操作【不】走同步状态点：
@@ -6856,6 +6751,7 @@ const __kvApp = Vue.createApp({
           if (!r.ok) throw new Error(`目录列表获取失败（HTTP ${r.status}）`);
           return r.json();
         });
+        if (sequence !== this._folderLoadSeq) return;
         const incoming = Array.isArray(r.folders) ? r.folders : [];
         /* 防回退：结果与「刚完成的乐观写操作」矛盾（如刚删的目录复活）
            说明拿到的是过期数据 —— 丢弃本次刷新，保持乐观状态不动 */
@@ -6863,9 +6759,9 @@ const __kvApp = Vue.createApp({
         this.folders = incoming;
         this.pruneExpanded();
       } catch (e) {
-        this.folders = [];
+        if (sequence === this._folderLoadSeq) this.folderLoadError = e.message || '目录加载失败';
       } finally {
-        this.folderLoading = false;
+        if (sequence === this._folderLoadSeq) this.folderLoading = false;
       }
     },
 
@@ -6962,7 +6858,7 @@ const __kvApp = Vue.createApp({
       this.navSeq++;
       this.openMenu = null;
       this.folderPath = next;
-      this.currentPage = 1;
+      this.resetFileQuerySelection();
       try { localStorage.setItem('adminFolderPath', this.folderPath); } catch (e) {}
       /* 选中即展开祖先链，保证该节点在树里可见（对齐 index 的 selectUploadFolder） */
       if (next) this.autoExpandAncestors(next);
@@ -7423,90 +7319,13 @@ const __kvApp = Vue.createApp({
     /* 删除实现：path 为要删的目录（行内按钮传 node.path，工具栏传 folderPath）。
        根目录不可删，空路径直接返回。 */
     async deleteFolderAt(path) {
-      const target = this.normalizeFolderPath(path || '');
-      if (!target) return;
+      const target = this.normalizeFolderPath(path);
+      if (!target || this.trashBusy) return;
       const ok = await this.askConfirm(
-        '删除目录标记并将目录内文件移回根目录？<br><span style="color:var(--text-muted);font-size:.8rem">文件直链不会失效。</span>',
-        '删除目录', true
+        '将此文件夹及其全部文件和子文件夹移入回收站？可以按原目录层级恢复。',
+        '将文件夹移入回收站', true
       );
-      if (!ok) return;
-
-      const parent = target.split('/').slice(0, -1).join('/');
-
-      // 快照供失败回滚
-      const foldersSnapshot = this.folders;
-      const filesSnapshot = this.files;
-      const pathSnapshot = this.folderPath;
-      const expandedSnapshot = Object.assign({}, this.expandedFolders);
-
-      // ① 乐观更新：立即从侧栏移除该目录及其子目录
-      const prefix = target + '/';
-      /* 先捕获将被乐观移除的目录（含子目录），供写后校正做防回退比对 */
-      const removedPaths = this.folders
-        .filter(f => f.path === target || f.path.startsWith(prefix))
-        .map(f => f.path);
-      this.folders = this.folders.filter(f => f.path !== target && !f.path.startsWith(prefix));
-      /* 仅当当前路径正处于被删目录内时才跳回父目录 —— 行内删除一个
-         「非当前」目录时不该把右侧内容切走（工具栏删当前目录 → 行为不变） */
-      if (this.folderPath === target || this.folderPath.startsWith(prefix)) {
-        /* 删的正是当前目录（或其祖先）→ 跳回父级：一次真实的「退出」导航，
-           播 view-back 并计入导航序号（分支换 key 触发转场），锁高理由同
-           selectFolder / setView。 */
-        this.viewTransition = 'view-back';
-        this.lockStageHeight();
-        this.navSeq++;
-        this.folderPath = parent;
-        this.currentPage = 1;
-        try { localStorage.setItem('adminFolderPath', parent); } catch (e) {}
-      }
-      /* 清理被删目录及其子孙的展开键 */
-      const nextExpanded = {};
-      Object.keys(expandedSnapshot).forEach(k => {
-        if (k !== target && !k.startsWith(prefix)) nextExpanded[k] = true;
-      });
-      this.expandedFolders = nextExpanded;
-      this.persistExpanded();
-
-      // ② 本地就地更新受影响文件：后端恒把目录内文件移回【根目录】，
-      //    故把 folderPath 清空即可（省掉一次 list?limit=1000 全量刷新）
-      this.files = this.files.map(f => {
-        const fp = this.normalizeFolderPath((f.metadata && f.metadata.folderPath) || '');
-        return (fp === target || fp.startsWith(prefix))
-          ? Object.assign({}, f, { metadata: Object.assign({}, f.metadata, { folderPath: '' }) })
-          : f;
-      });
-
-      // ③ 后台真正执行
-      try {
-        /* 成功判定在追踪函数内部（理由同上），失败才触发重试与红点。
-           settle:'evidence'：请求成功后黄点保持，等验证管理器确认
-           「目录列表里真的没有这些路径了」才点亮绿点 */
-        const r = await this._syncTrack(async () => {
-          const res = await fetch('/api/manage/folders?path=' + encodeURIComponent(target) + '&recursive=1', {
-            method: 'DELETE', credentials: 'include'
-          });
-          const d = await res.json();
-          if (!res.ok || !d.success) throw new Error(KVault.errorMessage(d, '删除失败'));
-          return d;
-        }, '删除目录', { settle: 'evidence' });
-        const moved = Number(r.clearedFiles || 0);
-        this.showToast(moved ? `目录已删除，${moved} 个文件已移回根目录` : '目录已删除', 'success');
-        /* 防回退登记 + 证据验证：KV 边缘缓存可能把刚删的目录连同旧快照
-           一起刷回来（看起来像「乐观更新失效」）；绿点要等 fresh 读回
-           列表里真的没有这些路径才亮 */
-        removedPaths.forEach(p => this.rememberFolderOp({ type: 'delete', path: p }));
-        if (this.syncVerifier) {
-          this.syncVerifier.queueVerify(removedPaths.map(p => ({ type: 'delete', path: p })), '删除目录');
-        }
-      } catch (e) {
-        // 回滚到操作前状态
-        this.folders = foldersSnapshot;
-        this.files = filesSnapshot;
-        this.folderPath = pathSnapshot;
-        this.expandedFolders = expandedSnapshot;
-        this.persistExpanded();
-        if (!e || !e._syncedShown) this.showToast(e.message || '删除失败', 'error');
-      }
+      if (ok) await this.applyTrash('trash', [{ id: target, kind: 'folder' }]);
     },
 
     /* 递归组件 @delete 回调：node → path */
@@ -7514,6 +7333,11 @@ const __kvApp = Vue.createApp({
 
     /* ================= 拖拽移动 ================= */
     dragStart(item, e) {
+      if (!this.desktopDrag || this._entryPointerType !== 'mouse' ||
+          (item.selected && this.selectedFolders.length && this.selectedCount > 1)) {
+        e.preventDefault();
+        return;
+      }
       this.cancelCardPress();
       if (item && item.__isFolder) {
         const folderPath = this.normalizeFolderPath(item.path || '');
@@ -7537,11 +7361,24 @@ const __kvApp = Vue.createApp({
       }
     },
     dragEnd() { this.drag.ids = []; this.drag.folderPath = ''; this.drag.target = null; },
+    onEntryDragOver(item, event) {
+      const source = this.drag.folderPath;
+      if (!item.__isFolder || !this.desktopDrag || (!this.drag.ids.length && !source)) return;
+      if (source && (item.path === source || item.path.startsWith(source + '/'))) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      this.drag.target = item.path;
+    },
+    onEntryDragLeave(item, event) {
+      if (this.drag.target === item.path && !event.currentTarget.contains(event.relatedTarget)) {
+        this.drag.target = null;
+      }
+    },
 
     async dropFolder(path, e) {
       e.preventDefault();
-      const rawText = e.dataTransfer ? String(e.dataTransfer.getData('text/plain') || '') : '';
-      const draggingFolder = this.drag.folderPath || (rawText.startsWith('folder:') ? rawText.slice('folder:'.length) : '');
+      if (!this.desktopDrag || (!this.drag.folderPath && !this.drag.ids.length)) return;
+      const draggingFolder = this.drag.folderPath;
       if (draggingFolder) {
         this.dragEnd();
         try {
@@ -7551,9 +7388,7 @@ const __kvApp = Vue.createApp({
         }
         return;
       }
-      const ids = this.drag.ids.length
-        ? this.drag.ids
-        : rawText.split(',').filter(Boolean);
+      const ids = this.drag.ids;
       const files = ids.map(id => this.files.find(f => (f.id || f.name) === id)).filter(Boolean);
       this.dragEnd();
       if (!files.length) return;
@@ -7644,23 +7479,50 @@ const __kvApp = Vue.createApp({
       }
     },
 
+    keepMovePickerFocus(event) {
+      const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled), input:not(:disabled)')];
+      if (!controls.length) {
+        event.preventDefault();
+        return;
+      }
+      const active = document.activeElement;
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && (active === first || active === this.$refs.movePickerHeading)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    },
+    closeMovePicker() {
+      if (!this.moveBusy) this.moveVisible = false;
+    },
     async confirmMove() {
+      if (this.moveBusy) return;
+      this.moveBusy = true;
+      this.moveError = '';
       try {
         await this.executeMoveModal(this.moveTarget);
         this.moveVisible = false;
         this.moveFolderSources = [];
       } catch (e) {
-        this.showToast(e.message || '移动失败', 'error');
+        this.moveError = e.message || '移动失败';
+      } finally {
+        this.moveBusy = false;
       }
     },
 
     async createAndMove() {
+      if (this.moveBusy) return;
+      this.moveError = '';
       const path = this.normalizeFolderPath(this.newFolder);
-      if (!path) { this.showToast('请输入目录路径', 'error'); return; }
+      if (!path) { this.moveError = '请输入目录路径'; return; }
       if (this.moveFolderSources.some(src => path === src || path.startsWith(src + '/'))) {
-        this.showToast('不能将文件夹移动到自身或子目录内', 'error');
+        this.moveError = '不能将文件夹移动到自身或子目录内';
         return;
       }
+      this.moveBusy = true;
       try {
         const r = await fetch('/api/manage/folders', {
           method: 'POST', credentials: 'include',
@@ -7673,7 +7535,9 @@ const __kvApp = Vue.createApp({
         this.moveVisible = false;
         this.moveFolderSources = [];
       } catch (e) {
-        this.showToast(e.message || '新建并移动失败', 'error');
+        this.moveError = e.message || '新建并移动失败';
+      } finally {
+        this.moveBusy = false;
       }
     },
 
@@ -7707,10 +7571,15 @@ const __kvApp = Vue.createApp({
 
     /* 清空选择的同时退出长按多选模式 —— 二者是同一状态的两面，
        只清 selected 而留下 longPressActive 会让界面停在"点一下变选中"的怪状态。 */
+    finishFileSelection() {
+      this.clearSelection();
+      this.$refs.fileSelectionToggle?.focus({ preventScroll:true });
+    },
     clearSelection() {
       this.files.forEach(f => { f.selected = false; });
       this.selectedFolders = [];
       this.longPressActive = false;
+      this.selectionAnchor = null;
     },
 
     /* ================= 单文件操作 ================= */
@@ -7741,6 +7610,7 @@ const __kvApp = Vue.createApp({
       }, RESTORE_ANIM_MS + 80);
     },
 
+    trashKey(item) { return (item.kind || 'file') + ':' + item.id; },
     async loadTrash(offset = 0) {
       const seq = ++this._trashListSeq;
       this.trashLoading = true;
@@ -7751,6 +7621,8 @@ const __kvApp = Vue.createApp({
         if (seq !== this._trashListSeq) return;
         this.trashItems = offset ? this.trashItems.concat(data.entries) : data.entries;
         this.trashNext = data.next;
+        const visible = new Set(this.trashItems.map(item => this.trashKey(item)));
+        this.trashChecked = this.trashChecked.filter(key => visible.has(key));
       } catch (e) {
         if (seq === this._trashListSeq) this.trashError = e.message || '回收站加载失败。';
       } finally {
@@ -7761,58 +7633,110 @@ const __kvApp = Vue.createApp({
     async applyTrash(action, items) {
       if (!items.length || this.trashBusy) return;
       this.trashBusy = true;
-      const restoring = action === 'restore';
       const changed = [];
-      let firstError = '';
+      const errors = [];
+      let completed = action;
+      const sortedItems = action === 'restore'
+        ? items.slice().sort((a, b) => {
+          const depth = item => item.kind === 'folder' ? item.folderPath.split('/').length : Infinity;
+          return depth(a) - depth(b);
+        })
+        : items;
       try {
-        // 分组提交，控制批量操作的在飞请求数。
-        for (let i = 0; i < items.length; i += 6) {
-          await Promise.all(items.slice(i, i + 6).map(async item => {
-            try {
-              const data = await KVault.fetchJSON('/api/manage/trash', {
-                method: 'POST',
-                body: { action, id: item.id, trashedAt: item.trashedAt },
-              });
+        for (const item of sortedItems) {
+          try {
+            let data;
+            let operation;
+            if (action === 'trash' && item.kind === 'folder') operation = 'tree:' + crypto.randomUUID();
+            let body = { action, kind: item.kind || 'file', id: item.id, trashedAt: item.trashedAt, operation };
+            let continuationRetries = 0;
+            do {
+              try {
+                data = await KVault.fetchJSON('/api/manage/trash', { method: 'POST', body });
+                continuationRetries = 0;
+              } catch (error) {
+                if (body.action !== 'resume' || error.status !== 404 || continuationRetries >= 3) throw error;
+                data = { success: true, pending: true, retryAfter: 1200 * 2 ** continuationRetries++ };
+              }
               if (!data?.success) throw new Error('回收站操作失败。');
-              changed.push(restoring ? item : data.entry);
-            } catch (error) {
-              firstError ||= error.message || '回收站操作失败。';
-            }
-          }));
+              if (data.pending && data.entry?.processing) {
+                body = { action: 'resume', kind: 'folder', id: data.entry.id, trashedAt: data.entry.trashedAt };
+              }
+              if (data.pending && data.retryAfter) {
+                await new Promise(resolve => setTimeout(resolve, data.retryAfter));
+              }
+            } while (data.pending);
+            changed.push({ item, data });
+          } catch (error) {
+            errors.push((item.name || item.id) + ' — ' + (error.message || '回收站操作失败。'));
+          }
         }
-        if (changed.length) {
-          if (!restoring) {
-            this._markDeleting(changed.map(item => item.id));
+        completed = action === 'resume' ? changed[0]?.data.completedAction : action;
+        if (changed.length && completed === 'trash') {
+          const paths = changed.filter(({item}) => item.kind === 'folder').map(({item, data}) => data.entry?.folderPath || item.folderPath || item.id);
+          const current = paths.find(path => this.folderPath === path || this.folderPath.startsWith(path + '/'));
+          if (current != null) {
+            this.selectFolder(current.split('/').slice(0, -1).join('/'));
+          } else {
+            const changedFiles = new Set(changed.filter(({item}) => item.kind !== 'folder').map(({item}) => item.id));
+            this.selectedFolders = this.selectedFolders.filter(path =>
+              !paths.some(parent => path === parent || path.startsWith(parent + '/')));
+            this.selectedFiles.forEach(file => {
+              const path = this.normalizeFolderPath(file.metadata.folderPath || '');
+              if (changedFiles.has(file.name) || paths.some(parent => path === parent || path.startsWith(parent + '/'))) {
+                file.selected = false;
+              }
+            });
+            if (!this.selectedCount) this.longPressActive = false;
+            this._markDeleting([...changedFiles, ...paths.map(path => 'dir:' + path)]);
             await new Promise(resolve => setTimeout(resolve, DELETE_ANIM_MS));
           }
+        }
+        if (changed.length && completed !== 'purge') {
           await Promise.all([this.loadList(), this.loadFolders({ fresh: 1 })]);
-          if (restoring) {
-            this._markRestoring(changed.map(item => item.id));
-            this.showToast(`已恢复 ${changed.length} 个文件`, 'success');
+          if (completed === 'restore') {
+            this._markRestoring(changed.map(({item, data}) => data.restoredPath ? 'dir:' + data.restoredPath : item.id));
+            const relocated = changed.flatMap(({item, data}) => {
+              const original = item.kind === 'folder'
+                ? item.folderPath : [item.folderPath, item.name].filter(Boolean).join('/');
+              const actual = data.restoredPath || data.restoredFilePath;
+              return actual && actual !== original ? [actual] : [];
+            });
+            const summary = `已恢复 ${changed.length} 项`;
+            this.showToast(relocated.length ? `${summary}，另存到 ${relocated.join('、')}` : summary, 'success');
           }
         }
         if (this.activeSection === 'trash') await this.loadTrash();
-        if (firstError) this.showToast(`${items.length - changed.length} 个文件操作失败：${firstError}`, 'error');
+        if (errors.length) {
+          if (sortedItems.some(item => item.kind === 'folder')) {
+            this.showToast(`${errors[0]}。若任务已启动，可在回收站继续。`, 'error');
+          } else this.showToast(`${errors.length} 项操作未完成：${errors[0]}`, 'error');
+        } else if (completed === 'purge') {
+          this.showToast(`已彻底删除 ${changed.length} 项`, 'success');
+        }
       } finally {
         this.trashBusy = false;
       }
-      if (!restoring && changed.length) {
-        this.showUndoToast(`已将 ${changed.length} 个文件移入回收站`, () => this.applyTrash('restore', changed));
+      if (completed === 'trash' && changed.length) {
+        this.showUndoToast(`已将 ${changed.length} 项移入回收站`,
+          () => this.applyTrash('restore', changed.map(({data}) => data.entry)));
       }
     },
 
-    deleteFile(item) {
-      return this.applyTrash('trash', [{ id: item.name }]);
+    async confirmPurge(...items) {
+      if (!items.length || this.trashBusy) return;
+      const description = items.length > 1
+        ? `彻底删除选中的 ${items.length} 项及其包含的全部内容？`
+        : (items[0].kind === 'folder' ? '彻底删除这个文件夹及其全部内容？' : '彻底删除这个文件？');
+      const ok = await this.askConfirm(
+        description + '此操作无法撤销。',
+        '彻底删除', true
+      );
+      if (ok) await this.applyTrash('purge', items);
     },
 
-    async batchDelete() {
-      const items = this.selectedFiles.map(item => ({ id: item.name }));
-      if (!items.length || this.trashBusy) return;
-      const ok = await this.askConfirm(
-        `将选中的 <strong>${items.length}</strong> 个文件移入回收站？<br>可在回收站恢复到原目录。`,
-        '批量移入回收站', true
-      );
-      if (ok) await this.applyTrash('trash', items);
+    deleteFile(item) {
+      return this.applyTrash('trash', [{ id: item.name, name: item.metadata.fileName || item.name }]);
     },
 
     async editName(item) {
@@ -7875,46 +7799,10 @@ const __kvApp = Vue.createApp({
       });
     },
 
-    /* ================= 批量菜单 ================= */
-    handleBatch(c) {
-      this.openMenu = null;
-      if (c === 'selectAll') {
-        const s = !this.isAllSelected;
-        this.pageData.forEach(f => { f.selected = s; });
-        return;
-      }
-      if (c === 'selectAllLoaded') {
-        const s = !this.files.every(f => f.selected);
-        this.files.forEach(f => { f.selected = s; });
-        return;
-      }
-      if (!this.selectedFiles.length) { this.showToast('请先选择文件', 'error'); return; }
-      if (c === 'copy') this.batchCopy();
-      else if (c === 'delete') this.batchDelete();
-      else if (c === 'download') this.batchDownload();
-      else if (c === 'move') this.openMove();
-      else if (c === 'bundle') this.openBundleShare();
-    },
-
-    /* 搜索栏：默认收成一个图标，点击才展开输入框。
-       工具栏要压成一行，而常驻的宽输入框是这一行里唯一的「大件」，收掉它才排得开。
-       收起规则：失焦且没有搜索词 → 收回；有词则保持展开 —— 否则筛选条件被藏起来，
-       用户会看不懂列表为何变少。Esc 按「取消搜索」处理（清空 + 收回），
-       避免留下一份看不见的筛选条件。 */
-    openSearch() {
-      this.searchOpen = true;
-      this.$nextTick(() => {
-        const el = this.$refs.searchInput;
-        if (el) el.focus();
-      });
-    },
-    closeSearch() {
+    onSearchEscape(event) {
+      if (!this.search) return;
+      event.stopPropagation();
       this.search = '';
-      this.currentPage = 1;
-      this.searchOpen = false;
-    },
-    onSearchBlur() {
-      if (!this.search) this.searchOpen = false;
     },
 
     /* ================= 接入 Sheet ================= */
@@ -9794,173 +9682,6 @@ const __kvApp = Vue.createApp({
       show: JSON.stringify(this.showForm)
     };
 
-    /* ==== dock 首屏防下沉 v2（状态机 + 显示后自愈）====
-       手机浏览器首帧常以「全屏视口」布局（底部工具栏悬浮在内容上），
-       fixed bottom 的 dock 被锚到屏幕物理底边、被工具栏裁掉一截；浏览器
-       把工具栏收进布局（或收起工具栏）后才「恢复正常」。
-       v1 的教训：加载初期的全屏视口**本身就是稳定的**，「高度连续 180ms
-       不变」毫无区分力 —— 若修正迟于兜底时长才发生（真机实测存在），
-       dock 照样先以下沉态出现。v2 三层防御：
-         1) DOM 解析期（body 开头的内联脚本）就开始监测视口，把「mount 前
-            已发生工具栏级收缩」记入 window.__dockEarly，mount 后无缝接手；
-         2) 释放条件 = 「已观察到收缩且视口稳定」或「总兜底超时」；
-         3) 显示后 4s 自愈保护期：若才发生工具栏级收缩（16~150px，键盘
-            >150px 不算），立即瞬隐 dock、稳定后重新淡入 —— 下沉态最多
-            存在一帧。用户一旦滚动/触摸则立即停用自愈：滚动触发的地址栏/
-            工具栏收起是 dynamic toolbar 的正常伴随行为，绝不能误伤。
-       摘/挂门控双通道：响应式（dockHold/dockSnap）+ 直接 DOM class，
-       理由见 is-booted 兜底注释（is-booted 落地时 patchClass 会整体重写
-       根节点 class，门控 class 必须同时存在于 :class 绑定才不被冲掉）。 */
-    try {
-      const appEl = document.getElementById('app');
-      const reduced = window.matchMedia
-        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const STABLE_MS   = reduced ? 60 : 220;   /* 高度需保持不变的时长 */
-      /* 兜底释放：桌面指针设备不存在「底部工具栏延迟就位」问题，快速放出
-         与首屏错峰入场节奏对齐；触屏 800ms —— 悬浮遮挡已由 --dock-lift
-         实时补偿（见下），迟到的收缩类修正由自愈兜底，无需再死等 */
-      const finePointer = window.matchMedia
-        && matchMedia('(hover: hover) and (pointer: fine)').matches;
-      const MAX_WAIT    = reduced ? 300 : (finePointer ? 350 : 800);
-      const REHOLD_WAIT = 1200;                 /* 自愈后重新释放的兜底 */
-      const GUARD_MS    = 4000;                 /* 显示后自愈保护期 */
-      const SHRINK_MIN  = 16;                   /* 工具栏级收缩下限（px） */
-      const SHRINK_MAX  = 150;                  /* 上限；键盘 ≥200px 不会误入 */
-      const POLL        = 50;
-      const vh = () => document.documentElement.clientHeight;
-      const now = () => performance.now();
-
-      /* ---- 悬浮遮挡补偿（--dock-lift）----
-         dvh 探针（body 开头脚本创建）读「动态视口」高：clientHeight - dvh
-         > 0 说明浏览器认为动态 UI 展开、却没收缩布局视口 = 悬浮模式，
-         差值即被工具栏盖住的深度。lift 写进 .dock 的 CSS 变量，bottom
-         公式（bottom + var(--dock-lift)）自动把 dock 抬到工具栏之上；
-         工具栏收起后 dvh 追平 clientHeight，lift 归零，dock 经 bottom
-         过渡平滑落回 —— 全程无跳变。
-         Chrome 动态工具栏（resize 模式）/ iOS / 桌面：clientHeight==dvh，
-         lift 恒 0，零影响。上限 150px：键盘（≥200px）不会误入。 */
-      const dockEl = (this.$refs && this.$refs.dockEl)
-        || (appEl && appEl.querySelector('.dock'));
-      let lastLift = -1;
-      const updateLift = () => {
-        try {
-          if (!dockEl || !window.__dockEarly || !window.__dockEarly.probe) return;
-          const d = document.documentElement.clientHeight - window.__dockEarly.dvh();
-          const lift = (d > 0 && d <= 150) ? d : 0;
-          if (lift !== lastLift) {
-            lastLift = lift;
-            if (lift > 0) dockEl.style.setProperty('--dock-lift', lift + 'px');
-            else dockEl.style.removeProperty('--dock-lift');
-          }
-        } catch (e) {}
-      };
-      updateLift();
-
-      let phase = 'hold';            /* hold → released（→ hold 自愈）*/
-      let corrected = !!(window.__dockEarly && window.__dockEarly.seen);
-      let lastH = vh();
-      let stableSince = now();
-      let phaseStart = now();
-      if (window.__dockEarly && window.__dockEarly.stop) window.__dockEarly.stop();
-
-      const setHold = (snap) => {
-        phase = 'hold';
-        this.dockHold = true;
-        this.dockSnap = !!snap;
-        if (appEl) {
-          appEl.classList.add('dock-hold');
-          appEl.classList.toggle('dock-hold--snap', !!snap);
-        }
-      };
-      const release = () => {
-        phase = 'released';
-        phaseStart = now();
-        this.dockHold = false;
-        this.dockSnap = false;
-        if (appEl) appEl.classList.remove('dock-hold', 'dock-hold--snap');
-        armGuard();                          /* 保护期开始：交互即停用自愈 */
-      };
-
-      /* 自愈保护期在用户首次交互后立即结束：此后视口变化都属于
-         dynamic toolbar / 键盘等正常伴随行为，页面不再干预 */
-      const stopGuard = () => { finish(); };
-      this._dockGuardStop = stopGuard;   /* 供 beforeUnmount 兜底解绑 */
-      const guardEvents = ['scroll', 'touchstart', 'keydown', 'mousedown'];
-      const armGuard = () => {
-        guardEvents.forEach(ev =>
-          window.addEventListener(ev, stopGuard, { passive: true, once: true }));
-      };
-      const disarmGuard = () => {
-        guardEvents.forEach(ev => window.removeEventListener(ev, stopGuard));
-      };
-
-      const finish = () => {
-        if (this._dockSettleTimer) { clearInterval(this._dockSettleTimer); this._dockSettleTimer = null; }
-        disarmGuard();
-        /* lift 永久维持：工具栏的收起/展开总伴随 resize 或 scroll 事件，
-           rAF 节流读探针、按需更新一个 CSS 变量，无其它副作用。
-           键盘场景 clientHeight 与 dvh 同步变化（或都不变），差值恒 0，
-           不会误抬。 */
-        if (!this._dockVpHandler) {
-          let raf = 0;
-          this._dockVpHandler = () => {
-            if (raf) return;
-            raf = requestAnimationFrame(() => { raf = 0; updateLift(); });
-          };
-          this._dockUnsubVp = () => {
-            window.removeEventListener('resize', this._dockVpHandler);
-            window.removeEventListener('scroll', this._dockVpHandler, true);
-            if (raf) cancelAnimationFrame(raf);
-          };
-          window.addEventListener('resize', this._dockVpHandler, { passive: true });
-          window.addEventListener('scroll', this._dockVpHandler, { passive: true, capture: true });
-        }
-        if (phase === 'hold') { /* 极端：还没放出就结束（几乎不可能）*/
-          this.dockHold = false; this.dockSnap = false;
-          if (appEl) appEl.classList.remove('dock-hold', 'dock-hold--snap');
-        }
-      };
-
-      this._dockSettleTimer = setInterval(() => {
-        try {
-          const t = now();
-          const h = vh();
-          updateLift();                        /* 保护期内实时补偿悬浮深度 */
-          const delta = h - lastH;
-          if (delta !== 0) {
-            stableSince = t;
-            const shrink = -delta;               /* 正值 = 视口变矮 */
-            const toolbarShrink = shrink >= SHRINK_MIN && shrink <= SHRINK_MAX;
-            if (toolbarShrink) {
-              corrected = true;
-              if (phase === 'released' && t - phaseStart <= GUARD_MS) {
-                setHold(true);                   /* 自愈：瞬隐，稳定后重新淡入 */
-                phaseStart = t;
-              }
-            }
-            lastH = h;
-          }
-          if (phase === 'hold') {
-            const stable = t - stableSince >= STABLE_MS;
-            const deadline = phaseStart + (this.dockSnap || corrected ? REHOLD_WAIT : MAX_WAIT);
-            if ((corrected && stable) || t >= deadline) release();
-          } else if (t - phaseStart > GUARD_MS) {
-            finish();                            /* 保护期结束，一切交还浏览器 */
-          }
-        } catch (e) { finish(); }
-      }, POLL);
-
-      if (phase === 'hold' && appEl && !appEl.classList.contains('dock-hold')) {
-        appEl.classList.add('dock-hold');        /* 保险：确保首帧前就藏住 */
-      }
-    } catch (e) {
-      /* 任何异常都必须保证 dock 最终能出现：直接摘门控 */
-      this.dockHold = false;
-      this.dockSnap = false;
-      const appEl = document.getElementById('app');
-      if (appEl) appEl.classList.remove('dock-hold', 'dock-hold--snap');
-    }
-
     /* 主题：无显式偏好时跟随系统（HIG 要求） */
     try {
       const saved = localStorage.getItem('theme');
@@ -10012,13 +9733,15 @@ const __kvApp = Vue.createApp({
     /* 键盘：Esc 关闭弹层（按层级从前往后）。
        板块本身不响应 Esc —— 它是页面结构，不是浮层。 */
     this._escHandler = (e) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (this.accessSheet) { this.closeAccessSheet(); return; }
       if (this.qrVisible) { this.qrVisible = false; return; }
       if (this.bundleVisible) { this.closeBundleShare(); return; }
-      if (this.moveVisible) { this.moveVisible = false; return; }
+      if (this.moveVisible) { this.closeMovePicker(); return; }
       if (this.dialog.visible) { this.dialogCancel(); return; }
-      this.openMenu = null;
+      if (this.openMenu) { this.openMenu = null; return; }
+      if (this.filterSheetOpen && this.activeSection === 'files') { this.filterSheetOpen = false; return; }
+      if (this.activeSection === 'files' && (this.longPressActive || this.selectedCount)) this.clearSelection();
     };
     document.addEventListener('keydown', this._escHandler);
 
@@ -10060,6 +9783,8 @@ const __kvApp = Vue.createApp({
       return;
     }
 
+    this.checkD1Upgrade();
+
     /* 恢复偏好 */
     try {
       this.sort      = localStorage.getItem('sort') || this.sort;
@@ -10084,20 +9809,15 @@ const __kvApp = Vue.createApp({
   },
 
   beforeUnmount() {
+    this._d1UpgradeStopped = true;
+    clearTimeout(this._d1UpgradeTimer);
+    this.cancelCardPress();
+    this._detachDragPointer?.();
     document.removeEventListener('click', this._closeMenusHandler);
     document.removeEventListener('keydown', this._escHandler);
     window.removeEventListener('popstate', this._popHandler);
     window.removeEventListener('storage', this.loadTransferRecords);
     window.removeEventListener('pageshow', this.loadTransferRecords);
-    /* dock 视口监测（含自愈保护期）若仍在跑，停掉并解除交互监听；
-       lift 的永久视口监听也一并解除（正常流程早已自行 finish，此处兜底） */
-    if (this._dockSettleTimer) {
-      clearInterval(this._dockSettleTimer);
-      this._dockSettleTimer = null;
-      ['scroll', 'touchstart', 'keydown', 'mousedown'].forEach(ev =>
-        window.removeEventListener(ev, this._dockGuardStop));
-    }
-    try { if (this._dockUnsubVp) this._dockUnsubVp(); } catch (e) {}
     if (this._stageLockTimer) { clearTimeout(this._stageLockTimer); this._stageLockTimer = null; }
     if (this._stageSettleRaf) { cancelAnimationFrame(this._stageSettleRaf); this._stageSettleRaf = 0; }
     if (this._stagePreRaf) { cancelAnimationFrame(this._stagePreRaf); this._stagePreRaf = 0; }
@@ -10112,11 +9832,29 @@ const __kvApp = Vue.createApp({
   },
 
   watch: {
+    moveVisible(open) {
+      if (open) {
+        this.moveError = '';
+        this._movePickerTrigger = document.activeElement;
+        this.$nextTick(() => {
+          const target = matchMedia('(pointer: coarse)').matches ? this.$refs.movePickerHeading : this.$refs.moveSearchInput;
+          target?.focus({ preventScroll:true });
+        });
+      } else {
+        this._movePickerTrigger?.focus({ preventScroll:true });
+        this._movePickerTrigger = null;
+      }
+    },
+    search() { this.resetFileQuerySelection(); },
+    searchScope() { this.resetFileQuerySelection(); },
     sort(v)      { try { localStorage.setItem('sort', v); } catch (e) {} },
-    filter(v)    { try { localStorage.setItem('filter', v); } catch (e) {} },
-    fileType(v)  { try { localStorage.setItem('fileType', v); } catch (e) {} },
-    storage(v)   { try { localStorage.setItem('storage', v); } catch (e) {} },
+    filter(v)    { this.resetFileQuerySelection(); try { localStorage.setItem('filter', v); } catch (e) {} },
+    fileType(v)  { this.resetFileQuerySelection(); try { localStorage.setItem('fileType', v); } catch (e) {} },
+    storage(v)   { this.resetFileQuerySelection(); try { localStorage.setItem('storage', v); } catch (e) {} },
     viewMode(v)  { try { localStorage.setItem('adminViewMode', v); } catch (e) {} },
+    totalPages(total) {
+      this.currentPage = Math.min(this.currentPage, total);
+    },
     currentPage(v) {
       if (v > this.totalPages) this.currentPage = this.totalPages;
     }

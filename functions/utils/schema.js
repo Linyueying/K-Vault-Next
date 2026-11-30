@@ -668,6 +668,45 @@ const M0027_PASSKEYS = [
     END`,
 ];
 
+const M0028_FOLDER_TRASH = [
+  `ALTER TABLE files ADD COLUMN trash_group TEXT`,
+  `ALTER TABLE files ADD COLUMN purge_started INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE files ADD COLUMN purge_payload_done INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE files ADD COLUMN purge_lease_until INTEGER NOT NULL DEFAULT 0`,
+  `CREATE INDEX IF NOT EXISTS idx_files_purge_tombstones ON files(updated_at) WHERE purge_started = 2`,
+  `CREATE INDEX IF NOT EXISTS idx_files_purge_lease ON files(purge_lease_until) WHERE purge_lease_until > 0`,
+  `CREATE INDEX IF NOT EXISTS idx_files_trash_group ON files(trash_group) WHERE trash_group IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS folder_trash (
+    id TEXT PRIMARY KEY,
+    original_path TEXT NOT NULL,
+    restore_path TEXT,
+    trashed_at INTEGER NOT NULL,
+    purging INTEGER NOT NULL DEFAULT 0
+  )`,
+  `DROP TRIGGER IF EXISTS file_trash_mirror_on_change`,
+  `CREATE TRIGGER IF NOT EXISTS file_trash_mirror_on_change
+   AFTER UPDATE OF trashed_at ON files
+   WHEN NEW.is_folder = 0 AND OLD.trashed_at IS NOT NEW.trashed_at
+   BEGIN
+     INSERT INTO file_trash_mirror (file_id) VALUES (NEW.id)
+     ON CONFLICT(file_id) DO UPDATE SET version = version + 1, pending = 1;
+   END`,
+];
+
+const M0029_D1_AUTHORITY = [
+  `CREATE TABLE IF NOT EXISTS deployment_d1_upgrade (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    database_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT '{}',
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    ready_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS deployment_d1_imported (
+    source_key TEXT PRIMARY KEY
+  )`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -743,6 +782,13 @@ export const MIGRATIONS = [
     statements: M0026_SESSION_PASSKEY,
   },
   { id: '0027_passkeys', statements: M0027_PASSKEYS },
+  {
+    id: '0028_folder_trash',
+    guard: { type: 'column', table: 'files', column: 'purge_lease_until' },
+    statements: M0028_FOLDER_TRASH,
+    atomic: true,
+  },
+  { id: '0029_d1_authority', statements: M0029_D1_AUTHORITY, atomic: true },
 ];
 
 // ============================================================================
@@ -825,10 +871,17 @@ async function runMigrations(env) {
         continue;
       }
 
-      for (const sql of migration.statements) {
-        await env.DB.prepare(sql).run();
+      if (migration.atomic) {
+        await env.DB.batch([
+          ...migration.statements.map(sql => env.DB.prepare(sql)),
+          appliedStatement(env, migration.id),
+        ]);
+      } else {
+        for (const sql of migration.statements) {
+          await env.DB.prepare(sql).run();
+        }
+        await markApplied(env, migration.id);
       }
-      await markApplied(env, migration.id);
       applied.push(migration.id);
     }
 
@@ -861,11 +914,15 @@ async function guardAllows(env, guard) {
 }
 
 /** 记录某个迁移版本已应用。 */
-async function markApplied(env, version) {
-  await env.DB.prepare(
+function appliedStatement(env, version) {
+  return env.DB.prepare(
     `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)
      ON CONFLICT(version) DO NOTHING`
-  ).bind(version, now()).run();
+  ).bind(version, now());
+}
+
+async function markApplied(env, version) {
+  await appliedStatement(env, version).run();
 }
 
 // ============================================================================

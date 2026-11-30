@@ -1,3 +1,4 @@
+import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 ﻿import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
 
 function decodeFileId(raw) {
@@ -60,6 +61,8 @@ export async function onRequest(context) {
     // D1 写失败 → 落到 KV 兜底，不让一次抖动阻断点赞
     console.warn('toggleLike: D1 write failed, falling back to KV:', res.error);
   }
+
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // ---------- 路径 B：KV 兜底 ----------
   await putKvFileMetadata(env, kvKey, metadata);

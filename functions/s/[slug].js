@@ -1,3 +1,4 @@
+import { isD1Required } from '../utils/d1-authority.js';
 /**
  * 分享短链入口 —— `GET /s/:slug`
  *
@@ -92,6 +93,7 @@ async function isBundleSlug(env, slug) {
 
   const d1 = await bundleSlugExists(env, slug);
   if (!d1.disabled) return d1.exists;
+  if (await isD1Required(env)) return false;
 
   // D1 不可用 → 回落 KV 索引键
   if (!env?.img_url) return false;

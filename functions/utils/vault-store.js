@@ -1,3 +1,4 @@
+import { isD1Required } from './d1-authority.js';
 /**
  * 密码库独立存储层（D1 优先 + KV 兜底 + 乐观锁 CAS + 旧版 Paste 自动迁移）。
  *
@@ -157,7 +158,7 @@ async function scanLegacyVaultCandidates(env) {
   }
 
   // 2) KV paste: 前缀全量扫描（兼容尚未迁入 D1 的老实例）
-  if (isKvEnabled(env)) {
+  if (isKvEnabled(env) && !await isD1Required(env)) {
     try {
       let cursor = undefined;
       let guard = 0;
@@ -258,7 +259,7 @@ async function readRawRecord(env, vaultKey) {
     if (row) return row;
 
     // D1 表里尚无记录：尝试从 KV 规范键或历史 paste 自动迁移
-    if (isKvEnabled(env)) {
+    if (isKvEnabled(env) && !await isD1Required(env)) {
       const kvExisting = await env.img_url.get(kvKey(vaultKey), { type: 'json' });
       if (kvExisting && parseStoredEnvelope(kvExisting.envelope)) {
         const { serialized, byteSize } = validateVaultEnvelope(kvExisting.envelope);

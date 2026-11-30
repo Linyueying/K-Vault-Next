@@ -102,6 +102,7 @@ function isBlocked(request) {
   return false;
 }
 
+import { requireOperationalD1 } from './utils/d1-authority.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { fixedWindowRateLimit, getClientIp } from './utils/ratelimit.js';
 import { previewAccessGuard } from './utils/auth.js';
@@ -217,6 +218,15 @@ function localRateLimit(ip) {
   return { allowed: true };
 }
 
+function needsD1Authority(request) {
+  if (request.method === 'OPTIONS') return false;
+  const path = normalizePathname(new URL(request.url).pathname).replace(/\/+$/, '').toLowerCase();
+  if (['/api/status', '/api/admin/db-status', '/api/admin/d1-upgrade', '/api/manage/login'].includes(path) ||
+      path.startsWith('/api/auth/')) return false;
+  return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
+    path === base || path.startsWith(base + '/'));
+}
+
 export async function onRequest(context) {
   // 预览部署门禁必须排在**最前面**：它要在静态资源回落、业务中间件、
   // 甚至是下面的静态文件黑名单之前生效，否则 `/wrangler.toml` 之类的
@@ -258,7 +268,28 @@ export async function onRequest(context) {
     }
   }
 
-  return await harden(await context.next(), context);
+  if (needsD1Authority(context.request)) {
+    try {
+      await requireOperationalD1(context.env);
+    } catch {
+      return unavailableD1Response(context);
+    }
+  }
+  try {
+    return await harden(await context.next(), context);
+  } catch (error) {
+    if (error?.code === 'D1_UNAVAILABLE') return unavailableD1Response(context);
+    throw error;
+  }
+}
+
+function unavailableD1Response(context) {
+  return harden(Response.json({
+    success: false, code: 'D1_UNAVAILABLE',
+    error: '站点数据库暂不可用。请稍后重试，或在后台检查 D1 绑定。',
+  }, {
+    status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '30' },
+  }), context);
 }
 
 function tooManyRequests(retryAfterMs = 0) {

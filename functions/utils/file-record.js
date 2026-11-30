@@ -1,3 +1,4 @@
+import { d1Unavailable, isD1Required } from './d1-authority.js';
 /**
  * 文件记录定位工具 — 公共底座（D1 优先，KV 兜底）
  *
@@ -301,6 +302,7 @@ export async function listRecordsPage(env, options = {}) {
 
   const page = await listFileRecords(env, options);
   if (page.error !== undefined || page.disabled) {
+    if (await isD1Required(env)) throw d1Unavailable();
     // 查询失败也回落 KV —— 宁可慢一点列出文件，也不能让面板空白
     return { files: [], total: 0, disabled: true, error: page.error };
   }
@@ -335,6 +337,7 @@ export async function listAllRecords(env, options = {}) {
     // 后者也会转换形状，套两层会让 offset 推进与 raw 行数脱钩。
     const page = await listFileRecords(env, { ...options, limit: batchSize, offset });
     if (page.error !== undefined || page.disabled) {
+      if (await isD1Required(env)) throw d1Unavailable();
       return { files: [], total: 0, disabled: true, error: page.error };
     }
     if (total === null) total = page.total || 0;
@@ -405,11 +408,17 @@ export async function putRecordIndex(env, kvKey, options = {}) {
   // 旧副本必须立刻失效，否则下载会在 TTL 内读到过期元数据。
   await forgetRecordCache(env, [String(kvKey), options?.id]).catch(() => {});
 
-  if (!isD1Enabled(env)) return;
+  const required = await isD1Required(env);
+  if (!isD1Enabled(env)) {
+    if (required) throw d1Unavailable();
+    return;
+  }
 
   // 快路径：metadata 已在手边，直接写
   if (options && options.metadata) {
-    return await registerFileRecord(env, kvKey, options.metadata, options);
+    const result = await registerFileRecord(env, kvKey, options.metadata, options);
+    if (required && !result.ok) throw d1Unavailable();
+    return result;
   }
 
   // 慢路径：回读 KV 拿 metadata（上传点未传 metadata 时走这里）
@@ -417,11 +426,14 @@ export async function putRecordIndex(env, kvKey, options = {}) {
   try {
     const rec = hydrateKvRecord(await env.img_url.getWithMetadata(String(kvKey)));
     if (!rec?.metadata) {
+      if (required) throw d1Unavailable();
       console.warn('putRecordIndex: no KV metadata for', kvKey, '- skipped D1 registration');
       return;
     }
-    await registerFileRecord(env, kvKey, rec.metadata, options);
+    const result = await registerFileRecord(env, kvKey, rec.metadata, options);
+    if (required && !result.ok) throw d1Unavailable();
   } catch (error) {
+    if (required) throw error;
     console.warn('putRecordIndex: KV re-read failed for', kvKey, '-', error?.message || error);
   }
 }
@@ -509,7 +521,7 @@ function rememberNotFound(value) {
  * 轻量索引字段。这里把 value 中的完整字段作为底稿、metadata 覆盖其上（保留后续
  * 改名/点赞/分享设置的最新值），让纯 KV 环境与 D1 环境读取到完全同形的 metadata。
  */
-function hydrateKvRecord(record) {
+export function hydrateKvRecord(record) {
   if (!record || !record.metadata) return record;
   if (typeof record.value !== 'string' || !record.value.startsWith('{')) return record;
   try {
@@ -559,6 +571,8 @@ export async function invalidateFileLookup(env, kvKey) {
  */
 export async function getRecordWithKey(env, fileId, options = {}) {
   const value = String(fileId || '');
+  const authoritative = !options.skipIndex && await isD1Required(env);
+  if (authoritative && !isD1Enabled(env)) throw d1Unavailable();
   const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
 
   // ---------- 路径 0：未命中负缓存（isolate 内存） ----------
@@ -568,7 +582,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
   //
   // TTL 刻意只有 15 秒：它是**优化**而非权威判定，窗口过长会让
   // 「刚上传完立刻访问」之类的边界出现假 404。
-  if (!options.forceAll && !options.fresh && !options.includeTrashed && isNotFoundCached(value)) {
+  if (!authoritative && !options.forceAll && !options.fresh && !options.includeTrashed && isNotFoundCached(value)) {
     if (typeof options.onIndexHit === 'function') {
       options.onIndexHit({ indexed: false, kvKey: value });
     }
@@ -582,7 +596,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
   // 注意：只有「无密码 / 无有效期 / 无配额」的记录会被缓存
   // （判定见 record-cache.js 的 isCacheableRecord），受保护文件的闸门
   // 永远走真实数据源，不存在陈旧读取绕过权限的可能。
-  if (!options.forceAll && !options.fresh && !options.includeTrashed) {
+  if (!authoritative && !options.forceAll && !options.fresh && !options.includeTrashed) {
     const cached = await lookupRecordCache(env, value);
     if (cached?.record?.metadata) {
       if (typeof options.onIndexHit === 'function') {
@@ -595,16 +609,19 @@ export async function getRecordWithKey(env, fileId, options = {}) {
   // ---------- 路径 A：D1 优先 ----------
   if (isD1Enabled(env) && !options.skipIndex) {
     const id = deriveIndexId(value, prefixes);
-    const hit = await getFileRecord(env, id, { strict: options.strictIndex === true });
+    const hit = await getFileRecord(env, id, { strict: authoritative || options.strictIndex === true }).catch(error => {
+      if (authoritative) throw d1Unavailable();
+      throw error;
+    });
     if (hit) {
       if (hit.trashedAt) return trashLookup(hit, hit.trashedAt, options);
-      if (!options.fresh && !options.includeTrashed) await writeRecordCache(env, value, hit, options.background);
+      if (!authoritative && !options.fresh && !options.includeTrashed) await writeRecordCache(env, value, hit, options.background);
       if (typeof options.onIndexHit === 'function') {
         options.onIndexHit({ indexed: true, kvKey: hit.kvKey });
       }
       return hit;
     }
-    // miss → 继续走 KV 兜底（D1 写入失败 / 记录尚未登记）
+    if (authoritative) return { record: null, kvKey: value };
   }
 
   if (!env?.img_url) {
@@ -683,11 +700,13 @@ export async function readDownloadCount(env, kvKey, metadata = {}, options = {})
   if (isD1Enabled(env)) {
     const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
     const id = deriveIndexId(kvKey, prefixes);
-    const hit = await getFileRecord(env, id);
+    const hit = await getFileRecord(env, id, { strict: await isD1Required(env) });
     if (hit?.record?.metadata) {
       return Number(hit.record.metadata.shareDownloadCount || 0) || 0;
     }
   }
+
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // KV 兜底
   if (!env?.img_url) return fallback;
@@ -729,6 +748,8 @@ export async function incrementDownloadCount(env, kvKey, metadata = {}, ttlSecon
     if (res.ok || res.limited) return;   // 已处理（含超限），无需回落
     // disabled / notFound → 回到 KV 兜底
   }
+
+  if (await isD1Required(env)) throw d1Unavailable();
 
   // KV 兜底（旧行为）
   if (!env?.img_url) return;
@@ -776,7 +797,9 @@ export async function consumeDownloadQuota(env, kvKey, options = {}) {
   if (!isD1Enabled(env) || !kvKey) return { ok: false, disabled: true };
   const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
   const id = deriveIndexId(kvKey, prefixes);
-  return tryConsumeDownload(env, id);
+  const result = await tryConsumeDownload(env, id);
+  if (!result.ok && !result.limited && await isD1Required(env)) throw d1Unavailable();
+  return result;
 }
 
 /**
@@ -875,7 +898,7 @@ export async function folderHasContent(env, path) {
 
     const childMarkers = await env.DB.prepare(
       `SELECT COUNT(*) AS n FROM files
-        WHERE is_folder = 1
+        WHERE is_folder = 1 AND trashed_at IS NULL
           AND folder_path LIKE ? ESCAPE '\\'`
     ).bind(likePattern).first();
 
@@ -929,6 +952,7 @@ export async function listSharedRecords(env) {
 
     return { files: (rows?.results || []).map(d1FileToKey) };
   } catch (error) {
+    if (await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listSharedRecords failed:', error?.message || error);
     return { files: [], disabled: true, error: error?.message };
   }
@@ -979,6 +1003,7 @@ export async function listRecordsInFolder(env, folderPath, includeSubfolders = f
     const rows = await env.DB.prepare(sql).bind(...params).all();
     return { files: (rows?.results || []).map(d1FileToKey) };
   } catch (error) {
+    if (await isD1Required(env)) throw d1Unavailable();
     console.warn('D1 listRecordsInFolder failed:', error?.message || error);
     return { files: [], disabled: true, error: error?.message };
   }

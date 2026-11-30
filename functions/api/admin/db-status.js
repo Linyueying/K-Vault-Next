@@ -14,6 +14,7 @@
  * 只返回结构与计数，**不返回任何文件元数据**，避免信息泄露。
  */
 import { ensureSchema, resetSchemaCache, schemaStatus, MIGRATIONS } from '../../utils/schema.js';
+import { d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 
 export async function onRequest(context) {
@@ -48,8 +49,10 @@ export async function onRequest(context) {
     );
   }
 
+  const upgrade = await d1UpgradeStatus(env).catch(() => ({ phase: 'unavailable' }));
   return apiSuccess({
     d1: status,
+    upgrade,
     migrations: {
       known: MIGRATIONS.map((m) => m.id),
       appliedNow: migration?.applied || [],
@@ -62,7 +65,7 @@ export async function onRequest(context) {
 
 function verdictFor(status) {
   if (!status.enabled) {
-    return 'D1 未绑定 —— 当前完全走 KV，功能不受影响，但 SQL 分页 / 原子计数未生效。';
+    return 'D1 未绑定 —— 当前实例需检查升级状态。纯 KV 兼容模式仅支持部分能力。';
   }
   if (status.error) {
     return `D1 异常：${status.error}`;

@@ -214,7 +214,7 @@ export async function getDiscordFileUrl(channelId, messageId, env) {
 /**
  * 删除 Discord 消息（附件随消息删除）。
  */
-export async function deleteDiscordMessage(channelId, messageId, env) {
+export async function deleteDiscordMessage(channelId, messageId, env, { missingIsSuccess = false } = {}) {
     const botToken = env.DISCORD_BOT_TOKEN;
     if (botToken) {
         try {
@@ -225,7 +225,7 @@ export async function deleteDiscordMessage(channelId, messageId, env) {
                     headers: { 'Authorization': `Bot ${botToken}` }
                 }
             );
-            return response.ok || response.status === 204;
+            return response.ok || (missingIsSuccess && response.status === 404);
         } catch (error) {
             console.error('Discord bot delete error:', error);
         }
@@ -235,7 +235,7 @@ export async function deleteDiscordMessage(channelId, messageId, env) {
         try {
             const messageUrl = buildWebhookMessageUrl(env.DISCORD_WEBHOOK_URL, messageId);
             const response = await fetch(messageUrl.toString(), { method: 'DELETE' });
-            return response.ok || response.status === 204;
+            return response.ok || (missingIsSuccess && response.status === 404);
         } catch (error) {
             console.error('Discord webhook delete error:', error);
         }

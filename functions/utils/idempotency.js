@@ -1,3 +1,4 @@
+import { d1Unavailable, isD1Required } from './d1-authority.js';
 import { changedCount } from './d1-result.js';
 
 export const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
@@ -209,6 +210,7 @@ export async function begin(env, { tokenId = 'anon', key, requestHash, now } = {
       console.warn('idempotency D1 begin failed; using KV:', error?.message || error);
     }
   }
+  if (await isD1Required(env)) throw d1Unavailable();
   return beginKv(env, normalizedToken, normalizedKey, normalizedHash, at);
 }
 
@@ -289,6 +291,7 @@ export async function complete(env, {
       console.warn('idempotency D1 complete failed; using KV:', error?.message || error);
     }
   }
+  if (await isD1Required(env)) throw d1Unavailable();
   return completeKv(
     env, normalizedToken, normalizedKey, normalizedHash,
     normalizedStatus, body, lease, at
@@ -341,5 +344,6 @@ export async function release(env, { tokenId = 'anon', key, requestHash, lease }
       console.warn('idempotency D1 release failed; using KV:', error?.message || error);
     }
   }
+  if (await isD1Required(env)) throw d1Unavailable();
   return releaseKv(env, normalizedToken, normalizedKey, normalizedHash, lease);
 }

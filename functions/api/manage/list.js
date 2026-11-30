@@ -1,4 +1,8 @@
-﻿import {
+import { isD1Required } from '../../utils/d1-authority.js';
+﻿import { d1FileToKey } from '../../utils/file-record.js';
+import { isD1Enabled } from '../../utils/metadata-d1.js';
+import { ensureSchema } from '../../utils/schema.js';
+import {
   normalizeFolderPath,
   isFolderMarker,
   shouldIncludeKey,
@@ -91,6 +95,30 @@ function buildFolderNodes(files, folderMarkers = []) {
   });
 }
 
+// 文件管理页在本地筛选和切换视图。D1 按主键分段读取，KV 只扫描一次元数据。
+async function browseFiles(env, after) {
+  if (isD1Enabled(env)) {
+    try {
+      const schema = await ensureSchema(env);
+      if (!schema.ok) throw new Error('文件索引不可用');
+      const rows = (await env.DB.prepare(
+        `SELECT * FROM files
+          WHERE id > ? AND trashed_at IS NULL AND is_folder = 0 AND file_name != ''
+          ORDER BY id LIMIT 201`
+      ).bind(after).all()).results || [];
+      return jsonResponse({
+        keys: rows.slice(0, 200).map(row => normalizeKey(d1FileToKey(row))),
+        after: rows.length > 200 ? rows[199].id : null,
+      });
+    } catch (error) {
+      if (after || await isD1Required(env)) return Response.json({ error: '文件索引暂时不可用，请重新加载。' }, { status: 503 });
+      console.warn('Admin browser index unavailable:', error.message);
+    }
+  }
+  const keys = (await listAllKeys(env)).filter(shouldIncludeKey).map(normalizeKey);
+  return jsonResponse({ keys, after: null });
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -103,6 +131,10 @@ export async function onRequest(context) {
         'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
       },
     });
+  }
+
+  if (url.searchParams.get('view') === 'browser') {
+    return browseFiles(env, url.searchParams.get('after') || '');
   }
 
   const rawLimit = url.searchParams.get('limit');
@@ -221,7 +253,7 @@ export async function onRequest(context) {
   // KV 兜底路径（原有逻辑，保持不变）
   // ==========================================================================
   const kvKeys = await listAllKeys(env, prefix);
-  const folderMarkers = kvKeys.filter(isFolderMarker);
+  const folderMarkers = kvKeys.filter(key => isFolderMarker(key) && !key.metadata?.trashedAt);
 
   const normalizedFiles = kvKeys
     .filter(shouldIncludeKey)
