@@ -164,8 +164,7 @@ html[data-theme="dark"] .brand-logo-wrap{background:linear-gradient(135deg,rgba(
 .file-result-count{font-size:var(--fs-xs);color:var(--text-muted)}
 .file-view-options{display:flex;align-items:center;gap:var(--sp-2)}
 .file-sort{display:flex;align-items:center;gap:6px;color:var(--text-sub);font-size:var(--fs-xs)}
-.file-sort select,.crumb-ancestors{max-width:100%;background:var(--glass-subtle);border:1px solid var(--glass-border-ice);border-radius:var(--r-pill);padding:5px 8px;color:var(--text-main);font:inherit}
-.crumb-ancestors{display:none}
+.file-sort select{max-width:100%;background:var(--glass-subtle);border:1px solid var(--glass-border-ice);border-radius:var(--r-pill);padding:5px 8px;color:var(--text-main);font:inherit}
 .search-box{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:var(--sp-2);padding:9px var(--sp-4);border-radius:var(--r-pill);background:var(--glass-subtle);border:1px solid var(--glass-border-ice);transition:border-color var(--dur-base) var(--ease-apple),box-shadow var(--dur-base) var(--ease-apple);}
 .search-box:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.12)}
 .search-box>i{color:var(--text-muted);font-size:var(--fs-sm);flex-shrink:0}
@@ -439,18 +438,13 @@ html[data-theme="dark"] .folder-tree-row.active{background:linear-gradient(135de
 .folder-tree-empty i{font-size:1.4rem;opacity:.4}
 /* 内容区 */
 .content-area{display:flex;flex-direction:column;gap:var(--sp-3);min-width:0}
-/* 面包屑（已合并进 .toolbar-card 行首）：桌面端 flex:0 1 auto 可收缩，
-   被展开的搜索框挤压时内部逐级截断；工具组由 .toolbar-top 的
-   justify-content:flex-end 收在右缘。窄屏（≤680）降级为整行，见下方媒体查询。 */
-.toolbar-crumbs{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;flex-wrap:nowrap;overflow:hidden}
-.toolbar-crumbs>i.fa-location-arrow{color:var(--primary);font-size:var(--fs-sm);margin-right:2px;flex:none}
-/* 合并后 breadcrumb 与工具组同卡：crumb 过长时允许截断，避免把右侧工具组挤出卡片 */
-.toolbar-crumbs .folder-crumb{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 面包屑：悬停上浮 + 按压回缩（对齐 index .breadcrumb__item） */
-.folder-crumb{cursor:pointer;color:var(--primary-dark);padding:var(--sp-1) 9px;border-radius:var(--r-xs);transition:background var(--dur-fast),transform .15s var(--ease-spring);font-size:.82rem;font-weight:600;display:inline-flex;align-items:center;gap:5px}
-html[data-theme="dark"] .folder-crumb{color:var(--primary-light)}
-.folder-crumb:hover{background:rgba(var(--primary-rgb),.16);transform:translateY(-1px)}
-.folder-crumb:active{transform:scale(.94)}
+/* 路径按目录分段换行，分隔符始终与后面的目录名在一起。 */
+.toolbar-crumbs{display:flex;align-items:center;gap:4px 6px;flex:1 1 auto;min-width:0;flex-wrap:wrap}
+.folder-crumb-segment{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.folder-crumb{display:block;min-width:0;max-width:100%;padding:var(--sp-1) 7px;border-radius:var(--r-xs);font-size:.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.folder-crumb[aria-current="location"]{color:var(--text-main);font-weight:700}
+.folder-crumb.entry-location:hover{background:rgba(var(--primary-rgb),.12)}
+.folder-crumb .crumb-home{margin-inline-end:4px}
 .folder-crumb-sep{font-size:.55rem;color:var(--text-muted);opacity:.7;flex:none}
 /* 卡片网格 */
 .vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:var(--sp-3)}
@@ -1257,15 +1251,8 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .folder-tree-count{font-size:.62rem;padding:0 5px}
   .folder-tree-empty{padding:14px var(--sp-2);font-size:.74rem;gap:6px}
   .folder-tree-empty i{font-size:1.1rem}
-  /* 面包屑（合并后）：窄屏降级为整行，工具组折到第二行 —— 与合并前
-     「工具栏卡 + 独立面包屑卡」的双卡视觉一致，只是少一层卡片间距。
-     单行不换行，长路径省略号。 */
-  .toolbar-crumbs{flex:1 0 100%;gap:5px;flex-wrap:nowrap;overflow:hidden}
-  .folder-crumb{padding:3px 7px;font-size:.74rem;gap:4px;min-width:0;
-                overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .folder-crumb:first-of-type{flex:0 0 auto}
-  .folder-crumb-sep{flex:0 0 auto}
-  .toolbar-crumbs .folder-crumb:not(:first-of-type){flex:1 1 auto;min-width:20px}
+  .toolbar-crumbs,.folder-crumb-segment{gap:4px}
+  .folder-crumb{padding:3px 5px;font-size:.74rem}
   .admin-content{
     padding:
       0
@@ -1288,14 +1275,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .toolbar-card{padding:9px 11px;gap:8px;margin-bottom:10px;border-radius:var(--r-lg);flex-direction:row;flex-wrap:wrap;align-items:center}
   /* 搜索框 / 视图切换 / 工具按钮**统一 34px 高**：此前三者分别是 34 / 30 / 32，
      同一行里高低参差，是"乱"最直观的来源。 */
-  /* 搜索 + 视图切换**靠左**：必须覆盖桌面端为合并面包屑加的 justify-content:flex-end。
-     桌面端 crumbs 在行首、图标贴右没有问题；但窄屏面包屑独占整行后，这一行再让
-     两个小图标贴住右端，行首会空出约 100px（375px 实测）——「左空右挤」正是
-     移动端失衡感的来源。恢复左端起始，中间空隙由 flex:1 1 0 的容器吞掉。 */
   .toolbar-top{gap:8px;flex:1 0 100%;justify-content:flex-start}
-  .file-toolbar-path .toolbar-crumbs{flex:1 1 0}
-  .toolbar-crumbs .crumb-middle{display:none}
-  .crumb-ancestors{display:block;flex:none;max-width:108px;font-size:var(--fs-xs)}
   .file-shortcuts .tool-btn{width:36px;height:36px;min-height:36px;padding:0;justify-content:center}
   .file-shortcuts .tool-btn span{display:none}
   .file-view-options{gap:var(--sp-1)}
@@ -1816,29 +1796,27 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
     .show-style-grid { grid-template-columns: minmax(0, 1fr); }
     .show-settings-grid { grid-template-columns: minmax(0, 1fr); }
   }
-.transfer-panel { display:grid; gap:var(--sp-3); }
-.transfer-panel h2 { margin:0; font-size:var(--fs-lg); }
-.transfer-filters { display:flex; flex-wrap:wrap; gap:var(--sp-2); }
-.transfer-list { margin:0; padding:0; list-style:none; }
-.transfer-row { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); padding:var(--sp-3) 0; border-top:1px solid var(--glass-border); }
-.transfer-row__details { min-width:0; overflow-wrap:anywhere; }
-.transfer-row__action { flex:none; white-space:nowrap; }
-.transfer-panel__hint, .transfer-row__meta { color:var(--text-sub); font-size:var(--fs-sm); }
-.transfer-panel__hint, .transfer-row__meta { margin:0; }
-.transfer-row__status--success { color:var(--c-success-text); }
-.transfer-row__status--failed, .transfer-error { color:var(--c-danger); }
-.trash-panel { display:grid; gap:var(--sp-3); }
-.trash-panel__head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--sp-2); }
-.trash-panel__head h2, .trash-panel p { margin:0; }
-.trash-panel__hint { color:var(--text-sub); font-size:var(--fs-sm); }
-.trash-result { border-block:1px solid var(--glass-border); padding-block:var(--sp-2); overflow-wrap:anywhere; }
-.trash-result ul { padding-inline-start:var(--sp-4); margin:var(--sp-2) 0 0; }
-.trash-result li + li { margin-block-start:var(--sp-2); }
-.trash-list { list-style:none; padding:0; margin:0; }
-.trash-row { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); border-top:1px solid var(--glass-border); padding:var(--sp-3) 0; }
-.trash-row__detail { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; }
-.trash-row .btn { flex:none; }
-.trash-row__actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:var(--sp-1); }
+.file-record-panel{display:grid;gap:var(--sp-3);min-width:0}
+.trash-panel{--record-columns:minmax(0,1fr) minmax(9rem,.46fr) minmax(14rem,auto)}
+.transfer-panel{--record-columns:minmax(0,1fr) minmax(9rem,.46fr) minmax(10rem,auto)}
+.trash-panel__hint{color:var(--text-sub);font-size:var(--fs-sm)}
+.file-record-toolbar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap}
+.file-record-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:var(--sp-1)}
+.file-record-actions .btn{white-space:nowrap}
+.file-record-list{list-style:none;padding:0;margin:0}
+.file-record-list .vault-row,.file-record-heading{grid-template-columns:var(--record-columns)}
+.file-record-list .row-thumb{cursor:inherit}
+.trash-panel input[type="checkbox"]{width:18px;height:18px;flex:none;accent-color:var(--primary)}
+.trash-result{border-block:1px solid var(--glass-border);padding-block:var(--sp-2);overflow-wrap:anywhere}
+.trash-result ul{padding-inline-start:var(--sp-4);margin:var(--sp-2) 0 0}
+.trash-result li + li{margin-block-start:var(--sp-2)}
+.transfer-error{color:var(--c-danger);overflow-wrap:anywhere}
+.transfer-panel .ui-badge.is-off{color:var(--c-danger-strong);background:var(--c-danger-soft)}
+.transfer-panel .row-info .transfer-error{margin-top:3px;font-size:var(--fs-xs)}
+@media (max-width:680px){
+  .file-record-list .vault-row{grid-template-columns:minmax(0,1fr);gap:var(--sp-2)}
+  .file-record-list .row-actions{justify-content:flex-start}
+}
 .file-action-dialog { position:fixed;inset:0;width:min(360px,calc(100% - 24px));margin:auto;border:1px solid var(--glass-border-ice);background:var(--glass-elevated);color:var(--text-main); }
 .file-action-dialog.is-positioned { inset:var(--actions-top) auto auto var(--actions-left);margin:0; }
 .file-action-dialog::backdrop { background:rgba(15,23,42,.30); }
@@ -1846,9 +1824,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .file-action-dialog h3 { margin-bottom:var(--sp-2);overflow-wrap:anywhere; }
 .file-action-dialog.is-sheet { inset:auto 0 calc(env(safe-area-inset-bottom,0px) + 12px);width:min(480px,calc(100% - 24px));max-height:min(70vh,520px);max-height:min(70svh,520px); }
 .file-action-group + .file-action-group { border-top:1px solid var(--hairline); margin-top:var(--sp-1); padding-top:var(--sp-1); }
-@media (pointer:coarse){
-  .trash-row { flex-wrap:wrap; }
-}
 /* =========================================================
    统一设置面板样式（存储 / 分享 / 设置共用，Apple HIG 分组列表）
    ========================================================= */
@@ -2050,23 +2025,18 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
   <section class="liquid-card toolbar-card">
     <div class="file-toolbar-path">
       <nav class="toolbar-crumbs" aria-label="当前目录路径">
-        <button v-if="folderPath" type="button" class="entry-location" aria-label="返回上一级"
-                @click="selectFolder(folderPath.split('/').slice(0,-1).join('/'))">
-          <i class="fas fa-arrow-left" aria-hidden="true"></i>
+        <button v-if="crumbs.length" type="button" class="folder-crumb entry-location" @click="selectFolder('')">
+          <i class="fas fa-house crumb-home" aria-hidden="true"></i>根目录
         </button>
-        <button type="button" class="folder-crumb entry-location" @click="selectFolder('')">
-          <i class="fas fa-house crumb-home"></i> 根目录
-        </button>
-        <select v-if="crumbs.length > 1" class="crumb-ancestors" aria-label="跳转到上级目录"
-                @change="selectFolder($event.target.value);$event.target.selectedIndex=0">
-          <option value="" disabled selected>上级目录</option>
-          <option v-for="c in crumbs.slice(0,-1)" :key="c.path" :value="c.path">{{ c.name }}</option>
-        </select>
-        <template v-for="(c, index) in crumbs" :key="c.path">
-          <i class="fas fa-chevron-right folder-crumb-sep" :class="{'crumb-middle':index < crumbs.length - 1}" aria-hidden="true"></i>
-          <button type="button" class="folder-crumb entry-location" :class="{'crumb-middle':index < crumbs.length - 1}"
-                  :aria-current="c.path===folderPath ? 'location' : null" @click="selectFolder(c.path)">{{ c.name }}</button>
-        </template>
+        <span v-else class="folder-crumb" aria-current="location">
+          <i class="fas fa-house crumb-home" aria-hidden="true"></i>根目录
+        </span>
+        <span v-for="(c, index) in crumbs" :key="c.path" class="folder-crumb-segment">
+          <i class="fas fa-chevron-right folder-crumb-sep" aria-hidden="true"></i>
+          <button v-if="index < crumbs.length - 1" type="button" class="folder-crumb entry-location"
+                  :title="c.name" @click="selectFolder(c.path)">{{ c.name }}</button>
+          <span v-else class="folder-crumb" aria-current="location" :title="c.name">{{ c.name }}</span>
+        </span>
       </nav>
       <div class="file-shortcuts">
         <button class="tool-btn" type="button" @click="goSection('trash')" aria-label="回收站" title="回收站">
@@ -2344,18 +2314,34 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
   <!-- /① 文件浏览（工具栏 + 工具箱 + 文件列表） -->
 
   <section class="section" data-section="trash" v-show="activeSection==='trash'">
-    <section class="liquid-card card-panel trash-panel" aria-labelledby="trash-title" :aria-busy="trashBusy || trashLoading">
-      <div class="trash-panel__head">
-        <h2 id="trash-title">回收站</h2>
-        <button type="button" class="btn btn--sm" @click="goSection('files')">返回文件</button>
-      </div>
-      <p class="trash-panel__hint">可恢复文件和整个文件夹。目录优先还原到原路径，同名目录会另存。</p>
-      <p v-if="trashBusy" class="trash-panel__hint" role="status">{{ trashBusyMessage }}</p>
+    <section class="liquid-card card-panel file-record-panel trash-panel" aria-labelledby="trash-title">
+      <header class="cfg-head cfg-head--compact">
+        <div class="cfg-head__text">
+          <h2 id="trash-title" class="cfg-head__title"><i class="fas fa-trash" aria-hidden="true"></i>回收站</h2>
+          <p class="cfg-head__sub">文件和文件夹会优先恢复到原位置，遇到同名目录时会另存。</p>
+        </div>
+        <div class="cfg-head__right">
+          <button type="button" class="tool-btn" @click="goSection('files')">
+            <i class="fas fa-arrow-left" aria-hidden="true"></i>返回文件
+          </button>
+          <button type="button" class="tool-btn" :disabled="trashLoading || trashBusy" @click="loadTrash()">
+            <i class="fas fa-rotate" aria-hidden="true"></i>刷新
+          </button>
+        </div>
+      </header>
+
+      <p v-if="trashBusy" class="trash-panel__hint" role="status">
+        <i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i> {{ trashBusyMessage }}
+      </p>
+
       <section v-if="trashPurgeResult" class="trash-result" aria-label="本次彻底删除结果">
-        <p role="status">
-          <strong>K-Vault 内已删除 {{ trashPurgeResult.deleted }} 项</strong>
-          <span v-if="trashPurgeResult.unconfirmed">，{{ trashPurgeResult.unconfirmed }} 项未确认完成</span>
-        </p>
+        <div class="file-record-toolbar">
+          <p role="status">
+            <strong>K-Vault 内已删除 {{ trashPurgeResult.deleted }} 项</strong>
+            <span v-if="trashPurgeResult.unconfirmed">，{{ trashPurgeResult.unconfirmed }} 项未确认完成</span>
+          </p>
+          <button type="button" class="btn btn--sm" @click="trashPurgeResult = null">关闭结果</button>
+        </div>
         <ul v-if="trashPurgeResult.details.length">
           <li v-for="detail in trashPurgeResult.details" :key="detail.key">
             <strong>{{ detail.name }}</strong>
@@ -2364,74 +2350,160 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
           </li>
         </ul>
       </section>
-      <p v-if="trashError" role="alert">{{ trashError }}
-        <button type="button" class="btn btn--sm" :disabled="trashLoading" @click="loadTrash()">重试</button>
-      </p>
-      <p v-else-if="!trashItems.length" class="trash-panel__hint" role="status">{{ trashLoading ? '正在加载…' : '回收站是空的。' }}</p>
-      <div v-if="selectedTrashItems.length" class="trash-row__actions">
-        <button type="button" class="btn btn--sm" :disabled="trashBusy || selectedTrashItems.some(item => item.purging || item.processing)"
-                @click="applyTrash('restore', selectedTrashItems)">恢复所选项</button>
-        <button type="button" class="btn btn--sm btn--danger" :disabled="trashBusy || selectedTrashItems.some(item => item.processing)"
-                @click="confirmPurge(...selectedTrashItems)">彻底删除 {{ selectedTrashItems.length }} 项</button>
+
+      <div v-if="trashError" class="empty-state empty-state--sm">
+        <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+        <span role="alert">{{ trashError }}</span>
+        <button type="button" class="btn btn--sm" :disabled="trashLoading || trashBusy" @click="loadTrash(trashLoadOffset)">重试</button>
       </div>
-      <ul v-if="trashItems.length" class="trash-list">
-        <li v-for="item in trashItems" :key="trashKey(item)" class="trash-row">
-          <input type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
-                 :aria-label="'选择 ' + item.name">
-          <div class="trash-row__detail">
-            <strong>{{ item.name }}</strong>
-            <p class="trash-panel__hint">{{ item.folderPath || '根目录' }} · {{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) + ' · ' + item.storage }}</p>
-            <p class="trash-panel__hint">移入时间 {{ new Date(item.trashedAt).toLocaleString() }}</p>
+
+      <div v-if="trashItems.length" class="file-record-toolbar">
+        <span class="file-result-count" aria-live="polite">
+          已加载 {{ trashItems.length }} 项<span v-if="trashChecked.length"> · 已选 {{ trashChecked.length }} 项</span>
+        </span>
+        <div class="file-record-actions" role="group" aria-label="批量操作">
+          <button type="button" class="tool-btn" :disabled="trashBusy || trashLoading"
+                  @click="toggleTrashSelection">
+            {{ trashChecked.length === trashItems.length ? '取消全选' : '全选已加载项' }}
+          </button>
+          <template v-if="selectedTrashItems.length">
+            <button type="button" class="btn btn--sm btn--primary"
+                    :disabled="trashBusy || selectedTrashItems.some(item => item.purging || item.processing)"
+                    @click="applyTrash('restore', selectedTrashItems)">恢复所选</button>
+            <button type="button" class="btn btn--sm btn--danger"
+                    :disabled="trashBusy || selectedTrashItems.some(item => item.processing)"
+                    @click="confirmPurge(...selectedTrashItems)">彻底删除所选</button>
+          </template>
+        </div>
+      </div>
+
+      <div v-if="trashItems.length" class="file-list-heading file-record-heading" aria-hidden="true">
+        <span>名称与原位置</span><span>移入时间</span><span>操作</span>
+      </div>
+      <ul v-if="trashItems.length" class="vault-list file-record-list" aria-label="已删除项目" :aria-busy="trashLoading || trashBusy">
+        <li v-for="item in trashItems" :key="trashKey(item)" class="vault-row"
+            :class="{ selected: trashChecked.includes(trashKey(item)) }">
+          <div class="file-entry-primary">
+            <input type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
+                   :aria-label="'选择 ' + item.name">
+            <div class="row-thumb" :class="{ 'row-thumb--folder': item.kind === 'folder' }">
+              <i :class="item.kind === 'folder' ? 'fas fa-folder' : icon(item.name || item.id)" aria-hidden="true"></i>
+            </div>
+            <div class="row-info">
+              <div class="row-name" :title="item.name">{{ item.name }}</div>
+              <p class="file-entry-subtitle" :title="trashOriginalFolder(item)">原位置：{{ trashOriginalFolder(item) }}</p>
+              <p class="row-meta">
+                {{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) + ' · ' + item.storage }}
+                <span v-if="item.processing || item.purging" class="tag">{{ item.purging ? '待继续删除' : '待继续处理' }}</span>
+              </p>
+              <p class="file-entry-subtitle file-compact-details">移入时间：{{ formatDateTime(item.trashedAt) }}</p>
+            </div>
           </div>
-          <div class="trash-row__actions">
+          <span class="file-list-detail">{{ formatDateTime(item.trashedAt) }}</span>
+          <div class="row-actions file-record-actions">
             <button v-if="item.processing" type="button" class="btn btn--sm btn--primary" :disabled="trashBusy"
                     @click="applyTrash('resume', [item])">继续{{ {trash:'回收', restore:'恢复', purge:'彻底删除'}[item.operation] || '处理' }}</button>
             <template v-else>
-              <button type="button" class="btn btn--sm btn--primary" :disabled="trashBusy || item.purging" @click="applyTrash('restore', [item])">恢复</button>
-              <button type="button" class="btn btn--sm btn--danger" :disabled="trashBusy" @click="confirmPurge(item)">{{ item.purging ? '继续彻底删除' : '彻底删除' }}</button>
+              <button type="button" class="btn btn--sm" :disabled="trashBusy || item.purging"
+                      @click="applyTrash('restore', [item])">恢复</button>
+              <button type="button" class="btn btn--sm btn--danger" :disabled="trashBusy"
+                      @click="confirmPurge(item)">{{ item.purging ? '继续彻底删除' : '彻底删除' }}</button>
             </template>
           </div>
         </li>
       </ul>
-      <div v-if="trashNext !== null">
-        <button type="button" class="btn btn--sm" :disabled="trashLoading || trashBusy" @click="loadTrash(trashNext)">加载更多</button>
+      <div v-else-if="!trashError" class="empty-state">
+        <template v-if="trashLoading">
+          <div class="spinner-ring" aria-hidden="true"></div>
+          <span role="status">正在加载回收站…</span>
+        </template>
+        <template v-else>
+          <i class="fas fa-trash" aria-hidden="true"></i>
+          <strong>回收站为空</strong>
+          <span>删除的文件和文件夹会显示在这里。</span>
+        </template>
+      </div>
+
+      <div v-if="trashNext !== null && !trashError" class="pager">
+        <button type="button" class="btn btn--sm" :disabled="trashLoading || trashBusy" @click="loadTrash(trashNext)">
+          {{ trashLoading ? '加载中…' : '加载更多' }}
+        </button>
       </div>
     </section>
   </section>
 
   <section class="section" data-section="transfers" v-show="activeSection==='transfers'">
-    <section class="liquid-card card-panel transfer-panel" aria-labelledby="transfers-title">
-      <div class="trash-panel__head">
-        <h2 id="transfers-title">传输记录</h2>
-        <button type="button" class="btn btn--sm" @click="goSection('files')">返回文件</button>
+    <section class="liquid-card card-panel file-record-panel transfer-panel" aria-labelledby="transfers-title">
+      <header class="cfg-head cfg-head--compact">
+        <div class="cfg-head__text">
+          <h2 id="transfers-title" class="cfg-head__title"><i class="fas fa-clock-rotate-left" aria-hidden="true"></i>传输记录</h2>
+          <p class="cfg-head__sub">显示此浏览器最近 200 条上传结果。重试时需重新选择原文件。</p>
+        </div>
+        <div class="cfg-head__right">
+          <button type="button" class="tool-btn" @click="goSection('files')">
+            <i class="fas fa-arrow-left" aria-hidden="true"></i>返回文件
+          </button>
+          <button type="button" class="tool-btn" @click="loadTransferRecords()">
+            <i class="fas fa-rotate" aria-hidden="true"></i>刷新
+          </button>
+        </div>
+      </header>
+
+      <div v-if="transferRecordsError" class="empty-state empty-state--sm">
+        <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+        <span role="alert">无法读取浏览器中的传输记录。</span>
+        <button type="button" class="btn btn--sm" @click="loadTransferRecords()">重试</button>
       </div>
-      <p class="transfer-panel__hint">显示此浏览器最近 200 条上传结果。重试失败文件时需重新选择原文件。</p>
-      <div class="transfer-filters" role="group" aria-label="按传输状态筛选">
-        <button v-for="filter in transferFilters" :key="filter.value" type="button" class="btn btn--sm"
-                :class="{ 'btn--primary': transferFilter === filter.value }"
-                :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">
-          {{ filter.label }} {{ filter.count }}
-        </button>
-      </div>
-      <p v-if="transferRecordsError" class="transfer-error" role="alert">无法读取浏览器中的传输记录。</p>
-      <p v-else-if="!visibleTransferRecords.length" class="transfer-panel__hint" role="status">
-        {{ transferFilter === 'failed' ? '没有失败的传输。' : '没有符合条件的传输记录。' }}
-      </p>
-      <ul v-else class="transfer-list">
-        <li v-for="record in visibleTransferRecords" :key="record.id" class="transfer-row">
-          <div class="transfer-row__details">
-            <strong>{{ record.name }}</strong>
-            <p class="transfer-row__meta">
-              <span :class="record.status === 'success' ? 'transfer-row__status--success' : 'transfer-row__status--failed'">{{ record.status === 'success' ? '成功' : '失败' }}</span>
-              · {{ formatSize(record.size) }} · {{ String(record.mode || '未知节点').toUpperCase() }} · {{ record.folderPath || '根目录' }}
-              · {{ new Date(record.updatedAt).toLocaleString() }}
-            </p>
-            <p v-if="record.error" class="transfer-row__meta">{{ record.error }}</p>
+      <template v-else>
+        <div class="file-record-toolbar">
+          <div class="file-record-actions" role="group" aria-label="按传输状态筛选">
+            <button v-for="filter in transferFilters" :key="filter.value" type="button" class="tool-btn"
+                    :class="{ active: transferFilter === filter.value }"
+                    :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">
+              {{ filter.label }} {{ filter.count }}
+            </button>
           </div>
-          <a v-if="record.status === 'failed'" class="btn btn--sm transfer-row__action"
-             :href="'/upload?retry=' + encodeURIComponent(record.id)">重试</a>
-        </li>
-      </ul>
+          <span class="file-result-count" aria-live="polite">显示 {{ visibleTransferRecords.length }} 条</span>
+        </div>
+
+        <template v-if="visibleTransferRecords.length">
+          <div class="file-list-heading file-record-heading" aria-hidden="true">
+            <span>文件与目标位置</span><span>更新时间</span><span>结果与操作</span>
+          </div>
+          <ul class="vault-list file-record-list" aria-label="上传记录">
+            <li v-for="record in visibleTransferRecords" :key="record.id" class="vault-row">
+              <div class="file-entry-primary">
+                <div class="row-thumb">
+                  <i :class="icon(record.name)" aria-hidden="true"></i>
+                </div>
+                <div class="row-info">
+                  <div class="row-name" :title="record.name">{{ record.name }}</div>
+                  <p class="file-entry-subtitle" :title="record.folderPath || '根目录'">目标位置：{{ record.folderPath || '根目录' }}</p>
+                  <p class="row-meta">{{ formatSize(record.size) }} · {{ record.mode ? String(record.mode).toUpperCase() : '未知节点' }}</p>
+                  <p class="file-entry-subtitle file-compact-details">更新时间：{{ formatDateTime(record.updatedAt) }}</p>
+                  <p v-if="record.error" class="transfer-error">{{ record.error }}</p>
+                </div>
+              </div>
+              <span class="file-list-detail">{{ formatDateTime(record.updatedAt) }}</span>
+              <div class="row-actions file-record-actions">
+                <span class="ui-badge" :class="record.status === 'success' ? 'is-on' : 'is-off'">
+                  <i :class="record.status === 'success' ? 'fas fa-circle-check' : 'fas fa-circle-exclamation'" aria-hidden="true"></i>
+                  {{ record.status === 'success' ? '成功' : '失败' }}
+                </span>
+                <a v-if="record.status === 'failed'" class="btn btn--sm"
+                   :aria-label="'重试上传 ' + record.name"
+                   :href="'/upload?retry=' + encodeURIComponent(record.id)">重试</a>
+              </div>
+            </li>
+          </ul>
+        </template>
+        <div v-else class="empty-state">
+          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
+          <strong>{{ transferFilter === 'failed' ? '没有失败的传输' : transferFilter === 'success' ? '没有成功的传输' : '暂无传输记录' }}</strong>
+          <button v-if="transferFilter !== 'all'" type="button" class="btn btn--sm" @click="transferFilter = 'all'">查看全部</button>
+          <span v-else>上传完成后，结果会显示在这里。</span>
+        </div>
+      </template>
     </section>
   </section>
 
@@ -4867,6 +4939,7 @@ const __kvApp = Vue.createApp({
     trashItems: [],
     trashChecked: [],
     trashNext: null,
+    trashLoadOffset: 0,
     trashLoading: false,
     trashError: '',
     trashPurgeResult: null,
@@ -7719,8 +7792,17 @@ const __kvApp = Vue.createApp({
     },
 
     trashKey(item) { return (item.kind || 'file') + ':' + item.id; },
+    trashOriginalFolder(item) {
+      const path = item.folderPath || '';
+      return (item.kind === 'folder' ? this.entryParent({ __isFolder: true, path }) : path) || '根目录';
+    },
+    toggleTrashSelection() {
+      this.trashChecked = this.trashChecked.length === this.trashItems.length
+        ? [] : this.trashItems.map(item => this.trashKey(item));
+    },
     async loadTrash(offset = 0) {
       const seq = ++this._trashListSeq;
+      this.trashLoadOffset = offset;
       this.trashLoading = true;
       this.trashError = '';
       try {
