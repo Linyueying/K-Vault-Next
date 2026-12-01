@@ -8,385 +8,77 @@
   <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
   <link rel="shortcut icon" href="/assets/img/favicon.ico">
   <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
-  <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
   <link rel="stylesheet" href="/assets/css/design-system.css">
-  <link rel="stylesheet" href="/assets/css/theme.css">
-  <script src="/assets/js/theme.js?v=20260305"></script>
+  <script src="/assets/js/theme.js"></script>
   <link rel="stylesheet" href="/assets/css/passkey.css">
   <script src="/assets/js/app-core.js"></script>
   <script src="/assets/vendor/webauthn/browser.js"></script>
   <script src="/assets/js/passkey.js"></script>
   <script defer src="/assets/js/branding.js"></script>
   <style>
-    /* 设计令牌 / 通用组件 / 动效关键帧 统一取自 /design-system.css，本文件不再重复定义 */
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      color: var(--text-main);
-      -webkit-font-smoothing: antialiased;
-      min-height: 100vh;
+    .login-page {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: flex-start;
-      padding: 0 20px 24px;
-      position: relative;
     }
-
     .login-container {
-      width: 100%;
-      max-width: 420px;
-      margin: auto 0;
-      animation: riseInSm 0.44s var(--ease-fluid);
-    }
-
-    .login-card {
-      background: var(--glass-surface);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      border-radius: var(--radius-lg);
-      padding: 48px 40px;
-      box-shadow: var(--shadow-soft), inset 0 1px 1px rgba(255, 255, 255, 0.9);
-      text-align: center;
-      border: 1px solid var(--glass-border);
-      position: relative;
-      overflow: hidden;
-    }
-
-    /* 顶部高光条：与 index 的 .liquid-card 保持一致 */
-    .login-card::before {
-      content: '';
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: 1px;
-      background: linear-gradient(90deg, transparent, var(--glass-specular), transparent);
-      opacity: 0.9;
-      pointer-events: none;
-    }
-
-    .logo {
-      width: 56px;
-      height: 56px;
+      flex: 1;
       display: grid;
-      place-items: center;
-      margin: 0 auto var(--sp-4);
-      border-radius: var(--r-md);
-      background: #EBF2FA;
+      align-items: center;
+      width: min(100% - 2 * var(--page-gutter), 440px);
+      margin-inline: auto;
+      padding-block: clamp(var(--sp-4), 6vh, var(--sp-12));
     }
-    .logo img { width: 36px; height: 36px; object-fit: contain; }
-
-    .title {
-      font-size: 1.9em;
-      font-weight: 700;
-      color: var(--text-main);
-      margin-bottom: 10px;
-      letter-spacing: -0.5px;
+    .login-card {
+      padding: clamp(var(--sp-4), 5vw, var(--sp-8));
+    }
+    .login-card h1 {
+      margin: var(--sp-4) 0 var(--sp-1);
+      font-size: clamp(var(--fs-xl), 5vw, 1.7rem);
       overflow-wrap: anywhere;
     }
-
-    .subtitle {
-      color: var(--text-sub);
-      margin-bottom: 36px;
-      font-size: 0.95em;
-      line-height: 1.5;
-    }
-
-    .form-group {
-      margin-bottom: 20px;
-      text-align: left;
-    }
-
-    .form-group label {
-      display: block;
-      font-size: 0.9em;
-      color: var(--text-sub);
-      margin-bottom: 8px;
-      font-weight: 500;
-    }
-
-    .input-wrapper {
-      position: relative;
-    }
-
-    .input-wrapper i {
-      position: absolute;
-      left: 16px;
-      top: 50%;
-      transform: translateY(-50%);
-      color: var(--text-muted);
-      font-size: 1em;
-    }
-
-    .form-input {
-      width: 100%;
-      padding: 14px 16px 14px 44px;
-      border: 1.5px solid var(--glass-border-ice);
-      border-radius: var(--radius-md);
-      font-size: 1em;
-      color: var(--text-main);
-      transition: var(--transition);
-      background: var(--glass-subtle);
-    }
-
-    .form-input.has-toggle {
-      padding-right: 56px;
-    }
-
-    .form-input:focus {
-      border-color: var(--primary);
-      outline: none;
-      box-shadow: 0 0 0 3px var(--primary-surface);
-    }
-
-    .form-input::placeholder {
+    .login-card .subtitle {
+      margin: 0 0 var(--sp-6);
       color: var(--text-muted);
     }
-
+    .login-logo {
+      display: grid;
+      place-items: center;
+      width: 52px;
+      height: 52px;
+      background: var(--brand-surface);
+      border-radius: var(--r-md);
+    }
+    .login-logo img { object-fit: contain; }
+    #loginForm { display: grid; gap: var(--sp-4); }
+    #loginForm .kv-passkey-login { margin-top: 0; }
+    #loginForm .input { height: var(--h-ctrl-lg); font-size: var(--fs-lg); }
+    .input-wrapper { position: relative; }
+    .input-wrapper .input { padding-inline-end: 52px; }
     .password-toggle {
       position: absolute;
-      right: 10px;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 34px;
-      height: 34px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      background: none;
-      border: none;
-      border-radius: 8px;
-      color: var(--text-muted);
-      cursor: pointer;
-      padding: 0;
-      z-index: 2;
+      inset: 0 0 0 auto;
+      width: var(--h-ctrl-lg);
+      height: var(--h-ctrl-lg);
     }
-
-    .password-toggle:hover {
-      color: var(--primary);
-    }
-
-    .remember-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 24px;
-    }
-
     .remember-label {
       display: flex;
       align-items: center;
-      gap: 8px;
-      cursor: pointer;
-      font-size: 0.9em;
+      gap: var(--sp-2);
+      min-height: var(--h-ctrl);
       color: var(--text-sub);
+      font-size: var(--fs-md);
+      cursor: pointer;
     }
-
-    .remember-label input {
-      width: 18px;
-      height: 18px;
-      accent-color: var(--primary);
-    }
-
-    .login-btn {
-      width: 100%;
-      min-height: var(--h-ctrl-lg);
-      font-size: var(--fs-lg);
-    }
-
+    .remember-label input { width: 18px; height: 18px; margin: 0; }
     .error-message {
-      background: #fef2f2;
-      border: 1px solid #fecaca;
-      color: #dc2626;
-      padding: 12px 16px;
-      border-radius: var(--radius-sm);
-      margin-bottom: 20px;
-      font-size: 0.9em;
       display: none;
+      margin-bottom: var(--sp-4);
     }
-
-    .error-message.show {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .footer-text {
-      margin-top: 24px;
-      color: var(--text-muted);
-      font-size: 0.85em;
-    }
-
-    .footer-text a {
-      color: var(--primary);
-      text-decoration: none;
-    }
-
-    .footer-text a:hover {
-      text-decoration: underline;
-    }
-
-    /* 入场编排：riseInSm / riseIn 等关键帧统一由 design-system.css 提供 */
-
-    /* 响应式 */
-    @media (max-width: 768px) {
-      body {
-        padding: 20px;
-      }
-
-      .login-card {
-        max-width: 100%;
-        padding: 40px 28px;
-      }
-
-      .title {
-        font-size: 1.8em;
-      }
-
-      .subtitle {
-        font-size: 0.95em;
-      }
-
-      .form-input {
-        padding: 14px 18px;
-        font-size: 1em;
-      }
-
-      .form-input.has-toggle {
-        padding-right: 52px;
-      }
-
-      .password-toggle {
-        right: 9px;
-        width: 32px;
-        height: 32px;
-      }
-
-      .submit-btn {
-        padding: 14px;
-        font-size: 1em;
-      }
-    }
-
-    @media (max-width: 480px) {
-      body {
-        padding: 12px;
-        align-items: flex-start;
-        padding-top: 10vh;
-      }
-
-      .login-card {
-        padding: 30px 20px;
-        border-radius: 20px;
-        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.15);
-      }
-
-      .title {
-        font-size: 1.4em;
-        margin-bottom: 6px;
-      }
-
-      .subtitle {
-        font-size: 0.85em;
-      }
-
-      .login-form {
-        gap: 16px;
-        margin-top: 24px;
-      }
-
-      .form-group {
-        margin-bottom: 0;
-      }
-
-      .form-group label {
-        font-size: 0.85em;
-        margin-bottom: 6px;
-      }
-
-      .form-input {
-        padding: 12px 14px;
-        font-size: 0.95em;
-        border-radius: 10px;
-      }
-
-      .form-input.has-toggle {
-        padding-right: 48px;
-      }
-
-      .password-toggle {
-        right: 8px;
-        width: 30px;
-        height: 30px;
-        font-size: 0.9em;
-      }
-
-      .submit-btn {
-        padding: 12px;
-        font-size: 0.95em;
-        border-radius: 10px;
-        margin-top: 4px;
-      }
-
-      .links {
-        margin-top: 20px;
-        flex-direction: column;
-        gap: 10px;
-      }
-
-      .links a {
-        font-size: 0.85em;
-      }
-
-      /* Element UI 消息优化 */
-      .el-message {
-        min-width: auto !important;
-        max-width: 90% !important;
-        padding: 10px 14px !important;
-      }
-
-      .el-message__content {
-        font-size: 13px !important;
-      }
-    }
-
-    @media (max-width: 360px) {
-      body {
-        padding: 10px;
-        padding-top: 8vh;
-      }
-
-      .login-card {
-        padding: 24px 16px;
-        border-radius: 16px;
-      }
-
-      .title {
-        font-size: 1.25em;
-      }
-
-      .form-input {
-        padding: 10px 12px;
-        font-size: 0.9em;
-      }
-
-      .submit-btn {
-        padding: 10px;
-        font-size: 0.9em;
-      }
-    }
-
-    /* 深色模式支持 */
+    .error-message.show { display: flex; gap: var(--sp-2); }
   </style>
-  <link rel="stylesheet" href="/assets/css/mobile-refactor.css">
 </head>
 <body class="login-page">
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="kv-header-wrap kv-header-wrap--static">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
@@ -395,7 +87,6 @@
             <span class="kv-brand__tag">登录</span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/">首页</a>
             <a href="/upload.html">上传</a>
             <a href="/show">Show</a>
@@ -419,35 +110,33 @@
           </div>
         </header>
       </div>
-  <div class="login-container">
-    <div class="login-card">
-      <div class="logo">
+  <main class="login-container" id="main-content" tabindex="-1">
+    <section class="card login-card" aria-labelledby="login-title">
+      <div class="login-logo">
         <img src="/assets/img/logo-64.png" alt="" width="36" height="36">
       </div>
-      <h1 class="title" data-brand-name>K-Vault-NEXT</h1>
+      <h1 id="login-title" data-brand-name>K-Vault-NEXT</h1>
       <p class="subtitle">请登录以继续使用文件托管服务</p>
 
-      <div class="error-message" id="errorMessage">
+      <div class="notice notice--danger error-message" id="errorMessage" role="alert">
         <i class="fas fa-exclamation-circle"></i>
         <span id="errorText">用户名或密码错误</span>
       </div>
 
       <form id="loginForm" onsubmit="handleLogin(event)">
-        <div class="form-group">
+        <div class="field">
           <label for="username">用户名</label>
           <div class="input-wrapper">
-            <i class="fas fa-user"></i>
-            <input type="text" id="username" class="form-input" placeholder="请输入用户名" required autofocus>
+            <input type="text" id="username" class="input" autocomplete="username" placeholder="请输入用户名" required>
           </div>
         </div>
 
-        <div class="form-group">
+        <div class="field">
           <label for="password">密码</label>
           <div class="input-wrapper">
-            <i class="fas fa-lock"></i>
-            <input type="password" id="password" class="form-input has-toggle" placeholder="请输入密码" required>
-            <button type="button" class="password-toggle" onclick="togglePassword()">
-              <i class="fas fa-eye" id="passwordToggleIcon"></i>
+            <input type="password" id="password" class="input" autocomplete="current-password" placeholder="请输入密码" required>
+            <button type="button" class="btn btn--ghost btn--icon password-toggle" aria-label="显示密码" aria-controls="password" aria-pressed="false" onclick="togglePassword(this)">
+              <i class="fas fa-eye" id="passwordToggleIcon" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -459,20 +148,17 @@
           </label>
         </div>
 
-        <button type="submit" class="btn btn--primary login-btn" id="loginBtn">
+        <button type="submit" class="btn btn--primary btn--lg btn--block" id="loginBtn">
           <i class="fas fa-sign-in-alt"></i>
           <span>登 录</span>
         </button>
-        <button type="button" class="btn login-btn kv-passkey-login" id="passkeyLoginBtn" hidden>
+        <button type="button" class="btn btn--lg btn--block kv-passkey-login" id="passkeyLoginBtn" hidden>
           使用 Passkey 登录
         </button>
       </form>
 
-      <p class="footer-text">
-        Powered by <a href="https://github.com/katelya77/K-Vault" target="_blank">K-Vault</a>
-      </p>
-    </div>
-  </div>
+    </section>
+  </main>
 
   <footer class="kv-footer">
         <div class="kv-footer__meta">
@@ -574,19 +260,12 @@
       window.location.replace(redirect);
     }
 
-    function togglePassword() {
-      const passwordInput = document.getElementById('password');
-      const icon = document.getElementById('passwordToggleIcon');
-      
-      if (passwordInput.type === 'password') {
-        passwordInput.type = 'text';
-        icon.classList.remove('fa-eye');
-        icon.classList.add('fa-eye-slash');
-      } else {
-        passwordInput.type = 'password';
-        icon.classList.remove('fa-eye-slash');
-        icon.classList.add('fa-eye');
-      }
+    function togglePassword(button) {
+      const input = document.getElementById('password');
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      document.getElementById('passwordToggleIcon').className = show ? 'fas fa-eye-slash' : 'fas fa-eye';
+      button.setAttribute('aria-pressed', String(show));
     }
 
     function showError(message) {

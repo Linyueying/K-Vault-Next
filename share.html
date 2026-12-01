@@ -11,10 +11,8 @@
 <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
 <link rel="shortcut icon" href="/assets/img/favicon.ico">
 <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
-<link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
 <link rel="stylesheet" href="/assets/css/design-system.css">
-<link rel="stylesheet" href="/assets/css/theme.css">
-<script src="/assets/js/theme.js?v=20260305"></script>
+<script src="/assets/js/theme.js"></script>
 <script src="/assets/js/app-core.js"></script>
   <link rel="stylesheet" href="/assets/css/quick-look.css">
   <script defer src="/assets/js/preview-gestures.js"></script>
@@ -28,8 +26,7 @@
 
   body {
     margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-                 "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
     color: var(--text-main);
     background: var(--bg-gradient);
     background-attachment: scroll; /* L7: fixed -> scroll, 见 design-system.css body */
@@ -38,55 +35,6 @@
     flex-direction: column;
     min-height: 100%;
   }
-
-  /* ===== 顶部极简栏：只有品牌名 + 主题切换，不提供任何后台入口 ===== */
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 14px 20px;
-    gap: 12px;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    font-weight: 700;
-    font-size: 0.95rem;
-    letter-spacing: 0.01em;
-  }
-  .brand-mark {
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, var(--primary-light), var(--primary));
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    font-size: 0.8rem;
-    box-shadow: 0 4px 12px rgba(var(--primary-rgb), 0.35);
-  }
-  .brand-sub {
-    font-size: var(--fs-xs);
-    font-weight: 500;
-    color: var(--text-muted);
-  }
-  .icon-btn {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    border: 1px solid var(--glass-border-ice);
-    background: var(--surface-1);
-    color: var(--text-sub);
-    cursor: pointer;
-    font-size: 0.95rem;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: var(--transition);
-  }
-  .icon-btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-soft); }
 
   main {
     flex: 1;
@@ -129,7 +77,6 @@
   .card { overflow: hidden; }
 
   /* ===== 首屏入场编排（与 index / admin / paste / webdav 同一套 riseIn / riseInSm / pop） ===== */
-  .topbar { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
   .state-box,
   .password-gate { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
   .layout .card { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
@@ -512,7 +459,7 @@
     min-width: 0;
     word-break: break-all;
     font-size: var(--fs-xs);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     color: var(--text-sub);
   }
 
@@ -656,6 +603,7 @@
 </head>
 <body>
 <div id="app" v-cloak>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="kv-header-wrap kv-header-wrap--static">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
@@ -664,7 +612,6 @@
             <span class="kv-brand__tag">文件分享</span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/">首页</a>
             <a href="/upload.html">上传</a>
             <a href="/show">Show</a>
@@ -673,7 +620,7 @@
             <a href="/admin/files">后台</a>
           </nav>
           <div class="kv-actions">
-            <button class="kv-theme" type="button" @click="toggleTheme" :title="theme === 'dark' ? '切换到浅色' : '切换到深色'" aria-label="切换主题">
+            <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
               <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
               </svg>
@@ -689,7 +636,7 @@
         </header>
       </div>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <!-- ===== 加载中 ===== -->
     <div v-if="state === 'loading'" class="stage center">
       <div class="loading">
@@ -1099,8 +1046,10 @@
 
     </transition>
 
-    <div class="toast-stack">
-      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type" v-text="t.text"></div>
+    <div class="toast-stack" role="status" aria-relevant="additions">
+      <div v-for="t in toasts" :key="t.id" class="toast toast--enter" :class="t.type">
+        <i :class="toastIcon(t.type)" aria-hidden="true"></i><span>{{ t.text }}</span>
+      </div>
     </div>
   </main>
   <footer class="kv-footer">
@@ -1141,12 +1090,11 @@ setTimeout(function () {
   if (el && el.hasAttribute('v-cloak')) {
     el.removeAttribute('v-cloak');
     el.innerHTML =
-      '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif">' +
-        '<p style="font-size:1.15rem;font-weight:800;color:#0f172a">脚本加载失败</p>' +
-        '<p style="margin-top:10px;color:#475569;line-height:1.7;font-size:.9rem">请检查网络连接后重试。</p>' +
-        '<button onclick="location.reload()" style="margin-top:18px;padding:12px 26px;border-radius:999px;border:0;' +
-        'background:#0284c7;color:#fff;font-size:.9rem;font-weight:700;cursor:pointer">重新加载</button>' +
-      '</div>';
+      '<main class="redirect-page"><section class="card" role="alert">' +
+        '<h1>脚本加载失败</h1>' +
+        '<p>请检查网络连接后重试。</p>' +
+        '<button type="button" class="btn btn--primary" onclick="location.reload()">重新加载</button>' +
+      '</section></main>';
   }
 }, 8000);
 </script>
@@ -1154,7 +1102,6 @@ setTimeout(function () {
 (function () {
   'use strict';
 
-  var THEME_KEY = 'k-vault-share-theme';
 
   /* 文件类型 → 图标 / 中文名 / 配色。
      与 index.html 的 getFileIcon 用同一套 FontAwesome 命名，全站观感一致；
@@ -1258,7 +1205,6 @@ setTimeout(function () {
         // 二维码浮层
         qrVisible: false,
 
-        theme: 'light',
         toasts: [],
         toastSeed: 0,
         // 有效期倒计时的触发源
@@ -1521,7 +1467,6 @@ setTimeout(function () {
     },
 
     mounted: function () {
-      this.initTheme();
       var target = this.readShareTarget();
       this.shareId = target.value;
       this.isBundle = target.isBundle;
@@ -1550,26 +1495,7 @@ setTimeout(function () {
     },
 
     methods: {
-      // ---------- 主题 ----------
-      initTheme: function () {
-        var saved = '';
-        try { saved = localStorage.getItem(THEME_KEY) || ''; } catch (e) {}
-        if (saved !== 'dark' && saved !== 'light') {
-          saved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-            ? 'dark' : 'light';
-        }
-        this.theme = saved;
-        this.applyTheme();
-      },
-      toggleTheme: function () {
-        this.theme = this.theme === 'dark' ? 'light' : 'dark';
-        this.applyTheme();
-        try { localStorage.setItem(THEME_KEY, this.theme); } catch (e) {}
-      },
-      applyTheme: function () {
-        document.documentElement.setAttribute('data-theme', this.theme);
-      },
-
+      toastIcon: function (type) { return KVault.toastIcon(type); },
       // ---------- URL 参数 ----------
       /**
        * 读取分享目标。

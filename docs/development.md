@@ -51,6 +51,8 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 
 ---
 
+在 `design-system.css` 的亮色与深色令牌上统一维护页面背景、面板、控件表面、边界、文字和语义反馈色。新页面先复用 `.card`、`.btn`、`.field`、`.input` 和共享页头、页脚。页面样式负责内容布局及媒体呈现，筛选组和分页签通过 `.choice` 的 ARIA 状态呈现选中样式。跨页通知复用 `.toast-stack`、`.toast` 与 `KVault.toastIcon()`。主题切换由 `theme.js` 的 `data-theme-toggle` 接管。用户尚未手动选择主题时，页面跟随系统外观。
+
 ## 3. 提交前必跑校验
 
 ```bash

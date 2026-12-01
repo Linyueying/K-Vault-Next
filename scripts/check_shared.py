@@ -12,7 +12,6 @@
     B. 样式表加载顺序：各页共享层必须一致
     C. 跨页重复 CSS 类：同一个类名在多页各自定义（应上收到 design-system.css）
     D. 共享层被页面重定义：design-system.css 里的类又在页面 <style> 里定义
-    E. mobile-refactor.css 死选择器回潮：已清理的类不得再次出现
 
 用法： python3 scripts/check_shared.py
 退出码：0 = 通过，1 = 发现问题
@@ -49,9 +48,7 @@ BANNED_JS = [
 # ------------------------------------------------- B. 期望的样式表加载顺序
 EXPECTED_CSS_ORDER = [
     'font-awesome',        # 图标字体，必须是第一个样式表
-    'glass.css',           # 液态玻璃底层
     'design-system.css',   # 唯一共享样式层
-    'theme.css',
 ]
 EXPECTED_SCRIPT_ORDER = [
     'theme.js',
@@ -181,7 +178,7 @@ def css_loaded_order(html):
     """按出现顺序返回 <link rel=stylesheet> 的规范化名字。
 
     只统计 <head> 里的样式表：那才是「基础层加载顺序」。
-    页面 <body> 末尾故意后挂的覆盖层（如 mobile-refactor.css）不在此列，
+    页面 <body> 末尾后挂的样式表不在此列，
     它们靠「后加载」赢得级联，属于正当用法 —— 见 LATE_LOAD_CSS。
     """
     head = html.split('</head>')[0] if '</head>' in html else html
@@ -217,32 +214,13 @@ def script_loaded_order(html):
 # 格式：{ 页面: { 允许的类名: '理由' } }
 # 只有在「该页面确实是某个组件的唯一实现者 / 有意保留独立外观」时才登记，
 # 并必须写明理由。这里的每一项都应在后续收敛时逐个消除。
-CRITICAL_EXCEPTIONS = {
-    'gallery.html': {
-        'theme-toggle-round':
-            'gallery 自绘的圆形图标按钮（40px 仅图标），与 theme.css 的'
-            '带文字胶囊按钮是两套设计，保留其独立外观；'
-            '该按钮通过 data-theme-toggle 走共享行为，仅样式独立。',
-    },
-}
+CRITICAL_EXCEPTIONS = {}
 
 
 # ------------------------------------------------- 加载顺序的允许例外
 # 某些「覆盖层」样式表被**有意**排在基础层之后，靠级联赢得优先级。
 # 这类文件必须显式登记，避免变成「不知不觉又插了一层」。
-LATE_LOAD_CSS = {
-    'mobile-refactor.css':
-        '移动端覆盖层：必须在 design-system.css / theme.css 之后加载才能生效'
-        '（内含量覆盖规则）。目前由 gallery / preview / webdav / login 四页引入。'
-        '重要认知：它【不是】共享层 —— 全文件 71 个 class 里只有 .btn 一个被 4 页以上使用，'
-        '其余全是单页/两页的移动端专属布局增量（.header-title 只有 webdav 用、'
-        '.preview-close 只有 gallery 用 …）。因此不能整体上收进 design-system.css，'
-        '否则会把 webdav 的头部规则、gallery 的预览规则强加给其余 6 页。'
-        '已于 2024 收敛：删除 350 行指向「8 页均不存在」的类的死代码'
-        '（.header-content / .nav-links / .home-btn / .status-panel / .el-* 等），'
-        '781 -> 433 行，清理前后用修正过 getPropertyValue 大小写陷阱的真实计算样式值'
-        '（520 项，5 视口×8 页×13 元素×23 属性去重后）逐一比对，0 差异 —— 见 visual-snapshot.mjs / visual-diff.mjs。',
-}
+LATE_LOAD_CSS = {}
 
 
 def main():
@@ -489,67 +467,6 @@ def main():
     if not d_bad:
         print('  [OK]   各页未无条件覆盖共享组件类')
     bad += d_bad
-
-    # ------------------------------------------------------------------
-    # E. mobile-refactor.css 里不再出现「确认为死」的那批类
-    #    该文件历史上塞了大量指向 .header-content / .nav-links / .home-btn /
-    #    .status-panel / .el-* 等「8 个页面里一个都没有」的类的死规则，
-    #    占全文件近一半。已剪除，此处加机械守卫防止回潮。
-    #
-    #    注意：这里只针对**已确认清理过的那批类名**做硬性拦截。
-    #    文件里另有若干「防御性」规则（如 .toolbar / .storage-btn 之类当前
-    #    无页面使用、但保留着以防将来加页），它们无害，不做拦截 —— 只提示。
-    # ------------------------------------------------------------------
-    print('\n[E] mobile-refactor.css 是否残留已确认清理过的死选择器')
-    e_bad = 0
-    mr = 'assets/css/mobile-refactor.css'
-    # 这批类已全站确认不存在，且已从文件里删除。若再次出现即为回潮。
-    BANNED_DEAD_SELECTORS = [
-        'header-content', 'nav-links', 'home-btn', 'status-panel',
-        'stats-text', 'stats-loaded', 'header-theme-toggle', 'theme-toggle-btn',
-        'theme-admin-toggle', 'theme-auto-inline-toggle',
-        'el-dropdown', 'el-select-dropdown', 'el-card', 'el-dialog',
-        'el-message-box', 'el-input__inner',
-    ]
-    if not os.path.exists(mr):
-        print('  [跳过] 文件不存在')
-    else:
-        mr_css = read(mr)
-        bare = re.sub(r'/\*.*?\*/', '', mr_css, flags=re.S)
-        sel_zone = re.sub(r'\{[^{}]*\}', ' ', bare)
-        present = [c for c in BANNED_DEAD_SELECTORS
-                   if re.search(r'\.' + re.escape(c) + r'\b', sel_zone)]
-        if present:
-            e_bad = 1
-            print('  [检查] 以下类已确认全站不存在并被清理过，又出现了：')
-            for c in present:
-                print('         .%s' % c)
-        else:
-            print('  [OK]   无回潮（%d 个已清理类均未复现）'
-                  % len(BANNED_DEAD_SELECTORS))
-
-        # 附加提示（不影响结果）：仍然指向「当前无页面使用」的类
-        used = set()
-        for html_path in PAGES:
-            src = read(html_path)
-            for m in re.finditer(r'''class\s*=\s*["']([^"']*)["']''', src):
-                for t in m.group(1).split():
-                    if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]*', t):
-                        used.add(t)
-        for js in sorted(f for f in os.listdir('.') if f.endswith('.js')):
-            src = read(js)
-            for m in re.finditer(r'''classList\.(?:add|remove|toggle)\(\s*["']([^"']+)["']''', src):
-                for t in m.group(1).split():
-                    if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]*', t):
-                        used.add(t)
-        mr_classes = set(re.findall(
-            r'\.([a-zA-Z][a-zA-Z0-9_-]*)', sel_zone))
-        idle = sorted(c for c in mr_classes if c not in used)
-        if idle:
-            print('  [提示] 另有 %d 个类当前无页面使用（防御性规则，未拦截）：%s'
-                  % (len(idle), ', '.join('.' + c for c in idle[:12])
-                     + (' …' if len(idle) > 12 else '')))
-        bad += e_bad
 
     # ---------------------------------------------------------------- F. 分区加载归属
     # 标题里搜得到、却挂在别的分区分支下 —— 这类"搬迁漏改"不会报错、不会白屏，

@@ -8,20 +8,20 @@
   <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
   <link rel="shortcut icon" href="/assets/img/favicon.ico">
   <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
-  <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
   <link rel="stylesheet" href="/assets/css/design-system.css">
-  <link rel="stylesheet" href="/assets/css/theme.css">
-  <script src="/assets/js/theme.js?v=20260305"></script>
+  <script src="/assets/js/theme.js"></script>
   <script src="/assets/js/app-core.js"></script>
   <style>
-    /* 预览页 legacy 变量名（--bg / --panel / --brand …）的暗色取值；
-       品牌色 / 玻璃层 / 圆角 / 间距 / 缓动等通用令牌统一取自 /design-system.css。 */
-    html[data-theme="dark"] {
+    :root {
       --bg: var(--bg-body);
-      --panel: rgba(15, 27, 49, 0.85);
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --line: rgba(255, 255, 255, 0.14);
+      --panel: var(--surface-solid);
+      --text: var(--text-main);
+      --muted: var(--text-muted);
+      --brand: var(--primary-text);
+      --brand-dark: var(--primary-text);
+      --code-bg: #0c1727;
+      --code-text: #e6f1fc;
+      --accent: var(--primary);
     }
 
     * {
@@ -35,11 +35,10 @@
 
     body {
       margin: 0;
-      /* theme.css 对 body 有 background !important，此处需同等级声明覆盖 */
       background: var(--bg-gradient) !important;
       background-attachment: scroll; /* L7: fixed -> scroll, 见 design-system.css body */
       color: var(--text);
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", Arial, sans-serif;
+      font-family: var(--font-sans);
       letter-spacing: 0;
     }
 
@@ -154,7 +153,7 @@
       height: calc(100vh - 220px);
       min-height: 520px;
       border: 0;
-      background: #fff;
+      background: var(--surface-solid);
     }
 
     .doc-view,
@@ -171,14 +170,14 @@
       padding: 20px;
       background: var(--code-bg);
       color: var(--code-text);
-      font: 13px/1.6 Consolas, Monaco, "Courier New", monospace;
+      font: 13px/1.6 var(--font-mono);
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
 
     .doc-view {
       padding: 32px;
-      background: #eef2f6;
+      background: var(--surface-inset);
     }
 
     .doc-page {
@@ -186,10 +185,10 @@
       min-height: 680px;
       margin: 0 auto;
       padding: 42px 52px;
-      background: #fff;
+      background: var(--surface-solid);
       border: 1px solid #d7dde5;
       box-shadow: 0 16px 40px rgba(15, 23, 42, 0.1);
-      color: #111827;
+      color: var(--text-main);
     }
 
     .doc-page h1,
@@ -271,7 +270,7 @@
       border: 1px solid rgba(255, 255, 255, 0.24);
       border-radius: 16px;
       padding: 28px;
-      color: #fff;
+      color: var(--code-text);
       background:
         linear-gradient(135deg, rgba(15, 23, 42, 0.78), rgba(37, 99, 235, 0.42)),
         radial-gradient(circle at 18% 12%, rgba(255, 255, 255, 0.22), transparent 32%);
@@ -311,6 +310,8 @@
     }
 
 
+    body.embed > .skip-link { display: none; }
+
     body.embed {
       background: #070b12;
     }
@@ -340,36 +341,18 @@
       min-height: 100vh;
     }
 
-    :root {
-      --bg: #f5f7fb;
-      --panel: #fbfcff;
-      --text: #111827;
-      --muted: #667085;
-      --line: #d8e0ea;
-      --brand: #0f766e;
-      --brand-dark: #115e59;
-      --danger: #b42318;
-      --code-bg: #0c1220;
-      --code-text: #e7eef8;
-      --shadow: 0 20px 56px rgba(15, 23, 42, 0.12);
-      --accent: #f59e0b;
-    }
 
     body {
       background:
-        linear-gradient(180deg, #eef4f7 0%, #f7f8fb 48%, #eef2f7 100%);
+        var(--bg-body);
     }
 
-    .theme-floating-toggle,
-    [data-theme-toggle] {
-      display: none !important;
-    }
 
     .viewer {
       border-radius: 8px;
       background:
         linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(247, 249, 252, 0.96)),
-        #fff;
+        var(--surface-solid);
       box-shadow: 0 18px 52px rgba(15, 23, 42, 0.13);
     }
 
@@ -431,7 +414,7 @@
 
     .audio-console {
       width: min(760px, calc(100% - 40px));
-      color: #fff;
+      color: var(--code-text);
       padding: 28px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 8px;
@@ -456,7 +439,7 @@
       display: grid;
       place-items: center;
       color: #101828;
-      background: linear-gradient(135deg, #f8fafc, #99f6e4 70%, #fbbf24);
+      background: linear-gradient(135deg, var(--surface-inset), #99f6e4 70%, #fbbf24);
       font-size: 27px;
       font-weight: 800;
     }
@@ -520,7 +503,7 @@
       min-height: 520px;
       overflow: auto;
       align-self: stretch;
-      background: #eef2f6;
+      background: var(--surface-inset);
       padding: 26px;
     }
 
@@ -535,8 +518,8 @@
       padding: 34px;
       border: 1px solid #d7dde5;
       border-radius: 8px;
-      background: #fff;
-      color: #111827;
+      background: var(--surface-solid);
+      color: var(--text-main);
       box-shadow: 0 18px 48px rgba(15, 23, 42, 0.1);
     }
 
@@ -562,14 +545,14 @@
       margin: 16px 0;
       padding: 10px 14px;
       border-left: 4px solid var(--brand);
-      background: #f4f8f8;
-      color: #344054;
+      background: var(--surface-inset);
+      color: var(--text-sub);
     }
 
     .markdown-page code,
     .markdown-page pre,
     .inline-code {
-      font-family: Consolas, Monaco, "Courier New", monospace;
+      font-family: var(--font-mono);
     }
 
     .markdown-page pre,
@@ -600,7 +583,7 @@
       border: 1px solid #d8e0ea;
       border-radius: 8px;
       padding: 11px 12px;
-      background: #f8fafc;
+      background: var(--surface-inset);
     }
 
     .data-chip strong,
@@ -608,7 +591,7 @@
       display: block;
       margin-bottom: 3px;
       font-size: 12px;
-      color: #667085;
+      color: var(--text-muted);
     }
 
     .table-scroll,
@@ -616,7 +599,7 @@
       overflow: auto;
       border: 1px solid #d8e0ea;
       border-radius: 8px;
-      background: #fff;
+      background: var(--surface-solid);
     }
 
     .table-preview {
@@ -628,7 +611,7 @@
     .table-preview th,
     .table-preview td {
       border-bottom: 1px solid #e5ebf2;
-      border-right: 1px solid #eef2f6;
+      border-right: 1px solid var(--surface-inset);
       padding: 8px 10px;
       text-align: left;
       vertical-align: top;
@@ -638,8 +621,8 @@
     .table-preview th {
       position: sticky;
       top: 0;
-      background: #f8fafc;
-      color: #475467;
+      background: var(--surface-inset);
+      color: var(--text-sub);
       z-index: 1;
     }
 
@@ -672,8 +655,8 @@
 
     .archive-entry-preview header {
       padding: 10px 12px;
-      background: #f8fafc;
-      color: #344054;
+      background: var(--surface-inset);
+      color: var(--text-sub);
       font-weight: 700;
     }
 
@@ -692,7 +675,7 @@
       padding: 22px;
       border-radius: 8px;
       border: 1px dashed #b7c4d2;
-      background: #f8fafc;
+      background: var(--surface-inset);
     }
 
     .font-sample .font-large {
@@ -733,7 +716,7 @@
     .archive-page p,
     .font-page p,
     .data-page p {
-      color: #475467;
+      color: var(--text-sub);
       line-height: 1.7;
     }
 
@@ -786,26 +769,11 @@
       min-height: 100vh;
     }
 
-    /* 清爽版预览工作台：少装饰、浅色底、低饱和青绿强调。 */
-    :root {
-      --bg: #f3faf9;
-      --panel: #ffffff;
-      --text: #102027;
-      --muted: #65777d;
-      --line: #d8e8e6;
-      --brand: #0f8f8a;
-      --brand-dark: #0a6f6b;
-      --danger: #b42318;
-      --code-bg: #102027;
-      --code-text: #e6f4f1;
-      --shadow: 0 18px 42px rgba(15, 74, 78, 0.1);
-      --accent: #7bb8ad;
-    }
 
     body,
     body.embed {
       background:
-        linear-gradient(180deg, #f4fbfa 0%, #edf7f5 100%);
+        linear-gradient(180deg, #f4fbfa 0%, var(--surface-inset) 100%);
     }
 
     .viewer,
@@ -815,43 +783,42 @@
     .email-page,
     .font-page,
     .summary-page {
-      border-color: rgba(15, 143, 138, 0.16);
+      border-color: var(--line);
       box-shadow: var(--shadow);
     }
 
     .viewer,
     body.embed .viewer,
     .viewer.media {
-      background: #fbfffe;
+      background: var(--surface-panel);
     }
 
     .viewer.media::before {
       background-image:
-        linear-gradient(rgba(15, 143, 138, 0.06) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(15, 143, 138, 0.045) 1px, transparent 1px);
+        linear-gradient(rgba(var(--primary-rgb), 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(var(--primary-rgb), 0.045) 1px, transparent 1px);
       opacity: 0.42;
     }
 
     .preview-image {
       background:
-        linear-gradient(45deg, rgba(15, 143, 138, 0.04) 25%, transparent 25%),
-        linear-gradient(-45deg, rgba(15, 143, 138, 0.04) 25%, transparent 25%),
-        #f7fbfa;
+        linear-gradient(45deg, rgba(var(--primary-rgb), 0.04) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(var(--primary-rgb), 0.04) 25%, transparent 25%),
+        var(--surface-inset);
       background-size: 22px 22px;
       background-position: 0 0, 0 11px;
     }
 
     .media-frame .preview-video {
-      background: #071111;
-      box-shadow: 0 18px 46px rgba(15, 74, 78, 0.16);
+      background: var(--code-bg);
+      box-shadow: var(--shadow-elevated);
     }
 
     .audio-console {
       color: var(--text);
-      border: 1px solid rgba(15, 143, 138, 0.18);
+      border: 1px solid var(--line);
       background:
-        linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(234, 248, 245, 0.94)),
-        #fff;
+        var(--surface-panel);
       box-shadow: var(--shadow);
     }
 
@@ -863,12 +830,12 @@
 
     .audio-mark,
     .summary-icon {
-      background: linear-gradient(135deg, #e7fbf7, #c8f0e8);
+      background: linear-gradient(135deg, var(--surface-inset), var(--primary-surface));
       color: var(--brand-dark);
     }
 
     .audio-wave span {
-      background: linear-gradient(180deg, #7bb8ad, #1aa59f 60%, #7ed7cc);
+      background: linear-gradient(180deg, var(--primary-light), var(--primary) 60%, var(--primary-light));
     }
 
     .doc-view,
@@ -878,7 +845,7 @@
     .email-view,
     .font-view,
     .summary-view {
-      background: #edf7f5;
+      background: var(--surface-inset);
     }
 
     .email-view,
@@ -888,7 +855,7 @@
       min-height: 520px;
       overflow: auto;
       align-self: stretch;
-      background: #edf7f5;
+      background: var(--surface-inset);
       padding: 26px;
     }
 
@@ -897,9 +864,9 @@
       min-height: 100%;
       margin: 0 auto;
       padding: 34px;
-      border: 1px solid rgba(15, 143, 138, 0.16);
+      border: 1px solid var(--line);
       border-radius: 8px;
-      background: #fff;
+      background: var(--surface-solid);
       color: var(--text);
     }
 
@@ -911,7 +878,7 @@
       padding: 14px;
       border: 1px solid var(--line);
       border-radius: 8px;
-      background: #f8fdfc;
+      background: var(--surface-inset);
     }
 
     .email-header strong {
@@ -923,7 +890,7 @@
       padding: 18px;
       border: 1px solid var(--line);
       border-radius: 8px;
-      background: #fff;
+      background: var(--surface-solid);
       color: var(--text);
       line-height: 1.72;
       white-space: pre-wrap;
@@ -944,19 +911,19 @@
       padding: 10px 12px;
       border: 1px solid var(--line);
       border-radius: 8px;
-      background: #f8fdfc;
+      background: var(--surface-inset);
     }
 
     .enhanced-view {
       padding: 0;
-      background: #fbfffe;
+      background: var(--surface-panel);
     }
 
     .enhanced-shell {
       width: 100%;
       height: 100%;
       min-height: inherit;
-      background: #fbfffe;
+      background: var(--surface-panel);
     }
 
     .enhanced-shell flyfish-file-viewer {
@@ -967,17 +934,17 @@
     }
 
     .deferred-gate {
-      border: 1px solid rgba(15, 143, 138, 0.2);
+      border: 1px solid rgba(var(--primary-rgb), 0.2);
       color: var(--text);
       background:
-        linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(229, 247, 244, 0.88));
+        var(--surface-solid);
       box-shadow: var(--shadow);
     }
 
     .deferred-gate::before {
       background-image:
-        linear-gradient(rgba(15, 143, 138, 0.07) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(15, 143, 138, 0.05) 1px, transparent 1px);
+        linear-gradient(rgba(var(--primary-rgb), 0.07) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(var(--primary-rgb), 0.05) 1px, transparent 1px);
     }
 
     .deferred-gate span {
@@ -985,7 +952,7 @@
     }
 
     .deferred-gate .gate-icon {
-      background: #e5f7f4;
+      background: var(--primary-surface);
       color: var(--brand-dark);
     }
 
@@ -1085,10 +1052,10 @@
        原实现把设计令牌全写成了硬编码回退值（#0ea5e9 / #ef4444 / #64748b），
        换主题时弹层颜色不跟随；现统一走共享层的令牌版。 */
   </style>
-  <link rel="stylesheet" href="/assets/css/mobile-refactor.css">
   <link rel="stylesheet" href="/assets/css/quick-look.css">
 </head>
 <body class="ql-reader">
+  <a class="skip-link" href="#main-content">跳到文件内容</a>
   <div class="shell">
     <header class="ql-reader-bar">
       <a class="ql-button" href="/" id="previewBack" aria-label="返回" title="返回">
@@ -1107,12 +1074,21 @@
       <button class="ql-button" type="button" id="openBtn" title="新标签打开" aria-label="新标签打开">
         <i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i>
       </button>
+      <button class="kv-theme ql-button" type="button" data-theme-toggle aria-label="切换主题">
+              <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+              <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            </button>
       <button class="ql-button ql-button--primary" type="button" id="downloadBtn" title="下载文件" aria-label="下载文件">
         <i class="fas fa-arrow-down" aria-hidden="true"></i><span class="ql-button__label">下载</span>
       </button>
     </header>
 
-    <main class="viewer-wrap">
+    <main class="viewer-wrap" id="main-content" tabindex="-1">
       <div class="viewer" id="viewer">
         <div class="status" role="status">
           <div class="spinner" aria-hidden="true"></div>

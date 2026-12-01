@@ -2,22 +2,13 @@
   const VALID_STYLES = ['journal', 'gallery', 'filmstrip'];
   const STYLE_LABELS = {
     journal: '',
-    gallery: 'DARKROOM GALLERY',
+    gallery: 'GALLERY',
     filmstrip: 'CONTACT SHEET',
   };
-  const THEME_COLORS = {
-    journal: '#f7f3eb',
-    gallery: '#11100e',
-    filmstrip: '#f4f5f2',
-  };
 
-  const header = document.getElementById('show-header');
-  const navTitle = document.getElementById('show-nav-title');
-  const titleAnchor = document.getElementById('show-title-anchor');
   const wordmark = document.getElementById('show-wordmark');
   const eyebrowEl = document.getElementById('show-eyebrow');
   const introEl = document.getElementById('show-intro');
-  const coverCopy = document.getElementById('show-cover-copy');
   const coverSection = document.getElementById('show-cover');
   const cover = document.getElementById('cover-work');
   const shareTools = document.getElementById('share-tools');
@@ -65,7 +56,6 @@
   let cursor = null;
   let loading = false;
   let frame = 0;
-  let navigation;
   let viewing = null;
   let viewingOpenedFromHero = false;
   let closing = false;
@@ -108,13 +98,9 @@
     document.documentElement.dataset.showStyle = chosen;
     document.documentElement.dataset.showCaptions = settings.showCaptions !== false ? 'on' : 'off';
 
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.content = THEME_COLORS[chosen] || THEME_COLORS.journal;
-
     const titleText = String(settings.title || 'Show').trim() || 'Show';
     document.title = titleText + ' · K-Vault';
     setWordmarkText(wordmark, titleText);
-    setWordmarkText(navTitle, titleText);
 
     if (eyebrowEl) {
       const eyebrowText = String(settings.eyebrow || '').trim();
@@ -130,68 +116,26 @@
     if (footerStyle) {
       footerStyle.textContent = STYLE_LABELS[chosen] || '';
     }
-    measureScroll();
-  }
-
-  function readNavigation(scrollY) {
-    const origin = titleAnchor.getBoundingClientRect();
-    const target = navTitle.getBoundingClientRect();
-    const originTop = origin.top + scrollY;
-    const distance = originTop - target.top;
-    const start = Math.max(0, Math.min(46, distance * .17));
-    return {
-      originTop,
-      targetTop: target.top,
-      dx: target.left - origin.left,
-      scale: target.height / Math.max(1, origin.height),
-      start,
-      end: Math.max(start + 76, distance + origin.height * .23),
-    };
-  }
-
-  function paintNavigation(scrollY) {
-    const { originTop, targetTop, dx, scale, start, end } = navigation;
-    const progress = Math.min(1, Math.max(0, (scrollY - start) / (end - start)));
-    const docked = progress === 1;
-    header.classList.toggle('is-scrolled', scrollY > 8);
-    header.classList.toggle('has-title', docked);
-    wordmark.classList.toggle('is-docked', docked);
-    if (reduced.matches) return;
-
-    const glide = progress * progress * (3 - 2 * progress);
-    coverCopy.style.setProperty('--cover-copy-alpha', (1 - glide * .94).toFixed(3));
-    if (docked) return;
-    wordmark.style.setProperty('--wordmark-x', (dx * glide).toFixed(2) + 'px');
-    wordmark.style.setProperty('--wordmark-y', ((targetTop - originTop + scrollY) * glide).toFixed(2) + 'px');
-    wordmark.style.setProperty('--wordmark-scale', (1 + (scale - 1) * glide).toFixed(5));
+    scheduleScroll();
   }
 
   function scheduleScroll() {
-    if (frame) return;
+    if (frame || reduced.matches || activeStyle !== 'journal' || !visible.size) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      const scrollY = Math.max(0, window.scrollY);
-      navigation ??= readNavigation(scrollY);
-
       const height = window.innerHeight;
-      const positions = (reduced.matches || activeStyle !== 'journal') ? [] : [...visible].map(stack => {
+      const positions = [...visible].map(stack => {
         const rect = stack.getBoundingClientRect();
         const position = Math.max(-1, Math.min(1, (height / 2 - rect.top - rect.height / 2) / height));
         return { stack, position, travel: Math.min(32, rect.height * .085) };
       });
 
-      paintNavigation(scrollY);
       for (const { stack, position, travel } of positions) {
         stack.style.setProperty('--parallax-pile', (position * -16).toFixed(1) + 'px');
         stack.style.setProperty('--parallax-paper', (position * 9).toFixed(1) + 'px');
         stack.style.setProperty('--parallax-image', (position * travel).toFixed(1) + 'px');
       }
     });
-  }
-
-  function measureScroll() {
-    navigation = null;
-    scheduleScroll();
   }
 
   const motionObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
@@ -204,16 +148,9 @@
     scheduleScroll();
   }, { rootMargin: '160px' }) : null;
 
-  if (typeof ResizeObserver === 'function') {
-    const layoutObserver = new ResizeObserver(measureScroll);
-    layoutObserver.observe(titleAnchor);
-    layoutObserver.observe(cover);
-    layoutObserver.observe(header);
-  }
-
   window.addEventListener('scroll', scheduleScroll, { passive: true });
-  window.addEventListener('resize', measureScroll);
-  window.addEventListener('pageshow', measureScroll);
+  window.addEventListener('resize', scheduleScroll);
+  window.addEventListener('pageshow', scheduleScroll);
   reduced.addEventListener?.('change', scheduleScroll);
   scheduleScroll();
 
@@ -451,7 +388,7 @@
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) pile.addEventListener(type, endDrag);
   }
 
-  /* ── 样式二：暗房画廊（gallery）与样式三：极简印样（filmstrip）卡片构建 ── */
+  /* ── 样式二：展墙画廊（gallery）与样式三：极简印样（filmstrip）卡片构建 ── */
   function createGalleryTile(stack, item, idx, isHero = false) {
     const tile = document.createElement('button');
     tile.type = 'button';
@@ -582,11 +519,14 @@
     }
 
     filterBar.hidden = false;
+    const focusedKey = filterBar.contains(document.activeElement)
+      ? document.activeElement.dataset.filter : null;
     const buttons = [];
     const makeBtn = (key, text, count) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'show-filter__btn' + (activeTagFilter === key ? ' is-active' : '');
+      btn.className = 'choice choice--filter';
+      btn.dataset.filter = key;
       btn.setAttribute('aria-pressed', String(activeTagFilter === key));
       btn.append(document.createTextNode(text));
       const c = document.createElement('span');
@@ -595,6 +535,9 @@
       btn.append(c);
       btn.addEventListener('click', () => {
         activeTagFilter = key;
+        for (const button of filterBar.querySelectorAll('[data-filter]')) {
+          button.setAttribute('aria-pressed', String(button === btn));
+        }
         applyTagFilter();
       });
       return btn;
@@ -605,6 +548,10 @@
       buttons.push(makeBtn(key, stack.label, stack.items.length));
     }
     filterBar.replaceChildren(...buttons);
+    if (focusedKey !== null) {
+      const focused = buttons.find(button => button.dataset.filter === focusedKey);
+      (focused || buttons[0]).focus({ preventScroll: true });
+    }
   }
 
   function applyTagFilter() {
@@ -628,8 +575,7 @@
     } else {
       journal.hidden = stacks.size === 0;
     }
-    updateStatsAndFilters();
-    measureScroll();
+    scheduleScroll();
   }
 
   function createGroupNode(key, label, groupIndex) {
@@ -758,6 +704,7 @@
     for (const stack of updated) {
       if (!stack.moving && !stack.drag) renderGroup(stack);
     }
+    updateStatsAndFilters();
     applyTagFilter();
   }
 

@@ -49,9 +49,8 @@ PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html'
          'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 # 各页引用的样式表。页面自己的 <style> 单独处理。
-COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css', 'assets/css/passkey.css', 'assets/css/quick-look.css',
-              'assets/css/mobile-refactor.css', 'assets/css/index.css', 'assets/css/show.css',
-              'assets/vendor/glassfx/glass.css']
+COMMON_CSS = ['assets/css/design-system.css', 'assets/css/passkey.css', 'assets/css/quick-look.css',
+              'assets/css/index.css', 'assets/css/show.css']
 
 # 共享 JS 层。类名可能由 JS 动态拼接（'prefix-' + x），必须一并扫描。
 SHARED_JS = ['assets/js/app-core.js', 'assets/js/theme.js']
@@ -105,7 +104,6 @@ KNOWN_STYLELESS = {
     'route-hint--direct': '语义修饰符，:class 动态绑定取胜；直接子选择器已覆盖',
     'share-result__hint--live': '语义修饰符，仅用于标识"实时同步"态，无独立视觉',
     'kv-usage-footer': '布局钩子，间距由相邻兄弟选择器给出',
-    'glass-refract': 'glassfx 运行时标记，由 vendor/glassfx/glass.css 读取',
 
     # `:class="dlg.tone ? 'dlg--' + dlg.tone : ''"` 的引号内只剩前缀，
     # 实际拼出 dlg--danger / dlg--warn —— index.css 里两条都定义了。

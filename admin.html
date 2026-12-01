@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-own-theme-toggle>
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -10,10 +10,8 @@
 <meta name="theme-color" content="#f0f7ff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#070d19" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
-<link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
 <link rel="stylesheet" href="/assets/css/design-system.css">
-<link rel="stylesheet" href="/assets/css/theme.css">
-<script src="/assets/js/theme.js?v=20260305"></script>
+<script src="/assets/js/theme.js"></script>
 <link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
   <link rel="stylesheet" href="/assets/css/quick-look.css">
@@ -23,51 +21,22 @@
 <script src="/assets/js/passkey.js"></script>
 <script src="/assets/js/transfer-records.js"></script>
 <style>
-/* =========================================================
-   admin 局部令牌覆盖
-   ---------------------------------------------------------
-   基础令牌 / 通用组件 / 动效关键帧 / Vue 过渡族全部取自 design-system.css，
-   与 index 是同一套实现，本文件不再重复定义。
-   后台以可读性优先，只覆盖下面几项：
-     · 字号下限提到 12px（低于此值中文几乎不可读）
-     · 次要文字色与语义文字色加深，保证 WCAG AA 对比度
-   ========================================================= */
-:root{
-  --text-muted:#475569;
-  --fs-xs:.75rem;--fs-sm:.8125rem;
-  --primary-text:#0369a1;--c-success-text:#15803d;
-  /* ---- Apple 语义令牌：设置区重构专用 ----
-     为什么另起一套而不复用 --glass-*：
-     1) --glass-border-ice 是蓝色（light rgba(186,230,253,.75)），拿它画分隔线
-        会把整个设置区染成冰蓝网格；Apple 的 separator 必须是中性灰。
-     2) --glass-subtle 是玻璃质感（半透明 + 蓝调），而 iOS 分组列表的背景
-        secondarySystemBackground 是「比页面底色提亮一档」的近实色。
-     3) --r-md 是 16px，用在密集列表里偏胖；分组需要一档 12px（HIG 10~12pt）。
-     按 HIG 的语义角色命名而非视觉值 —— 换主题只改这一处。 */
-  --hairline: rgba(60,60,67,.18);        /* separator */
-  --group-bg: rgba(255,255,255,.72);     /* secondarySystemBackground */
-  --group-bg-elevated: rgba(255,255,255,.98); /* 分段控件里浮起的滑块 */
-  --label-secondary: rgba(60,60,67,.6);  /* secondaryLabel */
-  --seg-bg: rgba(118,118,128,.12);       /* UISegmentedControl 轨道 */
-  --fill-secondary: rgba(120,120,128,.12);
-  --stat-num: 1.75rem;                   /* 28px：统计大数字 */
-  --group-radius: 12px;
-}
-html[data-theme="dark"]{
-  --text-muted:#a3b1c6;--primary-text:#7dd3fc;--c-success-text:#4ade80;
-  --hairline: rgba(148,163,184,.28);
-  --group-bg: rgba(45,59,82,.55);        /* 面板底色是蓝调 #0F1B31，取提亮的蓝灰，
-                                            避免中性灰浮在蓝底上发脏 */
-  --group-bg-elevated: rgba(78,95,122,.95);
-  --label-secondary: rgba(235,235,245,.6);
-  --seg-bg: rgba(118,118,128,.20);
-  --fill-secondary: rgba(120,120,128,.24);
+/* 设置区和统计面板的语义别名。 */
+:root {
+  --hairline: var(--line);
+  --group-bg: var(--surface-panel);
+  --group-bg-elevated: var(--surface-solid);
+  --label-secondary: var(--text-muted);
+  --seg-bg: var(--surface-inset);
+  --fill-secondary: var(--surface-inset);
+  --stat-num: 1.75rem;
+  --group-radius: var(--r-sm);
 }
 /* =========================================================
 Reset & Base
 ========================================================= */
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg-gradient);background-attachment:scroll;/*L7 fixed->scroll*/color:var(--text-main);font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh;overflow-x:hidden;-webkit-font-smoothing:antialiased;transition:background-color .55s var(--ease-apple),color .55s var(--ease-apple);}
+body{background:var(--bg-gradient);background-attachment:scroll;/*L7 fixed->scroll*/color:var(--text-main);font-family:var(--font-sans);min-height:100vh;overflow-x:hidden;-webkit-font-smoothing:antialiased;transition:background-color .55s var(--ease-apple),color .55s var(--ease-apple);}
 a{color:inherit}
 /* 预留滚动条槽位：切目录时内容高度变化不再导致滚动条「出现 / 消失」。
    滚动条一闪，可用宽度就变 —— .admin-layout 的 1fr 内容列跟着变宽变窄，
@@ -78,7 +47,7 @@ html{scrollbar-gutter:stable;}
 @supports not (scrollbar-gutter:stable){html{overflow-y:scroll}}
 
 /* 等宽数字（.mono 及其它小工具类的基类已上收到 design-system.css） */
-strong.k,code{font-family:'JetBrains Mono',monospace}
+strong.k,code{font-family: var(--font-mono)}
 /* 小工具类 */
 .no-margin{margin:0}
 .mt-sm{margin-top:6px}
@@ -235,7 +204,7 @@ html[data-theme="dark"] .view-toggle__thumb{
 }
 /* 筛选触发器 + 徽标 */
 .filter-trigger{position:relative}
-.badge-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-pill);background:var(--primary);color:#fff;font-size:.66rem;font-weight:800;display:inline-flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;animation:pop .28s var(--ease-apple) backwards;}
+.badge-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-pill);background:var(--primary);color:#fff;font-size:.66rem;font-weight:800;display:inline-flex;align-items:center;justify-content:center;font-family: var(--font-mono);animation:pop .28s var(--ease-apple) backwards;}
 /* 生效条件 chips */
 .active-filters{display:flex;align-items:center;gap:7px;flex-wrap:wrap;flex:1 0 100%}
 .active-filters .af-label{font-size:.75rem;font-weight:700;color:var(--text-muted)}
@@ -328,7 +297,7 @@ KV / R2 用量面板
   .kv-plan-badge,.kv-usage-date{flex:none;white-space:nowrap}
   .kv-usage-date{font-size:.68rem}
 }
-.kv-usage-date{font-size:.72rem;font-weight:600;color:var(--text-muted);background:var(--glass-subtle);padding:2px var(--sp-2);border-radius:var(--r-pill);border:1px solid var(--glass-border-ice);font-family:'JetBrains Mono',monospace;white-space:nowrap}
+.kv-usage-date{font-size:.72rem;font-weight:600;color:var(--text-muted);background:var(--glass-subtle);padding:2px var(--sp-2);border-radius:var(--r-pill);border:1px solid var(--glass-border-ice);font-family: var(--font-mono);white-space:nowrap}
 .kv-plan-badge{font-size:var(--fs-xs);font-weight:800;padding:3px 10px;border-radius:var(--r-pill);letter-spacing:.03em;animation:pop .28s var(--ease-apple) backwards}
 .kv-plan-badge.free{background:rgba(100,116,139,.16);color:var(--text-muted);border:1px solid rgba(100,116,139,.35)}
 .kv-plan-badge.paid{background:linear-gradient(135deg,rgba(251,191,36,.2),rgba(245,158,11,.12));color:#92400e;border:1px solid rgba(245,158,11,.4)}
@@ -377,16 +346,16 @@ html[data-theme="dark"] .kv-usage-warn{color:#fbbf24}
 .kv-usage-block{padding:var(--sp-3) 14px;border-radius:var(--r-md);border:1px solid var(--glass-border-ice);background:var(--glass-subtle);transition:background .45s var(--ease-apple),border-color .45s var(--ease-apple),box-shadow .45s var(--ease-apple)}
 .kv-usage-label{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-sm);font-weight:700;flex-wrap:wrap;gap:6px}
 .kv-usage-label i{color:var(--primary);margin-right:var(--sp-1)}
-.kv-usage-total{font-family:'JetBrains Mono',monospace;font-size:var(--fs-xs);color:var(--text-muted)}
+.kv-usage-total{font-family: var(--font-mono);font-size:var(--fs-xs);color:var(--text-muted)}
 .kv-usage-total.muted{color:var(--text-muted)}
 .kv-usage-meta{display:flex;justify-content:space-between;margin-top:7px;font-size:var(--fs-xs);color:var(--text-muted);flex-wrap:wrap;gap:6px}
-.kv-usage-meta strong{color:var(--text-main);font-family:'JetBrains Mono',monospace}
+.kv-usage-meta strong{color:var(--text-main);font-family: var(--font-mono)}
 .kv-ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:10px}
 .kv-op-item{padding:9px 11px;border-radius:var(--r-xs);background:var(--glass-surface);border:1px solid var(--glass-border-ice)}
 .kv-op-head{display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);font-weight:700;margin-bottom:7px}
 .kv-op-bar{height:5px;border-radius:var(--r-pill);background:rgba(148,163,184,.2);overflow:hidden;margin-bottom:6px}
 .kv-op-bar-inner{height:100%;border-radius:var(--r-pill);transition:transform .4s var(--ease-fluid);transform-origin:left center}
-.kv-op-nums{display:flex;justify-content:space-between;font-size:var(--fs-xs);color:var(--text-muted);font-family:'JetBrains Mono',monospace}
+.kv-op-nums{display:flex;justify-content:space-between;font-size:var(--fs-xs);color:var(--text-muted);font-family: var(--font-mono)}
 .kv-op-remain{color:var(--c-success-text);font-weight:700}
 .kv-op-remain.low{color:var(--c-danger-strong)}
 /* =========================================================
@@ -602,7 +571,7 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
   padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);border-radius:var(--r-lg);background:var(--glass-elevated);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);z-index:1000;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:nowrap;}
 .batch-dock__info{font-size:var(--fs-md);font-weight:700;color:var(--primary-text);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
 .batch-dock__info small{font-size:var(--fs-xs);font-weight:500;color:var(--text-sub)}
-.batch-dock__info strong{font-family:'JetBrains Mono',monospace}
+.batch-dock__info strong{font-family: var(--font-mono)}
 .batch-dock__actions{display:flex;align-items:center;gap:var(--sp-1);flex:none}
 .dock-act{width:52px;height:44px;border-radius:var(--r-sm);border:none;background:transparent;color:var(--text-sub);display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-family:inherit;font-size:.66rem;font-weight:600;cursor:pointer;transition:background .3s var(--ease-apple),color .3s var(--ease-apple),transform .34s var(--ease-spring);flex:none}
 .dock-act span{white-space:nowrap}
@@ -787,7 +756,7 @@ html[data-theme="dark"] .settings-note--warn{color:#f87171}
 .token-row{border:1px solid var(--glass-border-ice);border-radius:var(--r-md);background:var(--glass-subtle);padding:11px 13px;transition:background .45s var(--ease-apple),border-color .45s var(--ease-apple),box-shadow .45s var(--ease-apple),opacity .3s var(--ease-apple)}
 .token-row.disabled{opacity:.62}
 .token-name{font-weight:700;font-size:.85rem}
-.token-preview{font-family:'JetBrains Mono',monospace;font-size:var(--fs-xs);color:var(--text-muted)}
+.token-preview{font-family: var(--font-mono);font-size:var(--fs-xs);color:var(--text-muted)}
 .token-badge{font-size:.68rem;font-weight:700;padding:2px var(--sp-2);border-radius:var(--r-pill);background:rgba(var(--primary-rgb),.12);color:var(--primary-dark);animation:pop .28s var(--ease-apple) backwards}
 html[data-theme="dark"] .token-badge{color:var(--primary-light)}
 .token-badge.off{background:rgba(100,116,139,.16);color:var(--text-muted)}
@@ -799,7 +768,7 @@ html[data-theme="dark"] .token-badge.warn{color:#fbbf24}
 .token-secret-title{font-size:var(--fs-sm);font-weight:800;color:var(--c-success-text);margin-bottom:7px;display:flex;align-items:center;gap:7px}
 .token-secret-title i{animation:pop .28s var(--ease-apple) backwards}
 .token-secret-value{display:flex;gap:var(--sp-2);align-items:center;flex-wrap:wrap}
-.token-secret-value code{flex:1;min-width:180px;font-family:'JetBrains Mono',monospace;font-size:var(--fs-xs);word-break:break-all;background:var(--glass-elevated);border:1px solid var(--glass-border-ice);border-radius:var(--r-xs);padding:var(--sp-2) 10px;}
+.token-secret-value code{flex:1;min-width:180px;font-family: var(--font-mono);font-size:var(--fs-xs);word-break:break-all;background:var(--glass-elevated);border:1px solid var(--glass-border-ice);border-radius:var(--r-xs);padding:var(--sp-2) 10px;}
 .token-empty{text-align:center;color:var(--text-muted);font-size:var(--fs-sm);padding:22px}
 .token-empty i{animation:spin .8s linear infinite;display:inline-block;margin-right:6px}
 
@@ -909,7 +878,7 @@ html[data-theme="dark"] .token-badge.warn{color:#fbbf24}
   height:6px;
 }
 .qtip__pop code{
-  font-family:'JetBrains Mono',monospace;
+  font-family: var(--font-mono);
   font-size:.94em;
   padding:1px 4px;
   border-radius:var(--r-xs);
@@ -1051,7 +1020,7 @@ html[data-theme="dark"] .share-stat-value.warn{color:#fbbf24}
 .share-list{max-height:420px}
 .badge-env{font-size:.66rem;font-weight:700;padding:2px 7px;border-radius:var(--r-pill);background:rgba(245,158,11,.15);color:#92400e;margin-left:6px}
 html[data-theme="dark"] .badge-env{color:#fbbf24}
-.kv-code{font-family:'JetBrains Mono',monospace;background:var(--glass-subtle);padding:1px 5px;border-radius:var(--r-xs)}
+.kv-code{font-family: var(--font-mono);background:var(--glass-subtle);padding:1px 5px;border-radius:var(--r-xs)}
 /* 移动目录 */
 .move-list{max-height:260px;overflow:auto;margin:var(--sp-2) 0 var(--sp-3);border:1px solid var(--glass-border-ice);border-radius:var(--r-md);padding:5px;background:var(--glass-subtle)}
 .move-item{width:100%;border:0;background:transparent;font-family:inherit;text-align:start;padding:9px 11px;cursor:pointer;display:flex;gap:9px;align-items:center;border-radius:9px;font-size:.83rem;font-weight:600;color:var(--text-sub);transition:background .2s var(--ease-apple),color .2s var(--ease-apple),transform .16s var(--ease-press)}
@@ -1067,9 +1036,6 @@ html[data-theme="dark"] .move-item.active{background:linear-gradient(135deg,rgba
 Toast —— 顶部堆叠，支持「撤销」动作按钮
 （原单条 fixed 版本在出现撤销提示时会遮挡上一条，改为容器堆叠）
 ========================================================= */
-.toast__action{margin-left:2px;padding:5px 15px;border-radius:var(--r-pill);border:1px solid rgba(var(--primary-rgb),.42);background:rgba(var(--primary-rgb),.1);color:var(--primary-text);font-family:inherit;font-size:var(--fs-xs);font-weight:800;cursor:pointer;transition:background .2s var(--ease-apple),transform .24s var(--ease-spring);flex:none}
-.toast__action:hover{background:rgba(var(--primary-rgb),.2)}
-.toast__action:active{transform:scale(.94);transition-duration:.09s;transition-timing-function:var(--ease-press)}
 /* =========================================================
 Apple 风格动效 · 应用层（首屏错峰入场）
 ========================================================= */
@@ -1345,7 +1311,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .view-back-enter-from,.view-back-leave-to{filter:none}
 }
 @media (max-width:360px){
-  .toast__action{padding:5px 10px}
   /* 360px 下再收紧一档 */
   .tool-btn{padding:5px 8px}
 }
@@ -1444,9 +1409,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* =========================================================
    底部 Dock（复用 index 的 iOS 27 式高透液态玻璃 + 滑动指示器）
    ---------------------------------------------------------
-   玻璃底/边/模糊/rim/bloom 由 glassfx 的 .glass 承担，
-   这里只覆盖 --glass-* 令牌，**不声明** background / backdrop-filter / border
-   —— 内联样式优先级高于共享层，重写会压掉 glassfx。
+   底色、边框由设计系统提供。
    ========================================================= */
 .dock{
   position:fixed;
@@ -1478,16 +1441,9 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   /* 指示器位置真源（单位：格，可为小数）：静态默认 0。
      点击 -> 整数落点；拖拽 -> 连续小数。 */
   --dock-pos:0;
-  --glass-tint:255,255,255;
-  --glass-alpha:.42;
-  --glass-blur:20px;
-  --glass-saturate:1.8;
-  --glass-sheen:.16;
-  --glass-rim:.55;
-  --glass-radius:9999px;
   padding:var(--dock-pad);
   border-radius:var(--r-pill);
-  box-shadow:0 16px 40px -10px rgba(2,132,199,.22),0 4px 14px -3px rgba(0,0,0,.08);
+  box-shadow:var(--shadow-elevated);
   z-index:100;
   display:grid;
   grid-template-columns:repeat(var(--dock-count),1fr);
@@ -1540,61 +1496,9 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 .dock__btn:hover i{transform:scale(1.14) translateY(-1px)}
 .dock__btn:active{transform:scale(.92)}
 /* 选中态：背景由滑动指示器承担，这里只负责文字/图标变色 */
-.dock__btn.active{color:var(--primary-dark);background:transparent;border-color:transparent;box-shadow:none}
-html[data-theme="dark"] .dock__btn.active{color:#f0f9ff;background:transparent;border-color:transparent}
+.dock__btn.active{color:var(--primary-text);background:transparent;border-color:transparent;box-shadow:none}
 
-/* 滑动指示器（液态玻璃胶囊）
-   独立绝对定位层，不参与 grid 轨道；由单一变量 --dock-pos 驱动位移：
-     translateX = pos * (自身宽 + gap)
-   translateX 里的 100% 指「指示器自身宽」= 槽宽 W，
-   故 100% + gap == W + gap，天然对齐 grid 间隙、无需知道 dock 像素宽。 */
-.dock__indicator{
-  position:absolute;
-  top:var(--dock-pad);
-  bottom:var(--dock-pad);
-  left:var(--dock-pad);
-  /* absolute 的 % 参照 padding box（含 dock padding），而按钮槽宽基于内容盒，
-     故先减掉两侧 padding 还原内容盒宽，再 5 等分减 4 个 gap。 */
-  width:calc((100% - 2 * var(--dock-pad) - (var(--dock-count) - 1) * var(--dock-gap)) / var(--dock-count));
-  border-radius:var(--r-pill);
-  z-index:0;
-  pointer-events:none;
-  background:linear-gradient(
-    180deg,
-    rgba(255,255,255,.72),
-    rgba(255,255,255,.34) 42%,
-    rgba(255,255,255,.22)
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.9),
-    inset 0 -1px 1px rgba(0,0,0,.06),
-    0 6px 16px -4px rgba(2,132,199,.28),
-    0 2px 6px -2px rgba(0,0,0,.12);
-  transform:translate3d(calc(var(--dock-pos,0) * (100% + var(--dock-gap))),0,0)
-            scale(var(--dock-scale,1));
-  transition:transform .52s var(--ease-spring);
-  will-change:transform;
-  transform-origin:center;
-}
-/* 跟手拖拽：仅关掉过渡 + 轻微缩放。transform 公式与常态完全一致 ——
-   拖拽期间位移已由浮点 pos 连续表达，再叠加像素偏移就会重复计算。 */
-.dock.is-dragging .dock__indicator{--dock-scale:.96;transition:none}
 
-/* 暗色：指示器转冷调半透，避免白胶囊过亮 */
-html[data-theme="dark"] .dock{--glass-tint:30,38,48;--glass-alpha:.42;--glass-rim:.32;--glass-sheen:.1}
-html[data-theme="dark"] .dock__indicator{
-  background:linear-gradient(
-    180deg,
-    rgba(255,255,255,.16),
-    rgba(255,255,255,.08) 45%,
-    rgba(56,189,248,.1)
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.22),
-    inset 0 -1px 1px rgba(0,0,0,.3),
-    0 6px 16px -4px rgba(0,0,0,.5),
-    0 0 0 1px rgba(56,189,248,.12);
-}
 /* 首次挂载时淡入，工具栏收放期间由浏览器直接更新底边。 */
 .dock{transition:opacity .5s var(--ease-fluid)}
 .dock-appear-enter-from{opacity:0}
@@ -1704,9 +1608,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .ui-sheet .seg__opt{height:30px;padding:0 10px;font-size:12px;border-radius:8px}
 .ui-sheet .checkbox-row{padding:0;font-size:15px}
 .ui-sheet .row{margin:8px 14px 14px!important;padding:0}
-.ui-sheet .row .btn{height:42px;border-radius:var(--r-pill);font-size:14px}
-.ui-sheet .row .btn--primary{background:var(--action-bg);color:var(--action-text)}
-.ui-sheet .row .btn--primary:hover:not(:disabled){background:var(--action-bg);color:var(--action-text);box-shadow:var(--shadow-soft)}
 .ui-sheet .token-divider{display:none}
 .ui-sheet .token-secret{
   margin:0 0 20px;
@@ -1777,37 +1678,40 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
     position: relative; height: 74px; border-radius: 9px; overflow: hidden;
     display: flex; align-items: center; justify-content: center; padding: 10px;
   }
-  .show-style-thumb--journal {
-    background: linear-gradient(145deg, #f7f3eb, #eadbc8); border: 1px solid #d9d0c2;
+  .show-style-thumb--journal,
+  .show-style-thumb--gallery,
+  .show-style-thumb--filmstrip {
+    gap: var(--sp-1);
+    background: var(--surface-inset);
+    border: 1px solid var(--line);
   }
   .show-style-thumb--journal::before,
   .show-style-thumb--journal::after {
-    content: ''; position: absolute; width: 46px; height: 42px; border-radius: 3px;
-    background: #fffcf6; border: 1px solid #dfd3c2; box-shadow: 0 6px 14px rgba(70,48,25,.18);
+    content: '';
+    position: absolute;
+    width: 46px;
+    height: 42px;
+    border-radius: var(--r-xs);
+    background: var(--surface-solid);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-sm);
   }
-  .show-style-thumb--journal::before { transform: translate(6px, 4px) rotate(5deg); opacity: .75; }
+  .show-style-thumb--journal::before { transform: translate(6px, 4px) rotate(5deg); }
   .show-style-thumb--journal::after {
     transform: translate(-3px, -2px) rotate(-3deg);
-    background: linear-gradient(180deg, #c9a788 0 70%, #fffcf6 70% 100%);
+    background: linear-gradient(180deg, var(--primary-surface) 70%, var(--surface-solid) 70%);
   }
-  .show-style-thumb--gallery {
-    background: radial-gradient(circle at 50% 0%, #2a2319, #11100e 75%); border: 1px solid #2d2924;
-    gap: 6px;
-  }
-  .show-style-thumb--gallery span {
-    flex: 1; height: 42px; border-radius: 3px;
-    background: linear-gradient(180deg, #2d2821 0 72%, #191714 72% 100%);
-    border: 1px solid #c9a66b44;
-  }
-  .show-style-thumb--filmstrip {
-    background: #f4f5f2; border: 1px solid #cfd3cb; gap: 6px; padding-inline: 8px;
+  .show-style-thumb--gallery span,
+  .show-style-thumb--filmstrip span {
+    flex: 1;
+    height: 42px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-xs);
+    background: linear-gradient(180deg, var(--primary-surface) 70%, var(--surface-solid) 70%);
   }
   .show-style-thumb--filmstrip span {
-    flex: 1; height: 46px; border-radius: 2px; background: #fff; border: 1px solid #cfd3cb;
-    box-shadow: inset 0 10px 0 #fafbf9, inset 0 11px 0 #d4d7d0;
-  }
-  .show-style-thumb--filmstrip span:first-child {
-    box-shadow: inset 0 10px 0 #fafbf9, inset 0 11px 0 #b83a2d;
+    height: 32px;
+    border-block: 4px solid var(--line-strong);
   }
   .show-style-meta { display: grid; gap: 3px; }
   .show-style-name { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: .88rem; font-weight: 700; }
@@ -1907,12 +1811,13 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .cfg-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:26px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:1px dashed var(--hairline);color:var(--text-muted);font-size:.78rem;line-height:1.5}
 .cfg-empty i{font-size:1.15rem;color:var(--text-muted);opacity:.55;margin-bottom:2px}
 .cfg-empty strong{font-size:.85rem;font-weight:680;color:var(--text-main)}
-.share-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:var(--fill-secondary);border:1px solid var(--hairline);margin-bottom:14px}
-.share-tabs__btn{height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.81rem;font-weight:650;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
-.share-tabs__btn:hover{color:var(--text-main)}
-.share-tabs__btn.is-on{background:var(--group-bg-elevated);color:var(--text-main);font-weight:750;box-shadow:0 1px 3px rgba(0,0,0,.08),0 0 0 .5px var(--hairline)}
+.share-tabs {
+  display: flex;
+  margin-bottom: var(--sp-4);
+}
+.share-tabs .choice { flex: 1; }
 .share-tabs__cnt{font-size:.69rem;font-weight:700;padding:1px 6px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-variant-numeric:tabular-nums}
-.share-tabs__btn.is-on .share-tabs__cnt{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
+.choice[aria-pressed="true"] .share-tabs__cnt{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
 .share-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-radius:var(--group-radius);background:var(--group-bg);border:1px solid var(--hairline);overflow:hidden;margin-bottom:14px}
 .share-metrics--6{grid-template-columns:repeat(6,1fr)}
 .share-metric{padding:11px 8px;text-align:center;border-right:1px solid var(--hairline)}
@@ -1979,6 +1884,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 <div id="app" v-cloak :class="{'is-booted': booted}">
 
   <!-- ===== 顶栏 ===== -->
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="kv-header-wrap kv-header-wrap--static">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/" @click.prevent="goHome" title="返回首页">
@@ -1987,7 +1893,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
             <span class="kv-brand__tag">管理后台</span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/">首页</a>
             <a href="/upload.html">上传</a>
             <a href="/show">Show</a>
@@ -2009,7 +1914,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
             <button type="button" class="kv-icon-btn kv-icon-btn--danger" @click="logout" title="退出登录" aria-label="退出登录">
               <i class="fas fa-right-from-bracket" aria-hidden="true"></i>
             </button>
-            <button class="kv-theme" type="button" @click="toggleTheme" :title="currentTheme==='dark'?'浅色模式':'深色模式'" aria-label="切换主题">
+            <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
               <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
               </svg>
@@ -2042,7 +1947,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
             type="button" @click="goSection('system')">查看迁移</button>
   </aside>
 
-  <main class="section-host" :class="{'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
+  <main id="main-content" tabindex="-1" class="section-host" :class="{'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
 
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
@@ -2946,15 +2851,13 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
         </div>
       </div>
 
-      <div class="share-tabs" role="tablist" aria-label="分享类型">
-        <button type="button" class="share-tabs__btn" :class="{'is-on': shareTab==='files'}"
-                role="tab" :aria-selected="String(shareTab==='files')"
+      <div class="choice-group share-tabs" role="group" aria-label="分享类型">
+        <button type="button" class="choice" :aria-pressed="shareTab==='files'"
                 @click="switchShareTab('files')">
           <span>文件分享</span>
           <span class="share-tabs__cnt">{{ shares.length }}</span>
         </button>
-        <button type="button" class="share-tabs__btn" :class="{'is-on': shareTab==='bundles'}"
-                role="tab" :aria-selected="String(shareTab==='bundles')"
+        <button type="button" class="choice" :aria-pressed="shareTab==='bundles'"
                 @click="switchShareTab('bundles')">
           <span>合集 / 目录</span>
           <span class="share-tabs__cnt">{{ shareBundles.length }}</span>
@@ -3986,14 +3889,13 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
     </div>
 
     <div class="cfg-group-label cfg-group-label--first">展示样式</div>
-    <div class="show-style-grid" role="radiogroup" aria-label="Show 展示样式">
+    <div class="show-style-grid" role="group" aria-label="Show 展示样式">
       <button type="button"
               v-for="opt in showStyleOptions"
               :key="opt.value"
               class="show-style-card"
               :class="{ 'is-selected': showForm.style === opt.value }"
-              role="radio"
-              :aria-checked="String(showForm.style === opt.value)"
+              :aria-pressed="showForm.style === opt.value"
               @click="selectShowStyle(opt.value)">
         <div class="show-style-thumb" :class="{ 'show-style-thumb--journal': opt.value === 'journal', 'show-style-thumb--gallery': opt.value === 'gallery', 'show-style-thumb--filmstrip': opt.value === 'filmstrip' }" aria-hidden="true">
           <template v-if="opt.value === 'gallery'"><span></span><span></span><span></span></template>
@@ -4301,7 +4203,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
           <label>说明<textarea class="dialog-input" v-model="showEditing.caption" rows="3" maxlength="800"></textarea></label>
           <div class="dialog-actions">
             <button type="button" class="btn" :disabled="showBusy" @click="showEditing = null">取消</button>
-            <button type="submit" class="btn btn--primary" :disabled="showBusy">保存</button>
+            <button type="submit" class="btn btn--primary btn--lg" :disabled="showBusy">保存</button>
           </div>
         </form>
         <p v-else-if="entry.caption" class="show-manager__caption">{{ entry.caption }}</p>
@@ -4569,7 +4471,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
   <transition appear name="dock-appear" type="transition">
-    <nav class="dock glass glass-refract"
+    <nav class="dock"
          ref="dockEl"
          :class="{ 'is-dragging': dockDragActive }"
          :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
@@ -4605,12 +4507,12 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
        硬切掉；而第一条 enter 又因与容器同帧首次挂载不播放（transition-group
        初渲染无 appear）—— 表现为进出全无动画。容器 fixed + pointer-events:none，
        空渲染无害，与 index.html 的写法保持一致。 -->
-  <div class="toast-stack">
+  <div class="toast-stack" role="status" aria-relevant="additions">
     <transition-group name="toast">
       <div class="toast" v-for="t in toasts" :key="t.id" :class="t.type">
-        <i :class="toastIcon(t.type)"></i>
+        <i :class="toastIcon(t.type)" aria-hidden="true"></i>
         <span>{{ t.message }}</span>
-        <button v-if="t.action" class="toast__action" @click="t.action()">{{ t.actionLabel || '撤销' }}</button>
+        <button v-if="t.action" type="button" class="btn btn--sm toast__action" @click="t.action()">{{ t.actionLabel || '撤销' }}</button>
       </div>
     </transition-group>
   </div>
@@ -4852,7 +4754,6 @@ const __kvApp = Vue.createApp({
     'q-tip': qTipComponent,
   },
   data() { return {
-    currentTheme: 'light',
     baseURL: location.origin,
 
     /* 视图切换锁高：true 时 .view-stage 带 min-height（值由 --stage-lock-h
@@ -5226,13 +5127,13 @@ const __kvApp = Vue.createApp({
         value: 'journal',
         label: '纸感手记',
         badge: '默认',
-        desc: '暖米纸面与斜放拍立得照片叠，支持拖拽翻页与两列错落排版。'
+        desc: '瓷白纸面与错落照片叠，支持拖拽翻页与两列错落排版。'
       },
       {
         value: 'gallery',
-        label: '暗房画廊',
-        badge: '深色展墙',
-        desc: '暖炭美术馆暗房质感，作品平铺装裱展示，高对比沉浸观影。'
+        label: '展墙画廊',
+        badge: '分组网格',
+        desc: '按标签划分展区，使用对齐网格平铺作品，支持灯箱浏览。'
       },
       {
         value: 'filmstrip',
@@ -6427,18 +6328,6 @@ const __kvApp = Vue.createApp({
 
     /* ================= 主题（带非线性色彩过渡） ================= */
     /* 用户未表态时跟随系统；一旦手动切换就写入 localStorage 成为显式偏好 */
-    toggleTheme() {
-      /* 走 theme.js 统一入口：由它负责写 data-theme、持久化、并广播给所有切换入口。
-         本页用 data-own-theme-toggle 声明「自带按钮」，theme.js 不会另造浮动按钮。 */
-      if (window.ThemeManager) {
-        this.currentTheme = window.ThemeManager.toggleTheme();
-        return;
-      }
-      this.currentTheme = this.currentTheme === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', this.currentTheme);
-      try { localStorage.setItem('theme', this.currentTheme); } catch (e) {}
-    },
-
     /* ================= 视图切换（方向感知转场） ================= */
     setView(mode, dir) {
       if (this.viewMode === mode) return;
@@ -9876,29 +9765,6 @@ const __kvApp = Vue.createApp({
       show: JSON.stringify(this.showForm)
     };
 
-    /* 主题：无显式偏好时跟随系统（HIG 要求） */
-    try {
-      const saved = localStorage.getItem('theme');
-      const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      this.currentTheme = saved || (mq.matches ? 'dark' : 'light');
-    } catch (e) {
-      this.currentTheme = 'light';
-    }
-    document.documentElement.setAttribute('data-theme', this.currentTheme);
-
-    /* 系统深浅色切换时同步（仅在用户未手动覆盖时） */
-    try {
-      const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      this._schemeHandler = (e) => {
-        let hasPref = false;
-        try { hasPref = !!localStorage.getItem('theme'); } catch (err) {}
-        if (hasPref) return;
-        this.currentTheme = e.matches ? 'dark' : 'light';
-        document.documentElement.setAttribute('data-theme', this.currentTheme);
-      };
-      mq.addEventListener('change', this._schemeHandler);
-    } catch (e) {}
-
     /* 性能分级说明：不再做硬件自动检测。
        原先这里按 hardwareConcurrency / deviceMemory / saveData 自动打上
        data-perf="low"，但那套判据误判率很高（deviceMemory 只有 Chromium 支持，
@@ -10017,9 +9883,6 @@ const __kvApp = Vue.createApp({
     if (this._stagePreRaf) { cancelAnimationFrame(this._stagePreRaf); this._stagePreRaf = 0; }
     this.stageSettling = false;
     try {
-      if (this._schemeHandler) {
-        window.matchMedia('(prefers-color-scheme: dark)').removeEventListener('change', this._schemeHandler);
-      }
     } catch (e) {}
     /* 解除同步状态订阅，避免组件销毁后回调仍改已卸载的响应式状态 */
     try { if (this._syncUnsub) this._syncUnsub(); } catch (e) {}

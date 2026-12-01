@@ -1153,6 +1153,7 @@
       },
     },
     methods: {
+      toastIcon(type) { return KVault.toastIcon(type); },
       /* ===== 存储元信息 ===== */
       getStorageIcon(mode) { return (STORAGE_META[mode] || {}).icon || "fas fa-server"; },
       storageLabel(mode) { return (STORAGE_META[mode] || {}).label || mode || ""; },
@@ -1978,18 +1979,6 @@
         const next = DRAWER_TAB_ORDER[DRAWER_TAB_ORDER.indexOf(this.activeDrawerTab) + step];
         if (next) this.switchDrawerTab(next);
       },
-      toggleLiquidTheme() {
-        /* 走 theme.js 统一入口：由它负责写 data-theme、持久化、并广播给所有切换入口。
-           本页用 data-own-theme-toggle 声明「自带按钮」，theme.js 不会另造浮动按钮。 */
-        if (window.ThemeManager) {
-          this.currentTheme = window.ThemeManager.toggleTheme();
-        } else {
-          this.currentTheme = this.currentTheme === "dark" ? "light" : "dark";
-          document.documentElement.setAttribute("data-theme", this.currentTheme);
-          try { localStorage.setItem("theme", this.currentTheme); } catch (e) {}
-        }
-      },
-
       /* ===== 存储节点 ===== */
       isStorageAvailable(mode) {
         if (mode === "auto") return true;
@@ -6498,10 +6487,11 @@
          现在 data-perf 只由 applyPerfMode() 写入 —— 即用户主动关掉「灵动引擎」时。 */
       this.syncLiveEngineFromPerf();
 
+      this.currentTheme = window.ThemeManager.getTheme();
+      this._themeHandler = (event) => { this.currentTheme = event.detail.theme; };
+      window.addEventListener("theme:change", this._themeHandler);
+
       try {
-        const th = localStorage.getItem("theme") || "light";
-        this.currentTheme = th;
-        document.documentElement.setAttribute("data-theme", th);
         const ex = localStorage.getItem("folderTreeExpanded");
         if (ex) this.expandedFolders = JSON.parse(ex) || {};
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
@@ -6539,6 +6529,7 @@
       document.addEventListener("click", this.resultMenuCloseHandler);
     },
     beforeUnmount() {
+      window.removeEventListener("theme:change", this._themeHandler);
       if (this._dlgKeyHandler) {
         window.removeEventListener("keydown", this._dlgKeyHandler, true);
         this._dlgKeyHandler = null;
