@@ -36,7 +36,7 @@
    *   图标注解与各页保持一致
    * ------------------------------------------------------------------ */
   function toastIcon(type) {
-    if (type === "error" || type === "warn") return "fas fa-triangle-exclamation";
+    if (type === "error") return "fas fa-triangle-exclamation";
     if (type === "success") return "fas fa-circle-check";
     if (type === "undo") return "fas fa-arrow-rotate-left";
     return "fas fa-circle-info";
@@ -712,6 +712,53 @@
     if (value.indexOf("/thumb/") !== -1) return value;   /* 已是缩略图地址 */
     if (value.indexOf("/file/") === -1) return value;    /* 外部链接，不动 */
     return value.replace(/\/file\//, "/thumb/");
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 液态玻璃增强层（glassfx）
+   *   加载 vendored @ /assets/vendor/glassfx/index.js —— 它挂一次共享 SVG 折射滤镜
+   *   (#glassfx-refract)、并启动一个委托的指针监听，为每个 .glass 元素写入
+   *   --glass-mx/--glass-my（光标跟随 bloom）。
+   *   纯增强：加载失败 / 不支持时静默跳过，页面照旧（frosted 兜底）。
+   *   CSS 已在 design-system.css 顶部 @import，无需此处再引。
+   *   @returns {Promise<boolean>} 是否成功加载
+   * ------------------------------------------------------------------ */
+  /* 加载门控：几种情况下干脆不加载 glassfx 的 JS 那一半。
+     实测：glassfx 的指针 bloom 与 .glass 的 backdrop-filter 叠加后，即使页面
+     静止也在持续消耗合成资源（60 FPS -> 37 FPS）；而只阻断 JS、或只阻断 CSS，
+     都能回到满帧 —— 说明是两者叠加才产生的常驻成本，减掉一半就够。
+     撤掉 JS 侧的取舍是：bloom 跟随光标的效果消失，静态的模糊/描边/高光仍在。 */
+  function glassShouldLoad() {
+    if (typeof window === "undefined") return false;
+    /* 已是低性能档：整体都已降级，加载无意义 */
+    if (document.documentElement.getAttribute("data-perf") === "low") return false;
+    /* 用户显式开启过灵动引擎：尊重选择，照常加载 */
+    try {
+      if (localStorage.getItem("liveEngine") === "1") return true;
+    } catch (e) { /* noop */ }
+    var mq = window.matchMedia;
+    if (mq) {
+      /* 小屏（断点与项目响应式一致）：移动端没有指针，bloom 无从谈起，
+         而 GPU 恰恰更弱 —— 正是最该省掉这层的地方 */
+      if (mq("(max-width: 680px)").matches) return false;
+      /* 用户明确要求减少动效 */
+      if (mq("(prefers-reduced-motion: reduce)").matches) return false;
+    }
+    return true;
+  }
+
+  function glassInit() {
+    if (typeof document === "undefined") return Promise.resolve(false);
+    if (glassInit._p) return glassInit._p; // 幂等：多页调用只加载一次
+    if (!glassShouldLoad()) {
+      glassInit._p = Promise.resolve(false);
+      return glassInit._p;
+    }
+
+    glassInit._p = import("/assets/vendor/glassfx/index.js")
+      .then(function () { return true; })
+      .catch(function () { return false; }); // 增强失败不影响主流程
+    return glassInit._p;
   }
 
   /* ------------------------------------------------------------------ *
@@ -1722,28 +1769,95 @@
     }
   }
 
-  var navbarId = 0;
-
   function bindSingleNavbar(headerEl) {
     if (!headerEl || isNavHeaderBound(headerEl)) return;
     markNavHeaderBound(headerEl);
 
+    var wrapEl = headerEl.closest(".kv-header-wrap");
+    var isStatic = !!(wrapEl && wrapEl.classList.contains("kv-header-wrap--static"));
+    if (!isStatic) {
+      var lastScrolled = false;
+      function syncHeaderGlass() {
+        if (!headerEl.isConnected) {
+          window.removeEventListener("scroll", syncHeaderGlass);
+          return;
+        }
+        var y = window.scrollY || window.pageYOffset || 0;
+        var scrolled = lastScrolled ? y > 8 : y > 18;
+        if (scrolled === lastScrolled) return;
+        lastScrolled = scrolled;
+        headerEl.classList.toggle("is-scrolled", scrolled);
+      }
+      window.addEventListener("scroll", syncHeaderGlass, { passive: true });
+      syncHeaderGlass();
+    }
+
     var nav = headerEl.querySelector(".kv-nav");
+    if (nav) {
+      var links = Array.prototype.slice.call(nav.querySelectorAll("a"));
+      var hoveredLink = null;
+      var focusedLink = null;
+
+      function getCurrentLink() {
+        for (var j = 0; j < links.length; j++) {
+          var ac = links[j].getAttribute("aria-current");
+          if (ac && ac !== "false") return links[j];
+        }
+        return null;
+      }
+
+      function positionPill() {
+        var current = getCurrentLink();
+        var target = hoveredLink || focusedLink || current;
+        nav.style.setProperty("--pill-opacity", target ? "1" : "0");
+        if (!target) return;
+        var navBounds = nav.getBoundingClientRect();
+        var targetBounds = target.getBoundingClientRect();
+        if (!targetBounds.width) return;
+        nav.style.setProperty("--pill-x", (targetBounds.left - navBounds.left - nav.clientLeft) + "px");
+        nav.style.setProperty("--pill-width", targetBounds.width + "px");
+      }
+
+      links.forEach(function (link) {
+        link.addEventListener("pointerenter", function (event) {
+          if (event.pointerType === "touch") return;
+          hoveredLink = link;
+          positionPill();
+        });
+        link.addEventListener("focus", function () {
+          focusedLink = link;
+          positionPill();
+        });
+        link.addEventListener("blur", function () {
+          focusedLink = null;
+          positionPill();
+        });
+      });
+      nav.addEventListener("pointerleave", function () {
+        hoveredLink = null;
+        positionPill();
+      });
+      if ("ResizeObserver" in window) {
+        new ResizeObserver(positionPill).observe(nav);
+      } else {
+        window.addEventListener("resize", positionPill);
+      }
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(positionPill).catch(function () {});
+      }
+      positionPill();
+    }
+
     var wrap = headerEl.closest(".kv-header-wrap");
     var toggle = headerEl.querySelector("[data-kv-nav-toggle]");
-    if (wrap && toggle && nav) {
-      if (!nav.id) nav.id = "kv-nav-" + (++navbarId);
-      toggle.setAttribute("aria-controls", nav.id);
+    if (wrap && toggle) {
       function setOpen(open) {
         wrap.classList.toggle("is-nav-open", open);
-        toggle.setAttribute("aria-expanded", String(open));
-        toggle.setAttribute("aria-label", open ? "收起导航菜单" : "展开导航菜单");
+        toggle.setAttribute("aria-expanded", open ? "true" : "false");
       }
       toggle.addEventListener("click", function (e) {
         e.stopPropagation();
-        var open = !wrap.classList.contains("is-nav-open");
-        setOpen(open);
-        if (open) nav.querySelector("a")?.focus();
+        setOpen(!wrap.classList.contains("is-nav-open"));
       });
       function onDocClick(e) {
         if (!wrap.isConnected) {
@@ -1758,21 +1872,15 @@
           document.removeEventListener("keydown", onDocKeydown);
           return;
         }
-        if (!e.defaultPrevented && e.key === "Escape" && wrap.classList.contains("is-nav-open")) {
-          e.preventDefault();
-          var restoreFocus = wrap.contains(document.activeElement);
-          setOpen(false);
-          if (restoreFocus) toggle.focus();
-        }
+        if (e.key === "Escape" && wrap.classList.contains("is-nav-open")) setOpen(false);
       }
       document.addEventListener("click", onDocClick);
       document.addEventListener("keydown", onDocKeydown);
-      nav.addEventListener("click", function (e) {
-        if (e.target.closest("a")) setOpen(false);
-      });
-      wrap.addEventListener("focusout", function (e) {
-        if (e.relatedTarget && !wrap.contains(e.relatedTarget)) setOpen(false);
-      });
+      if (nav) {
+        nav.addEventListener("click", function (e) {
+          if (e.target && e.target.closest("a")) setOpen(false);
+        });
+      }
     }
   }
 
@@ -1797,6 +1905,7 @@
     // 高速并发断点续传下载引擎
     resolveDownloadSegmentSize: resolveDownloadSegmentSize,
     downloadResumable: downloadResumable,
+    glassInit: glassInit,
     revealOnScroll: revealOnScroll,
     createSyncTracker: createSyncTracker,
     createSyncVerifier: createSyncVerifier,
@@ -1811,10 +1920,12 @@
   };
 
   /* 自动初始化：纯增强、可失败。
+     - glassfx：DOM 就绪后加载一次（注入折射滤镜 + 启动指针 bloom 追踪）
      - revealOnScroll：自动接管带 [data-reveal] 的元素
      任一步失败都静默跳过，不阻塞页面既有逻辑。 */
   if (typeof document !== "undefined") {
-    var bootApp = function () {
+    var bootGlass = function () {
+      try { glassInit(); } catch (e) { /* noop */ }
       try { revealOnScroll(document); } catch (e) { /* noop */ }
       try { installDownloadGuard(); } catch (e) { /* noop */ }
       try { initNavbar(document); } catch (e) { /* noop */ }
@@ -1829,9 +1940,9 @@
       }
     };
     if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", bootApp, { once: true });
+      document.addEventListener("DOMContentLoaded", bootGlass, { once: true });
     } else {
-      bootApp();
+      bootGlass();
     }
   }
 })();

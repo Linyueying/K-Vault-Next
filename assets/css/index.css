@@ -11,7 +11,7 @@
         /* L7：fixed → scroll（同 design-system.css body 的说明） */
         background-attachment: scroll;
         color: var(--text-main);
-        font-family:var(--font-sans);
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         min-height: 100vh;
         overflow-x: clip;
         -webkit-font-smoothing: antialiased;
@@ -317,7 +317,7 @@
       }
       .dlg__text strong { color: var(--text-main); font-weight: 800; }
       .dlg__text code {
-        font-family: var(--font-mono);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 0.92em; padding: 1px 5px;
         border-radius: var(--r-xs);
         background: rgba(var(--primary-rgb), 0.1);
@@ -682,6 +682,31 @@
         flex-wrap: wrap; gap: var(--sp-2);
         min-width: 0; max-width: 100%;
       }
+      .url-mode-tabs {
+        display: inline-flex; align-items: center; gap: 2px;
+        max-width: 100%; min-width: 0;
+        padding: 3px;
+        border-radius: var(--r-pill);
+        background: var(--glass-subtle);
+        border: 1px solid var(--glass-border-ice);
+      }
+      .url-mode-tab {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 5px 12px;
+        border: none; border-radius: var(--r-pill);
+        background: transparent;
+        color: var(--text-muted);
+        font-size: var(--fs-sm); font-weight: 600;
+        font-family: inherit; cursor: pointer;
+        white-space: nowrap;
+        transition: var(--transition);
+      }
+      .url-mode-tab:hover { color: var(--text-main); }
+      .url-mode-tab.is-active {
+        background: var(--glass-elevated);
+        color: var(--primary);
+        box-shadow: var(--shadow-sm);
+      }
       .url-mode-count {
         display: inline-flex; align-items: center; justify-content: center;
         min-width: 18px; height: 18px; padding: 0 5px;
@@ -998,7 +1023,7 @@
       .url-op-btn--primary { color: var(--primary); border-color: rgba(var(--primary-rgb), 0.3); background: rgba(var(--primary-rgb), 0.08); }
       .url-op-btn--primary:hover { background: var(--primary); color: var(--action-text); }
       .url-op-btn--danger { color: var(--c-danger); border-color: rgba(225, 29, 72, 0.25); }
-      .url-op-btn--danger:hover { background: var(--c-danger-fill); border-color: var(--c-danger-fill); color: #fff; }
+      .url-op-btn--danger:hover { background: var(--c-danger); border-color: var(--c-danger); color: var(--action-text); }
 
       /* 4 阶段可视化步骤条 */
       .url-steps {
@@ -1116,6 +1141,7 @@
       @media (max-width: 640px) {
         .url-transfer { padding: var(--sp-3); }
         .url-studio__hint { display: none; }
+        .url-mode-tab { padding: 4px 10px; font-size: var(--fs-xs); }
         .url-bar {
           flex-wrap: wrap; border-radius: var(--r-lg);
           padding: var(--sp-2) var(--sp-3);
@@ -1522,7 +1548,7 @@ html[data-theme="dark"] .tree-row.active { background: linear-gradient(135deg, r
    ========================================================= */
 .summary { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-3) var(--sp-4); background: var(--glass-surface); border: 1px solid var(--glass-border-ice); border-radius: var(--r-lg); box-shadow: var(--shadow-soft); }
 .summary__label { font-size: var(--fs-sm); color: var(--text-sub); }
-.summary__value { font-size: 1.04rem; font-weight: 700; color: var(--primary-dark); font-family: var(--font-mono); }
+.summary__value { font-size: 1.04rem; font-weight: 700; color: var(--primary-dark); font-family: 'JetBrains Mono', monospace; }
 
 .settings-group { margin-top: var(--sp-4); }
 
@@ -1651,7 +1677,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       .hist-stats__item { display: inline-flex; align-items: center; gap: 5px; padding-right: var(--sp-3); margin-right: var(--sp-1); border-right: 1px solid var(--glass-border-ice); }
       .hist-stats__item:last-child { border-right: none; padding-right: 0; margin-right: 0; }
       .hist-stats__item i { color: var(--primary); font-size: 0.72rem; }
-      .hist-stats__item strong { color: var(--text-main); font-family: var(--font-mono); font-size: var(--fs-sm); }
+      .hist-stats__item strong { color: var(--text-main); font-family: 'JetBrains Mono', monospace; font-size: var(--fs-sm); }
 
       .hist-toolbar { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
       .hist-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 9px var(--sp-4); border-radius: var(--r-pill); background: var(--glass-subtle); border: 1px solid var(--glass-border-ice); transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple); }
@@ -1728,19 +1754,23 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         /* 几何令牌：指示器位移公式依赖它们，改这里即可整体调间距 */
         --dock-pad: 6px;
         --dock-gap: 6px;
-        --dock-count: 4;
         /* 指示器位置真源（单位：格，可为小数）：静态默认 0。
            点击 -> 整数落点；拖拽 -> 连续小数。
            全站只有这一个位移变量，杜绝「索引 + 偏移」双表达叠加。 */
         --dock-pos: 0;
-
-
-
-
-
+        /* 高透液态玻璃：由 .glass（glassfx）承担底/边/模糊/rim/bloom，
+           这里只覆盖令牌，不再声明 background / backdrop-filter / border
+           —— 内联样式优先级高于共享层 @import，重写规则会压掉 glassfx。 */
+        --glass-tint: 255, 255, 255;
+        --glass-alpha: 0.42;
+        --glass-blur: 20px;
+        --glass-saturate: 1.8;
+        --glass-sheen: 0.16;
+        --glass-rim: 0.55;
+        --glass-radius: 9999px;
         padding: var(--dock-pad);
         border-radius: var(--r-pill);
-        box-shadow: var(--shadow-elevated);
+        box-shadow: 0 16px 40px -10px rgba(2, 132, 199, 0.22), 0 4px 14px -3px rgba(0, 0, 0, 0.08);
         z-index: 100;
         display: grid;
         grid-template-columns: repeat(4, 1fr);
@@ -1775,8 +1805,74 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       .dock__btn:active { transform: scale(0.92); }
       /* 选中态：背景由滑动指示器承担，这里只负责文字/图标变色
          （原先是不透明浅蓝实心块，与「高透液态玻璃」冲突，已移除背景） */
-      .dock__btn.active { color: var(--primary-text); background: transparent; border-color: transparent; box-shadow: none; }
+      .dock__btn.active { color: var(--primary-dark); background: transparent; border-color: transparent; box-shadow: none; }
+      html[data-theme="dark"] .dock__btn.active { color: #f0f9ff; background: transparent; border-color: transparent; }
 
+      /* =========================================================
+         滑动指示器（iOS 27 式液态玻璃胶囊）
+         ---------------------------------------------------------
+         独立绝对定位层，不参与 grid 轨道；由单一变量 --dock-pos 驱动位移：
+           translateX = pos * (自身宽 + gap)
+         translateX 里的 100% 指「指示器自身宽」= 槽宽 W，
+         故 100% + gap == W + gap，天然对齐 grid 间隙、无需知道 dock 像素宽。
+         pos=3 时右边缘 = 3*(W+gap) + W 恰好落到 dock 右内边缘。
+         pos 为浮点：点击 = 整数，拖拽 = 连续小数，两者同一公式，永不跳变。
+         ========================================================= */
+      .dock__indicator {
+        position: absolute;
+        top: var(--dock-pad);
+        bottom: var(--dock-pad);
+        left: var(--dock-pad);
+        /* 注意：absolute 元素的 % 参照**padding box**（含 dock 的 padding），
+           但按钮的实际槽宽基于**内容盒**。所以先减掉两侧 padding 还原内容盒宽，
+           再按 4 等分减 3 个 gap —— 否则会宽出 2*pad/4，且误差随索引累积放大。 */
+        width: calc((100% - 2 * var(--dock-pad) - 3 * var(--dock-gap)) / 4);
+        border-radius: var(--r-pill);
+        z-index: 0;
+        pointer-events: none;
+        /* 高透玻璃胶囊：顶部 inset 高光 + 柔和蓝色投影，模拟液体浮起 */
+        background: linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.72),
+          rgba(255, 255, 255, 0.34) 42%,
+          rgba(255, 255, 255, 0.22)
+        );
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.9),
+          inset 0 -1px 1px rgba(0, 0, 0, 0.06),
+          0 6px 16px -4px rgba(2, 132, 199, 0.28),
+          0 2px 6px -2px rgba(0, 0, 0, 0.12);
+        transform: translate3d(calc(var(--dock-pos, 0) * (100% + var(--dock-gap))), 0, 0)
+                   scale(var(--dock-scale, 1));
+        transition: transform 0.52s var(--ease-spring);
+        will-change: transform;
+        transform-origin: center;
+      }
+      /* 跟手拖拽：仅关掉过渡 + 轻微缩放。
+         transform 公式与常态**完全一致** —— 拖拽期间位移已由浮点 pos 连续表达，
+         再叠加像素偏移就会重复计算（这正是「瞬移」的根因）。 */
+      .dock.is-dragging .dock__indicator {
+        --dock-scale: 0.96;
+        transition: none;
+      }
+
+      /* 暗色：指示器转冷调半透，避免白胶囊过亮 */
+      html[data-theme="dark"] .dock { --glass-tint: 30, 38, 48; --glass-alpha: 0.42; --glass-rim: 0.32; --glass-sheen: 0.1; }
+      html[data-theme="dark"] .dock__indicator {
+        background: linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.16),
+          rgba(255, 255, 255, 0.08) 45%,
+          rgba(56, 189, 248, 0.1)
+        );
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.22),
+          inset 0 -1px 1px rgba(0, 0, 0, 0.3),
+          0 6px 16px -4px rgba(0, 0, 0, 0.5),
+          0 0 0 1px rgba(56, 189, 248, 0.12);
+      }
+      /* 「减弱动态效果」下指示器直接跳格：统一由 design-system.css 的
+         @media(prefers-reduced-motion) 兜底（见该文件同名字段）。 */
 
       /* =========================================================
          抽屉导航（tab 项）
@@ -1829,7 +1925,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       .share-result__head { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 800; color: var(--primary); }
       .share-result__head i { animation: pop 0.28s var(--ease-apple) backwards; }
       .share-result__url { display: flex; align-items: center; gap: 7px; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--glass-surface); border: 1px solid var(--glass-border-ice); }
-      .share-result__url code { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 0.74rem; color: var(--text-main); word-break: break-all; }
+      .share-result__url code { flex: 1; min-width: 0; font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; color: var(--text-main); word-break: break-all; }
       .share-result__tags { display: flex; flex-wrap: wrap; gap: 6px; }
       .share-tag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: var(--r-pill); font-size: var(--fs-xs); font-weight: 700; background: var(--glass-surface); border: 1px solid var(--glass-border-ice); color: var(--text-sub); }
       .share-tag--muted { color: var(--text-muted); }
@@ -1904,7 +2000,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       /* L5：bounceDown 无限上下已删；箭头保持静态，颜色本身已指明位置 */
       .download-panel__title i { color: var(--primary); }
       .download-panel__name { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .download-panel__pct { font-size: 0.75rem; color: var(--primary); font-family: var(--font-mono); font-weight: 700; flex-shrink: 0; }
+      .download-panel__pct { font-size: 0.75rem; color: var(--primary); font-family: 'JetBrains Mono', monospace; font-weight: 700; flex-shrink: 0; }
       .download-panel__meta { display: flex; justify-content: space-between; margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
       .download-panel__meta .speed { color: var(--primary); font-weight: 600; }
 

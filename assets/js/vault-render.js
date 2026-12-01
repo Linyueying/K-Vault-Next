@@ -12,11 +12,7 @@ const _hoisted_2 = {
 const _hoisted_3 = { class: "kv-actions" }
 const _hoisted_4 = ["onClick"]
 const _hoisted_5 = ["onClick"]
-const _hoisted_6 = {
-  id: "main-content",
-  tabindex: "-1",
-  class: "vault-main"
-}
+const _hoisted_6 = { class: "vault-main" }
 const _hoisted_7 = {
   key: 0,
   class: "hint",
@@ -412,14 +408,10 @@ const _hoisted_232 = { style: {"display":"flex","gap":"8px","margin-top":"12px"}
 const _hoisted_233 = ["onClick"]
 const _hoisted_234 = ["onClick"]
 const _hoisted_235 = ["onClick"]
-const _hoisted_236 = {
-  class: "choice-group choice-group--wrap vault-choices",
-  role: "group",
-  "aria-label": "生成类型"
-}
-const _hoisted_237 = ["aria-pressed", "onClick"]
-const _hoisted_238 = ["aria-pressed", "onClick"]
-const _hoisted_239 = ["aria-pressed", "onClick"]
+const _hoisted_236 = { class: "gen-tabs" }
+const _hoisted_237 = ["onClick"]
+const _hoisted_238 = ["onClick"]
+const _hoisted_239 = ["onClick"]
 const _hoisted_240 = { class: "field" }
 const _hoisted_241 = ["onUpdate:modelValue", "onChange"]
 const _hoisted_242 = { class: "form-grid" }
@@ -512,13 +504,9 @@ const _hoisted_298 = { class: "modal-head" }
 const _hoisted_299 = { style: {"margin-left":"auto"} }
 const _hoisted_300 = ["onClick"]
 const _hoisted_301 = { class: "modal-body" }
-const _hoisted_302 = {
-  class: "choice-group choice-group--wrap vault-choices",
-  role: "group",
-  "aria-label": "导入或导出"
-}
-const _hoisted_303 = ["aria-pressed", "onClick"]
-const _hoisted_304 = ["aria-pressed", "onClick"]
+const _hoisted_302 = { class: "gen-tabs" }
+const _hoisted_303 = ["onClick"]
+const _hoisted_304 = ["onClick"]
 const _hoisted_305 = ["onSubmit"]
 const _hoisted_306 = ["onUpdate:modelValue"]
 const _hoisted_307 = ["disabled"]
@@ -591,8 +579,7 @@ const _hoisted_352 = ["onClick", "disabled"]
 const _hoisted_353 = ["onClick"]
 const _hoisted_354 = {
   class: "toast-stack",
-  role: "status",
-  "aria-relevant": "additions"
+  "aria-live": "polite"
 }
 
 return function render(_ctx, _cache) {
@@ -603,10 +590,6 @@ return function render(_ctx, _cache) {
     const _directive_vault_dialog = _resolveDirective("vault-dialog")
 
     return (_openBlock(), _createElementBlock(_Fragment, null, [
-      _cache[185] || (_cache[185] = _createElementVNode("a", {
-        class: "skip-link",
-        href: "#main-content"
-      }, "跳到主要内容", -1)),
       _createElementVNode("div", _hoisted_1, [_createElementVNode("header", _hoisted_2, [_cache[4] || (_cache[4] = _createElementVNode("a", {
         class: "kv-brand",
         href: "/"
@@ -620,6 +603,10 @@ return function render(_ctx, _cache) {
         class: "kv-nav",
         "aria-label": "主导航"
       }, [
+        _createElementVNode("span", {
+          class: "kv-nav__pill",
+          "aria-hidden": "true"
+        }),
         _createElementVNode("a", { href: "/" }, "首页"),
         _createElementVNode("a", { href: "/upload.html" }, "上传"),
         _createElementVNode("a", { href: "/show" }, "Show"),
@@ -1642,7 +1629,7 @@ return function render(_ctx, _cache) {
                           class: "pane-art",
                           compact: ""
                         }), _cache[111] || (_cache[111] = _createElementVNode("h2", null, "查看记录", -1)), _cache[112] || (_cache[112] = _createElementVNode("p", null, "从列表选择一条记录，或使用「新建」添加记录。", -1))]))])], 8, _hoisted_44)], 64))], 64))]),
-      _cache[186] || (_cache[186] = _createElementVNode("footer", { class: "kv-footer kv-footer--flush" }, [_createElementVNode("div", { class: "kv-footer__meta" }, [_createElementVNode("span", { class: "kv-footer__brand" }, [_createElementVNode("img", {
+      _cache[185] || (_cache[185] = _createElementVNode("footer", { class: "kv-footer kv-footer--flush" }, [_createElementVNode("div", { class: "kv-footer__meta" }, [_createElementVNode("span", { class: "kv-footer__brand" }, [_createElementVNode("img", {
         src: "/assets/img/logo-64.png",
         alt: "K-Vault-Next"
       }), _createElementVNode("span", { "data-brand-name": "" }, "K-Vault-Next")]), _createElementVNode("span", {
@@ -1721,21 +1708,15 @@ return function render(_ctx, _cache) {
               : _createCommentVNode("", true)]),
             _cache[140] || (_cache[140] = _createElementVNode("div", { class: "hr" }, null, -1)),
             _createElementVNode("div", _hoisted_236, [_createElementVNode("button", {
-              type: "button",
-              class: "choice",
-              "aria-pressed": gen.mode==='password',
+              class: _normalizeClass(["gen-tab", {active:gen.mode==='password'}]),
               onClick: $event => {gen.mode='password';regenIfNeeded()}
-            }, "密码", 8, _hoisted_237), _createElementVNode("button", {
-              type: "button",
-              class: "choice",
-              "aria-pressed": gen.mode==='passphrase',
+            }, "密码", 10, _hoisted_237), _createElementVNode("button", {
+              class: _normalizeClass(["gen-tab", {active:gen.mode==='passphrase'}]),
               onClick: $event => {gen.mode='passphrase';regenIfNeeded()}
-            }, "密码短语", 8, _hoisted_238), _createElementVNode("button", {
-              type: "button",
-              class: "choice",
-              "aria-pressed": gen.mode==='pin',
+            }, "密码短语", 10, _hoisted_238), _createElementVNode("button", {
+              class: _normalizeClass(["gen-tab", {active:gen.mode==='pin'}]),
               onClick: $event => {gen.mode='pin';regenIfNeeded()}
-            }, "PIN 码", 8, _hoisted_239)]),
+            }, "PIN 码", 10, _hoisted_239)]),
             (gen.mode==='password')
               ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [_createElementVNode("div", _hoisted_240, [_createElementVNode("label", null, "长度：" + _toDisplayString(gen.length), 1), _withDirectives(_createElementVNode("input", {
                   type: "range",
@@ -1953,16 +1934,12 @@ return function render(_ctx, _cache) {
             "aria-hidden": "true",
             class: "fas fa-xmark"
           }, null, -1)]), 8, _hoisted_300)])]), _createElementVNode("div", _hoisted_301, [_createElementVNode("div", _hoisted_302, [_createElementVNode("button", {
-            type: "button",
-            class: "choice",
-            "aria-pressed": ioTab==='export',
+            class: _normalizeClass(["gen-tab", {active:ioTab==='export'}]),
             onClick: $event => (ioTab='export')
-          }, "导出", 8, _hoisted_303), _createElementVNode("button", {
-            type: "button",
-            class: "choice",
-            "aria-pressed": ioTab==='import',
+          }, "导出", 10, _hoisted_303), _createElementVNode("button", {
+            class: _normalizeClass(["gen-tab", {active:ioTab==='import'}]),
             onClick: $event => (ioTab='import')
-          }, "导入", 8, _hoisted_304)]), recoveryCount
+          }, "导入", 10, _hoisted_304)]), recoveryCount
             ? (_openBlock(), _createElementBlock("form", {
                 key: 0,
                 onSubmit: _withModifiers(recoverPendingVault, ["prevent"])

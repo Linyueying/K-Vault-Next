@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-own-theme-toggle>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -17,10 +17,12 @@
     <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
     <link rel="shortcut icon" href="/assets/img/favicon.ico">
     <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css" />
+    <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css" />
     <link rel="stylesheet" href="/assets/css/design-system.css" />
+    <link rel="stylesheet" href="/assets/css/theme.css" />
     <link rel="stylesheet" href="/assets/css/index.css" />
     <link rel="stylesheet" href="/assets/css/airdrop.css" />
-    <script src="/assets/js/theme.js"></script>
+    <script src="/assets/js/theme.js?v=20260305"></script>
     <script defer src="/assets/js/app-core.js"></script>
     <link rel="stylesheet" href="/assets/css/quick-look.css">
     <script defer src="/assets/js/preview-gestures.js"></script>
@@ -34,7 +36,6 @@
 
     <div id="app" v-cloak>
       <!-- 顶栏 -->
-      <a class="skip-link" href="#main-content">跳到主要内容</a>
       <div class="kv-header-wrap kv-header-wrap--flush kv-header-wrap--static" v-if="!transferRetryId">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
@@ -43,6 +44,7 @@
             <span class="kv-brand__tag">上传台 · {{ versionLabel }}</span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
+            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/">首页</a>
             <a href="/upload.html" aria-current="page">上传</a>
             <a href="/show">Show</a>
@@ -51,7 +53,7 @@
             <a href="/admin/files">后台</a>
           </nav>
           <div class="kv-actions">
-            <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
+            <button class="kv-theme" type="button" @click="toggleLiquidTheme" :title="currentTheme === 'dark' ? '浅色模式' : '深色模式'" aria-label="切换主题">
               <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
               </svg>
@@ -93,7 +95,7 @@
         </div>
       </transition>
 
-      <main id="main-content" tabindex="-1" :class="{ 'transfer-retry': transferRetryId }">
+      <main :class="{ 'transfer-retry': transferRetryId }">
         <template v-if="transferRetryId">
           <section class="card panel" aria-labelledby="transfer-retry-title">
             <div class="panel__head">
@@ -171,12 +173,12 @@
         <transition name="drop">
           <section class="card url-transfer" id="url-transfer" v-if="showUrlInput" aria-label="URL 转存工作台">
             <div class="url-studio__head">
-              <div class="choice-group choice-group--wrap" role="group" aria-label="转存模式">
-                <button type="button" class="choice" :aria-pressed="!urlBatchMode" @click="urlBatchMode = false">
+              <div class="url-mode-tabs" role="tablist" aria-label="转存模式">
+                <button type="button" role="tab" class="url-mode-tab" :class="{ 'is-active': !urlBatchMode }" :aria-selected="!urlBatchMode" @click="urlBatchMode = false">
                   <i class="fas fa-link" aria-hidden="true"></i>
                   <span>单条直链</span>
                 </button>
-                <button type="button" class="choice" :aria-pressed="urlBatchMode" @click="urlBatchMode = true">
+                <button type="button" role="tab" class="url-mode-tab" :class="{ 'is-active': urlBatchMode }" :aria-selected="urlBatchMode" @click="urlBatchMode = true">
                   <i class="fas fa-layer-group" aria-hidden="true"></i>
                   <span>批量导入</span>
                   <span v-if="urlBatchParsed.length > 0" class="url-mode-count">{{ urlBatchParsed.length }}</span>
@@ -478,7 +480,7 @@
                   <button class="btn btn--ghost btn--sm" @click.stop="copyLink(file)"><i class="fas fa-copy" aria-hidden="true"></i><span>复制{{ linkFormat === 'url' ? '直链' : currentFormatLabel }}</span></button>
                   <button v-if="isAuthenticated" class="btn btn--ghost btn--sm" @click.stop="menuAct(openShareDialog(file))"><i class="fas fa-share-nodes" aria-hidden="true"></i><span>{{ hasShare(file) ? '管理分享' : '创建分享' }}</span></button>
                   <button class="btn btn--ghost btn--icon" :class="{ open: resultMenuFor === index }" @click.stop="toggleFileMenu(index)" title="更多操作" aria-label="更多操作" :aria-expanded="resultMenuFor === index"><i class="fas fa-ellipsis" aria-hidden="true"></i></button>
-                  <div v-if="resultMenuFor === index" class="menu menu--anim" :class="{ 'menu--up': index === uploadedFiles.length - 1 }" @click.stop>
+                  <div v-if="resultMenuFor === index" class="menu glass menu--anim" :class="{ 'menu--up': index === uploadedFiles.length - 1 }" @click.stop>
                       <button class="menu__item" @click="menuAct(openPreview(file))"><i class="fas fa-eye"></i><span>预览</span></button>
                       <button class="menu__item" @click="menuAct(downloadFile(file))"><i class="fas fa-download"></i><span>下载</span></button>
                       <button v-if="hasShare(file)" class="menu__item" @click="menuAct(copyShareLink(file))"><i class="fas fa-link"></i><span>复制分享短链</span></button>
@@ -492,7 +494,7 @@
           <transition name="result-batch">
             <div class="result-batch" v-if="resultSelectMode">
             <div class="result-batch__inner">
-            <div class="selection-bar" :class="{ 'selection-bar--empty': selectedCount === 0 }">
+            <div class="selection-bar glass" :class="{ 'selection-bar--empty': selectedCount === 0 }">
               <span class="selection-bar__info"><i class="fas fa-check-circle"></i> 已选 <span class="selection-bar__count">{{ selectedCount }}</span> 项</span>
               <div class="selection-bar__actions">
                 <button class="btn btn--sm" @click="downloadSelected" :disabled="selectedCount === 0" title="逐个下载所选文件"><i class="fas fa-download"></i> 下载</button>
@@ -513,7 +515,7 @@
       </main>
 
       <!-- 底部 Dock：iOS 27 式高透液态玻璃 + 滑动指示器 + 跟手拖拽 -->
-      <nav v-if="!transferRetryId" class="dock"
+      <nav v-if="!transferRetryId" class="dock glass glass-refract"
            ref="dockEl"
            :class="{ 'is-dragging': dockDragActive }"
            :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
@@ -767,7 +769,7 @@
             <transition name="collapse">
             <div class="collapse" v-if="historySelectedCount > 0">
             <div class="collapse__inner">
-            <div class="selection-bar">
+            <div class="selection-bar glass">
               <span class="selection-bar__info"><i class="fas fa-check-circle"></i> 已选 {{ historySelectedCount }}</span>
               <div class="selection-bar__actions">
                 <button class="btn btn--sm" @click="downloadHistorySelected" title="逐个下载所选文件"><i class="fas fa-download"></i> 下载</button>
@@ -914,7 +916,7 @@
             <div class="settings-group">
               <div class="settings-group__header">偏好</div>
               <div class="settings-list">
-                <button class="settings-row" data-theme-toggle data-theme-setting>
+                <button class="settings-row" @click="toggleLiquidTheme">
                   <span class="settings-row__icon ico--violet"><i :class="currentTheme === 'dark' ? 'fas fa-sun' : 'fas fa-moon'"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">外观主题</span>
@@ -1266,10 +1268,10 @@
       </transition>
 
       <!-- Toast：统一结构 —— .toast-stack 容器 + .toast 单条（样式来自 design-system.css） -->
-      <div class="toast-stack" role="status" aria-relevant="additions">
+      <div class="toast-stack">
         <transition name="toast" mode="out-in">
           <div class="toast" :class="toasts[toasts.length - 1].type" v-if="toasts.length > 0" :key="toastKey">
-            <i :class="toastIcon(toasts[toasts.length - 1].type)" aria-hidden="true"></i>
+            <i :class="toasts[toasts.length - 1].type === 'error' ? 'fas fa-triangle-exclamation' : 'fas fa-circle-check'"></i>
             <span>{{ toasts[toasts.length - 1].message }}</span>
           </div>
         </transition>

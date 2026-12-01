@@ -4,14 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="在 K-Vault Show 浏览精选图片和视频。">
+  <meta name="theme-color" content="#f7f3eb">
   <title>Show · K-Vault</title>
   <script>
     (() => {
       const VALID_STYLES = ['journal', 'gallery', 'filmstrip'];
+      const THEME_COLORS = { journal: '#f7f3eb', gallery: '#11100e', filmstrip: '#f4f5f2' };
       const preview = new URLSearchParams(location.search).get('preview_style');
       const applyEarlyStyle = (style) => {
         const chosen = VALID_STYLES.includes(preview) ? preview : (VALID_STYLES.includes(style) ? style : 'journal');
         document.documentElement.dataset.showStyle = chosen;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.content = THEME_COLORS[chosen] || THEME_COLORS.journal;
       };
       if (VALID_STYLES.includes(preview)) applyEarlyStyle(preview);
       window.showStartup = fetch('/api/show', { cache: 'no-store' }).then(async response => {
@@ -33,13 +37,11 @@
   </script>
   <link rel="icon" href="/assets/img/favicon.ico">
   <link rel="stylesheet" href="/assets/css/design-system.css">
-  <script src="/assets/js/theme.js"></script>
   <link rel="stylesheet" href="/assets/css/show.css">
   <script defer src="/assets/js/app-core.js"></script>
   <script defer src="/assets/js/show.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="kv-header-wrap">
         <header class="kv-header" data-kv-header id="show-header">
           <a class="kv-brand" href="/" id="show-home-link">
@@ -47,7 +49,9 @@
             <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
             <span class="kv-brand__tag">SHOW</span>
           </a>
+          <span id="show-nav-title" hidden aria-hidden="true">Show<span>.</span></span>
           <nav class="kv-nav" aria-label="主导航">
+            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/">首页</a>
             <a href="/upload.html">上传</a>
             <a href="/show" aria-current="page">Show</a>
@@ -57,23 +61,14 @@
           </nav>
           <div class="kv-actions">
             <div class="share-tools" id="share-tools">
-              <button class="kv-pill-btn" id="share-page" type="button" aria-label="分享 Show">
+              <button class="kv-pill-btn" id="share-page" type="button">
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 15V3m-4 4 4-4 4 4M7 11H5v9h14v-9h-2"/>
                 </svg>
-                <span class="show-share-label">分享 Show</span>
+                <span>分享 Show</span>
               </button>
               <span id="share-status" class="share-status" role="status"></span>
             </div>
-            <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
-              <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-              </svg>
-              <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-            </button>
             <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
             </button>
@@ -81,7 +76,7 @@
         </header>
       </div>
 
-  <main id="main-content" tabindex="-1" class="wrap">
+  <main class="wrap">
     <div class="cover" id="show-cover">
       <div id="show-cover-copy" class="cover__copy">
         <p class="cover__tag" id="show-eyebrow">影像手记</p>

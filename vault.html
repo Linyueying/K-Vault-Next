@@ -9,8 +9,10 @@
 <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
 <link rel="shortcut icon" href="/assets/img/favicon.ico">
 <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
+<link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
 <link rel="stylesheet" href="/assets/css/design-system.css">
-<script src="/assets/js/theme.js"></script>
+<link rel="stylesheet" href="/assets/css/theme.css">
+<script src="/assets/js/theme.js?v=20260305"></script>
 <link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
 <script src="/assets/vendor/webauthn/browser.js"></script>
@@ -24,7 +26,6 @@
 <body>
 
 <div id="app" v-cloak>
-  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="kv-header-wrap kv-header-wrap--flush kv-header-wrap--static">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
@@ -33,6 +34,7 @@
             <span class="kv-brand__tag">密码库</span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
+            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/">首页</a>
             <a href="/upload.html">上传</a>
             <a href="/show">Show</a>
@@ -59,7 +61,7 @@
         </header>
       </div>
 
-  <main id="main-content" tabindex="-1" class="vault-main">
+  <main class="vault-main">
   <p v-if="syncAlert" class="hint" role="alert">{{ syncAlert }}</p>
   <!-- 启动中 -->
   <div v-if="phase==='loading'" class="vault-surface loading-block" role="status">
@@ -618,10 +620,10 @@
         </div>
 
         <div class="hr"></div>
-        <div class="choice-group choice-group--wrap vault-choices" role="group" aria-label="生成类型">
-          <button type="button" class="choice" :aria-pressed="gen.mode==='password'" @click="gen.mode='password';regenIfNeeded()">密码</button>
-          <button type="button" class="choice" :aria-pressed="gen.mode==='passphrase'" @click="gen.mode='passphrase';regenIfNeeded()">密码短语</button>
-          <button type="button" class="choice" :aria-pressed="gen.mode==='pin'" @click="gen.mode='pin';regenIfNeeded()">PIN 码</button>
+        <div class="gen-tabs">
+          <button class="gen-tab" :class="{active:gen.mode==='password'}" @click="gen.mode='password';regenIfNeeded()">密码</button>
+          <button class="gen-tab" :class="{active:gen.mode==='passphrase'}" @click="gen.mode='passphrase';regenIfNeeded()">密码短语</button>
+          <button class="gen-tab" :class="{active:gen.mode==='pin'}" @click="gen.mode='pin';regenIfNeeded()">PIN 码</button>
         </div>
 
         <template v-if="gen.mode==='password'">
@@ -717,9 +719,9 @@
         <div style="margin-left:auto"><button class="icon-btn" aria-label="关闭" @click="closeIo"><i aria-hidden="true" class="fas fa-xmark"></i></button></div>
       </div>
       <div class="modal-body">
-        <div class="choice-group choice-group--wrap vault-choices" role="group" aria-label="导入或导出">
-          <button type="button" class="choice" :aria-pressed="ioTab==='export'" @click="ioTab='export'">导出</button>
-          <button type="button" class="choice" :aria-pressed="ioTab==='import'" @click="ioTab='import'">导入</button>
+        <div class="gen-tabs">
+          <button class="gen-tab" :class="{active:ioTab==='export'}" @click="ioTab='export'">导出</button>
+          <button class="gen-tab" :class="{active:ioTab==='import'}" @click="ioTab='import'">导入</button>
         </div>
 
         <form v-if="recoveryCount" @submit.prevent="recoverPendingVault">
@@ -825,7 +827,7 @@
     </div>
   </dialog>
 
-  <div class="toast-stack" role="status" aria-relevant="additions">
+  <div class="toast-stack" aria-live="polite">
     <div class="toast" :class="toast.type" v-for="toast in toasts" :key="toast.id">
       <i aria-hidden="true" class="fas" :class="toastIcon(toast.type)"></i>{{ toast.text }}
     </div>

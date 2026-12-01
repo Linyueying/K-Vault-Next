@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-own-theme-toggle>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -12,8 +12,10 @@
     <link rel="apple-touch-icon" href="/assets/img/logo-180.png" />
 
     <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css" />
+    <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css" />
     <link rel="stylesheet" href="/assets/css/design-system.css" />
-    <script src="/assets/js/theme.js"></script>
+    <link rel="stylesheet" href="/assets/css/theme.css" />
+    <script src="/assets/js/theme.js?v=20260305"></script>
     <script src="/assets/js/app-core.js"></script>
     <script src="/assets/js/transfer-records.js"></script>
 
@@ -24,41 +26,74 @@
          极光光晕与轨道仪表构成整页的视觉语言。
          ===================================================================== */
       :root {
-  --cc-bg: var(--bg-body);
-  --cc-bg-deep: var(--surface-inset);
-  --cc-paper: var(--surface-panel);
-  --cc-paper-strong: var(--surface-solid);
-  --cc-paper-solid: var(--surface-solid);
-  --cc-line: var(--line);
-  --cc-hair: var(--line);
-  --cc-line-strong: var(--line-strong);
-  --cc-ink: var(--text-main);
-  --cc-ink-2: var(--text-sub);
-  --cc-sub: var(--text-sub);
-  --cc-muted: var(--text-muted);
-  --cc-accent: var(--primary);
-  --cc-accent-2: var(--primary-light);
-  --cc-accent-soft: var(--primary-surface);
-  --cc-gold: var(--c-warn);
-  --cc-gold-soft: var(--c-warn-soft);
-  --cc-ok: var(--c-success-text);
-  --cc-ok-soft: var(--c-success-soft);
-  --cc-warn: var(--c-warn);
-  --cc-warn-soft: var(--c-warn-soft);
-  --cc-danger: var(--c-danger);
-  --cc-danger-soft: var(--c-danger-soft);
-  --cc-track: var(--surface-inset);
-  --cc-sheen: var(--primary-surface);
-  --cc-shadow: var(--shadow-soft);
-  --cc-shadow-lift: var(--shadow-elevated);
-  --cc-inset: var(--surface-highlight);
-  --cc-hero-scrim: var(--hero-scrim);
-  --cc-serif: var(--font-sans);
-  --cc-font: var(--font-sans);
-  --cc-mono: var(--font-mono);
-  --cc-ease: var(--ease-fluid);
-  --cc-spring: var(--ease-spring);
-}
+        --cc-bg: #F3F5F8;
+        --cc-bg-deep: #E9EEF4;
+        --cc-paper: rgba(255, 255, 255, 0.62);
+        --cc-paper-strong: rgba(255, 255, 255, 0.86);
+        --cc-paper-solid: #FFFFFF;
+        --cc-line: rgba(14, 28, 48, 0.085);
+        --cc-line-strong: rgba(14, 28, 48, 0.16);
+        --cc-hair: rgba(14, 28, 48, 0.06);
+        --cc-ink: #0D1726;
+        --cc-ink-2: #2B3A50;
+        --cc-sub: #4C5C73;
+        --cc-muted: #7A889C;
+        --cc-accent: #0B7BC0;
+        --cc-accent-2: #38BDF8;
+        --cc-accent-soft: rgba(11, 123, 192, 0.09);
+        --cc-gold: #B08A4A;
+        --cc-gold-soft: rgba(176, 138, 74, 0.12);
+        --cc-ok: #0E9F6E;
+        --cc-ok-soft: rgba(14, 159, 110, 0.11);
+        --cc-warn: #C7801A;
+        --cc-warn-soft: rgba(199, 128, 26, 0.12);
+        --cc-danger: #D3365A;
+        --cc-danger-soft: rgba(211, 54, 90, 0.1);
+        --cc-track: rgba(14, 28, 48, 0.07);
+        --cc-sheen: rgba(56, 189, 248, 0.16);
+        --cc-shadow: 0 1px 1px rgba(14, 28, 48, 0.03), 0 10px 30px -14px rgba(14, 28, 48, 0.14);
+        --cc-shadow-lift: 0 2px 4px rgba(14, 28, 48, 0.04), 0 28px 56px -22px rgba(11, 80, 140, 0.28);
+        --cc-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        --cc-hero-scrim: linear-gradient(100deg, rgba(247, 249, 252, 0.95) 0%, rgba(247, 249, 252, 0.82) 46%, rgba(236, 244, 252, 0.46) 100%);
+        --cc-grain-opacity: 0.05;
+        --cc-serif: "Iowan Old Style", "Palatino Linotype", "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, serif;
+        --cc-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --cc-mono: ui-monospace, "SF Mono", "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+        --cc-ease: cubic-bezier(0.16, 1, 0.3, 1);
+        --cc-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+      }
+      html[data-theme="dark"] {
+        --cc-bg: #070B14;
+        --cc-bg-deep: #0A111E;
+        --cc-paper: rgba(16, 25, 42, 0.58);
+        --cc-paper-strong: rgba(20, 31, 52, 0.84);
+        --cc-paper-solid: #111B2E;
+        --cc-line: rgba(170, 205, 240, 0.1);
+        --cc-line-strong: rgba(170, 205, 240, 0.2);
+        --cc-hair: rgba(170, 205, 240, 0.07);
+        --cc-ink: #EEF3FA;
+        --cc-ink-2: #D2DDEB;
+        --cc-sub: #A7B6CA;
+        --cc-muted: #7D8EA6;
+        --cc-accent: #5CC8FA;
+        --cc-accent-2: #8BDCFF;
+        --cc-accent-soft: rgba(92, 200, 250, 0.12);
+        --cc-gold: #D9B672;
+        --cc-gold-soft: rgba(217, 182, 114, 0.13);
+        --cc-ok: #3DDC9A;
+        --cc-ok-soft: rgba(61, 220, 154, 0.13);
+        --cc-warn: #F3B94A;
+        --cc-warn-soft: rgba(243, 185, 74, 0.13);
+        --cc-danger: #FF7C96;
+        --cc-danger-soft: rgba(255, 124, 150, 0.13);
+        --cc-track: rgba(170, 205, 240, 0.1);
+        --cc-sheen: rgba(92, 200, 250, 0.13);
+        --cc-shadow: 0 1px 1px rgba(0, 0, 0, 0.3), 0 16px 40px -18px rgba(0, 0, 0, 0.7);
+        --cc-shadow-lift: 0 2px 6px rgba(0, 0, 0, 0.35), 0 30px 60px -22px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(92, 200, 250, 0.16);
+        --cc-inset: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        --cc-hero-scrim: linear-gradient(100deg, rgba(8, 13, 24, 0.94) 0%, rgba(9, 16, 30, 0.8) 46%, rgba(10, 24, 44, 0.42) 100%);
+        --cc-grain-opacity: 0.07;
+      }
 
       *, *::before, *::after { box-sizing: border-box; }
       html { scrollbar-gutter: stable; scroll-behavior: smooth; }
@@ -77,7 +112,77 @@
       a { color: inherit; text-decoration: none; }
       button, input { font: inherit; color: inherit; }
       ::selection { background: var(--cc-accent-soft); color: var(--cc-ink); }
+      :focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 2px; border-radius: 6px; }
 
+      /* ===== Atmosphere: aurora · blueprint grid · film grain ===== */
+      .cc-ambient {
+        position: fixed;
+        inset: 0;
+        z-index: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+      .cc-aurora {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(90px);
+        will-change: transform;
+      }
+      .cc-aurora--a {
+        top: -22vh; left: -12vw;
+        width: 62vw; height: 62vw; max-width: 820px; max-height: 820px;
+        background: radial-gradient(circle at 40% 40%, rgba(56, 189, 248, 0.26), rgba(56, 189, 248, 0.04) 55%, transparent 70%);
+        animation: cc-drift-a 26s ease-in-out infinite alternate;
+      }
+      .cc-aurora--b {
+        right: -14vw; top: 18vh;
+        width: 48vw; height: 48vw; max-width: 680px; max-height: 680px;
+        background: radial-gradient(circle at 50% 50%, rgba(176, 138, 74, 0.16), rgba(176, 138, 74, 0.03) 55%, transparent 70%);
+        animation: cc-drift-b 32s ease-in-out infinite alternate;
+      }
+      .cc-aurora--c {
+        left: 22vw; bottom: -30vh;
+        width: 56vw; height: 56vw; max-width: 760px; max-height: 760px;
+        background: radial-gradient(circle at 50% 50%, rgba(14, 159, 110, 0.12), transparent 66%);
+        animation: cc-drift-a 38s ease-in-out infinite alternate-reverse;
+      }
+      html[data-theme="dark"] .cc-aurora--a { background: radial-gradient(circle at 40% 40%, rgba(56, 160, 248, 0.24), rgba(30, 80, 160, 0.06) 55%, transparent 70%); }
+      html[data-theme="dark"] .cc-aurora--b { background: radial-gradient(circle, rgba(217, 182, 114, 0.1), transparent 66%); }
+      html[data-theme="dark"] .cc-aurora--c { background: radial-gradient(circle, rgba(61, 220, 154, 0.09), transparent 66%); }
+      .cc-grid-lines {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(var(--cc-hair) 1px, transparent 1px),
+          linear-gradient(90deg, var(--cc-hair) 1px, transparent 1px);
+        background-size: 72px 72px;
+        background-position: center top;
+        -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 0%, transparent 75%);
+        mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 0%, transparent 75%);
+      }
+      .cc-grain {
+        position: absolute;
+        inset: -50%;
+        opacity: var(--cc-grain-opacity);
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+        mix-blend-mode: multiply;
+      }
+      html[data-theme="dark"] .cc-grain { mix-blend-mode: screen; filter: invert(1); }
+      @keyframes cc-drift-a { to { transform: translate3d(6vw, 4vh, 0) scale(1.08); } }
+      @keyframes cc-drift-b { to { transform: translate3d(-5vw, 6vh, 0) scale(0.94); } }
+      @keyframes cc-spin { to { transform: rotate(360deg); } }
+      @keyframes cc-rise {
+        from { opacity: 0; transform: translate3d(0, 18px, 0); filter: blur(4px); }
+        to { opacity: 1; transform: none; filter: none; }
+      }
+      @keyframes cc-pulse {
+        0% { box-shadow: 0 0 0 0 var(--cc-ok-soft); }
+        70% { box-shadow: 0 0 0 9px transparent; }
+        100% { box-shadow: 0 0 0 0 transparent; }
+      }
+      @keyframes cc-orbit-spin { to { transform: rotate(360deg); } }
+
+      /* ===== Fail-Closed Auth Gate ===== */
       body.cc-locked .cc-shell { opacity: 0; visibility: hidden; pointer-events: none; }
       .cc-gate {
         position: fixed;
@@ -389,6 +494,59 @@
         gap: 10px;
         margin-top: 28px;
       }
+      .cc-cta {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        height: 44px;
+        padding: 0 20px;
+        border-radius: 999px;
+        border: 1px solid var(--cc-line-strong);
+        background: var(--cc-paper-strong);
+        color: var(--cc-ink);
+        font-size: 0.85rem;
+        font-weight: 620;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        box-shadow: var(--cc-inset);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        transition: transform 260ms var(--cc-ease), box-shadow 260ms ease, border-color 260ms ease, background-color 260ms ease;
+      }
+      .cc-cta i { font-size: 0.82rem; opacity: 0.85; }
+      .cc-cta:hover {
+        transform: translateY(-2px);
+        border-color: var(--cc-accent);
+        box-shadow: var(--cc-shadow-lift), var(--cc-inset);
+      }
+      .cc-cta:active { transform: translateY(0) scale(0.98); }
+      .cc-cta--primary {
+        border-color: transparent;
+        background: linear-gradient(135deg, #0B1B30 0%, #13304F 100%);
+        color: #F4F8FD;
+        box-shadow: 0 14px 30px -12px rgba(11, 27, 48, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      }
+      .cc-cta--primary::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        padding: 1px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.8), rgba(217, 182, 114, 0.6));
+        -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+        -webkit-mask-composite: xor;
+        mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+        pointer-events: none;
+      }
+      html[data-theme="dark"] .cc-cta--primary {
+        background: linear-gradient(135deg, #E9F4FD 0%, #FFFFFF 100%);
+        color: #0B1B30;
+        box-shadow: 0 14px 32px -12px rgba(92, 200, 250, 0.45), inset 0 1px 0 #fff;
+      }
+      .cc-cta--primary:hover { border-color: transparent; }
+
       /* Orbit instrument */
       .cc-orbit {
         position: relative;
@@ -626,6 +784,42 @@
       }
       .cc-section__link i { font-size: 0.68rem; }
       .cc-section__link:hover { color: var(--cc-accent); gap: 10px; }
+
+      .cc-cat-bar {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 4px;
+        border-radius: 999px;
+        border: 1px solid var(--cc-line);
+        background: var(--cc-paper);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        max-width: 100%;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .cc-cat-bar::-webkit-scrollbar { display: none; }
+      .cc-cat-btn {
+        height: 30px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--cc-muted);
+        font-size: 0.74rem;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 200ms ease, background-color 260ms var(--cc-ease), box-shadow 260ms ease;
+      }
+      .cc-cat-btn:hover { color: var(--cc-ink); }
+      .cc-cat-btn.is-active {
+        background: var(--cc-ink);
+        color: var(--cc-bg);
+        box-shadow: 0 6px 14px -6px rgba(13, 23, 38, 0.5);
+      }
 
       /* ===== Module bento ===== */
       .cc-nav-grid {
@@ -1030,6 +1224,40 @@
         background: linear-gradient(90deg, transparent, var(--cc-line-strong), transparent);
       }
 
+      /* Toasts */
+      .cc-toasts {
+        position: fixed;
+        right: 20px;
+        bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+        z-index: 120;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 8px;
+        pointer-events: none;
+      }
+      .cc-toast-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        max-width: min(380px, calc(100vw - 40px));
+        padding: 12px 18px;
+        border-radius: 999px;
+        border: 1px solid var(--cc-line);
+        background: var(--cc-paper-strong);
+        backdrop-filter: blur(22px) saturate(180%);
+        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        box-shadow: var(--cc-shadow-lift), var(--cc-inset);
+        color: var(--cc-ink);
+        font-size: 0.82rem;
+        font-weight: 580;
+        pointer-events: auto;
+        animation: cc-rise 520ms var(--cc-ease) both;
+      }
+      .cc-toast-item--ok i { color: var(--cc-ok); }
+      .cc-toast-item--err i { color: var(--cc-danger); }
+      .cc-toast-item--info i { color: var(--cc-accent); }
+
       .cc-refresh-spin i, .kv-icon-btn.is-spinning i { animation: cc-spin 0.8s linear infinite; }
 
       /* ===== Responsive ===== */
@@ -1054,7 +1282,7 @@
         .cc-masthead__inner { padding: 24px 20px 22px; }
         .cc-eyebrow { margin-top: 20px; }
         .cc-masthead__actions { margin-top: 22px; }
-        .cc-cta { flex: 1 1 auto; }
+        .cc-cta { flex: 1 1 auto; height: 42px; padding: 0 14px; font-size: 0.82rem; }
         .cc-kpis { border-radius: 22px; }
         .cc-kpi { padding: 16px 16px 14px; gap: 11px; }
         .cc-kpi__val { font-size: 1.8rem; }
@@ -1073,14 +1301,23 @@
         .cc-file + .cc-file::before { left: 62px; }
         .cc-infra { grid-template-columns: minmax(0, 1fr); }
         .cc-infra__cell + .cc-infra__cell { border-left: 0; border-top: 1px solid var(--cc-line); }
+        .cc-toasts { left: 12px; right: 12px; align-items: center; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .cc-orbit__ticks, .cc-status-dot, .cc-led--on { animation: none !important; }
+        .cc-aurora, .cc-orbit__ticks, .cc-status-dot, .cc-led--on { animation: none !important; }
         body.cc-ready .cc-reveal { animation: none; opacity: 1; }
       }
     </style>
   </head>
   <body class="cc-locked">
+    <div class="cc-ambient" aria-hidden="true">
+      <div class="cc-aurora cc-aurora--a"></div>
+      <div class="cc-aurora cc-aurora--b"></div>
+      <div class="cc-aurora cc-aurora--c"></div>
+      <div class="cc-grid-lines"></div>
+      <div class="cc-grain"></div>
+    </div>
+
     <!-- Fail-Closed Authentication Gate -->
     <div class="cc-gate" id="ccAuthGate" role="status" aria-live="polite">
       <div class="cc-gate__card">
@@ -1093,11 +1330,11 @@
         <h2 class="cc-gate__title" id="ccGateTitle">正在校验登录态</h2>
         <p class="cc-gate__desc" id="ccGateDesc">总控台受私有会话保护，正在验证当前访问凭据…</p>
         <div class="cc-gate__actions">
-          <a class="btn btn--lg btn--primary cc-cta" href="/login.html?redirect=%2F">
+          <a class="cc-cta cc-cta--primary" href="/login.html?redirect=%2F">
             <i class="fas fa-right-to-bracket" aria-hidden="true"></i>
             <span>前往登录</span>
           </a>
-          <a class="btn btn--lg cc-cta" href="/promo.html">
+          <a class="cc-cta" href="/promo.html">
             <i class="fas fa-house" aria-hidden="true"></i>
             <span>查看产品宣传页</span>
           </a>
@@ -1107,7 +1344,6 @@
 
     <!-- Main Control Center Shell -->
     <div class="cc-shell" id="ccApp">
-      <a class="skip-link" href="#main-content">跳到主要内容</a>
       <div class="kv-header-wrap kv-header-wrap--flush kv-header-wrap--static">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
@@ -1116,6 +1352,7 @@
             <span class="kv-brand__tag"><span id="ccVersion"><span id="ccVerNum">总控台</span><span class="cc-brand__sha" id="ccVerSha"></span></span></span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
+            <span class="kv-nav__pill" aria-hidden="true"></span>
             <a href="/" aria-current="page">首页</a>
             <a href="/upload.html">上传</a>
             <a href="/show">Show</a>
@@ -1176,7 +1413,7 @@
         <a class="cc-section__link" href="/admin/system">前往检查 <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
       </div>
 
-      <main id="main-content" tabindex="-1">
+      <main>
         <!-- Hero Masthead -->
         <section class="cc-masthead cc-reveal" style="--i:1" aria-labelledby="ccGreeting">
           <img class="cc-masthead__bg" src="/assets/img/home/mist.webp" alt="" aria-hidden="true" decoding="async" />
@@ -1192,15 +1429,15 @@
               <h1 id="ccGreeting">欢迎回到总控台</h1>
               <p class="cc-masthead__sub" id="ccSubline">一屏掌握多后端存储态势、近期文件流与边缘运行时开关。</p>
               <div class="cc-masthead__actions">
-                <a class="btn btn--lg btn--primary cc-cta" href="/upload.html">
+                <a class="cc-cta cc-cta--primary" href="/upload.html">
                   <i class="fas fa-cloud-arrow-up" aria-hidden="true"></i>
                   <span>上传文件</span>
                 </a>
-                <a class="btn btn--lg cc-cta" href="/admin/files">
+                <a class="cc-cta" href="/admin/files">
                   <i class="fas fa-folder-open" aria-hidden="true"></i>
                   <span>文件管理</span>
                 </a>
-                <a class="btn btn--lg cc-cta" href="/vault.html">
+                <a class="cc-cta" href="/vault.html">
                   <i class="fas fa-shield-halved" aria-hidden="true"></i>
                   <span>密码库</span>
                 </a>
@@ -1311,11 +1548,11 @@
               <span>全站模块</span>
               <span class="cc-tag cc-tag--muted" id="ccNavCount">8</span>
             </h2>
-            <div class="choice-group choice-group--wrap" id="ccCatBar" role="group" aria-label="按类别筛选模块">
-              <button type="button" class="choice" data-cat="all" aria-pressed="true">全部</button>
-              <button type="button" class="choice" data-cat="media" aria-pressed="false">文件与媒体</button>
-              <button type="button" class="choice" data-cat="security" aria-pressed="false">安全与分享</button>
-              <button type="button" class="choice" data-cat="system" aria-pressed="false">系统与生态</button>
+            <div class="cc-cat-bar" id="ccCatBar" role="tablist" aria-label="按类别筛选模块">
+              <button type="button" class="cc-cat-btn is-active" data-cat="all" role="tab" aria-selected="true">全部</button>
+              <button type="button" class="cc-cat-btn" data-cat="media" role="tab" aria-selected="false">文件与媒体</button>
+              <button type="button" class="cc-cat-btn" data-cat="security" role="tab" aria-selected="false">安全与分享</button>
+              <button type="button" class="cc-cat-btn" data-cat="system" role="tab" aria-selected="false">系统与生态</button>
             </div>
           </div>
 
@@ -1581,7 +1818,7 @@
       </footer>
     </div>
 
-    <div class="toast-stack" id="ccToastHost" role="status" aria-relevant="additions"></div>
+    <div class="cc-toasts" id="ccToastHost" aria-live="polite"></div>
 
     <script>
       (function () {
@@ -1622,9 +1859,10 @@
         function showToast(text, type) {
           if (!toastHost) return;
           const kind = type || "info";
+          const cls = kind === "success" ? "cc-toast-item--ok" : kind === "error" ? "cc-toast-item--err" : "cc-toast-item--info";
           const icon = K.toastIcon ? K.toastIcon(kind) : "fas fa-circle-info";
           const el = document.createElement("div");
-          el.className = "toast toast--enter " + kind;
+          el.className = "cc-toast-item " + cls;
           el.innerHTML = '<i class="' + esc(icon) + '" aria-hidden="true"></i><span>' + esc(text) + "</span>";
           toastHost.appendChild(el);
           const delay = K.toastDelay ? K.toastDelay(text) : 3000;
@@ -2202,12 +2440,13 @@
           document.querySelectorAll("[data-setting-group]").forEach((btn) => {
             btn.addEventListener("click", () => handleToggle(btn));
           });
-          document.querySelectorAll("#ccCatBar .choice").forEach((btn) => {
+          document.querySelectorAll("#ccCatBar .cc-cat-btn").forEach((btn) => {
             btn.addEventListener("click", () => {
               activeCat = btn.getAttribute("data-cat") || "all";
-              document.querySelectorAll("#ccCatBar .choice").forEach((b) => {
+              document.querySelectorAll("#ccCatBar .cc-cat-btn").forEach((b) => {
                 const on = b === btn;
-                b.setAttribute("aria-pressed", String(on));
+                b.classList.toggle("is-active", on);
+                b.setAttribute("aria-selected", String(on));
               });
               applyFilters();
             });

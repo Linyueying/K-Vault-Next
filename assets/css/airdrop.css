@@ -2,15 +2,15 @@
 .ad-mask { padding: var(--sp-4); }
 
 .ad-modal {
-  --ad-ink: var(--text-main);
-  --ad-muted: var(--text-muted);
-  --ad-blue: var(--primary-text);
-  --ad-accent: var(--primary);
-  --ad-panel: var(--surface-panel);
-  --ad-surface: var(--surface-solid);
-  --ad-soft: var(--surface-inset);
-  --ad-line: var(--line);
-  --ad-success: var(--c-success-text);
+  --ad-ink: #14273c;
+  --ad-muted: #52647a;
+  --ad-blue: #2f6690;
+  --ad-accent: #2e789f;
+  --ad-panel: #f5f9fd;
+  --ad-surface: rgba(255, 255, 255, 0.88);
+  --ad-soft: #e8f2fa;
+  --ad-line: #cfddea;
+  --ad-success: #16694e;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -19,10 +19,25 @@
   max-height: min(88dvh, 760px);
   overflow: hidden;
   color: var(--ad-ink);
-  background: var(--ad-panel);
+  background:
+    radial-gradient(ellipse at 38% 6%, rgba(127, 191, 228, 0.2), transparent 68%),
+    color-mix(in srgb, var(--ad-panel) 95%, transparent);
   border: 1px solid var(--ad-line);
-  border-radius: var(--r-xl);
-  box-shadow: var(--shadow-elevated);
+  border-radius: 28px;
+  box-shadow: 0 24px 72px rgba(8, 31, 53, 0.28), inset 0 1px rgba(255, 255, 255, 0.85);
+}
+
+html[data-theme='dark'] .ad-modal {
+  --ad-ink: #edf6ff;
+  --ad-muted: #b3c4d5;
+  --ad-blue: #acd9f8;
+  --ad-accent: #78b9de;
+  --ad-panel: #142235;
+  --ad-surface: rgba(20, 36, 55, 0.92);
+  --ad-soft: #233c53;
+  --ad-line: #38526b;
+  --ad-success: #8cdec0;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48), inset 0 1px rgba(237, 246, 255, 0.08);
 }
 
 .ad-head, .ad-foot {
