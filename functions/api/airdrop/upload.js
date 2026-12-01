@@ -24,7 +24,8 @@ import {
   roleOf,
   nodeInfo,
   writeTempFile,
-  deleteTempFile,
+  discardAirdropTempFile,
+  cleanupAirdropTempFiles,
   addManifestFile,
   parseManifest,
   markFailed,
@@ -123,7 +124,7 @@ export async function onRequestPost(context) {
       console.error('Airdrop upload state error:', dbError);
       return null;
     });
-    for (const file of parseManifest(failed?.files_json)) await deleteTempFile(env, file);
+    if (failed) await cleanupAirdropTempFiles(env, code);
     return jsonResponse({ error: error?.message || '上传到中转节点失败。', code: 'STORE_FAILED' }, 500);
   }
 
@@ -145,7 +146,7 @@ export async function onRequestPost(context) {
       if (current?.sender_token === session.sender_token && files.some(file => file.key === written.key)) {
         appended = { fileCount: files.length, totalSize: current.total_size };
       } else {
-        await deleteTempFile(env, { backend: node, ...written });
+        await discardAirdropTempFile(env, code, { backend: node, ...written });
       }
     } catch (readError) {
       console.error('Airdrop upload state recovery error:', readError);
@@ -157,7 +158,7 @@ export async function onRequestPost(context) {
   }
 
   if (!appended) {
-    await deleteTempFile(env, { backend: node, ...written });
+    await discardAirdropTempFile(env, code, { backend: node, ...written });
     return jsonResponse({ error: '上传期间房间状态已变化，请重新开始投送。', code: 'ROOM_CHANGED' }, 409);
   }
 

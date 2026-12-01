@@ -10,8 +10,7 @@ import {
   roleOf,
   cancelSession,
   markStatFailed,
-  parseManifest,
-  deleteTempFile,
+  cleanupAirdropTempFiles,
   jsonResponse
 } from '../../utils/airdrop.js';
 
@@ -53,7 +52,7 @@ export async function onRequestPost(context) {
     return jsonResponse({ error: '房间状态已变化。', code: 'ROOM_CHANGED' }, 409);
   }
 
-  for (const file of parseManifest(cancelled.files_json)) await deleteTempFile(env, file);
+  await cleanupAirdropTempFiles(env, code);
   await markStatFailed(env, code, 'cancelled', session.created_at);
 
   return jsonResponse({ ok: true, code, status: 'cancelled' });

@@ -14,8 +14,7 @@ import {
   roleOf,
   markCompleted,
   markStatCompleted,
-  parseManifest,
-  deleteTempFile,
+  cleanupAirdropTempFiles,
   jsonResponse
 } from '../../utils/airdrop.js';
 import { getClientIp } from '../../utils/ratelimit.js';
@@ -64,9 +63,7 @@ export async function onRequestPost(context) {
   await markStatCompleted(env, code, session.created_at, getClientIp(request), completed.completed_at);
   // 先置状态再删文件：即使删除失败，房间也已经是正确的终态，
   // 收端不会因此卡在"等待下载"里
-  for (const f of parseManifest(completed.files_json)) {
-    await deleteTempFile(env, f);
-  }
+  await cleanupAirdropTempFiles(env, code);
 
   return jsonResponse({ ok: true, code, completedAt: completed.completed_at });
 }

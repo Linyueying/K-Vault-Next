@@ -1,3 +1,4 @@
+import { deleteTelegramMessagesBatch } from './telegram.js';
 /**
  * 隔空投送（Airdrop）核心逻辑
  *
@@ -731,23 +732,18 @@ export function cancelSession(env, session) {
 }
 
 /**
- * 先原子标记过期，再按更新返回的清单清理临时文件。
+ * 原子标记过期并入队，再处理到期的临时文件清理任务。
  */
 export async function cleanupExpired(env, now, onlyCode) {
   try {
-    const { results = [] } = await env.DB.prepare(
+    await env.DB.prepare(
       `UPDATE airdrop_sessions SET status = 'expired'
        WHERE code IN (SELECT code FROM airdrop_sessions
          WHERE ${onlyCode ? 'code = ? AND' : ''} expires_at < ?
            AND status IN ('waiting', 'pairing', 'linked', 'uploading', 'uploaded')
-           AND (status != 'uploaded' OR expires_at < ?) LIMIT 50)
-       RETURNING files_json`
-    ).bind(...(onlyCode ? [onlyCode] : []), now, now - UPLOADED_GRACE_MS).all();
-    for (const row of results) {
-      for (const f of parseManifest(row.files_json)) {
-        await deleteTempFile(env, f);
-      }
-    }
+           AND (status != 'uploaded' OR expires_at < ?) LIMIT 50)`
+    ).bind(...(onlyCode ? [onlyCode] : []), now, now - UPLOADED_GRACE_MS).run();
+    await cleanupAirdropTempFiles(env, onlyCode);
   } catch (e) {
     console.error('Airdrop cleanup error:', e);
   }
@@ -766,7 +762,7 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
     try {
       await env.R2_BUCKET.put(key, body);
     } catch (error) {
-      await deleteTempFile(env, { backend, key });
+      await discardAirdropTempFile(env, code, { backend, key });
       throw error;
     }
     return { key, meta: null };
@@ -796,7 +792,8 @@ async function sendToTelegramTemp(env, fileName, body, size) {
   const file = new File([buf], String(fileName || 'airdrop-file'), { type: contentType });
   const { method, field } = getTelegramUploadMethodAndField(contentType);
   const form = new FormData();
-  form.append('chat_id', envValue(env, 'TG_CHAT_ID'));
+  const chatId = envValue(env, 'TG_CHAT_ID');
+  form.append('chat_id', chatId);
   form.append(field, file, file.name);
 
   const apiUrl = buildTelegramBotApiUrl(env, method);
@@ -822,7 +819,7 @@ async function sendToTelegramTemp(env, fileName, body, size) {
   if (!fileId) {
     throw new Error('Telegram 已接收文件，但未返回可用的文件 ID。');
   }
-  return { key: fileId, meta: { messageId: messageId || null } };
+  return { key: fileId, meta: { messageId: messageId || null, chatId } };
 }
 
 /** 粗略推断 MIME：Telegram 据此决定走 document / audio / video 字段 */
@@ -887,28 +884,57 @@ export async function readTempFile(env, file, options = {}) {
   return null;
 }
 
-/** 删除单个文件条目对应的临时文件 */
-export async function deleteTempFile(env, file) {
-  if (!file || !file.key) return;
+/** Drain a bounded number of due jobs. Terminal session transitions enqueue atomically. */
+export async function cleanupAirdropTempFiles(env, code) {
+  const now = Date.now();
   try {
-    if (file.backend === 'r2' && env?.R2_BUCKET) {
-      await env.R2_BUCKET.delete(file.key);
-    } else if (file.backend === 'telegram' && envValue(env, 'TG_BOT_TOKEN')) {
-      const msgId = file.meta?.messageId;
-      if (msgId) {
-        await fetch(buildTelegramBotApiUrl(env, 'deleteMessage'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: envValue(env, 'TG_CHAT_ID'),
-            message_id: Number(msgId)
-          })
-        }).catch(() => {});
+    const { results = [] } = await env.DB.prepare(
+      `SELECT id, file_json FROM airdrop_temp_cleanup
+       WHERE retry_at <= ? ${code ? 'AND code = ?' : ''} ORDER BY retry_at, id LIMIT 8`
+    ).bind(now, ...(code ? [code] : [])).all();
+    for (const row of results) {
+      const claimed = await env.DB.prepare('UPDATE airdrop_temp_cleanup SET retry_at = ? WHERE id = ? AND retry_at <= ?')
+        .bind(now + 300_000, row.id, now).run();
+      if (claimed.meta?.changes !== 1) continue;
+      if (await deleteTempFile(env, JSON.parse(row.file_json))) {
+        await env.DB.prepare('DELETE FROM airdrop_temp_cleanup WHERE id = ?').bind(row.id).run();
       }
     }
-  } catch (e) {
-    console.error('Airdrop temp file delete error:', e);
+  } catch (error) {
+    console.warn('Airdrop storage cleanup deferred:', error?.name);
   }
+}
+
+export async function discardAirdropTempFile(env, code, file) {
+  if (await deleteTempFile(env, file)) return;
+  try {
+    await env.DB.prepare('INSERT INTO airdrop_temp_cleanup(code, file_json, retry_at) VALUES (?, ?, ?)')
+      .bind(code, JSON.stringify(file), Date.now() + 300_000).run();
+  } catch (error) {
+    console.warn('Could not record uncommitted airdrop object for cleanup:', error?.name);
+  }
+}
+
+/** 删除单个文件条目对应的临时文件。 */
+async function deleteTempFile(env, file) {
+  try {
+    if (file?.backend === 'r2' && env.R2_BUCKET && String(file.key || '').startsWith(R2_PREFIX)) {
+      await env.R2_BUCKET.delete(file.key);
+      return true;
+    }
+    if (file?.backend === 'telegram' && file.meta?.messageId) {
+      const chatId = envValue(env, 'TG_CHAT_ID');
+      if (!chatId || (file.meta.chatId ? String(file.meta.chatId) !== chatId :
+        envValue(env, 'ALLOW_UNVERIFIED_LEGACY_PURGE').toLowerCase() !== 'true')) return false;
+      const result = await deleteTelegramMessagesBatch(env, [file.meta.messageId], {
+        missingIsSuccess: true, signal: AbortSignal.timeout(5000),
+      });
+      return result.deleted === 1;
+    }
+  } catch (error) {
+    console.warn('Airdrop temp file delete failed:', error?.name);
+  }
+  return false;
 }
 
 /**

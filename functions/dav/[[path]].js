@@ -218,7 +218,7 @@ export async function onRequest(context) {
       case 'PUT':
         return await handlePut(env, request, davPath, auth.backend, scoped);
       case 'DELETE':
-        return await handleDelete(env, davPath, scoped);
+        return await handleDelete(env, davPath, scoped, new URL(request.url).origin);
       case 'MKCOL':
         return await handleMkcol(env, davPath, scoped);
       case 'MOVE':
@@ -379,16 +379,16 @@ async function handlePut(env, request, davPath, backend, scoped) {
   });
 }
 
-async function handleDelete(env, davPath, scoped) {
+async function handleDelete(env, davPath, scoped, origin) {
   if (!davPath) return forbidden('不能删除根目录。');
 
   const stat = await statDavPath(env, davPath, scoped);
   if (stat.type === 'none') return notFound('路径不存在。');
 
   if (stat.type === 'folder') {
-    await davDeleteCollection(env, davPath, scoped);
+    await davDeleteCollection(env, davPath, scoped, origin);
   } else {
-    const ok = await davDeleteFileByPath(env, davPath, scoped);
+    const ok = await davDeleteFileByPath(env, davPath, scoped, origin, stat);
     if (!ok) return notFound('文件不存在。');
   }
   return new Response(null, { status: 204, headers: davHeaders({ 'Content-Length': '0' }) });

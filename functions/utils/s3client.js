@@ -171,7 +171,7 @@ export class S3Client {
             throw new Error(`S3 PutObject failed (${response.status}): ${text}`);
         }
 
-        return { etag: response.headers.get('etag') };
+        return { etag: response.headers.get('etag'), versionId: response.headers.get('x-amz-version-id') };
     }
 
     /**
@@ -204,13 +204,19 @@ export class S3Client {
     /**
      * 删除文件
      */
-    async deleteObject(key) {
-        const url = this._getUrl(key);
+    async deleteObject(key, { versionId } = {}) {
+        if (!key || key.split('/').some(segment => !segment || /^\.{1,2}$/.test(segment)) || /[?#%\\]/.test(key)) {
+            throw new Error('S3 object key cannot be safely resolved');
+        }
+        const url = new URL(this._getUrl(key));
+        if (versionId) url.searchParams.set('versionId', versionId);
         const signedHeaders = await signRequest('DELETE', url, {}, null, this._getCredentials());
 
         const response = await fetch(url, {
             method: 'DELETE',
-            headers: signedHeaders
+            headers: signedHeaders,
+            redirect: 'error',
+            signal: AbortSignal.timeout(12_000)
         });
 
         if (!response.ok && response.status !== 204) {

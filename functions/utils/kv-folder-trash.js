@@ -584,7 +584,6 @@ async function findSharedObjects(env, job) {
 async function purgeMember(env, job, item, references, origin) {
   const kv = env.img_url;
   const raw = await kv.getWithMetadata(item.key);
-  delete job.telegramPending;
   if (raw?.value === null || (raw.metadata?.trashTree === job.id && raw.metadata?.trashPurged)) {
     return raw?.metadata?.telegramCleanup;
   }
@@ -595,12 +594,19 @@ async function purgeMember(env, job, item, references, origin) {
   if (!item.marker) {
     const { metadata } = hydrateKvRecord(raw);
     const storage = inferStorageType(item.key, metadata);
+    const completedMessages = new Set(job.telegramPending?.key === item.key ? job.telegramPending.completed : []);
     const telegramCleanup = await purgeTrashFile(env, storage, metadata, {
       key: item.key, protectedObjects: new Set(job.protectedObjects || []),
-      verifiedObjects: new Set(references || []),
+      verifiedObjects: new Set(references || []), completedMessages,
     });
-    await cleanupShareSlugMapping(env, metadata, item.key);
-    await deleteThumb(env, item.key);
+    if (telegramCleanup?.incomplete || telegramCleanup?.unconfirmed) {
+      job.telegramPending = { key: item.key, completed: [...completedMessages] };
+      await checkpoint(kv, job);
+      throw new TreeJobError('Telegram 仍有消息未确认清理，可从回收站继续。');
+    }
+    delete job.telegramPending;
+    await cleanupShareSlugMapping(env, metadata, item.key, { strict: true });
+    await deleteThumb(env, item.key, { strict: true });
     await Promise.all([deleteRecordIndex(env, item.key), kv.delete(DOWNLOAD_COUNT_PREFIX + item.key)]);
     await invalidateMember(env, origin, item.key);
     await kv.put(item.key, '', {

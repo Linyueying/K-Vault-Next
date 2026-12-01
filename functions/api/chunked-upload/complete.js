@@ -1,3 +1,4 @@
+import { recordStorageNode } from '../../utils/storage-location.js';
 import { r2CompletionKey, readR2Completion } from '../../utils/chunk-state.js';
 /**
  * Complete chunked upload request.
@@ -94,7 +95,7 @@ import {
 import { envValue } from '../../utils/env-config.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { createS3Client } from '../../utils/s3client.js';
-import { uploadToDiscord } from '../../utils/discord.js';
+import { deleteDiscordMessage, uploadToDiscord } from '../../utils/discord.js';
 import {
   hasHuggingFaceConfig,
   uploadToHuggingFace,
@@ -141,6 +142,7 @@ import {
   TELEGRAM_CHUNKED_MAX_FILE_SIZE,
 } from '../../utils/chunk-limits.js';
 import {
+  canDiscardUncommittedFile,
   registerFileRecord,
   putKvFileMetadata,
   deriveIndexId,
@@ -807,14 +809,15 @@ export async function onRequestPost(context) {
         const s3FileName = `${s3Id}.${fileExtension}`;
         const s3Key = joinStoragePath(folderPath, s3FileName);
 
-        await s3.putObject(s3Key, completeBuffer.buffer, {
+        const uploaded = await s3.putObject(s3Key, completeBuffer.buffer, {
           contentType: taskData.fileType || 'application/octet-stream',
           metadata: { filename: encodeURIComponent(taskData.fileName) },
         });
         responseFileKey = `s3:${s3Key}`;
         metadataKey = responseFileKey;
         extraMetadata.s3Key = s3Key;
-        uploadedFileInfo = { type: 's3', key: s3Key };
+        if (uploaded.versionId) extraMetadata.s3VersionId = uploaded.versionId;
+        uploadedFileInfo = { type: 's3', key: s3Key, versionId: uploaded.versionId };
       } else if (storageType === 'discord') {
         if (!env.DISCORD_WEBHOOK_URL && !env.DISCORD_BOT_TOKEN) {
           return jsonResponse({ error: 'Discord 未配置，无法完成上传' }, 500);
@@ -839,10 +842,14 @@ export async function onRequestPost(context) {
         extraMetadata.discordChannelId = discordResult.channelId;
         extraMetadata.discordMessageId = discordResult.messageId;
         extraMetadata.discordAttachmentId = discordResult.attachmentId;
+        extraMetadata.discordUploadMode = discordResult.mode;
+        extraMetadata.discordWebhookId = discordResult.webhookId || undefined;
         uploadedFileInfo = {
           type: 'discord',
           channelId: discordResult.channelId,
           messageId: discordResult.messageId,
+          mode: discordResult.mode,
+          webhookId: discordResult.webhookId,
         };
       } else if (storageType === 'huggingface') {
         if (!hasHuggingFaceConfig(env)) {
@@ -884,8 +891,10 @@ export async function onRequestPost(context) {
         extraMetadata.webdavPath = normalizeWebDAVPath(
           webdavResult.path || webdavPath
         );
+        extraMetadata.webdavEtag = webdavResult.etag || undefined;
         uploadedFileInfo = {
           type: 'webdav',
+          etag: webdavResult.etag,
           path: extraMetadata.webdavPath,
         };
       } else if (storageType === 'github') {
@@ -909,8 +918,10 @@ export async function onRequestPost(context) {
         extraMetadata.githubStorageKey = normalizeGitHubStoragePath(
           githubResult.storagePath || githubStorageKey
         );
+        Object.assign(extraMetadata, githubResult.metadata);
         uploadedFileInfo = {
           type: 'github',
+          metadata: githubResult.metadata,
           storageKey: extraMetadata.githubStorageKey,
         };
       } else if (storageType === 'telegram') {
@@ -1023,7 +1034,8 @@ export async function onRequestPost(context) {
         // 非 R2 分支不受影响：分片仍在，回滚目标文件后重试会重新拼装上传。
         const keepObjectForRetry =
           (storageType === 'r2' && r2Completed) ||
-          (storageType === 'telegram' && taskData.chunkBackend === 'telegram');
+          (storageType === 'telegram' && taskData.chunkBackend === 'telegram') ||
+          (uploadedFileInfo && !await canDiscardUncommittedFile(env, metadataKey));
         if (uploadedFileInfo && !keepObjectForRetry) {
           await rollbackUploadedFile(uploadedFileInfo, env);
           uploadedFileInfo = null;
@@ -1463,6 +1475,7 @@ async function removePendingMultipart(env, ownerId, uploadId) {
  * 所有分片上传被回滚。开关关闭时 KV 只是不再被写，不是写挂了。
  */
 async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions) {
+  recordStorageNode(env, fileMetadata);
   if (hasShareOptions(shareOptions)) {
     // ⚠️ shareOptions 分支的 metadata 大小校验由
     //    utils/share-options.js 负责。
@@ -1485,7 +1498,9 @@ async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions) {
     }
     // D1 已落地 —— KV 侧只是冗余副本，失败/跳过都不影响本次提交成功。
     // 同步把完整 JSON 写入 KV value、轻量索引写入 KV metadata（<= 1024B）。
-    await putKvFileMetadata(env, metadataKey, minimalMetadata, value);
+    await putKvFileMetadata(env, metadataKey, minimalMetadata, value).catch(error => {
+      console.warn('Chunked upload KV mirror pending:', error?.name);
+    });
     return fileMetadata;
   }
 
@@ -1567,43 +1582,16 @@ async function rollbackUploadedFile(uploadedFileInfo, env) {
           env.S3_ACCESS_KEY_ID
         ) {
           const s3 = createS3Client(env);
-          await s3.deleteObject(uploadedFileInfo.key);
+          await s3.deleteObject(uploadedFileInfo.key, { versionId: uploadedFileInfo.versionId });
           console.log(`Rolled back S3 object: ${uploadedFileInfo.key}`);
         }
         break;
 
-      case 'discord': {
-        if (!uploadedFileInfo.channelId || !uploadedFileInfo.messageId) {
-          console.warn(
-            'Discord rollback skipped: missing channelId/messageId',
-            uploadedFileInfo
-          );
-          break;
-        }
-        if (!env.DISCORD_BOT_TOKEN) {
-          console.warn(
-            `Discord rollback skipped: DISCORD_BOT_TOKEN not configured. ` +
-              `Orphan message: channel=${uploadedFileInfo.channelId}, ` +
-              `message=${uploadedFileInfo.messageId}`
-          );
-          break;
-        }
-        const resp = await fetch(
-          `https://discord.com/api/v10/channels/${uploadedFileInfo.channelId}/messages/${uploadedFileInfo.messageId}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` },
-          }
-        );
-        if (!resp.ok && resp.status !== 404) {
-          console.warn(`Discord rollback non-OK status: ${resp.status}`);
-        } else {
-          console.log(
-            `Rolled back Discord message: ${uploadedFileInfo.messageId}`
-          );
-        }
+      case 'discord':
+        if (!await deleteDiscordMessage(uploadedFileInfo.channelId, uploadedFileInfo.messageId, env, {
+          missingIsSuccess: true, mode: uploadedFileInfo.mode, webhookId: uploadedFileInfo.webhookId,
+        })) console.warn('Discord rollback could not confirm message deletion.');
         break;
-      }
 
       case 'telegram':
         if (uploadedFileInfo.messageId && envValue(env, 'TG_CHAT_ID')) {
@@ -1671,7 +1659,7 @@ async function rollbackUploadedFile(uploadedFileInfo, env) {
           );
           break;
         }
-        await deleteFromWebDAV(uploadedFileInfo.path, env);
+        await deleteFromWebDAV(uploadedFileInfo.path, env, { etag: uploadedFileInfo.etag });
         console.log(`Rolled back WebDAV file: ${uploadedFileInfo.path}`);
         break;
       }
@@ -1691,10 +1679,9 @@ async function rollbackUploadedFile(uploadedFileInfo, env) {
           );
           break;
         }
-        await deleteFromGitHub(uploadedFileInfo.storageKey, env);
-        console.log(
-          `Rolled back GitHub file: ${uploadedFileInfo.storageKey}`
-        );
+        if (!await deleteFromGitHub(uploadedFileInfo.storageKey, uploadedFileInfo.metadata, env)) {
+          console.warn('GitHub rollback could not confirm asset deletion.');
+        }
         break;
       }
 

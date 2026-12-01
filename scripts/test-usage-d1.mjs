@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-import { migrationFiles } from './test-utils.mjs';
+import { migrationFiles, wrapAsD1 } from './test-utils.mjs';
 import { ensureSchema, resetSchemaCache, TABLES } from '../functions/utils/schema.js';
 import { onRequestGet } from '../functions/api/manage/usage.js';
 
@@ -57,7 +57,7 @@ function d1Mock(db, sizeAfter) {
     bind(...args) { return wrap(sql, args); },
     async first() { const r = db.prepare(sql).get(...params); return r === undefined ? null : r; },
     async all() { return { results: db.prepare(sql).all(...params) }; },
-    async run() {
+    execute() {
       const info = db.prepare(sql).run(...params);
       // 真实 D1 只在 meta.changes 里给行数（顶层没有 changes）——
       // 替身必须严格照做，否则生产代码误读也测不出来。
@@ -66,8 +66,9 @@ function d1Mock(db, sizeAfter) {
         meta: { changes: info.changes, size_after: sizeAfter, rows_read: 1, rows_written: 0 },
       };
     },
+    async run() { return this.execute(); },
   });
-  return { prepare: (sql) => wrap(sql) };
+  return { prepare: (sql) => wrap(sql), batch: wrapAsD1(db).batch };
 }
 
 /** KV 替身（绑定名 img_url）。 */

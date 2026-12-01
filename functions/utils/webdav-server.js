@@ -36,6 +36,9 @@ import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js
  * @module webdav-server
  */
 
+import { isD1Required } from './d1-authority.js';
+import { changeTrash, trashFolder } from './file-trash.js';
+import { purgeTrashFile } from './purge-trash-file.js';
 import { envValue } from './env-config.js';
 import { isDavFolderPath, isDavSegment, readWebdavMount } from './webdav-mount.js';
 import { isD1Enabled, prepareFileRecord, rowToRecord, updateFileMetadataFields } from './metadata-d1.js';
@@ -397,7 +400,10 @@ export async function statDavPath(env, davPath, scoped = false) {
     if (row?.is_folder) return { type: 'folder' };
     if (row) return {
       type: 'file', record: rowToRecord(row), kvKey: row.kv_key || row.id, id: row.id,
-      location: { folderPath: row.folder_path, fileName: row.file_name, storageKey: row.storage_key },
+      location: {
+        folderPath: row.folder_path, fileName: row.file_name, storageKey: row.storage_key,
+        storage: row.storage, storageExtra: row.storage_extra,
+      },
     };
     if (scoped) return { type: 'none' };
   }
@@ -530,29 +536,7 @@ async function putToBackend(buffer, fileName, mime, backend, env) {
  * 删除后端对象（尽最大努力；元数据删除不因它失败而回滚）。
  */
 async function discardDavContent(env, key, metadata) {
-  if (metadata.storageType === 'telegram') {
-    const ids = metadata.telegramChunks?.map(part => part.msgId) || [metadata.telegramMessageId];
-    await deleteTelegramMessagesBatch(env, ids.filter(Boolean));
-  } else {
-    await deleteFromBackend(key, metadata, env);
-  }
-}
-
-async function deleteFromBackend(kvKey, metadata, env) {
-  const storage = String(metadata?.storageType || metadata?.storage || '').toLowerCase();
-  try {
-    if (storage === 'r2' && env?.R2_BUCKET) {
-      const key = metadata?.r2Key || String(kvKey).replace(/^r2:/, '');
-      await env.R2_BUCKET.delete(key);
-      return true;
-    }
-    // Telegram 无法通过 Bot API 删除单条消息里的文件（需 deleteMessage），
-    // 这里只做日志，不阻断元数据删除 —— 文件仍可通过直链访问，属已知取舍。
-    return false;
-  } catch (error) {
-    console.warn('WebDAV: 后端删除失败', error?.message || error);
-    return false;
-  }
+  await purgeTrashFile(env, metadata.storageType, metadata, { key });
 }
 
 // ============================================================================
@@ -671,34 +655,24 @@ export async function davMakeCollection(env, davPath, scoped = false) {
  * 递归删除目录及其下所有文件。
  * @returns {Promise<{deletedFiles:number}>}
  */
-export async function davDeleteCollection(env, davPath, scoped = false) {
-  const normalized = scoped ? davPath : normalizeDavPath(davPath, '');
-  if (!normalized) {
-    const err = new Error('不能删除根目录。');
-    err.code = 'FORBIDDEN';
-    throw err;
+export async function davDeleteCollection(env, davPath, scoped = false, origin) {
+  const path = scoped ? davPath : normalizeDavPath(davPath, '');
+  if (!path) throw Object.assign(new Error('不能删除根目录。'), { code: 'FORBIDDEN' });
+  if (!isD1Enabled(env) || (!scoped && !await isD1Required(env))) {
+    throw Object.assign(new Error('WebDAV 目录删除需要 D1 索引，请在管理页回收旧目录。'), { code: 'MOUNT_UNAVAILABLE' });
   }
+  const result = await trashFolder(env, path, 'tree:' + crypto.randomUUID(), origin, {
+    mount: scoped || null, indexed: true,
+  });
+  assertDavTrashResult(result);
+  return result;
+}
 
-  // 逐层递归：先删子目录，再删本层文件与自身标记
-  const { items } = await listDavChildren(env, normalized, scoped);
-  let deletedFiles = 0;
-
-  for (const item of items) {
-    const childPath = joinDavPath(normalized, item.name);
-    if (item.isFolder) {
-      const res = await davDeleteCollection(env, childPath, scoped);
-      deletedFiles += res.deletedFiles;
-    } else {
-      const ok = await davDeleteFileByPath(env, childPath, scoped);
-      if (ok) deletedFiles += 1;
-    }
-  }
-
-  const markerResult = await removeFolderMarkers(env, normalized, true);
-  if (markerResult?.disabled && env?.img_url) {
-    await env.img_url.delete(`${FOLDER_PREFIX}${normalized}`);
-  }
-  return { deletedFiles };
+function assertDavTrashResult(result) {
+  if (result.status === 200 && !result.pending) return;
+  const code = result.status === 404 ? 'NOT_FOUND' :
+    result.status === 409 ? 'PRECONDITION_FAILED' : 'MOUNT_UNAVAILABLE';
+  throw Object.assign(new Error(result.error || '无法完成回收操作，请重试。'), { code });
 }
 
 /**
@@ -714,34 +688,14 @@ function idFromKvKey(kvKey) {
   return colon >= 0 ? key.slice(colon + 1) : key;
 }
 
-/** 删除单个文件：元数据 + 后端对象。 */
-export async function davDeleteFileByPath(env, davPath, scoped = false) {
-  const normalized = scoped ? davPath : normalizeDavPath(davPath, '');
-  const stat = await statDavPath(env, normalized, scoped);
-  const { record, kvKey } = stat;
-  if (!record?.metadata) return false;
-
-  const id = stat.id || idFromKvKey(kvKey);
-  if (scoped) {
-    // Claim the exact record before deleting bytes. A concurrent web move or
-    // overwrite may have changed its location or storage object.
-    if (!(await removeFileRecord(env, id, { expectedLocation: stat.location }))) {
-      const error = new Error('目标文件已发生变化，请重试。');
-      error.code = 'PRECONDITION_FAILED';
-      throw error;
-    }
-    await deleteFromBackend(kvKey, record.metadata, env);
-  } else {
-    await deleteFromBackend(kvKey, record.metadata, env);
-    await removeFileRecord(env, id).catch(() => {});
-  }
-  // 清 KV 副作用键
-  if (env?.img_url) {
-    await env.img_url.delete(String(kvKey)).catch(() => {});
-    // 历史上 Telegram 记录的 KV key 无前缀（`<fileId>.<ext>`），
-    // 若 kvKey 与实际键不同，再补删一次裸键形式
-    if (id && id !== kvKey) await env.img_url.delete(id).catch(() => {});
-  }
+/** WebDAV DELETE removes the resource from its namespace via the recycle bin. */
+export async function davDeleteFileByPath(env, davPath, scoped = false, origin, snapshot) {
+  const stat = snapshot || await statDavPath(env, davPath, scoped);
+  if (stat.type !== 'file') return false;
+  const result = await changeTrash(env, {
+    id: stat.kvKey, action: 'trash', origin, location: stat.location, mount: scoped || null,
+  });
+  assertDavTrashResult(result);
   return true;
 }
 
@@ -868,7 +822,7 @@ async function overwriteDavDirectory(env, source, target, mount) {
     });
     return env.DB.prepare(query).bind(...bound);
   };
-  const [sourceRows, targetRows, , , , moved, currentRows] = await env.DB.batch([
+  const [sourceRows, targetRows, , , , , moved, currentRows] = await env.DB.batch([
     statement(`SELECT * FROM files AS src WHERE trashed_at IS NULL AND ${srcTree} AND ${guard}`, ...args),
     statement(`SELECT * FROM files AS dst WHERE trashed_at IS NULL AND ${dstTree} AND ${guard}`, ...args),
     statement(`UPDATE files AS dst
@@ -880,11 +834,12 @@ async function overwriteDavDirectory(env, source, target, mount) {
       WHERE src.is_folder = 0 AND dst.is_folder = 0 AND src.trashed_at IS NULL AND dst.trashed_at IS NULL
         AND ${srcTree} AND dst.folder_path = ${translated} AND dst.file_name = src.file_name AND ${guard}`, ...args, version, Date.now()
     ),
-    statement(`DELETE FROM files AS dst WHERE trashed_at IS NULL AND ${dstTree} AND ${guard}
-      AND json_extract(dst.storage_extra, '$.contentVersion') IS NOT ?4`, ...args, version),
-    statement(`DELETE FROM files AS src WHERE is_folder = 0 AND trashed_at IS NULL AND ${srcTree} AND ${guard}
+    statement(`UPDATE files AS dst SET trashed_at = ?5 WHERE is_folder = 0 AND trashed_at IS NULL
+      AND ${dstTree} AND ${guard} AND json_extract(dst.storage_extra, '$.contentVersion') IS NOT ?4`, ...args, version, Date.now()),
+    statement(`DELETE FROM files AS dst WHERE is_folder = 1 AND trashed_at IS NULL AND ${dstTree} AND ${guard}`, ...args),
+    statement(`UPDATE files AS src SET trashed_at = ?5 WHERE is_folder = 0 AND trashed_at IS NULL AND ${srcTree} AND ${guard}
       AND EXISTS (SELECT 1 FROM files AS dst WHERE dst.is_folder = 0 AND dst.trashed_at IS NULL
-        AND dst.folder_path = ${translated} AND dst.file_name = src.file_name AND ${movedVersion})`, ...args, version),
+        AND dst.folder_path = ${translated} AND dst.file_name = src.file_name AND ${movedVersion})`, ...args, version, Date.now()),
     statement(`UPDATE files AS src SET folder_path = ${translated},
       id = CASE WHEN is_folder = 1 THEN 'folder:' || (${translated}) ELSE id END,
       kv_key = CASE WHEN is_folder = 1 THEN 'folder:' || (${translated}) ELSE kv_key END,
@@ -899,15 +854,12 @@ async function overwriteDavDirectory(env, source, target, mount) {
   }
 
   const current = new Map(currentRows.results.map(row => [row.kv_key || row.id, row]));
-  const storageKeys = new Set(currentRows.results.map(row => row.storage + ':' + row.storage_key));
   await Promise.allSettled([...sourceRows.results, ...targetRows.results].map(async row => {
     const key = row.kv_key || row.id;
-    if (!current.has(key)) await env.img_url?.delete?.(key);
+    if (!current.has(key) && row.is_folder) await env.img_url?.delete?.(key);
     await invalidateFileLookup(env, key);
   }));
   await Promise.allSettled([...current].map(([key, row]) => putKvFileMetadata(env, key, rowToRecord(row).metadata)));
-  await Promise.allSettled(targetRows.results.filter(row => !row.is_folder && !storageKeys.has(row.storage + ':' + row.storage_key))
-    .map(row => deleteFromBackend(row.kv_key || row.id, rowToRecord(row).metadata, env)));
   invalidateFileList();
   return { overwritten: true };
 }
@@ -929,18 +881,21 @@ async function overwriteDavFileByMove(env, source, target, mount) {
          FROM files AS source
         WHERE target.id = ? AND target.trashed_at IS NULL
           AND target.folder_path IS ? AND target.file_name = ? AND target.storage_key IS ?
+          AND target.storage IS ? AND target.storage_extra IS ?
           AND source.id = ? AND source.trashed_at IS NULL
           AND source.folder_path IS ? AND source.file_name = ? AND source.storage_key IS ?
+          AND source.storage IS ? AND source.storage_extra IS ?
           ${mountCondition}`
     ).bind(version, Date.now(), Date.now(),
       target.id, targetLocation.folderPath, targetLocation.fileName, targetLocation.storageKey,
+      targetLocation.storage, targetLocation.storageExtra,
       source.id, sourceLocation.folderPath, sourceLocation.fileName, sourceLocation.storageKey,
-      ...(mount ? [mount] : [])),
+      sourceLocation.storage, sourceLocation.storageExtra, ...(mount ? [mount] : [])),
     env.DB.prepare(
-      `DELETE FROM files WHERE id = ? AND EXISTS (
+      `UPDATE files SET trashed_at = ? WHERE id = ? AND EXISTS (
          SELECT 1 FROM files WHERE id = ? AND json_extract(storage_extra, '$.contentVersion') = ?
        )`
-    ).bind(source.id, target.id, version),
+    ).bind(Date.now(), source.id, target.id, version),
   ]);
   if (!updated?.meta?.changes) {
     const error = new Error('源文件、目标文件或挂载目录已变更。');
@@ -953,13 +908,8 @@ async function overwriteDavFileByMove(env, source, target, mount) {
   await Promise.allSettled([
     invalidateFileLookup(env, source.kvKey),
     invalidateFileLookup(env, target.kvKey),
-    env.img_url?.delete?.(source.kvKey),
     row && putKvFileMetadata(env, target.kvKey, rowToRecord(row).metadata),
   ]);
-  if (targetLocation.storageKey !== sourceLocation.storageKey ||
-      target.record.metadata.storageType !== source.record.metadata.storageType) {
-    await deleteFromBackend(target.kvKey, target.record.metadata, env);
-  }
   return { overwritten: true };
 }
 
@@ -1111,11 +1061,10 @@ export async function davCopyDirectory(env, source, destination, overwrite, moun
     }
     throw error;
   }
-  await Promise.allSettled(entries.map(async ({ key, metadata, existing }) => {
+  await Promise.allSettled(entries.map(async ({ key, metadata }) => {
     const record = await getRecordWithKey(env, key, { fresh: true });
     await putKvFileMetadata(env, key, record.record?.metadata || metadata);
     await invalidateFileLookup(env, key);
-    if (existing?.type === 'file') await deleteFromBackend(key, existing.record.metadata, env);
   }));
   invalidateFileList();
   return replacing;
@@ -1129,28 +1078,22 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
   }
   if (!isD1Enabled(env)) {
     const key = existing.kvKey || path;
+    if (existing.type === 'file') {
+      await discardDavContent(env, key, metadata).catch(() => {});
+      throw Object.assign(new Error('覆盖现有文件需要 D1 索引。'), { code: 'PRECONDITION_FAILED' });
+    }
     try {
       if (!(await putKvFileMetadata(env, key, metadata))) throw new Error('WebDAV KV write unavailable.');
     } catch (error) {
       await discardDavContent(env, key, metadata).catch(() => {});
       throw error;
     }
-    if (existing.type === 'file') await deleteFromBackend(key, existingMetadata, env);
     return key;
   }
 
-  // A record can keep its old key after a web UI move. Allocate a new key independently
-  // of the path so a scoped PUT cannot overwrite that record outside the mount.
+  // A new resource always gets a new ID, including when a deleted path is reused.
   const replacing = existing.type === 'file';
-  let kvKey = existing.kvKey;
-  if (!replacing) {
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(path));
-    const key = 'dav-' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
-    const owner = await env.DB.prepare('SELECT folder_path, file_name, trashed_at FROM files WHERE id = ?').bind(key).first();
-    kvKey = owner && (owner.trashed_at || owner.folder_path !== metadata.folderPath || owner.file_name !== metadata.fileName)
-      ? 'dav-' + crypto.randomUUID()
-      : key;
-  }
+  const kvKey = replacing ? existing.kvKey : 'dav-' + crypto.randomUUID();
   const id = existing.id || deriveIndexId(kvKey);
   if (scoped) {
     const mount = await readWebdavMount(env).catch(() => null);
@@ -1165,6 +1108,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
     indexId: id,
     expectedLocation: replacing ? existing.location : undefined,
     expectedMount: scoped || undefined,
+    requireAbsent: !replacing,
     preserveShare: Boolean(existing.id),
   };
   const registered = await registerFileRecord(env, kvKey, metadata, options);
@@ -1175,7 +1119,6 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
     throw error;
   }
   await putKvFileMetadata(env, kvKey, metadata).catch(error => console.warn('WebDAV KV mirror failed:', error));
-  if (replacing) await deleteFromBackend(kvKey, existing.record.metadata, env);
   invalidateFileList();
   return kvKey;
 }

@@ -16,6 +16,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import { wrapAsD1 } from './test-utils.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -39,28 +40,13 @@ const ROOT = join(__dirname, '..');
  * 这里写成常量是为了让新增迁移时只改一处 —— 若直接散落字面量，
  * 每加一个迁移都要翻遍整个测试文件找硬编码的数字。
  */
-const FILE_COLUMN_COUNT = 27;
+const FILE_COLUMN_COUNT = 31;
 
 let pass = 0;
 let fail = 0;
 function check(label, cond, detail = '') {
   if (cond) { pass += 1; console.log(`  ✅ ${label}`); }
   else { fail += 1; console.log(`  ❌ ${label}${detail ? ` — ${detail}` : ''}`); }
-}
-
-/** D1 兼容壳（同 test-utils，但这里要能造"空库/部分迁移"场景，故自建）。 */
-function wrapAsD1(db) {
-  const wrap = (sql, params = []) => ({
-    bind(...args) { return wrap(sql, args); },
-    async first() { const r = db.prepare(sql).get(...params); return r === undefined ? null : r; },
-    async all() { return { results: db.prepare(sql).all(...params) }; },
-    async run() {
-      const info = db.prepare(sql).run(...params);
-      // 真实 D1 只在 meta.changes 里给行数；替身补顶层 changes 会掩盖误读 bug。
-      return { success: true, meta: { changes: info.changes } };
-    },
-  });
-  return { prepare: (sql) => wrap(sql) };
 }
 
 /** 全新空库。 */

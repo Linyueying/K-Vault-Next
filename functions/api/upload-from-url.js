@@ -1,3 +1,4 @@
+import { recordStorageNode } from '../utils/storage-location.js';
 import { normalizeRangeValidator } from '../utils/range-upload-source.js';
 import { envValue } from '../utils/env-config.js';
 import { createS3Client } from "../utils/s3client.js";
@@ -19,7 +20,7 @@ import {
 } from "../utils/telegram.js";
 import { checkAuthentication, isAuthRequired } from "../utils/auth.js";
 import { checkGuestUpload, incrementGuestCount } from "../utils/guest.js";
-import { getRecordWithKey, putRecordIndex, putKvFileMetadata } from "../utils/file-record.js";
+import { canDiscardUncommittedFile, getRecordWithKey, putRecordIndex, putKvFileMetadata } from "../utils/file-record.js";
 import {
   applyShareOptions,
   attachShareSummary,
@@ -1903,7 +1904,8 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, env, fol
       size: fileSize,
     }]);
   } catch (error) {
-    if (objectWritten && objectKey && env.R2_BUCKET && typeof env.R2_BUCKET.delete === "function") {
+    if (objectWritten && objectKey && typeof env.R2_BUCKET?.delete === "function" &&
+        await canDiscardUncommittedFile(env, `r2:${objectKey}`)) {
       await env.R2_BUCKET.delete(objectKey).catch((delErr) => {
         console.warn(`R2 URL upload rollback delete failed (${objectKey}):`, delErr?.message || delErr);
       });
@@ -1939,7 +1941,7 @@ async function uploadToS3(arrayBuffer, fileName, fileExtension, contentType, fil
     const fileId = randomId("s3");
     const objectKey = `${fileId}.${fileExtension}`;
 
-    await retryBackendUpload(
+    const uploaded = await retryBackendUpload(
       () =>
         s3.putObject(objectKey, arrayBuffer, {
           contentType,
@@ -1963,9 +1965,11 @@ async function uploadToS3(arrayBuffer, fileName, fileExtension, contentType, fil
           fileSize,
           storageType: "s3",
           s3Key: objectKey,
+          s3VersionId: uploaded.versionId || undefined,
         },
         folderPath
       );
+      recordStorageNode(env, recordMetadata);
       await putKvFileMetadata(env, `s3:${objectKey}`, recordMetadata);
       await putRecordIndex(env, `s3:${objectKey}`, { metadata: recordMetadata });
     }
@@ -2012,10 +2016,12 @@ async function uploadToDiscordStorage(arrayBuffer, fileName, fileExtension, cont
           discordMessageId: result.messageId,
           discordAttachmentId: result.attachmentId,
           discordUploadMode: result.mode,
+          discordWebhookId: result.webhookId || undefined,
           discordSourceUrl: result.sourceUrl,
         },
         folderPath
       );
+      recordStorageNode(env, recordMetadata);
       await putKvFileMetadata(env, kvKey, recordMetadata);
       await putRecordIndex(env, kvKey, { metadata: recordMetadata });
     }
@@ -2064,6 +2070,7 @@ async function uploadToHFStorage(arrayBuffer, fileName, fileExtension, _contentT
         },
         folderPath
       );
+      recordStorageNode(env, recordMetadata);
       await putKvFileMetadata(env, kvKey, recordMetadata);
       await putRecordIndex(env, kvKey, { metadata: recordMetadata });
     }
@@ -2109,6 +2116,7 @@ async function uploadToWebDAVStorage(arrayBuffer, fileName, fileExtension, conte
         },
         folderPath
       );
+      recordStorageNode(env, recordMetadata);
       await putKvFileMetadata(env, kvKey, recordMetadata);
       await putRecordIndex(env, kvKey, { metadata: recordMetadata });
     }
@@ -2161,6 +2169,7 @@ async function uploadToGitHubStorage(arrayBuffer, fileName, fileExtension, conte
         },
         folderPath
       );
+      recordStorageNode(env, recordMetadata);
       await putKvFileMetadata(env, kvKey, recordMetadata);
       await putRecordIndex(env, kvKey, { metadata: recordMetadata });
     }

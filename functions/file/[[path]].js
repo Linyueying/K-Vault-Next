@@ -871,7 +871,10 @@ if (!fileId) {
       return signedResponse;
     }
 
-    const recordResult = await getRecordWithKey(env, fileId, { background });
+    // A cross-isolate cached record cannot authorize bytes after a D1 trash claim.
+    const recordResult = await getRecordWithKey(env, fileId, {
+      background, fresh: true, strictIndex: true,
+    });
     context.__kvMetadataMs = Date.now() - metadataStarted;
     const record = recordResult?.record;
     const kvKey = recordResult?.kvKey || fileId;

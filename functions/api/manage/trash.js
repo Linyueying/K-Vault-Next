@@ -42,7 +42,7 @@ export async function onRequestPost({ request, env }) {
   if (result.status !== 200) {
     const error = result.error || (result.status === 404
       ? '找不到该项目。' : '项目状态已变化，请刷新后重试。');
-    return json({ success: false, error }, result.status);
+    return json({ success: false, error, telegramCleanup: result.telegramCleanup }, result.status);
   }
   return json({
     success: true,
@@ -53,5 +53,6 @@ export async function onRequestPost({ request, env }) {
     retryAfter: result.retryAfter,
     completedAction: result.completedAction,
     telegramCleanup: result.telegramCleanup,
+    payloadOutcome: result.payloadOutcome,
   });
 }

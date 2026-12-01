@@ -1,3 +1,4 @@
+import { canDeleteFromStorageNode } from './storage-location.js';
 import { inferStorageType } from './file-list.js';
 import { createS3Client } from './s3client.js';
 import { deleteDiscordMessage } from './discord.js';
@@ -44,41 +45,46 @@ export function storageReferences(key, metadata, storage = inferStorageType(key,
   return location ? [storage + ':' + location] : [];
 }
 
-async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects) {
+async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects, completedMessages) {
   const ids = telegramMessageIds(metadata);
   const chunks = metadata.telegramChunks;
   const eligible = ids.filter(id => !protectedObjects.has('telegram:' + id));
+  const alreadyDone = eligible.filter(id => completedMessages.has(id));
+  const remaining = eligible.filter(id => !completedMessages.has(id));
   const result = {
-    confirmed: 0, unconfirmed: eligible.length, shared: ids.length - eligible.length,
+    confirmed: alreadyDone.length, unconfirmed: remaining.length, shared: ids.length - eligible.length,
     incomplete: !ids.length || Boolean((metadata.telegramChunked || chunks != null) &&
       (!Array.isArray(chunks) || !chunks.length || !chunks.every(telegramChunkId))),
   };
-  if (!eligible.length) return result;
-  if (verifiedObjects && eligible.some(id => !verifiedObjects.has('telegram:' + id))) {
+  if (!remaining.length) return result;
+  if (verifiedObjects && remaining.some(id => !verifiedObjects.has('telegram:' + id))) {
     return { ...result, reason: 'ownership' };
   }
   const chat = envValue(env, 'TG_CHAT_ID');
   if (!chat || !envValue(env, 'TG_BOT_TOKEN')) return { ...result, reason: 'configuration' };
-  if (metadata.telegramChatId && String(metadata.telegramChatId) !== String(chat)) {
+  if ((!metadata.telegramChatId && envValue(env, 'ALLOW_UNVERIFIED_LEGACY_PURGE').toLowerCase() !== 'true') ||
+      (metadata.telegramChatId && String(metadata.telegramChatId) !== String(chat))) {
     return { ...result, reason: 'channel' };
   }
   // 有界尽力清理，给本次请求的项目记录清理留出时间和子请求配额。
   try {
     const reasons = new Set();
     const signal = AbortSignal.timeout(8000);
-    const batch = eligible.slice(0, 400);
-    const { deleted, truncated } = await deleteTelegramMessagesBatch(env, batch, {
-      missingIsSuccess: true, maxFallbackMessages: 12, signal,
+    const batch = remaining.slice(0, 400);
+    const { deleted, truncated, pendingMessageIds } = await deleteTelegramMessagesBatch(env, batch, {
+      missingIsSuccess: true, maxFallbackMessages: 12, includePending: true, signal,
       onSingleFailure(status, description = '') {
         if (status === 429) reasons.add('rateLimit');
         else if (status === 401 || status === 403 || /not enough rights/i.test(description)) reasons.add('permission');
         else if (/message can.t be deleted|message cannot be deleted/i.test(description)) reasons.add('rejected');
       },
     });
-    if (truncated || batch.length < eligible.length) reasons.add('attemptLimit');
-    if (signal.aborted && deleted < eligible.length) reasons.add('timeout');
+    if (truncated || batch.length < remaining.length) reasons.add('attemptLimit');
+    if (signal.aborted && deleted < remaining.length) reasons.add('timeout');
+    const pending = new Set(pendingMessageIds);
+    for (const id of batch) if (!pending.has(id)) completedMessages.add(id);
     return {
-      ...result, confirmed: deleted, unconfirmed: eligible.length - deleted,
+      ...result, confirmed: alreadyDone.length + deleted, unconfirmed: remaining.length - deleted,
       ...(reasons.size ? { reasons: [...reasons] } : {}),
     };
   } catch {
@@ -87,11 +93,18 @@ async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects) {
 }
 
 export async function purgeTrashFile(env, storage, metadata, {
-  key = '', protectedObjects = new Set(), verifiedObjects,
+  key = '', protectedObjects = new Set(), verifiedObjects, completedMessages = new Set(),
 } = {}) {
-  if (isTelegramStorage(storage)) return purgeTelegram(env, metadata, protectedObjects, verifiedObjects);
+  if (isTelegramStorage(storage)) return purgeTelegram(env, metadata, protectedObjects, verifiedObjects, completedMessages);
   const location = objectLocator(storage, key, metadata);
-  if (location && protectedObjects.has(storage + ':' + location)) return;
+  if (!canDeleteFromStorageNode(env, storage, metadata)) {
+    throw new Error('无法确认原存储节点，已保留清理任务。');
+  }
+  const reference = storage + ':' + location;
+  if (location && protectedObjects.has(reference)) return;
+  if (verifiedObjects && !verifiedObjects.has(reference)) {
+    throw new Error('无法确认原对象身份，已保留清理任务。');
+  }
 
   switch (storage) {
     case 'r2':
@@ -100,20 +113,22 @@ export async function purgeTrashFile(env, storage, metadata, {
       return;
     case 's3':
       if (!location) break;
-      await createS3Client(env).deleteObject(location);
+      await createS3Client(env).deleteObject(location, { versionId: metadata.s3VersionId });
       return;
     case 'discord':
       if (metadata.discordChannelId && metadata.discordMessageId &&
-          await deleteDiscordMessage(metadata.discordChannelId, metadata.discordMessageId, env, { missingIsSuccess: true })) return;
+          await deleteDiscordMessage(metadata.discordChannelId, metadata.discordMessageId, env, { missingIsSuccess: true, mode: metadata.discordUploadMode, webhookId: metadata.discordWebhookId })) return;
       break;
     case 'github':
+      if (metadata.githubMode === 'contents' && (!metadata.githubSha || !metadata.githubBranch) &&
+          envValue(env, 'ALLOW_UNVERIFIED_LEGACY_PURGE').toLowerCase() !== 'true') break;
       if (location && await deleteGitHubFile(location, metadata, env)) return;
       break;
     case 'huggingface':
       if (location && await deleteHuggingFaceFile(location, env)) return;
       break;
     case 'webdav':
-      if (location && await deleteWebDAVFile(location, env)) return;
+      if (location && await deleteWebDAVFile(location, env, { etag: metadata.webdavEtag })) return;
       break;
   }
   throw new Error('存储节点未确认删除。项目仍保留在回收站，可重试。');

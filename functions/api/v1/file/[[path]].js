@@ -1,5 +1,5 @@
 import { onRequest as serveFileInternal } from '../../../file/[[path]].js';
-import { onRequest as deleteFileInternal } from '../../manage/delete/[id].js';
+import { deleteFileResponse } from '../../manage/delete/[id].js';
 import { apiError, apiSuccess, decodePathParam } from '../../../utils/api-v1.js';
 
 /**
@@ -62,14 +62,7 @@ async function handleDelete(context) {
     return apiError('VALIDATION_ERROR', 'File id is required.', 400);
   }
 
-  const response = await deleteFileInternal({
-    ...context,
-    params: {
-      ...(context.params || {}),
-      path: id, // 兼容两种写法
-      id,
-    },
-  });
+  const response = await deleteFileResponse(context, id);
 
   let payload = null;
   try {
@@ -94,7 +87,10 @@ async function handleDelete(context) {
     deleted: true,
     fileId: id,
     message: payload?.message || 'File deleted.',
-  });
+    deletion: payload?.deletion,
+    telegramCleanup: payload?.telegramCleanup,
+    payloadOutcome: payload?.payloadOutcome,
+  }, response.status);
 }
 
 export async function onRequest(context) {

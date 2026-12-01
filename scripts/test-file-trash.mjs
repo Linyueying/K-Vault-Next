@@ -105,7 +105,7 @@ test('D1 trash preserves the original row and prevents cached downloads until re
   assert.equal((await fileRequest(downloadThumb, env, id, '/thumb/')).status, 404);
   const share = () => shareInfo({ env, request: new Request(origin + '/api/share-info?s=original-link') });
   assert.equal((await share()).status, 404);
-  assert.equal((await hardDelete({ env, request: new Request(origin + '/api/manage/delete'), params: { id } })).status, 404);
+  assert.equal((await hardDelete({ env, request: new Request(origin + '/api/manage/delete', { method: 'DELETE' }), params: { id } })).status, 409);
   assert.equal(backendDeletes, 0);
   assert.equal((await registerFileRecord(env, 'r2:copy.png', {
     ...metadata, fileName: 'copy.png', r2Key: 'copy.png', shareSlug: null,
@@ -162,7 +162,7 @@ test('D1 purge revokes the signed link even when Telegram rejects deletion', asy
   const id = 'telegram-stalled.zip';
   const metadata = {
     storageType: 'telegram', fileName: 'archive.zip', fileSize: 5, TimeStamp: 12345,
-    telegramFileId: 'telegram-stalled', telegramMessageId: 590, shareSlug: 'telegram-archive',
+    telegramFileId: 'telegram-stalled', telegramMessageId: 590, telegramChatId: env.TG_CHAT_ID, shareSlug: 'telegram-archive',
   };
   const signedId = await createSignedTelegramFileId({ fileId: 'telegram-stalled', fileExtension: 'zip' }, env);
   assert.ok(signedId);
@@ -171,28 +171,28 @@ test('D1 purge revokes the signed link even when Telegram rejects deletion', asy
   await kv.put('share_slug:telegram-archive', id);
   await kv.put('thumb:' + id, 'thumbnail');
   const { entry } = await (await manage(env, { id, action: 'trash' })).json();
-  _db.prepare(`UPDATE files SET purge_started = 1,
-    storage_extra = json_set(storage_extra, '$.trashPendingTelegram', json('[590]')) WHERE id = ?`).run(id);
   const purge = { id, action: 'purge', trashedAt: entry.trashedAt };
   const response = await manage(env, purge);
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 502);
   const { telegramCleanup } = await response.json();
   assert.deepEqual(telegramCleanup, { confirmed: 0, unconfirmed: 1, shared: 0, incomplete: false, reasons: ['rejected'] });
-  assert.deepEqual((await (await manage(env, purge)).json()).telegramCleanup, telegramCleanup);
+  assert.equal((await (await manage(env)).json()).entries[0].purging, true);
+  assert.deepEqual((await listFilesPage(env)).keys, []);
+  const pending = _db.prepare('SELECT purge_started, storage_extra, file_name FROM files WHERE id = ?').get(id);
+  assert.equal(pending.purge_started, 1);
+  assert.equal(JSON.parse(pending.storage_extra).telegramMessageId, 590);
+  assert.equal((await fileRequest(download, env, id)).status, 404);
+  assert.equal((await fileRequest(download, env, signedId)).status, 404);
+  assert.deepEqual(requests, ['https://api.telegram.org/botfixture-token/deleteMessage']);
+
+  globalThis.fetch = async () => Response.json({ ok: true, result: true });
+  assert.equal((await manage(env, purge)).status, 200);
+  assert.equal((await manage(env, purge)).status, 200);
   assert.equal(kv.records.has(id), false);
   assert.equal(kv.records.has('share_slug:telegram-archive'), false);
   assert.equal(kv.records.has('thumb:' + id), false);
-  _db.prepare('UPDATE files SET updated_at = 1 WHERE id = ?').run(id);
-  assert.deepEqual((await (await manage(env)).json()).entries, []);
-  assert.deepEqual((await listFilesPage(env)).keys, []);
-  const tombstone = _db.prepare('SELECT purge_started, storage_extra, file_name FROM files WHERE id = ?').get(id);
-  assert.equal(tombstone.purge_started, 2);
-  assert.deepEqual(JSON.parse(tombstone.storage_extra), { trashTelegramCleanup: telegramCleanup });
-  assert.equal(tombstone.file_name, '');
-  assert.equal((await fileRequest(download, env, id)).status, 404);
   assert.equal((await fileRequest(download, env, signedId)).status, 404);
-  assert.equal(kv.records.has(id), false);
-  assert.deepEqual(requests, ['https://api.telegram.org/botfixture-token/deleteMessage']);
+
 });
 
 test('KV folder purge reports successful Telegram cleanup and still removes R2 objects', async t => {
@@ -223,7 +223,7 @@ test('KV folder purge reports successful Telegram cleanup and still removes R2 o
   };
   await kv.put(id, 'manifest', { metadata: {
     storageType: 'telegram', fileName: 'archive.zip', fileSize: 10, folderPath: 'mixed',
-    telegramChunked: true, telegramChunks: [{ msgId: 589 }, { msgId: 590 }], TimeStamp: start,
+    telegramChunked: true, telegramChunks: [{ msgId: 589 }, { msgId: 590 }], telegramChatId: env.TG_CHAT_ID, TimeStamp: start,
   } });
   await kv.put('r2:folder-object', '', { metadata: {
     storageType: 'r2', r2Key: 'folder-object', fileName: 'r2.txt', fileSize: 2, folderPath: 'mixed', TimeStamp: start,
@@ -250,4 +250,172 @@ test('KV folder purge reports successful Telegram cleanup and still removes R2 o
   assert.equal((await fileRequest(download, env, signedId)).status, 404);
   assert.deepEqual(cleanupResults, [{ confirmed: 2, unconfirmed: 0, shared: 0, incomplete: false }]);
   assert.deepEqual(requests, ['https://api.telegram.org/botfixture-token/deleteMessages']);
+});
+
+test('direct DELETE claims the row before contacting R2 and retries the same object after a failure', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const id = 'r2:delete-retry.bin';
+  const kv = fakeKv();
+  const attempts = [];
+  let fail = true;
+  const env = {
+    DB, img_url: kv, KVAULT_REQUIRE_D1: 'true',
+    R2_BUCKET: {
+      async delete(key) {
+        attempts.push(key);
+        assert.equal((await fileRequest(download, env, id)).status, 404);
+        assert.equal((await registerFileRecord(env, 'r2:new-reference.bin', metadata)).ok, false);
+        if (fail) throw new Error('temporary upstream error');
+      },
+    },
+  };
+  const metadata = { fileName: 'retry.bin', storageType: 'r2', r2Key: 'delete-retry.bin' };
+  assert.equal((await registerFileRecord(env, id, metadata)).ok, true);
+  const remove = (method = 'DELETE', headers = {}) => hardDelete({
+    env, request: new Request(origin + '/api/manage/delete', { method, headers }), params: { id },
+  });
+  assert.equal((await remove('GET')).status, 405);
+  assert.equal((await remove('DELETE', { Origin: 'https://other.test' })).status, 403);
+  assert.equal((await remove()).status, 502);
+  assert.equal(_db.prepare('SELECT storage_key FROM files WHERE purge_started = 1').get().storage_key, 'delete-retry.bin');
+  fail = false;
+  assert.equal((await remove()).status, 200);
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual(attempts, ['delete-retry.bin', 'delete-retry.bin']);
+});
+
+test('direct DELETE retains shared bytes and keeps KV-only records recoverable', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const kv = fakeKv();
+  const attempts = [];
+  const env = { DB, img_url: kv, R2_BUCKET: { async delete(key) { attempts.push(key); } } };
+  const metadata = { fileName: 'shared.bin', storageType: 'r2', r2Key: 'shared.bin' };
+  await registerFileRecord(env, 'r2:alias-a.bin', metadata);
+  await registerFileRecord(env, 'r2:alias-b.bin', metadata);
+  const remove = id => hardDelete({
+    env, request: new Request(origin + '/api/manage/delete', { method: 'DELETE' }), params: { id },
+  });
+  assert.equal((await remove('r2:alias-a.bin')).status, 200);
+  assert.deepEqual(attempts, []);
+  assert.equal((await remove('r2:alias-b.bin')).status, 200);
+  assert.deepEqual(attempts, ['shared.bin']);
+
+  await kv.put('r2:legacy.bin', '', { metadata: { ...metadata, r2Key: 'legacy.bin', TimeStamp: 12345 } });
+  const response = await remove('r2:legacy.bin');
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).deletion, 'trashed');
+  assert.ok(kv.records.get('r2:legacy.bin').metadata.trashedAt);
+  assert.deepEqual(attempts, ['shared.bin']);
+});
+
+test('WebDAV purge keeps the original node and requires unambiguous deletion', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const env = {
+    DB, img_url: fakeKv(), WEBDAV_BASE_URL: 'https://storage.example/dav',
+    WEBDAV_ROOT_PATH: 'files', WEBDAV_USERNAME: 'writer', WEBDAV_PASSWORD: 'secret',
+  };
+  const id = 'webdav:unique.bin';
+  assert.equal((await registerFileRecord(env, id, {
+    storageType: 'webdav', fileName: 'unique.bin', webdavPath: 'unique.bin', webdavEtag: '"original"',
+  })).ok, true);
+  const calls = [];
+  let status = 207;
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    calls.push([String(url), request.headers['If-Match']]);
+    return new Response(null, { status });
+  });
+  const remove = () => hardDelete({
+    env, request: new Request(origin + '/api/manage/delete', { method: 'DELETE' }), params: { id },
+  });
+  env.WEBDAV_BASE_URL = 'https://different.example/dav';
+  assert.equal((await remove()).status, 502);
+  assert.deepEqual(calls, []);
+  env.WEBDAV_BASE_URL = 'https://storage.example/dav';
+  assert.equal((await remove()).status, 502);
+  status = 204;
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual(calls, Array(2).fill(['https://storage.example/dav/files/unique.bin', '"original"']));
+});
+
+test('provider deletion targets the recorded S3 version, GitHub SHA and Discord webhook', async t => {
+  const { S3Client } = await import('../functions/utils/s3client.js');
+  const { deleteGitHubFile } = await import('../functions/utils/github.js');
+  const { deleteDiscordMessage } = await import('../functions/utils/discord.js');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    calls.push({ url, method: options.method });
+    if (options.method === 'DELETE') return new Response(null, { status: 204 });
+    return Response.json({ sha: 'current' });
+  });
+
+  const s3 = new S3Client({
+    endpoint: 'https://s3.example', bucket: 'files', accessKeyId: 'fixture', secretAccessKey: 'fixture',
+  });
+  assert.equal(await s3.deleteObject('example.bin', { versionId: 'a/b+c' }), true);
+  assert.equal(calls[0].url.searchParams.get('versionId'), 'a/b+c');
+  await assert.rejects(s3.deleteObject('prefix/../other.bin'), /safely resolved/);
+  assert.equal(calls.length, 1);
+
+  const github = { GITHUB_REPO: 'example/files', GITHUB_TOKEN: 'fixture' };
+  assert.equal(await deleteGitHubFile('example.bin', {
+    githubMode: 'contents', githubPath: 'example.bin', githubBranch: 'original', githubSha: 'previous',
+  }, github), false);
+  assert.equal(calls[1].url.searchParams.get('ref'), 'original');
+  assert.equal(calls[1].method, undefined);
+  assert.equal(await deleteGitHubFile('example.bin', { githubMode: 'releases' }, github), false);
+  assert.equal(calls.length, 2);
+
+  const discord = { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1234/fixture' };
+  assert.equal(await deleteDiscordMessage('10', '20', discord, { mode: 'webhook', webhookId: '9999' }), false);
+  assert.equal(calls.length, 2);
+  assert.equal(await deleteDiscordMessage('10', '20', discord, { mode: 'webhook', webhookId: '1234' }), true);
+  assert.match(calls[2].url.pathname, /\/messages\/20$/);
+});
+
+test('remote confirmation survives ancillary cleanup failure without repeating DELETE', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const id = 'r2:artifact-test.bin';
+  const kv = fakeKv();
+  const removeKey = kv.delete;
+  let failThumb = true;
+  let backendDeletes = 0;
+  kv.delete = async key => {
+    if (failThumb && key === 'thumb:' + id) throw new Error('thumbnail store unavailable');
+    return removeKey(key);
+  };
+  const env = { DB, img_url: kv, R2_BUCKET: { async delete() { backendDeletes++; } } };
+  await registerFileRecord(env, id, { storageType: 'r2', r2Key: 'artifact-test.bin', fileName: 'test.bin' });
+  const remove = () => hardDelete({
+    env, request: new Request(origin + '/api/manage/delete', { method: 'DELETE' }), params: { id },
+  });
+
+  assert.equal((await remove()).status, 500);
+  assert.equal(_db.prepare('SELECT purge_payload_done FROM files').get().purge_payload_done, 1);
+  assert.equal((await fileRequest(download, env, id)).status, 404);
+  failThumb = false;
+  assert.equal((await remove()).status, 200);
+  assert.equal(backendDeletes, 1);
+});
+
+test('rollback mode protects objects referenced by KV-only records', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const kv = fakeKv();
+  const id = 'r2:indexed-alias.bin';
+  const metadata = { storageType: 'r2', r2Key: 'same-object.bin', fileName: 'shared.bin', TimeStamp: 12345 };
+  let backendDeletes = 0;
+  const env = { DB, img_url: kv, R2_BUCKET: { async delete() { backendDeletes++; } } };
+  await registerFileRecord(env, id, metadata);
+  await kv.put('r2:legacy-alias.bin', '', { metadata });
+  const response = await hardDelete({
+    env, request: new Request(origin + '/api/manage/delete', { method: 'DELETE' }), params: { id },
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).payloadOutcome, 'shared');
+  assert.equal(backendDeletes, 0);
 });

@@ -199,30 +199,19 @@ export async function getThumb(env, fileKey) {
 /**
  * 删除缩略图（级联清理用）。
  *
- * **三个后端都清一遍、且永不抛出**：backend 配置可能被改过，旧副本会残留
- * 在别的后端上；只删「当前配置的那个」等于制造永久孤儿（KV / R2 没有针对
- * 它的生命周期规则，D1 也没有外来清理）。删除不存在的记录都是 no-op，
- * 代价可忽略。
- *
- * 注意：D1 表在尚未跑迁移的旧库上会报错，但异常被吞掉且不影响其余后端。
- *
- * @param {any} env
- * @param {string} fileKey
+ * 清理所有绑定中的副本。永久删除可以要求确认，以便失败后继续清理。
  */
-export async function deleteThumb(env, fileKey) {
+export async function deleteThumb(env, fileKey, { strict = false } = {}) {
   if (!fileKey) return;
 
   const jobs = [];
-  if (hasKv(env)) {
-    jobs.push(Promise.resolve(env.img_url.delete(thumbKvKey(fileKey))).catch(() => {}));
+  if (hasKv(env)) jobs.push(env.img_url.delete(thumbKvKey(fileKey)));
+  if (hasD1(env)) jobs.push(deleteD1Thumb(env, fileKey));
+  if (hasR2(env)) jobs.push(env.R2_BUCKET.delete(thumbR2Key(fileKey)));
+  const results = await Promise.allSettled(jobs);
+  if (strict && results.some(result => result.status === 'rejected')) {
+    throw new Error('缩略图副本清理尚未完成。');
   }
-  if (hasD1(env)) {
-    jobs.push(deleteD1Thumb(env, fileKey).catch(() => {}));
-  }
-  if (hasR2(env)) {
-    jobs.push(Promise.resolve(env.R2_BUCKET.delete(thumbR2Key(fileKey))).catch(() => {}));
-  }
-  await Promise.allSettled(jobs);
 }
 
 /* ============================================================================

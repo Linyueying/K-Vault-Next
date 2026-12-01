@@ -109,8 +109,19 @@ assert.equal(accepted.status, 200);
 assert.equal(accepted.headers.get('X-Content-Type-Options'), 'nosniff');
 assert.equal(await accepted.text(), 'hello');
 assert.equal(reads, 1);
+const deleteObject = env.R2_BUCKET.delete;
+env.R2_BUCKET.delete = async key => {
+  if (key === stored[0]) throw new Error('temporarily unavailable');
+  return deleteObject(key);
+};
 assert.equal((await call(cancel, {}, receiverParams)).status, 200);
-assert.deepEqual(deleted, stored);
+assert.deepEqual(deleted, stored.slice(1));
+assert.equal(env._db.prepare('SELECT COUNT(*) n FROM airdrop_temp_cleanup').get().n, 1);
+env.R2_BUCKET.delete = deleteObject;
+env._db.exec('UPDATE airdrop_temp_cleanup SET retry_at = 0');
+await cleanupExpired(env, Date.now());
+assert.deepEqual(deleted, [...stored.slice(1), stored[0]]);
+assert.equal(env._db.prepare('SELECT COUNT(*) n FROM airdrop_temp_cleanup').get().n, 0);
 assert.equal((await call(download, firstFile, undefined, undefined, { 'X-KVault-Accept-Risk': '1' })).status, 409);
 
 env._db.prepare("INSERT INTO airdrop_sessions (code, status, sender_token, created_at, expires_at) VALUES ('654321', 'waiting', ?, ?, ?)")

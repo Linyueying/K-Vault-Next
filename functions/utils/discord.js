@@ -1,3 +1,5 @@
+import { envValue } from './env-config.js';
+
 const DISCORD_API_BASE = 'https://discord.com/api/v10';
 
 /**
@@ -21,7 +23,9 @@ export async function uploadToDiscord(fileBuffer, filename, contentType, env) {
 
     if (env.DISCORD_WEBHOOK_URL) {
         const webhookResult = await uploadViaWebhook(fileBuffer, filename, contentType, env.DISCORD_WEBHOOK_URL);
-        if (webhookResult.success) return { ...webhookResult, mode: 'webhook' };
+        if (webhookResult.success) {
+            return { ...webhookResult, mode: 'webhook', webhookId: discordWebhookId(env.DISCORD_WEBHOOK_URL) };
+        }
         errors.push(`Webhook: ${webhookResult.error}`);
     }
 
@@ -30,6 +34,14 @@ export async function uploadToDiscord(fileBuffer, filename, contentType, env) {
     }
 
     return { success: false, error: 'Discord 未配置（需要 Bot 或 Webhook）' };
+}
+
+function discordWebhookId(webhookUrl) {
+    try {
+        return new URL(webhookUrl).pathname.match(/\/webhooks\/(\d+)\//)?.[1] || null;
+    } catch {
+        return null;
+    }
 }
 
 function buildWebhookMessageUrl(webhookUrl, messageId = null) {
@@ -214,33 +226,33 @@ export async function getDiscordFileUrl(channelId, messageId, env) {
 /**
  * 删除 Discord 消息（附件随消息删除）。
  */
-export async function deleteDiscordMessage(channelId, messageId, env, { missingIsSuccess = false } = {}) {
-    const botToken = env.DISCORD_BOT_TOKEN;
-    if (botToken) {
+export async function deleteDiscordMessage(channelId, messageId, env, { missingIsSuccess = false, mode, webhookId } = {}) {
+    const signal = AbortSignal.timeout(12_000);
+    const remove = async (url, headers) => {
         try {
-            const response = await fetch(
-                `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}`,
-                {
-                    method: 'DELETE',
-                    headers: { 'Authorization': `Bot ${botToken}` }
-                }
-            );
-            return response.ok || (missingIsSuccess && response.status === 404);
-        } catch (error) {
-            console.error('Discord bot delete error:', error);
+            const response = await fetch(url, { method: 'DELETE', headers, signal, redirect: 'error' });
+            if (response.ok) return true;
+            if (missingIsSuccess && response.status === 404) {
+                const error = await response.json().catch(() => null);
+                return error?.code === 10008; // Unknown Message. Unknown Channel/Webhook are ambiguous.
+            }
+        } catch {
+            return false;
         }
-    }
+        return false;
+    };
 
-    if (env.DISCORD_WEBHOOK_URL) {
-        try {
-            const messageUrl = buildWebhookMessageUrl(env.DISCORD_WEBHOOK_URL, messageId);
-            const response = await fetch(messageUrl.toString(), { method: 'DELETE' });
-            return response.ok || (missingIsSuccess && response.status === 404);
-        } catch (error) {
-            console.error('Discord webhook delete error:', error);
-        }
+    const configuredWebhook = discordWebhookId(env.DISCORD_WEBHOOK_URL);
+    const confirmedWebhook = webhookId ? webhookId === configuredWebhook :
+        envValue(env, 'ALLOW_UNVERIFIED_LEGACY_PURGE').toLowerCase() === 'true';
+    if (mode === 'webhook' && configuredWebhook && confirmedWebhook) {
+        const url = buildWebhookMessageUrl(env.DISCORD_WEBHOOK_URL, messageId);
+        if (await remove(url.toString())) return true;
     }
-
+    if (env.DISCORD_BOT_TOKEN && channelId) {
+        const url = `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}`;
+        return remove(url, { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}` });
+    }
     return false;
 }
 

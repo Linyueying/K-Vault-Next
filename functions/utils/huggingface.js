@@ -455,7 +455,8 @@ export async function deleteHuggingFaceFile(pathInRepo, env) {
                 'Authorization': `Bearer ${token}`,
                 'Content-Type': 'application/x-ndjson'
             },
-            body
+            body,
+            signal: AbortSignal.timeout(12_000)
         });
 
         return response.ok;

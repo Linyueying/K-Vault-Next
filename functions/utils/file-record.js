@@ -549,6 +549,17 @@ export async function invalidateFileLookup(env, kvKey) {
   await forgetRecordCache(env, [kvKey, id]);
 }
 
+/** A failed upload response may have arrived after its file record committed. */
+export async function canDiscardUncommittedFile(env, key) {
+  if (!key) return false;
+  try {
+    const result = await getRecordWithKey(env, key, { fresh: true, strictIndex: true, includeTrashed: true });
+    return !result.record && !result.trashedAt;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 带 D1 优先的记录定位。
  *

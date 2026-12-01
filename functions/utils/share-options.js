@@ -403,7 +403,7 @@ export function sanitizeShareText(rawValue = '', maxLength = 200) {
  * @param metadata - Metadata of the record whose mapping should go away.
  * @param kvKey - KV key that the mapping is expected to point at.
  */
-export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '') {
+export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '', { strict = false } = {}) {
   if (!env?.img_url || !kvKey) return;
   const slug = sanitizeShareSlug(metadata?.shareSlug || '');
   if (!slug) return;
@@ -411,10 +411,11 @@ export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '') {
   try {
     const mapKey = `${SHARE_SLUG_KEY_PREFIX}${slug}`;
     const mapped = await env.img_url.get(mapKey);
-    if (!mapped || String(mapped) === String(kvKey)) {
+    if (mapped && String(mapped) === String(kvKey)) {
       await env.img_url.delete(mapKey);
     }
   } catch (error) {
+    if (strict) throw error;
     console.warn('Failed to cleanup share slug mapping:', error?.message || error);
   }
 }

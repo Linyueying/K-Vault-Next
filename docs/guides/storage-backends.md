@@ -363,3 +363,13 @@ Error: Failed to publish your Function. Got error: binding R2_BUCKET of type r2_
   **务必在 HTTPS 下使用**，并为本服务单独设一个密码。
 
 ---
+
+## 文件删除和存储清理
+
+- 管理页和 K‑Vault 的 WebDAV `DELETE` 将文件移入回收站。WebDAV 目录删除需要 D1。WebDAV 覆盖写把旧对象记录保留在回收站，可恢复到其他路径或由管理员永久清理。
+- API v1 和 MCP 的直接删除先撤销文件访问，再清理远端对象。完成后返回 `deletion: "complete"`。若其他记录仍引用同一对象，`payloadOutcome: "shared"` 表示保留了共享对象。仅存在于旧 KV 索引的文件返回 HTTP 202 和 `deletion: "trashed"`，可在管理页恢复。
+- 远端失败时，D1 保留清理状态和原始定位信息。管理员可在回收站继续，API 客户端也可重复同一个直接删除请求。Telegram 的部分成功会保留进度。权威 D1 模式下的下载会读取当前记录状态，边缘字节缓存仍可用于有效文件。
+- S3、WebDAV、Hugging Face 和 GitHub 的新记录保存上传时的节点身份。对于缺少原节点信息的旧记录，清理默认停在回收站。只有管理员核对过当前配置确实指向旧对象的原始节点时，才可设置 `ALLOW_UNVERIFIED_LEGACY_PURGE=true` 处理旧记录。此设置也影响没有 chat ID 的旧 Telegram 记录。已记录的节点与当前配置不匹配时，清理始终暂停。
+- 有版本 ID 的 S3 对象按版本删除。旧版本化桶中的记录可能只生成删除标记。GitHub Contents 和 Hugging Face 的删除提交会移除当前路径，历史提交和 LFS 保留按服务端策略处理。Telegram 和 Discord 的确认范围是消息删除。
+- D1 未接管时，旧 KV 仍可能包含引用并受跨区域可见性延迟影响。回滚模式的远端清理会在请求预算内核对旧 KV 引用。大型或分片记录较多的旧部署需要先完成 D1 接管。
+- 隔空投送进入终态时，已登记的临时对象会在同一个 D1 事务里排队清理。失败任务会在后续投送请求中按批重试。升级前已结束的房间不会自动补删。

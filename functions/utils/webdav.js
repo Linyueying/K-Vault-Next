@@ -306,16 +306,18 @@ export async function getWebDAVFile(storagePath, env = {}, options = {}) {
   throw new Error('WebDAV download failed: Unknown error');
 }
 
-export async function deleteWebDAVFile(storagePath, env = {}) {
+export async function deleteWebDAVFile(storagePath, env = {}, { etag } = {}) {
   const config = getWebDAVConfig(env);
-  if (!config.baseUrl) return false;
-  if (authMode(config) === 'none') return false;
+  if (!config.baseUrl || authMode(config) === 'none' || !storagePath || normalizePath(storagePath) !== storagePath) return false;
 
-  const response = await fetchDav(config, 'DELETE', storagePath);
-  if (response.ok || response.status === 404) return true;
-
-  const detail = await decodeErrorTextSafe(response);
-  throw new Error(`WebDAV delete failed (${response.status}): ${detail || 'Unknown error'}`);
+  const response = await fetch(buildUrl(config, storagePath), {
+    method: 'DELETE',
+    headers: buildAuthHeaders(config, etag ? { 'If-Match': etag } : {}),
+    redirect: 'error',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if ([200, 204, 404].includes(response.status)) return true;
+  throw new Error(`WebDAV delete not confirmed (${response.status})`);
 }
 
 export async function checkWebDAVConnection(env = {}) {

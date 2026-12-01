@@ -94,8 +94,10 @@ function releaseAssetName(config, storageKey = '', fallbackName = '') {
 }
 
 async function getContentsMetadata(config, pathInRepo) {
-  const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}`), {
+  const branch = config.branch ? '?ref=' + encodeURIComponent(config.branch) : '';
+  const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}${branch}`), {
     headers: authHeaders(config),
+    signal: AbortSignal.timeout(12_000),
   });
 
   if (response.status === 404) return null;
@@ -117,13 +119,14 @@ async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) 
     throw new Error('GitHub Contents mode requires a valid storage path.');
   }
 
-  const existing = await getContentsMetadata(config, pathInRepo);
+  if (await getContentsMetadata(config, pathInRepo)) {
+    throw new Error('GitHub storage path already exists.');
+  }
   const payload = {
     message: `k-vault upload: ${pathInRepo}`,
     content: arrayBufferToBase64(arrayBuffer),
   };
   if (config.branch) payload.branch = config.branch;
-  if (existing?.sha) payload.sha = existing.sha;
 
   const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}`), {
     method: 'PUT',
@@ -143,6 +146,7 @@ async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) 
       githubPath: pathInRepo,
       githubSha: json.content?.sha || null,
       githubRepo: config.repo,
+      githubBranch: config.branch,
     },
   };
 }
@@ -222,12 +226,26 @@ async function findReleaseAsset(config, releaseId, assetName) {
   return assets.find((asset) => asset.name === assetName) || null;
 }
 
+async function canReadGitHubTarget(config, target) {
+  const signal = AbortSignal.timeout(12_000);
+  const response = await fetch(repoApi(config, target), { headers: authHeaders(config), signal });
+  return response.ok;
+}
+
 async function deleteReleaseAssetById(config, assetId) {
-  const response = await fetch(repoApi(config, `/releases/assets/${assetId}`), {
+  const path = `/releases/assets/${assetId}`;
+  const signal = AbortSignal.timeout(12_000);
+  const response = await fetch(repoApi(config, path), {
     method: 'DELETE',
     headers: authHeaders(config),
+    signal,
   });
-  if (response.ok || response.status === 404) return true;
+  if (response.status === 204) return true;
+  if (response.status === 404) {
+    if (!await canReadGitHubTarget(config, '')) return false;
+    const asset = await fetch(repoApi(config, path), { headers: authHeaders(config), signal });
+    return asset.status === 404;
+  }
   const detail = await parseErrorBody(response);
   throw new Error(`GitHub release asset delete failed (${response.status}): ${detail}`);
 }
@@ -237,9 +255,7 @@ async function uploadViaReleases(config, { arrayBuffer, storageKey, fileName, co
   const assetName = releaseAssetName(config, storageKey, fileName);
 
   const existing = await findReleaseAsset(config, release.id, assetName);
-  if (existing?.id) {
-    await deleteReleaseAssetById(config, existing.id);
-  }
+  if (existing?.id) throw new Error('GitHub release asset already exists.');
 
   const uploadUrl = new URL(String(release.upload_url || '').replace(/\{.+\}$/, ''));
   uploadUrl.searchParams.set('name', assetName);
@@ -300,7 +316,8 @@ async function downloadViaContents(config, storageKey, metadata = {}, range = ''
   const headers = { 'Accept-Encoding': 'identity' };
   if (range) headers.Range = range;
 
-  const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}`), {
+  const branch = config.branch ? '?ref=' + encodeURIComponent(config.branch) : '';
+  const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}${branch}`), {
     headers: authHeaders(config, headers, 'application/vnd.github.raw'),
     redirect: 'follow',
   });
@@ -355,7 +372,12 @@ async function deleteViaContents(config, storageKey, metadata = {}) {
   if (!pathInRepo) return false;
 
   const existing = await getContentsMetadata(config, pathInRepo);
-  if (!existing?.sha) return true;
+  if (!existing) {
+    const target = config.branch ? '/branches/' + encodeURIComponent(config.branch) : '';
+    return canReadGitHubTarget(config, target);
+  }
+  if (!existing.sha) return false;
+  if (metadata.githubSha && metadata.githubSha !== existing.sha) return false;
 
   const payload = {
     message: `k-vault delete: ${pathInRepo}`,
@@ -367,17 +389,17 @@ async function deleteViaContents(config, storageKey, metadata = {}) {
     method: 'DELETE',
     headers: authHeaders(config, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(12_000),
   });
 
-  if (response.ok || response.status === 404) return true;
+  if (response.status === 200 || response.status === 204) return true;
   const detail = await parseErrorBody(response);
   throw new Error(`GitHub contents delete failed (${response.status}): ${detail}`);
 }
 
-async function deleteViaReleases(config, storageKey, metadata = {}) {
-  const asset = await resolveReleaseAsset(config, storageKey, metadata);
-  if (!asset?.id) return true;
-  return deleteReleaseAssetById(config, asset.id);
+async function deleteViaReleases(config, metadata = {}) {
+  if (!metadata.githubAssetId) return false;
+  return deleteReleaseAssetById(config, metadata.githubAssetId);
 }
 
 export function getGitHubConfig(env = {}) {
@@ -404,6 +426,16 @@ export async function uploadToGitHub(arrayBuffer, storageKey, fileName, contentT
   }
 
   if (config.mode === 'contents') {
+    if (!config.branch) {
+      const response = await fetch(repoApi(config, ''), {
+        headers: authHeaders(config), signal: AbortSignal.timeout(12_000),
+      });
+      const repository = await response.json().catch(() => null);
+      if (!response.ok || !repository?.default_branch) {
+        throw new Error('GitHub default branch could not be resolved.');
+      }
+      config.branch = repository.default_branch;
+    }
     return uploadViaContents(config, { arrayBuffer, storageKey, fileName, contentType });
   }
   return uploadViaReleases(config, { arrayBuffer, storageKey, fileName, contentType });
@@ -417,6 +449,7 @@ export async function getGitHubFile(storageKey, metadata = {}, env = {}, options
 
   const mode = String(metadata.githubMode || config.mode || 'releases').toLowerCase();
   if (mode === 'contents') {
+    if (metadata.githubBranch) config.branch = metadata.githubBranch;
     return downloadViaContents(config, storageKey, metadata, options.range || '');
   }
   return downloadViaReleases(config, storageKey, metadata, options.range || '');
@@ -428,11 +461,13 @@ export async function deleteGitHubFile(storageKey, metadata = {}, env = {}) {
     return false;
   }
 
-  const mode = String(metadata.githubMode || config.mode || 'releases').toLowerCase();
+  if (metadata.githubRepo && normalizeRepo(metadata.githubRepo) !== config.repo) return false;
+  const mode = metadata.githubMode;
   if (mode === 'contents') {
+    if (metadata.githubBranch) config.branch = metadata.githubBranch;
     return deleteViaContents(config, storageKey, metadata);
   }
-  return deleteViaReleases(config, storageKey, metadata);
+  return mode === 'releases' && deleteViaReleases(config, metadata);
 }
 
 export async function checkGitHubConnection(env = {}) {

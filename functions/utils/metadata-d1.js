@@ -1,3 +1,4 @@
+import { storageNode } from './storage-location.js';
 import { changedCount } from './d1-result.js';
 import { ensureSchema } from './schema.js';
 import { forgetRecordCache } from './record-cache.js';
@@ -148,8 +149,8 @@ export function metadataToColumns(metadata = {}, kvKey = '') {
   const extra = {};
   for (const k of [
     'discordChannelId', 'discordMessageId', 'discordAttachmentId',
-    'discordUploadMode', 'discordSourceUrl', 'githubMode', 'githubPath', 'githubAssetId', 'githubReleaseId',
-    'githubAssetName', 'webdavEtag', 'contentVersion',
+    'discordUploadMode', 'discordWebhookId', 'discordSourceUrl', 'githubMode', 'githubPath', 'githubAssetId', 'githubReleaseId',
+    'githubAssetName', 'githubRepo', 'githubSha', 'githubBranch', 'webdavEtag', 'contentVersion', 'storageNode', 's3VersionId',
     'telegramFileId', 'telegramMessageId', 'telegramChatId',
     'telegramChunked', 'telegramChunkSize', 'telegramChunks',
   ]) {
@@ -207,13 +208,22 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
   requireAbsent = false, atomic = false, insertOnly = false, initialTrash = null,
 } = {}) {
   const c = metadataToColumns(metadata, kvKey);
+  const node = !insertOnly && storageNode(env, c.storage);
+  const storageExtra = JSON.parse(c.storage_extra || '{}');
+  if (node && !storageExtra.storageNode) {
+    storageExtra.storageNode = node;
+    c.storage_extra = JSON.stringify(storageExtra);
+  }
   const ts = now();
 
   const guards = [];
   const guardBindings = [];
   if (expectedLocation) {
-    guards.push('EXISTS (SELECT 1 FROM files WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL AND folder_path IS ? AND file_name = ? AND storage_key IS ?)');
+    const snapshot = Object.hasOwn(expectedLocation, 'storageExtra');
+    guards.push(`EXISTS (SELECT 1 FROM files WHERE id = ? AND is_folder = 0 AND trashed_at IS NULL
+      AND folder_path IS ? AND file_name = ? AND storage_key IS ?${snapshot ? ' AND storage IS ? AND storage_extra IS ?' : ''})`);
     guardBindings.push(id, expectedLocation.folderPath, expectedLocation.fileName, expectedLocation.storageKey);
+    if (snapshot) guardBindings.push(expectedLocation.storage, expectedLocation.storageExtra);
   }
   if (expectedMount) {
     guards.push('EXISTS (SELECT 1 FROM webdav_mount WHERE id = 1 AND root_path = ? AND invalidated = 0)');
@@ -237,6 +247,12 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
   const guarded = guards.join(' AND ') || '1';
   // Violate the storage NOT NULL constraint so a stale write rolls back the entire D1 batch.
   const storageValue = atomic ? `CASE WHEN ${guarded} THEN ? ELSE NULL END` : '?';
+  const storageExtraAssignment = `storage_extra = CASE
+           WHEN json_type(excluded.storage_extra, '$.storageNode') IS NOT NULL
+             AND files.storage = excluded.storage AND files.storage_key IS excluded.storage_key
+           THEN json_set(COALESCE(excluded.storage_extra, '{}'), '$.storageNode',
+                 json_extract(files.storage_extra, '$.storageNode'))
+           ELSE excluded.storage_extra END`;
   const shareAssignments = preserveShare ? '' : [
     'share_slug', 'share_password_salt', 'share_password_hash', 'share_expires_at',
     'share_max_downloads', 'share_title', 'share_description',
@@ -257,7 +273,7 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
          is_folder = excluded.is_folder,
          storage = excluded.storage,
          storage_key = excluded.storage_key,
-         storage_extra = excluded.storage_extra,
+         ${storageExtraAssignment},
          file_type = excluded.file_type,
          file_name = excluded.file_name,
          file_size = excluded.file_size,
@@ -286,10 +302,10 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
 export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
-  const { expectedLocation, expectedMount } = options;
+  const { expectedLocation, expectedMount, requireAbsent } = options;
   try {
     const result = await prepareFileRecord(env, id, kvKey, metadata, options).run();
-    if ((expectedLocation || expectedMount) && !changedCount(result)) return { ok: false, error: 'file-changed' };
+    if ((expectedLocation || expectedMount || requireAbsent) && !changedCount(result)) return { ok: false, error: 'file-changed' };
 
     // 记录内容刚被整体重写（可能是改名、换存储键、改分享设置）→
     // 记录快路径缓存里的旧副本必须立刻作废，否则读侧会在 TTL 内继续拿到旧值。

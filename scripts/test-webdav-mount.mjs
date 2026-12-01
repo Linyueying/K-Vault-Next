@@ -99,7 +99,8 @@ await expectStatus(call('MOVE', source, { headers: { Destination: '/dav/phone/re
 await expectStatus(call('GET', source), 404);
 assert.equal(await (await expectStatus(call('GET', '/dav/phone/renamed.txt'), 200)).text(), 'backup content');
 await expectStatus(call('DELETE', '/dav/copied.txt'), 204);
-assert.equal(env._db.prepare("SELECT COUNT(*) AS n FROM files WHERE file_name = 'copied.txt'").get().n, 0);
+await expectStatus(call('GET', '/dav/copied.txt'), 404);
+assert.ok(env._db.prepare("SELECT trashed_at FROM files WHERE file_name = 'copied.txt'").get().trashed_at);
 
 const live = '/dav/phone/renamed.txt';
 const passwordHash = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('salt:share-test'))).toString('hex');
@@ -116,13 +117,17 @@ env._db.exec("DROP TRIGGER fail_dav_replace; UPDATE files SET share_download_cou
 await expectStatus(call('PUT', '/dav/move-source.txt', { body: 'replacement' }), 201);
 await expectStatus(call('MOVE', '/dav/move-source.txt', { headers: { Destination: live } }), 204);
 await expectStatus(call('GET', '/dav/move-source.txt'), 404);
-const preserved = env._db.prepare("SELECT * FROM files WHERE file_name = 'renamed.txt'").get();
+const preserved = env._db.prepare("SELECT * FROM files WHERE file_name = 'renamed.txt' AND trashed_at IS NULL").get();
 assert.equal(preserved.share_slug, 'backup-share');
 assert.equal(preserved.share_password_hash, passwordHash);
 assert.equal(preserved.share_max_downloads, 9);
 assert.equal(preserved.share_download_count, 2);
 assert.equal(preserved.share_expires_at, 2000000000000);
 assert.equal(await (await expectStatus(call('GET', live, shareHeaders), 200)).text(), 'replacement');
+const archived = env._db.prepare("SELECT * FROM files WHERE id LIKE 'replaced-%' AND file_name = 'renamed.txt'").get();
+assert.ok(archived.trashed_at);
+assert.notEqual(archived.storage_key, preserved.storage_key);
+assert.equal(archived.share_slug, null);
 
 await mkdir(root + '/telegram');
 env.TG_BOT_TOKEN = 'test-token';
@@ -187,7 +192,7 @@ assert.equal(env._db.prepare("SELECT file_name FROM files WHERE share_slug = 'di
 await expectStatus(call('GET', '/dav/from-folder/common.txt'), 404);
 
 await removeFolder(root, true);
-assert.equal(env._db.prepare("SELECT folder_path FROM files WHERE file_name = 'renamed.txt'").get().folder_path, null);
+assert.equal(env._db.prepare("SELECT folder_path FROM files WHERE file_name = 'renamed.txt' AND trashed_at IS NULL").get().folder_path, null);
 for (const method of ['OPTIONS', 'PROPFIND', 'GET', 'HEAD', 'PUT', 'DELETE', 'MKCOL', 'MOVE', 'COPY']) {
   await expectStatus(call(method, '/dav/ordinary.txt'), 503);
 }

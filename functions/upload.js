@@ -1,3 +1,4 @@
+import { recordStorageNode } from './utils/storage-location.js';
 import { envValue } from './utils/env-config.js';
 import { checkAuthentication, isAuthRequired } from "./utils/auth.js";
 import { checkGuestUpload, incrementGuestCount } from "./utils/guest.js";
@@ -7,7 +8,7 @@ import { uploadToDiscord } from "./utils/discord.js";
 import { hasHuggingFaceConfig, uploadToHuggingFace } from "./utils/huggingface.js";
 import { hasWebDAVConfig, normalizeWebDAVPath, uploadToWebDAV } from "./utils/webdav.js";
 import { hasGitHubConfig, normalizeGitHubStoragePath, uploadToGitHub } from "./utils/github.js";
-import { getRecordWithKey, putRecordIndex, putKvFileMetadata } from "./utils/file-record.js";
+import { canDiscardUncommittedFile, getRecordWithKey, putRecordIndex, putKvFileMetadata } from "./utils/file-record.js";
 import { isD1Required } from "./utils/d1-authority.js";
 import { normalizeFolderPath } from "./utils/file-list.js";
 import {
@@ -467,6 +468,7 @@ function appendCommonMetadata(metadata, folderPath) {
 }
 
 async function persistUploadMetadata(env, key, metadata) {
+  recordStorageNode(env, metadata);
   if (metadata.storageType === "telegram") {
     if (!await isD1Required(env)) await env.img_url.put(key, "", { metadata });
   } else {
@@ -680,7 +682,8 @@ async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeM
     });
   } catch (error) {
     // 元数据写入失败时回滚已写入的 R2 对象，避免孤儿文件占用空间
-    if (objectWritten && objectKey && env.R2_BUCKET && typeof env.R2_BUCKET.delete === "function") {
+    if (objectWritten && objectKey && typeof env.R2_BUCKET?.delete === "function" &&
+        await canDiscardUncommittedFile(env, `r2:${objectKey}`)) {
       await env.R2_BUCKET.delete(objectKey).catch((delErr) => {
         console.warn(`R2 direct upload rollback delete failed (${objectKey}):`, delErr?.message || delErr);
       });
@@ -697,7 +700,7 @@ async function uploadToS3(file, fileName, fileExtension, env, folderPath, writeM
     const objectKey = `${fileId}.${fileExtension}`;
     const arrayBuffer = await file.arrayBuffer();
 
-    await s3.putObject(objectKey, arrayBuffer, {
+    const uploaded = await s3.putObject(objectKey, arrayBuffer, {
       contentType: file.type || "application/octet-stream",
       metadata: {
         "x-amz-meta-filename": fileName,
@@ -717,6 +720,7 @@ async function uploadToS3(file, fileName, fileExtension, env, folderPath, writeM
           fileSize: file.size,
           storageType: "s3",
           s3Key: objectKey,
+          s3VersionId: uploaded.versionId || undefined,
         },
         folderPath
       );
@@ -760,6 +764,7 @@ async function uploadToDiscordStorage(file, fileName, fileExtension, env, folder
           discordMessageId: result.messageId,
           discordAttachmentId: result.attachmentId,
           discordUploadMode: result.mode,
+          discordWebhookId: result.webhookId || undefined,
           discordSourceUrl: result.sourceUrl,
         },
         folderPath

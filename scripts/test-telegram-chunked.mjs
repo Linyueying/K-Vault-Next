@@ -119,7 +119,7 @@ function createMockD1() {
   return {
     sqlite,
     prepare(sql) {
-      const stmt = sqlite.prepare(sql);
+      const prepare = () => sqlite.prepare(sql);
       let bound = [];
       const runner = {
         bind(...args) {
@@ -127,16 +127,16 @@ function createMockD1() {
           return runner;
         },
         async run() {
-          const info = stmt.run(...bound);
+          const info = prepare().run(...bound);
           return { success: true, meta: { changes: info.changes } };
         },
         async first(col) {
-          const row = stmt.get(...bound);
+          const row = prepare().get(...bound);
           if (!row) return null;
           return col ? row[col] : row;
         },
         async all() {
-          const results = stmt.all(...bound);
+          const results = prepare().all(...bound);
           return { success: true, results };
         },
       };
