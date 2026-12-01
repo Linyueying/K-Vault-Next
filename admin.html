@@ -1837,6 +1837,9 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .trash-panel__head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--sp-2); }
 .trash-panel__head h2, .trash-panel p { margin:0; }
 .trash-panel__hint { color:var(--text-sub); font-size:var(--fs-sm); }
+.trash-result { border-block:1px solid var(--glass-border); padding-block:var(--sp-2); overflow-wrap:anywhere; }
+.trash-result ul { padding-inline-start:var(--sp-4); margin:var(--sp-2) 0 0; }
+.trash-result li + li { margin-block-start:var(--sp-2); }
 .trash-list { list-style:none; padding:0; margin:0; }
 .trash-row { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-2); border-top:1px solid var(--glass-border); padding:var(--sp-3) 0; }
 .trash-row__detail { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; }
@@ -2348,7 +2351,20 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
         <button type="button" class="btn btn--sm" @click="goSection('files')">返回文件</button>
       </div>
       <p class="trash-panel__hint">可恢复文件和整个文件夹。目录优先还原到原路径，同名目录会另存。</p>
-      <p v-if="trashBusy" class="trash-panel__hint" role="status">正在处理所选项目…</p>
+      <p v-if="trashBusy" class="trash-panel__hint" role="status">{{ trashBusyMessage }}</p>
+      <section v-if="trashPurgeResult" class="trash-result" aria-label="本次彻底删除结果">
+        <p role="status">
+          <strong>K-Vault 内已删除 {{ trashPurgeResult.deleted }} 项</strong>
+          <span v-if="trashPurgeResult.unconfirmed">，{{ trashPurgeResult.unconfirmed }} 项未确认完成</span>
+        </p>
+        <ul v-if="trashPurgeResult.details.length">
+          <li v-for="detail in trashPurgeResult.details" :key="detail.key">
+            <strong>{{ detail.name }}</strong>
+            <p v-if="detail.error" class="transfer-error">{{ detail.error }}</p>
+            <p v-if="detail.telegram" class="trash-panel__hint">{{ detail.telegram }}</p>
+          </li>
+        </ul>
+      </section>
       <p v-if="trashError" role="alert">{{ trashError }}
         <button type="button" class="btn btn--sm" :disabled="trashLoading" @click="loadTrash()">重试</button>
       </p>
@@ -4869,6 +4885,8 @@ const __kvApp = Vue.createApp({
     trashNext: null,
     trashLoading: false,
     trashError: '',
+    trashPurgeResult: null,
+    trashBusyMessage: '',
     trashBusy: false,
     transferRecords: [],
     transferRecordsError: false,
@@ -7761,6 +7779,10 @@ const __kvApp = Vue.createApp({
       this.trashBusy = true;
       const changed = [];
       const errors = [];
+      const purging = action === 'purge' || (action === 'resume' && items.some(item => item.operation === 'purge'));
+      const purgeDetails = [];
+      this.trashBusyMessage = purging ? '正在彻底删除所选项目…' : '正在处理所选项目…';
+      if (purging) this.trashPurgeResult = null;
       let completed = action;
       const sortedItems = action === 'restore'
         ? items.slice().sort((a, b) => {
@@ -7770,6 +7792,9 @@ const __kvApp = Vue.createApp({
         : items;
       try {
         for (const item of sortedItems) {
+          const telegramCleanup = [];
+          const name = item.name || item.id;
+          const path = item.kind === 'folder' ? item.folderPath : [item.folderPath, name].filter(Boolean).join('/');
           try {
             let data;
             let operation;
@@ -7785,6 +7810,7 @@ const __kvApp = Vue.createApp({
                 data = { success: true, pending: true, retryAfter: 1200 * 2 ** continuationRetries++ };
               }
               if (!data?.success) throw new Error('回收站操作失败。');
+              if (data.telegramCleanup) telegramCleanup.push(data.telegramCleanup);
               if (data.pending && data.entry?.processing) {
                 body = { action: 'resume', kind: 'folder', id: data.entry.id, trashedAt: data.entry.trashedAt };
               }
@@ -7793,8 +7819,16 @@ const __kvApp = Vue.createApp({
               }
             } while (data.pending);
             changed.push({ item, data });
+            if ((purging || data.completedAction === 'purge') && (telegramCleanup.length || ['telegram', 'kv'].includes(item.storage))) {
+              purgeDetails.push({ key: this.trashKey(item), name: path || name, telegram: this.telegramPurgeMessage(telegramCleanup) });
+            }
           } catch (error) {
-            errors.push((item.name || item.id) + ' — ' + (error.message || '回收站操作失败。'));
+            const message = error.message || '未收到删除完成的确认。';
+            errors.push(name + ' — ' + message);
+            if (purging) purgeDetails.push({
+              key: this.trashKey(item), name: path || name, error: message,
+              telegram: telegramCleanup.length ? this.telegramPurgeMessage(telegramCleanup) : '',
+            });
           }
         }
         completed = action === 'resume' ? changed[0]?.data.completedAction : action;
@@ -7833,12 +7867,12 @@ const __kvApp = Vue.createApp({
           }
         }
         if (this.activeSection === 'trash') await this.loadTrash();
-        if (errors.length) {
+        if (purging || completed === 'purge') {
+          this.trashPurgeResult = { deleted: changed.length, unconfirmed: errors.length, details: purgeDetails };
+        } else if (errors.length) {
           if (sortedItems.some(item => item.kind === 'folder')) {
             this.showToast(`${errors[0]}。若任务已启动，可在回收站继续。`, 'error');
           } else this.showToast(`${errors.length} 项操作未完成：${errors[0]}`, 'error');
-        } else if (completed === 'purge') {
-          this.showToast(`已彻底删除 ${changed.length} 项`, 'success');
         }
       } finally {
         this.trashBusy = false;
@@ -7849,15 +7883,47 @@ const __kvApp = Vue.createApp({
       }
     },
 
+    telegramPurgeMessage(results) {
+      if (!results.length) return '这次没有收到 Telegram 清理结果。';
+      const count = field => results.reduce((sum, result) => sum + (Number(result[field]) || 0), 0);
+      const confirmed = count('confirmed');
+      const unconfirmed = count('unconfirmed');
+      const shared = count('shared');
+      const incomplete = count('incomplete');
+      const reasons = new Set(results.flatMap(result => result.reasons || [result.reason]));
+      const details = [];
+      if (confirmed) details.push(`${confirmed} 条已确认删除或已不存在`);
+      if (unconfirmed) details.push(`${unconfirmed} 条未确认删除，可能仍在原频道`);
+      if (shared) details.push(`${shared} 个引用因其他文件仍在使用而跳过`);
+      if (incomplete) details.push(`${incomplete} 个文件缺少完整的消息 ID`);
+      const reasonText = {
+        configuration: '缺少 Bot Token 或频道配置',
+        channel: '当前配置与原频道不匹配',
+        ownership: '无法核对部分消息是否仍被引用',
+        unknown: '部分文件没有可用的清理结果',
+        rejected: 'Telegram 拒绝删除消息',
+        permission: 'Bot 授权或频道删除权限不足',
+        rateLimit: 'Telegram 限流',
+        timeout: 'Telegram 清理超时',
+        attemptLimit: '达到本次尝试上限',
+      };
+      for (const [reason, text] of Object.entries(reasonText)) {
+        if (reasons.has(reason)) details.push(text);
+      }
+      return `本次 Telegram 清理结果为 ${details.join('，')}。` +
+        (unconfirmed || incomplete ? '如需确认剩余消息，请查看原 Telegram 频道。' : '');
+    },
+
     async confirmPurge(...items) {
       if (!items.length || this.trashBusy) return;
-      const description = items.length > 1
-        ? `彻底删除选中的 ${items.length} 项及其包含的全部内容？`
-        : (items[0].kind === 'folder' ? '彻底删除这个文件夹及其全部内容？' : '彻底删除这个文件？');
-      const telegramNotice = items.some(item => item.kind === 'folder' || ['telegram', 'kv'].includes(item.storage))
-        ? 'Telegram 频道中的原消息会保留。' : '';
+      const target = items.length > 1 ? `选中的 ${items.length} 项` : `「${this.escapeHtml(items[0].name || items[0].id)}」`;
+      const description = `彻底删除${target}？删除后无法从回收站恢复。`;
+      const hasFolder = items.some(item => item.kind === 'folder');
+      const telegramNotice = hasFolder || items.some(item => ['telegram', 'kv'].includes(item.storage))
+        ? 'Telegram 文件会先尝试删除频道消息。即使消息未能删除，K-Vault 中的记录仍会移除，原消息可能留在频道。' : '';
       const ok = await this.askConfirm(
-        description + '此操作无法撤销。' + telegramNotice,
+        description + (hasFolder ? '所选文件夹及其内容也会一并处理。' : '') +
+          (telegramNotice ? '<br><br>' + telegramNotice : ''),
         '彻底删除', true
       );
       if (ok) await this.applyTrash('purge', items);

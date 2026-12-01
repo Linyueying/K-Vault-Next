@@ -52,5 +52,6 @@ export async function onRequestPost({ request, env }) {
     pending: result.pending,
     retryAfter: result.retryAfter,
     completedAction: result.completedAction,
+    telegramCleanup: result.telegramCleanup,
   });
 }

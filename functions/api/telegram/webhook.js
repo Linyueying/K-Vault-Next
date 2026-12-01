@@ -154,6 +154,7 @@ export async function onRequestPost(context) {
       storageType: 'telegram',
       telegramFileId: media.fileId,
       telegramMessageId: media.messageId || undefined,
+      telegramChatId: message?.chat?.id,
       fromWebhook: true,
       signedLink: useSigned,
     };

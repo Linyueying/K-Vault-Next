@@ -527,6 +527,7 @@ async function uploadToTelegramStorage(
         storageType: "telegram",
         telegramFileId: fileId,
         telegramMessageId: messageId || undefined,
+        telegramChatId: envValue(env, 'TG_CHAT_ID'),
         signedLink: shouldUseSignedTelegramLinks(env),
       },
       folderPath

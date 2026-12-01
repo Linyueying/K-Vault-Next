@@ -264,6 +264,7 @@ async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, 
       storageType: 'telegram',
       telegramFileId,
       telegramMessageId: messageId || undefined,
+      telegramChatId: envValue(env, 'TG_CHAT_ID'),
       signedLink: shouldUseSignedTelegramLinks(env),
     }, folderPath);
     await putKvFileMetadata(env, `${telegramFileId}.${extension}`, recordMetadata);

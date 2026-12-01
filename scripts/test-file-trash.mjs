@@ -146,7 +146,7 @@ test('KV-only trash can be restored using the bare ID while preserving the raw p
   assert.equal((await listFilesPage(env)).keys[0].name, id);
 });
 
-test('D1 purge finishes a stalled Telegram deletion and revokes the signed link without calling Telegram', async t => {
+test('D1 purge revokes the signed link even when Telegram rejects deletion', async t => {
   const { DB, _db } = makeMigratedEnv();
   t.after(() => _db.close());
   const kv = fakeKv();
@@ -157,7 +157,7 @@ test('D1 purge finishes a stalled Telegram deletion and revokes the signed link 
   const requests = [];
   t.mock.method(globalThis, 'fetch', async input => {
     requests.push(String(input));
-    throw new Error('Unexpected external request');
+    return Response.json({ ok: false, description: "Bad Request: message can't be deleted" }, { status: 400 });
   });
   const id = 'telegram-stalled.zip';
   const metadata = {
@@ -174,8 +174,11 @@ test('D1 purge finishes a stalled Telegram deletion and revokes the signed link 
   _db.prepare(`UPDATE files SET purge_started = 1,
     storage_extra = json_set(storage_extra, '$.trashPendingTelegram', json('[590]')) WHERE id = ?`).run(id);
   const purge = { id, action: 'purge', trashedAt: entry.trashedAt };
-  assert.equal((await manage(env, purge)).status, 200);
-  assert.equal((await manage(env, purge)).status, 200);
+  const response = await manage(env, purge);
+  assert.equal(response.status, 200);
+  const { telegramCleanup } = await response.json();
+  assert.deepEqual(telegramCleanup, { confirmed: 0, unconfirmed: 1, shared: 0, incomplete: false, reasons: ['rejected'] });
+  assert.deepEqual((await (await manage(env, purge)).json()).telegramCleanup, telegramCleanup);
   assert.equal(kv.records.has(id), false);
   assert.equal(kv.records.has('share_slug:telegram-archive'), false);
   assert.equal(kv.records.has('thumb:' + id), false);
@@ -184,21 +187,21 @@ test('D1 purge finishes a stalled Telegram deletion and revokes the signed link 
   assert.deepEqual((await listFilesPage(env)).keys, []);
   const tombstone = _db.prepare('SELECT purge_started, storage_extra, file_name FROM files WHERE id = ?').get(id);
   assert.equal(tombstone.purge_started, 2);
-  assert.equal(tombstone.storage_extra, null);
+  assert.deepEqual(JSON.parse(tombstone.storage_extra), { trashTelegramCleanup: telegramCleanup });
   assert.equal(tombstone.file_name, '');
   assert.equal((await fileRequest(download, env, id)).status, 404);
   assert.equal((await fileRequest(download, env, signedId)).status, 404);
   assert.equal(kv.records.has(id), false);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(requests, ['https://api.telegram.org/botfixture-token/deleteMessage']);
 });
 
-test('KV folder purge keeps Telegram messages and still removes R2 objects', async t => {
+test('KV folder purge reports successful Telegram cleanup and still removes R2 objects', async t => {
   const kv = fakeKv();
   const blobDeletes = [];
   const requests = [];
   t.mock.method(globalThis, 'fetch', async input => {
     requests.push(String(input));
-    throw new Error('Unexpected external request');
+    return Response.json({ ok: true, result: true });
   });
   const start = Date.now();
   let now = start;
@@ -225,12 +228,14 @@ test('KV folder purge keeps Telegram messages and still removes R2 objects', asy
   await kv.put('r2:folder-object', '', { metadata: {
     storageType: 'r2', r2Key: 'folder-object', fileName: 'r2.txt', fileSize: 2, folderPath: 'mixed', TimeStamp: start,
   } });
+  const cleanupResults = [];
   async function finish(body) {
     for (let step = 0; step < 40; step += 1) {
       now += 2000;
       const response = await manage(env, body);
       const result = await response.json();
       assert.equal(response.status, 200, JSON.stringify(result));
+      if (result.telegramCleanup) cleanupResults.push(result.telegramCleanup);
       if (!result.pending) return result;
       body = { kind: 'folder', id: operation, action: 'resume', trashedAt: result.entry.trashedAt };
     }
@@ -243,5 +248,6 @@ test('KV folder purge keeps Telegram messages and still removes R2 objects', asy
   assert.equal(writes.at(-1).expirationTtl, undefined);
   assert.equal(kv.records.get(id).value, '');
   assert.equal((await fileRequest(download, env, signedId)).status, 404);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(cleanupResults, [{ confirmed: 2, unconfirmed: 0, shared: 0, incomplete: false }]);
+  assert.deepEqual(requests, ['https://api.telegram.org/botfixture-token/deleteMessages']);
 });

@@ -484,7 +484,7 @@ async function putToTelegram(buffer, fileName, mime, env) {
     // 仅表示「存进 Telegram 后的对象名」；对外标识一律用 DAV 路径，
     // 见 davPutFile 里 kvKey = dav 路径 的说明。
     storageKey: `${fileId}.${ext}`,
-    extra: { telegramFileId: fileId, telegramMessageId: messageId || undefined },
+    extra: { telegramFileId: fileId, telegramMessageId: messageId || undefined, telegramChatId: chatId },
   };
 }
 
@@ -1021,6 +1021,7 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
     stored = { backend: 'telegram', extra: {
       telegramChunked: true, telegramChunks, telegramChunkSize: sourceMetadata.telegramChunkSize,
       telegramFileId: telegramChunks[0].fileId, telegramMessageId: telegramChunks[0].msgId,
+      telegramChatId: envValue(env, 'TG_CHAT_ID'),
     } };
   } else {
     const buffer = await readBackendBytes(env, srcStat);

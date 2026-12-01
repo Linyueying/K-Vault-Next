@@ -1494,6 +1494,7 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
         storageType: "telegram",
         telegramFileId: fileId,
         telegramMessageId: messageId || undefined,
+        telegramChatId: chatId,
         signedLink: shouldUseSignedTelegramLinks(env),
       },
       folderPath
@@ -1695,6 +1696,7 @@ async function uploadToTelegramChunked(
         telegramChunks,
         telegramFileId: firstChunk.fileId,
         telegramMessageId: firstChunk.msgId || undefined,
+        telegramChatId: chatId,
         signedLink: false,
       },
       folderPath

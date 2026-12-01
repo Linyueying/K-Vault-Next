@@ -996,6 +996,8 @@ export async function onRequestPost(context) {
             : undefined,
         telegramMessageId:
           storageType === 'telegram' ? taskData.telegramMessageId : undefined,
+        telegramChatId:
+          storageType === 'telegram' ? taskData.telegramChatId || envValue(env, 'TG_CHAT_ID') : undefined,
         ...extraMetadata,
       };
 

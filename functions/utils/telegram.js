@@ -532,14 +532,16 @@ export function getTelegramFileFromMessage(message) {
 
 const TG_DELETE_BATCH_MAX = 100;
 
-async function postTelegramDelete(url, payload) {
+async function postTelegramDelete(url, payload, signal) {
   const body = JSON.stringify(payload);
   for (let attempt = 1; attempt <= 2; attempt += 1) {
+    if (signal?.aborted) return { ok: false, status: 0 };
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
+        ...(signal ? { signal } : {}),
       });
       const data = await response.json().catch(() => ({ ok: false }));
       if (response.ok && data?.ok) {
@@ -555,7 +557,7 @@ async function postTelegramDelete(url, payload) {
       }
       return { ok: false, status: response.status, data };
     } catch (error) {
-      if (attempt < 2) {
+      if (attempt < 2 && !signal?.aborted) {
         await new Promise((r) => setTimeout(r, 250));
         continue;
       }
@@ -605,8 +607,9 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(singleUrl, {
       chat_id: chatId,
       message_id: ids[0],
-    });
+    }, options.signal);
     if (deletedOrMissing(res)) pending.delete(ids[0]);
+    else options.onSingleFailure?.(res.status, res.data?.description);
     return { deleted: 1 - pending.size, total: 1, method: "single", truncated: false, ...pendingResult() };
   }
 
@@ -618,6 +621,7 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
   let batchSupported = true;
 
   for (let i = 0; i < ids.length; i += TG_DELETE_BATCH_MAX) {
+    if (options.signal?.aborted) break;
     const chunk = ids.slice(i, i + TG_DELETE_BATCH_MAX);
     if (!batchSupported) {
       fallbackIds.push(...chunk);
@@ -626,7 +630,7 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(batchUrl, {
       chat_id: chatId,
       message_ids: chunk,
-    });
+    }, options.signal);
     if (res.ok) {
       usedBatch = true;
       deleted += chunk.length;
@@ -653,19 +657,22 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     }
     const CONCURRENCY = 4;
     for (let i = 0; i < fallbackIds.length; i += CONCURRENCY) {
+      if (options.signal?.aborted) break;
       const group = fallbackIds.slice(i, i + CONCURRENCY);
       const results = await Promise.allSettled(
         group.map((msgId) =>
           postTelegramDelete(singleUrl, {
             chat_id: chatId,
             message_id: msgId,
-          })
+          }, options.signal)
         )
       );
       for (const [index, result] of results.entries()) {
         if (result.status === "fulfilled" && deletedOrMissing(result.value)) {
           pending.delete(group[index]);
           deleted += 1;
+        } else if (result.status === "fulfilled") {
+          options.onSingleFailure?.(result.value.status, result.value.data?.description);
         }
       }
     }

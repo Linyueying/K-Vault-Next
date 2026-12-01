@@ -7,7 +7,7 @@ import { ensureSchema } from './schema.js';
 import { purgeByteCache } from './byte-cache.js';
 import { cleanupShareSlugMapping } from './share-options.js';
 import { deleteThumb } from './thumb-store.js';
-import { purgeTrashFile } from './purge-trash-file.js';
+import { isTelegramStorage, purgeTrashFile, telegramMessageIds } from './purge-trash-file.js';
 import { isTreeJobId, listedTreeJobs, resumeTreeJob } from './kv-folder-trash.js';
 
 const PAGE_SIZE = 50;
@@ -376,11 +376,39 @@ async function purgeIndexedFile(env, db, row, origin) {
       .bind(row.id, lease).first();
     if (!state) return { status: 409 };
     const { metadata } = rowToRecord({ ...row, storage_extra: state.storage_extra });
+    const telegram = isTelegramStorage(row.storage);
+    let telegramCleanup = telegram ? metadata.trashTelegramCleanup || { reason: 'unknown' } : undefined;
     if (!state.purge_payload_done) {
-      const shared = row.storage_key && await db.prepare(
+      if (telegram) {
+        const ids = telegramMessageIds(metadata);
+        try {
+          const protectedObjects = new Set();
+          const shared = ids.length && row.storage_key && await db.prepare(
+            `SELECT 1 FROM files WHERE storage IN ('telegram', 'kv') AND storage_key = ?
+              AND id <> ? AND is_folder = 0 AND purge_started < 2 LIMIT 1`
+          ).bind(row.storage_key, row.id).first();
+          if (shared) {
+            for (const id of ids) protectedObjects.add('telegram:' + id);
+          } else if (ids.length) {
+            // 同一 Telegram 消息可能被不同索引键的单文件或分片清单引用。
+            const matches = await db.prepare(
+              `SELECT DISTINCT CAST(ref.atom AS INTEGER) AS id
+                 FROM files AS other,
+                      json_tree(CASE WHEN json_valid(other.storage_extra) THEN other.storage_extra ELSE '{}' END) AS ref
+                WHERE other.id <> ? AND other.is_folder = 0 AND other.purge_started < 2
+                  AND other.storage IN ('telegram', 'kv')
+                  AND ref.key IN ('telegramMessageId', 'msgId', 'messageId')
+                  AND CAST(ref.atom AS INTEGER) IN (SELECT value FROM json_each(?))`
+            ).bind(row.id, JSON.stringify(ids)).all();
+            for (const match of matches.results || []) protectedObjects.add('telegram:' + match.id);
+          }
+          telegramCleanup = await purgeTrashFile(env, row.storage, metadata, { protectedObjects });
+        } catch {
+          telegramCleanup = { unconfirmed: ids.length, reason: 'ownership' };
+        }
+      } else if (!row.storage_key || !await db.prepare(
         'SELECT 1 FROM files WHERE storage = ? AND storage_key = ? AND id <> ? AND is_folder = 0 LIMIT 1'
-      ).bind(row.storage, row.storage_key, row.id).first();
-      if (!shared) {
+      ).bind(row.storage, row.storage_key, row.id).first()) {
         try {
           if (row.storage === 'github' && !metadata.githubMode) {
             const raw = await env.img_url?.getWithMetadata?.(key);
@@ -398,8 +426,13 @@ async function purgeIndexedFile(env, db, row, origin) {
           return { status: 502, error: '存储节点未确认清理。项目仍留在回收站，可继续彻底删除。' };
         }
       }
-      const confirmed = await db.prepare('UPDATE files SET purge_payload_done = 1 WHERE id = ? AND purge_lease_until = ?')
-        .bind(row.id, lease).run();
+      const confirmed = await db.prepare(
+        `UPDATE files SET purge_payload_done = 1,
+            storage_extra = CASE WHEN ? IS NULL THEN storage_extra ELSE
+              json_set(CASE WHEN json_valid(storage_extra) THEN storage_extra ELSE '{}' END,
+                       '$.trashTelegramCleanup', json(?)) END
+          WHERE id = ? AND purge_lease_until = ?`
+      ).bind(telegramCleanup ? 1 : null, telegramCleanup ? JSON.stringify(telegramCleanup) : null, row.id, lease).run();
       if (!changedCount(confirmed)) return { status: 409 };
     }
     await cleanupShareSlugMapping(env, metadata, key);
@@ -411,18 +444,18 @@ async function purgeIndexedFile(env, db, row, origin) {
     const [removed] = await db.batch([
       db.prepare(
         `UPDATE files SET purge_started = 2, purge_lease_until = 0, updated_at = ?,
-           storage_key = NULL, storage_extra = NULL, file_name = '', file_size = 0, mime = NULL,
+           storage_key = NULL, storage_extra = ?, file_name = '', file_size = 0, mime = NULL,
            folder_path = NULL, trash_group = NULL, content_sha = NULL, share_slug = NULL,
            share_password_salt = NULL, share_password_hash = NULL, share_title = NULL, share_description = NULL
          WHERE id = ? AND purge_lease_until = ?`
-      ).bind(Date.now(), row.id, lease),
+      ).bind(Date.now(), telegramCleanup ? JSON.stringify({ trashTelegramCleanup: telegramCleanup }) : null, row.id, lease),
       db.prepare(
         `DELETE FROM file_trash_mirror WHERE file_id = ?
           AND EXISTS (SELECT 1 FROM files WHERE id = ? AND purge_started = 2)`
       ).bind(row.id, row.id),
     ]);
     invalidateFileList();
-    return { status: changedCount(removed) ? 200 : 409 };
+    return { status: changedCount(removed) ? 200 : 409, telegramCleanup };
   } finally {
     await db.prepare('UPDATE files SET purge_lease_until = 0 WHERE id = ? AND purge_lease_until = ?')
       .bind(row.id, lease).run();
@@ -439,7 +472,10 @@ export async function purgeFile(env, { id, expected, origin }) {
   if (!row || (id !== row.kv_key && id !== row.id)) {
     return { status: 409, error: '该文件未入 D1 回收索引，或状态已变化。' };
   }
-  if (row.purge_started === 2) return { status: 200 };
+  if (row.purge_started === 2) {
+    const { metadata } = rowToRecord(row);
+    return { status: 200, telegramCleanup: metadata.trashTelegramCleanup };
+  }
   return purgeIndexedFile(env, db, row, origin);
 }
 
@@ -464,7 +500,7 @@ export async function changeFolderTrash(env, { id, action, expected, origin }) {
   ).bind(id).first();
   if (next) {
     const result = await purgeIndexedFile(env, db, next, origin);
-    return result.status === 200 ? { status: 200, pending: true } : result;
+    return result.status === 200 ? { ...result, pending: true } : result;
   }
   await db.batch([
     db.prepare('DELETE FROM files WHERE trash_group = ? AND is_folder = 1').bind(id),
