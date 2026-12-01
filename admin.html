@@ -7854,8 +7854,10 @@ const __kvApp = Vue.createApp({
       const description = items.length > 1
         ? `彻底删除选中的 ${items.length} 项及其包含的全部内容？`
         : (items[0].kind === 'folder' ? '彻底删除这个文件夹及其全部内容？' : '彻底删除这个文件？');
+      const telegramNotice = items.some(item => item.kind === 'folder' || ['telegram', 'kv'].includes(item.storage))
+        ? 'Telegram 频道中的原消息会保留。' : '';
       const ok = await this.askConfirm(
-        description + '此操作无法撤销。',
+        description + '此操作无法撤销。' + telegramNotice,
         '彻底删除', true
       );
       if (ok) await this.applyTrash('purge', items);

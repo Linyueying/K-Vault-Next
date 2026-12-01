@@ -8,6 +8,7 @@ import { onRequest as downloadThumb } from '../functions/thumb/[[path]].js';
 import { onRequest as hardDelete } from '../functions/api/manage/delete/[id].js';
 import { listFilesPage } from '../functions/utils/file-list.js';
 import { listRecordsInFolder, registerFileRecord } from '../functions/utils/file-record.js';
+import { createSignedTelegramFileId } from '../functions/utils/telegram.js';
 import { showFiles } from '../functions/utils/show.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
@@ -18,7 +19,10 @@ function fakeKv() {
   return {
     records,
     getWithMetadata: async key => records.get(key) || { metadata: null, value: null },
-    get: async key => records.get(key)?.value ?? null,
+    get: async (key, type) => {
+      const value = records.get(key)?.value ?? null;
+      return type === 'json' && value != null ? JSON.parse(value) : value;
+    },
     put: async (key, value, { metadata } = {}) => records.set(key, { metadata, value }),
     delete: async key => records.delete(key),
     list: async ({ prefix = '' } = {}) => ({
@@ -92,7 +96,7 @@ test('D1 trash preserves the original row and prevents cached downloads until re
   const { trashedAt } = moved.entry;
   assert.equal(moved.entry.folderPath, metadata.folderPath);
   assert.equal((await (await manage(env, { id, action: 'trash' })).json()).entry.trashedAt, trashedAt);
-  assert.deepEqual((await (await manage(env)).json()).entries, [moved.entry]);
+  assert.deepEqual((await (await manage(env)).json()).entries, [{ ...moved.entry, purging: false }]);
   assert.deepEqual((await listFilesPage(env)).keys, []);
   assert.deepEqual((await listRecordsInFolder(env, metadata.folderPath)).files, []);
   assert.equal((await showFiles(env, [id])).get(id), null);
@@ -140,4 +144,104 @@ test('KV-only trash can be restored using the bare ID while preserving the raw p
   assert.deepEqual(kv.records.get(id), { value, metadata });
   assert.deepEqual((await (await manage(env)).json()).entries, []);
   assert.equal((await listFilesPage(env)).keys[0].name, id);
+});
+
+test('D1 purge finishes a stalled Telegram deletion and revokes the signed link without calling Telegram', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const kv = fakeKv();
+  const env = {
+    DB, img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'password', DISABLE_RATE_LIMIT: 'true',
+    TG_BOT_TOKEN: 'fixture-token', TG_CHAT_ID: '-10012345',
+  };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    requests.push(String(input));
+    throw new Error('Unexpected external request');
+  });
+  const id = 'telegram-stalled.zip';
+  const metadata = {
+    storageType: 'telegram', fileName: 'archive.zip', fileSize: 5, TimeStamp: 12345,
+    telegramFileId: 'telegram-stalled', telegramMessageId: 590, shareSlug: 'telegram-archive',
+  };
+  const signedId = await createSignedTelegramFileId({ fileId: 'telegram-stalled', fileExtension: 'zip' }, env);
+  assert.ok(signedId);
+  assert.equal((await registerFileRecord(env, id, metadata)).ok, true);
+  await kv.put(id, '', { metadata });
+  await kv.put('share_slug:telegram-archive', id);
+  await kv.put('thumb:' + id, 'thumbnail');
+  const { entry } = await (await manage(env, { id, action: 'trash' })).json();
+  _db.prepare(`UPDATE files SET purge_started = 1,
+    storage_extra = json_set(storage_extra, '$.trashPendingTelegram', json('[590]')) WHERE id = ?`).run(id);
+  const purge = { id, action: 'purge', trashedAt: entry.trashedAt };
+  assert.equal((await manage(env, purge)).status, 200);
+  assert.equal((await manage(env, purge)).status, 200);
+  assert.equal(kv.records.has(id), false);
+  assert.equal(kv.records.has('share_slug:telegram-archive'), false);
+  assert.equal(kv.records.has('thumb:' + id), false);
+  _db.prepare('UPDATE files SET updated_at = 1 WHERE id = ?').run(id);
+  assert.deepEqual((await (await manage(env)).json()).entries, []);
+  assert.deepEqual((await listFilesPage(env)).keys, []);
+  const tombstone = _db.prepare('SELECT purge_started, storage_extra, file_name FROM files WHERE id = ?').get(id);
+  assert.equal(tombstone.purge_started, 2);
+  assert.equal(tombstone.storage_extra, null);
+  assert.equal(tombstone.file_name, '');
+  assert.equal((await fileRequest(download, env, id)).status, 404);
+  assert.equal((await fileRequest(download, env, signedId)).status, 404);
+  assert.equal(kv.records.has(id), false);
+  assert.deepEqual(requests, []);
+});
+
+test('KV folder purge keeps Telegram messages and still removes R2 objects', async t => {
+  const kv = fakeKv();
+  const blobDeletes = [];
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    requests.push(String(input));
+    throw new Error('Unexpected external request');
+  });
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const env = {
+    img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'password', DISABLE_RATE_LIMIT: 'true',
+    TG_BOT_TOKEN: 'fixture-token', TG_CHAT_ID: '-10012345',
+    R2_BUCKET: { async delete(key) { blobDeletes.push(key); } },
+  };
+  const operation = 'tree:00000000-0000-4000-8000-000000000001';
+  const id = 'telegram-folder.zip';
+  const signedId = await createSignedTelegramFileId({ fileId: 'telegram-folder', fileExtension: 'zip' }, env);
+  assert.ok(signedId);
+  const writes = [];
+  const put = kv.put;
+  kv.put = async (key, value, options) => {
+    if (key === id) writes.push(options);
+    return put(key, value, options);
+  };
+  await kv.put(id, 'manifest', { metadata: {
+    storageType: 'telegram', fileName: 'archive.zip', fileSize: 10, folderPath: 'mixed',
+    telegramChunked: true, telegramChunks: [{ msgId: 589 }, { msgId: 590 }], TimeStamp: start,
+  } });
+  await kv.put('r2:folder-object', '', { metadata: {
+    storageType: 'r2', r2Key: 'folder-object', fileName: 'r2.txt', fileSize: 2, folderPath: 'mixed', TimeStamp: start,
+  } });
+  async function finish(body) {
+    for (let step = 0; step < 40; step += 1) {
+      now += 2000;
+      const response = await manage(env, body);
+      const result = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(result));
+      if (!result.pending) return result;
+      body = { kind: 'folder', id: operation, action: 'resume', trashedAt: result.entry.trashedAt };
+    }
+    assert.fail('Folder operation did not complete');
+  }
+  const { entry } = await finish({ kind: 'folder', id: 'mixed', action: 'trash', operation });
+  assert.equal((await finish({ kind: 'folder', id: operation, action: 'purge', trashedAt: entry.trashedAt })).completedAction, 'purge');
+  assert.deepEqual(blobDeletes, ['folder-object']);
+  assert.deepEqual((await (await manage(env)).json()).entries, []);
+  assert.equal(writes.at(-1).expirationTtl, undefined);
+  assert.equal(kv.records.get(id).value, '');
+  assert.equal((await fileRequest(download, env, signedId)).status, 404);
+  assert.deepEqual(requests, []);
 });

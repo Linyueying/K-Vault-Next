@@ -4,7 +4,7 @@ import { prepareFileRecord } from './metadata-d1.js';
 import { purgeByteCache } from './byte-cache.js';
 import { cleanupShareSlugMapping } from './share-options.js';
 import { deleteThumb } from './thumb-store.js';
-import { purgeTrashFile, storageReferences } from './purge-trash-file.js';
+import { isTelegramStorage, purgeTrashFile, storageReferences } from './purge-trash-file.js';
 
 const JOB_PREFIX = 'trash-tree:';
 const PAGE_PREFIX = 'trash-tree-page:';
@@ -170,13 +170,7 @@ export async function resumeTreeJob(env, { id, action, expected, origin, path },
     else if (job.phase === 'check-purge') await findSharedObjects(env, job);
     else if (job.phase === 'reconcile-markers') await reconcileIndexedMarkers(env, job, index.db);
     else if (job.phase === 'cleanup') await removeManifestPage(kv, job);
-    else if (['archive', 'index', 'restore', 'purge'].includes(job.phase)) {
-      const blocked = await applyPage(env, job, origin, index);
-      if (blocked) {
-        await checkpoint(kv, job);
-        return blocked;
-      }
-    }
+    else if (['archive', 'index', 'restore', 'purge'].includes(job.phase)) await applyPage(env, job, origin, index);
     return await saveProgress(env, job, index);
   } catch (error) {
     if (error instanceof TreeJobError) return { status: 409, error: error.message };
@@ -353,11 +347,7 @@ async function applyPage(env, job, origin, index) {
     for (const [offset, item] of batch.entries()) {
       if (!owned.has(job.offset + offset)) continue;
       if (job.phase === 'restore') await restoreMember(env, job, item);
-      else {
-        const progress = await purgeMember(env, job, item, origin);
-        if (progress?.error) return { status: progress.status, error: progress.error };
-        if (progress?.telegramPending) return;
-      }
+      else await purgeMember(env, job, item, origin);
     }
   }
   job.offset += batch.length;
@@ -588,8 +578,8 @@ async function findSharedObjects(env, job) {
 async function purgeMember(env, job, item, origin) {
   const kv = env.img_url;
   const raw = await kv.getWithMetadata(item.key);
+  delete job.telegramPending;
   if (raw?.value === null || (raw.metadata?.trashTree === job.id && raw.metadata?.trashPurged)) {
-    delete job.telegramPending;
     return;
   }
   if (raw?.metadata?.trashTree !== job.id || raw.metadata.trashedAt !== job.at) {
@@ -598,22 +588,21 @@ async function purgeMember(env, job, item, origin) {
   }
   if (!item.marker) {
     const { metadata } = hydrateKvRecord(raw);
-    const progress = await purgeTrashFile(env, inferStorageType(item.key, metadata), metadata, {
-      key: item.key, protectedObjects: new Set(job.protectedObjects || []), telegramPending: job.telegramPending,
+    const storage = inferStorageType(item.key, metadata);
+    await purgeTrashFile(env, storage, metadata, {
+      key: item.key, protectedObjects: new Set(job.protectedObjects || []),
     });
-    if (progress?.telegramPending) job.telegramPending = progress.telegramPending;
-    if (progress) return progress;
-    delete job.telegramPending;
     await cleanupShareSlugMapping(env, metadata, item.key);
     await deleteThumb(env, item.key);
     await Promise.all([deleteRecordIndex(env, item.key), kv.delete(DOWNLOAD_COUNT_PREFIX + item.key)]);
     await invalidateMember(env, origin, item.key);
+    await kv.put(item.key, '', {
+      ...(isTelegramStorage(storage) ? {} : { expirationTtl: COMPLETED_TTL }),
+      metadata: { trashedAt: job.at, trashTree: job.id, trashPurged: true },
+    });
+  } else {
+    await kv.delete(item.key);
   }
-  if (item.marker) await kv.delete(item.key);
-  else await kv.put(item.key, '', {
-    expirationTtl: COMPLETED_TTL,
-    metadata: { trashedAt: job.at, trashTree: job.id, trashPurged: true },
-  });
 }
 
 async function reconcileIndexedMarkers(env, job, db) {

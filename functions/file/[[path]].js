@@ -839,7 +839,7 @@ if (!fileId) {
       const signedRecord = await getRecordWithKey(
         env,
         `${signedTelegramMeta.fileId}.${signedTelegramMeta.fileExtension || 'bin'}`,
-        { background }
+        { fresh: true, strictIndex: true }
       );
       // getRecordWithKey 返回 { record, kvKey }，其中 record 才是
       // getWithMetadata 的 { value, metadata }。少一层 .record 会让
@@ -2026,8 +2026,8 @@ async function backfillSignedTelegramMetadata(env, signedMeta) {
     // 先查索引：命中说明该记录已登记，无需再读记录本体即可判定"已存在"。
     // 索引未命中（老数据）才回落到 getWithMetadata 做精确判断，
     // "已存在则不覆盖"的语义完全保留。
-    const existing = await getRecordWithKey(env, kvKey);
-    if (existing?.record?.metadata) return;
+    const existing = await getRecordWithKey(env, kvKey, { fresh: true, strictIndex: true });
+    if (existing?.trashedAt || existing?.record?.metadata) return;
 
     // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
     const recordMetadata = {
