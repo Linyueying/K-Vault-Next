@@ -386,10 +386,13 @@
       #app {
         position: relative;
         z-index: 2;
+      }
+      .upload-content {
         max-width: 920px;
         margin: 0 auto;
-        padding: var(--sp-4) var(--sp-5) 30px;
+        padding: 0 var(--sp-5) 30px;
       }
+      .upload-content:first-child { padding-top: var(--sp-4); }
 
       /* 顶栏 */
       .topbar {
@@ -2052,7 +2055,8 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
          Responsive
          ========================================================= */
       @media (max-width: 680px) {
-        #app { padding: var(--sp-3) var(--sp-3) 100px; }
+        .upload-content { padding: 0 var(--sp-3) 100px; }
+        .upload-content:first-child { padding-top: var(--sp-3); }
         .upload-zone { padding: var(--sp-6) var(--sp-4); }
         .quick-actions { grid-template-columns: repeat(2, 1fr); gap: var(--sp-2); }
         .row { padding: var(--sp-3) var(--sp-3); --row-gap: var(--sp-2); }

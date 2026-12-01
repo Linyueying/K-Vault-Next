@@ -36,7 +36,7 @@
 
     <div id="app" v-cloak>
       <!-- 顶栏 -->
-      <div class="kv-header-wrap kv-header-wrap--flush kv-header-wrap--static" v-if="!transferRetryId">
+      <div class="kv-header-wrap kv-header-wrap--static" v-if="!transferRetryId">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
             <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
@@ -73,6 +73,7 @@
         </header>
       </div>
 
+      <div class="upload-content">
       <transition name="drop">
         <div class="guest-banner" v-if="!transferRetryId && !authChecking && guestUploadConfig && !guestBlocked">
           <span><i class="fas fa-circle-info" aria-hidden="true"></i>
@@ -1270,15 +1271,6 @@
           </div>
         </div>
       </transition>
-
-      <!-- Toast：统一结构 —— .toast-stack 容器 + .toast 单条（样式来自 design-system.css） -->
-      <div class="toast-stack">
-        <transition name="toast" mode="out-in">
-          <div class="toast" :class="toasts[toasts.length - 1].type" v-if="toasts.length > 0" :key="toastKey">
-            <i :class="toasts[toasts.length - 1].type === 'error' ? 'fas fa-triangle-exclamation' : 'fas fa-circle-check'"></i>
-            <span>{{ toasts[toasts.length - 1].message }}</span>
-          </div>
-        </transition>
       </div>
     </div>
 

@@ -654,8 +654,6 @@
         dlgQueue: [],
         dlgBusy: false,
 
-        toasts: [],
-        toastKey: 0,
 
         /* 同步状态点（黄=同步中 / 绿=已同步 / 红=失败）
            状态机与重试逻辑在共享层 KVault.createSyncTracker()，本页只做绑定。
@@ -1337,10 +1335,7 @@
         return false;
       },
       showToast(message, type = "info") {
-        this.toasts.push({ message, type });
-        this.toastKey++;
-        /* 时长改由共享层统一计算（长的消息停久一点），与其它页面一致 */
-        setTimeout(() => { this.toasts.shift(); }, KVault.toastDelay(message));
+        KVault.showToast(message, type);
       },
 
       /* ===== 同步状态点 ===== */

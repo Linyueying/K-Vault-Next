@@ -1103,9 +1103,6 @@
 
     </transition>
 
-    <div class="toast-stack">
-      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type" v-text="t.text"></div>
-    </div>
   </main>
   <footer class="kv-footer">
         <div class="kv-footer__meta">
@@ -1263,8 +1260,6 @@ setTimeout(function () {
         qrVisible: false,
 
         theme: 'light',
-        toasts: [],
-        toastSeed: 0,
         // 有效期倒计时的触发源
         now: Date.now(),
         tickTimer: null,
@@ -2098,12 +2093,7 @@ setTimeout(function () {
       },
 
       toast: function (text, type) {
-        var id = ++this.toastSeed;
-        this.toasts.push({ id: id, text: text, type: type || '' });
-        var self = this;
-        setTimeout(function () {
-          self.toasts = self.toasts.filter(function (t) { return t.id !== id; });
-        }, KVault.toastDelay(text));
+        KVault.showToast(text, type);
       }
     }
   });

@@ -81,6 +81,80 @@
     return record;
   }
 
+  var toastStack;
+  var toastRemovers = new Set();
+
+  function initToastStack() {
+    if (!toastStack) {
+      toastStack = document.createElement("div");
+      toastStack.className = "toast-stack";
+      toastStack.setAttribute("aria-live", "polite");
+      toastStack.setAttribute("aria-relevant", "additions");
+      document.body.appendChild(toastStack);
+    }
+  }
+
+  function showToast(message, type, opts) {
+    initToastStack();
+    var options = opts || {};
+    var tone = ["success", "error", "warn", "undo"].indexOf(type) === -1 ? "info" : type;
+    var text = String(message == null ? "" : message);
+    var row = document.createElement("div");
+    row.className = "toast-row";
+    var inner = document.createElement("div");
+    inner.className = "toast-row__inner";
+    var capsule = document.createElement("div");
+    capsule.className = "toast " + tone;
+    var icon = document.createElement("i");
+    icon.className = toastIcon(tone);
+    icon.setAttribute("aria-hidden", "true");
+    var label = document.createElement("span");
+    label.className = "toast__text";
+    label.textContent = text;
+    capsule.append(icon, label);
+
+    var timer;
+    function remove() {
+      clearTimeout(timer);
+      row.remove();
+      toastRemovers.delete(remove);
+    }
+    function dismiss() {
+      if (row.classList.contains("is-leaving")) return;
+      clearTimeout(timer);
+      row.classList.add("is-leaving");
+      row.inert = true;
+      capsule.addEventListener("animationend", function (event) {
+        if (event.animationName === "toastCapsuleOut") remove();
+      });
+      // 样式未加载或动画被取消时也要释放该条提示。
+      timer = setTimeout(remove, 400);
+    }
+
+    if (typeof options.action === "function") {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "toast__action";
+      button.textContent = options.actionLabel || "撤销";
+      button.addEventListener("click", function () {
+        if (row.classList.contains("is-leaving")) return;
+        dismiss();
+        options.action();
+      });
+      capsule.appendChild(button);
+    }
+
+    inner.appendChild(capsule);
+    row.appendChild(inner);
+    toastStack.appendChild(row);
+    toastRemovers.add(remove);
+    timer = setTimeout(dismiss, options.duration || toastDuration(text));
+  }
+
+  function clearToasts() {
+    toastRemovers.forEach(function (remove) { remove(); });
+  }
+
   /* ------------------------------------------------------------------ *
    * 复制到剪贴板
    *   统一「能力检测 + Promise 拒绝兜底 + 老浏览器 execCommand 降级」三段式
@@ -1897,6 +1971,8 @@
     toastDuration: toastDuration,
     toastDelay: toastDelay,
     pushToast: pushToast,
+    showToast: showToast,
+    clearToasts: clearToasts,
     copy: copy,
     copyText: copy, // 别名
     fetchJSON: fetchJSON,
@@ -1929,6 +2005,7 @@
      任一步失败都静默跳过，不阻塞页面既有逻辑。 */
   if (typeof document !== "undefined") {
     var bootGlass = function () {
+      initToastStack();
       try { glassInit(); } catch (e) { /* noop */ }
       try { revealOnScroll(document); } catch (e) { /* noop */ }
       try { installDownloadGuard(); } catch (e) { /* noop */ }

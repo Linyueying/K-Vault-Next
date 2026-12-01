@@ -150,7 +150,6 @@ setTimeout(function () {
         importFormat: "auto",
         importFile: null,
 
-        toasts: [],
 
         // 常量
         typeList: TYPE_LIST,
@@ -319,14 +318,8 @@ setTimeout(function () {
     methods: {
       /* ---------------- 通用 ---------------- */
       showToast: function (text, type) {
-        var id = Date.now() + Math.random();
-        this.toasts = [{ id: id, text: text, type: type || "info" }];
-        var self = this;
-        setTimeout(function () {
-          self.toasts = self.toasts.filter(function (t) { return t.id !== id; });
-        }, KVault.toastDelay(text));
+        KVault.showToast(text, type);
       },
-      toastIcon: function (type) { return KVault.toastIcon(type); },
       formatTime: function (ts) { return KVault.formatTime(ts); },
       typeLabel: function (t) { return (TYPE_LIST.find(function (x) { return x.key === t; }) || {}).label || t; },
       typeIcon: function (t) { return (TYPE_LIST.find(function (x) { return x.key === t; }) || {}).icon || "fa-key"; },
@@ -942,7 +935,7 @@ setTimeout(function () {
         this.closeIo();
         this.recoveryPassword = "";
         this.closeSettings();
-        this.toasts = [];
+        KVault.clearToasts();
         if (this.lockTimer) { clearTimeout(this.lockTimer); this.lockTimer = null; }
         this.phase = "locked";
         this.masterPassword = "";

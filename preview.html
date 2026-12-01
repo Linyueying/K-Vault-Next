@@ -3297,6 +3297,7 @@
         if (!state.fileUrl) return;
         try {
           await navigator.clipboard.writeText(state.fileUrl);
+          if (window.KVault) KVault.showToast("直链已复制", "success");
           els.copyBtn.textContent = "已复制";
           window.setTimeout(() => {
             els.copyBtn.textContent = "复制直链";

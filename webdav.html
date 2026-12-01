@@ -23,7 +23,7 @@
         color: var(--text-main);
         font-family: var(--font-sans);
         min-height: 100vh;
-        overflow-x: hidden;
+        overflow-x: clip;
         -webkit-font-smoothing: antialiased;
       }
 
@@ -32,7 +32,7 @@
         z-index: 2;
         max-width: 720px;
         margin: 0 auto;
-        padding: 18px var(--sp-5) 48px;
+        padding: 0 var(--sp-5) 48px;
       }
 
       .access-topbar {
@@ -248,7 +248,7 @@
       .access-footer a:hover { color: var(--ui-blue); }
 
       @media (max-width: 640px) {
-        .access-shell { padding: 12px var(--sp-3) 36px; }
+        .access-shell { padding: 0 var(--sp-3) 36px; }
         .access-brand { flex: 0 0 auto; }
         .access-brand__logo { width: 34px; height: 34px; }
         .access-brand__text strong { font-size: var(--fs-md); max-width: 90px; }
@@ -270,8 +270,7 @@
       <div class="ambient-orb orb-2"></div>
     </div>
 
-    <div class="access-shell">
-      <div class="kv-header-wrap kv-header-wrap--flush">
+    <div class="kv-header-wrap">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
             <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
@@ -306,8 +305,9 @@
             </button>
           </div>
         </header>
-      </div>
+    </div>
 
+    <div class="access-shell">
       <main>
         <div class="access-head">
           <div>
@@ -678,6 +678,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
               return;
             }
             copyText(text).then(function (ok) {
+              if (window.KVault) KVault.showToast(ok ? "已复制" : "复制失败，请手动复制", ok ? "success" : "error");
               var old = btn.innerHTML;
               btn.innerHTML = '<i class="fas ' + (ok ? "fa-check" : "fa-copy") + '"></i>';
               btn.classList.toggle("is-done", !!ok);

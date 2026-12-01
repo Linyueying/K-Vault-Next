@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title data-brand-title-prefix="登录 · ">登录 · K-Vault-NEXT</title>
   <link rel="icon" type="image/x-icon" href="/assets/img/favicon.ico">
   <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
@@ -34,13 +34,12 @@
       flex-direction: column;
       align-items: center;
       justify-content: flex-start;
-      padding: 0 20px 24px;
+      padding-bottom: 24px;
       position: relative;
     }
 
     .login-container {
-      width: 100%;
-      max-width: 420px;
+      width: min(420px, calc(100% - 24px));
       margin: auto 0;
       animation: riseInSm 0.44s var(--ease-fluid);
     }
@@ -236,10 +235,6 @@
 
     /* 响应式 */
     @media (max-width: 768px) {
-      body {
-        padding: 20px;
-      }
-
       .login-card {
         max-width: 100%;
         padding: 40px 28px;
@@ -275,12 +270,6 @@
     }
 
     @media (max-width: 480px) {
-      body {
-        padding: 12px;
-        align-items: flex-start;
-        padding-top: 10vh;
-      }
-
       .login-card {
         padding: 30px 20px;
         border-radius: 20px;
@@ -357,11 +346,6 @@
     }
 
     @media (max-width: 360px) {
-      body {
-        padding: 10px;
-        padding-top: 8vh;
-      }
-
       .login-card {
         padding: 24px 16px;
         border-radius: 16px;

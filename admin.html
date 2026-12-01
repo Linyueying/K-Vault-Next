@@ -106,9 +106,12 @@ App 布局
 ========================================================= */
 #app{
   --admin-bottom-safe-area:env(safe-area-max-inset-bottom,env(safe-area-inset-bottom,0px));
-  position:relative;z-index:2;max-width:1320px;margin:0 auto;
+  position:relative;z-index:2;
+}
+.admin-content{
+  max-width:1320px;margin:0 auto;
   padding:
-    calc(var(--sp-4) + env(safe-area-inset-top,0px))
+    0
     calc(var(--sp-5) + env(safe-area-inset-right,0px))
     calc(156px + var(--admin-bottom-safe-area))
     calc(var(--sp-5) + env(safe-area-inset-left,0px));}
@@ -1064,13 +1067,6 @@ html[data-theme="dark"] .move-item.active{background:linear-gradient(135deg,rgba
 .move-item .cnt{margin-left:auto;font-size:var(--fs-xs);color:var(--text-muted);font-weight:600}
 .move-item .mi-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* =========================================================
-Toast —— 顶部堆叠，支持「撤销」动作按钮
-（原单条 fixed 版本在出现撤销提示时会遮挡上一条，改为容器堆叠）
-========================================================= */
-.toast__action{margin-left:2px;padding:5px 15px;border-radius:var(--r-pill);border:1px solid rgba(var(--primary-rgb),.42);background:rgba(var(--primary-rgb),.1);color:var(--primary-text);font-family:inherit;font-size:var(--fs-xs);font-weight:800;cursor:pointer;transition:background .2s var(--ease-apple),transform .24s var(--ease-spring);flex:none}
-.toast__action:hover{background:rgba(var(--primary-rgb),.2)}
-.toast__action:active{transform:scale(.94);transition-duration:.09s;transition-timing-function:var(--ease-press)}
-/* =========================================================
 Apple 风格动效 · 应用层（首屏错峰入场）
 ========================================================= */
 #app:not(.is-booted) .micro-topbar   {animation:riseInSm .5s var(--ease-fluid) .02s backwards;}
@@ -1181,7 +1177,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* 提高对比度偏好：把玻璃面换成实心白，弱化色改为更深一档 */
 @media (prefers-contrast: more){
   :root{--text-muted:#334155;--glass-border:rgba(15,23,42,.28);--glass-border-ice:rgba(2,132,199,.5)}
-  .liquid-card,.vault-card,.vault-row,.dropdown-panel,.dialog-panel,.batch-dock,.toast{background:#fff}
+  .liquid-card,.vault-card,.vault-row,.dropdown-panel,.dialog-panel,.batch-dock{background:#fff}
 }
 /* L5：settleBreathe 已删。改一次性过渡到静态值，保留「正在收敛」的状态语义，
    不再常驻循环（理由同 index.css .upload-zone__icon.is-settling）。 */
@@ -1270,9 +1266,9 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .folder-crumb:first-of-type{flex:0 0 auto}
   .folder-crumb-sep{flex:0 0 auto}
   .toolbar-crumbs .folder-crumb:not(:first-of-type){flex:1 1 auto;min-width:20px}
-  #app{
+  .admin-content{
     padding:
-      calc(var(--sp-3) + env(safe-area-inset-top,0px))
+      0
       calc(var(--sp-3) + env(safe-area-inset-right,0px))
       calc(230px + var(--admin-bottom-safe-area))
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
@@ -1339,13 +1335,11 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .vault-row{min-height:60px;padding:var(--sp-2) 10px;gap:10px}
   /* 分享面板搜索框在窄屏独占一行，避免被筛选项挤爆 */
   .share-search{margin-left:0;width:100%;min-width:0}
-  .toast{font-size:var(--fs-sm);padding:8px var(--sp-4)}
   /* 小屏去掉转场模糊，保住帧率 */
   .view-forward-enter-from,.view-forward-leave-to,
   .view-back-enter-from,.view-back-leave-to{filter:none}
 }
 @media (max-width:360px){
-  .toast__action{padding:5px 10px}
   /* 360px 下再收紧一档 */
   .tool-btn{padding:5px 8px}
 }
@@ -2029,6 +2023,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
         </header>
       </div>
 
+  <div class="admin-content">
   <!-- ===== 工具栏 ===== -->
   <!-- ===== 板块容器：dock 切换的四个分页 =====
        文件浏览 / 分享管理 / 存储与上传 / 系统设置。
@@ -4603,22 +4598,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
       </button>
     </nav>
   </transition>
-
-  <!-- ===== Toast（顶部堆叠，可带撤销动作） =====
-       容器不做 v-if：条件销毁会在最后一条离场时把整个堆叠（连同 leave 动画）
-       硬切掉；而第一条 enter 又因与容器同帧首次挂载不播放（transition-group
-       初渲染无 appear）—— 表现为进出全无动画。容器 fixed + pointer-events:none，
-       空渲染无害，与 index.html 的写法保持一致。 -->
-  <div class="toast-stack">
-    <transition-group name="toast">
-      <div class="toast" v-for="t in toasts" :key="t.id" :class="t.type">
-        <i :class="toastIcon(t.type)"></i>
-        <span>{{ t.message }}</span>
-        <button v-if="t.action" class="toast__action" @click="t.action()">{{ t.actionLabel || '撤销' }}</button>
-      </div>
-    </transition-group>
   </div>
-
 </div>
 
 <!-- Vue 3 全局构建（含模板编译器）。与 index.html 同一套运行时，不引 @vue/compat。 -->
@@ -4984,7 +4964,6 @@ const __kvApp = Vue.createApp({
     longPressActive: false,
     selectedFolders: [],
     filterSheetOpen: false,
-    toasts: [],
 
     downloadingUrls: {},
     showEntries: [], showNext: null, showLoading: false, showBusy: false,
@@ -5862,7 +5841,6 @@ const __kvApp = Vue.createApp({
 
   created() {
     /* 实例级（非响应式）状态 */
-    this._toastSeq = 0;
     const dragPointer = matchMedia('(any-hover: hover) and (any-pointer: fine)');
     this._updateDragPointer = () => { this.desktopDrag = dragPointer.matches; };
     this._updateDragPointer();
@@ -6664,29 +6642,11 @@ const __kvApp = Vue.createApp({
       await this.showInfo('关于同步与延迟', head + body);
     },
 
-    /* ================= Toast（堆叠 + 撤销动作） ================= */
-    toastIcon(type) {
-      /* 图标映射改由共享层提供，全站一致（含 undo 分支） */
-      return KVault.toastIcon(type);
-    },
-    _dismissToast(id) {
-      const i = this.toasts.findIndex(t => t.id === id);
-      if (i > -1) this.toasts.splice(i, 1);
-    },
     showToast(message, type = 'info') {
-      const id = ++this._toastSeq;
-      this.toasts.push({ id, message, type });
-      const dur = Math.min(6000, Math.max(2600, 1400 + String(message).length * 80));
-      setTimeout(() => this._dismissToast(id), dur);
+      KVault.showToast(message, type);
     },
     showUndoToast(message, onUndo) {
-      const id = ++this._toastSeq;
-      this.toasts.push({
-        id, message, type: 'undo',
-        actionLabel: '撤销',
-        action: () => { this._dismissToast(id); onUndo(); }
-      });
-      setTimeout(() => this._dismissToast(id), UNDO_MS);
+      KVault.showToast(message, 'undo', { duration: UNDO_MS, action: onUndo });
     },
 
     /* ================= 下载（交给浏览器原生下载栏） ================= */
@@ -9870,8 +9830,6 @@ const __kvApp = Vue.createApp({
   },
 
   async mounted() {
-    /* Toast 序号，保证 transition key 唯一 */
-    this._toastSeq = 0;
     this.cfgSnapshots = {
       guest: JSON.stringify({ g: this.guestForm, s: this.storageForm }),
       thumb: JSON.stringify(this.thumbForm),

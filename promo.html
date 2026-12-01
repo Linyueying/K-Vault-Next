@@ -67,7 +67,7 @@
       body {
         margin: 0;
         min-height: 100vh;
-        overflow-x: hidden;
+        overflow-x: clip;
         background: var(--home-bg) !important;
         color: var(--home-ink);
         font-family: var(--font-sans);
@@ -2148,8 +2148,7 @@
       <div class="home-background__glow home-background__glow--a"></div>
       <div class="home-background__glow home-background__glow--b"></div>
     </div>
-    <div class="home-shell">
-      <div class="kv-header-wrap kv-header-wrap--flush">
+    <div class="kv-header-wrap">
         <header class="kv-header" data-kv-header id="homeHeader">
           <a class="kv-brand" href="/" aria-label="首页">
             <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
@@ -2188,8 +2187,9 @@
             </button>
           </div>
         </header>
-      </div>
+    </div>
 
+    <div class="home-shell">
       <main>
         <section class="hero" aria-labelledby="hero-title">
           <div class="hero-network" id="heroNetwork" role="group" aria-label="Show 作品灵动预览，点击四周图片可置中突出展示">
