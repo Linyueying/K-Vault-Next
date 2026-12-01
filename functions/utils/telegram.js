@@ -532,7 +532,7 @@ export function getTelegramFileFromMessage(message) {
 
 const TG_DELETE_BATCH_MAX = 100;
 
-async function postTelegramDelete(url, payload) {
+async function postTelegramDelete(url, payload, respectRetryAfter = false) {
   const body = JSON.stringify(payload);
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
@@ -547,6 +547,9 @@ async function postTelegramDelete(url, payload) {
       }
       if (attempt < 2 && (response.status === 429 || response.status >= 500)) {
         const retrySec = Number(data?.parameters?.retry_after) || 0;
+        if (respectRetryAfter && response.status === 429 && retrySec > 2) {
+          return { ok: false, status: response.status, data };
+        }
         const waitMs = response.status === 429
           ? Math.min(2000, Math.max(300, Math.round(retrySec * 1000)))
           : 300;
@@ -590,12 +593,34 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     ids.push(normalized);
   }
 
-  if (!ids.length || !token || !chatId) {
-    return { deleted: 0, total: ids.length, method: "none", truncated: false };
-  }
-
   const pending = new Set(ids);
   const pendingResult = () => options.includePending ? { pendingMessageIds: [...pending] } : {};
+  const failures = new Map();
+  const attemptResult = () => options.includeFailures ? { failures: [...failures.values()] } : {};
+  const recordFailure = (res, messageIds) => {
+    if (!options.includeFailures) return;
+    const description = String(res.data?.description || '');
+    let reason = 'rejected';
+    if (res.status === 429) reason = 'rate_limit';
+    else if (res.status === 0 || res.status >= 500) reason = 'unavailable';
+    else if (/chat not found/i.test(description)) reason = 'chat_not_found';
+    else if (res.status === 401 || res.status === 403 ||
+             /not enough rights|administrator rights|forbidden/i.test(description)) reason = 'permission';
+    else if (/message can.t be deleted|message cannot be deleted/i.test(description)) reason = 'cannot_delete';
+    const retryAfter = Number(res.data?.parameters?.retry_after);
+    for (const messageId of messageIds) {
+      failures.set(messageId, {
+        messageId, reason,
+        ...(reason === 'rate_limit' && retryAfter > 0 ? { retryAfter } : {}),
+      });
+    }
+  };
+  if (!ids.length || !token || !chatId) {
+    if (options.includeFailures && ids.length) {
+      for (const messageId of ids) failures.set(messageId, { messageId, reason: 'configuration' });
+    }
+    return { deleted: 0, total: ids.length, method: "none", truncated: false, ...pendingResult(), ...attemptResult() };
+  }
   const deletedOrMissing = (res) => res.ok || (
     options.missingIsSuccess && res.status === 400 &&
     /message to delete not found/i.test(res.data?.description || '')
@@ -605,9 +630,10 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(singleUrl, {
       chat_id: chatId,
       message_id: ids[0],
-    });
+    }, options.includeFailures);
     if (deletedOrMissing(res)) pending.delete(ids[0]);
-    return { deleted: 1 - pending.size, total: 1, method: "single", truncated: false, ...pendingResult() };
+    else recordFailure(res, ids);
+    return { deleted: 1 - pending.size, total: 1, method: "single", truncated: false, ...pendingResult(), ...attemptResult() };
   }
 
   const batchUrl = buildTelegramBotApiUrl(env, "deleteMessages");
@@ -626,12 +652,17 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(batchUrl, {
       chat_id: chatId,
       message_ids: chunk,
-    });
+    }, options.includeFailures);
     if (res.ok) {
       usedBatch = true;
       deleted += chunk.length;
       for (const id of chunk) pending.delete(id);
       continue;
+    }
+    if (options.includeFailures && (res.status === 401 || res.status === 403 || res.status === 429 ||
+        res.status === 0 || res.status >= 500 || /chat not found/i.test(res.data?.description || ''))) {
+      recordFailure(res, chunk);
+      break;
     }
     // 404 / 方法不支持 / 未知异常：本批与后续批次统一回落单条 deleteMessage
     const desc = String(res.data?.description || res.error?.message || "").toLowerCase();
@@ -659,15 +690,19 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
           postTelegramDelete(singleUrl, {
             chat_id: chatId,
             message_id: msgId,
-          })
+          }, options.includeFailures)
         )
       );
       for (const [index, result] of results.entries()) {
         if (result.status === "fulfilled" && deletedOrMissing(result.value)) {
           pending.delete(group[index]);
           deleted += 1;
+        } else {
+          recordFailure(result.status === "fulfilled" ? result.value : { status: 0 }, [group[index]]);
         }
       }
+      if (options.includeFailures && group.some(id => ['rate_limit', 'unavailable', 'permission', 'chat_not_found']
+        .includes(failures.get(id)?.reason))) break;
     }
   }
 
@@ -677,6 +712,7 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     method: usedBatch && fallbackIds.length === 0 ? "batch" : "fallback",
     truncated,
     ...pendingResult(),
+    ...attemptResult(),
   };
 }
 

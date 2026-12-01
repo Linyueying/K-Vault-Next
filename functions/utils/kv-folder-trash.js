@@ -170,7 +170,13 @@ export async function resumeTreeJob(env, { id, action, expected, origin, path },
     else if (job.phase === 'check-purge') await findSharedObjects(env, job);
     else if (job.phase === 'reconcile-markers') await reconcileIndexedMarkers(env, job, index.db);
     else if (job.phase === 'cleanup') await removeManifestPage(kv, job);
-    else if (['archive', 'index', 'restore', 'purge'].includes(job.phase)) await applyPage(env, job, origin, index);
+    else if (['archive', 'index', 'restore', 'purge'].includes(job.phase)) {
+      const blocked = await applyPage(env, job, origin, index);
+      if (blocked) {
+        await checkpoint(kv, job);
+        return blocked;
+      }
+    }
     return await saveProgress(env, job, index);
   } catch (error) {
     if (error instanceof TreeJobError) return { status: 409, error: error.message };
@@ -347,7 +353,11 @@ async function applyPage(env, job, origin, index) {
     for (const [offset, item] of batch.entries()) {
       if (!owned.has(job.offset + offset)) continue;
       if (job.phase === 'restore') await restoreMember(env, job, item);
-      else if (!(await purgeMember(env, job, item, origin))) return;
+      else {
+        const progress = await purgeMember(env, job, item, origin);
+        if (progress?.error) return { status: progress.status, error: progress.error };
+        if (progress?.telegramPending) return;
+      }
     }
   }
   job.offset += batch.length;
@@ -580,10 +590,10 @@ async function purgeMember(env, job, item, origin) {
   const raw = await kv.getWithMetadata(item.key);
   if (raw?.value === null || (raw.metadata?.trashTree === job.id && raw.metadata?.trashPurged)) {
     delete job.telegramPending;
-    return true;
+    return;
   }
   if (raw?.metadata?.trashTree !== job.id || raw.metadata.trashedAt !== job.at) {
-    if (item.marker) return true;
+    if (item.marker) return;
     throw new TreeJobError('暂时无法确认文件的回收状态，请稍后继续。');
   }
   if (!item.marker) {
@@ -591,10 +601,8 @@ async function purgeMember(env, job, item, origin) {
     const progress = await purgeTrashFile(env, inferStorageType(item.key, metadata), metadata, {
       key: item.key, protectedObjects: new Set(job.protectedObjects || []), telegramPending: job.telegramPending,
     });
-    if (progress?.telegramPending) {
-      job.telegramPending = progress.telegramPending;
-      return false;
-    }
+    if (progress?.telegramPending) job.telegramPending = progress.telegramPending;
+    if (progress) return progress;
     delete job.telegramPending;
     await cleanupShareSlugMapping(env, metadata, item.key);
     await deleteThumb(env, item.key);
@@ -606,7 +614,6 @@ async function purgeMember(env, job, item, origin) {
     expirationTtl: COMPLETED_TTL,
     metadata: { trashedAt: job.at, trashTree: job.id, trashPurged: true },
   });
-  return true;
 }
 
 async function reconcileIndexedMarkers(env, job, db) {

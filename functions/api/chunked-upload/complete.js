@@ -699,6 +699,7 @@ export async function onRequestPost(context) {
       taskData.telegramMessageId = firstChunk.msgId || taskData.telegramMessageId;
 
       extraMetadata.telegramChunked = true;
+      if (taskData.telegramChatId) extraMetadata.telegramChatId = taskData.telegramChatId;
       extraMetadata.telegramChunkSize = nominalChunkSize;
       extraMetadata.telegramChunks = telegramChunks;
       extraMetadata.telegramFileId = firstChunk.fileId;

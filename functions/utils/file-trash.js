@@ -1,13 +1,13 @@
 import { d1Unavailable, isD1Required } from './d1-authority.js';
 import { changedCount } from './d1-result.js';
-import { deriveIndexId, getRecordWithKey, invalidateFileLookup } from './file-record.js';
+import { deriveIndexId, getRecordWithKey, hydrateKvRecord, invalidateFileLookup } from './file-record.js';
 import { inferStorageType, invalidateFileList, isFolderMarker, listAllKeys, shouldIncludeKey } from './file-list.js';
 import { isD1Enabled, rowToRecord } from './metadata-d1.js';
 import { ensureSchema } from './schema.js';
 import { purgeByteCache } from './byte-cache.js';
 import { cleanupShareSlugMapping } from './share-options.js';
 import { deleteThumb } from './thumb-store.js';
-import { purgeTrashFile } from './purge-trash-file.js';
+import { canRecoverTelegramTrashLocator, hasTelegramTrashLocator, purgeTrashFile } from './purge-trash-file.js';
 import { isTreeJobId, listedTreeJobs, resumeTreeJob } from './kv-folder-trash.js';
 
 const PAGE_SIZE = 50;
@@ -391,16 +391,44 @@ async function purgeIndexedFile(env, db, row, origin) {
               if (stored[field] != null) metadata[field] = stored[field];
             }
           }
-          const progress = await purgeTrashFile(env, row.storage, metadata, {
-            key, telegramPending: metadata.trashPendingTelegram,
-          });
+          let telegramPending = metadata.trashPendingTelegram;
+          if ((row.storage === 'telegram' || row.storage === 'kv') && !hasTelegramTrashLocator(metadata)) {
+            const raw = await env.img_url?.getWithMetadata?.(key);
+            const stored = hydrateKvRecord(raw)?.metadata;
+            const storage = stored && inferStorageType(key, stored);
+            if ((storage === 'telegram' || storage === 'kv') &&
+                Number(stored.fileSize) === Number(row.file_size) &&
+                (Number(stored.trashedAt) === Number(row.trashed_at) ||
+                  (row.uploaded_at > 0 && Number(stored.TimeStamp) === Number(row.uploaded_at))) &&
+                canRecoverTelegramTrashLocator(metadata, stored)) {
+              const locator = {};
+              for (const field of ['telegramChunked', 'telegramChunks', 'telegramMessageId', 'telegramChatId']) {
+                if (stored[field] != null) locator[field] = stored[field];
+              }
+              // An old queue may have been created from the incomplete locator.
+              if (Array.isArray(telegramPending)) {
+                telegramPending = undefined;
+                locator.trashPendingTelegram = null;
+              }
+              const recovered = await db.prepare(
+                `UPDATE files
+                    SET storage_extra = json_patch(CASE WHEN json_valid(storage_extra) THEN storage_extra ELSE '{}' END, json(?))
+                  WHERE id = ? AND purge_lease_until = ?`
+              ).bind(JSON.stringify(locator), row.id, lease).run();
+              if (!changedCount(recovered)) return { status: 409 };
+              Object.assign(metadata, locator);
+            }
+          }
+          const progress = await purgeTrashFile(env, row.storage, metadata, { key, telegramPending });
           if (progress?.telegramPending) {
             const saved = await db.prepare(
               `UPDATE files SET storage_extra = json_set(COALESCE(storage_extra, '{}'), '$.trashPendingTelegram', json(?))
                 WHERE id = ? AND purge_lease_until = ?`
             ).bind(JSON.stringify(progress.telegramPending), row.id, lease).run();
-            return { status: changedCount(saved) ? 200 : 409, pending: true };
+            if (!changedCount(saved)) return { status: 409 };
           }
+          if (progress?.error) return { status: progress.status, error: progress.error };
+          if (progress?.telegramPending) return { status: 200, pending: true };
         } catch (error) {
           console.warn('Trash payload purge pending:', row.storage, error?.name);
           return { status: 502, error: '存储节点未确认清理。项目仍留在回收站，可继续彻底删除。' };
