@@ -2583,7 +2583,18 @@ html[data-theme="dark"] .kv-theme__ico--sun {
   .kv-nav a { padding: 6px 11px; font-size: 0.8rem; }
 }
 @media (max-width: 820px) {
-  .kv-header-wrap { padding: 8px 0 4px; width: calc(100% - 24px); }
+  .kv-header-wrap {
+    --kv-nav-spring: var(--ease-spring);
+    --kv-nav-retract: cubic-bezier(0.5, -0.24, 0.65, 1);
+    padding: 8px 0 4px;
+    width: calc(100% - 24px);
+  }
+  @supports (transition-timing-function: linear(0, 1.12, 1)) {
+    .kv-header-wrap {
+      /* 快速甩过终点，再用两段幅度递减的回弹收稳。 */
+      --kv-nav-spring: linear(0, 0.2 10%, 0.63 22%, 0.97 34%, 1.12 47%, 1.08 58%, 0.99 74%, 0.985 84%, 1);
+    }
+  }
   .kv-header-wrap--flush { width: 100%; }
   .kv-header,
   .kv-header.is-scrolled {
@@ -2603,7 +2614,7 @@ html[data-theme="dark"] .kv-theme__ico--sun {
   .kv-nav-toggle { display: inline-grid; }
   .kv-nav-toggle path {
     transform-origin: center;
-    transition: transform 240ms var(--kv-nav-ease), opacity 160ms ease;
+    transition: transform 340ms var(--kv-nav-spring), opacity 140ms ease;
   }
   .kv-nav-toggle[aria-expanded="true"] path:first-child {
     transform: rotate(45deg) translateY(5px);
@@ -2636,11 +2647,11 @@ html[data-theme="dark"] .kv-theme__ico--sun {
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    transform: translateY(-8px) scale(0.97);
-    transform-origin: top right;
+    transform: translate3d(0, -16px, 0) rotate(-1.25deg) scale(0.94, 0.86);
+    transform-origin: calc(100% - 24px) top;
     transition: background-color 320ms ease, border-color 320ms ease,
-                opacity 240ms var(--kv-nav-ease), transform 240ms var(--kv-nav-ease),
-                visibility 240ms linear;
+                opacity 250ms var(--ease-press), transform 250ms var(--kv-nav-retract),
+                visibility 250ms linear;
   }
   html[data-theme="dark"] .kv-nav,
   html[data-show-style="gallery"] .kv-nav {
@@ -2655,6 +2666,17 @@ html[data-theme="dark"] .kv-theme__ico--sun {
     visibility: visible;
     pointer-events: auto;
     transform: none;
+    transition-timing-function: ease, ease, var(--kv-nav-ease), var(--kv-nav-spring), linear;
+    transition-duration: 320ms, 320ms, 170ms, 460ms, 0s;
+  }
+  .kv-nav a {
+    transform: translateY(-6px);
+    transition: color 200ms ease, transform 250ms var(--kv-nav-retract);
+  }
+  .kv-header-wrap.is-nav-open .kv-nav a {
+    transform: none;
+    transition-timing-function: ease, var(--kv-nav-spring);
+    transition-duration: 200ms, 520ms;
   }
   .kv-nav__pill { display: none; }
   .kv-nav a[aria-current] {
