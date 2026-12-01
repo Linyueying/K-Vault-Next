@@ -1854,6 +1854,7 @@
       function setOpen(open) {
         wrap.classList.toggle("is-nav-open", open);
         toggle.setAttribute("aria-expanded", open ? "true" : "false");
+        toggle.setAttribute("aria-label", open ? "收起导航菜单" : "展开导航菜单");
       }
       toggle.addEventListener("click", function (e) {
         e.stopPropagation();
@@ -1872,7 +1873,10 @@
           document.removeEventListener("keydown", onDocKeydown);
           return;
         }
-        if (e.key === "Escape" && wrap.classList.contains("is-nav-open")) setOpen(false);
+        if (e.key === "Escape" && wrap.classList.contains("is-nav-open")) {
+          setOpen(false);
+          if (nav && nav.contains(document.activeElement)) toggle.focus();
+        }
       }
       document.addEventListener("click", onDocClick);
       document.addEventListener("keydown", onDocKeydown);

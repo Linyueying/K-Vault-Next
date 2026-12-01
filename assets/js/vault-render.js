@@ -684,7 +684,7 @@ return function render(_ctx, _cache) {
           "stroke-width": "2",
           "stroke-linecap": "round",
           "aria-hidden": "true"
-        }, [_createElementVNode("path", { d: "M4 7h16M4 12h16M4 17h16" })])], -1))
+        }, [_createElementVNode("path", { d: "M4 7h16" }), _createElementVNode("path", { d: "M4 12h16" }), _createElementVNode("path", { d: "M4 17h16" })])], -1))
       ])])]),
       _createElementVNode("main", _hoisted_6, [syncAlert
         ? (_openBlock(), _createElementBlock("p", _hoisted_7, _toDisplayString(syncAlert), 1))
