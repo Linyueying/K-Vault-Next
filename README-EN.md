@@ -63,7 +63,14 @@ Go to project `Settings → Functions` (or `Settings → Bindings`) and attach b
 | :--- | :--- | :---: | :--- |
 | **KV Namespace** | `img_url` | **Required** | Sessions, tokens, upload tasks, runtime settings |
 | **R2 Bucket** | `R2_BUCKET` | Recommended | R2 object storage (single files up to 10GB) |
+| **R2 Bucket** | `TG_CACHE_BUCKET` | Optional | Private cache for complete Telegram chunks |
 | **D1 Database** | `DB` | Required for new installs, compatibility for existing KV-only installs | File and trash indexes, upload parts, sharing, sessions, audit logs |
+
+For cross-region uploads, enable [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/) on the main bucket and measure both upload completion and the first read from another region. This setting requires a bucket without jurisdictional restrictions.
+
+In the admin file list, open a Telegram file’s action menu and choose **Move to R2**. This uses the `DB` file index and the primary `R2_BUCKET` binding. The server copies the bytes and records multipart progress in D1 so you can resume by choosing the action again. New moves reclaim transfers that have been idle for more than a day. After verification, the existing links, sharing settings and download count stay with the file. The Telegram copy goes to the recycle bin. Purging it there attempts to delete its channel messages.
+
+Telegram chunk caching is off by default. Binding a private R2 bucket as `TG_CACHE_BUCKET` enables it by default. The storage section of the admin panel shows the binding and retention policy and lets you toggle the cache. The cache has 128 fixed slots of up to 18 MiB each, bounding new-format payloads at 2.25 GiB. Reads reject chunks aged seven days or more. Downloads reclaim expired payloads and old-format objects in background batches while caching is enabled. Idle deployments and disabled caches retain data until cleanup resumes. An optional R2 lifecycle rule on `__kvault_internal/tg-chunks/` can reclaim data during idle periods. Cache misses and failures fall back to Telegram. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
 
 ### Step 4: Set Environment Variables
 

@@ -1765,9 +1765,13 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
   let multipart;
   let nextPartNumber = 1;
   const parts = [];
-  const inFlight = [];
+  const inFlight = new Set();
+  let partError;
 
   const enqueuePartUpload = async (partNumber, partBuffer) => {
+    if (inFlight.size >= R2_URL_UPLOAD_CONCURRENCY) await Promise.race(inFlight);
+    if (partError) throw partError;
+    signal.throwIfAborted();
     const task = retryR2Op(
       () => multipart.uploadPart(partNumber, partBuffer),
       { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1500, signal }
@@ -1787,13 +1791,9 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
             : null,
         });
       }
-    });
-    // 挂空 catch 防止流水线中某片提前 reject 时在主循环 await 之前触发未捕获异常
-    task.catch(() => {});
-    inFlight.push(task);
-    if (inFlight.length >= R2_URL_UPLOAD_CONCURRENCY) {
-      await inFlight.shift();
-    }
+    }).catch(error => { partError ??= error; })
+      .finally(() => inFlight.delete(task));
+    inFlight.add(task);
   };
 
   try {
@@ -1809,10 +1809,9 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
             { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1200, signal }
           );
           const partNumber = nextPartNumber++;
-          const filled = buffer;
+          await enqueuePartUpload(partNumber, buffer);
           buffer = new Uint8Array(R2_URL_PART_SIZE);
           buffered = 0;
-          await enqueuePartUpload(partNumber, filled);
         }
         const length = Math.min(buffer.byteLength - buffered, chunk.byteLength - offset);
         buffer.set(chunk.subarray(offset, offset + length), buffered);
@@ -1825,18 +1824,9 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
     signal.throwIfAborted();
     const lastPart = buffer.subarray(0, buffered);
     if (multipart) {
-      if (inFlight.length) {
-        await Promise.all(inFlight);
-        inFlight.length = 0;
-      }
-      if (buffered > 0) {
-        const lastPartNumber = nextPartNumber++;
-        const part = await retryR2Op(
-          () => multipart.uploadPart(lastPartNumber, lastPart),
-          { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1500, signal }
-        );
-        parts.push(part);
-      }
+      if (buffered > 0) await enqueuePartUpload(nextPartNumber++, lastPart);
+      await Promise.all(inFlight);
+      if (partError) throw partError;
       parts.sort((a, b) => a.partNumber - b.partNumber);
       signal.throwIfAborted();
       await retryR2Op(
@@ -1851,9 +1841,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
     }
     return size;
   } catch (error) {
-    if (inFlight.length) {
-      await Promise.allSettled(inFlight);
-    }
+    await Promise.allSettled(inFlight);
     if (multipart) await multipart.abort().catch((err) => console.warn("R2 URL upload abort failed:", err));
     throw error;
   }

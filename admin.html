@@ -2021,6 +2021,14 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
 
+  <div v-if="r2Move" class="liquid-card d1-upgrade-notice" role="status">
+    <div>
+      <strong>正在将「{{ r2Move.name }}」移动到 R2</strong>
+      <p v-if="r2Move.total">{{ formatSize(r2Move.bytes) }} / {{ formatSize(r2Move.total) }}{{ r2Move.bytes === r2Move.total ? ' · 正在校验' : '' }}</p>
+      <progress v-if="r2Move.total" :value="r2Move.bytes" :max="r2Move.total" aria-label="迁移进度"></progress>
+    </div>
+  </div>
+
   <!-- ===== 工具栏（面包屑 + 搜索 / 视图切换 / 目录操作 / 筛选，合为一体） ===== -->
   <section class="liquid-card toolbar-card">
     <div class="file-toolbar-path">
@@ -2897,6 +2905,50 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
           <span>未检测到 D1（DB）绑定，当前仍以 KV 为唯一元数据存储，关闭双写不会生效。</span>
         </div>
       </template>
+    </section>
+
+    <section class="liquid-card panel-inline" aria-labelledby="telegram-cache-title">
+      <div class="cfg-head">
+        <div class="cfg-head__text">
+          <h2 class="cfg-head__title" id="telegram-cache-title">
+            <i class="fab fa-telegram" aria-hidden="true"></i>
+            <span>Telegram 分片缓存</span>
+          </h2>
+          <p class="cfg-head__sub">将完整读取的分片暂存在私有 R2 桶，加快重复下载和视频拖动。</p>
+        </div>
+        <span v-if="telegramCache" class="cfg-pill" role="status">
+          {{ telegramCacheSaving ? '保存中…' : !telegramCache.bound ? '未绑定' : !telegramCache.settingsAvailable ? '设置读取失败' : telegramCache.enabled ? '已启用' : '已停用' }}
+        </span>
+      </div>
+      <div v-if="settingsLoading" class="settings-loading">正在读取缓存设置…</div>
+      <template v-else-if="telegramCache">
+        <div class="cfg-group">
+          <div class="cfg-row cfg-row--switch">
+            <div class="cfg-row__meta">
+              <strong>使用 R2 缓存</strong>
+              <span v-if="!telegramCache.bound">当前直接从 Telegram 下载。要启用缓存，请在 Cloudflare Pages 的绑定中添加私有 R2 桶，变量名为 <code>TG_CACHE_BUCKET</code>。</span>
+              <span v-else>已绑定 <code>TG_CACHE_BUCKET</code>。缓存不可用时自动从 Telegram 续传。</span>
+            </div>
+            <div class="cfg-row__ctrl">
+              <label class="switch">
+                <input type="checkbox" role="switch" aria-label="使用 Telegram 分片缓存"
+                       :checked="telegramCache.enabled" :aria-checked="String(telegramCache.enabled)"
+                       :disabled="!telegramCache.bound || !telegramCache.settingsAvailable || telegramCacheSaving"
+                       @change="saveTelegramCache($event.target.checked)">
+                <span class="switch__track"></span><span class="switch__thumb"></span>
+              </label>
+            </div>
+          </div>
+          <div class="cfg-row">
+            <div class="cfg-row__meta">
+              <strong>自动回收</strong>
+              <span>容量上限 {{ telegramCache.maxBytes / 1073741824 }} GiB，共 {{ telegramCache.slots }} 个位置。分片写入 {{ telegramCache.ttlDays }} 天后失效，启用期间由后续下载分批回收。</span>
+            </div>
+          </div>
+        </div>
+      </template>
+      <button v-if="!settingsLoading && (!telegramCache || !telegramCache.settingsAvailable)"
+              type="button" class="ui-btn" @click="loadSettings">重新读取设置</button>
     </section>
 
     <!-- ===== 图片缩略图 ===== -->
@@ -4989,6 +5041,7 @@ const __kvApp = Vue.createApp({
     logoSrc: '/assets/img/logo-64.png',
 
     fileActionItem: null,
+    r2Move: null,
     focusedEntryKey: null,
     selectionAnchor: null,
     desktopDrag: false,
@@ -5259,6 +5312,8 @@ const __kvApp = Vue.createApp({
     brandingEnvBaseline: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
     brandingForm: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
 
+    telegramCache: null,
+    telegramCacheSaving: false,
     officeOnlineEnabled: false,
     officeOnlineSaving: false,
 
@@ -5789,6 +5844,8 @@ const __kvApp = Vue.createApp({
             action('rename', '重命名', 'fa-pen', () => this.editName(item)),
             action('like', item.metadata.liked ? '取消收藏' : '收藏', 'fa-bookmark', () => this.toggleLike(item)),
             action('move', '移动到…', 'fa-folder-tree', () => this.openMove(item)),
+            ...(!this.r2Move && ['telegram', 'kv'].includes(item.metadata.storageType || item.metadata.storage || this.storageType(item.name))
+              ? [action('move-r2', '移动到 R2', 'fa-cloud-arrow-up', () => this.moveToR2(item))] : []),
           ],
           [action('trash', '移入回收站', 'fa-trash', () => this.deleteFile(item), true)],
         ];
@@ -7979,6 +8036,39 @@ const __kvApp = Vue.createApp({
       return this.applyTrash('trash', [{ id: item.name, name: item.metadata.fileName || item.name }]);
     },
 
+    async moveToR2(item) {
+      if (this.r2Move) return;
+      const name = this.entryName(item);
+      const ok = await this.askConfirm(
+        `将「${this.escapeHtml(name)}」移动到 R2？原链接继续有效。迁移完成后，Telegram 源副本会进入回收站，可在那里彻底删除。分片传输中断后可再次点击继续。`,
+        '移动到 R2', false, '开始移动'
+      );
+      if (!ok || this.r2Move) return;
+      this.r2Move = { name, bytes: 0, total: Number(item.metadata.fileSize) || 0 };
+      try {
+        let start = true;
+        while (true) {
+          const response = await fetch('/api/manage/files/move-r2', {
+            method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.name, start }),
+          });
+          const result = await response.json();
+          if (!response.ok || !result.success) throw new Error(KVault.errorMessage(result, '移动失败'));
+          if (result.done) {
+            this.showToast(result.warning || '已移动到 R2，Telegram 源副本已进入回收站', result.warning ? 'info' : 'success');
+            await this.refresh();
+            break;
+          }
+          this.r2Move = { name, bytes: result.bytes, total: result.total };
+          start = false;
+        }
+      } catch (error) {
+        this.showToast(error.message || '传输中断，可再次点击移动到 R2 以继续', 'error');
+      } finally {
+        this.r2Move = null;
+      }
+    },
+
     async editName(item) {
       const val = await this.askPrompt('重命名文件', item.metadata.fileName || item.name, '输入新的文件名');
       if (val === null) return;
@@ -8242,6 +8332,7 @@ const __kvApp = Vue.createApp({
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
     applySettingsView(data, group) {
+      if (!group && !this.telegramCacheSaving) this.telegramCache = data.telegramCache || null;
       if (!group && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
       if (!group || group === 'guest') {
         const guest = data.guest || {};
@@ -8912,6 +9003,25 @@ const __kvApp = Vue.createApp({
         this.showToast(e.message || '恢复失败', 'error');
       } finally {
         this.brandingSaving = false;
+      }
+    },
+
+    async saveTelegramCache(enabled) {
+      if (!this.telegramCache?.bound || !this.telegramCache.settingsAvailable || this.telegramCacheSaving) return;
+      const previous = this.telegramCache;
+      this.telegramCacheSaving = true;
+      this.telegramCache = { ...previous, enabled };
+      try {
+        const data = await KVault.fetchJSON('/api/manage/settings', {
+          method: 'POST', body: { telegramCache: { enabled } },
+        });
+        this.telegramCache = data.telegramCache;
+        this.showToast('Telegram 分片缓存设置已保存', 'success');
+      } catch (error) {
+        this.telegramCache = previous;
+        this.showToast(error.message || '缓存设置保存失败，请重试', 'error');
+      } finally {
+        this.telegramCacheSaving = false;
       }
     },
 

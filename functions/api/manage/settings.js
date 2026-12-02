@@ -42,6 +42,8 @@ import {
 } from '../../utils/runtime-config.js';
 import { availableThumbBackends } from '../../utils/thumb-store.js';
 
+import { telegramCacheLimits } from '../../utils/telegram-chunk-cache.js';
+
 const MAX_FILE_SIZE_LIMIT = 100 * 1024 * 1024; // 与直传上限对齐，避免设出无意义的巨值
 const MAX_DAILY_LIMIT = 10000;
 
@@ -57,7 +59,7 @@ function json(data, status = 200) {
 
 /** 组装给前端的完整视图 */
 async function buildView(env) {
-    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office] = await Promise.all([
+    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office, telegramCache] = await Promise.all([
         getRuntimeConfig(env, 'guest'),
         getRuntimeConfig(env, 'cors'),
         getRuntimeConfig(env, 'upload'),
@@ -68,7 +70,8 @@ async function buildView(env) {
         getRuntimeConfig(env, 'mcp'),
         getRuntimeConfig(env, 'thumb'),
         getRuntimeConfig(env, 'show'),
-        getRuntimeConfig(env, 'office')
+        getRuntimeConfig(env, 'office'),
+        env.TG_CACHE_BUCKET ? getRuntimeConfig(env, 'telegramCache') : null
     ]);
 
     return {
@@ -145,6 +148,12 @@ async function buildView(env) {
             backend: thumb.backend || 'kv',
             source: thumb.source,
             available: availableThumbBackends(env)
+        },
+        telegramCache: {
+            bound: Boolean(env.TG_CACHE_BUCKET),
+            enabled: telegramCache?.enabled === true,
+            settingsAvailable: telegramCache?.source !== 'unavailable',
+            ...telegramCacheLimits
         },
         office: { enabled: office.enabled === true },
         show: {
@@ -598,13 +607,18 @@ export async function onRequestPost(context) {
     const mcpInput = body?.mcp;
     const thumbInput = body?.thumb;
     const showInput = body?.show;
+    const cacheInput = body?.telegramCache;
+    if (cacheInput !== undefined) {
+        if (typeof cacheInput?.enabled !== 'boolean') return json({ error: 'telegramCache.enabled 必须是布尔值。' }, 400);
+        if (!env.TG_CACHE_BUCKET) return json({ error: '请先绑定私有 R2 桶 TG_CACHE_BUCKET。' }, 409);
+    }
     const officeInput = body?.office;
     if (officeInput !== undefined && typeof officeInput?.enabled !== 'boolean') {
         return json({ error: 'office.enabled 必须是布尔值。' }, 400);
     }
 
-    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput) {
-        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show / office）。' }, 400);
+    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput && !cacheInput) {
+        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show / office / telegramCache）。' }, 400);
     }
 
     // 先做全量校验，避免「前半组写进去、后半组校验失败」的半更新状态
@@ -619,6 +633,7 @@ export async function onRequestPost(context) {
     if (mcpInput) checks.push(['mcp', validateMcp(mcpInput), mcpInput]);
     if (thumbInput) checks.push(['thumb', validateThumb(thumbInput, env), thumbInput]);
     if (showInput) checks.push(['show', validateShow(showInput), showInput]);
+    if (cacheInput) checks.push(['telegramCache', { value: { enabled: cacheInput.enabled } }, cacheInput]);
     if (officeInput) checks.push(['office', { value: { enabled: officeInput.enabled } }, officeInput]);
 
     for (const [, result] of checks) {

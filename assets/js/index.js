@@ -1643,10 +1643,19 @@
         const blockSize = 8 * 1024 * 1024;
         try {
           const hashes = new Uint8Array(Math.ceil(file.size / blockSize) * 32);
-          for (let offset = 0; offset < file.size; offset += blockSize) {
-            const block = await file.slice(offset, offset + blockSize).arrayBuffer();
-            const hash = await crypto.subtle.digest("SHA-256", block);
-            hashes.set(new Uint8Array(hash), (offset / blockSize) * 32);
+          // Read the next block while Web Crypto hashes the current block.
+          // Keep the persisted fingerprint format and at most one read ahead.
+          if (file.size > 0) {
+            let block = await file.slice(0, blockSize).arrayBuffer();
+            for (let offset = 0; offset < file.size; offset += blockSize) {
+              const next = offset + blockSize;
+              const [hash, nextBlock] = await Promise.all([
+                crypto.subtle.digest("SHA-256", block),
+                next < file.size ? file.slice(next, next + blockSize).arrayBuffer() : null,
+              ]);
+              hashes.set(new Uint8Array(hash), (offset / blockSize) * 32);
+              block = nextBlock;
+            }
           }
           const digest = await crypto.subtle.digest("SHA-256", hashes);
           const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");

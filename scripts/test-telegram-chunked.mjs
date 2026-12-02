@@ -36,6 +36,8 @@ import {
   buildTgPathEdgeCacheKey,
   clearTgFilePathMemoryCache,
 } from '../functions/file/[[path]].js';
+import { onRequestGet as getSettings, onRequestPost as saveSettings } from '../functions/api/manage/settings.js';
+import { captureTelegramChunk, readTelegramChunk } from '../functions/utils/telegram-chunk-cache.js';
 import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { applyShareOptions } from '../functions/utils/share-options.js';
 import { ensureSchema, resetSchemaCache } from '../functions/utils/schema.js';
@@ -163,6 +165,7 @@ function createMockTelegramServer() {
     getFileCalls: 0,
     fileDownloadCalls: 0,
     downloadedFileIds: [],
+    requestedRanges: [],
     deleteMessageCalls: 0,
     deleteMessagesCalls: 0,
   };
@@ -173,6 +176,7 @@ function createMockTelegramServer() {
   let injectFileDownload503Once = false;
   let ignoreRangeHeader = false;
   let rejectUpstreamRange = false;
+  let wrongContentRange = false;
   let disableBatchDelete = false;
   const stalePaths = new Set();
 
@@ -291,6 +295,7 @@ function createMockTelegramServer() {
 
       const headersObj = new Headers(init.headers || {});
       const rangeHeader = headersObj.get('Range');
+      stats.requestedRanges.push(rangeHeader);
       const data = entry.bytes;
 
       if (rangeHeader && rejectUpstreamRange) {
@@ -308,7 +313,7 @@ function createMockTelegramServer() {
             headers: {
               'Content-Type': 'application/octet-stream',
               'Content-Length': String(slice.byteLength),
-              'Content-Range': `bytes ${start}-${end}/${data.byteLength}`,
+              'Content-Range': wrongContentRange ? 'bytes 0-0/1' : `bytes ${start}-${end}/${data.byteLength}`,
               'Accept-Ranges': 'bytes',
             },
           });
@@ -376,6 +381,7 @@ function createMockTelegramServer() {
     setInjectFileDownload503Once() {
       injectFileDownload503Once = true;
     },
+    setWrongContentRange(flag) { wrongContentRange = flag; },
     setIgnoreRangeHeader(flag) {
       ignoreRangeHeader = Boolean(flag);
     },
@@ -395,6 +401,7 @@ function createMockTelegramServer() {
       stats.getFileCalls = 0;
       stats.fileDownloadCalls = 0;
       stats.downloadedFileIds = [];
+      stats.requestedRanges = [];
     },
   };
 }
@@ -756,6 +763,118 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     await cross1Ctx.flush();
     assert.deepEqual(cross1Bytes, payload.subarray(rStart, rEnd + 1));
     assert.deepEqual(tg.stats.downloadedFileIds, [chunkFileIds[0], chunkFileIds[1]]);
+
+    // Promote a complete Telegram part, then fetch only its tail from private R2.
+    const cache = new Map();
+    let cacheReadFailure = false;
+    let cacheWriteFailure = false;
+    let cacheReadStalled = false;
+    let truncateCacheBody = false;
+    let stallBody = false;
+    env.TG_CACHE_BUCKET = {
+      async put(key, bytes, options) {
+        if (cacheWriteFailure) throw new Error('cache read-only');
+        cache.set(key, { bytes: bytes.slice(), customMetadata: options.customMetadata, uploaded: new Date() });
+      },
+      async list() { return { objects: [] }; },
+      async get(key, { range }) {
+        if (cacheReadStalled) return new Promise(() => {});
+        if (cacheReadFailure) throw new Error('cache offline');
+        const entry = cache.get(key);
+        if (!entry) return null;
+        const { bytes, customMetadata, uploaded } = entry;
+        if (stallBody) {
+          return { size: bytes.length, range, customMetadata, uploaded, body: new ReadableStream({
+            start(controller) { controller.enqueue(bytes.subarray(range.offset, range.offset + 7)); },
+          }) };
+        }
+        return { size: bytes.length, range, customMetadata, uploaded, body: new Response(bytes.subarray(
+          range.offset, range.offset + (truncateCacheBody ? 7 : range.length))).body };
+      },
+    };
+    const checkSlice = async (start, end) => {
+      const ctx = makeContext(new Request(`https://vault.test/file/${fileKey}`, {
+        headers: { Range: `bytes=${start}-${end}` },
+      }), env, { path: [fileKey] });
+      const response = await fileRequest(ctx);
+      assert.equal(response.status, 206);
+      assert.deepEqual(new Uint8Array(await response.arrayBuffer()), payload.subarray(start, end + 1));
+      await ctx.flush();
+    };
+    await checkSlice(0, chunkSize - 1);
+    assert.equal(cache.size, 1);
+    tg.resetDownloadStats();
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.equal(tg.stats.fileDownloadCalls, 0);
+    assert.equal(tg.stats.getFileCalls, 0);
+    const configureCache = enabled => saveSettings({
+      env, request: new Request('https://vault.test/api/manage/settings', {
+        method: 'POST', body: JSON.stringify({ telegramCache: { enabled } }),
+      }),
+    });
+    assert.equal((await configureCache('false')).status, 400);
+    const disabledSettings = await (await configureCache(false)).json();
+    assert.deepEqual(disabledSettings.telegramCache, {
+      bound: true, enabled: false, settingsAvailable: true, slots: 128, maxBytes: 128 * 18 * MB, ttlDays: 7,
+    });
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.equal(tg.stats.fileDownloadCalls, 1, 'disabled cache bypasses warm R2 data');
+    assert.equal((await (await getSettings({ env })).json()).telegramCache.enabled, false);
+    assert.equal((await configureCache(true)).status, 200);
+    tg.resetDownloadStats();
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.equal(tg.stats.fileDownloadCalls, 0, 're-enabled cache reuses existing valid entries');
+    const [entry] = cache.values();
+    const originalDigest = entry.customMetadata.chunk;
+    entry.customMetadata.chunk = 'another-file';
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.equal(tg.stats.fileDownloadCalls, 1, 'slot collision falls back to origin');
+    entry.customMetadata.chunk = originalDigest;
+    entry.uploaded = new Date(Date.now() - 7 * 86400000 - 1);
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.equal(tg.stats.fileDownloadCalls, 2, 'expired bytes must be ignored');
+    entry.uploaded = new Date();
+    tg.resetDownloadStats();
+    // A short cache read resumes at the first missing byte from Telegram.
+    truncateCacheBody = true;
+    env.TG_FILE_RANGE = '1';
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 74}-${chunkSize - 1}`]);
+    truncateCacheBody = false;
+    stallBody = true;
+    tg.resetDownloadStats();
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 74}-${chunkSize - 1}`]);
+    stallBody = false;
+    tg.resetDownloadStats();
+    cacheReadFailure = true;
+    env.TG_FILE_RANGE = '1';
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 81}-${chunkSize - 1}`]);
+    tg.resetDownloadStats();
+    tg.setRejectUpstreamRange(true);
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 81}-${chunkSize - 1}`, null]);
+    tg.setRejectUpstreamRange(false);
+    tg.resetDownloadStats();
+    tg.setWrongContentRange(true);
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 81}-${chunkSize - 1}`, null]);
+    tg.setWrongContentRange(false);
+    cacheReadFailure = false;
+    cacheReadStalled = true;
+    tg.resetDownloadStats();
+    await checkSlice(chunkSize - 81, chunkSize - 1);
+    assert.equal(tg.stats.fileDownloadCalls, 1, 'stalled R2 lookup falls back to Telegram');
+    cacheReadStalled = false;
+    cacheWriteFailure = true;
+    cache.clear();
+    await checkSlice(0, chunkSize - 1);
+    assert.equal(cache.size, 0, 'failed fill leaves the download intact');
+    delete env.TG_FILE_RANGE;
+    delete env.TG_CACHE_BUCKET;
+    assert.equal((await configureCache(true)).status, 409);
+    assert.equal((await (await getSettings({ env })).json()).telegramCache.bound, false);
 
     // ---- Step 9: Cross-chunk Range spanning ALL 3 chunks (0 -> 1 -> 2) ----
     const r3Start = chunkSize - 123;
@@ -2071,4 +2190,56 @@ test('KV-only Telegram cancellation waits for cross-location visibility before d
   await sweepTelegramUploads(env);
   assert.equal(telegram.deletedMsgIds.length, 1);
   assert.equal(await kv.get(`tg-upload-cleanup:task:${uploadId}`), null);
+});
+
+test('Telegram cache bounds storage across fills and cleans only owned payloads', async () => {
+  const prefix = '__kvault_internal/tg-chunks/';
+  const legacyKey = prefix + 'v1/' + 'a'.repeat(64);
+  const rows = new Map();
+  let listCalls = 0;
+  let deleted = [];
+  const expired = new Date(Date.now() - 8 * 86400000);
+  const now = new Date();
+  const bucket = {
+    async get() { return null; },
+    async put(key, bytes, options) {
+      const old = rows.get(key);
+      if (options.onlyIf && old.uploaded >= options.onlyIf.uploadedBefore) return null;
+      rows.set(key, { key, size: bytes.length, uploaded: now, customMetadata: options.customMetadata });
+    },
+    async list({ prefix: requestedPrefix }) {
+      listCalls++;
+      const objects = [...rows.values()].filter(obj => obj.key.startsWith(requestedPrefix));
+      if (requestedPrefix.endsWith('v2/')) {
+        // A different isolate refills a slot between list and reclamation.
+        const key = prefix + 'v2/1';
+        rows.set(key, { ...rows.get(key), uploaded: now });
+      }
+      return { objects };
+    },
+    async delete(keys) { deleted = keys; for (const key of keys) rows.delete(key); },
+  };
+  const ctx = makeContext(null, { TG_CACHE_BUCKET: bucket });
+  for (let i = 0; i < 256; i++) {
+    const digest = i.toString(16).padStart(2, '0') + '0'.repeat(62);
+    const capture = captureTelegramChunk(ctx, digest, 1);
+    capture.append(Uint8Array.of(i));
+    await ctx.flush();
+  }
+  assert.equal(rows.size, 128, 'overwrites slots even as identities grow');
+  assert.equal(captureTelegramChunk(ctx, 'a'.repeat(64), CHUNK_SIZE_TELEGRAM + 1), null);
+  for (const key of [prefix + 'v2/0', prefix + 'v2/1', prefix + 'v2/2.backup',
+                     legacyKey, prefix + 'v1/keep', 'ordinary-file']) {
+    rows.set(key, { key, size: 1, uploaded: expired });
+  }
+  await readTelegramChunk(ctx, '0'.repeat(64), 1, 0, 1);
+  await ctx.flush();
+  assert.equal(rows.get(prefix + 'v2/0').size, 0);
+  assert.equal(rows.get(prefix + 'v2/1').size, 1, 'concurrent refill survives the sweep');
+  assert.equal(rows.get(prefix + 'v2/2.backup').size, 1);
+  assert.equal(rows.get('ordinary-file').size, 1);
+  assert.deepEqual(deleted, [legacyKey]);
+  await readTelegramChunk(ctx, '0'.repeat(64), 1, 0, 1);
+  await ctx.flush();
+  assert.equal(listCalls, 2, 'a second download in the same hour does not list again');
 });

@@ -850,6 +850,8 @@ test('upload.js direct R2 upload: retries transient put and rolls back orphan R2
 test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls back on metadata failure', async (t) => {
   // 1. Transient uploadPart failure recovers on 2nd attempt (9MB > 8MB R2_STREAM_PART_SIZE -> multipart)
   let partAttempts = 0;
+  let firstPartFinished = false;
+  let finalPartOverlapped = false;
   let remaining1 = 9;
   t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
     pull(controller) {
@@ -872,7 +874,9 @@ test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls ba
           return {
             async uploadPart(partNumber) {
               partAttempts++;
-              if (partAttempts === 1) throw new Error('503 R2 part busy');
+              if (partNumber === 1 && partAttempts === 1) throw new Error('503 R2 part busy');
+              if (partNumber === 1) firstPartFinished = true;
+              if (partNumber === 2) finalPartOverlapped = !firstPartFinished;
               return { partNumber, etag: `etag-${partNumber}` };
             },
             async complete() {},
@@ -885,6 +889,7 @@ test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls ba
     },
   });
   assert.equal(res1.status, 200);
+  assert.ok(finalPartOverlapped, "last part can finish while the first is retrying");
   assert.ok(partAttempts >= 3); // 1 failed + 1 succeeded for part 1 + 1 for part 2
 
   // 2. Metadata write fails after multipart complete -> deletes orphan R2 object

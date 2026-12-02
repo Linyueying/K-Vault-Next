@@ -786,6 +786,20 @@ const M0030_FILE_DELETION = [
    END`,
 ];
 
+const M0031_FILE_R2_MOVES = [
+  `CREATE TABLE IF NOT EXISTS file_r2_moves (
+    file_id TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL,
+    object_key TEXT NOT NULL UNIQUE,
+    upload_id TEXT,
+    parts TEXT NOT NULL DEFAULT '[]',
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_file_r2_moves_updated ON file_r2_moves(updated_at)`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -869,6 +883,7 @@ export const MIGRATIONS = [
   },
   { id: '0029_d1_authority', statements: M0029_D1_AUTHORITY, atomic: true },
   { id: '0030_file_deletion', statements: M0030_FILE_DELETION, atomic: true },
+  { id: '0031_file_r2_moves', statements: M0031_FILE_R2_MOVES, atomic: true },
 ];
 
 // ============================================================================

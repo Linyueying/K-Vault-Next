@@ -125,7 +125,7 @@ export const DEFAULT_SHOW_ALLOW_DOWNLOAD = false;
  * 那是分钟级操作；而把开关留给用户，等于把「默认该不该开」这个决策
  * 推给了绝大多数并不想配置它的人。
  */
-export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office'];
+export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office', 'telegramCache'];
 
 const DEFAULT_GUEST_MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const DEFAULT_GUEST_DAILY_LIMIT = 10;
@@ -487,6 +487,11 @@ const GROUPS = {
       backend: normalizeThumbBackend(env?.THUMB_BACKEND)
     }),
     normalize: (raw, base) => normalizeThumbConfig(raw, base)
+  },
+  telegramCache: {
+    key: 'config:telegram-cache',
+    fromEnv: () => ({ enabled: true }),
+    normalize: raw => ({ enabled: raw?.enabled !== false })
   },
   office: {
     key: 'config:office',
@@ -936,6 +941,7 @@ export async function getRuntimeConfig(env, group) {
     // KV 读取异常时回退环境变量：配置读取失败不该让整个站点不可用，
     // 真正的上传门禁另有 fail-closed 保护。
     console.error('Runtime config read error:', e);
+    if (group === 'telegramCache') return { enabled: false, source: 'unavailable' };
   }
 
   configCache.set(group, { ts: Date.now(), value: fromEnv, source: 'env' });

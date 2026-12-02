@@ -149,7 +149,7 @@ export async function onRequestPost(context, {
       }
     }
 
-    const formData = parsedForm ?? await request.clone().formData();
+    const formData = parsedForm ?? await request.formData();
 
     const uploadFile = formData.get("file");
     if (!uploadFile) {

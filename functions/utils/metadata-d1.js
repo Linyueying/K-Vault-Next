@@ -152,7 +152,7 @@ export function metadataToColumns(metadata = {}, kvKey = '') {
     'discordUploadMode', 'discordWebhookId', 'discordSourceUrl', 'githubMode', 'githubPath', 'githubAssetId', 'githubReleaseId',
     'githubAssetName', 'githubRepo', 'githubSha', 'githubBranch', 'webdavEtag', 'contentVersion', 'storageNode', 's3VersionId',
     'telegramFileId', 'telegramMessageId', 'telegramChatId',
-    'telegramChunked', 'telegramChunkSize', 'telegramChunks',
+    'telegramChunked', 'telegramChunkSize', 'telegramChunks', 'movedFromTelegram',
   ]) {
     if (metadata[k] !== undefined && metadata[k] !== null) extra[k] = metadata[k];
   }

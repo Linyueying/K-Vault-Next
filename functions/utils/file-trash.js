@@ -89,7 +89,8 @@ export async function listTrash(env, offset) {
   const required = await isD1Required(env);
   if (db) {
     await db.prepare(`DELETE FROM files
-      WHERE purge_started = 2 AND updated_at < ? AND storage NOT IN ('telegram', 'kv')`)
+      WHERE purge_started = 2 AND updated_at < ? AND storage NOT IN ('telegram', 'kv')
+        AND json_extract(storage_extra, '$.movedFromTelegram') IS NOT 1`)
       .bind(Date.now() - PURGE_TOMBSTONE_MS).run();
   }
   if (db && env.img_url) {
@@ -524,8 +525,11 @@ async function purgeIndexedFile(env, db, row, origin, direct = false) {
            share_password_salt = NULL, share_password_hash = NULL, share_title = NULL, share_description = NULL,
            share_download_count = 0, share_max_downloads = 0, share_expires_at = NULL
          WHERE id = ? AND purge_lease_until = ?`
-      ).bind(Date.now(), JSON.stringify({ trashPayloadOutcome: payloadOutcome, trashTelegramCleanup: telegramCleanup }),
-        row.id, lease),
+      ).bind(Date.now(), JSON.stringify({
+        trashPayloadOutcome: payloadOutcome, trashTelegramCleanup: telegramCleanup,
+        // Old Telegram signed URLs must stay revoked after this R2 record is purged.
+        movedFromTelegram: metadata.movedFromTelegram === true || undefined,
+      }), row.id, lease),
       db.prepare(
         `DELETE FROM file_trash_mirror WHERE file_id = ?
           AND EXISTS (SELECT 1 FROM files WHERE id = ? AND purge_started = 2)`
