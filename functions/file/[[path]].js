@@ -877,7 +877,7 @@ function handleOptions() {
   return new Response(null, { status: 204, headers });
 }
 
-const DOWNLOAD_NAVIGATION_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Sec-Fetch-Mode, Sec-Fetch-User, X-Requested-With, Origin';
+const DOWNLOAD_NAVIGATION_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Sec-Fetch-Mode, X-Requested-With, Origin';
 
 function preventDownloadPageCaching(headers) {
   headers.set('Cache-Control', 'no-store');
@@ -1160,59 +1160,118 @@ const TG_DOWNLOAD_MAX_ORIGIN_PER_SINGLE_CHUNK = 8;
 
 function isBrowserFileNavigation(request) {
   const { headers } = request;
-  const mode = headers.get('Sec-Fetch-Mode');
-  const destination = headers.get('Sec-Fetch-Dest');
-  const agent = headers.get('User-Agent') || '';
-  if (headers.has('X-Requested-With') ||
-      /(?:curl|wget|aria2|IDM|Internet Download Manager|HTTPie|PostmanRuntime|python-requests|libwww-perl|Go-http-client|node-fetch)/i.test(agent) ||
-      /^(?:audio|video|image|script|style|font|object|embed)$/i.test(destination || '')) {
+  const mode = headers.get('Sec-Fetch-Mode')?.toLowerCase();
+  const destination = headers.get('Sec-Fetch-Dest')?.toLowerCase();
+  if (headers.get('X-Requested-With')?.toLowerCase() === 'xmlhttprequest' ||
+      (destination === 'empty' && (mode === 'cors' || mode === 'same-origin'))) {
     return false;
   }
-  const acceptsHtml = (headers.get('Accept') || '').split(',').some(entry => {
-    const [type, ...parameters] = entry.toLowerCase().split(';');
-    return ['text/html', 'application/xhtml+xml'].includes(type.trim()) &&
-      !parameters.some(param => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(param));
-  });
-  const via = /\bVia\b/i.test(agent);
-  const browser = via || /\b(?:AppleWebKit\/|Gecko\/|CriOS\/|FxiOS\/|Chrome\/|Chromium\/|Safari\/|Firefox\/|EdgA?\/|SamsungBrowser\/)/i.test(agent);
-  if (!mode || mode === 'navigate') return destination === 'document' || acceptsHtml || browser;
 
-  // Attachment handoffs from some browsers look like no-CORS fetches with an empty destination.
-  return mode === 'no-cors' && (!destination || destination === 'empty' || destination === 'download') && browser &&
-    (via || acceptsHtml || headers.get('Sec-Fetch-User') === '?1' || isExplicitDownload(request));
+  const agent = headers.get('User-Agent') || '';
+  if (!agent.trim() ||
+      /\b(?:curl|wget|aria2|IDM|FDM|Thunder|Internet Download Manager|HTTPie|PostmanRuntime|python-requests|libwww-perl|okhttp|Go-http-client|Node|node-fetch|undici|axios)\b/i.test(agent)) {
+    return false;
+  }
+
+  const acceptedTypes = (headers.get('Accept') || '').toLowerCase().split(',')
+    .map(entry => entry.split(';', 1)[0].trim())
+    .filter(Boolean);
+  if (acceptedTypes.length && acceptedTypes.every(type =>
+    type === 'application/json' || type === 'application/octet-stream')) {
+    return false;
+  }
+
+  return /\b(?:Via|Mozilla|AppleWebKit|Gecko|CriOS|FxiOS|Chrome|Chromium|Safari|Firefox|EdgA?|SamsungBrowser)\b/i.test(agent);
 }
 
 function telegramDownloadPage(fileName, totalSize) {
   const name = String(fileName).replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
-  const size = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
-    .format(totalSize / 1024 / 1024);
+  const extension = /\.([a-z0-9]{1,12})$/i.exec(String(fileName))?.[1].toLowerCase() || '';
+  const mediaType = getMimeType(fileName).split('/', 1)[0];
+  const fileKind = ['audio', 'video', 'image'].includes(mediaType) ? mediaType
+    : /^(?:zip|rar|7z|tar|gz|bz2|xz|tgz)$/.test(extension) ? 'archive'
+    : /^(?:pdf|docx?|xlsx?|pptx?|odt|ods|txt|md|csv|epub)$/.test(extension) ? 'document' : 'file';
+  const fileIcons = {
+    audio: '<path d="M10 17V9l6-1v7m-6 2c0 .8-.7 1.5-1.7 1.5S7 18 7 17.4s.7-1.4 1.7-1.4H10Zm6-2c0 .8-.7 1.5-1.7 1.5s-1.3-.5-1.3-1.1.7-1.4 1.7-1.4H16Z"/>',
+    video: '<path d="m10 10 5 3-5 3z"/>',
+    image: '<path d="m7 17 3-3 2 2 2-2 3 3"/><circle cx="13" cy="10" r="1"/>',
+    archive: '<path d="M12 4h2m-4 3h2m0 3h2m-4 3h2v5H9v-3z"/>',
+    document: '<path d="M8 11h8M8 14h8m-8 3h5"/>',
+    file: '<path d="M8 15h8"/>',
+  };
+  const size = totalSize >= 1024 * 1024
+    ? `${(totalSize / (1024 * 1024)).toFixed(1)} MB`
+    : totalSize >= 1024 ? `${(totalSize / 1024).toFixed(1)} KB` : `${totalSize} B`;
   const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>下载 · ${name}</title>
-<style>
-body{font:1rem/1.5 system-ui,sans-serif;color-scheme:light dark;margin:0}
-main{max-width:34rem;margin:clamp(2rem,10vh,6rem) auto;padding:0 1.25rem}
-h1{font-size:1.6rem;overflow-wrap:anywhere} progress{width:100%}
-button{font:inherit;padding:.55em 1em;margin-inline-end:.5em}
-</style>
+<meta name="robots" content="noindex, nofollow, noarchive">
+<title>下载 · ${name} · K-Vault</title>
+<link rel="icon" href="/assets/img/favicon.ico">
+<link rel="stylesheet" href="/assets/css/direct-download.css">
 <script defer src="/assets/js/app-core.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
 </head>
-<body><main data-direct-download data-file-size="${totalSize}">
-<h1 id="file-name">${name}</h1>
-<p>${size} MiB</p>
-<progress id="download-progress" max="${totalSize}" value="0" aria-label="下载进度"></progress>
-<p id="download-status" role="status">点击开始下载。</p>
-<button id="download-start" type="button" disabled>开始下载</button>
-<button id="download-cancel" type="button" disabled>取消</button>
-<noscript><p>请启用 JavaScript 以分段下载此文件。</p></noscript>
-</main></body></html>`;
+<body>
+<main class="download-card" data-direct-download data-file-size="${totalSize}">
+  <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
+  <header class="download-file">
+    <div class="download-file-icon" data-kind="${fileKind}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7"/>
+        ${fileIcons[fileKind]}
+      </svg>
+    </div>
+    <h1 id="file-name">${name}</h1>
+    <div class="download-file-meta">
+      <span>${size}</span>
+      <span>${extension ? extension.toUpperCase() : '文件'}</span>
+    </div>
+  </header>
+
+  <div class="download-meter">
+    <div class="download-meter-heading">
+      <p id="download-status" role="status">等待下载</p>
+      <span id="download-percent" aria-hidden="true">0%</span>
+    </div>
+    <progress class="download-visually-hidden" id="download-progress" max="${totalSize}" value="0" aria-label="下载进度"></progress>
+    <div class="download-track" aria-hidden="true"><span id="download-fill"></span></div>
+    <p id="download-bytes">0 B / ${size}</p>
+  </div>
+
+  <div class="download-feedback" id="download-feedback" hidden>
+    <svg class="download-feedback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <g data-symbol="success"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></g>
+      <g data-symbol="notice"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></g>
+      <g data-symbol="error"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></g>
+    </svg>
+    <div class="download-feedback-copy">
+      <strong id="download-feedback-title"></strong>
+      <p id="download-feedback-message"></p>
+      <p id="download-reference" hidden>下载编号 <code id="download-reference-id"></code></p>
+      <button class="download-button download-copy" id="download-copy" type="button" hidden>复制链接</button>
+      <p id="download-copy-status" role="status"></p>
+    </div>
+  </div>
+
+  <div class="download-actions">
+    <button class="download-button download-primary" id="download-start" type="button" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+      </svg>
+      <span id="download-start-label">开始下载</span>
+    </button>
+    <button class="download-button download-secondary" id="download-cancel" type="button" hidden disabled>取消下载</button>
+  </div>
+  <noscript><p>请启用 JavaScript 以分段下载此文件。</p></noscript>
+</main>
+</body>
+</html>`;
   const headers = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Referrer-Policy': 'no-referrer',

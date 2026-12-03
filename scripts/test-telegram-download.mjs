@@ -357,21 +357,28 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   const navigation = { 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' };
   const via = 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36 Via/5.0';
   for (const headers of [
-    navigation,
-    { Accept: 'application/xhtml+xml' },
-    { Accept: '*/*', 'User-Agent': via },
+    { ...navigation, 'User-Agent': via },
+    { Accept: 'application/xhtml+xml', 'User-Agent': via },
+    { Accept: '*/*', 'User-Agent': 'Mozilla/5.0 (Linux; Android 14)' },
+    { Accept: '*/*', 'User-Agent': via, 'X-Requested-With': 'mark.via.gp' },
+    { Accept: '*/*', 'User-Agent': via, 'X-Requested-With': 'mark.via.gp', 'Sec-Fetch-Mode': 'cors' },
+    { Accept: 'application/json, */*;q=0.8', 'User-Agent': via },
+    { Accept: 'application/octet-stream, text/html', 'User-Agent': via },
     { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'navigate', 'User-Agent': via },
     { Accept: '*/*', 'Sec-Fetch-Mode': 'no-cors', 'User-Agent': via },
     { Accept: '*/*', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'no-cors',
       'User-Agent': 'Mozilla/5.0 Chrome/125.0' },
   ]) {
-    const page = await request(headers, 'GET', key, '?dl=1');
+    const page = await request(headers);
     assert.equal(page.status, 200);
     assert.match(page.headers.get('Content-Type'), /^text\/html/);
     assertDownloadNavigationCache(page);
     assert.equal(page.headers.get('Content-Disposition'), null);
     const html = await page.text();
     assert.match(html, /Video &lt;\/h1&gt;&lt;script&gt;/);
+    assert.match(html, /data-kind="video"/);
+    assert.match(html, /<span>24 B<\/span>\s*<span>MP4<\/span>/);
+    assert.match(html, /\/assets\/css\/direct-download\.css/);
     assert.doesNotMatch(html, /<script>alert/);
   }
   assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE kv_key = ?').get(key).share_download_count, 1);
@@ -380,13 +387,15 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     { Accept: '*/*' },
     { Accept: 'text/html', 'User-Agent': 'curl/8.12.0' },
     { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 IDM/6.42' },
-    { Accept: 'text/html', 'Sec-Fetch-Dest': 'video', 'User-Agent': via },
-    { Accept: 'application/octet-stream' },
-    { Accept: 'text/html;q=0' },
-    { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
-    { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors' },
-    { Accept: '*/*', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'no-cors',
-      'User-Agent': 'Mozilla/5.0 Chrome/125.0' },
+    ...['wget', 'aria2', 'FDM', 'Thunder', 'python-requests', 'okhttp', 'Go-http-client', 'Node', 'undici', 'axios']
+      .map(tool => ({ Accept: '*/*', 'User-Agent': `Mozilla/5.0 ${tool}/1.0` })),
+    { Accept: 'text/html', 'User-Agent': '' },
+    { Accept: 'text/html', 'User-Agent': 'unrecognized-client/1.0' },
+    { Accept: 'application/octet-stream', 'User-Agent': via },
+    { Accept: 'application/json, application/octet-stream;q=0.9', 'User-Agent': via },
+    { Accept: 'text/html', 'X-Requested-With': 'xMlHtTpReQuEsT', 'User-Agent': via },
+    { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'User-Agent': via },
+    { Accept: '*/*', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'same-origin', 'User-Agent': via },
   ]) {
     const response = await request(headers);
     assert.equal(response.status, 422);
@@ -411,39 +420,105 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   assert.equal((await direct.arrayBuffer()).byteLength, 16);
 });
 
-test('the direct page starts on click and retains authentication for its download', async () => {
+function mountDirectDownload(KVault, fileSize = 1024) {
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
   const elements = Object.fromEntries([
-    'file-name', 'download-progress', 'download-status', 'download-start', 'download-cancel',
-  ].map(id => [id, { addEventListener(_event, handler) { this.click = handler; } }]));
+    'file-name', ...[
+      'progress', 'fill', 'percent', 'bytes', 'status', 'start', 'start-label', 'cancel',
+      'feedback', 'feedback-title', 'feedback-message', 'reference', 'reference-id', 'copy', 'copy-status',
+    ].map(name => 'download-' + name),
+  ].map(id => [id, {
+    style: {}, dataset: {}, addEventListener(_event, handler) { this.click = handler; },
+  }]));
   elements['file-name'].textContent = 'video.mp4';
-  let started = false;
-  const KVault = {
-    downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
-    async prepareResumableDownload(url, name, size) {
-      assert.equal(new URL(url).searchParams.get('password'), 'secret');
-      assert.equal(new URL(url).searchParams.has('dl'), false);
-      assert.equal(name, 'video.mp4');
-      assert.equal(size, 1024);
-      return { url, writable: null };
-    },
-    downloadResumable(_url, options) {
-      started = true;
-      assert.equal(options.requireTelegramChunks, true);
-      return { promise: Promise.resolve({ ok: true }) };
-    },
-  };
   vm.runInNewContext(script, {
     URL, window: { KVault, location: { href: 'https://vault.test/file/video?dl=1&password=secret' } },
     document: {
-      querySelector: () => ({ dataset: { fileSize: '1024' } }),
+      querySelector: () => ({ dataset: { fileSize: String(fileSize) } }),
       getElementById: id => elements[id],
     },
   });
-  assert.equal(started, false);
-  await elements['download-start'].click();
-  assert.equal(started, true);
-  assert.equal(elements['download-status'].textContent, '下载完成。');
+  return (name) => elements['download-' + name];
+}
+
+test('the direct page starts on click, retains authentication, and shows progress and completion', async () => {
+  let onProgress;
+  let finish;
+  const size = 512 * 1024 * 1024;
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
+    async prepareResumableDownload(url, name, bytes, source) {
+      assert.equal(new URL(url).searchParams.get('password'), 'secret');
+      assert.equal(new URL(url).searchParams.has('dl'), false);
+      assert.equal(name, 'video.mp4');
+      assert.equal(bytes, size);
+      assert.equal(source, 'direct');
+      return { url, writable: null };
+    },
+    downloadResumable(_url, options) {
+      assert.equal(options.requireTelegramChunks, true);
+      onProgress = options.onProgress;
+      return { promise: new Promise(resolve => { finish = resolve; }) };
+    },
+  }, size);
+  assert.equal(onProgress, undefined);
+  const download = ui('start').click();
+  assert.equal(ui('status').textContent, '正在准备…');
+  await new Promise(setImmediate);
+  assert.equal(ui('start').hidden, true);
+  assert.equal(ui('cancel').hidden, false);
+
+  onProgress({ status: 'downloading', loaded: size / 4, total: size });
+  assert.equal(ui('percent').textContent, '25%');
+  assert.equal(ui('bytes').textContent, '128.0 MB / 512.0 MB');
+  assert.equal(ui('fill').style.transform, 'scaleX(0.25)');
+  onProgress({ status: 'retrying', segment: 4, loaded: size / 4, total: size });
+  assert.match(ui('status').textContent, /正在重试第 4 片/);
+  onProgress({ status: 'downloading', loaded: size, total: size });
+  assert.equal(ui('status').textContent, '正在保存到本地…');
+  assert.equal(ui('percent').textContent, '99%');
+
+  finish({ ok: true, size });
+  await download;
+  assert.equal(ui('percent').textContent, '100%');
+  assert.equal(ui('feedback').dataset.tone, 'success');
+  assert.equal(ui('start-label').textContent, '重新下载');
+  assert.equal(ui('cancel').hidden, true);
+});
+
+test('the direct page displays the download error and reference separately', async () => {
+  const id = '12345678-abcd-efab-1234-1234567890ab';
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
+    async prepareResumableDownload(url) { return { url, writable: null }; },
+    downloadResumable() {
+      return { promise: Promise.reject(new Error('分段失败 (HTTP 503) · 下载编号 ' + id)) };
+    },
+  });
+  await ui('start').click();
+  assert.equal(ui('feedback').dataset.tone, 'error');
+  assert.match(ui('feedback-message').textContent, /^分段失败 \(HTTP 503\)/);
+  assert.doesNotMatch(ui('feedback-message').textContent, /下载编号/);
+  assert.equal(ui('reference').hidden, false);
+  assert.equal(ui('reference-id').textContent, id);
+});
+
+test('the direct page offers system-browser guidance and copying in an in-app browser', async () => {
+  let copied;
+  let opened;
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 100, detectInAppBrowser: () => ({ key: 'wechat' }), canStageTelegramDownload: () => false,
+    async copy(url) { copied = url; return true; },
+    guardDownload(url) { opened = url; },
+  });
+  assert.equal(ui('feedback').dataset.tone, 'notice');
+  assert.match(ui('feedback-message').textContent, /右上角菜单/);
+  assert.equal(ui('copy').hidden, false);
+  await ui('copy').click();
+  assert.match(copied, /password=secret/);
+  assert.equal(ui('copy-status').textContent, '链接已复制');
+  await ui('start').click();
+  assert.equal(opened, copied);
 });
 
 test('legacy KV shares and D1 bundles remain downloadable after their historical limit', async t => {
