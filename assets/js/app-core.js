@@ -2243,7 +2243,7 @@
       initToastStack();
       try { glassInit(); } catch (e) { /* noop */ }
       try { revealOnScroll(document); } catch (e) { /* noop */ }
-      if (/^\/(?:index\.html|share(?:\.html)?)?$/.test(window.location.pathname) ||
+      if (/^\/(?:index\.html|(?:admin|share)(?:\.html)?)?$/.test(window.location.pathname) ||
           document.querySelector?.("[data-direct-download]")) void cleanTelegramDownloadSpools();
       try { installDownloadGuard(); } catch (e) { /* noop */ }
       try { initNavbar(document); } catch (e) { /* noop */ }

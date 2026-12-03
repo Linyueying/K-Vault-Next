@@ -877,6 +877,15 @@ function handleOptions() {
   return new Response(null, { status: 204, headers });
 }
 
+const DOWNLOAD_NAVIGATION_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Sec-Fetch-Mode, Sec-Fetch-User, X-Requested-With, Origin';
+
+function preventDownloadPageCaching(headers) {
+  headers.set('Cache-Control', 'no-store');
+  headers.set('CDN-Cache-Control', 'no-store');
+  headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+  headers.set('Vary', DOWNLOAD_NAVIGATION_VARY);
+}
+
 function errorResponse(message, status = 500, extraHeaders = null) {
   const headers = new Headers();
   addCorsHeaders(headers);
@@ -886,6 +895,7 @@ function errorResponse(message, status = 500, extraHeaders = null) {
       if (v !== undefined && v !== null) headers.set(k, String(v));
     }
   }
+  if (status === 422) preventDownloadPageCaching(headers);
   return new Response(message, { status, headers });
 }
 
@@ -1153,18 +1163,23 @@ function isBrowserFileNavigation(request) {
   const mode = headers.get('Sec-Fetch-Mode');
   const destination = headers.get('Sec-Fetch-Dest');
   const agent = headers.get('User-Agent') || '';
-  if (headers.has('X-Requested-With') || (mode && mode !== 'navigate') ||
-      /(?:curl|wget|aria2|IDM|Internet Download Manager|HTTPie|PostmanRuntime|python-requests|libwww-perl)/i.test(agent)) {
+  if (headers.has('X-Requested-With') ||
+      /(?:curl|wget|aria2|IDM|Internet Download Manager|HTTPie|PostmanRuntime|python-requests|libwww-perl|Go-http-client|node-fetch)/i.test(agent) ||
+      /^(?:audio|video|image|script|style|font|object|embed)$/i.test(destination || '')) {
     return false;
   }
-  if (destination === 'document') return true;
-  if (/^(?:audio|video|image|script|style|font|object|embed)$/i.test(destination || '')) return false;
   const acceptsHtml = (headers.get('Accept') || '').split(',').some(entry => {
     const [type, ...parameters] = entry.toLowerCase().split(';');
     return ['text/html', 'application/xhtml+xml'].includes(type.trim()) &&
       !parameters.some(param => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(param));
   });
-  return acceptsHtml || /\b(?:Via\/|AppleWebKit\/|Gecko\/|CriOS\/|FxiOS\/|Chrome\/|Chromium\/|Safari\/|Firefox\/|EdgA?\/|SamsungBrowser\/)/i.test(agent);
+  const via = /\bVia\b/i.test(agent);
+  const browser = via || /\b(?:AppleWebKit\/|Gecko\/|CriOS\/|FxiOS\/|Chrome\/|Chromium\/|Safari\/|Firefox\/|EdgA?\/|SamsungBrowser\/)/i.test(agent);
+  if (!mode || mode === 'navigate') return destination === 'document' || acceptsHtml || browser;
+
+  // Attachment handoffs from some browsers look like no-CORS fetches with an empty destination.
+  return mode === 'no-cors' && (!destination || destination === 'empty' || destination === 'download') && browser &&
+    (via || acceptsHtml || headers.get('Sec-Fetch-User') === '?1' || isExplicitDownload(request));
 }
 
 function telegramDownloadPage(fileName, totalSize) {
@@ -1198,14 +1213,13 @@ button{font:inherit;padding:.55em 1em;margin-inline-end:.5em}
 <button id="download-cancel" type="button" disabled>取消</button>
 <noscript><p>请启用 JavaScript 以分段下载此文件。</p></noscript>
 </main></body></html>`;
-  return new Response(html, { headers: {
+  const headers = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'private, no-store',
-    'CDN-Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
-    Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With, User-Agent',
-  } });
+  });
+  preventDownloadPageCaching(headers);
+  return new Response(html, { headers });
 }
 
 function readDownloadRay(request) {
@@ -1405,7 +1419,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   let originRequests = 0;
   const reportFailure = (stage, failure, item = null, sentBytes = 0) => {
     const source = new URL(request.url).searchParams.get('downloadSource');
-    const entry = source === 'home' || source === 'share' ? source : 'direct';
+    const entry = ['home', 'share', 'admin'].includes(source) ? source : 'direct';
     console.warn('Telegram chunked download failed', {
       downloadId,
       ray: readDownloadRay(request),
@@ -1512,7 +1526,6 @@ async function handleChunkedTelegramFile(context, fileId, record) {
         'X-KVault-Max-Chunk-Span': TG_DOWNLOAD_MAX_CHUNKS,
         'X-KVault-Max-Range-End': maxRangeEnd,
         'X-KVault-Download-Error': versionChanged ? 'version-changed' : 'range-required',
-        Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With, User-Agent',
       });
     }
     maxRangeEnd = chunk.end;

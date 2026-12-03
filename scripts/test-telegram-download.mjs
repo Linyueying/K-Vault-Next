@@ -315,6 +315,14 @@ test('fetch exceptions containing a Telegram URL are excluded from diagnostics',
   assert.doesNotMatch(`${body} ${JSON.stringify(event)}`, /DO_NOT_LOG|api\.telegram\.org|private-path/);
 });
 
+function assertDownloadNavigationCache(response) {
+  for (const header of ['Cache-Control', 'CDN-Cache-Control', 'Cloudflare-CDN-Cache-Control']) {
+    assert.equal(response.headers.get(header), 'no-store', header);
+  }
+  const vary = response.headers.get('Vary').toLowerCase().split(',').map(value => value.trim());
+  for (const header of ['accept', 'sec-fetch-dest', 'user-agent']) assert.ok(vary.includes(header), header);
+}
+
 test('wide Telegram links serve HTML only for browser navigation and retain the binary paths', async t => {
   const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
   const key = 'telegram:direct-test.mp4';
@@ -353,11 +361,14 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     { Accept: 'application/xhtml+xml' },
     { Accept: '*/*', 'User-Agent': via },
     { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'navigate', 'User-Agent': via },
+    { Accept: '*/*', 'Sec-Fetch-Mode': 'no-cors', 'User-Agent': via },
+    { Accept: '*/*', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'no-cors',
+      'User-Agent': 'Mozilla/5.0 Chrome/125.0' },
   ]) {
     const page = await request(headers, 'GET', key, '?dl=1');
     assert.equal(page.status, 200);
     assert.match(page.headers.get('Content-Type'), /^text\/html/);
-    assert.match(page.headers.get('Cache-Control'), /no-store/);
+    assertDownloadNavigationCache(page);
     assert.equal(page.headers.get('Content-Disposition'), null);
     const html = await page.text();
     assert.match(html, /Video &lt;\/h1&gt;&lt;script&gt;/);
@@ -374,11 +385,17 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     { Accept: 'text/html;q=0' },
     { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
     { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors' },
+    { Accept: '*/*', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'no-cors',
+      'User-Agent': 'Mozilla/5.0 Chrome/125.0' },
   ]) {
     const response = await request(headers);
     assert.equal(response.status, 422);
     assert.doesNotMatch(response.headers.get('Content-Type'), /text\/html/);
+    assertDownloadNavigationCache(response);
   }
+  const firstError = await request({ Accept: '*/*' });
+  const secondError = await request({ Accept: '*/*' });
+  assert.notEqual(firstError.headers.get('X-KVault-Download-Id'), secondError.headers.get('X-KVault-Download-Id'));
 
   const head = await request(navigation, 'HEAD');
   assert.equal(head.status, 200);
@@ -666,4 +683,78 @@ test('a full 18 MiB Telegram slice passes the original body through the public r
   assert.equal(requests.mock.callCount(), 2);
   for (const mock of [pull, tee, pipe]) assert.equal(mock.mock.callCount(), 0);
   assert.equal((await response.arrayBuffer()).byteLength, chunkSize);
+});
+
+test('admin list and preview both use the shared downloader for a large Telegram file', async () => {
+  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+  function extract(begin, end) {
+    return html.slice(html.indexOf(begin), html.indexOf(end, html.indexOf(begin)));
+  }
+
+  const window = { location: { href: 'https://vault.test/admin', origin: 'https://vault.test' } };
+  loadDownloader(() => {}, { window });
+  const KVault = window.KVault;
+  const size = 324 * 1024 * 1024;
+  const large = { name: 'telegram:large.flac', metadata: {
+    fileName: 'large.flac', fileSize: size, storageType: 'telegram', telegramChunked: true,
+  } };
+  const small = { name: 'small.flac', metadata: {
+    fileName: 'small.flac', fileSize: 1024, storageType: 'telegram',
+  } };
+  const segmented = [];
+  const native = [];
+  const notices = [];
+  let previewFile;
+  let failDownload = false;
+  let finishDownload;
+  let aborted = false;
+  KVault.prepareResumableDownload = async (url, name, bytes, source) => {
+    assert.equal(name, large.metadata.fileName);
+    assert.equal(bytes, size);
+    assert.equal(source, 'admin');
+    return { url, writable: { async abort() { aborted = true; } } };
+  };
+  KVault.downloadResumable = (url, options) => {
+    segmented.push(url);
+    assert.equal(options.requireTelegramChunks, true);
+    options.onProgress({ loaded: size / 2, total: size });
+    return {
+      promise: failDownload ? Promise.reject(new Error('Telegram HTTP 503'))
+        : new Promise(resolve => { finishDownload = resolve; }),
+      cancel() {},
+    };
+  };
+  const admin = vm.runInNewContext('({' +
+    extract('    downloadEntry(item) {', '    /* ================= 下载（') +
+    extract('    openPreview(item, source) {', '    onSearchEscape(') +
+    '})', {
+      KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); } },
+    });
+  const menu = vm.runInNewContext('({' + extract('    fileActionGroups() {', '    allPageSelected() {') + '})');
+  Object.assign(admin, {
+    baseURL: 'https://vault.test', fileActionItem: large, pageEntries: [large, small],
+    entryName: file => file.metadata.fileName,
+    triggerDownload: (...args) => native.push(args),
+    showToast: (...args) => notices.push(args),
+    isShowMedia: () => false,
+  });
+
+  const click = menu.fileActionGroups.call(admin).flat().find(action => action.id === 'download').run;
+  const job = click();
+  await new Promise(setImmediate);
+  assert.equal(admin.telegramDownload.loaded, size / 2);
+  finishDownload();
+  await job;
+  assert.equal(admin.telegramDownload, null);
+  assert.equal(segmented.length, 1);
+  assert.deepEqual(native, []);
+
+  failDownload = true;
+  admin.openPreview(large);
+  await previewFile.download();
+  assert.equal(segmented.length, 2);
+  assert.ok(aborted);
+  assert.deepEqual(notices.at(-1), ['Telegram HTTP 503', 'error']);
+  admin.downloadEntry(small);
+  assert.deepEqual(native, [['https://vault.test/file/small.flac', 'small.flac']]);
 });

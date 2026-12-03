@@ -2021,6 +2021,17 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
 
+  <div v-if="telegramDownload" class="liquid-card d1-upgrade-notice">
+    <div role="status">
+      <strong>正在下载「{{ telegramDownload.fileName }}」</strong>
+      <p>{{ telegramDownload.status }}</p>
+      <progress v-if="telegramDownload.total" :value="telegramDownload.loaded"
+                :max="telegramDownload.total" aria-label="下载进度"></progress>
+    </div>
+    <button v-if="telegramDownload.cancel" class="btn btn--sm" type="button"
+            @click="telegramDownload.cancel()">取消</button>
+  </div>
+
   <div v-if="r2Move" class="liquid-card d1-upgrade-notice" role="status">
     <div>
       <strong>正在将「{{ r2Move.name }}」移动到 R2</strong>
@@ -5073,6 +5084,7 @@ const __kvApp = Vue.createApp({
     filterSheetOpen: false,
 
     downloadingUrls: {},
+    telegramDownload: null,
     showEntries: [], showNext: null, showLoading: false, showBusy: false,
     showError: '', showEditing: null,
     showPublishFiles: [], showPublishTag: '', showPublishError: '',
@@ -5815,7 +5827,7 @@ const __kvApp = Vue.createApp({
         return [
           [
             action('preview', '预览', 'fa-eye', trigger => this.openEntry(item, trigger)),
-            action('download', '下载', 'fa-download', () => this.triggerDownload(this.baseURL + '/file/' + item.name, this.entryName(item))),
+            action('download', '下载', 'fa-download', () => this.downloadEntry(item)),
           ],
           sharing,
           [
@@ -6755,6 +6767,51 @@ const __kvApp = Vue.createApp({
     },
     showUndoToast(message, onUndo) {
       KVault.showToast(message, 'undo', { duration: UNDO_MS, action: onUndo });
+    },
+
+    downloadEntry(item) {
+      const url = this.baseURL + '/file/' + encodeURIComponent(item.name);
+      const fileName = this.entryName(item);
+      const metadata = item.metadata || {};
+      if (KVault.isChunkedTelegramDownload({ ...metadata, storage: metadata.storageType || metadata.storage }, url)) {
+        return this.startTelegramDownload(url, fileName, Number(metadata.fileSize) || 0);
+      }
+      this.triggerDownload(url, fileName);
+    },
+
+    async startTelegramDownload(url, fileName, size) {
+      if (this.telegramDownload) {
+        this.showToast('已有分片下载正在进行', 'info');
+        return;
+      }
+      if (KVault.guardDownload(url, fileName)) return;
+      this.telegramDownload = { fileName, loaded: 0, total: size, status: '准备下载…', cancel: null };
+      let writable;
+      try {
+        const prepared = await KVault.prepareResumableDownload(url, fileName, size, 'admin');
+        writable = prepared.writable;
+        const job = KVault.downloadResumable(prepared.url, {
+          fileName, writable, requireTelegramChunks: true,
+          onProgress: (update) => {
+            const current = this.telegramDownload;
+            current.loaded = update.loaded;
+            current.total = update.total || size;
+            current.status = update.status === 'cooldown'
+              ? `限流等待 ${update.cooldownSec || 1} 秒`
+              : `${KVault.formatBytes(current.loaded)} / ${KVault.formatBytes(current.total)}`;
+          },
+        });
+        this.telegramDownload.cancel = job.cancel;
+        this.showToast(`正在分片下载「${fileName}」`, 'info');
+        await job.promise;
+        this.showToast(`已下载「${fileName}」`, 'success');
+      } catch (error) {
+        if (writable) await writable.abort().catch(() => {});
+        if (error?.message === '__CANCELLED__') this.showToast('已取消下载', 'info');
+        else if (error?.name !== 'AbortError') this.showToast(error?.message || '分片下载失败', 'error');
+      } finally {
+        this.telegramDownload = null;
+      }
     },
 
     /* ================= 下载（交给浏览器原生下载栏） ================= */
@@ -8077,7 +8134,7 @@ const __kvApp = Vue.createApp({
       const list = this.selectedFiles.slice();
       for (let i = 0; i < list.length; i++) {
         const f = list[i];
-        this.triggerDownload(this.baseURL + '/file/' + f.name, f.metadata.fileName || f.name);
+        await this.downloadEntry(f);
         // 逐个触发之间留间隔，否则浏览器会把并发下载判为滥用
         if (i < list.length - 1) await new Promise(r => setTimeout(r, 500));
       }
@@ -8102,7 +8159,7 @@ const __kvApp = Vue.createApp({
         return {
           key: file.name, url, name, size: file.metadata.fileSize, nativeImage: true,
           copyUrl: url,
-          download: () => this.triggerDownload(url, name),
+          download: () => this.downloadEntry(file),
         };
       });
     },
