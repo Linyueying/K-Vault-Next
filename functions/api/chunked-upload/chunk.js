@@ -105,6 +105,9 @@ const CHUNK_KV_TTL_SECONDS = LEGACY_CHUNK_TTL_SECONDS;
 // 收到后续分片时在读取 18MB body 之前直接短路返回 429 + 剩余 Retry-After。
 const TG_COOLDOWN_KV_PREFIX = 'tg-cooldown:';
 const TG_MAX_RETRY_AFTER_SECONDS = 3600;
+const TG_STREAM_MAX_MS = 270_000;
+// Keep the part locked through the stream and the receipt write.
+const TG_STREAM_PART_LEASE_SECONDS = 300;
 const tgCooldownByKv = new WeakMap();
 const tgCooldownFallback = new Map();
 
@@ -211,7 +214,7 @@ export function telegramRateLimitResponse(retryAfterSec, shared = false) {
 }
 
 /**
- * 按分片体积动态计算单次 Telegram sendDocument 超时（25s ~ 55s）。
+ * 按分片体积计算 Telegram sendDocument 空闲超时（25s ~ 55s）。
  * 配合超时后不再同 Worker 内循环重试，彻底杜绝 55s×2=110s 触发 Cloudflare 100s (524)。
  */
 export function computeTelegramSendTimeoutMs(chunkBytes) {
@@ -524,7 +527,9 @@ export async function onRequestPost(context) {
           await cancelRequestBody();
           return telegramRateLimitResponse(coolRemainSec, true);
         }
-        const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
+        const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData, {
+          leaseSeconds: TG_STREAM_PART_LEASE_SECONDS,
+        });
         if (!start.release) {
           // 竞争请求可能刚刚写完回执：再查一次已落库分片，命中直接复用，避免无效 503 重试。
           if (start.body?.code === 'TG_PART_BUSY') {
@@ -836,6 +841,7 @@ export async function onRequestPost(context) {
       let tgResp = null;
       let tgData = null;
       let lastErr = null;
+      let sendTimedOut = false;
       const maxAttempts = streamToTelegram ? 1 : 2;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -852,12 +858,18 @@ export async function onRequestPost(context) {
         }
         let timedOut = false;
         let timeoutId = null;
-        if (ctrl) {
+        const deadline = Date.now() + (streamToTelegram ? TG_STREAM_MAX_MS : tgSendTimeoutMs);
+        const refreshSendTimeout = () => {
+          if (!ctrl || ctrl.signal.aborted) return;
+          clearTimeout(timeoutId);
           timeoutId = setTimeout(() => {
             timedOut = true;
-            try { ctrl.abort(); } catch {}
-          }, tgSendTimeoutMs);
-        }
+            ctrl.abort();
+          }, Math.min(tgSendTimeoutMs, Math.max(0, deadline - Date.now())));
+        };
+        // A streamed request includes the browser uplink. Allow steady progress
+        // past the upstream timeout, while still bounding stalls and total time.
+        refreshSendTimeout();
 
         try {
           if (streamToTelegram) {
@@ -867,7 +879,8 @@ export async function onRequestPost(context) {
               partName,
               request.body,
               chunkSize,
-              ctrl ? ctrl.signal : null
+              ctrl ? ctrl.signal : null,
+              refreshSendTimeout
             );
           } else {
             const tgForm = new FormData();
@@ -885,6 +898,7 @@ export async function onRequestPost(context) {
             });
           }
           tgData = await tgResp.json().catch(() => null);
+          ctrl?.signal.throwIfAborted();
         } catch (netErr) {
           if (netErr?.code === 'CHUNK_BYTES_MISMATCH') {
             return jsonResponse(
@@ -896,15 +910,15 @@ export async function onRequestPost(context) {
             chunkArrayBuffer = null;
             return jsonResponse({ error: '分片上传已取消', code: 'ABORTED', retryable: true }, 408);
           }
-          const isTimeout = timedOut || netErr?.name === 'AbortError';
-          lastErr = isTimeout
+          sendTimedOut = timedOut || netErr?.name === 'AbortError';
+          lastErr = sendTimedOut
             ? new Error('Telegram sendDocument 超时')
             : netErr;
           tgResp = null;
           tgData = null;
-          // 超时（25~55s）或已消耗 >=25s 时绝不在同一次 Worker 调用内重发，
+          // 超时或已消耗 >=25s 时绝不在同一次 Worker 调用内重发，
           // 防止 55s×2=110s 突破 Cloudflare 100s (524) 代理超时，改交由前端退避重传。
-          if (!isTimeout && attempt < maxAttempts && (Date.now() - sendLoopStartAt) < INNER_RETRY_BUDGET_MS) {
+          if (!sendTimedOut && attempt < maxAttempts && (Date.now() - sendLoopStartAt) < INNER_RETRY_BUDGET_MS) {
             await new Promise((r) => setTimeout(r, 300));
             continue;
           }
@@ -964,6 +978,7 @@ export async function onRequestPost(context) {
             {
               error: `Telegram 分片上传暂时失败，请重试: ${detail}`,
               code: 'TG_PART_RETRY',
+              ...(sendTimedOut ? { timedOut: true } : {}),
               retryable: true,
               retryAfter: 2,
             },
@@ -1106,7 +1121,7 @@ export async function onRequestPost(context) {
   }
 }
 
-async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, signal) {
+async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, signal, onProgress) {
   const boundary = `----kvaulttg${crypto.randomUUID().replace(/-/g, '')}`;
   const safePartName = String(partName || 'chunk.bin').replace(/["\\\r\n]/g, '_');
   const encoder = new TextEncoder();
@@ -1139,6 +1154,7 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
           throw new Error('CHUNK_BYTES_MISMATCH');
         }
         await writer.write(value);
+        onProgress();
       }
       if (written !== contentLength) {
         bytesMismatch = true;

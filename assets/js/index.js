@@ -3594,6 +3594,7 @@
         error.code = data?.code || data?.error?.code;
         error.requireLogin = data?.requireLogin === true;
         error.retryable = data?.retryable === true;
+        error.isTimeout = data?.timedOut === true;
         const bodyRetrySec = Number(data?.retryAfter);
         const bodyRetryMs = Number.isFinite(bodyRetrySec) && bodyRetrySec > 0
           ? Math.min(3600000, Math.round(bodyRetrySec * 1000))
@@ -4744,7 +4745,10 @@
               try {
                 const stNow = scheduler.getState();
                 const observedBps = ewmaBps > 0 ? ewmaBps / Math.max(1, stNow.inFlight) : 0;
-                const timeoutMs = this.estimateTimeout(chunkBytes, observedBps, isTelegramChunked ? 90000 : 30000);
+                // Give the first Telegram slice more time before throughput is known.
+                let minTimeoutMs = 30000;
+                if (isTelegramChunked) minTimeoutMs = observedBps > 0 ? 90000 : 180000;
+                const timeoutMs = this.estimateTimeout(chunkBytes, observedBps, minTimeoutMs);
                 chunkResp = await this.xhrUpload(chunkUrl, chunkBlob, (loadedChunk, totalChunk) => {
                   if (item.runToken !== token) return;
                   track(i, loadedChunk);

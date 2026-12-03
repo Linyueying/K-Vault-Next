@@ -165,11 +165,11 @@ export async function validateTelegramUploadPartOpen(env, uploadId, task) {
   return { ok: true };
 }
 
-export async function beginTelegramUploadPart(env, uploadId, chunkIndex, task) {
+export async function beginTelegramUploadPart(env, uploadId, chunkIndex, task, { leaseSeconds = PART_LEASE_SECONDS } = {}) {
   const openCheck = await validateTelegramUploadPartOpen(env, uploadId, task);
   if (!openCheck.ok) return { status: openCheck.status, body: openCheck.body };
   const guardKey = `${uploadId}:${chunkIndex}`;
-  const release = await acquireTelegramUploadGuard(env, guardKey, { leaseSeconds: PART_LEASE_SECONDS });
+  const release = await acquireTelegramUploadGuard(env, guardKey, { leaseSeconds });
   if (!release) {
     const remainingSec = await getTelegramGuardRemainingSec(env, guardKey);
     const retryAfter = Math.max(2, Math.min(15, remainingSec || 5));

@@ -1637,6 +1637,7 @@ test('chunk.js computes dynamic 25-55s timeout and does not inner-retry after Ab
     assert.equal(res.status, 503);
     const body = await res.json();
     assert.equal(body.code, 'TG_PART_RETRY');
+    assert.equal(body.timedOut, true);
     assert.equal(body.retryable, true);
     assert.equal(
       tg.stats.sendDocumentCalls,
@@ -2245,7 +2246,7 @@ test('Telegram cache bounds storage across fills and cleans only owned payloads'
   assert.equal(listCalls, 2, 'a second download in the same hour does not list again');
 });
 
-test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) memory and validates exact byte length', async () => {
+test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) memory and validates exact byte length', async (t) => {
   const origFetch = globalThis.fetch;
   const origFixedLengthStream = globalThis.FixedLengthStream;
 
@@ -2272,6 +2273,7 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
   let capturedContentType = '';
   let capturedContentLength = 0;
   let capturedPayload = null;
+  let sendSignal;
   let nextMsgId = 9000;
 
   globalThis.FixedLengthStream = MockFixedLengthStream;
@@ -2280,6 +2282,7 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
     if (!url.includes('/sendDocument')) {
       throw new Error(`Unexpected fetch URL: ${url}`);
     }
+    sendSignal = init.signal;
     capturedContentType = init.headers?.['Content-Type'] || '';
     capturedContentLength = Number(init.headers?.['Content-Length'] || 0);
     // Parse raw streamed multipart/form-data via Request.formData()
@@ -2373,6 +2376,39 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
     assert.equal(badRes.status, 400);
     const badBody = await badRes.json();
     assert.equal(badBody.code, 'CHUNK_BYTES_MISMATCH');
+
+    // Each read takes 10s, so the complete upload exceeds the 25s timeout
+    // for a 1 MiB sendDocument while continuing to make progress.
+    const slowEnv = makeEnv({ d1: true }).env;
+    const slowId = await startLifecycleUpload(slowEnv, 1);
+    sendSignal = null;
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    let offset = 0;
+    const slowStream = new ReadableStream({
+      pull(controller) {
+        t.mock.timers.tick(10_000);
+        const end = Math.min(offset + 256 * 1024, payload.byteLength);
+        controller.enqueue(payload.subarray(offset, end));
+        offset = end;
+        if (offset === payload.byteLength) controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const slowRes = await chunkPost(makeContext(
+      authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${slowId}&chunkIndex=0`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(chunkSize),
+        },
+        body: slowStream,
+        duplex: 'half',
+      }),
+      slowEnv
+    ));
+    assert.equal(offset, payload.byteLength);
+    assert.equal(sendSignal?.aborted, false, 'Steady progress must extend the streaming timeout');
+    assert.equal(slowRes.status, 200);
+    assert.equal(sha256(capturedPayload), sha256(payload));
   } finally {
     globalThis.fetch = origFetch;
     if (origFixedLengthStream === undefined) delete globalThis.FixedLengthStream;
