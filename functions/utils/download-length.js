@@ -26,7 +26,7 @@ export function upstreamByteLength(response, fullSize = null) {
 }
 
 /** Attach at the end: e.g. the byte cache's transform otherwise loses the stream length. */
-export function withDownloadLength(response) {
+export function withDownloadLength(response, { preserveBody = false } = {}) {
   if (![200, 206].includes(response.status)) return response;
   const size = parseByteLength(response.headers.get('Content-Length'));
   if (size === null) return response;
@@ -41,7 +41,7 @@ export function withDownloadLength(response) {
   let body = response.body;
 
   // Workers derives the wire header from the body, ignoring a manually set length on generic streams.
-  if (body && typeof FixedLengthStream === 'function') {
+  if (!preserveBody && body && typeof FixedLengthStream === 'function') {
     const { readable, writable } = new FixedLengthStream(size);
     body.pipeTo(writable).catch(() => {}); // The returned readable propagates the stream error.
     body = readable;

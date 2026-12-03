@@ -29,7 +29,7 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 1. 使用一个超过 256 MiB 的真实 Telegram 分片文件和一个接近 2 GiB 的文件。保留原文件 SHA-256。最好使用刚上传、尚未下载的测试文件测冷路径，再重复下载测热路径。
 2. 对测试文件的 /file URL 发送 HEAD，确认 `X-KVault-Storage: telegram-chunked`、`X-KVault-Max-Chunk-Span: 4`、总 `Content-Length` 和 ETag。用 `Range: bytes=0-1048575` 取首段，应返回 `206`、`Content-Range: bytes 0-1048575/<总大小>` 和恰好 1 MiB。对超过四片的文件验证 `Range: bytes=0-` 返回有界 `206` 并能按响应区间继续请求，再用 `curl` 发不带 Range 的 GET 确认收到 `422`。用浏览器地址栏打开同一链接，确认显示文件信息和下载按钮，点击后才请求文件区间。
-3. 在桌面和至少一台手机上，从首页、单文件分享页和直链下载页下载同一文件。也用原有的分享链接验证可重复下载。用浏览器网络面板确认请求为闭合 Range，每片返回 `206`。手机没有保存选择器时，确认浏览器能授权该站点使用私有存储且空间足够。临时断网后恢复，验证页面重试失败区间并下载完整。最终用 `sha256sum 文件名` 或 `shasum -a 256 文件名` 比对结果。
+3. 在桌面和至少一台手机上，从首页、单文件分享页和直链下载页下载同一文件。也用原有的分享链接验证可重复下载。用浏览器网络面板确认请求为闭合 Range，每片返回 `206`。手机没有保存选择器时，确认浏览器能授权该站点使用私有存储且空间足够。临时断网后恢复，验证页面按原边界重试失败分片并下载完整。最终用 `sha256sum 文件名` 或 `shasum -a 256 文件名` 比对结果。
 4. 在 Pages 对应部署的实时日志里筛选 `Telegram chunked download failed`。用响应头 `X-KVault-Download-Id` 或 Cloudflare Ray ID 关联故障。若用 Wrangler 导出，仅保留该应用日志对象，避免共享带有请求 URL 的完整平台事件。
 
    ```sh
@@ -37,7 +37,7 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
      jq -c '.logs[]? | select(.message[0] == "Telegram chunked download failed") | .message[1]'
    ```
 
-   `phase=range_span` 及 `originRequests=0` 说明过宽请求被拦截。首片收到上游 `429` 时应保留 `Retry-After`，收到确定的 `404` 应呈现 `404`。后续片失败会出现在 `stage=after_headers`，保留实际 `upstreamStatus` 和 `sentBytes`，客户端按 Range 重试。发布后用相同文件、入口和网络条件对照实际完成数、5xx 和流中断。额度问题的验收信号是大文件正常完成且同批请求没有 `subrequestLimit: true` 或运行时的子请求超限异常。
+   `phase=range_span` 及 `originRequests=0` 说明过宽请求被拦截。首片收到上游 `429` 时应保留 `Retry-After`，收到确定的 `404` 应呈现 `404`。后续片失败会出现在 `stage=after_headers`，保留实际 `upstreamStatus` 和 `sentBytes`，客户端按 Range 重试。发布后用相同文件、入口和网络条件对照实际完成数、5xx 和流中断。额度问题的验收信号是大文件正常完成，同批完整单片 Range 没有平台级 `outcome: "exceededCpu"`、子请求超限异常或应用日志中的 `subrequestLimit: true`。在 Pages 实时日志中查看平台级结果，Worker 被终止时可能来不及写入应用错误日志。
 
 ## 纯 Telegram 的边界
 

@@ -50,12 +50,14 @@
       const prepared = await KVault.prepareResumableDownload(url.href, fileName, fileSize, "direct");
       writable = prepared.writable;
       job = KVault.downloadResumable(prepared.url, {
-        fileName, writable,
+        fileName, writable, requireTelegramChunks: true,
         onProgress(update) {
           progress.value = update.loaded;
           status.textContent = update.status === "cooldown"
             ? `限流等待 ${update.cooldownSec || 1} 秒`
-            : `${KVault.formatBytes(update.loaded)} / ${KVault.formatBytes(update.total || fileSize)}`;
+            : update.status === "retrying"
+              ? `正在重试第 ${update.segment} 片（第 ${update.attempt} 次）`
+              : `${KVault.formatBytes(update.loaded)} / ${KVault.formatBytes(update.total || fileSize)}`;
         },
       });
       cancel.disabled = false;

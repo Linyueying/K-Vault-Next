@@ -689,7 +689,10 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
 
 
 export function readTelegramManifest(metadata) {
-  const parts = [...metadata.telegramChunks].sort((a, b) => Number(a?.i) - Number(b?.i));
+  const manifest = metadata.telegramChunks;
+  const parts = manifest.findIndex((part, index) => Number(part?.i) !== index) === -1
+    ? manifest
+    : [...manifest].sort((a, b) => Number(a?.i) - Number(b?.i));
   let totalSize = 0;
   const chunks = parts.map((part, i) => {
     const size = Number(part?.size);

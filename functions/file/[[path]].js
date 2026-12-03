@@ -88,19 +88,21 @@ export async function onRequest(context) {
 
   // 先判定「能不能缓存」再入缓存：storeByteCache 依赖这个标记，
   // 而它必须在同一请求内、拿到响应之后才能判（要算 status / Range）。
-  markPublicCacheable(context, tagged);
+  if (!context.__kvTelegramPassthrough) markPublicCacheable(context, tagged);
 
   // 顺序不能反：storeByteCache 会把「累积字节」挂在响应流上并返回新的
   // 响应对象，disposition 必须基于**它返回的**那份改写 —— 否则两份响应
   // 会去读同一条流，后读的必然拿到空 body。
-  const streamed = await storeByteCache(context, tagged);
+  const streamed = context.__kvTelegramPassthrough ? tagged : await storeByteCache(context, tagged);
 
   // 入缓存的是**未经 disposition 改写**的那份：键里不带 ?dl=1，
   // 预览与下载共用同一份字节，差异在交付前逐请求改写。
   const final = applyDownloadDisposition(context, streamed);
   flushBackground(context);
 
-  return withDownloadLength(withTiming(context, isolateDownload(final), startedAt));
+  return withDownloadLength(withTiming(context, isolateDownload(final), startedAt), {
+    preserveBody: context.__kvTelegramPassthrough,
+  });
 }
 
 const ACTIVE_DOWNLOAD_TYPE = /^(?:text\/(?:html|css|javascript|ecmascript|xml|xsl)|application\/(?:xhtml\+xml|javascript|ecmascript|xml|xslt\+xml)|image\/svg\+xml|multipart\/related)$/i;
@@ -750,7 +752,11 @@ if (!fileId) {
       return description;
     }
 
-    if (!fullTelegramDownload && isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
+    // Telegram segments have their own origin path. A byte-cache lookup adds work and
+    // cached GETs from older versions may omit the chunk boundaries required on HEAD.
+    const telegramChunkRequest = record?.metadata?.telegramChunked === true &&
+      (request.method === 'HEAD' || request.headers.has('Range'));
+    if (!fullTelegramDownload && !telegramChunkRequest && isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
       const cached = await tryByteCacheMatch(context);
       if (cached) {
         const response = conditionalFromByteCache(context, cached);
@@ -1146,13 +1152,19 @@ function isBrowserFileNavigation(request) {
   const { headers } = request;
   const mode = headers.get('Sec-Fetch-Mode');
   const destination = headers.get('Sec-Fetch-Dest');
+  const agent = headers.get('User-Agent') || '';
   if (headers.has('X-Requested-With') || (mode && mode !== 'navigate') ||
-      (destination && destination !== 'document')) return false;
+      /(?:curl|wget|aria2|IDM|Internet Download Manager|HTTPie|PostmanRuntime|python-requests|libwww-perl)/i.test(agent)) {
+    return false;
+  }
   if (destination === 'document') return true;
-  return (headers.get('Accept') || '').split(',').some(entry => {
+  if (/^(?:audio|video|image|script|style|font|object|embed)$/i.test(destination || '')) return false;
+  const acceptsHtml = (headers.get('Accept') || '').split(',').some(entry => {
     const [type, ...parameters] = entry.toLowerCase().split(';');
-    return type.trim() === 'text/html' && parameters.every(param => !/^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(param));
+    return ['text/html', 'application/xhtml+xml'].includes(type.trim()) &&
+      !parameters.some(param => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(param));
   });
+  return acceptsHtml || /\b(?:Via\/|AppleWebKit\/|Gecko\/|CriOS\/|FxiOS\/|Chrome\/|Chromium\/|Safari\/|Firefox\/|EdgA?\/|SamsungBrowser\/)/i.test(agent);
 }
 
 function telegramDownloadPage(fileName, totalSize) {
@@ -1192,7 +1204,7 @@ button{font:inherit;padding:.55em 1em;margin-inline-end:.5em}
     'CDN-Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
-    Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With',
+    Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With, User-Agent',
   } });
 }
 
@@ -1295,6 +1307,7 @@ async function openTelegramChunkSlice(
 
   let resp;
   let upstreamStart = 0;
+  let upstreamEnd = item.chunkSize - 1;
   let transientFailures = 0;
   const maxTransientFailures = multiChunk ? 2 : 3;
   const failed = (status, upstreamStatus, detail, retryAfter = 0) => ({
@@ -1323,6 +1336,7 @@ async function openTelegramChunkSlice(
           Number(match[2]) >= reqEnd && Number(match[2]) < item.chunkSize &&
           (length === null || length === Number(match[2]) - Number(match[1]) + 1)) {
         upstreamStart = Number(match[1]);
+        upstreamEnd = Number(match[2]);
         break;
       }
     }
@@ -1360,7 +1374,14 @@ async function openTelegramChunkSlice(
 
   const cacheable = cacheKey && resp.status === 200 && needBytes === item.chunkSize &&
     parseByteLength(resp.headers.get('Content-Length')) === item.chunkSize;
-  return { ok: true, response: resp, skipBytes: reqStart - upstreamStart, needBytes, cacheKey: cacheable ? cacheKey : null };
+  return {
+    ok: true,
+    response: resp,
+    skipBytes: reqStart - upstreamStart,
+    needBytes,
+    passthrough: upstreamStart === reqStart && upstreamEnd === reqEnd,
+    cacheKey: cacheable ? cacheKey : null,
+  };
 }
 
 /**
@@ -1369,10 +1390,10 @@ async function openTelegramChunkSlice(
  * 特性：
  * - HEAD 零上游请求，直接由清单返回精确 Content-Length、Accept-Ranges 与分片对齐头
  * - 完整支持 Range（区间 / 开放尾部 / 后缀）+ If-Range 校验 + 416
- * - pull 驱动的 ReadableStream，严格遵循背压，内存峰值 O(1)
+ * - 单片上游范围精确匹配时直接透传，拼接或裁切使用带背压的 ReadableStream
  * - 单片 Range 请求走 L1 + Edge Cache (caches.default, 45min, 0 KV 写)；
  *   多片连续流跳过 Edge Cache 读写，把每片子请求数压到最低（冷 2 / 热 1），且不提前挂起未消费的下一片 HTTP 流
- * - 单片中断 / 截断时退避重连并从已输出偏移精确续传
+ * - JS 拼接/裁切路径在中断时从已输出偏移续传，透传路径由客户端重试原分片
  */
 async function handleChunkedTelegramFile(context, fileId, record) {
   const { request, env } = context;
@@ -1381,10 +1402,10 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   const mimeType = getMimeType(fileName);
 
   const downloadId = crypto.randomUUID();
-  const source = new URL(request.url).searchParams.get('downloadSource');
-  const entry = source === 'home' || source === 'share' ? source : 'direct';
   let originRequests = 0;
   const reportFailure = (stage, failure, item = null, sentBytes = 0) => {
+    const source = new URL(request.url).searchParams.get('downloadSource');
+    const entry = source === 'home' || source === 'share' ? source : 'direct';
     console.warn('Telegram chunked download failed', {
       downloadId,
       ray: readDownloadRay(request),
@@ -1491,7 +1512,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
         'X-KVault-Max-Chunk-Span': TG_DOWNLOAD_MAX_CHUNKS,
         'X-KVault-Max-Range-End': maxRangeEnd,
         'X-KVault-Download-Error': versionChanged ? 'version-changed' : 'range-required',
-        Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With',
+        Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With, User-Agent',
       });
     }
     maxRangeEnd = chunk.end;
@@ -1536,7 +1557,9 @@ async function handleChunkedTelegramFile(context, fileId, record) {
     }
   };
   let cacheEnabled = false;
-  if (env.TG_CACHE_BUCKET) {
+  // Whole single chunks are streamed directly and never copied into the optional byte cache.
+  const wholeSingleChunk = !isMultiChunkPlan && plan[0].sliceLen === plan[0].chunkSize;
+  if (!wholeSingleChunk && env.TG_CACHE_BUCKET) {
     try {
       const config = await withCacheDeadline(getRuntimeConfig(env, 'telegramCache'), 500);
       cacheEnabled = config.enabled;
@@ -1548,6 +1571,21 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   // Open the first slice before sending headers so its error can be returned to the client.
   const firstSlice = await openSlice(plan[0], 0);
   if (!firstSlice.ok) return failureResponse('before_headers', firstSlice, plan[0]);
+
+  const headers = new Headers();
+  addResponseHeaders(headers, fileName, mimeType);
+  attachChunkedHeaders(headers);
+  headers.set('Accept-Ranges', 'bytes');
+  headers.set('X-KVault-Download-Id', downloadId);
+  headers.set('Content-Length', String(responseLength));
+  if (isPartial) {
+    headers.set('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${totalSize}`);
+  }
+
+  if (!isMultiChunkPlan && firstSlice.passthrough) {
+    context.__kvTelegramPassthrough = true;
+    return new Response(firstSlice.response.body, { status: isPartial ? 206 : 200, headers });
+  }
 
   let planIdx = 0;
   let emittedForSlice = 0;
@@ -1635,7 +1673,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
               if (sliceAttempt >= maxSliceAttempts) {
                 throw { phase: 'truncated_body' };
               }
-                await new Promise((r) => setTimeout(r, Math.min(1000, 200 * sliceAttempt)));
+              await new Promise((r) => setTimeout(r, Math.min(1000, 200 * sliceAttempt)));
               continue;
             }
             planIdx += 1;
@@ -1700,16 +1738,6 @@ async function handleChunkedTelegramFile(context, fileId, record) {
       }
     },
   });
-
-  const headers = new Headers();
-  addResponseHeaders(headers, fileName, mimeType);
-  attachChunkedHeaders(headers);
-  headers.set('Accept-Ranges', 'bytes');
-  headers.set('X-KVault-Download-Id', downloadId);
-  headers.set('Content-Length', String(responseLength));
-  if (isPartial) {
-    headers.set('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${totalSize}`);
-  }
 
   return new Response(stream, {
     status: isPartial ? 206 : 200,

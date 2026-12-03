@@ -764,7 +764,7 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.deepEqual(cross1Bytes, payload.subarray(rStart, rEnd + 1));
     assert.deepEqual(tg.stats.downloadedFileIds, [chunkFileIds[0], chunkFileIds[1]]);
 
-    // Promote a complete Telegram part, then fetch only its tail from private R2.
+    // A whole single part bypasses capture. A multipart stream can still fill the optional cache.
     const cache = new Map();
     let cacheReadFailure = false;
     let cacheWriteFailure = false;
@@ -802,6 +802,8 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
       await ctx.flush();
     };
     await checkSlice(0, chunkSize - 1);
+    assert.equal(cache.size, 0, 'whole single part bypasses byte capture');
+    await checkSlice(0, chunkSize);
     assert.equal(cache.size, 1);
     tg.resetDownloadStats();
     await checkSlice(chunkSize - 81, chunkSize - 1);
@@ -869,7 +871,7 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     cacheReadStalled = false;
     cacheWriteFailure = true;
     cache.clear();
-    await checkSlice(0, chunkSize - 1);
+    await checkSlice(0, chunkSize);
     assert.equal(cache.size, 0, 'failed fill leaves the download intact');
     delete env.TG_FILE_RANGE;
     delete env.TG_CACHE_BUCKET;

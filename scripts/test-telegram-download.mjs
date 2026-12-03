@@ -347,7 +347,13 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   }
 
   const navigation = { 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' };
-  for (const headers of [navigation, { Accept: 'text/html,application/xhtml+xml' }]) {
+  const via = 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36 Via/5.0';
+  for (const headers of [
+    navigation,
+    { Accept: 'application/xhtml+xml' },
+    { Accept: '*/*', 'User-Agent': via },
+    { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'navigate', 'User-Agent': via },
+  ]) {
     const page = await request(headers, 'GET', key, '?dl=1');
     assert.equal(page.status, 200);
     assert.match(page.headers.get('Content-Type'), /^text\/html/);
@@ -361,6 +367,9 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
 
   for (const headers of [
     { Accept: '*/*' },
+    { Accept: 'text/html', 'User-Agent': 'curl/8.12.0' },
+    { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 IDM/6.42' },
+    { Accept: 'text/html', 'Sec-Fetch-Dest': 'video', 'User-Agent': via },
     { Accept: 'application/octet-stream' },
     { Accept: 'text/html;q=0' },
     { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
@@ -403,6 +412,7 @@ test('the direct page starts on click and retains authentication for its downloa
     },
     downloadResumable(_url, options) {
       started = true;
+      assert.equal(options.requireTelegramChunks, true);
       return { promise: Promise.resolve({ ok: true }) };
     },
   };
@@ -460,4 +470,200 @@ test('legacy KV shares and D1 bundles remain downloadable after their historical
     }
   }
   assert.equal(d1._db.prepare('SELECT download_count FROM bundles WHERE slug = ?').get('legacy-bundle').download_count, 4);
+});
+
+const fastRetryTimers = { setInterval: (callback) => setInterval(callback, 1) };
+const diagnosticId = '41e06ffa-487c-42cd-84f5-47fbd6eaffa0';
+
+test('a 503 retries the failed Telegram slice and keeps subsequent requests serial', async () => {
+  const size = 40;
+  const initial = [];
+  const calls = [];
+  let active = 0;
+  let peakRetries = 0;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(size);
+    const range = options.headers.Range;
+    calls.push(range);
+    if (calls.length <= 3) {
+      return new Promise(resolve => {
+        initial.push({ range, resolve });
+        if (initial.length === 3) {
+          for (const [index, request] of initial.entries()) {
+            request.resolve(index === 0
+              ? new Response(null, { status: 503 })
+              : segmentResponse(request.range, size));
+          }
+        }
+      });
+    }
+    active++;
+    peakRetries = Math.max(peakRetries, active);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    active--;
+    return segmentResponse(range, size);
+  }, fastRetryTimers);
+
+  const result = await download('https://vault.test/file/sample', { autoSave: false }).promise;
+  assert.equal(calls.filter(range => range === initial[0].range).length, 2);
+  assert.equal(calls.length, 11);
+  assert.equal(peakRetries, 1, '503 must keep the remainder of the job serial');
+  assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: size }, (_, i) => i));
+});
+
+test('Telegram retries only the interrupted irregular slice at the original boundary', async () => {
+  const requests = [];
+  const etag = '"known-version"';
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return new Response(null, { headers: {
+      'Content-Length': '10', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+      'X-KVault-Chunk-Lengths': '4,2,4', ETag: etag,
+    } });
+    const range = options.headers.Range;
+    const firstRequest = !requests.includes(range);
+    requests.push(range);
+    assert.equal(options.headers['If-Range'], etag);
+    if (range === 'bytes=0-3' && firstRequest) {
+      let started = false;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (started) controller.error(new TypeError('network error'));
+          else {
+            started = true;
+            controller.enqueue(Uint8Array.of(0, 1));
+          }
+        },
+      }), { status: 206, headers: {
+        'Content-Range': 'bytes 0-3/10', ETag: etag, 'X-KVault-Download-Id': diagnosticId,
+      } });
+    }
+    const response = segmentResponse(range, 10);
+    response.headers.set('ETag', etag);
+    return response;
+  }, fastRetryTimers);
+
+  const result = await download('https://vault.test/file/sample', { autoSave: false, maxConcurrency: 1 }).promise;
+  assert.deepEqual(requests, ['bytes=0-3', 'bytes=0-3', 'bytes=4-5', 'bytes=6-9']);
+  assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: 10 }, (_, i) => i));
+});
+
+test('retry exhaustion identifies the failed slice and latest available download ID', async () => {
+  let failures = 0;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(8);
+    if (options.headers.Range === 'bytes=0-3') return segmentResponse(options.headers.Range, 8);
+    failures++;
+    if (failures === 1) return new Response(null, { status: 502 });
+    if (failures === 2) return new Response(null, { status: 504 });
+    if (failures === 3) return new Response(null, { status: 503, headers: {
+      'X-KVault-Download-Id': diagnosticId,
+    } });
+    throw new TypeError('network error');
+  }, fastRetryTimers);
+  await assert.rejects(download('https://vault.test/file/sample', { autoSave: false }).promise,
+    new RegExp('第 2 片.*' + diagnosticId));
+  assert.equal(failures, 7);
+});
+
+test('Telegram refuses an unaligned fallback when the HEAD manifest boundaries are missing', async () => {
+  const download = loadDownloader(async (_url, options) => {
+    assert.equal(options.method, 'HEAD');
+    const response = telegramHead(24);
+    response.headers.delete('X-KVault-Chunk-Size');
+    return response;
+  });
+  await assert.rejects(download('https://vault.test/file/sample', { autoSave: false }).promise, /无法确认 Telegram 分片边界/);
+});
+
+test('repeated body errors on one slice keep the job serial after recovery', async () => {
+  const size = 64;
+  const initial = [];
+  let failedReads = 0;
+  let active = 0;
+  let peakAfterFailures = 0;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(size);
+    const range = options.headers.Range;
+
+    function respond() {
+      if (range === 'bytes=0-3' && failedReads < 2) {
+        failedReads++;
+        return new Response(new ReadableStream({
+          pull(controller) { controller.error(new TypeError('network error')); },
+        }), { status: 206, headers: { 'Content-Range': 'bytes 0-3/64' } });
+      }
+      return segmentResponse(range, size);
+    }
+
+    if (initial.length < 3) {
+      return new Promise(resolve => {
+        initial.push(() => resolve(respond()));
+        if (initial.length === 3) initial.forEach(send => send());
+      });
+    }
+
+    active++;
+    if (failedReads === 2) peakAfterFailures = Math.max(peakAfterFailures, active);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    active--;
+    return respond();
+  }, fastRetryTimers);
+
+  const result = await download('https://vault.test/file/sample', { autoSave: false }).promise;
+  assert.equal(failedReads, 2);
+  assert.equal(peakAfterFailures, 1);
+  assert.equal(result.blob.size, size);
+});
+
+test('a full 18 MiB Telegram slice passes the original body through the public route', async t => {
+  clearTgFilePathMemoryCache();
+  const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
+  const key = 'telegram:full-passthrough.flac';
+  const chunkSize = 18 * 1024 * 1024;
+  const totalSize = 5 * chunkSize;
+  await registerFileRecord(env, key, {
+    fileName: 'full-passthrough.flac', storageType: 'telegram', telegramChunked: true, fileSize: totalSize,
+    telegramChunks: Array.from({ length: 5 }, (_, i) => ({ i, fileId: `passthrough-${i}`, size: chunkSize })),
+  });
+
+  const upstream = new Response(new Uint8Array(chunkSize).fill(23), {
+    headers: { 'Content-Length': String(chunkSize) },
+  });
+  const pull = t.mock.method(upstream.body, 'getReader');
+  const tee = t.mock.method(upstream.body, 'tee');
+  const pipe = t.mock.method(upstream.body, 'pipeTo');
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'FixedLengthStream');
+  Object.defineProperty(globalThis, 'FixedLengthStream', { configurable: true, value: class {
+    constructor() { assert.fail('an exact Telegram slice must not use a FixedLengthStream'); }
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'FixedLengthStream', original);
+    else delete globalThis.FixedLengthStream;
+  });
+
+  const requests = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const address = new URL(url);
+    if (address.pathname.endsWith('/getFile')) {
+      assert.equal(address.searchParams.get('file_id'), 'passthrough-3');
+      return Response.json({ ok: true, result: { file_path: 'full-chunk' } });
+    }
+    assert.equal(new Headers(options.headers).get('Range'), null);
+    return upstream;
+  });
+
+  const response = await onRequest({
+    request: new Request(`https://vault.test/file/${encodeURIComponent(key)}?downloadSource=direct`, {
+      headers: { Range: 'bytes=56623104-75497471' },
+    }),
+    env, params: { path: key }, waitUntil() {},
+  });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), `bytes 56623104-75497471/${totalSize}`);
+  assert.equal(response.headers.get('Content-Length'), String(chunkSize));
+  assert.ok(response.headers.get('ETag'));
+  assert.ok(response.headers.get('X-KVault-Download-Id'));
+  assert.equal(response.body, upstream.body);
+  assert.equal(requests.mock.callCount(), 2);
+  for (const mock of [pull, tee, pipe]) assert.equal(mock.mock.callCount(), 0);
+  assert.equal((await response.arrayBuffer()).byteLength, chunkSize);
 });

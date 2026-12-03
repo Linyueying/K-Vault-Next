@@ -1302,7 +1302,7 @@
 
   function computeDownloadBackoff(attempt, baseMs, maxMs, retryAfterMs) {
     var exp = Math.min(maxMs || 15000, (baseMs || 400) * Math.pow(2, Math.max(0, (attempt || 1) - 1)));
-    var floor = Math.min(180, exp);
+    var floor = Math.ceil(exp / 2);
     var jittered = floor + Math.floor(Math.random() * Math.max(1, exp - floor));
     var explicitMs = Number(retryAfterMs) || 0;
     if (explicitMs > 0) {
@@ -1418,17 +1418,20 @@
       if (ctrl) activeControllers.add(ctrl);
       var timer = null;
       var timedOut = false;
-      if (ctrl && timeoutMs > 0) {
+      function restartTimeout() {
+        if (!ctrl || timeoutMs <= 0) return;
+        if (timer) clearTimeout(timer);
         timer = setTimeout(function () {
           timedOut = true;
-          try { ctrl.abort(); } catch (e) {}
+          ctrl.abort();
         }, timeoutMs);
       }
+      restartTimeout();
       try {
         var merged = Object.assign({ credentials: credentials }, fetchOpts);
         if (ctrl) merged.signal = ctrl.signal;
         var response = await fetch(targetUrl, merged);
-        return consume ? await consume(response) : response;
+        return consume ? await consume(response, restartTimeout) : response;
       } catch (err) {
         if (timedOut) {
           var tErr = new Error("下载请求超时");
@@ -1437,7 +1440,6 @@
         }
         if (cancelled) throw new Error("__CANCELLED__");
         if (paused) throw new Error("__PAUSED__");
-        if (err && err.name === "AbortError") throw new Error("__PAUSED__");
         if (err instanceof Error) err.networkError = true;
         throw err;
       } finally {
@@ -1454,7 +1456,7 @@
         if (cancelled) throw new Error("__CANCELLED__");
         try {
           var res = await fetchManaged(url, {
-            method: "HEAD", headers: baseHeaders,
+            method: "HEAD", headers: baseHeaders, cache: "no-store",
           }, 20000);
           if (res.ok) {
             var lenRaw = res.headers.get("Content-Length");
@@ -1503,10 +1505,21 @@
 
     async function run() {
       var MAX_VERSION_ATTEMPTS = 2;
+      var forceSerial = false;
       for (var versionAttempt = 1; versionAttempt <= MAX_VERSION_ATTEMPTS; versionAttempt++) {
         if (cancelled) throw new Error("__CANCELLED__");
         var meta = await probeTarget();
         var totalBytes = meta.totalBytes;
+        var isTgChunkedDl = meta.storageHint === "telegram-chunked";
+        var hasAlignedChunk = isTgChunkedDl && meta.serverChunkSize > 0 && meta.serverChunkSize <= 32 * 1024 * 1024;
+        var exactLengths = isTgChunkedDl && meta.chunkLengths.length &&
+          meta.chunkLengths.every(function (size) { return Number.isSafeInteger(size) && size > 0 && size <= 32 * 1024 * 1024; }) &&
+          meta.chunkLengths.reduce(function (sum, size) { return sum + size; }, 0) === totalBytes
+          ? meta.chunkLengths : null;
+        if ((opts.requireTelegramChunks || isTgChunkedDl) &&
+            (!isTgChunkedDl || !meta.supportsRange || !totalBytes || (!hasAlignedChunk && !exactLengths))) {
+          throw new Error("无法确认 Telegram 分片边界，请刷新页面后重试。");
+        }
 
         if (!writable && totalBytes > maxBlobBytes && meta.storageHint === "telegram-chunked") {
           if (autoSave && meta.supportsRange) spool = await openTelegramDownloadSpool(totalBytes);
@@ -1615,13 +1628,7 @@
         }
 
         // ===== 多路并发 Range + AIMD 动态控速（Telegram 虚拟分片 1:1 对齐 + 共享 429 冷却栅栏） =====
-        var isTgChunkedDl = meta.storageHint === "telegram-chunked";
-        var hasAlignedChunk = isTgChunkedDl && meta.serverChunkSize > 0 && meta.serverChunkSize <= 32 * 1024 * 1024;
         var segSize = hasAlignedChunk ? meta.serverChunkSize : resolveDownloadSegmentSize(totalBytes);
-        var exactLengths = isTgChunkedDl && meta.chunkLengths.length &&
-          meta.chunkLengths.every(function (size) { return Number.isSafeInteger(size) && size > 0 && size <= 32 * 1024 * 1024; }) &&
-          meta.chunkLengths.reduce(function (sum, size) { return sum + size; }, 0) === totalBytes
-          ? meta.chunkLengths : null;
         var segCount = exactLengths ? exactLengths.length : Math.ceil(totalBytes / segSize);
         var segments = [];
         var start = 0;
@@ -1640,9 +1647,10 @@
         var speedLoaded = 0;
         var laneCap = isTgChunkedDl ? Math.min(maxConcurrency, spool ? 2 : 3) : maxConcurrency;
         var maxWorkers = Math.max(1, Math.min(laneCap, segCount));
-        var activeLimit = spool ? 1 : maxWorkers;
+        var activeLimit = spool || forceSerial ? 1 : maxWorkers;
         var activeCount = 0;
         var consecutiveClean = 0;
+        var consecutiveNetworkErrors = 0;
         var dlCooldownUntil = 0;
         var dlRateLimitHits = 0;
         var slotWaiters = [];
@@ -1756,8 +1764,9 @@
         async function downloadSegment(seg) {
           var MAX_SEG_ATTEMPTS = isTgChunkedDl ? 7 : 5;
           var MAX_SEG_RATE_WAITS = isTgChunkedDl ? 10 : 6;
-          var lastErr = null;
+          var downloadId = "";
           var errorAttempt = 0;
+          var segmentNetworkErrors = 0;
           var rateWaits = 0;
           for (;;) {
             if (cancelled) throw new Error("__CANCELLED__");
@@ -1779,6 +1788,7 @@
             var timeoutMs = estimateDownloadTimeout(seg.length, laneBps);
             if (isTgChunkedDl && timeoutMs < 60000) timeoutMs = 60000;
             var segStartAt = Date.now();
+            // Always retry the whole slice so Telegram can serve it without JS cropping.
             inflightBytes.set(seg.index, 0);
 
             try {
@@ -1789,7 +1799,10 @@
 
               var segBlob = await fetchManaged(url, {
                 method: "GET", headers: reqHeaders,
-              }, timeoutMs, async function (res) {
+              }, timeoutMs, async function (res, restartTimeout) {
+                if (isTgChunkedDl) restartTimeout();
+                var id = res.headers.get("X-KVault-Download-Id") || "";
+                if (/^[0-9a-f-]{36}$/i.test(id)) downloadId = id;
                 if (meta.etag && (res.status === 200 ||
                     res.headers.get("X-KVault-Download-Error") === "version-changed" ||
                     (res.status === 206 && res.headers.get("ETag") !== meta.etag))) {
@@ -1801,9 +1814,7 @@
                 }
                 if (res.status !== 206) {
                   if (res.body) res.body.cancel().catch(function () {});
-                  var id = res.headers.get("X-KVault-Download-Id") || "";
-                  var reference = /^[0-9a-f-]{36}$/i.test(id) ? " · 下载编号 " + id : "";
-                  var hErr = new Error("分段下载失败 (HTTP " + res.status + ")" + reference);
+                  var hErr = new Error("分段下载失败 (HTTP " + res.status + ")");
                   hErr.status = res.status;
                   hErr.retryAfterMs = parseDownloadRetryAfter(res.headers.get("Retry-After"));
                   throw hErr;
@@ -1817,32 +1828,37 @@
 
                 var segChunks = [];
                 var segLoaded = 0;
+                function acceptBytes(bytes) {
+                  if (segLoaded + bytes.byteLength > seg.length) {
+                    throw new Error("分段响应超出请求长度");
+                  }
+                  segChunks.push(bytes);
+                  segLoaded += bytes.byteLength;
+                  if (isTgChunkedDl) restartTimeout();
+                  inflightBytes.set(seg.index, segLoaded);
+                  emitProgress("downloading");
+                }
+
                 if (res.body && typeof res.body.getReader === "function") {
                   var reader = res.body.getReader();
-                  for (;;) {
-                    var step = await reader.read();
-                    if (cancelled) { await reader.cancel().catch(function () {}); throw new Error("__CANCELLED__"); }
-                    if (paused) { await reader.cancel().catch(function () {}); throw new Error("__PAUSED__"); }
-                    if (step.done) break;
-                    segChunks.push(step.value);
-                    segLoaded += step.value.byteLength;
-                    if (segLoaded > seg.length) {
-                      await reader.cancel().catch(function () {});
-                      throw new Error("分段响应超出请求长度");
+                  try {
+                    while (!isTgChunkedDl || segLoaded < seg.length) {
+                      var step = await reader.read();
+                      if (cancelled) throw new Error("__CANCELLED__");
+                      if (paused) throw new Error("__PAUSED__");
+                      if (step.done) break;
+                      acceptBytes(step.value);
                     }
-                    inflightBytes.set(seg.index, segLoaded);
-                    emitProgress("downloading");
+                  } finally {
+                    reader.cancel().catch(function () {});
+                    reader.releaseLock();
                   }
                 } else {
-                  var buf = new Uint8Array(await res.arrayBuffer());
-                  segChunks.push(buf);
-                  segLoaded = buf.byteLength;
+                  acceptBytes(new Uint8Array(await res.arrayBuffer()));
                 }
 
                 if (segLoaded !== seg.length) {
-                  var truncErr = new Error("分段长度不符 (" + segLoaded + "/" + seg.length + ")");
-                  truncErr.networkError = true;
-                  throw truncErr;
+                  throw new Error("分段长度不符 (" + segLoaded + "/" + seg.length + ")");
                 }
 
                 return new Blob(segChunks);
@@ -1869,8 +1885,9 @@
               var segBps = (seg.length / elapsedSec) * Math.max(1, activeCount);
               ewmaBps = ewmaBps > 0 ? (0.35 * segBps + 0.65 * ewmaBps) : segBps;
 
+              consecutiveNetworkErrors = 0;
               consecutiveClean++;
-              if (activeLimit < maxWorkers && consecutiveClean >= 4) {
+              if (!forceSerial && activeLimit < maxWorkers && consecutiveClean >= 4) {
                 activeLimit++;
                 consecutiveClean = 0;
                 wakeSlots();
@@ -1891,8 +1908,23 @@
                 await waitIfPaused();
                 continue;
               }
-              lastErr = err;
-              if (err && (err.localWriteFailed || (err.status && !isTransientDownloadStatus(err.status)))) throw err;
+              function segmentFailure() {
+                var suffix = isTgChunkedDl ? " · 第 " + (seg.index + 1) + " 片" : "";
+                if (downloadId) suffix += " · 下载编号 " + downloadId;
+                var failure = new Error((err?.message || "分段下载失败") + suffix);
+                failure.status = err?.status;
+                return failure;
+              }
+              if (err && (err.localWriteFailed || (err.status && !isTransientDownloadStatus(err.status)))) throw segmentFailure();
+
+              if (isTgChunkedDl) {
+                consecutiveNetworkErrors = err?.status ? 0 : consecutiveNetworkErrors + 1;
+                segmentNetworkErrors = err?.status ? 0 : segmentNetworkErrors + 1;
+                if (err?.status === 503 || Math.max(consecutiveNetworkErrors, segmentNetworkErrors) >= 2) {
+                  forceSerial = true;
+                  activeLimit = 1;
+                }
+              }
 
               // AIMD 乘性减半
               consecutiveClean = 0;
@@ -1901,7 +1933,7 @@
               // 429 频控单独计数并进入所有路共享冷却栅栏，避免并发路重复撞墙
               if (err && Number(err.status) === 429) {
                 rateWaits++;
-                if (rateWaits > MAX_SEG_RATE_WAITS) throw err;
+                if (rateWaits > MAX_SEG_RATE_WAITS) throw segmentFailure();
                 var nowTs = Date.now();
                 if (nowTs >= dlCooldownUntil) dlRateLimitHits++;
                 var coolWait = computeDownloadBackoff(dlRateLimitHits, 1500, 30000, err.retryAfterMs || (3000 * dlRateLimitHits));
@@ -1911,10 +1943,12 @@
               }
 
               errorAttempt++;
-              if (errorAttempt >= MAX_SEG_ATTEMPTS) throw err;
+              if (errorAttempt >= MAX_SEG_ATTEMPTS) throw segmentFailure();
+              emitProgress("retrying", { segment: seg.index + 1, attempt: errorAttempt });
               await waitOnline();
               if (cancelled) throw new Error("__CANCELLED__");
-              await sleepInterruptible(computeDownloadBackoff(errorAttempt, 450, 15000, err && err.retryAfterMs));
+              await sleepInterruptible(computeDownloadBackoff(errorAttempt, 450, 15000,
+                Math.min(30000, err?.retryAfterMs || 0)));
             } finally {
               if (slotHeld) releaseSlot();
             }
