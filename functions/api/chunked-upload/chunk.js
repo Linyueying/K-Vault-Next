@@ -64,6 +64,7 @@ import {
   beginTelegramUploadPart,
   confirmTelegramUploadPart,
   discardUnconfirmedTelegramPart,
+  validateTelegramUploadPartOpen,
 } from '../../utils/telegram-upload-state.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { envValue } from '../../utils/env-config.js';
@@ -404,6 +405,7 @@ export async function onRequestPost(context) {
     let chunkArrayBuffer = null;
     let chunkSize;
     let streamToR2 = false;
+    let streamToTelegram = false;
 
     const isR2Native =
       taskData.storageMode === 'r2' &&
@@ -416,12 +418,40 @@ export async function onRequestPost(context) {
       if (taskData.remoteSourceId) {
         return jsonResponse({ error: '该任务需要从原 URL 获取分片', code: 'URL_CHUNK_REQUIRED' }, 409);
       }
-      const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
-      if (!start.release) return jsonResponse(start.body, start.status);
-      releaseTelegramPart = start.release;
+      const openCheck = await validateTelegramUploadPartOpen(env, uploadId, taskData);
+      if (!openCheck.ok) return jsonResponse(openCheck.body, openCheck.status);
     }
 
     const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+
+    const makeTelegramReusedResponse = (existingPart, size) => jsonResponse({
+      success: true,
+      chunkIndex,
+      partNumber: existingPart.partNumber,
+      etag: existingPart.etag,
+      size,
+      chunkBackend: 'telegram',
+      reused: true,
+    });
+
+    const findReusableTelegramPart = async (expectedBytes) => {
+      const existingPart = await getUploadedPart(env, uploadId, chunkIndex, { strict: true });
+      if (
+        existingPart &&
+        existingPart.partNumber === chunkIndex + 1 &&
+        decodeTelegramPartRef(existingPart.etag)?.fileId &&
+        (!existingPart.size || existingPart.size === expectedBytes)
+      ) {
+        return existingPart;
+      }
+      return null;
+    };
+
+    const cancelRequestBody = async () => {
+      if (request.body && typeof request.body.cancel === 'function') {
+        await request.body.cancel().catch(() => {});
+      }
+    };
 
     if (useRawBody && !contentType.includes('multipart/form-data')) {
       // ---- 原始 body 快速路径：Content-Length 即分片大小，先验后读 ----
@@ -471,8 +501,8 @@ export async function onRequestPost(context) {
         }
       }
 
-      // Telegram 虚拟分片：先验单片上限 + 查是否已落库幂等复用，命中直接返回，
-      // 既避免 18MB ArrayBuffer 拷贝，也杜绝客户端响应丢失重传时在频道里产生重复消息与额外 429。
+      // Telegram 虚拟分片：先验单片上限 → 查是否已落库幂等复用 → 查全局 429 冷却 → 再申请分片锁。
+      // 顺序至关重要：已落库分片与冷却期请求不再竞争分片锁，既省 D1 写入也避免误报 503 TG_PART_BUSY。
       if (isTelegramChunked) {
         if (contentLength > CHUNK_SIZE_TELEGRAM) {
           return jsonResponse(
@@ -483,46 +513,63 @@ export async function onRequestPost(context) {
             413
           );
         }
-        const existingPart = await getUploadedPart(env, uploadId, chunkIndex, { strict: true });
-        if (
-          existingPart &&
-          existingPart.partNumber === chunkIndex + 1 &&
-          decodeTelegramPartRef(existingPart.etag)?.fileId &&
-          (!existingPart.size || existingPart.size === contentLength)
-        ) {
-          if (request.body && typeof request.body.cancel === 'function') {
-            await request.body.cancel().catch(() => {});
-          }
-          return jsonResponse({
-            success: true,
-            chunkIndex,
-            partNumber: existingPart.partNumber,
-            etag: existingPart.etag,
-            size: contentLength,
-            chunkBackend: 'telegram',
-            reused: true,
-          });
+        const existingPart = await findReusableTelegramPart(contentLength);
+        if (existingPart) {
+          await cancelRequestBody();
+          return makeTelegramReusedResponse(existingPart, contentLength);
         }
         const tgChatIdPre = envValue(env, 'TG_CHAT_ID');
         const coolRemainSec = await getTelegramCooldownRemainingSec(env, tgChatIdPre);
         if (coolRemainSec > 0) {
-          if (request.body && typeof request.body.cancel === 'function') {
-            await request.body.cancel().catch(() => {});
-          }
+          await cancelRequestBody();
           return telegramRateLimitResponse(coolRemainSec, true);
+        }
+        const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
+        if (!start.release) {
+          // 竞争请求可能刚刚写完回执：再查一次已落库分片，命中直接复用，避免无效 503 重试。
+          if (start.body?.code === 'TG_PART_BUSY') {
+            const settledPart = await findReusableTelegramPart(contentLength);
+            if (settledPart) {
+              await cancelRequestBody();
+              return makeTelegramReusedResponse(settledPart, contentLength);
+            }
+          }
+          await cancelRequestBody();
+          return jsonResponse(
+            start.body,
+            start.status,
+            start.retryAfter ? { 'Retry-After': String(start.retryAfter) } : null
+          );
+        }
+        releaseTelegramPart = start.release;
+        // 持锁后二次校验，防止两个并发请求同时穿过无锁快路径导致重复向频道发片。
+        const existingAfterLock = await findReusableTelegramPart(contentLength);
+        if (existingAfterLock) {
+          await cancelRequestBody();
+          return makeTelegramReusedResponse(existingAfterLock, contentLength);
         }
       }
 
-      // Workers 运行时具备 FixedLengthStream 时，R2 原生分片直接流式透传，
-      // 不再把 10~50MB 整片缓冲到 Worker V8 堆内存，单路内存峰值降至 O(1)。
+      // Workers 运行时具备 FixedLengthStream 时：
+      // - R2 原生分片直接流式透传（O(1) 内存）；
+      // - Telegram 虚拟分片同样通过定长 multipart 流式转发给 sendDocument，
+      //   彻底消除 18MB ArrayBuffer + File + FormData 约 54MB 峰值拷贝导致的 Error 1102 (503)。
       const canStreamR2 =
         isR2Native &&
         typeof FixedLengthStream === 'function' &&
         Boolean(request.body) &&
         typeof request.body.pipeTo === 'function';
+      const canStreamTelegram =
+        isTelegramChunked &&
+        typeof FixedLengthStream === 'function' &&
+        Boolean(request.body) &&
+        typeof request.body.getReader === 'function';
 
       if (canStreamR2) {
         streamToR2 = true;
+        chunkSize = contentLength;
+      } else if (canStreamTelegram) {
+        streamToTelegram = true;
         chunkSize = contentLength;
       } else {
         chunkArrayBuffer = await request.arrayBuffer();
@@ -738,31 +785,46 @@ export async function onRequestPost(context) {
       }
 
       const partNumber = chunkIndex + 1;
-      // 兼容旧 multipart 路径的幂等复用与全局 429 冷却兜底（raw body 快路径已在读 body 前短路）
-      if (!useRawBody || contentType.includes('multipart/form-data')) {
-        const existingPart = await getUploadedPart(env, uploadId, chunkIndex, { strict: true });
-        if (
-          existingPart &&
-          existingPart.partNumber === partNumber &&
-          decodeTelegramPartRef(existingPart.etag)?.fileId &&
-          (!existingPart.size || existingPart.size === chunkSize)
-        ) {
+      // 兼容旧 multipart 路径的幂等复用、全局 429 冷却与分片锁获取（raw body 快路径已在读 body 前完成）
+      if (!releaseTelegramPart) {
+        const existingPart = await findReusableTelegramPart(chunkSize);
+        if (existingPart) {
           chunkArrayBuffer = null;
-          return jsonResponse({
-            success: true,
-            chunkIndex,
-            partNumber: existingPart.partNumber,
-            etag: existingPart.etag,
-            size: chunkSize,
-            chunkBackend: 'telegram',
-            reused: true,
-          });
+          return makeTelegramReusedResponse(existingPart, chunkSize);
         }
         const coolRemainSec = await getTelegramCooldownRemainingSec(env, tgChatId);
         if (coolRemainSec > 0) {
           chunkArrayBuffer = null;
           return telegramRateLimitResponse(coolRemainSec, true);
         }
+        const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
+        if (!start.release) {
+          if (start.body?.code === 'TG_PART_BUSY') {
+            const settledPart = await findReusableTelegramPart(chunkSize);
+            if (settledPart) {
+              chunkArrayBuffer = null;
+              return makeTelegramReusedResponse(settledPart, chunkSize);
+            }
+          }
+          chunkArrayBuffer = null;
+          return jsonResponse(
+            start.body,
+            start.status,
+            start.retryAfter ? { 'Retry-After': String(start.retryAfter) } : null
+          );
+        }
+        releaseTelegramPart = start.release;
+        const existingAfterLock = await findReusableTelegramPart(chunkSize);
+        if (existingAfterLock) {
+          chunkArrayBuffer = null;
+          return makeTelegramReusedResponse(existingAfterLock, chunkSize);
+        }
+      }
+
+      if (request.signal?.aborted) {
+        chunkArrayBuffer = null;
+        await cancelRequestBody();
+        return jsonResponse({ error: '分片上传已取消', code: 'ABORTED', retryable: true }, 408);
       }
 
       const partName = `${uploadId.slice(0, 12)}.part${String(chunkIndex).padStart(3, '0')}`;
@@ -774,35 +836,67 @@ export async function onRequestPost(context) {
       let tgResp = null;
       let tgData = null;
       let lastErr = null;
-      const maxAttempts = 2;
+      const maxAttempts = streamToTelegram ? 1 : 2;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        const tgForm = new FormData();
-        tgForm.append('chat_id', tgChatId);
-        tgForm.append(
-          'document',
-          new File([chunkArrayBuffer], partName, {
-            type: 'application/octet-stream',
-          })
-        );
+        if (request.signal?.aborted) {
+          chunkArrayBuffer = null;
+          await cancelRequestBody();
+          return jsonResponse({ error: '分片上传已取消', code: 'ABORTED', retryable: true }, 408);
+        }
 
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const onParentAbort = ctrl ? () => { try { ctrl.abort(); } catch {} } : null;
+        if (ctrl && request.signal) {
+          request.signal.addEventListener('abort', onParentAbort, { once: true });
+        }
+        let timedOut = false;
         let timeoutId = null;
         if (ctrl) {
           timeoutId = setTimeout(() => {
+            timedOut = true;
             try { ctrl.abort(); } catch {}
           }, tgSendTimeoutMs);
         }
 
         try {
-          tgResp = await fetch(sendUrl, {
-            method: 'POST',
-            body: tgForm,
-            ...(ctrl ? { signal: ctrl.signal } : {}),
-          });
+          if (streamToTelegram) {
+            tgResp = await sendTelegramDocumentStreaming(
+              sendUrl,
+              tgChatId,
+              partName,
+              request.body,
+              chunkSize,
+              ctrl ? ctrl.signal : null
+            );
+          } else {
+            const tgForm = new FormData();
+            tgForm.append('chat_id', tgChatId);
+            tgForm.append(
+              'document',
+              new File([chunkArrayBuffer], partName, {
+                type: 'application/octet-stream',
+              })
+            );
+            tgResp = await fetch(sendUrl, {
+              method: 'POST',
+              body: tgForm,
+              ...(ctrl ? { signal: ctrl.signal } : {}),
+            });
+          }
           tgData = await tgResp.json().catch(() => null);
         } catch (netErr) {
-          const isTimeout = netErr?.name === 'AbortError';
+          if (netErr?.code === 'CHUNK_BYTES_MISMATCH') {
+            return jsonResponse(
+              { error: '分片实际字节数与 Content-Length 不一致', code: 'CHUNK_BYTES_MISMATCH' },
+              400
+            );
+          }
+          if (request.signal?.aborted) {
+            chunkArrayBuffer = null;
+            return jsonResponse({ error: '分片上传已取消', code: 'ABORTED', retryable: true }, 408);
+          }
+          const isTimeout = timedOut || netErr?.name === 'AbortError';
           lastErr = isTimeout
             ? new Error('Telegram sendDocument 超时')
             : netErr;
@@ -817,6 +911,9 @@ export async function onRequestPost(context) {
           break;
         } finally {
           if (timeoutId !== null) clearTimeout(timeoutId);
+          if (ctrl && request.signal && onParentAbort) {
+            request.signal.removeEventListener('abort', onParentAbort);
+          }
         }
 
         // 429 FloodWait：记录全局共享冷却态，并完整透传真实 Retry-After（封顶 3600s）
@@ -863,19 +960,15 @@ export async function onRequestPost(context) {
         );
 
         if (isTransient) {
-          return new Response(
-            JSON.stringify({
+          return jsonResponse(
+            {
               error: `Telegram 分片上传暂时失败，请重试: ${detail}`,
               code: 'TG_PART_RETRY',
               retryable: true,
-            }),
-            {
-              status: 503,
-              headers: {
-                'Content-Type': 'application/json',
-                'Retry-After': '1',
-              },
-            }
+              retryAfter: 2,
+            },
+            503,
+            { 'Retry-After': '2' }
           );
         }
 
@@ -893,19 +986,15 @@ export async function onRequestPost(context) {
       const messageId = tgData?.result?.message_id ?? null;
       if (!fileId) {
         await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId, { knownUntracked: true });
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             error: 'Telegram sendDocument 未返回有效的 file_id',
             code: 'TG_PART_RETRY',
             retryable: true,
-          }),
-          {
-            status: 503,
-            headers: {
-              'Content-Type': 'application/json',
-              'Retry-After': '1',
-            },
-          }
+            retryAfter: 2,
+          },
+          503,
+          { 'Retry-After': '2' }
         );
       }
 
@@ -920,9 +1009,16 @@ export async function onRequestPost(context) {
         if (confirmation === 'closed') {
           return jsonResponse({ error: '上传任务已结束', code: 'UPLOAD_EXPIRED' }, 404);
         }
-        return jsonResponse({
-          error: '分片状态暂时无法保存，请重试', code: 'TG_PART_STATE_RETRY', retryable: true,
-        }, 503);
+        return jsonResponse(
+          {
+            error: '分片状态暂时无法保存，请重试',
+            code: 'TG_PART_STATE_RETRY',
+            retryable: true,
+            retryAfter: 2,
+          },
+          503,
+          { 'Retry-After': '2' }
+        );
       }
 
       return jsonResponse({
@@ -932,6 +1028,7 @@ export async function onRequestPost(context) {
         etag: partRef,
         size: chunkSize,
         chunkBackend: 'telegram',
+        streamed: streamToTelegram,
       });
     }
 
@@ -1009,10 +1106,93 @@ export async function onRequestPost(context) {
   }
 }
 
-function jsonResponse(body, status = 200) {
+async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, signal) {
+  const boundary = `----kvaulttg${crypto.randomUUID().replace(/-/g, '')}`;
+  const safePartName = String(partName || 'chunk.bin').replace(/["\\\r\n]/g, '_');
+  const encoder = new TextEncoder();
+  const headerBytes = encoder.encode(
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
+    `${tgChatId}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="document"; filename="${safePartName}"\r\n` +
+    `Content-Type: application/octet-stream\r\n\r\n`
+  );
+  const footerBytes = encoder.encode(`\r\n--${boundary}--\r\n`);
+  const totalBytes = headerBytes.byteLength + contentLength + footerBytes.byteLength;
+  const fixedStream = new FixedLengthStream(totalBytes);
+  let bytesMismatch = false;
+
+  const pump = (async () => {
+    const writer = fixedStream.writable.getWriter();
+    const reader = bodyStream.getReader();
+    let written = 0;
+    try {
+      await writer.write(headerBytes);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        written += value.byteLength;
+        if (written > contentLength) {
+          bytesMismatch = true;
+          throw new Error('CHUNK_BYTES_MISMATCH');
+        }
+        await writer.write(value);
+      }
+      if (written !== contentLength) {
+        bytesMismatch = true;
+        throw new Error('CHUNK_BYTES_MISMATCH');
+      }
+      await writer.write(footerBytes);
+      await writer.close();
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      await writer.abort(err).catch(() => {});
+      throw err;
+    } finally {
+      try { reader.releaseLock(); } catch {}
+      try { writer.releaseLock(); } catch {}
+    }
+  })();
+  pump.catch(() => {});
+
+  try {
+    const resp = await fetch(sendUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'Content-Length': String(totalBytes),
+      },
+      body: fixedStream.readable,
+      ...(signal ? { signal } : {}),
+    });
+    await pump.catch((err) => {
+      if (bytesMismatch) throw err;
+    });
+    if (bytesMismatch) {
+      const mismatchErr = new Error('CHUNK_BYTES_MISMATCH');
+      mismatchErr.code = 'CHUNK_BYTES_MISMATCH';
+      throw mismatchErr;
+    }
+    return resp;
+  } catch (err) {
+    if (bytesMismatch) {
+      const mismatchErr = new Error('CHUNK_BYTES_MISMATCH');
+      mismatchErr.code = 'CHUNK_BYTES_MISMATCH';
+      throw mismatchErr;
+    }
+    throw err;
+  }
+}
+
+function jsonResponse(body, status = 200, extraHeaders = null) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(extraHeaders || {}),
+    },
   });
 }
 

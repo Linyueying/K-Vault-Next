@@ -2863,7 +2863,8 @@
             const expectedLen = chunkByteLen(chunkIndex);
 
             let chunkOk = false;
-            for (let attempt = 1; attempt <= 5; attempt += 1) {
+            const maxUrlChunkAttempts = task.telegramChunked ? 8 : 5;
+            for (let attempt = 1; attempt <= maxUrlChunkAttempts; attempt += 1) {
               if (signal.aborted || fatalError || pausedByCooldown) break;
               try {
                 const res = await fetch(`${this.baseURL}/api/chunked-upload/url-chunk`, {
@@ -2925,7 +2926,7 @@
                   }
                   task.phase = "resuming";
                   task.resumeAttempt = attempt;
-                  task.resumeMax = 5;
+                  task.resumeMax = maxUrlChunkAttempts;
                   await this.sleepUrlWait(retryAfter * 1000, signal, (sec) => {
                     task.cooldownSeconds = sec;
                   });
@@ -2958,16 +2959,19 @@
                 const retryable = Boolean(
                   data?.retryable || [408, 500, 502, 503, 504].includes(res.status)
                 );
-                if (retryable && attempt < 5) {
-                  await this.sleepUrlWait(Math.min(5000, 800 * Math.pow(2, attempt - 1)), signal);
+                if (retryable && attempt < maxUrlChunkAttempts) {
+                  const hintMs = this.parseRetryAfterMs(data?.retryAfter || res.headers.get("Retry-After"), 30000);
+                  const backoffMs = Math.max(hintMs, Math.min(12000, 1000 * Math.pow(2, attempt - 1)));
+                  await this.sleepUrlWait(backoffMs, signal);
                   continue;
                 }
                 throw this.uploadResponseError(res.status, data, `分片 ${chunkIndex + 1}/${totalChunks} 转存失败`);
               } catch (err) {
                 if (err?.name === "AbortError" || signal.aborted) break;
                 const isNet = err?.code !== "SOURCE_CHANGED" && (!err?.status || [408, 500, 502, 503, 504].includes(err?.status) || err?.retryable);
-                if (isNet && attempt < 5) {
-                  await this.sleepUrlWait(Math.min(5000, 800 * Math.pow(2, attempt - 1)), signal);
+                if (isNet && attempt < maxUrlChunkAttempts) {
+                  const backoffMs = Math.max(Number(err?.retryAfterMs) || 0, Math.min(12000, 1000 * Math.pow(2, attempt - 1)));
+                  await this.sleepUrlWait(backoffMs, signal);
                   continue;
                 }
                 fatalError = err;
@@ -3616,6 +3620,7 @@
       formatRetryReason(err) {
         if (!err) return "传输中断";
         if (this.isRateLimitError(err)) return "触发频控";
+        if (err.code === "TG_PART_BUSY") return "分片处理中";
         if (err.isTimeout) return "请求超时";
         if (err.networkError) return "网络波动";
         const status = Number(err.status);
@@ -3624,7 +3629,7 @@
       },
       isUploadExpiredError(err) {
         if (!err) return false;
-        return err.code === "R2_UPLOAD_EXPIRED" || err.code === "UPLOAD_NOT_FOUND" || err.status === 404;
+        return err.code === "R2_UPLOAD_EXPIRED" || err.code === "UPLOAD_NOT_FOUND" || err.code === "UPLOAD_EXPIRED" || err.status === 404;
       },
       isTransientUploadError(err) {
         if (!err) return false;
@@ -3643,7 +3648,9 @@
           code === "R2_COMPLETE_RETRY" ||
           code === "R2_HEAD_RETRY" ||
           code === "TG_RATE_LIMITED" ||
-          code === "TG_PART_RETRY"
+          code === "TG_PART_RETRY" ||
+          code === "TG_PART_BUSY" ||
+          code === "TG_PART_STATE_RETRY"
         ) return true;
         const status = Number(err.status);
         if (Number.isFinite(status) && status > 0) {
@@ -3840,6 +3847,7 @@
         /* 调度器开跑期间置位，drain 收尾时复位，供外部判断「当前是否还有调度在进行」，
            避免同一批任务被重复派发。 */
         this.uploadSchedulerRunning = true;
+        if (this._drainActive) return;
         if (!this.uploadDrainTimer) {
           this.uploadDrainTimer = setTimeout(() => {
             this.uploadDrainTimer = null;
@@ -3848,20 +3856,28 @@
         }
       },
       async drainUploadScheduler() {
-        if (this.schedulerDisposed) return;
+        if (this.schedulerDisposed || this._drainActive) return;
+        this._drainActive = true;
         /* 反复调度直到「没有新变化」且「确实派不出任务」为止。
            每轮都重新统计在飞额度，上一轮跑完的任务会立刻腾出名额；
            期间若用户改了意图/并发（epoch 变化），立刻按新配置再来一轮。 */
-        for (;;) {
-          if (this.schedulerDisposed) return;
-          const epoch = this.uploadEpoch;
-          await this.runUploadPool(epoch);
-          if (this.schedulerDisposed) return;
-          if (this.uploadEpoch !== epoch) continue;
-          if (this.pickNextUploadTask(true) || this.pickNextUploadTask(false)) continue;
-          break;
+        try {
+          for (;;) {
+            if (this.schedulerDisposed) return;
+            const epoch = this.uploadEpoch;
+            await this.runUploadPool(epoch);
+            if (this.schedulerDisposed) return;
+            if (this.uploadEpoch !== epoch) continue;
+            if (this.pickNextUploadTask(true) || this.pickNextUploadTask(false)) continue;
+            break;
+          }
+        } finally {
+          this._drainActive = false;
+          this.uploadSchedulerRunning = false;
         }
-        this.uploadSchedulerRunning = false;
+        if (!this.schedulerDisposed && (this.pickNextUploadTask(true) || this.pickNextUploadTask(false))) {
+          this.dispatchUploads();
+        }
       },
       /* 可派发任务：用户想跑、尚未开工、且没被标记取消 */
       pickNextUploadTask(preferTelegram) {
@@ -3933,6 +3949,9 @@
               } finally {
                 item.inFlight = false;
                 item.xhr = null;
+                if (!this.schedulerDisposed && item.want === "run" && !item.cancelRequested && item.status === "waiting") {
+                  this.uploadEpoch++;
+                }
               }
               if (this.uploadEpoch !== epoch) return;
             }
@@ -4013,6 +4032,7 @@
       },
       markTaskPaused(item) {
         this.invalidateTaskRun(item);
+        dropQueueView(item);
         item.status = "paused";
         item.statusText = "已暂停";
         item.statusTone = "";
@@ -4022,6 +4042,17 @@
            之前只依赖 abort 回调里的 handleUploadError 去清，
            一旦 abort 回调没来（请求已收尾），速率行就会僵在展开态。 */
         item.speed = "";
+        if (item.uploadId && item.fileId && Array.isArray(item.chunkDone) && item.chunkDone.length) {
+          this.writeResumeState(item.fileId, {
+            uploadId: item.uploadId,
+            chunkSize: item.chunkSize || 0,
+            doneIndices: item.chunkDone.slice(),
+            parts: Array.isArray(item.parts) ? item.parts.slice() : [],
+            fileName: item.name,
+            size: item.size,
+            mode: item.targetMode || this.storageMode,
+          });
+        }
       },
       scheduleQueueCleanup() {
         if (this.queueCleanupTimer) return;
@@ -4353,6 +4384,8 @@
       async chunkedUpload(item, token) {
         const file = item.file;
         const mode = item.targetMode || this.storageMode;
+        const ChunkScheduler = window.KVaultChunkScheduler;
+        const modeMinChunkSize = mode === "telegram" ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
         if (!item.fileId) { item.statusText = "计算文件指纹..."; item.statusTone = "info"; item.statusHint = ""; item.fileId = await this.computeFileId(file); }
         this.assertTaskRunning(item, token);
 
@@ -4364,18 +4397,20 @@
             item.uploadId = saved.uploadId;
             if (Array.isArray(saved.doneIndices) && saved.doneIndices.length) item.chunkDone = saved.doneIndices.slice();
             if (Array.isArray(saved.parts) && saved.parts.length) item.parts = saved.parts.slice();
-            if (Number.isInteger(saved.chunkSize) && saved.chunkSize >= MIN_CHUNK_SIZE) savedChunkSize = saved.chunkSize;
+            if (Number.isInteger(saved.chunkSize) && saved.chunkSize >= modeMinChunkSize) savedChunkSize = saved.chunkSize;
           }
-        } else if (Number.isInteger(item.chunkSize) && item.chunkSize >= MIN_CHUNK_SIZE) {
+        } else if (Number.isInteger(item.chunkSize) && item.chunkSize >= modeMinChunkSize) {
           savedChunkSize = item.chunkSize;
         }
 
-        const MAX_SESSION_ATTEMPTS = 2;
+        const MAX_SESSION_ATTEMPTS = 3;
+        let forceFreshSession = false;
+        let repairMissingChunks = null;
         for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
           this.assertTaskRunning(item, token);
           const defaultChunkSize = this.resolveChunkSizeForMode(mode, file.size);
           const maxBackendChunk = mode === "r2" ? 50 * 1024 * 1024 : (mode === "telegram" ? 18 * 1024 * 1024 : 20 * 1024 * 1024);
-          const plannedChunkSize = (item.uploadId && savedChunkSize >= MIN_CHUNK_SIZE && savedChunkSize <= maxBackendChunk && Math.ceil(file.size / savedChunkSize) <= MAX_TOTAL_CHUNKS)
+          const plannedChunkSize = (item.uploadId && savedChunkSize >= modeMinChunkSize && savedChunkSize <= maxBackendChunk && Math.ceil(file.size / savedChunkSize) <= MAX_TOTAL_CHUNKS)
             ? savedChunkSize
             : defaultChunkSize;
           const plannedTotalChunks = Math.ceil(file.size / plannedChunkSize);
@@ -4387,9 +4422,11 @@
               chunkSize: plannedChunkSize,
             });
           }
-          const isResume = !!item.uploadId;
+          const isResume = Boolean(item.uploadId) && !forceFreshSession;
           if (!isResume) { item.progress = 0; item.uploadedBytes = 0; }
-          item.statusText = isResume ? "恢复上传..." : "初始化任务...";
+          item.statusText = repairMissingChunks
+            ? `补传缺失分片 (${repairMissingChunks.length} 片)...`
+            : isResume ? "恢复上传..." : "初始化任务...";
           item.statusTone = "info";
           item.statusHint = "";
 
@@ -4407,8 +4444,8 @@
                   totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
                   folderPath: item.folderPath ?? this.folderPath,
                   shareOptions: this.buildShareOptions(),
-                  fileId: item.fileId, resume: sessionAttempt === 1, uploadId: item.uploadId || undefined,
-                  recoverCompleted: Boolean(item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
+                  fileId: item.fileId, resume: !forceFreshSession, uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
+                  recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
                 }),
               });
               initData = await initRes.json().catch(() => null);
@@ -4429,13 +4466,18 @@
             }
           }
           this.assertTaskRunning(item, token);
+          forceFreshSession = false;
 
           if (initData.completed === true) {
             this.acceptChunkedUpload(item, initData.result, mode);
             return;
           }
           const uploadId = initData.uploadId || item.uploadId;
-          const chunkSize = (Number.isInteger(initData.chunkSize) && initData.chunkSize >= MIN_CHUNK_SIZE)
+          const effectiveMode = initData.storageMode || mode;
+          const isR2Streaming = effectiveMode === "r2";
+          const isTelegramChunked = effectiveMode === "telegram" || initData.telegramChunked === true;
+          const effectiveMinChunk = isTelegramChunked ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
+          const chunkSize = (Number.isInteger(initData.chunkSize) && initData.chunkSize >= effectiveMinChunk)
             ? initData.chunkSize
             : plannedChunkSize;
           const totalChunks = (Number.isInteger(initData.totalChunks) && initData.totalChunks > 0)
@@ -4444,31 +4486,45 @@
           const serverResumed = initData && initData.resumed === true;
           const isFreshTask = !item.uploadId || uploadId !== item.uploadId;
           if (isFreshTask && (item.chunkDone?.length || item.parts?.length)) this.clearResumeState(item.fileId);
-          const effectiveMode = initData.storageMode || mode;
-          const isR2Streaming = effectiveMode === "r2";
-          const isTelegramChunked = effectiveMode === "telegram" || initData.telegramChunked === true;
+
           const serverDone = this.extractDoneChunks(initData);
-          const doneSet = new Set();
-          if (isFreshTask || isTelegramChunked) serverDone.forEach((idx) => doneSet.add(idx));
-          else {
-            (Array.isArray(item.chunkDone) ? item.chunkDone : []).forEach((idx) => doneSet.add(idx));
-            serverDone.forEach((idx) => doneSet.add(idx));
-          }
-          let uploadedBase = 0;
-          for (const idx of doneSet) { const s = idx * chunkSize; uploadedBase += Math.min(chunkSize, file.size - s); }
-          const collectedParts = [];
-          if (!isFreshTask && !isTelegramChunked && Array.isArray(item.parts)) collectedParts.push(...item.parts);
-          this.mergePartsInto(collectedParts, this.extractDoneParts(initData));
+          const serverParts = this.extractDoneParts(initData);
+          const resumedState = ChunkScheduler.resolveResumedChunks({
+            isFreshTask,
+            serverResumed,
+            isTelegramChunked,
+            totalChunks,
+            chunkSize,
+            fileSize: file.size,
+            serverDone,
+            localDone: Array.isArray(item.chunkDone) ? item.chunkDone : [],
+            serverParts,
+            localParts: Array.isArray(item.parts) ? item.parts : [],
+            missingChunks: repairMissingChunks || [],
+          });
+          repairMissingChunks = null;
+
+          const doneSet = resumedState.doneSet;
+          const collectedParts = resumedState.collectedParts;
+          let uploadedBase = resumedState.uploadedBase;
           item.uploadId = uploadId;
           item.chunkSize = chunkSize;
           item.chunkDone = Array.from(doneSet).sort((a, b) => a - b);
+          item.parts = collectedParts.slice();
+
+          /* 立即同步展示进度（先清队列待写 patch 再落地），彻底避免暂停续传后首片触发进度条跳回 0% */
+          dropQueueView(item);
+          const syncedProgress = ChunkScheduler.computeProgressPercent(uploadedBase, file.size);
+          if (doneSet.size > 0 || isFreshTask) {
+            item.uploadedBytes = uploadedBase;
+            item.progress = syncedProgress;
+          }
           if (doneSet.size) {
-            setQueueView(item, { uploadedBytes: uploadedBase, progress: Math.min(99, Math.round((uploadedBase / file.size) * 99)) });
             item.statusText = serverResumed ? `服务端续传：已跳过 ${doneSet.size}/${totalChunks} 片` : `续传中，已跳过 ${doneSet.size}/${totalChunks} 片`;
             item.statusTone = "info";
           }
 
-          /* ===== 分片并发上传（R2 流式 6 路并发 / Telegram 2 路起跑 + 共享频控冷却栅栏 + 触限自动稳态单路） ===== */
+          /* ===== 分片精准调度（R2 6 路流式 AIMD / Telegram 滑动窗口令牌桶 + Start-to-Start 精准节流 + 延迟重排队列） ===== */
           const pending = [];
           for (let i = 0; i < totalChunks; i++) if (!doneSet.has(i)) pending.push(i);
 
@@ -4490,10 +4546,16 @@
             ? 0
             : Math.max(1, Math.min(PARALLEL_MAX_CHUNKS, modeCap, pending.length));
 
+          const scheduler = ChunkScheduler.createChunkScheduler({
+            isTelegramChunked,
+            pending,
+            maxWorkers: Math.max(1, maxWorkers),
+          });
+
           const inflight = new Map();
           const sumInflight = () => { let s = 0; for (const v of inflight.values()) s += v; return s; };
           const awaitingUpstream = new Set();
-          const retryingChunks = new Map();
+          const deferredInfo = new Map();
           const chunkAttemptStart = new Map();
           let maxDisplayedBytes = uploadedBase;
           let speedTime = Date.now();
@@ -4501,68 +4563,53 @@
           let ewmaBps = 0;
           let failed = null;
           let lastResumeWrite = 0;
+          let pacingWaitReason = "";
+          let pacingWaitUntil = 0;
 
-          /* AIMD 并发闸门 + Telegram 共享频控冷却栅栏：
-             - 初始保留 2 路并行保证前半程吞吐速度；
-             - 一旦任一路触发 429，所有路共享 cooldownUntil 冷静期（完整尊重 Retry-After 至 180s），
-               并锁定单路稳态发送 + Start-to-Start 精准节流（3.1s → 3.6s → 4.2s，贴近 Telegram 20 条/分钟上限）：
-                 · 单片传输本身已耗时 ≥3.1s 时零空等立刻发下一片，不牺牲任何正常速度；
-                 · 超高速网络（如 1s 传完 18MB）仅补足余量，避免反复撞 429。 */
-          const TG_START_INTERVAL_STEPS = [3100, 3600, 4200];
-          let activeLimit = maxWorkers;
-          let activeCount = 0;
-          let consecutiveClean = 0;
-          let cooldownUntil = 0;
-          let tgRateLimited = false;
-          let tgRateLimitHits = 0;
-          let tgPacingMs = 0;
-          let lastDispatchStartAt = 0;
-          let sendingCount = 0;
-
-          const slotWaiters = [];
-          const sendWaiters = [];
-          const wakeWaiters = () => {
-            while (activeCount < activeLimit && slotWaiters.length) {
-              const fn = slotWaiters.shift();
+          const signalWaiters = [];
+          const wakeWorkers = () => {
+            while (signalWaiters.length) {
+              const fn = signalWaiters.shift();
               fn();
             }
           };
-          const wakeSendWaiters = () => {
-            while (sendWaiters.length) {
-              const fn = sendWaiters.shift();
-              fn();
-            }
-          };
-          const wakeAllWaiters = () => {
-            while (slotWaiters.length) {
-              const fn = slotWaiters.shift();
-              fn();
-            }
-            wakeSendWaiters();
+          const waitForSignal = async (ms) => {
+            const waitMs = Math.max(20, Number(ms) || 120);
+            await Promise.race([
+              new Promise((resolve) => signalWaiters.push(resolve)),
+              this.sleepWhileRunning(item, waitMs, token),
+            ]);
           };
 
           const refreshStatusText = () => {
             if (this.schedulerDisposed || item.runToken !== token || item.want !== "run" || item.cancelRequested) return;
             const done = doneSet.size;
-            const coolRemain = cooldownUntil - Date.now();
-            if (coolRemain > 0) {
-              const sec = Math.max(1, Math.ceil(coolRemain / 1000));
+            const st = scheduler.getState();
+            if (st.cooldownRemainMs > 0) {
+              const sec = Math.max(1, Math.ceil(st.cooldownRemainMs / 1000));
               const waitLabel = this.formatCountdownSec(sec);
-              item.statusText = isTelegramChunked
-                ? `Telegram 频控等待 ${waitLabel} · ${done}/${totalChunks} 片`
-                : `限流等待 ${waitLabel} · ${done}/${totalChunks} 片`;
-              item.statusTone = "warn";
-              item.statusHint = isTelegramChunked
-                ? "触发 Telegram 频控保护，倒计时结束后自动稳态续传"
-                : "触发服务端频控保护，倒计时结束后自动续传";
+              if (st.cooldownReason === "server_busy") {
+                item.statusText = `服务端降速保护 ${waitLabel} · ${done}/${totalChunks} 片`;
+                item.statusTone = "warn";
+                item.statusHint = "检测到节点繁忙，已自动切换稳态控速并等待恢复";
+              } else {
+                item.statusText = isTelegramChunked
+                  ? `Telegram 频控等待 ${waitLabel} · ${done}/${totalChunks} 片`
+                  : `限流等待 ${waitLabel} · ${done}/${totalChunks} 片`;
+                item.statusTone = "warn";
+                item.statusHint = isTelegramChunked
+                  ? "触发 Telegram 频控保护，倒计时结束后自动稳态续传"
+                  : "触发服务端频控保护，倒计时结束后自动续传";
+              }
               item.speed = "";
               return;
             }
-            if (retryingChunks.size > 0) {
-              const first = retryingChunks.values().next().value;
-              item.statusText = first.text;
+            if (inflight.size === 0 && deferredInfo.size > 0) {
+              const first = deferredInfo.values().next().value;
+              const sec = Math.max(1, Math.ceil(Math.max(0, first.notBefore - Date.now()) / 1000));
+              item.statusText = `${first.reason}，${sec}s 后重试第 ${first.index + 1} 片 (${first.attempt}/${first.maxRetries})`;
               item.statusTone = "warn";
-              item.statusHint = first.hint || "";
+              item.statusHint = first.hint || `已完成 ${done}/${totalChunks} 片，正在自动调度重试`;
               item.speed = "";
               return;
             }
@@ -4572,19 +4619,31 @@
               item.statusHint = "分片已送达边缘节点，等待 Telegram 确认写入";
               return;
             }
-            item.statusText = activeLimit > 1
-              ? `上传中 · ${done}/${totalChunks} 片 (${activeLimit}路)`
+            if (isTelegramChunked && inflight.size === 0 && pacingWaitReason && pacingWaitUntil - Date.now() >= 450) {
+              const sec = Math.max(1, Math.ceil((pacingWaitUntil - Date.now()) / 1000));
+              item.statusText = `稳态控速中 (${sec}s) · ${done}/${totalChunks} 片`;
+              item.statusTone = "info";
+              item.statusHint = pacingWaitReason === "window"
+                ? "已贴近 Telegram 每分钟发片上限，精准平滑窗口防止限流"
+                : "精准节流控制中，避免连续并发触发服务端繁忙";
+              item.speed = "";
+              return;
+            }
+            item.statusText = st.activeLimit > 1
+              ? `上传中 · ${done}/${totalChunks} 片 (${st.activeLimit}路)`
               : `上传中 · ${done}/${totalChunks} 片`;
             item.statusTone = "";
-            item.statusHint = (isTelegramChunked && tgRateLimited) ? "已自动切换稳态单路，防止再次触发限流" : "";
+            item.statusHint = (isTelegramChunked && (st.steadyMode || st.rateLimited))
+              ? "已启用精准稳态控速，防止触发限流与服务端繁忙"
+              : "";
           };
 
           const flushResume = (force) => {
+            item.chunkDone = Array.from(doneSet).sort((a, b) => a - b);
+            item.parts = collectedParts.slice();
             const now = Date.now();
             if (!force && now - lastResumeWrite < 500) return;
             lastResumeWrite = now;
-            item.chunkDone = Array.from(doneSet).sort((a, b) => a - b);
-            item.parts = collectedParts.slice();
             this.writeResumeState(item.fileId, {
               uploadId, chunkSize, doneIndices: item.chunkDone, parts: collectedParts,
               fileName: file.name, size: file.size, mode,
@@ -4602,7 +4661,7 @@
             maxDisplayedBytes = displayBytes;
             const patch = {
               uploadedBytes: displayBytes,
-              progress: Math.min(99, Math.round((displayBytes / file.size) * 99)),
+              progress: ChunkScheduler.computeProgressPercent(displayBytes, file.size),
             };
             const now = Date.now();
             const diff = (now - speedTime) / 1000;
@@ -4610,7 +4669,8 @@
               const delta = Math.max(0, rawTotal - speedLoaded);
               const instBps = delta / diff;
               if (delta > 0) updateEwma(instBps);
-              patch.speed = (Date.now() < cooldownUntil || retryingChunks.size > 0)
+              const st = scheduler.getState(now);
+              patch.speed = (st.cooldownRemainMs > 0)
                 ? ""
                 : this.formatSpeedWithEta(ewmaBps || instBps, Math.max(0, file.size - displayBytes));
               speedTime = now;
@@ -4620,199 +4680,155 @@
             setQueueView(item, patch);
           };
 
-          const acquireSlot = async () => {
-            while (activeCount >= activeLimit) {
-              if (failed) return false;
-              this.assertTaskRunning(item, token);
-              await Promise.race([
-                new Promise((resolve) => slotWaiters.push(resolve)),
-                this.sleepWhileRunning(item, 250, token),
-              ]);
-            }
-            if (failed) return false;
-            this.assertTaskRunning(item, token);
-            activeCount++;
-            return true;
-          };
-          const releaseSlot = () => {
-            activeCount = Math.max(0, activeCount - 1);
-            wakeWaiters();
-          };
-          const acquireSendGate = async () => {
-            for (;;) {
-              if (failed) throw failed;
-              this.assertTaskRunning(item, token);
-              const coolRemain = cooldownUntil - Date.now();
-              if (coolRemain > 0) {
-                dropQueueView(item);
-                item.speed = "";
-                await this.sleepWithCountdown(item, coolRemain, token, () => refreshStatusText());
-                continue;
-              }
-              const maxConcurrentSends = (isTelegramChunked && tgRateLimited) ? 1 : activeLimit;
-              if (sendingCount >= Math.max(1, maxConcurrentSends)) {
-                await Promise.race([
-                  new Promise((resolve) => sendWaiters.push(resolve)),
-                  this.sleepWhileRunning(item, 250, token),
-                ]);
-                continue;
-              }
-              if (isTelegramChunked && tgPacingMs > 0 && lastDispatchStartAt > 0) {
-                const now = Date.now();
-                const gap = (lastDispatchStartAt + tgPacingMs) - now;
-                if (gap > 0) {
-                  await this.sleepWhileRunning(item, gap, token);
-                  continue;
-                }
-              }
-              lastDispatchStartAt = Date.now();
-              sendingCount++;
-              return;
-            }
-          };
-          const releaseSendGate = () => {
-            sendingCount = Math.max(0, sendingCount - 1);
-            wakeSendWaiters();
-          };
-          const onRateLimit = (index, err) => {
-            consecutiveClean = 0;
-            awaitingUpstream.delete(index);
-            retryingChunks.delete(index);
-            const now = Date.now();
-            const alreadyInCooldown = now < cooldownUntil;
-            if (!alreadyInCooldown) {
-              tgRateLimitHits++;
-            }
-            if (isTelegramChunked) {
-              tgRateLimited = true;
-              activeLimit = 1;
-              tgPacingMs = TG_START_INTERVAL_STEPS[Math.min(Math.max(0, tgRateLimitHits - 1), TG_START_INTERVAL_STEPS.length - 1)];
-            } else if (activeLimit > 1) {
-              activeLimit = Math.max(1, Math.floor(activeLimit / 2));
-            }
-            const explicitMs = Number(err?.retryAfterMs) || 0;
-            const waitMs = explicitMs > 0
-              ? Math.min(305000, Math.min(300000, explicitMs) + 600 + Math.floor(Math.random() * 600))
-              : this.computeRetryDelay(tgRateLimitHits, 2000, 30000, Math.min(60000, 5000 * tgRateLimitHits));
-            cooldownUntil = Math.max(cooldownUntil, now + waitMs);
-            /* 冷却结束后允许第一片立即起跑，再从该片发起时刻开始按 Start-to-Start 节流 */
-            lastDispatchStartAt = 0;
-            dropQueueView(item);
-            item.speed = "";
-            refreshStatusText();
-            return Math.max(0, cooldownUntil - now);
-          };
-          const onLongRateLimit = (index) => {
-            awaitingUpstream.delete(index);
-            retryingChunks.delete(index);
-            flushResume(true);
-          };
-          const onTransientError = (index) => {
-            consecutiveClean = 0;
-            awaitingUpstream.delete(index);
-            if (activeLimit > 1) {
-              activeLimit = Math.max(1, Math.floor(activeLimit / 2));
-            }
-          };
-          const onChunkSuccess = (index) => {
-            awaitingUpstream.delete(index);
-            retryingChunks.delete(index);
-            consecutiveClean++;
-            if (!tgRateLimited && activeLimit < maxWorkers && consecutiveClean >= 4) {
-              activeLimit++;
-              consecutiveClean = 0;
-              wakeWaiters();
-            }
-          };
-
           if (maxWorkers > 0) {
             refreshStatusText();
           }
           flushResume(true);
 
-          let cursor = 0;
           const runWorker = async () => {
             while (!failed) {
               this.assertTaskRunning(item, token);
-              const acquired = await acquireSlot();
-              if (!acquired) return;
-              try {
-                const slot = cursor++;
-                if (slot >= pending.length) return;
-                const i = pending[slot];
-                const start = i * chunkSize;
-                const end = Math.min(start + chunkSize, file.size);
-                const chunkBytes = end - start;
-                const chunkBlob = file.slice(start, end);
-                inflight.set(i, 0);
-                try {
-                  const chunkResp = await this.uploadChunkWithRetry(item, chunkBlob, i, {
-                    uploadedBase, lastTime: Date.now(), lastLoaded: uploadedBase,
-                    fileSize: file.size, token, track,
-                    minTimeoutMs: isTelegramChunked ? 90000 : 30000,
-                    acquireSendGate,
-                    releaseSendGate,
-                    onSending: (idx) => {
-                      chunkAttemptStart.set(idx, Date.now());
-                      awaitingUpstream.delete(idx);
-                      retryingChunks.delete(idx);
-                      refreshStatusText();
-                    },
-                    onBodySent: (idx) => {
-                      if (!isTelegramChunked || awaitingUpstream.has(idx)) return;
-                      awaitingUpstream.add(idx);
-                      refreshStatusText();
-                    },
-                    onRateLimit,
-                    onLongRateLimit,
-                    onTransientError,
-                    onRetryTick: (idx, info) => {
-                      retryingChunks.set(idx, {
-                        text: `${info.reason}，${info.sec}s 后重试第 ${idx + 1} 片 (${info.attempt}/${info.maxRetries})`,
-                        hint: `已完成 ${doneSet.size}/${totalChunks} 片，正在自动重传第 ${idx + 1} 片`,
-                      });
-                      dropQueueView(item);
-                      item.speed = "";
-                      refreshStatusText();
-                    },
-                    onRetryDone: (idx) => {
-                      retryingChunks.delete(idx);
-                      refreshStatusText();
-                    },
-                    getObservedBps: () => (ewmaBps > 0 ? ewmaBps / Math.max(1, activeCount) : 0),
-                  }, uploadId);
-                  this.assertTaskRunning(item, token);
-                  if (chunkResp && typeof chunkResp.etag === "string" && Number.isInteger(chunkResp.partNumber)) {
-                    this.mergePartsInto(collectedParts, [{ partNumber: chunkResp.partNumber, etag: chunkResp.etag }]);
-                  }
-                  const startedAt = chunkAttemptStart.get(i) || Date.now();
-                  chunkAttemptStart.delete(i);
-                  const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
-                  updateEwma((chunkBytes / elapsedSec) * Math.max(1, Math.min(activeCount, sendingCount || 1)));
-                  uploadedBase += chunkBytes;
-                  maxDisplayedBytes = Math.max(maxDisplayedBytes, uploadedBase);
-                  inflight.delete(i);
-                  doneSet.add(i);
-                  onChunkSuccess(i);
-                  setQueueView(item, {
-                    uploadedBytes: maxDisplayedBytes,
-                    progress: Math.min(99, Math.round((maxDisplayedBytes / file.size) * 99)),
-                  });
-                  /* 无条件刷新状态文案：修复单路降级（activeLimit === 1）后文案永久卡死在「重试」的缺陷 */
-                  refreshStatusText();
-                  flushResume(false);
-                } catch (err) {
-                  inflight.delete(i);
-                  awaitingUpstream.delete(i);
-                  retryingChunks.delete(i);
-                  chunkAttemptStart.delete(i);
-                  if (!failed) failed = err;
-                  wakeAllWaiters();
-                  throw err;
-                }
-              } finally {
-                releaseSlot();
+              if (scheduler.isEmpty()) {
+                if (scheduler.getState().inFlight === 0) return;
+                await waitForSignal(250);
+                continue;
               }
+              const decision = scheduler.nextDispatchDecision();
+              if (!decision.ready) {
+                if (decision.reason === "rate_limit" || decision.reason === "server_busy") {
+                  dropQueueView(item);
+                  item.speed = "";
+                  await this.sleepWithCountdown(item, Math.min(decision.waitMs, 5000), token, () => refreshStatusText());
+                } else if (decision.reason === "window" || decision.reason === "pacing") {
+                  pacingWaitReason = decision.reason;
+                  pacingWaitUntil = Date.now() + decision.waitMs;
+                  refreshStatusText();
+                  await waitForSignal(Math.min(decision.waitMs, 1000));
+                } else {
+                  await waitForSignal(250);
+                }
+                continue;
+              }
+              pacingWaitReason = "";
+              pacingWaitUntil = 0;
+
+              const taken = scheduler.takeNextReady();
+              if (taken.done) {
+                if (scheduler.getState().inFlight === 0) return;
+                await waitForSignal(250);
+                continue;
+              }
+              if (!taken.entry) {
+                refreshStatusText();
+                await waitForSignal(Math.min(taken.waitMs, 1000));
+                continue;
+              }
+
+              const entry = taken.entry;
+              const i = entry.index;
+              const start = i * chunkSize;
+              const end = Math.min(start + chunkSize, file.size);
+              const chunkBytes = end - start;
+              const chunkBlob = file.slice(start, end);
+              const chunkUrl = `${this.baseURL}/api/chunked-upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${i}`;
+
+              scheduler.markDispatched();
+              inflight.set(i, 0);
+              deferredInfo.delete(i);
+              awaitingUpstream.delete(i);
+              chunkAttemptStart.set(i, Date.now());
+              refreshStatusText();
+
+              let chunkResp = null;
+              let sendErr = null;
+              try {
+                const stNow = scheduler.getState();
+                const observedBps = ewmaBps > 0 ? ewmaBps / Math.max(1, stNow.inFlight) : 0;
+                const timeoutMs = this.estimateTimeout(chunkBytes, observedBps, isTelegramChunked ? 90000 : 30000);
+                chunkResp = await this.xhrUpload(chunkUrl, chunkBlob, (loadedChunk, totalChunk) => {
+                  if (item.runToken !== token) return;
+                  track(i, loadedChunk);
+                  const expectedBytes = totalChunk || chunkBytes;
+                  if (isTelegramChunked && expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
+                    awaitingUpstream.add(i);
+                    refreshStatusText();
+                  }
+                }, timeoutMs, item, "application/octet-stream");
+              } catch (err) {
+                sendErr = err;
+              } finally {
+                /* 关键：在任何退避等待之前立即释放 inFlight 槽位，绝不持槽空等 */
+                scheduler.markSettled();
+                inflight.delete(i);
+                awaitingUpstream.delete(i);
+                wakeWorkers();
+              }
+
+              if (!sendErr) {
+                this.assertTaskRunning(item, token);
+                if (chunkResp && typeof chunkResp.etag === "string" && Number.isInteger(chunkResp.partNumber)) {
+                  this.mergePartsInto(collectedParts, [{ partNumber: chunkResp.partNumber, etag: chunkResp.etag }]);
+                }
+                const startedAt = chunkAttemptStart.get(i) || Date.now();
+                chunkAttemptStart.delete(i);
+                const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+                if (!chunkResp?.reused) {
+                  updateEwma((chunkBytes / elapsedSec) * Math.max(1, scheduler.getState().activeLimit));
+                }
+                uploadedBase += chunkBytes;
+                maxDisplayedBytes = Math.max(maxDisplayedBytes, uploadedBase);
+                doneSet.add(i);
+                deferredInfo.delete(i);
+                scheduler.recordSuccess({ reused: Boolean(chunkResp?.reused) });
+                setQueueView(item, {
+                  uploadedBytes: maxDisplayedBytes,
+                  progress: ChunkScheduler.computeProgressPercent(maxDisplayedBytes, file.size),
+                });
+                flushResume(false);
+                refreshStatusText();
+                wakeWorkers();
+                continue;
+              }
+
+              chunkAttemptStart.delete(i);
+              if (sendErr?.message === "__ABORTED__") throw sendErr;
+              this.assertTaskRunning(item, token);
+              if (this.isUploadExpiredError(sendErr) || !this.isTransientUploadError(sendErr)) {
+                if (!failed) failed = sendErr;
+                wakeWorkers();
+                throw sendErr;
+              }
+
+              await this.waitForOnlineWhileRunning(item, token);
+              this.assertTaskRunning(item, token);
+
+              const outcome = scheduler.handleFailure(entry, sendErr);
+              if (outcome.action === "fail") {
+                if (outcome.longCooldown) {
+                  sendErr.longCooldown = true;
+                  sendErr.retryAfterSec = Math.ceil((Number(outcome.retryAfterMs) || 301000) / 1000);
+                  flushResume(true);
+                }
+                if (!failed) failed = sendErr;
+                wakeWorkers();
+                throw sendErr;
+              }
+
+              const reason = this.formatRetryReason(sendErr);
+              deferredInfo.set(i, {
+                index: i,
+                reason,
+                attempt: outcome.attempt,
+                maxRetries: outcome.maxRetries,
+                notBefore: entry.notBefore || (Date.now() + (outcome.waitMs || 1000)),
+                hint: outcome.kind === "part_busy"
+                  ? `已完成 ${doneSet.size}/${totalChunks} 片，等待第 ${i + 1} 片释放后自动继续`
+                  : `已完成 ${doneSet.size}/${totalChunks} 片，正在自动重传第 ${i + 1} 片`,
+              });
+              dropQueueView(item);
+              item.speed = "";
+              refreshStatusText();
+              wakeWorkers();
             }
           };
 
@@ -4820,12 +4836,14 @@
             const results = await Promise.allSettled(
               Array.from({ length: maxWorkers }, () => runWorker())
             );
-            wakeAllWaiters();
+            wakeWorkers();
             this.assertTaskRunning(item, token);
             flushResume(true);
             const rejected = results.find((r) => r.status === "rejected");
             if (rejected) {
               if (this.isUploadExpiredError(rejected.reason) && sessionAttempt < MAX_SESSION_ATTEMPTS) {
+                forceFreshSession = true;
+                repairMissingChunks = null;
                 item.uploadId = null;
                 item.chunkSize = 0;
                 item.chunkDone = [];
@@ -4854,7 +4872,7 @@
              R2_COMPLETE_RETRY 及 object_ready 下的可重试 METADATA_WRITE_FAILED） */
           let completeData = null;
           let sessionExpiredAtComplete = false;
-          let missingTelegramChunks = false;
+          let missingTelegramChunks = null;
           const maxCompleteAttempts = 5;
           for (let attempt = 1; attempt <= maxCompleteAttempts; attempt++) {
             this.assertTaskRunning(item, token);
@@ -4867,7 +4885,7 @@
               completeData = await completeRes.json().catch(() => null);
               if (isTelegramChunked && completeData?.code === "CHUNKS_INCOMPLETE" &&
                   sessionAttempt < MAX_SESSION_ATTEMPTS) {
-                missingTelegramChunks = true;
+                missingTelegramChunks = Array.isArray(completeData.missingChunks) ? completeData.missingChunks : [];
                 break;
               }
               if (completeRes.ok && completeData) break;
@@ -4895,9 +4913,15 @@
             }
           }
 
-          if (missingTelegramChunks) continue;
+          if (missingTelegramChunks !== null) {
+            repairMissingChunks = missingTelegramChunks;
+            forceFreshSession = false;
+            continue;
+          }
 
           if (sessionExpiredAtComplete) {
+            forceFreshSession = true;
+            repairMissingChunks = null;
             item.uploadId = null;
             item.chunkSize = 0;
             item.chunkDone = [];

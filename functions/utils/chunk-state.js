@@ -38,6 +38,7 @@ import { isD1Required } from './d1-authority.js';
  */
 
 import { ensureSchema } from './schema.js';
+import { MAX_TOTAL_CHUNKS } from './chunk-limits.js';
 
 export const LEGACY_CHUNK_TTL_SECONDS = 90 * 60;
 export const R2_MULTIPART_TTL_SECONDS = 24 * 60 * 60;
@@ -346,16 +347,18 @@ function parseChunkIndex(key) {
  * D1 未绑定或未命中（兼容升级前仍在进行的 KV 任务）时回落 KV 并采用
  * 16 路并发批量读取，彻底消除旧版 N 次串行 KV get 延迟。
  */
-export async function listUploadedParts(env, uploadId, { mergeKv = false, includeDuplicates = false, strict = false } = {}) {
+export async function listUploadedParts(env, uploadId, { mergeKv = false, includeDuplicates = false, strict = false, totalChunks = 0 } = {}) {
   if (!uploadId) return [];
 
   const parts = [];
   const seen = new Set();
+  const seenPartNumbers = new Set();
   const add = (partNumber, etag, size) => {
     if (!Number.isInteger(partNumber) || partNumber <= 0 || !etag) return;
     const key = includeDuplicates ? etag : partNumber;
     if (seen.has(key)) return;
     seen.add(key);
+    seenPartNumbers.add(partNumber);
     parts.push({ partNumber, etag, ...(size > 0 ? { size } : {}) });
   };
 
@@ -373,6 +376,15 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
         add(Number(row.part_number), row.etag, Number(row.size));
       }
       if (parts.length && !mergeKv) return parts;
+      if (
+        mergeKv &&
+        !includeDuplicates &&
+        Number.isInteger(totalChunks) &&
+        totalChunks > 0 &&
+        seenPartNumbers.size >= totalChunks
+      ) {
+        return parts;
+      }
     } catch (err) {
       if (strict) throw err;
       console.warn('listUploadedParts (D1) failed, falling back to KV:', err?.message || err);
@@ -381,10 +393,26 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
 
   if (env?.img_url) {
     try {
-      const keys = await listAllKeys(env.img_url, `part-state:${uploadId}:`);
+      const useDirectKeys =
+        Number.isInteger(totalChunks) && totalChunks > 0 && totalChunks <= MAX_TOTAL_CHUNKS;
+      let keys;
+      if (useDirectKeys) {
+        keys = [];
+        for (let i = 0; i < totalChunks; i += 1) {
+          if (!includeDuplicates && seenPartNumbers.has(i + 1)) continue;
+          keys.push(partStateKey(uploadId, i));
+        }
+      } else {
+        keys = await listAllKeys(env.img_url, `part-state:${uploadId}:`);
+      }
       for (let start = 0; start < keys.length; start += 100) {
         const batch = keys.slice(start, start + 100);
-        const values = await env.img_url.get(batch, { type: 'json' });
+        let values = null;
+        try {
+          values = await env.img_url.get(batch, { type: 'json' });
+        } catch (batchErr) {
+          if (!(batchErr instanceof TypeError)) throw batchErr;
+        }
         // Older local bindings and test doubles may only implement single-key reads.
         const loaded = values instanceof Map
           ? values.values()

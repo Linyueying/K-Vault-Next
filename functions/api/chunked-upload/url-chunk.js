@@ -14,6 +14,7 @@ import {
   beginTelegramUploadPart,
   confirmTelegramUploadPart,
   discardUnconfirmedTelegramPart,
+  validateTelegramUploadPartOpen,
 } from '../../utils/telegram-upload-state.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { envValue } from '../../utils/env-config.js';
@@ -489,30 +490,39 @@ export async function onRequestPost(context) {
       return jsonResponse({ error: '远程源文件版本无法验证，请重新开始转存', code: 'SOURCE_CHANGED' }, 409);
     }
     if (isTelegramChunked) {
-      const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
-      if (!start.release) return jsonResponse(start.body, start.status);
-      releaseTelegramPart = start.release;
+      const openCheck = await validateTelegramUploadPartOpen(env, uploadId, taskData);
+      if (!openCheck.ok) return jsonResponse(openCheck.body, openCheck.status);
     }
 
-    const existingPart = await getUploadedPart(env, uploadId, chunkIndex, { strict: isTelegramChunked });
-    if (
-      existingPart &&
-      existingPart.partNumber === partNumber &&
-      (!existingPart.size || existingPart.size === expectedSize) &&
-      (isTelegramChunked ? Boolean(decodeTelegramPartRef(existingPart.etag)?.fileId) : Boolean(existingPart.etag))
-    ) {
-      return jsonResponse({
-        success: true,
-        chunkIndex,
-        partNumber: existingPart.partNumber,
-        etag: existingPart.etag,
-        size: expectedSize,
-        chunkBackend: isTelegramChunked ? 'telegram' : 'r2',
-        reused: true,
-      });
+    const findReusablePart = async () => {
+      const existingPart = await getUploadedPart(env, uploadId, chunkIndex, { strict: isTelegramChunked });
+      if (
+        existingPart &&
+        existingPart.partNumber === partNumber &&
+        (!existingPart.size || existingPart.size === expectedSize) &&
+        (isTelegramChunked ? Boolean(decodeTelegramPartRef(existingPart.etag)?.fileId) : Boolean(existingPart.etag))
+      ) {
+        return existingPart;
+      }
+      return null;
+    };
+
+    const makeReusedResponse = (existingPart) => jsonResponse({
+      success: true,
+      chunkIndex,
+      partNumber: existingPart.partNumber,
+      etag: existingPart.etag,
+      size: expectedSize,
+      chunkBackend: isTelegramChunked ? 'telegram' : 'r2',
+      reused: true,
+    });
+
+    const existingPart = await findReusablePart();
+    if (existingPart) {
+      return makeReusedResponse(existingPart);
     }
 
-    // 2) Telegram 共享 429 冷却态短路：冷却期内不浪费源站流量
+    // 2) Telegram 共享 429 冷却态短路 + 分片锁获取：冷却期内不浪费源站流量与 D1 锁
     const tgChatId = isTelegramChunked ? envValue(env, 'TG_CHAT_ID') : '';
     const tgBotToken = isTelegramChunked ? envValue(env, 'TG_BOT_TOKEN') : '';
     if (isTelegramChunked) {
@@ -522,6 +532,23 @@ export async function onRequestPost(context) {
       const coolRemainSec = await getTelegramCooldownRemainingSec(env, tgChatId);
       if (coolRemainSec > 0) {
         return telegramRateLimitResponse(coolRemainSec, true);
+      }
+      const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
+      if (!start.release) {
+        if (start.body?.code === 'TG_PART_BUSY') {
+          const settledPart = await findReusablePart();
+          if (settledPart) return makeReusedResponse(settledPart);
+        }
+        return jsonResponse(
+          start.body,
+          start.status,
+          start.retryAfter ? { 'Retry-After': String(start.retryAfter) } : undefined
+        );
+      }
+      releaseTelegramPart = start.release;
+      const existingAfterLock = await findReusablePart();
+      if (existingAfterLock) {
+        return makeReusedResponse(existingAfterLock);
       }
     }
 

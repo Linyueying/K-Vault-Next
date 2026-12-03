@@ -626,7 +626,7 @@ export async function onRequestPost(context) {
         );
       }
 
-      const parts = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true });
+      const parts = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
       const byNumber = new Map(parts.map((part) => [part.partNumber, part]));
       const missingChunks = [];
       for (let i = 1; i <= totalChunks; i++) {

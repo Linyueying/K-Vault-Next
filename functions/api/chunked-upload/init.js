@@ -670,7 +670,11 @@ export async function onRequestGet(context) {
       (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
       (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
     const parts = isPartTracked
-      ? (await listUploadedParts(env, uploadId, { mergeKv: isTelegramUpload(taskData), strict: isTelegramUpload(taskData) })).map(({ partNumber, etag }) => ({ partNumber, etag }))
+      ? (await listUploadedParts(env, uploadId, {
+          mergeKv: isTelegramUpload(taskData),
+          strict: isTelegramUpload(taskData),
+          totalChunks: Number(taskData.totalChunks || 0),
+        })).map(({ partNumber, etag }) => ({ partNumber, etag }))
       : [];
     const uploadedChunks = isPartTracked
       ? parts.map((p) => p.partNumber - 1)
@@ -848,7 +852,11 @@ async function tryResumeTask(env, ownerId, req) {
     (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
     (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
   const parts = isPartTracked
-    ? (await listUploadedParts(env, candidateId, { mergeKv: isTelegramUpload(taskData), strict: isTelegramUpload(taskData) })).map(({ partNumber, etag }) => ({ partNumber, etag }))
+    ? (await listUploadedParts(env, candidateId, {
+        mergeKv: isTelegramUpload(taskData),
+        strict: isTelegramUpload(taskData),
+        totalChunks: Number(taskData.totalChunks || 0),
+      })).map(({ partNumber, etag }) => ({ partNumber, etag }))
     : [];
   const uploadedChunks = isPartTracked
     ? parts.map((p) => p.partNumber - 1)

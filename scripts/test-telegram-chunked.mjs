@@ -2244,3 +2244,265 @@ test('Telegram cache bounds storage across fills and cleans only owned payloads'
   await ctx.flush();
   assert.equal(listCalls, 2, 'a second download in the same hour does not list again');
 });
+
+test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) memory and validates exact byte length', async () => {
+  const origFetch = globalThis.fetch;
+  const origFixedLengthStream = globalThis.FixedLengthStream;
+
+  class MockFixedLengthStream extends TransformStream {
+    constructor(expectedLength) {
+      let seen = 0;
+      super({
+        transform(chunk, controller) {
+          seen += chunk.byteLength;
+          if (seen > expectedLength) {
+            throw new Error(`FixedLengthStream exceeded ${expectedLength} bytes`);
+          }
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (seen !== expectedLength) {
+            throw new Error(`FixedLengthStream ended prematurely: ${seen} !== ${expectedLength}`);
+          }
+        },
+      });
+    }
+  }
+
+  let capturedContentType = '';
+  let capturedContentLength = 0;
+  let capturedPayload = null;
+  let nextMsgId = 9000;
+
+  globalThis.FixedLengthStream = MockFixedLengthStream;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (!url.includes('/sendDocument')) {
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }
+    capturedContentType = init.headers?.['Content-Type'] || '';
+    capturedContentLength = Number(init.headers?.['Content-Length'] || 0);
+    // Parse raw streamed multipart/form-data via Request.formData()
+    const rawReq = new Request('https://mock.local/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': capturedContentType },
+      body: init.body,
+      duplex: 'half',
+    });
+    const rawBytes = new Uint8Array(await rawReq.clone().arrayBuffer());
+    assert.equal(rawBytes.byteLength, capturedContentLength, 'Streamed multipart byte length must match Content-Length');
+    const fd = await rawReq.formData();
+    assert.equal(fd.get('chat_id'), '-100999888777');
+    const doc = fd.get('document');
+    capturedPayload = new Uint8Array(await doc.arrayBuffer());
+    const msgId = ++nextMsgId;
+    return Response.json({
+      ok: true,
+      result: {
+        message_id: msgId,
+        document: { file_id: `BQAC_STREAM_${msgId}`, file_size: capturedPayload.byteLength },
+      },
+    });
+  };
+
+  try {
+    const { env } = makeEnv({ d1: true });
+    await ensureSchema(env);
+    const chunkSize = 1 * MB;
+    const payload = makeDeterministicBuffer(chunkSize);
+    const uploadId = await startLifecycleUpload(env, 1);
+
+    const res = await chunkPost(
+      makeContext(
+        authedRequest(
+          `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(chunkSize),
+            },
+            body: payload,
+          }
+        ),
+        env
+      )
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.streamed, true);
+    assert.ok(capturedContentType.startsWith('multipart/form-data; boundary='));
+    assert.equal(sha256(capturedPayload), sha256(payload), 'Streamed multipart payload must match input bytes exactly');
+
+    // Truncated stream must be rejected with 400 CHUNK_BYTES_MISMATCH
+    const init2 = await lifecycleRequest(env, 'init', initPost, {
+      fileName: 'truncated.bin',
+      fileSize: chunkSize,
+      chunkSize,
+      totalChunks: 1,
+      storageMode: 'telegram',
+      fileId: 'truncated-stream-test-0002',
+      resume: false,
+    });
+    assert.equal(init2.status, 200);
+    const uploadId2 = init2.body.uploadId;
+    const truncatedStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(payload.subarray(0, 1024));
+        controller.close();
+      },
+    });
+    const badRes = await chunkPost(
+      makeContext(
+        authedRequest(
+          `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId2}&chunkIndex=0`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(chunkSize),
+            },
+            body: truncatedStream,
+            duplex: 'half',
+          }
+        ),
+        env
+      )
+    );
+    assert.equal(badRes.status, 400);
+    const badBody = await badRes.json();
+    assert.equal(badBody.code, 'CHUNK_BYTES_MISMATCH');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origFixedLengthStream === undefined) delete globalThis.FixedLengthStream;
+    else globalThis.FixedLengthStream = origFixedLengthStream;
+  }
+});
+
+test('chunk.js checks reuse before part lock, emits Retry-After on TG_PART_BUSY, and aborts upstream on client disconnect', async (t) => {
+  const { env } = makeEnv({ d1: true });
+  await ensureSchema(env);
+  const telegram = createMockTelegramServer();
+  const { acquireTelegramUploadGuard } = await import('../functions/utils/telegram-upload-state.js');
+
+  let upstreamAborted = false;
+  let holdSend = false;
+  let releaseHold = null;
+  let enteredSend = null;
+  const sendEntered = new Promise((r) => { enteredSend = r; });
+
+  t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const url = String(input);
+    if (url.includes('/sendDocument') && holdSend) {
+      enteredSend();
+      return await new Promise((resolve, reject) => {
+        releaseHold = () => resolve(telegram.mockFetch(input, init));
+        if (init.signal) {
+          init.signal.addEventListener('abort', () => {
+            upstreamAborted = true;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          }, { once: true });
+        }
+      });
+    }
+    return telegram.mockFetch(input, init);
+  });
+
+  const uploadId = await startLifecycleUpload(env, 2);
+
+  // 1) Active per-part lock on unuploaded chunk -> 503 TG_PART_BUSY with Retry-After header
+  const releaseLock = await acquireTelegramUploadGuard(env, `${uploadId}:0`, { leaseSeconds: 75 });
+  assert.ok(releaseLock);
+  const busyRes = await chunkPost(
+    makeContext(
+      authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(MB) },
+        body: new Uint8Array(MB),
+      }),
+      env
+    )
+  );
+  assert.equal(busyRes.status, 503);
+  const retryAfterHeader = Number(busyRes.headers.get('Retry-After'));
+  assert.ok(retryAfterHeader >= 2 && retryAfterHeader <= 15, `Expected bounded Retry-After, got ${retryAfterHeader}`);
+  const busyBody = await busyRes.json();
+  assert.equal(busyBody.code, 'TG_PART_BUSY');
+  assert.equal(busyBody.retryAfter, retryAfterHeader);
+  await releaseLock();
+
+  // 2) Upload chunk 0, then acquire a stale lock -> retry STILL returns 200 reused:true (lock-free fast path!)
+  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
+  const staleLock = await acquireTelegramUploadGuard(env, `${uploadId}:0`, { leaseSeconds: 75 });
+  const reusedRes = await uploadLifecyclePart(env, uploadId, 0);
+  assert.equal(reusedRes.status, 200);
+  assert.equal(reusedRes.body.reused, true);
+  await staleLock();
+
+  // 3) Client aborting request.signal immediately aborts upstream fetch and releases D1 part lock
+  holdSend = true;
+  const clientCtrl = new AbortController();
+  const inFlightPromise = chunkPost(
+    makeContext(
+      authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(MB) },
+        body: new Uint8Array(MB),
+        signal: clientCtrl.signal,
+      }),
+      env
+    )
+  );
+  await sendEntered;
+  clientCtrl.abort();
+  const abortedRes = await inFlightPromise;
+  assert.equal(upstreamAborted, true, 'Upstream Telegram fetch must be aborted when client disconnects/pauses');
+  assert.equal(abortedRes.status, 408);
+
+  // Lock must be released immediately so resuming chunk 1 succeeds without TG_PART_BUSY
+  holdSend = false;
+  const resumedPart1 = await uploadLifecyclePart(env, uploadId, 1);
+  assert.equal(resumedPart1.status, 200);
+  assert.equal(resumedPart1.body.success, true);
+});
+
+test('KV-only Telegram resume recovers all uploaded chunks via direct KV gets even when kv.list lags (eventual consistency)', async (t) => {
+  const { env, kv } = makeEnv({ d1: false });
+  const telegram = createMockTelegramServer();
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+
+  const uploadId = await startLifecycleUpload(env, 4);
+  for (const idx of [0, 1, 2]) {
+    assert.equal((await uploadLifecyclePart(env, uploadId, idx)).status, 200);
+  }
+
+  // Simulate Cloudflare KV eventual consistency where kv.list() misses recently written part-state keys
+  const origList = kv.list.bind(kv);
+  t.mock.method(kv, 'list', async (opts) => {
+    if (String(opts?.prefix || '').startsWith('part-state:')) {
+      return { keys: [], list_complete: true };
+    }
+    return origList(opts);
+  });
+
+  const resumed = await lifecycleRequest(env, 'init', initPost, {
+    uploadId,
+    fileName: 'lifecycle.bin',
+    fileSize: 4 * MB,
+    chunkSize: MB,
+    totalChunks: 4,
+    storageMode: 'telegram',
+    fileId: '0123456789abcdef0123456789abcdef',
+  });
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.resumed, true);
+  assert.deepEqual(
+    resumed.body.uploadedChunks,
+    [0, 1, 2],
+    'Resume must find all uploaded parts via direct KV batch gets instead of returning [] from stale kv.list()'
+  );
+  assert.equal(resumed.body.parts.length, 3);
+});
