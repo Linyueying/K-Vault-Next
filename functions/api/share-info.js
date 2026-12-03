@@ -28,7 +28,7 @@
  * | 200 | 可访问 / 密码校验通过        |
  * | 401 | 需要密码（`SHARE_PASSWORD_REQUIRED`） |
  * | 403 | 密码错误（`SHARE_PASSWORD_INVALID`）  |
- * | 410 | 已过期 / 超出次数上限        |
+ * | 410 | 已过期        |
  * | 404 | 短链不存在，或该文件未开启分享 |
  *
  * 响应一律带 `Cache-Control: no-store`。带密码的 200 响应若被浏览器缓存，
@@ -42,40 +42,17 @@ import { d1Unavailable, isD1Required } from '../utils/d1-authority.js';
 import { getFileRecordByShareSlug } from '../utils/metadata-d1.js';
 import {
   buildShareRecord,
+  hasActiveShare,
   findShareSlugOwner,
   sanitizeShareSlug,
   verifySharePassword,
 } from '../utils/share-options.js';
 import {
-  isBundleExhausted,
   isBundleExpired,
   listFolderMembersLive,
   readBundle,
   verifyBundlePassword,
 } from '../utils/share-bundle.js';
-
-/**
- * 记录是否「开通（或曾开通）过分享」。
- *
- * 与 `hasActiveShare()` 的关键区别：**已过期不算未开通**。
- * 过期链接必须能走到 410 分支，而不是被当成 404 抹掉。
- *
- * 注意这里**不能**把 `shareDownloadCount` 算作分享字段：
- * `clearShareOptions()` 取消分享时会刻意保留计数（防止「取消再分享」绕过
- * 次数上限），因此「只剩计数」恰恰是**已取消**的典型形态。把它当作开通
- * 证据会让取消后的链接继续返回 200，等于分享没被真正关掉。
- *
- * @param metadata - KV 元数据。
- */
-function hasAnyShareField(metadata = {}) {
-  if (!metadata) return false;
-  return Boolean(
-    sanitizeShareSlug(metadata.shareSlug || '')
-    || Number(metadata.shareExpiresAt) > 0
-    || Number(metadata.shareMaxDownloads) > 0
-    || metadata.sharePasswordHash
-  );
-}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -156,7 +133,7 @@ export async function onRequest(context) {
     //
     // 因此改用「是否残留任何一个分享字段」来判断开通状态，把过期的判定
     // 交给下一步，让它有机会返回 410。
-    if (!hasAnyShareField(metadata)) {
+    if (!hasActiveShare(metadata)) {
       return jsonResponse({ error: 'SHARE_NOT_FOUND', message: '分享链接不存在。' }, 404);
     }
 
@@ -174,7 +151,7 @@ export async function onRequest(context) {
     }
 
     // ---------- 4. 密码 ----------
-    // 密码校验放在次数校验之前：未通过密码验证的访问者不应获得
+    // 未通过密码验证的访问者不应获得
     // 「还剩几次」这类信息。同时 401/403 都要在耗尽检查之前返回，
     // 否则「已耗尽」会变成一个无需密码即可探测的公开事实。
     const providedPassword =
@@ -201,19 +178,7 @@ export async function onRequest(context) {
       );
     }
 
-    // ---------- 5. 次数上限 ----------
-    const shareRecord = await buildShareRecord(env, metadata, kvKey);
-    if (shareRecord.exhausted) {
-      return jsonResponse(
-        {
-          error: 'SHARE_LIMIT_REACHED',
-          message: '分享链接的下载次数已用尽。',
-          maxDownloads: shareRecord.shareMaxDownloads,
-          downloadCount: shareRecord.downloadCount,
-        },
-        410
-      );
-    }
+    const shareRecord = buildShareRecord(metadata, kvKey);
 
     // ---------- 6. 组装响应 ----------
     // fileUrl 走 `/file/<kvKey>`：kvKey 是内部标识，但它是访问文件流所必需的。
@@ -227,6 +192,7 @@ export async function onRequest(context) {
       fileSize: shareRecord.fileSize,
       fileType: shareRecord.fileType,
       fileUrl,
+      telegramChunked: metadata.telegramChunked === true,
       // 展示文案：标题为空时由前端回退到真实文件名，描述为空则不渲染描述块。
       // 刻意与 fileName 分开返回 —— 分享页要能"显示标题但下载时用真名"。
       title: String(metadata.shareTitle || ''),
@@ -234,11 +200,6 @@ export async function onRequest(context) {
       // 若该文件设了密码，访问者后续请求文件流必须带上，否则 file 路由会 401
       filePasswordRequired: Boolean(metadata.sharePasswordHash),
       expiresAt: expiresAt || null,
-      maxDownloads: shareRecord.shareMaxDownloads,
-      downloadCount: shareRecord.downloadCount,
-      remainingDownloads: shareRecord.shareMaxDownloads
-        ? Math.max(0, shareRecord.shareMaxDownloads - shareRecord.downloadCount)
-        : null,
       passwordProtected: Boolean(metadata.sharePasswordHash),
       uploadTime: shareRecord.createdAt,
     });
@@ -329,18 +290,6 @@ async function respondBundle(env, slug, url, request) {
       );
     }
 
-    // ---------- 3. 次数上限 ----------
-    if (isBundleExhausted(bundle)) {
-      return jsonResponse(
-        {
-          error: 'SHARE_LIMIT_REACHED',
-          message: '分享链接的下载次数已用尽。',
-          maxDownloads: bundle.maxDownloads,
-          downloadCount: bundle.downloadCount,
-        },
-        410
-      );
-    }
 
     // ---------- 4. 组装成员清单 ----------
     const files = [];
@@ -354,6 +303,7 @@ async function respondBundle(env, slug, url, request) {
           fileName: member.metadata.fileName || String(member.name),
           fileSize: Number(member.metadata.fileSize) || 0,
           fileType: member.metadata.fileType || 'document',
+          telegramChunked: member.metadata.telegramChunked === true,
           fileUrl: `/file/${encodeURIComponent(member.name)}`,
         });
       }
@@ -366,6 +316,7 @@ async function respondBundle(env, slug, url, request) {
             fileName: record.metadata.fileName || String(kvKey || fileId),
             fileSize: Number(record.metadata.fileSize) || 0,
             fileType: record.metadata.fileType || 'document',
+            telegramChunked: record.metadata.telegramChunked === true,
             // 与单文件分支同理：这是访问文件流所必需的标识，
             // 只对已通过密码校验的访问者返回。
             fileUrl: `/file/${encodeURIComponent(kvKey)}`,
@@ -412,11 +363,6 @@ async function respondBundle(env, slug, url, request) {
       // header 形式透传，而不是依赖文件自身的 sharePasswordHash。
       filePasswordRequired: Boolean(bundle.passwordHash),
       expiresAt: bundle.expiresAt || null,
-      maxDownloads: bundle.maxDownloads || null,
-      downloadCount: bundle.downloadCount,
-      remainingDownloads: bundle.maxDownloads
-        ? Math.max(0, bundle.maxDownloads - bundle.downloadCount)
-        : null,
       passwordProtected: Boolean(bundle.passwordHash),
       createdAt: bundle.createdAt || null,
     });

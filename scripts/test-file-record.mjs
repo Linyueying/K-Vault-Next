@@ -44,7 +44,7 @@ function makeKV() {
   };
 }
 
-const { getRecordWithKey, registerFileRecord, readDownloadCount, incrementDownloadCount, consumeDownloadQuota } =
+const { getRecordWithKey, registerFileRecord } =
   await import('../functions/utils/file-record.js');
 
 let pass = 0, fail = 0;
@@ -93,30 +93,14 @@ console.log('\n[场景4] D1 绑定但记录只在 KV（写失败兜底）');
   check('D1 miss 后 KV 兜住', r.record?.metadata?.fileName === 'only-kv.bin');
 }
 
-// ===== 场景 5：原子计数 =====
-console.log('\n[场景5] 原子计数（D1 路径）');
-{
-  const env = { DB: makeD1(db), img_url: makeKV() };
-  await registerFileRecord(env, 'r2:cnt.png', { fileName: 'cnt.png', storageType: 'r2', TimeStamp: 2000, shareMaxDownloads: 2 });
-  const c1 = await consumeDownloadQuota(env, 'r2:cnt.png');
-  const c2 = await consumeDownloadQuota(env, 'r2:cnt.png');
-  const c3 = await consumeDownloadQuota(env, 'r2:cnt.png');
-  check('第1次消费成功', c1.ok === true);
-  check('第2次消费成功', c2.ok === true);
-  check('第3次被拒（超限）', c3.ok === false && c3.limited === true);
-  const n = await readDownloadCount(env, 'r2:cnt.png');
-  check('计数停在 2（未超发）', n === 2);
-}
-
 // ===== 场景 6：putRecordIndex 变 no-op =====
 console.log('\n[场景6] putRecordIndex 兼容 no-op');
 {
   const env = { DB: makeD1(db), img_url: makeKV() };
-  const { putRecordIndex, deleteRecordIndex, deleteDownloadCount } = await import('../functions/utils/file-record.js');
+  const { putRecordIndex, deleteRecordIndex } = await import('../functions/utils/file-record.js');
   await putRecordIndex(env, 'r2:whatever.png');           // 无 metadata → no-op
   await deleteRecordIndex(env, 'r2:whatever.png');        // no-op
-  await deleteDownloadCount(env, 'r2:whatever.png');      // D1 模式 no-op
-  check('三个兼容函数均不抛错', true);
+  check('兼容函数均不抛错', true);
 }
 
 // ===== 场景 7：putRecordIndex 带 metadata 时顺手写 D1 =====

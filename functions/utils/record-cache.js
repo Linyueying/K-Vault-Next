@@ -16,7 +16,7 @@
  * ============================================================================
  * 为什么只缓存「无任何保护属性」的记录
  * ============================================================================
- * 缓存的是**含分享密码哈希、有效期、下载配额的元数据**。对受保护的文件，
+ * 缓存的是**含分享密码哈希和有效期的元数据**。对受保护的文件，
  * 哪怕几十秒的陈旧读取都可能意味着「刚改的密码不生效」「配额被绕过」——
  * 用一点点延迟换这种风险不值得。所以这里用 `isCacheableRecord` 硬排除：
  * 带密码 / 有效期 / 次数上限的文件一律不进缓存，每次都真读源。
@@ -52,12 +52,12 @@ const recordCache = new Map();
 /**
  * 只有「公开且无条件」的记录才允许进缓存。
  *
- * 三个字段任一存在有效值就拒绝：它们分别对应密码、有效期、下载次数上限。
+ * 密码或有效期字段存在有效值时跳过缓存。
  * `0` 与空字符串都表示「未设置」，不算保护属性。
  */
 export function isCacheableRecord(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
-  for (const field of ['sharePasswordHash', 'shareExpiresAt', 'shareMaxDownloads']) {
+  for (const field of ['sharePasswordHash', 'shareExpiresAt']) {
     const value = metadata[field];
     if (value === undefined || value === null || value === '') continue;
     if (Number(value) === 0) continue;

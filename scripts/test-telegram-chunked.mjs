@@ -999,7 +999,6 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     const sharedMeta = await applyShareOptions(env, fileKey, bigManifestMeta, {
       slug: 'tg-big-share',
       expiresIn: 3600,
-      maxDownloads: 5,
       password: 'secret',
     });
     assert.equal(sharedMeta.shareSlug, 'tg-big-share');

@@ -3057,7 +3057,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
             <i class="fas fa-share-nodes"></i>
             <span>分享管理</span>
           </h2>
-          <p class="cfg-head__sub">管理外链有效期、提取密码与下载配额（仅真实下载计次，预览不扣配额）。</p>
+          <p class="cfg-head__sub">管理外链有效期与提取密码。</p>
         </div>
         <div class="cfg-head__right">
           <button type="button" class="btn btn--sm"
@@ -3097,10 +3097,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
           <div class="share-metric">
             <div class="share-metric__val">{{ shareStats.passwordProtected ?? 0 }}</div>
             <div class="share-metric__label">密码保护</div>
-          </div>
-          <div class="share-metric">
-            <div class="share-metric__val">{{ shareStats.totalDownloads ?? 0 }}</div>
-            <div class="share-metric__label">累计下载</div>
           </div>
         </div>
 
@@ -3148,7 +3144,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
                 <span class="token-badge off" v-else>自动短链</span>
                 <span class="token-badge" v-if="s.passwordProtected"><i class="fas fa-lock"></i> 密码</span>
                 <span class="token-badge warn" v-if="s.expired">已过期</span>
-                <span class="token-badge warn" v-else-if="s.exhausted">次数用尽</span>
                 <div class="token-row-actions">
                   <button class="mini-icon-btn" @click="editShareFromPanel(s)" title="修改分享（标题 / 短链 / 有效期…）">
                     <i class="fas fa-pen"></i>
@@ -3169,14 +3164,8 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
               </div>
               <div class="token-row-meta">
                 <span><i class="fas fa-hourglass-half"></i> {{ formatShareExpiry(s) }}</span>
-                <span><i class="fas fa-download"></i> {{ formatShareQuota(s) }}</span>
                 <span><i class="fas fa-database"></i> {{ s.storageType }}</span>
                 <span v-if="s.createdAt"><i class="fas fa-clock"></i> 上传 {{ formatTokenTime(s.createdAt) }}</span>
-              </div>
-              <div class="progress" v-if="s.shareMaxDownloads">
-                <div class="progress__val"
-                     :class="{danger: s.exhausted, warn: !s.exhausted && shareQuotaPercent(s) >= 80}"
-                     :style="{transform: 'scaleX(' + shareQuotaPercent(s) / 100 + ')'}"></div>
               </div>
             </div>
           </component>
@@ -3222,7 +3211,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
                 <span class="token-badge" v-if="b.folderShare && b.includeSubfolders">含子目录</span>
                 <span class="token-badge" v-if="b.passwordProtected"><i class="fas fa-lock"></i> 密码</span>
                 <span class="token-badge warn" v-if="b.expired">已过期</span>
-                <span class="token-badge warn" v-else-if="b.exhausted">次数用尽</span>
                 <div class="token-row-actions">
                   <button class="mini-icon-btn" @click="editBundleFromPanel(b)" title="修改分享（标题 / 短链 / 有效期…）">
                     <i class="fas fa-pen"></i>
@@ -3243,7 +3231,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
               </div>
               <div class="token-row-meta">
                 <span><i class="fas fa-hourglass-half"></i> {{ bundleExpiryText(b) }}</span>
-                <span><i class="fas fa-download"></i> {{ bundleQuotaText(b) }}</span>
                 <span v-if="b.folderShare"><i class="fas fa-folder-tree"></i> {{ b.folderPath || '根目录' }}</span>
                 <span v-if="b.createdAt"><i class="fas fa-clock"></i> 创建 {{ formatTokenTime(b.createdAt) }}</span>
               </div>
@@ -4606,12 +4593,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
             <option :value="31536000">365 天</option>
           </select>
         </div>
-        <div class="field-col grow">
-          <label class="field-label">下载次数上限</label>
-          <input class="dialog-input mb0" type="number" min="0"
-                 v-model="bundleForm.maxDownloads"
-                 :placeholder="bundleEditKind ? '保持不变' : '留空表示不限'">
-        </div>
       </div>
 
       <div class="field-col mb-sm">
@@ -4623,7 +4604,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 
       <div class="dialog-message" style="font-size:.76rem;color:var(--text-muted)">
         <i class="fas fa-circle-info"></i>
-        短链只能包含小写字母、数字、下划线与短横线。合集内每个文件被下载时各计一次，与文件自身的分享配额相互独立。
+        短链只能包含小写字母、数字、下划线与短横线。
       </div>
 
       <div class="dialog-error" v-if="bundleError">{{ bundleError }}</div>
@@ -5075,7 +5056,7 @@ const __kvApp = Vue.createApp({
     bundleEditSlug: '',
     /* 合集/目录创建成功后回写的 slug：没有它，"再改一次"会变成新建。 */
     bundleSlug: '',
-    bundleForm: { expiresIn: 0, maxDownloads: '', password: '', slug: '', title: '', description: '' },
+    bundleForm: { expiresIn: 0, password: '', slug: '', title: '', description: '' },
 
     /* 分享二维码弹层 */
     qrVisible: false,
@@ -5376,7 +5357,6 @@ const __kvApp = Vue.createApp({
       { value: 'all',       label: '全部' },
       { value: 'active',    label: '生效中' },
       { value: 'expired',   label: '已过期' },
-      { value: 'exhausted', label: '次数用尽' },
       { value: 'password',  label: '密码保护' }
     ],
 
@@ -5549,7 +5529,6 @@ const __kvApp = Vue.createApp({
       return this.shares.filter(s => {
         if (this.shareFilter === 'active' && !s.active) return false;
         if (this.shareFilter === 'expired' && !s.expired) return false;
-        if (this.shareFilter === 'exhausted' && !s.exhausted) return false;
         if (this.shareFilter === 'password' && !s.passwordProtected) return false;
         if (!kw) return true;
         return String(s.fileName || '').toLowerCase().includes(kw)
@@ -5558,11 +5537,10 @@ const __kvApp = Vue.createApp({
     },
 
     shareFilterCounts() {
-      const counts = { active: 0, expired: 0, exhausted: 0, password: 0 };
+      const counts = { active: 0, expired: 0, password: 0 };
       for (const s of this.shares) {
         if (s.active) counts.active += 1;
         if (s.expired) counts.expired += 1;
-        if (s.exhausted) counts.exhausted += 1;
         if (s.passwordProtected) counts.password += 1;
       }
       return counts;
@@ -9461,10 +9439,6 @@ const __kvApp = Vue.createApp({
       if (remain <= 0) return '已过期（' + this.formatTokenTime(b.expiresAt) + '）';
       return '还剩 ' + this.formatShareDuration(remain) + '（至 ' + this.formatTokenTime(b.expiresAt) + '）';
     },
-    bundleQuotaText(b) {
-      if (!b.maxDownloads) return '不限次数';
-      return (b.downloadCount || 0) + ' / ' + b.maxDownloads + ' 次';
-    },
 
     shareFullUrl(s) {
       const path = s.sharePath || ('/s/' + encodeURIComponent(s.kvKey || ''));
@@ -9549,7 +9523,6 @@ const __kvApp = Vue.createApp({
       this.bundleForm.slug = b.slug || '';
       this.bundleForm.title = b.title || '';
       this.bundleForm.description = b.description || '';
-      this.bundleForm.maxDownloads = b.maxDownloads ? String(b.maxDownloads) : '';
       this.bundleVisible = true;
     },
     editShareFromPanel(s) {
@@ -9566,7 +9539,6 @@ const __kvApp = Vue.createApp({
       this.bundleForm.slug = s.shareSlug || '';
       this.bundleForm.title = s.shareTitle || '';
       this.bundleForm.description = s.shareDescription || '';
-      this.bundleForm.maxDownloads = s.shareMaxDownloads ? String(s.shareMaxDownloads) : '';
       this.bundleVisible = true;
     },
     resetBundleForm() {
@@ -9574,7 +9546,7 @@ const __kvApp = Vue.createApp({
       this.bundleError = '';
       this.bundleResult = null;
       this.bundleWaitAndClose = false;
-      this.bundleForm = { expiresIn: 0, maxDownloads: '', password: '', slug: '', title: '', description: '' };
+      this.bundleForm = { expiresIn: 0, password: '', slug: '', title: '', description: '' };
     },
 
     closeBundleShare() {
@@ -9630,14 +9602,9 @@ const __kvApp = Vue.createApp({
       const slug = slugRaw.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 64);
       if (slugRaw && !slug) { this.bundleError = '短链只能包含小写字母、数字、下划线或短横线。'; return; }
 
-      const maxRaw = String(form.maxDownloads == null ? '' : form.maxDownloads).trim();
-      const maxDownloads = maxRaw === '' ? 0 : Number(maxRaw);
-      if (maxRaw !== '' && (!Number.isInteger(maxDownloads) || maxDownloads < 0)) {
-        this.bundleError = '下载次数上限必须是非负整数（0 表示不限）。'; return;
-      }
 
       if (this.bundleEditKind === 'file') {
-        await this.submitFileShareUpdate({ expiresIn: Number(form.expiresIn) || 0, maxDownloads, maxRaw, password: String(form.password || ''), slug, title, description });
+        await this.submitFileShareUpdate({ expiresIn: Number(form.expiresIn) || 0, password: String(form.password || ''), slug, title, description });
         return;
       }
 
@@ -9652,12 +9619,10 @@ const __kvApp = Vue.createApp({
         body.slug = currentSlug;
         body.newSlug = slug || currentSlug;
         body.expiresIn = Number(form.expiresIn) > 0 ? Number(form.expiresIn) : -1;
-        body.maxDownloads = maxRaw === '' ? -1 : maxDownloads;
         body.password = String(form.password || '') === '' ? -1 : String(form.password || '');
       } else {
         if (slug) body.slug = slug;
         body.expiresIn = Number(form.expiresIn) || 0;
-        body.maxDownloads = maxDownloads;
         body.password = String(form.password || '');
         if (isFolder) {
           if (!this.bundleFolder) { this.bundleError = '未指定要分享的目录。'; return; }
@@ -9736,13 +9701,12 @@ const __kvApp = Vue.createApp({
 
     /* 单文件分享的字段级修改。与合集走不同端点，但对用户是同一件事。
        未填写的项一律 -1（保持不变）—— 想改标题就不该顺手把有效期抹掉。 */
-    async submitFileShareUpdate({ expiresIn, maxDownloads, maxRaw, password, slug, title, description }) {
+    async submitFileShareUpdate({ expiresIn, password, slug, title, description }) {
       const key = String(this.bundleEditSlug || '').trim();
       if (!key) { this.bundleError = '无法定位该分享，请刷新后重试。'; return; }
 
       const body = { action: 'update' };
       body.expiresIn = expiresIn > 0 ? expiresIn : -1;
-      body.maxDownloads = maxRaw === '' ? -1 : maxDownloads;
       body.password = password === '' ? -1 : password;
       /* 短链留空＝保持不变。要换一个就直接填新的。 */
       body.slug = slug || -1;
@@ -9790,7 +9754,7 @@ const __kvApp = Vue.createApp({
       const name = s.fileName || s.kvKey;
       const ok = await this.askConfirm(
         `确定取消「<strong>${this.escapeHtml(name)}</strong>」的分享？<br>
-         <span style="color:var(--text-muted);font-size:.8rem">取消后分享链接立即失效；已用掉的下载次数会被保留（重新开启不会重置配额）。</span>`,
+         <span style="color:var(--text-muted);font-size:.8rem">取消后分享链接立即失效。</span>`,
         '取消分享', true
       );
       if (!ok) return;
@@ -9816,7 +9780,6 @@ const __kvApp = Vue.createApp({
             total: Math.max(0, this.shareStats.total - 1),
             active: Math.max(0, this.shareStats.active - (s.active ? 1 : 0)),
             expired: Math.max(0, this.shareStats.expired - (s.expired ? 1 : 0)),
-            exhausted: Math.max(0, this.shareStats.exhausted - (s.exhausted ? 1 : 0)),
             passwordProtected: Math.max(0, this.shareStats.passwordProtected - (s.passwordProtected ? 1 : 0))
           };
         }
@@ -9834,17 +9797,6 @@ const __kvApp = Vue.createApp({
       const remain = Number(s.shareExpiresAt) - Date.now();
       if (remain <= 0) return '已过期（' + this.formatTokenTime(s.shareExpiresAt) + '）';
       return '还剩 ' + this.formatShareDuration(remain) + '（至 ' + this.formatTokenTime(s.shareExpiresAt) + '）';
-    },
-    formatShareQuota(s) {
-      const used = Number(s.downloadCount) || 0;
-      if (!s.shareMaxDownloads) return '已下载 ' + used + ' 次 · 不限';
-      return '已下载 ' + used + ' / ' + s.shareMaxDownloads + ' 次';
-    },
-    shareQuotaPercent(s) {
-      const max = Number(s.shareMaxDownloads) || 0;
-      if (max <= 0) return 0;
-      const used = Number(s.downloadCount) || 0;
-      return Math.min(100, Math.round((used / max) * 100));
     },
     formatShareDuration(ms) {
       const seconds = Math.max(0, Math.floor(ms / 1000));

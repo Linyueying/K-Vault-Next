@@ -202,13 +202,6 @@ export async function applyApiUploadMetadata(env, key, originalMetadata, options
     nextMetadata.shareExpiresAt = Date.now() + expiresIn * 1000;
   }
 
-  const maxDownloads = parsePositiveInt(options.maxDownloads, { defaultValue: 0, min: 1, max: 1000000000 });
-  if (maxDownloads > 0) {
-    nextMetadata.shareMaxDownloads = maxDownloads;
-    if (!Number.isFinite(Number(nextMetadata.shareDownloadCount))) {
-      nextMetadata.shareDownloadCount = 0;
-    }
-  }
 
   const slug = sanitizeSlug(options.slug);
   if (slug) {
@@ -230,7 +223,7 @@ export async function applyApiUploadMetadata(env, key, originalMetadata, options
     }
   }
 
-  const hasShareSettings = Boolean(password || expiresIn || maxDownloads || slug);
+  const hasShareSettings = Boolean(password || expiresIn || slug);
   const requiresD1 = hasShareSettings && isD1Enabled(env);
   if (requiresD1) {
     const result = await putRecordIndex(env, key, { prefixes: STORAGE_PREFIXES, metadata: nextMetadata });
@@ -336,18 +329,17 @@ export async function onRequestPost(context) {
   }
   const password = String(formData.get('password') || url.searchParams.get('password') || '');
   const expiresIn = String(formData.get('expires_in') || url.searchParams.get('expires_in') || '').trim();
-  const maxDownloads = String(formData.get('max_downloads') || url.searchParams.get('max_downloads') || '').trim();
   const slug = String(formData.get('slug') || url.searchParams.get('slug') || '');
   const normalizedSlug = sanitizeSlug(slug);
   if (slug && !normalizedSlug) {
     return apiError('VALIDATION_ERROR', '字段 "slug" 只能包含字母、数字、下划线或短横线。', 400);
   }
 
-  if ([expiresIn, maxDownloads].some((value) => value && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))))) {
-    return apiError('VALIDATION_ERROR', '有效期和下载次数必须是整数。', 400);
+  if (expiresIn && (!/^\d+$/.test(expiresIn) || !Number.isSafeInteger(Number(expiresIn)))) {
+    return apiError('VALIDATION_ERROR', '有效期必须是整数。', 400);
   }
-  const shareOptions = { password, expiresIn, maxDownloads, slug: normalizedSlug };
-  const hasShareSettings = Boolean(password || expiresIn || maxDownloads || normalizedSlug);
+  const shareOptions = { password, expiresIn, slug: normalizedSlug };
+  const hasShareSettings = Boolean(password || expiresIn || normalizedSlug);
 
   const folderPath = normalizeFolderPath(
     formData.get('folderPath') || formData.get('folder') || url.searchParams.get('folderPath') || url.searchParams.get('folder')

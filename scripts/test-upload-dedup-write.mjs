@@ -205,7 +205,6 @@ console.log('\n[5] 指纹与分享字段共存');
     contentSha: 'sha-combo',
     slug: 'combo',
     expiresIn: 3600,
-    maxDownloads: 5,
     password: 'pw123',
   });
 
@@ -213,7 +212,6 @@ console.log('\n[5] 指纹与分享字段共存');
   check('指纹写入', stored.contentSha === 'sha-combo', JSON.stringify(stored.contentSha));
   check('slug 写入', stored.shareSlug === 'combo', JSON.stringify(stored.shareSlug));
   check('有效期写入', Number(stored.shareExpiresAt) > Date.now(), String(stored.shareExpiresAt));
-  check('下载次数写入', Number(stored.shareMaxDownloads) === 5, String(stored.shareMaxDownloads));
   check('密码写入（哈希 + 盐）', Boolean(stored.sharePasswordHash) && Boolean(stored.sharePasswordSalt));
 
   const row = env._db.prepare('SELECT content_sha, share_slug FROM files WHERE content_sha = ?').get('sha-combo');

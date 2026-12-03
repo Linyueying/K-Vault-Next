@@ -47,8 +47,7 @@ test('preview HEAD uses authorized metadata and does not call storage or populat
   assert.equal(description.headers.get('Accept-Ranges'), null);
   assert.equal((await head('&password=example-password')).headers.get('ETag'), description.headers.get('ETag'));
   metadata.shareDownloadCount = 2;
-  assert.equal((await head('&password=example-password')).status, 410);
-  metadata.shareDownloadCount = 0;
+  assert.equal((await head('&password=example-password')).status, 200);
   metadata.shareExpiresAt = Date.now() - 1;
   const expired = await head('&password=example-password');
   assert.equal(expired.status, 410);

@@ -199,7 +199,7 @@ async function main() {
     check('metadata.folderPath', key.metadata.folderPath === 'album');
     check('metadata.shareSlug', key.metadata.shareSlug === 'abc');
     check('metadata.shareMaxDownloads', key.metadata.shareMaxDownloads === 5);
-    check('metadata.shareDownloadCount', key.metadata.shareDownloadCount === 2);
+    check('不返回历史计数', !('shareDownloadCount' in key.metadata));
     check('metadata.ListType 默认 None', key.metadata.ListType === 'None');
     check('metadata.liked 布尔化', key.metadata.liked === false);
   }

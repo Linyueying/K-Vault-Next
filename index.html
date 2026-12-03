@@ -1491,7 +1491,7 @@
               <div class="cc-bar__fill" id="kpiShareBar"></div>
             </div>
             <div class="cc-kpi__meta">
-              <span id="kpiShareHint">含有效期 / 密码 / 限次控制</span>
+              <span id="kpiShareHint">含有效期和密码保护</span>
               <span class="cc-tag cc-tag--muted" id="kpiShareProtected">受控</span>
             </div>
           </a>
@@ -2320,7 +2320,7 @@
             const navShares = document.getElementById("navSharesTag");
             setNumber(document.getElementById("kpiShares"), count);
             if (kpiShareHint) {
-              kpiShareHint.textContent = "密码保护 " + (st.passwordProtected || 0) + " · 限次 " + (st.downloadLimited || 0);
+              kpiShareHint.textContent = "密码保护 " + (st.passwordProtected || 0);
             }
             if (kpiShareProt) kpiShareProt.textContent = activeCount + " 生效";
             if (kpiShareBar) kpiShareBar.style.width = count > 0 ? Math.round((activeCount / count) * 100) + "%" : "0%";

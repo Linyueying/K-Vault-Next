@@ -27,7 +27,7 @@ export function showCursor(request) {
 export function showKind(key, metadata) {
   if (!metadata || metadata.folderMarker || key.startsWith('folder:')) return null;
   if (!['none', 'white', 'whitelist'].includes(String(metadata.ListType || 'None').toLowerCase())) return null;
-  if (metadata.sharePasswordHash || Number(metadata.shareExpiresAt) > 0 || Number(metadata.shareMaxDownloads) > 0) return null;
+  if (metadata.sharePasswordHash || Number(metadata.shareExpiresAt) > 0) return null;
   if (/\.svgz?$/i.test(key) || /\.svgz?$/i.test(metadata.fileName || '') || /svg/i.test(metadata.mime || '')) return null;
   const kind = inferFileType(key, metadata);
   return kind === 'image' || kind === 'video' ? kind : null;

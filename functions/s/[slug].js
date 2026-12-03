@@ -29,7 +29,7 @@ import { isD1Required } from '../utils/d1-authority.js';
  *
  * ## 为什么不在这里解析映射
  *
- * 映射解析交给 `/api/share-info`。原因是解析结果（文件名、大小、剩余次数）
+ * 映射解析交给 `/api/share-info`。原因是解析结果（文件名、大小）
  * 本来就要通过接口拿，重复解析一次只是多一次 KV 读。把「原值」原样透传，
  * 让 `share-info` 统一处理「自定义短链」与「/s/<文件ID>」两种形式。
  *

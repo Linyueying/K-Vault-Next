@@ -202,10 +202,7 @@ async function evaluateShareAccess(env, metadata, kvKey, request, cors = {}) {
     return jsonResponse({ error: 'SHARE_PASSWORD_INVALID', passwordProtected: true }, 403, cors);
   }
 
-  const shareRecord = await buildShareRecord(env, metadata, kvKey);
-  if (shareRecord.exhausted) {
-    return jsonResponse({ error: 'SHARE_LIMIT_REACHED', message: '分享链接的下载次数已用尽。' }, 410, cors);
-  }
+  const shareRecord = buildShareRecord(metadata, kvKey);
 
   return null;
 }

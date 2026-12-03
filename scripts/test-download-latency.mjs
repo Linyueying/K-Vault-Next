@@ -124,12 +124,12 @@ console.log('\n[B] 记录快路径缓存');
   clearRecordCacheMemory();
   const env = makeEnv();
 
-  const publicMeta = { fileName: 'a.png', fileSize: 1024, shareMaxDownloads: 0 };
+  const publicMeta = { fileName: 'a.png', fileSize: 1024 };
   const protectedMeta = { fileName: 'b.png', sharePasswordHash: 'abc' };
 
   check('公开记录可缓存', isCacheableRecord(publicMeta) === true);
   check('带密码不可缓存', isCacheableRecord(protectedMeta) === false);
-  check('带配额不可缓存', isCacheableRecord({ shareMaxDownloads: 5 }) === false);
+  check('旧次数字段不影响缓存', isCacheableRecord({ shareMaxDownloads: 5 }) === true);
   check('带有效期不可缓存', isCacheableRecord({ shareExpiresAt: 1890000000000 }) === false);
   check('空元数据不可缓存', isCacheableRecord(null) === false);
 

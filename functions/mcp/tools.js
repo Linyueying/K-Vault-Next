@@ -102,7 +102,7 @@ export const TOOL_DEFINITIONS = [
       + '（把本地路径直接换成直链，支持目录/glob/多文件）；'
       + '（3）超大文件（>100MB）→ 用网页端的分片上传（R2 原生 multipart，最高 10GB）。'
       + 'base64 会使体积膨胀约 33%，且本端点请求体上限 1MiB，超过会直接失败。'
-      + '支持可选的分享控制（slug / 有效期 / 密码 / 下载次数）。',
+      + '支持可选的分享控制（slug / 有效期 / 密码）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -130,11 +130,6 @@ export const TOOL_DEFINITIONS = [
           type: 'integer',
           minimum: 1,
           description: '分享链接有效期（秒）。留空表示永久有效。',
-        },
-        maxDownloads: {
-          type: 'integer',
-          minimum: 1,
-          description: '分享链接最大下载次数。留空表示不限次数。',
         },
         password: { type: 'string', description: '分享链接访问密码。留空表示无密码。' },
       },
@@ -248,11 +243,6 @@ export const TOOL_DEFINITIONS = [
           type: 'integer',
           minimum: 0,
           description: '分享链接有效期（秒）。0 或留空表示永久有效。',
-        },
-        maxDownloads: {
-          type: 'integer',
-          minimum: 0,
-          description: '分享链接最大下载次数。0 或留空表示不限次数。',
         },
         password: { type: 'string', description: '分享访问密码。传空串清除密码。' },
         title: { type: 'string', description: '分享页标题。传空串清除。' },

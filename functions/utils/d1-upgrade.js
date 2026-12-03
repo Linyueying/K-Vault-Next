@@ -167,11 +167,6 @@ function matchesLegacyFile(row, entry, metadata) {
   } catch { return false; }
 }
 
-async function legacyDownloadCount(env, key, metadata) {
-  const quota = await env.img_url.get(DOWNLOAD_COUNT_PREFIX + key);
-  return Math.max(date(quota), date(metadata.shareDownloadCount));
-}
-
 function vaultMatch(row, revision, envelope) {
   if (row.revision > revision) return true;
   if (row.revision !== revision) return false;
@@ -189,11 +184,6 @@ async function importFile(env, entry, metadata, state) {
       noteConflict(state, 'file_metadata');
       return;
     }
-    const count = await legacyDownloadCount(env, entry.key, metadata);
-    if (count > checked.share_download_count) {
-      await env.DB.prepare('UPDATE files SET share_download_count = MAX(share_download_count, ?) WHERE id = ?')
-        .bind(count, id).run();
-    }
     return;
   }
   if (entry.tree) {
@@ -210,10 +200,7 @@ async function importFile(env, entry, metadata, state) {
     noteConflict(state, 'file_identity_or_slug');
     return;
   }
-  const record = {
-    ...legacyFileMetadata(entry, metadata),
-    shareDownloadCount: folder ? 0 : await legacyDownloadCount(env, entry.key, metadata),
-  };
+  const record = legacyFileMetadata(entry, metadata);
   const insert = async value => changedCount(await prepareFileRecord(env, id, entry.key, value, {
     insertOnly: true, initialTrash: date(metadata.trashedAt) || null,
   }).run());
@@ -224,8 +211,7 @@ async function importFile(env, entry, metadata, state) {
   if (inserted) state.imported += 1;
   else {
     const row = await env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(id).first();
-    if (!row || (!folder && (!matchesLegacyFile(row, entry, metadata) ||
-        row.share_download_count < record.shareDownloadCount))) noteConflict(state, 'file_identity_or_slug');
+    if (!row || (!folder && !matchesLegacyFile(row, entry, metadata))) noteConflict(state, 'file_identity_or_slug');
   }
 }
 
@@ -247,14 +233,14 @@ async function importBundle(db, { id: slug, repairMembers }, metadata, state) {
   if (!folder && !ids.length) { noteConflict(state, 'bundle'); return; }
   const [inserted] = await db.batch([
     db.prepare(
-      `INSERT INTO bundles (slug,type,folder_path,include_subfolders,expires_at,max_downloads,download_count,
+      `INSERT INTO bundles (slug,type,folder_path,include_subfolders,expires_at,
           password_salt,password_hash,label,created_at,title,description)
-        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
+        SELECT ?,?,?,?,?,?,?,?,?,?,?
         WHERE NOT EXISTS (SELECT 1 FROM files WHERE share_slug = ?)
         ON CONFLICT(slug) DO NOTHING`
     ).bind(slug, folder ? 'folder' : 'files', folder ? normalizeFolderPath(metadata.folderPath) : null,
-      metadata.includeSubfolders ? 1 : 0, date(metadata.expiresAt), date(metadata.maxDownloads),
-      date(metadata.downloadCount), metadata.passwordSalt || null, metadata.passwordHash || null,
+      metadata.includeSubfolders ? 1 : 0, date(metadata.expiresAt),
+      metadata.passwordSalt || null, metadata.passwordHash || null,
       metadata.label || '', date(metadata.createdAt) || Date.now(), metadata.title || '', metadata.description || '', slug),
     db.prepare(
       `INSERT INTO bundle_files(bundle_slug,position,file_id)
@@ -403,10 +389,8 @@ async function canCleanLegacyRecord(env, entry) {
     const metadata = hydrateKvRecord(raw)?.metadata;
     const current = entryOf({ name: entry.key, metadata }, Date.now());
     if (current?.type !== 'file' || !matchesLegacyFile(row, current, metadata)) return false;
-    const countKey = DOWNLOAD_COUNT_PREFIX + entry.key;
-    const count = date(await env.img_url.get(countKey));
-    if (Math.max(count, date(metadata.shareDownloadCount)) > row.share_download_count) return false;
-    if (count) await env.img_url.delete(countKey);
+    const retiredCounter = DOWNLOAD_COUNT_PREFIX + entry.key;
+    if (await env.img_url.get(retiredCounter) !== null) await env.img_url.delete(retiredCounter);
     if (typeof metadata.shareSlug === 'string' && metadata.shareSlug) {
       const slugKey = 'share_slug:' + metadata.shareSlug;
       if (await env.img_url.get(slugKey) === entry.key) await env.img_url.delete(slugKey);
@@ -415,15 +399,14 @@ async function canCleanLegacyRecord(env, entry) {
   }
   if (entry.type === 'bundle') {
     const row = await db.prepare(
-      `SELECT type, created_at, download_count FROM bundles WHERE slug = ? AND
+      `SELECT type, created_at FROM bundles WHERE slug = ? AND
         (type = 'folder' OR EXISTS (SELECT 1 FROM bundle_files WHERE bundle_slug = bundles.slug))`
     ).bind(entry.id).first();
     if (!row) return false;
     const raw = await env.img_url.getWithMetadata(entry.key);
     const metadata = raw?.metadata;
     if (!metadata || row.created_at !== date(metadata.createdAt) ||
-        row.type !== (metadata.type === 'folder' ? 'folder' : 'files') ||
-        row.download_count < date(metadata.downloadCount)) return false;
+        row.type !== (metadata.type === 'folder' ? 'folder' : 'files')) return false;
     if (row.type === 'files') {
       const { results } = await db.prepare(
         'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position'

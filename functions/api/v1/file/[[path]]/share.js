@@ -35,7 +35,7 @@
  *
  *   · **未出现**（undefined）—— 保持不变
  *   · **`-1`**              —— 保持不变（显式哨兵，便于表单原样回传）
- *   · **`0` / `''` / `null`** —— 清除该设置（不限次数 / 去掉密码 / 恢复自动短链）
+ *   · **`0` / `''` / `null`** —— 清除该设置（去掉密码 / 恢复自动短链）
  *   · **具体值**             —— 设置为该值
  *
  * `-1` 必须在进入 `parsePositiveInt` 之前拦下：后者把负数夹到 `min`，
@@ -60,7 +60,6 @@ import { apiError, apiSuccess, decodePathParam } from '../../../../utils/api-v1.
 
 /** 与 share-options.js 的上限保持一致，避免两处漂移。 */
 const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
-const MAX_DOWNLOADS = 1000000000;
 
 /** 哨兵：表示「保持当前设置不变」。 */
 const KEEP = -1;
@@ -138,9 +137,7 @@ function describeShare(env, metadata, kvKey, fileId, request) {
     shareSlug: sanitizeShareSlug(metadata?.shareSlug || ''),
     sharePath: summary?.sharePath || '',
     shareExpiresAt: summary?.shareExpiresAt || null,
-    shareMaxDownloads: summary?.shareMaxDownloads || null,
     sharePasswordProtected: Boolean(metadata?.sharePasswordHash),
-    shareDownloadCount: Number(metadata?.shareDownloadCount) || 0,
     shareTitle: String(metadata?.shareTitle || ''),
     shareDescription: String(metadata?.shareDescription || ''),
     links: {
@@ -230,8 +227,6 @@ export async function onRequest(context) {
         fileId,
         kvKey,
         revoked: true,
-        // 计数被刻意保留：见 share-options.js 中 clearShareOptions 的注释。
-        downloadCount: Number(nextMetadata.shareDownloadCount) || 0,
         ...describeShare(env, nextMetadata, kvKey, fileId, request),
       });
     }
@@ -261,15 +256,6 @@ export async function onRequest(context) {
       if (parsed !== KEEP) patch.expiresIn = parsed;
     }
 
-    if (hasField(body, 'maxDownloads')) {
-      const parsed = resolvePositive(body.maxDownloads, {
-        label: '下载次数上限',
-        unitHint: '（0 表示不限）',
-        max: MAX_DOWNLOADS,
-        errors,
-      });
-      if (parsed !== KEEP) patch.maxDownloads = parsed;
-    }
 
     if (hasField(body, 'password') && !isKeep(body.password)) {
       const password = String(body.password ?? '');

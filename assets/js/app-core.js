@@ -1149,6 +1149,138 @@
   var DL_DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
   var DL_MIN_SEGMENT_BYTES = 4 * 1024 * 1024;
 
+  function isChunkedTelegramDownload(file, url) {
+    if (file && file.telegramChunked === true) return true;
+    var size = Number(file && (file.size || file.fileSize)) || 0;
+    var storage = String(file && (file.storageMode || file.storage || file.targetMode) || "").toLowerCase();
+    return size > 20 * 1024 * 1024 && (storage === "telegram" || /\/file\/telegram(?::|%3a)/i.test(String(url || "")));
+  }
+
+  async function prepareResumableDownload(url, fileName, size, source) {
+    var target = new URL(url, window.location.href);
+    target.searchParams.set("downloadSource", source);
+    var writable = null;
+    if (size > DL_DEFAULT_MAX_BLOB_BYTES && typeof window.showSaveFilePicker === "function") {
+      try {
+        var handle = await window.showSaveFilePicker({ suggestedName: fileName || "download" });
+        writable = await handle.createWritable();
+      } catch (err) {
+        if (err && err.name === "AbortError") throw err;
+      }
+    }
+    return { url: target.href, writable: writable };
+  }
+
+  async function cleanTelegramDownloadSpools() {
+    try {
+      var root = await navigator.storage.getDirectory();
+      var folder = await root.getDirectoryHandle("kvault-telegram-downloads");
+      var cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      for await (var [name, entry] of folder.entries()) {
+        if (entry.kind === "file" && /^\d{13}-[a-f0-9-]{36}$/.test(name) && Number(name.split("-")[0]) < cutoff) {
+          await folder.removeEntry(name).catch(function () {});
+        }
+      }
+    } catch (err) { /* Unsupported storage, or no download directory yet. */ }
+  }
+
+  async function telegramDownloadWorker() {
+    var registration = await navigator.serviceWorker.register("/assets/telegram-download/stream.js");
+    var worker = registration.active || registration.installing || registration.waiting;
+    if (worker && worker.state !== "activated") {
+      await new Promise(function (resolve, reject) {
+        var timer = setTimeout(function () { done(new Error("下载组件启动超时")); }, 10000);
+        function done(error) {
+          clearTimeout(timer);
+          worker.removeEventListener("statechange", onState);
+          if (error) reject(error);
+          else resolve();
+        }
+        function onState() {
+          if (worker.state === "activated") done();
+          else if (worker.state === "redundant") done(new Error("下载组件无法启动"));
+        }
+        worker.addEventListener("statechange", onState);
+        onState();
+      });
+    }
+    if (!worker) throw new Error("下载组件不可用");
+    return worker;
+  }
+
+  function canStageTelegramDownload() {
+    return typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function" &&
+      Boolean(navigator.serviceWorker);
+  }
+
+  async function openTelegramDownloadSpool(totalBytes) {
+    if (!canStageTelegramDownload()) return null;
+    var storage = navigator.storage;
+    var folder;
+    var name;
+    try {
+      if (typeof storage.estimate === "function") {
+        var estimate = await storage.estimate().catch(function () { return {}; });
+        if (estimate.quota > 0 && estimate.quota - estimate.usage < totalBytes) return null;
+      }
+      var worker = await telegramDownloadWorker();
+      var root = await storage.getDirectory();
+      folder = await root.getDirectoryHandle("kvault-telegram-downloads", { create: true });
+      name = Date.now() + "-" + crypto.randomUUID();
+      var handle = await folder.getFileHandle(name, { create: true });
+      var writer = await handle.createWritable();
+      return {
+        name: name, worker: worker, writer: writer,
+        remove: function () { return folder.removeEntry(name).catch(function () {}); },
+      };
+    } catch (err) {
+      if (name) await folder.removeEntry(name).catch(function () {});
+      return null;
+    }
+  }
+
+  function saveTelegramDownloadSpool(spool, fileName, signal) {
+    return new Promise(function (resolve, reject) {
+      if (signal.aborted) { reject(new Error("__CANCELLED__")); return; }
+      var channel = new MessageChannel();
+      var port = channel.port1;
+      var frame;
+      var timer = setTimeout(function () { finish(new Error("浏览器未启动保存")); }, 20000);
+      function finish(error) {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        port.close();
+        if (frame) frame.remove();
+        if (error) reject(error);
+        else resolve();
+      }
+      function cancel() {
+        port.postMessage("cancel");
+        finish(new Error("__CANCELLED__"));
+      }
+      signal.addEventListener("abort", cancel, { once: true });
+      port.onmessage = function (event) {
+        if (event.data === "ready" && !frame) {
+          frame = document.createElement("iframe");
+          frame.hidden = true;
+          frame.src = "/assets/telegram-download/" + spool.name;
+          document.body.appendChild(frame);
+        } else if (event.data === "started") {
+          clearTimeout(timer);
+        } else if (event.data === "done") {
+          finish();
+        } else if (event.data === "failed") {
+          finish(new Error("浏览器无法保存 Telegram 下载文件"));
+        }
+      };
+      try {
+        spool.worker.postMessage({ id: spool.name, fileName: fileName }, [channel.port2]);
+      } catch (error) {
+        finish(error);
+      }
+    });
+  }
+
   function resolveDownloadSegmentSize(totalBytes) {
     var MB = 1024 * 1024;
     var size = Number(totalBytes) || 0;
@@ -1162,9 +1294,9 @@
     var raw = String(headerVal).trim();
     if (!raw) return 0;
     var secs = Number(raw);
-    if (Number.isFinite(secs) && secs > 0) return Math.min(300000, Math.round(secs * 1000));
+    if (Number.isFinite(secs) && secs > 0) return Math.round(secs * 1000);
     var ts = Date.parse(raw);
-    if (Number.isFinite(ts)) return Math.min(300000, Math.max(0, ts - Date.now()));
+    if (Number.isFinite(ts)) return Math.max(0, ts - Date.now());
     return 0;
   }
 
@@ -1174,8 +1306,7 @@
     var jittered = floor + Math.floor(Math.random() * Math.max(1, exp - floor));
     var explicitMs = Number(retryAfterMs) || 0;
     if (explicitMs > 0) {
-      var safeAfter = Math.min(300000, explicitMs) + 500 + Math.floor(Math.random() * 600);
-      return Math.min(305000, Math.max(jittered, safeAfter));
+      return Math.max(jittered, explicitMs + 500 + Math.floor(Math.random() * 600));
     }
     return Math.min(30000, jittered);
   }
@@ -1213,13 +1344,14 @@
   function downloadResumable(url, options) {
     var opts = options || {};
     var maxConcurrency = Math.max(1, Math.min(DL_MAX_CONCURRENCY, Number(opts.maxConcurrency) || DL_MAX_CONCURRENCY));
-    if (opts.quotaLimited) maxConcurrency = 1;
     var maxBlobBytes = Number(opts.maxBlobBytes) > 0 ? Number(opts.maxBlobBytes) : DL_DEFAULT_MAX_BLOB_BYTES;
     var credentials = opts.credentials || "include";
-    var baseHeaders = opts.headers || {};
+    var baseHeaders = Object.assign({}, opts.headers);
     var onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
     var autoSave = opts.autoSave !== false;
     var writable = opts.writable || null;
+    var spool = null;
+    var delivery = null;
 
     var cancelled = false;
     var paused = false;
@@ -1281,7 +1413,7 @@
       });
     }
 
-    async function fetchManaged(targetUrl, fetchOpts, timeoutMs) {
+    async function fetchManaged(targetUrl, fetchOpts, timeoutMs, consume) {
       var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       if (ctrl) activeControllers.add(ctrl);
       var timer = null;
@@ -1295,7 +1427,8 @@
       try {
         var merged = Object.assign({ credentials: credentials }, fetchOpts);
         if (ctrl) merged.signal = ctrl.signal;
-        return await fetch(targetUrl, merged);
+        var response = await fetch(targetUrl, merged);
+        return consume ? await consume(response) : response;
       } catch (err) {
         if (timedOut) {
           var tErr = new Error("下载请求超时");
@@ -1320,7 +1453,9 @@
         await waitIfPaused();
         if (cancelled) throw new Error("__CANCELLED__");
         try {
-          var res = await fetchManaged(url, { method: "HEAD", headers: baseHeaders }, 20000);
+          var res = await fetchManaged(url, {
+            method: "HEAD", headers: baseHeaders,
+          }, 20000);
           if (res.ok) {
             var lenRaw = res.headers.get("Content-Length");
             var len = lenRaw && /^\d+$/.test(lenRaw) ? Number(lenRaw) : 0;
@@ -1328,6 +1463,8 @@
             var etag = String(res.headers.get("ETag") || "").trim();
             var contentType = res.headers.get("Content-Type") || "application/octet-stream";
             var storageHint = String(res.headers.get("X-KVault-Storage") || "").trim().toLowerCase();
+            var lengths = res.headers.get("X-KVault-Chunk-Lengths") || "";
+            var chunkLengths = /^\d+(,\d+)*$/.test(lengths) ? lengths.split(",").map(Number) : [];
             var chunkRaw = res.headers.get("X-KVault-Chunk-Size");
             var serverChunkSize = chunkRaw && /^\d+$/.test(chunkRaw) ? Number(chunkRaw) : 0;
             return {
@@ -1336,6 +1473,7 @@
               etag: etag && !etag.startsWith("W/") ? etag : "",
               contentType: contentType,
               storageHint: storageHint,
+              chunkLengths: chunkLengths,
               serverChunkSize: Number.isSafeInteger(serverChunkSize) && serverChunkSize > 0 ? serverChunkSize : 0,
             };
           }
@@ -1370,6 +1508,12 @@
         var meta = await probeTarget();
         var totalBytes = meta.totalBytes;
 
+        if (!writable && totalBytes > maxBlobBytes && meta.storageHint === "telegram-chunked") {
+          if (autoSave && meta.supportsRange) spool = await openTelegramDownloadSpool(totalBytes);
+          if (!spool) throw new Error("设备无法暂存此 Telegram 大文件，请使用支持文件写入的浏览器或分段 Range 下载。");
+          writable = spool.writer;
+          if (cancelled) throw new Error("__CANCELLED__");
+        }
         if (!writable && totalBytes > maxBlobBytes) {
           return {
             fallbackNative: true,
@@ -1380,7 +1524,7 @@
         }
 
         // 不支持 Range 或体积较小（≤4MB）→ 单连接可重试流式下载
-        if (!meta.supportsRange || !totalBytes || totalBytes <= DL_MIN_SEGMENT_BYTES) {
+        if (!meta.supportsRange || !totalBytes || (meta.storageHint !== "telegram-chunked" && totalBytes <= DL_MIN_SEGMENT_BYTES)) {
           var singleChunks = [];
           var singleReceived = 0;
           var singleSpeedAt = Date.now();
@@ -1472,14 +1616,19 @@
 
         // ===== 多路并发 Range + AIMD 动态控速（Telegram 虚拟分片 1:1 对齐 + 共享 429 冷却栅栏） =====
         var isTgChunkedDl = meta.storageHint === "telegram-chunked";
-        var hasAlignedChunk = isTgChunkedDl && meta.serverChunkSize >= 1024 * 1024 && meta.serverChunkSize <= 32 * 1024 * 1024;
+        var hasAlignedChunk = isTgChunkedDl && meta.serverChunkSize > 0 && meta.serverChunkSize <= 32 * 1024 * 1024;
         var segSize = hasAlignedChunk ? meta.serverChunkSize : resolveDownloadSegmentSize(totalBytes);
-        var segCount = Math.ceil(totalBytes / segSize);
+        var exactLengths = isTgChunkedDl && meta.chunkLengths.length &&
+          meta.chunkLengths.every(function (size) { return Number.isSafeInteger(size) && size > 0 && size <= 32 * 1024 * 1024; }) &&
+          meta.chunkLengths.reduce(function (sum, size) { return sum + size; }, 0) === totalBytes
+          ? meta.chunkLengths : null;
+        var segCount = exactLengths ? exactLengths.length : Math.ceil(totalBytes / segSize);
         var segments = [];
+        var start = 0;
         for (var idx = 0; idx < segCount; idx++) {
-          var start = idx * segSize;
-          var end = Math.min(start + segSize - 1, totalBytes - 1);
-          segments.push({ index: idx, start: start, end: end, length: end - start + 1, done: false });
+          var length = exactLengths ? exactLengths[idx] : Math.min(segSize, totalBytes - start);
+          segments.push({ index: idx, start: start, end: start + length - 1, length: length, done: false });
+          start += length;
         }
 
         var parts = writable ? null : new Array(segCount);
@@ -1489,9 +1638,9 @@
         var ewmaBps = 0;
         var speedAt = Date.now();
         var speedLoaded = 0;
-        var laneCap = isTgChunkedDl ? Math.min(maxConcurrency, 3) : maxConcurrency;
+        var laneCap = isTgChunkedDl ? Math.min(maxConcurrency, spool ? 2 : 3) : maxConcurrency;
         var maxWorkers = Math.max(1, Math.min(laneCap, segCount));
-        var activeLimit = maxWorkers;
+        var activeLimit = spool ? 1 : maxWorkers;
         var activeCount = 0;
         var consecutiveClean = 0;
         var dlCooldownUntil = 0;
@@ -1552,6 +1701,7 @@
 
         async function waitDownloadCooldown() {
           while (dlCooldownUntil > Date.now()) {
+            if (fatalErr) throw fatalErr;
             if (cancelled) throw new Error("__CANCELLED__");
             if (paused) {
               emitProgress("paused");
@@ -1566,12 +1716,16 @@
         }
 
         async function acquireSlot() {
-          while (activeCount >= activeLimit || paused) {
+          while (activeCount >= activeLimit || paused || dlCooldownUntil > Date.now()) {
             if (cancelled) throw new Error("__CANCELLED__");
             if (fatalErr) return false;
             if (paused) {
               emitProgress("paused");
               await waitIfPaused();
+              continue;
+            }
+            if (dlCooldownUntil > Date.now()) {
+              await waitDownloadCooldown();
               continue;
             }
             await Promise.race([
@@ -1614,8 +1768,12 @@
               continue;
             }
             if (fatalErr) throw fatalErr;
-            await waitDownloadCooldown();
-            if (cancelled) throw new Error("__CANCELLED__");
+            var slotHeld = await acquireSlot();
+            if (!slotHeld) throw fatalErr;
+            if (dlCooldownUntil > Date.now() || paused || fatalErr || cancelled) {
+              releaseSlot();
+              continue;
+            }
 
             var laneBps = ewmaBps > 0 ? ewmaBps / Math.max(1, activeCount) : 0;
             var timeoutMs = estimateDownloadTimeout(seg.length, laneBps);
@@ -1629,52 +1787,76 @@
               });
               if (meta.etag) reqHeaders["If-Range"] = meta.etag;
 
-              var res = await fetchManaged(url, { method: "GET", headers: reqHeaders }, timeoutMs);
-              if (res.status === 200 && meta.etag) {
-                // If-Range 失配：文件在下载期间发生变更，触发整文件版本重建
-                if (res.body && typeof res.body.cancel === "function") res.body.cancel().catch(function () {});
-                var modErr = new Error("FILE_MODIFIED_MID_DOWNLOAD");
-                modErr.versionChanged = true;
-                throw modErr;
-              }
-              if (res.status !== 206) {
-                var detailText = "";
-                try { detailText = (await res.text()).trim().slice(0, 180); } catch (e) {}
-                var hErr = new Error("分段下载失败 (HTTP " + res.status + ")" + (detailText ? ": " + detailText : ""));
-                hErr.status = res.status;
-                hErr.retryAfterMs = parseDownloadRetryAfter(res.headers.get("Retry-After"));
-                throw hErr;
-              }
-
-              var segChunks = [];
-              var segLoaded = 0;
-              if (res.body && typeof res.body.getReader === "function") {
-                var reader = res.body.getReader();
-                for (;;) {
-                  var step = await reader.read();
-                  if (cancelled) { await reader.cancel().catch(function () {}); throw new Error("__CANCELLED__"); }
-                  if (paused) { await reader.cancel().catch(function () {}); throw new Error("__PAUSED__"); }
-                  if (step.done) break;
-                  segChunks.push(step.value);
-                  segLoaded += step.value.byteLength;
-                  inflightBytes.set(seg.index, segLoaded);
-                  emitProgress("downloading");
+              var segBlob = await fetchManaged(url, {
+                method: "GET", headers: reqHeaders,
+              }, timeoutMs, async function (res) {
+                if (meta.etag && (res.status === 200 ||
+                    res.headers.get("X-KVault-Download-Error") === "version-changed" ||
+                    (res.status === 206 && res.headers.get("ETag") !== meta.etag))) {
+                  // If-Range 失配：文件在下载期间发生变更，触发整文件版本重建
+                  if (res.body && typeof res.body.cancel === "function") res.body.cancel().catch(function () {});
+                  var modErr = new Error("FILE_MODIFIED_MID_DOWNLOAD");
+                  modErr.versionChanged = true;
+                  throw modErr;
                 }
-              } else {
-                var buf = new Uint8Array(await res.arrayBuffer());
-                segChunks.push(buf);
-                segLoaded = buf.byteLength;
-              }
+                if (res.status !== 206) {
+                  if (res.body) res.body.cancel().catch(function () {});
+                  var id = res.headers.get("X-KVault-Download-Id") || "";
+                  var reference = /^[0-9a-f-]{36}$/i.test(id) ? " · 下载编号 " + id : "";
+                  var hErr = new Error("分段下载失败 (HTTP " + res.status + ")" + reference);
+                  hErr.status = res.status;
+                  hErr.retryAfterMs = parseDownloadRetryAfter(res.headers.get("Retry-After"));
+                  throw hErr;
+                }
 
-              if (segLoaded !== seg.length) {
-                var truncErr = new Error("分段长度不符 (" + segLoaded + "/" + seg.length + ")");
-                truncErr.networkError = true;
-                throw truncErr;
-              }
+                var expectedRange = "bytes " + seg.start + "-" + seg.end + "/" + totalBytes;
+                if (res.headers.get("Content-Range") !== expectedRange) {
+                  if (res.body) res.body.cancel().catch(function () {});
+                  throw new Error("分段响应的字节区间不符");
+                }
 
-              var segBlob = new Blob(segChunks);
+                var segChunks = [];
+                var segLoaded = 0;
+                if (res.body && typeof res.body.getReader === "function") {
+                  var reader = res.body.getReader();
+                  for (;;) {
+                    var step = await reader.read();
+                    if (cancelled) { await reader.cancel().catch(function () {}); throw new Error("__CANCELLED__"); }
+                    if (paused) { await reader.cancel().catch(function () {}); throw new Error("__PAUSED__"); }
+                    if (step.done) break;
+                    segChunks.push(step.value);
+                    segLoaded += step.value.byteLength;
+                    if (segLoaded > seg.length) {
+                      await reader.cancel().catch(function () {});
+                      throw new Error("分段响应超出请求长度");
+                    }
+                    inflightBytes.set(seg.index, segLoaded);
+                    emitProgress("downloading");
+                  }
+                } else {
+                  var buf = new Uint8Array(await res.arrayBuffer());
+                  segChunks.push(buf);
+                  segLoaded = buf.byteLength;
+                }
+
+                if (segLoaded !== seg.length) {
+                  var truncErr = new Error("分段长度不符 (" + segLoaded + "/" + seg.length + ")");
+                  truncErr.networkError = true;
+                  throw truncErr;
+                }
+
+                return new Blob(segChunks);
+              });
+
               if (writable) {
-                await writable.write({ type: "write", position: seg.start, data: segBlob });
+                try {
+                  await writable.write({ type: "write", position: seg.start, data: segBlob });
+                } catch (err) {
+                  var writeErr = new Error(err && err.name === "QuotaExceededError"
+                    ? "浏览器可用存储不足，无法保存这个文件" : "无法写入下载文件");
+                  writeErr.localWriteFailed = true;
+                  throw writeErr;
+                }
               } else {
                 parts[seg.index] = segBlob;
               }
@@ -1696,6 +1878,8 @@
               emitProgress("downloading");
               return;
             } catch (err) {
+              releaseSlot();
+              slotHeld = false;
               inflightBytes.delete(seg.index);
               if (cancelled || (err && err.message === "__CANCELLED__")) throw new Error("__CANCELLED__");
               if (err && err.versionChanged) {
@@ -1708,7 +1892,7 @@
                 continue;
               }
               lastErr = err;
-              if (err && err.status && !isTransientDownloadStatus(err.status)) throw err;
+              if (err && (err.localWriteFailed || (err.status && !isTransientDownloadStatus(err.status)))) throw err;
 
               // AIMD 乘性减半
               consecutiveClean = 0;
@@ -1731,24 +1915,25 @@
               await waitOnline();
               if (cancelled) throw new Error("__CANCELLED__");
               await sleepInterruptible(computeDownloadBackoff(errorAttempt, 450, 15000, err && err.retryAfterMs));
+            } finally {
+              if (slotHeld) releaseSlot();
             }
           }
         }
 
         async function runWorker() {
           while (!fatalErr && !cancelled) {
-            var ok = await acquireSlot();
-            if (!ok) return;
             try {
               var seg = pickNextSegment();
               if (!seg) return;
               await downloadSegment(seg);
             } catch (err) {
-              if (!fatalErr) fatalErr = err;
+              if (!fatalErr) {
+                fatalErr = err;
+                abortAllInFlight();
+              }
               wakeAllSlots();
               throw err;
-            } finally {
-              releaseSlot();
             }
           }
         }
@@ -1770,7 +1955,13 @@
         }
 
         if (writable) {
+          if (typeof writable.truncate === "function") await writable.truncate(totalBytes);
           if (typeof writable.close === "function") await writable.close();
+          if (spool) {
+            if (cancelled) throw new Error("__CANCELLED__");
+            delivery = new AbortController();
+            await saveTelegramDownloadSpool(spool, opts.fileName || "download", delivery.signal);
+          }
           if (onProgress) onProgress({ loaded: totalBytes, total: totalBytes, percent: 100, speedBps: ewmaBps, etaSeconds: 0, cooldownSec: 0, activeLanes: 0, status: "done" });
           return { ok: true, blob: null, size: totalBytes, lanes: maxWorkers, etag: meta.etag, alignedChunkSize: hasAlignedChunk ? segSize : 0 };
         }
@@ -1784,11 +1975,16 @@
       throw new Error("文件在下载期间多次变更，请重新下载");
     }
 
-    var promise = run();
+    var promise = run().finally(async function () {
+      if (spool) {
+        await spool.writer.abort().catch(function () {});
+        await spool.remove();
+      }
+    });
     return {
       promise: promise,
       pause: function () {
-        if (cancelled || paused) return;
+        if (cancelled || paused || delivery) return;
         paused = true;
         abortAllInFlight();
       },
@@ -1801,6 +1997,7 @@
         if (cancelled) return;
         cancelled = true;
         paused = false;
+        if (delivery) delivery.abort();
         abortAllInFlight();
         wakePaused();
       },
@@ -1985,6 +2182,10 @@
     // 高速并发断点续传下载引擎
     resolveDownloadSegmentSize: resolveDownloadSegmentSize,
     downloadResumable: downloadResumable,
+    prepareResumableDownload: prepareResumableDownload,
+    canStageTelegramDownload: canStageTelegramDownload,
+    downloadBlobBudget: DL_DEFAULT_MAX_BLOB_BYTES,
+    isChunkedTelegramDownload: isChunkedTelegramDownload,
     glassInit: glassInit,
     revealOnScroll: revealOnScroll,
     createSyncTracker: createSyncTracker,
@@ -2008,6 +2209,8 @@
       initToastStack();
       try { glassInit(); } catch (e) { /* noop */ }
       try { revealOnScroll(document); } catch (e) { /* noop */ }
+      if (/^\/(?:index\.html|share(?:\.html)?)?$/.test(window.location.pathname) ||
+          document.querySelector?.("[data-direct-download]")) void cleanTelegramDownloadSpools();
       try { installDownloadGuard(); } catch (e) { /* noop */ }
       try { initNavbar(document); } catch (e) { /* noop */ }
       setTimeout(function () { try { initNavbar(document); } catch (e) { /* noop */ } }, 250);

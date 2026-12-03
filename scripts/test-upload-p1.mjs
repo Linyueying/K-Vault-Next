@@ -89,7 +89,7 @@ test('protected uploads get a new record with all requested settings in D1', asy
   assert.match(links.share, /\/s\/protected-upload$/);
   const stored = migrated._db.prepare('SELECT * FROM files WHERE kv_key = ?').get(file.id);
   assert.equal(stored.share_slug, 'protected-upload');
-  assert.equal(stored.share_max_downloads, 2);
+  assert.equal(stored.share_max_downloads, 0);
   assert.ok(stored.share_password_hash);
   assert.ok(stored.share_expires_at > Date.now());
 });

@@ -3,7 +3,7 @@
  *
  * ================================================================
  * 【为什么是一个独立端点，而不是 /file/<key>?thumb=1】
- * `file/[[path]].js` 里叠了下载计次、分享配额、密码校验、合集闸门、
+ * `file/[[path]].js` 里叠了密码校验、合集闸门、
  * Range 断点、HEAD 收敛等一整串逻辑，且它的取对象 handler 全是模块私有、
  * 无法复用。缩略图需要的是「零副作用的静态小图」，把自己塞进那条链路
  * 既会误触发计数，也会让两件事的边界糊掉。
@@ -12,7 +12,7 @@
  * 【回退语义：这是本端点的核心】
  * 除了「有缩略图且文件可公开访问」这一种情况，**其余一律 302 到 /file/<key>**：
  *   · 老文件还没有缩略图            → 302，行为与接入本功能前完全一致
- *   · 文件带分享密码 / 限次         → 302，把鉴权交还给 /file/ 原本的实现
+ *   · 文件带分享密码或已过期         → 302，把鉴权交还给 /file/ 原本的实现
  *   · 目标文件不存在 / 存储读失败   → 302，由 /file/ 给出它该给的 404
  *
  * 因此前端**不需要写 @error 回退**，只要把 src 换成 /thumb/<key> 即可；
@@ -157,18 +157,13 @@ async function readMetadata(env, key, background = null) {
 /**
  * 文件是否受「访问保护」。
  *
- * 只认**密码**与**下载次数上限**两条：它们决定"谁/几次能看到内容"，
- * 缩略图作为内容的可视摘要，必须一并受约束。
- *
- * 刻意**不**把过期时间算进来：过了期的只是分享链接失效，文件本身仍在，
- * 管理端列表照常展示，此时给缩略图不会泄露任何本该隐藏的东西。
+ * 缩略图与文件使用相同的密码和有效期约束。
  *
  * @param {any} metadata
  */
 function isShareGuarded(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
   if (metadata.sharePasswordHash || Number(metadata.shareExpiresAt || 0) > 0) return true;
-  if (Number(metadata.shareMaxDownloads || 0) > 0) return true;
   return false;
 }
 

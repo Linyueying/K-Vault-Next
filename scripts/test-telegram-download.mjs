@@ -1,0 +1,463 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest } from '../functions/file/[[path]].js';
+
+import { registerFileRecord } from '../functions/utils/file-record.js';
+import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequest as shareInfo } from '../functions/api/share-info.js';
+import { writeBundle } from '../functions/utils/share-bundle.js';
+
+const appCore = readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
+const spoolWorker = readFileSync(new URL('../assets/telegram-download/stream.js', import.meta.url), 'utf8');
+
+function loadDownloader(fetch, globals = {}) {
+  const window = globals.window || { location: { href: 'https://vault.test/' } };
+  vm.runInNewContext(appCore, {
+    window, fetch, URL, Blob, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
+  });
+  return window.KVault.downloadResumable;
+}
+
+function telegramHead(size) {
+  return new Response(null, { headers: {
+    'Content-Length': String(size), 'Accept-Ranges': 'bytes',
+    'X-KVault-Storage': 'telegram-chunked', 'X-KVault-Chunk-Size': '4',
+  } });
+}
+
+function segmentResponse(range, size) {
+  const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range).map(Number);
+  return new Response(Uint8Array.from({ length: end - start + 1 }, (_, i) => start + i), {
+    status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${size}` },
+  });
+}
+
+test('concurrent 429 responses share the latest cooldown before any lane makes a new request', async () => {
+  const calls = [];
+  const pending = [];
+  let blockedAt;
+  let activeCooldown = false;
+  let successes = 0;
+  let activeRetries = 0;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(24);
+    const range = options.headers.Range;
+    calls.push({ range, at: performance.now() });
+    if (calls.length <= 3) {
+      return new Promise(resolve => {
+        pending.push(resolve);
+        if (pending.length === 3) {
+          blockedAt = performance.now();
+          pending.forEach((respond, index) => respond(new Response(null, {
+            status: 429, headers: { 'Retry-After': index === 1 ? '2' : '1' },
+          })));
+        }
+      });
+    }
+    activeRetries += 1;
+    if (successes < 4) assert.equal(activeRetries, 1, '429 must reduce active retries to one lane');
+    await new Promise(resolve => setTimeout(resolve, 15));
+    activeRetries -= 1;
+    successes += 1;
+    return segmentResponse(range, 24);
+  });
+
+  const result = await download('https://vault.test/file/sample', {
+    autoSave: false, maxConcurrency: 3,
+    onProgress(progress) { activeCooldown ||= progress.status === 'cooldown'; },
+  }).promise;
+  assert.equal(new Set(calls.slice(0, 3).map(({ range }) => range)).size, 3);
+  assert.equal(calls.length, 9);
+  assert.ok(activeCooldown);
+  assert.ok(calls.slice(3).every(({ at }) => at >= blockedAt + 2000), 'shorter Retry-After must not let a lane start early');
+  assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: 24 }, (_, i) => i));
+});
+
+test('oversize Telegram downloads without disk support do not issue an unbounded GET', async () => {
+  const download = loadDownloader(async (_url, options) => {
+    assert.equal(options.method, 'HEAD');
+    return telegramHead(24);
+  });
+  await assert.rejects(download('https://vault.test/file/sample', { maxBlobBytes: 4 }).promise, /无法暂存/);
+});
+
+function testSpool() {
+  const data = new Uint8Array(24);
+  const files = new Map();
+  const removed = [];
+  const listeners = new Map();
+  let saved;
+  const directory = {
+    async getFileHandle(name, options) {
+      if (options?.create) files.set(name, true);
+      if (!files.has(name)) throw new Error("missing");
+      return {
+        async createWritable() {
+          return {
+            async write({ position, data: part }) { data.set(new Uint8Array(await part.arrayBuffer()), position); },
+            async truncate(size) { assert.equal(size, data.length); },
+            async close() {},
+            async abort() {},
+          };
+        },
+        async getFile() { return new Blob([data]); },
+      };
+    },
+    async removeEntry(name) { removed.push(name); files.delete(name); },
+    async *entries() { for (const name of files.keys()) yield [name, { kind: 'file' }]; },
+  };
+  const storage = { async getDirectory() { return { async getDirectoryHandle() { return directory; } }; } };
+  vm.runInNewContext(spoolWorker, {
+    self: { addEventListener(name, listener) { listeners.set(name, listener); } },
+    navigator: { storage }, setTimeout, clearTimeout, URL, Response, ReadableStream,
+  });
+  const worker = {
+    state: 'activated',
+    postMessage(data, ports) { listeners.get('message')({ data, ports, waitUntil() {} }); },
+  };
+  const globals = {
+    crypto, MessageChannel,
+    navigator: { storage, serviceWorker: { async register() { return { active: worker }; } } },
+    document: {
+      readyState: 'loading', addEventListener() {},
+      body: {
+        appendChild(frame) {
+          listeners.get('fetch')({
+            request: new Request('https://vault.test' + frame.src),
+            respondWith(response) {
+              saved = Promise.resolve(response).then(res => {
+                assert.equal(res.status, 200);
+                return res.arrayBuffer();
+              });
+            },
+          });
+        },
+      },
+      createElement() { return { remove() {} }; },
+    },
+  };
+  return { files, removed, globals, getSaved: () => saved };
+}
+
+test('OPFS stages bounded ranges, streams the attachment, and removes the spool on completion', async () => {
+  const spool = testSpool();
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(24);
+    assert.ok(options.headers.Range);
+    return segmentResponse(options.headers.Range, 24);
+  }, spool.globals);
+  await download('https://vault.test/file/sample', { maxBlobBytes: 4 }).promise;
+  assert.deepEqual([...new Uint8Array(await spool.getSaved())], Array.from({ length: 24 }, (_, i) => i));
+  assert.equal(spool.files.size, 0);
+  assert.ok(spool.removed.length > 0);
+});
+
+test('failure and cancellation discard partial OPFS files', async () => {
+  for (const cancel of [false, true]) {
+    const spool = testSpool();
+    let started;
+    const inFlight = new Promise(resolve => { started = resolve; });
+    const download = loadDownloader(async (_url, options) => {
+      if (options.method === 'HEAD') return telegramHead(24);
+      started();
+      if (!cancel) return new Response(null, { status: 404 });
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+    }, spool.globals);
+    const job = download('https://vault.test/file/sample', { maxBlobBytes: 4 });
+    if (cancel) {
+      await inFlight;
+      job.cancel();
+    }
+    await assert.rejects(job.promise, cancel ? /__CANCELLED__/ : /404/);
+    assert.equal(spool.files.size, 0);
+    assert.equal(spool.removed.length, 1);
+  }
+});
+
+test('homepage initialization removes expired OPFS files and keeps recent ones', async () => {
+  const spool = testSpool();
+  const old = `${Date.now() - 25 * 60 * 60 * 1000}-${crypto.randomUUID()}`;
+  const recent = `${Date.now()}-${crypto.randomUUID()}`;
+  spool.files.set(old, true);
+  spool.files.set(recent, true);
+  let boot;
+  spool.globals.document.addEventListener = (name, listener) => { if (name === 'DOMContentLoaded') boot = listener; };
+  spool.globals.window = { location: { pathname: '/' } };
+  spool.globals.document.createElement = () => ({ setAttribute() {} });
+  spool.globals.document.body.appendChild = () => {};
+  loadDownloader(() => {}, spool.globals);
+  boot();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...spool.files.keys()], [recent]);
+});
+
+function fileRequest(headers = {}, count = 5) {
+  return handleTelegramFile({
+    request: new Request('https://vault.test/file/sample?password=DO_NOT_LOG', { headers }),
+    env: { TG_BOT_TOKEN: '12345:DO_NOT_LOG' },
+  }, 'sample', { metadata: {
+    telegramChunked: true,
+    fileSize: count * 4,
+    telegramChunks: Array.from({ length: count }, (_, i) => ({ i, fileId: `sample-${i}`, size: 4 })),
+  } });
+}
+
+test('wide requests are rejected before Telegram and the suggested range remains downloadable', async t => {
+  clearTgFilePathMemoryCache();
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.redirect, 'manual');
+    const address = new URL(url);
+    if (address.pathname.endsWith('/getFile')) {
+      return Response.json({ ok: true, result: { file_path: address.searchParams.get('file_id') } });
+    }
+    return new Response(Uint8Array.of(1, 2, 3, 4));
+  });
+  t.mock.method(console, 'warn', () => {});
+  {
+    const rejection = await fileRequest();
+    assert.equal(rejection.status, 422);
+    assert.equal(rejection.headers.get('X-KVault-Download-Error'), 'range-required');
+    assert.equal(rejection.headers.get('X-KVault-Max-Range-End'), '15');
+    assert.match(await rejection.text(), /bounded Range/);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  for (const range of ['bytes=0-', 'bytes=0-19']) {
+    clearTgFilePathMemoryCache();
+    const result = await fileRequest({ Range: range });
+    assert.equal(result.status, 206);
+    assert.equal(result.headers.get('Content-Range'), 'bytes 0-15/20');
+    assert.equal(result.headers.get('Content-Length'), '16');
+    assert.equal((await result.arrayBuffer()).byteLength, 16);
+  }
+  assert.equal(fetch.mock.callCount(), 16);
+  const remainder = await fileRequest({ Range: 'bytes=16-' });
+  assert.equal(remainder.headers.get('Content-Range'), 'bytes 16-19/20');
+  assert.equal((await remainder.arrayBuffer()).byteLength, 4);
+});
+
+test('first or later Telegram 429/404 retain their status in sanitized diagnostics', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  for (const index of [0, 1]) {
+    for (const status of [429, 404]) {
+      clearTgFilePathMemoryCache();
+      const mock = t.mock.method(globalThis, 'fetch', async url => {
+        const address = new URL(url);
+        if (address.pathname.endsWith('/getFile')) {
+          return Response.json({ ok: true, result: { file_path: address.searchParams.get('file_id') } });
+        }
+        if (address.pathname.endsWith(`/sample-${index}`)) {
+          return new Response(`upstream error for ${url}`, { status, headers: { 'Retry-After': '30' } });
+        }
+        return new Response(Uint8Array.of(1, 2, 3, 4));
+      });
+      const response = await fileRequest({}, 2);
+      const id = response.headers.get('X-KVault-Download-Id');
+      if (index === 0) {
+        assert.equal(response.status, status);
+        assert.equal(response.headers.get('Retry-After'), status === 429 ? '30' : null);
+        assert.match(await response.text(), new RegExp(id));
+      } else {
+        assert.equal(response.status, 200);
+        await assert.rejects(response.arrayBuffer(), new RegExp(id));
+      }
+      const { arguments: args } = warnings.mock.calls.at(-1);
+      assert.equal(args[1].downloadId, id);
+      assert.equal(args[1].stage, index === 0 ? 'before_headers' : 'after_headers');
+      assert.equal(args[1].upstreamStatus, status);
+      assert.equal(args[1].sentBytes, index * 4);
+      assert.doesNotMatch(JSON.stringify(args), /DO_NOT_LOG|api\.telegram\.org/);
+      mock.mock.restore();
+    }
+  }
+});
+
+test('four slices share the cold retry allowance of at most 24 Telegram requests', async t => {
+  clearTgFilePathMemoryCache();
+  const counts = new Map();
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    const address = new URL(url);
+    const api = address.pathname.endsWith('/getFile');
+    const key = api ? address.searchParams.get('file_id') : address.pathname.split('/').at(-1);
+    const counterKey = `${api}:${key}`;
+    const attempt = (counts.get(counterKey) || 0) + 1;
+    counts.set(counterKey, attempt);
+    if (api) {
+      if (attempt < 3) return Response.json({}, { status: 502 });
+      return Response.json({ ok: true, result: { file_path: key } });
+    }
+    if (attempt === 1) return new Response(null, { status: 503 });
+    return new Response(attempt === 2 ? Uint8Array.of(1, 2) : Uint8Array.of(1, 2, 3, 4));
+  });
+
+  const result = await fileRequest({ Range: 'bytes=0-15' });
+  assert.equal(result.status, 206);
+  assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], Array.from({ length: 16 }, (_, i) => (i % 4) + 1));
+  assert.equal(fetch.mock.callCount(), 24);
+});
+
+test('fetch exceptions containing a Telegram URL are excluded from diagnostics', async t => {
+  clearTgFilePathMemoryCache();
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).pathname.endsWith('/getFile')) {
+      return Response.json({ ok: true, result: { file_path: 'private-path' } });
+    }
+    throw new Error(`fetch failed at ${url}`);
+  });
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const result = await fileRequest({ 'CF-Ray': '0123456789abcdef-HKG' }, 1);
+  assert.equal(result.status, 503);
+  const body = await result.text();
+  const [, event] = warnings.mock.calls.at(-1).arguments;
+  assert.equal(event.ray, '0123456789abcdef-HKG');
+  assert.equal(result.headers.get('X-KVault-Download-Id'), event.downloadId);
+  assert.doesNotMatch(`${body} ${JSON.stringify(event)}`, /DO_NOT_LOG|api\.telegram\.org|private-path/);
+});
+
+test('wide Telegram links serve HTML only for browser navigation and retain the binary paths', async t => {
+  const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
+  const key = 'telegram:direct-test.mp4';
+  const fileName = 'Video </h1><script>alert(1)</script>.mp4';
+  const metadata = {
+    fileName, storageType: 'telegram', telegramChunked: true, fileSize: 24, shareMaxDownloads: 1,
+    telegramChunks: Array.from({ length: 6 }, (_, i) => ({ i, fileId: `direct-${i}`, size: 4 })),
+  };
+  await registerFileRecord(env, key, metadata);
+  env._db.prepare('UPDATE files SET share_download_count = 1 WHERE kv_key = ?').run(key);
+  const small = 'telegram:direct-small.mp4';
+  await registerFileRecord(env, small, {
+    ...metadata, fileName: 'small.mp4', fileSize: 16, shareMaxDownloads: 0, telegramChunks: metadata.telegramChunks.slice(0, 4),
+  });
+
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    const address = new URL(url);
+    if (address.pathname.endsWith('/getFile')) {
+      return Response.json({ ok: true, result: { file_path: address.searchParams.get('file_id') } });
+    }
+    return new Response(Uint8Array.of(0, 1, 2, 3));
+  });
+  t.mock.method(console, 'warn', () => {});
+
+  function request(headers, method = 'GET', path = key, query = '') {
+    return onRequest({
+      request: new Request(`https://vault.test/file/${encodeURIComponent(path)}${query}`, { headers, method }),
+      params: { path }, env, waitUntil() {},
+    });
+  }
+
+  const navigation = { 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' };
+  for (const headers of [navigation, { Accept: 'text/html,application/xhtml+xml' }]) {
+    const page = await request(headers, 'GET', key, '?dl=1');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('Content-Type'), /^text\/html/);
+    assert.match(page.headers.get('Cache-Control'), /no-store/);
+    assert.equal(page.headers.get('Content-Disposition'), null);
+    const html = await page.text();
+    assert.match(html, /Video &lt;\/h1&gt;&lt;script&gt;/);
+    assert.doesNotMatch(html, /<script>alert/);
+  }
+  assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE kv_key = ?').get(key).share_download_count, 1);
+
+  for (const headers of [
+    { Accept: '*/*' },
+    { Accept: 'application/octet-stream' },
+    { Accept: 'text/html;q=0' },
+    { Accept: 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
+    { Accept: 'text/html', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors' },
+  ]) {
+    const response = await request(headers);
+    assert.equal(response.status, 422);
+    assert.doesNotMatch(response.headers.get('Content-Type'), /text\/html/);
+  }
+
+  const head = await request(navigation, 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), '24');
+  assert.equal(fetch.mock.callCount(), 0);
+  const range = await request({ ...navigation, Range: 'bytes=0-' });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get('Content-Range'), 'bytes 0-15/24');
+  assert.equal((await range.arrayBuffer()).byteLength, 16);
+  const direct = await request(navigation, 'GET', small);
+  assert.equal(direct.status, 200);
+  assert.doesNotMatch(direct.headers.get('Content-Type'), /text\/html/);
+  assert.equal((await direct.arrayBuffer()).byteLength, 16);
+});
+
+test('the direct page starts on click and retains authentication for its download', async () => {
+  const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
+  const elements = Object.fromEntries([
+    'file-name', 'download-progress', 'download-status', 'download-start', 'download-cancel',
+  ].map(id => [id, { addEventListener(_event, handler) { this.click = handler; } }]));
+  elements['file-name'].textContent = 'video.mp4';
+  let started = false;
+  const KVault = {
+    downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
+    async prepareResumableDownload(url, name, size) {
+      assert.equal(new URL(url).searchParams.get('password'), 'secret');
+      assert.equal(new URL(url).searchParams.has('dl'), false);
+      assert.equal(name, 'video.mp4');
+      assert.equal(size, 1024);
+      return { url, writable: null };
+    },
+    downloadResumable(_url, options) {
+      started = true;
+      return { promise: Promise.resolve({ ok: true }) };
+    },
+  };
+  vm.runInNewContext(script, {
+    URL, window: { KVault, location: { href: 'https://vault.test/file/video?dl=1&password=secret' } },
+    document: {
+      querySelector: () => ({ dataset: { fileSize: '1024' } }),
+      getElementById: id => elements[id],
+    },
+  });
+  assert.equal(started, false);
+  await elements['download-start'].click();
+  assert.equal(started, true);
+  assert.equal(elements['download-status'].textContent, '下载完成。');
+});
+
+test('legacy KV shares and D1 bundles remain downloadable after their historical limit', async t => {
+  const key = 'telegram:legacy-share.mp4';
+  const metadata = {
+    fileName: 'legacy-share.mp4', fileSize: 4, storageType: 'telegram',
+    telegramChunked: true, telegramChunks: [{ i: 0, fileId: 'legacy-share-chunk', size: 4 }],
+    shareMaxDownloads: 1, shareDownloadCount: 4,
+  };
+  const img_url = {
+    async get(keyName) {
+      assert.ok(!keyName.startsWith('dlc:'), 'downloads must not read retired counters');
+      return null;
+    },
+    async getWithMetadata(keyName) {
+      return keyName === key ? { value: '', metadata } : { value: null, metadata: null };
+    },
+  };
+  const env = { img_url, TG_BOT_TOKEN: 'test' };
+  const d1 = { ...env, ...makeMigratedEnv() };
+  await registerFileRecord(d1, key, metadata);
+  await writeBundle(d1, { slug: 'legacy-bundle', type: 'files', fileIds: [key] });
+  d1._db.prepare('UPDATE bundles SET max_downloads = 1, download_count = 4 WHERE slug = ?').run('legacy-bundle');
+
+  t.mock.method(globalThis, 'fetch', async url => new URL(url).pathname.endsWith('/getFile')
+    ? Response.json({ ok: true, result: { file_path: 'legacy-chunk' } })
+    : new Response(Uint8Array.of(1, 2, 3, 4)));
+
+  for (const [bindings, query] of [[env, '?s=' + encodeURIComponent(key)], [d1, '?b=legacy-bundle']]) {
+    const info = await shareInfo({ env: bindings, request: new Request('https://vault.test/api/share-info' + query) });
+    assert.equal(info.status, 200);
+    const data = await info.json();
+    for (const name of ['maxDownloads', 'downloadCount', 'remainingDownloads']) assert.ok(!(name in data));
+    const url = new URL(data.fileUrl || data.files[0].fileUrl, 'https://vault.test');
+    url.searchParams.set('dl', '1');
+    if (data.bundle) url.searchParams.set('b', data.slug);
+    for (let i = 0; i < 2; i++) {
+      const result = await onRequest({ request: new Request(url), env: bindings, params: { path: key } });
+      assert.equal(result.status, 200);
+      assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], [1, 2, 3, 4]);
+    }
+  }
+  assert.equal(d1._db.prepare('SELECT download_count FROM bundles WHERE slug = ?').get('legacy-bundle').download_count, 4);
+});

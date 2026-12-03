@@ -12,11 +12,10 @@
 > 的选项。需要临时停用时改 `functions/utils/` 下的常量重新部署。
 > 与它们相关的*一致性*由写路径主动失效保证（见§六点五），不靠用户配置。
 
-改造围绕四条不变量展开，优先级为 **正确性 > 内存安全 > 配额与成本 > 延迟**：
+改造围绕三条不变量展开，优先级为 **正确性 > 内存安全 > 配额与成本 > 延迟**：
 
 1. 内存应当随**分片大小**增长，而不是随**文件大小**增长。
 2. 对象存储与元数据库无法天然同事务，因此上传必须**可重入、可恢复**。
-3. 「检查配额」和「消耗配额」必须是**同一个原子操作**；没有成功交付字节，不应扣次数。
 4. 无效请求的成本必须接近 **O(1)**；缓存应保存**定位信息**，而不是重复搬运字节。
 
 ---
@@ -97,35 +96,9 @@ R2 / S3 / WebDAV / GitHub 直传 **100MB**；随后各分支又执行 `file.arra
 
 ---
 
-## 四、下载配额：只有交付了字节才计数
+## 四、Telegram 下载
 
-**问题**：`shouldCountAsDownload()` 原本只排除 401/403/404/410，
-于是上游 5xx、416 这类**一个字节都没交付**的响应也消耗配额，
-客户端自动重试会把用户的下载次数刷光。
-
-**现在**：只有 `200` / `206` 计次。配合既有的 D1 原子预占，
-失败响应的预占会在 `waitUntil` 里退还（`refundCheckout`）。
-
-「反复制造失败来绕过配额」不成立 —— 绕过配额的前提是拿到字节，
-而拿到字节的那一次必然是 200/206，必然计数。
-
-### 合集配额改为原子预占
-
-旧实现是「读 bundle 判断是否超限 → 放行 → 事后 +1」，两步分离，
-并发请求可以同时通过「未超限」判断而超发。
-
-现在由 `consumeBundleDownloadQuota()` 用**一条 UPDATE** 完成：
-
-```sql
-UPDATE bundles
-SET download_count = download_count + 1
-WHERE slug = ? AND (max_downloads = 0 OR download_count < max_downloads)
-```
-
-- `limited` → 410；`ok` → 标记已计次，外层不再重复 +1，失败时退还。
-- `disabled`（D1 未绑定）/ `error` → 回落到旧的读-判断，并**明确告警**；
-  error 不会被伪装成 limited（存储故障 ≠ 配额用完）。
-- 密码校验排在配额之前：密码不对不消耗任何配额。
+大文件的 Range 和直链兼容性见 [Telegram 下载部署与验证](../telegram-download-verification.md)。
 
 ---
 
@@ -137,7 +110,7 @@ WHERE slug = ? AND (max_downloads = 0 OR download_count < max_downloads)
 | 索引失效联动 | `putRecordIndex()` 写入时立即清除该 ID 的负缓存，避免刚上传的文件被 15 秒窗口钉成 404 |
 | Telegram `file_path` 缓存 | isolate 内缓存 10 分钟 + **single-flight**：同一 fileId 的并发请求只打一次 Bot API。它只是指针，不含权限信息，缓存它不绕过任何闸门 |
 | 统一 HEAD | S3 走 `HeadObject`、WebDAV 走 `HEAD`、Discord / HuggingFace 直发 `HEAD`。此前 HEAD 也是照着 GET 跑一遍、再把 body 丢掉 —— 字节已经跨网络走了一趟 |
-| 缓存安全性判定 | 只有「公开 + 无密码 + 无有效期 + 无配额 + 非合集 + 非签名链」的文件允许进边缘缓存，判定集中在 `markPublicCacheable` |
+| 缓存安全性判定 | 只有「公开 + 无密码 + 无有效期 + 非合集 + 非签名链」的文件允许进边缘缓存，判定集中在 `markPublicCacheable` |
 
 ### 只剩一层缓存：字节缓存
 
@@ -232,8 +205,6 @@ WHERE slug = ? AND (max_downloads = 0 OR download_count < max_downloads)
    旧前端也能正常工作，反之（新服务端 + 旧前端）同样安全。
 3. **直传上限从 100MB 降到 40MB**：依赖直传大文件的脚本需改用分片上传
    （`scripts/kvault-upload.mjs` 与网页端均支持）。
-4. **合集配额语义变严**：此前并发会超发，现在严格不超；纯 KV 部署仍是**近似**限制，
-   需要硬保证请绑定 D1。
 
 ---
 
@@ -248,5 +219,5 @@ WHERE slug = ? AND (max_downloads = 0 OR download_count < max_downloads)
 3. **分片状态迁到 D1**：`part-state:*` 现在是每片一个 KV key，
    恢复时要先 list 再逐键 get；迁移到 `upload_parts` 表后可一次查询取全，
    并承载任务状态与幂等提交。
-4. **公共文件预签名直链**：仅对「公共 + 无配额」的 S3 文件可评估 302 到预签名 URL，
+4. **公共文件预签名直链**：仅对「公共」的 S3 文件可评估 302 到预签名 URL，
    彻底省掉 Worker 中转；受保护文件继续代理。

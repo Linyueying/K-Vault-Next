@@ -245,7 +245,7 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 | :--- | :--- | :--- |
 | `kvault_capabilities` | 公开 | 已启用的存储后端、上传上限、图片类型 |
 | `kvault_token_info` | 任意 Token | 当前 Token 的 scopes / policies / 用量 |
-| `kvault_upload_file` | `upload` | base64 上传，**适合 ≤512KB**；支持 slug / 有效期 / 密码 / 下载次数。返回含顶层 `directLink` |
+| `kvault_upload_file` | `upload` | base64 上传，**适合 ≤512KB**；支持 slug / 有效期 / 密码。返回含顶层 `directLink` |
 | `kvault_import_url` | `upload` | 服务端抓取远程 URL 入库，**远程大文件走这个**（带 SSRF 防护） |
 | `kvault_list_files` | `read` | 游标分页列表 |
 | `kvault_get_file_info` | `read` | 文件元信息（JSON） |
@@ -289,7 +289,7 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 
 > 这层语义由 `utils/share-options.js` 集中实现，REST 与 MCP 共用同一份逻辑。`runManageShare` 只把**实际出现在 args 里**的字段转发给端点——漏掉这层过滤，`update` 就会退化成 `create`，把用户没提的限制悄悄清掉。
 
-**返回**：含 `links.share`（短链）、`links.download`（直链），以及扁平的 `shareSlug` / `shareExpiresAt` / `shareMaxDownloads` / `sharePasswordProtected` / `shareDownloadCount` / `shareTitle` / `active`。
+**返回**：含 `links.share`（短链）、`links.download`（直链），以及扁平的 `shareSlug` / `shareExpiresAt` / `sharePasswordProtected` / `shareTitle` / `active`。
 
 **`revoke` 的一个已知行为**：`/s/<slug>` 是**基于文件路径**的静态 302 路由，取消分享不会删除该路由本身；但数据层已不再认识这个 slug，访问 `/api/share-info` 会得到 `SHARE_NOT_FOUND`，分享页因此正确显示「分享不存在」。也就是说**权限已失效，只是短链地址本身还能解析到一次 302**。
 
@@ -314,7 +314,6 @@ node scripts/kvault-upload.mjs upload ./cover.png
 | `-f, --folder` | — | 目录前缀（服务端字段名是 `folderPath`） |
 | `-p, --password` | — | 分享密码 |
 | `--expires-in` | — | 分享有效期（秒） |
-| `--max-downloads` | — | 分享下载次数上限 |
 | `--slug` | — | 自定义分享 slug |
 | `--dedupe` | — | 请求服务端按内容去重 |
 | `--json` / `-q, --quiet` | — | 结构化输出 / 只输出直链（互斥） |
@@ -350,7 +349,7 @@ cat report.pdf | node scripts/kvault-upload.mjs upload -  # 标准输入
 
 #### `share` 子命令（管理已有文件的分享）
 
-上传时就能带分享参数（`--slug` / `--expires-in` / `--max-downloads` / `--password`）。但如果文件**已经在存储里**，重传一遍只为挂个链接显然不合理——这时用 `share`：
+上传时就能带分享参数（`--slug` / `--expires-in` / `--password`）。但如果文件**已经在存储里**，重传一遍只为挂个链接显然不合理——这时用 `share`：
 
 ```bash
 FID='r2:r2_123_abc.png'
@@ -370,7 +369,6 @@ LINK=$(node scripts/kvault-upload.mjs share "$FID" --action get -q)   # 取链�
 | `--title` / `--desc` | 分享页标题 / 描述 |
 | `-p, --password` | 分享密码（传空串 = 清除） |
 | `--expires-in` | 有效期秒数，`0` = 永久（传 `0` = 清除） |
-| `--max-downloads` | 次数上限，`0` = 不限（传 `0` = 清除） |
 
 **增量语义**：`update` 只改**显式传入**的字段，不传的保持原样；传 `0` 或空串表示**清除**该限制。这与 `kvault_manage_share` 的语义完全一致（同一份 `utils/share-options.js`）——CLI 里 `upload` 与 `share` 共用同一套分享选项，唯一的差别是 `upload` 把「空串」当作「未提供」，而 `share` 把它当作「清除」，因为后者的使用场景就是要能清掉旧限制。
 
@@ -474,7 +472,6 @@ curl -H "Authorization: Bearer $KVAULT_API_TOKEN" "https://your-kvault-domain/ap
 | `folderPath` | form-data | 否 | 目录前缀 |
 | `slug` | form-data | 否 | 自定义分享 slug（冲突返回 409 `SLUG_CONFLICT`） |
 | `expires_in` | form-data | 否 | 分享链接有效秒数 |
-| `max_downloads` | form-data | 否 | 分享下载次数上限 |
 | `password` | form-data | 否 | 分享密码 |
 
 ```bash
@@ -557,7 +554,7 @@ curl -X PATCH "https://your-kvault-domain/api/v1/file/<id>/share" \
 
 `<id>` 可能自身含 `/`（如 `gh:blog/2026/a.png`），但端点尾部固定是 `/share`，服务端会剥掉这一段再解析 ID，因此无需额外转义斜杠（URL 编码整个 ID 即可）。
 
-成功响应含 `links.share` / `links.download`，以及扁平字段 `active` / `shareSlug` / `sharePath` / `shareExpiresAt` / `shareMaxDownloads` / `sharePasswordProtected` / `shareDownloadCount` / `shareTitle` / `shareDescription`。
+成功响应含 `links.share` / `links.download`，以及扁平字段 `active` / `shareSlug` / `sharePath` / `shareExpiresAt` / `sharePasswordProtected` / `shareTitle` / `shareDescription`。
 
 常见错误码：
 

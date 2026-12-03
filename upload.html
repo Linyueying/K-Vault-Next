@@ -1090,12 +1090,11 @@
             <div class="share-result__qr" v-if="shareDialogQr" v-html="shareDialogQr" @click="copyShareDialogUrl" title="点击复制链接"></div>
             <div class="share-result__tags">
               <span class="share-tag" v-if="shareDialogResult.passwordProtected"><i class="fas fa-lock"></i> 密码保护</span>
-              <span class="share-tag" v-if="shareDialogResult.maxDownloads">限 {{ shareDialogResult.maxDownloads }} 次下载</span>
               <span class="share-tag" v-if="shareDialogResult.expiresAt">有效期至 {{ new Date(shareDialogResult.expiresAt).toLocaleString('zh-CN') }}</span>
-              <span class="share-tag share-tag--muted" v-if="!shareDialogResult.passwordProtected && !shareDialogResult.maxDownloads && !shareDialogResult.expiresAt">公开 · 永久 · 不限次数</span>
+              <span class="share-tag share-tag--muted" v-if="!shareDialogResult.passwordProtected && !shareDialogResult.expiresAt">公开 · 永久</span>
             </div>
-            <div class="share-result__hint" v-if="isShareDialogBundle">访问者打开链接会看到这 {{ (shareDialogResult && shareDialogResult.bundleCount) || shareDialogItems.length }} 个文件的清单，可逐个预览或下载；只有点「下载」才计入次数。</div>
-            <div class="share-result__hint" v-else>访问者打开链接会先看到分享页，可以选择预览或下载；只有点「下载」才计入次数。</div>
+            <div class="share-result__hint" v-if="isShareDialogBundle">访问者打开链接会看到这 {{ (shareDialogResult && shareDialogResult.bundleCount) || shareDialogItems.length }} 个文件的清单，可逐个预览或下载。</div>
+            <div class="share-result__hint" v-else>访问者打开链接会先看到分享页，可以选择预览或下载。</div>
             <div class="share-result__hint share-result__hint--live" v-if="shareDialogResult && shareDialogResult.live">
               <i class="fas fa-arrows-rotate"></i> 这是<b>实时文件夹分享</b>：之后往该目录上传或删除文件，分享页会自动同步最新内容，无需重新生成链接。
             </div>
@@ -1151,10 +1150,6 @@
                   <option :value="2592000">30 天</option>
                   <option :value="31536000">365 天</option>
                 </select>
-              </div>
-              <div class="field">
-                <label>下载次数上限</label>
-                <input class="input" type="number" min="0" v-model="shareDialogForm.maxDownloads" :placeholder="shareDialogMode === 'manage' ? '保持不变' : '留空表示不限'" />
               </div>
             </div>
 

@@ -205,13 +205,12 @@ async function main() {
     check('含 slug 的 s1 在列', ids.includes('r2:s1.png'));
     check('含密码的 s2 在列', ids.includes('r2:s2.png'));
     check('含过期的 s3 在列', ids.includes('r2:s3.png'));
-    check('含限次的 s4 在列', ids.includes('r2:s4.png'));
+    check('旧分享标记的 s4 在列', ids.includes('r2:s4.png'));
     check('残留计数的 s5 不在列（revoke 语义正确）', !ids.includes('r2:s5.png'));
     check('普通文件 s6 不在列', !ids.includes('r2:s6.png'));
     check('文件夹标记不在列', !ids.includes('folder:x'));
-    // 计数随行返回，无需二次查询
     const s4 = res.files.find((f) => f.name === 'r2:s4.png');
-    check('share_download_count 随行返回', s4.metadata.shareDownloadCount === 2, String(s4.metadata.shareDownloadCount));
+    check('历史计数不再返回', !('shareDownloadCount' in s4.metadata));
   }
 
   // ==========================================================================

@@ -5,7 +5,7 @@ import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
  * ## 为什么需要独立实体
  *
  * 单文件分享（见 `share-options.js`）把 `shareSlug` / `shareExpiresAt` /
- * `shareMaxDownloads` / `sharePasswordHash` 直接写进**该文件自己的 KV
+ * `sharePasswordHash` 直接写进**该文件自己的 KV
  * metadata**，由 `functions/file/[[path]].js` 在每次读取时按文件自身字段校验。
  *
  * 合集**不能**照搬这套做法。如果把合集密码写到每个成员文件的 metadata 上，
@@ -15,7 +15,7 @@ import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
  *
  * 因此合集是**独立实体**，独占下列 KV key 空间，与文件完全解耦：
  *
- *   · `bundle:<slug>`      —— 合集定义 + 有效期 + 密码 hash + 下载计数
+ *   · `bundle:<slug>`      —— 合集定义 + 有效期 + 密码 hash
  *   · `bundle_slug:<slug>` —— 存在性索引，O(1) 判 slug 冲突
  *
  * `file/[[path]].js` 与 `share-options.js` 均**零改动**。
@@ -26,13 +26,6 @@ import { d1Unavailable, hasD1Binding, isD1Required } from './d1-authority.js';
  * 所以两者必须共享同一套 slug 命名空间。创建合集前要同时查
  * `share_slug:` 与 `bundle_slug:`，任一被占用即冲突 —— 否则 `/s/:slug`
  * 的解析会产生歧义。{@link isBundleSlugAvailable} 负责这层校验。
- *
- * ## 下载计数为什么独立
- *
- * 文件级的计数落在 `dlc:<fileKey>`，语义是"这个文件被下载了几次"。合集的
- * 配额语义是"这个**链接**被下载了几次"，两者不是一回事：同一个文件可以既在
- * 合集里、又有自己的单文件分享，两条配额线各算各的。所以计数直接存在
- * `bundle:<slug>` 的 metadata 上。
  *
  * @module share-bundle
  */
@@ -49,9 +42,6 @@ import {
   writeBundleRecord,
   deleteBundleRecord,
   listBundleRecords,
-  incrementBundleCount,
-  consumeBundleQuota,
-  refundBundleQuota,
   isSlugTaken,
 } from './bundle-store.js';
 
@@ -69,7 +59,6 @@ const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
  * 三处必须同值，否则同一份参数在两条路径上会得到不同的校验结果。
  */
 const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
-const MAX_DOWNLOADS = 1000000000;
 
 /** 单个合集允许包含的最大文件数。 */
 export const MAX_BUNDLE_FILES = 100;
@@ -289,8 +278,6 @@ export async function readBundle(env, slug) {
       folderPath: type === BUNDLE_TYPE_FOLDER ? normalizeFolderPath(metadata.folderPath || '') : '',
       includeSubfolders: type === BUNDLE_TYPE_FOLDER ? Boolean(metadata.includeSubfolders) : false,
       expiresAt: Number(metadata.expiresAt) || 0,
-      maxDownloads: Number(metadata.maxDownloads) || 0,
-      downloadCount: Number(metadata.downloadCount) || 0,
       passwordSalt: String(metadata.passwordSalt || ''),
       passwordHash: String(metadata.passwordHash || ''),
       createdAt: Number(metadata.createdAt) || 0,
@@ -348,8 +335,6 @@ export async function writeBundle(env, bundle) {
       folderPath,
       includeSubfolders: Boolean(bundle?.includeSubfolders),
       expiresAt: Number(bundle.expiresAt) || 0,
-      maxDownloads: Number(bundle.maxDownloads) || 0,
-      downloadCount: Number(bundle.downloadCount) || 0,
       passwordSalt: String(bundle.passwordSalt || ''),
       passwordHash: String(bundle.passwordHash || ''),
       createdAt: Number(bundle.createdAt) || Date.now(),
@@ -374,8 +359,6 @@ export async function writeBundle(env, bundle) {
     folderPath: '',
     includeSubfolders: false,
     expiresAt: Number(bundle.expiresAt) || 0,
-    maxDownloads: Number(bundle.maxDownloads) || 0,
-    downloadCount: Number(bundle.downloadCount) || 0,
     passwordSalt: String(bundle.passwordSalt || ''),
     passwordHash: String(bundle.passwordHash || ''),
     createdAt: Number(bundle.createdAt) || Date.now(),
@@ -520,76 +503,9 @@ export function isBundleExpired(bundle = {}) {
   return expiresAt > 0 && Date.now() > expiresAt;
 }
 
-/** 合集是否已用尽下载次数。 */
-export function isBundleExhausted(bundle = {}) {
-  const maxDownloads = Number(bundle?.maxDownloads) || 0;
-  if (maxDownloads <= 0) return false;
-  return (Number(bundle?.downloadCount) || 0) >= maxDownloads;
-}
-
-/**
- * 合集是否仍可访问（未过期且未超限）。
- * 与 `share-options.js` 的 `hasActiveShare` 语义对齐。
- */
 export function isBundleActive(bundle = {}) {
-  return !isBundleExpired(bundle) && !isBundleExhausted(bundle);
+  return !isBundleExpired(bundle);
 }
-
-/**
- * 通过 D1 原子预占一次合集下载配额。
- *
- * 本门面不在 D1 disabled 时自行回退 KV：调用方必须根据 disabled 明确选择
- * 是否使用 KV 的近似配额逻辑；error 原样返回，不能当作 limited/notFound。
- *
- * @param env - Pages 环境。
- * @param slug - 合集 slug。
- * @returns `{ok, limited, notFound, disabled, count, error?}`。
- */
-export async function consumeBundleDownloadQuota(env, slug) {
-  const result = await consumeBundleQuota(env, slug);
-  if (!result.ok && !result.limited && await isD1Required(env)) throw d1Unavailable();
-  return result;
-}
-
-/** 通过 D1 原子归还一次预占配额，D1 disabled/error 均明确返回。 */
-export async function refundBundleDownloadQuota(env, slug) {
-  return refundBundleQuota(env, slug);
-}
-
-/**
- * 累计一次合集下载。
- *
- * 读-改-写而非原子自增：KV 本身不提供原子操作，而合集下载的并发强度远低于
- * 文件级下载（后者有 `dlc:` 键与 TTL 机制）。轻微超发会放宽配额，但不会
- * 出现负数或计数倒退，属于可接受误差。要严格串行化只能引入 Durable Object，
- * 对一个分享计数而言不值得。
- *
- * @param env - Pages 环境。
- * @param slug - 合集 slug。
- * @returns 自增后的计数；读取失败时返回原值。
- */
-export async function incrementBundleDownloadCount(env, slug) {
-  // D1 优先：单条 UPDATE 原子自增，不再有 KV 版的读-改-写丢计数问题
-  const d1 = await incrementBundleCount(env, slug);
-  if (!d1.disabled) return d1.count;
-  if (await isD1Required(env)) throw d1Unavailable();
-
-  // KV 兜底：读-改-写（并发下可能丢计数，属已知取舍）
-  const bundle = await readBundle(env, slug);
-  if (!bundle) return 0;
-
-  const next = (Number(bundle.downloadCount) || 0) + 1;
-  try {
-    await writeBundle(env, { ...bundle, downloadCount: next });
-  } catch (error) {
-    console.warn('Failed to increment bundle download count:', error?.message || error);
-  }
-  return next;
-}
-
-/* ============================================================
- * 参数解析
- * ============================================================ */
 
 /**
  * 解析并校验合集参数。
@@ -599,7 +515,7 @@ export async function incrementBundleDownloadCount(env, slug) {
  *
  * 注意这里**不直接依赖 `parsePositiveInt` 做校验**：那个函数是"宽容"语义，
  * 非法输入返回 `defaultValue`、越界值夹到边界，全程不报错。拿它的返回值判
- * 空会把 `"abc"` 静默当成 0（= 不限次数），把一个明显的输入错误变成"永久
+ * 空会把 `"abc"` 静默当成 0，把一个明显的输入错误变成"永久
  * 不限量分享"。所以这里先显式解析、显式判非法，再把值夹进边界。
  *
  * @param body - 请求体对象。
@@ -661,18 +577,6 @@ export function parseBundleOptions(body = {}) {
     }
   }
 
-  if (has(body, 'maxDownloads') && !isKeep(body.maxDownloads)) {
-    if (isClear(body.maxDownloads)) {
-      options.maxDownloads = 0;
-    } else {
-      const parsed = parseCount(body.maxDownloads, {
-        label: '下载次数上限',
-        unitHint: '（0 表示不限）',
-        max: MAX_DOWNLOADS,
-      });
-      if (parsed !== null) options.maxDownloads = parsed;
-    }
-  }
 
   if (has(body, 'password') && !isKeep(body.password)) {
     const password = String(body.password ?? '');

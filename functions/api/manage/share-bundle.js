@@ -347,9 +347,6 @@ async function handleWrite(env, body, action) {
   const expiresIn = Object.prototype.hasOwnProperty.call(options, 'expiresIn')
     ? options.expiresIn
     : null;
-  const maxDownloads = Object.prototype.hasOwnProperty.call(options, 'maxDownloads')
-    ? options.maxDownloads
-    : null;
 
   const nextBundle = {
     slug,
@@ -358,7 +355,6 @@ async function handleWrite(env, body, action) {
     folderPath: folderPathValue,
     includeSubfolders: includeSubfoldersValue,
     createdAt: current?.createdAt || Date.now(),
-    downloadCount: current?.downloadCount || 0,
     // 未提及则沿用现值；显式 0 表示清除。
     expiresAt:
       expiresIn === null
@@ -366,7 +362,6 @@ async function handleWrite(env, body, action) {
         : expiresIn > 0
           ? Date.now() + expiresIn * 1000
           : 0,
-    maxDownloads: maxDownloads === null ? current?.maxDownloads || 0 : maxDownloads,
     passwordSalt: current?.passwordSalt || '',
     passwordHash: current?.passwordHash || '',
     // 展示文案：出现即覆盖（空串 = 清除并回退默认标题），未提及则沿用现值。
@@ -418,7 +413,6 @@ async function handleWrite(env, body, action) {
     scanned: scanned || liveFileCount,
     capped: capped,
     expiresAt: saved.expiresAt || null,
-    maxDownloads: saved.maxDownloads || null,
     passwordProtected: Boolean(saved.passwordHash),
     createdAt: saved.createdAt || null,
     // 展示文案：创建结果面板要原样回显，让用户确认"我填的就是这个"

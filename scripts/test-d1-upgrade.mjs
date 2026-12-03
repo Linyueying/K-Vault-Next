@@ -92,7 +92,7 @@ test('manual start, pause, multi-page migration, authority and cleanup', async t
   assert.equal(completed.phase, 'ready');
   assert.ok(completed.readyAt > 0);
   await requireOperationalD1(env);
-  assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE id = ?').get('old.txt').share_download_count, 7);
+  assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE id = ?').get('old.txt').share_download_count, 0);
   assert.equal(env._db.prepare('SELECT file_id FROM bundle_files').get().file_id, 'old.txt');
   assert.equal(env._db.prepare('SELECT request_count FROM token_stats').get().request_count, 4);
   assert.equal(env._db.prepare('SELECT content FROM pastes').get().content, 'legacy');
@@ -158,7 +158,7 @@ test('D1 outage permits compatibility but blocks an active migration or cutover'
   await assert.rejects(requireOperationalD1(failing), { code: 'D1_UNAVAILABLE' });
 });
 
-test('share edits and revocation preserve content hash and download count after cutover', async t => {
+test('share edits and revocation preserve content hash and historical data after cutover', async t => {
   const env = fixture(t);
   await prepareFileRecord(env, 'old.txt', 'r2:old.txt', { ...file, contentSha: 'fixture-sha' }).run();
   env._db.exec('UPDATE files SET share_download_count = 7');

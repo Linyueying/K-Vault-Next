@@ -14,7 +14,7 @@
  *
  *   · **未出现**（`undefined`）—— 保持不变
  *   · **`-1`**           —— 保持不变（显式写法，便于表单原样回传）
- *   · **`0` / `''` / `null`** —— 清除该设置（不限次数 / 去掉密码 / 恢复自动短链）
+ *   · **`0` / `''` / `null`** —— 清除该设置（去掉密码 / 恢复自动短链）
  *   · **具体值**          —— 设置为该值
  *
  * `-1` 之所以要单独拦下来：`parseShareOptions()` 最终走 `parsePositiveInt()`，
@@ -47,7 +47,6 @@ import { handleApiPreflight } from '../../../utils/cors.js';
 
 /** 与 `share-options.js` 的上限保持一致，避免两处漂移。 */
 const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
-const MAX_DOWNLOADS = 1000000000;
 
 /** 哨兵值：表示「保持当前设置不变」。 */
 const KEEP = -1;
@@ -105,7 +104,7 @@ export async function onRequest(context) {
 
     // ---------- 2. revoke 分支 ----------
     if (action === 'revoke') {
-      const nextMetadata = await clearShareOptions(env, kvKey, metadata);
+      await clearShareOptions(env, kvKey, metadata);
       return jsonResponse({
         success: true,
         action,
@@ -115,8 +114,6 @@ export async function onRequest(context) {
         revoked: true,
         share: null,
         sharePath: '',
-        // 计数被刻意保留：见 share-options.js 中 clearShareOptions 的注释。
-        shareDownloadCount: Number(nextMetadata.shareDownloadCount) || 0,
       });
     }
 
@@ -149,15 +146,6 @@ export async function onRequest(context) {
       if (parsed !== KEEP) patch.expiresIn = parsed;
     }
 
-    if (hasField(body, 'maxDownloads')) {
-      const parsed = resolvePositive(body.maxDownloads, {
-        label: '下载次数上限',
-        unitHint: '（0 表示不限）',
-        max: MAX_DOWNLOADS,
-        errors,
-      });
-      if (parsed !== KEEP) patch.maxDownloads = parsed;
-    }
 
     if (hasField(body, 'password')) {
       if (!isKeep(body.password)) {
@@ -239,9 +227,7 @@ export async function onRequest(context) {
       shareSlug: sanitizeShareSlug(storedMetadata.shareSlug || ''),
       sharePath: summary?.sharePath || '',
       shareExpiresAt: summary?.shareExpiresAt || null,
-      shareMaxDownloads: summary?.shareMaxDownloads || null,
       sharePasswordProtected: Boolean(storedMetadata.sharePasswordHash),
-      shareDownloadCount: Number(storedMetadata.shareDownloadCount) || 0,
       shareTitle: String(storedMetadata.shareTitle || ''),
       shareDescription: String(storedMetadata.shareDescription || ''),
     });

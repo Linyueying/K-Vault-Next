@@ -21,7 +21,6 @@ import {
   writeBundleRecord,
   deleteBundleRecord,
   listBundleRecords,
-  incrementBundleCount,
   isSlugTaken,
 } from '../functions/utils/bundle-store.js';
 import { listRecordsInFolder } from '../functions/utils/file-record.js';
@@ -30,7 +29,6 @@ import {
   writeBundle,
   deleteBundle,
   isBundleSlugAvailable,
-  incrementBundleDownloadCount,
   listFolderMembersLive,
   listAllBundles,
 } from '../functions/utils/share-bundle.js';
@@ -84,7 +82,6 @@ async function main() {
       type: 'files',
       fileIds: ['f1', 'f2', 'f3'],
       expiresAt: 1700000000000,
-      maxDownloads: 10,
       passwordSalt: 'salt',
       passwordHash: 'hash',
       label: '测试合集',
@@ -97,7 +94,6 @@ async function main() {
     check('type = files', read.type === 'files');
     check('fileIds 保序', read.fileIds.join(',') === 'f1,f2,f3', read.fileIds.join(','));
     check('expiresAt', read.expiresAt === 1700000000000);
-    check('maxDownloads', read.maxDownloads === 10);
     check('passwordSalt', read.passwordSalt === 'salt');
     check('passwordHash', read.passwordHash === 'hash');
     check('label', read.label === '测试合集');
@@ -115,7 +111,6 @@ async function main() {
       type: 'folder',
       folderPath: 'photos/2024',
       includeSubfolders: true,
-      maxDownloads: 0,
     });
 
     const read = await readBundle(env, 'folder01');
@@ -166,23 +161,6 @@ async function main() {
     await writeBundle(env, { slug: 'dup01', type: 'files', fileIds: ['x', 'x', 'y'] });
     const dup = env._db.prepare('SELECT COUNT(*) AS n FROM bundle_files WHERE bundle_slug = ?').all('dup01');
     check('重复 id 去重（共 2 行）', dup[0].n === 2, String(dup[0].n));
-  }
-
-  // ==========================================================================
-  console.log('[E] incrementBundleCount：原子自增');
-  {
-    const env = makeEnv();
-    await writeBundle(env, { slug: 'cnt01', type: 'files', fileIds: ['f1'] });
-
-    // 并发 10 次自增 —— 原子 UPDATE 不应丢计数
-    await Promise.all(Array.from({ length: 10 }, () => incrementBundleCount(env, 'cnt01')));
-
-    const row = env._db.prepare('SELECT download_count FROM bundles WHERE slug = ?').get('cnt01');
-    check('并发 10 次后计数 = 10', row.download_count === 10, String(row.download_count));
-
-    // 经 share-bundle.js 的门面函数
-    const viaFacade = await incrementBundleDownloadCount(env, 'cnt01');
-    check('门面函数返回递增后的值', viaFacade === 11, String(viaFacade));
   }
 
   // ==========================================================================
@@ -301,8 +279,6 @@ async function main() {
     const listed = await listBundleRecords(kvOnly);
     check('listBundleRecords → disabled', listed.disabled === true, JSON.stringify(listed));
 
-    const inc = await incrementBundleCount(kvOnly, 'x');
-    check('incrementBundleCount → disabled', inc.disabled === true, JSON.stringify(inc));
 
     const taken = await isSlugTaken(kvOnly, 'x');
     check('isSlugTaken → disabled', taken.disabled === true, JSON.stringify(taken));

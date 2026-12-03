@@ -266,9 +266,8 @@ console.log('\n[3] resolveOptions 优先级');
   eq('dedupe 透传', optsOnly.dedupe, true);
   eq('未给的 json 默认为 false', optsOnly.json, false);
 
-  const withInts = resolveOptions({ 'expires-in': '3600', 'max-downloads': '5' }, {});
+  const withInts = resolveOptions({ 'expires-in': '3600' }, {});
   eq('expires-in 解析成数字', withInts.expiresIn, 3600);
-  eq('max-downloads 解析成数字', withInts.maxDownloads, 5);
 }
 
 /* ==========================================================================
@@ -283,7 +282,6 @@ console.log('\n[4] validateOptions');
     endpoint: 'https://x.com',
     token: 'kvault_a_b',
     rawExpiresIn: '3600',
-    rawMaxDownloads: '5',
   });
   check('传入合法数值选项也通过', goodWithInts.ok === true, JSON.stringify(goodWithInts));
 
@@ -299,12 +297,10 @@ console.log('\n[4] validateOptions');
   const badExpiry = validateOptions({ endpoint: 'https://x.com', token: 't', rawExpiresIn: 'abc' });
   check('非法 --expires-in 被拒', badExpiry.ok === false && badExpiry.error.includes('expires-in'), JSON.stringify(badExpiry));
 
-  const badMax = validateOptions({ endpoint: 'https://x.com', token: 't', rawMaxDownloads: '-1' });
-  check('非法 --max-downloads 被拒', badMax.ok === false && badMax.error.includes('max-downloads'), JSON.stringify(badMax));
 
   // 回归：早期版本把「解析结果为 null」当成「非法」，导致每次不带 --expires-in
   // 的正常调用都被误判为用法错误。这条断言锁住那个缺陷。
-  const regression = validateOptions({ endpoint: 'https://x.com', token: 't', rawExpiresIn: undefined, rawMaxDownloads: undefined });
+  const regression = validateOptions({ endpoint: 'https://x.com', token: 't', rawExpiresIn: undefined });
   check('回归：未传数值选项不得被判为错误', regression.ok === true, JSON.stringify(regression));
 }
 
@@ -456,7 +452,6 @@ console.log('\n[8] buildUploadForm');
   eq('slug 字段名', form.get('slug'), 'my-slug');
   eq('password 字段名', form.get('password'), 'pw');
   eq('expires_in 用下划线', form.get('expires_in'), '3600');
-  eq('max_downloads 用下划线', form.get('max_downloads'), '5');
   eq('deduplicate 传字符串 true', form.get('deduplicate'), 'true');
 
   const minimal = buildUploadForm({ name: 'b.bin', bytes }, {});
@@ -466,8 +461,8 @@ console.log('\n[8] buildUploadForm');
   const blanks = buildUploadForm({ name: 'c.bin', bytes }, { storage: '', folderPath: '   ', slug: '' });
   check('空字符串可选字段被跳过', blanks.get('storage') === null && blanks.get('slug') === null);
 
-  const zeroInts = buildUploadForm({ name: 'd.bin', bytes }, { expiresIn: 0, maxDownloads: 0 });
-  check('0 整数值被跳过（服务端 0 表示不限）', zeroInts.get('expires_in') === null && zeroInts.get('max_downloads') === null);
+  const zeroInts = buildUploadForm({ name: 'd.bin', bytes }, { expiresIn: 0 });
+  check('0 整数值被跳过（服务端 0 表示不限）', zeroInts.get('expires_in') === null);
 
   const noDedupe = buildUploadForm({ name: 'e.bin', bytes }, { dedupe: false });
   check('dedupe 为 false 时不发送', noDedupe.get('deduplicate') === null);
@@ -927,20 +922,16 @@ console.log('\n[13] buildShareBody / parseNonNegative / validateShareOptions');
   const b4 = buildShareBody({
     action: 'update',
     rawExpiresIn: '0',
-    rawMaxDownloads: '0',
-    present: { expiresIn: true, maxDownloads: true },
+    present: { expiresIn: true },
   });
   eq('expiresIn=0 被发送', b4.expiresIn, 0);
-  eq('maxDownloads=0 被发送', b4.maxDownloads, 0);
 
   // 数值：给出真实值
   const b5 = buildShareBody({
     rawExpiresIn: '3600',
-    rawMaxDownloads: '12',
-    present: { expiresIn: true, maxDownloads: true },
+    present: { expiresIn: true },
   });
   eq('expiresIn 解析为正整数', b5.expiresIn, 3600);
-  eq('maxDownloads 解析为正整数', b5.maxDownloads, 12);
 
   // action 统一小写
   eq('action 被规范化小写', buildShareBody({ action: 'REVOKE' }).action, 'revoke');
@@ -960,8 +951,7 @@ console.log('\n[13] buildShareBody / parseNonNegative / validateShareOptions');
     validateShareOptions({
       action: 'create',
       rawExpiresIn: '60',
-      rawMaxDownloads: '3',
-      present: { expiresIn: true, maxDownloads: true },
+      present: { expiresIn: true },
     }).ok,
   );
 
@@ -977,12 +967,6 @@ console.log('\n[13] buildShareBody / parseNonNegative / validateShareOptions');
     present: { expiresIn: true },
   });
   check('非法 expires-in 被拒', !vNum.ok, JSON.stringify(vNum));
-  const vNum2 = validateShareOptions({
-    action: 'update',
-    rawMaxDownloads: '-1',
-    present: { maxDownloads: true },
-  });
-  check('负数 max-downloads 被拒', !vNum2.ok, JSON.stringify(vNum2));
   // 关键回归：没传 expires-in 时不应报错（曾被误判成非法）
   check(
     '未传 expires-in 不报错（回归）',
@@ -1112,9 +1096,7 @@ console.log('\n[15] renderShareResult');
   check('human 含文件 ID', human.includes('r2:abc.png'), human);
   check('human 含分享链接', human.includes('https://kv.example.com/s/my-link'), human);
   check('human 含下载直链', human.includes('https://kv.example.com/file/r2%3Aabc.png'), human);
-  check('human 含次数', human.includes('5'), human);
   check('human 含密码状态', human.includes('已设置'), human);
-  check('human 含已下载次数', human.includes('已下载 2'), human);
 
   const quiet = renderShareResult(ok, { quiet: true });
   eq('quiet 只输出分享链接', quiet, 'https://kv.example.com/s/my-link');
@@ -1123,7 +1105,6 @@ console.log('\n[15] renderShareResult');
   eq('json.success', json.success, true);
   eq('json.active', json.active, true);
   eq('json.shareSlug', json.shareSlug, 'my-link');
-  eq('json.shareMaxDownloads', json.shareMaxDownloads, 5);
   eq('json.sharePasswordProtected', json.sharePasswordProtected, true);
   eq('json.directLink', json.directLink, 'https://kv.example.com/file/r2%3Aabc.png');
   eq('json.links.share', json.links.share, 'https://kv.example.com/s/my-link');

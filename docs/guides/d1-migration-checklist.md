@@ -9,7 +9,7 @@
 | 数据或能力 | D1 `DB` | KV `img_url` |
 | --- | --- | --- |
 | 文件、目录和回收站 | 文件元数据、目录树、回收状态、恢复冲突和删除进度 | 纯 KV 兼容数据及历史清理记录 |
-| 分享 | 短链、合集成员、下载配额 | 纯 KV 兼容记录 |
+| 分享 | 短链、合集成员 | 纯 KV 兼容记录 |
 | Token、粘贴和密码库 | 凭据、使用统计、粘贴内容及 Vault 密文记录 | 历史来源及纯 KV 兼容记录 |
 | 登录和设备 | 管理员会话与撤销状态、Passkey | 纯 KV 兼容登录 |
 | 上传 | 已落库的分片状态、一致性相关记录 | 上传任务、历史分片状态、按存储类型使用的临时中转 |
@@ -51,7 +51,6 @@ R2、Telegram、S3、Discord、Hugging Face、WebDAV 和 GitHub 继续保存文�
 | 变化 | 风险等级 | 为什么 |
 | :--- | :--- | :--- |
 | 文件记录读路径改走 D1 | **高** | 读不到记录 = 文件无法下载。绑 D1 后 D1 miss 会回落 KV，但若 D1 里是**脏数据**（如 storage_key 错），不会回落而是报错 |
-| 下载计数改走 D1 原子计数 | **高** | 计数是**单源**（迁移策略 A），D1 里的值就是唯一真相。KV 的 `dlc:` 不再被读 |
 | 列表/分页走 SQL | 中 | 只影响后台面板显示，不影响文件本身的可访问性 |
 | 文件夹标记存 D1 | 中 | 影响目录树显示与目录操作。**若不迁移存量标记，目录树会「空掉」** |
 | 合集分享走 D1 | 中 | 未写入 D1 的存量合集在绑库后会「消失」（读路径 D1 miss → 回落 KV，实际能兜住，但需验证） |
@@ -349,24 +348,18 @@ npx wrangler d1 execute k_vault --remote --command "SELECT COUNT(*) FROM bundles
 
 - [ ] 直接访问文件 URL → 能下载，内容正确
 - [ ] 打开带 `dl=1` 的下载链接 → 能下载
-- [ ] 看 D1：`share_download_count` 增加了 1
 
-### 5.3 分享配额（原子计数）
+### 5.3 分享权限
 
-- [ ] 建一个 `maxDownloads = 2` 的分享
-- [ ] 下载 2 次 → 都成功
-- [ ] 第 3 次 → 应返回 **410**（配额用尽）
-- [ ] `SELECT share_download_count, share_max_downloads FROM files WHERE ...` → 计数停在 2，**没有超发到 3**
-- [ ] 密码错误的请求 → **不消耗配额**（计数不变）
-
-> 最后一条是本次改造的时序设计要点：先验密码、再预占配额。
+- [ ] 密码正确时可访问文件，密码错误返回 403
+- [ ] 超过有效期后返回 410
 
 ### 5.4 后台面板
 
 - [ ] 文件列表能显示，分页翻页正常（`cursor` 能往下走）
 - [ ] 按存储类型筛选（`?storage=r2`）结果正确
 - [ ] 文件夹树能显示，各目录的文件数正确
-- [ ] 分享列表能显示，下载次数与 D1 一致
+- [ ] 分享列表能显示有效期和密码保护状态
 - [ ] 合集列表能显示
 
 ### 5.5 文件夹操作
@@ -382,7 +375,6 @@ npx wrangler d1 execute k_vault --remote --command "SELECT COUNT(*) FROM bundles
 
 - [ ] 用「选文件」方式建合集 → 分享链接能打开，成员正确
 - [ ] 用「选文件夹」方式建合集 → 分享链接能打开，成员随上传**实时变化**
-- [ ] 合集配额：设 `maxDownloads=1`，下载 1 次后再访问 → 应被拒
 - [ ] 删除合集 → `bundles` 和 `bundle_files` 两张表的相关行都清空
 
 ---
@@ -403,8 +395,6 @@ npx wrangler d1 execute k_vault --remote --command "SELECT COUNT(*) FROM bundles
 | 文件能列出来但下载 404 | `storage_key` 为空 | 查该行 `storage_key`；空则说明写入时 metadata 缺 `r2Key` 且 kvKey 无法推导 |
 | 目录树整个空掉 | `is_folder` 标记没迁过来 | `SELECT COUNT(*) FROM files WHERE is_folder = 1` |
 | 合集点开是空白页 | 快照型成员没写进 `bundle_files` | `SELECT COUNT(*) FROM bundle_files WHERE bundle_slug = 'xxx'` |
-| 下载计数不涨 | 计数写到了 KV 而非 D1 | 确认 `source`；查 D1 的 `share_download_count` |
-| 配额超发（下 3 次但 max=2） | 未走原子路径 | 理论上不可能，如出现请检查是否 D1 未绑定 |
 
 ---
 
@@ -635,7 +625,6 @@ P3「停止 KV 双写」原本是一次**不可逆的代码改动**。实测收�
 | 旧 KV 键 | 替代物 |
 | :--- | :--- |
 | `idxt:<裸ID>` | `files.id` 主键 |
-| `dlc:<kvKey>` | `files.share_download_count`（原子自增） |
 | `sha_dup:<sha>` | `files.content_sha` 部分唯一索引 |
 | `fstat:__index__` | `GROUP BY folder_path` 实时聚合 |
 | `bundle_slug:<slug>` | `bundles.slug` 主键 |

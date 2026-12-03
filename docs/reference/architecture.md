@@ -151,7 +151,7 @@ Workers 运行时不带图像库，服务端转码需付费能力，因此缩略
 - 上传 / 改名 / 移动 / 分享等既有路径**全部零改动**（`upload.js`、`chunked-upload/complete.js` 都没碰）
 - 只有三处需要关心它：写入（`functions/api/thumb/`）、读取（`functions/thumb/`）、删除级联（`manage/delete`）
 
-读取端点的回退语义是**唯一入口**：除了「有缩略图且文件可公开访问」，其余情况一律 `302` 到 `/file/<fileKey>`（含 query 透传），因此前端只需把 `src` 换成 `/thumb/<key>`，不必写 `@error` 兜底；受分享密码 / 限次保护的文件不会被一张小图绕过。
+读取端点的回退语义是**唯一入口**：除了「有缩略图且文件可公开访问」，其余情况一律 `302` 到 `/file/<fileKey>`（含 query 透传），因此前端只需把 `src` 换成 `/thumb/<key>`，不必写 `@error` 兜底；受分享密码保护的文件不会被一张小图绕过。
 
 缩略图存放位置由 `config:thumb` 的 `backend` 决定，**KV / D1 / R2 三选一、显式指定、不做自动降级**：
 

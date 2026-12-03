@@ -298,7 +298,7 @@ if FILE_ID:
     st, hd, p, t = rpc(TOKEN, {"jsonrpc":"2.0","id":111,"method":"tools/call",
       "params":{"name":"kvault_manage_share","arguments":{
         "id": SHARE_FILE_ID, "action":"create",
-        "slug":"e2e-share","expiresIn":3600,"maxDownloads":3,"title":"E2E 分享"}}})
+        "slug":"e2e-share","expiresIn":3600,"title":"E2E 分享"}}})
     res = p.get("result",{}) if p else {}
     log("manage_share create → HTTP 200 且 isError=false",
         st == 200 and res.get("isError") is False,
@@ -322,8 +322,6 @@ if FILE_ID:
     if not res.get("isError"):
         flat = json.loads(res["content"][0]["text"])
         flat = flat.get("data", flat)
-        log("update 只改 expiresIn（未传字段被保留：maxDownloads=3）",
-            flat.get("shareMaxDownloads") == 3, f"maxDownloads={flat.get('shareMaxDownloads')}")
         log("update 未清掉 slug", flat.get("shareSlug") == "e2e-share", str(flat.get("shareSlug")))
         log("update 未清掉 title", flat.get("shareTitle") == "E2E 分享", str(flat.get("shareTitle")))
 

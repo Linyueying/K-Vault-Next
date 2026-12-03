@@ -19,22 +19,14 @@ import { inferFileType } from './file-type.js';
  *    时：查询类返回 null（调用方回落到 KV），写入类静默 no-op。
  *    这让代码可以先合进仓库、跑在纯 KV 环境上而零影响；绑上 D1 后自动生效。
  *
- * 3. **计数原子化**：下载计数**绝不** read-modify-write。
- *    用单条 `UPDATE ... SET share_download_count = share_download_count + 1
- *    WHERE ... AND (max=0 OR count < max)` 同时完成「校验 + 扣减」，
- *    既消除并发丢计数，又消除并发超发（原 KV 实现两步分离，两者都会出问题）。
- *
- * 4. **去重靠约束**：`INSERT ... ON CONFLICT(content_sha) DO NOTHING`，
+ * 3. **去重靠约束**：`INSERT ... ON CONFLICT(content_sha) DO NOTHING`，
  *    由 SQLite 唯一索引保证，无竞态窗口。
  *
- * 5. **不参与鉴权**：本模块只做数据读写，block/whitelist/密码判断仍在调用方。
- *    唯一例外是 tryConsumeDownload() —— 它必须原子地「校验并扣减」，
- *    这是数据层的职责，不是绕过鉴权。
+ * 4. **不参与鉴权**：本模块只做数据读写，block/whitelist/密码判断仍在调用方。
  *
  * ============================================================================
- * 迁移期策略（方案 A：D1 为唯一计数源）
+ * 迁移期策略
  * ============================================================================
- *   - 下载计数：D1 单源。存量 `dlc:` 计数在迁移脚本里一次性搬运后弃用。
  *   - 文件记录：双写过渡（KV + D1），读路径先 D1、miss 回落 KV。
  *   - 详见各函数注释。
  */
@@ -72,7 +64,6 @@ export function rowToRecord(row) {
     ListType: row.list_type || 'None',
     Label: row.label || 'None',
     liked: Boolean(row.liked),
-    shareDownloadCount: row.share_download_count,
   };
 
   // 存储定位字段：按存储类型还原成原有字段名，兼容既有读取点
@@ -293,7 +284,7 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
       c.list_type, c.label, c.liked,
       c.share_slug, c.share_password_salt, c.share_password_hash,
       c.share_expires_at, c.share_max_downloads,
-      c.share_title, c.share_description, insertOnly ? (Number(metadata.shareDownloadCount) || 0) : 0,
+      c.share_title, c.share_description, 0,
       ts, ts, insertOnly ? initialTrash : null,
       ...(atomic ? [] : guardBindings)
     );
@@ -424,115 +415,7 @@ export async function findFileOwnerBySlug(env, slug) {
   }
 }
 
-/**
- * 原子消费一次下载配额。
- *
- * ## 为什么必须这样写
- *
- * 原 KV 实现是两步：先 readDownloadCount() 读、判断是否超限；再 +1 写回。
- * 并发下会同时出两个问题：
- *   · 丢计数：两个请求读到同一个旧值，都写回 +1，实际只涨了 1
- *   · 超发：两个请求都通过「未超限」判断，明明限 1 次却都放行
- *
- * 本函数把它们压成**一条 UPDATE**：数据库层面串行化，
- * `share_download_count < share_max_downloads` 的判定与自增在同一原子操作内，
- * 两个问题一并消失。
- *
- * @param {any} env
- * @param {string} id - 裸 ID
- * @returns {Promise<{ok: boolean, disabled?: boolean, notFound?: boolean, limited?: boolean, count?: number}>}
- *   ok=true       消费成功
- *   limited=true  已达上限（调用方应返回 410）
- *   notFound=true D1 里没有该记录（调用方回落 KV 逻辑）
- *   disabled=true D1 未启用（调用方回落 KV 逻辑）
- */
-export async function tryConsumeDownload(env, id) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !id) return { ok: false, disabled: true };
 
-  try {
-    // 一条语句完成「存在性 + 未超限 + 自增」。
-    // WHERE 同时包含 max 判定，超限时 changes=0 且不会误增。
-    const result = await env.DB.prepare(
-      `UPDATE files
-          SET share_download_count = share_download_count + 1,
-              updated_at = ?
-        WHERE id = ?
-          AND trashed_at IS NULL
-          AND (share_max_downloads = 0 OR share_download_count < share_max_downloads)`
-    ).bind(now(), String(id)).run();
-
-    const changed = result?.meta?.changes ?? result?.changes ?? 0;
-    if (changed > 0) return { ok: true };
-
-    // 没改动：要么记录不存在，要么已超限。需要一次读来区分，
-    // 但只在「没改动」这条冷路径上发生，热路径（正常下载）依然 1 次写。
-    const row = await env.DB.prepare(
-      'SELECT share_max_downloads, share_download_count, trashed_at FROM files WHERE id = ? LIMIT 1'
-    ).bind(String(id)).first();
-
-    if (!row) return { ok: false, notFound: true };
-    if (row.trashed_at) return { ok: false, limited: true };
-    return {
-      ok: false,
-      limited: true,
-      count: row.share_download_count,
-    };
-  } catch (error) {
-    console.warn('D1 tryConsumeDownload failed:', error?.message || error);
-    return { ok: false, disabled: true }; // 失败时回落 KV，不阻断下载
-  }
-}
-
-/**
- * 补回一次预占的下载配额（原子 -1，下限 0）。
- *
- * 用于「D1 原子预占发生在响应生成前，但最终响应属于不该计数的情况」时回滚。
- * `MAX(share_download_count - 1, 0)` 保证不出现负数：即便并发下已经
- * 有别的请求正常计数，也不会把计数扣成负值。
- *
- * @param {any} env
- * @param {string} id - 裸 ID
- * @returns {Promise<{ok: boolean}>}
- */
-export async function refundDownloadQuota(env, id) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !id) return { ok: false };
-
-  try {
-    await env.DB.prepare(
-      `UPDATE files
-          SET share_download_count = MAX(share_download_count - 1, 0),
-              updated_at = ?
-        WHERE id = ?`
-    ).bind(now(), String(id)).run();
-    return { ok: true };
-  } catch (error) {
-    console.warn('D1 refundDownloadQuota failed:', error?.message || error);
-    return { ok: false };
-  }
-}
-
-/**
- * 内容去重：若 content_sha 已存在，返回已存在的记录；否则返回 null。
- *
- * 读取侧用（上传前查重，命中则秒传）。`files.content_sha` 上有唯一索引，
- * 因此这是一次索引查找，不是全表扫描。
- *
- * ## ttlSeconds 用来复刻 KV 版的语义
- *
- * 原先的去重索引是 KV 键 `sha_dup:<sha>`，带 `expirationTtl`（默认 90 天）：
- * 超过窗口后同名内容允许重新上传。D1 的 `content_sha` 列没有 TTL 概念，
- * 若直接照搬会**永久**去重 —— 语义悄悄变严，且不可逆地占用存储空间。
- *
- * 因此这里用 `uploaded_at > now - ttl` 把窗口显式表达出来，行为与 KV 版对齐。
- * 传 0（默认）表示不限窗口。
- *
- * @param {any} env
- * @param {string} sha
- * @param {{ttlSeconds?: number}} options
- * @returns {Promise<{record: {metadata: object}, kvKey: string}|null>}
- */
 export async function findByContentSha(env, sha, options = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !sha) return null;

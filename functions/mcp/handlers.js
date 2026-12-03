@@ -250,12 +250,9 @@ async function runUploadFile(octx, args) {
       form.append(key, String(value));
     }
   }
-  // v1/upload.js 读的是 `expires_in` / `max_downloads`（下划线命名）。
+  // v1/upload.js 读的是 `expires_in`（下划线命名）。
   if (args.expiresIn !== undefined && args.expiresIn !== null && args.expiresIn !== '') {
     form.append('expires_in', String(args.expiresIn));
-  }
-  if (args.maxDownloads !== undefined && args.maxDownloads !== null && args.maxDownloads !== '') {
-    form.append('max_downloads', String(args.maxDownloads));
   }
 
   // 把 FormData 序列化成**已缓冲的字节**再交给合成请求，而不是直接把 FormData
@@ -378,7 +375,7 @@ async function runManageShare(octx, args) {
 
   // 字段名与 v1 端点一致（驼峰）；值是「透传」而非「过滤空值」——
   // 空串在此处是有意义的信号（清除），不能当缺省丢掉。
-  const passthrough = ['slug', 'expiresIn', 'maxDownloads', 'password', 'title', 'description'];
+  const passthrough = ['slug', 'expiresIn', 'password', 'title', 'description'];
   for (const key of passthrough) {
     if (Object.prototype.hasOwnProperty.call(args, key) && args[key] !== undefined && args[key] !== null) {
       body[key] = args[key];

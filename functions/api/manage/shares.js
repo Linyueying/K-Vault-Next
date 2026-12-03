@@ -2,13 +2,11 @@
  * 分享总览接口 —— `GET /api/manage/shares`
  *
  * 后台「分享管理」面板的数据来源：列出当前所有开启分享的文件，附带
- * 有效期、下载次数、密码状态，供管理员监控与取消。
+ * 有效期、密码状态，供管理员监控与取消。
  *
  * ## KV 读预算
  *
- * 下载计数存在独立的 `dlc:<kvKey>` 键里，读一次就是一次 KV 读。因此：
  *
- *   · **只对配置了 `maxDownloads` 的文件**去读计数 —— 不限次数的分享
  *     没有「还剩几次」可显示，读它纯属浪费。
  *   · 读取**分批并发**（每批 20），避免文件多时一次性打出上百个并发
  *     请求把 KV 打到限流。
@@ -30,7 +28,6 @@ import { buildShareRecord, hasActiveShare } from '../../utils/share-options.js';
 import { handleApiPreflight } from '../../utils/cors.js';
 
 /** 计数读取的并发批大小（仅 KV 兜底路径使用）。 */
-const COUNT_BATCH_SIZE = 20;
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -51,24 +48,9 @@ export async function onRequest(context) {
   );
 
   try {
-    // ========================================================================
-    // 路径 A：D1 —— 一条 SQL 拿到「所有开启分享的文件 + 实时下载计数」
-    //
-    // KV 版要先全量列举文件，再对每个限次分享逐条读 `dlc:` 计数键
-    // （分批 20 并发，避免打爆 KV 限流）。这里 share_download_count 就在
-    // 同一行里，计数读取的 N 次网络往返直接归零。
-    // ========================================================================
     const d1 = await listSharedRecords(env);
     if (!d1.disabled) {
-      const shares = [];
-      for (const item of d1.files) {
-        const record = await buildShareRecord(env, item.metadata, item.name).catch((error) => {
-          console.warn('Failed to build share record:', error?.message || error);
-          return null;
-        });
-        if (record) shares.push(record);
-      }
-
+      const shares = d1.files.map(item => buildShareRecord(item.metadata, item.name));
       const payload = { success: true, shares, count: shares.length, source: 'd1' };
       if (includeStats) payload.stats = computeShareStats(shares);
       return jsonResponse(payload);
@@ -89,22 +71,7 @@ export async function onRequest(context) {
       (a, b) => Number(b.metadata?.TimeStamp || 0) - Number(a.metadata?.TimeStamp || 0)
     );
 
-    const shares = [];
-    for (let i = 0; i < sharedFiles.length; i += COUNT_BATCH_SIZE) {
-      const batch = sharedFiles.slice(i, i + COUNT_BATCH_SIZE);
-      const records = await Promise.all(
-        batch.map((file) =>
-          buildShareRecord(env, file.metadata || {}, file.name).catch((error) => {
-            console.warn('Failed to build share record:', error?.message || error);
-            return null;
-          })
-        )
-      );
-      for (const record of records) {
-        if (record) shares.push(record);
-      }
-    }
-
+    const shares = sharedFiles.map(file => buildShareRecord(file.metadata, file.name));
     const payload = { success: true, shares, count: shares.length };
     if (includeStats) payload.stats = computeShareStats(shares);
     return jsonResponse(payload);
@@ -119,43 +86,14 @@ export async function onRequest(context) {
  * @param shares - `buildShareRecord()` 产出的记录数组。
  */
 function computeShareStats(shares) {
-  const now = Date.now();
-  let expired = 0;
-  let exhausted = 0;
-  let protectedCount = 0;
-  let totalDownloads = 0;
-  let uncapped = 0;
-
-  for (const share of shares) {
-    const expiresAt = Number(share.shareExpiresAt) || 0;
-    const maxDownloads = Number(share.shareMaxDownloads) || 0;
-    const downloadCount = Number(share.downloadCount) || 0;
-
-    const isExpired = expiresAt > 0 && now > expiresAt;
-    const isExhausted = maxDownloads > 0 && downloadCount >= maxDownloads;
-
-    if (isExpired) expired += 1;
-    if (isExhausted) exhausted += 1;
-    if (share.passwordProtected) protectedCount += 1;
-    if (maxDownloads > 0) {
-      totalDownloads += downloadCount;
-    } else {
-      uncapped += 1;
-    }
-  }
-
+  const expired = shares.filter(share => share.expired).length;
   return {
     total: shares.length,
-    // active 与 buildShareRecord 的 active 语义一致：既未过期也未超限
-    active: shares.length - shares.filter((s) => s.expired || s.exhausted).length,
+    active: shares.length - expired,
     expired,
-    exhausted,
-    passwordProtected: protectedCount,
-    uncapped,
-    totalDownloads,
+    passwordProtected: shares.filter(share => share.passwordProtected).length,
   };
 }
-
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {

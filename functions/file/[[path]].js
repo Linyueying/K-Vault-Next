@@ -11,11 +11,8 @@ import { getWebDAVFile, headWebDAVFile } from '../utils/webdav.js';
 import { getGitHubFile } from '../utils/github.js';
 import {
   getRecordWithKey as findRecordWithKey,
-  readDownloadCount,
-  incrementDownloadCount,
   putRecordIndex,
   putKvFileMetadata,
-  consumeDownloadQuota,
 } from '../utils/file-record.js';
 import {
   buildTelegramBotApiUrl,
@@ -24,12 +21,8 @@ import {
   shouldWriteTelegramMetadata,
 } from '../utils/telegram.js';
 import {
-  consumeBundleDownloadQuota,
-  incrementBundleDownloadCount,
   isBundleExpired,
-  isBundleExhausted,
   readBundle,
-  refundBundleDownloadQuota,
   verifyBundlePassword,
 } from '../utils/share-bundle.js';
 
@@ -81,36 +74,17 @@ const MIME_TYPES = {
   gz: 'application/gzip',
 };
 
-/**
- * 对外入口。
- *
- * 这里做两件额外的事：
- *   1. 把「显式下载」请求的响应后处理一遍（详见 `applyDownloadDisposition`）。
- *      放在最外层统一处理，而不是改 7 个存储分支 —— 分支各自实现一遍
- *      attachment 头，早晚会漏掉一两个。
- *   2. 数字节 = 计次数（详见 `maybeCountBundleDownload`）。文件级的计数
- *      由内层在「拿到响应」后就发起，但那种写法要求响应本身成功（200/206）；
- *      合集这条路径上，上游存储不可用时会返回 500，配额就永远不动 ——
- *      而「请求确实打到了上游、只是上游挂了」并不该让访问者白嫖一次。
- *      所以连同文件级一起挪到最外层，用同一把尺子量。
- */
+/** Serve file data or its browser download page. */
 export async function onRequest(context) {
   const startedAt = Date.now();
 
   const response = await handleRequest(context);
-  const fromByteCache = context.__kvByteCache === 'HIT';
-
-  /* HEAD 在进计次之前就脱掉 body：下游的 trackDownloadsIfNeeded 拿不到流，
-     也就不会为一次「只问在不在」的探测去做流包装。 */
+  if (context.__kvDownloadPage) {
+    flushBackground(context);
+    return response;
+  }
   const headless = stripBodyForHead(context.request, response);
-
-  // 命中字节缓存时不落统计：能进缓存的文件全是「公开 + 无配额」的，
-  // 它们的下载次数统计价值远低于首字节延迟，这里优先保速度。
-  const tracked = fromByteCache
-    ? headless
-    : await trackDownloadsIfNeeded(context, headless);
-
-  const tagged = await applyEntityTag(context, tracked);
+  const tagged = await applyEntityTag(context, headless);
 
   // 先判定「能不能缓存」再入缓存：storeByteCache 依赖这个标记，
   // 而它必须在同一请求内、拿到响应之后才能判（要算 status / Range）。
@@ -546,6 +520,7 @@ async function storeByteCache(context, response) {
       releaseAccounting();
       try {
         const headers = new Headers(response.headers);
+        headers.delete('X-KVault-Download-Id');
         headers.set('Cache-Control', `public, max-age=${BYTE_CACHE_TTL_SECONDS}`);
         headers.set('Content-Length', String(finalSize));
         const job = caches.default
@@ -577,7 +552,7 @@ async function storeByteCache(context, response) {
  * 这是整个下载链路里**唯一**决定「能不能缓存」的地方：字节缓存的
  * 存取两侧都读这个标记，所以同一份事实不会被判两遍而漂移。
  *
- * 三条排除规则（见 isImmutablePublic）：带密码 / 有有效期 / 有次数上限；
+ * 两条排除规则（见 isImmutablePublic）：带密码 / 有有效期 / 有次数上限；
  * 另外合集成员与签名直链也在调用点被排除 —— 它们受各自的闸门保护，
  * 一旦进边缘缓存，闸门就绕过去了。
  *
@@ -606,10 +581,9 @@ export function markPublicCacheable(context, response) {
 /**
  * 该文件是否可以安全地当作不可变公共资源缓存。
  *
- * 三条排除规则，任一命中就禁缓存：
+ * 两条排除规则，任一命中就禁缓存：
  *   · 有有效期（shareExpiresAt）
  *   · 有密码（sharePasswordHash）
- *   · 有下载次数上限（shareMaxDownloads > 0）
  * 这三者都是「闸门」，而闸门一旦被边缘缓存跳过就形同虚设。
  */
 function isImmutablePublic(metadata) {
@@ -617,7 +591,6 @@ function isImmutablePublic(metadata) {
   if (metadata.isFolder === true) return false;
   if (Number(metadata.shareExpiresAt || 0) > 0) return false;
   if (metadata.sharePasswordHash) return false;
-  if (Number(metadata.shareMaxDownloads || 0) > 0) return false;
   return true;
 }
 
@@ -647,159 +620,11 @@ function stripBodyForHead(request, response) {
   });
 }
 
-/**
- * 核销一次分享下载（乐观计数）。
- *
- * 判断只有一条：`shouldCountAsDownload` —— 是不是一次真正的下载请求。
- * 命中就用 `waitUntil` 落账，响应**原样放行**，不碰响应体。
- *
- * 为什么不再「等字节发完再记」：那需要在响应流上挂钩子（旧实现是把 body
- * 包进自定义 ReadableStream 数字节），而 workerd 一旦发现 body 被重新包装，
- * 就会剥掉显式设置的 Content-Length、退化成 chunked —— 浏览器（尤其手机端）
- * 拿不到长度，下载框显示 0 B、进度条不动，看起来和卡死没区别。
- * 保住长度，比「数完字节才算数」重要得多。
- *
- * 计次语义因此从「字节交付完成」放宽为「字节开始交付」：用户中途取消也会
- * 记一次。这与「上游 5xx 仍计次」是同一个取舍（见下）—— 宁可多记一次，
- * 也不留下一个反复重放就能绕过配额的入口。
- *
- * @param context - Pages 请求上下文。
- * @param response - 已生成的响应（HEAD 在进这里之前已是无 body 响应）。
- * @returns 原响应。
- */
-async function trackDownloadsIfNeeded(context, response) {
-  const pending = context.__kvTrackPending;
-  // 无待记账目标 → 不是分享链接，直接放行（绝大多数请求走这条）。
-  if (!pending || !response) return response;
-  if (!pending.file && !pending.bundle) return response;
-
-  // 【语义】只有真正开始交付字节（200 / 206）才消耗配额。
-  // 上游 5xx、416 等失败响应一个字节都没交付，客户端重试是合理行为，
-  // 因此预占的那一次必须退还（见下方的回滚分支）。
-  //
-  // 「反复制造失败来绕过配额」这个担心不成立：绕过配额的前提是拿到字节，
-  // 而拿到字节的那一次必然是 200/206，必然计数。
-  const counting = shouldCountAsDownload(context.request, response);
-
-  // ---------------------------------------------------------------------------
-  // 预占回滚：D1 原子预占发生在响应生成之前，若最终响应不属于「已交付」
-  // （404 路径不存在 / 上游 5xx / 416 / 闸门拦下），预占的那一次配额
-  // 必须补回 —— 否则用户会为一次失败的访问白付配额。
-  //
-  // 注意这与旧实现的一个细微差异：旧实现是「成功才计数」，天然不会白吃；
-  // 新实现是「先占后核」，因此需要显式回滚。回滚失败只告警，不影响响应。
-  // ---------------------------------------------------------------------------
-  if ((context.__kvQuotaConsumed || context.__kvBundleQuotaConsumed) && !counting) {
-    if (typeof context.waitUntil === 'function') {
-      context.waitUntil(refundCheckout(context, pending).catch(() => {}));
-    }
-  }
-
-  if (counting && typeof context.waitUntil === 'function') {
-    context.waitUntil(settleTrackCounts(context, pending));
-  }
-
-  // 计次无需读取响应体，最终交付统一保留已知长度。
-  return response;
-}
-
-/**
- * 补回一次被预占但最终未成立的配额。
- *
- * 只在「D1 已原子预占」+「最终响应不该计数」的交叉情况下调用。
- * D1 里做 -1（下限 0），避免负数。
- *
- * @param context - Pages 请求上下文。
- * @param pending - 暂存对象（需带 file.kvKey）。
- */
-async function refundCheckout(context, pending) {
-  const env = pending?.env || context.env;
-  const jobs = [];
-
-  if (pending?.file?.kvKey && context.__kvQuotaConsumed) {
-    jobs.push(
-      (async () => {
-        const { refundQuota } = await import('../utils/file-record.js');
-        await refundQuota(env, pending.file.kvKey);
-      })().catch((error) => {
-        console.warn('Failed to refund download quota:', error?.message || error);
-      })
-    );
-  }
-
-  // 合集预占同样要退还：否则一次 500 会吃掉合集的下载次数，
-  // 而用户什么都没拿到。
-  if (pending?.bundle?.slug && context.__kvBundleQuotaConsumed) {
-    jobs.push(
-      refundBundleDownloadQuota(env, pending.bundle.slug).catch((error) => {
-        console.warn('Failed to refund bundle quota:', error?.message || error);
-      })
-    );
-  }
-
-  if (!jobs.length) return;
-  await Promise.allSettled(jobs);
-}
-
-/**
- * 把「这一请求该记在哪本账上」暂存到 context，交给外层计次。
- *
- * 为什么不在当前层直接计次：计次要同时看到「是不是一次下载请求」和最终的
- * 响应状态（闸门可能在这一层之后才把它判成 401/403/410），这两样只有
- * 最外层才拿得全。内层只登记、不落账。
- *
- * `shareAccess` 必须是原始对象，不能是可能为 null 的中间值：
- * 这里只在它带 `trackDownload` 时才记，语义与旧的 inline 判断一致。
- *
- * @param context - Pages 请求上下文。
- * @param shareAccess - `verifyShareAccess()` 的返回值（可为 null）。
- * @param bundleAccess - `verifyBundleAccess()` 的返回值。
- */
-function rememberTrackTargets(context, shareAccess, bundleAccess = {}) {
-  const file =
-    shareAccess?.trackDownload && shareAccess.kvKey
-      ? { kvKey: shareAccess.kvKey, metadata: shareAccess.metadata }
-      : null;
-  const bundle = bundleAccess?.trackDownload && bundleAccess.slug ? { slug: bundleAccess.slug } : null;
-  // 两个目标都不存在时不要设置 pending：普通（非分享）下载占绝大多数，
-  // 没有记账目标就没有理由让它们多走一层判断。
-  if (!file && !bundle) return;
-  context.__kvTrackPending = { env: context.env, file, bundle };
-}
-
-/**
- * 真正落账：文件级与合集级各记一次。
- *
- * 只在响应体读完（字节确实交付完）之后调用。放在这里而不是发起时，
- * 是为了让「上游失败」不消耗配额。
- *
- * @param context - Pages 请求上下文。
- * @param pending - {@link rememberTrackTargets} 写入的暂存对象。
- */
-async function settleTrackCounts(context, pending) {
-  const env = pending.env || context.env;
-
-  const jobs = [];
-  // 文件级：若 verifyShareAccess 已用 D1 原子预占过配额，这里不再重复落账。
-  // （D1 未绑定时不会设置该标记，仍走旧的 increment 路径。）
-  if (pending.file && !context.__kvQuotaConsumed) {
-    jobs.push(incrementShareDownloadCount(env, pending.file.kvKey, pending.file.metadata));
-  }
-  // 合集与文件同一把尺子：D1 已原子预占过就不再重复 +1。
-  if (pending.bundle && !context.__kvBundleQuotaConsumed) {
-    jobs.push(incrementBundleDownloadCount(env, pending.bundle.slug));
-  }
-  if (!jobs.length) return;
-
-  await Promise.allSettled(jobs);
-}
-
 async function handleRequest(context) {
   const { request, env, params } = context;
 
-  if (request.method === 'OPTIONS') {
-    return handleOptions();
-  }
+  if (request.method === 'OPTIONS') return handleOptions();
+  if (!['GET', 'HEAD'].includes(request.method)) return errorResponse('Method not allowed', 405);
 
   try {
     let fileId = params.path;
@@ -851,7 +676,7 @@ if (!fileId) {
 
       let signedShareAccess = null;
       if (signedMetadata) {
-        signedShareAccess = await verifyShareAccess(context, signedMetadata, signedRecord.kvKey);
+        signedShareAccess = await verifyShareAccess(context, signedMetadata);
         if (signedShareAccess?.response) {
           return signedShareAccess.response;
         }
@@ -868,8 +693,6 @@ if (!fileId) {
         : await handleSignedTelegramFile(context, signedTelegramMeta);
       context.__kvStorageMs = Date.now() - storageStarted;
 
-      // 计次不在分支里做：等外层确认「字节真的开始流出」再计。
-      rememberTrackTargets(context, signedShareAccess, bundleAccess);
 
       return signedResponse;
     }
@@ -889,11 +712,28 @@ if (!fileId) {
       return errorResponse('File not found', 404);
     }
 
+    const fullTelegramDownload = request.method === 'GET' && !request.headers.has('Range') &&
+      record?.metadata?.telegramChunked === true &&
+      record.metadata.telegramChunks?.length > TG_DOWNLOAD_MAX_CHUNKS &&
+      inferStorageType(fileId, record.metadata) === 'telegram';
+    const downloadPage = fullTelegramDownload && isBrowserFileNavigation(request);
+
     let shareAccess = null;
     if (record?.metadata) {
-      shareAccess = await verifyShareAccess(context, record.metadata, kvKey);
+      shareAccess = await verifyShareAccess(context, record.metadata);
       if (shareAccess?.response) {
         return shareAccess.response;
+      }
+    }
+
+    if (downloadPage) {
+      try {
+        const { totalSize } = readTelegramManifest(record.metadata);
+        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize);
+        context.__kvDownloadPage = true;
+        return response;
+      } catch {
+        // Let the normal Telegram handler report a malformed manifest.
       }
     }
 
@@ -910,7 +750,7 @@ if (!fileId) {
       return description;
     }
 
-    if (isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
+    if (!fullTelegramDownload && isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
       const cached = await tryByteCacheMatch(context);
       if (cached) {
         const response = conditionalFromByteCache(context, cached);
@@ -965,12 +805,15 @@ if (!fileId) {
     }
 
     context.__kvStorageMs = Date.now() - storageStarted;
-    rememberTrackTargets(context, shareAccess, bundleAccess);
 
     return response;
   } catch (error) {
-    console.error('file route error:', error);
-    return errorResponse(`File proxy error: ${error?.message || 'Unknown error'}`, 502);
+    if (isTelegramSubrequestLimit(error)) {
+      console.warn('File route subrequest limit reached', { ray: readDownloadRay(request) });
+      return errorResponse('Worker request budget exhausted', 503, { 'Retry-After': '2' });
+    }
+    console.error('File route failed', { ray: readDownloadRay(request) });
+    return errorResponse('File proxy error', 502);
   }
 }
 
@@ -997,7 +840,7 @@ function addCorsHeaders(headers) {
   headers.set('Access-Control-Allow-Origin', '*');
   headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'Range, Content-Type, Accept, Origin, If-None-Match, If-Modified-Since, If-Range');
-  headers.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition, ETag, Last-Modified, X-KVault-Byte-Cache, X-KVault-Storage, X-KVault-Chunk-Size, Retry-After');
+  headers.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition, ETag, Last-Modified, X-KVault-Byte-Cache, X-KVault-Storage, X-KVault-Chunk-Size, X-KVault-Chunk-Lengths, X-KVault-Download-Id, X-KVault-Max-Chunk-Span, X-KVault-Max-Range-End, X-KVault-Download-Error, Retry-After');
   headers.set('CDN-Cache-Control', 'no-store');
   return headers;
 }
@@ -1104,16 +947,13 @@ function timingSafeEqual(a, b) {
   return mismatch === 0;
 }
 
-async function verifyShareAccess(context, metadata = {}, kvKey = '') {
+async function verifyShareAccess(context, metadata = {}) {
   const expiresAt = Number(metadata.shareExpiresAt || 0);
   if (Number.isFinite(expiresAt) && expiresAt > 0 && Date.now() > expiresAt) {
     return { response: errorResponse('File link has expired', 410) };
   }
 
-  const maxDownloads = Number(metadata.shareMaxDownloads || 0);
-  const hasLimit = Number.isFinite(maxDownloads) && maxDownloads > 0;
 
-  // 密码先于配额校验：密码不对不应消耗任何配额。
   if (metadata.sharePasswordHash) {
     const providedPassword = getSharePassword(context.request);
     if (!providedPassword) {
@@ -1125,175 +965,30 @@ async function verifyShareAccess(context, metadata = {}, kvKey = '') {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // 配额校验：D1 走「原子预占」，KV 走「读-判断」（旧行为）
-  //
-  // 只有显式下载（`?dl=1`）才消耗配额 —— 预览（视频拖拽产生的 Range 请求）
-  // 不应吃配额。判断在 URL 上就能得出，无需等响应，因此可以在此预占。
-  //
-  // D1 路径把「是否超限」与「计数 +1」压成一条 UPDATE，从根上消除并发超发
-  // （旧 KV 实现两步分离：并发下两个请求可以同时通过「未超限」判断）。
-  // 预占成功后在 context 上标记，外层 trackDownloadsIfNeeded 会跳过重复计次。
-  // ---------------------------------------------------------------------------
-  if (hasLimit) {
-    const counting = isExplicitDownload(context.request);
-
-    if (counting) {
-      const quota = await consumeDownloadQuota(context.env, kvKey);
-      if (quota.limited) {
-        // D1 明确判定已达上限
-        return { response: errorResponse('File download limit reached', 410) };
-      }
-      if (quota.ok) {
-        // 原子预占成功：标记已计次，外层不再重复落账
-        context.__kvQuotaConsumed = true;
-        // 与合集同理：预占后可能被后续闸门提前返回，
-        // 先把记账目标挂上，保证失败时能退款。
-        context.__kvTrackPending = {
-          env: context.env,
-          file: { kvKey, metadata },
-          bundle: context.__kvTrackPending?.bundle || null,
-        };
-      } else {
-        // D1 未绑定 / 记录不在 D1 → 回落旧的「读-判断」逻辑
-        const currentDownloads = await readDownloadCount(context.env, kvKey, metadata);
-        if (currentDownloads >= maxDownloads) {
-          return { response: errorResponse('File download limit reached', 410) };
-        }
-      }
-    } else {
-      // 非显式下载（预览）：只做只读校验，不消耗配额
-      const currentDownloads = await readDownloadCount(context.env, kvKey, metadata);
-      if (currentDownloads >= maxDownloads) {
-        return { response: errorResponse('File download limit reached', 410) };
-      }
-    }
-  }
-
-  return {
-    response: null,
-    trackDownload: hasLimit,
-    kvKey,
-    metadata,
-  };
+  return { response: null };
 }
 
-/**
- * 校验「这次请求是否来自一个合集」。
- *
- * 分享页的合集成员链接会带上 `?b=<slug>`，于是同一个文件可以经由两条完全
- * 独立的配额体系被下载：
- *   · 文件自身的分享属性（`shareMaxDownloads` 等）
- *   · 所属合集的配额与密码
- *
- * 合集是**独立实体**，它的配额不能靠文件元数据推断，必须回查合集体。
- * 两套校验都要跑：文件级管「这个文件自己被限制了多少次」，
- * 合集级管「这个链接整体被限制了多少次」。
- *
- * 状态码与 `/api/share-info` 的合集分支保持一致（410 过期 / 410 超次 /
- * 401 缺密码 / 403 密码错误），免得同一个链接在不同入口给出不同解释。
- *
- * 只有显式带 `dl=1` 的请求才计次，理由与文件级计数相同：预览不该吃配额。
- *
- * @returns `{ response, trackDownload, slug }`；`response` 非空表示应直接返回。
- */
 async function verifyBundleAccess(context) {
   const url = new URL(context.request.url);
   const slug = String(url.searchParams.get('b') || '').trim().toLowerCase();
-  if (!slug) return { response: null, trackDownload: false, slug: '' };
+  if (!slug) return { response: null, slug: '' };
 
   const bundle = await readBundle(context.env, slug);
-  if (!bundle) return { response: errorResponse('Bundle not found', 404), trackDownload: false, slug };
+  if (!bundle) return { response: errorResponse('Bundle not found', 404), slug };
 
   if (isBundleExpired(bundle)) {
-    return { response: errorResponse('Bundle link has expired', 410), trackDownload: false, slug };
+    return { response: errorResponse('Bundle link has expired', 410), slug };
   }
 
-  // ---------------------------------------------------------------------------
-  // 配额：显式下载走 D1 原子预占，与文件级同一套语义
-  //
-  // 旧实现是「先读 bundle 判断是否超限 → 放行 → 事后 +1」，两步分离，
-  // 并发请求可以同时通过「未超限」判断而超发。新的 consumeBundleDownloadQuota
-  // 用一条 UPDATE 把「判上限」与「+1」压在一起（详见 utils/bundle-store.js）。
-  //
-  // 密码校验必须排在配额之前：密码不对不应消耗任何配额。
-  // 预览（非 dl=1）只做只读校验，不吃配额。
-  // ---------------------------------------------------------------------------
   const verdict = await verifyBundlePassword(bundle, getSharePassword(context.request));
   if (verdict === 'missing') {
-    return { response: errorResponse('Bundle password required', 401), trackDownload: false, slug };
+    return { response: errorResponse('Bundle password required', 401), slug };
   }
   if (verdict === 'invalid') {
-    return { response: errorResponse('Bundle password invalid', 403), trackDownload: false, slug };
+    return { response: errorResponse('Bundle password invalid', 403), slug };
   }
 
-  const explicit = isExplicitDownload(context.request);
-
-  if (explicit) {
-    const quota = await consumeBundleDownloadQuota(context.env, slug);
-    if (quota.limited) {
-      return { response: errorResponse('Bundle download limit reached', 410), trackDownload: false, slug };
-    }
-    if (quota.ok) {
-      // 原子预占成功：标记已计次，外层不再重复 +1；若最终响应未交付字节，
-      // 外层的回滚会把这一次补回。
-      context.__kvBundleQuotaConsumed = true;
-      // 【关键】立刻把记账目标挂到 context 上。
-      // 预占之后请求可能被引擎提前返回（文件级 410 超限 / 401 缺密码 /
-      // 404 路径不存在），那些 return 发生在 rememberTrackTargets 之前 ——
-      // 若只依赖后者，pending 为空，退款逻辑找不到目标，这一次配额就泄漏了。
-      context.__kvTrackPending = {
-        env: context.env,
-        file: context.__kvTrackPending?.file || null,
-        bundle: { slug },
-      };
-      return { response: null, trackDownload: true, slug };
-    }
-    // disabled（D1 未绑定）/ error：回落到旧的读-判断。
-    // error 不能被当成 limited —— 那是把存储故障伪装成「配额用完了」。
-    if (quota.error) {
-      console.warn('Bundle quota consume failed, falling back to read check:', quota.error);
-    }
-  }
-
-  if (isBundleExhausted(bundle)) {
-    return { response: errorResponse('Bundle download limit reached', 410), trackDownload: false, slug };
-  }
-
-  return { response: null, trackDownload: true, slug };
-}
-
-/**
- * 是否应计入一次分享下载。
- *
- * ## 语义变更
- *
- * 改造前：GET 且响应 200/206 就计数。问题在于分享页要提供「预览」——
- * 视频拖动进度条会发出一串 Range 请求，每个都是 206，于是一次预览就把
- * 下载配额吃光；图片预览、PDF 翻页同理。
- *
- * 改造后：**只有显式带 `dl=1` 的请求才计数**。分享页的下载按钮会带这个
- * 参数，预览用的 iframe 不会。
- *
- * `dl=1` 的 Range 请求（大文件续传）仍算一次下载 —— 用户点的是下载。
- *
- * 实际判定落在 `trackDownloadsIfNeeded()` 里（那里拿得到状态码与响应体），
- * 保留本函数是为了让「什么叫一次下载」这件事只有一处定义。
- *
- * @param request - 原始请求。
- * @param response - 已生成的响应。
- * @returns 是否计数。
- */
-function shouldCountAsDownload(request, response) {
-  if (String(request?.method || '').toUpperCase() !== 'GET') return false;
-  if (!response) return false;
-  if (!isExplicitDownload(request)) return false;
-  // 只有字节真的开始交付（200 全量 / 206 分段）才算一次下载。
-  // 闸门拦下（401/403/410）、路径不存在（404）、上游失败（5xx）、
-  // Range 不合法（416）都没有交付任何字节 —— 它们不该消耗配额，
-  // 而客户端的自动重试也不该因此把用户的配额刷光。
-  const status = Number(response.status);
-  return status === 200 || status === 206;
+  return { response: null, slug };
 }
 
 /** 请求是否显式要求下载（`?dl=1`）。 */
@@ -1385,11 +1080,6 @@ function extractFileNameFromDisposition(header) {
   return '';
 }
 
-async function incrementShareDownloadCount(env, kvKey, metadata = {}) {
-  // 只写独立计数键（几字节），不再重写整个 metadata，写入体积大幅下降。
-  await incrementDownloadCount(env, kvKey, metadata);
-}
-
 export async function handleTelegramFile(context, fileId, record = null) {
   const { request, env } = context;
 
@@ -1398,11 +1088,7 @@ export async function handleTelegramFile(context, fileId, record = null) {
   const mimeType = getMimeType(fileName);
 
   // Telegram 虚拟分片对象：流式拼接 + 跨分片原生 Range
-  if (
-    metadata.telegramChunked === true &&
-    Array.isArray(metadata.telegramChunks) &&
-    metadata.telegramChunks.length > 0
-  ) {
+  if (metadata.telegramChunked === true) {
     return handleChunkedTelegramFile(context, fileId, record);
   }
 
@@ -1451,8 +1137,91 @@ export async function handleTelegramFile(context, fileId, record = null) {
   });
 }
 
+// Reserve 26 of the 50 external subrequests for work outside the Telegram stream.
+const TG_DOWNLOAD_MAX_CHUNKS = 4;
+const TG_DOWNLOAD_MAX_ORIGIN_PER_MULTI_CHUNK = 6;
+const TG_DOWNLOAD_MAX_ORIGIN_PER_SINGLE_CHUNK = 8;
+
+function isBrowserFileNavigation(request) {
+  const { headers } = request;
+  const mode = headers.get('Sec-Fetch-Mode');
+  const destination = headers.get('Sec-Fetch-Dest');
+  if (headers.has('X-Requested-With') || (mode && mode !== 'navigate') ||
+      (destination && destination !== 'document')) return false;
+  if (destination === 'document') return true;
+  return (headers.get('Accept') || '').split(',').some(entry => {
+    const [type, ...parameters] = entry.toLowerCase().split(';');
+    return type.trim() === 'text/html' && parameters.every(param => !/^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(param));
+  });
+}
+
+function telegramDownloadPage(fileName, totalSize) {
+  const name = String(fileName).replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character]);
+  const size = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
+    .format(totalSize / 1024 / 1024);
+  const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>下载 · ${name}</title>
+<style>
+body{font:1rem/1.5 system-ui,sans-serif;color-scheme:light dark;margin:0}
+main{max-width:34rem;margin:clamp(2rem,10vh,6rem) auto;padding:0 1.25rem}
+h1{font-size:1.6rem;overflow-wrap:anywhere} progress{width:100%}
+button{font:inherit;padding:.55em 1em;margin-inline-end:.5em}
+</style>
+<script defer src="/assets/js/app-core.js"></script>
+<script defer src="/assets/js/direct-download.js"></script>
+</head>
+<body><main data-direct-download data-file-size="${totalSize}">
+<h1 id="file-name">${name}</h1>
+<p>${size} MiB</p>
+<progress id="download-progress" max="${totalSize}" value="0" aria-label="下载进度"></progress>
+<p id="download-status" role="status">点击开始下载。</p>
+<button id="download-start" type="button" disabled>开始下载</button>
+<button id="download-cancel" type="button" disabled>取消</button>
+<noscript><p>请启用 JavaScript 以分段下载此文件。</p></noscript>
+</main></body></html>`;
+  return new Response(html, { headers: {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'private, no-store',
+    'CDN-Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With',
+  } });
+}
+
+function readDownloadRay(request) {
+  const ray = request.headers.get('CF-Ray') || '';
+  return /^[0-9a-f]{16}-[A-Z]{3}$/.test(ray) ? ray : null;
+}
+
+function isTelegramSubrequestLimit(error) {
+  return /too many subrequests/i.test(String(error?.message || error || ''));
+}
+
+function telegramDownloadBudgetError(subrequestLimit = false) {
+  return {
+    ok: false, status: 503, retryAfter: 2, subrequestLimit, phase: 'budget',
+    error: subrequestLimit ? 'Cloudflare Worker subrequest limit reached; use Range download'
+      : 'Telegram chunk request budget exhausted',
+  };
+}
+
+function parseTelegramDownloadRetryAfter(value) {
+  const seconds = Number(value);
+  if (seconds > 0 && Number.isFinite(seconds)) return Math.ceil(seconds);
+  const date = typeof value === 'string' && /[a-z]/i.test(value) ? Date.parse(value) : NaN;
+  return Number.isFinite(date) ? Math.max(1, Math.ceil((date - Date.now()) / 1000)) : 3;
+}
+
 /**
- * 打开单个 Telegram 分片的指定字节切片，带 file_path 失效自愈、5xx/429 瞬态退避重试与本地精准切片。
+ * 打开单个 Telegram 分片的指定字节切片，支持 file_path 刷新、临时故障退避、429 透传与本地精准切片。
  *
  * 官方端点使用完整分片 GET。本地代理可选精确 Range；私有 R2 缓存命中时直接读取目标区间。
  */
@@ -1461,8 +1230,8 @@ async function openTelegramChunkSlice(
   context,
   item,
   resumeOffset = 0,
-  preResolvedPath = null,
-  options = null
+  options,
+  budget
 ) {
   const reqStart = item.sliceStart + resumeOffset;
   const reqEnd = item.sliceEnd;
@@ -1471,8 +1240,11 @@ async function openTelegramChunkSlice(
     return { ok: false, status: 500, error: 'Invalid chunk slice range' };
   }
 
-  const multiChunk = options?.multiChunk === true;
-  const pathCacheOpts = multiChunk ? TG_CHUNK_STREAM_PATH_OPTS : TG_CHUNK_PATH_CACHE_OPTS;
+  const multiChunk = options.multiChunk;
+  const pathCacheOpts = {
+    ...(multiChunk ? TG_CHUNK_STREAM_PATH_OPTS : TG_CHUNK_PATH_CACHE_OPTS),
+    budget,
+  };
 
   let cacheKey = null;
   if (env.TG_CACHE_BUCKET && !options?.cacheUnavailable) {
@@ -1490,23 +1262,13 @@ async function openTelegramChunkSlice(
     }
   }
 
-  let filePath = preResolvedPath;
-  if (!filePath) {
-    const resolved = await resolveTelegramFilePathDetailed(env, item.fileId, context, pathCacheOpts);
-    if (!resolved.ok || !resolved.path) {
-      return {
-        ok: false,
-        status: resolved.status || 503,
-        retryAfter: resolved.retryAfter || (resolved.status === 503 ? 2 : 0),
-        subrequestLimit: Boolean(resolved.subrequestLimit),
-        error: resolved.error || `Failed to get chunk ${item.chunkIndex} file path from Telegram`,
-      };
-    }
-    filePath = resolved.path;
-  }
+  const resolved = await resolveTelegramFilePathDetailed(env, item.fileId, context, pathCacheOpts);
+  if (!resolved.ok) return { ...resolved, phase: 'getFile' };
+  let filePath = resolved.path;
 
   const HEADER_TIMEOUT_MS = 25 * 1000;
-  let useRange = env.TG_FILE_RANGE === '1' && (reqStart > 0 || needBytes < item.chunkSize);
+  let useRange = !budget.rangeUnsupported && env.TG_FILE_RANGE === '1' &&
+    (reqStart > 0 || needBytes < item.chunkSize);
   const doFetch = async (targetPath) => {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timer = null;
@@ -1518,6 +1280,7 @@ async function openTelegramChunkSlice(
     try {
       const resp = await fetch(buildTelegramFileUrl(env, targetPath), {
         method: 'GET',
+        redirect: 'manual',
         headers: { 'Accept-Encoding': 'identity', ...(useRange ? { Range: `bytes=${reqStart}-${reqEnd}` } : {}) },
         cf: { cacheTtl: 0, cacheEverything: false },
         ...(ctrl ? { signal: ctrl.signal } : {}),
@@ -1530,133 +1293,73 @@ async function openTelegramChunkSlice(
     }
   };
 
-  let resp = null;
-  let lastStatus = 503;
-  let lastRetryAfter = 0;
-  let lastDetail = '';
-  let pathRefreshed = false;
+  let resp;
   let upstreamStart = 0;
-  const MAX_OPEN_ATTEMPTS = multiChunk ? 2 : 3;
+  let transientFailures = 0;
+  const maxTransientFailures = multiChunk ? 2 : 3;
+  const failed = (status, upstreamStatus, detail, retryAfter = 0) => ({
+    ok: false, status, upstreamStatus, retryAfter, phase: 'open',
+    error: `Telegram chunk ${item.chunkIndex}: ${detail}`,
+  });
 
-  for (let attempt = 1; attempt <= MAX_OPEN_ATTEMPTS; attempt += 1) {
+  while (true) {
+    if (!budget.take()) return telegramDownloadBudgetError();
+    let detail = 'upstream connection failed';
     try {
       resp = await doFetch(filePath);
-    } catch (fetchErr) {
-      const fetchMsg = String(fetchErr?.message || fetchErr || '');
-      if (/too many subrequests/i.test(fetchMsg)) {
-        return {
-          ok: false,
-          status: 503,
-          subrequestLimit: true,
-          retryAfter: 2,
-          error: 'Cloudflare Worker subrequest limit reached; use Range/chunked download',
-        };
-      }
-      lastDetail = fetchErr?.name === 'AbortError' ? 'upstream header timeout' : fetchMsg;
-      lastStatus = 503;
+    } catch (error) {
+      if (isTelegramSubrequestLimit(error)) return telegramDownloadBudgetError(true);
+      if (error?.name === 'AbortError') detail = 'upstream header timeout';
       resp = null;
     }
 
-    if (resp?.status === 206) {
+    const status = resp?.status || 0;
+    const length = parseByteLength(resp?.headers.get('Content-Length'));
+    const encoding = resp?.headers.get('Content-Encoding');
+    const identity = !encoding || encoding.toLowerCase() === 'identity';
+    if (status === 206 && resp.body && identity) {
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(resp.headers.get('Content-Range') || '');
       if (match && Number(match[3]) === item.chunkSize && Number(match[1]) <= reqStart &&
-          Number(match[2]) >= reqEnd && Number(match[2]) < item.chunkSize) {
+          Number(match[2]) >= reqEnd && Number(match[2]) < item.chunkSize &&
+          (length === null || length === Number(match[2]) - Number(match[1]) + 1)) {
         upstreamStart = Number(match[1]);
         break;
       }
-      await resp.body?.cancel().catch(() => {});
-      if (!useRange) return { ok: false, status: 502, error: 'Invalid Telegram Content-Range' };
-      resp = null;
     }
-    if (useRange && (!resp || [400, 416, 501, 502].includes(resp.status))) {
-      await resp?.body?.cancel().catch(() => {});
+    if (status === 200 && resp.body && identity && (length === null || length === item.chunkSize)) break;
+
+    const retryAfter = parseTelegramDownloadRetryAfter(resp?.headers.get('Retry-After'));
+    await resp?.body?.cancel().catch(() => {});
+    if (status === 429) return failed(429, status, 'rate limited', retryAfter);
+
+    if (useRange && [200, 206, 400, 416, 501, 502].includes(status)) {
+      budget.rangeUnsupported = true;
       useRange = false;
       continue;
     }
 
-    if (telegramUpstreamOk(resp)) {
-      break;
-    }
-
-    const status = Number(resp?.status || 0);
-    if (status > 0) lastStatus = status;
-    const raRaw = resp?.headers?.get?.('Retry-After');
-    const raNum = Number(raRaw);
-    if (Number.isFinite(raNum) && raNum > 0) {
-      lastRetryAfter = Math.min(300, Math.ceil(raNum));
-    }
-    if (resp) {
-      lastDetail = `HTTP ${status}`;
-      if (resp.body && typeof resp.body.cancel === 'function') {
-        await resp.body.cancel().catch(() => {});
-      }
-    }
-    resp = null;
-
-    if (attempt >= MAX_OPEN_ATTEMPTS) break;
-
-    const isPathInvalid = status === 400 || status === 404 || status === 410;
-    const isTransient = !status || status === 408 || status === 429 || status >= 500;
-
-    if (isPathInvalid && !pathRefreshed) {
-      pathRefreshed = true;
+    if ([400, 404, 410].includes(status) && !budget.pathRefreshed) {
+      budget.pathRefreshed = true;
       await invalidateTelegramFilePath(env, item.fileId, context, pathCacheOpts);
       const refreshed = await resolveTelegramFilePathDetailed(env, item.fileId, context, pathCacheOpts);
-      if (refreshed.ok && refreshed.path) {
-        filePath = refreshed.path;
-        continue;
-      }
-      if (refreshed.subrequestLimit || refreshed.status === 429) {
-        return {
-          ok: false,
-          status: refreshed.status || 503,
-          retryAfter: refreshed.retryAfter || 2,
-          subrequestLimit: Boolean(refreshed.subrequestLimit),
-          error: refreshed.error || `Failed to refresh chunk ${item.chunkIndex} file path`,
-        };
-      }
-      lastDetail = refreshed.error || lastDetail;
-      break;
-    }
-
-    if (isTransient) {
-      // 429 且要求等待超过 3s：立即交还客户端按 Retry-After 退避，不在 Worker 内盲等或重复撞墙
-      if (status === 429 && lastRetryAfter > 3) {
-        break;
-      }
-      // 仅在单分片请求时对 5xx 顺手刷新路径；多片连续流严控子请求数不额外耗费 delete+getFile
-      if (!multiChunk && !pathRefreshed && status >= 500) {
-        pathRefreshed = true;
-        await invalidateTelegramFilePath(env, item.fileId, context, pathCacheOpts);
-        const refreshed = await resolveTelegramFilePathDetailed(env, item.fileId, context, pathCacheOpts);
-        if (refreshed.ok && refreshed.path) filePath = refreshed.path;
-      }
-      const waitMs = status === 429
-        ? Math.min(2500, Math.max(400, (lastRetryAfter || 1) * 1000))
-        : Math.min(1000, 180 * attempt + Math.floor(Math.random() * 120));
-      await new Promise((r) => setTimeout(r, waitMs));
+      if (!refreshed.ok) return { ...refreshed, phase: 'getFile' };
+      filePath = refreshed.path;
       continue;
     }
 
-    // 其他确定性 4xx 不盲目重试
-    break;
+    if (status >= 400 && status < 500 && status !== 408) {
+      return failed(status, status, `upstream HTTP ${status}`);
+    }
+
+    transientFailures += 1;
+    if (transientFailures >= maxTransientFailures) {
+      return failed(503, status, status ? `invalid or unavailable upstream response (HTTP ${status})` : detail, 2);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 180 * transientFailures + Math.random() * 120));
   }
 
-  if (!telegramUpstreamOk(resp)) {
-    const outStatus = lastStatus === 429 ? 429 : (lastStatus >= 500 || !lastStatus ? 503 : lastStatus);
-    return {
-      ok: false,
-      status: outStatus,
-      retryAfter: outStatus === 429 ? (lastRetryAfter || 3) : (outStatus === 503 ? 2 : 0),
-      error: `Failed to fetch Telegram chunk ${item.chunkIndex}${lastDetail ? ` (${lastDetail})` : ''}`,
-    };
-  }
-
-  // Persist only complete, identity-encoded objects with a verified origin length.
-  const encoding = resp.headers.get('Content-Encoding');
-  const cacheable = cacheKey && needBytes === item.chunkSize &&
-    parseByteLength(resp.headers.get('Content-Length')) === item.chunkSize &&
-    (!encoding || encoding.toLowerCase() === 'identity');
+  const cacheable = cacheKey && resp.status === 200 && needBytes === item.chunkSize &&
+    parseByteLength(resp.headers.get('Content-Length')) === item.chunkSize;
   return { ok: true, response: resp, skipBytes: reqStart - upstreamStart, needBytes, cacheKey: cacheable ? cacheKey : null };
 }
 
@@ -1677,30 +1380,66 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   const fileName = metadata.fileName || fileId;
   const mimeType = getMimeType(fileName);
 
+  const downloadId = crypto.randomUUID();
+  const source = new URL(request.url).searchParams.get('downloadSource');
+  const entry = source === 'home' || source === 'share' ? source : 'direct';
+  let originRequests = 0;
+  const reportFailure = (stage, failure, item = null, sentBytes = 0) => {
+    console.warn('Telegram chunked download failed', {
+      downloadId,
+      ray: readDownloadRay(request),
+      entry,
+      stage,
+      method: isHeadRequest(request) ? 'HEAD' : 'GET',
+      range: rangeStart === null ? null : [rangeStart, rangeEnd],
+      chunkIndex: item?.chunkIndex ?? null,
+      sentBytes,
+      status: failure.status ?? null,
+      upstreamStatus: failure.upstreamStatus ?? null,
+      retryAfter: failure.retryAfter ?? null,
+      originRequests,
+      chunkOriginRequests: item?.budget.used ?? 0,
+      subrequestLimit: Boolean(failure.subrequestLimit),
+      phase: failure.phase ?? stage,
+    });
+  };
+  let rangeStart = null;
+  let rangeEnd = null;
+  const failureResponse = (stage, failure, item, extraHeaders) => {
+    reportFailure(stage, failure, item);
+    return errorResponse(`${failure.error} (ID: ${downloadId})`, failure.status, {
+      'X-KVault-Download-Id': downloadId,
+      'Retry-After': failure.retryAfter || null,
+      ...extraHeaders,
+    });
+  };
+
   let manifest;
   try {
     manifest = readTelegramManifest(metadata);
-  } catch (error) {
-    return errorResponse(error.message, 500);
+  } catch {
+    return failureResponse('manifest', { status: 500, error: 'Invalid Telegram chunk manifest' });
   }
   const { chunks, totalSize } = manifest;
 
-  const nominalChunkSize =
-    Number.isInteger(Number(metadata.telegramChunkSize)) && Number(metadata.telegramChunkSize) > 0
-      ? Number(metadata.telegramChunkSize)
-      : chunks[0].size;
+  const nominalChunkSize = chunks[0].size;
+  const uniformChunks = chunks.every((chunk, index) =>
+    index === chunks.length - 1 ? chunk.size <= nominalChunkSize : chunk.size === nominalChunkSize
+  );
 
   const attachChunkedHeaders = (targetHeaders) => {
     targetHeaders.set('X-KVault-Storage', 'telegram-chunked');
-    if (nominalChunkSize > 0) {
-      targetHeaders.set('X-KVault-Chunk-Size', String(nominalChunkSize));
-    }
+    targetHeaders.set('X-KVault-Max-Chunk-Span', String(TG_DOWNLOAD_MAX_CHUNKS));
+    if (uniformChunks) targetHeaders.set('X-KVault-Chunk-Size', String(nominalChunkSize));
   };
 
   // HEAD：零 Telegram API 往返，直接返回虚拟对象完整元信息与分片对齐提示
   if (isHeadRequest(request)) {
     const headResp = headOnlyResponse(fileName, mimeType, totalSize);
     attachChunkedHeaders(headResp.headers);
+    if (!uniformChunks) {
+      headResp.headers.set('X-KVault-Chunk-Lengths', chunks.map((chunk) => chunk.size).join(','));
+    }
     return headResp;
   }
 
@@ -1711,8 +1450,8 @@ async function handleChunkedTelegramFile(context, fileId, record) {
     context.__kvLastModifiedMs
   );
 
-  let rangeStart = 0;
-  let rangeEnd = totalSize - 1;
+  rangeStart = 0;
+  rangeEnd = totalSize - 1;
   let isPartial = false;
 
   if (rangeHeader && ifRangeOk) {
@@ -1724,19 +1463,38 @@ async function handleChunkedTelegramFile(context, fileId, record) {
       rangeStart = parsed.start;
       rangeEnd = parsed.end;
       isPartial = true;
-    } else if (/^bytes=/i.test(String(rangeHeader))) {
-      // 例如 bytes=-0 或非法的 bytes= 语法 → 按 RFC 返回 416
+    } else {
+      // 不支持的或无法解析的 Range。
       return rangeNotSatisfiableResponse(totalSize);
     }
   }
 
-  const responseLength = rangeEnd - rangeStart + 1;
-
   // 只挑选与目标字节区间重叠的最小分片集合
   const plan = [];
+  let maxRangeEnd = null;
   for (const chunk of chunks) {
     if (chunk.end < rangeStart) continue;
     if (chunk.offset > rangeEnd) break;
+    if (plan.length === TG_DOWNLOAD_MAX_CHUNKS) {
+      if (isPartial) {
+        rangeEnd = maxRangeEnd;
+        break;
+      }
+      const versionChanged = Boolean(rangeHeader && !ifRangeOk);
+      return failureResponse('before_headers', {
+        phase: versionChanged ? 'version_changed' : 'range_span',
+        status: versionChanged ? 412 : 422,
+        error: versionChanged ? 'File version changed; probe the file again'
+          : 'Telegram download requires bounded Range requests; use the page downloader',
+      }, null, {
+        'Accept-Ranges': 'bytes',
+        'X-KVault-Max-Chunk-Span': TG_DOWNLOAD_MAX_CHUNKS,
+        'X-KVault-Max-Range-End': maxRangeEnd,
+        'X-KVault-Download-Error': versionChanged ? 'version-changed' : 'range-required',
+        Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest, X-Requested-With',
+      });
+    }
+    maxRangeEnd = chunk.end;
     const sliceStart = Math.max(0, rangeStart - chunk.offset);
     const sliceEnd = Math.min(chunk.size - 1, rangeEnd - chunk.offset);
     plan.push({
@@ -1753,7 +1511,30 @@ async function handleChunkedTelegramFile(context, fileId, record) {
     return rangeNotSatisfiableResponse(totalSize);
   }
 
+  const responseLength = rangeEnd - rangeStart + 1;
   const isMultiChunkPlan = plan.length > 1;
+  for (const item of plan) {
+    item.budget = {
+      used: 0,
+      pathRefreshed: false,
+      rangeUnsupported: false,
+      take() {
+        const max = isMultiChunkPlan ? TG_DOWNLOAD_MAX_ORIGIN_PER_MULTI_CHUNK : TG_DOWNLOAD_MAX_ORIGIN_PER_SINGLE_CHUNK;
+        if (this.used >= max) return false;
+        this.used += 1;
+        originRequests += 1;
+        return true;
+      },
+    };
+  }
+  const openSlice = async (item, offset) => {
+    try {
+      return await openTelegramChunkSlice(env, context, item, offset, openOpts, item.budget);
+    } catch (error) {
+      if (isTelegramSubrequestLimit(error)) return telegramDownloadBudgetError(true);
+      return { ok: false, status: 503, retryAfter: 2, phase: 'open', error: 'Telegram chunk open failed' };
+    }
+  };
   let cacheEnabled = false;
   if (env.TG_CACHE_BUCKET) {
     try {
@@ -1764,17 +1545,9 @@ async function handleChunkedTelegramFile(context, fileId, record) {
     }
   }
   const openOpts = { multiChunk: isMultiChunkPlan, cacheUnavailable: !cacheEnabled };
-  const pathCacheOpts = isMultiChunkPlan ? TG_CHUNK_STREAM_PATH_OPTS : TG_CHUNK_PATH_CACHE_OPTS;
-
-  // 在发出响应头之前先打开首片：若上游不可达，可干净返回 503/429（并触发分享配额退还）
-  const firstSlice = await openTelegramChunkSlice(env, context, plan[0], 0, null, openOpts);
-  if (!firstSlice.ok) {
-    return errorResponse(
-      firstSlice.error || 'Failed to fetch file from Telegram',
-      firstSlice.status || 503,
-      firstSlice.retryAfter ? { 'Retry-After': String(firstSlice.retryAfter) } : null
-    );
-  }
+  // Open the first slice before sending headers so its error can be returned to the client.
+  const firstSlice = await openSlice(plan[0], 0);
+  if (!firstSlice.ok) return failureResponse('before_headers', firstSlice, plan[0]);
 
   let planIdx = 0;
   let emittedForSlice = 0;
@@ -1785,14 +1558,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   let capture = null;
   let skipRemaining = 0;
   let preOpenedFirst = firstSlice;
-  // 仅在小跨度（<=8 片）时提前解析下一片 file_path 字符串（轻量、不提前打开 18MB HTTP 流）；
-  // 大跨度单连接严格按需串行解析，省下每一分免费版 50 子请求配额。
-  const enablePathLookahead = !cacheEnabled && plan.length > 1 && plan.length <= 8;
-  let nextPathPromise =
-    enablePathLookahead
-      ? getTelegramFilePathCached(env, plan[1].fileId, context, pathCacheOpts).catch(() => null)
-      : null;
-  let lookaheadTriggeredFor = 0;
+  let sentBytes = 0;
   let cancelled = false;
 
   const releaseReader = async () => {
@@ -1803,7 +1569,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
     if (r) {
       try {
         if (readingCachedChunk) r.cancel().catch(() => {});
-        else await r.cancel();
+        else await withCacheDeadline(r.cancel(), 1000);
       } catch {
         // ignore cancel errors
       }
@@ -1822,53 +1588,9 @@ async function handleChunkedTelegramFile(context, fileId, record) {
           const item = plan[planIdx];
 
           if (!activeReader) {
-            let opened = null;
-            if (planIdx === 0 && preOpenedFirst) {
-              opened = preOpenedFirst;
-              preOpenedFirst = null;
-            } else {
-              let prePath = null;
-              if (sliceAttempt === 0 && nextPathPromise && lookaheadTriggeredFor === planIdx - 1) {
-                prePath = await nextPathPromise;
-                nextPathPromise = null;
-              }
-              opened = await openTelegramChunkSlice(
-                env,
-                context,
-                item,
-                emittedForSlice,
-                prePath,
-                openOpts
-              );
-            }
-
-            if (enablePathLookahead && planIdx + 1 < plan.length && lookaheadTriggeredFor < planIdx) {
-              lookaheadTriggeredFor = planIdx;
-              nextPathPromise = getTelegramFilePathCached(
-                env,
-                plan[planIdx + 1].fileId,
-                context,
-                pathCacheOpts
-              ).catch(() => null);
-            }
-
-            if (!opened.ok) {
-              const errMsg = opened.error || `Telegram chunk ${item.chunkIndex} failed`;
-              if (opened.subrequestLimit || opened.status === 429) {
-                throw new Error(errMsg);
-              }
-              sliceAttempt += 1;
-              if (sliceAttempt >= maxSliceAttempts) {
-                throw new Error(errMsg);
-              }
-              await invalidateTelegramFilePath(env, item.fileId, context, pathCacheOpts);
-              await new Promise((r) => setTimeout(r, Math.min(1000, 200 * sliceAttempt)));
-              continue;
-            }
-
-            if (!opened.response.body) {
-              throw new Error(`Telegram chunk ${item.chunkIndex} returned empty body`);
-            }
+            const opened = preOpenedFirst || await openSlice(item, emittedForSlice);
+            preOpenedFirst = null;
+            if (!opened.ok) throw opened;
 
             if (cancelled) {
               await opened.response.body.cancel().catch(() => {});
@@ -1886,7 +1608,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
           try {
             readResult = readingCachedChunk
               ? await withCacheDeadline(activeReader.read(), 2000)
-              : await activeReader.read();
+              : await withCacheDeadline(activeReader.read(), 25000);
           } catch (readErr) {
             await releaseReader();
             if (readingCachedChunk) {
@@ -1894,10 +1616,9 @@ async function handleChunkedTelegramFile(context, fileId, record) {
               continue;
             }
             sliceAttempt += 1;
-            if (sliceAttempt >= maxSliceAttempts) {
-              throw readErr;
+            if (sliceAttempt >= maxSliceAttempts || isTelegramSubrequestLimit(readErr)) {
+              throw { phase: 'body_read', subrequestLimit: isTelegramSubrequestLimit(readErr) };
             }
-            await invalidateTelegramFilePath(env, item.fileId, context, pathCacheOpts);
             await new Promise((r) => setTimeout(r, Math.min(1000, 200 * sliceAttempt)));
             continue;
           }
@@ -1912,12 +1633,9 @@ async function handleChunkedTelegramFile(context, fileId, record) {
               }
               sliceAttempt += 1;
               if (sliceAttempt >= maxSliceAttempts) {
-                throw new Error(
-                  `Telegram chunk ${item.chunkIndex} truncated (${emittedForSlice}/${item.sliceLen})`
-                );
+                throw { phase: 'truncated_body' };
               }
-              await invalidateTelegramFilePath(env, item.fileId, context, pathCacheOpts);
-              await new Promise((r) => setTimeout(r, Math.min(1000, 200 * sliceAttempt)));
+                await new Promise((r) => setTimeout(r, Math.min(1000, 200 * sliceAttempt)));
               continue;
             }
             planIdx += 1;
@@ -1948,6 +1666,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
             capture?.append(view);
             controller.enqueue(view);
             emittedForSlice += view.byteLength;
+            sentBytes += view.byteLength;
 
             if (emittedForSlice >= item.sliceLen) {
               await releaseReader();
@@ -1960,14 +1679,9 @@ async function handleChunkedTelegramFile(context, fileId, record) {
         }
       } catch (err) {
         await releaseReader();
-        const errMsg = String(err?.message || err || '');
-        if (/too many subrequests|subrequest limit/i.test(errMsg)) {
-          console.warn(
-            `Telegram chunked stream hit Cloudflare Workers subrequest limit (fileId=${fileId}, planIdx=${planIdx}/${plan.length}). Recommend Range/chunked download (e.g. KVault.downloadResumable or IDM/aria2).`
-          );
-        }
         if (!cancelled) {
-          controller.error(err);
+          reportFailure('after_headers', err, plan[planIdx], sentBytes);
+          controller.error(new Error(`Telegram download interrupted (ID: ${downloadId})`));
         }
       }
     },
@@ -1991,6 +1705,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   addResponseHeaders(headers, fileName, mimeType);
   attachChunkedHeaders(headers);
   headers.set('Accept-Ranges', 'bytes');
+  headers.set('X-KVault-Download-Id', downloadId);
   headers.set('Content-Length', String(responseLength));
   if (isPartial) {
     headers.set('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${totalSize}`);
@@ -2730,7 +2445,7 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
           error: 'Cloudflare Worker subrequest limit reached; use Range/chunked download',
         };
       }
-      console.warn('Failed to read tgpath edge cache:', msg);
+      console.warn('Failed to read Telegram path cache');
     }
   }
 
@@ -2753,7 +2468,7 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
   // ---- L3：Bot API（唯一可能跨洋的一跳） ----
   let pending = tgFilePathInFlight.get(fileId);
   if (!pending) {
-    pending = getTelegramFilePathDetailed(env, fileId).finally(() => {
+    pending = getTelegramFilePathDetailed(env, fileId, options?.budget).finally(() => {
       tgFilePathInFlight.delete(fileId);
     });
     tgFilePathInFlight.set(fileId, pending);
@@ -2782,7 +2497,7 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
             },
           })
         )
-        .catch((error) => console.warn('Failed to persist tgpath edge cache:', error?.message || error))
+        .catch(() => console.warn('Failed to persist Telegram path cache'))
     );
   } else if (persistKv) {
     background(
@@ -2808,7 +2523,7 @@ export async function getTelegramFilePathCached(env, fileId, context = null, opt
   return res?.ok ? res.path : null;
 }
 
-async function getTelegramFilePathDetailed(env, fileId) {
+async function getTelegramFilePathDetailed(env, fileId, budget = null) {
   const url = `${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`;
   const MAX_ATTEMPTS = 3;
   const GET_FILE_TIMEOUT_MS = 15 * 1000;
@@ -2817,6 +2532,7 @@ async function getTelegramFilePathDetailed(env, fileId) {
   let lastError = 'Telegram getFile failed';
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    if (budget && !budget.take()) return telegramDownloadBudgetError();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timer = null;
     if (ctrl) {
@@ -2828,6 +2544,7 @@ async function getTelegramFilePathDetailed(env, fileId) {
     try {
       const response = await fetch(url, {
         method: 'GET',
+        ...(budget ? { redirect: 'manual' } : {}),
         ...(ctrl ? { signal: ctrl.signal } : {}),
       });
       const data = await response.json().catch(() => null);
@@ -2836,17 +2553,13 @@ async function getTelegramFilePathDetailed(env, fileId) {
       }
 
       const status = Number(response?.status || 0);
-      const desc = String(data?.description || '').trim();
       lastStatus = status || 503;
-      lastError = `Telegram getFile failed (HTTP ${lastStatus}${desc ? `: ${desc}` : ''})`;
+      lastError = `Telegram getFile failed (HTTP ${lastStatus})`;
 
       if (status === 429) {
-        const retrySec = Math.max(
-          1,
-          Math.min(300, Math.ceil(Number(data?.parameters?.retry_after || response.headers?.get?.('Retry-After') || 5)))
-        );
+        const retrySec = parseTelegramDownloadRetryAfter(data?.parameters?.retry_after ?? response.headers.get('Retry-After'));
         lastRetryAfter = retrySec;
-        if (retrySec <= 3 && attempt < MAX_ATTEMPTS) {
+        if (!budget && retrySec <= 3 && attempt < MAX_ATTEMPTS) {
           await new Promise((r) => setTimeout(r, retrySec * 1000));
           continue;
         }
@@ -2854,6 +2567,7 @@ async function getTelegramFilePathDetailed(env, fileId) {
           ok: false,
           path: null,
           status: 429,
+          upstreamStatus: 429,
           retryAfter: retrySec,
           error: `Telegram getFile rate limited (retry after ${retrySec}s)`,
         };
@@ -2869,7 +2583,8 @@ async function getTelegramFilePathDetailed(env, fileId) {
         ok: false,
         path: null,
         status: status >= 400 && status < 500 ? status : 503,
-        retryAfter: status >= 500 ? 2 : 0,
+        upstreamStatus: status,
+        retryAfter: status === 408 || status >= 500 ? 2 : 0,
         error: lastError,
       };
     } catch (error) {
@@ -2887,12 +2602,11 @@ async function getTelegramFilePathDetailed(env, fileId) {
       lastStatus = 503;
       lastError = error?.name === 'AbortError'
         ? 'Telegram getFile timed out'
-        : `Telegram getFile network error: ${msg}`;
+        : 'Telegram getFile network error';
       if (attempt < MAX_ATTEMPTS) {
         await new Promise((r) => setTimeout(r, Math.min(800, 150 * attempt)));
         continue;
       }
-      console.error('getTelegramFilePath failed:', error);
       return { ok: false, path: null, status: 503, retryAfter: 2, error: lastError };
     } finally {
       if (timer !== null) clearTimeout(timer);

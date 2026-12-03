@@ -23,21 +23,16 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
  * ============================================================================
  * 与历史版本的接口兼容
  * ============================================================================
- * 下列 6 个导出函数的**签名与返回值形状完全不变**，因此 20+ 个调用点
+ * 下列导出函数的**签名与返回值形状完全不变**，因此 20+ 个调用点
  * （upload.js / file/[[path]].js / share-options.js / manage/* ...）零改动。
  *
  *   getRecordWithKey(env, fileId, opts)   → { record, kvKey }
  *   putRecordIndex(env, kvKey, opts)      → void
  *   deleteRecordIndex(env, fileId)        → void
- *   readDownloadCount(env, kvKey, meta)   → number
- *   incrementDownloadCount(env, kvKey)    → void
- *   deleteDownloadCount(env, kvKey)       → void
  *
  * 语义变化（有意为之）：
  *   · putRecordIndex / deleteRecordIndex → **no-op**。D1 主键即索引，
  *     不再需要 idxt: 旁挂键。保留函数名是为了不动调用点。
- *   · deleteDownloadCount → **no-op**。计数在 files 表内，随记录删除。
- *   · incrementDownloadCount → 改走 D1 原子自增（修并发丢计数 / 超发）。
  */
 
 import {
@@ -45,8 +40,6 @@ import {
   getFileRecord,
   putFileRecord,
   deleteFileRecord,
-  tryConsumeDownload,
-  refundDownloadQuota,
   listFileRecords,
   listFolderMarkers,
   folderFileCounts,
@@ -158,16 +151,7 @@ export async function putKvFileMetadata(env, kvKey, metadata, value = '') {
   return true;
 }
 
-/**
- * 分享下载计数键前缀 —— **降级态专用**。
- *
- * D1 可用时计数在 `files.share_download_count` 列里，这个键根本不会被触碰；
- * 只有 D1 未绑定（回滚态）时 `readDownloadCount` / `incrementDownloadCount`
- * 才走它。已不再有别的模块 import 它，保留只为明确它在降级路径上的角色。
- *
- * 注：`idxt:` 常量已删除 —— `putRecordIndex` 在 D1 模式下是 no-op，
- *     该键在代码里没有任何写入点，只剩一个没人引用的常量。
- */
+/** Legacy keys used only by file purge and migration cleanup. */
 export const DOWNLOAD_COUNT_PREFIX = 'dlc:';
 
 /**
@@ -223,7 +207,7 @@ export function deriveIndexId(kvKey, prefixes = STORAGE_PREFIXES) {
  * 把 D1 行转成与 KV `getWithMetadata` 逐字段同形的 `{ name, metadata }`。
  *
  * **为什么必须同形**：`file-list.js` 的 `normalizeKey(key)` 读 `key.name` 与
- * `key.metadata.*`；`share-options.js` 的 `buildShareRecord(env, metadata, kvKey)`
+ * `key.metadata.*`；`share-options.js` 的 `buildShareRecord(metadata, kvKey)`
  * 也读 `metadata.*` + kvKey。只要这里形状对齐，所有下游（列表、分享总览、
  * 合集成员）就能在 D1 / KV 两种数据源上跑同一套代码，零分支。
  *
@@ -265,7 +249,6 @@ export function d1FileToKey(row) {
     ListType: row.list_type || 'None',
     Label: row.label || 'None',
     liked: Boolean(row.liked),
-    shareDownloadCount: Number(row.share_download_count) || 0,
     ...storageFields,
     ...extra,
   };
@@ -605,7 +588,7 @@ export async function getRecordWithKey(env, fileId, options = {}) {
   // 命中即省掉一次 D1 跨洋 SELECT —— 这正是「点了之后很久才开始下」里
   // 最先该砍掉的一跳。forceAll 表示调用方要**权威结果**，一律跳过。
   //
-  // 注意：只有「无密码 / 无有效期 / 无配额」的记录会被缓存
+  // 注意：只有「无密码 / 无有效期」的记录会被缓存
   // （判定见 record-cache.js 的 isCacheableRecord），受保护文件的闸门
   // 永远走真实数据源，不存在陈旧读取绕过权限的可能。
   if (!authoritative && !options.forceAll && !options.fresh && !options.includeTrashed) {
@@ -692,153 +675,6 @@ export async function getRecordWithKey(env, fileId, options = {}) {
 // ============================================================================
 // 下载计数
 // ============================================================================
-
-/**
- * 读取分享下载计数。
- *
- * D1 已绑定时优先读表内字段；未绑定回落到 KV 的 `dlc:` 键（历史兼容）。
- *
- * @param {any} env
- * @param {string} kvKey
- * @param {object} metadata
- * @param {{prefixes?: string[]}} options
- * @returns {Promise<number>}
- */
-export async function readDownloadCount(env, kvKey, metadata = {}, options = {}) {
-  const fallback = Number(metadata?.shareDownloadCount || 0) || 0;
-  if (!kvKey) return fallback;
-
-  // D1 优先
-  if (isD1Enabled(env)) {
-    const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
-    const id = deriveIndexId(kvKey, prefixes);
-    const hit = await getFileRecord(env, id, { strict: await isD1Required(env) });
-    if (hit?.record?.metadata) {
-      return Number(hit.record.metadata.shareDownloadCount || 0) || 0;
-    }
-  }
-
-  if (await isD1Required(env)) throw d1Unavailable();
-
-  // KV 兜底
-  if (!env?.img_url) return fallback;
-  try {
-    const raw = await env.img_url.get(`${DOWNLOAD_COUNT_PREFIX}${kvKey}`);
-    if (raw !== null && raw !== undefined && raw !== '') {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  } catch (error) {
-    console.warn('Failed to read download count:', error?.message || error);
-  }
-  return fallback;
-}
-
-/**
- * 递增分享下载计数。
- *
- * ⚠️ 本函数是**非原子的**「读 → +1 → 写」语义，仅为函数签名兼容而保留。
- *    并发场景下会丢计数。**新代码请改用 tryConsumeDownload()**（原子）。
- *
- * D1 已绑定时走 UPDATE ... SET count = count + 1（数据库层原子，不丢）；
- * 未绑定时回落 KV 的 read-modify-write（旧行为）。
- *
- * @param {any} env
- * @param {string} kvKey
- * @param {object} metadata
- * @param {number} ttlSeconds - 仅 KV 兜底路径使用
- * @param {{prefixes?: string[]}} options
- */
-export async function incrementDownloadCount(env, kvKey, metadata = {}, ttlSeconds = 60 * 60 * 24 * 30, options = {}) {
-  if (!kvKey) return;
-
-  // D1 优先：原子自增（无限次配额校验，仅递增）
-  if (isD1Enabled(env)) {
-    const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
-    const id = deriveIndexId(kvKey, prefixes);
-    const res = await tryConsumeDownload(env, id);
-    if (res.ok || res.limited) return;   // 已处理（含超限），无需回落
-    // disabled / notFound → 回到 KV 兜底
-  }
-
-  if (await isD1Required(env)) throw d1Unavailable();
-
-  // KV 兜底（旧行为）
-  if (!env?.img_url) return;
-  const current = await readDownloadCount(env, kvKey, metadata, options);
-  await env.img_url.put(`${DOWNLOAD_COUNT_PREFIX}${kvKey}`, String(current + 1), {
-    expirationTtl: ttlSeconds,
-  });
-}
-
-/**
- * 【兼容函数】清理下载计数键。D1 模式下 no-op（计数随记录删除）。
- * @param {any} env
- * @param {string} kvKey
- */
-export async function deleteDownloadCount(env, kvKey) {
-  // D1 模式：计数在 files 表内，随 removeFileRecord 一并删除。
-  // 仅在未绑定 D1 且 KV 中确实存在 dlc: 键时，才做兼容清理。
-  if (isD1Enabled(env)) return;
-  if (!env?.img_url || !kvKey) return;
-  try {
-    await env.img_url.delete(`${DOWNLOAD_COUNT_PREFIX}${kvKey}`);
-  } catch (error) {
-    console.warn('Failed to delete download count:', error?.message || error);
-  }
-}
-
-// ============================================================================
-// 暴露给下载鉴权路径的原子消费接口（供 file/[[path]].js 后续接入）
-// ============================================================================
-
-/**
- * 原子消费一次下载配额。
- *
- * 调用方拿到 `{ ok, limited, notFound, disabled }` 后：
- *   · ok=true        → 放行，配额已扣减
- *   · limited=true   → 返回 410（已达上限）
- *   · notFound/disabled → 回落原有 KV 两步逻辑
- *
- * @param {any} env
- * @param {string} kvKey
- * @param {{prefixes?: string[]}} options
- * @returns {Promise<{ok: boolean, disabled?: boolean, notFound?: boolean, limited?: boolean, count?: number}>}
- */
-export async function consumeDownloadQuota(env, kvKey, options = {}) {
-  if (!isD1Enabled(env) || !kvKey) return { ok: false, disabled: true };
-  const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
-  const id = deriveIndexId(kvKey, prefixes);
-  const result = await tryConsumeDownload(env, id);
-  if (!result.ok && !result.limited && await isD1Required(env)) throw d1Unavailable();
-  return result;
-}
-
-/**
- * 补回一次预占的下载配额（原子 -1，下限 0）。
- *
- * 场景：`verifyShareAccess` 用 D1 原子预占了配额，但最终响应属于
- * 不该计数的情况（404 路径不存在 / 上游 5xx），需把这次预占退回。
- *
- * @param {any} env
- * @param {string} kvKey
- * @param {{prefixes?: string[]}} options
- * @returns {Promise<{ok: boolean}>}
- */
-export async function refundQuota(env, kvKey, options = {}) {
-  if (!isD1Enabled(env) || !kvKey) return { ok: false };
-  const prefixes = Array.isArray(options.prefixes) ? options.prefixes : STORAGE_PREFIXES;
-  const id = deriveIndexId(kvKey, prefixes);
-  return refundDownloadQuota(env, id);
-}
-
-// ============================================================================
-// 文件夹操作（D1 优先；未绑定时由调用方回落原有 KV 逻辑）
-// ============================================================================
-//
-// 这批函数的定位是「D1 可用时的替换实现」：全部返回 `{disabled: true}` 或
-// `{ok: false, disabled: true}` 作为「请走 KV 老路」的信号，
-// 由 folders.js 决定何时回落。数据层不擅自决定策略。
 
 /**
  * 取文件夹统计（D1 版，直接给出 buildFolderNodes 所需的 folders 映射）。
@@ -932,14 +768,6 @@ function escapeLikePath(value) {
 /**
  * 【新函数】列出所有「已开启分享」的文件记录（D1 版）。
  *
- * 与 KV 版的区别：这里直接让 SQL 过滤「有分享配置」的行，
- * 且 `share_download_count` 随行返回 —— 调用方不必再为每个限次分享
- * 单独读一次计数键（KV 版要分批并发读 dlc:，文件多了就是 N 次往返）。
- *
- * ⚠️ 过滤条件刻意与 `hasActiveShare()` 对齐：只认「真正的分享配置」。
- *    不能简单写成「share_* 任一非空」—— revoke 之后残留的
- *    share_download_count 不应让条目继续出现在分享列表里。
- *
  * @param {any} env
  * @returns {Promise<{files: Array<{name: string, metadata: object}>, disabled?: boolean}>}
  */
@@ -948,7 +776,7 @@ export async function listSharedRecords(env) {
 
   try {
     // 与 share-options.js 的 hasActiveShare 语义保持一致：
-    //   有 slug，或 有密码，或 有过期时间，或 有限次 —— 四者任一即视为开启分享
+    // A legacy cap can be the only marker of an existing share.
     const rows = await env.DB.prepare(
       `SELECT * FROM files
         WHERE is_folder = 0 AND trashed_at IS NULL

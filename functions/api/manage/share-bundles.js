@@ -29,7 +29,6 @@ import { getRecordWithKey } from '../../utils/file-record.js';
 import {
   BUNDLE_SLUG_KEY_PREFIX,
   isBundleActive,
-  isBundleExhausted,
   isBundleExpired,
   listAllBundles,
   listFolderMembersLive,
@@ -188,7 +187,6 @@ async function buildBundleRecord(env, bundle) {
   }
 
   const expired = isBundleExpired(bundle);
-  const exhausted = isBundleExhausted(bundle);
 
   return {
     slug: bundle.slug,
@@ -210,45 +208,33 @@ async function buildBundleRecord(env, bundle) {
       storageType: item.storageType,
     })),
     missingCount: missing.length,
-    downloadCount: Number(bundle.downloadCount) || 0,
-    maxDownloads: Number(bundle.maxDownloads) || 0,
     expiresAt: Number(bundle.expiresAt) || 0,
     passwordProtected: Boolean(bundle.passwordHash),
     createdAt: Number(bundle.createdAt) || 0,
     active: isBundleActive(bundle),
     expired,
-    exhausted,
   };
 }
 
 /** 汇总统计，供面板顶部概览卡片使用，字段与 `shares.js` 对齐。 */
 function computeBundleStats(bundles) {
   let expired = 0;
-  let exhausted = 0;
   let protectedCount = 0;
-  let totalDownloads = 0;
-  let uncapped = 0;
   let totalFiles = 0;
   let missingFiles = 0;
 
   for (const bundle of bundles) {
     if (bundle.expired) expired += 1;
-    if (bundle.exhausted) exhausted += 1;
     if (bundle.passwordProtected) protectedCount += 1;
     totalFiles += bundle.fileCount;
     missingFiles += bundle.missingCount;
-    if (bundle.maxDownloads > 0) totalDownloads += bundle.downloadCount;
-    else uncapped += 1;
   }
 
   return {
     total: bundles.length,
-    active: bundles.filter((b) => !b.expired && !b.exhausted).length,
+    active: bundles.length - expired,
     expired,
-    exhausted,
     passwordProtected: protectedCount,
-    uncapped,
-    totalDownloads,
     totalFiles,
     missingFiles,
   };

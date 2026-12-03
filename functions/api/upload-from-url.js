@@ -252,7 +252,7 @@ async function attachShareOptionsToResponse(response, env, shareOptions) {
  *
  * Accepts both shapes on purpose: a nested `shareOptions` object (what the
  * current web UI sends, matching the chunked-upload route) and the flat
- * `expires_in` / `max_downloads` / `slug` / `password` fields (what
+ * `expires_in` / `slug` / `password` fields (what
  * `/api/v1/upload` and `POST /upload` accept), so existing API clients can use
  * this route without changes.
  *
@@ -265,7 +265,6 @@ function readShareOptionsFromRequest(body) {
       ? nested
       : {
           expires_in: body?.expires_in ?? body?.expiresIn,
-          max_downloads: body?.max_downloads ?? body?.maxDownloads,
           slug: body?.slug ?? body?.shareSlug,
           password: body?.password,
         };

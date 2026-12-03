@@ -206,7 +206,7 @@ export async function onRequestPost(context, {
       // file whose "protection" silently does not exist.
       if (storageMode === "telegram" && !shouldWriteTelegramMetadata(env)) {
         return errorResponse(
-          "当前 Telegram 元数据写入已关闭（TELEGRAM_METADATA_MODE=off 或 TELEGRAM_SKIP_METADATA=1），无法设置有效期 / 密码 / 下载次数 / 短链。请改用其他存储后端，或恢复元数据写入。",
+          "当前 Telegram 元数据写入已关闭（TELEGRAM_METADATA_MODE=off 或 TELEGRAM_SKIP_METADATA=1），无法设置有效期 / 密码 / 短链。请改用其他存储后端，或恢复元数据写入。",
           409
         );
       }

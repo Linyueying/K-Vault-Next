@@ -109,7 +109,7 @@ try {
 
   const bogus = await call('/api/manage/share-bundle', {
     method: 'POST',
-    body: { action: 'create', fileIds: seedNames.slice(0, 2), expiresIn: 'abc', maxDownloads: 'xyz' },
+    body: { action: 'create', fileIds: seedNames.slice(0, 2), expiresIn: 'abc' },
   });
   rec('非法有效期/次数：拒绝创建（不静默忽略）',
     bogus.status === 400,
@@ -195,39 +195,11 @@ try {
     right.status === 200 && (right.body?.files || []).length === 3,
     `HTTP ${right.status} files=${right.body?.files?.length}`);
 
-  /* ---------------- 7. 计次与次数上限 ---------------- */
+  /* ---------------- 7. 清空密码 ---------------- */
   const clearPw = await call('/api/manage/share-bundle', {
     method: 'POST', body: { action: 'update', slug, fileIds: seedNames, password: '' },
   });
   rec('清空密码', clearPw.status === 200 && clearPw.body?.success === true, `HTTP ${clearPw.status}`);
-
-  const limited = await call('/api/manage/share-bundle', {
-    method: 'POST', body: { action: 'create', fileIds: seedNames.slice(0, 2), maxDownloads: 1 },
-  });
-  const lslug = limited.body?.slug;
-  rec('创建限次合集（上限 1）', limited.status === 200 && !!lslug,
-    JSON.stringify(limited.body).slice(0, 160));
-
-  const lInfo = await call(`/api/share-info?b=${encodeURIComponent(lslug)}`);
-  rec('限次合集：初始剩余次数正确',
-    lInfo.body?.remainingDownloads === 1 && lInfo.body?.downloadCount === 0,
-    `remaining=${lInfo.body?.remainingDownloads} count=${lInfo.body?.downloadCount}`);
-
-  // 本地没有 telegram 出口，文件字节取不回来（/file 会 500）。
-  // 所以这里不验「下得下来」，只验计次与配额这道闸门本身：
-  // 配额的判定发生在取字节之前，不受上游不可达影响。
-  const dl = await call(`/file/${encodeURIComponent(seedNames[0])}?dl=1&b=${encodeURIComponent(lslug)}`);
-  const upstreamDown = dl.status === 500 && /telegram/i.test(String(dl.body?.message || dl.body?.error || dl.body || ''));
-  rec('首次下载未被配额拦截', dl.status !== 410 && dl.status !== 403,
-    `HTTP ${dl.status}${upstreamDown ? '（上游 telegram 不可达，属预期）' : ''}`);
-
-  const after = await call(`/api/share-info?b=${encodeURIComponent(lslug)}`);
-  rec('下载动作后计次 +1', after.body?.downloadCount === 1,
-    `count=${after.body?.downloadCount} remaining=${after.body?.remainingDownloads}`);
-
-  const dl2 = await call(`/file/${encodeURIComponent(seedNames[1])}?dl=1&b=${encodeURIComponent(lslug)}`);
-  rec('超次数：配额闸门拦截（410）', dl2.status === 410,
-    `HTTP ${dl2.status} ${JSON.stringify(dl2.body).slice(0, 140)}`);
 
   /* ---------------- 8. 过期 ---------------- */
   const expired = await call('/api/manage/share-bundle', {

@@ -152,7 +152,6 @@ export const HELP_TEXT = `K-Vault CLI —— 上传文件、管理分享链接
 增量语义：**不传**的字段保持不变；传 0 或空串表示**清除**该限制。
 例：--expires-in 3600       有效期一小时
     --password ""           清除密码
-    --max-downloads 0       取消次数限制
 
 选项:
   -e, --endpoint <url>     站点地址，如 https://kvault.example.com
@@ -174,7 +173,6 @@ export const HELP_TEXT = `K-Vault CLI —— 上传文件、管理分享链接
   [通用分享参数：upload 与 share 都可用]
   -p, --password <pass>    分享链接密码（传空串清除）
       --expires-in <sec>   分享链接有效期（秒），0 表示永久
-      --max-downloads <n>  分享链接最大下载次数，0 表示不限
 
   [输出]
       --json               以 JSON 输出结果（便于脚本消费）
@@ -210,7 +208,6 @@ export const OPTION_SPEC = {
   folder: { type: 'string', short: 'f' },
   password: { type: 'string', short: 'p' },
   'expires-in': { type: 'string' },
-  'max-downloads': { type: 'string' },
   slug: { type: 'string' },
   action: { type: 'string', short: 'a' },
   title: { type: 'string' },
@@ -284,10 +281,8 @@ export function resolveOptions(flags = {}, env = process.env) {
     folderPath: pickString(flags.folder),
     password: pickString(flags.password),
     expiresIn: pickInt(flags['expires-in']),
-    maxDownloads: pickInt(flags['max-downloads']),
     // 保留原始字符串供 validateOptions 区分「没传」与「传了非法值」。
     rawExpiresIn: flags['expires-in'],
-    rawMaxDownloads: flags['max-downloads'],
     slug: pickString(flags.slug),
     action: pickString(flags.action) || 'create',
     title: pickString(flags.title),
@@ -308,7 +303,6 @@ export function resolveOptions(flags = {}, env = process.env) {
       title: hasFlag(flags, 'title'),
       desc: hasFlag(flags, 'desc'),
       expiresIn: hasFlag(flags, 'expires-in'),
-      maxDownloads: hasFlag(flags, 'max-downloads'),
     },
     dedupe: flags.dedupe === true,
     json: flags.json === true,
@@ -346,7 +340,6 @@ export function buildShareBody(options = {}) {
 
   // 数值字段：显式传 0 表示「清除限制」，因此 0 是有效值而不是「未传」。
   if (present.expiresIn) body.expiresIn = parseNonNegative(options.rawExpiresIn);
-  if (present.maxDownloads) body.maxDownloads = parseNonNegative(options.rawMaxDownloads);
 
   return body;
 }
@@ -369,12 +362,9 @@ export function validateShareOptions(options = {}) {
   if (present.expiresIn && parseNonNegative(options.rawExpiresIn) === null) {
     return { ok: false, error: '--expires-in 需要非负整数（秒；0 表示永久）。' };
   }
-  if (present.maxDownloads && parseNonNegative(options.rawMaxDownloads) === null) {
-    return { ok: false, error: '--max-downloads 需要非负整数（0 表示不限）。' };
-  }
   // revoke / get 不改配置，传分享参数多半是误用 —— 明确报错好过静默忽略。
   if (action === 'revoke' || action === 'get') {
-    const conflicting = ['slug', 'password', 'title', 'desc', 'expiresIn', 'maxDownloads']
+    const conflicting = ['slug', 'password', 'title', 'desc', 'expiresIn']
       .filter((key) => present[key]);
     if (conflicting.length > 0) {
       return {
@@ -457,9 +447,7 @@ export function renderShareResult(result, { json = false, quiet = false } = {}) 
         revoked: Boolean(payload.revoked),
         shareSlug: payload.shareSlug || '',
         shareExpiresAt: payload.shareExpiresAt || null,
-        shareMaxDownloads: payload.shareMaxDownloads || null,
         sharePasswordProtected: Boolean(payload.sharePasswordProtected),
-        shareDownloadCount: Number(payload.shareDownloadCount) || 0,
         shareTitle: payload.shareTitle || '',
         links: payload.links || null,
         directLink: downloadLink,
@@ -480,10 +468,6 @@ export function renderShareResult(result, { json = false, quiet = false } = {}) 
       payload.shareExpiresAt
         ? `  过期  ${new Date(payload.shareExpiresAt).toISOString()}`
         : '  过期  永久有效',
-    );
-    lines.push(
-      `  次数  ${payload.shareMaxDownloads ?? '不限'}`
-        + (payload.shareDownloadCount ? `（已下载 ${payload.shareDownloadCount}）` : ''),
     );
     lines.push(`  密码  ${payload.sharePasswordProtected ? '已设置' : '无'}`);
     if (payload.shareTitle) lines.push(`  标题  ${payload.shareTitle}`);
@@ -549,9 +533,6 @@ export function validateOptions(options) {
   // 传了值但解析不出正整数才算错；没传（空串/undefined）一律放行。
   if (!isAbsentOrPositiveInt(options.rawExpiresIn)) {
     return { ok: false, error: '--expires-in 需要正整数（秒）。' };
-  }
-  if (!isAbsentOrPositiveInt(options.rawMaxDownloads)) {
-    return { ok: false, error: '--max-downloads 需要正整数。' };
   }
   return { ok: true };
 }
@@ -737,7 +718,7 @@ export function guessMime(fileName = '') {
  * 构造 multipart 表单。
  *
  * 字段名必须与 `functions/api/v1/upload.js` 读取的一致 —— 特别注意
- * **`expires_in` / `max_downloads` 是下划线**（`folderPath` 又是驼峰），
+ * **`expires_in` 是下划线**（`folderPath` 又是驼峰），
  * 这是历史遗留的不一致，服务端两种都读，这里按下划线的规范写法发。
  *
  * 只 append 真正有值的字段：服务端对 `String(undefined)` 会得到字符串
@@ -762,9 +743,6 @@ export function buildUploadForm(fileSource, options = {}) {
   }
   if (Number.isFinite(options.expiresIn) && options.expiresIn > 0) {
     form.append('expires_in', String(options.expiresIn));
-  }
-  if (Number.isFinite(options.maxDownloads) && options.maxDownloads > 0) {
-    form.append('max_downloads', String(options.maxDownloads));
   }
   if (options.dedupe === true) {
     form.append('deduplicate', 'true');

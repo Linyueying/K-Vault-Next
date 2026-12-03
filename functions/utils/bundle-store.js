@@ -14,14 +14,6 @@ import { ensureSchema } from './schema.js';
  * 2. **形状兼容**：`rowToBundle()` 产出的对象与 `readBundle()` 的返回值
  *    逐字段一致，调用方拿到后无感。
  *
- * 3. **计数与配额原子化**：合集下载计数同样**不做** read-modify-write。
- *    原 KV 实现是「读合集 → +1 → 写回」，并发下丢计数（源码注释已承认）。
- *    预占配额时用带上限条件的单条 UPDATE，避免并发请求同时通过前置检查。
- *
- * 4. **成员顺序稳定**：快照型合集的成员存在 bundle_files 表，靠 position
- *    保序；不依赖 SQL 的隐式行序。
- *
- * @module bundle-store
  */
 
 /** D1 是否可用（与 metadata-d1.js 的判定保持一致，绑定名 DB）。 */
@@ -65,8 +57,6 @@ export function rowToBundle(row, fileIds = []) {
     folderPath: type === 'folder' ? String(row.folder_path || '') : '',
     includeSubfolders: type === 'folder' ? Boolean(row.include_subfolders) : false,
     expiresAt: Number(row.expires_at) || 0,
-    maxDownloads: Number(row.max_downloads) || 0,
-    downloadCount: Number(row.download_count) || 0,
     passwordSalt: String(row.password_salt || ''),
     passwordHash: String(row.password_hash || ''),
     createdAt: Number(row.created_at) || 0,
@@ -143,17 +133,15 @@ export async function writeBundleRecord(env, bundle) {
     const save = env.DB.prepare(
       `INSERT INTO bundles (
          slug, type, folder_path, include_subfolders,
-         expires_at, max_downloads, download_count,
+         expires_at,
          password_salt, password_hash, label, created_at, updated_at,
          title, description
-       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(slug) DO UPDATE SET
          type = excluded.type,
          folder_path = excluded.folder_path,
          include_subfolders = excluded.include_subfolders,
          expires_at = excluded.expires_at,
-         max_downloads = excluded.max_downloads,
-         download_count = excluded.download_count,
          password_salt = excluded.password_salt,
          password_hash = excluded.password_hash,
          label = excluded.label,
@@ -166,8 +154,6 @@ export async function writeBundleRecord(env, bundle) {
       type === 'folder' ? String(bundle?.folderPath || '') : null,
       type === 'folder' && bundle?.includeSubfolders ? 1 : 0,
       Number(bundle?.expiresAt) || 0,
-      Number(bundle?.maxDownloads) || 0,
-      Number(bundle?.downloadCount) || 0,
       String(bundle?.passwordSalt || ''),
       String(bundle?.passwordHash || ''),
       String(bundle?.label || ''),
@@ -261,159 +247,6 @@ export async function listBundleRecords(env) {
   }
 }
 
-/**
- * 原子预占一次合集下载配额。
- *
- * 上限判断与自增必须在同一条 UPDATE 中完成；若先 SELECT 再 UPDATE，并发请求
- * 会同时读到未达上限的旧值而超发。max_downloads = 0 表示不限次数。
- *
- * @param {any} env
- * @param {string} slug
- * @returns {Promise<{ok: boolean, limited: boolean, notFound: boolean,
- *   disabled: boolean, count: number, error?: string}>}
- *   ok=true：预占成功，count 为回读到的最新计数；
- *   limited=true：合集存在但已达上限，未增加计数；
- *   notFound=true：合集不存在；
- *   disabled=true：D1 未绑定，由调用方决定是否使用 KV 近似回退；
- *   error：D1 执行失败，不作为限额或不存在处理。
- */
-export async function consumeBundleQuota(env, slug) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env)) {
-    return { ok: false, limited: false, notFound: false, disabled: true, count: 0 };
-  }
-  if (!slug) {
-    return { ok: false, limited: false, notFound: true, disabled: false, count: 0 };
-  }
-
-  const normalized = String(slug);
-  try {
-    const result = await env.DB.prepare(
-      `UPDATE bundles
-       SET download_count = download_count + 1, updated_at = ?
-       WHERE slug = ? AND (max_downloads = 0 OR download_count < max_downloads)`
-    ).bind(now(), normalized).run();
-    if (result?.success === false) {
-      throw new Error(result?.error || 'd1-consume-quota-failed');
-    }
-
-    const row = await env.DB.prepare('SELECT download_count FROM bundles WHERE slug = ?')
-      .bind(normalized).first();
-    const count = Number(row?.download_count) || 0;
-
-    if ((Number(result?.meta?.changes) || 0) > 0) {
-      return { ok: true, limited: false, notFound: false, disabled: false, count };
-    }
-    if (!row) {
-      return { ok: false, limited: false, notFound: true, disabled: false, count: 0 };
-    }
-    return { ok: false, limited: true, notFound: false, disabled: false, count };
-  } catch (error) {
-    console.warn('D1 consumeBundleQuota failed:', error?.message || error);
-    return {
-      ok: false,
-      limited: false,
-      notFound: false,
-      disabled: false,
-      count: 0,
-      error: error?.message || 'd1-consume-quota-failed',
-    };
-  }
-}
-
-/**
- * 原子归还一次已预占的合集下载配额，计数最低为 0。
- *
- * @param {any} env
- * @param {string} slug
- * @returns {Promise<{ok: boolean, limited: boolean, notFound: boolean,
- *   disabled: boolean, count: number, error?: string}>}
- */
-export async function refundBundleQuota(env, slug) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env)) {
-    return { ok: false, limited: false, notFound: false, disabled: true, count: 0 };
-  }
-  if (!slug) {
-    return { ok: false, limited: false, notFound: true, disabled: false, count: 0 };
-  }
-
-  const normalized = String(slug);
-  try {
-    const result = await env.DB.prepare(
-      `UPDATE bundles
-       SET download_count = MAX(download_count - 1, 0), updated_at = ?
-       WHERE slug = ?`
-    ).bind(now(), normalized).run();
-    if (result?.success === false) {
-      throw new Error(result?.error || 'd1-refund-quota-failed');
-    }
-
-    const row = await env.DB.prepare('SELECT download_count FROM bundles WHERE slug = ?')
-      .bind(normalized).first();
-    if (!row) {
-      return { ok: false, limited: false, notFound: true, disabled: false, count: 0 };
-    }
-    return {
-      ok: true,
-      limited: false,
-      notFound: false,
-      disabled: false,
-      count: Number(row.download_count) || 0,
-    };
-  } catch (error) {
-    console.warn('D1 refundBundleQuota failed:', error?.message || error);
-    return {
-      ok: false,
-      limited: false,
-      notFound: false,
-      disabled: false,
-      count: 0,
-      error: error?.message || 'd1-refund-quota-failed',
-    };
-  }
-}
-
-/**
- * 原子累计一次合集下载。
- *
- * 原 KV 实现是「读 → +1 → 写回」，并发会丢计数（源码注释也承认了）。
- * 这里单条 UPDATE 完成，且**不做上限校验** —— 配额校验在调用方
- * （`isBundleExhausted` 在下载前判），本函数只负责计数不丢。
- *
- * @param {any} env
- * @param {string} slug
- * @returns {Promise<{ok: boolean, count: number, disabled?: boolean}>}
- */
-export async function incrementBundleCount(env, slug) {
-  await ensureSchema(env);
-  if (!isD1Enabled(env) || !slug) return { ok: false, count: 0, disabled: true };
-
-  try {
-    await env.DB.prepare(
-      `UPDATE bundles SET download_count = download_count + 1, updated_at = ?
-        WHERE slug = ?`
-    ).bind(now(), String(slug)).run();
-
-    const row = await env.DB.prepare('SELECT download_count FROM bundles WHERE slug = ?')
-      .bind(String(slug)).first();
-    return { ok: true, count: Number(row?.download_count) || 0 };
-  } catch (error) {
-    console.warn('D1 incrementBundleCount failed:', error?.message || error);
-    return { ok: false, count: 0, error: error?.message };
-  }
-}
-
-/**
- * 判断 slug 是否已被占用（合集本体或单文件分享任一）。
- *
- * 原 KV 版要同时查 `share_slug:` 与 `bundle_slug:` 两个键，
- * 这里两条 SELECT 各查一张表的主键/唯一索引。
- *
- * @param {any} env
- * @param {string} slug
- * @returns {Promise<{taken: boolean, disabled?: boolean}>}
- */
 /**
  * 判断 slug 是否是一个已存在的**合集**（只看 bundles，不看文件短链）。
  *

@@ -617,7 +617,6 @@
         shareEnabled: false,
         shareExpiresIn: 0,
         sharePassword: "",
-        shareMaxDownloads: "",
         shareSlug: "",
 
         /* 分享弹窗 */
@@ -637,7 +636,7 @@
         shareDialogError: "",
         shareDialogResult: null,
         shareDialogRevoking: false,
-        shareDialogForm: { expiresIn: 0, maxDownloads: "", password: "", slug: "", keepPassword: true, keepSlug: true, title: "", description: "" },
+        shareDialogForm: { expiresIn: 0, password: "", slug: "", keepPassword: true, keepSlug: true, title: "", description: "" },
         shareDialogShowPassword: false,
         /* 分享目录模式：非空表示本次弹窗在分享某个 folderPath。
            结构：{ path, name, fileCount, includeSubfolders }。
@@ -5082,11 +5081,8 @@
         const password = String(this.sharePassword || "");
         if (password.length > 200) { this.showToast("访问密码过长（最多 200 个字符）。", "error"); return null; }
         const expiresIn = Number(this.shareExpiresIn) || 0;
-        const maxRaw = String(this.shareMaxDownloads).trim();
-        const maxDownloads = maxRaw ? Number(maxRaw) : 0;
-        if (maxRaw && (!Number.isInteger(maxDownloads) || maxDownloads <= 0)) { this.showToast("下载次数上限必须为正整数。", "error"); return null; }
-        if (!expiresIn && !maxDownloads && !slug && !password) return null;
-        return { expires_in: expiresIn || undefined, max_downloads: maxDownloads || undefined, slug: slug || undefined, password: password || undefined };
+        if (!expiresIn && !slug && !password) return null;
+        return { expires_in: expiresIn || undefined, slug: slug || undefined, password: password || undefined };
       },
       resolveSharePath(item, explicitSlug) {
         if (!item) return "";
@@ -5105,15 +5101,13 @@
         const incoming = payload.sharePath || (slug ? `/s/${slug}` : "");
         const hasCustomSlug = Boolean(submittedSlug || target.shareSlug);
         const nextPath = (hasCustomSlug && !payload.shareSlug) ? "" : incoming;
-        const hasShareData = Boolean(nextPath || payload.shareExpiresAt || payload.shareMaxDownloads || payload.sharePasswordProtected || submittedSlug);
+        const hasShareData = Boolean(nextPath || payload.shareExpiresAt || payload.sharePasswordProtected || submittedSlug);
         if (!hasShareData) return target;
         const finalPath = nextPath || this.resolveSharePath(Object.assign({}, target, { shareSlug: slug }));
         target.shareSlug = slug;
         target.sharePath = finalPath;
         target.shareExpiresAt = payload.shareExpiresAt || 0;
-        target.shareMaxDownloads = payload.shareMaxDownloads || 0;
         target.shareProtected = Boolean(payload.sharePasswordProtected);
-        target.shareDownloadCount = Number(payload.shareDownloadCount) || 0;
         /* 分享文案回写。payload 里没有这两个键时不改动（服务端未返回＝本次没碰），
            显式空串才清除 —— 与 slug / password 的哨兵语义保持一致。 */
         if (payload.shareTitle !== undefined) target.shareTitle = payload.shareTitle || "";
@@ -5123,7 +5117,7 @@
       hasShare(item) {
         if (!item) return false;
         if (item.shareEnabled === false) return false;
-        return Boolean(String(item.shareSlug || "").trim() || String(item.sharePath || "").trim() || Number(item.shareExpiresAt) > 0 || Number(item.shareMaxDownloads) > 0 || item.shareProtected);
+        return Boolean(String(item.shareSlug || "").trim() || String(item.sharePath || "").trim() || Number(item.shareExpiresAt) > 0 || item.shareProtected);
       },
       shareUrlOf(item) {
         if (!item || !this.hasShare(item)) return "";
@@ -5141,7 +5135,6 @@
         if (!item || !this.hasShare(item)) return "";
         const bits = [];
         if (item.shareProtected) bits.push("加密");
-        if (Number(item.shareMaxDownloads) > 0) bits.push(`${item.shareMaxDownloads} 次`);
         if (Number(item.shareExpiresAt) > 0) bits.push(item.shareExpiresAt > Date.now() ? "限时" : "已过期");
         return bits.length ? bits.join(" · ") : "分享中";
       },
@@ -5163,7 +5156,6 @@
         this.shareDialogShowPassword = false;
         this.shareDialogForm = {
           expiresIn: 0,
-          maxDownloads: Number(item.shareMaxDownloads) || "",
           password: "",
           slug: mode === "manage" ? "" : String(item.shareSlug || ""),
           keepPassword: true,
@@ -5199,7 +5191,6 @@
         this.shareDialogShowPassword = false;
         this.shareDialogForm = {
           expiresIn: 0,
-          maxDownloads: "",
           password: "",
           slug: "",
           keepPassword: true,
@@ -5233,7 +5224,6 @@
            短链、标题、说明现在与单文件完全一致：可自定义，留空由服务端生成。 */
         this.shareDialogForm = {
           expiresIn: 0,
-          maxDownloads: "",
           password: "",
           slug: "",
           keepPassword: true,
@@ -5271,9 +5261,6 @@
         const form = this.shareDialogForm;
         const password = String(form.password || "");
         if (password.length > 200) { this.shareDialogError = "访问密码过长（最多 200 个字符）。"; return; }
-        const maxRaw = String(form.maxDownloads).trim();
-        const maxDownloads = maxRaw === "" ? 0 : Number(maxRaw);
-        if (maxRaw !== "" && (!Number.isInteger(maxDownloads) || maxDownloads < 0)) { this.shareDialogError = "下载次数上限必须是非负整数（0 表示不限）。"; return; }
         const expiresIn = Number(form.expiresIn) || 0;
         const isManage = this.shareDialogMode === "manage";
 
@@ -5292,14 +5279,14 @@
         /* 目录分享分支：按 folderPath 让服务端解析成员，前端无需收集文件 ID。
            必须在下方「识别单文件」校验之前分流 —— 目录分享没有 item / targetId。 */
         if (this.shareDialogFolder) {
-          await this.submitDirectoryShare({ expiresIn, maxDownloads, password, slug, title, description, isManage });
+          await this.submitDirectoryShare({ expiresIn, password, slug, title, description, isManage });
           return;
         }
 
         /* 合集分支：多选时走合集接口。必须在下方「识别单文件」校验之前分流 ——
            批量分享时 shareDialogItem 为 null，若先校验 item 会被「无法识别该文件」误拦。 */
         if (this.isShareDialogBundle) {
-          await this.submitBundleShare({ expiresIn, maxDownloads, password, slug, title, description, isManage });
+          await this.submitBundleShare({ expiresIn, password, slug, title, description, isManage });
           return;
         }
 
@@ -5319,12 +5306,10 @@
         const body = { action: isManage ? "update" : "create" };
         if (isManage) {
           body.expiresIn = Number(form.expiresIn) > 0 ? Number(form.expiresIn) : -1;
-          body.maxDownloads = maxRaw === "" ? -1 : maxDownloads;
           body.password = password === "" && form.keepPassword ? -1 : password;
           body.slug = slugRaw === "" && form.keepSlug ? -1 : submittedSlug;
         } else {
           body.expiresIn = Number(form.expiresIn) || 0;
-          body.maxDownloads = maxDownloads;
           body.password = password;
           body.slug = submittedSlug;
         }
@@ -5354,7 +5339,6 @@
             url: resolvedPath ? (/^https?:\/\//i.test(resolvedPath) ? resolvedPath : `${this.baseURL}${resolvedPath}`) : "",
             slug: data.shareSlug || item.shareSlug || "",
             expiresAt: data.shareExpiresAt || 0,
-            maxDownloads: data.shareMaxDownloads || 0,
             passwordProtected: Boolean(data.sharePasswordProtected),
             active: Boolean(data.active),
             title: data.shareTitle || "",
@@ -5382,7 +5366,7 @@
          这消除了旧实现里两条最刺眼的不一致：
            · 旧版合集不能自定义短链 —— 只因为表单里挂了个 v-if；
            · 旧版合集创建完就再也改不了 —— 没有回写 slug，第二次提交必然是新建。 */
-      async submitBundleShare({ expiresIn, maxDownloads, password, slug, title, description, isManage }) {
+      async submitBundleShare({ expiresIn, password, slug, title, description, isManage }) {
         const items = this.shareDialogItems;
         const currentSlug = String(this.shareDialogSlug || "").trim();
         const isUpdate = Boolean(isManage && currentSlug);
@@ -5393,8 +5377,6 @@
           fileIds = items.map((it) => this.shareTargetIdOf(it)).filter(Boolean);
           if (!fileIds.length) { this.shareDialogError = "无法识别所选文件，请刷新后重试。"; return; }
         }
-
-        const maxRaw = String(maxDownloads === undefined ? this.shareDialogForm.maxDownloads : maxDownloads).trim();
         const body = { action: isUpdate ? "update" : "create" };
         if (isUpdate) {
           /* ⚠️ slug 是「定位」用的，改名走 newSlug。服务端若把两者混用，
@@ -5402,13 +5384,11 @@
           body.slug = currentSlug;
           body.newSlug = slug || currentSlug;
           body.expiresIn = Number(expiresIn) > 0 ? Number(expiresIn) : -1;
-          body.maxDownloads = maxRaw === "" ? -1 : Number(maxRaw);
           body.password = String(password || "") === "" && this.shareDialogForm.keepPassword ? -1 : String(password || "");
         } else {
           if (slug) body.slug = slug;
           body.fileIds = fileIds;
           body.expiresIn = Number(expiresIn) || 0;
-          body.maxDownloads = Number(maxRaw) || 0;
           body.password = String(password || "");
         }
         body.title = title;
@@ -5446,7 +5426,6 @@
             url,
             slug: data.slug || "",
             expiresAt: data.expiresAt || 0,
-            maxDownloads: data.maxDownloads || 0,
             passwordProtected: Boolean(data.passwordProtected),
             active: Boolean(data.active !== false),
             title: data.title || "",
@@ -5480,20 +5459,17 @@
          与 submitBundleShare 的唯一差别：成员来源不是前端的 fileIds，而是
          请求体里的 folderPath —— 服务端会按目录自行解析出成员文件。其余的
          参数、结果展示、错误回显逻辑完全复用合集的语义。 */
-      async submitDirectoryShare({ expiresIn, maxDownloads, password, slug, title, description, isManage }) {
+      async submitDirectoryShare({ expiresIn, password, slug, title, description, isManage }) {
         const folder = this.shareDialogFolder;
         if (!folder) { this.shareDialogError = "未指定要分享的目录。"; return; }
 
         const currentSlug = String(this.shareDialogSlug || "").trim();
         const isUpdate = Boolean(isManage && currentSlug);
-
-        const maxRaw = String(maxDownloads === undefined ? this.shareDialogForm.maxDownloads : maxDownloads).trim();
         const body = { action: isUpdate ? "update" : "create" };
         if (isUpdate) {
           body.slug = currentSlug;
           body.newSlug = slug || currentSlug;
           body.expiresIn = Number(expiresIn) > 0 ? Number(expiresIn) : -1;
-          body.maxDownloads = maxRaw === "" ? -1 : Number(maxRaw);
           body.password = String(password || "") === "" && this.shareDialogForm.keepPassword ? -1 : String(password || "");
         } else {
           if (slug) body.slug = slug;
@@ -5503,7 +5479,6 @@
           // 之后往该目录上传/删除文件，分享页会自动反映最新内容。
           body.live = true;
           body.expiresIn = Number(expiresIn) || 0;
-          body.maxDownloads = Number(maxRaw) || 0;
           body.password = String(password || "");
         }
         body.title = title;
@@ -5533,7 +5508,6 @@
             url,
             slug: data.slug || "",
             expiresAt: data.expiresAt || 0,
-            maxDownloads: data.maxDownloads || 0,
             passwordProtected: Boolean(data.passwordProtected),
             active: Boolean(data.active !== false),
             title: data.title || "",
@@ -5595,9 +5569,7 @@
           item.shareSlug = "";
           item.sharePath = "";
           item.shareExpiresAt = 0;
-          item.shareMaxDownloads = 0;
           item.shareProtected = false;
-          if (data.shareDownloadCount !== undefined) item.shareDownloadCount = Number(data.shareDownloadCount) || 0;
           this.persistHistory();
           this.showToast("已取消分享", "success");
           this.closeShareDialog();
@@ -5918,39 +5890,24 @@
           delete this.downloadStateTimers[url];
         }, 1500);
       },
-      isLargeTelegramFile(file, rawUrl) {
-        const size = Number(file?.size || file?.fileSize || 0);
-        if (size <= 20 * 1024 * 1024) return false;
-        const mode = String(file?.storageMode || file?.storage || file?.targetMode || "").toLowerCase();
-        if (mode === "telegram") return true;
-        return /\/file\/telegram:/i.test(String(rawUrl || ""));
-      },
       async startResumableDownload(rawUrl, fileName, expectedSize = 0) {
         if (!rawUrl) return;
-        const dlUrl = this.buildDownloadUrl(rawUrl);
-        const kv = (typeof window !== "undefined") ? window.KVault : null;
-        if (!kv || typeof kv.downloadResumable !== "function") {
-          this.triggerDownload(rawUrl, fileName);
-          return;
-        }
-        if (typeof kv.guardDownload === "function" && kv.guardDownload(dlUrl, fileName)) return;
+        const kv = window.KVault;
+        const nativeUrl = this.buildDownloadUrl(rawUrl);
         if (this.downloadProgress.active) {
-          this.showToast("当前已有分片加速下载在进行，本次已改用浏览器原生下载", "info");
-          this.triggerDownload(rawUrl, fileName);
+          this.showToast("已有分片下载正在进行", "info");
           return;
         }
 
         const size = Number(expectedSize) || 0;
-        let writable = null;
-        if (size > 256 * 1024 * 1024 && typeof window.showSaveFilePicker === "function") {
-          try {
-            const handle = await window.showSaveFilePicker({ suggestedName: fileName || "download" });
-            writable = await handle.createWritable();
-          } catch (e) {
-            if (e && e.name === "AbortError") return;
-            writable = null;
-          }
+        let download;
+        try {
+          download = await kv.prepareResumableDownload(nativeUrl, fileName, size, "home");
+        } catch (err) {
+          if (err?.name !== "AbortError") this.showToast("无法准备文件下载", "error");
+          return;
         }
+        const { url: dlUrl, writable } = download;
 
         this.downloadProgress = {
           active: true,
@@ -5983,6 +5940,7 @@
         try {
           const res = await job.promise;
           if (res && res.fallbackNative) {
+            if (kv.guardDownload(dlUrl, fileName)) return;
             this.showToast(
               "超大 Telegram 文件已切换浏览器原生下载；若中途中断，建议用桌面 Chrome/Edge 或支持 Range 续传的下载器",
               "info"
@@ -6010,23 +5968,8 @@
         const rawUrl = this.getCleanFileUrl(file);
         const fileName = this.getDisplayName(file);
         const kv = (typeof window !== "undefined") ? window.KVault : null;
-        if (
-          this.isLargeTelegramFile(file, rawUrl) &&
-          kv &&
-          typeof kv.downloadResumable === "function" &&
-          !(typeof kv.detectInAppBrowser === "function" && kv.detectInAppBrowser())
-        ) {
-          const size = Number(file?.size || file?.fileSize || 0);
-          const canStreamLarge = size <= 256 * 1024 * 1024 || typeof window.showSaveFilePicker === "function";
-          if (canStreamLarge) {
-            this.startResumableDownload(rawUrl, fileName, size);
-            return;
-          }
-          this.triggerDownload(rawUrl, fileName);
-          this.showToast(
-            "超大 Telegram 文件已走浏览器原生下载；若免费版限制导致中断，建议用桌面 Chrome/Edge 或支持 Range 续传的下载器",
-            "info"
-          );
+        if (kv?.isChunkedTelegramDownload?.(file, rawUrl)) {
+          this.startResumableDownload(rawUrl, fileName, Number(file?.size || file?.fileSize) || 0);
           return;
         }
         this.triggerDownload(rawUrl, fileName);
@@ -6071,9 +6014,7 @@
             uploadTime: it.uploadTime,
             shareSlug: it.shareSlug || "", sharePath: it.sharePath || "",
             shareExpiresAt: Number(it.shareExpiresAt) || 0,
-            shareMaxDownloads: Number(it.shareMaxDownloads) || 0,
             shareProtected: Boolean(it.shareProtected),
-            shareDownloadCount: Number(it.shareDownloadCount) || 0,
           }));
           localStorage.setItem("uploadHistory", JSON.stringify(serialized));
         } catch (e) {
@@ -6097,9 +6038,7 @@
             uploadTime: Number(it.uploadTime || it.time) || 0, selected: false,
             shareSlug: it.shareSlug || "", sharePath: it.sharePath || "",
             shareExpiresAt: Number(it.shareExpiresAt) || 0,
-            shareMaxDownloads: Number(it.shareMaxDownloads) || 0,
             shareProtected: Boolean(it.shareProtected),
-            shareDownloadCount: Number(it.shareDownloadCount) || 0,
           }));
         } catch (e) { this.uploadHistory = []; }
       },
@@ -6114,9 +6053,7 @@
           uploadTime: Date.now(), selected: false,
           shareSlug: file.shareSlug || "", sharePath: file.sharePath || "",
           shareExpiresAt: Number(file.shareExpiresAt) || 0,
-          shareMaxDownloads: Number(file.shareMaxDownloads) || 0,
           shareProtected: Boolean(file.shareProtected),
-          shareDownloadCount: Number(file.shareDownloadCount) || 0,
         };
         const dupIdx = this.uploadHistory.findIndex((it) => this.getCleanFileUrl(it) === url);
         if (dupIdx > -1) this.uploadHistory.splice(dupIdx, 1);
@@ -6222,7 +6159,6 @@
             name: it.name, fileName: it.fileName, url: it.url, size: it.size, selected: false,
             shareSlug: it.shareSlug || "", sharePath: it.sharePath || "",
             shareExpiresAt: Number(it.shareExpiresAt) || 0,
-            shareMaxDownloads: Number(it.shareMaxDownloads) || 0,
             shareProtected: Boolean(it.shareProtected),
           });
           added++;

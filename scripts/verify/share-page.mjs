@@ -269,14 +269,12 @@ try {
     return rows;
   });
   const metaKeys = meta.map((r) => r.k);
-  rec('B6 元信息面板含 6 行（类型/大小/分享时间/有效期/下载次数/访问密码）',
-    ['类型', '大小', '分享时间', '有效期', '下载次数', '访问密码'].every((k) => metaKeys.includes(k)),
+  rec('B6 元信息面板含 5 行（类型/大小/分享时间/有效期/访问密码）',
+    ['类型', '大小', '分享时间', '有效期', '访问密码'].every((k) => metaKeys.includes(k)),
     JSON.stringify(metaKeys));
   const rowOf = (k) => meta.find((r) => r.k === k)?.v || '';
   rec('B7 类型行给出细分标签而非笼统「文件」', rowOf('类型') === '图片', rowOf('类型'));
-  rec('B8 未设限：有效期=永久有效、次数=不限次数',
-    /永久有效/.test(rowOf('有效期')) && /不限次数/.test(rowOf('下载次数')),
-    `${rowOf('有效期')} | ${rowOf('下载次数')}`);
+  rec('B8 有效期为永久有效', /永久有效/.test(rowOf('有效期')), rowOf('有效期'));
   rec('B9 分享时间同时给出绝对时间与相对时间',
     /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(rowOf('分享时间')) && /(刚刚|分钟前|小时前|天前)/.test(rowOf('分享时间')),
     rowOf('分享时间'));
@@ -333,33 +331,6 @@ try {
     expiredState.hasLink === false && /无法下载/.test(expiredState.btnText) && expiredState.btnDisabled === true,
     JSON.stringify(expiredState));
   rec('C5 过期：有效期行转为 danger 色', /meta__row--danger/.test(expiredState.rowTone), expiredState.rowTone);
-
-  // 恢复有效期，再验次数用尽
-  await page.evaluate(() => {
-    const a = document.querySelector('#app')._vnode.component.proxy;
-    a.info.expiresAt = 0;
-    a.now = Date.now();
-    a.info.maxDownloads = 2;
-    a.info.downloadCount = 2;
-    a.info.remainingDownloads = 0;
-  });
-  await page.waitForTimeout(80);
-  const quotaState = await page.evaluate(() => ({
-    blocked: document.querySelector('.blocked')?.textContent.trim() || '',
-    btnText: document.querySelector('.side__actions button')?.textContent.trim() || '',
-    btnDisabled: !!document.querySelector('.side__actions button')?.disabled,
-    quotaV: [...document.querySelectorAll('.meta__row')]
-      .find((r) => r.querySelector('.meta__k')?.textContent.trim() === '下载次数')
-      ?.querySelector('.meta__v')?.textContent.replace(/\s+/g, ' ').trim() || '',
-    quotaTone: [...document.querySelectorAll('.meta__row')]
-      .find((r) => r.querySelector('.meta__k')?.textContent.trim() === '下载次数')?.className || '',
-  }));
-  rec('C6 次数用尽：阻断条写明次数已用尽', /次数已用尽/.test(quotaState.blocked), quotaState.blocked);
-  rec('C7 次数用尽：按钮 disabled', /无法下载/.test(quotaState.btnText) && quotaState.btnDisabled === true,
-    JSON.stringify(quotaState));
-  rec('C8 次数用尽：配额行显示「已用尽」且转 danger',
-    /已用尽/.test(quotaState.quotaV) && /meta__row--danger/.test(quotaState.quotaTone),
-    `${quotaState.quotaV} | ${quotaState.quotaTone}`);
 
   /* ================= D. 合集 ================= */
   await open(`b=${encodeURIComponent(bSlug)}`, { width: 1280, height: 900 });

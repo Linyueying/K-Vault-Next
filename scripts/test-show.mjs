@@ -75,7 +75,7 @@ test('Show only exposes curated media and rechecks file restrictions after publi
   assert.equal((await read()).items[1].tag, '山间 周末');
   assert.equal((await (await manage({ action: 'edit', id: photo.id, title: '山里', tag: '清晨' })).json()).tag, '清晨');
 
-  _db.prepare("UPDATE files SET share_max_downloads = 1 WHERE id = 'photo.png'").run();
+  _db.prepare("UPDATE files SET share_expires_at = 1 WHERE id = 'photo.png'").run();
   assert.deepEqual((await read()).items.map(item => item.kind), ['video']);
   const managed = (await (await manage()).json()).items;
   assert.equal(managed.find(item => item.id === photo.id).kind, null);

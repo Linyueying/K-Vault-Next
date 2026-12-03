@@ -282,9 +282,6 @@ async function importLegacy(env, db, items) {
     if (!snapshotMatches(item, raw) || raw.metadata?.trashedAt) return null;
     const metadata = hydrateKvRecord(raw)?.metadata || {};
     const provider = inferStorageType(item.key, metadata);
-    const count = metadata.shareMaxDownloads > 0
-      ? await env.img_url.get(DOWNLOAD_COUNT_PREFIX + item.key)
-      : null;
     return {
       item,
       metadata: {
@@ -292,7 +289,6 @@ async function importLegacy(env, db, items) {
         folderPath: item.path,
         folderMarker: item.marker,
         storageType: provider === 'kv' ? 'telegram' : provider,
-        shareDownloadCount: Math.max(Number(count) || 0, Number(metadata.shareDownloadCount) || 0),
       },
     };
   }));

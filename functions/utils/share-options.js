@@ -17,13 +17,12 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
  */
 
 import { parsePositiveInt } from './api-v1.js';
-import { deriveIndexId, putRecordIndex, readDownloadCount } from './file-record.js';
+import { deriveIndexId, putRecordIndex } from './file-record.js';
 import { findFileOwnerBySlug, updateShareOptions } from './metadata-d1.js';
 
 export const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 
 const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
-const MAX_DOWNLOADS = 1000000000;
 
 /**
  * Normalize a user supplied short-link slug to the same alphabet the
@@ -70,11 +69,6 @@ export function parseShareOptions(source) {
       min: 1,
       max: MAX_EXPIRES_IN_SECONDS,
     }),
-    maxDownloads: parsePositiveInt(readField(source, ['max_downloads', 'maxDownloads']), {
-      defaultValue: 0,
-      min: 1,
-      max: MAX_DOWNLOADS,
-    }),
     slugRaw,
     slug: sanitizeShareSlug(slugRaw),
     password: readField(source, ['password']),
@@ -94,7 +88,7 @@ export function hasShareOptions(options) {
   // routes the request through validateShareOptions(), which rejects it with a
   // clear message — the same behaviour as /api/v1/upload.
   return Boolean(
-    options.expiresIn || options.maxDownloads || options.slug || options.slugRaw || options.password
+    options.expiresIn || options.slug || options.slugRaw || options.password
   );
 }
 
@@ -186,12 +180,6 @@ export async function applyShareOptions(env, key, originalMetadata, options, { r
     nextMetadata.shareExpiresAt = Date.now() + options.expiresIn * 1000;
   }
 
-  if (options.maxDownloads > 0) {
-    nextMetadata.shareMaxDownloads = options.maxDownloads;
-    if (!Number.isFinite(Number(nextMetadata.shareDownloadCount))) {
-      nextMetadata.shareDownloadCount = 0;
-    }
-  }
 
   if (options.slug) {
     nextMetadata.shareSlug = options.slug;
@@ -241,7 +229,6 @@ export async function applyShareOptions(env, key, originalMetadata, options, { r
         storageType: nextMetadata.storageType,
         ...(nextMetadata.shareSlug ? { shareSlug: nextMetadata.shareSlug } : {}),
         ...(nextMetadata.shareExpiresAt ? { shareExpiresAt: nextMetadata.shareExpiresAt } : {}),
-        ...(nextMetadata.shareMaxDownloads ? { shareMaxDownloads: nextMetadata.shareMaxDownloads } : {}),
         ...(nextMetadata.sharePasswordSalt ? { sharePasswordSalt: nextMetadata.sharePasswordSalt } : {}),
         ...(nextMetadata.sharePasswordHash ? { sharePasswordHash: nextMetadata.sharePasswordHash } : {}),
       };
@@ -311,10 +298,9 @@ export function buildShareSummary(metadata, key) {
 
   const slug = sanitizeShareSlug(metadata.shareSlug || '');
   const expiresAt = Number(metadata.shareExpiresAt) || 0;
-  const maxDownloads = Number(metadata.shareMaxDownloads) || 0;
   const hasPassword = Boolean(metadata.sharePasswordHash);
 
-  if (!slug && !expiresAt && !maxDownloads && !hasPassword) return null;
+  if (!hasActiveShare(metadata)) return null;
 
   // `/s/:id` intentionally also accepts a bare file id, so a file without a
   // custom slug still has a working short link.
@@ -325,7 +311,6 @@ export function buildShareSummary(metadata, key) {
     shareSlug: slug || '',
     sharePath: `/s/${encodeURIComponent(shareTarget)}`,
     shareExpiresAt: expiresAt || null,
-    shareMaxDownloads: maxDownloads || null,
     sharePasswordProtected: hasPassword,
     shareTitle: sanitizeShareText(metadata.shareTitle || '', SHARE_TEXT_LIMITS.title),
     shareDescription: sanitizeShareText(
@@ -423,16 +408,6 @@ export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '', { 
 /**
  * Strip every share field from a record and drop its short-link mapping.
  *
- * Deliberately keeps the download counter (`dlc:<kvKey>`) and the inline
- * `shareDownloadCount`: re-enabling a share must *not* hand out a fresh quota,
- * otherwise "revoke then re-share" becomes a way to bypass `maxDownloads`.
- *
- * 注意计数实际有**两个**落脚点：新的 `dlc:<kvKey>` 独立键，以及历史遗留的
- * 内联 `shareDownloadCount`。只读内联值会漏掉真正在累加的那个数（线上计数
- * 走的是 `incrementDownloadCount` → `dlc:`），于是「下载 N 次后取消分享」
- * 会把 N 抹成 0，正好绕过次数上限。这里用 `readDownloadCount` 合并两处，
- * 保证取消前后配额连续。
- *
  * @param env - Pages environment (needs the `img_url` KV binding).
  * @param key - KV key of the record to un-share.
  * @param metadata - Current metadata of that record.
@@ -444,17 +419,8 @@ export async function clearShareOptions(env, key, metadata = {}) {
 
   if (!required) await cleanupShareSlugMapping(env, nextMetadata, key);
 
-  // 必须在剥离字段**之前**取值：`readDownloadCount` 需要读内联值做回落。
-  const preservedCount = await readDownloadCount(env, key, metadata);
-
   for (const field of SHARE_METADATA_FIELDS) {
     delete nextMetadata[field];
-  }
-
-  // 把合并后的计数固化回内联字段，这样重建分享时 `readDownloadCount`
-  // 即便读不到 `dlc:`（例如被 TTL 清掉）也能拿到真实已用量。
-  if (Number.isFinite(preservedCount) && preservedCount > 0) {
-    nextMetadata.shareDownloadCount = preservedCount;
   }
 
   if (required) {
@@ -503,6 +469,7 @@ export function hasActiveShare(metadata = {}) {
   return Boolean(
     sanitizeShareSlug(metadata.shareSlug || '')
     || Number(metadata.shareExpiresAt) > 0
+    // Historical quota-only records still identify an existing share.
     || Number(metadata.shareMaxDownloads) > 0
     || metadata.sharePasswordHash
   );
@@ -540,7 +507,6 @@ export async function buildPasswordFields(password) {
  * @param metadata - Current metadata.
  * @param patch - Partial share config.
  * @param patch.expiresIn - Seconds from now; `0`/`null` clears the expiry.
- * @param patch.maxDownloads - `0`/`null` clears the cap.
  * @param patch.password - `''`/`null` clears; any other string sets it.
  * @param patch.slug - `''`/`null` clears the custom slug; any other string sets it.
  * @returns The metadata that was written.
@@ -559,17 +525,6 @@ export async function patchShareOptions(env, key, metadata = {}, patch = {}) {
     }
   }
 
-  if (Object.prototype.hasOwnProperty.call(patch, 'maxDownloads')) {
-    const maxDownloads = Number(patch.maxDownloads) || 0;
-    if (maxDownloads > 0) {
-      nextMetadata.shareMaxDownloads = maxDownloads;
-      if (!Number.isFinite(Number(nextMetadata.shareDownloadCount))) {
-        nextMetadata.shareDownloadCount = 0;
-      }
-    } else {
-      delete nextMetadata.shareMaxDownloads;
-    }
-  }
 
   if (Object.prototype.hasOwnProperty.call(patch, 'password')) {
     const password = String(patch.password || '');
@@ -645,29 +600,16 @@ export async function patchShareOptions(env, key, metadata = {}, patch = {}) {
 /**
  * Build the admin-facing record for one shared file.
  *
- * The download count comes from `dlc:<kvKey>` (falling back to the inline
- * `shareDownloadCount`), so the number shown in the dashboard matches exactly
- * what `functions/file/[[path]].js` enforces.
- *
- * @param env - Pages environment, needed to read the counter key.
  * @param metadata - Normalized metadata of the record.
  * @param kvKey - KV key of the record.
  * @returns A flat object safe to serialize to the admin UI.
  */
-export async function buildShareRecord(env, metadata = {}, kvKey = '') {
+export function buildShareRecord(metadata = {}, kvKey = '') {
   const slug = sanitizeShareSlug(metadata.shareSlug || '');
   const shareTarget = slug || String(kvKey || '');
-  const maxDownloads = Number(metadata.shareMaxDownloads) || 0;
-
-  // Only files with a cap need the counter read — an uncapped share has no
-  // number worth displaying, and skipping the read keeps the KV budget flat.
-  const downloadCount = maxDownloads > 0
-    ? await readDownloadCount(env, kvKey, metadata)
-    : Number(metadata.shareDownloadCount) || 0;
 
   const expiresAt = Number(metadata.shareExpiresAt) || 0;
   const expired = expiresAt > 0 && Date.now() > expiresAt;
-  const exhausted = maxDownloads > 0 && downloadCount >= maxDownloads;
 
   return {
     kvKey: String(kvKey || ''),
@@ -679,15 +621,12 @@ export async function buildShareRecord(env, metadata = {}, kvKey = '') {
     shareSlug: slug,
     sharePath: shareTarget ? `/s/${encodeURIComponent(shareTarget)}` : '',
     shareExpiresAt: expiresAt || null,
-    shareMaxDownloads: maxDownloads || null,
-    downloadCount,
     passwordProtected: Boolean(metadata.sharePasswordHash),
     shareTitle: String(metadata.shareTitle || ''),
     shareDescription: String(metadata.shareDescription || ''),
     createdAt: Number(metadata.TimeStamp) || null,
-    active: !expired && !exhausted,
+    active: !expired,
     expired,
-    exhausted,
   };
 }
 

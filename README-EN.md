@@ -28,7 +28,7 @@
 | **7 Storage Backends** | Telegram, Cloudflare R2, S3-compatible, WebDAV, GitHub, HuggingFace, and Discord — enable only what you use |
 | **WebDAV Server** | Mount `/dav` directly in macOS Finder, Windows File Explorer, mobile apps, or rclone with separate credentials and read-only toggle |
 | **AI & Automation Ready** | Full REST API v1 + zero-dependency stateless `/mcp` endpoint (11 tools, granular token policies) + zero-dependency CLI |
-| **Share Landing Pages** | `/s/:slug` supports passwords, expiration, download limits, and custom slugs — **previews never consume download quota** |
+| **Share Landing Pages** | `/s/:slug` supports passwords, expiration, and custom slugs |
 | **Built-In Utilities** | **Airdrop** ephemeral 6-digit code file relay (auto-deleted after delivery); **Zero-Knowledge Vault** (`/vault.html`, client-side AES-GCM + TOTP); **Show** public gallery |
 | **Secure by Default** | Fail-closed admin APIs, SSRF-guarded URL import, brute-force protection, zero telemetry, and live runtime settings in the admin panel |
 
@@ -68,7 +68,7 @@ Go to project `Settings → Functions` (or `Settings → Bindings`) and attach b
 
 For cross-region uploads, enable [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/) on the main bucket and measure both upload completion and the first read from another region. This setting requires a bucket without jurisdictional restrictions.
 
-In the admin file list, open a Telegram file’s action menu and choose **Move to R2**. This uses the `DB` file index and the primary `R2_BUCKET` binding. The server copies the bytes and records multipart progress in D1 so you can resume by choosing the action again. New moves reclaim transfers that have been idle for more than a day. After verification, the existing links, sharing settings and download count stay with the file. The Telegram copy goes to the recycle bin. Purging it there attempts to delete its channel messages.
+In the admin file list, open a Telegram file’s action menu and choose **Move to R2**. This uses the `DB` file index and the primary `R2_BUCKET` binding. The server copies the bytes and records multipart progress in D1 so you can resume by choosing the action again. New moves reclaim transfers that have been idle for more than a day. After verification, the existing links and sharing settings stay with the file. The Telegram copy goes to the recycle bin. Purging it there attempts to delete its channel messages.
 
 Telegram chunk caching is off by default. Binding a private R2 bucket as `TG_CACHE_BUCKET` enables it by default. The storage section of the admin panel shows the binding and retention policy and lets you toggle the cache. The cache has 128 fixed slots of up to 18 MiB each, bounding new-format payloads at 2.25 GiB. Reads reject chunks aged seven days or more. Downloads reclaim expired payloads and old-format objects in background batches while caching is enabled. Idle deployments and disabled caches retain data until cleanup resumes. An optional R2 lifecycle rule on `__kvault_internal/tg-chunks/` can reclaim data during idle periods. Cache misses and failures fall back to Telegram. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
 

@@ -89,8 +89,6 @@ paths:
                 expires_in:
                   type: integer
                   description: Seconds until the file expires.
-                max_downloads:
-                  type: integer
                 slug:
                   type: string
                 deduplicate:
