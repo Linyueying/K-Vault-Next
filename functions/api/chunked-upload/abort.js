@@ -1,3 +1,4 @@
+import { readUploadTask } from '../../utils/telegram-permit.js';
 /**
  * Abort a chunked upload task and release R2 multipart space.
  * POST /api/chunked-upload/abort
@@ -107,7 +108,7 @@ async function handleUploadRequest(context) {
   // 3. 并行读取任务 KV 与 user-multiparts 列表（省掉重复读）
   // ============================================
   const [taskData, pending] = await Promise.all([
-    env.img_url.get(`upload:${uploadId}`, { type: 'json' }).catch((err) => {
+    readUploadTask(env, uploadId).catch((err) => {
       console.error('read upload task failed:', err);
       return null;
     }),
@@ -117,6 +118,8 @@ async function handleUploadRequest(context) {
   if (taskData && taskData.ownerId && taskData.ownerId !== ownerId) {
     return jsonResponse({ error: '无权操作该上传任务' }, 403);
   }
+
+  if (taskData && taskData.uploadProtocol !== 2) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
 
   if (!taskData || isTelegramUpload(taskData)) {
     try {
@@ -249,6 +252,9 @@ async function abortTelegramTask(env, uploadId, ownerId, task, journal) {
       });
     }
 
+    if (outcome?.phase === 'finalizing') {
+      return jsonResponse({ code: 'TG_FINALIZING', error: '清单正在提交，请重试完成上传' }, 409);
+    }
     const cleanupJournal = journal || await trackTelegramUpload(env, uploadId, task);
     if (!outcome) {
       await writeTelegramUploadOutcome(env, uploadId, { phase: 'canceled', ownerId });

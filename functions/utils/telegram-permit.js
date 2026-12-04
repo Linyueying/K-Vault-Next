@@ -1,0 +1,116 @@
+import { ensureSchema } from './schema.js';
+import { envValue } from './env-config.js';
+import { isChunkSha256 } from './upload-integrity.js';
+
+export async function createTelegramSession(env, task) {
+  if (!(await ensureSchema(env))?.ok) throw new Error('Telegram upload database unavailable');
+  await env.DB.prepare(`INSERT INTO telegram_upload_sessions
+    (upload_id,owner_id,chat_id,file_size,chunk_size,total_chunks,contract,remote,expires_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).bind(task.uploadId, task.ownerId, task.telegramChatId, task.fileSize,
+      task.chunkSize, task.totalChunks, JSON.stringify(task), Number(Boolean(task.remoteSourceId)), task.expiresAt).run();
+}
+
+// TG task ids use a dedicated namespace. Reading the immutable contract from
+// the same D1 database as prepare avoids KV propagation delays on a new session.
+export function isTelegramSessionId(id) {
+  return /^74[a-f0-9]{32}$/.test(id);
+}
+
+export async function readUploadTask(env, id) {
+  if (!isTelegramSessionId(id)) return env.img_url.get(`upload:${id}`, { type: 'json' });
+  const row = await env.DB.prepare('SELECT contract,expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
+  return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at } : null;
+}
+
+// The terminal outcome is written by complete/abort under their existing task guard.
+// The same predicate fences both admission and receipt insertion against cancellation.
+const openSession = `s.expires_at > unixepoch() AND NOT EXISTS (
+  SELECT 1 FROM telegram_upload_guards g WHERE g.guard_key=s.upload_id AND g.outcome IS NOT NULL)`;
+
+export async function prepareTelegramPart(env, owner, input) {
+  const { uploadId, chunkIndex, attemptId, size, sha256 = '' } = input;
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || typeof uploadId !== 'string' ||
+      typeof attemptId !== 'string' || !/^[a-f0-9-]{36}$/i.test(attemptId)) {
+    return Response.json({ error: '无效的发送申请' }, { status: 400 });
+  }
+  const db = env.DB;
+  const session = await db.prepare(`SELECT * FROM telegram_upload_sessions s
+    WHERE upload_id=? AND owner_id=? AND ${openSession}`).bind(uploadId, owner).first();
+  if (!session) return Response.json({ code: 'UPLOAD_EXPIRED' }, { status: 404 });
+  const chat = session.chat_id;
+  if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
+  if (chunkIndex >= session.total_chunks || size !== Math.min(session.chunk_size, session.file_size - chunkIndex * session.chunk_size)
+      || (session.remote ? sha256 !== '' : !isChunkSha256(sha256))) {
+    return Response.json({ error: '分片大小或摘要错误' }, { status: 400 });
+  }
+  if (chunkIndex < session.next_index) {
+    const receipt = await db.prepare(`SELECT part_number AS partNumber,etag,size,sha256 FROM upload_parts
+      WHERE upload_id=? AND chunk_index=?`).bind(uploadId, chunkIndex).first();
+    if (receipt?.size === size && (session.remote || receipt.sha256 === sha256)) {
+      return Response.json({ state: 'confirmed', ...receipt, success: true, reused: true });
+    }
+    return Response.json({ code: 'UPLOAD_CONTENT_CHANGED' }, { status: 409 });
+  }
+  if (chunkIndex !== session.next_index) return Response.json({ code: 'TG_OUT_OF_ORDER' }, { status: 409 });
+  const now = Date.now();
+  // One conditional write across the entire channel. Retry of a lost prepare response
+  // reads the same unconsumed ticket; an expired reservation always gets a new token.
+  await db.prepare(`INSERT INTO telegram_channel_permits
+    SELECT chat_id,upload_id,?,?,?,?,0,?,0 FROM telegram_upload_sessions s
+    WHERE upload_id=? AND next_index=? AND ${openSession}
+    AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND until_ms>?)
+    ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=excluded.chunk_index,
+    attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
+    WHERE until_ms<=? AND next_start_ms<=?`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
+      now + 15000, uploadId, chunkIndex, now, now, now).run();
+  const slot = await db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
+    (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
+    LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat).first();
+  const at = Date.now();
+  if (slot.cooldown <= at && slot.upload_id === uploadId && slot.chunk_index === chunkIndex &&
+      slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at) {
+    return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
+  }
+  const retryAt = Math.max(at + 500, slot.cooldown, slot.next_start_ms, Math.min(slot.until_ms, at + 5000));
+  return Response.json({ state: 'wait', retryAt, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
+}
+
+export async function consumePermit(db, chat, uploadId, index, ticket, sha256) {
+  const now = Date.now();
+  const result = await db.prepare(`UPDATE telegram_channel_permits SET sending=1, until_ms=?, next_start_ms=?
+    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND until_ms>?
+    AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND next_index=? AND ${openSession})
+    AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
+    .bind(now + 270000, now + 3200, chat, uploadId, index, ticket, sha256, now, uploadId, index, chat, now).run();
+  return result.meta.changes === 1;
+}
+
+export function releasePermit(db, chat, ticket) {
+  return db.prepare('UPDATE telegram_channel_permits SET until_ms=0 WHERE chat_id=? AND ticket=? AND until_ms>0')
+    .bind(chat, ticket);
+}
+
+export async function commitReceipt(db, task, index, ticket, receipt) {
+  const { uploadId, telegramChatId: chat } = task;
+  // D1 batch is transactional. A fenced INSERT produces zero rows; the cursor can
+  // advance only for the exact Telegram message inserted by this operation.
+  const [insert] = await db.batch([
+    db.prepare(`INSERT INTO upload_parts(upload_id,chunk_index,part_number,etag,size,uploaded_at,expires_at,sha256)
+      SELECT s.upload_id,?,?,?,?,?,s.expires_at,? FROM telegram_upload_sessions s
+      JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
+      WHERE s.upload_id=? AND s.next_index=? AND ${openSession}
+      AND p.chunk_index=? AND p.ticket=? AND p.sending=1 AND p.until_ms>?`)
+      .bind(index, index + 1, receipt.etag, receipt.size, Date.now(), receipt.sha256, uploadId, index, index, ticket, Date.now()),
+    db.prepare(`UPDATE telegram_upload_sessions SET next_index=next_index+1, expires_at=unixepoch()+86400 WHERE upload_id=? AND next_index=?
+      AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)`)
+      .bind(uploadId, index, uploadId, index, receipt.etag),
+    releasePermit(db, chat, ticket),
+  ]);
+  return insert.meta.changes === 1;
+}
+
+export async function listTelegramReceipts(env, uploadId) {
+  const result = await env.DB.prepare(`SELECT part_number AS partNumber,size,etag,sha256
+    FROM upload_parts WHERE upload_id=? ORDER BY chunk_index`).bind(uploadId).all();
+  return result.results;
+}

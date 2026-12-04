@@ -1,3 +1,4 @@
+import { isTelegramSessionId, readUploadTask } from './telegram-permit.js';
 import { envValue } from './env-config.js';
 import { ensureSchema } from './schema.js';
 import { deriveIndexId } from './file-record.js';
@@ -7,16 +8,12 @@ import {
   deletePartStates,
   deleteResumeMap,
   getUploadedPart,
-  isChunkTaskExpired,
   listUploadedParts,
-  recordUploadedPart,
 } from './chunk-state.js';
 import { deleteTelegramMessagesBatch } from './telegram.js';
 
 const HOUR = 60 * 60;
 const RETENTION_SECONDS = 72 * HOUR;
-const PART_LEASE_SECONDS = 75;
-const CONFIRM_LEASE_SECONDS = 30;
 const TASK_LEASE_SECONDS = 120;
 const CLEANUP_PREFIX = 'tg-upload-cleanup:';
 const localLocks = new Map();
@@ -49,22 +46,10 @@ async function guardDatabase(env) {
 // cancellation marker are durable; the mutex can only coordinate this isolate.
 export async function acquireTelegramUploadGuard(env, key, { leaseSeconds = TASK_LEASE_SECONDS } = {}) {
   const db = await guardDatabase(env);
-  const partGuard = key.includes(':');
-  const effectiveLease = Math.max(10, Math.min(300, Math.ceil(Number(leaseSeconds) || TASK_LEASE_SECONDS)));
   if (!db) {
-    if (localLocks.get(key)?.until > nowSeconds()) return null;
-    const lease = { until: partGuard ? nowSeconds() + effectiveLease : Infinity };
-    localLocks.set(key, lease);
-    const release = () => {
-      if (localLocks.get(key) === lease) localLocks.delete(key);
-    };
-    release.renew = () => {
-      const now = nowSeconds();
-      if (localLocks.get(key) !== lease || lease.until <= now) return false;
-      lease.until = now + effectiveLease;
-      return true;
-    };
-    return release;
+    if (localLocks.has(key)) return null;
+    localLocks.set(key, true);
+    return () => localLocks.delete(key);
   }
   const token = crypto.randomUUID();
   const now = nowSeconds();
@@ -75,11 +60,9 @@ export async function acquireTelegramUploadGuard(env, key, { leaseSeconds = TASK
        lease_until = excluded.lease_until,
        retain_until = MAX(retain_until, excluded.retain_until)
      WHERE lease_until <= ?`
-  ).bind(key, token, now + effectiveLease, now + RETENTION_SECONDS, now).run();
+  ).bind(key, token, now + leaseSeconds, now + RETENTION_SECONDS, now).run();
   if (!result?.meta?.changes) return null;
-  const releaseSql = partGuard
-    ? 'DELETE FROM telegram_upload_guards WHERE guard_key = ? AND lease_token = ?'
-    : 'UPDATE telegram_upload_guards SET lease_token = NULL, lease_until = 0 WHERE guard_key = ? AND lease_token = ?';
+  const releaseSql = 'UPDATE telegram_upload_guards SET lease_token = NULL, lease_until = 0 WHERE guard_key = ? AND lease_token = ?';
   const release = async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -91,27 +74,7 @@ export async function acquireTelegramUploadGuard(env, key, { leaseSeconds = TASK
       }
     }
   };
-  release.renew = async () => {
-    const now = nowSeconds();
-    const result = await db.prepare(
-      'UPDATE telegram_upload_guards SET lease_until = ? WHERE guard_key = ? AND lease_token = ? AND lease_until > ?'
-    ).bind(now + effectiveLease, key, token, now).run();
-    return Boolean(result?.meta?.changes);
-  };
   return release;
-}
-
-export async function getTelegramGuardRemainingSec(env, key) {
-  if (!env.DB?.prepare) return Math.max(0, (localLocks.get(key)?.until || 0) - nowSeconds());
-  try {
-    const db = await guardDatabase(env);
-    const row = await db.prepare('SELECT lease_until FROM telegram_upload_guards WHERE guard_key = ?')
-      .bind(key).first();
-    const until = Number(row?.lease_until || 0);
-    return until > nowSeconds() ? Math.max(1, until - nowSeconds()) : 0;
-  } catch {
-    return null;
-  }
 }
 
 export async function readTelegramUploadOutcome(env, uploadId) {
@@ -170,65 +133,10 @@ export async function findCommittedTelegramUpload(env, uploadId, fileName) {
 
 export async function forgetTelegramUploadParts(env, uploadId, totalChunks) {
   await deletePartStates(env, uploadId, totalChunks, { mergeKv: true });
+  if (isTelegramSessionId(uploadId)) {
+    await env.DB.prepare('DELETE FROM telegram_upload_sessions WHERE upload_id=?').bind(uploadId).run();
+  }
   await env.img_url.delete(taskJournalKey(uploadId));
-}
-
-async function checkTelegramUploadOpen(env, uploadId, task) {
-  if (isChunkTaskExpired(task)) return false;
-  return !(await readTelegramUploadOutcome(env, uploadId));
-}
-
-export async function validateTelegramUploadPartOpen(env, uploadId, task) {
-  if (task.telegramChatId && task.telegramChatId !== envValue(env, 'TG_CHAT_ID')) {
-    return { ok: false, status: 409, body: { error: 'Telegram 存储频道已变更，请重新上传', code: 'TG_CHAT_CHANGED' } };
-  }
-  if (!await checkTelegramUploadOpen(env, uploadId, task)) {
-    return { ok: false, status: 404, body: { error: '上传任务已结束', code: 'UPLOAD_EXPIRED' } };
-  }
-  return { ok: true };
-}
-
-function busyTelegramPart(remainingSec) {
-  // Polling can pick up early releases; report the lease TTL separately.
-  const retryAfter = Math.max(2, Math.min(15, remainingSec || 5));
-  return {
-    status: 503,
-    retryAfter,
-    body: {
-      error: '此分片正在上传，请稍后重试', code: 'TG_PART_BUSY', retryable: true, retryAfter,
-      ...(remainingSec !== null ? { lockTtlSeconds: remainingSec } : {}),
-    },
-  };
-}
-
-export async function checkTelegramPartGuard(env, uploadId, chunkIndex) {
-  const remainingSec = await getTelegramGuardRemainingSec(env, `${uploadId}:${chunkIndex}`);
-  if (remainingSec === null) {
-    return {
-      status: 503,
-      retryAfter: 5,
-      body: { error: '暂时无法查询分片锁', code: 'TG_PART_LOCK_UNAVAILABLE', retryable: true },
-    };
-  }
-  return remainingSec > 0 ? busyTelegramPart(remainingSec) : null;
-}
-
-export async function beginTelegramUploadPart(env, uploadId, chunkIndex, task, { leaseSeconds = PART_LEASE_SECONDS } = {}) {
-  const openCheck = await validateTelegramUploadPartOpen(env, uploadId, task);
-  if (!openCheck.ok) return { status: openCheck.status, body: openCheck.body };
-  const guardKey = `${uploadId}:${chunkIndex}`;
-  const release = await acquireTelegramUploadGuard(env, guardKey, { leaseSeconds });
-  if (!release) return busyTelegramPart(await getTelegramGuardRemainingSec(env, guardKey));
-  try {
-    // Tasks created by older versions did not retain a cleanup journal.
-    if (!task.telegramChatId && !await readTelegramUploadJournal(env, uploadId)) {
-      await trackTelegramUpload(env, uploadId, task);
-    }
-    return { release };
-  } catch (error) {
-    await release();
-    throw error;
-  }
 }
 
 async function deleteMessages(env, chatId, ids, { maxFallbackMessages } = {}) {
@@ -238,35 +146,6 @@ async function deleteMessages(env, chatId, ids, { maxFallbackMessages } = {}) {
   return deleteTelegramMessagesBatch(env, ids, {
     missingIsSuccess: true, includePending: true, maxFallbackMessages,
   });
-}
-
-// The separate per-part guard is held during sending. The task guard covers
-// only the receipt write, so different fragments can still upload concurrently.
-export async function confirmTelegramUploadPart(env, uploadId, chunkIndex, part, task, chatId) {
-  let release;
-  try {
-    for (const wait of [0, 50, 120, 250, 500, 800]) {
-      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-      release = await acquireTelegramUploadGuard(env, uploadId, { leaseSeconds: CONFIRM_LEASE_SECONDS });
-      if (release) break;
-    }
-    if (release && await checkTelegramUploadOpen(env, uploadId, task)) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const result = await recordUploadedPart(env, uploadId, chunkIndex, part, task);
-        if (result.ok) return 'saved';
-      }
-      const previous = await getUploadedPart(env, uploadId, chunkIndex, { strict: true });
-      if (previous?.etag === part.etag) return 'saved';
-    } else if (release) {
-      return 'closed';
-    }
-    return 'retry';
-  } catch (err) {
-    console.warn('Telegram upload receipt unavailable:', err?.message || err);
-    return 'retry';
-  } finally {
-    if (release) await release();
-  }
 }
 
 export async function discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, task, chatId, messageId, { knownUntracked = false } = {}) {
@@ -310,7 +189,7 @@ export async function cleanCanceledTelegramUpload(env, uploadId, journal, option
     const dueAt = nowSeconds() + 120;
     await env.img_url.put(taskJournalKey(uploadId), JSON.stringify({
       ...journal, cleanupDueAt: dueAt,
-    }), { expiration: journal.expiresAt + 2 * 24 * HOUR, metadata: { dueAt } });
+    }), { expiration: Math.max(journal.expiresAt, nowSeconds()) + 2 * 24 * HOUR, metadata: { dueAt } });
     return { deletedTelegramChunks: 0, cleanupPending: true };
   }
   if (options.deferInitialDeletion && journal.cleanupDueAt > nowSeconds()) {
@@ -337,7 +216,7 @@ export async function cleanCanceledTelegramUpload(env, uploadId, journal, option
       cleanupDueAt: nowSeconds() + 60,
       cleanupOffset: (offset + (options.maxFallbackMessages || 36)) % pending.size,
     }), {
-      expiration: journal.expiresAt + 2 * 24 * HOUR,
+      expiration: Math.max(journal.expiresAt, nowSeconds()) + 2 * 24 * HOUR,
       metadata: { dueAt: nowSeconds() + 60 },
     });
   } else {
@@ -371,10 +250,19 @@ export async function sweepTelegramUploads(env) {
       if (!release) continue;
       try {
         const outcome = await readTelegramUploadOutcome(env, uploadId);
+        if (!outcome || outcome.phase === 'finalizing') {
+          if (isTelegramSessionId(uploadId)) {
+            const live = await readUploadTask(env, uploadId);
+            if (live?.expiresAt > now) {
+              await trackTelegramUpload(env, uploadId, live);
+              continue;
+            }
+          }
+        }
         if (outcome?.phase === 'done' || await findCommittedTelegramUpload(env, uploadId, entry.fileName)) {
           await forgetTelegramUploadParts(env, uploadId, entry.totalChunks);
         } else {
-          if (!outcome) {
+          if (!outcome || outcome.phase === 'finalizing') {
             await writeTelegramUploadOutcome(env, uploadId, { phase: 'canceled', ownerId: entry.ownerId });
           }
           await cleanCanceledTelegramUpload(env, uploadId, entry, { maxFallbackMessages: 3 });
@@ -390,6 +278,15 @@ export async function sweepTelegramUploads(env) {
   }
   const db = await guardDatabase(env);
   if (db) {
+    // Recreate an expired KV cleanup journal after long periods with no traffic.
+    // Keep D1 receipts until message deletion or a committed manifest is established.
+    const expired = await db.prepare(`SELECT upload_id,contract,expires_at FROM telegram_upload_sessions
+      WHERE expires_at<=? ORDER BY expires_at LIMIT 3`).bind(now).all();
+    for (const row of expired.results) {
+      if (!await readTelegramUploadJournal(env, row.upload_id)) {
+        await trackTelegramUpload(env, row.upload_id, { ...JSON.parse(row.contract), expiresAt: row.expires_at });
+      }
+    }
     await db.prepare('DELETE FROM telegram_upload_guards WHERE retain_until < ? AND lease_until < ?')
       .bind(now, now).run();
   }

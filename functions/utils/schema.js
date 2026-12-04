@@ -811,6 +811,20 @@ const M0033_TELEGRAM_UPLOAD_COOLDOWNS = [
   )`,
 ];
 
+const M0034_TELEGRAM_UPLOAD_PERMITS = [
+  `CREATE TABLE IF NOT EXISTS telegram_upload_sessions (
+    upload_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+    file_size INTEGER NOT NULL, chunk_size INTEGER NOT NULL, total_chunks INTEGER NOT NULL,
+    contract TEXT NOT NULL, remote INTEGER NOT NULL, expires_at INTEGER NOT NULL, next_index INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_telegram_sessions_expiry ON telegram_upload_sessions(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS telegram_channel_permits (
+    chat_id TEXT PRIMARY KEY, upload_id TEXT NOT NULL, chunk_index INTEGER NOT NULL,
+    attempt TEXT NOT NULL, ticket TEXT NOT NULL, sha256 TEXT NOT NULL, sending INTEGER NOT NULL,
+    until_ms INTEGER NOT NULL, next_start_ms INTEGER NOT NULL
+  )`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -901,6 +915,7 @@ export const MIGRATIONS = [
     statements: M0032_UPLOAD_PART_SHA256,
   },
   { id: '0033_telegram_upload_cooldowns', statements: M0033_TELEGRAM_UPLOAD_COOLDOWNS },
+  { id: '0034_telegram_upload_permits', statements: M0034_TELEGRAM_UPLOAD_PERMITS },
 ];
 
 // ============================================================================

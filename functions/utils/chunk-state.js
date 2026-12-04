@@ -144,7 +144,8 @@ export async function cleanupExpiredUploadParts(env) {
     const nowSec = Math.floor(Date.now() / 1000);
     const res = await env.DB.prepare(
       `DELETE FROM upload_parts WHERE expires_at < ?
-       AND (substr(etag, 1, 3) <> 'tg:' OR expires_at < ?)`
+       AND (substr(etag, 1, 3) <> 'tg:' OR (expires_at < ? AND NOT EXISTS (
+         SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=upload_parts.upload_id)))`
     ).bind(nowSec, nowSec - 2 * 24 * 60 * 60).run();
     return Number(res?.meta?.changes || 0);
   } catch (err) {

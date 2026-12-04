@@ -1,3 +1,4 @@
+import { readUploadTask, listTelegramReceipts } from '../../utils/telegram-permit.js';
 import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 import { recordStorageNode } from '../../utils/storage-location.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
@@ -262,7 +263,8 @@ async function handleUploadRequest(context) {
     // ============================================
     // 3. 读取并校验任务
     // ============================================
-    taskData = await env.img_url.get(`upload:${uploadId}`, { type: 'json' });
+    taskData = await readUploadTask(env, uploadId);
+    if (taskData && taskData.uploadProtocol !== 2) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
     if (!taskData || taskData.storageMode === 'r2' || isChunkTaskExpired(taskData)) {
       const receipt = await readR2Completion(env, uploadId);
       if (receipt) {
@@ -288,7 +290,7 @@ async function handleUploadRequest(context) {
       if (outcome?.phase === 'done' && outcome.ownerId === ownerId) {
         return replyToReceipt(outcome);
       }
-      return jsonResponse({ error: '上传任务不存在或已过期' }, 404);
+      return jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
     }
 
     if (!taskData.ownerId || taskData.ownerId !== ownerId) {
@@ -667,7 +669,7 @@ async function handleUploadRequest(context) {
         );
       }
 
-      const parts = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
+      const parts = await listTelegramReceipts(env, uploadId);
       if (expectedChecksums) {
         const verification = verifyPartReceipts(parts, expectedChecksums);
         if (verification.response) return verification.response;
@@ -742,6 +744,9 @@ async function handleUploadRequest(context) {
         );
       }
 
+      if (!outcome) {
+        await writeTelegramUploadOutcome(env, uploadId, { phase: 'finalizing', ownerId });
+      }
       const firstChunk = telegramChunks[0];
       taskData.telegramMessageId = firstChunk.msgId || taskData.telegramMessageId;
 

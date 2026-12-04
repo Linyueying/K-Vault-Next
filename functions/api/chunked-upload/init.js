@@ -1,3 +1,4 @@
+import { readUploadTask, createTelegramSession, listTelegramReceipts } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { readR2Completion } from '../../utils/chunk-state.js';
 /**
@@ -202,6 +203,9 @@ async function handleUploadRequest(context) {
       uploadId: requestedUploadId,
     } = body || {};
 
+    if (body?.uploadProtocol !== 2) {
+      return jsonResponse({ code: 'UPLOAD_CLIENT_OUTDATED', error: '请刷新上传页面后重试' }, 409);
+    }
     const normalizedFileId = normalizeFileId(fileId);
     const normalizedResumeId = normalizeUploadId(requestedUploadId);
 
@@ -370,7 +374,6 @@ async function handleUploadRequest(context) {
       fileId: normalizedFileId,
       uploadId: normalizedResumeId,
       recoverCompleted: body?.recoverCompleted === true,
-      legacyResumeOnly: body?.legacyResumeOnly === true,
       remoteSourceId,
       fileName,
       fileSize: normalizedFileSize,
@@ -380,16 +383,8 @@ async function handleUploadRequest(context) {
       folderPath,
     });
     if (resumedResponse) return resumedResponse;
-    if (body?.legacyResumeOnly === true) return jsonResponse({ success: true, legacyUnavailable: true });
-    if (isSampledUpload(normalizedFileId) && !remoteSourceId && body?.probeLegacyResume === true) {
-      const candidates = await findLegacyResumeCandidates(env, ownerId, {
-        uploadId: normalizeUploadId(body.legacyUploadId),
-        fileName,
-        fileSize: normalizedFileSize,
-        storageMode: normalizedStorage,
-        folderPath,
-      });
-      if (candidates.length) return jsonResponse({ success: true, legacyCandidates: candidates });
+    if (isTelegramChunked && (!env.DB?.prepare || (!remoteSourceId && !isSampledUpload(normalizedFileId)))) {
+      return jsonResponse({ error: 'Telegram 上传需要 D1 和逐片校验客户端', code: 'TG_PROTOCOL_REQUIRED' }, env.DB?.prepare ? 400 : 503);
     }
 
     let chunkSize;
@@ -453,7 +448,7 @@ async function handleUploadRequest(context) {
     // 8. 生成 uploadId
     //    （chunkBackend 已在第 6 步提前解析，这里不再重复）
     // ============================================
-    const uploadId = generateUploadId();
+    const uploadId = (isTelegramChunked ? '74' : '') + generateUploadId();
 
     // ============================================
     // 9. R2 存储模式预创建 Multipart Upload（带瞬态重试）
@@ -531,6 +526,7 @@ async function handleUploadRequest(context) {
     //    - delete upload: 为幂等兜底（正常情况 KV 未写入）
     // ============================================
     const uploadTask = {
+      uploadProtocol: 2,
       uploadId,
       ownerId,
       fileName,
@@ -559,8 +555,12 @@ async function handleUploadRequest(context) {
     };
 
     try {
-      if (isTelegramChunked) await trackTelegramUpload(env, uploadId, uploadTask);
-      await env.img_url.put(`upload:${uploadId}`, JSON.stringify(uploadTask), chunkTaskExpiration(uploadTask));
+      if (isTelegramChunked) {
+        await createTelegramSession(env, uploadTask);
+        await trackTelegramUpload(env, uploadId, uploadTask);
+      } else {
+        await env.img_url.put(`upload:${uploadId}`, JSON.stringify(uploadTask), chunkTaskExpiration(uploadTask));
+      }
     } catch (err) {
       if (mp) {
         try {
@@ -670,10 +670,8 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: 'uploadId 格式错误' }, 400);
     }
 
-    const taskData = await env.img_url.get(`upload:${uploadId}`, {
-      type: 'json',
-    });
-    if (!taskData || isChunkTaskExpired(taskData)) {
+    const taskData = await readUploadTask(env, uploadId);
+    if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) {
       return jsonResponse({ error: '上传任务不存在或已过期' }, 404);
     }
 
@@ -681,7 +679,8 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: '无权访问该上传任务' }, 403);
     }
 
-    if (isTelegramUpload(taskData) && await readTelegramUploadOutcome(env, uploadId)) {
+    const outcome = isTelegramUpload(taskData) && await readTelegramUploadOutcome(env, uploadId);
+    if (outcome && outcome.phase !== 'finalizing') {
       return jsonResponse({ error: '上传任务已结束', code: 'UPLOAD_EXPIRED' }, 404);
     }
 
@@ -689,11 +688,7 @@ export async function onRequestGet(context) {
       (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
       (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
     const parts = isPartTracked
-      ? (await listUploadedParts(env, uploadId, {
-          mergeKv: isTelegramUpload(taskData) || isSampledUpload(taskData.fileId),
-          strict: isTelegramUpload(taskData),
-          totalChunks: Number(taskData.totalChunks || 0),
-        })).map(({ partNumber, etag, sha256 }) => ({ partNumber, etag, ...(sha256 ? { sha256 } : {}) }))
+      ? await readResumeParts(env, uploadId, taskData)
       : [];
     const uploadedChunks = isPartTracked
       ? parts.map((p) => p.partNumber - 1)
@@ -780,23 +775,11 @@ async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
  *      这一步是正确性的底线：旧分片是按旧参数切的，拼进新文件必然损坏。
  *   4. 查询服务端真实进度并返回
  */
-async function findLegacyResumeCandidates(env, ownerId, target) {
-  const recent = await env.img_url.get(`user-recent:${ownerId}`, { type: 'json' }).catch(() => null);
-  const ids = new Set([
-    target.uploadId,
-    ...(Array.isArray(recent) ? recent.slice(-MAX_PENDING_PER_USER).map(entry => normalizeUploadId(entry?.uploadId)) : []),
-  ].filter(Boolean));
-  const tasks = await Promise.all(Array.from(ids, async (uploadId) => {
-    const task = await env.img_url.get(`upload:${uploadId}`, { type: 'json' }).catch(() => null);
-    if (task?.ownerId !== ownerId || task.status === 'completed' || isChunkTaskExpired(task)
-      || (task.completionPhase && task.completionPhase !== 'uploading') || task.remoteSourceId
-      || !/^sha256-blocks-[a-f0-9]{64}-\d+$/.test(task.fileId || '')
-      || task.fileName !== target.fileName || Number(task.fileSize) !== target.fileSize
-      || task.storageMode !== target.storageMode || (task.folderPath || '') !== (target.folderPath || '')) return null;
-    if (isTelegramUpload(task) && await readTelegramUploadOutcome(env, uploadId)) return null;
-    return { uploadId, fileId: task.fileId, chunkSize: task.chunkSize };
-  }));
-  return tasks.filter(Boolean);
+async function readResumeParts(env, uploadId, task) {
+  const parts = isTelegramUpload(task)
+    ? await listTelegramReceipts(env, uploadId)
+    : await listUploadedParts(env, uploadId, { mergeKv: isSampledUpload(task.fileId), totalChunks: task.totalChunks });
+  return parts.map(({ partNumber, etag, size, sha256 }) => ({ partNumber, etag, size, ...(sha256 ? { sha256 } : {}) }));
 }
 
 async function readResumePartChecksums(env, uploadId, isPartTracked, parts) {
@@ -862,14 +845,14 @@ async function tryResumeTask(env, ownerId, req) {
 
   let taskData;
   try {
-    taskData = await env.img_url.get(`upload:${candidateId}`, { type: 'json' });
+    taskData = await readUploadTask(env, candidateId);
   } catch (err) {
     console.error('read upload task for resume failed:', err);
     if (req.recoverCompleted) throw err;
     return null;
   }
 
-  if (!taskData || taskData.status === 'completed') {
+  if (taskData?.uploadProtocol !== 2 || taskData.status === 'completed') {
     // 映射指向的任务已不存在/已完成：顺手清掉，避免下次再查一次空
     if (req.fileId) {
       await deleteResumeMap(env, ownerId, req.fileId, candidateId);
@@ -882,7 +865,7 @@ async function tryResumeTask(env, ownerId, req) {
     return null;
   }
 
-  if ((req.legacyResumeOnly || isSampledUpload(taskData.fileId) || isSampledUpload(req.fileId)) && taskData.fileId !== req.fileId) {
+  if ((isSampledUpload(taskData.fileId) || isSampledUpload(req.fileId)) && taskData.fileId !== req.fileId) {
     return null;
   }
 
@@ -890,7 +873,8 @@ async function tryResumeTask(env, ownerId, req) {
   if (isTelegramUpload(taskData)) {
     if ((taskData.remoteSourceId || null) !== req.remoteSourceId) return null;
     if (taskData.fileId && req.fileId && taskData.fileId !== req.fileId) return null;
-    if (await readTelegramUploadOutcome(env, candidateId)) return null;
+    const outcome = await readTelegramUploadOutcome(env, candidateId);
+    if (outcome && outcome.phase !== 'finalizing') return null;
   }
   if (req.recoverCompleted && taskData.fileId && taskData.fileId !== req.fileId) return null;
   if (Number(taskData.fileSize) !== req.fileSize) return null;
@@ -926,11 +910,7 @@ async function tryResumeTask(env, ownerId, req) {
     (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
     (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
   const parts = isPartTracked
-    ? (await listUploadedParts(env, candidateId, {
-        mergeKv: isTelegramUpload(taskData) || isSampledUpload(taskData.fileId),
-        strict: isTelegramUpload(taskData),
-        totalChunks: Number(taskData.totalChunks || 0),
-      })).map(({ partNumber, etag, sha256 }) => ({ partNumber, etag, ...(sha256 ? { sha256 } : {}) }))
+    ? await readResumeParts(env, candidateId, taskData)
     : [];
   const partChecksums = isSampledUpload(taskData.fileId)
     ? await readResumePartChecksums(env, candidateId, isPartTracked, parts)
@@ -1196,9 +1176,9 @@ async function checkUserRateLimits(env, ownerId) {
 
   // 并行校验近期任务存活状态，消除串行 KV get 延迟
   const activeFlags = await Promise.all(
-    candidates.map((c) => env.img_url.get(`upload:${c.uploadId}`).catch(() => null))
+    candidates.map((c) => readUploadTask(env, c.uploadId))
   );
-  const activeRecent = candidates.filter((_, idx) => Boolean(activeFlags[idx]));
+  const activeRecent = candidates.filter((_, idx) => activeFlags[idx]?.uploadProtocol === 2 && !isChunkTaskExpired(activeFlags[idx]));
 
   if (activeRecent.length >= MAX_CONCURRENT_TASKS_PER_USER) {
     return {
