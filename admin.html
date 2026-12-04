@@ -2232,10 +2232,11 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
                      selected:item.selected, 'is-folder':item.__isFolder, picking:longPressActive,
                      dragging:item.__isFolder ? drag.folderPath===item.path : drag.ids.includes(item.id || item.name),
                      'drop-target':item.__isFolder && drag.target===item.path,
+                     'is-trashing':trashingNames.includes(item.name),
                      'is-deleting':deletingNames.includes(item.name), 'is-restoring':restoringNames.includes(item.name)
                    }
                  ]"
-                 role="listitem" :tabindex="fileTabIndex(item)" data-file-entry
+                 role="listitem" :tabindex="fileTabIndex(item)" data-file-entry :data-entry-key="entryKey(item)"
                  @focusin="focusedEntryKey = entryKey(item)"
                  :aria-label="entryName(item) + (item.__isFolder ? '，文件夹' : '') + (item.selected ? '，已选中' : '')"
                  :data-ql-key="item.__isFolder ? null : item.name"
@@ -4748,10 +4749,12 @@ const TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
 });
 /* 删除的撤销窗口（同时用作撤销 Toast 的停留时长） */
 const UNDO_MS = 8000;
-/* 删除离场 / 撤销恢复动画时长（毫秒）。与 <style> 里 .vault-card.is-deleting /
-   .is-restoring 的 animation-duration 保持一致（+80ms 余量留给标记清理定时器）。 */
-const DELETE_ANIM_MS = 220;
-const RESTORE_ANIM_MS = 260;
+/* 删除离场 / 兄弟补位 / 撤销恢复动画时长（毫秒）。与 design-system.css 里
+   .vault-card.is-deleting / .is-restoring 的 animation-duration 保持一致。 */
+const DELETE_ANIM_MS = 240;
+const REFLOW_ANIM_MS = 280;
+const RESTORE_ANIM_MS = 280;
+const TRASH_PENDING_DELAY_MS = 80;
 
 /* ===== 目录树递归组件 =====
    与 index 的 folder-node 同构，但沿用 admin 的 .folder-tree-* 类名以复用现有样式；
@@ -5014,11 +5017,12 @@ const __kvApp = Vue.createApp({
     syncTracker: null,
 
     files: [], folders: [], nextCursor: null, total: 0, loadingMore: false,
-    /* 删除离场 / 撤销恢复的动画标记（存文件 name）。列表刻意不用
-       transition-group（见 <style> 里「目录切换改回原地换内容」注释），
-       动画由类标记驱动：删除先播 is-deleting 收缩淡出、动画结束后才真正
-       从数据移除；撤销时清标记改播 is-restoring 淡入。 */
-    deletingNames: [], restoringNames: [],
+    /* 删除请求中 / 离场 / 撤销恢复的动画标记（存条目 name，文件夹为 dir:<path>）。
+       列表刻意不用 transition-group（见 <style> 里「目录切换改回原地换内容」注释），
+       动画由类标记 + 本地移除后的 WAAPI FLIP 驱动：请求中挂 is-trashing，确认后播
+       is-deleting 离场，离场结束立刻本地移除并清标记（杜绝接口未归时的闪回）同时
+       令兄弟节点 FLIP 补位；撤销时先挂 is-restoring 再落地数据。 */
+    trashingNames: [], deletingNames: [], restoringNames: [],
     loadError: '', folderLoadError: '',
     d1Upgrade: null, d1UpgradeBusy: false,
 
@@ -6972,9 +6976,9 @@ const __kvApp = Vue.createApp({
       }
     },
 
-    async loadList() {
+    async loadList(opts = {}) {
       const sequence = this._fileLoadSeq = (this._fileLoadSeq || 0) + 1;
-      this.loadingMore = true;
+      if (!opts.silent) this.loadingMore = true;
       this.loadError = '';
       try {
         const files = [];
@@ -6995,21 +6999,23 @@ const __kvApp = Vue.createApp({
         } while (after);
         const selected = new Set(this.selectedFiles.map(item => item.name));
         files.forEach(item => { item.selected = selected.has(item.name); });
+        const snap = typeof opts.beforeApply === 'function' ? opts.beforeApply() : null;
         this.files = files;
         this.nextCursor = null;
         this.total = files.length;
         this.currentPage = Math.min(this.currentPage, this.totalPages);
+        if (typeof opts.afterApply === 'function') opts.afterApply(snap);
       } catch (e) {
         if (sequence !== this._fileLoadSeq) return;
         this.loadError = '文件列表加载失败：' + (e.message || '网络异常');
       } finally {
-        if (sequence === this._fileLoadSeq) this.loadingMore = false;
+        if (sequence === this._fileLoadSeq && !opts.silent) this.loadingMore = false;
       }
     },
 
     async loadFolders(opts = {}) {
       const sequence = this._folderLoadSeq = (this._folderLoadSeq || 0) + 1;
-      this.folderLoading = true;
+      if (!opts.silent) this.folderLoading = true;
       this.folderLoadError = '';
       try {
         const p = new URLSearchParams();
@@ -7028,12 +7034,14 @@ const __kvApp = Vue.createApp({
         /* 防回退：结果与「刚完成的乐观写操作」矛盾（如刚删的目录复活）
            说明拿到的是过期数据 —— 丢弃本次刷新，保持乐观状态不动 */
         if (this.folderDataIsStale(incoming)) return;
+        const snap = typeof opts.beforeApply === 'function' ? opts.beforeApply() : null;
         this.folders = incoming;
         this.pruneExpanded();
+        if (typeof opts.afterApply === 'function') opts.afterApply(snap);
       } catch (e) {
         if (sequence === this._folderLoadSeq) this.folderLoadError = e.message || '目录加载失败';
       } finally {
-        if (sequence === this._folderLoadSeq) this.folderLoading = false;
+        if (sequence === this._folderLoadSeq && !opts.silent) this.folderLoading = false;
       }
     },
 
@@ -7870,17 +7878,166 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 回收站 ================= */
-    _markDeleting(names) {
-      this.deletingNames = this.deletingNames.concat(names);
-      setTimeout(() => {
-        this.deletingNames = this.deletingNames.filter(n => names.indexOf(n) === -1);
-      }, DELETE_ANIM_MS + 80);
+    _prefersReducedMotion() {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     },
-    _markRestoring(names) {
-      this.restoringNames = this.restoringNames.concat(names);
-      setTimeout(() => {
-        this.restoringNames = this.restoringNames.filter(n => names.indexOf(n) === -1);
-      }, RESTORE_ANIM_MS + 80);
+    _setNameList(prop, names, active) {
+      if (!names || !names.length) return;
+      const targets = new Set(names);
+      if (active) {
+        const next = this[prop].slice();
+        targets.forEach(n => { if (!next.includes(n)) next.push(n); });
+        this[prop] = next;
+      } else {
+        this[prop] = this[prop].filter(n => !targets.has(n));
+      }
+    },
+    _setTrashing(names, active) { this._setNameList('trashingNames', names, active); },
+    _setDeleting(names, active) { this._setNameList('deletingNames', names, active); },
+    _clearRestoring(names) {
+      if (!names || !names.length) return;
+      const timers = this._restoreTimers;
+      if (timers) {
+        names.forEach(n => {
+          if (timers[n]) { clearTimeout(timers[n]); delete timers[n]; }
+        });
+      }
+      this._setNameList('restoringNames', names, false);
+    },
+    _beginRestoring(names) {
+      if (!names || !names.length) return;
+      const timers = this._restoreTimers || (this._restoreTimers = Object.create(null));
+      names.forEach(n => {
+        if (timers[n]) { clearTimeout(timers[n]); delete timers[n]; }
+      });
+      this._setNameList('restoringNames', names, true);
+    },
+    _finishRestoring(names) {
+      if (!names || !names.length) return;
+      if (this._prefersReducedMotion()) {
+        this._clearRestoring(names);
+        return;
+      }
+      const timers = this._restoreTimers || (this._restoreTimers = Object.create(null));
+      names.forEach(n => {
+        if (timers[n]) clearTimeout(timers[n]);
+        timers[n] = setTimeout(() => {
+          delete timers[n];
+          this._setNameList('restoringNames', [n], false);
+        }, RESTORE_ANIM_MS + 80);
+      });
+    },
+    _captureEntryRects(excludeKeys = null) {
+      if (this.activeSection !== 'files' || this._prefersReducedMotion()) return null;
+      const stage = this.$refs.viewStage;
+      const list = stage?.querySelector('[data-entry-collection]:not([inert])');
+      if (!stage || !list) return null;
+      const rects = new Map();
+      const nodes = list.querySelectorAll('[data-file-entry]');
+      for (const el of nodes) {
+        const key = el.getAttribute('data-entry-key');
+        if (!key || (excludeKeys && excludeKeys.has(key))) continue;
+        rects.set(key, el.getBoundingClientRect());
+      }
+      return {
+        rects,
+        stageHeight: Math.round(stage.getBoundingClientRect().height),
+        hadEntries: this.pageEntries.length > 0,
+      };
+    },
+    _settleStageHeightAfterReflow(fromH, toH, duration = REFLOW_ANIM_MS, yKeep = window.scrollY) {
+      const stage = this.$refs.viewStage;
+      if (!stage || this.stageLocking || !(fromH > toH + 2) || this._prefersReducedMotion()) return;
+      if (this._stageSettleRaf) { cancelAnimationFrame(this._stageSettleRaf); this._stageSettleRaf = 0; }
+      this.stageSettling = true;
+      stage.style.setProperty('--stage-lock-h', fromH + 'px');
+      if (window.scrollY !== yKeep) window.scrollTo(0, yKeep);
+      const y0 = window.scrollY;
+      const newSH = document.documentElement.scrollHeight - fromH + toH;
+      const y1 = Math.max(0, newSH - window.innerHeight);
+      const needScrollSettle = y0 > y1;
+      const t0 = performance.now();
+      const tick = (now) => {
+        const p = Math.min(1, (now - t0) / duration);
+        const e = 1 - Math.pow(1 - p, 3);
+        stage.style.setProperty('--stage-lock-h', Math.round(fromH + (toH - fromH) * e) + 'px');
+        if (needScrollSettle) {
+          const y = Math.round(y0 + (y1 - y0) * e);
+          if (y !== window.scrollY) window.scrollTo(0, y);
+        }
+        if (p < 1) {
+          this._stageSettleRaf = requestAnimationFrame(tick);
+        } else {
+          this._stageSettleRaf = 0;
+          this.stageSettling = false;
+          stage.style.removeProperty('--stage-lock-h');
+        }
+      };
+      this._stageSettleRaf = requestAnimationFrame(tick);
+    },
+    _playEntryFlip(snapshot) {
+      if (!snapshot || this.activeSection !== 'files' || this._prefersReducedMotion()) return;
+      const stage = this.$refs.viewStage;
+      const list = stage?.querySelector('[data-entry-collection]:not([inert])');
+      if (!stage || !list) return;
+      const yKeep = window.scrollY;
+      const entries = Array.from(list.querySelectorAll('[data-file-entry]'));
+      for (const el of entries) {
+        if (el._kvFlipAnim) { el._kvFlipAnim.cancel(); el._kvFlipAnim = null; }
+      }
+      const lastRects = entries.map(el => el.getBoundingClientRect());
+      const nextStageHeight = Math.round(stage.getBoundingClientRect().height);
+      let matched = 0;
+      for (const el of entries) {
+        if (snapshot.rects.has(el.getAttribute('data-entry-key'))) matched++;
+      }
+      if (snapshot.stageHeight > nextStageHeight + 2) {
+        this._settleStageHeightAfterReflow(snapshot.stageHeight, nextStageHeight, REFLOW_ANIM_MS, yKeep);
+      }
+      for (let i = 0; i < entries.length; i++) {
+        const el = entries[i];
+        if (typeof el.animate !== 'function') continue;
+        const key = el.getAttribute('data-entry-key');
+        const first = snapshot.rects.get(key);
+        if (first) {
+          const last = lastRects[i];
+          const dx = first.left - last.left;
+          const dy = first.top - last.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            const anim = el.animate(
+              [
+                { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+                { transform: 'translate3d(0, 0, 0)' },
+              ],
+              { duration: REFLOW_ANIM_MS, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
+            );
+            el._kvFlipAnim = anim;
+            anim.onfinish = anim.oncancel = () => { if (el._kvFlipAnim === anim) el._kvFlipAnim = null; };
+          }
+        } else if (matched > 0 && !el.classList.contains('is-restoring')) {
+          const anim = el.animate(
+            [
+              { opacity: 0, transform: 'translate3d(0, 8px, 0) scale(0.95)' },
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            { duration: REFLOW_ANIM_MS, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+          );
+          el._kvFlipAnim = anim;
+          anim.onfinish = anim.oncancel = () => { if (el._kvFlipAnim === anim) el._kvFlipAnim = null; };
+        }
+      }
+      if (!entries.length && snapshot.hadEntries) {
+        const empty = list.querySelector('.empty-state');
+        if (empty && typeof empty.animate === 'function') {
+          empty.animate(
+            [
+              { opacity: 0, transform: 'translate3d(0, 8px, 0)' },
+              { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+            ],
+            { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+          );
+        }
+      }
     },
 
     trashKey(item) { return (item.kind || 'file') + ':' + item.id; },
@@ -7922,6 +8079,18 @@ const __kvApp = Vue.createApp({
       this.trashBusyMessage = purging ? '正在彻底删除所选项目…' : '正在处理所选项目…';
       if (purging) this.trashPurgeResult = null;
       let completed = action;
+      const trashStartedAt = performance.now();
+      const pendingNames = action === 'trash'
+        ? items.map(item => item.kind === 'folder'
+          ? 'dir:' + this.normalizeFolderPath(item.folderPath || item.id)
+          : item.id).filter(Boolean)
+        : [];
+      let activeDeletingNames = [];
+      let activeRestoringNames = [];
+      if (pendingNames.length) {
+        this._clearRestoring(pendingNames);
+        this._setTrashing(pendingNames, true);
+      }
       const sortedItems = action === 'restore'
         ? items.slice().sort((a, b) => {
           const depth = item => item.kind === 'folder' ? item.folderPath.split('/').length : Infinity;
@@ -7971,30 +8140,90 @@ const __kvApp = Vue.createApp({
         }
         completed = action === 'resume' ? changed[0]?.data.completedAction : action;
         if (changed.length && completed === 'trash') {
-          const paths = changed.filter(({item}) => item.kind === 'folder').map(({item, data}) => data.entry?.folderPath || item.folderPath || item.id);
-          const current = paths.find(path => this.folderPath === path || this.folderPath.startsWith(path + '/'));
-          if (current != null) {
-            this.selectFolder(current.split('/').slice(0, -1).join('/'));
-          } else {
-            const changedFiles = new Set(changed.filter(({item}) => item.kind !== 'folder').map(({item}) => item.id));
-            this.selectedFolders = this.selectedFolders.filter(path =>
-              !paths.some(parent => path === parent || path.startsWith(parent + '/')));
+          const paths = changed
+            .filter(({ item }) => item.kind === 'folder')
+            .map(({ item, data }) => this.normalizeFolderPath(data.entry?.folderPath || item.folderPath || item.id))
+            .filter(Boolean);
+          const changedFiles = new Set(changed.filter(({ item }) => item.kind !== 'folder').map(({ item }) => item.id));
+          const inDeletedFolder = (folderPath) => {
+            const p = this.normalizeFolderPath(folderPath || '');
+            return paths.some(parent => p === parent || p.startsWith(parent + '/'));
+          };
+          const removeDeletedLocally = () => {
+            this.selectedFolders = this.selectedFolders.filter(path => !inDeletedFolder(path));
             this.selectedFiles.forEach(file => {
-              const path = this.normalizeFolderPath(file.metadata.folderPath || '');
-              if (changedFiles.has(file.name) || paths.some(parent => path === parent || path.startsWith(parent + '/'))) {
+              if (changedFiles.has(file.name) || inDeletedFolder(file.metadata?.folderPath)) {
                 file.selected = false;
               }
             });
             if (!this.selectedCount) this.longPressActive = false;
-            this._markDeleting([...changedFiles, ...paths.map(path => 'dir:' + path)]);
-            await new Promise(resolve => setTimeout(resolve, DELETE_ANIM_MS));
+            this.files = this.files.filter(file =>
+              !changedFiles.has(file.name) && !(paths.length && inDeletedFolder(file.metadata?.folderPath)));
+            this.total = this.files.length;
+            if (paths.length) {
+              this.folders = (this.folders || []).filter(folder => !inDeletedFolder(folder.path || folder.folderPath));
+              this.pruneExpanded();
+            }
+            this.currentPage = Math.min(this.currentPage, this.totalPages);
+          };
+          const current = paths.find(path => this.folderPath === path || this.folderPath.startsWith(path + '/'));
+          if (current != null) {
+            removeDeletedLocally();
+            if (pendingNames.length) this._setTrashing(pendingNames, false);
+            this.selectFolder(current.split('/').slice(0, -1).join('/'));
+          } else {
+            const visibleDeletedNames = new Set([...changedFiles, ...paths.map(path => 'dir:' + path)]);
+            const excludeKeys = new Set();
+            this.pageEntries.forEach(entry => {
+              const hit = visibleDeletedNames.has(entry.name) ||
+                (paths.length && inDeletedFolder(entry.__isFolder ? entry.path : entry.metadata?.folderPath));
+              if (hit) {
+                visibleDeletedNames.add(entry.name);
+                excludeKeys.add(this.entryKey(entry));
+              }
+            });
+            const hasVisibleTargets = this.activeSection === 'files' && excludeKeys.size > 0;
+            if (hasVisibleTargets && !this._prefersReducedMotion()) {
+              /* 若接口在 pending 延迟（80ms）内就返回，元素尚未变暗，先清 is-trashing
+                 让退场从 opacity:1 完整播放；若已开始变暗，则保留 is-trashing 使退场
+                 从当前半透明平滑衔接到 0，避免回亮闪一下。 */
+              if (pendingNames.length && (performance.now() - trashStartedAt) < TRASH_PENDING_DELAY_MS) {
+                this._setTrashing(pendingNames, false);
+              }
+              activeDeletingNames = [...visibleDeletedNames];
+              this._setDeleting(activeDeletingNames, true);
+              await new Promise(resolve => setTimeout(resolve, DELETE_ANIM_MS));
+            }
+            const flipSnapshot = hasVisibleTargets ? this._captureEntryRects(excludeKeys) : null;
+            removeDeletedLocally();
+            if (activeDeletingNames.length) {
+              this._setDeleting(activeDeletingNames, false);
+              activeDeletingNames = [];
+            }
+            if (pendingNames.length) this._setTrashing(pendingNames, false);
+            await this.$nextTick();
+            this._playEntryFlip(flipSnapshot);
           }
         }
         if (changed.length && completed !== 'purge') {
-          await Promise.all([this.loadList(), this.loadFolders({ fresh: 1 })]);
           if (completed === 'restore') {
-            this._markRestoring(changed.map(({item, data}) => data.restoredPath ? 'dir:' + data.restoredPath : item.id));
-            const relocated = changed.flatMap(({item, data}) => {
+            activeRestoringNames = changed.map(({ item, data }) =>
+              data.restoredPath ? 'dir:' + this.normalizeFolderPath(data.restoredPath) : item.id
+            ).filter(Boolean);
+            this._beginRestoring(activeRestoringNames);
+            const flipHooks = {
+              silent: true,
+              beforeApply: () => this._captureEntryRects(),
+              afterApply: (snap) => { if (snap) this.$nextTick(() => this._playEntryFlip(snap)); },
+            };
+            await Promise.all([
+              this.loadList(flipHooks),
+              this.loadFolders({ fresh: 1, ...flipHooks }),
+            ]);
+            await this.$nextTick();
+            this._finishRestoring(activeRestoringNames);
+            activeRestoringNames = [];
+            const relocated = changed.flatMap(({ item, data }) => {
               const original = item.kind === 'folder'
                 ? item.folderPath : [item.folderPath, item.name].filter(Boolean).join('/');
               const actual = data.restoredPath || data.restoredFilePath;
@@ -8002,6 +8231,8 @@ const __kvApp = Vue.createApp({
             });
             const summary = `已恢复 ${changed.length} 项`;
             this.showToast(relocated.length ? `${summary}，另存到 ${relocated.join('、')}` : summary, 'success');
+          } else {
+            await Promise.all([this.loadList({ silent: true }), this.loadFolders({ fresh: 1, silent: true })]);
           }
         }
         if (this.activeSection === 'trash') await this.loadTrash();
@@ -8013,11 +8244,14 @@ const __kvApp = Vue.createApp({
           } else this.showToast(`${errors.length} 项操作未完成：${errors[0]}`, 'error');
         }
       } finally {
+        if (pendingNames.length) this._setTrashing(pendingNames, false);
+        if (activeDeletingNames.length) this._setDeleting(activeDeletingNames, false);
+        if (activeRestoringNames.length) this._finishRestoring(activeRestoringNames);
         this.trashBusy = false;
       }
       if (completed === 'trash' && changed.length) {
         this.showUndoToast(`已将 ${changed.length} 项移入回收站`,
-          () => this.applyTrash('restore', changed.map(({data}) => data.entry)));
+          () => this.applyTrash('restore', changed.map(({ data }) => data.entry)));
       }
     },
 

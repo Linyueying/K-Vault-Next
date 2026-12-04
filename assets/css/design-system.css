@@ -1222,26 +1222,50 @@ html[data-theme="dark"] .toast-stack {
    文件删除离场 / 撤销恢复（admin 文件列表）
    --------------------------------------------------------------------------
    admin 的文件列表刻意不用 transition-group（切目录必须零位移，见 admin.html
-   「目录切换改回原地换内容」注释），删除动画改由「类标记 + animation」实现：
-   删除时目标加 .is-deleting 播收缩淡出（forwards 定格在透明），数据移除由
-   JS 在动画结束后执行（入口 deleteFile / batchDelete，标记 deletingNames）；
-   撤销时清掉离场标记、加 .is-restoring 播淡入（标记 restoringNames）。
-   prefers-reduced-motion 由本文件全局 0.01ms 规则兜底。
+   「目录切换改回原地换内容」注释），删除动画分四步衔接：
+     1. 请求中（.is-trashing）：立即禁止交互，80ms 后轻度降透明（快接口无闪变，
+        慢接口给即时反馈；失败时自动平滑恢复）；
+     2. 确认后离场（.is-deleting）：改用离场缓动 --ease-press（原 --ease-fluid
+        是入场 expo-out，前 40ms 骤降观感像闪断），卡片与列表行各自走贴合形态的
+        退场曲线，forwards 定格直到节点在本地数据移除，杜绝定时提前清类名造成的闪回；
+     3. 节点移除后：由 JS 对剩余兄弟节点执行 WAAPI FLIP 补位，舞台高度同步缓降；
+     4. 撤销恢复（.is-restoring）：数据落地前先挂标记，首帧即带入场动画。
+   prefers-reduced-motion 由本文件全局 0.01ms 规则兜底，JS 侧同步跳过等待与 FLIP。
    注意：切目录转场激活期间上面的 animation:none !important 会临时压过
    这两个动画 —— 极端时序下删除无动画但移除逻辑仍正确，可接受。
    -------------------------------------------------------------------------- */
 @keyframes vaultCardOut{
-  to{opacity:0;transform:scale(.92)}
+  to{opacity:0;transform:translate3d(0,6px,0) scale(.88)}
+}
+@keyframes vaultRowOut{
+  to{opacity:0;transform:translate3d(0,-4px,0) scale(.97)}
 }
 @keyframes vaultCardIn{
-  from{opacity:0;transform:scale(.94)}
+  from{opacity:0;transform:translate3d(0,6px,0) scale(.92)}
+}
+@keyframes vaultRowIn{
+  from{opacity:0;transform:translate3d(0,-4px,0) scale(.98)}
+}
+.vault-card.is-trashing,.vault-row.is-trashing{
+  opacity:.56;
+  pointer-events:none;
+  transition:opacity .16s var(--ease-apple) .08s;
 }
 .vault-card.is-deleting,.vault-row.is-deleting{
-  animation:vaultCardOut .22s var(--ease-fluid) forwards;
+  animation:vaultCardOut .24s var(--ease-press) forwards;
   pointer-events:none;
+  will-change:transform,opacity;
+  transition:none;
+}
+.vault-row.is-deleting{
+  animation-name:vaultRowOut;
 }
 .vault-card.is-restoring,.vault-row.is-restoring{
-  animation:vaultCardIn .26s var(--ease-fluid) backwards;
+  animation:vaultCardIn .28s var(--ease-fluid) backwards;
+  will-change:transform,opacity;
+}
+.vault-row.is-restoring{
+  animation-name:vaultRowIn;
 }
 
 /* 入场已纯 transform + opacity，无 filter：低性能档无需再单独撤 blur */
