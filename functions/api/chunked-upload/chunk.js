@@ -1,5 +1,5 @@
 import { readUploadTask } from '../../utils/telegram-permit.js';
-import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
+import { chunkSha256, isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { transferTelegramPart } from '../../utils/telegram-transfer.js';
 import { checkAuthentication } from '../../utils/auth.js';
@@ -181,14 +181,18 @@ async function handleUploadRequest(context, timing) {
 
     const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
     const integrityRequired = isSampledUpload(taskData.fileId);
-    const sha256 = integrityRequired ? request.headers.get('X-Chunk-SHA256') : null;
-    if (integrityRequired && !isChunkSha256(sha256)) {
+    // 只接受格式合法的 64 位十六进制；是否强制取决于 fileId 是否为采样校验格式。
+    // 该值仅作为「回执」持久化到 D1（upload_parts.sha256），供断点续传和
+    // complete 阶段比对使用；服务端不再重算分片正文摘要，避免 Workers
+    // isolate 因整片缓冲 / 增量摘要触发 128MB 内存或 CPU 上限（1102）。
+    const headerSha256 = request.headers.get('X-Chunk-SHA256');
+    const sha256 = isChunkSha256(headerSha256) ? headerSha256 : null;
+    if (integrityRequired && !sha256) {
       return jsonResponse({ error: '缺少有效的分片 SHA-256', code: 'CHUNK_SHA256_REQUIRED' }, 400);
     }
     const checksumMismatch = () => jsonResponse(
       { error: '分片 SHA-256 校验失败', code: 'CHUNK_SHA256_MISMATCH' }, 400
     );
-    let verification;
     if (contentType.includes('multipart/form-data')) return jsonResponse({ error: '需要原始分片正文' }, 415);
     {
       const contentLength = Number(request.headers.get('Content-Length') || 0);
@@ -225,17 +229,35 @@ async function handleUploadRequest(context, timing) {
         return await transferTelegramPart(context, taskData, chunkIndex, contentLength, sha256, () => request.body, timing);
       }
 
+      // R2 原生分片必须单路流式转发：
+      //   request.body -> FixedLengthStream -> multipart uploadPart
+      // 绝不使用 request.arrayBuffer()（整片 50MB 缓冲）或 request.body.tee()
+      // （双份缓冲 + 背压分离）。crypto.DigestStream 不再是流式转发的必要条件，
+      // 因此不再参与判定 —— 生产 runtime 即使没有 DigestStream，也必须走流式，
+      // 而不是回落到整片缓冲。
+      const streamRuntimeReady = typeof FixedLengthStream === 'function';
       const canStreamR2 =
         isR2Native &&
-        (!sha256 || typeof crypto.DigestStream === 'function') &&
-        typeof FixedLengthStream === 'function' &&
+        streamRuntimeReady &&
         Boolean(request.body) &&
         typeof request.body.pipeTo === 'function';
+
+      // Workers 运行时一定提供 FixedLengthStream；此时若仍拿不到可流式读取的
+      // 请求体，直接拒绝，避免任何整片缓冲的隐式回落。
+      if (isR2Native && streamRuntimeReady && !canStreamR2) {
+        return jsonResponse(
+          { error: '分片正文不可流式读取，拒绝缓冲写入 R2', code: 'CHUNK_STREAM_UNAVAILABLE' },
+          400
+        );
+      }
 
       if (canStreamR2) {
         streamToR2 = true;
         chunkSize = contentLength;
       } else {
+        // 仅两种场景会走到这里：
+        //   1) 非 R2 原生后端（KV / R2 暂存分片），单片上限 24MB；
+        //   2) 无 FixedLengthStream 的非 Workers 运行时（Node 单测）。
         chunkArrayBuffer = await request.arrayBuffer();
         if (chunkArrayBuffer.byteLength !== contentLength) {
           return jsonResponse(
@@ -247,6 +269,7 @@ async function handleUploadRequest(context, timing) {
       }
     }
 
+    // 仅缓冲路径（小分片 / 单测）保留摘要校验；R2 原生流式路径不再重算正文。
     if (sha256 && !streamToR2 && await chunkSha256(chunkArrayBuffer) !== sha256) {
       return checksumMismatch();
     }
@@ -270,11 +293,11 @@ async function handleUploadRequest(context, timing) {
 
       try {
         if (streamToR2) {
-          if (sha256) verification = verifyChunkStream(request.body, sha256);
+          // 单路流式：正文只经过一次 FixedLengthStream，不做摘要分流或二次拷贝。
           const fixedStream = new FixedLengthStream(chunkSize);
           const [partResult] = await Promise.all([
             mp.uploadPart(partNumber, fixedStream.readable),
-            (verification?.body || request.body).pipeTo(fixedStream.writable),
+            request.body.pipeTo(fixedStream.writable),
           ]);
           uploadedPart = partResult;
         } else {
@@ -295,7 +318,6 @@ async function handleUploadRequest(context, timing) {
           );
         }
       } catch (r2Err) {
-        if (verification?.invalid) return checksumMismatch();
         const msg = String(r2Err?.message || r2Err || '');
         if (streamToR2 && /fixedlengthstream|exceeded|ended prematurely|expected.*bytes|short write/i.test(msg)) {
           return jsonResponse(

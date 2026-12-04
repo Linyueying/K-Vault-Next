@@ -1,5 +1,4 @@
 import { consumePermit, releasePermit, commitReceipt } from './telegram-permit.js';
-import { verifyChunkStream } from './upload-integrity.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
 import { buildTelegramBotApiUrl, pickTelegramFileId } from './telegram.js';
 import { telegramRetryAfter, telegramRateLimitResponse } from './telegram-cooldown.js';
@@ -26,17 +25,20 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     idleTimer = setTimeout(abort, 40000);
   };
   const deadline = setTimeout(abort, 250000);
-  let verification, saved = false, messageId;
+  let saved = false, messageId;
   try {
     if (request.signal.aborted) abort();
     ctrl.signal.throwIfAborted();
     progress();
     const source = await getSource(ctrl.signal);
     ctrl.signal.throwIfAborted();
-    if (sha256) verification = verifyChunkStream(source, sha256);
+    // 单路流式转发：正文只经过一次 FixedLengthStream（multipart 包装），
+    // 不做 DigestStream 摘要分流、不 tee、不整片缓冲。X-Chunk-SHA256 仅作为
+    // 回执写入 D1，供 complete 阶段比对；长度由 FixedLengthStream 精确约束，
+    // 传输完整性由 HTTPS + Telegram 侧 file_size 保障。
     timing?.phase('storage');
     const response = await sendTelegramDocumentStreaming(buildTelegramBotApiUrl(env, 'sendDocument'),
-      chat, task.uploadId + '.part' + index, verification?.body || source, size, ctrl, progress);
+      chat, task.uploadId + '.part' + index, source, size, ctrl, progress);
     const data = await response.json().catch(() => null);
     if (response.status === 429) {
       const seconds = telegramRetryAfter(response, data);
@@ -58,7 +60,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     if (!saved) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
     return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt });
   } catch (error) {
-    if (verification?.invalid || error.code === 'CHUNK_BYTES_MISMATCH') {
+    if (error.code === 'CHUNK_BYTES_MISMATCH') {
       return Response.json({ code: 'CHUNK_CONTENT_MISMATCH' }, { status: 400 });
     }
     if (error.status) throw error; // Preserve Range source validation errors.

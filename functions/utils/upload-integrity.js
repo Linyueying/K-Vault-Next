@@ -14,8 +14,12 @@ export async function chunkSha256(bytes) {
   return asHex(await crypto.subtle.digest('SHA-256', bytes));
 }
 
-// Workers DigestStream preserves backpressure and avoids buffering a full R2
-// or Telegram part on the edge. A mismatch errors the stream before EOF.
+// 注意：本函数只在 complete 的「R2 合并结果核对」恢复路径使用
+// （mp.complete 抛错但对象已存在时，逐片确认合并结果）。
+// 分片上行热路径（chunk.js / telegram-transfer.js）禁止调用：对整片做摘要
+// 会额外占用内存与 CPU，是 Workers 触发 1102（128MB / CPU 上限）的直接诱因。
+// 上行完整性改为：HTTPS + FixedLengthStream 精确长度 + R2 ETag + 客户端
+// X-Chunk-SHA256 回执（仅比对元数据，不重算正文）。
 export function verifyChunkStream(body, expected) {
   const hash = new crypto.DigestStream('SHA-256');
   const sink = hash.getWriter();
