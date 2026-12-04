@@ -305,19 +305,20 @@
       const now = nowArg !== undefined ? nowArg : nowFn();
       if (!queue.length) return { done: true, entry: null, waitMs: 0 };
       let earliest = Infinity;
+      let readyIndex = -1;
       for (let i = 0; i < queue.length; i++) {
         const entry = queue[i];
-        if ((entry.notBefore || 0) <= now) {
-          queue.splice(i, 1);
-          return { done: false, entry, waitMs: 0 };
+        if (entry.notBefore > now) {
+          earliest = Math.min(earliest, entry.notBefore);
+          continue;
         }
-        if (entry.notBefore < earliest) earliest = entry.notBefore;
+        if (readyIndex < 0) readyIndex = i;
+        // Once a backed-off part is eligible, let it finish before starting
+        // more fresh slices. On large files the fresh queue can be very long.
+        if (isTelegram && entry.notBefore > 0) return { done: false, entry: queue.splice(i, 1)[0], waitMs: 0 };
       }
-      return {
-        done: false,
-        entry: null,
-        waitMs: Math.max(50, earliest - now),
-      };
+      if (readyIndex >= 0) return { done: false, entry: queue.splice(readyIndex, 1)[0], waitMs: 0 };
+      return { done: false, entry: null, waitMs: Math.max(50, earliest - now) };
     }
 
     function markDispatched(nowArg) {

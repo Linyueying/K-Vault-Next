@@ -160,13 +160,17 @@ async function handleUploadRequest(context, timing) {
   let releaseTelegramPart;
   let leaseRefreshAt = Infinity;
 
-  async function refreshPartLease() {
+  async function refreshPartLease(signal = request.signal) {
     if (Date.now() < leaseRefreshAt) return;
     let renewed = false;
-    try {
-      renewed = await releaseTelegramPart.renew();
-    } catch (error) {
-      console.warn('Telegram part lease renewal failed:', error?.message || error);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal?.throwIfAborted();
+      try {
+        renewed = await releaseTelegramPart.renew();
+        break; // A definitive lost token must never be retried.
+      } catch (error) {
+        if (attempt === 1) console.warn('Telegram part lease renewal failed:', error?.message || error);
+      }
     }
     if (!renewed) {
       const error = new Error('Telegram 分片锁已失效，请重试');
@@ -832,7 +836,8 @@ async function handleUploadRequest(context, timing) {
 
         try {
           if (streamToTelegram) {
-            await refreshPartLease();
+            await refreshPartLease(ctrl?.signal);
+            ctrl?.signal.throwIfAborted();
             if (sha256) verification = verifyChunkStream(request.body, sha256);
             tgResp = await sendTelegramDocumentStreaming(
               sendUrl,
@@ -843,7 +848,7 @@ async function handleUploadRequest(context, timing) {
               ctrl ? ctrl.signal : null,
               async () => {
                 refreshSendTimeout();
-                if (Date.now() >= leaseRefreshAt) await refreshPartLease();
+                if (Date.now() >= leaseRefreshAt) await refreshPartLease(ctrl?.signal);
               }
             );
           } else {
@@ -1099,7 +1104,8 @@ async function handleUploadRequest(context, timing) {
     });
   } catch (error) {
     if (error?.code === 'TG_PART_LEASE_LOST') {
-      return jsonResponse({ error: error.message, code: 'TG_PART_RETRY', retryable: true }, 503);
+      if (timing) timing.failure = 'part_lock';
+      return jsonResponse({ error: error.message, code: error.code, retryable: true }, 503);
     }
     console.error('Chunk upload error:', error);
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
