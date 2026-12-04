@@ -6807,7 +6807,14 @@ const __kvApp = Vue.createApp({
         });
         this.telegramDownload.cancel = job.cancel;
         this.showToast(`正在分片下载「${fileName}」`, 'info');
-        await job.promise;
+        const result = await job.promise;
+        if (result?.fallbackNative) {
+          // 浏览器既不能流式落盘、体积又超出内存预算：交回服务端下载页，
+          // 否则这里会「什么都没发生」——下载器只返回标记，没保存任何文件。
+          window.open(url, '_blank', 'noopener');
+          this.showToast('当前浏览器无法直接保存，已打开下载页', 'info');
+          return;
+        }
         this.showToast(`已下载「${fileName}」`, 'success');
       } catch (error) {
         if (writable) await writable.abort().catch(() => {});

@@ -166,8 +166,8 @@ console.log('\n[C] 字节缓存');
 {
   const policy = getByteCachePolicy();
   check('缓存时长是常量 3600s', policy.ttl === BYTE_CACHE_TTL_SECONDS && policy.ttl === 3600);
-  check('单文件上限是常量 64MB',
-    policy.maxBytes === BYTE_CACHE_MAX_BYTES && policy.maxBytes === 64 * 1024 * 1024);
+  check('单文件上限是常量 8MB',
+    policy.maxBytes === BYTE_CACHE_MAX_BYTES && policy.maxBytes === 8 * 1024 * 1024);
 
   const base = 'https://vault.example.com/file/img%3Aabc.png?dl=1&b=xyz';
   const key = buildByteCacheKey(base, 'img:abc.png');

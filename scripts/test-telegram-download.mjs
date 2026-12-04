@@ -219,7 +219,8 @@ test('wide requests are rejected before Telegram and the suggested range remains
     const rejection = await fileRequest();
     assert.equal(rejection.status, 422);
     assert.equal(rejection.headers.get('X-KVault-Download-Error'), 'range-required');
-    assert.equal(rejection.headers.get('X-KVault-Max-Range-End'), '15');
+    // 一次请求只处理一个分片：提示区间是第一片的末尾，而不是第四片
+    assert.equal(rejection.headers.get('X-KVault-Max-Range-End'), '3');
     assert.match(await rejection.text(), /bounded Range/);
   }
   assert.equal(fetch.mock.callCount(), 0);
@@ -227,11 +228,12 @@ test('wide requests are rejected before Telegram and the suggested range remains
     clearTgFilePathMemoryCache();
     const result = await fileRequest({ Range: range });
     assert.equal(result.status, 206);
-    assert.equal(result.headers.get('Content-Range'), 'bytes 0-15/20');
-    assert.equal(result.headers.get('Content-Length'), '16');
-    assert.equal((await result.arrayBuffer()).byteLength, 16);
+    // 开放式 Range 在首片末尾截断，客户端按 Content-Range 续传
+    assert.equal(result.headers.get('Content-Range'), 'bytes 0-3/20');
+    assert.equal(result.headers.get('Content-Length'), '4');
+    assert.equal((await result.arrayBuffer()).byteLength, 4);
   }
-  assert.equal(fetch.mock.callCount(), 16);
+  assert.equal(fetch.mock.callCount(), 4);
   const remainder = await fileRequest({ Range: 'bytes=16-' });
   assert.equal(remainder.headers.get('Content-Range'), 'bytes 16-19/20');
   assert.equal((await remainder.arrayBuffer()).byteLength, 4);
@@ -239,7 +241,8 @@ test('wide requests are rejected before Telegram and the suggested range remains
 
 test('first or later Telegram 429/404 retain their status in sanitized diagnostics', async t => {
   const warnings = t.mock.method(console, 'warn', () => {});
-  for (const index of [0, 1]) {
+  // 一次请求只打开一个分片，所以「后面的片」要靠 Range 直接定位过去
+  for (const [index, range] of [[0, 'bytes=0-'], [1, 'bytes=4-']]) {
     for (const status of [429, 404]) {
       clearTgFilePathMemoryCache();
       const mock = t.mock.method(globalThis, 'fetch', async url => {
@@ -252,28 +255,25 @@ test('first or later Telegram 429/404 retain their status in sanitized diagnosti
         }
         return new Response(Uint8Array.of(1, 2, 3, 4));
       });
-      const response = await fileRequest({}, 2);
+      const response = await fileRequest({ Range: range }, 4);
       const id = response.headers.get('X-KVault-Download-Id');
-      if (index === 0) {
-        assert.equal(response.status, status);
-        assert.equal(response.headers.get('Retry-After'), status === 429 ? '30' : null);
-        assert.match(await response.text(), new RegExp(id));
-      } else {
-        assert.equal(response.status, 200);
-        await assert.rejects(response.arrayBuffer(), new RegExp(id));
-      }
+      // 头发出前就失败：保留上游状态码，便于客户端按 429/404 分流
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get('Retry-After'), status === 429 ? '30' : null);
+      assert.match(await response.text(), new RegExp(id));
       const { arguments: args } = warnings.mock.calls.at(-1);
       assert.equal(args[1].downloadId, id);
-      assert.equal(args[1].stage, index === 0 ? 'before_headers' : 'after_headers');
+      assert.equal(args[1].stage, 'before_headers');
       assert.equal(args[1].upstreamStatus, status);
-      assert.equal(args[1].sentBytes, index * 4);
+      assert.equal(args[1].sentBytes, 0);
+      assert.equal(args[1].chunkIndex, index);
       assert.doesNotMatch(JSON.stringify(args), /DO_NOT_LOG|api\.telegram\.org/);
       mock.mock.restore();
     }
   }
 });
 
-test('four slices share the cold retry allowance of at most 24 Telegram requests', async t => {
+test('a single slice keeps its own cold retry allowance', async t => {
   clearTgFilePathMemoryCache();
   const counts = new Map();
   const fetch = t.mock.method(globalThis, 'fetch', async url => {
@@ -288,13 +288,14 @@ test('four slices share the cold retry allowance of at most 24 Telegram requests
       return Response.json({ ok: true, result: { file_path: key } });
     }
     if (attempt === 1) return new Response(null, { status: 503 });
-    return new Response(attempt === 2 ? Uint8Array.of(1, 2) : Uint8Array.of(1, 2, 3, 4));
+    return new Response(Uint8Array.of(1, 2, 3, 4));
   });
 
-  const result = await fileRequest({ Range: 'bytes=0-15' });
+  const result = await fileRequest({ Range: 'bytes=0-3' });
   assert.equal(result.status, 206);
-  assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], Array.from({ length: 16 }, (_, i) => (i % 4) + 1));
-  assert.equal(fetch.mock.callCount(), 24);
+  assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], [1, 2, 3, 4]);
+  // 单片预算 8：getFile 重试 3 次 + 文件体 503 后退避成功 1 次
+  assert.equal(fetch.mock.callCount(), 5);
 });
 
 test('fetch exceptions containing a Telegram URL are excluded from diagnostics', async t => {
@@ -335,7 +336,8 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   env._db.prepare('UPDATE files SET share_download_count = 1 WHERE kv_key = ?').run(key);
   const small = 'telegram:direct-small.mp4';
   await registerFileRecord(env, small, {
-    ...metadata, fileName: 'small.mp4', fileSize: 16, shareMaxDownloads: 0, telegramChunks: metadata.telegramChunks.slice(0, 4),
+    ...metadata, fileName: 'small.mp4', fileSize: 4, shareMaxDownloads: 0,
+    telegramChunks: [{ i: 0, fileId: 'direct-0', size: 4 }],
   });
 
   const fetch = t.mock.method(globalThis, 'fetch', async url => {
@@ -412,12 +414,14 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   assert.equal(fetch.mock.callCount(), 0);
   const range = await request({ ...navigation, Range: 'bytes=0-' });
   assert.equal(range.status, 206);
-  assert.equal(range.headers.get('Content-Range'), 'bytes 0-15/24');
-  assert.equal((await range.arrayBuffer()).byteLength, 16);
+  // 开放式 Range 只覆盖首片
+  assert.equal(range.headers.get('Content-Range'), 'bytes 0-3/24');
+  assert.equal((await range.arrayBuffer()).byteLength, 4);
+  // 单片的虚拟对象仍可直接整包下载（>1 片才会改成下载页 / 422）
   const direct = await request(navigation, 'GET', small);
   assert.equal(direct.status, 200);
   assert.doesNotMatch(direct.headers.get('Content-Type'), /text\/html/);
-  assert.equal((await direct.arrayBuffer()).byteLength, 16);
+  assert.equal((await direct.arrayBuffer()).byteLength, 4);
 });
 
 function mountDirectDownload(KVault, fileSize = 1024) {

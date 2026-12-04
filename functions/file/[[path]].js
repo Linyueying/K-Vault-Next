@@ -314,10 +314,11 @@ function flushBackground(context) {
 // ============================================================================
 // 字节缓存（延迟优化 P0-3 + 并发内存安全 + HEAD / Range 边缘命中）
 // ============================================================================
-// isolate 级旁路缓存缓冲预算（48MB）与单飞去重表：
-//   - 同一文件并发回源时只有 1 路做缓冲写入，避免 N × 64MB 把 128MB isolate 打爆；
-//   - 多文件并发回源时，超预算的后发请求自动退化为纯透传（仍优先允许单路文件最高缓冲至 BYTE_CACHE_MAX_BYTES）。
-const BYTE_CACHE_INFLIGHT_BUDGET = 48 * 1024 * 1024;
+// isolate 级旁路缓存缓冲预算（16MB）与单飞去重表：
+//   - 同一文件并发回源时只有 1 路做缓冲写入，避免 N 份副本同时把 128MB isolate 打爆；
+//   - 单文件上限 8MB，预算只允许最多两路并发缓冲（落盘时 Blob 再复制一次，
+//     峰值约 32MB），其余请求自动退化为纯透传。
+const BYTE_CACHE_INFLIGHT_BUDGET = 16 * 1024 * 1024;
 const inFlightByteCacheKeys = new Set();
 let inflightByteCacheBytes = 0;
 
@@ -1153,8 +1154,10 @@ export async function handleTelegramFile(context, fileId, record = null) {
   });
 }
 
-// Reserve 26 of the 50 external subrequests for work outside the Telegram stream.
-const TG_DOWNLOAD_MAX_CHUNKS = 4;
+// 每次请求只碰一个分片：单片、整片时直接透传上游响应体（零拷贝），
+// 从根本上不进入多片 JS 搬运路径，也就不会在响应头发出后因流内错误变成
+// 断流 / 502。跨片下载由下载页按 18MB 逐片发 Range 完成。
+const TG_DOWNLOAD_MAX_CHUNKS = 1;
 const TG_DOWNLOAD_MAX_ORIGIN_PER_MULTI_CHUNK = 6;
 const TG_DOWNLOAD_MAX_ORIGIN_PER_SINGLE_CHUNK = 8;
 
@@ -1463,10 +1466,12 @@ async function openTelegramChunkSlice(
  * 特性：
  * - HEAD 零上游请求，直接由清单返回精确 Content-Length、Accept-Ranges 与分片对齐头
  * - 完整支持 Range（区间 / 开放尾部 / 后缀）+ If-Range 校验 + 416
- * - 单片上游范围精确匹配时直接透传，拼接或裁切使用带背压的 ReadableStream
- * - 单片 Range 请求走 L1 + Edge Cache (caches.default, 45min, 0 KV 写)；
- *   多片连续流跳过 Edge Cache 读写，把每片子请求数压到最低（冷 2 / 热 1），且不提前挂起未消费的下一片 HTTP 流
- * - JS 拼接/裁切路径在中断时从已输出偏移续传，透传路径由客户端重试原分片
+ * - 一次请求只处理一个分片（TG_DOWNLOAD_MAX_CHUNKS = 1）：整片请求直接透传上游
+ *   响应体，字节不经过 JS 堆；只有首尾需要裁切时才用 subarray 过滤（零拷贝视图）
+ * - 开放式 Range 在单片末尾截断，返回真实区间的 206，客户端按 Content-Range 续传
+ * - 单片 Range 请求走 L1 + Edge Cache (caches.default, 45min, 0 KV 写)
+ * - 响应头发出后的流内失败无法再改状态码，因此把可能失败的窗口压到最小：
+ *   首片在发头前打开，整片透传不再有 JS 泵与多片调度
  */
 async function handleChunkedTelegramFile(context, fileId, record) {
   const { request, env } = context;

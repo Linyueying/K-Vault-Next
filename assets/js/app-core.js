@@ -1150,9 +1150,20 @@
   var DL_MIN_SEGMENT_BYTES = 4 * 1024 * 1024;
 
   function isChunkedTelegramDownload(file, url) {
-    if (file && file.telegramChunked === true) return true;
-    var size = Number(file && (file.size || file.fileSize)) || 0;
-    var storage = String(file && (file.storageMode || file.storage || file.targetMode) || "").toLowerCase();
+    if (!file || typeof file !== "object") return false;
+    /* 元数据写明的结论优先：telegramChunked 是上传/迁移时落库的事实 */
+    if (file.telegramChunked === true) return true;
+    if (file.telegramChunked === false) return false;
+
+    var size = Number(file.size || file.fileSize) || 0;
+    var storage = String(file.storageMode || file.storage || file.storageType || file.targetMode || "").toLowerCase();
+
+    /* 已经落在非 Telegram 后端（典型是从 Telegram 迁移到 R2）的对象，键名里
+       仍可能带 telegram: 前缀。旧逻辑只看 URL 前缀，会把这类大文件误判成虚拟
+       分片，交给分片下载器后卡在「无法确认 Telegram 分片边界」，表现为点了
+       下载没反应。后端已明确时一律以 metadata 为准。 */
+    if (storage && storage !== "telegram") return false;
+
     return size > 20 * 1024 * 1024 && (storage === "telegram" || /\/file\/telegram(?::|%3a)/i.test(String(url || "")));
   }
 

@@ -91,9 +91,17 @@ export async function readTelegramChunk(context, digest, size, offset, length) {
   return null;
 }
 
+// 捕获进 R2 的单个分片上限。
+//
+// 捕获必须先把整片字节复制进 `new Uint8Array(size)`，18MB 的 Telegram 分片
+// 就是一次 18MB 的堆分配 + 18MB 的 set() 拷贝，与下载流共用 128MB isolate，
+// 是 1102 的隐患。下载链路现在一次只处理一个分片、整片直接透传，捕获已无
+// 收益，因此只对 ≤4MB 的小块开放；更大的分片一律跳过。
+const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
+
 export function captureTelegramChunk(context, digest, size) {
-  if (!digest || activeCapture || size <= 0 || size > CHUNK_SIZE_TELEGRAM ||
-      typeof context.waitUntil !== 'function') return null;
+  if (!digest || activeCapture || size <= 0 || size > MAX_CAPTURE_BYTES ||
+      size > CHUNK_SIZE_TELEGRAM || typeof context.waitUntil !== 'function') return null;
   let bytes;
   try {
     bytes = new Uint8Array(size);

@@ -28,11 +28,17 @@ export const BYTE_CACHE_TTL_SECONDS = 3600;
 /**
  * 单文件进缓存的上限（字节）。
  *
- * 64MB 远低于平台 512MB 的上限：`response.clone()` 分流时两路消费速度不一致，
- * workerd 会缓冲差值；天花板要按 128MB 的 isolate 内存来定才安全。
- * 超过这个体积的文件不缓存，也不会被预热（省掉白跑一趟整份下载）。
+ * 只缓存 8MB 以内的小文件：`storeByteCache` 要先把整份字节累积进 `chunks`
+ * 数组，再 `new Blob(chunks)` 复制一次，峰值约等于文件体积的两倍。这条路径
+ * 与大文件下载共用 128MB 的 isolate 内存，一旦单文件上限开到 64MB，两者相加
+ * 就贴着上限跑 —— 并发或分片边界稍抖一下就是 Error 1102（大文件下载中途 502
+ * 的主因之一）。
+ *
+ * 大文件因此完全不进这条路径：`storeByteCache` 读 `Content-Length` 直接放行，
+ * 由 `R2_BUCKET.get()` 的原生流零拷贝直通客户端（Range / 206 同理，命中缓存
+ * 的旧大对象也不会再被写入）。
  */
-export const BYTE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+export const BYTE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
 /**
  * 读取字节缓存策略。
@@ -172,7 +178,7 @@ export async function scheduleWarm(env, ctx, origin, fileKey, options = {}) {
     })
       .then(async (response) => {
         // 以 O(1) 内存流式排空响应体，触发下载侧 storeByteCache 落盘；
-        // 不再使用 response.arrayBuffer()，避免在上传 Worker 内额外分配高达 64MB 堆缓冲。
+        // 不再使用 response.arrayBuffer()，避免在上传 Worker 内额外分配整份堆缓冲。
         if (!response.body) return;
         const reader = response.body.getReader();
         try {
