@@ -49,8 +49,9 @@ CSS_MIN = os.path.join(ASSETS_VENDOR, "css", "all.min.css")
 CSS_FULL = CSS_MIN + ".full"          # 原始完整版（首次运行时备份）
 WEBFONTS = os.path.join(ASSETS_VENDOR, "webfonts")
 
-# 需要扫描的页面（新增页面时补到这里）
-PAGE_GLOBS = ["*.html"]
+# 需要扫描的页面与脚本（新增页面或共享脚本目录时补到这里）
+PAGE_GLOBS = ["*.html", "assets/js/*.js"]
+CSS_GLOBS = ["*.html", "assets/css/*.css"]
 
 # 族前缀 -> 字体文件
 FAMILY_FONTS = {
@@ -110,17 +111,37 @@ def parse_codepoints(css):
     return table
 
 
-def collect_used_icons():
-    """扫描页面，返回 {族: set(图标名)}。"""
+def collect_used_icons(codepoints=None):
+    """扫描页面、JS 与 CSS，返回 {族: set(图标名)}。"""
     used = {"fas": set(), "far": set(), "fab": set()}
     files = []
     for pattern in PAGE_GLOBS:
         files.extend(sorted(glob.glob(os.path.join(ROOT, pattern))))
-    for path in files:
-        src = open(path, encoding="utf-8").read()
+    sources = [(path, open(path, encoding="utf-8").read()) for path in files]
+    for _, src in sources:
         # 形如 "fas fa-cloud"、"fab fa-github"，也可能是 JS 里拼接的字符串
         for m in re.finditer(r"\b(fas|far|fab|fa-solid|fa-regular|fa-brands)\s+fa-([\w-]+)", src):
             used[FAMILY_ALIAS[m.group(1)]].add(m.group(2))
+    if codepoints:
+        # 兜底收集 Vue 动态绑定与 JS 配置里的独立图标名（如 :class="['fas', ok ? 'fa-play' : 'fa-pause']"）
+        for _, src in sources:
+            for m in re.finditer(r"""['"]fa-([\w-]+)['"]""", src):
+                name = m.group(1)
+                if name in codepoints and name not in used["fab"] and name not in used["far"]:
+                    used["fas"].add(name)
+        # 保留 CSS 伪元素通过 Font Awesome 6 Free 直接引用的 PUA 码位（如 content:'\f105'）
+        by_cp = {}
+        for name, cp in codepoints.items():
+            by_cp.setdefault(cp.lower(), name)
+        css_files = []
+        for pattern in CSS_GLOBS:
+            css_files.extend(sorted(glob.glob(os.path.join(ROOT, pattern))))
+        for path in css_files:
+            src = open(path, encoding="utf-8").read()
+            for m in re.finditer(r"content\s*:\s*['\"]\\([0-9a-fA-F]{4})['\"][^}]*Font Awesome", src):
+                name = by_cp.get(m.group(1).lower())
+                if name:
+                    used["fas"].add(name)
     return used
 
 
@@ -209,7 +230,7 @@ def main():
     log("读取源 CSS: %s (%s)" % (os.path.relpath(src_path, ROOT), human(len(css))))
 
     codepoints = parse_codepoints(css)
-    used = collect_used_icons()
+    used = collect_used_icons(codepoints)
 
     missing = set()
     plan = {}
