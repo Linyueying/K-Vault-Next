@@ -1,4 +1,5 @@
 import { recordStorageNode } from '../../utils/storage-location.js';
+import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { r2CompletionKey, readR2Completion } from '../../utils/chunk-state.js';
 /**
  * Complete chunked upload request.
@@ -176,7 +177,9 @@ export const KV_METADATA_SAFE_LIMIT = 1000;
 const R2_HEAD_MAX_RETRIES = 3;
 const R2_HEAD_RETRY_BASE_DELAY_MS = 300;
 
-export async function onRequestPost(context) {
+export const onRequestPost = observeUploadRequest('complete', handleUploadRequest);
+
+async function handleUploadRequest(context) {
   const { request, env } = context;
 
   // ============================================================

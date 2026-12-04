@@ -21,6 +21,7 @@
  * ================================================================
  */
 
+import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import {
   deletePartStates,
@@ -70,7 +71,9 @@ function getOwnerId(auth) {
 // user-multiparts 列表 TTL，与 init.js 的 USER_STATE_TTL 对齐（2 天）
 const USER_STATE_TTL = 86400 * 2;
 
-export async function onRequestPost(context) {
+export const onRequestPost = observeUploadRequest('abort', handleUploadRequest);
+
+async function handleUploadRequest(context) {
   const { request, env } = context;
 
   // ============================================

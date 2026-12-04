@@ -1536,6 +1536,7 @@
          FormData 上传必须让浏览器自己带 boundary，故不传该参数。 */
       xhrUpload(url, formData, onProgress, timeoutMs, task, contentType) {
         let xhrRef = null;
+        const uploadMetrics = window.KVaultUploadMetrics?.request(task, url, formData?.size ?? task?.size);
         const p = new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhrRef = xhr;
@@ -1552,8 +1553,16 @@
           xhr.withCredentials = true;
           if (contentType) xhr.setRequestHeader("Content-Type", contentType);
           if (timeoutMs && timeoutMs > 0) xhr.timeout = timeoutMs;
-          if (xhr.upload && onProgress) {
-            xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+          if (xhr.upload) {
+            xhr.upload.onprogress = (e) => {
+              uploadMetrics?.progress(e.loaded);
+              if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+            };
+            xhr.upload.onload = (e) => {
+              uploadMetrics?.progress(e.loaded);
+              uploadMetrics?.sent();
+              if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+            };
           }
           xhr.onload = () => {
             let data = null;
@@ -1579,6 +1588,7 @@
           xhr.send(formData);
         });
         const settle = () => {
+          uploadMetrics?.finish();
           if (task) {
             if (task.activeXhrs) task.activeXhrs.delete(xhrRef);
             if (task.xhr === xhrRef) task.xhr = null;
@@ -2635,6 +2645,7 @@
             shareOptions,
             storage: probe?.storage || (storageMode === "auto" ? "" : storageMode),
             phase: "queued",
+            metricsQueuedAt: performance.now(),
             receivedBytes: 0,
             totalBytes: probe?.size || null,
             uploadedBytes: 0,
@@ -2782,7 +2793,7 @@
         task.phase = "connecting";
 
         const fileId = await this.computeUrlRangeFileId(probe.finalUrl || task.url, probe.size, probe.validator || "");
-        const initRes = await fetch(`${this.baseURL}/api/chunked-upload/init`, {
+        const initRes = await this.measureUpload(task, "initMs", () => fetch(`${this.baseURL}/api/chunked-upload/init`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -2801,7 +2812,7 @@
             rangeSource: { url: probe.finalUrl || task.url, validator: probe.validator || "" },
             recoverCompleted: Boolean(task.uploadId),
           }),
-        });
+        }));
         const initData = await initRes.json().catch(() => null);
         if (initRes.ok && initData?.completed && initData.result?.src) {
           this.applyUrlTaskSuccess(task, initData.result, probe.storage);
@@ -2867,7 +2878,7 @@
             for (let attempt = 1; attempt <= maxUrlChunkAttempts; attempt += 1) {
               if (signal.aborted || fatalError || pausedByCooldown) break;
               try {
-                const res = await fetch(`${this.baseURL}/api/chunked-upload/url-chunk`, {
+                const res = await this.measureUpload(task, "transferMs", () => fetch(`${this.baseURL}/api/chunked-upload/url-chunk`, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   credentials: "include",
@@ -2879,7 +2890,7 @@
                     referer: task.referer || undefined,
                     validator: probe.validator || undefined,
                   }),
-                });
+                }));
                 const data = await res.json().catch(() => null);
 
                 if (res.ok && data?.success) {
@@ -2904,6 +2915,7 @@
                       task.etaSeconds = Math.max(1, Math.ceil((probe.size - nextBytes) / task.speedBps));
                     }
                   }
+                  if (!data.reused) window.KVaultUploadMetrics?.confirmed(task, expectedLen);
                   task.receivedBytes = nextBytes;
                   task.uploadedBytes = nextBytes;
                   chunkOk = true;
@@ -2927,9 +2939,9 @@
                   task.phase = "resuming";
                   task.resumeAttempt = attempt;
                   task.resumeMax = maxUrlChunkAttempts;
-                  await this.sleepUrlWait(retryAfter * 1000, signal, (sec) => {
+                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(retryAfter * 1000, signal, (sec) => {
                     task.cooldownSeconds = sec;
-                  });
+                  }));
                   task.phase = "transferring";
                   continue;
                 }
@@ -2962,7 +2974,7 @@
                 if (retryable && attempt < maxUrlChunkAttempts) {
                   const hintMs = this.parseRetryAfterMs(data?.retryAfter || res.headers.get("Retry-After"), 30000);
                   const backoffMs = Math.max(hintMs, Math.min(12000, 1000 * Math.pow(2, attempt - 1)));
-                  await this.sleepUrlWait(backoffMs, signal);
+                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(backoffMs, signal));
                   continue;
                 }
                 throw this.uploadResponseError(res.status, data, `分片 ${chunkIndex + 1}/${totalChunks} 转存失败`);
@@ -2971,7 +2983,7 @@
                 const isNet = err?.code !== "SOURCE_CHANGED" && (!err?.status || [408, 500, 502, 503, 504].includes(err?.status) || err?.retryable);
                 if (isNet && attempt < maxUrlChunkAttempts) {
                   const backoffMs = Math.max(Number(err?.retryAfterMs) || 0, Math.min(12000, 1000 * Math.pow(2, attempt - 1)));
-                  await this.sleepUrlWait(backoffMs, signal);
+                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(backoffMs, signal));
                   continue;
                 }
                 fatalError = err;
@@ -3006,7 +3018,7 @@
         const maxCompleteAttempts = task.storage === "telegram" ? 3 : 2;
         for (let attempt = 1; attempt <= maxCompleteAttempts; attempt += 1) {
           try {
-            const response = await fetch(`${this.baseURL}/api/chunked-upload/complete`, {
+            const response = await this.measureUpload(task, "completeMs", () => fetch(`${this.baseURL}/api/chunked-upload/complete`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
@@ -3016,7 +3028,7 @@
                 parts: sortedParts,
                 shareOptions: task.shareOptions,
               }),
-            });
+            }));
             completeData = await response.json().catch(() => null);
             if (response.ok && completeData) break;
             if (task.storage === "telegram" && allowRepair && completeData?.code === "CHUNKS_INCOMPLETE") {
@@ -3028,7 +3040,7 @@
               ? (!error.status || error.status >= 500)
               : [503, 504].includes(error.status);
             if (signal.aborted || !transient || attempt >= maxCompleteAttempts) throw error;
-            await this.sleepUrlWait(1000 * attempt, signal);
+            await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(1000 * attempt, signal));
           }
         }
 
@@ -3045,6 +3057,7 @@
         const controller = new AbortController();
         this._urlAborts.set(task.id, controller);
 
+        window.KVaultUploadMetrics?.start(task, "url");
         const isResumingChunked = Boolean(task.uploadId && task.probeMeta?.rangeChunked);
         task.phase = "connecting";
         if (!isResumingChunked) {
@@ -3077,7 +3090,7 @@
 
           if (canTryRange && !probe) {
             try {
-              const probeRes = await fetch(`${this.baseURL}/api/upload-from-url`, {
+              const probeRes = await this.measureUpload(task, "probeMs", () => fetch(`${this.baseURL}/api/upload-from-url`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
@@ -3092,7 +3105,7 @@
                   overflowFallback: task.overflowFallback,
                   overflowFallbackMode: task.overflowFallbackMode,
                 }),
-              });
+              }));
               const probeData = await probeRes.json().catch(() => null);
               if (probeRes.ok && probeData?.ok) {
                 probe = probeData;
@@ -3113,24 +3126,26 @@
             if (!rangeOutcome?.fallbackSingle) return;
           }
 
-          const res = await fetch(`${this.baseURL}/api/upload-from-url`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-            signal: controller.signal,
-            body: JSON.stringify({
-              url: task.url,
-              storageMode: task.requestedStorage,
-              overflowFallback: task.overflowFallback,
-              overflowFallbackMode: task.overflowFallbackMode,
-              folderPath: task.folderPath,
-              fileName: task.fallbackName,
-              customFileName: task.customFileName || undefined,
-              referer: task.referer || undefined,
-              shareOptions: task.shareOptions,
-            }),
-            credentials: "include",
+          const result = await this.measureUpload(task, "transferMs", async () => {
+            const res = await fetch(`${this.baseURL}/api/upload-from-url`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                url: task.url,
+                storageMode: task.requestedStorage,
+                overflowFallback: task.overflowFallback,
+                overflowFallbackMode: task.overflowFallbackMode,
+                folderPath: task.folderPath,
+                fileName: task.fallbackName,
+                customFileName: task.customFileName || undefined,
+                referer: task.referer || undefined,
+                shareOptions: task.shareOptions,
+              }),
+              credentials: "include",
+            });
+            return this.readUrlTransfer(res, task);
           });
-          const result = await this.readUrlTransfer(res, task);
           if (result.status < 200 || result.status >= 300) {
             throw this.uploadResponseError(result.status, result.data, "转存失败");
           }
@@ -3154,6 +3169,8 @@
             this.showToast(`${task.fileName || "URL"}：${message}`, "error");
           }
         } finally {
+          const outcome = { done: "complete", canceled: "abort", failed: "failed" }[task.phase];
+          if (outcome) window.KVaultUploadMetrics?.finish(task, outcome);
           this._urlAborts.delete(task.id);
           this.pumpUrlQueue();
           if (this.urlActiveCount === 0) this.stopUrlTicker();
@@ -3275,6 +3292,7 @@
         task.cooldownSeconds = 0;
         task.uploadId = "";
         task.finishedAt = Date.now();
+        if (!controller) window.KVaultUploadMetrics?.finish(task, "abort");
         if (controller) {
           this._urlAborts.delete(task.id);
           try { controller.abort(); } catch (_) {}
@@ -3782,6 +3800,7 @@
             ? (globalThis.crypto?.randomUUID?.() || `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
             : null,
           name: file.name, size: file.size, file: file, targetMode, folderPath: this.folderPath,
+          metricsQueuedAt: performance.now(),
           status: "waiting", statusText: "等待中", statusTone: "", statusHint: "", speed: "", uploadedBytes: 0,
           preview: inlinePreview ? URL.createObjectURL(file) : null,
           /* 「是图但还没给 URL」的任务，由 scanDeferredThumbs 在滚进视口时补上 */
@@ -3932,13 +3951,16 @@
                   item.statusHint = "";
                   item.error = null;
                   try {
+                    window.KVaultUploadMetrics?.start(item, "file");
                     await this.uploadOne(item, token);
+                    window.KVaultUploadMetrics?.finish(item, "complete");
                     this.finishUploadTask(item);
                     this.recordTransfer(item, "success");
                   } catch (err) {
                     this.handleUploadError(item, err, token);
                     if (item.runToken === token && (item.status === "blocked" ||
                         (item.status === "error" && item.autoRetryExhausted))) {
+                      window.KVaultUploadMetrics?.finish(item, "failed");
                       this.recordTransfer(item, "failed", item.error);
                     }
                   }
@@ -4088,6 +4110,10 @@
           await yieldToBrowser();
         }
       },
+      measureUpload(task, field, run) {
+        const metrics = window.KVaultUploadMetrics;
+        return metrics ? metrics.measure(task, field, run) : run();
+      },
       async uploadOne(item, token) {
         const mode = item.targetMode || this.storageMode;
         const limit = this.getUploadLimit(mode);
@@ -4127,6 +4153,10 @@
               const diff = (now - lastTime) / 1000;
               /* 三个展示字段合成一次合帧写入：XHR 的 onprogress 约每 50ms 就来一次，
                  逐个赋值会让每次回调都演变成一次全队列重渲染（见 setQueueView 注释） */
+              if (total > 0 && loaded >= total) {
+                item.statusText = "等待存储确认";
+                item.statusTone = "info";
+              }
               const patch = { uploadedBytes: loaded, progress: Math.min(99, Math.round((loaded / total) * 100)) };
               if (diff >= 0.4) {
                 patch.speed = this.formatSpeed((loaded - lastLoaded) / diff);
@@ -4145,13 +4175,14 @@
             this.assertTaskRunning(item, token);
             const wait = this.computeRetryDelay(attempt, 600, 8000, err.retryAfterMs);
             item.statusText = `上传重试 (${attempt}/${MAX_DIRECT_ATTEMPTS - 1})...`;
-            await this.sleepWhileRunning(item, wait, token);
+            await this.measureUpload(item, "retryWaitMs", () => this.sleepWhileRunning(item, wait, token));
           }
         }
         if (item.runToken !== token) throw new Error("__ABORTED__");
         if (Array.isArray(data) && data[0]?.error) throw new Error(data[0]?.error || "上传未成功");
         const src = data?.[0]?.src;
         if (!src) throw new Error("上传未返回文件地址");
+        window.KVaultUploadMetrics?.confirmed(item, item.size);
         const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${src}`, size: item.size, selected: false };
         this.applyShareResult(uploadedObj, data[0]);
         this.uploadedFiles.unshift(uploadedObj);
@@ -4387,7 +4418,7 @@
         const mode = item.targetMode || this.storageMode;
         const ChunkScheduler = window.KVaultChunkScheduler;
         const modeMinChunkSize = mode === "telegram" ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
-        if (!item.fileId) { item.statusText = "计算文件指纹..."; item.statusTone = "info"; item.statusHint = ""; item.fileId = await this.computeFileId(file); }
+        if (!item.fileId) { item.statusText = "计算文件指纹..."; item.statusTone = "info"; item.statusHint = ""; item.fileId = await this.measureUpload(item, "fingerprintMs", () => this.computeFileId(file)); }
         this.assertTaskRunning(item, token);
 
         /* 恢复本地持久化断点（刷新页面/重选同一文件时直接带回 uploadId / chunkSize / parts） */
@@ -4437,7 +4468,7 @@
           for (let initAttempt = 1; initAttempt <= maxInitAttempts; initAttempt++) {
             this.assertTaskRunning(item, token);
             try {
-              const initRes = await this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/init`, {
+              const initRes = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/init`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -4448,7 +4479,7 @@
                   fileId: item.fileId, resume: !forceFreshSession, uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
                   recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
                 }),
-              });
+              }));
               initData = await initRes.json().catch(() => null);
               if (initRes.ok && initData) break;
               const retryAfterMs = this.parseRetryAfterMs(initRes.headers.get("Retry-After"));
@@ -4460,10 +4491,10 @@
               await this.waitForOnlineWhileRunning(item, token);
               this.assertTaskRunning(item, token);
               const wait = this.computeRetryDelay(initAttempt, 500, 8000, err.retryAfterMs);
-              await this.sleepWithCountdown(item, wait, token, (sec) => {
+              await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
                 item.statusText = `初始化重试 (${initAttempt}/${maxInitAttempts - 1})，${sec}s 后继续`;
                 item.statusTone = "warn";
-              });
+              }));
             }
           }
           this.assertTaskRunning(item, token);
@@ -4614,10 +4645,11 @@
               item.speed = "";
               return;
             }
-            if (isTelegramChunked && awaitingUpstream.size > 0 && awaitingUpstream.size >= Math.max(1, inflight.size)) {
-              item.statusText = `写入 Telegram · ${done}/${totalChunks} 片`;
+            if (awaitingUpstream.size > 0 && awaitingUpstream.size >= inflight.size) {
+              item.statusText = `等待存储确认 · ${done}/${totalChunks} 片`;
               item.statusTone = "info";
-              item.statusHint = "分片已送达边缘节点，等待 Telegram 确认写入";
+              item.statusHint = isTelegramChunked ? "分片已发送，等待 Telegram 确认写入" : "";
+              item.speed = "";
               return;
             }
             if (isTelegramChunked && inflight.size === 0 && pacingWaitReason && pacingWaitUntil - Date.now() >= 450) {
@@ -4699,7 +4731,7 @@
                 if (decision.reason === "rate_limit" || decision.reason === "server_busy") {
                   dropQueueView(item);
                   item.speed = "";
-                  await this.sleepWithCountdown(item, Math.min(decision.waitMs, 5000), token, () => refreshStatusText());
+                  await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, Math.min(decision.waitMs, 5000), token, () => refreshStatusText()));
                 } else if (decision.reason === "window" || decision.reason === "pacing") {
                   pacingWaitReason = decision.reason;
                   pacingWaitUntil = Date.now() + decision.waitMs;
@@ -4753,7 +4785,7 @@
                   if (item.runToken !== token) return;
                   track(i, loadedChunk);
                   const expectedBytes = totalChunk || chunkBytes;
-                  if (isTelegramChunked && expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
+                  if (expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
                     awaitingUpstream.add(i);
                     refreshStatusText();
                   }
@@ -4779,6 +4811,7 @@
                 if (!chunkResp?.reused) {
                   updateEwma((chunkBytes / elapsedSec) * Math.max(1, scheduler.getState().activeLimit));
                 }
+                if (!chunkResp?.reused) window.KVaultUploadMetrics?.confirmed(item, chunkBytes);
                 uploadedBase += chunkBytes;
                 maxDisplayedBytes = Math.max(maxDisplayedBytes, uploadedBase);
                 doneSet.add(i);
@@ -4881,11 +4914,11 @@
           for (let attempt = 1; attempt <= maxCompleteAttempts; attempt++) {
             this.assertTaskRunning(item, token);
             try {
-              const completeRes = await this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/complete`, {
+              const completeRes = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/complete`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ uploadId, parts: collectedParts }),
-              });
+              }));
               completeData = await completeRes.json().catch(() => null);
               if (isTelegramChunked && completeData?.code === "CHUNKS_INCOMPLETE" &&
                   sessionAttempt < MAX_SESSION_ATTEMPTS) {
@@ -4910,10 +4943,10 @@
               await this.waitForOnlineWhileRunning(item, token);
               this.assertTaskRunning(item, token);
               const wait = this.computeRetryDelay(attempt, 1000, 12000, err.retryAfterMs);
-              await this.sleepWithCountdown(item, wait, token, (sec) => {
+              await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
                 item.statusText = `云端校验合并重试 (${attempt}/${maxCompleteAttempts - 1})，${sec}s 后继续`;
                 item.statusTone = "warn";
-              });
+              }));
             }
           }
 
@@ -4974,6 +5007,7 @@
         /* 作废上一轮令牌，旧的在飞请求即便晚到也不会再写状态 */
         this.invalidateTaskRun(file);
         if (fromScratch) {
+          window.KVaultUploadMetrics?.finish(file, "abort");
           const oldUploadId = file.uploadId;
           file.uploadId = null;
           file.chunkDone = [];
@@ -5076,6 +5110,7 @@
           await forEachChunked(all, (f) => {
             this.invalidateTaskRun(f);
             if (f.status !== "success") {
+              window.KVaultUploadMetrics?.finish(f, "abort");
               if (f.uploadId) this.abortServerUpload(f.uploadId);
               if (f.fileId) this.clearResumeState(f.fileId);
             }
@@ -5092,6 +5127,7 @@
         file.cancelRequested = true;
         file.want = "pause";
         this.invalidateTaskRun(file);
+        window.KVaultUploadMetrics?.finish(file, "abort");
         if (file.uploadId) this.abortServerUpload(file.uploadId);
         if (file.fileId) this.clearResumeState(file.fileId);
         this.releaseTaskThumb(file);

@@ -933,3 +933,69 @@ test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls ba
   assert.equal(res2.status, 500);
   assert.equal(deletedKeys.length, 1);
 });
+
+test('init returns while expired multipart cleanup is blocked and retains the new index entry', { timeout: 3000 }, async () => {
+  const kv = makeKv();
+  const wu = makeWaitUntil();
+  const indexKey = 'user-multiparts:admin';
+  const oldId = hexId(42);
+  await kv.put(indexKey, JSON.stringify([{
+    uploadId: oldId, key: 'old-key', r2UploadId: 'old-multipart',
+    expiresAt: Math.floor(Date.now() / 1000) - 60,
+  }]));
+  await kv.put(`upload:${oldId}`, '{}');
+
+  let startAbort;
+  const abortStarted = new Promise(resolve => { startAbort = resolve; });
+  let releaseAbort;
+  const abortGate = new Promise(resolve => { releaseAbort = resolve; });
+  const env = {
+    BASIC_USER: 'admin',
+    BASIC_PASS: 'secret',
+    img_url: kv,
+    R2_BUCKET: {
+      async list() { return { objects: [], truncated: false }; },
+      async createMultipartUpload() { return { uploadId: 'new-multipart' }; },
+      resumeMultipartUpload(key, id) {
+        assert.equal(id, 'old-multipart');
+        return { async abort() { startAbort(); await abortGate; } };
+      },
+    },
+  };
+
+  const init = initChunks({
+    env,
+    waitUntil: wu.waitUntil,
+    request: new Request('https://example.test/api/chunked-upload/init', {
+      method: 'POST',
+      headers: makeAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        fileName: 'new.bin', fileSize: 16 * MB, chunkSize: 8 * MB,
+        totalChunks: 2, storageMode: 'r2',
+      }),
+    }),
+  });
+
+  try {
+    await abortStarted;
+    const response = await Promise.race([
+      init,
+      new Promise(resolve => setImmediate(() => resolve(null))),
+    ]);
+    assert.ok(response, 'init must resolve without waiting for abort');
+    assert.equal(response.status, 200);
+    const { uploadId } = await response.json();
+    assert.ok((await kv.get(indexKey, { type: 'json' })).some(entry => entry.uploadId === uploadId));
+    assert.ok(await kv.get(`upload:${oldId}`));
+    const writesBeforeCleanup = kv.stats.putCount;
+    releaseAbort();
+    await wu.flush();
+    assert.equal(kv.stats.putCount, writesBeforeCleanup);
+    assert.equal(await kv.get(`upload:${oldId}`), null);
+    assert.ok((await kv.get(indexKey, { type: 'json' })).some(entry => entry.uploadId === uploadId));
+  } finally {
+    releaseAbort();
+    await init;
+    await wu.flush();
+  }
+});

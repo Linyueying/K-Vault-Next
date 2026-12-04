@@ -9,6 +9,7 @@
  * 每片严格执行 SSRF 重定向校验、HTTP 206 + Content-Range 精确偏移校验及字节长度校验，
  * 避免源站忽略 Range 或中途文件变更导致数据错位。
  */
+import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { normalizeRangeValidator, rangeUploadSourceId } from '../../utils/range-upload-source.js';
 import {
   beginTelegramUploadPart,
@@ -379,7 +380,9 @@ async function readExactChunkBytes(body, expectedSize, signal) {
   }
 }
 
-export async function onRequestPost(context) {
+export const onRequestPost = observeUploadRequest('url-chunk', handleUploadRequest);
+
+async function handleUploadRequest(context, timing) {
   const { request, env } = context;
   let releaseTelegramPart;
 
@@ -467,6 +470,7 @@ export async function onRequestPost(context) {
     const isTelegramChunked =
       taskData.storageMode === 'telegram' &&
       taskData.chunkBackend === 'telegram';
+    if (timing) timing.backend = isTelegramChunked ? 'telegram' : 'r2';
 
     if (!isR2Native && !isTelegramChunked) {
       return jsonResponse(
@@ -531,11 +535,13 @@ export async function onRequestPost(context) {
       }
       const coolRemainSec = await getTelegramCooldownRemainingSec(env, tgChatId);
       if (coolRemainSec > 0) {
+        if (timing) timing.failure = 'shared_cooldown';
         return telegramRateLimitResponse(coolRemainSec, true);
       }
       const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData);
       if (!start.release) {
         if (start.body?.code === 'TG_PART_BUSY') {
+          if (timing) timing.failure = 'part_lock';
           const settledPart = await findReusablePart();
           if (settledPart) return makeReusedResponse(settledPart);
         }
@@ -581,6 +587,7 @@ export async function onRequestPost(context) {
         Boolean(remoteResp.body) &&
         typeof remoteResp.body.pipeTo === 'function';
 
+      timing?.phase('storage');
       let uploadedPart;
       try {
         if (canStream) {
@@ -634,6 +641,7 @@ export async function onRequestPost(context) {
         );
       }
 
+      timing?.phase('receipt');
       await recordUploadedPart(
         env,
         uploadId,
@@ -662,6 +670,7 @@ export async function onRequestPost(context) {
     // 5) Telegram 虚拟分片直传（单次请求只传 1 片 <= 18MB，仅耗 2~3 个 subrequest）
     let chunkBytes = await readExactChunkBytes(remoteResp.body, expectedSize, request.signal);
     const partName = `${uploadId.slice(0, 12)}.part${String(chunkIndex).padStart(3, '0')}`;
+    timing?.phase('storage');
     const sendUrl = buildTelegramBotApiUrl(env, 'sendDocument');
     const tgSendTimeoutMs = computeTelegramSendTimeoutMs(expectedSize);
     const sendLoopStartAt = Date.now();
@@ -704,6 +713,7 @@ export async function onRequestPost(context) {
           chunkBytes = null;
           return jsonResponse({ error: '分片转存已取消', code: 'ABORTED', retryable: true }, 408);
         }
+        if (timing && timedOut) timing.failure = 'transfer_timeout';
         lastErr = timedOut ? new Error('Telegram sendDocument 超时') : netErr;
         tgResp = null;
         tgData = null;
@@ -718,6 +728,7 @@ export async function onRequestPost(context) {
       }
 
       if (tgResp.status === 429) {
+        if (timing) timing.failure = 'upstream_rate_limit';
         const retryAfter = Math.max(
           1,
           Math.min(TG_MAX_RETRY_AFTER_SECONDS, Number(tgData?.parameters?.retry_after) || 5)
@@ -773,10 +784,12 @@ export async function onRequestPost(context) {
     }
 
     const partRef = encodeTelegramPartRef(fileId, messageId);
+    timing?.phase('receipt');
     const confirmation = await confirmTelegramUploadPart(env, uploadId, chunkIndex, {
       partNumber, etag: partRef, size: expectedSize, uploadedAt: Date.now(),
     }, taskData, tgChatId);
     if (confirmation !== 'saved') {
+      if (timing && confirmation === 'retry') timing.failure = 'receipt_write';
       await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId, {
         knownUntracked: confirmation === 'closed',
       });

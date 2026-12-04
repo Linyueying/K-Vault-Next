@@ -54,6 +54,7 @@ import { readR2Completion } from '../../utils/chunk-state.js';
  *   this.r2Available ? CHUNK_SIZE_R2 : CHUNK_SIZE_KV
  * ================================================================
  */
+import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { rangeUploadSourceId } from '../../utils/range-upload-source.js';
 import {
   isTelegramUpload,
@@ -148,7 +149,9 @@ const VALID_STORAGE_MODES = [
   'github',
 ];
 
-export async function onRequestPost(context) {
+export const onRequestPost = observeUploadRequest('init', handleUploadRequest);
+
+async function handleUploadRequest(context) {
   const { request, env } = context;
 
   try {
@@ -420,14 +423,10 @@ export async function onRequestPost(context) {
   }
 
     // ============================================
-    // 7. 惰性清理 + 单用户配额检查（并行执行，减少 init 往返）
-    //    注意：并发/每日为【软限制】，KV 最终一致性下可能超限，
-    //          仅防误用；防恶意请依赖 Cloudflare Rate Limiting。
+    // 7. 单用户配额检查仍然同步，清理不参与配额或续传判断。
+    // 并发/每日为软限制，KV 最终一致性下可能超限。
     // ============================================
-    const [, rateCheck] = await Promise.all([
-      cleanupStaleMultiparts(env, ownerId),
-      checkUserRateLimits(env, ownerId),
-    ]);
+    const rateCheck = await checkUserRateLimits(env, ownerId);
     if (!rateCheck.ok) {
       return jsonResponse(
         { error: rateCheck.message, code: rateCheck.code },
@@ -595,6 +594,11 @@ export async function onRequestPost(context) {
       );
     }
     await Promise.allSettled(sideEffects);
+    if (env.R2_BUCKET && typeof context.waitUntil === 'function') {
+      context.waitUntil(cleanupStaleMultiparts(env, ownerId).catch((err) => {
+        console.warn('Stale multipart cleanup failed:', err?.message || err);
+      }));
+    }
 
     return jsonResponse({
       success: true,
@@ -1037,7 +1041,7 @@ async function listUploadedChunks(env, uploadId, taskData) {
  * - 不依赖 `upload:${uploadId}` 任务 KV 是否存在（可能已过期），
  *   只依赖 user-multiparts 条目中的 r2Multipart 信息。
  * - abort 失败时保留条目以便下次重试。
- * - abort 成功时删除对应任务 KV（幂等）并从列表移除。
+ * - abort 成功时删除对应任务 KV（幂等）。索引由常规写入限长并按 TTL 到期。
  *
  * 该函数是"用户仍活跃"场景下的兜底；"用户再也不回来"的场景
  * 由 R2 默认的未完成 multipart 清理机制兜底。
@@ -1055,71 +1059,29 @@ async function cleanupStaleMultiparts(env, ownerId) {
   if (!Array.isArray(pending) || pending.length === 0) return;
 
   const now = Date.now();
-  const stillPending = [];
-  const expiredEntries = [];
-  let droppedInvalid = false;
-
-  for (const entry of pending) {
-    if (!entry || typeof entry !== 'object' || !entry.key || !entry.r2UploadId) {
-      droppedInvalid = true;
-      continue;
-    }
+  const expiredEntries = pending.filter((entry) => {
+    if (!entry?.key || !entry.r2UploadId) return false;
     const deadline = Number.isInteger(entry.expiresAt)
       ? entry.expiresAt * 1000
       : (entry.createdAt || 0) + LEGACY_TASK_WINDOW_MS;
-    if (now < deadline) {
-      stillPending.push(entry);
-    } else {
-      expiredEntries.push(entry);
+    return now >= deadline;
+  });
+
+  // Do not rewrite the owner index from a background snapshot: another init
+  // may have just added an upload. Normal init/cancel/complete bound this list.
+  await Promise.all(expiredEntries.map(async (entry) => {
+    try {
+      await env.R2_BUCKET.resumeMultipartUpload(entry.key, entry.r2UploadId).abort();
+      if (entry.uploadId) {
+        await Promise.allSettled([
+          env.img_url.delete(`upload:${entry.uploadId}`),
+          deletePartStates(env, entry.uploadId, Number(entry.totalChunks || 0)),
+        ]);
+      }
+    } catch (err) {
+      console.warn('Could not abort an expired R2 multipart:', err?.message || err);
     }
-  }
-
-  let abortedCount = 0;
-  if (expiredEntries.length > 0) {
-    const results = await Promise.all(
-      expiredEntries.map(async (entry) => {
-        try {
-          const mp = env.R2_BUCKET.resumeMultipartUpload(entry.key, entry.r2UploadId);
-          await mp.abort();
-          if (entry.uploadId) {
-            await Promise.allSettled([
-              env.img_url.delete(`upload:${entry.uploadId}`),
-              deletePartStates(env, entry.uploadId, Number(entry.totalChunks || 0)),
-            ]);
-          }
-          console.log(
-            `Lazy-aborted stale R2 multipart: uploadId=${entry.uploadId}, r2UploadId=${entry.r2UploadId}`
-          );
-          return { aborted: true, entry };
-        } catch (err) {
-          console.warn(
-            `Lazy-abort stale multipart failed (${entry.r2UploadId}), will retry:`,
-            err?.message || err
-          );
-          return { aborted: false, entry };
-        }
-      })
-    );
-    for (const r of results) {
-      if (r.aborted) abortedCount++;
-      else stillPending.push(r.entry);
-    }
-  }
-
-  // 仅当列表有实际变化时才回写 KV，避免每次正常 init 白消耗一次 KV 写入额度
-  if (abortedCount > 0 || droppedInvalid) {
-    await env.img_url
-      .put(key, JSON.stringify(stillPending), { expirationTtl: USER_STATE_TTL })
-      .catch((err) => {
-        console.error('Update user-multiparts failed:', err);
-      });
-  }
-
-  if (abortedCount > 0) {
-    console.log(
-      `Lazy-cleanup aborted ${abortedCount} stale multipart(s) for user=${ownerId}`
-    );
-  }
+  }));
 }
 
 // ============================================
