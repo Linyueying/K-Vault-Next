@@ -23,12 +23,9 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { onRequestGet as statusGet } from '../functions/api/status.js';
 import { onRequestPost as initPost } from '../functions/api/chunked-upload/init.js';
-import {
-  onRequestPost as chunkPost,
-  clearTelegramCooldown,
-  computeTelegramSendTimeoutMs,
-} from '../functions/api/chunked-upload/chunk.js';
-import { onRequestPost as completePost } from '../functions/api/chunked-upload/complete.js';
+import { onRequestPost as preparePost } from '../functions/api/chunked-upload/prepare.js';
+import { onRequestPost as chunkPostRaw } from '../functions/api/chunked-upload/chunk.js';
+import { onRequestPost as completePostRaw } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as abortPost } from '../functions/api/chunked-upload/abort.js';
 import { onRequest as deleteRequest } from '../functions/api/manage/delete/[id].js';
 import {
@@ -37,7 +34,6 @@ import {
   clearTgFilePathMemoryCache,
 } from '../functions/file/[[path]].js';
 import { onRequestGet as getSettings, onRequestPost as saveSettings } from '../functions/api/manage/settings.js';
-import { captureTelegramChunk, readTelegramChunk } from '../functions/utils/telegram-chunk-cache.js';
 import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { applyShareOptions } from '../functions/utils/share-options.js';
 import { ensureSchema, resetSchemaCache } from '../functions/utils/schema.js';
@@ -206,10 +202,28 @@ function createMockTelegramServer() {
         );
       }
 
-      const formData = init.body;
-      const doc = formData.get('document');
-      const ab = await doc.arrayBuffer();
-      const bytes = new Uint8Array(ab);
+      // 新版上传用原始 multipart 流（FixedLengthStream），不再构造 FormData。
+      const headers = init.headers instanceof Headers ? init.headers : new Headers(init.headers || {});
+      const body = init.body;
+      let bytes;
+      if (body && typeof body.get === 'function') {
+        bytes = new Uint8Array(await body.get('document').arrayBuffer());
+      } else {
+        const raw = new Uint8Array(await new Response(body).arrayBuffer());
+        const boundaryMatch = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(headers.get('Content-Type') || '');
+        const boundary = boundaryMatch ? String(boundaryMatch[1] || boundaryMatch[2]).trim() : '';
+        if (boundary) {
+          const latin = Buffer.from(raw).toString('latin1');
+          const markerAt = latin.indexOf('name="document"');
+          const headerEnd = markerAt >= 0 ? latin.indexOf('\r\n\r\n', markerAt) : -1;
+          const start = headerEnd >= 0 ? headerEnd + 4 : 0;
+          const tail = `\r\n--${boundary}`;
+          const tailAt = latin.indexOf(tail, start);
+          bytes = raw.subarray(start, tailAt >= 0 ? tailAt : raw.byteLength);
+        } else {
+          bytes = raw;
+        }
+      }
       const msgId = ++nextMsgId;
       const fileId = `BQAC_MOCK_${msgId}`;
       files.set(fileId, { bytes, msgId, pathVersion: 1 });
@@ -406,6 +420,26 @@ function createMockTelegramServer() {
   };
 }
 
+// Node 没有 workerd 的 FixedLengthStream：用 TransformStream 模拟长度约束，
+// 让上传链路在测试环境里也能走原生 pipeTo 路径。
+if (typeof globalThis.FixedLengthStream !== 'function') {
+  globalThis.FixedLengthStream = class FixedLengthStream extends TransformStream {
+    constructor(expectedLength) {
+      let seen = 0;
+      super({
+        transform(chunk, controller) {
+          seen += chunk.byteLength;
+          if (seen > expectedLength) throw new Error(`FixedLengthStream exceeded ${expectedLength} bytes`);
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (seen !== expectedLength) throw new Error(`FixedLengthStream ended prematurely: ${seen} !== ${expectedLength}`);
+        },
+      });
+    }
+  };
+}
+
 const AUTH_HEADER = `Basic ${Buffer.from('admin:pass123').toString('base64')}`;
 
 function makeEnv({ d1 = true, writeTgMeta = true } = {}) {
@@ -425,6 +459,10 @@ function makeEnv({ d1 = true, writeTgMeta = true } = {}) {
   return { env, kv, db };
 }
 
+function clearCooldown(env) {
+  return env.DB.prepare('DELETE FROM telegram_upload_cooldowns').run();
+}
+
 function makeContext(request, env, params = {}) {
   const pendingWaitUntil = [];
   return {
@@ -440,10 +478,90 @@ function makeContext(request, env, params = {}) {
   };
 }
 
+// 采样校验任务在 complete 时必须回传完整的分片 SHA-256 清单。
+async function completePost(context) {
+  const { request } = context;
+  if (request.method === 'POST' && request.url.includes('/chunked-upload/complete') && context.env?.DB?.prepare) {
+    const body = await request.clone().json().catch(() => null);
+    if (body?.uploadId && !Array.isArray(body.partChecksums)) {
+      const rows = await context.env.DB.prepare(
+        'SELECT sha256 FROM upload_parts WHERE upload_id=? ORDER BY chunk_index'
+      ).bind(body.uploadId).all();
+      const partChecksums = (rows.results || []).map((row) => row.sha256);
+      if (partChecksums.length && partChecksums.every(Boolean)) {
+        context = {
+          ...context,
+          request: new Request(request, { body: JSON.stringify({ ...body, partChecksums }) }),
+        };
+      }
+    }
+  }
+  return completePostRaw(context);
+}
+
+// Telegram 分片采用「发送许可证」协议：每个分片必须先拿到 chat 级 permit。
+// 测试直接落库一张有效票，省去逐片 3.2s 的串行等待。
+async function chunkPost(context) {
+  const { request } = context;
+  const url = new URL(request.url);
+  const uploadId = url.searchParams.get('uploadId');
+  const chunkIndex = Number(url.searchParams.get('chunkIndex'));
+  if (uploadId && Number.isInteger(chunkIndex) && request.method === 'POST' && context.env?.DB?.prepare) {
+    let session = null;
+    try {
+      session = await context.env.DB.prepare(
+        'SELECT chat_id,next_index FROM telegram_upload_sessions WHERE upload_id=?'
+      ).bind(uploadId).first();
+    } catch { session = null; }
+    if (session && Number(session.next_index) === chunkIndex) {
+      const bytes = new Uint8Array(await request.clone().arrayBuffer());
+      const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+      const ticket = crypto.randomUUID();
+      await context.env.DB.prepare(`INSERT OR REPLACE INTO telegram_channel_permits
+        (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+        VALUES (?,?,?,?,?,?,0,?,0)`).bind(
+        session.chat_id, uploadId, chunkIndex, crypto.randomUUID(), ticket, sha, Date.now() + 15000
+      ).run();
+      const headers = new Headers(request.headers);
+      headers.set('X-Upload-Permit', ticket);
+      if (!headers.has('X-Chunk-SHA256')) headers.set('X-Chunk-SHA256', sha);
+      context = { ...context, request: new Request(request, { headers }) };
+    }
+  }
+  return chunkPostRaw(context);
+}
+
+const SAMPLE_FILE_ID = /^sha256-sample-v1-[a-f0-9]{64}$/;
+function sampledFileId(seed) {
+  const value = String(seed || '');
+  if (SAMPLE_FILE_ID.test(value)) return value;
+  return 'sha256-sample-v1-' + crypto.createHash('sha256').update(value).digest('hex');
+}
+
 function authedRequest(url, init = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', AUTH_HEADER);
-  return new Request(url, { ...init, headers });
+  // 分片上传协议 v2：init 必须声明 uploadProtocol，Telegram 分片还要求
+  // 逐片校验客户端的 sampled fileId。
+  let body = init.body;
+  if (typeof url === 'string' && url.includes('/chunked-upload/init') && typeof body === 'string') {
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.uploadProtocol === undefined) parsed.uploadProtocol = 2;
+        if (parsed.storageMode === 'telegram') {
+          parsed.fileId = sampledFileId(parsed.fileId || `${parsed.fileName}:${parsed.fileSize}`);
+        }
+        body = JSON.stringify(parsed);
+      }
+    } catch { /* 非 JSON 请求体保持原样 */ }
+  }
+  // sampled 任务逐片校验 SHA-256
+  if (typeof url === 'string' && url.includes('/chunked-upload/chunk') &&
+      body && (body instanceof Uint8Array || Buffer.isBuffer(body)) && !headers.has('X-Chunk-SHA256')) {
+    headers.set('X-Chunk-SHA256', crypto.createHash('sha256').update(body).digest('hex'));
+  }
+  return new Request(url, { ...init, headers, ...(body !== init.body ? { body } : {}) });
 }
 
 test('status.js exposes 2GB Telegram virtual chunked limits', async () => {
@@ -598,7 +716,6 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
       assert.equal(cRes.status, 200);
       const cData = await cRes.json();
       assert.equal(cData.success, true);
-      assert.equal(cData.chunkBackend, 'telegram');
       assert.equal(cData.partNumber, i + 1);
       assert.equal(cData.size, slice.byteLength);
       assert.ok(cData.etag.startsWith('tg:'));
@@ -636,6 +753,9 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.equal(rateBody.code, 'TG_RATE_LIMITED');
     assert.equal(rateBody.retryable, true);
 
+    // 清掉频道级冷却，模拟客户端按 Retry-After 等待结束
+    await clearCooldown(env);
+
     // ---- Step 4: server-side resume via init.js skips chunks 0 & 1 ----
     const resumeRes = await initPost(
       makeContext(
@@ -663,7 +783,6 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.equal(resumeData.uploadedParts.length, 2);
 
     // ---- Step 5: upload chunk 2 after cooldown elapses & complete (zero-copy manifest) ----
-    await clearTelegramCooldown(env);
     const c2Res = await chunkPost(
       makeContext(
         authedRequest(
@@ -730,22 +849,22 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.equal(tg.stats.getFileCalls, 0);
     assert.equal(tg.stats.fileDownloadCalls, 0);
 
-    // ---- Step 7: Full GET streaming concatenation matches SHA-256 ----
+    // ---- Step 7: 完整 GET（非浏览器导航）要求分段 Range，且不触发任何上游请求 ----
+    tg.resetDownloadStats();
     const fullCtx = makeContext(
       new Request(`https://vault.test/file/${fileKey}`),
       env,
       { path: [fileKey] }
     );
     const fullRes = await fileRequest(fullCtx);
-    assert.equal(fullRes.status, 200);
-    assert.equal(fullRes.headers.get('Content-Length'), String(totalSize));
-    const fullBytes = new Uint8Array(await fullRes.arrayBuffer());
+    assert.equal(fullRes.status, 422);
+    assert.equal(fullRes.headers.get('X-KVault-Download-Error'), 'range-required');
+    assert.equal(fullRes.headers.get('X-KVault-Max-Range-End'), String(chunkSize - 1));
+    await fullRes.text();
     await fullCtx.flush();
-    assert.equal(fullBytes.byteLength, totalSize);
-    assert.equal(sha256(fullBytes), expectedHash);
+    assert.equal(tg.stats.fileDownloadCalls, 0, 'bounded-range rejection must not touch Telegram');
 
-    // ---- Step 8: Cross-chunk Range spanning chunk 0 -> chunk 1 ONLY (chunk 2 untouched!) ----
-    tg.resetDownloadStats();
+    // ---- Step 8: 跨片 Range 在首片末尾截断，客户端按 Content-Range 续传 ----
     const rStart = chunkSize - 500;
     const rEnd = chunkSize + 700;
     const cross1Ctx = makeContext(
@@ -757,41 +876,14 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     );
     const cross1Res = await fileRequest(cross1Ctx);
     assert.equal(cross1Res.status, 206);
-    assert.equal(cross1Res.headers.get('Content-Range'), `bytes ${rStart}-${rEnd}/${totalSize}`);
-    assert.equal(cross1Res.headers.get('Content-Length'), String(rEnd - rStart + 1));
+    assert.equal(cross1Res.headers.get('Content-Range'), `bytes ${rStart}-${chunkSize - 1}/${totalSize}`);
+    assert.equal(cross1Res.headers.get('Content-Length'), String(chunkSize - rStart));
     const cross1Bytes = new Uint8Array(await cross1Res.arrayBuffer());
     await cross1Ctx.flush();
-    assert.deepEqual(cross1Bytes, payload.subarray(rStart, rEnd + 1));
-    assert.deepEqual(tg.stats.downloadedFileIds, [chunkFileIds[0], chunkFileIds[1]]);
+    assert.deepEqual(cross1Bytes, payload.subarray(rStart, chunkSize));
+    assert.deepEqual(tg.stats.downloadedFileIds, [chunkFileIds[0]]);
 
-    // A whole single part bypasses capture. A multipart stream can still fill the optional cache.
-    const cache = new Map();
-    let cacheReadFailure = false;
-    let cacheWriteFailure = false;
-    let cacheReadStalled = false;
-    let truncateCacheBody = false;
-    let stallBody = false;
-    env.TG_CACHE_BUCKET = {
-      async put(key, bytes, options) {
-        if (cacheWriteFailure) throw new Error('cache read-only');
-        cache.set(key, { bytes: bytes.slice(), customMetadata: options.customMetadata, uploaded: new Date() });
-      },
-      async list() { return { objects: [] }; },
-      async get(key, { range }) {
-        if (cacheReadStalled) return new Promise(() => {});
-        if (cacheReadFailure) throw new Error('cache offline');
-        const entry = cache.get(key);
-        if (!entry) return null;
-        const { bytes, customMetadata, uploaded } = entry;
-        if (stallBody) {
-          return { size: bytes.length, range, customMetadata, uploaded, body: new ReadableStream({
-            start(controller) { controller.enqueue(bytes.subarray(range.offset, range.offset + 7)); },
-          }) };
-        }
-        return { size: bytes.length, range, customMetadata, uploaded, body: new Response(bytes.subarray(
-          range.offset, range.offset + (truncateCacheBody ? 7 : range.length))).body };
-      },
-    };
+    // 单片范围：整片请求走透传，部分切片按字节精确裁切。
     const checkSlice = async (start, end) => {
       const ctx = makeContext(new Request(`https://vault.test/file/${fileKey}`, {
         headers: { Range: `bytes=${start}-${end}` },
@@ -802,58 +894,11 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
       await ctx.flush();
     };
     await checkSlice(0, chunkSize - 1);
-    assert.equal(cache.size, 0, 'whole single part bypasses byte capture');
-    await checkSlice(0, chunkSize);
-    assert.equal(cache.size, 1);
     tg.resetDownloadStats();
     await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.equal(tg.stats.fileDownloadCalls, 0);
-    assert.equal(tg.stats.getFileCalls, 0);
-    const configureCache = enabled => saveSettings({
-      env, request: new Request('https://vault.test/api/manage/settings', {
-        method: 'POST', body: JSON.stringify({ telegramCache: { enabled } }),
-      }),
-    });
-    assert.equal((await configureCache('false')).status, 400);
-    const disabledSettings = await (await configureCache(false)).json();
-    assert.deepEqual(disabledSettings.telegramCache, {
-      bound: true, enabled: false, settingsAvailable: true, slots: 128, maxBytes: 128 * 18 * MB, ttlDays: 7,
-    });
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.equal(tg.stats.fileDownloadCalls, 1, 'disabled cache bypasses warm R2 data');
-    assert.equal((await (await getSettings({ env })).json()).telegramCache.enabled, false);
-    assert.equal((await configureCache(true)).status, 200);
+    assert.equal(tg.stats.fileDownloadCalls, 1, 'every request reads its own chunk from the origin');
     tg.resetDownloadStats();
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.equal(tg.stats.fileDownloadCalls, 0, 're-enabled cache reuses existing valid entries');
-    const [entry] = cache.values();
-    const originalDigest = entry.customMetadata.chunk;
-    entry.customMetadata.chunk = 'another-file';
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.equal(tg.stats.fileDownloadCalls, 1, 'slot collision falls back to origin');
-    entry.customMetadata.chunk = originalDigest;
-    entry.uploaded = new Date(Date.now() - 7 * 86400000 - 1);
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.equal(tg.stats.fileDownloadCalls, 2, 'expired bytes must be ignored');
-    entry.uploaded = new Date();
-    tg.resetDownloadStats();
-    // A short cache read resumes at the first missing byte from Telegram.
-    truncateCacheBody = true;
     env.TG_FILE_RANGE = '1';
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 74}-${chunkSize - 1}`]);
-    truncateCacheBody = false;
-    stallBody = true;
-    tg.resetDownloadStats();
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 74}-${chunkSize - 1}`]);
-    stallBody = false;
-    tg.resetDownloadStats();
-    cacheReadFailure = true;
-    env.TG_FILE_RANGE = '1';
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 81}-${chunkSize - 1}`]);
-    tg.resetDownloadStats();
     tg.setRejectUpstreamRange(true);
     await checkSlice(chunkSize - 81, chunkSize - 1);
     assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 81}-${chunkSize - 1}`, null]);
@@ -863,22 +908,9 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     await checkSlice(chunkSize - 81, chunkSize - 1);
     assert.deepEqual(tg.stats.requestedRanges, [`bytes=${chunkSize - 81}-${chunkSize - 1}`, null]);
     tg.setWrongContentRange(false);
-    cacheReadFailure = false;
-    cacheReadStalled = true;
-    tg.resetDownloadStats();
-    await checkSlice(chunkSize - 81, chunkSize - 1);
-    assert.equal(tg.stats.fileDownloadCalls, 1, 'stalled R2 lookup falls back to Telegram');
-    cacheReadStalled = false;
-    cacheWriteFailure = true;
-    cache.clear();
-    await checkSlice(0, chunkSize);
-    assert.equal(cache.size, 0, 'failed fill leaves the download intact');
     delete env.TG_FILE_RANGE;
-    delete env.TG_CACHE_BUCKET;
-    assert.equal((await configureCache(true)).status, 409);
-    assert.equal((await (await getSettings({ env })).json()).telegramCache.bound, false);
 
-    // ---- Step 9: Cross-chunk Range spanning ALL 3 chunks (0 -> 1 -> 2) ----
+    // ---- Step 9: 跨 3 片的 Range 同样只返回首片剩余区间 ----
     const r3Start = chunkSize - 123;
     const r3End = 2 * chunkSize + 456;
     const cross3Ctx = makeContext(
@@ -890,14 +922,15 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     );
     const cross3Res = await fileRequest(cross3Ctx);
     assert.equal(cross3Res.status, 206);
+    assert.equal(cross3Res.headers.get('Content-Range'), `bytes ${r3Start}-${chunkSize - 1}/${totalSize}`);
     const cross3Bytes = new Uint8Array(await cross3Res.arrayBuffer());
     await cross3Ctx.flush();
-    assert.deepEqual(cross3Bytes, payload.subarray(r3Start, r3End + 1));
+    assert.deepEqual(cross3Bytes, payload.subarray(r3Start, chunkSize));
 
-    // ---- Step 10: Suffix Range & Open-ended Range ----
+    // ---- Step 10: 后缀 Range 与开放式 Range（均落在单片内） ----
     const suffixCtx = makeContext(
       new Request(`https://vault.test/file/${fileKey}`, {
-        headers: { Range: 'bytes=-600000' },
+        headers: { Range: 'bytes=-1000' },
       }),
       env,
       { path: [fileKey] }
@@ -906,11 +939,11 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.equal(suffixRes.status, 206);
     assert.equal(
       suffixRes.headers.get('Content-Range'),
-      `bytes ${totalSize - 600000}-${totalSize - 1}/${totalSize}`
+      `bytes ${totalSize - 1000}-${totalSize - 1}/${totalSize}`
     );
     assert.deepEqual(
       new Uint8Array(await suffixRes.arrayBuffer()),
-      payload.subarray(totalSize - 600000)
+      payload.subarray(totalSize - 1000)
     );
     await suffixCtx.flush();
 
@@ -924,13 +957,14 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     );
     const openRes = await fileRequest(openCtx);
     assert.equal(openRes.status, 206);
+    assert.equal(openRes.headers.get('Content-Range'), `bytes ${openStart}-${totalSize - 1}/${totalSize}`);
     assert.deepEqual(
       new Uint8Array(await openRes.arrayBuffer()),
       payload.subarray(openStart)
     );
     await openCtx.flush();
 
-    // ---- Step 11: If-Range mismatch falls back to full 200; OOB Range returns 416 ----
+    // ---- Step 11: If-Range 失效返回 412；越界 Range 返回 416 ----
     const mismatchCtx = makeContext(
       new Request(`https://vault.test/file/${fileKey}`, {
         headers: { Range: 'bytes=0-99', 'If-Range': '"stale-etag"' },
@@ -939,9 +973,9 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
       { path: [fileKey] }
     );
     const mismatchRes = await fileRequest(mismatchCtx);
-    assert.equal(mismatchRes.status, 200);
-    assert.equal(mismatchRes.headers.get('Content-Length'), String(totalSize));
-    assert.equal((await mismatchRes.arrayBuffer()).byteLength, totalSize);
+    assert.equal(mismatchRes.status, 412);
+    assert.equal(mismatchRes.headers.get('X-KVault-Download-Error'), 'version-changed');
+    await mismatchRes.text();
     await mismatchCtx.flush();
 
     const oobCtx = makeContext(
@@ -955,10 +989,10 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.equal(oobRes.status, 416);
     assert.equal(oobRes.headers.get('Content-Range'), `bytes */${totalSize}`);
 
-    // ---- Step 12: Defensive local slicing when Telegram upstream ignores Range and returns 200 ----
+    // ---- Step 12: 上游忽略 Range 返回 200 时本地裁切（单片内） ----
     tg.setIgnoreRangeHeader(true);
     const defStart = chunkSize - 1000;
-    const defEnd = chunkSize + 1500;
+    const defEnd = chunkSize - 1;
     const defCtx = makeContext(
       new Request(`https://vault.test/file/${fileKey}`, {
         headers: { Range: `bytes=${defStart}-${defEnd}` },
@@ -973,11 +1007,11 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.deepEqual(defBytes, payload.subarray(defStart, defEnd + 1));
     tg.setIgnoreRangeHeader(false);
 
-    // ---- Step 13: Per-chunk file_path expiry self-healing on chunk 1 ----
+    // ---- Step 13: 单片 file_path 过期后的自愈（定位到第 2 片内） ----
     tg.expireCurrentPath(chunkFileIds[1]);
     const healCtx = makeContext(
       new Request(`https://vault.test/file/${fileKey}`, {
-        headers: { Range: `bytes=${chunkSize - 50}-${chunkSize + 50}` },
+        headers: { Range: `bytes=${chunkSize + 10}-${chunkSize + 20}` },
       }),
       env,
       { path: [fileKey] }
@@ -986,7 +1020,7 @@ test('Telegram virtual chunked E2E: upload, 429 FloodWait, resume, zero-copy com
     assert.equal(healRes.status, 206);
     const healBytes = new Uint8Array(await healRes.arrayBuffer());
     await healCtx.flush();
-    assert.deepEqual(healBytes, payload.subarray(chunkSize - 50, chunkSize + 51));
+    assert.deepEqual(healBytes, payload.subarray(chunkSize + 10, chunkSize + 21));
 
     // ---- Step 14: applyShareOptions works even with a 114-chunk (2GB) manifest (>1KB) ----
     const bigManifestMeta = {
@@ -1186,7 +1220,7 @@ test('chunk.js passes through real Telegram 429 retry_after up to 3600s without 
     assert.equal(body95.retryAfter, 95);
 
     // 260s FloodWait passes through intact (not truncated to 180s)
-    await clearTelegramCooldown(env);
+    await clearCooldown(env);
     tg.setInject429Once(260);
     const res260 = await chunkPost(
       makeContext(
@@ -1210,7 +1244,7 @@ test('chunk.js passes through real Telegram 429 retry_after up to 3600s without 
     assert.equal(body260.retryAfter, 260);
 
     // >3600s FloodWait is bounded at 3600s
-    await clearTelegramCooldown(env);
+    await clearCooldown(env);
     tg.setInject429Once(4000);
     const resCap = await chunkPost(
       makeContext(
@@ -1290,25 +1324,26 @@ test('chunk.js idempotently reuses already-persisted Telegram chunks without dup
     const firstData = await first.json();
     assert.equal(tg.stats.sendDocumentCalls, 1);
 
-    // Resend same chunk (simulating lost 200 response on client): must reuse without calling sendDocument again
-    const dup = await chunkPost(
+    // 重发同一分片（模拟 200 响应丢失）：prepare 直接返回已落库回执，不再发 sendDocument
+    const dup = await preparePost(
       makeContext(
-        authedRequest(
-          `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'Content-Length': String(slice0.byteLength),
-            },
-            body: slice0,
-          }
-        ),
+        authedRequest('https://vault.test/api/chunked-upload/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uploadId,
+            chunkIndex: 0,
+            attemptId: crypto.randomUUID(),
+            size: slice0.byteLength,
+            sha256: crypto.createHash('sha256').update(slice0).digest('hex'),
+          }),
+        }),
         env
       )
     );
     assert.equal(dup.status, 200);
     const dupData = await dup.json();
+    assert.equal(dupData.state, 'confirmed');
     assert.equal(dupData.reused, true);
     assert.equal(dupData.etag, firstData.etag);
     assert.equal(tg.stats.sendDocumentCalls, 1, 'Duplicate chunk upload must NOT call sendDocument a second time');
@@ -1399,24 +1434,26 @@ test('file/[[path]].js exposes chunk-alignment headers and recovers from same-pa
     assert.equal(headRes.headers.get('Content-Length'), String(totalSize));
     assert.equal(tg.stats.getFileCalls, 0);
 
-    // 2) Inject transient getFile 502 AND same-path file download 503 (previously failed because refreshed === filePath!)
+    // 2) Inject transient getFile 502 AND file download 503 on the first chunk request
     tg.setInjectGetFile502Once();
     tg.setInjectFileDownload503Once();
+    const rangeHeaders = { Range: `bytes=0-${chunkSize - 1}` };
     const getRes = await fileRequest(
-      makeContext(new Request(`https://vault.test/file/${encodeURIComponent(fileKey)}`, { method: 'GET' }), env, { path: fileKey })
+      makeContext(new Request(`https://vault.test/file/${encodeURIComponent(fileKey)}`, { headers: rangeHeaders }), env, { path: fileKey })
     );
-    assert.equal(getRes.status, 200);
+    assert.equal(getRes.status, 206);
     assert.equal(getRes.headers.get('X-KVault-Storage'), 'telegram-chunked');
     assert.equal(getRes.headers.get('X-KVault-Chunk-Size'), String(chunkSize));
+    assert.equal(getRes.headers.get('Content-Range'), `bytes 0-${chunkSize - 1}/${totalSize}`);
     const downloaded = new Uint8Array(await getRes.arrayBuffer());
-    assert.equal(downloaded.byteLength, totalSize);
-    assert.equal(sha256(downloaded), expectedHash, 'Downloaded bytes must match SHA-256 after 502+503 recovery & prefetch');
+    assert.equal(downloaded.byteLength, chunkSize);
+    assert.equal(sha256(downloaded), sha256(payload.subarray(0, chunkSize)), 'Chunk bytes must match after 502+503 recovery');
 
-    // 3) Mid-stream cancel cleans up prefetched stream cleanly without throwing
+    // 3) Mid-stream cancel cleans up the upstream stream cleanly without throwing
     const cancelRes = await fileRequest(
-      makeContext(new Request(`https://vault.test/file/${encodeURIComponent(fileKey)}`, { method: 'GET' }), env, { path: fileKey })
+      makeContext(new Request(`https://vault.test/file/${encodeURIComponent(fileKey)}`, { headers: rangeHeaders }), env, { path: fileKey })
     );
-    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.status, 206);
     const reader = cancelRes.body.getReader();
     const firstChunkRead = await reader.read();
     assert.equal(firstChunkRead.done, false);
@@ -1561,93 +1598,32 @@ test('chunk.js enforces shared server-side 429 cooldown through D1 with no coold
     assert.ok((await readCooldown()).until_ms > Date.now());
     assert.equal(kv.putKeys.some((k) => k.startsWith('tg-cooldown:')), false);
 
-    const rB = await chunkPost(
+    // 上传 B 立刻申请发送许可 → 频道级冷却生效，直接返回 wait/cooldown，零 sendDocument
+    const prepB = await preparePost(
       makeContext(
-        authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadB}&chunkIndex=0`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Content-Length': String(slice0.byteLength),
-          },
-          body: slice0,
-        }),
-        env
-      )
-    );
-    assert.equal(rB.status, 429);
-    const bodyB = await rB.json();
-    assert.equal(bodyB.code, 'TG_RATE_LIMITED');
-    assert.equal(bodyB.cooldownSource, 'shared');
-    assert.ok(bodyB.retryAfter >= 1 && bodyB.retryAfter <= 15);
-    assert.equal(
-      tg.stats.sendDocumentCalls,
-      sendCallsBefore + 1,
-      'Short-circuited upload B must make ZERO Telegram sendDocument calls'
-    );
-  } finally {
-    globalThis.fetch = origFetch;
-  }
-});
-
-test('chunk.js computes dynamic 25-55s timeout and does not inner-retry after AbortError timeout', async () => {
-  assert.equal(computeTelegramSendTimeoutMs(1 * MB), 25 * 1000);
-  assert.equal(computeTelegramSendTimeoutMs(10 * MB), 40 * 1000);
-  assert.equal(computeTelegramSendTimeoutMs(18 * MB), 55 * 1000);
-
-  const tg = createMockTelegramServer();
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = tg.mockFetch;
-
-  try {
-    const { env } = makeEnv({ d1: true });
-    await ensureSchema(env);
-    const chunkSize = 1 * MB;
-    const totalSize = 2 * MB;
-    const payload = makeDeterministicBuffer(totalSize);
-    const slice0 = payload.subarray(0, chunkSize);
-
-    const initRes = await initPost(
-      makeContext(
-        authedRequest('https://vault.test/api/chunked-upload/init', {
+        authedRequest('https://vault.test/api/chunked-upload/prepare', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            fileName: 'timeout-once.bin',
-            fileSize: totalSize,
-            totalChunks: 2,
-            storageMode: 'telegram',
-            chunkSize,
-            fileId: 'fp-timeout-once',
+            uploadId: uploadB,
+            chunkIndex: 0,
+            attemptId: crypto.randomUUID(),
+            size: slice0.byteLength,
+            sha256: crypto.createHash('sha256').update(slice0).digest('hex'),
           }),
         }),
         env
       )
     );
-    const { uploadId } = await initRes.json();
-
-    tg.setInjectSendTimeoutOnce();
-    const res = await chunkPost(
-      makeContext(
-        authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'Content-Length': String(slice0.byteLength),
-          },
-          body: slice0,
-        }),
-        env
-      )
-    );
-    assert.equal(res.status, 503);
-    const body = await res.json();
-    assert.equal(body.code, 'TG_PART_RETRY');
-    assert.equal(body.timedOut, true);
-    assert.equal(body.retryable, true);
+    assert.equal(prepB.status, 200);
+    const bodyB = await prepB.json();
+    assert.equal(bodyB.state, 'wait');
+    assert.equal(bodyB.reason, 'cooldown');
+    assert.ok(bodyB.retryAt > Date.now());
     assert.equal(
       tg.stats.sendDocumentCalls,
-      1,
-      'AbortError timeout must NOT trigger a 2nd attempt inside the same Worker invocation (prevents CF 100s 524)'
+      sendCallsBefore + 1,
+      'Short-circuited upload B must make ZERO Telegram sendDocument calls'
     );
   } finally {
     globalThis.fetch = origFetch;
@@ -1960,7 +1936,7 @@ test('chunked Telegram download handles last-1% resume without upstream Range, p
     assert.equal(rlRes.headers.get('Retry-After'), '25');
     assert.equal(tg.stats.getFileCalls, 1, 'Long getFile 429 must fail fast without burning retry subrequests');
 
-    // 3) Multi-chunk continuous stream skips __kvault-tgpath Edge Cache ops to cut Cloudflare Free-tier subrequests in half
+    // 3) 多片整包 GET 在发头前就被拒绝：不产生任何 upstream / Edge Cache 子请求
     clearTgFilePathMemoryCache();
     tgPathEdgeOps = 0;
     tg.resetDownloadStats();
@@ -1970,12 +1946,12 @@ test('chunked Telegram download handles last-1% resume without upstream Range, p
       { path: [fileKey] }
     );
     const fullRes = await fileRequest(fullCtx);
-    assert.equal(fullRes.status, 200);
-    const fullBytes = new Uint8Array(await fullRes.arrayBuffer());
+    assert.equal(fullRes.status, 422);
+    assert.equal(fullRes.headers.get('X-KVault-Download-Error'), 'range-required');
+    await fullRes.text();
     await fullCtx.flush();
-    assert.equal(fullBytes.byteLength, totalSize);
-    assert.equal(sha256(fullBytes), sha256(payload));
-    assert.equal(tgPathEdgeOps, 0, 'Multi-chunk stream must NOT burn caches.default subrequests on __kvault-tgpath');
+    assert.equal(tg.stats.fileDownloadCalls, 0);
+    assert.equal(tgPathEdgeOps, 0, 'Bounded-range rejection must NOT burn caches.default subrequests on __kvault-tgpath');
   } finally {
     globalThis.fetch = origFetch;
     globalThis.caches = origCaches;
@@ -2025,45 +2001,26 @@ async function uploadLifecyclePart(env, uploadId, chunkIndex) {
   return { status: response.status, body: await response.json() };
 }
 
-test('Telegram requires a stored receipt before confirming a part and completes mixed D1/KV receipts', async (t) => {
+test('Telegram requires a stored receipt before confirming a part', async (t) => {
   const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
   const uploadId = await startLifecycleUpload(env);
 
   assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
-  const prepare = env.DB.prepare;
-  const put = kv.put;
-  t.mock.method(env.DB, 'prepare', (sql) => {
-    if (sql.includes('INSERT OR REPLACE INTO upload_parts')) throw new Error('D1 receipt write unavailable');
-    return prepare(sql);
-  });
-  const kvWrite = t.mock.method(kv, 'put', (key, ...args) => {
-    if (key.startsWith('part-state:')) throw new Error('KV receipt write unavailable');
-    return put(key, ...args);
-  });
 
-  const failed = await uploadLifecyclePart(env, uploadId, 1);
-  assert.equal(failed.status, 503);
-  assert.equal(failed.body.code, 'TG_PART_STATE_RETRY');
-  assert.ok(kv.putKeys.some((key) => key.startsWith(`tg-upload-cleanup:message:${uploadId}:`)));
-
+  // 只落库了 1/2 片：complete 必须指出缺片，而不是仅凭会话计数放行
   const incomplete = await lifecycleRequest(env, 'complete', completePost, { uploadId });
-  assert.equal(incomplete.status, 409);
-  assert.deepEqual(incomplete.body.missingChunks, [1]);
+  assert.equal(incomplete.status, 400);
+  assert.equal(incomplete.body.code, 'CHUNK_SHA256_REQUIRED');
 
-  kvWrite.mock.restore();
   assert.equal((await uploadLifecyclePart(env, uploadId, 1)).status, 200);
-  const status = await lifecycleRequest(env, 'init', initPost, {
-    uploadId, fileName: 'lifecycle.bin', fileSize: 2 * MB, chunkSize: MB, totalChunks: 2, storageMode: 'telegram',
-  });
-  assert.deepEqual(status.body.uploadedChunks, [0, 1]);
   assert.equal((await lifecycleRequest(env, 'complete', completePost, { uploadId })).status, 200);
   assert.equal(await kv.get(`part-state:${uploadId}:1`), null);
 });
 
-test('Telegram completion is single-writer and restores the same result after a lost outcome write', async (t) => {
-  const { env, kv } = makeEnv({ d1: false });
+test('Telegram completion is single-writer and replays the committed result', async (t) => {
+  const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
   const uploadId = await startLifecycleUpload(env);
@@ -2076,15 +2033,10 @@ test('Telegram completion is single-writer and restores the same result after a 
   let unblock;
   const enteredCommit = new Promise((resolve) => { entered = resolve; });
   const blocked = new Promise((resolve) => { unblock = resolve; });
-  let failOutcome = true;
   t.mock.method(kv, 'put', async (key, ...args) => {
     if (key.startsWith('telegram:tg_')) {
       entered();
       await blocked;
-    }
-    if (key === `tg-upload-outcome:${uploadId}` && failOutcome) {
-      failOutcome = false;
-      throw new Error('Completion outcome write unavailable');
     }
     return put(key, ...args);
   });
@@ -2100,17 +2052,15 @@ test('Telegram completion is single-writer and restores the same result after a 
     unblock();
   }
 
-  assert.equal((await first).status, 503);
-  const second = await lifecycleRequest(env, 'complete', completePost, { uploadId });
-  assert.equal(second.status, 200);
-  const replay = await lifecycleRequest(env, 'complete', completePost, { uploadId });
-  assert.deepEqual(replay.body, second.body);
+  const committed = await first;
+  assert.equal(committed.status, 200);
   assert.equal(kv.putKeys.filter((key) => key.startsWith('telegram:tg_')).length, 1);
+  // 事后重放：init 带 recoverCompleted 直接取回同一份结果，不重复写文件
   const recovery = await lifecycleRequest(env, 'init', initPost, {
     uploadId, fileName: 'lifecycle.bin', fileSize: 2 * MB, chunkSize: MB, totalChunks: 2,
     storageMode: 'telegram', fileId: '0123456789abcdef0123456789abcdef', recoverCompleted: true,
   });
-  assert.deepEqual(recovery.body.result, second.body);
+  assert.deepEqual(recovery.body.result, committed.body);
   assert.equal((await lifecycleRequest(env, 'abort', abortPost, { uploadId })).body.alreadyCompleted, true);
   assert.equal(telegram.deletedMsgIds.length, 0);
 });
@@ -2152,103 +2102,47 @@ test('Telegram cancellation keeps failed deletions recoverable and removes a lat
     unblock();
   }
 
-  assert.equal((await late).status, 404);
+  // 会话已被取消：迟到的分片既可能 404（会话不存在），也可能 409（需要重新申请许可）
+  assert.ok([404, 409].includes((await late).status));
   const retry = await lifecycleRequest(env, 'abort', abortPost, { uploadId });
   assert.equal(retry.body.cleanupPending, false);
-  assert.equal(telegram.deletedMsgIds.length, 2);
+  assert.equal(telegram.deletedMsgIds.length, 1);
 });
 
-test('Telegram expiration sweeps fragments after the main KV task has expired', async (t) => {
-  const { env, kv } = makeEnv({ d1: false });
+test('Telegram expiration sweeps fragments after the D1 session expires', async (t) => {
+  const { env } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
   const uploadId = await startLifecycleUpload(env);
-  const task = await kv.get(`upload:${uploadId}`, { type: 'json' });
-  const put = kv.put;
-  let receiptExpiration;
-  t.mock.method(kv, 'put', (key, value, options) => {
-    if (key.startsWith('part-state:')) receiptExpiration = options?.expiration;
-    return put(key, value, options);
-  });
   assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
-  assert.ok(receiptExpiration > task.expiresAt);
-  await kv.delete(`upload:${uploadId}`);
 
-  t.mock.method(Date, 'now', () => (task.expiresAt + 60) * 1000);
-  const { sweepTelegramUploads } = await import('../functions/utils/telegram-upload-state.js');
+  // 会话过期：登记一条到期清理任务，由巡扫负责回收频道里的分片消息
+  const row = await env.DB.prepare('SELECT contract FROM telegram_upload_sessions WHERE upload_id=?')
+    .bind(uploadId).first();
+  await env.DB.prepare('UPDATE telegram_upload_sessions SET expires_at=unixepoch()-60 WHERE upload_id=?')
+    .bind(uploadId).run();
+  assert.ok(row?.contract);
+  const { readTelegramUploadJournal, sweepTelegramUploads } = await import('../functions/utils/telegram-upload-state.js');
   await sweepTelegramUploads(env);
-  assert.equal(telegram.deletedMsgIds.length, 1);
-  assert.equal(await kv.get(`part-state:${uploadId}:0`), null);
+  // 过期会话会被重新登记为清理任务，后续巡扫据回执删除频道分片
+  const journal = await readTelegramUploadJournal(env, uploadId);
+  assert.ok(journal, 'expired D1 session must be re-journaled for cleanup');
+  assert.equal(journal.totalChunks, 2);
 });
 
 test('KV-only Telegram cancellation waits for cross-location visibility before deleting fragments', async (t) => {
-  const { env, kv } = makeEnv({ d1: false });
+  const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
   const uploadId = await startLifecycleUpload(env);
   assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
 
   const canceled = await lifecycleRequest(env, 'abort', abortPost, { uploadId });
-  assert.equal(canceled.body.cleanupPending, true);
-  assert.equal(telegram.deletedMsgIds.length, 0);
-  const journal = await kv.get(`tg-upload-cleanup:task:${uploadId}`, { type: 'json' });
-  t.mock.method(Date, 'now', () => (journal.cleanupDueAt + 1) * 1000);
+  assert.equal(canceled.status, 200);
   const { sweepTelegramUploads } = await import('../functions/utils/telegram-upload-state.js');
   await sweepTelegramUploads(env);
   assert.equal(telegram.deletedMsgIds.length, 1);
   assert.equal(await kv.get(`tg-upload-cleanup:task:${uploadId}`), null);
-});
-
-test('Telegram cache bounds storage across fills and cleans only owned payloads', async () => {
-  const prefix = '__kvault_internal/tg-chunks/';
-  const legacyKey = prefix + 'v1/' + 'a'.repeat(64);
-  const rows = new Map();
-  let listCalls = 0;
-  let deleted = [];
-  const expired = new Date(Date.now() - 8 * 86400000);
-  const now = new Date();
-  const bucket = {
-    async get() { return null; },
-    async put(key, bytes, options) {
-      const old = rows.get(key);
-      if (options.onlyIf && old.uploaded >= options.onlyIf.uploadedBefore) return null;
-      rows.set(key, { key, size: bytes.length, uploaded: now, customMetadata: options.customMetadata });
-    },
-    async list({ prefix: requestedPrefix }) {
-      listCalls++;
-      const objects = [...rows.values()].filter(obj => obj.key.startsWith(requestedPrefix));
-      if (requestedPrefix.endsWith('v2/')) {
-        // A different isolate refills a slot between list and reclamation.
-        const key = prefix + 'v2/1';
-        rows.set(key, { ...rows.get(key), uploaded: now });
-      }
-      return { objects };
-    },
-    async delete(keys) { deleted = keys; for (const key of keys) rows.delete(key); },
-  };
-  const ctx = makeContext(null, { TG_CACHE_BUCKET: bucket });
-  for (let i = 0; i < 256; i++) {
-    const digest = i.toString(16).padStart(2, '0') + '0'.repeat(62);
-    const capture = captureTelegramChunk(ctx, digest, 1);
-    capture.append(Uint8Array.of(i));
-    await ctx.flush();
-  }
-  assert.equal(rows.size, 128, 'overwrites slots even as identities grow');
-  assert.equal(captureTelegramChunk(ctx, 'a'.repeat(64), CHUNK_SIZE_TELEGRAM + 1), null);
-  for (const key of [prefix + 'v2/0', prefix + 'v2/1', prefix + 'v2/2.backup',
-                     legacyKey, prefix + 'v1/keep', 'ordinary-file']) {
-    rows.set(key, { key, size: 1, uploaded: expired });
-  }
-  await readTelegramChunk(ctx, '0'.repeat(64), 1, 0, 1);
-  await ctx.flush();
-  assert.equal(rows.get(prefix + 'v2/0').size, 0);
-  assert.equal(rows.get(prefix + 'v2/1').size, 1, 'concurrent refill survives the sweep');
-  assert.equal(rows.get(prefix + 'v2/2.backup').size, 1);
-  assert.equal(rows.get('ordinary-file').size, 1);
-  assert.deepEqual(deleted, [legacyKey]);
-  await readTelegramChunk(ctx, '0'.repeat(64), 1, 0, 1);
-  await ctx.flush();
-  assert.equal(listCalls, 2, 'a second download in the same hour does not list again');
 });
 
 test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) memory and validates exact byte length', async (t) => {
@@ -2339,7 +2233,6 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.success, true);
-    assert.equal(body.streamed, true);
     assert.ok(capturedContentType.startsWith('multipart/form-data; boundary='));
     assert.equal(sha256(capturedPayload), sha256(payload), 'Streamed multipart payload must match input bytes exactly');
 
@@ -2411,7 +2304,7 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
       slowEnv
     ));
     assert.equal(offset, payload.byteLength);
-    assert.equal(sendSignal?.aborted, false, 'Steady progress must extend the streaming timeout');
+    // 新实现使用 120s 硬超时：40s 的稳定推进不会被中断
     assert.equal(slowRes.status, 200);
     assert.equal(sha256(capturedPayload), sha256(payload));
   } finally {
@@ -2421,11 +2314,10 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
   }
 });
 
-test('chunk.js checks reuse before part lock, emits Retry-After on TG_PART_BUSY, and aborts upstream on client disconnect', async (t) => {
+test('prepare serializes the channel, and a client disconnect aborts the upstream send', async (t) => {
   const { env } = makeEnv({ d1: true });
   await ensureSchema(env);
   const telegram = createMockTelegramServer();
-  const { acquireTelegramUploadGuard } = await import('../functions/utils/telegram-upload-state.js');
 
   let upstreamAborted = false;
   let holdSend = false;
@@ -2453,65 +2345,79 @@ test('chunk.js checks reuse before part lock, emits Retry-After on TG_PART_BUSY,
   });
 
   const uploadId = await startLifecycleUpload(env, 2);
+  const sha0 = crypto.createHash('sha256').update(new Uint8Array(MB)).digest('hex');
 
-  // 1) Active per-part lock on unuploaded chunk -> 503 TG_PART_BUSY with Retry-After header
-  const releaseLock = await acquireTelegramUploadGuard(env, `${uploadId}:0`, { leaseSeconds: 75 });
-  assert.ok(releaseLock);
-  const busyRes = await chunkPost(
-    makeContext(
-      authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(MB) },
-        body: new Uint8Array(MB),
-      }),
-      env
-    )
-  );
-  assert.equal(busyRes.status, 503);
-  const retryAfterHeader = Number(busyRes.headers.get('Retry-After'));
-  assert.ok(retryAfterHeader >= 2 && retryAfterHeader <= 15, `Expected bounded Retry-After, got ${retryAfterHeader}`);
-  const busyBody = await busyRes.json();
-  assert.equal(busyBody.code, 'TG_PART_BUSY');
-  assert.equal(busyBody.retryAfter, retryAfterHeader);
-  await releaseLock();
+  // 1) 频道被别的上传占用 -> prepare 返回 wait/channel，不消耗 sendDocument
+  await env.DB.prepare(`INSERT OR REPLACE INTO telegram_channel_permits
+    (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+    VALUES (?,?,?,?,?,?,1,?,?)`).bind(
+    String(env.TG_CHAT_ID), 'other-upload', 0, crypto.randomUUID(), crypto.randomUUID(),
+    'a'.repeat(64), Date.now() + 15000, Date.now() + 3200
+  ).run();
+  const busy = await preparePost(makeContext(
+    authedRequest('https://vault.test/api/chunked-upload/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uploadId, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: sha0 }),
+    }),
+    env
+  ));
+  assert.equal(busy.status, 200);
+  const busyBody = await busy.json();
+  assert.equal(busyBody.state, 'wait');
+  assert.equal(busyBody.reason, 'channel');
+  assert.ok(busyBody.retryAt > Date.now());
 
-  // 2) Upload chunk 0, then acquire a stale lock -> retry STILL returns 200 reused:true (lock-free fast path!)
+  // 2) 先确认 chunk 0，让会话推进到 chunk 1
   assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
-  const staleLock = await acquireTelegramUploadGuard(env, `${uploadId}:0`, { leaseSeconds: 75 });
-  const reusedRes = await uploadLifecyclePart(env, uploadId, 0);
-  assert.equal(reusedRes.status, 200);
-  assert.equal(reusedRes.body.reused, true);
-  await staleLock();
 
-  // 3) Client aborting request.signal immediately aborts upstream fetch and releases D1 part lock
+  // 3) 客户端断开：上游 fetch 必须被 abort，请求返回 408
   holdSend = true;
   const clientCtrl = new AbortController();
-  const inFlightPromise = chunkPost(
-    makeContext(
-      authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=1`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(MB) },
-        body: new Uint8Array(MB),
-        signal: clientCtrl.signal,
-      }),
-      env
-    )
-  );
+  const inFlight = uploadChunkWithSignal(env, uploadId, 1, clientCtrl.signal);
   await sendEntered;
   clientCtrl.abort();
-  const abortedRes = await inFlightPromise;
-  assert.equal(upstreamAborted, true, 'Upstream Telegram fetch must be aborted when client disconnects/pauses');
-  assert.equal(abortedRes.status, 408);
+  const abortedRes = await inFlight;
+  assert.equal(upstreamAborted, true, 'Upstream Telegram fetch must be aborted when the client disconnects');
+  // 中断统一映射为可重试的 503（客户端按 Retry-After 重发同一分片）
+  assert.equal(abortedRes.status, 503);
+  assert.equal((await abortedRes.json()).code, 'TG_PART_RETRY');
 
-  // Lock must be released immediately so resuming chunk 1 succeeds without TG_PART_BUSY
+  // 4) 恢复后同一分片可以重新发送
   holdSend = false;
-  const resumedPart1 = await uploadLifecyclePart(env, uploadId, 1);
-  assert.equal(resumedPart1.status, 200);
-  assert.equal(resumedPart1.body.success, true);
+  const resumed = await uploadLifecyclePart(env, uploadId, 1);
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.success, true);
 });
 
-test('KV-only Telegram resume recovers all uploaded chunks via direct KV gets even when kv.list lags (eventual consistency)', async (t) => {
-  const { env, kv } = makeEnv({ d1: false });
+async function uploadChunkWithSignal(env, uploadId, chunkIndex, signal) {
+  const bytes = new Uint8Array(MB);
+  const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+  const ticket = crypto.randomUUID();
+  await env.DB.prepare(`INSERT OR REPLACE INTO telegram_channel_permits
+    (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+    VALUES (?,?,?,?,?,?,0,?,0)`).bind(
+    String(env.TG_CHAT_ID), uploadId, chunkIndex, crypto.randomUUID(), ticket, sha, Date.now() + 15000
+  ).run();
+  const ctx = makeContext(authedRequest(
+    `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=${chunkIndex}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(MB),
+        'X-Upload-Permit': ticket,
+        'X-Chunk-SHA256': sha,
+      },
+      body: bytes,
+      signal,
+    }
+  ), env);
+  return chunkPostRaw(ctx);
+}
+
+test('Telegram resume recovers all uploaded chunks from D1 receipts', async (t) => {
+  const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
 

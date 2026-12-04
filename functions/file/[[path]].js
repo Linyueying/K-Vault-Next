@@ -1,5 +1,4 @@
 import { getRuntimeConfig } from '../utils/runtime-config.js';
-import { captureTelegramChunk, readTelegramChunk, withCacheDeadline } from '../utils/telegram-chunk-cache.js';
 import { readTelegramManifest } from '../utils/telegram.js';
 import { createS3Client } from '../utils/s3client.js';
 import { parseByteLength, upstreamByteLength, withDownloadLength } from '../utils/download-length.js';
@@ -1309,9 +1308,34 @@ function parseTelegramDownloadRetryAfter(value) {
 }
 
 /**
+ * 通用超时保护。流读取与 `reader.cancel()` 都没有 AbortSignal 参数，超时后
+ * 迟到的结果仍需要善后（例如取消未消费的 body），因此保留 `onLate` 回调。
+ */
+async function withTimeout(promise, ms, onLate) {
+  let timer;
+  let expired = false;
+  try {
+    return await Promise.race([
+      promise.then((value) => {
+        if (expired) onLate?.(value);
+        return value;
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          expired = true;
+          reject(new Error('operation timeout'));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * 打开单个 Telegram 分片的指定字节切片，支持 file_path 刷新、临时故障退避、429 透传与本地精准切片。
  *
- * 官方端点使用完整分片 GET。本地代理可选精确 Range；私有 R2 缓存命中时直接读取目标区间。
+ * 官方端点使用完整分片 GET。本地代理可选精确 Range。
  */
 async function openTelegramChunkSlice(
   env,
@@ -1333,22 +1357,6 @@ async function openTelegramChunkSlice(
     ...(multiChunk ? TG_CHUNK_STREAM_PATH_OPTS : TG_CHUNK_PATH_CACHE_OPTS),
     budget,
   };
-
-  let cacheKey = null;
-  if (env.TG_CACHE_BUCKET && !options?.cacheUnavailable) {
-    try {
-      cacheKey = await sha256Hex(buildTelegramFileUrl(env, item.fileId) + '|' + item.chunkSize);
-      const cached = await readTelegramChunk(context, cacheKey, item.chunkSize, reqStart, needBytes);
-      if (cached) return { ok: true, response: new Response(cached), skipBytes: 0, needBytes, fromChunkCache: true };
-    } catch (error) {
-      // A smaller occupant (or an expired, empty slot) may reject this range.
-      // It is a normal miss; a complete origin read can still refill the slot.
-      if (!isR2RangeError(error)) {
-        cacheKey = null;
-        if (options) options.cacheUnavailable = true;
-      }
-    }
-  }
 
   const resolved = await resolveTelegramFilePathDetailed(env, item.fileId, context, pathCacheOpts);
   if (!resolved.ok) return { ...resolved, phase: 'getFile' };
@@ -1448,15 +1456,12 @@ async function openTelegramChunkSlice(
     await new Promise((resolve) => setTimeout(resolve, 180 * transientFailures + Math.random() * 120));
   }
 
-  const cacheable = cacheKey && resp.status === 200 && needBytes === item.chunkSize &&
-    parseByteLength(resp.headers.get('Content-Length')) === item.chunkSize;
   return {
     ok: true,
     response: resp,
     skipBytes: reqStart - upstreamStart,
     needBytes,
     passthrough: upstreamStart === reqStart && upstreamEnd === reqEnd,
-    cacheKey: cacheable ? cacheKey : null,
   };
 }
 
@@ -1625,6 +1630,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
       },
     };
   }
+  const openOpts = { multiChunk: isMultiChunkPlan };
   const openSlice = async (item, offset) => {
     try {
       return await openTelegramChunkSlice(env, context, item, offset, openOpts, item.budget);
@@ -1633,18 +1639,6 @@ async function handleChunkedTelegramFile(context, fileId, record) {
       return { ok: false, status: 503, retryAfter: 2, phase: 'open', error: 'Telegram chunk open failed' };
     }
   };
-  let cacheEnabled = false;
-  // Whole single chunks are streamed directly and never copied into the optional byte cache.
-  const wholeSingleChunk = !isMultiChunkPlan && plan[0].sliceLen === plan[0].chunkSize;
-  if (!wholeSingleChunk && env.TG_CACHE_BUCKET) {
-    try {
-      const config = await withCacheDeadline(getRuntimeConfig(env, 'telegramCache'), 500);
-      cacheEnabled = config.enabled;
-    } catch {
-      // A stalled settings read must not hold up the Telegram origin stream.
-    }
-  }
-  const openOpts = { multiChunk: isMultiChunkPlan, cacheUnavailable: !cacheEnabled };
   // Open the first slice before sending headers so its error can be returned to the client.
   const firstSlice = await openSlice(plan[0], 0);
   if (!firstSlice.ok) return failureResponse('before_headers', firstSlice, plan[0]);
@@ -1669,22 +1663,17 @@ async function handleChunkedTelegramFile(context, fileId, record) {
   let sliceAttempt = 0;
   const maxSliceAttempts = isMultiChunkPlan ? 3 : 4;
   let activeReader = null;
-  let readingCachedChunk = false;
-  let capture = null;
   let skipRemaining = 0;
   let preOpenedFirst = firstSlice;
   let sentBytes = 0;
   let cancelled = false;
 
   const releaseReader = async () => {
-    capture?.discard();
-    capture = null;
     const r = activeReader;
     activeReader = null;
     if (r) {
       try {
-        if (readingCachedChunk) r.cancel().catch(() => {});
-        else await withCacheDeadline(r.cancel(), 1000);
+        await withTimeout(r.cancel(), 1000);
       } catch {
         // ignore cancel errors
       }
@@ -1711,25 +1700,16 @@ async function handleChunkedTelegramFile(context, fileId, record) {
               await opened.response.body.cancel().catch(() => {});
               return;
             }
-            if (opened.cacheKey && emittedForSlice === 0 && item.sliceLen === item.chunkSize) {
-              capture = captureTelegramChunk(context, opened.cacheKey, item.chunkSize);
-            }
             skipRemaining = opened.skipBytes;
-            readingCachedChunk = Boolean(opened.fromChunkCache);
             activeReader = opened.response.body.getReader();
           }
 
           let readResult;
           try {
-            readResult = readingCachedChunk
-              ? await withCacheDeadline(activeReader.read(), 2000)
-              : await withCacheDeadline(activeReader.read(), 25000);
+            // 单次读超时保护：上游卡住时不能让 pull() 永远挂着。
+            readResult = await withTimeout(activeReader.read(), 25000);
           } catch (readErr) {
             await releaseReader();
-            if (readingCachedChunk) {
-              openOpts.cacheUnavailable = true;
-              continue;
-            }
             sliceAttempt += 1;
             if (sliceAttempt >= maxSliceAttempts || isTelegramSubrequestLimit(readErr)) {
               throw { phase: 'body_read', subrequestLimit: isTelegramSubrequestLimit(readErr) };
@@ -1742,10 +1722,6 @@ async function handleChunkedTelegramFile(context, fileId, record) {
           if (done) {
             await releaseReader();
             if (emittedForSlice < item.sliceLen) {
-              if (readingCachedChunk) {
-                openOpts.cacheUnavailable = true;
-                continue;
-              }
               sliceAttempt += 1;
               if (sliceAttempt >= maxSliceAttempts) {
                 throw { phase: 'truncated_body' };
@@ -1778,7 +1754,6 @@ async function handleChunkedTelegramFile(context, fileId, record) {
           }
 
           if (view.byteLength > 0) {
-            capture?.append(view);
             controller.enqueue(view);
             emittedForSlice += view.byteLength;
             sentBytes += view.byteLength;
@@ -1805,9 +1780,7 @@ async function handleChunkedTelegramFile(context, fileId, record) {
       await releaseReader();
       if (preOpenedFirst?.response?.body) {
         try {
-          const cancelBody = preOpenedFirst.response.body.cancel();
-          if (preOpenedFirst.fromChunkCache) cancelBody.catch(() => {});
-          else await cancelBody;
+          await preOpenedFirst.response.body.cancel();
         } catch {
           // ignore
         }

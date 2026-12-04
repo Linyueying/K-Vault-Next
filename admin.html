@@ -2919,50 +2919,6 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
       </template>
     </section>
 
-    <section class="liquid-card panel-inline" aria-labelledby="telegram-cache-title">
-      <div class="cfg-head">
-        <div class="cfg-head__text">
-          <h2 class="cfg-head__title" id="telegram-cache-title">
-            <i class="fab fa-telegram" aria-hidden="true"></i>
-            <span>Telegram 分片缓存</span>
-          </h2>
-          <p class="cfg-head__sub">将完整读取的分片暂存在私有 R2 桶，加快重复下载和视频拖动。</p>
-        </div>
-        <span v-if="telegramCache" class="cfg-pill" role="status">
-          {{ telegramCacheSaving ? '保存中…' : !telegramCache.bound ? '未绑定' : !telegramCache.settingsAvailable ? '设置读取失败' : telegramCache.enabled ? '已启用' : '已停用' }}
-        </span>
-      </div>
-      <div v-if="settingsLoading" class="settings-loading">正在读取缓存设置…</div>
-      <template v-else-if="telegramCache">
-        <div class="cfg-group">
-          <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta">
-              <strong>使用 R2 缓存</strong>
-              <span v-if="!telegramCache.bound">当前直接从 Telegram 下载。要启用缓存，请在 Cloudflare Pages 的绑定中添加私有 R2 桶，变量名为 <code>TG_CACHE_BUCKET</code>。</span>
-              <span v-else>已绑定 <code>TG_CACHE_BUCKET</code>。缓存不可用时自动从 Telegram 续传。</span>
-            </div>
-            <div class="cfg-row__ctrl">
-              <label class="switch">
-                <input type="checkbox" role="switch" aria-label="使用 Telegram 分片缓存"
-                       :checked="telegramCache.enabled" :aria-checked="String(telegramCache.enabled)"
-                       :disabled="!telegramCache.bound || !telegramCache.settingsAvailable || telegramCacheSaving"
-                       @change="saveTelegramCache($event.target.checked)">
-                <span class="switch__track"></span><span class="switch__thumb"></span>
-              </label>
-            </div>
-          </div>
-          <div class="cfg-row">
-            <div class="cfg-row__meta">
-              <strong>自动回收</strong>
-              <span>容量上限 {{ telegramCache.maxBytes / 1073741824 }} GiB，共 {{ telegramCache.slots }} 个位置。分片写入 {{ telegramCache.ttlDays }} 天后失效，启用期间由后续下载分批回收。</span>
-            </div>
-          </div>
-        </div>
-      </template>
-      <button v-if="!settingsLoading && (!telegramCache || !telegramCache.settingsAvailable)"
-              type="button" class="ui-btn" @click="loadSettings">重新读取设置</button>
-    </section>
-
     <!-- ===== 图片缩略图 ===== -->
     <section class="liquid-card panel-inline">
       <div class="cfg-head">
@@ -5309,8 +5265,6 @@ const __kvApp = Vue.createApp({
     brandingEnvBaseline: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
     brandingForm: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
 
-    telegramCache: null,
-    telegramCacheSaving: false,
     officeOnlineEnabled: false,
     officeOnlineSaving: false,
 
@@ -6811,8 +6765,13 @@ const __kvApp = Vue.createApp({
         if (result?.fallbackNative) {
           // 浏览器既不能流式落盘、体积又超出内存预算：交回服务端下载页，
           // 否则这里会「什么都没发生」——下载器只返回标记，没保存任何文件。
-          window.open(url, '_blank', 'noopener');
-          this.showToast('当前浏览器无法直接保存，已打开下载页', 'info');
+          // 注意：这里已经脱离用户手势，window.open() 会被弹窗拦截；
+          // 同标签页跳转不会被拦截，浏览器返回键可回到后台。
+          // 必须补 dl=1：元数据过期时这里可能落到一个已经迁到 R2 的文件上，
+          // 不带 dl=1 就是 inline 内联打开（docx 还会外跳 Office 预览）；
+          // 对真正的 Telegram 大分片文件，服务端仍按浏览器导航返回下载页。
+          this.showToast('当前浏览器无法直接保存，正在打开下载页', 'info');
+          window.location.assign(this.buildDownloadUrl(url));
           return;
         }
         this.showToast(`已下载「${fileName}」`, 'success');
@@ -8608,7 +8567,6 @@ const __kvApp = Vue.createApp({
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
     applySettingsView(data, group) {
-      if (!group && !this.telegramCacheSaving) this.telegramCache = data.telegramCache || null;
       if (!group && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
       if (!group || group === 'guest') {
         const guest = data.guest || {};
@@ -9279,25 +9237,6 @@ const __kvApp = Vue.createApp({
         this.showToast(e.message || '恢复失败', 'error');
       } finally {
         this.brandingSaving = false;
-      }
-    },
-
-    async saveTelegramCache(enabled) {
-      if (!this.telegramCache?.bound || !this.telegramCache.settingsAvailable || this.telegramCacheSaving) return;
-      const previous = this.telegramCache;
-      this.telegramCacheSaving = true;
-      this.telegramCache = { ...previous, enabled };
-      try {
-        const data = await KVault.fetchJSON('/api/manage/settings', {
-          method: 'POST', body: { telegramCache: { enabled } },
-        });
-        this.telegramCache = data.telegramCache;
-        this.showToast('Telegram 分片缓存设置已保存', 'success');
-      } catch (error) {
-        this.telegramCache = previous;
-        this.showToast(error.message || '缓存设置保存失败，请重试', 'error');
-      } finally {
-        this.telegramCacheSaving = false;
       }
     },
 

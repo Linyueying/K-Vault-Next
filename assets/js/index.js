@@ -5726,7 +5726,9 @@
           if (res && res.fallbackNative) {
             if (kv.guardDownload(dlUrl, fileName)) return;
             this.showToast(
-              "超大 Telegram 文件已切换浏览器原生下载；若中途中断，建议用桌面 Chrome/Edge 或支持 Range 续传的下载器",
+              res.reason === "storage-moved"
+                ? "文件已不在 Telegram，已切换浏览器原生下载"
+                : "超大 Telegram 文件已切换浏览器原生下载；若中途中断，建议用桌面 Chrome/Edge 或支持 Range 续传的下载器",
               "info"
             );
             this._doNativeDownload(dlUrl, fileName);

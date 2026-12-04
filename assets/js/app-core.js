@@ -1151,19 +1151,25 @@
 
   function isChunkedTelegramDownload(file, url) {
     if (!file || typeof file !== "object") return false;
-    /* 元数据写明的结论优先：telegramChunked 是上传/迁移时落库的事实 */
-    if (file.telegramChunked === true) return true;
-    if (file.telegramChunked === false) return false;
+    var meta = (file.metadata && typeof file.metadata === "object") ? file.metadata : {};
+    /* 后端类型可能出现在条目顶层（列表 / share-info）或 metadata 里（本地历史）。
+       键名会骗人：从 Telegram 迁移到 R2 的对象仍以 telegram: 开头，所以只要
+       storage 明确且不是 Telegram，就必须直接否定，不能再看 URL 前缀。 */
+    var storages = [file.storageType, file.storageMode, file.storage, file.targetMode,
+      meta.storageType, meta.storageMode, meta.storage, meta.targetMode]
+      .filter(function (value) { return Boolean(value); })
+      .map(function (value) { return String(value).toLowerCase(); });
+    /* 任意一处明确写着非 Telegram 后端，就以它为准（历史条目可能保留旧的
+       storageMode=telegram，而文件其实已经迁移到 R2）。 */
+    if (storages.some(function (value) { return value !== "telegram" && value !== "telegram-chunked"; })) return false;
+    var storage = storages[0] || "";
 
-    var size = Number(file.size || file.fileSize) || 0;
-    var storage = String(file.storageMode || file.storage || file.storageType || file.targetMode || "").toLowerCase();
+    /* 元数据写明的结论次之：telegramChunked 是上传/迁移时落库的事实 */
+    var chunked = file.telegramChunked !== undefined ? file.telegramChunked : meta.telegramChunked;
+    if (chunked === true) return true;
+    if (chunked === false) return false;
 
-    /* 已经落在非 Telegram 后端（典型是从 Telegram 迁移到 R2）的对象，键名里
-       仍可能带 telegram: 前缀。旧逻辑只看 URL 前缀，会把这类大文件误判成虚拟
-       分片，交给分片下载器后卡在「无法确认 Telegram 分片边界」，表现为点了
-       下载没反应。后端已明确时一律以 metadata 为准。 */
-    if (storage && storage !== "telegram") return false;
-
+    var size = Number(file.size || file.fileSize || meta.fileSize || meta.size) || 0;
     return size > 20 * 1024 * 1024 && (storage === "telegram" || /\/file\/telegram(?::|%3a)/i.test(String(url || "")));
   }
 
@@ -1527,8 +1533,13 @@
           meta.chunkLengths.every(function (size) { return Number.isSafeInteger(size) && size > 0 && size <= 32 * 1024 * 1024; }) &&
           meta.chunkLengths.reduce(function (sum, size) { return sum + size; }, 0) === totalBytes
           ? meta.chunkLengths : null;
-        if ((opts.requireTelegramChunks || isTgChunkedDl) &&
-            (!isTgChunkedDl || !meta.supportsRange || !totalBytes || (!hasAlignedChunk && !exactLengths))) {
+        /* 元数据可能过期（文件已从 Telegram 迁移到 R2，键名仍带 telegram: 前缀）：
+           调用方要求按分片下载，但服务端明确不是虚拟分片时不要报错卡死，
+           交回浏览器原生下载。 */
+        if (opts.requireTelegramChunks && !isTgChunkedDl) {
+          return { fallbackNative: true, reason: "storage-moved", totalBytes: totalBytes, storageHint: meta.storageHint || "" };
+        }
+        if (isTgChunkedDl && (!meta.supportsRange || !totalBytes || (!hasAlignedChunk && !exactLengths))) {
           throw new Error("无法确认 Telegram 分片边界，请刷新页面后重试。");
         }
 
