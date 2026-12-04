@@ -20,7 +20,7 @@
     <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css" />
     <link rel="stylesheet" href="/assets/css/design-system.css" />
     <link rel="stylesheet" href="/assets/css/theme.css" />
-    <link rel="stylesheet" href="/assets/css/index.css" />
+    <link rel="stylesheet" href="/assets/css/index.css?v=chunk-launch-1" />
     <link rel="stylesheet" href="/assets/css/airdrop.css" />
     <script src="/assets/js/theme.js?v=20260305"></script>
     <script defer src="/assets/js/app-core.js"></script>
@@ -83,23 +83,6 @@
         </div>
       </transition>
 
-      <transition name="drop">
-        <div class="tg-beta-banner" v-if="tgChunkedBanner.visible" role="status">
-          <div class="tg-beta-banner__body">
-            <span class="tg-beta-banner__badge">BETA</span>
-            <span class="tg-beta-banner__text">
-              已启用 <strong>Telegram 虚拟分片</strong>：{{ tgChunkedBannerSummary }}
-            </span>
-          </div>
-          <div class="tg-beta-banner__actions">
-            <button type="button" class="tg-beta-banner__btn" @click="openTgChunkedBetaModal">查看 Beta 说明</button>
-            <button type="button" class="tg-beta-banner__close" @click="dismissTgChunkedBanner" title="关闭提醒" aria-label="关闭提醒">
-              <i class="fas fa-xmark" aria-hidden="true"></i>
-            </button>
-          </div>
-        </div>
-      </transition>
-
       <main :class="{ 'transfer-retry': transferRetryId }">
         <template v-if="transferRetryId">
           <section class="card panel" aria-labelledby="transfer-retry-title">
@@ -151,7 +134,6 @@
               <span class="upload-destination__folder" :title="folderPath">目录 <strong>{{ folderPath || '根目录' }}</strong></span>
               <span>
                 节点 <strong>{{ storageLabel(storageMode) }}</strong> · 单文件上限 {{ currentUploadLimitLabel }}
-                <button v-if="storageMode === 'telegram'" type="button" class="tg-beta-link" @click.stop="openTgChunkedBetaModal" title="查看 Telegram 虚拟分片 Beta 功能说明">虚拟分片 Beta</button>
               </span>
               <span v-if="overflowFallbackActive">
                 超限自动回落 <strong>{{ storageLabel(overflowFallbackMode) }}</strong>（{{ formatSize(effectiveUploadLimit(overflowFallbackMode)) }}）
@@ -237,7 +219,6 @@
                       <span class="url-pill">{{ urlProbeResult.size ? formatSize(urlProbeResult.size) : '大小未知' }}</span>
                       <span class="url-pill url-pill--primary">{{ storageLabel(urlProbeResult.storage) }}</span>
                       <span v-if="urlProbeResult.rangeChunked" class="url-pill url-pill--info"><i class="fas fa-boxes-stacked" aria-hidden="true"></i> Range 分片 · {{ urlProbeResult.totalChunks }}×{{ formatSize(urlProbeResult.chunkSize) }}</span>
-                      <span v-else-if="urlProbeResult.telegramChunked" class="url-pill url-pill--info"><i class="fas fa-boxes-stacked" aria-hidden="true"></i> 虚拟分片</span>
                       <span v-if="urlProbeResult.acceptRanges" class="url-pill url-pill--success"><i class="fas fa-bolt" aria-hidden="true"></i> 断点续传</span>
                       <span v-if="urlProbeResult.host" class="url-pill">{{ urlProbeResult.host }}</span>
                     </div>
@@ -330,7 +311,7 @@
                         <strong role="status">{{ urlTaskPhaseLabel(task) }}</strong>
                         <span v-if="task.storage" class="url-pill url-pill--primary">{{ storageLabel(task.storage) }}</span>
                         <span v-if="task.rangeChunked" class="url-pill url-pill--info">Range 分片</span>
-                        <span v-else-if="task.telegramChunked" class="url-pill url-pill--info">虚拟分片</span>
+                        <span v-if="task.telegramChunked && task.phase === 'done'" class="url-task__chunkhint" title="已按 18 MB 切片直传 Telegram">· 虚拟分片</span>
                         <span v-if="task.acceptRanges && task.phase !== 'done' && task.phase !== 'failed' && task.phase !== 'canceled'" class="url-task__cap">可断点续传</span>
                       </div>
                       <div v-if="task.host" class="url-task__host" :title="task.host">{{ task.host }}</div>
@@ -477,6 +458,7 @@
                 <div class="row__title" :title="getDisplayName(file)">{{ getDisplayName(file) }}</div>
                 <div class="row__sub">
                   <span v-if="file.size">{{ formatSize(file.size) }}</span>
+                  <span v-if="file.chunked" class="row__chunkhint" :title="`已按 ${formatSize(file.chunkSize)} 切片为 ${file.totalChunks} 片直传 Telegram`">· 虚拟分片</span>
                   <span v-if="hasShare(file)" class="share-badge"><i class="fas fa-link"></i> 已分享</span>
                 </div>
               </div>
@@ -581,8 +563,8 @@
                 <button class="settings-row" :class="{ selected: storageMode === 'telegram' }" @click="setStorageMode('telegram')">
                   <span class="settings-row__icon ico--blue"><i class="fab fa-telegram"></i></span>
                   <span class="settings-row__text">
-                    <span class="settings-row__title">Telegram 频道 <span class="row-tag">BETA</span></span>
-                    <span class="settings-row__sub">≤20MB 直传 · 最大 {{ formatSize(effectiveUploadLimit('telegram')) }} 虚拟分片</span>
+                    <span class="settings-row__title">Telegram 频道</span>
+                    <span class="settings-row__sub">≤20MB 直传 · 最大 {{ formatSize(effectiveUploadLimit('telegram')) }}</span>
                   </span>
                   <span class="settings-row__check" v-if="storageMode === 'telegram'"><i class="fas fa-check"></i></span>
                 </button>
@@ -990,55 +972,48 @@
       </div>
       </transition>
 
-      <!-- Telegram 虚拟分片（Beta）说明弹窗 -->
+      <!-- 虚拟分片正式上线公告（首次进入上传台展示一次） -->
       <transition name="dialog">
-      <div class="modal-mask modal-mask--center" v-if="tgChunkedBetaModalVisible" @click.self="closeTgChunkedBetaModal">
-        <div class="modal modal--dialog">
-          <div class="tg-beta-modal__head">
-            <div class="tg-beta-modal__title">
-              <i class="fab fa-telegram" aria-hidden="true"></i>
-              <span>Telegram 虚拟分片存储</span>
-              <span class="row-tag">BETA</span>
-            </div>
-            <button type="button" class="btn btn--ghost btn--icon" @click="closeTgChunkedBetaModal" title="关闭" aria-label="关闭">
+      <div class="modal-mask modal-mask--center" v-if="chunkLaunchModalVisible" @click.self="closeChunkLaunchModal">
+        <div class="modal modal--dialog chunk-launch" role="dialog" aria-modal="true" aria-labelledby="chunk-launch-title">
+          <div class="chunk-launch__head">
+            <span class="chunk-launch__badge"><i class="fas fa-bolt" aria-hidden="true"></i> 正式上线</span>
+            <button type="button" class="btn btn--ghost btn--icon" @click="closeChunkLaunchModal" title="关闭" aria-label="关闭">
               <i class="fas fa-xmark" aria-hidden="true"></i>
             </button>
           </div>
 
-          <p class="tg-beta-modal__lead">
-            无需自建中转服务器或额外 VPS，突破 Telegram Bot API 单文件 20 MB 下载上限，单文件最高支持 <strong>{{ formatSize(effectiveUploadLimit('telegram')) }}</strong>。
+          <h2 class="chunk-launch__title" id="chunk-launch-title">虚拟分片正式上线</h2>
+          <p class="chunk-launch__lead">
+            Telegram 通道不再受单文件 20 MB 限制：超出部分会自动切成 18 MB 分片直接送进频道，
+            单文件最高支持 <strong>{{ formatSize(effectiveUploadLimit('telegram')) }}</strong>，全程不经过中转服务器。
           </p>
 
-          <div class="tg-beta-modal__list">
-            <div class="tg-beta-modal__item">
-              <span class="tg-beta-modal__item-icon"><i class="fas fa-layer-group" aria-hidden="true"></i></span>
-              <div class="tg-beta-modal__item-body">
-                <strong>18 MB 虚拟分片直传</strong>
-                ≤20 MB 保持单条消息直传；超过 20 MB 自动按 18 MB 切片直传 Telegram 频道，服务端仅保存轻量分片清单（Manifest），不占用 KV/R2 字节空间。
-              </div>
-            </div>
-            <div class="tg-beta-modal__item">
-              <span class="tg-beta-modal__item-icon"><i class="fas fa-gauge-high" aria-hidden="true"></i></span>
-              <div class="tg-beta-modal__item-body">
-                <strong>控速并发、断点续传与 429 自动退避</strong>
-                上传默认 2 路控速并发，已上传分片实时落库，中断后可跳过已完成分片续传；触发 Telegram 频控（429）时自动按 Retry-After 退避重试。
-              </div>
-            </div>
-            <div class="tg-beta-modal__item">
-              <span class="tg-beta-modal__item-icon"><i class="fas fa-water" aria-hidden="true"></i></span>
-              <div class="tg-beta-modal__item-body">
-                <strong>O(1) 流式拼接与跨分片原生 Range</strong>
-                下载时按需逐片流式拼接输出，支持视频拖动与跨分片断点续传下载；删除文件或取消上传会自动批量清理频道内全部分片消息。
-              </div>
-            </div>
-          </div>
+          <ul class="chunk-launch__list">
+            <li>
+              <i class="fas fa-layer-group" aria-hidden="true"></i>
+              <span><strong>自动切片</strong>20 MB 以内照常直传，超过自动分片，不需要任何设置。</span>
+            </li>
+            <li>
+              <i class="fas fa-rotate-right" aria-hidden="true"></i>
+              <span><strong>断点续传</strong>网络中断或刷新页面后，已确认的分片会被直接跳过。</span>
+            </li>
+            <li>
+              <i class="fas fa-water" aria-hidden="true"></i>
+              <span><strong>流式播放</strong>下载时逐片拼接输出，视频可以直接拖动进度条，支持 Range 续传。</span>
+            </li>
+            <li>
+              <i class="fas fa-broom" aria-hidden="true"></i>
+              <span><strong>自动清理</strong>删除文件或取消上传时，频道内对应的分片消息会一并清除。</span>
+            </li>
+          </ul>
 
-          <div class="tg-beta-modal__note">
-            <strong>Beta 使用提示：</strong>请保持元数据持久化开启（勿将 <code>TELEGRAM_METADATA_MODE</code> 设为 <code>off</code>）；Cloudflare Workers 免费版单次请求有子请求配额，超大文件（&gt;400 MB）建议使用站内断点续传下载或支持 Range 的多线程下载器。
-          </div>
+          <p class="chunk-launch__note">
+            超大文件（&gt;400 MB）建议使用站内下载或支持 Range 的多线程下载器，弱网下会更稳。
+          </p>
 
-          <div class="tg-beta-modal__foot">
-            <button type="button" class="btn btn--primary" @click="closeTgChunkedBetaModal">我知道了</button>
+          <div class="chunk-launch__foot">
+            <button type="button" class="btn btn--primary" @click="closeChunkLaunchModal">开始上传</button>
           </div>
         </div>
       </div>
@@ -1279,7 +1254,7 @@
     <script defer src="/assets/js/transfer-records.js"></script>
     <script defer src="/assets/js/chunk-scheduler.js?v=permit-1"></script>
     <script defer src="/assets/js/upload-metrics.js"></script>
-    <script defer src="/assets/js/index.js?v=permit-1"></script>
+    <script defer src="/assets/js/index.js?v=chunk-launch-1"></script>
     <script defer src="/assets/js/branding.js?v=20260927"></script>
   </body>
 </html>

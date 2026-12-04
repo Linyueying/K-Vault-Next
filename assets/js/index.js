@@ -30,6 +30,9 @@
   /* ===== 抽屉页签顺序（决定前进 / 后退方向） ===== */
   const DRAWER_TAB_ORDER = ["storage", "folder", "history", "menu"];
 
+  /* 「虚拟分片正式上线」公告的已读标记：只弹一次，改版时换 key 即可重新提示 */
+  const CHUNK_LAUNCH_STORAGE_KEY = "kvChunkLaunchSeen:v1";
+
   // 存储和目录共用「上传设置」入口。
   const DOCK_SLOT_BY_TAB = { storage: 1, folder: 1, history: 2, menu: 3 };
 
@@ -349,6 +352,16 @@
       nodeLabel() { return this.nodeMode ? this.ui.storageLabel(this.nodeMode) : ""; },
       nodeIcon() { return this.nodeMode ? this.ui.getStorageIcon(this.nodeMode) : ""; },
       statusText() { return this.file.statusText || this.ui.getStatusText(this.file.status); },
+      /* 只在「已完成」时露出的一点点信息：这次用了虚拟分片。
+         上传前/上传中不再展示任何虚拟分片标识，避免变成功能宣传位。 */
+      chunkHint() {
+        return this.file.status === "success" && this.file.virtualChunk ? "· 虚拟分片" : "";
+      },
+      chunkHintTitle() {
+        const c = this.file.virtualChunk;
+        if (!c) return "";
+        return `已按 ${this.ui.formatSize(c.chunkSize)} 切片为 ${c.totalChunks} 片直传 Telegram`;
+      },
       showProgress() {
         const s = this.file.status;
         return s === "uploading" || s === "processing" || (this.file.progress || 0) > 0;
@@ -375,6 +388,7 @@
     <div class="task__meta">
       <span class="task__nowrap">{{ ui.formatSize(file.uploadedBytes || 0) }} / {{ ui.formatSize(file.size) }}</span>
       <span class="task__status" :title="statusText" :class="{ 'task__status--warn': file.statusTone === 'warn', 'task__status--info': file.statusTone === 'info' }">• {{ statusText }}<span v-if="file.progress !== undefined" class="task__nowrap"> ({{ file.progress }}%)</span></span>
+      <span v-if="chunkHint" class="task__chunkhint" :title="chunkHintTitle">{{ chunkHint }}</span>
     </div>
     <div class="task__subline" :class="{ 'is-on': !!(file.speed || file.error || file.statusHint) }">
       <span class="task__subline-inner">
@@ -676,8 +690,8 @@
         authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false,
         uploadConfig: { maxSize: 10 * 1024 * 1024 * 1024, chunkSize: 50 * 1024 * 1024, smallFileThreshold: 20 * 1024 * 1024 },
         uploadLimits: {},
-        tgChunkedBanner: { visible: false, fileName: "", fileSize: 0, totalChunks: 0, chunkSize: 18 * 1024 * 1024 },
-        tgChunkedBetaModalVisible: false,
+        /* 「虚拟分片正式上线」公告：仅首次进入上传台展示一次（见 maybeShowChunkLaunch） */
+        chunkLaunchModalVisible: false,
 
         parallelUpload: false,
         /* 并发数由并行开关派生：关 = 1，开 = 大文件 2 */
@@ -958,15 +972,6 @@
       },
       overflowFallbackActive() {
         return !this.isGuest && Boolean(this.overflowFallback) && Boolean(this.overflowFallbackMode);
-      },
-      tgChunkedBannerSummary() {
-        const b = this.tgChunkedBanner || {};
-        const chunkLabel = this.formatSize(b.chunkSize || 18 * 1024 * 1024);
-        if (b.totalChunks > 0 && b.fileSize > 0) {
-          const name = b.fileName ? `「${b.fileName}」` : "当前文件";
-          return `${name}（${this.formatSize(b.fileSize)}）正按 ${chunkLabel} 切分为 ${b.totalChunks} 片直传`;
-        }
-        return `超过 20 MB 的文件将按 ${chunkLabel} 自动切片直传，最大支持 ${this.formatSize(this.effectiveUploadLimit("telegram"))}`;
       },
 
       urlActiveCount() {
@@ -2061,24 +2066,19 @@
           );
         }
       },
-      /* Telegram 虚拟分片 Beta 提醒与说明弹窗 */
-      showTgChunkedBanner(info = {}) {
-        this.tgChunkedBanner = {
-          visible: true,
-          fileName: String(info.fileName || this.tgChunkedBanner?.fileName || ""),
-          fileSize: Number(info.fileSize) || 0,
-          totalChunks: Number(info.totalChunks) || 0,
-          chunkSize: Number(info.chunkSize) || 18 * 1024 * 1024,
-        };
+      /* 「虚拟分片正式上线」公告：只在首次进入上传台时展示一次。
+         用 localStorage 记住已读；隐私模式下 localStorage 不可写时仍然展示，
+         只是下次可能再弹一次（宁可多弹一次，也不要静默丢掉公告）。 */
+      maybeShowChunkLaunch() {
+        if (this.transferRetryId) return;
+        try {
+          if (localStorage.getItem(CHUNK_LAUNCH_STORAGE_KEY) === "1") return;
+          localStorage.setItem(CHUNK_LAUNCH_STORAGE_KEY, "1");
+        } catch (e) { /* localStorage 不可用：照常展示 */ }
+        this.chunkLaunchModalVisible = true;
       },
-      dismissTgChunkedBanner() {
-        this.tgChunkedBanner = { ...this.tgChunkedBanner, visible: false };
-      },
-      openTgChunkedBetaModal() {
-        this.tgChunkedBetaModalVisible = true;
-      },
-      closeTgChunkedBetaModal() {
-        this.tgChunkedBetaModalVisible = false;
+      closeChunkLaunchModal() {
+        this.chunkLaunchModalVisible = false;
       },
 
       /* ===== 灵动引擎 / 低性能模式 ===== */
@@ -4389,14 +4389,6 @@
             ? savedChunkSize
             : defaultChunkSize;
           const plannedTotalChunks = Math.ceil(file.size / plannedChunkSize);
-          if (mode === "telegram") {
-            this.showTgChunkedBanner({
-              fileName: file.name,
-              fileSize: file.size,
-              totalChunks: plannedTotalChunks,
-              chunkSize: plannedChunkSize,
-            });
-          }
           const isResume = Boolean(item.uploadId) && !forceFreshSession;
           if (!isResume) { item.progress = 0; item.uploadedBytes = 0; }
           item.statusText = repairMissingChunks
@@ -4695,6 +4687,12 @@
       },
       acceptChunkedUpload(item, result, mode) {
         if (!result?.src) throw new Error("合并分片未返回文件地址");
+        /* 是否真的用了虚拟分片，必须在下面把 chunkSize 清零之前记下来：
+           它只用于完成后的极小提示（队列行 + 上传结果行），不参与协议。 */
+        const chunkedPart = mode === "telegram" && item.chunkSize > 0 && item.size > item.chunkSize
+          ? { chunkSize: item.chunkSize, totalChunks: Math.ceil(item.size / item.chunkSize) }
+          : null;
+        item.virtualChunk = chunkedPart;
         this.clearResumeState(item.fileId);
         item.uploadId = null;
         item.chunkSize = 0;
@@ -4702,6 +4700,11 @@
         item.parts = null;
         item.uploadedBytes = item.size;
         const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${result.src}`, size: item.size, selected: false };
+        if (chunkedPart) {
+          uploadedObj.chunked = true;
+          uploadedObj.chunkSize = chunkedPart.chunkSize;
+          uploadedObj.totalChunks = chunkedPart.totalChunks;
+        }
         this.applyShareResult(uploadedObj, result);
         this.uploadedFiles.unshift(uploadedObj);
         this.addToHistory(uploadedObj, mode, item.folderPath);
@@ -6228,6 +6231,9 @@
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
         this.loadHistory();
       } catch (e) {}
+
+      /* 「虚拟分片正式上线」公告：首次进入上传台弹一次，不阻塞任何初始化 */
+      this.maybeShowChunkLaunch();
 
       /* 首屏入场门控：必须在挂载时就启动，且不依赖任何网络请求。
          原写法把 markBooted() 排在 await checkAuth()/checkStorageTarget()/

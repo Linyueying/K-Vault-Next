@@ -448,107 +448,57 @@
       }
       html[data-theme="dark"] .guest-banner { background: rgba(45, 30, 15, 0.65); color: #fde68a; }
 
-      /* Telegram 虚拟分片 Beta 顶部提醒横幅 */
-      .tg-beta-banner {
-        display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
-        flex-wrap: wrap;
-        padding: var(--sp-3) var(--sp-4);
-        border-radius: var(--r-md);
-        margin-bottom: var(--sp-4);
-        background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.14), rgba(var(--primary-rgb), 0.06));
-        border: 1px solid rgba(var(--primary-rgb), 0.3);
-        color: var(--text-main);
-        font-size: var(--fs-md); font-weight: 600;
-      }
-      .tg-beta-banner__body {
-        display: flex; align-items: center; gap: var(--sp-2);
-        min-width: 0; flex: 1 1 240px;
-      }
-      .tg-beta-banner__badge {
-        flex: none;
-        font-size: var(--fs-xs); font-weight: 800; letter-spacing: 0.06em;
-        padding: 2px 7px; border-radius: var(--r-pill);
-        background: var(--primary); color: #fff;
-      }
-      .tg-beta-banner__text {
-        min-width: 0; line-height: 1.45; color: var(--text-main);
-        overflow-wrap: anywhere;
-      }
-      .tg-beta-banner__actions {
-        display: flex; align-items: center; gap: var(--sp-2); flex: none;
-      }
-      .tg-beta-banner__btn {
-        border: 1px solid rgba(var(--primary-rgb), 0.35);
-        background: rgba(var(--primary-rgb), 0.12);
-        color: var(--primary);
-        font: inherit; font-size: var(--fs-sm); font-weight: 700;
-        padding: 5px 12px; border-radius: var(--r-pill);
-        cursor: pointer; white-space: nowrap;
-        transition: background var(--dur-fast) var(--ease-apple), transform 0.14s var(--ease-press);
-      }
-      .tg-beta-banner__btn:hover { background: rgba(var(--primary-rgb), 0.22); }
-      .tg-beta-banner__btn:active { transform: scale(0.96); }
-      .tg-beta-banner__close {
-        border: none; background: transparent; color: var(--text-muted);
-        width: 28px; height: 28px; border-radius: var(--r-pill);
-        display: inline-flex; align-items: center; justify-content: center;
-        cursor: pointer; transition: background var(--dur-fast) var(--ease-apple), color var(--dur-fast) var(--ease-apple);
-      }
-      .tg-beta-banner__close:hover { background: rgba(var(--primary-rgb), 0.12); color: var(--text-main); }
-
-      .tg-beta-link {
-        border: 1px solid rgba(var(--primary-rgb), 0.3);
-        background: rgba(var(--primary-rgb), 0.1);
-        color: var(--primary);
-        font: inherit; font-size: var(--fs-xs); font-weight: 700;
-        padding: 1px 8px; margin-left: 6px; border-radius: var(--r-pill);
-        cursor: pointer; vertical-align: middle;
-        transition: background var(--dur-fast) var(--ease-apple);
-      }
-      .tg-beta-link:hover { background: rgba(var(--primary-rgb), 0.2); }
-
-      /* Telegram 虚拟分片 Beta 说明弹窗 */
-      .tg-beta-modal__head {
+      /* 虚拟分片正式上线公告（首次进入上传台时展示一次） */
+      .chunk-launch { max-width: 520px; }
+      .chunk-launch__head {
         display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
       }
-      .tg-beta-modal__title {
-        display: flex; align-items: center; gap: var(--sp-2);
-        font-size: 1rem; font-weight: 800; color: var(--text-main);
+      .chunk-launch__badge {
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: var(--fs-xs); font-weight: 800; letter-spacing: 0.04em;
+        padding: 3px 10px; border-radius: var(--r-pill);
+        color: #fff;
+        background: linear-gradient(135deg, var(--primary), var(--primary-dark));
+        box-shadow: 0 6px 16px rgba(var(--primary-rgb), 0.28);
       }
-      .tg-beta-modal__title i { color: var(--primary); }
-      .tg-beta-modal__lead {
-        margin: 0; font-size: var(--fs-md); line-height: 1.55; color: var(--text-sub);
+      .chunk-launch__title {
+        margin: 2px 0 0; font-size: 1.28rem; font-weight: 800; color: var(--text-main);
+        letter-spacing: -0.01em;
       }
-      .tg-beta-modal__list {
-        display: flex; flex-direction: column; gap: var(--sp-2);
+      .chunk-launch__lead {
+        margin: 0; font-size: var(--fs-md); line-height: 1.65; color: var(--text-sub);
       }
-      .tg-beta-modal__item {
+      .chunk-launch__list {
+        list-style: none; margin: 0; padding: 0;
+        display: grid; gap: var(--sp-2);
+      }
+      .chunk-launch__list li {
         display: flex; align-items: flex-start; gap: var(--sp-3);
-        padding: var(--sp-3); border-radius: var(--r-md);
+        padding: 10px var(--sp-3); border-radius: var(--r-md);
         background: var(--glass-subtle);
         border: 1px solid var(--glass-border-ice);
-      }
-      .tg-beta-modal__item-icon {
-        flex: none; width: 30px; height: 30px; border-radius: var(--r-xs);
-        display: inline-flex; align-items: center; justify-content: center;
-        background: rgba(var(--primary-rgb), 0.14); color: var(--primary);
-        font-size: 0.85rem; margin-top: 1px;
-      }
-      .tg-beta-modal__item-body {
-        min-width: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-sub);
-      }
-      .tg-beta-modal__item-body strong {
-        display: block; color: var(--text-main); font-size: var(--fs-md); margin-bottom: 2px;
-      }
-      .tg-beta-modal__note {
-        padding: var(--sp-3); border-radius: var(--r-md);
-        background: rgba(var(--primary-rgb), 0.08);
-        border: 1px dashed rgba(var(--primary-rgb), 0.28);
         font-size: var(--fs-sm); line-height: 1.55; color: var(--text-sub);
       }
-      .tg-beta-modal__foot {
-        display: flex; justify-content: flex-end; gap: var(--sp-2);
+      .chunk-launch__list i {
+        flex: none; width: 26px; height: 26px; margin-top: 1px; border-radius: var(--r-xs);
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 0.78rem; color: var(--primary);
+        background: rgba(var(--primary-rgb), 0.12);
       }
+      .chunk-launch__list strong { display: block; color: var(--text-main); font-weight: 700; }
+      .chunk-launch__note {
+        margin: 0; font-size: var(--fs-xs); line-height: 1.6; color: var(--text-muted);
+      }
+      .chunk-launch__foot { display: flex; justify-content: flex-end; }
+
+      /* 完成后的极小提示：本次用了虚拟分片（不参与任何宣传位） */
+      .task__chunkhint {
+        color: var(--text-muted); opacity: 0.72;
+        font-size: 0.68rem; font-weight: 500; white-space: nowrap;
+      }
+      .row__chunkhint { color: var(--text-muted); opacity: 0.72; font-size: 0.7rem; }
+      .url-task__chunkhint { color: var(--text-muted); opacity: 0.72; font-size: 0.7rem; }
+
 
       /* =========================================================
          上传投放区
