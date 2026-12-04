@@ -1,7 +1,9 @@
 // Sample request timings without adding storage operations to the upload path.
 export function observeUploadRequest(operation, handler) {
   return async function (context) {
-    if (Math.random() >= 0.01) return handler(context);
+    const configured = String(context.env?.UPLOAD_METRICS_SAMPLE_RATE ?? '').trim();
+    const rate = Number(configured);
+    const successRate = configured && Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : 0.01;
 
     const started = performance.now();
     const phases = {};
@@ -23,11 +25,13 @@ export function observeUploadRequest(operation, handler) {
       status = response.status;
       return response;
     } finally {
-      timing.phase('done');
-      console.log(JSON.stringify({
-        event: 'upload_request', operation, status, backend: timing.backend,
-        failure: status >= 400 ? timing.failure : undefined, durationMs: Math.round(performance.now() - started), phases,
-      }));
+      if (status >= 400 || timing.failure || Math.random() < successRate) {
+        timing.phase('done');
+        console.log(JSON.stringify({
+          event: 'upload_request', operation, status, backend: timing.backend,
+          failure: timing.failure, durationMs: Math.round(performance.now() - started), phases,
+        }));
+      }
     }
   };
 }
