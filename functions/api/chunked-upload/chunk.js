@@ -1,3 +1,7 @@
+import {
+  getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRateLimitResponse, telegramRetryAfter,
+} from '../../utils/telegram-cooldown.js';
+export { clearTelegramCooldown } from '../../utils/telegram-cooldown.js';
 import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 /**
  * Upload one file chunk.
@@ -102,118 +106,9 @@ const MAX_KV_CHUNK_SIZE = 24 * 1024 * 1024; // 24MB
 // KV 暂存分片仍使用旧任务的 TTL。
 const CHUNK_KV_TTL_SECONDS = LEGACY_CHUNK_TTL_SECONDS;
 
-// Telegram 全局 429 冷却态：仅在真正触发 429 时写入一次（正常路径 0 写入开销），
-// L1 按 env.img_url 隔离（WeakMap），跨标签/多用户/多 isolate 通过 KV 共享剩余冷却时间，
-// 收到后续分片时在读取 18MB body 之前直接短路返回 429 + 剩余 Retry-After。
-const TG_COOLDOWN_KV_PREFIX = 'tg-cooldown:';
-const TG_MAX_RETRY_AFTER_SECONDS = 3600;
 const TG_STREAM_MAX_MS = 270_000;
 // Keep the part locked through the stream and the receipt write.
 const TG_STREAM_PART_LEASE_SECONDS = 300;
-const tgCooldownByKv = new WeakMap();
-const tgCooldownFallback = new Map();
-
-function getCooldownMap(env) {
-  if (!env?.img_url) return tgCooldownFallback;
-  let map = tgCooldownByKv.get(env.img_url);
-  if (!map) {
-    map = new Map();
-    tgCooldownByKv.set(env.img_url, map);
-  }
-  return map;
-}
-
-function telegramCooldownKey(chatId) {
-  return `${TG_COOLDOWN_KV_PREFIX}${String(chatId || '').trim()}`;
-}
-
-export async function getTelegramCooldownRemainingSec(env, chatId) {
-  const cid = String(chatId || '').trim();
-  if (!cid) return 0;
-  const now = Date.now();
-  const map = getCooldownMap(env);
-  const localUntil = map.get(cid) || 0;
-  if (localUntil > now) {
-    return Math.max(1, Math.ceil((localUntil - now) / 1000));
-  }
-  if (localUntil > 0) map.delete(cid);
-
-  if (env?.img_url) {
-    try {
-      const stored = await env.img_url.get(telegramCooldownKey(cid), { type: 'json' });
-      const until = Number(stored?.until || 0);
-      if (Number.isFinite(until) && until > now) {
-        map.set(cid, until);
-        return Math.max(1, Math.ceil((until - now) / 1000));
-      }
-    } catch {
-      // ignore KV read failure; fall through to normal upload
-    }
-  }
-  return 0;
-}
-
-export async function recordTelegramCooldown(env, chatId, retryAfterSec) {
-  const cid = String(chatId || '').trim();
-  const secs = Math.max(1, Math.min(TG_MAX_RETRY_AFTER_SECONDS, Math.ceil(Number(retryAfterSec) || 5)));
-  if (!cid) return;
-  const until = Date.now() + secs * 1000;
-  const map = getCooldownMap(env);
-  const nextUntil = Math.max(map.get(cid) || 0, until);
-  map.set(cid, nextUntil);
-
-  if (env?.img_url) {
-    // Cloudflare KV 最小 expirationTtl 为 60s；实际精确过期由 payload.until 裁决
-    const kvTtl = Math.max(60, Math.min(TG_MAX_RETRY_AFTER_SECONDS + 60, secs + 5));
-    await env.img_url
-      .put(
-        telegramCooldownKey(cid),
-        JSON.stringify({ until: nextUntil, retryAfter: secs }),
-        { expirationTtl: kvTtl }
-      )
-      .catch(() => {});
-  }
-}
-
-/** @internal 供测试在同 env 模拟时间推进时清理冷却态 */
-export async function clearTelegramCooldown(env, chatId = null) {
-  const map = getCooldownMap(env);
-  if (chatId) {
-    const cid = String(chatId).trim();
-    map.delete(cid);
-    if (env?.img_url) {
-      await env.img_url.delete(telegramCooldownKey(cid)).catch(() => {});
-    }
-    return;
-  }
-  const keys = Array.from(map.keys());
-  map.clear();
-  if (env?.img_url) {
-    for (const cid of keys) {
-      await env.img_url.delete(telegramCooldownKey(cid)).catch(() => {});
-    }
-  }
-}
-
-export function telegramRateLimitResponse(retryAfterSec, shared = false) {
-  const retryAfter = Math.max(1, Math.min(TG_MAX_RETRY_AFTER_SECONDS, Math.ceil(Number(retryAfterSec) || 5)));
-  return new Response(
-    JSON.stringify({
-      error: `Telegram 触发频控限流，将在 ${retryAfter} 秒后重试`,
-      code: 'TG_RATE_LIMITED',
-      retryable: true,
-      retryAfter,
-      ...(shared ? { cooldownSource: 'shared' } : {}),
-    }),
-    {
-      status: 429,
-      headers: {
-        'Content-Type': 'application/json',
-        'Retry-After': String(retryAfter),
-      },
-    }
-  );
-}
 
 /**
  * 按分片体积计算 Telegram sendDocument 空闲超时（25s ~ 55s）。
@@ -975,11 +870,7 @@ async function handleUploadRequest(context, timing) {
         // 给前端：<=300s 自动倒计时续传，>300s 优雅暂停保留断点。
         if (tgResp.status === 429) {
           if (timing) timing.failure = 'upstream_rate_limit';
-          const retryAfter = Math.max(
-            1,
-            Math.min(TG_MAX_RETRY_AFTER_SECONDS, Number(tgData?.parameters?.retry_after) || 5)
-          );
-          await recordTelegramCooldown(env, tgChatId, retryAfter);
+          const retryAfter = await recordTelegramCooldown(env, tgChatId, telegramRetryAfter(tgResp, tgData));
           chunkArrayBuffer = null;
           return telegramRateLimitResponse(retryAfter);
         }

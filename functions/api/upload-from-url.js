@@ -1,3 +1,6 @@
+import {
+  getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRateLimitResponse, telegramRetryAfter,
+} from '../utils/telegram-cooldown.js';
 import { recordStorageNode } from '../utils/storage-location.js';
 import { normalizeRangeValidator } from '../utils/range-upload-source.js';
 import { envValue } from '../utils/env-config.js';
@@ -714,9 +717,13 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     return response;
   } catch (error) {
     if (error instanceof RemoteUploadError) {
+      if (error.code === 'TG_RATE_LIMITED') {
+        return telegramRateLimitResponse(error.retryAfter, error.cooldownSource === 'shared');
+      }
       return jsonResponse(
         {
           error: error.message,
+          ...(error.timedOut ? { timedOut: true } : {}),
           ...(error.code ? { code: error.code } : {}),
           ...(error.retryable ? { retryable: true } : {}),
         },
@@ -1333,11 +1340,16 @@ function appendCommonMetadata(metadata, folderPath) {
   };
 }
 
-async function postTelegramUpload(apiUrl, buildFormData, signal) {
+async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
   const startedAt = Date.now();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (signal?.aborted) {
       throw new RemoteUploadError(408, "转存连接已断开");
+    }
+    const remaining = await getTelegramCooldownRemainingSec(env, chatId);
+    signal?.throwIfAborted();
+    if (remaining > 0) {
+      return { response: telegramRateLimitResponse(remaining, true) };
     }
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
@@ -1359,13 +1371,15 @@ async function postTelegramUpload(apiUrl, buildFormData, signal) {
         return { response, data };
       }
       if (response.status === 429) {
-        const retryAfter = Number(data?.parameters?.retry_after || response.headers.get("Retry-After") || 0);
-        const validRetry = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0;
-        if (validRetry > 0 && validRetry <= 5 && attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
-          await sleepWithSignal(validRetry * 1000 + 200, signal);
+        const supplied = telegramRetryAfter(response, data);
+        const retryAfter = await recordTelegramCooldown(env, chatId, supplied);
+        console.log(JSON.stringify({ event: 'upload_request', operation: 'url-transfer', backend: 'telegram',
+          status: 429, failure: 'upstream_rate_limit' }));
+        if (retryAfter <= 5 && attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
+          await sleepWithSignal(retryAfter * 1000 + 200, signal);
           continue;
         }
-        return { response, data, retryAfter: validRetry };
+        return { response: telegramRateLimitResponse(retryAfter) };
       }
       if (response.status >= 500 && attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
         await new Promise((resolve) => setTimeout(resolve, TELEGRAM_RETRY_DELAY_MS));
@@ -1377,6 +1391,8 @@ async function postTelegramUpload(apiUrl, buildFormData, signal) {
         throw new RemoteUploadError(408, "转存连接已断开");
       }
       if (timedOut) {
+        console.log(JSON.stringify({ event: 'upload_request', operation: 'url-transfer', backend: 'telegram',
+          status: 504, failure: 'transfer_timeout' }));
         return { timedOut: true, error };
       }
       if (attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
@@ -1394,24 +1410,13 @@ async function postTelegramUpload(apiUrl, buildFormData, signal) {
 
 function formatTelegramUploadFailure(result) {
   if (result?.timedOut) {
-    return jsonResponse({ error: "Telegram 上传超时，请稍后重试", retryable: true }, 504);
+    return jsonResponse({ error: "Telegram 上传超时，请稍后重试", retryable: true, timedOut: true }, 504);
   }
   if (result?.networkError) {
     return jsonResponse({ error: `Telegram request failed: ${result.networkError.message}` }, 502);
   }
   const status = result?.response?.status || 500;
-  if (status === 429) {
-    const retryAfter = result.retryAfter || 0;
-    const hint = retryAfter > 0 ? `（建议 ${retryAfter} 秒后重试）` : "";
-    return jsonResponse(
-      {
-        error: `Telegram 触发限流${hint}`,
-        retryable: true,
-        ...(retryAfter > 0 ? { retryAfter } : {}),
-      },
-      429
-    );
-  }
+  if (status === 429) return result.response;
   const description = result?.data?.description || `Telegram upload failed (HTTP ${status})`;
   return jsonResponse({ error: description }, status >= 500 ? 502 : 500);
 }
@@ -1425,6 +1430,8 @@ async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentTyp
   const apiUrl = buildTelegramBotApiUrl(env, apiEndpoint);
 
   const primary = await postTelegramUpload(
+    env,
+    chatId,
     apiUrl,
     () => {
       const formData = new FormData();
@@ -1441,6 +1448,8 @@ async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentTyp
 
   if (apiEndpoint === "sendAudio" && !primary.timedOut && !primary.networkError && primary.response?.status !== 429) {
     const fallback = await postTelegramUpload(
+      env,
+      chatId,
       buildTelegramBotApiUrl(env, "sendDocument"),
       () => {
         const docFormData = new FormData();
@@ -1590,6 +1599,8 @@ async function uploadToTelegramChunked(
     const partFile = new File([slice], partFileName, { type: "application/octet-stream" });
 
     const res = await postTelegramUpload(
+      env,
+      chatId,
       apiUrl,
       () => {
         const formData = new FormData();
@@ -1604,7 +1615,8 @@ async function uploadToTelegramChunked(
       const errResp = formatTelegramUploadFailure(res);
       const errData = await errResp.json().catch(() => ({ error: "Telegram 分片上传失败" }));
       throw new RemoteUploadError(errResp.status, errData.error || "Telegram 分片上传失败", {
-        retryable: Boolean(errData.retryable),
+        retryable: Boolean(errData.retryable), code: errData.code, retryAfter: errData.retryAfter,
+        timedOut: errData.timedOut, cooldownSource: errData.cooldownSource,
       });
     }
 

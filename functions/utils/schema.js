@@ -804,6 +804,13 @@ const M0032_UPLOAD_PART_SHA256 = [
   `ALTER TABLE upload_parts ADD COLUMN sha256 TEXT`,
 ];
 
+const M0033_TELEGRAM_UPLOAD_COOLDOWNS = [
+  `CREATE TABLE IF NOT EXISTS telegram_upload_cooldowns (
+    chat_id TEXT PRIMARY KEY,
+    until_ms INTEGER NOT NULL
+  )`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -893,6 +900,7 @@ export const MIGRATIONS = [
     guard: { type: 'column', table: 'upload_parts', column: 'sha256' },
     statements: M0032_UPLOAD_PART_SHA256,
   },
+  { id: '0033_telegram_upload_cooldowns', statements: M0033_TELEGRAM_UPLOAD_COOLDOWNS },
 ];
 
 // ============================================================================

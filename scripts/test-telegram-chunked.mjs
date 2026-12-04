@@ -1463,7 +1463,7 @@ test('deleteTelegramMessagesBatch deletes 114 chunks in 2 subrequests via delete
   }
 });
 
-test('chunk.js enforces shared server-side 429 cooldown across uploads with zero KV writes on normal path', async () => {
+test('chunk.js enforces shared server-side 429 cooldown through D1 with no cooldown writes on normal path', async () => {
   const tg = createMockTelegramServer();
   const origFetch = globalThis.fetch;
   globalThis.fetch = tg.mockFetch;
@@ -1514,7 +1514,7 @@ test('chunk.js enforces shared server-side 429 cooldown across uploads with zero
     );
     const { uploadId: uploadB } = await initB.json();
 
-    // 1) Normal upload writes ZERO tg-cooldown: keys to KV
+    // A successful upload creates neither a D1 cooldown row nor a KV cooldown key.
     const okRes = await chunkPost(
       makeContext(
         authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${uploadA}&chunkIndex=0`, {
@@ -1529,6 +1529,10 @@ test('chunk.js enforces shared server-side 429 cooldown across uploads with zero
       )
     );
     assert.equal(okRes.status, 200);
+    const readCooldown = () => env.DB.prepare(
+      'SELECT until_ms FROM telegram_upload_cooldowns WHERE chat_id = ?'
+    ).bind(env.TG_CHAT_ID).first();
+    assert.equal(await readCooldown(), null);
     assert.equal(
       kv.putKeys.some((k) => k.startsWith('tg-cooldown:')),
       false,
@@ -1554,7 +1558,8 @@ test('chunk.js enforces shared server-side 429 cooldown across uploads with zero
     );
     assert.equal(rA.status, 429);
     assert.equal(tg.stats.sendDocumentCalls, sendCallsBefore + 1);
-    assert.equal(kv.putKeys.some((k) => k.startsWith('tg-cooldown:')), true);
+    assert.ok((await readCooldown()).until_ms > Date.now());
+    assert.equal(kv.putKeys.some((k) => k.startsWith('tg-cooldown:')), false);
 
     const rB = await chunkPost(
       makeContext(

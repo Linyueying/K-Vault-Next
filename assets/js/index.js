@@ -2961,7 +2961,7 @@
                   break;
                 }
 
-                if (res.status === 429) {
+                if (data?.code === "TG_RATE_LIMITED" || (!task.telegramChunked && res.status === 429)) {
                   const retryAfter = Math.max(
                     1,
                     Number(data?.retryAfter || res.headers.get("Retry-After") || 5)
@@ -3008,12 +3008,17 @@
                 }
 
                 const retryable = Boolean(
-                  data?.retryable || [408, 500, 502, 503, 504].includes(res.status)
+                  data?.retryable || [408, 429, 500, 502, 503, 504].includes(res.status)
                 );
                 if (retryable && attempt < maxUrlChunkAttempts) {
                   const hintMs = this.parseRetryAfterMs(data?.retryAfter || res.headers.get("Retry-After"), 30000);
-                  const backoffMs = Math.max(hintMs, Math.min(12000, 1000 * Math.pow(2, attempt - 1)));
-                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(backoffMs, signal));
+                  const error = this.uploadResponseError(res.status, data, "分片待重试");
+                  const kind = window.KVaultChunkScheduler.telegramFailureKind(error);
+                  const backoff = kind === "receipt_write" ? 1000
+                    : kind === "part_busy" ? 3000 : Math.min(12000, 1000 * Math.pow(2, attempt - 1));
+                  task.message = this.formatRetryReason(error);
+                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(Math.max(hintMs, backoff), signal));
+                  task.message = "";
                   continue;
                 }
                 throw this.uploadResponseError(res.status, data, `分片 ${chunkIndex + 1}/${totalChunks} 转存失败`);
@@ -3682,7 +3687,8 @@
       formatRetryReason(err) {
         if (!err) return "传输中断";
         if (this.isRateLimitError(err)) return "触发频控";
-        if (err.code === "TG_PART_BUSY") return "分片处理中";
+        if (err.code === "TG_PART_BUSY") return "等待分片锁释放";
+        if (err.code === "TG_PART_STATE_RETRY") return "分片回执暂未保存";
         if (err.isTimeout) return "请求超时";
         if (err.networkError) return "网络波动";
         const status = Number(err.status);

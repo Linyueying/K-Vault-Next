@@ -134,6 +134,14 @@
     return Math.min(30000, jittered);
   }
 
+  function telegramFailureKind(error) {
+    if (error?.code === "TG_RATE_LIMITED") return "rate_limit";
+    if (error?.code === "TG_PART_BUSY") return "part_busy";
+    if (error?.code === "TG_PART_STATE_RETRY") return "receipt_write";
+    if (error?.isTimeout || error?.code === "RANGE_TIMEOUT") return "transfer_timeout";
+    return "";
+  }
+
   /**
    * 精准分片调度器：
    * - Telegram 虚拟分片：
@@ -310,11 +318,10 @@
 
     function handleFailure(entry, err, nowArg) {
       const now = nowArg !== undefined ? nowArg : nowFn();
-      const code = String(err?.code || "");
       const status = Number(err?.status || 0);
-      const isRateLimit = code === "TG_RATE_LIMITED" || status === 429;
-      const isPartBusy = code === "TG_PART_BUSY";
-      const isServerBusy = status >= 500 || err?.isTimeout === true || code === "TG_PART_RETRY" || code === "TG_PART_STATE_RETRY";
+      const kind = telegramFailureKind(err);
+      const isRateLimit = kind === "rate_limit" || (!isTelegram && status === 429);
+      const isServerBusy = !kind && status >= 500;
 
       cleanStreak = 0;
 
@@ -355,7 +362,7 @@
         };
       }
 
-      if (isPartBusy) {
+      if (kind === "part_busy") {
         entry.busyDefers += 1;
         if (entry.busyDefers > maxBusyDefers) {
           return { action: "fail" };
@@ -384,9 +391,14 @@
         return { action: "fail" };
       }
 
-      if (isTelegram) {
+      if (isTelegram && kind !== "receipt_write") {
         steadyMode = true;
         activeLimit = 1;
+        if (kind === "transfer_timeout") {
+          pacingStep = Math.min(pacingSteps.length - 1, pacingStep + 1);
+        }
+        // This backoff belongs to the current file only; the channel cooldown
+        // is owned by the server and activated solely by Bot API 429s.
         if (isServerBusy) {
           consecutiveServerErrors += 1;
           pacingStep = Math.min(pacingSteps.length - 1, pacingStep + 1);
@@ -398,13 +410,13 @@
           cooldownReason = "server_busy";
           lastDispatchAt = 0;
         }
-      } else if (activeLimit > 1) {
+      } else if (!isTelegram && activeLimit > 1) {
         activeLimit = Math.max(1, Math.floor(activeLimit / 2));
       }
 
       const deferMs = computeBackoffMs(
         entry.errorAttempts,
-        isTelegram ? 1500 : 800,
+        kind === "receipt_write" ? 500 : isTelegram ? 1500 : 800,
         isTelegram ? 25000 : 15000,
         err?.retryAfterMs,
         randFn
@@ -414,7 +426,7 @@
       else queue.unshift(entry);
       return {
         action: "requeue",
-        kind: isServerBusy ? "server_busy" : "transient",
+        kind: kind || (isServerBusy ? "server_busy" : "transient"),
         waitMs: Math.max(0, entry.notBefore - now),
         attempt: entry.errorAttempts,
         maxRetries: maxErrorAttempts - 1,
@@ -464,6 +476,7 @@
     TG_MAX_ERROR_ATTEMPTS,
     TG_MAX_BUSY_DEFERS,
     TG_MAX_RATE_LIMIT_WAITS,
+    telegramFailureKind,
     mergePartsList,
     resolveResumedChunks,
     computeUploadedBytes,

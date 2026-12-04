@@ -1,3 +1,6 @@
+import {
+  getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRateLimitResponse, telegramRetryAfter,
+} from '../../utils/telegram-cooldown.js';
 /**
  * Range-chunked remote URL transfer for one chunk of an initialized upload task.
  * POST /api/chunked-upload/url-chunk
@@ -37,15 +40,11 @@ import { MAX_REDIRECTS, validateRedirectLocation, validateRemoteUrl } from '../.
 import {
   computeExpectedChunkSize,
   computeTelegramSendTimeoutMs,
-  getTelegramCooldownRemainingSec,
-  recordTelegramCooldown,
-  telegramRateLimitResponse,
 } from './chunk.js';
 
 const MAX_URL_CHUNK_SIZE = 64 * 1024 * 1024; // 64MB (>= 50MB R2 part)
 const RANGE_IDLE_TIMEOUT_MS = 40_000;
 const RANGE_EOF_GRACE_MS = 1_500;
-const TG_MAX_RETRY_AFTER_SECONDS = 3600;
 const INNER_RETRY_BUDGET_MS = 25_000;
 
 class RangeFetchError extends Error {
@@ -678,6 +677,7 @@ async function handleUploadRequest(context, timing) {
     let tgResp = null;
     let tgData = null;
     let lastErr = null;
+    let sendTimedOut = false;
 
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       if (request.signal?.aborted) {
@@ -708,12 +708,14 @@ async function handleUploadRequest(context, timing) {
           signal: ctrl.signal,
         });
         tgData = await tgResp.json().catch(() => null);
+        ctrl.signal.throwIfAborted();
       } catch (netErr) {
         if (request.signal?.aborted) {
           chunkBytes = null;
           return jsonResponse({ error: '分片转存已取消', code: 'ABORTED', retryable: true }, 408);
         }
-        if (timing && timedOut) timing.failure = 'transfer_timeout';
+        sendTimedOut = timedOut;
+        if (timing && sendTimedOut) timing.failure = 'transfer_timeout';
         lastErr = timedOut ? new Error('Telegram sendDocument 超时') : netErr;
         tgResp = null;
         tgData = null;
@@ -729,11 +731,7 @@ async function handleUploadRequest(context, timing) {
 
       if (tgResp.status === 429) {
         if (timing) timing.failure = 'upstream_rate_limit';
-        const retryAfter = Math.max(
-          1,
-          Math.min(TG_MAX_RETRY_AFTER_SECONDS, Number(tgData?.parameters?.retry_after) || 5)
-        );
-        await recordTelegramCooldown(env, tgChatId, retryAfter);
+        const retryAfter = await recordTelegramCooldown(env, tgChatId, telegramRetryAfter(tgResp, tgData));
         chunkBytes = null;
         return telegramRateLimitResponse(retryAfter);
       }
@@ -761,7 +759,8 @@ async function handleUploadRequest(context, timing) {
       const isTransient = !status || status >= 500 || status === 408;
       if (isTransient) {
         return jsonResponse(
-          { error: `Telegram 分片上传暂时失败，请重试: ${detail}`, code: 'TG_PART_RETRY', retryable: true },
+          { error: `Telegram 分片上传暂时失败，请重试: ${detail}`, code: 'TG_PART_RETRY', retryable: true,
+            ...(sendTimedOut ? { timedOut: true } : {}) },
           503,
           { 'Retry-After': '1' }
         );
@@ -812,8 +811,10 @@ async function handleUploadRequest(context, timing) {
     });
   } catch (error) {
     if (error instanceof RangeFetchError) {
+      const timedOut = error.code === 'RANGE_TIMEOUT';
+      if (timing && timedOut) timing.failure = 'transfer_timeout';
       return jsonResponse(
-        { error: error.message, code: error.code, retryable: error.retryable },
+        { error: error.message, code: error.code, retryable: error.retryable, ...(timedOut ? { timedOut } : {}) },
         error.status
       );
     }
