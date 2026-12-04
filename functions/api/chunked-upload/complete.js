@@ -1,3 +1,4 @@
+import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 import { recordStorageNode } from '../../utils/storage-location.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { r2CompletionKey, readR2Completion } from '../../utils/chunk-state.js';
@@ -141,6 +142,7 @@ import {
   CHUNK_SIZE_TELEGRAM,
   TELEGRAM_WEB_UPLOAD_LIMIT,
   TELEGRAM_CHUNKED_MAX_FILE_SIZE,
+  MAX_TOTAL_CHUNKS,
 } from '../../utils/chunk-limits.js';
 import {
   canDiscardUncommittedFile,
@@ -235,6 +237,19 @@ async function handleUploadRequest(context) {
       return jsonResponse({ error: 'Invalid JSON body' }, 400);
     }
 
+    const requestedChecksums = body?.partChecksums;
+    const completionSha256 = Array.isArray(requestedChecksums) && requestedChecksums.length > 0
+      && requestedChecksums.length <= MAX_TOTAL_CHUNKS && requestedChecksums.every(isChunkSha256)
+      ? await chunkSha256(new TextEncoder().encode(requestedChecksums.join('')))
+      : null;
+    const replyToReceipt = receipt => {
+      if (isSampledUpload(receipt.fileId) &&
+          (!completionSha256 || receipt.completionSha256 !== completionSha256)) {
+        return contentChangedResponse();
+      }
+      return jsonResponse(receipt.body || { error: '完成快照损坏' });
+    };
+
     uploadId = body?.uploadId;
     if (
       !uploadId ||
@@ -252,7 +267,7 @@ async function handleUploadRequest(context) {
       const receipt = await readR2Completion(env, uploadId);
       if (receipt) {
         if (receipt.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
-        return jsonResponse(receipt.body);
+        return replyToReceipt(receipt);
       }
     }
     if (!taskData || isChunkTaskExpired(taskData)) {
@@ -267,11 +282,11 @@ async function handleUploadRequest(context) {
         if (doneSnapshot.ownerId && doneSnapshot.ownerId !== ownerId) {
           return jsonResponse({ error: '无权操作该上传任务' }, 403);
         }
-        return jsonResponse(doneSnapshot.body || { error: '完成快照损坏' });
+        return replyToReceipt(doneSnapshot);
       }
       const outcome = await readTelegramUploadOutcome(env, uploadId);
       if (outcome?.phase === 'done' && outcome.ownerId === ownerId) {
-        return jsonResponse(outcome.body);
+        return replyToReceipt(outcome);
       }
       return jsonResponse({ error: '上传任务不存在或已过期' }, 404);
     }
@@ -303,6 +318,10 @@ async function handleUploadRequest(context) {
       );
     }
 
+    const expectedChecksums = isSampledUpload(taskData.fileId) ? requestedChecksums : null;
+    if (isSampledUpload(taskData.fileId) && (!completionSha256 || expectedChecksums.length !== totalChunks)) {
+      return jsonResponse({ error: '缺少完整的分片 SHA-256 清单', code: 'CHUNK_SHA256_REQUIRED' }, 400);
+    }
     folderPath = normalizeFolderPath(taskData.folderPath || '');
     fileExtension = getFileExtension(taskData.fileName);
 
@@ -329,7 +348,15 @@ async function handleUploadRequest(context) {
       // 校验还是元数据写入失败，重试都不应再次调用 mp.complete()
       // （uploadId 已失效，二次调用必然抛错并误触发 abort）。
       const completionPhase = taskData.completionPhase || 'uploading';
+      let verifiedParts;
+      if (expectedChecksums) {
+        const stored = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
+        const verification = verifyPartReceipts(stored, expectedChecksums);
+        if (verification.response) return verification.response;
+        verifiedParts = verification.parts;
+      }
       if (completionPhase === 'object_ready') {
+        if (expectedChecksums && taskData.completionSha256 !== completionSha256) return contentChangedResponse();
         r2Completed = true;
         uploadedFileInfo = {
           type: 'r2',
@@ -348,12 +375,12 @@ async function handleUploadRequest(context) {
         // 没有这段兜底，跨设备续传会卡在"分片都在 R2，却凑不出 parts"上，
         // 只能全量重传。
         // ============================================================
-        let rawParts =
+        let rawParts = verifiedParts || (
           Array.isArray(body?.parts) && body.parts.length
             ? body.parts
             : Array.isArray(taskData.uploadedParts)
               ? taskData.uploadedParts
-              : [];
+              : []);
 
         if (rawParts.length < totalChunks) {
           const serverParts = await listUploadedParts(env, uploadId);
@@ -433,6 +460,15 @@ async function handleUploadRequest(context) {
           }
 
           if (headObj && Number(headObj.size) === fileSizeNum) {
+            if (expectedChecksums) {
+              try {
+                if (!await verifyRecoveredR2Object(env.R2_BUCKET, taskData, expectedChecksums, headObj.etag)) {
+                  return contentChangedResponse();
+                }
+              } catch {
+                return jsonResponse({ error: 'R2 合并结果暂无法校验', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
+              }
+            }
             console.warn(
               `Complete: mp.complete threw but object exists with matching size, ` +
                 `treating as merged (uploadId=${uploadId})`
@@ -505,6 +541,7 @@ async function handleUploadRequest(context) {
           type: 'r2',
           key: taskData.r2Multipart.key,
         };
+        if (expectedChecksums) taskData.completionSha256 = completionSha256;
         await persistTaskPhase(env, uploadId, taskData, 'object_ready').catch(
           (e) => console.warn('persistTaskPhase(object_ready) failed:', e)
         );
@@ -604,7 +641,7 @@ async function handleUploadRequest(context) {
         return jsonResponse({ error: '任务正在处理，请重试', code: 'TG_TASK_BUSY', retryable: true }, 503);
       }
       const outcome = await readTelegramUploadOutcome(env, uploadId);
-      if (outcome?.phase === 'done') return jsonResponse(outcome.body);
+      if (outcome?.phase === 'done') return replyToReceipt(outcome);
       if (outcome?.phase === 'canceled') {
         return jsonResponse({ error: '上传任务已取消', code: 'UPLOAD_CANCELED' }, 409);
       }
@@ -613,8 +650,9 @@ async function handleUploadRequest(context) {
       metadataKey = responseFileKey;
       const committed = await findCommittedTelegramUpload(env, uploadId, taskData.fileName);
       if (committed) {
+        if (expectedChecksums && committed.completionSha256 !== completionSha256) return contentChangedResponse();
         const result = buildCompletionResponse(taskData, responseFileKey, committed);
-        await writeTelegramUploadOutcome(env, uploadId, telegramDoneOutcome(taskData, result));
+        await writeTelegramUploadOutcome(env, uploadId, telegramDoneOutcome(taskData, result, completionSha256));
         await cleanupCommittedTelegramTask(context, uploadId, taskData);
         return jsonResponse(result);
       }
@@ -630,6 +668,10 @@ async function handleUploadRequest(context) {
       }
 
       const parts = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
+      if (expectedChecksums) {
+        const verification = verifyPartReceipts(parts, expectedChecksums);
+        if (verification.response) return verification.response;
+      }
       const byNumber = new Map(parts.map((part) => [part.partNumber, part]));
       const missingChunks = [];
       for (let i = 1; i <= totalChunks; i++) {
@@ -777,6 +819,9 @@ async function handleUploadRequest(context) {
             { error: `分片 ${i} 超出声明文件大小`, code: 'CHUNK_OVERFLOW' },
             400
           );
+        }
+        if (expectedChecksums && await chunkSha256(bytes) !== expectedChecksums[i]) {
+          return integrityRepairResponse([i]);
         }
         completeBuffer.set(bytes, offset);
         offset += bytes.byteLength;
@@ -1012,6 +1057,7 @@ async function handleUploadRequest(context) {
           storageType === 'telegram' ? taskData.telegramMessageId : undefined,
         telegramChatId:
           storageType === 'telegram' ? taskData.telegramChatId || envValue(env, 'TG_CHAT_ID') : undefined,
+        ...(expectedChecksums ? { completionSha256 } : {}),
         ...extraMetadata,
       };
 
@@ -1069,7 +1115,7 @@ async function handleUploadRequest(context) {
     const finalResponse = buildCompletionResponse(taskData, responseFileKey, storedMetadata);
     const isTelegramChunked = isTelegramUpload(taskData);
     if (isTelegramChunked) {
-      await writeTelegramUploadOutcome(env, uploadId, telegramDoneOutcome(taskData, finalResponse));
+      await writeTelegramUploadOutcome(env, uploadId, telegramDoneOutcome(taskData, finalResponse, completionSha256));
     }
 
     // ============================================
@@ -1110,6 +1156,7 @@ async function handleUploadRequest(context) {
       try {
         await env.R2_BUCKET.put(r2CompletionKey(uploadId), JSON.stringify({
           phase: 'done', body: finalResponse, ownerId, fileId: taskData.fileId,
+          ...(expectedChecksums ? { completionSha256, chunkSize: taskData.chunkSize } : {}),
           folderPath: taskData.folderPath || '', storageMode: storageType,
         }), { httpMetadata: { contentType: 'application/json' } });
       } catch (error) {
@@ -1125,6 +1172,7 @@ async function handleUploadRequest(context) {
           body: finalResponse,
           ownerId,
           fileId: taskData.fileId,
+          ...(expectedChecksums ? { completionSha256, chunkSize: taskData.chunkSize } : {}),
           folderPath: taskData.folderPath || '',
           storageMode: storageType,
           expiresAt: Date.now() + DONE_SNAPSHOT_TTL_SECONDS * 1000,
@@ -1142,7 +1190,7 @@ async function handleUploadRequest(context) {
       deletePartStates(env, uploadId, totalChunks).catch((e) =>
         console.error('deletePartStates failed:', e)
       ),
-      deleteResumeMap(env, ownerId, taskData?.fileId).catch((e) =>
+      deleteResumeMap(env, ownerId, taskData?.fileId, uploadId).catch((e) =>
         console.error('deleteResumeMap failed:', e)
       ),
       removePendingMultipart(env, ownerId, uploadId).catch((e) => {
@@ -1228,11 +1276,63 @@ async function handleUploadRequest(context) {
   }
 }
 
-function telegramDoneOutcome(task, body) {
+function integrityRepairResponse(missingChunks) {
+  return jsonResponse({
+    error: '部分分片的 SHA-256 回执缺失或不匹配',
+    code: 'CHUNKS_INCOMPLETE',
+    missingChunks,
+    retryable: true,
+  }, 409);
+}
+
+function verifyPartReceipts(parts, expectedChecksums) {
+  const byNumber = new Map(parts.map(part => [part.partNumber, part]));
+  const verified = [];
+  const missing = [];
+  for (let i = 0; i < expectedChecksums.length; i++) {
+    const part = byNumber.get(i + 1);
+    if (part?.sha256 === expectedChecksums[i]) verified.push(part);
+    else missing.push(i);
+  }
+  return missing.length ? { response: integrityRepairResponse(missing) } : { parts: verified };
+}
+
+function contentChangedResponse() {
+  return jsonResponse({ error: '候选上传已完成，但文件内容不同', code: 'UPLOAD_CONTENT_CHANGED' }, 409);
+}
+
+async function verifyRecoveredR2Object(bucket, task, expected, etag) {
+  // R2 may complete a request whose response was lost. A size-only HEAD
+  // cannot identify which candidate won; verify the object only on this path.
+  for (let i = 0; i < expected.length; i++) {
+    const offset = i * task.chunkSize;
+    const length = Math.min(task.chunkSize, task.fileSize - offset);
+    const part = await bucket.get(task.r2Multipart.key, {
+      range: { offset, length },
+      ...(etag ? { onlyIf: { etagMatches: etag } } : {}),
+    });
+    if (!part?.body) return false;
+    if (typeof crypto.DigestStream === 'function') {
+      const verification = verifyChunkStream(part.body, expected[i]);
+      try {
+        await verification.body.pipeTo(new WritableStream());
+      } catch (error) {
+        if (verification.invalid) return false;
+        throw error;
+      }
+    } else if (await chunkSha256(await part.arrayBuffer()) !== expected[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function telegramDoneOutcome(task, body, completionSha256) {
   return {
     phase: 'done',
     ownerId: task.ownerId,
     fileId: task.fileId,
+    ...(isSampledUpload(task.fileId) ? { completionSha256, chunkSize: task.chunkSize } : {}),
     folderPath: task.folderPath || '',
     storageMode: 'telegram',
     body,

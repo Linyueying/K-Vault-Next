@@ -167,13 +167,14 @@
       ? opts.maxRateLimitWaits
       : (isTelegram ? TG_MAX_RATE_LIMIT_WAITS : DEFAULT_MAX_RATE_LIMIT_WAITS);
 
-    const queue = pendingIndices.map((index) => ({
+    const makeEntry = (index) => ({
       index,
       errorAttempts: 0,
       busyDefers: 0,
       rateLimitWaits: 0,
       notBefore: 0,
-    }));
+    });
+    const queue = pendingIndices.map(makeEntry);
 
     const dispatchHistory = [];
     let activeLimit = isTelegram ? Math.min(maxWorkers, pendingIndices.length > burstAllowance ? 2 : maxWorkers) : maxWorkers;
@@ -448,6 +449,7 @@
       handleFailure,
       getState,
       isEmpty: () => queue.length === 0,
+      enqueue: (index) => queue.push(makeEntry(index)),
     };
   }
 

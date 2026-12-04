@@ -1,3 +1,4 @@
+import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 /**
  * Upload one file chunk.
  * POST /api/chunked-upload/chunk[?uploadId=<id>&chunkIndex=<n>]
@@ -430,6 +431,17 @@ async function handleUploadRequest(context, timing) {
     }
 
     const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+    const integrityRequired = isSampledUpload(taskData.fileId);
+    const sha256 = integrityRequired ? request.headers.get('X-Chunk-SHA256') : null;
+    if (integrityRequired && !isChunkSha256(sha256)) {
+      return jsonResponse({ error: '缺少有效的分片 SHA-256', code: 'CHUNK_SHA256_REQUIRED' }, 400);
+    }
+    const checksumMismatch = () => jsonResponse(
+      { error: '分片 SHA-256 校验失败', code: 'CHUNK_SHA256_MISMATCH' }, 400
+    );
+    let verification;
+    let replacedTelegramPart;
+
 
     const makeTelegramReusedResponse = (existingPart, size) => jsonResponse({
       success: true,
@@ -437,11 +449,12 @@ async function handleUploadRequest(context, timing) {
       partNumber: existingPart.partNumber,
       etag: existingPart.etag,
       size,
+      ...(sha256 ? { sha256 } : {}),
       chunkBackend: 'telegram',
       reused: true,
     });
 
-    const findReusableTelegramPart = async (expectedBytes) => {
+    const findReusableTelegramPart = async (expectedBytes, heldLock = false) => {
       const existingPart = await getUploadedPart(env, uploadId, chunkIndex, { strict: true });
       if (
         existingPart &&
@@ -449,7 +462,8 @@ async function handleUploadRequest(context, timing) {
         decodeTelegramPartRef(existingPart.etag)?.fileId &&
         (!existingPart.size || existingPart.size === expectedBytes)
       ) {
-        return existingPart;
+        if (!sha256 || existingPart.sha256 === sha256) return existingPart;
+        if (heldLock) replacedTelegramPart = existingPart;
       }
       return null;
     };
@@ -554,7 +568,7 @@ async function handleUploadRequest(context, timing) {
         }
         releaseTelegramPart = start.release;
         // 持锁后二次校验，防止两个并发请求同时穿过无锁快路径导致重复向频道发片。
-        const existingAfterLock = await findReusableTelegramPart(contentLength);
+        const existingAfterLock = await findReusableTelegramPart(contentLength, true);
         if (existingAfterLock) {
           await cancelRequestBody();
           return makeTelegramReusedResponse(existingAfterLock, contentLength);
@@ -567,11 +581,13 @@ async function handleUploadRequest(context, timing) {
       //   彻底消除 18MB ArrayBuffer + File + FormData 约 54MB 峰值拷贝导致的 Error 1102 (503)。
       const canStreamR2 =
         isR2Native &&
+        (!sha256 || typeof crypto.DigestStream === 'function') &&
         typeof FixedLengthStream === 'function' &&
         Boolean(request.body) &&
         typeof request.body.pipeTo === 'function';
       const canStreamTelegram =
         isTelegramChunked &&
+        (!sha256 || typeof crypto.DigestStream === 'function') &&
         typeof FixedLengthStream === 'function' &&
         Boolean(request.body) &&
         typeof request.body.getReader === 'function';
@@ -654,6 +670,10 @@ async function handleUploadRequest(context, timing) {
       chunkSize = chunk.size;
     }
 
+    if (sha256 && !streamToR2 && !streamToTelegram && await chunkSha256(chunkArrayBuffer) !== sha256) {
+      return checksumMismatch();
+    }
+
     // ============================================
     // 5. R2 原生 Multipart 分支
     // ============================================
@@ -673,10 +693,11 @@ async function handleUploadRequest(context, timing) {
 
       try {
         if (streamToR2) {
+          if (sha256) verification = verifyChunkStream(request.body, sha256);
           const fixedStream = new FixedLengthStream(chunkSize);
           const [partResult] = await Promise.all([
             mp.uploadPart(partNumber, fixedStream.readable),
-            request.body.pipeTo(fixedStream.writable),
+            (verification?.body || request.body).pipeTo(fixedStream.writable),
           ]);
           uploadedPart = partResult;
         } else {
@@ -697,6 +718,7 @@ async function handleUploadRequest(context, timing) {
           );
         }
       } catch (r2Err) {
+        if (verification?.invalid) return checksumMismatch();
         const msg = String(r2Err?.message || r2Err || '');
         if (streamToR2 && /fixedlengthstream|exceeded|ended prematurely|expected.*bytes|short write/i.test(msg)) {
           return jsonResponse(
@@ -749,24 +771,29 @@ async function handleUploadRequest(context, timing) {
       // 持久化 part 元信息（D1 upload_parts 优先，失败或无 D1 回落 KV）
       // 写失败不回滚：分片已经成功进入 R2，本次上传仍然有效。
       timing?.phase('receipt');
-      await recordUploadedPart(
+      const receipt = await recordUploadedPart(
         env,
         uploadId,
         chunkIndex,
         {
           partNumber,
           etag: uploadedPart.etag,
+          sha256,
           size: chunkSize,
           uploadedAt: Date.now(),
         },
         taskData
       );
 
+      if (sha256 && !receipt.ok) {
+        return jsonResponse({ error: '分片校验回执保存失败', code: 'R2_PART_RETRY', retryable: true }, 503);
+      }
       return jsonResponse({
         success: true,
         chunkIndex,
         partNumber,
         etag: uploadedPart.etag,
+        ...(sha256 ? { sha256 } : {}),
         size: chunkSize,
         streamed: streamToR2,
       });
@@ -829,7 +856,7 @@ async function handleUploadRequest(context, timing) {
           );
         }
         releaseTelegramPart = start.release;
-        const existingAfterLock = await findReusableTelegramPart(chunkSize);
+        const existingAfterLock = await findReusableTelegramPart(chunkSize, true);
         if (existingAfterLock) {
           chunkArrayBuffer = null;
           return makeTelegramReusedResponse(existingAfterLock, chunkSize);
@@ -884,11 +911,12 @@ async function handleUploadRequest(context, timing) {
 
         try {
           if (streamToTelegram) {
+            if (sha256) verification = verifyChunkStream(request.body, sha256);
             tgResp = await sendTelegramDocumentStreaming(
               sendUrl,
               tgChatId,
               partName,
-              request.body,
+              verification?.body || request.body,
               chunkSize,
               ctrl ? ctrl.signal : null,
               refreshSendTimeout
@@ -911,6 +939,7 @@ async function handleUploadRequest(context, timing) {
           tgData = await tgResp.json().catch(() => null);
           ctrl?.signal.throwIfAborted();
         } catch (netErr) {
+          if (verification?.invalid) return checksumMismatch();
           if (netErr?.code === 'CHUNK_BYTES_MISMATCH') {
             return jsonResponse(
               { error: '分片实际字节数与 Content-Length 不一致', code: 'CHUNK_BYTES_MISMATCH' },
@@ -1029,7 +1058,7 @@ async function handleUploadRequest(context, timing) {
       const partRef = encodeTelegramPartRef(fileId, messageId);
       timing?.phase('receipt');
       const confirmation = await confirmTelegramUploadPart(env, uploadId, chunkIndex, {
-        partNumber, etag: partRef, size: chunkSize, uploadedAt: Date.now(),
+        partNumber, etag: partRef, sha256, size: chunkSize, uploadedAt: Date.now(),
       }, taskData, tgChatId);
       if (confirmation !== 'saved') {
         if (timing && confirmation === 'retry') timing.failure = 'receipt_write';
@@ -1051,11 +1080,19 @@ async function handleUploadRequest(context, timing) {
         );
       }
 
+      if (replacedTelegramPart) {
+        const oldMessage = decodeTelegramPartRef(replacedTelegramPart.etag)?.msgId;
+        if (oldMessage && oldMessage !== messageId) {
+          await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, oldMessage);
+        }
+      }
+
       return jsonResponse({
         success: true,
         chunkIndex,
         partNumber,
         etag: partRef,
+        ...(sha256 ? { sha256 } : {}),
         size: chunkSize,
         chunkBackend: 'telegram',
         streamed: streamToTelegram,
@@ -1100,6 +1137,7 @@ async function handleUploadRequest(context, timing) {
             uploadId,
             chunkIndex: String(chunkIndex),
             size: String(chunkSize),
+            ...(sha256 ? { sha256 } : {}),
             createdAt: String(Date.now()),
           },
         }
@@ -1113,6 +1151,7 @@ async function handleUploadRequest(context, timing) {
           uploadId,
           chunkIndex,
           size: chunkSize,
+          ...(sha256 ? { sha256 } : {}),
           createdAt: Date.now(),
         },
       });
@@ -1127,6 +1166,7 @@ async function handleUploadRequest(context, timing) {
       size: chunkSize,
       chunkBackend,
       progress,
+      ...(sha256 ? { sha256 } : {}),
     });
   } catch (error) {
     console.error('Chunk upload error:', error);
@@ -1199,7 +1239,7 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
       ...(signal ? { signal } : {}),
     });
     await pump.catch((err) => {
-      if (bytesMismatch) throw err;
+      if (bytesMismatch || err?.message === 'CHUNK_SHA256_MISMATCH') throw err;
     });
     if (bytesMismatch) {
       const mismatchErr = new Error('CHUNK_BYTES_MISMATCH');

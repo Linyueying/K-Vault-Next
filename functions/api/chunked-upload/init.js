@@ -1,3 +1,4 @@
+import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { readR2Completion } from '../../utils/chunk-state.js';
 /**
  * Initialize chunked upload task.
@@ -88,6 +89,7 @@ import {
   listUploadedParts,
   deletePartStates,
   resumeMapKey,
+  deleteResumeMap,
   chunkTaskExpiration,
   isChunkTaskExpired,
   LEGACY_CHUNK_TTL_SECONDS,
@@ -368,6 +370,7 @@ async function handleUploadRequest(context) {
       fileId: normalizedFileId,
       uploadId: normalizedResumeId,
       recoverCompleted: body?.recoverCompleted === true,
+      legacyResumeOnly: body?.legacyResumeOnly === true,
       remoteSourceId,
       fileName,
       fileSize: normalizedFileSize,
@@ -377,6 +380,18 @@ async function handleUploadRequest(context) {
       folderPath,
     });
     if (resumedResponse) return resumedResponse;
+    if (body?.legacyResumeOnly === true) return jsonResponse({ success: true, legacyUnavailable: true });
+    if (isSampledUpload(normalizedFileId) && !remoteSourceId && body?.probeLegacyResume === true) {
+      const candidates = await findLegacyResumeCandidates(env, ownerId, {
+        uploadId: normalizeUploadId(body.legacyUploadId),
+        fileName,
+        fileSize: normalizedFileSize,
+        storageMode: normalizedStorage,
+        folderPath,
+      });
+      if (candidates.length) return jsonResponse({ success: true, legacyCandidates: candidates });
+    }
+
     let chunkSize;
     if (requestedChunkSize > 0) {
       if (requestedChunkSize < MIN_CHUNK_SIZE || requestedChunkSize > backendChunkCap) {
@@ -675,10 +690,10 @@ export async function onRequestGet(context) {
       (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
     const parts = isPartTracked
       ? (await listUploadedParts(env, uploadId, {
-          mergeKv: isTelegramUpload(taskData),
+          mergeKv: isTelegramUpload(taskData) || isSampledUpload(taskData.fileId),
           strict: isTelegramUpload(taskData),
           totalChunks: Number(taskData.totalChunks || 0),
-        })).map(({ partNumber, etag }) => ({ partNumber, etag }))
+        })).map(({ partNumber, etag, sha256 }) => ({ partNumber, etag, ...(sha256 ? { sha256 } : {}) }))
       : [];
     const uploadedChunks = isPartTracked
       ? parts.map((p) => p.partNumber - 1)
@@ -765,6 +780,47 @@ async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
  *      这一步是正确性的底线：旧分片是按旧参数切的，拼进新文件必然损坏。
  *   4. 查询服务端真实进度并返回
  */
+async function findLegacyResumeCandidates(env, ownerId, target) {
+  const recent = await env.img_url.get(`user-recent:${ownerId}`, { type: 'json' }).catch(() => null);
+  const ids = new Set([
+    target.uploadId,
+    ...(Array.isArray(recent) ? recent.slice(-MAX_PENDING_PER_USER).map(entry => normalizeUploadId(entry?.uploadId)) : []),
+  ].filter(Boolean));
+  const tasks = await Promise.all(Array.from(ids, async (uploadId) => {
+    const task = await env.img_url.get(`upload:${uploadId}`, { type: 'json' }).catch(() => null);
+    if (task?.ownerId !== ownerId || task.status === 'completed' || isChunkTaskExpired(task)
+      || (task.completionPhase && task.completionPhase !== 'uploading') || task.remoteSourceId
+      || !/^sha256-blocks-[a-f0-9]{64}-\d+$/.test(task.fileId || '')
+      || task.fileName !== target.fileName || Number(task.fileSize) !== target.fileSize
+      || task.storageMode !== target.storageMode || (task.folderPath || '') !== (target.folderPath || '')) return null;
+    if (isTelegramUpload(task) && await readTelegramUploadOutcome(env, uploadId)) return null;
+    return { uploadId, fileId: task.fileId, chunkSize: task.chunkSize };
+  }));
+  return tasks.filter(Boolean);
+}
+
+async function readResumePartChecksums(env, uploadId, isPartTracked, parts) {
+  if (isPartTracked) {
+    return Object.fromEntries(parts.filter(part => isChunkSha256(part.sha256))
+      .map(part => [part.partNumber - 1, part.sha256]));
+  }
+
+  const prefix = `chunk:${uploadId}:`;
+  const checksums = {};
+  let cursor;
+  do {
+    const page = await env.img_url.list({ prefix, ...(cursor ? { cursor } : {}) });
+    for (const key of page.keys || []) {
+      const index = key.name.slice(prefix.length);
+      if (/^\d+$/.test(index) && isChunkSha256(key.metadata?.sha256)) {
+        checksums[index] = key.metadata.sha256;
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return checksums;
+}
+
 async function tryResumeTask(env, ownerId, req) {
   if (!env?.img_url) return null;
 
@@ -792,7 +848,15 @@ async function tryResumeTask(env, ownerId, req) {
         completed.storageMode === req.storageMode && completed.folderPath === (req.folderPath || '') &&
         completed.body?.fileName === req.fileName && Number(completed.body.fileSize) === req.fileSize &&
         completed.body.src && (completed.phase === 'done' || Date.now() < Number(completed.expiresAt))) {
-      return jsonResponse({ success: true, completed: true, result: completed.body });
+      if (!isSampledUpload(req.fileId)) {
+        return jsonResponse({ success: true, completed: true, result: completed.body });
+      }
+      if (isChunkSha256(completed.completionSha256) && Number.isInteger(completed.chunkSize) && completed.chunkSize > 0) {
+        return jsonResponse({
+          success: true, completed: true, result: completed.body,
+          completionSha256: completed.completionSha256, chunkSize: completed.chunkSize,
+        });
+      }
     }
   }
 
@@ -808,13 +872,17 @@ async function tryResumeTask(env, ownerId, req) {
   if (!taskData || taskData.status === 'completed') {
     // 映射指向的任务已不存在/已完成：顺手清掉，避免下次再查一次空
     if (req.fileId) {
-      await env.img_url.delete(resumeMapKey(ownerId, req.fileId)).catch(() => {});
+      await deleteResumeMap(env, ownerId, req.fileId, candidateId);
     }
     return null;
   }
 
   // ---- 归属校验 ----
   if (!taskData.ownerId || taskData.ownerId !== ownerId) {
+    return null;
+  }
+
+  if ((req.legacyResumeOnly || isSampledUpload(taskData.fileId) || isSampledUpload(req.fileId)) && taskData.fileId !== req.fileId) {
     return null;
   }
 
@@ -828,8 +896,10 @@ async function tryResumeTask(env, ownerId, req) {
   if (Number(taskData.fileSize) !== req.fileSize) return null;
   if (taskData.fileName !== req.fileName) return null;
   if (taskData.storageMode !== req.storageMode) return null;
-  if (Number(taskData.totalChunks) !== req.totalChunks) return null;
-  if (req.chunkSize && Number(taskData.chunkSize || 0) !== req.chunkSize) return null;
+  if (!isSampledUpload(taskData.fileId)) {
+    if (Number(taskData.totalChunks) !== req.totalChunks) return null;
+    if (req.chunkSize && Number(taskData.chunkSize || 0) !== req.chunkSize) return null;
+  }
   if ((taskData.folderPath || '') !== (req.folderPath || '')) return null;
 
   const hasDeadline = Number.isInteger(taskData.expiresAt);
@@ -857,14 +927,19 @@ async function tryResumeTask(env, ownerId, req) {
     (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
   const parts = isPartTracked
     ? (await listUploadedParts(env, candidateId, {
-        mergeKv: isTelegramUpload(taskData),
+        mergeKv: isTelegramUpload(taskData) || isSampledUpload(taskData.fileId),
         strict: isTelegramUpload(taskData),
         totalChunks: Number(taskData.totalChunks || 0),
-      })).map(({ partNumber, etag }) => ({ partNumber, etag }))
+      })).map(({ partNumber, etag, sha256 }) => ({ partNumber, etag, ...(sha256 ? { sha256 } : {}) }))
     : [];
+  const partChecksums = isSampledUpload(taskData.fileId)
+    ? await readResumePartChecksums(env, candidateId, isPartTracked, parts)
+    : undefined;
   const uploadedChunks = isPartTracked
     ? parts.map((p) => p.partNumber - 1)
-    : await listUploadedChunkIndices(env, candidateId, taskData);
+    : partChecksums
+      ? Object.keys(partChecksums).map(Number)
+      : await listUploadedChunkIndices(env, candidateId, taskData);
 
   console.log(
     `Resume chunked upload: uploadId=${candidateId}, ` +
@@ -881,6 +956,7 @@ async function tryResumeTask(env, ownerId, req) {
     telegramChunked: taskData.chunkBackend === 'telegram',
     resumed: true,
     uploadedChunks,
+    partChecksums,
     parts,
     // 与 GET 端点 / safeTask 保持同样的字段名：
     // 前端 extractDoneChunks 会嗅探 uploadedParts，extractDoneParts 嗅探 parts，

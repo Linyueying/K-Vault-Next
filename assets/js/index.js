@@ -511,6 +511,7 @@
   };
 
   const transfers = window.KVaultTransferRecords;
+  let partHashTail = Promise.resolve();
   const retryParam = new URLSearchParams(window.location.search).get("retry");
   const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
 
@@ -1534,7 +1535,7 @@
       /* contentType 非空时显式设置请求头：分片通道用原始字节（无需 multipart
          边界），服务端据此在解析前就能校验 Content-Length。
          FormData 上传必须让浏览器自己带 boundary，故不传该参数。 */
-      xhrUpload(url, formData, onProgress, timeoutMs, task, contentType) {
+      xhrUpload(url, formData, onProgress, timeoutMs, task, contentType, sha256) {
         let xhrRef = null;
         const uploadMetrics = window.KVaultUploadMetrics?.request(task, url, formData?.size ?? task?.size);
         const p = new Promise((resolve, reject) => {
@@ -1552,6 +1553,7 @@
           xhr.open("POST", url);
           xhr.withCredentials = true;
           if (contentType) xhr.setRequestHeader("Content-Type", contentType);
+          if (sha256) xhr.setRequestHeader("X-Chunk-SHA256", sha256);
           if (timeoutMs && timeoutMs > 0) xhr.timeout = timeoutMs;
           if (xhr.upload) {
             xhr.upload.onprogress = (e) => {
@@ -1647,7 +1649,44 @@
         const mb = b / (1024 * 1024);
         return Math.min(300000, Math.max(floorMs, Math.round(30000 + mb * 2000)));
       },
+      async hashFileBlob(blob) {
+        const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+        return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+      },
       async computeFileId(file) {
+        const sampleSize = 1024 * 1024;
+        const starts = file.size < 3 * sampleSize
+          ? [0]
+          : [0, Math.floor((file.size - sampleSize) / 2), file.size - sampleSize];
+        const samples = [];
+        for (const start of starts) {
+          const end = file.size < 3 * sampleSize ? file.size : start + sampleSize;
+          samples.push(await this.hashFileBlob(file.slice(start, end)));
+        }
+        const metadata = JSON.stringify([file.name, file.size, file.lastModified, samples]);
+        return `sha256-sample-v1-${await this.hashFileBlob(new Blob([metadata]))}`;
+      },
+      hashUploadPart(blob, item, token) {
+        const result = partHashTail.then(() => {
+          this.assertTaskRunning(item, token);
+          return this.hashFileBlob(blob);
+        });
+        partHashTail = result.catch(() => {});
+        return result;
+      },
+      findLocalLegacyUpload(file, mode) {
+        try {
+          for (const key of Object.keys(localStorage)) {
+            if (!key.startsWith("chunkResume:sha256-blocks-")) continue;
+            const state = this.readResumeState(key.slice("chunkResume:".length));
+            if (state?.fileName === file.name && state.size === file.size && state.mode === mode) {
+              return state.uploadId;
+            }
+          }
+        } catch (_) {}
+        return undefined;
+      },
+      async computeLegacyFileId(file) {
         if (!file) return "";
         const blockSize = 8 * 1024 * 1024;
         try {
@@ -3530,10 +3569,13 @@
 
         this.transferRetryChecking = true;
         try {
-          const fileId = await this.computeFileId(file);
-          const trustedResume = record.fileId?.startsWith("sha256-blocks-") && fileId.startsWith("sha256-blocks-");
-          if (file.name !== record.name || file.size !== record.size ||
-              file.lastModified !== record.lastModified || (trustedResume && fileId !== record.fileId)) {
+          if (file.name !== record.name || file.size !== record.size || file.lastModified !== record.lastModified) {
+            this.transferRetryError = "文件与原记录不匹配，请重新选择。";
+            return;
+          }
+          const fileId = record.uploadId ? await this.computeFileId(file) : null;
+          const sampledRecord = record.fileId?.startsWith("sha256-sample-v1-");
+          if (sampledRecord && fileId && fileId !== record.fileId) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
             return;
           }
@@ -3548,7 +3590,8 @@
             transferId: record.id,
             folderPath: record.folderPath,
             fileId,
-            uploadId: trustedResume ? record.uploadId : null,
+            uploadId: sampledRecord ? record.uploadId : null,
+            legacyUploadId: record.fileId?.startsWith("sha256-blocks-") ? record.uploadId : null,
             chunkSize: record.chunkSize,
           });
           this.uploadingFiles.push(item);
@@ -4436,6 +4479,10 @@
         }
 
         const MAX_SESSION_ATTEMPTS = 3;
+        let legacyProbed = item.fileId.startsWith("sha256-blocks-");
+        let fallbackSampleId;
+        const legacyUploadId = item.legacyUploadId || this.findLocalLegacyUpload(file, mode);
+        const checksumsBySize = new Map();
         let forceFreshSession = false;
         let repairMissingChunks = null;
         for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
@@ -4477,6 +4524,9 @@
                   folderPath: item.folderPath ?? this.folderPath,
                   shareOptions: this.buildShareOptions(),
                   fileId: item.fileId, resume: !forceFreshSession, uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
+                  probeLegacyResume: !legacyProbed && !forceFreshSession && item.fileId.startsWith("sha256-sample-v1-"),
+                  legacyUploadId: !legacyProbed ? legacyUploadId : undefined,
+                  legacyResumeOnly: item.fileId.startsWith("sha256-blocks-"),
                   recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
                 }),
               }));
@@ -4498,9 +4548,54 @@
             }
           }
           this.assertTaskRunning(item, token);
+          if (!legacyProbed && Array.isArray(initData.legacyCandidates) && initData.legacyCandidates.length) {
+            legacyProbed = true;
+            const legacyId = await this.measureUpload(item, "fingerprintMs", () => this.computeLegacyFileId(file));
+            this.assertTaskRunning(item, token);
+            const match = initData.legacyCandidates.find(candidate => candidate.fileId === legacyId);
+            if (match) {
+              fallbackSampleId = item.fileId;
+              item.fileId = legacyId;
+              item.uploadId = match.uploadId;
+              savedChunkSize = match.chunkSize;
+            } else {
+              forceFreshSession = true;
+            }
+            sessionAttempt--;
+            continue;
+          }
+          if (initData.legacyUnavailable === true) {
+            item.fileId = fallbackSampleId || await this.computeFileId(file);
+            this.assertTaskRunning(item, token);
+            fallbackSampleId = undefined;
+            item.uploadId = null;
+            savedChunkSize = 0;
+            forceFreshSession = true;
+            sessionAttempt--;
+            continue;
+          }
           forceFreshSession = false;
 
           if (initData.completed === true) {
+            if (initData.completionSha256) {
+              const hashes = [];
+              item.statusText = "正在核对已完成的上传...";
+              for (let start = 0; start < file.size; start += initData.chunkSize) {
+                hashes.push(await this.hashUploadPart(file.slice(start, start + initData.chunkSize), item, token));
+              }
+              const observed = await this.hashFileBlob(new Blob([hashes.join("")]));
+              this.assertTaskRunning(item, token);
+              if (observed !== initData.completionSha256) {
+                forceFreshSession = true;
+                item.uploadId = null;
+                item.chunkSize = 0;
+                item.chunkDone = [];
+                item.parts = null;
+                savedChunkSize = 0;
+                this.clearResumeState(item.fileId);
+                continue;
+              }
+            }
             this.acceptChunkedUpload(item, initData.result, mode);
             return;
           }
@@ -4519,7 +4614,44 @@
           const isFreshTask = !item.uploadId || uploadId !== item.uploadId;
           if (isFreshTask && (item.chunkDone?.length || item.parts?.length)) this.clearResumeState(item.fileId);
 
+          const integrity = item.fileId.startsWith("sha256-sample-v1-");
           const serverDone = this.extractDoneChunks(initData);
+          let hashes = checksumsBySize.get(chunkSize);
+          if (!hashes) {
+            hashes = new Map();
+            checksumsBySize.set(chunkSize, hashes);
+          }
+          const getPartHash = (index, blob = file.slice(index * chunkSize, (index + 1) * chunkSize)) => {
+            if (!hashes.has(index)) hashes.set(index, this.hashUploadPart(blob, item, token));
+            return hashes.get(index);
+          };
+          const serverHashes = initData.partChecksums || {};
+          const candidates = integrity ? [...new Set(serverDone)].filter(index =>
+            index < totalChunks && !repairMissingChunks?.includes(index)
+          ).sort((a, b) => a - b) : [];
+          const quick = candidates.length > 1 ? [candidates[0], candidates[candidates.length - 1]] : candidates;
+          if (quick.length) {
+            item.statusText = "正在核对续传分片...";
+            const matches = await Promise.all(quick.map(async index =>
+              Boolean(serverHashes[index]) && await getPartHash(index) === serverHashes[index]
+            ));
+            this.assertTaskRunning(item, token);
+            if (matches.includes(false)) {
+              // The candidate can belong to another file with identical samples.
+              // Leave its remote parts intact and allocate an independent task.
+              forceFreshSession = true;
+              repairMissingChunks = null;
+              item.uploadId = null;
+              item.chunkSize = 0;
+              item.chunkDone = [];
+              item.parts = null;
+              savedChunkSize = 0;
+              this.clearResumeState(item.fileId);
+              continue;
+            }
+          }
+          const quickSet = new Set(quick);
+          const backgroundCandidates = candidates.filter(index => !quickSet.has(index));
           const serverParts = this.extractDoneParts(initData);
           const resumedState = ChunkScheduler.resolveResumedChunks({
             isFreshTask,
@@ -4529,9 +4661,9 @@
             chunkSize,
             fileSize: file.size,
             serverDone,
-            localDone: Array.isArray(item.chunkDone) ? item.chunkDone : [],
+            localDone: !integrity && Array.isArray(item.chunkDone) ? item.chunkDone : [],
             serverParts,
-            localParts: Array.isArray(item.parts) ? item.parts : [],
+            localParts: !integrity && Array.isArray(item.parts) ? item.parts : [],
             missingChunks: repairMissingChunks || [],
           });
           repairMissingChunks = null;
@@ -4574,9 +4706,9 @@
             : isTelegramChunked
               ? 2
               : safeByMemory;
-          const maxWorkers = pending.length === 0
+          const maxWorkers = pending.length === 0 && backgroundCandidates.length === 0
             ? 0
-            : Math.max(1, Math.min(PARALLEL_MAX_CHUNKS, modeCap, pending.length));
+            : Math.max(1, Math.min(PARALLEL_MAX_CHUNKS, modeCap, pending.length || 1));
 
           const scheduler = ChunkScheduler.createChunkScheduler({
             isTelegramChunked,
@@ -4594,6 +4726,7 @@
           let speedLoaded = uploadedBase;
           let ewmaBps = 0;
           let failed = null;
+          let verifying = backgroundCandidates.length > 0;
           let lastResumeWrite = 0;
           let pacingWaitReason = "";
           let pacingWaitUntil = 0;
@@ -4607,10 +4740,19 @@
           };
           const waitForSignal = async (ms) => {
             const waitMs = Math.max(20, Number(ms) || 120);
-            await Promise.race([
-              new Promise((resolve) => signalWaiters.push(resolve)),
-              this.sleepWhileRunning(item, waitMs, token),
-            ]);
+            let wake;
+            try {
+              await Promise.race([
+                new Promise((resolve) => {
+                  wake = resolve;
+                  signalWaiters.push(resolve);
+                }),
+                this.sleepWhileRunning(item, waitMs, token),
+              ]);
+            } finally {
+              const index = signalWaiters.indexOf(wake);
+              if (index >= 0) signalWaiters.splice(index, 1);
+            }
           };
 
           const refreshStatusText = () => {
@@ -4722,7 +4864,7 @@
             while (!failed) {
               this.assertTaskRunning(item, token);
               if (scheduler.isEmpty()) {
-                if (scheduler.getState().inFlight === 0) return;
+                if (scheduler.getState().inFlight === 0 && !verifying) return;
                 await waitForSignal(250);
                 continue;
               }
@@ -4747,7 +4889,7 @@
 
               const taken = scheduler.takeNextReady();
               if (taken.done) {
-                if (scheduler.getState().inFlight === 0) return;
+                if (scheduler.getState().inFlight === 0 && !verifying) return;
                 await waitForSignal(250);
                 continue;
               }
@@ -4775,6 +4917,8 @@
               let chunkResp = null;
               let sendErr = null;
               try {
+                const sha256 = integrity ? await getPartHash(i, chunkBlob) : null;
+                this.assertTaskRunning(item, token);
                 const stNow = scheduler.getState();
                 const observedBps = ewmaBps > 0 ? ewmaBps / Math.max(1, stNow.inFlight) : 0;
                 // Give the first Telegram slice more time before throughput is known.
@@ -4789,7 +4933,10 @@
                     awaitingUpstream.add(i);
                     refreshStatusText();
                   }
-                }, timeoutMs, item, "application/octet-stream");
+                }, timeoutMs, item, "application/octet-stream", sha256);
+                if (sha256 && chunkResp.sha256 !== sha256) {
+                  throw new Error("服务端未返回匹配的分片校验回执");
+                }
               } catch (err) {
                 sendErr = err;
               } finally {
@@ -4870,9 +5017,30 @@
           };
 
           if (maxWorkers > 0) {
-            const results = await Promise.allSettled(
-              Array.from({ length: maxWorkers }, () => runWorker())
-            );
+            const workers = Array.from({ length: maxWorkers }, () => runWorker());
+            const verification = (async () => {
+              try {
+                for (const index of backgroundCandidates) {
+                  this.assertTaskRunning(item, token);
+                  if (failed) break;
+                  if (await getPartHash(index) === serverHashes[index]) continue;
+                  this.assertTaskRunning(item, token);
+                  doneSet.delete(index);
+                  uploadedBase -= Math.min(chunkSize, file.size - index * chunkSize);
+                  const oldPart = collectedParts.findIndex(part => part.partNumber === index + 1);
+                  if (oldPart >= 0) collectedParts.splice(oldPart, 1);
+                  scheduler.enqueue(index);
+                  wakeWorkers();
+                }
+              } catch (error) {
+                if (!failed) failed = error;
+                throw error;
+              } finally {
+                verifying = false;
+                wakeWorkers();
+              }
+            })();
+            const results = await Promise.allSettled([...workers, verification]);
             wakeWorkers();
             this.assertTaskRunning(item, token);
             flushResume(true);
@@ -4907,6 +5075,9 @@
 
           /* complete 阶段支持最多 5 次重试（覆盖网络抖动、5xx、R2_HEAD_RETRY、
              R2_COMPLETE_RETRY 及 object_ready 下的可重试 METADATA_WRITE_FAILED） */
+          const partChecksums = integrity
+            ? await Promise.all(Array.from({ length: totalChunks }, (_, index) => getPartHash(index)))
+            : undefined;
           let completeData = null;
           let sessionExpiredAtComplete = false;
           let missingTelegramChunks = null;
@@ -4917,10 +5088,10 @@
               const completeRes = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/complete`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ uploadId, parts: collectedParts }),
+                body: JSON.stringify({ uploadId, parts: collectedParts, partChecksums }),
               }));
               completeData = await completeRes.json().catch(() => null);
-              if (isTelegramChunked && completeData?.code === "CHUNKS_INCOMPLETE" &&
+              if ((integrity || isTelegramChunked) && completeData?.code === "CHUNKS_INCOMPLETE" &&
                   sessionAttempt < MAX_SESSION_ATTEMPTS) {
                 missingTelegramChunks = Array.isArray(completeData.missingChunks) ? completeData.missingChunks : [];
                 break;
@@ -4931,7 +5102,7 @@
             } catch (err) {
               if (err?.message === "__ABORTED__") throw err;
               this.assertTaskRunning(item, token);
-              if (this.isUploadExpiredError(err) && sessionAttempt < MAX_SESSION_ATTEMPTS) {
+              if ((this.isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS) {
                 sessionExpiredAtComplete = true;
                 break;
               }

@@ -800,6 +800,10 @@ const M0031_FILE_R2_MOVES = [
   `CREATE INDEX IF NOT EXISTS idx_file_r2_moves_updated ON file_r2_moves(updated_at)`,
 ];
 
+const M0032_UPLOAD_PART_SHA256 = [
+  `ALTER TABLE upload_parts ADD COLUMN sha256 TEXT`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -884,6 +888,11 @@ export const MIGRATIONS = [
   { id: '0029_d1_authority', statements: M0029_D1_AUTHORITY, atomic: true },
   { id: '0030_file_deletion', statements: M0030_FILE_DELETION, atomic: true },
   { id: '0031_file_r2_moves', statements: M0031_FILE_R2_MOVES, atomic: true },
+  {
+    id: '0032_upload_part_sha256',
+    guard: { type: 'column', table: 'upload_parts', column: 'sha256' },
+    statements: M0032_UPLOAD_PART_SHA256,
+  },
 ];
 
 // ============================================================================

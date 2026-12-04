@@ -1,3 +1,4 @@
+import { isChunkSha256 } from './upload-integrity.js';
 import { isD1Required } from './d1-authority.js';
 /**
  * 分片上传状态统一模块（D1 优先 / KV 并发回落）
@@ -209,6 +210,7 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
   const etag = String(partInfo?.etag || '');
   const size = Number(partInfo?.size || 0);
   const uploadedAt = Number(partInfo?.uploadedAt || Date.now());
+  const sha256 = isChunkSha256(partInfo?.sha256) ? partInfo.sha256 : null;
   const expiresAt = Number.isInteger(taskData?.expiresAt)
     ? taskData.expiresAt
     : Math.floor(uploadedAt / 1000) + LEGACY_CHUNK_TTL_SECONDS;
@@ -221,9 +223,9 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
     try {
       const result = await env.DB.prepare(
         `INSERT OR REPLACE INTO upload_parts
-         (upload_id, chunk_index, part_number, etag, size, uploaded_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).bind(uploadId, chunkIndex, partNumber, etag, size, uploadedAt, expiresAt).run();
+         (upload_id, chunk_index, part_number, etag, size, uploaded_at, expires_at, sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(uploadId, chunkIndex, partNumber, etag, size, uploadedAt, expiresAt, sha256).run();
       if (result?.success === false) throw new Error('D1 part write failed');
       return { ok: true, store: 'd1' };
     } catch (err) {
@@ -237,7 +239,7 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
     try {
       await env.img_url.put(
         partStateKey(uploadId, chunkIndex),
-        JSON.stringify({ partNumber, etag, size, uploadedAt }),
+        JSON.stringify({ partNumber, etag, size, uploadedAt, ...(sha256 ? { sha256 } : {}) }),
         etag.startsWith('tg:')
           ? { expiration: expiresAt + 2 * 24 * 60 * 60 }
           : chunkTaskExpiration(taskData)
@@ -265,7 +267,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
   if (hasD1) {
     try {
       const bound = env.DB.prepare(
-        `SELECT part_number, etag, size, uploaded_at
+        `SELECT part_number, etag, size, uploaded_at, sha256
          FROM upload_parts
          WHERE upload_id = ? AND chunk_index = ?
          LIMIT 1`
@@ -282,6 +284,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
           etag,
           size,
           uploadedAt: Number(row?.uploaded_at || 0),
+          ...(isChunkSha256(row.sha256) ? { sha256: row.sha256 } : {}),
           store: 'd1',
         };
       }
@@ -303,6 +306,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
           etag,
           size,
           uploadedAt: Number(raw?.uploadedAt || 0),
+          ...(isChunkSha256(raw.sha256) ? { sha256: raw.sha256 } : {}),
           store: 'kv',
         };
       }
@@ -353,13 +357,13 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
   const parts = [];
   const seen = new Set();
   const seenPartNumbers = new Set();
-  const add = (partNumber, etag, size) => {
+  const add = (partNumber, etag, size, sha256) => {
     if (!Number.isInteger(partNumber) || partNumber <= 0 || !etag) return;
     const key = includeDuplicates ? etag : partNumber;
     if (seen.has(key)) return;
     seen.add(key);
     seenPartNumbers.add(partNumber);
-    parts.push({ partNumber, etag, ...(size > 0 ? { size } : {}) });
+    parts.push({ partNumber, etag, ...(size > 0 ? { size } : {}), ...(isChunkSha256(sha256) ? { sha256 } : {}) });
   };
 
   const hasD1 = await ensurePartsTable(env);
@@ -367,13 +371,13 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
   if (hasD1) {
     try {
       const res = await env.DB.prepare(
-        `SELECT part_number, etag, size
+        `SELECT part_number, etag, size, sha256
          FROM upload_parts
          WHERE upload_id = ?
          ORDER BY part_number ASC`
       ).bind(uploadId).all();
       for (const row of res?.results || []) {
-        add(Number(row.part_number), row.etag, Number(row.size));
+        add(Number(row.part_number), row.etag, Number(row.size), row.sha256);
       }
       if (parts.length && !mergeKv) return parts;
       if (
@@ -417,7 +421,7 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
         const loaded = values instanceof Map
           ? values.values()
           : await Promise.all(batch.map((key) => env.img_url.get(key, { type: 'json' })));
-        for (const raw of loaded) add(raw?.partNumber, raw?.etag, Number(raw?.size));
+        for (const raw of loaded) add(raw?.partNumber, raw?.etag, Number(raw?.size), raw?.sha256);
       }
     } catch (err) {
       if (strict) throw err;
