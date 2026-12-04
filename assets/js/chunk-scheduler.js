@@ -229,13 +229,13 @@
     }
 
     const dispatchHistory = [];
-    let activeLimit = isTelegram ? Math.min(maxWorkers, pendingIndices.length > burstAllowance ? 2 : maxWorkers) : maxWorkers;
+    let activeLimit = maxWorkers;
     let inFlight = 0;
     let dispatchedTotal = 0;
     let lastDispatchAt = 0;
     let cooldownUntil = 0;
     let cooldownReason = "";
-    let steadyMode = false;
+    let steadyMode = isTelegram && (opts.totalChunks ?? pendingIndices.length) > burstAllowance;
     let rateLimited = false;
     let pacingStep = 0;
     let cleanStreak = 0;
@@ -321,9 +321,13 @@
       return { done: false, entry: null, waitMs: Math.max(50, earliest - now) };
     }
 
-    function markDispatched(nowArg) {
-      const now = nowArg !== undefined ? nowArg : nowFn();
+    function markDispatched(nowArg, reserveOnly = false) {
       inFlight += 1;
+      if (!reserveOnly) recordDispatch(nowArg);
+    }
+
+    function recordDispatch(nowArg) {
+      const now = nowArg !== undefined ? nowArg : nowFn();
       dispatchedTotal += 1;
       lastDispatchAt = now;
       if (isTelegram) {
@@ -342,7 +346,7 @@
 
     function recordSuccess(info, nowArg) {
       const reused = Boolean(info && info.reused);
-      if (isTelegram && reused && dispatchHistory.length) {
+      if (isTelegram && reused && info.counted !== false && dispatchHistory.length) {
         // 服务端直接幂等复用，未调用 Telegram sendDocument，不占发信窗口配额
         dispatchHistory.pop();
         dispatchedTotal = Math.max(0, dispatchedTotal - 1);
@@ -501,6 +505,7 @@
       nextDispatchDecision,
       takeNextReady,
       markDispatched,
+      recordDispatch,
       markSettled,
       recordSuccess,
       handleFailure,

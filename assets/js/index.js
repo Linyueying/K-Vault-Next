@@ -1574,6 +1574,10 @@
             else {
               let retryAfterMs = 0;
               try { retryAfterMs = this.parseRetryAfterMs(xhr.getResponseHeader("Retry-After")); } catch (_) {}
+              if (xhr.status === 503 && !data?.code && !data?.error?.code) {
+                const edgeCode = /\b(?:1102|1019)\b/.exec(xhr.responseText)?.[0];
+                data = { ...data, code: edgeCode ? `EDGE_${edgeCode}` : "HTTP_503_NO_CODE" };
+              }
               reject(this.uploadResponseError(xhr.status, data, `HTTP ${xhr.status}`, retryAfterMs));
             }
           };
@@ -3686,6 +3690,7 @@
         error.requireLogin = data?.requireLogin === true;
         error.retryable = data?.retryable === true;
         error.isTimeout = data?.timedOut === true;
+        if (Number.isInteger(data?.upstreamStatus)) error.upstreamStatus = data.upstreamStatus;
         const bodyRetrySec = Number(data?.retryAfter);
         const bodyRetryMs = Number.isFinite(bodyRetrySec) && bodyRetrySec > 0
           ? Math.min(3600000, Math.round(bodyRetrySec * 1000))
@@ -3715,6 +3720,8 @@
         if (err.code === "TG_PART_BUSY") return "等待分片锁释放";
         if (err.code === "TG_PART_STATE_RETRY") return "分片回执暂未保存";
         if (err.code === "TG_PART_LEASE_LOST") return "分片锁续期失败";
+        if (err.code === "TG_PART_LOCK_UNAVAILABLE") return "分片锁查询失败";
+        if (err.code === "TG_PART_INVALID_RECEIPT") return "Telegram 未返回分片凭据";
         if (err.isTimeout) return "请求超时";
         if (err.networkError) return "网络波动";
         const status = Number(err.status);
@@ -3725,6 +3732,7 @@
         const details = [this.formatRetryReason(err)];
         if (err?.status) details.push(`HTTP ${err.status}`);
         if (err?.code) details.push(err.code);
+        if (err?.upstreamStatus) details.push(`上游 HTTP ${err.upstreamStatus}`);
         return details.join(" · ");
       },
       isUploadExpiredError(err) {
@@ -4754,6 +4762,7 @@
           const scheduler = ChunkScheduler.createChunkScheduler({
             isTelegramChunked,
             pending,
+            totalChunks,
             maxWorkers: Math.max(1, maxWorkers),
           });
 
@@ -4827,7 +4836,7 @@
               const active = inflight.has(index);
               const sec = Math.ceil(Math.max(0, notBefore - now, st.cooldownRemainMs) / 1000);
               const state = active
-                ? (awaitingUpstream.has(index) ? "重试已发送，等待确认" : "正在重试")
+                ? (awaitingUpstream.has(index) ? "重试已发送，等待确认" : nextRetry.checking ? "正在查询分片状态" : "正在重试")
                 : sec > 0 ? `${sec}s 后重试` : "等待调度重试";
               item.statusText = `第 ${index + 1} 片 · ${state} (${attempt}/${maxRetries}) · ${reason}`;
               item.statusTone = "warn";
@@ -4969,7 +4978,11 @@
               const chunkBlob = file.slice(start, end);
               const chunkUrl = `${this.baseURL}/api/chunked-upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${i}`;
 
-              scheduler.markDispatched();
+              const retry = deferredInfo.get(i);
+              const needsProbe = isTelegramChunked && Boolean(retry);
+              let counted = !needsProbe;
+              if (needsProbe) retry.checking = true;
+              scheduler.markDispatched(undefined, needsProbe);
               inflight.set(i, 0);
               awaitingUpstream.delete(i);
               refreshStatusText();
@@ -4979,23 +4992,46 @@
               try {
                 const sha256 = integrity ? await getPartHash(i, chunkBlob) : null;
                 this.assertTaskRunning(item, token);
+                if (needsProbe) {
+                  const probe = await this.fetchWithAbort(item, token, chunkUrl, {
+                    method: "GET",
+                    cache: "no-store",
+                    headers: sha256 ? { "X-Chunk-SHA256": sha256 } : undefined,
+                  });
+                  const data = await probe.json().catch(() => null);
+                  this.assertTaskRunning(item, token);
+                  retry.checking = false;
+                  if (!probe.ok || !(data?.ready || data?.reused)) {
+                    const status = probe.ok ? 502 : probe.status;
+                    throw this.uploadResponseError(status, data, "Telegram 分片状态查询失败",
+                      this.parseRetryAfterMs(probe.headers.get("Retry-After")));
+                  }
+                  if (data.reused) chunkResp = data;
+                  refreshStatusText();
+                }
                 const stNow = scheduler.getState();
                 const observedBps = ewmaBps > 0 ? ewmaBps / Math.max(1, stNow.inFlight) : 0;
                 // Telegram's edge worker already enforces an idle timeout and
                 // a 270s transfer limit. Leave time for the durable receipt.
                 const timeoutMs = isTelegramChunked ? 300000 : this.estimateTimeout(chunkBytes, observedBps);
-                chunkResp = await this.withR2FileSlot(effectiveMode, item, token, () => {
-                  chunkAttemptStart.set(i, Date.now());
-                  return this.xhrUpload(chunkUrl, chunkBlob, (loadedChunk, totalChunk) => {
-                    if (item.runToken !== token) return;
-                    track(i, loadedChunk, chunkBytes);
-                    const expectedBytes = totalChunk || chunkBytes;
-                    if (expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
-                      awaitingUpstream.add(i);
-                      refreshStatusText();
+                if (!chunkResp) {
+                  chunkResp = await this.withR2FileSlot(effectiveMode, item, token, () => {
+                    if (!counted) {
+                      scheduler.recordDispatch();
+                      counted = true;
                     }
-                  }, timeoutMs, item, "application/octet-stream", sha256);
-                });
+                    chunkAttemptStart.set(i, Date.now());
+                    return this.xhrUpload(chunkUrl, chunkBlob, (loadedChunk, totalChunk) => {
+                      if (item.runToken !== token) return;
+                      track(i, loadedChunk, chunkBytes);
+                      const expectedBytes = totalChunk || chunkBytes;
+                      if (expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
+                        awaitingUpstream.add(i);
+                        refreshStatusText();
+                      }
+                    }, timeoutMs, item, "application/octet-stream", sha256);
+                  });
+                }
                 if (sha256 && chunkResp.sha256 !== sha256) {
                   const error = new Error("服务端未返回匹配的分片校验回执");
                   error.code = "CHUNK_RECEIPT_MISMATCH";
@@ -5026,7 +5062,7 @@
                 uploadedBase += chunkBytes;
                 doneSet.add(i);
                 deferredInfo.delete(i);
-                scheduler.recordSuccess({ reused: Boolean(chunkResp?.reused) });
+                scheduler.recordSuccess({ reused: Boolean(chunkResp?.reused), counted });
                 updateProgress();
                 flushResume(false);
                 refreshStatusText();

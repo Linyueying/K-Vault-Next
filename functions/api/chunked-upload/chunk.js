@@ -68,6 +68,7 @@ import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import {
   beginTelegramUploadPart,
+  checkTelegramPartGuard,
   confirmTelegramUploadPart,
   discardUnconfirmedTelegramPart,
   validateTelegramUploadPartOpen,
@@ -154,11 +155,30 @@ export function computeExpectedChunkSize(taskData, chunkIndex, totalChunks, decl
 }
 
 export const onRequestPost = observeUploadRequest('chunk', handleUploadRequest);
+export const onRequestGet = observeUploadRequest('chunk-probe', async (context, timing) => {
+  const response = await handleUploadRequest(context, timing);
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+});
 
 async function handleUploadRequest(context, timing) {
   const { request, env } = context;
   let releaseTelegramPart;
   let leaseRefreshAt = Infinity;
+
+  async function releasePart() {
+    if (!releaseTelegramPart) return;
+    const unlock = releaseTelegramPart;
+    releaseTelegramPart = null;
+    const pending = Promise.resolve(unlock());
+    context.waitUntil?.(pending);
+    await pending;
+  }
+
+  async function finishTelegramCleanup(job) {
+    if (typeof context.waitUntil === 'function') context.waitUntil(job);
+    else await job;
+  }
 
   async function refreshPartLease(signal = request.signal) {
     if (Date.now() < leaseRefreshAt) return;
@@ -224,6 +244,8 @@ async function handleUploadRequest(context, timing) {
     }
 
     const useRawBody = queryUploadId !== null && queryChunkIndex !== null;
+    const isProbe = request.method === 'GET';
+    if (isProbe && !useRawBody) return jsonResponse({ error: '缺少分片坐标' }, 400);
     let uploadId;
     let chunkIndex;
     let taskData = null;
@@ -391,6 +413,26 @@ async function handleUploadRequest(context, timing) {
       void request.body?.cancel().catch(() => {});
     };
 
+    const respondToGuard = (guard) => {
+      if (timing) timing.failure = 'part_lock';
+      return jsonResponse(guard.body, guard.status, { 'Retry-After': String(guard.retryAfter) });
+    };
+
+    if (isProbe) {
+      if (!isTelegramChunked) return jsonResponse({ error: '仅支持查询 Telegram 分片' }, 400);
+      if (exactSize !== null) {
+        const part = await findReusableTelegramPart(exactSize);
+        if (part) return makeTelegramReusedResponse(part, exactSize);
+      }
+      const cooldown = await getTelegramCooldownRemainingSec(env, envValue(env, 'TG_CHAT_ID'));
+      if (cooldown > 0) {
+        if (timing) timing.failure = 'shared_cooldown';
+        return telegramRateLimitResponse(cooldown, true);
+      }
+      const guard = await checkTelegramPartGuard(env, uploadId, chunkIndex);
+      return guard ? respondToGuard(guard) : jsonResponse({ ready: true });
+    }
+
     if (useRawBody && !contentType.includes('multipart/form-data')) {
       // ---- 原始 body 快速路径：Content-Length 即分片大小，先验后读 ----
       const contentLength = Number(request.headers.get('Content-Length') || 0);
@@ -470,8 +512,15 @@ async function handleUploadRequest(context, timing) {
           cancelRequestBody();
           return telegramRateLimitResponse(coolRemainSec, true);
         }
-        // Buffered callers acquire the lock after reading the body, just
-        // like legacy multipart. Only the streaming pump needs a live lease.
+        // Buffered raw callers still check a conflicting lease before
+        // consuming the body, then claim the lease after buffering.
+        if (!canStreamTelegram) {
+          const guard = await checkTelegramPartGuard(env, uploadId, chunkIndex);
+          if (guard) {
+            cancelRequestBody();
+            return respondToGuard(guard);
+          }
+        }
         if (canStreamTelegram) {
           const start = await beginTelegramUploadPart(env, uploadId, chunkIndex, taskData, {
             leaseSeconds: TG_PART_LEASE_SECONDS,
@@ -845,7 +894,7 @@ async function handleUploadRequest(context, timing) {
               partName,
               verification?.body || request.body,
               chunkSize,
-              ctrl ? ctrl.signal : null,
+              ctrl,
               async () => {
                 refreshSendTimeout();
                 if (Date.now() >= leaseRefreshAt) await refreshPartLease(ctrl?.signal);
@@ -948,6 +997,7 @@ async function handleUploadRequest(context, timing) {
               error: `Telegram 分片上传暂时失败，请重试: ${detail}`,
               code: 'TG_PART_RETRY',
               ...(sendTimedOut ? { timedOut: true } : {}),
+              ...(status ? { upstreamStatus: status } : {}),
               retryable: true,
               retryAfter: 2,
             },
@@ -969,11 +1019,12 @@ async function handleUploadRequest(context, timing) {
       const fileId = pickTelegramFileId(tgData);
       const messageId = tgData?.result?.message_id ?? null;
       if (!fileId) {
-        await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId, { knownUntracked: true });
+        await releasePart();
+        await finishTelegramCleanup(discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId, { knownUntracked: true }));
         return jsonResponse(
           {
             error: 'Telegram sendDocument 未返回有效的 file_id',
-            code: 'TG_PART_RETRY',
+            code: 'TG_PART_INVALID_RECEIPT',
             retryable: true,
             retryAfter: 2,
           },
@@ -985,7 +1036,8 @@ async function handleUploadRequest(context, timing) {
       try {
         await refreshPartLease();
       } catch (error) {
-        await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId);
+        await releasePart();
+        await finishTelegramCleanup(discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId));
         throw error;
       }
 
@@ -994,11 +1046,12 @@ async function handleUploadRequest(context, timing) {
       const confirmation = await confirmTelegramUploadPart(env, uploadId, chunkIndex, {
         partNumber, etag: partRef, sha256, size: chunkSize, uploadedAt: Date.now(),
       }, taskData, tgChatId);
+      await releasePart();
       if (confirmation !== 'saved') {
         if (timing && confirmation === 'retry') timing.failure = 'receipt_write';
-        await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId, {
+        await finishTelegramCleanup(discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, messageId, {
           knownUntracked: confirmation === 'closed',
-        });
+        }));
         if (confirmation === 'closed') {
           return jsonResponse({ error: '上传任务已结束', code: 'UPLOAD_EXPIRED' }, 404);
         }
@@ -1017,7 +1070,7 @@ async function handleUploadRequest(context, timing) {
       if (replacedTelegramPart) {
         const oldMessage = decodeTelegramPartRef(replacedTelegramPart.etag)?.msgId;
         if (oldMessage && oldMessage !== messageId) {
-          await discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, oldMessage);
+          await finishTelegramCleanup(discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, taskData, tgChatId, oldMessage));
         }
       }
 
@@ -1110,15 +1163,12 @@ async function handleUploadRequest(context, timing) {
     console.error('Chunk upload error:', error);
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
   } finally {
-    if (releaseTelegramPart) {
-      const release = Promise.resolve(releaseTelegramPart());
-      if (typeof context.waitUntil === 'function') context.waitUntil(release);
-      await release;
-    }
+    await releasePart();
   }
 }
 
-async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, signal, onProgress) {
+async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller, onProgress) {
+  const signal = controller?.signal;
   const boundary = `----kvaulttg${crypto.randomUUID().replace(/-/g, '')}`;
   const safePartName = String(partName || 'chunk.bin').replace(/["\\\r\n]/g, '_');
   const encoder = new TextEncoder();
@@ -1136,6 +1186,7 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
   const writer = fixedStream.writable.getWriter();
   const reader = bodyStream.getReader();
   let pumpError;
+  let upstreamRespondedEarly = false;
   const stopPump = (reason) => {
     void reader.cancel(reason).catch(() => {});
     void writer.abort(reason).catch(() => {});
@@ -1180,12 +1231,17 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
       writer.releaseLock();
     }
   })();
-  pump.catch(() => {});
+  // A failed pump must settle the request even if the outbound fetch is
+  // still waiting on Telegram. The hook also cancels the outbound socket.
+  const pumpFailed = pump.then(() => canceled, (error) => {
+    if (!upstreamRespondedEarly) controller?.abort(error);
+    throw error;
+  });
   canceled.catch(() => {});
 
   try {
     if (signal?.aborted) onAbort();
-    const response = await Promise.race([canceled, fetch(sendUrl, {
+    const response = await Promise.race([canceled, pumpFailed, fetch(sendUrl, {
       method: 'POST',
       headers: {
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
@@ -1197,6 +1253,7 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
     // An early 429/5xx may arrive while the client is still supplying bytes.
     // Return it without waiting for a pump that no longer has a consumer.
     if (!response.ok) {
+      upstreamRespondedEarly = true;
       stopPump();
       return response;
     }

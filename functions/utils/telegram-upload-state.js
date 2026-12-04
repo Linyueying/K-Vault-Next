@@ -188,23 +188,37 @@ export async function validateTelegramUploadPartOpen(env, uploadId, task) {
   return { ok: true };
 }
 
+function busyTelegramPart(remainingSec) {
+  // Polling can pick up early releases; report the lease TTL separately.
+  const retryAfter = Math.max(2, Math.min(15, remainingSec || 5));
+  return {
+    status: 503,
+    retryAfter,
+    body: {
+      error: '此分片正在上传，请稍后重试', code: 'TG_PART_BUSY', retryable: true, retryAfter,
+      ...(remainingSec !== null ? { lockTtlSeconds: remainingSec } : {}),
+    },
+  };
+}
+
+export async function checkTelegramPartGuard(env, uploadId, chunkIndex) {
+  const remainingSec = await getTelegramGuardRemainingSec(env, `${uploadId}:${chunkIndex}`);
+  if (remainingSec === null) {
+    return {
+      status: 503,
+      retryAfter: 5,
+      body: { error: '暂时无法查询分片锁', code: 'TG_PART_LOCK_UNAVAILABLE', retryable: true },
+    };
+  }
+  return remainingSec > 0 ? busyTelegramPart(remainingSec) : null;
+}
+
 export async function beginTelegramUploadPart(env, uploadId, chunkIndex, task, { leaseSeconds = PART_LEASE_SECONDS } = {}) {
   const openCheck = await validateTelegramUploadPartOpen(env, uploadId, task);
   if (!openCheck.ok) return { status: openCheck.status, body: openCheck.body };
   const guardKey = `${uploadId}:${chunkIndex}`;
   const release = await acquireTelegramUploadGuard(env, guardKey, { leaseSeconds });
-  if (!release) {
-    const remainingSec = await getTelegramGuardRemainingSec(env, guardKey);
-    const retryAfter = Math.max(2, Math.min(15, remainingSec || 5));
-    return {
-      status: 503,
-      retryAfter,
-      body: {
-        error: '此分片正在上传，请稍后重试', code: 'TG_PART_BUSY', retryable: true, retryAfter,
-        ...(remainingSec !== null ? { lockTtlSeconds: remainingSec } : {}),
-      },
-    };
-  }
+  if (!release) return busyTelegramPart(await getTelegramGuardRemainingSec(env, guardKey));
   try {
     // Tasks created by older versions did not retain a cleanup journal.
     if (!task.telegramChatId && !await readTelegramUploadJournal(env, uploadId)) {
