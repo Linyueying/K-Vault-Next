@@ -19,7 +19,7 @@ const PART_LEASE_SECONDS = 75;
 const CONFIRM_LEASE_SECONDS = 30;
 const TASK_LEASE_SECONDS = 120;
 const CLEANUP_PREFIX = 'tg-upload-cleanup:';
-const localLocks = new Set();
+const localLocks = new Map();
 const cleanupCursors = new WeakMap();
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -49,12 +49,23 @@ async function guardDatabase(env) {
 // cancellation marker are durable; the mutex can only coordinate this isolate.
 export async function acquireTelegramUploadGuard(env, key, { leaseSeconds = TASK_LEASE_SECONDS } = {}) {
   const db = await guardDatabase(env);
-  if (!db) {
-    if (localLocks.has(key)) return null;
-    localLocks.add(key);
-    return () => localLocks.delete(key);
-  }
+  const partGuard = key.includes(':');
   const effectiveLease = Math.max(10, Math.min(300, Math.ceil(Number(leaseSeconds) || TASK_LEASE_SECONDS)));
+  if (!db) {
+    if (localLocks.get(key)?.until > nowSeconds()) return null;
+    const lease = { until: partGuard ? nowSeconds() + effectiveLease : Infinity };
+    localLocks.set(key, lease);
+    const release = () => {
+      if (localLocks.get(key) === lease) localLocks.delete(key);
+    };
+    release.renew = () => {
+      const now = nowSeconds();
+      if (localLocks.get(key) !== lease || lease.until <= now) return false;
+      lease.until = now + effectiveLease;
+      return true;
+    };
+    return release;
+  }
   const token = crypto.randomUUID();
   const now = nowSeconds();
   const result = await db.prepare(
@@ -66,28 +77,40 @@ export async function acquireTelegramUploadGuard(env, key, { leaseSeconds = TASK
      WHERE lease_until <= ?`
   ).bind(key, token, now + effectiveLease, now + RETENTION_SECONDS, now).run();
   if (!result?.meta?.changes) return null;
-  return async () => {
-    try {
-      const releaseSql = key.includes(':')
-        ? 'DELETE FROM telegram_upload_guards WHERE guard_key = ? AND lease_token = ?'
-        : 'UPDATE telegram_upload_guards SET lease_token = NULL, lease_until = 0 WHERE guard_key = ? AND lease_token = ?';
-      await db.prepare(releaseSql).bind(key, token).run();
-    } catch (err) {
-      console.warn('Telegram upload guard release failed:', err?.message || err);
+  const releaseSql = partGuard
+    ? 'DELETE FROM telegram_upload_guards WHERE guard_key = ? AND lease_token = ?'
+    : 'UPDATE telegram_upload_guards SET lease_token = NULL, lease_until = 0 WHERE guard_key = ? AND lease_token = ?';
+  const release = async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const result = await db.prepare(releaseSql).bind(key, token).run();
+        if (result?.success === false) throw new Error('D1 rejected guard release');
+        return;
+      } catch (err) {
+        if (attempt === 1) console.warn('Telegram upload guard release failed:', err?.message || err);
+      }
     }
   };
+  release.renew = async () => {
+    const now = nowSeconds();
+    const result = await db.prepare(
+      'UPDATE telegram_upload_guards SET lease_until = ? WHERE guard_key = ? AND lease_token = ? AND lease_until > ?'
+    ).bind(now + effectiveLease, key, token, now).run();
+    return Boolean(result?.meta?.changes);
+  };
+  return release;
 }
 
 export async function getTelegramGuardRemainingSec(env, key) {
-  const db = await guardDatabase(env).catch(() => null);
-  if (!db) return localLocks.has(key) ? 5 : 0;
+  if (!env.DB?.prepare) return Math.max(0, (localLocks.get(key)?.until || 0) - nowSeconds());
   try {
+    const db = await guardDatabase(env);
     const row = await db.prepare('SELECT lease_until FROM telegram_upload_guards WHERE guard_key = ?')
       .bind(key).first();
     const until = Number(row?.lease_until || 0);
     return until > nowSeconds() ? Math.max(1, until - nowSeconds()) : 0;
   } catch {
-    return 5;
+    return null;
   }
 }
 
@@ -176,7 +199,10 @@ export async function beginTelegramUploadPart(env, uploadId, chunkIndex, task, {
     return {
       status: 503,
       retryAfter,
-      body: { error: '此分片正在上传，请稍后重试', code: 'TG_PART_BUSY', retryable: true, retryAfter },
+      body: {
+        error: '此分片正在上传，请稍后重试', code: 'TG_PART_BUSY', retryable: true, retryAfter,
+        ...(remainingSec !== null ? { lockTtlSeconds: remainingSec } : {}),
+      },
     };
   }
   try {

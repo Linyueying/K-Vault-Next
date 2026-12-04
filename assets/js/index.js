@@ -4810,13 +4810,19 @@
               return;
             }
             if (inflight.size === 0 && deferredInfo.size > 0) {
-              const first = deferredInfo.values().next().value;
-              const sec = Math.max(1, Math.ceil(Math.max(0, first.notBefore - Date.now()) / 1000));
-              item.statusText = `${first.reason}，${sec}s 后重试第 ${first.index + 1} 片 (${first.attempt}/${first.maxRetries})`;
-              item.statusTone = "warn";
-              item.statusHint = first.hint || `已完成 ${done}/${totalChunks} 片，正在自动调度重试`;
-              item.speed = "";
-              return;
+              const now = Date.now();
+              let nextRetry;
+              for (const entry of deferredInfo.values()) {
+                if (entry.notBefore > now && (!nextRetry || entry.notBefore < nextRetry.notBefore)) nextRetry = entry;
+              }
+              if (nextRetry) {
+                const sec = Math.ceil((nextRetry.notBefore - now) / 1000);
+                item.statusText = `${nextRetry.reason}，${sec}s 后重试第 ${nextRetry.index + 1} 片 (${nextRetry.attempt}/${nextRetry.maxRetries})`;
+                item.statusTone = "warn";
+                item.statusHint = nextRetry.hint || `已完成 ${done}/${totalChunks} 片，正在自动调度重试`;
+                item.speed = "";
+                return;
+              }
             }
             if (awaitingUpstream.size > 0 && awaitingUpstream.size >= inflight.size) {
               item.statusText = `等待存储确认 · ${done}/${totalChunks} 片`;
@@ -5058,7 +5064,7 @@
                   if (failed) break;
                   if (await getPartHash(index) === serverHashes[index]) continue;
                   this.assertTaskRunning(item, token);
-                  doneSet.delete(index);
+                  if (!doneSet.delete(index)) continue;
                   uploadedBase -= Math.min(chunkSize, file.size - index * chunkSize);
                   const oldPart = collectedParts.findIndex(part => part.partNumber === index + 1);
                   if (oldPart >= 0) collectedParts.splice(oldPart, 1);

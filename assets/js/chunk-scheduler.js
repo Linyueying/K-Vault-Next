@@ -217,7 +217,16 @@
       rateLimitWaits: 0,
       notBefore: 0,
     });
-    const queue = pendingIndices.map(makeEntry);
+    const scheduledIndices = new Set(pendingIndices);
+    const queue = Array.from(scheduledIndices, makeEntry);
+
+    function enqueue(index) {
+      // The same entry is retained through retries. A resume verification
+      // callback can only create work for a part this scheduler never sent.
+      if (scheduledIndices.has(index)) return;
+      scheduledIndices.add(index);
+      queue.push(makeEntry(index));
+    }
 
     const dispatchHistory = [];
     let activeLimit = isTelegram ? Math.min(maxWorkers, pendingIndices.length > burstAllowance ? 2 : maxWorkers) : maxWorkers;
@@ -407,8 +416,8 @@
           activeLimit = 1;
         }
         const explicitMs = Number(err?.retryAfterMs) || 0;
-        const baseBusyMs = Math.min(20000, Math.max(3000, explicitMs || (3500 + entry.busyDefers * 1500)));
-        const deferMs = baseBusyMs + Math.floor(randFn() * 800);
+        const exponentialMs = Math.min(30000, 2000 * (2 ** (entry.busyDefers - 1)));
+        const deferMs = Math.max(exponentialMs, explicitMs) + Math.floor(randFn() * 500);
         entry.notBefore = now + deferMs;
         // 放到队尾，让其他就绪分片先推进，不因单个正在收尾的分片卡死整条队列
         queue.push(entry);
@@ -496,7 +505,7 @@
       handleFailure,
       getState,
       isEmpty: () => queue.length === 0,
-      enqueue: (index) => queue.push(makeEntry(index)),
+      enqueue,
     };
   }
 
