@@ -134,6 +134,41 @@
     return Math.min(30000, jittered);
   }
 
+  function createRequestSemaphore(limit) {
+    let available = limit;
+    const waiting = [];
+
+    return async function withSlot(signal, request) {
+      signal.throwIfAborted();
+      if (available > 0) {
+        available--;
+      } else {
+        await new Promise((resolve, reject) => {
+          const grant = () => {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+          };
+          const cancel = () => {
+            const index = waiting.indexOf(grant);
+            if (index >= 0) waiting.splice(index, 1);
+            reject(signal.reason);
+          };
+          waiting.push(grant);
+          signal.addEventListener("abort", cancel, { once: true });
+        });
+      }
+
+      try {
+        signal.throwIfAborted();
+        return await request();
+      } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else available++;
+      }
+    };
+  }
+
   function telegramFailureKind(error) {
     if (error?.code === "TG_RATE_LIMITED") return "rate_limit";
     if (error?.code === "TG_PART_BUSY") return "part_busy";
@@ -483,6 +518,7 @@
     computeProgressPercent,
     computeBackoffMs,
     createChunkScheduler,
+    createRequestSemaphore,
   };
 
   if (typeof module !== "undefined" && module.exports) {

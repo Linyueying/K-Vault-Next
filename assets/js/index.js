@@ -511,6 +511,7 @@
   };
 
   const transfers = window.KVaultTransferRecords;
+  const withR2RequestSlot = window.KVaultChunkScheduler.createRequestSemaphore(PARALLEL_MAX_CHUNKS);
   let partHashTail = Promise.resolve();
   const retryParam = new URLSearchParams(window.location.search).get("retry");
   const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
@@ -1599,6 +1600,23 @@
         p._xhr = xhrRef;
         p.then(settle, settle);
         return p;
+      },
+      async withR2FileSlot(mode, item, token, send) {
+        if (mode !== "r2") return send();
+        const controller = Vue.markRaw(new AbortController());
+        if (!item.abortControllers) item.abortControllers = Vue.markRaw(new Set());
+        item.abortControllers.add(controller);
+        try {
+          return await withR2RequestSlot(controller.signal, () => {
+            this.assertTaskRunning(item, token);
+            return send();
+          });
+        } catch (error) {
+          if (controller.signal.aborted) throw new Error("__ABORTED__");
+          throw error;
+        } finally {
+          item.abortControllers.delete(controller);
+        }
       },
       /* 可随任务暂停/取消即时中断的 fetch 封装（用于 init / complete 等控制面请求） */
       async fetchWithAbort(item, token, url, options = {}) {
@@ -2917,20 +2935,27 @@
             for (let attempt = 1; attempt <= maxUrlChunkAttempts; attempt += 1) {
               if (signal.aborted || fatalError || pausedByCooldown) break;
               try {
-                const res = await this.measureUpload(task, "transferMs", () => fetch(`${this.baseURL}/api/chunked-upload/url-chunk`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  credentials: "include",
-                  signal,
-                  body: JSON.stringify({
-                    uploadId,
-                    chunkIndex,
-                    url: probe.finalUrl || task.url,
-                    referer: task.referer || undefined,
-                    validator: probe.validator || undefined,
-                  }),
-                }));
-                const data = await res.json().catch(() => null);
+                const send = () => this.measureUpload(task, "transferMs", async () => {
+                  const res = await fetch(`${this.baseURL}/api/chunked-upload/url-chunk`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    signal,
+                    body: JSON.stringify({
+                      uploadId,
+                      chunkIndex,
+                      url: probe.finalUrl || task.url,
+                      referer: task.referer || undefined,
+                      validator: probe.validator || undefined,
+                    }),
+                  });
+                  return { res, data: await res.json().catch(() => null) };
+                });
+                const result = task.storage === "r2"
+                  ? await withR2RequestSlot(signal, () => fatalError || fallbackSingle ? null : send())
+                  : await send();
+                if (!result) break;
+                const { res, data } = result;
 
                 if (res.ok && data?.success) {
                   partsMap.set(chunkIndex, {
@@ -4195,7 +4220,7 @@
           let lastLoaded = 0;
           if (attempt === 1) item.statusText = "上传中";
           try {
-            data = await this.xhrUpload(`${this.baseURL}/upload`, buildFormData(), (loaded, total) => {
+            data = await this.withR2FileSlot(mode, item, token, () => this.xhrUpload(`${this.baseURL}/upload`, buildFormData(), (loaded, total) => {
               /* 过期令牌的进度一律丢弃，避免旧请求把新进度条拽回去 */
               if (item.runToken !== token) return;
               const now = Date.now();
@@ -4213,7 +4238,7 @@
                 lastLoaded = loaded;
               }
               setQueueView(item, patch);
-            }, this.estimateTimeout(item.size), item);
+            }, this.estimateTimeout(item.size), item));
             break;
           } catch (err) {
             if (err?.message === "__ABORTED__") throw err;
@@ -4338,7 +4363,7 @@
           try {
             this.assertTaskRunning(item, ctx.token);
             if (ctx.onSending) ctx.onSending(index);
-            const pr = this.xhrUpload(chunkUrl, body, (loadedChunk, totalChunk) => {
+            const pr = this.withR2FileSlot(item.targetMode || this.storageMode, item, ctx.token, () => this.xhrUpload(chunkUrl, body, (loadedChunk, totalChunk) => {
               if (item.runToken !== ctx.token) return;
               /* 分片并行后每片都在各自的连接里回调进度。若继续按「已完成字节 + 本片」
                  各自计算，多路会互相覆盖 item.progress，而速度只反映其中一路 ——
@@ -4362,7 +4387,7 @@
                 ctx.lastLoaded = currentTotal;
               }
               setQueueView(item, patch);
-            }, timeoutMs, item, uploadId ? "application/octet-stream" : null);
+            }, timeoutMs, item, uploadId ? "application/octet-stream" : null));
             const resp = await pr;
             this.assertTaskRunning(item, ctx.token);
             return resp;
@@ -4917,7 +4942,6 @@
               inflight.set(i, 0);
               deferredInfo.delete(i);
               awaitingUpstream.delete(i);
-              chunkAttemptStart.set(i, Date.now());
               refreshStatusText();
 
               let chunkResp = null;
@@ -4931,15 +4955,18 @@
                 let minTimeoutMs = 30000;
                 if (isTelegramChunked) minTimeoutMs = observedBps > 0 ? 90000 : 180000;
                 const timeoutMs = this.estimateTimeout(chunkBytes, observedBps, minTimeoutMs);
-                chunkResp = await this.xhrUpload(chunkUrl, chunkBlob, (loadedChunk, totalChunk) => {
-                  if (item.runToken !== token) return;
-                  track(i, loadedChunk);
-                  const expectedBytes = totalChunk || chunkBytes;
-                  if (expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
-                    awaitingUpstream.add(i);
-                    refreshStatusText();
-                  }
-                }, timeoutMs, item, "application/octet-stream", sha256);
+                chunkResp = await this.withR2FileSlot(effectiveMode, item, token, () => {
+                  chunkAttemptStart.set(i, Date.now());
+                  return this.xhrUpload(chunkUrl, chunkBlob, (loadedChunk, totalChunk) => {
+                    if (item.runToken !== token) return;
+                    track(i, loadedChunk);
+                    const expectedBytes = totalChunk || chunkBytes;
+                    if (expectedBytes > 0 && loadedChunk >= expectedBytes && !awaitingUpstream.has(i)) {
+                      awaitingUpstream.add(i);
+                      refreshStatusText();
+                    }
+                  }, timeoutMs, item, "application/octet-stream", sha256);
+                });
                 if (sha256 && chunkResp.sha256 !== sha256) {
                   throw new Error("服务端未返回匹配的分片校验回执");
                 }
