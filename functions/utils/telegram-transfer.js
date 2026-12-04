@@ -19,26 +19,23 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
   request.signal.addEventListener('abort', abort, { once: true });
-  let idleTimer;
-  const progress = () => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(abort, 40000);
-  };
-  const deadline = setTimeout(abort, 250000);
+  // 单次分片发送硬超时 120s：原生 pipeTo 没有逐块进度回调，因此不再维护
+  // 40s 空闲计时；中途断流由固定上限兜底，客户端断连由 request.signal 联动。
+  let timedOut = false;
+  const deadline = setTimeout(() => { timedOut = true; abort(); }, 120000);
   let saved = false, messageId;
   try {
     if (request.signal.aborted) abort();
     ctrl.signal.throwIfAborted();
-    progress();
     const source = await getSource(ctrl.signal);
     ctrl.signal.throwIfAborted();
-    // 单路流式转发：正文只经过一次 FixedLengthStream（multipart 包装），
-    // 不做 DigestStream 摘要分流、不 tee、不整片缓冲。X-Chunk-SHA256 仅作为
+    // 单路原生流式转发：正文只经过一次 FixedLengthStream（multipart 包装），
+    // 由 pipeTo 在运行时内部完成搬运，字节不进入 JS 堆。X-Chunk-SHA256 仅作为
     // 回执写入 D1，供 complete 阶段比对；长度由 FixedLengthStream 精确约束，
     // 传输完整性由 HTTPS + Telegram 侧 file_size 保障。
     timing?.phase('storage');
     const response = await sendTelegramDocumentStreaming(buildTelegramBotApiUrl(env, 'sendDocument'),
-      chat, task.uploadId + '.part' + index, source, size, ctrl, progress);
+      chat, task.uploadId + '.part' + index, source, size, ctrl);
     const data = await response.json().catch(() => null);
     if (response.status === 429) {
       const seconds = telegramRetryAfter(response, data);
@@ -61,14 +58,18 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt });
   } catch (error) {
     if (error.code === 'CHUNK_BYTES_MISMATCH') {
-      return Response.json({ code: 'CHUNK_CONTENT_MISMATCH' }, { status: 400 });
+      return Response.json(
+        { error: '分片实际字节数与 Content-Length 不一致', code: 'CHUNK_BYTES_MISMATCH' },
+        { status: 400 }
+      );
     }
     if (error.status) throw error; // Preserve Range source validation errors.
-    timing.failure = ctrl.signal.aborted ? 'transfer_interrupted' : 'transfer_unknown';
+    timing.failure = timedOut
+      ? 'transfer_timeout'
+      : ctrl.signal.aborted ? 'transfer_interrupted' : 'transfer_unknown';
     return Response.json({ code: 'TG_PART_RETRY', retryable: true }, { status: 503 });
   } finally {
     clearTimeout(deadline);
-    clearTimeout(idleTimer);
     request.signal.removeEventListener('abort', abort);
     abort();
     if (!saved) {
@@ -85,7 +86,26 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   }
 }
 
-async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller, onProgress) {
+// FixedLengthStream 在“实际写入字节数与声明长度不符”时抛出的错误文案。
+// 与 R2 侧 chunk.js 的判定保持一致，统一归一化为 CHUNK_BYTES_MISMATCH。
+const FIXED_LENGTH_ERROR = /fixedlengthstream|exceeded|ended prematurely|expected[\s\S]*bytes|short write/i;
+
+function asBytesMismatch(error) {
+  if (error?.code === 'CHUNK_BYTES_MISMATCH') return error;
+  if (!FIXED_LENGTH_ERROR.test(String(error?.message || error || ''))) return error;
+  const mismatch = new Error('CHUNK_BYTES_MISMATCH');
+  mismatch.code = 'CHUNK_BYTES_MISMATCH';
+  return mismatch;
+}
+
+// 立即挂上空 catch，保证任何并发分支都不会产生 Unhandled Rejection；
+// 返回原始 promise，正常路径仍可 await 到 rejection。
+function ignoreRejection(promise) {
+  promise.catch(() => {});
+  return promise;
+}
+
+async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller) {
   const signal = controller?.signal;
   const boundary = `----kvaulttg${crypto.randomUUID().replace(/-/g, '')}`;
   const safePartName = String(partName || 'chunk.bin').replace(/["\\\r\n]/g, '_');
@@ -100,88 +120,91 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
   );
   const footerBytes = encoder.encode(`\r\n--${boundary}--\r\n`);
   const totalBytes = headerBytes.byteLength + contentLength + footerBytes.byteLength;
+  if (signal?.aborted) throw signal.reason || new Error('aborted');
+
   const fixedStream = new FixedLengthStream(totalBytes);
-  const writer = fixedStream.writable.getWriter();
-  const reader = bodyStream.getReader();
-  let pumpError;
-  let upstreamRespondedEarly = false;
-  const stopPump = (reason) => {
-    void reader.cancel(reason).catch(() => {});
-    void writer.abort(reason).catch(() => {});
-  };
 
-  let rejectOnAbort;
-  const canceled = new Promise((_, reject) => { rejectOnAbort = reject; });
-  const onAbort = () => {
-    const reason = signal.reason;
-    stopPump(reason);
-    rejectOnAbort(reason);
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
+  // 先发起 fetch，让 readable 立即有消费者；否则头部小写入可能因背压等待。
+  const requestSettled = ignoreRejection(fetch(sendUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      'Content-Length': String(totalBytes),
+    },
+    body: fixedStream.readable,
+    ...(signal ? { signal } : {}),
+  }));
 
-  const pump = (async () => {
-    let written = 0;
+  // 正文用原生 pipeTo 搬运：字节停留在底层流，不进入 JS 堆。
+  // preventClose 保留 writable，正文结束后继续写 multipart 尾并 close。
+  // 长度由 FixedLengthStream 校验：超量会在 write() 侧抛
+  // "Attempt to write too many bytes..."，可在此捕获并映射 400；不足时
+  // close() 不抛错，错误只落在 readable（fetch）一侧且被运行时折叠成
+  // "Network connection lost"，零拷贝下无法与真正的断连区分，按 503 重试。
+  let pipeError = null;
+  const pipeWork = (async () => {
+    const head = fixedStream.writable.getWriter();
     try {
-      await writer.write(headerBytes);
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value?.byteLength) continue;
-        written += value.byteLength;
-        if (written > contentLength) break;
-        await writer.write(value);
-        onProgress();
-      }
-      signal?.throwIfAborted();
-      if (written !== contentLength) {
-        const error = new Error('CHUNK_BYTES_MISMATCH');
-        error.code = 'CHUNK_BYTES_MISMATCH';
-        throw error;
-      }
-      await writer.write(footerBytes);
-      await writer.close();
-    } catch (error) {
-      pumpError = error;
-      stopPump(error);
-      throw error;
+      await head.write(headerBytes);
     } finally {
-      reader.releaseLock();
-      writer.releaseLock();
+      head.releaseLock();
+    }
+    try {
+      await bodyStream.pipeTo(fixedStream.writable, {
+        preventClose: true,
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      throw asBytesMismatch(error);
+    }
+    const tail = fixedStream.writable.getWriter();
+    try {
+      await tail.write(footerBytes);
+      await tail.close();
+    } catch (error) {
+      throw asBytesMismatch(error);
+    } finally {
+      tail.releaseLock();
     }
   })();
-  // A failed pump must settle the request even if the outbound fetch is
-  // still waiting on Telegram. The hook also cancels the outbound socket.
-  const pumpFailed = pump.then(() => canceled, (error) => {
-    if (!upstreamRespondedEarly) controller?.abort(error);
-    throw error;
-  });
-  canceled.catch(() => {});
+  const pipeSettled = ignoreRejection(pipeWork);
+  // 长度不足时 close() 本身不抛错，错误只会出现在 readable（即 fetch）一侧，
+  // 因此两边的 rejection 都要留档，优先采信带 CHUNK_BYTES_MISMATCH 的那一侧。
+  pipeWork.catch((error) => { pipeError = error; });
+
+  // 任一侧失败、超时或上游提前返回：abort 出站请求，并尝试取消两端流以
+  // 解除背压等待。已加锁的一侧 cancel 会 reject，用 allSettled 统一吸收。
+  // 注意：abort/cancel 不携带自定义 Error reason —— 运行时会把该 reason
+  // 抛进请求体管道并记为 Uncaught，改用平台标准 DOMException 更干净。
+  const teardown = async () => {
+    try { controller?.abort(); } catch { /* 已 abort */ }
+    await Promise.allSettled([
+      Promise.resolve().then(() => bodyStream.cancel()),
+      Promise.resolve().then(() => fixedStream.readable.cancel()),
+    ]);
+    // 管道若仍未结算，最多再等 2s；其 rejection 已被 ignoreRejection 吸收。
+    let timer;
+    const grace = new Promise((resolve) => { timer = setTimeout(resolve, 2000); });
+    try {
+      await Promise.race([pipeSettled.catch(() => {}), grace]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   try {
-    if (signal?.aborted) onAbort();
-    const response = await Promise.race([canceled, pumpFailed, fetch(sendUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        'Content-Length': String(totalBytes),
-      },
-      body: fixedStream.readable,
-      ...(signal ? { signal } : {}),
-    })]);
-    // An early 429/5xx may arrive while the client is still supplying bytes.
-    // Return it without waiting for a pump that no longer has a consumer.
+    const response = await requestSettled;
     if (!response.ok) {
-      upstreamRespondedEarly = true;
-      stopPump();
+      // 429/5xx 可能在正文仍在写入时提前返回：拆掉管道再交还响应。
+      await teardown();
       return response;
     }
-    await Promise.race([canceled, pump]);
+    // 2xx 也必须等正文完整写入并关闭，避免回执早于实际落盘。
+    await pipeSettled;
     return response;
   } catch (error) {
-    stopPump(error);
-    throw pumpError?.code === 'CHUNK_BYTES_MISMATCH'
-      ? pumpError : error;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
+    await teardown();
+    const fromPipe = asBytesMismatch(pipeError);
+    throw fromPipe?.code === 'CHUNK_BYTES_MISMATCH' ? fromPipe : asBytesMismatch(error);
   }
 }
