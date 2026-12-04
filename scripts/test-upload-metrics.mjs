@@ -67,7 +67,11 @@ test('request observations separate storage and receipt without consuming the re
     timing.phase('receipt');
     timing.failure = 'receipt_write';
     return Response.json({ error: 'retry' }, { status: 503 });
-  })({});
+  })({
+    request: new Request('https://example.test/api/chunked-upload/chunk', {
+      headers: { 'cf-ray': 'test-ray' },
+    }),
+  });
   assert.deepEqual(await response.json(), { error: 'retry' });
   const [entry] = log.mock.calls;
   const data = JSON.parse(entry.arguments[0]);

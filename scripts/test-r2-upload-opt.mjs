@@ -226,6 +226,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
         totalChunks,
         chunkSize,
         storageMode: 'r2',
+        uploadProtocol: 2,
         fileId: 'fp-video-1',
         resume: true,
       }),
@@ -272,6 +273,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
         totalChunks,
         chunkSize,
         storageMode: 'r2',
+        uploadProtocol: 2,
         fileId: 'fp-video-1',
         resume: true,
         uploadId,
@@ -334,6 +336,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
         totalChunks,
         chunkSize,
         storageMode: 'r2',
+        uploadProtocol: 2,
         uploadId,
         recoverCompleted: true,
         ...overrides,
@@ -415,6 +418,7 @@ test('chunk.js: retries transient R2 uploadPart and classifies expired/invalid/r
     storageMode: 'r2',
     chunkBackend: 'r2',
     r2Multipart: { key: `k-${uploadId}`, uploadId: `mp-${uploadId}` },
+    uploadProtocol: 2,
     createdAt: Date.now(),
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   });
@@ -541,6 +545,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
     chunkSize: 5 * MB,
     storageMode: 'r2',
     chunkBackend: 'r2',
+    uploadProtocol: 2,
     createdAt: Date.now(),
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   };
@@ -763,6 +768,7 @@ test('abort.js: deduplicates R2 aborts and cleans D1 upload_parts', async (t) =>
   await kv.put(`upload:${uploadId}`, JSON.stringify({
     uploadId,
     ownerId,
+    uploadProtocol: 2,
     totalChunks: 2,
     storageMode: 'r2',
     r2Multipart: { key: 'dup.bin', uploadId: 'mp-dup' },
@@ -971,7 +977,7 @@ test('init returns while expired multipart cleanup is blocked and retains the ne
       headers: makeAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         fileName: 'new.bin', fileSize: 16 * MB, chunkSize: 8 * MB,
-        totalChunks: 2, storageMode: 'r2',
+        totalChunks: 2, storageMode: 'r2', uploadProtocol: 2,
       }),
     }),
   });

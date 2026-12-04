@@ -63,13 +63,25 @@ function makeKv(initial = {}, options = {}) {
   for (const [k, v] of Object.entries(initial)) {
     store.set(k, typeof v === 'string' ? v : JSON.stringify(v));
   }
-  const stats = { get: 0, put: 0, delete: 0, list: 0 };
+  const stats = { get: 0, put: 0, delete: 0, list: 0, keys: [] };
+  /**
+   * 故障注入只打「数据面」键。
+   *
+   * 早期版本用 `failGet: true` 把**所有** KV 读都打挂，结果连
+   * `config:d1-authority` 这类控制面探针也一起炸掉 —— 那是 D1 权威判定的
+   * fail-closed 行为，属于正确设计，不该被当成「短链回落失败」来测。
+   * 这里按前缀精确注入，只让真正承载文件数据的键失效。
+   */
+  const shouldFail = (key) =>
+    Boolean(options.failGet) ||
+    (options.failPrefixes || []).some((prefix) => String(key).startsWith(prefix));
   return {
     _store: store,
     _stats: stats,
     async get(key, opts) {
       stats.get += 1;
-      if (options.failGet) throw new Error('kv-down');
+      stats.keys.push(key);
+      if (shouldFail(key)) throw new Error('kv-down');
       if (!store.has(key)) return null;
       const raw = store.get(key);
       if (opts?.type === 'json') {
@@ -114,6 +126,19 @@ async function seedFile(env, { kvKey, shareSlug = null, fileName = 'f.png' }) {
 }
 
 const SHARE_SLUG_PREFIX = 'share_slug:';
+
+/**
+ * 统计「文件数据面」KV 读的次数。
+ *
+ * 排除 `config:*`（运行时管理配置 / D1 权威标记）与 `reccache:*`（记录定位缓存）：
+ * 它们都是控制面或缓存副本，不是「回源读文件本体」。口径与
+ * `test-shortlink-d1.mjs` 的 `dataReads` 保持一致 —— 否则一次 D1 权威探针
+ * 就会让「D1 可用时不再依赖 KV」这条断言失去约束力。
+ */
+const dataReads = (kv) =>
+  kv._stats.keys.filter(
+    (key) => !String(key).startsWith('config:') && !String(key).startsWith('reccache:')
+  ).length;
 
 // ============================================================================
 console.log('[1] findShareSlugOwner 在 D1 可用时走 D1，KV 零读');
@@ -203,8 +228,8 @@ console.log('[4] D1 未绑定 → 完整回落 KV（等价回滚）');
   check('[4] 完全无绑定时返回空串（不抛）',
     (await findShareSlugOwner({}, 'anything')) === '');
 
-  // KV 读异常
-  const badKv = makeKv({}, { failGet: true });
+  // KV 读异常（只让数据面键失败）：控制面探针正常，兜底路径自己吞错
+  const badKv = makeKv({}, { failPrefixes: [SHARE_SLUG_PREFIX] });
   let threw = false;
   let result = null;
   try { result = await findShareSlugOwner({ img_url: badKv }, 'x'); } catch { threw = true; }
@@ -271,7 +296,7 @@ console.log('[6] 端到端：建短链 → 校验 → 换短链 → 旧短链释
     .bind('one.png').run();
   check('[6] 关闭分享后短链释放', (await findShareSlugOwner(env, 'second')) === '');
 
-  check('[6] 全程 KV 零读（D1 可用）', kv._stats.get === 0, `get=${kv._stats.get}`);
+  check('[6] 全程 KV 零读（D1 可用）', dataReads(kv) === 0, `dataReads=${dataReads(kv)}`);
   check('[6] 全程 KV 零写（这是 P3 的前提）', kv._stats.put === 0, `put=${kv._stats.put}`);
 }
 

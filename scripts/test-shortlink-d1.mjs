@@ -44,19 +44,29 @@ const check = (label, cond, detail = '') => {
 function makeKv(initial = {}, options = {}) {
   const store = new Map(Object.entries(initial));
   const stats = { get: 0, put: 0, delete: 0, keys: [] };
+  /**
+   * 故障注入按前缀收敛到「数据面」键。
+   *
+   * 把**所有** KV 读都打挂会连 `config:d1-authority` 探针一起炸掉 ——
+   * 那是 isD1Required 的 fail-closed 设计，本身是正确行为，不该被拿来
+   * 验证「短链回落是否健壮」。只让承载文件数据的键失效，才测到真东西。
+   */
+  const shouldFail = (key) =>
+    Boolean(options.failGet) ||
+    (options.failPrefixes || []).some((prefix) => String(key).startsWith(prefix));
   return {
     _store: store,
     _stats: stats,
     async get(key) {
       stats.get += 1;
       stats.keys.push(key);
-      if (options.failGet) throw new Error('kv-down');
+      if (shouldFail(key)) throw new Error('kv-down');
       return store.has(key) ? store.get(key) : null;
     },
     async getWithMetadata(key) {
       stats.get += 1;
       stats.keys.push(key);
-      if (options.failGet) throw new Error('kv-down');
+      if (shouldFail(key)) throw new Error('kv-down');
       if (!store.has(key)) return null;
       return { value: '', metadata: store.get(key) };
     },
@@ -98,6 +108,12 @@ function countedEnv(base, extra = {}) {
     prepare(sql) {
       stats.queries += 1;
       return base.DB.prepare(sql);
+    },
+    // 迁移里的 atomic 条目走 batch；缺这一层会让 ensureSchema 静默失败，
+    // 后续断言就全跑在「表还没建」的假象上。
+    batch(statements) {
+      stats.queries += statements.length;
+      return base.DB.batch(statements);
     },
   };
   env._d1Stats = stats;
@@ -257,8 +273,10 @@ console.log('[3] /s/:slug 重定向');
   check('D1 未绑定 → 确实读了 KV（文件数据）', dataReads(noD1) === 1,
     `实际读 ${dataReads(noD1)} 次`);
 
-  // ---- 回落路径：D1 未绑定 + KV 也挂了 ----
-  const bothDown = countedEnv({ img_url: makeKv({}, { failGet: true }) });
+  // ---- 回落路径：D1 未绑定 + KV 数据面也挂了 ----
+  // 只让 bundle_slug: 失效：config:d1-authority 这类控制面探针必须正常工作，
+  // 否则测的就不是「KV 数据不可读时能否降级」，而是「探针本身会不会炸」。
+  const bothDown = countedEnv({ img_url: makeKv({}, { failPrefixes: ['bundle_slug:'] }) });
   const downRes = await shortLinkRequest({
     request: new Request('https://x.dev/s/legacy'),
     params: { slug: 'legacy' },

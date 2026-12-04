@@ -118,10 +118,13 @@ export const STORAGE_PREFIXES = [
  */
 export async function putKvFileMetadata(env, kvKey, metadata, value = '') {
   if (!env?.img_url?.put || !kvKey) return false;
-  if (await isD1Required(env)) return false;
 
   // 先试零成本判定；未命中镜像才付一次 KV 读。
+  // 明确关闭时直接返回：无论 D1 权威标记如何，这里都不会写 KV，
+  // 所以不必为一个纯控制面探针再付一次 KV 读。
   const mirrored = shouldWriteKvLegacySync(env);
+  if (mirrored === false) return false;
+  if (await isD1Required(env)) return false;
   let allow = mirrored;
   if (allow === null) {
     try {

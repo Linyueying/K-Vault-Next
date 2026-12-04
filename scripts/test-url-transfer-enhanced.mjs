@@ -4,11 +4,15 @@ import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
 import { onRequestPost as initChunks } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as urlChunk } from '../functions/api/chunked-upload/url-chunk.js';
 import { onRequestPost as completeChunks } from '../functions/api/chunked-upload/complete.js';
-import { clearTelegramCooldown } from '../functions/api/chunked-upload/chunk.js';
-import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequestPost as prepareChunk } from '../functions/api/chunked-upload/prepare.js';
+import { clearTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
+import { makeMigratedEnv, installFixedLengthStream } from './test-utils.mjs';
+
+installFixedLengthStream();
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
+
 const AUTH = { Authorization: 'Basic ' + btoa('test:test') };
 
 function makeKv() {
@@ -532,14 +536,19 @@ test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -
   await clearTelegramCooldown(env);
   t.after(async () => { await clearTelegramCooldown(env); });
 
+  // 通道对发送做 3.2s 间隔节流；测试里推进虚拟时钟，避免真的 sleep。
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const advance = (ms) => { clock += ms; };
+
   const fileSize = 5 * MB;
   const chunkSize = 2 * MB; // 2MB + 2MB + 1MB = 3 chunks
   const totalChunks = 3;
   const source = { url: 'https://origin.example/archive.tar', validator: '"v-tar"' };
 
-  const postJson = (path, payload) => new Request(`https://example.test/api/chunked-upload/${path}`, {
+  const postJson = (path, payload, extraHeaders = {}) => new Request(`https://example.test/api/chunked-upload/${path}`, {
     method: 'POST',
-    headers: { ...AUTH, 'Content-Type': 'application/json' },
+    headers: { ...AUTH, 'Content-Type': 'application/json', ...extraHeaders },
     body: JSON.stringify(payload),
   });
 
@@ -553,6 +562,7 @@ test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -
       chunkSize,
       storageMode: 'telegram',
       fileId: '11223344556677889900aabbccddeeff',
+      uploadProtocol: 2,
       rangeSource: source,
     }),
     env,
@@ -561,6 +571,34 @@ test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -
   const initData = await initRes.json();
   assert.equal(initData.telegramChunked, true);
   const uploadId = initData.uploadId;
+
+  // 分片发送协议 v2：每个分片先向 prepare 申请发送许可（X-Upload-Permit），
+  // 再带着票据调用 url-chunk；prepare 同时承担冷却与通道串行化。
+  const preparePart = async (chunkIndex, size) => {
+    const res = await prepareChunk({
+      request: postJson('prepare', { uploadId, chunkIndex, size, attemptId: crypto.randomUUID() }),
+      env,
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const prepareSend = async (chunkIndex, size) => {
+    for (let i = 0; i < 5; i += 1) {
+      const attempt = await preparePart(chunkIndex, size);
+      if (attempt.body.state === 'send') return attempt;
+      if (attempt.body.state === 'wait' && attempt.body.reason === 'channel') {
+        advance(4000);
+        continue;
+      }
+      return attempt;
+    }
+    throw new Error(`prepare 始终未下发发送许可（chunk ${chunkIndex}）`);
+  };
+  const chunkWithPermit = (chunkIndex, ticket) => urlChunk({
+    request: postJson('url-chunk', {
+      uploadId, chunkIndex, url: 'https://origin.example/archive.tar', validator: '"v-tar"',
+    }, { 'X-Upload-Permit': ticket }),
+    env,
+  });
 
   let remoteFetchCount = 0;
   let tgSendCount = 0;
@@ -591,6 +629,10 @@ test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -
     }
     if (target.includes('/sendDocument')) {
       tgSendCount += 1;
+      // 真实 fetch 会把请求体（FixedLengthStream）读干；替身必须同样消费，
+      // 否则 pipeTo 永远等不到完成。
+      const sentBytes = init.body ? (await new Response(init.body).arrayBuffer()).byteLength : 0;
+      assert.ok(sentBytes > 0, 'sendDocument 必须收到分片正文');
       if (failNextTgWith429) {
         failNextTgWith429 = false;
         return new Response(JSON.stringify({ ok: false, parameters: { retry_after: 9 } }), {
@@ -609,35 +651,26 @@ test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -
     throw new Error(`Unexpected fetch: ${target}`);
   });
 
-  // 2. Transfer chunk 0
-  const c0Res = await urlChunk({
-    request: postJson('url-chunk', {
-      uploadId,
-      chunkIndex: 0,
-      url: 'https://origin.example/archive.tar',
-      validator: '"v-tar"',
-    }),
-    env,
-  });
+  // 2. Transfer chunk 0 through prepare -> url-chunk
+  const permit0 = await prepareSend(0, 2 * MB);
+  assert.equal(permit0.status, 200);
+  assert.equal(permit0.body.state, 'send');
+  assert.ok(permit0.body.ticket, 'prepare 必须下发发送票据');
+  const c0Res = await chunkWithPermit(0, permit0.body.ticket);
   assert.equal(c0Res.status, 200);
   const c0 = await c0Res.json();
-  assert.equal(c0.reused, false);
+  assert.equal(c0.success, true);
+  assert.equal(c0.chunkIndex, 0);
   assert.equal(c0.size, 2 * MB);
   assert.equal(remoteFetchCount, 1);
   assert.equal(tgSendCount, 1);
 
-  // 3. Re-requesting chunk 0 is idempotently reused with 0 remote fetches and 0 Telegram calls
-  const c0Again = await (await urlChunk({
-    request: postJson('url-chunk', {
-      uploadId,
-      chunkIndex: 0,
-      url: 'https://origin.example/archive.tar',
-      validator: '"v-tar"',
-    }),
-    env,
-  })).json();
-  assert.equal(c0Again.reused, true);
-  assert.equal(c0Again.etag, c0.etag);
+  // 3. Re-requesting chunk 0 is answered by prepare as `confirmed` with 0 remote
+  //    fetches and 0 Telegram calls (v2 协议里幂等复用发生在 prepare 阶段)
+  const permit0Again = await preparePart(0, 2 * MB);
+  assert.equal(permit0Again.status, 200);
+  assert.equal(permit0Again.body.state, 'confirmed');
+  assert.equal(permit0Again.body.etag, c0.etag);
   assert.equal(remoteFetchCount, 1);
   assert.equal(tgSendCount, 1);
 
@@ -650,54 +683,41 @@ test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -
   assert.equal(remoteFetchCount, 1);
 
   // Even an origin returning 206 is rejected if its validator has changed.
+  // Telegram 路径必须先拿到发送许可才会去取源站，因此这里先 prepare 再发。
   originValidator = '"different"';
-  const changed = await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 1, ...source }),
-    env,
-  });
+  const permitChanged = await prepareSend(1, 2 * MB);
+  assert.equal(permitChanged.body.state, 'send');
+  const changed = await chunkWithPermit(1, permitChanged.body.ticket);
   assert.equal(changed.status, 409);
   assert.equal((await changed.json()).code, 'SOURCE_CHANGED');
   assert.equal(tgSendCount, 1);
   originValidator = source.validator;
 
-  // 4. Chunk 1 hits Telegram 429 -> records shared cooldown -> Chunk 2 short-circuits BEFORE fetching origin!
+  // 4. Chunk 1 hits Telegram 429 -> records the shared cooldown -> the next prepare
+  //    reports `wait/cooldown` BEFORE any origin fetch happens.
   failNextTgWith429 = true;
-  const c1RateLimited = await urlChunk({
-    request: postJson('url-chunk', {
-      uploadId,
-      chunkIndex: 1,
-      url: 'https://origin.example/archive.tar',
-      validator: '"v-tar"',
-    }),
-    env,
-  });
+  const permit1 = await prepareSend(1, 2 * MB);
+  assert.equal(permit1.body.state, 'send');
+  const c1RateLimited = await chunkWithPermit(1, permit1.body.ticket);
   assert.equal(c1RateLimited.status, 429);
   assert.equal(remoteFetchCount, 3);
 
-  const c2ShortCircuit = await urlChunk({
-    request: postJson('url-chunk', {
-      uploadId,
-      chunkIndex: 2,
-      url: 'https://origin.example/archive.tar',
-      validator: '"v-tar"',
-    }),
-    env,
-  });
-  assert.equal(c2ShortCircuit.status, 429);
-  const c2Body = await c2ShortCircuit.json();
-  assert.equal(c2Body.cooldownSource, 'shared');
+  const permit1Wait = await preparePart(1, 2 * MB);
+  assert.equal(permit1Wait.status, 200);
+  assert.equal(permit1Wait.body.state, 'wait');
+  assert.equal(permit1Wait.body.reason, 'cooldown');
   assert.equal(remoteFetchCount, 3, 'shared 429 cooldown must short-circuit BEFORE remote origin fetch');
 
-  // 5. Clear cooldown and finish chunks 1 & 2, then complete zero-copy manifest
-  await clearTelegramCooldown(env);
-  const c1 = await (await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 1, url: 'https://origin.example/archive.tar', validator: '"v-tar"' }),
-    env,
-  })).json();
-  const c2 = await (await urlChunk({
-    request: postJson('url-chunk', { uploadId, chunkIndex: 2, url: 'https://origin.example/archive.tar', validator: '"v-tar"' }),
-    env,
-  })).json();
+  // 5. Clear cooldown and finish chunks 1 & 2, then complete zero-copy manifest.
+  //    429 是分片链路直接用 SQL 落的冷却行（不经过进程内缓存），
+  //    所以清理时必须显式给出 chatId，否则只会清缓存不会清库。
+  await clearTelegramCooldown(env, env.TG_CHAT_ID);
+  const permit1b = await prepareSend(1, 2 * MB);
+  assert.equal(permit1b.body.state, 'send');
+  const c1 = await (await chunkWithPermit(1, permit1b.body.ticket)).json();
+  const permit2 = await prepareSend(2, 1 * MB);
+  assert.equal(permit2.body.state, 'send');
+  const c2 = await (await chunkWithPermit(2, permit2.body.ticket)).json();
   assert.equal(c1.success, true);
   assert.equal(c2.success, true);
   assert.equal(c2.size, 1 * MB);
@@ -746,7 +766,11 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
       resumeMultipartUpload() {
         return {
           async uploadPart(partNumber, data) {
-            const len = data?.byteLength ?? 0;
+            // 流式路径传进来的是 ReadableStream；替身必须读干，否则 pipeTo 挂住。
+            const bytes = typeof data?.getReader === 'function'
+              ? await new Response(data).arrayBuffer()
+              : data;
+            const len = bytes?.byteLength ?? 0;
             uploadedParts.push({ partNumber, len });
             return { partNumber, etag: `r2-etag-${partNumber}` };
           },
@@ -779,6 +803,7 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
       totalChunks: 2,
       chunkSize,
       storageMode: 'r2',
+      uploadProtocol: 2,
       rangeSource: source,
     }),
     env,

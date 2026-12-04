@@ -88,3 +88,31 @@ export function makeMigratedEnv() {
   const db = openMigratedDb();
   return { _db: db, DB: wrapAsD1(db) };
 }
+
+/**
+ * Node 没有 workerd 的 FixedLengthStream。
+ *
+ * 上传链路用 `new FixedLengthStream(bytes)` 做长度约束后再 pipeTo，测试环境缺这个
+ * 全局类就只能走降级分支。这里用 TransformStream 模拟同样的约束：超出长度立刻抛，
+ * 结束时不符也抛 —— 与 workerd 的行为一致，能真实暴露「少写/多写」的缺陷。
+ *
+ * 幂等，可重复调用。
+ */
+export function installFixedLengthStream() {
+  if (typeof globalThis.FixedLengthStream === 'function') return;
+  globalThis.FixedLengthStream = class FixedLengthStream extends TransformStream {
+    constructor(expectedLength) {
+      let seen = 0;
+      super({
+        transform(chunk, controller) {
+          seen += chunk.byteLength;
+          if (seen > expectedLength) throw new Error(`FixedLengthStream exceeded ${expectedLength} bytes`);
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (seen !== expectedLength) throw new Error(`FixedLengthStream ended prematurely: ${seen} !== ${expectedLength}`);
+        },
+      });
+    }
+  };
+}

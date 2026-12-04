@@ -199,7 +199,18 @@ function createMockD1({ failWrites = false } = {}) {
     return stmt;
   }
 
-  return { prepare, _vaultRows: vaultRows, _pasteRows: pasteRows };
+  return {
+    prepare,
+    // D1 的 batch 语义：顺序执行并返回各语句结果；schema 迁移中的
+    // atomic 迁移依赖它，缺了会让 ensureSchema 整体失败。
+    async batch(statements) {
+      const results = [];
+      for (const stmt of statements) results.push(await stmt.run());
+      return results;
+    },
+    _vaultRows: vaultRows,
+    _pasteRows: pasteRows,
+  };
 }
 
 function createVaultFetch(env) {

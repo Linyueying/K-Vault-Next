@@ -264,10 +264,13 @@ test('R2 multipart preserves a common deadline across slow uploads and resume', 
     },
   };
   const headers = { Authorization: 'Basic ' + btoa('test:test') };
+  const background = [];
   const post = (path, body) => ({
     env,
+    waitUntil(job) { background.push(job); },
     request: new Request(`https://example.test/api/chunked-upload/${path}`, {
-      method: 'POST', headers, body: JSON.stringify(body),
+      method: 'POST', headers,
+      body: JSON.stringify(path === 'init' ? { uploadProtocol: 2, ...body } : body),
     }),
   });
   const file = {
@@ -304,7 +307,7 @@ test('R2 multipart preserves a common deadline across slow uploads and resume', 
   const state = await resumed.json();
   assert.equal(state.uploadId, uploadId);
   assert.deepEqual(state.uploadedChunks, [0]);
-  assert.deepEqual(state.parts, [{ partNumber: 1, etag: 'part-etag' }]);
+  assert.deepEqual(state.parts, [{ partNumber: 1, etag: 'part-etag', size: 1 }]);
 
   now = deadline * 1000;
   // Simulate a stale KV read after the deadline.
@@ -314,6 +317,7 @@ test('R2 multipart preserves a common deadline across slow uploads and resume', 
   const fresh = await initChunks(post('init', file));
   assert.equal(fresh.status, 200);
   assert.notEqual((await fresh.json()).uploadId, uploadId);
+  await Promise.all(background);
   assert.equal(aborts, 1);
 });
 
@@ -328,7 +332,7 @@ test('new non-R2 uploads stage chunks in expiring KV and sweep abandoned R2 stag
     customMetadata: { type: 'chunk', uploadId, chunkIndex: '0' },
   });
   kv.entries.set(`upload:${activeId}`, { value: JSON.stringify({
-    uploadId: activeId, ownerId: 'test', fileName: 'legacy.bin', fileSize: 1,
+    uploadId: activeId, ownerId: 'test', uploadProtocol: 2, fileName: 'legacy.bin', fileSize: 1,
     totalChunks: 1, chunkSize: 50 * MB, storageMode: 's3', chunkBackend: 'r2',
     createdAt: Date.now(),
   }) });
@@ -359,7 +363,8 @@ test('new non-R2 uploads stage chunks in expiring KV and sweep abandoned R2 stag
     env,
     waitUntil(job) { background.push(job); },
     request: new Request('https://example.test/api/chunked-upload/init', {
-      method: 'POST', headers, body: JSON.stringify(body),
+      method: 'POST', headers,
+      body: JSON.stringify({ uploadProtocol: 2, ...body }),
     }),
   });
   const file = { fileName: 'new.bin', fileSize: 1, totalChunks: 1, chunkSize: 10 * MB, storageMode: 's3' };

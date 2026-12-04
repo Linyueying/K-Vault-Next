@@ -21,6 +21,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
+import { installFixedLengthStream } from './test-utils.mjs';
+
 import { onRequestGet as statusGet } from '../functions/api/status.js';
 import { onRequestPost as initPost } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as preparePost } from '../functions/api/chunked-upload/prepare.js';
@@ -420,25 +422,8 @@ function createMockTelegramServer() {
   };
 }
 
-// Node 没有 workerd 的 FixedLengthStream：用 TransformStream 模拟长度约束，
-// 让上传链路在测试环境里也能走原生 pipeTo 路径。
-if (typeof globalThis.FixedLengthStream !== 'function') {
-  globalThis.FixedLengthStream = class FixedLengthStream extends TransformStream {
-    constructor(expectedLength) {
-      let seen = 0;
-      super({
-        transform(chunk, controller) {
-          seen += chunk.byteLength;
-          if (seen > expectedLength) throw new Error(`FixedLengthStream exceeded ${expectedLength} bytes`);
-          controller.enqueue(chunk);
-        },
-        flush() {
-          if (seen !== expectedLength) throw new Error(`FixedLengthStream ended prematurely: ${seen} !== ${expectedLength}`);
-        },
-      });
-    }
-  };
-}
+// 上传链路依赖 workerd 的 FixedLengthStream；Node 里用等价垫片补上。
+installFixedLengthStream();
 
 const AUTH_HEADER = `Basic ${Buffer.from('admin:pass123').toString('base64')}`;
 

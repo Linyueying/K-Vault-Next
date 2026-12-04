@@ -29,7 +29,7 @@ export function observeUploadRequest(operation, handler) {
         timing.phase('done');
         console.log(JSON.stringify({
           event: 'upload_request', operation, status, backend: timing.backend,
-          uploadId: timing.uploadId, chunkIndex: timing.chunkIndex, ray: context.request.headers.get('cf-ray'),
+          uploadId: timing.uploadId, chunkIndex: timing.chunkIndex, ray: context.request?.headers?.get('cf-ray'),
           failure: timing.failure, durationMs: Math.round(performance.now() - started), phases,
         }));
       }
