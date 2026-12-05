@@ -1798,13 +1798,67 @@ html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-sh
   .rec-meta__dot{display:none}
   .rec-actions{justify-content:flex-end}
 }
-.file-action-dialog { position:fixed;inset:0;width:min(360px,calc(100% - 24px));margin:auto;border:1px solid var(--glass-border-ice);background:var(--glass-elevated);color:var(--text-main); }
-.file-action-dialog.is-positioned { inset:var(--actions-top) auto auto var(--actions-left);margin:0; }
-.file-action-dialog::backdrop { background:rgba(15,23,42,.30); }
-.file-action-dialog .dropdown-item { min-height:42px; }
-.file-action-dialog h3 { margin-bottom:var(--sp-2);overflow-wrap:anywhere; }
-.file-action-dialog.is-sheet { inset:auto 0 calc(env(safe-area-inset-bottom,0px) + 12px);width:min(480px,calc(100% - 24px));max-height:min(70vh,520px);max-height:min(70svh,520px); }
-.file-action-group + .file-action-group { border-top:1px solid var(--hairline); margin-top:var(--sp-1); padding-top:var(--sp-1); }
+.file-action-dialog{
+  position:fixed;inset:0;width:min(320px,calc(100% - 24px));max-height:min(76dvh,540px);margin:auto;padding:0;
+  overflow:hidden;border-radius:22px;color:var(--text-main);
+  background:rgba(255,255,255,.78);
+  backdrop-filter:blur(28px) saturate(1.9);-webkit-backdrop-filter:blur(28px) saturate(1.9);
+  border:1px solid rgba(255,255,255,.72);
+  box-shadow:0 22px 54px -12px rgba(15,23,42,.22),0 4px 16px -4px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.86);
+  opacity:0;transform:translate3d(0,12px,0) scale(.96);
+  transition:opacity .22s var(--ease-apple),transform .32s cubic-bezier(.22,1.12,.36,1);
+}
+html[data-theme="dark"] .file-action-dialog{
+  background:rgba(24,34,52,.76);
+  border-color:rgba(148,163,184,.18);
+  box-shadow:0 24px 60px -12px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.09);
+}
+.file-action-dialog[open]{display:flex;flex-direction:column}
+.file-action-dialog.is-open{opacity:1;transform:translate3d(0,0,0) scale(1)}
+.file-action-dialog.is-closing{opacity:0;pointer-events:none;transition:opacity .18s cubic-bezier(.4,0,1,1),transform .2s cubic-bezier(.4,0,1,1)}
+.file-action-dialog::backdrop{
+  background:rgba(15,23,42,.26);
+  backdrop-filter:blur(8px) saturate(1.2);-webkit-backdrop-filter:blur(8px) saturate(1.2);
+  opacity:0;transition:opacity .24s var(--ease-apple);
+}
+html[data-theme="dark"] .file-action-dialog::backdrop{background:rgba(2,6,23,.48)}
+.file-action-dialog.is-open::backdrop{opacity:1}
+.file-action-dialog.is-closing::backdrop{opacity:0;transition:opacity .18s cubic-bezier(.4,0,1,1)}
+.file-action-dialog.is-sheet{
+  inset:auto 0 calc(env(safe-area-inset-bottom,0px) + 12px);
+  width:min(440px,calc(100% - 20px));max-height:min(74svh,540px);
+  border-radius:24px;transform:translate3d(0,32px,0) scale(.97);
+}
+.file-action-dialog.is-sheet.is-open{transform:translate3d(0,0,0) scale(1)}
+.file-action-dialog.is-sheet.is-closing{transform:translate3d(0,26px,0) scale(.97)}
+.file-action-dialog.is-positioned{
+  inset:var(--actions-top) auto auto var(--actions-left);margin:0;
+  width:min(252px,calc(100% - 24px));border-radius:18px;
+  transform-origin:top left;transform:translate3d(0,-6px,0) scale(.95);
+}
+.file-action-dialog.is-positioned.is-open{transform:translate3d(0,0,0) scale(1)}
+.file-action-dialog.is-positioned.is-closing{transform:translate3d(0,-4px,0) scale(.96)}
+.file-action-dialog.is-positioned::backdrop{
+  background:rgba(15,23,42,.08);
+  backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);
+}
+html[data-theme="dark"] .file-action-dialog.is-positioned::backdrop{background:rgba(2,6,23,.2)}
+.file-action-handle{display:none;width:36px;height:4px;margin:9px auto 2px;border-radius:999px;background:rgba(100,116,139,.3);flex:none}
+.file-action-dialog.is-sheet .file-action-handle{display:block}
+.file-action-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 12px 10px 18px;border-bottom:1px solid var(--hairline);flex:none}
+.file-action-dialog.is-sheet .file-action-head{padding:8px 12px 10px 18px}
+.file-action-title{margin:0;min-width:0;flex:1;font-size:.9rem;font-weight:620;line-height:1.35;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-action-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 8px 10px}
+.file-action-dialog .dropdown-item{min-height:42px;padding:9px 11px;gap:11px;border-radius:11px;font-size:.86rem;font-weight:540;color:var(--text-main)}
+.file-action-dialog .dropdown-item .lucide-ico{color:var(--text-muted);flex:none}
+.file-action-dialog .dropdown-item:hover{background:rgba(15,23,42,.055);color:var(--text-main)}
+.file-action-dialog .dropdown-item:hover .lucide-ico{color:var(--text-main)}
+html[data-theme="dark"] .file-action-dialog .dropdown-item:hover{background:rgba(255,255,255,.075)}
+.file-action-dialog .dropdown-item.danger-item,
+.file-action-dialog .dropdown-item.danger-item .lucide-ico{color:var(--c-danger-strong)}
+.file-action-dialog .dropdown-item.danger-item:hover{background:var(--c-danger-soft);color:var(--c-danger-strong)}
+.file-action-dialog .dropdown-item.danger-item:hover .lucide-ico{color:var(--c-danger-strong)}
+.file-action-group + .file-action-group{border-top:1px solid var(--hairline);margin-top:5px;padding-top:5px}
 /* =========================================================
    极简设置选项样式（分组圆角卡片 + 精致弹出选择框）
    ========================================================= */
@@ -1964,7 +2018,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   .share-metrics--6 .share-metric:nth-child(n+4){border-top:1px solid var(--hairline)}
 }
 @media (prefers-reduced-motion:reduce){
-  .cfg-subrows,.cfg-pop-enter-active,.cfg-pop-leave-active,.kv-usage-trigger .kv-usage-chevron{transition:none}
+  .cfg-subrows,.cfg-pop-enter-active,.cfg-pop-leave-active,.kv-usage-trigger .kv-usage-chevron,.file-action-dialog,.file-action-dialog::backdrop{transition:none}
 }
 </style>
 </head>
@@ -4236,17 +4290,30 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   </main>
   <!-- /.section-host -->
 
-  <dialog ref="fileActionDialog" class="dialog-panel file-action-dialog" aria-labelledby="file-action-title"
-          @click.self="$refs.fileActionDialog.close()" @close="restoreFileActionFocus">
-    <h3 id="file-action-title">{{ fileActionItem ? entryName(fileActionItem) : `已选 ${selectedCount} 项` }}</h3>
-    <div v-for="group in fileActionGroups" :key="group[0].id" class="file-action-group">
-      <button v-for="action in group" :key="action.id" type="button"
-              :class="['dropdown-item', {'danger-item': action.danger}]" @click="runFileAction(action)">
-        <i :class="['fas', action.icon]" aria-hidden="true"></i><span>{{ action.label }}</span>
+  <dialog ref="fileActionDialog" class="file-action-dialog" aria-labelledby="file-action-title"
+          @click.self="closeFileActions()" @cancel.prevent="closeFileActions()" @close="restoreFileActionFocus">
+    <div class="file-action-handle" aria-hidden="true"></div>
+    <header class="file-action-head">
+      <h3 id="file-action-title" class="file-action-title"
+          :title="fileActionItem ? entryName(fileActionItem) : `已选 ${selectedCount} 项`">
+        {{ fileActionItem ? entryName(fileActionItem) : `已选 ${selectedCount} 项` }}
+      </h3>
+      <button type="button" class="hdr-ghost-btn" @click="closeFileActions()" aria-label="关闭" title="关闭">
+        <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+        </svg>
       </button>
-    </div>
-    <div class="dialog-actions">
-      <button type="button" class="btn btn--sm" @click="$refs.fileActionDialog.close()">关闭</button>
+    </header>
+    <div class="file-action-body">
+      <div v-for="group in fileActionGroups" :key="group[0].id" class="file-action-group">
+        <button v-for="action in group" :key="action.id" type="button"
+                :class="['dropdown-item', {'danger-item': action.danger}]" @click="runFileAction(action)">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path v-for="(d, idx) in fileActionIcon(action.icon)" :key="idx" :d="d"/>
+          </svg>
+          <span>{{ action.label }}</span>
+        </button>
+      </div>
     </div>
   </dialog>
 
@@ -6230,32 +6297,80 @@ const __kvApp = Vue.createApp({
         this.selectEntry(this.pageEntries[next], event);
       }
     },
+    fileActionIcon(icon) {
+      return ({
+        'fa-eye': ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'],
+        'fa-download': ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5', 'M12 15V3'],
+        'fa-share-nodes': ['M18 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z', 'M6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z', 'M18 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z', 'm8.59 13.51 6.83 3.98', 'm15.41 6.51-6.82 3.98'],
+        'fa-link': ['M9 17H7A5 5 0 0 1 7 7h2', 'M15 7h2a5 5 0 1 1 0 10h-2', 'M8 12h8'],
+        'fa-images': ['M18 22H4a2 2 0 0 1-2-2V6', 'm22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18', 'M12 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z', 'M8 2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z'],
+        'fa-pen': ['M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'],
+        'fa-bookmark': ['m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z'],
+        'fa-folder-tree': ['M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z', 'M12 10v6', 'm15 13-3-3-3 3'],
+        'fa-cloud-arrow-up': ['M12 13v8', 'M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242', 'm8 17 4-4 4 4'],
+        'fa-trash': ['M3 6h18', 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6', 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'],
+        'fa-folder-open': ['m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'],
+      })[icon] || ['M12 12h.01'];
+    },
     showFileActions(item, trigger, event) {
       const dialog = this.$refs.fileActionDialog;
-      if (!dialog || dialog.open) return;
+      if (!dialog) return;
+      clearTimeout(this._fileActionCloseTimer);
+      if (dialog.open) {
+        dialog.classList.remove('is-open', 'is-closing');
+        dialog.close();
+      }
       this.openMenu = null;
       this.fileActionItem = item?.selected && this.selectedCount > 1 ? null : item;
       this._fileActionTrigger = trigger;
       const touch = event?.pointerType
         ? ['touch', 'pen'].includes(event.pointerType)
         : matchMedia('(pointer: coarse)').matches;
+      const sheet = touch || document.documentElement.clientWidth <= 680;
       this.$nextTick(() => {
         if (dialog.open || !dialog.isConnected) return;
-        dialog.classList.remove('is-positioned');
-        dialog.classList.toggle('is-sheet', touch);
+        dialog.classList.remove('is-positioned', 'is-open', 'is-closing');
+        dialog.classList.toggle('is-sheet', sheet);
         dialog.showModal();
-        if (touch || !trigger) return;
-
-        const rect = trigger.getBoundingClientRect();
-        const atPointer = event?.type === 'contextmenu' && (event.clientX || event.clientY);
-        const x = atPointer ? event.clientX : rect.left;
-        const y = atPointer ? event.clientY : rect.bottom;
-        const width = document.documentElement.clientWidth;
-        const height = document.documentElement.clientHeight;
-        dialog.style.setProperty('--actions-left', Math.max(12, Math.min(x, width - dialog.offsetWidth - 12)) + 'px');
-        dialog.style.setProperty('--actions-top', Math.max(12, Math.min(y, height - dialog.offsetHeight - 12)) + 'px');
-        dialog.classList.add('is-positioned');
+        if (!sheet && trigger) {
+          const rect = trigger.getBoundingClientRect();
+          const atPointer = event?.type === 'contextmenu' && (event.clientX || event.clientY);
+          const x = atPointer ? event.clientX : rect.left;
+          const y = atPointer ? event.clientY : rect.bottom;
+          const width = document.documentElement.clientWidth;
+          const height = document.documentElement.clientHeight;
+          dialog.style.setProperty('--actions-left', Math.max(12, Math.min(x, width - dialog.offsetWidth - 12)) + 'px');
+          dialog.style.setProperty('--actions-top', Math.max(12, Math.min(y, height - dialog.offsetHeight - 12)) + 'px');
+          dialog.classList.add('is-positioned');
+        }
+        void dialog.offsetWidth;
+        requestAnimationFrame(() => {
+          if (dialog.open) dialog.classList.add('is-open');
+        });
       });
+    },
+    closeFileActions(immediate = false) {
+      const dialog = this.$refs.fileActionDialog;
+      if (!dialog || !dialog.open) return;
+      clearTimeout(this._fileActionCloseTimer);
+      const reduced = immediate || matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced) {
+        dialog.classList.remove('is-open', 'is-closing');
+        dialog.close();
+        return;
+      }
+      if (dialog.classList.contains('is-closing')) return;
+      dialog.classList.remove('is-open');
+      dialog.classList.add('is-closing');
+      const finish = () => {
+        clearTimeout(this._fileActionCloseTimer);
+        dialog.removeEventListener('transitionend', onEnd);
+        dialog.classList.remove('is-closing');
+        if (dialog.open) dialog.close();
+      };
+      const onEnd = (e) => { if (e.target === dialog) finish(); };
+      dialog.addEventListener('transitionend', onEnd);
+      this._fileActionCloseTimer = setTimeout(finish, 230);
     },
     openEntryContext(item, event) {
       if (event.type === 'contextmenu' && ['touch', 'pen'].includes(event.pointerType || this._entryPointerType)) return;
@@ -6263,12 +6378,14 @@ const __kvApp = Vue.createApp({
     },
     runFileAction(action) {
       const trigger = this._fileActionTrigger;
-      this.$refs.fileActionDialog.close();
+      this.closeFileActions(true);
       this.restoreFileActionFocus();
       action.run(trigger?.closest('[data-file-entry]') || trigger);
     },
     restoreFileActionFocus() {
-      if (this.$refs.fileActionDialog?.open) return;
+      const dialog = this.$refs.fileActionDialog;
+      if (dialog?.open) return;
+      dialog?.classList.remove('is-open', 'is-closing');
       this._fileActionTrigger?.focus({ preventScroll:true });
       this._fileActionTrigger = null;
       this.fileActionItem = null;
