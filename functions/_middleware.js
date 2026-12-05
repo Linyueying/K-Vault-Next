@@ -80,18 +80,11 @@ const BLOCKED_PREFIXES = [
  * 各自再叠加去尾斜杠 / 去尾随空白点，全部参与匹配。攻击者可以任选一种
  * 形态投递，漏掉任何一种就是绕过。
  *
- * @param {Request} request
+ * @param {string[]} paths 规范化后的路径候选
  * @returns {boolean}
  */
-function isBlocked(request) {
-  let pathname = '/';
-  try {
-    pathname = new URL(request.url).pathname || '/';
-  } catch {
-    return false;
-  }
-
-  for (const candidate of collectNormalizedCandidates(pathname)) {
+function isBlocked(paths) {
+  for (const candidate of paths) {
     if (BLOCKED_EXACT.has(candidate)) return true;
     for (const prefix of BLOCKED_PREFIXES) {
       // 前缀一律以 / 结尾，因此只可能是目录边界，不会误伤 /scriptsfiles 这类同前缀路径
@@ -104,12 +97,12 @@ function isBlocked(request) {
 
 import { requireOperationalD1 } from './utils/d1-authority.js';
 import { resolveCorsHeaders } from './utils/cors.js';
-import { fixedWindowRateLimit, getClientIp } from './utils/ratelimit.js';
+import { getClientIp } from './utils/ratelimit.js';
 import { previewAccessGuard } from './utils/auth.js';
-import {
-  collectNormalizedCandidates,
-  normalizePathname,
-} from './utils/path-normalize.js';
+import { collectNormalizedCandidates, normalizePathname } from './utils/path-normalize.js';
+import { createFailureCooldown, retryAfterSeconds, setBoundedEntry } from './utils/public-request-limits.js';
+import { isHotlinkAllowed } from './utils/hotlink.js';
+import { getRuntimeConfig } from './utils/runtime-config.js';
 
 /**
  * 全站安全响应头。
@@ -157,65 +150,33 @@ const SECURITY_HEADERS = {
     "frame-ancestors 'self'",
 };
 
-/* ============================================================
- * 通用限流（L1）
- * ============================================================
- *
- * 登录（15 次窗口）与管理面（30 次/分）早就有限流，但 `/api/**`、`/file/**`
- * 这些通用端点一直裸奔。这里补一层默认防护。
- *
- * 刻意做成两层，因为**成本差了一个数量级**：
- *
- *   1) isolate 内计数 —— 默认开，零 KV 开销。挡得住打在同一个 isolate 上
- *      的脚本洪水（绝大多数扫描/爆破就是这个形态）。
- *   2) KV 计数 —— 默认**关**。`fixedWindowRateLimit()` 每请求要 1 读 1 写，
- *      而 KV 免费额度是 1000 写/天：全局开启等于几分钟把一天的额度打穿。
- *      需要跨 isolate 强一致约束时（付费计划）设 `RATE_LIMIT_GLOBAL_MAX`
- *      显式开启，设 0 关闭。
- */
+const LOCAL_WINDOW_MS = 60_000;
+// 路径只用于选桶。各 IP 在桶内共享额度，媒体的 Range 和缩略图批量加载有独立额度。
+const rateBuckets = [
+  { matches: (path) => path === '/api/share-info', max: 60, public: true },
+  { matches: (path) => path === '/s' || path.startsWith('/s/'), max: 120, public: true },
+  { matches: (path) => path === '/file' || path.startsWith('/file/'), max: 600, public: true, media: true },
+  { matches: (path) => path === '/thumb' || path.startsWith('/thumb/'), max: 600, public: true, media: true },
+  { matches: (path) => path.startsWith('/api/') || path === '/upload', max: 600 },
+].map((bucket) => ({ ...bucket, hits: new Map(), windowStart: 0 }));
 
-/** 需要限流的路径：API、文件流与上传入口。静态页面不在此列。 */
-function needsRateLimit(request) {
-  // 同样先规范化：`//api/v1/files` 只要绕开这里就等于绕开了全站限流。
-  let path = '/';
-  try {
-    path = new URL(request.url).pathname || '/';
-  } catch {
-    return false;
-  }
-  const normalized = normalizePathname(path).toLowerCase();
-  return (
-    normalized.startsWith('/api/') ||
-    normalized.startsWith('/file/') ||
-    normalized === '/upload'
-  );
-}
+const notFoundCooldown = createFailureCooldown({
+  maxFailures: 12,
+  windowMs: 60_000,
+  cooldownMs: 60_000,
+});
 
-const LOCAL_WINDOW_MS = 60 * 1000;
-const LOCAL_MAX_PER_WINDOW = 600;
-
-/** 仅本 isolate 有效的固定窗口计数（无 KV 开销） */
-const localHits = new Map();
-
-function localRateLimit(ip) {
+function localRateLimit(bucket, ip) {
   const now = Date.now();
   const windowStart = Math.floor(now / LOCAL_WINDOW_MS) * LOCAL_WINDOW_MS;
-
-  // 顺手清掉过期窗口，避免 Map 无限增长
-  for (const [key, entry] of localHits) {
-    if (entry.windowStart !== windowStart) localHits.delete(key);
+  if (bucket.windowStart !== windowStart) {
+    bucket.hits.clear();
+    bucket.windowStart = windowStart;
   }
-
-  const entry = localHits.get(ip);
-  if (!entry || entry.windowStart !== windowStart) {
-    localHits.set(ip, { windowStart, count: 1 });
-    return { allowed: true };
-  }
-  entry.count += 1;
-  if (entry.count > LOCAL_MAX_PER_WINDOW) {
-    return { allowed: false, retryAfterMs: windowStart + LOCAL_WINDOW_MS - now };
-  }
-  return { allowed: true };
+  const count = bucket.hits.get(ip) || 0;
+  if (count >= bucket.max) return windowStart + LOCAL_WINDOW_MS - now;
+  setBoundedEntry(bucket.hits, ip, count + 1);
+  return 0;
 }
 
 function needsD1Authority(request) {
@@ -234,7 +195,8 @@ export async function onRequest(context) {
   const previewDenied = previewAccessGuard(context.request, context.env);
   if (previewDenied) return previewDenied;
 
-  if (isBlocked(context.request)) {
+  const paths = [...collectNormalizedCandidates(new URL(context.request.url).pathname)];
+  if (isBlocked(paths)) {
     return new Response('Not Found', {
       status: 404,
       headers: {
@@ -244,28 +206,19 @@ export async function onRequest(context) {
     });
   }
 
-  if (needsRateLimit(context.request)) {
-    const ip = getClientIp(context.request) || 'unknown';
+  const bucket = rateBuckets.find(({ matches }) => paths.some(matches));
+  const ip = bucket ? (getClientIp(context.request) || 'unknown') : null;
+  if (bucket) {
+    const cooldown = bucket.public ? notFoundCooldown.retryAfter(ip) : 0;
+    const delay = cooldown || localRateLimit(bucket, ip);
+    if (delay) return harden(tooManyRequests(delay), context);
+  }
 
-    const local = localRateLimit(ip);
-    if (!local.allowed) {
-      return tooManyRequests(local.retryAfterMs);
-    }
-
-    // 跨 isolate 的强约束：默认关闭，见上方说明
-    const globalMax = Number(context.env?.RATE_LIMIT_GLOBAL_MAX || 0);
-    if (globalMax > 0) {
-      const rl = await fixedWindowRateLimit({
-        env: context.env,
-        key: ip,
-        namespace: 'global-ip',
-        windowMs: LOCAL_WINDOW_MS,
-        max: globalMax,
-      }).catch(() => ({ allowed: true, retryAfterMs: 0 }));
-      if (!rl.allowed) {
-        return tooManyRequests(rl.retryAfterMs);
-      }
-    }
+  const hotlink = bucket?.media && context.request.method !== 'OPTIONS'
+    ? await getRuntimeConfig(context.env, 'hotlink')
+    : null;
+  if (hotlink?.enabled && !isHotlinkAllowed(context.request, hotlink.allowedOrigins)) {
+    return harden(new Response('Forbidden', { status: 403 }), context, true);
   }
 
   if (needsD1Authority(context.request)) {
@@ -276,7 +229,12 @@ export async function onRequest(context) {
     }
   }
   try {
-    return await harden(await context.next(), context);
+    const response = await context.next();
+    if (bucket?.public && response && !notFoundCooldown.retryAfter(ip)) {
+      if (response.status === 404) notFoundCooldown.fail(ip);
+      else if (context.request.method !== 'OPTIONS' && response.status !== 429) notFoundCooldown.reset(ip);
+    }
+    return await harden(response, context, hotlink?.enabled);
   } catch (error) {
     if (error?.code === 'D1_UNAVAILABLE') return unavailableD1Response(context);
     throw error;
@@ -297,7 +255,7 @@ function tooManyRequests(retryAfterMs = 0) {
     status: 429,
     headers: {
       'Content-Type': 'text/plain;charset=UTF-8',
-      'Retry-After': String(Math.max(Math.ceil((retryAfterMs || 1000) / 1000), 1)),
+      'Retry-After': retryAfterSeconds(retryAfterMs),
       'Cache-Control': 'no-store',
     },
   });
@@ -309,10 +267,16 @@ function tooManyRequests(retryAfterMs = 0) {
  * 静态资源响应的 headers 有可能是只读的，直接 `set` 会抛；
  * 这时复制一份头再构造新 Response，而不是让整条请求 500。
  */
-async function harden(response, context) {
+async function harden(response, context, hotlinkEnabled = false) {
   if (!response || !response.headers) return response;
 
   const extra = { ...SECURITY_HEADERS };
+  if (hotlinkEnabled) {
+    // 仍可使用 handler 内部的字节缓存，每次对外交付都先经过 Referer 校验。
+    extra['Cache-Control'] = 'private, no-store';
+    extra['CDN-Cache-Control'] = 'no-store';
+    extra['Cloudflare-CDN-Cache-Control'] = 'no-store';
+  }
 
   const pathname = normalizePathname(new URL(context.request.url).pathname).replace(/\/+$/, '').toLowerCase();
   if (pathname === '/vault' || pathname === '/vault.html') {

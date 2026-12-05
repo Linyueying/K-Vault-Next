@@ -14,6 +14,7 @@
  * 已接入分组（新增分组只需在 GROUPS 里加一条 { key, fromEnv, normalize }）：
  *   - guest    访客上传开关 / 单文件大小 / 每日上限
  *   - cors     API CORS 允许的来源白名单
+ *   - hotlink  公开文件和缩略图的 Referer 防盗链
  *   - upload   分片上传暂存后端（auto / r2 / kv）
  *   - storage  存储回滚模式（是否继续把文件元数据写进 KV）
  *   - branding 站点品牌（网站显示名 siteName / 浏览器标题 siteTitle）
@@ -41,6 +42,8 @@
  * KV 键各有独立语义，不随本开关启停 —— 详见 utils/file-record.js 的
  * shouldWriteKvLegacy()。
  */
+
+import { MAX_HOTLINK_ORIGINS, normalizeHotlinkOrigin } from './hotlink.js';
 
 /** 访客上传配置在 KV 中的 key（保持旧导出名兼容） */
 export const GUEST_CONFIG_KEY = 'config:guest';
@@ -136,7 +139,7 @@ export const MAX_SESSION_REMEMBER_HOURS = 8760;
  * 那是分钟级操作；而把开关留给用户，等于把「默认该不该开」这个决策
  * 推给了绝大多数并不想配置它的人。
  */
-export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office', 'session'];
+export const CONFIG_GROUPS = ['guest', 'cors', 'hotlink', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office', 'session'];
 
 const DEFAULT_GUEST_MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const DEFAULT_GUEST_DAILY_LIMIT = 10;
@@ -417,6 +420,16 @@ const GROUPS = {
       origins: Array.isArray(raw?.origins)
         ? raw.origins.map((item) => String(item).trim()).filter(Boolean)
         : (base?.origins ?? [])
+    })
+  },
+  hotlink: {
+    key: 'config:hotlink',
+    fromEnv: () => ({ enabled: false, allowedOrigins: [] }),
+    normalize: (raw, base) => ({
+      enabled: toBool(raw?.enabled, base.enabled),
+      allowedOrigins: Array.isArray(raw?.allowedOrigins)
+        ? [...new Set(raw.allowedOrigins.slice(0, MAX_HOTLINK_ORIGINS).map(normalizeHotlinkOrigin).filter(Boolean))]
+        : base.allowedOrigins
     })
   },
   upload: {

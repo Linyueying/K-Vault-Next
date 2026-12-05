@@ -22,8 +22,8 @@ import {
 import {
   isBundleExpired,
   readBundle,
-  verifyBundlePassword,
 } from '../utils/share-bundle.js';
+import { checkBundlePassword, checkFilePassword } from '../utils/public-share-password.js';
 
 const MIME_TYPES = {
   mp4: 'video/mp4',
@@ -678,7 +678,7 @@ if (!fileId) {
 
       let signedShareAccess = null;
       if (signedMetadata) {
-        signedShareAccess = await verifyShareAccess(context, signedMetadata);
+        signedShareAccess = await verifyShareAccess(context, signedMetadata, signedRecord.kvKey);
         if (signedShareAccess?.response) {
           return signedShareAccess.response;
         }
@@ -722,7 +722,7 @@ if (!fileId) {
 
     let shareAccess = null;
     if (record?.metadata) {
-      shareAccess = await verifyShareAccess(context, record.metadata);
+      shareAccess = await verifyShareAccess(context, record.metadata, kvKey);
       if (shareAccess?.response) {
         return shareAccess.response;
       }
@@ -954,16 +954,11 @@ async function sha256Hex(input) {
     .join('');
 }
 
-function timingSafeEqual(a, b) {
-  if (a.length !== b.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return mismatch === 0;
+function passwordCooldownResponse(retryAfter) {
+  return errorResponse('Too many password attempts. Please try again later.', 429, { 'Retry-After': retryAfter });
 }
 
-async function verifyShareAccess(context, metadata = {}) {
+async function verifyShareAccess(context, metadata, kvKey) {
   const expiresAt = Number(metadata.shareExpiresAt || 0);
   if (Number.isFinite(expiresAt) && expiresAt > 0 && Date.now() > expiresAt) {
     return { response: errorResponse('File link has expired', 410) };
@@ -971,22 +966,23 @@ async function verifyShareAccess(context, metadata = {}) {
 
 
   if (metadata.sharePasswordHash) {
-    const providedPassword = getSharePassword(context.request);
-    if (!providedPassword) {
+    const { request } = context;
+    const { state, retryAfter } = await checkFilePassword(request, kvKey, metadata, getSharePassword(request));
+    if (state === 'missing') {
       return { response: errorResponse('File password required', 401) };
     }
-    const expected = await sha256Hex(`${String(metadata.sharePasswordSalt || '')}:${providedPassword}`);
-    if (!timingSafeEqual(String(metadata.sharePasswordHash || ''), expected)) {
+    if (state === 'invalid') {
       return { response: errorResponse('File password invalid', 403) };
     }
+    if (state === 'locked') return { response: passwordCooldownResponse(retryAfter) };
   }
 
   return { response: null };
 }
 
 async function verifyBundleAccess(context) {
-  const url = new URL(context.request.url);
-  const slug = String(url.searchParams.get('b') || '').trim().toLowerCase();
+  const { request } = context;
+  const slug = (new URL(request.url).searchParams.get('b') || '').trim().toLowerCase();
   if (!slug) return { response: null, slug: '' };
 
   const bundle = await readBundle(context.env, slug);
@@ -996,12 +992,15 @@ async function verifyBundleAccess(context) {
     return { response: errorResponse('Bundle link has expired', 410), slug };
   }
 
-  const verdict = await verifyBundlePassword(bundle, getSharePassword(context.request));
-  if (verdict === 'missing') {
+  const { state, retryAfter } = await checkBundlePassword(request, bundle, getSharePassword(request));
+  if (state === 'missing') {
     return { response: errorResponse('Bundle password required', 401), slug };
   }
-  if (verdict === 'invalid') {
+  if (state === 'invalid') {
     return { response: errorResponse('Bundle password invalid', 403), slug };
+  }
+  if (state === 'locked') {
+    return { response: passwordCooldownResponse(retryAfter), slug };
   }
 
   return { response: null, slug };

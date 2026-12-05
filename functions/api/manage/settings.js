@@ -9,6 +9,7 @@
  * 可管理分组见 runtime-config.js 的 CONFIG_GROUPS：
  *   - guest    访客上传开关 / 单文件大小 / 每日上限
  *   - cors     API CORS 来源白名单（替代环境变量 API_CORS_ORIGINS）
+ *   - hotlink  文件和缩略图的 Referer 防盗链
  *   - upload   分片上传暂存后端（替代环境变量 CHUNK_BACKEND）
  *   - storage  存储回滚模式（writeKvLegacy，替代环境变量 KV_LEGACY_WRITE）
  *   - branding 站点品牌（siteName / siteTitle，替代环境变量 SITE_NAME / SITE_TITLE）
@@ -44,6 +45,7 @@ import {
     CONFIG_GROUPS
 } from '../../utils/runtime-config.js';
 import { availableThumbBackends } from '../../utils/thumb-store.js';
+import { MAX_HOTLINK_ORIGINS, normalizeHotlinkOrigin } from '../../utils/hotlink.js';
 
 const MAX_FILE_SIZE_LIMIT = 100 * 1024 * 1024; // 与直传上限对齐，避免设出无意义的巨值
 const MAX_DAILY_LIMIT = 10000;
@@ -60,9 +62,10 @@ function json(data, status = 200) {
 
 /** 组装给前端的完整视图 */
 async function buildView(env) {
-    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office, session] = await Promise.all([
+    const [guest, cors, hotlink, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office, session] = await Promise.all([
         getRuntimeConfig(env, 'guest'),
         getRuntimeConfig(env, 'cors'),
+        getRuntimeConfig(env, 'hotlink'),
         getRuntimeConfig(env, 'upload'),
         getRuntimeConfig(env, 'storage'),
         getRuntimeConfig(env, 'branding'),
@@ -86,6 +89,7 @@ async function buildView(env) {
             origins: Array.isArray(cors.origins) ? cors.origins : [],
             source: cors.source
         },
+        hotlink,
         upload: {
             chunkBackend: upload.chunkBackend,
             source: upload.source
@@ -284,6 +288,27 @@ function validateCors(input) {
         origins.push(value);
     }
     return { ok: true, value: { origins } };
+}
+
+function validateHotlink(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'hotlink 必须是对象。' };
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+        return { error: 'hotlink.enabled 必须是布尔值。' };
+    }
+
+    const value = {};
+    if (input.enabled !== undefined) value.enabled = input.enabled;
+    if (input.allowedOrigins !== undefined) {
+        if (!Array.isArray(input.allowedOrigins) || input.allowedOrigins.length > MAX_HOTLINK_ORIGINS) {
+            return { error: `hotlink.allowedOrigins 必须是数组，最多填写 ${MAX_HOTLINK_ORIGINS} 个来源。` };
+        }
+        const origins = input.allowedOrigins.map(normalizeHotlinkOrigin);
+        if (origins.includes('')) {
+            return { error: '允许的来源须为 http:// 或 https:// 开头的完整来源，支持端口。' };
+        }
+        value.allowedOrigins = [...new Set(origins)];
+    }
+    return { ok: true, value };
 }
 
 function validateUpload(input) {
@@ -613,6 +638,7 @@ export async function onRequestPost(context) {
 
     const guestInput = body?.guest;
     const corsInput = body?.cors;
+    const hotlinkInput = body?.hotlink;
     const uploadInput = body?.upload;
     const storageInput = body?.storage;
     const brandingInput = body?.branding;
@@ -627,14 +653,15 @@ export async function onRequestPost(context) {
         return json({ error: 'office.enabled 必须是布尔值。' }, 400);
     }
 
-    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput && !sessionInput) {
-        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show / office / session）。' }, 400);
+    if (!guestInput && !corsInput && hotlinkInput === undefined && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput && !sessionInput) {
+        return json({ error: `缺少要保存的配置分组（${CONFIG_GROUPS.join(' / ')}）。` }, 400);
     }
 
     // 先做全量校验，避免「前半组写进去、后半组校验失败」的半更新状态
     const checks = [];
     if (guestInput) checks.push(['guest', validateGuest(guestInput), guestInput]);
     if (corsInput) checks.push(['cors', validateCors(corsInput), corsInput]);
+    if (hotlinkInput !== undefined) checks.push(['hotlink', validateHotlink(hotlinkInput), hotlinkInput]);
     if (uploadInput) checks.push(['upload', validateUpload(uploadInput), uploadInput]);
     if (storageInput) checks.push(['storage', validateStorage(storageInput), storageInput]);
     if (brandingInput) checks.push(['branding', validateBranding(brandingInput), brandingInput]);

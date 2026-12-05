@@ -30,6 +30,7 @@
  * | 403 | 密码错误（`SHARE_PASSWORD_INVALID`）  |
  * | 410 | 已过期        |
  * | 404 | 短链不存在，或该文件未开启分享 |
+ * | 429 | 密码错误次数触发冷却         |
  *
  * 响应一律带 `Cache-Control: no-store`。带密码的 200 响应若被浏览器缓存，
  * 后续同机其他用户就能白拿。
@@ -38,21 +39,18 @@
  */
 
 import { getRecordWithKey } from '../utils/file-record.js';
-import { d1Unavailable, isD1Required } from '../utils/d1-authority.js';
-import { getFileRecordByShareSlug } from '../utils/metadata-d1.js';
 import {
   buildShareRecord,
   hasActiveShare,
-  findShareSlugOwner,
+  resolveSharedFile,
   sanitizeShareSlug,
-  verifySharePassword,
 } from '../utils/share-options.js';
 import {
   isBundleExpired,
   listFolderMembersLive,
   readBundle,
-  verifyBundlePassword,
 } from '../utils/share-bundle.js';
+import { checkBundlePassword, checkFilePassword } from '../utils/public-share-password.js';
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -89,50 +87,15 @@ export async function onRequest(context) {
   }
 
   try {
-    // ---------- 1. 解析标识：先当自定义短链查映射，未命中再当文件 ID ----------
-    // 与 `functions/s/[slug].js` 的行为保持一致，保证「自定义短链」与
-    // 「/s/<文件ID>」两类链接都能打开。
-    //
-    // 短链解析走 D1 而不是 KV：`files.share_slug` 有唯一索引，且 D1 直接把
-    // **整行记录**带回来，因此命中时第 2 步可以整个跳过 —— 一次解析只要
-    // 一次 D1 读（原先是 1 次 KV 读 + 1 次 D1 读）。
-    // 这对额度很关键：KV 读 10 万/天，D1 rows read 500 万/天，而分享页是
-    // 全站最容易产生外部流量的入口。
-    let fileId = rawValue;
-    let d1Hit = null;
-    const normalizedSlug = sanitizeShareSlug(rawValue);
-    if (normalizedSlug) {
-      const required = await isD1Required(env);
-      d1Hit = await getFileRecordByShareSlug(env, normalizedSlug, { strict: required }).catch(error => {
-        if (required) throw d1Unavailable();
-        throw error;
-      });
-      if (d1Hit) {
-        fileId = d1Hit.kvKey || fileId;
-      } else if (!required) {
-        // D1 未命中仍回落 KV：D1 写入失败过的存量记录可能只有 KV 有映射。
-        const mapped = await findShareSlugOwner(env, normalizedSlug);
-        if (mapped) fileId = mapped;
-      }
-    }
-
-    // ---------- 2. 定位记录 ----------
-    const { record, kvKey } = d1Hit || (await getRecordWithKey(env, fileId, { fresh: true }));
+    // ---------- 1. 定位记录 ----------
+    const { record, kvKey } = await resolveSharedFile(env, rawValue);
     if (!record?.metadata) {
       return jsonResponse({ error: 'SHARE_NOT_FOUND', message: '分享链接不存在。' }, 404);
     }
 
     const metadata = record.metadata;
 
-    // ---------- 2.5 是否真的开启过分享 ----------
-    //
-    // 这里不能用 `hasActiveShare()`：它把「已过期」也算作「没有分享」，
-    // 于是过期链接会得到 404「链接不存在」，而不是 410「链接已过期」。
-    // 对访问者来说两者差别很大 —— 404 让人以为链接写错了，会反复重试；
-    // 410 才说得清「链接曾经有效，现在到期了」。
-    //
-    // 因此改用「是否残留任何一个分享字段」来判断开通状态，把过期的判定
-    // 交给下一步，让它有机会返回 410。
+    // ---------- 2. 是否配置过分享 ----------
     if (!hasActiveShare(metadata)) {
       return jsonResponse({ error: 'SHARE_NOT_FOUND', message: '分享链接不存在。' }, 404);
     }
@@ -157,7 +120,8 @@ export async function onRequest(context) {
     const providedPassword =
       url.searchParams.get('password') || request.headers.get('X-Share-Password') || '';
 
-    const passwordState = await verifySharePassword(metadata, providedPassword);
+    const { state: passwordState, retryAfter } = await checkFilePassword(request, kvKey, metadata, providedPassword);
+    if (passwordState === 'locked') return passwordCooldownResponse(retryAfter);
     if (passwordState === 'missing') {
       return jsonResponse(
         {
@@ -231,7 +195,7 @@ function folderDisplayName(folderPath = '') {
 /**
  * 渲染一个合集分享。
  *
- * 状态码契约与单文件分支**完全一致**（200/401/403/410/404），这样 `share.html`
+ * 状态码契约与单文件分支**完全一致**（200/401/403/404/410/429），这样 `share.html`
  * 两种形态可以共用同一套分支逻辑，不必为合集再写一套错误处理。
  *
  * 与单文件分支的关键差异：
@@ -271,7 +235,8 @@ async function respondBundle(env, slug, url, request) {
     const providedPassword =
       url.searchParams.get('password') || request.headers.get('X-Share-Password') || '';
 
-    const passwordState = await verifyBundlePassword(bundle, providedPassword);
+    const { state: passwordState, retryAfter } = await checkBundlePassword(request, bundle, providedPassword);
+    if (passwordState === 'locked') return passwordCooldownResponse(retryAfter);
     if (passwordState === 'missing') {
       return jsonResponse(
         { error: 'SHARE_PASSWORD_REQUIRED', passwordProtected: true, bundle: true },
@@ -387,7 +352,15 @@ function handleOptions() {
   });
 }
 
-function jsonResponse(body, status = 200) {
+function passwordCooldownResponse(retryAfter) {
+  return jsonResponse({
+    error: 'SHARE_PASSWORD_RATE_LIMITED',
+    message: '密码错误次数过多，请稍后重试。',
+    passwordProtected: true,
+  }, 429, { 'Retry-After': retryAfter });
+}
+
+function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -396,6 +369,7 @@ function jsonResponse(body, status = 200) {
       // 同机其他用户不输密码也能拿到文件地址。
       'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
       'Access-Control-Allow-Origin': '*',
+      ...extraHeaders,
     },
   });
 }

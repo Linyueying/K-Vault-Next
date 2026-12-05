@@ -27,11 +27,8 @@ import { isD1Required } from '../utils/d1-authority.js';
  * 若先试文件再试合集，一个合集 slug 会先被当作文件 ID 往下传，共享页拿到
  * 一个解析不出东西的 `?s=` 值，报「链接不存在」——错误现象会与真实原因脱节。
  *
- * ## 为什么不在这里解析映射
- *
- * 映射解析交给 `/api/share-info`。原因是解析结果（文件名、大小）
- * 本来就要通过接口拿，重复解析一次只是多一次 KV 读。把「原值」原样透传，
- * 让 `share-info` 统一处理「自定义短链」与「/s/<文件ID>」两种形式。
+ * 跳转缓存只判断分享记录是否存在。文件信息、有效期、密码和剩余次数仍由
+ * `/api/share-info` 检查。无效标识沿用分享页的错误提示，跳转不入缓存。
  *
  * ## 为什么丢弃 password 查询参数
  *
@@ -44,12 +41,14 @@ import { isD1Required } from '../utils/d1-authority.js';
 
 import { BUNDLE_SLUG_KEY_PREFIX } from '../utils/share-bundle.js';
 import { bundleSlugExists } from '../utils/bundle-store.js';
+import { hasActiveShare, resolveSharedFile } from '../utils/share-options.js';
 
 /** 分享页路径。集中在此便于未来调整。 */
 const SHARE_PAGE_PATH = '/share.html';
 
 /** 与 `sanitizeShareSlug` 一致的上限，防止超长输入进入下游。 */
 const MAX_IDENTIFIER_LENGTH = 128;
+const REDIRECT_CACHE_CONTROL = 'public, max-age=0, s-maxage=60';
 
 function decodePathParam(rawValue = '') {
   try {
@@ -115,10 +114,42 @@ export async function onRequest(context) {
   const target = rawValue && rawValue.length <= MAX_IDENTIFIER_LENGTH ? rawValue : '';
 
   const redirectUrl = new URL(SHARE_PAGE_PATH, request.url);
+  const cacheableMethod = request.method === 'GET' || request.method === 'HEAD';
+  const cache = target && cacheableMethod ? globalThis.caches?.default : null;
+  let cacheKey;
+  if (cache) {
+    // 按站点和解码后的标识缓存。原请求的查询参数始终丢弃。
+    const cacheUrl = new URL(`/__kvault-shortlink/v1/slug-${encodeURIComponent(target)}`, request.url);
+    cacheKey = new Request(cacheUrl);
+    const cached = await cache.match(cacheKey).catch(() => null);
+    if (cached) return cached;
+  }
+
+  let valid = false;
   if (target) {
     const bundle = await isBundleSlug(env, target.toLowerCase());
     redirectUrl.searchParams.set(bundle ? 'b' : 's', target);
+    if (cacheableMethod) {
+      valid = bundle;
+      if (!valid && target.trim()) {
+        const file = await resolveSharedFile(env, target.trim()).catch(() => null);
+        valid = hasActiveShare(file?.record?.metadata);
+      }
+    }
   }
 
-  return Response.redirect(redirectUrl.toString(), 302);
+  const response = new Response(null, {
+    status: 302,
+    headers: {
+      Location: redirectUrl.toString(),
+      'Cache-Control': valid ? REDIRECT_CACHE_CONTROL : 'no-store',
+    },
+  });
+  if (valid && cacheKey) {
+    const write = cache.put(cacheKey, response.clone()).catch(() => {});
+    if (typeof context.waitUntil === 'function') context.waitUntil(write);
+    else await write;
+  }
+
+  return response;
 }

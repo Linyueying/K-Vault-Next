@@ -17,8 +17,8 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
  */
 
 import { parsePositiveInt } from './api-v1.js';
-import { deriveIndexId, putRecordIndex } from './file-record.js';
-import { findFileOwnerBySlug, updateShareOptions } from './metadata-d1.js';
+import { deriveIndexId, getRecordWithKey, putRecordIndex } from './file-record.js';
+import { findFileOwnerBySlug, getFileRecordByShareSlug, updateShareOptions } from './metadata-d1.js';
 
 export const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 
@@ -144,6 +144,22 @@ export async function findShareSlugOwner(env, slug) {
   } catch {
     return '';
   }
+}
+
+/** 自定义短链优先，其次按文件 ID 查找。每次校验读取当前分享记录。 */
+export async function resolveSharedFile(env, identifier) {
+  let fileId = identifier;
+  const slug = sanitizeShareSlug(identifier);
+  if (slug) {
+    const required = await isD1Required(env);
+    const hit = await getFileRecordByShareSlug(env, slug, { strict: required }).catch(error => {
+      if (required) throw d1Unavailable();
+      throw error;
+    });
+    if (hit) return hit;
+    if (!required) fileId = (await findShareSlugOwner(env, slug)) || identifier;
+  }
+  return getRecordWithKey(env, fileId, { fresh: true });
 }
 
 async function sha256Hex(input) {
@@ -459,9 +475,8 @@ function timingSafeEqual(a, b) {
 }
 
 /**
- * Whether a record currently carries any share configuration at all.
- * Used by the admin list and the browser UI to decide whether an entry is
- * "shared" — a bare `shareSlug` left over from a revoke does not count.
+ * Whether a record carries share configuration, including expired shares.
+ * Download counts can survive a revoke and do not indicate a configured share.
  * @param metadata - KV metadata of the record.
  */
 export function hasActiveShare(metadata = {}) {

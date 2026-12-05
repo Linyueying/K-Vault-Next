@@ -4091,6 +4091,34 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </section>
 
+  <section class="liquid-card panel-inline">
+    <h2 class="dialog-title">
+      <i class="fas fa-shield-halved"></i>
+      <span>直链防盗链</span>
+      <q-tip>保护文件直链和缩略图。同源和地址栏直访自动放行。通过其他网站访问时，浏览器需提供允许的来源。</q-tip>
+    </h2>
+    <div class="token-section" v-if="hotlinkForm">
+      <div class="settings-switch-row">
+        <div class="settings-switch-text"><strong>启用 Referer 防盗链</strong></div>
+        <label class="switch">
+          <input type="checkbox" v-model="hotlinkForm.enabled" role="switch" aria-label="启用 Referer 防盗链"
+                 :disabled="hotlinkSaving || settingsLoading" />
+          <span class="switch__track"></span>
+          <span class="switch__thumb"></span>
+        </label>
+      </div>
+      <div class="token-field">
+        <label for="hotlink-origins">额外允许的来源（每行一个）</label>
+        <textarea id="hotlink-origins" class="token-input" v-model="hotlinkForm.origins" rows="3"
+                  :disabled="hotlinkSaving || settingsLoading" placeholder="https://example.com"></textarea>
+      </div>
+      <button type="button" class="btn btn--primary" :disabled="hotlinkSaving || settingsLoading" @click="saveHotlinkSettings">
+        <i class="fas" :class="hotlinkSaving ? 'fa-circle-notch fa-spin' : 'fa-check'"></i>
+        <span>{{ hotlinkSaving ? '保存中…' : '保存防盗链设置' }}</span>
+      </button>
+    </div>
+  </section>
+
   <!-- ===== 系统设置：Show 公开影像展 ===== -->
   <section class="cfg-section">
     <div class="cfg-group-head">
@@ -5179,6 +5207,8 @@ const __kvApp = Vue.createApp({
     /* ---------- 上传设置（访客上传 + 存储回滚模式） ---------- */
     settingsLoading: false,
     settingsSaving: false,
+    hotlinkForm: null,
+    hotlinkSaving: false,
     /* 配置来源：kv = 已在后台保存过；env = 取自环境变量 */
     settingsSource: 'env',
     settingsEnvBaseline: { enabled: false, maxFileSize: 5 * 1024 * 1024, dailyLimit: 10 },
@@ -8875,6 +8905,13 @@ const __kvApp = Vue.createApp({
         };
         this.cfgSnapshots.session = this.settingsDraft('session');
       }
+      if (!group || group === 'hotlink') {
+        const hotlink = data.hotlink || {};
+        this.hotlinkForm = {
+          enabled: hotlink.enabled === true,
+          origins: Array.isArray(hotlink.allowedOrigins) ? hotlink.allowedOrigins.join('\n') : ''
+        };
+      }
     },
 
     /* ================= 设置项即点即生效（自动保存） ================= */
@@ -9356,6 +9393,31 @@ const __kvApp = Vue.createApp({
         this.showToast(e.message || '恢复默认失败', 'error');
       } finally {
         this.thumbSaving = false;
+      }
+    },
+
+    async saveHotlinkSettings() {
+      this.hotlinkSaving = true;
+      try {
+        const res = await fetch('/api/manage/settings', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            hotlink: {
+              enabled: this.hotlinkForm.enabled,
+              allowedOrigins: this.hotlinkForm.origins.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean)
+            }
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(KVault.errorMessage(data, '保存防盗链设置失败'));
+        this.hotlinkForm.origins = data.hotlink.allowedOrigins.join('\n');
+        this.showToast('防盗链设置已保存', 'success');
+      } catch (e) {
+        this.showToast(e.message || '保存防盗链设置失败', 'error');
+      } finally {
+        this.hotlinkSaving = false;
       }
     },
 
