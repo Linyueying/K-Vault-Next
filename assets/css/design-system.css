@@ -1919,15 +1919,19 @@ html[data-theme="dark"] .ui-group {
 .ui-group > .ui-row:first-child,
 .ui-group > .ui-field:first-child { border-top: 0; }
 
-button.ui-row {
+button.ui-row,
+a.ui-row {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 0.16s ease;
 }
 
-button.ui-row:hover { background: rgba(15, 23, 42, 0.028); }
-html[data-theme="dark"] button.ui-row:hover { background: rgba(255, 255, 255, 0.04); }
-button.ui-row:active { background: var(--ui-fill); }
+button.ui-row:hover,
+a.ui-row:hover { background: rgba(15, 23, 42, 0.028); }
+html[data-theme="dark"] button.ui-row:hover,
+html[data-theme="dark"] a.ui-row:hover { background: rgba(255, 255, 255, 0.04); }
+button.ui-row:active,
+a.ui-row:active { background: var(--ui-fill); }
 
 .ui-row__icon {
   width: 30px;
@@ -1946,6 +1950,182 @@ html[data-theme="dark"] .ui-row__icon { color: var(--primary-light); }
 .ui-row__icon.is-green { background: rgba(52, 199, 89, 0.13); color: var(--ui-green); }
 .ui-row__icon.is-purple { background: rgba(175, 82, 222, 0.13); color: #af52de; }
 html[data-theme="dark"] .ui-row__icon.is-purple { color: #bf5af2; }
+
+/* 实色圆角图标徽章（与首页/分组列表共用：34×34 圆角方块 + 白色线性图标） */
+.ui-row__icon--solid {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: #ffffff;
+}
+html[data-theme="dark"] .ui-row__icon--solid { color: #ffffff; }
+.ui-row__icon--blue { background: #3b82f6; }
+.ui-row__icon--indigo { background: #6366f1; }
+.ui-row__icon--sky { background: #0284c7; }
+.ui-row__icon--orange { background: #f97316; }
+.ui-row__icon--emerald { background: #10b981; }
+.ui-row__icon--amber { background: #f59e0b; }
+.ui-row__icon--rose { background: #f43f5e; }
+.ui-row__icon--slate { background: #475569; }
+html[data-theme="dark"] .ui-row__icon--slate { background: #64748b; }
+
+/* 全宽胶囊分段切换器（--seg-count / --seg-pos 驱动滑块） */
+.ui-seg {
+  --seg-count: 2;
+  --seg-pos: 0;
+  --seg-pad: 4px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--seg-count), minmax(0, 1fr));
+  padding: var(--seg-pad);
+  border: 1px solid rgba(15, 23, 42, 0.04);
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 12px -4px rgba(15, 23, 42, 0.05);
+}
+html[data-theme="dark"] .ui-seg {
+  border-color: rgba(148, 163, 184, 0.12);
+  background: var(--ui-group);
+  box-shadow: none;
+}
+.ui-seg__thumb {
+  position: absolute;
+  top: var(--seg-pad);
+  bottom: var(--seg-pad);
+  left: var(--seg-pad);
+  width: calc((100% - 2 * var(--seg-pad)) / var(--seg-count));
+  border-radius: var(--r-pill);
+  background: rgba(15, 23, 42, 0.068);
+  pointer-events: none;
+  transform: translate3d(calc(var(--seg-pos) * 100%), 0, 0);
+  transition: transform 0.3s var(--ease-apple);
+}
+html[data-theme="dark"] .ui-seg__thumb {
+  background: rgba(255, 255, 255, 0.13);
+}
+.ui-seg__btn {
+  position: relative;
+  z-index: 1;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ui-secondary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.18s ease;
+}
+.ui-seg__btn:hover { color: var(--ui-label); }
+.ui-seg__btn.is-active {
+  color: var(--ui-label);
+  font-weight: 620;
+}
+
+/* 非对称三卡概览 Bento（左 1 高卡 + 右 2 叠卡） */
+.ui-bento {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.ui-bento__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 98px;
+  padding: 16px 18px;
+  border: 1px solid rgba(15, 23, 42, 0.04);
+  border-radius: var(--ui-radius);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 12px -4px rgba(15, 23, 42, 0.05);
+  color: var(--ui-label);
+  text-decoration: none;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.14s var(--ease-press), box-shadow 0.2s ease;
+}
+html[data-theme="dark"] .ui-bento__card {
+  border-color: rgba(148, 163, 184, 0.12);
+  background: var(--ui-group);
+  box-shadow: none;
+}
+.ui-bento__card:hover {
+  border-color: rgba(var(--primary-rgb), 0.24);
+  box-shadow: 0 6px 20px -8px rgba(15, 23, 42, 0.1);
+}
+html[data-theme="dark"] .ui-bento__card:hover {
+  border-color: rgba(56, 189, 248, 0.28);
+  background: rgba(36, 49, 71, 0.82);
+}
+.ui-bento__card:active { transform: scale(0.985); }
+.ui-bento__card--tall {
+  grid-row: span 2;
+  min-height: 208px;
+}
+.ui-bento__label {
+  position: relative;
+  z-index: 1;
+  color: var(--ui-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.ui-bento__metric {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 8px;
+  min-width: 0;
+}
+.ui-bento__num {
+  color: var(--ui-label);
+  font-size: 2rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.ui-bento__unit {
+  color: var(--ui-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ui-bento__sub {
+  position: relative;
+  z-index: 1;
+  margin-top: 6px;
+  color: var(--ui-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-bento__art {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 144px;
+  height: 120px;
+  pointer-events: none;
+  z-index: 0;
+}
+@media (max-width: 480px) {
+  .ui-bento { gap: 10px; }
+  .ui-bento__card { padding: 14px 15px; min-height: 92px; }
+  .ui-bento__card--tall { min-height: 194px; }
+  .ui-bento__num { font-size: 1.75rem; }
+  .ui-bento__art { width: 122px; height: 102px; }
+}
 
 .ui-row__body {
   flex: 1;
