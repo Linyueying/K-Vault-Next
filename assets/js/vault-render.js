@@ -620,10 +620,18 @@ return function render(_ctx, _cache) {
               type: "button",
               class: "kv-pill-btn",
               onClick: lock
-            }, _cache[0] || (_cache[0] = [_createElementVNode("i", {
-              "aria-hidden": "true",
-              class: "fas fa-lock"
-            }, null, -1), _createElementVNode("span", null, "锁定", -1)]), 8, _hoisted_4))
+            }, _cache[0] || (_cache[0] = [_createElementVNode("svg", {
+              class: "lucide-ico lucide-ico--sm",
+              viewBox: "0 0 24 24",
+              "aria-hidden": "true"
+            }, [_createElementVNode("rect", {
+              width: "18",
+              height: "11",
+              x: "3",
+              y: "11",
+              rx: "2",
+              ry: "2"
+            }), _createElementVNode("path", { d: "M7 11V7a5 5 0 0 1 10 0v4" })], -1), _createElementVNode("span", null, "锁定", -1)]), 8, _hoisted_4))
           : _createCommentVNode("", true),
         authenticated
           ? (_openBlock(), _createElementBlock("button", {
@@ -633,10 +641,16 @@ return function render(_ctx, _cache) {
               onClick: logout,
               title: "退出登录",
               "aria-label": "退出登录"
-            }, _cache[1] || (_cache[1] = [_createElementVNode("i", {
-              "aria-hidden": "true",
-              class: "fas fa-right-from-bracket"
-            }, null, -1)]), 8, _hoisted_5))
+            }, _cache[1] || (_cache[1] = [_createElementVNode("svg", {
+              class: "lucide-ico",
+              viewBox: "0 0 24 24",
+              "aria-hidden": "true"
+            }, [_createElementVNode("path", { d: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" }), _createElementVNode("polyline", { points: "16 17 21 12 16 7" }), _createElementVNode("line", {
+              x1: "21",
+              x2: "9",
+              y1: "12",
+              y2: "12"
+            })], -1)]), 8, _hoisted_5))
           : _createCommentVNode("", true),
         _cache[2] || (_cache[2] = _createElementVNode("button", {
           class: "kv-theme",
@@ -648,7 +662,7 @@ return function render(_ctx, _cache) {
           viewBox: "0 0 24 24",
           fill: "none",
           stroke: "currentColor",
-          "stroke-width": "2",
+          "stroke-width": "1.65",
           "stroke-linecap": "round",
           "stroke-linejoin": "round",
           "aria-hidden": "true"
@@ -657,7 +671,7 @@ return function render(_ctx, _cache) {
           viewBox: "0 0 24 24",
           fill: "none",
           stroke: "currentColor",
-          "stroke-width": "2",
+          "stroke-width": "1.65",
           "stroke-linecap": "round",
           "stroke-linejoin": "round",
           "aria-hidden": "true"
@@ -673,13 +687,8 @@ return function render(_ctx, _cache) {
           "aria-label": "展开导航菜单",
           "aria-expanded": "false"
         }, [_createElementVNode("svg", {
+          class: "lucide-ico",
           viewBox: "0 0 24 24",
-          width: "17",
-          height: "17",
-          fill: "none",
-          stroke: "currentColor",
-          "stroke-width": "2",
-          "stroke-linecap": "round",
           "aria-hidden": "true"
         }, [_createElementVNode("path", { d: "M4 7h16" }), _createElementVNode("path", { d: "M4 12h16" }), _createElementVNode("path", { d: "M4 17h16" })])], -1))
       ])])]),

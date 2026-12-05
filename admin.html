@@ -126,43 +126,20 @@ html[data-theme="dark"] .brand-logo-wrap{background:linear-gradient(135deg,rgba(
 .brand-text-wrap h1{font-size:var(--fs-xl);font-weight:800;letter-spacing:-.02em;background:linear-gradient(135deg,var(--text-main) 30%,var(--primary));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;}
 .brand-text-wrap span{font-size:.75rem;font-weight:600;color:var(--text-muted);display:block;margin-top:-2px}
 .top-actions,.token-row-top{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
-/* 统一线性图标（Lucide 风格：18px / 1.65px 线宽） */
-.lucide-ico{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
-.lucide-ico--sm{width:16px;height:16px}
-.lucide-ico--xs{width:14px;height:14px}
-/* 管理后台极简顶栏（去描边、去投影、压缩高度） */
-.admin-header-wrap{--kv-header-max:1280px;padding:calc(6px + env(safe-area-inset-top,0px)) 0 4px}
-.admin-header-wrap .kv-header{min-height:46px;padding:4px 0;gap:12px}
-.admin-header-wrap .kv-brand{gap:8px}
-.admin-header-wrap .kv-brand__mark{width:28px;height:28px;border-radius:8px;border:0;background:transparent;box-shadow:none}
-.admin-header-wrap .kv-brand:hover .kv-brand__mark{transform:none;box-shadow:none}
-.admin-header-wrap .kv-brand__mark img{width:24px;height:24px;filter:none}
-.admin-header-wrap .kv-brand__name{font-size:.94rem;font-weight:700;letter-spacing:-.02em}
-.admin-header-wrap .kv-nav{border-color:transparent;background:rgba(15,23,42,.045);box-shadow:none;padding:2px}
-html[data-theme="dark"] .admin-header-wrap .kv-nav{background:rgba(255,255,255,.06)}
-.admin-header-wrap .kv-nav a{padding:5px 12px;font-size:.82rem;font-weight:600}
-.admin-header-wrap .kv-nav__pill{top:2px;bottom:2px;box-shadow:0 1px 2px rgba(15,23,42,.08)}
-.admin-header-wrap .kv-actions{gap:4px}
-.hdr-ghost-btn,.admin-header-wrap .kv-nav-toggle{
+/* 管理后台顶栏最大宽度与更多菜单（基础极简样式与移动端毛玻璃导航胶囊统一继承自 design-system.css） */
+.admin-header-wrap{--kv-header-max:1280px}
+.hdr-ghost-btn{
   position:relative;display:inline-grid;place-items:center;
   width:34px;height:34px;min-height:34px;padding:0;
   border:0;border-radius:8px;background:transparent;box-shadow:none;
   color:var(--text-sub);cursor:pointer;
   transition:background-color .16s ease,color .16s ease;
 }
-.admin-header-wrap .kv-nav-toggle{display:none}
-.hdr-ghost-btn:hover,.admin-header-wrap .kv-nav-toggle:hover{
-  background:rgba(15,23,42,.06);color:var(--text-main);border-color:transparent;transform:none;
-}
-.hdr-ghost-btn:active,.hdr-ghost-btn.is-open,.admin-header-wrap .kv-nav-toggle:active{
-  background:rgba(15,23,42,.1);color:var(--text-main);transform:none;
-}
-html[data-theme="dark"] .hdr-ghost-btn:hover,
-html[data-theme="dark"] .admin-header-wrap .kv-nav-toggle:hover{background:rgba(255,255,255,.08);color:var(--text-main)}
+.hdr-ghost-btn:hover{background:rgba(15,23,42,.06);color:var(--text-main);border-color:transparent;transform:none}
+.hdr-ghost-btn:active,.hdr-ghost-btn.is-open{background:rgba(15,23,42,.1);color:var(--text-main);transform:none}
+html[data-theme="dark"] .hdr-ghost-btn:hover{background:rgba(255,255,255,.08);color:var(--text-main)}
 html[data-theme="dark"] .hdr-ghost-btn:active,
-html[data-theme="dark"] .hdr-ghost-btn.is-open,
-html[data-theme="dark"] .admin-header-wrap .kv-nav-toggle:active{background:rgba(255,255,255,.14);color:var(--text-main)}
-.hdr-status-dot{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1.5px var(--bg-body,#f8fafc)}
+html[data-theme="dark"] .hdr-ghost-btn.is-open{background:rgba(255,255,255,.14);color:var(--text-main)}
 .hdr-menu-wrap{position:relative}
 .hdr-menu{min-width:178px;padding:5px;border-radius:12px;background:var(--group-bg-elevated,#fff);border:1px solid rgba(15,23,42,.08);box-shadow:0 10px 28px -8px rgba(15,23,42,.16);backdrop-filter:none;-webkit-backdrop-filter:none}
 html[data-theme="dark"] .hdr-menu{background:#1e293b;border-color:rgba(148,163,184,.16);box-shadow:0 14px 32px -8px rgba(0,0,0,.5)}
@@ -172,11 +149,6 @@ html[data-theme="dark"] .hdr-menu .dropdown-item:hover{background:rgba(255,255,2
 .hdr-menu .dropdown-item .lucide-ico{color:var(--text-muted)}
 .hdr-menu .dropdown-item.danger-item,.hdr-menu .dropdown-item.danger-item .lucide-ico{color:var(--c-danger-strong)}
 .hdr-menu .dropdown-item.danger-item:hover{background:var(--c-danger-soft)}
-@media (max-width:820px){
-  .admin-header-wrap{padding:calc(4px + env(safe-area-inset-top,0px)) 0 2px}
-  .admin-header-wrap .kv-header{min-height:44px;padding:2px 0}
-  .admin-header-wrap .kv-nav-toggle{display:inline-grid}
-}
 /* 顶栏操作组禁止换行 */
 .top-actions{flex-wrap:nowrap;flex:0 0 auto}
 .brand-box{min-width:0}
@@ -1754,26 +1726,74 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
     .show-style-grid { grid-template-columns: minmax(0, 1fr); }
     .show-settings-grid { grid-template-columns: minmax(0, 1fr); }
   }
-.file-record-panel{display:grid;gap:var(--sp-3);min-width:0}
-.trash-panel{--record-columns:minmax(0,1fr) minmax(9rem,.46fr) minmax(14rem,auto)}
-.transfer-panel{--record-columns:minmax(0,1fr) minmax(9rem,.46fr) minmax(10rem,auto)}
-.trash-panel__hint{color:var(--text-sub);font-size:var(--fs-sm)}
-.file-record-toolbar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap}
-.file-record-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:var(--sp-1)}
-.file-record-actions .btn{white-space:nowrap}
-.file-record-list{list-style:none;padding:0;margin:0}
-.file-record-list .vault-row,.file-record-heading{grid-template-columns:var(--record-columns)}
-.file-record-list .row-thumb{cursor:inherit}
-.trash-panel input[type="checkbox"]{width:18px;height:18px;flex:none;accent-color:var(--primary)}
-.trash-result{border-block:1px solid var(--glass-border);padding-block:var(--sp-2);overflow-wrap:anywhere}
-.trash-result ul{padding-inline-start:var(--sp-4);margin:var(--sp-2) 0 0}
-.trash-result li + li{margin-block-start:var(--sp-2)}
-.transfer-error{color:var(--c-danger);overflow-wrap:anywhere}
-.transfer-panel .ui-badge.is-off{color:var(--c-danger-strong);background:var(--c-danger-soft)}
-.transfer-panel .row-info .transfer-error{margin-top:3px;font-size:var(--fs-xs)}
-@media (max-width:680px){
-  .file-record-list .vault-row{grid-template-columns:minmax(0,1fr);gap:var(--sp-2)}
-  .file-record-list .row-actions{justify-content:flex-start}
+/* =========================================================
+   回收站与传输记录（与外部极简顶栏 + 20px 圆角卡片风格统一）
+   ========================================================= */
+.rec-page{display:flex;flex-direction:column;gap:10px;min-width:0}
+.rec-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
+.rec-bar__left{display:flex;align-items:center;gap:6px;min-width:0}
+.rec-bar__title{margin:0;font-size:1.02rem;font-weight:650;letter-spacing:-.015em;color:var(--text-main)}
+.rec-bar__right{display:flex;align-items:center;gap:6px;flex:none}
+.rec-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:34px}
+.rec-toolbar__left{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.rec-toolbar__right{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}
+.rec-count{font-size:.8rem;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rec-seg{display:inline-flex;align-items:center;padding:2px;gap:2px;height:34px;border-radius:9px;background:rgba(15,23,42,.055)}
+html[data-theme="dark"] .rec-seg{background:rgba(255,255,255,.08)}
+.rec-seg__btn{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 11px;border:0;border-radius:7px;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.8rem;font-weight:560;cursor:pointer;white-space:nowrap;transition:background-color .16s ease,color .16s ease,box-shadow .16s ease}
+.rec-seg__btn:hover{color:var(--text-main)}
+.rec-seg__btn.is-active{background:#ffffff;color:var(--text-main);font-weight:620;box-shadow:0 1px 2px rgba(15,23,42,.1),0 0 0 .5px rgba(15,23,42,.04)}
+html[data-theme="dark"] .rec-seg__btn.is-active{background:rgba(255,255,255,.16);box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.rec-seg__cnt{font-size:.72rem;opacity:.7;font-variant-numeric:tabular-nums}
+.rec-group{list-style:none;margin:0;padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
+html[data-theme="dark"] .rec-group{border:1px solid rgba(148,163,184,.12);box-shadow:none}
+.rec-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;min-height:64px;transition:background-color .15s ease}
+.rec-row:hover{background:rgba(15,23,42,.025)}
+html[data-theme="dark"] .rec-row:hover{background:rgba(255,255,255,.035)}
+.rec-row.is-selected{background:rgba(var(--primary-rgb),.06)}
+.rec-row__main{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.rec-check{appearance:none;-webkit-appearance:none;width:18px;height:18px;flex:none;border-radius:6px;border:1.5px solid rgba(100,116,139,.42);background:transparent;cursor:pointer;display:grid;place-items:center;transition:background-color .15s ease,border-color .15s ease}
+.rec-check:hover{border-color:var(--primary)}
+.rec-check:checked{background:var(--primary);border-color:var(--primary)}
+.rec-check:checked::after{content:'';width:9px;height:5px;border-left:1.8px solid #fff;border-bottom:1.8px solid #fff;transform:rotate(-45deg) translate(1px,-1px)}
+.rec-check:disabled{opacity:.45;cursor:not-allowed}
+.rec-ico{width:38px;height:38px;border-radius:10px;flex:none;display:grid;place-items:center;background:rgba(15,23,42,.045);color:var(--text-sub)}
+html[data-theme="dark"] .rec-ico{background:rgba(255,255,255,.07)}
+.rec-ico--folder{background:rgba(245,158,11,.12);color:#d97706}
+html[data-theme="dark"] .rec-ico--folder{background:rgba(245,158,11,.16);color:#fbbf24}
+.rec-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.rec-name{font-size:.92rem;font-weight:560;color:var(--text-main);line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:.77rem;color:var(--text-muted);line-height:1.4}
+.rec-meta__dot{opacity:.45}
+.rec-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:6px;background:rgba(var(--primary-rgb),.1);color:var(--primary-text);font-size:.7rem;font-weight:600;white-space:nowrap}
+.rec-status{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;font-size:.74rem;font-weight:600;white-space:nowrap}
+.rec-status--ok{background:rgba(34,197,94,.12);color:var(--c-success-text)}
+.rec-status--err{background:var(--c-danger-soft);color:var(--c-danger-strong)}
+.rec-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex:none}
+.rec-act{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:32px;padding:0 11px;border:0;border-radius:8px;background:transparent;color:var(--text-sub);font-family:inherit;font-size:.8rem;font-weight:560;text-decoration:none;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,color .15s ease}
+.rec-act:hover:not(:disabled){background:rgba(15,23,42,.06);color:var(--text-main)}
+html[data-theme="dark"] .rec-act:hover:not(:disabled){background:rgba(255,255,255,.08);color:var(--text-main)}
+.rec-act--primary{background:var(--primary);color:#fff}
+.rec-act--primary:hover:not(:disabled){background:var(--primary-dark);color:#fff}
+.rec-act--danger{background:var(--c-danger-soft);color:var(--c-danger-strong)}
+.rec-act--danger:hover:not(:disabled){background:rgba(244,63,94,.18);color:var(--c-danger-strong)}
+.rec-act:disabled{opacity:.42;cursor:not-allowed}
+.rec-notice{padding:12px 16px;border-radius:16px;background:var(--group-bg);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);font-size:.82rem;color:var(--text-sub);display:flex;flex-direction:column;gap:8px}
+html[data-theme="dark"] .rec-notice{border:1px solid rgba(148,163,184,.12);box-shadow:none}
+.rec-notice__head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rec-notice ul{margin:0;padding-inline-start:1.25em;display:flex;flex-direction:column;gap:6px}
+.rec-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:40px 20px;border-radius:var(--group-radius);background:var(--group-bg);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);color:var(--text-muted);text-align:center}
+html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-shadow:none}
+.rec-empty strong{font-size:.94rem;font-weight:580;color:var(--text-main)}
+.rec-empty .lucide-ico{width:28px;height:28px;opacity:.45}
+.rec-spin{animation:spin .9s linear infinite}
+.trash-panel__hint{color:var(--text-muted);font-size:.8rem;display:flex;align-items:center;gap:8px;padding:0 4px}
+.transfer-error{color:var(--c-danger-strong);font-size:.76rem;line-height:1.4;overflow-wrap:anywhere}
+@media (max-width:640px){
+  .rec-row{flex-direction:column;align-items:stretch;gap:8px;padding:13px 14px}
+  .rec-meta{gap:2px 10px}
+  .rec-meta__dot{display:none}
+  .rec-actions{justify-content:flex-end}
 }
 .file-action-dialog { position:fixed;inset:0;width:min(360px,calc(100% - 24px));margin:auto;border:1px solid var(--glass-border-ice);background:var(--glass-elevated);color:var(--text-main); }
 .file-action-dialog.is-positioned { inset:var(--actions-top) auto auto var(--actions-left);margin:0; }
@@ -1977,12 +1997,6 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
         <a href="/admin/files" aria-current="page">后台</a>
       </nav>
       <div class="kv-actions">
-        <button type="button" class="hdr-ghost-btn" @click="checkStatus" title="检查连接状态" aria-label="检查连接状态">
-          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>
-          </svg>
-          <span class="hdr-status-dot" :style="{background: headerStatusColor}" aria-hidden="true"></span>
-        </button>
         <div class="dropdown-wrap hdr-menu-wrap">
           <button type="button" class="hdr-ghost-btn" :class="{'is-open': openMenu==='headerMore'}"
                   @click.stop="toggleMenu('headerMore', $event.currentTarget)"
@@ -2390,33 +2404,35 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
   <!-- /① 文件浏览（工具栏 + 工具箱 + 文件列表） -->
 
   <section class="section" data-section="trash" v-show="activeSection==='trash'">
-    <section class="liquid-card card-panel file-record-panel trash-panel" aria-labelledby="trash-title">
-      <header class="cfg-head cfg-head--compact">
-        <div class="cfg-head__text">
-          <h2 id="trash-title" class="cfg-head__title"><i class="fas fa-trash" aria-hidden="true"></i>回收站</h2>
-          <p class="cfg-head__sub">文件和文件夹会优先恢复到原位置，遇到同名目录时会另存。</p>
-        </div>
-        <div class="cfg-head__right">
-          <button type="button" class="tool-btn" @click="goSection('files')">
-            <i class="fas fa-arrow-left" aria-hidden="true"></i>返回文件
+    <section class="rec-page" aria-labelledby="trash-title">
+      <header class="rec-bar">
+        <div class="rec-bar__left">
+          <button type="button" class="hdr-ghost-btn" @click="goSection('files')" title="返回文件" aria-label="返回文件">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
           </button>
-          <button type="button" class="tool-btn" :disabled="trashLoading || trashBusy" @click="loadTrash()">
-            <i class="fas fa-rotate" aria-hidden="true"></i>刷新
+          <h2 id="trash-title" class="rec-bar__title">回收站</h2>
+        </div>
+        <div class="rec-bar__right">
+          <button type="button" class="hdr-ghost-btn" :disabled="trashLoading || trashBusy" @click="loadTrash()" title="刷新" aria-label="刷新回收站">
+            <svg class="lucide-ico" :class="{'rec-spin': trashLoading}" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+            </svg>
           </button>
         </div>
       </header>
 
       <p v-if="trashBusy" class="trash-panel__hint" role="status">
-        <i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i> {{ trashBusyMessage }}
+        <svg class="lucide-ico lucide-ico--sm rec-spin" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+        <span>{{ trashBusyMessage }}</span>
       </p>
 
-      <section v-if="trashPurgeResult" class="trash-result" aria-label="本次彻底删除结果">
-        <div class="file-record-toolbar">
+      <section v-if="trashPurgeResult" class="rec-notice" aria-label="本次彻底删除结果">
+        <div class="rec-notice__head">
           <p role="status">
-            <strong>K-Vault 内已删除 {{ trashPurgeResult.deleted }} 项</strong>
-            <span v-if="trashPurgeResult.unconfirmed">，{{ trashPurgeResult.unconfirmed }} 项未确认完成</span>
+            <strong>已彻底删除 {{ trashPurgeResult.deleted }} 项</strong>
+            <span v-if="trashPurgeResult.unconfirmed">，{{ trashPurgeResult.unconfirmed }} 项未确认</span>
           </p>
-          <button type="button" class="btn btn--sm" @click="trashPurgeResult = null">关闭结果</button>
+          <button type="button" class="cfg-reset-link" @click="trashPurgeResult = null">关闭</button>
         </div>
         <ul v-if="trashPurgeResult.details.length">
           <li v-for="detail in trashPurgeResult.details" :key="detail.key">
@@ -2427,81 +2443,89 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
         </ul>
       </section>
 
-      <div v-if="trashError" class="empty-state empty-state--sm">
-        <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+      <div v-if="trashError" class="rec-empty">
+        <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
         <span role="alert">{{ trashError }}</span>
-        <button type="button" class="btn btn--sm" :disabled="trashLoading || trashBusy" @click="loadTrash(trashLoadOffset)">重试</button>
+        <button type="button" class="rec-act rec-act--primary" :disabled="trashLoading || trashBusy" @click="loadTrash(trashLoadOffset)">重试</button>
       </div>
 
-      <div v-if="trashItems.length" class="file-record-toolbar">
-        <span class="file-result-count" aria-live="polite">
-          已加载 {{ trashItems.length }} 项<span v-if="trashChecked.length"> · 已选 {{ trashChecked.length }} 项</span>
-        </span>
-        <div class="file-record-actions" role="group" aria-label="批量操作">
-          <button type="button" class="tool-btn" :disabled="trashBusy || trashLoading"
-                  @click="toggleTrashSelection">
-            {{ trashChecked.length === trashItems.length ? '取消全选' : '全选已加载项' }}
+      <div v-if="trashItems.length" class="rec-toolbar">
+        <div class="rec-toolbar__left">
+          <button type="button" class="tool-btn tool-ghost-btn" :disabled="trashBusy || trashLoading" @click="toggleTrashSelection">
+            {{ trashChecked.length === trashItems.length ? '取消全选' : '全选' }}
           </button>
-          <template v-if="selectedTrashItems.length">
-            <button type="button" class="btn btn--sm btn--primary"
-                    :disabled="trashBusy || selectedTrashItems.some(item => item.purging || item.processing)"
-                    @click="applyTrash('restore', selectedTrashItems)">恢复所选</button>
-            <button type="button" class="btn btn--sm btn--danger"
-                    :disabled="trashBusy || selectedTrashItems.some(item => item.processing)"
-                    @click="confirmPurge(...selectedTrashItems)">彻底删除所选</button>
-          </template>
+          <span class="rec-count" aria-live="polite">
+            <template v-if="trashChecked.length">已选 {{ trashChecked.length }} 项</template>
+            <template v-else>{{ trashItems.length }} 项</template>
+          </span>
+        </div>
+        <div v-if="selectedTrashItems.length" class="rec-toolbar__right" role="group" aria-label="批量操作">
+          <button type="button" class="rec-act rec-act--primary"
+                  :disabled="trashBusy || selectedTrashItems.some(item => item.purging || item.processing)"
+                  @click="applyTrash('restore', selectedTrashItems)">恢复</button>
+          <button type="button" class="rec-act rec-act--danger"
+                  :disabled="trashBusy || selectedTrashItems.some(item => item.processing)"
+                  @click="confirmPurge(...selectedTrashItems)">彻底删除</button>
         </div>
       </div>
 
-      <div v-if="trashItems.length" class="file-list-heading file-record-heading" aria-hidden="true">
-        <span>名称与原位置</span><span>移入时间</span><span>操作</span>
-      </div>
-      <ul v-if="trashItems.length" class="vault-list file-record-list" aria-label="已删除项目" :aria-busy="trashLoading || trashBusy">
-        <li v-for="item in trashItems" :key="trashKey(item)" class="vault-row"
-            :class="{ selected: trashChecked.includes(trashKey(item)) }">
-          <div class="file-entry-primary">
-            <input type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
+      <ul v-if="trashItems.length" class="rec-group" aria-label="已删除项目" :aria-busy="trashLoading || trashBusy">
+        <li v-for="item in trashItems" :key="trashKey(item)" class="rec-row"
+            :class="{ 'is-selected': trashChecked.includes(trashKey(item)) }">
+          <div class="rec-row__main">
+            <input class="rec-check" type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
                    :aria-label="'选择 ' + item.name">
-            <div class="row-thumb" :class="{ 'row-thumb--folder': item.kind === 'folder' }">
-              <i :class="item.kind === 'folder' ? 'fas fa-folder' : icon(item.name || item.id)" aria-hidden="true"></i>
+            <div class="rec-ico" :class="{ 'rec-ico--folder': item.kind === 'folder' }" aria-hidden="true">
+              <svg v-if="item.kind === 'folder'" class="lucide-ico" viewBox="0 0 24 24">
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+              </svg>
+              <svg v-else class="lucide-ico" viewBox="0 0 24 24">
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+              </svg>
             </div>
-            <div class="row-info">
-              <div class="row-name" :title="item.name">{{ item.name }}</div>
-              <p class="file-entry-subtitle" :title="trashOriginalFolder(item)">原位置：{{ trashOriginalFolder(item) }}</p>
-              <p class="row-meta">
-                {{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) + ' · ' + item.storage }}
-                <span v-if="item.processing || item.purging" class="tag">{{ item.purging ? '待继续删除' : '待继续处理' }}</span>
-              </p>
-              <p class="file-entry-subtitle file-compact-details">移入时间：{{ formatDateTime(item.trashedAt) }}</p>
+            <div class="rec-body">
+              <div class="rec-name" :title="item.name">{{ item.name }}</div>
+              <div class="rec-meta">
+                <span :title="trashOriginalFolder(item)">{{ trashOriginalFolder(item) }}</span>
+                <span class="rec-meta__dot" aria-hidden="true">·</span>
+                <span>{{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) }}</span>
+                <template v-if="item.kind !== 'folder' && item.storage">
+                  <span class="rec-meta__dot" aria-hidden="true">·</span>
+                  <span>{{ item.storage }}</span>
+                </template>
+                <span class="rec-meta__dot" aria-hidden="true">·</span>
+                <span>{{ formatDateTime(item.trashedAt) }}</span>
+                <span v-if="item.processing || item.purging" class="rec-badge">{{ item.purging ? '待继续删除' : '待继续处理' }}</span>
+              </div>
             </div>
           </div>
-          <span class="file-list-detail">{{ formatDateTime(item.trashedAt) }}</span>
-          <div class="row-actions file-record-actions">
-            <button v-if="item.processing" type="button" class="btn btn--sm btn--primary" :disabled="trashBusy"
-                    @click="applyTrash('resume', [item])">继续{{ {trash:'回收', restore:'恢复', purge:'彻底删除'}[item.operation] || '处理' }}</button>
+          <div class="rec-actions">
+            <button v-if="item.processing" type="button" class="rec-act rec-act--primary" :disabled="trashBusy"
+                    @click="applyTrash('resume', [item])">继续{{ {trash:'回收', restore:'恢复', purge:'删除'}[item.operation] || '处理' }}</button>
             <template v-else>
-              <button type="button" class="btn btn--sm" :disabled="trashBusy || item.purging"
+              <button type="button" class="rec-act" :disabled="trashBusy || item.purging"
                       @click="applyTrash('restore', [item])">恢复</button>
-              <button type="button" class="btn btn--sm btn--danger" :disabled="trashBusy"
-                      @click="confirmPurge(item)">{{ item.purging ? '继续彻底删除' : '彻底删除' }}</button>
+              <button type="button" class="rec-act rec-act--danger" :disabled="trashBusy"
+                      @click="confirmPurge(item)">{{ item.purging ? '继续删除' : '彻底删除' }}</button>
             </template>
           </div>
         </li>
       </ul>
-      <div v-else-if="!trashError" class="empty-state">
+      <div v-else-if="!trashError" class="rec-empty">
         <template v-if="trashLoading">
           <div class="spinner-ring" aria-hidden="true"></div>
-          <span role="status">正在加载回收站…</span>
+          <span role="status">正在加载…</span>
         </template>
         <template v-else>
-          <i class="fas fa-trash" aria-hidden="true"></i>
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+          </svg>
           <strong>回收站为空</strong>
-          <span>删除的文件和文件夹会显示在这里。</span>
         </template>
       </div>
 
       <div v-if="trashNext !== null && !trashError" class="pager">
-        <button type="button" class="btn btn--sm" :disabled="trashLoading || trashBusy" @click="loadTrash(trashNext)">
+        <button type="button" class="rec-act" :disabled="trashLoading || trashBusy" @click="loadTrash(trashNext)">
           {{ trashLoading ? '加载中…' : '加载更多' }}
         </button>
       </div>
@@ -2509,75 +2533,79 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
   </section>
 
   <section class="section" data-section="transfers" v-show="activeSection==='transfers'">
-    <section class="liquid-card card-panel file-record-panel transfer-panel" aria-labelledby="transfers-title">
-      <header class="cfg-head cfg-head--compact">
-        <div class="cfg-head__text">
-          <h2 id="transfers-title" class="cfg-head__title"><i class="fas fa-clock-rotate-left" aria-hidden="true"></i>传输记录</h2>
-          <p class="cfg-head__sub">显示此浏览器最近 200 条上传结果。重试时需重新选择原文件。</p>
-        </div>
-        <div class="cfg-head__right">
-          <button type="button" class="tool-btn" @click="goSection('files')">
-            <i class="fas fa-arrow-left" aria-hidden="true"></i>返回文件
+    <section class="rec-page" aria-labelledby="transfers-title">
+      <header class="rec-bar">
+        <div class="rec-bar__left">
+          <button type="button" class="hdr-ghost-btn" @click="goSection('files')" title="返回文件" aria-label="返回文件">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
           </button>
-          <button type="button" class="tool-btn" @click="loadTransferRecords()">
-            <i class="fas fa-rotate" aria-hidden="true"></i>刷新
+          <h2 id="transfers-title" class="rec-bar__title">传输记录</h2>
+        </div>
+        <div class="rec-bar__right">
+          <button type="button" class="hdr-ghost-btn" @click="loadTransferRecords()" title="刷新" aria-label="刷新传输记录">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+            </svg>
           </button>
         </div>
       </header>
 
-      <div v-if="transferRecordsError" class="empty-state empty-state--sm">
-        <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
-        <span role="alert">无法读取浏览器中的传输记录。</span>
-        <button type="button" class="btn btn--sm" @click="loadTransferRecords()">重试</button>
+      <div v-if="transferRecordsError" class="rec-empty">
+        <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+        <span role="alert">无法读取传输记录</span>
+        <button type="button" class="rec-act rec-act--primary" @click="loadTransferRecords()">重试</button>
       </div>
       <template v-else>
-        <div class="file-record-toolbar">
-          <div class="file-record-actions" role="group" aria-label="按传输状态筛选">
-            <button v-for="filter in transferFilters" :key="filter.value" type="button" class="tool-btn"
-                    :class="{ active: transferFilter === filter.value }"
+        <div class="rec-toolbar">
+          <div class="rec-seg" role="group" aria-label="按传输状态筛选">
+            <button v-for="filter in transferFilters" :key="filter.value" type="button" class="rec-seg__btn"
+                    :class="{ 'is-active': transferFilter === filter.value }"
                     :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">
-              {{ filter.label }} {{ filter.count }}
+              <span>{{ filter.label }}</span>
+              <span class="rec-seg__cnt">{{ filter.count }}</span>
             </button>
           </div>
-          <span class="file-result-count" aria-live="polite">显示 {{ visibleTransferRecords.length }} 条</span>
+          <span class="rec-count" aria-live="polite">{{ visibleTransferRecords.length }} 条</span>
         </div>
 
-        <template v-if="visibleTransferRecords.length">
-          <div class="file-list-heading file-record-heading" aria-hidden="true">
-            <span>文件与目标位置</span><span>更新时间</span><span>结果与操作</span>
-          </div>
-          <ul class="vault-list file-record-list" aria-label="上传记录">
-            <li v-for="record in visibleTransferRecords" :key="record.id" class="vault-row">
-              <div class="file-entry-primary">
-                <div class="row-thumb">
-                  <i :class="icon(record.name)" aria-hidden="true"></i>
-                </div>
-                <div class="row-info">
-                  <div class="row-name" :title="record.name">{{ record.name }}</div>
-                  <p class="file-entry-subtitle" :title="record.folderPath || '根目录'">目标位置：{{ record.folderPath || '根目录' }}</p>
-                  <p class="row-meta">{{ formatSize(record.size) }} · {{ record.mode ? String(record.mode).toUpperCase() : '未知节点' }}</p>
-                  <p class="file-entry-subtitle file-compact-details">更新时间：{{ formatDateTime(record.updatedAt) }}</p>
-                  <p v-if="record.error" class="transfer-error">{{ record.error }}</p>
-                </div>
+        <ul v-if="visibleTransferRecords.length" class="rec-group" aria-label="上传记录">
+          <li v-for="record in visibleTransferRecords" :key="record.id" class="rec-row">
+            <div class="rec-row__main">
+              <div class="rec-ico" aria-hidden="true">
+                <svg class="lucide-ico" viewBox="0 0 24 24">
+                  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+                </svg>
               </div>
-              <span class="file-list-detail">{{ formatDateTime(record.updatedAt) }}</span>
-              <div class="row-actions file-record-actions">
-                <span class="ui-badge" :class="record.status === 'success' ? 'is-on' : 'is-off'">
-                  <i :class="record.status === 'success' ? 'fas fa-circle-check' : 'fas fa-circle-exclamation'" aria-hidden="true"></i>
-                  {{ record.status === 'success' ? '成功' : '失败' }}
-                </span>
-                <a v-if="record.status === 'failed'" class="btn btn--sm"
-                   :aria-label="'重试上传 ' + record.name"
-                   :href="'/upload?retry=' + encodeURIComponent(record.id)">重试</a>
+              <div class="rec-body">
+                <div class="rec-name" :title="record.name">{{ record.name }}</div>
+                <div class="rec-meta">
+                  <span :title="record.folderPath || '根目录'">{{ record.folderPath || '根目录' }}</span>
+                  <span class="rec-meta__dot" aria-hidden="true">·</span>
+                  <span>{{ formatSize(record.size) }}</span>
+                  <span class="rec-meta__dot" aria-hidden="true">·</span>
+                  <span>{{ record.mode ? String(record.mode).toUpperCase() : '未知' }}</span>
+                  <span class="rec-meta__dot" aria-hidden="true">·</span>
+                  <span>{{ formatDateTime(record.updatedAt) }}</span>
+                </div>
+                <p v-if="record.error" class="transfer-error">{{ record.error }}</p>
               </div>
-            </li>
-          </ul>
-        </template>
-        <div v-else class="empty-state">
-          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
+            </div>
+            <div class="rec-actions">
+              <span class="rec-status" :class="record.status === 'success' ? 'rec-status--ok' : 'rec-status--err'">
+                {{ record.status === 'success' ? '成功' : '失败' }}
+              </span>
+              <a v-if="record.status === 'failed'" class="rec-act rec-act--primary"
+                 :aria-label="'重试上传 ' + record.name"
+                 :href="'/upload?retry=' + encodeURIComponent(record.id)">重试</a>
+            </div>
+          </li>
+        </ul>
+        <div v-else class="rec-empty">
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>
+          </svg>
           <strong>{{ transferFilter === 'failed' ? '没有失败的传输' : transferFilter === 'success' ? '没有成功的传输' : '暂无传输记录' }}</strong>
-          <button v-if="transferFilter !== 'all'" type="button" class="btn btn--sm" @click="transferFilter = 'all'">查看全部</button>
-          <span v-else>上传完成后，结果会显示在这里。</span>
+          <button v-if="transferFilter !== 'all'" type="button" class="rec-act" @click="transferFilter = 'all'">查看全部</button>
         </div>
       </template>
     </section>

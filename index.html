@@ -1226,7 +1226,7 @@
         background: linear-gradient(90deg, transparent, var(--cc-line-strong), transparent);
       }
 
-      .cc-refresh-spin i, .kv-icon-btn.is-spinning i { animation: cc-spin 0.8s linear infinite; }
+      .cc-refresh-spin i, .kv-icon-btn.is-spinning i, .kv-icon-btn.is-spinning svg { animation: cc-spin 0.8s linear infinite; }
 
       /* ===== Responsive ===== */
       @media (max-width: 1120px) {
@@ -1329,25 +1329,37 @@
           </nav>
           <div class="kv-actions">
             <button type="button" class="kv-icon-btn" id="ccRefreshBtn" title="刷新仪表盘数据" aria-label="刷新仪表盘数据">
-              <i class="fas fa-rotate" aria-hidden="true"></i>
+              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
             </button>
             <a class="kv-icon-btn" href="/promo.html" title="查看公开产品宣传页" aria-label="宣传页">
-              <i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i>
+              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+                <path d="M20 3v4" /><path d="M22 5h-4" />
+              </svg>
             </a>
             <button type="button" class="kv-icon-btn kv-icon-btn--danger" id="ccLogoutBtn" title="退出当前登录会话" aria-label="退出登录">
-              <i class="fas fa-right-from-bracket" aria-hidden="true"></i>
+              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" x2="9" y1="12" y2="12" />
+              </svg>
             </button>
             <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
-              <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
               </svg>
-              <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4" />
                 <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
               </svg>
             </button>
             <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M4 7h16" />
                 <path d="M4 12h16" />
                 <path d="M4 17h16" />
