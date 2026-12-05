@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-own-theme-toggle>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>K-Vault-NEXT</title>
+  <meta name="description" content="K-Vault-NEXT · 跑在 Cloudflare Pages 上的轻量文件层：图床 · 网盘 · WebDAV · MCP">
+  <meta property="og:title" content="K-Vault-NEXT">
+  <link rel="icon" type="image/x-icon" href="/assets/img/favicon.ico">
+  <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
+  <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/assets/css/design-system.css">
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <script src="/assets/js/theme.js?v=20260305"></script>
+  <script defer src="/assets/js/branding.js"></script>
+  <script defer src="/assets/vendor/qrcode.js"></script>
+  <style>
+    /* 令牌 / 按钮 / 动效复用 design-system.css，本页实现 Spotlight 命令面板式首页 */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body.spot {
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      color: var(--text-main);
+      background: var(--bg-body);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ---------- 背景 ---------- */
+    .spot-bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+    .spot-bg__img {
+      position: absolute; inset: -24px;
+      background-size: cover; background-position: center;
+      filter: blur(4px) saturate(1.08);
+      opacity: 0; transition: opacity 0.85s var(--ease-apple);
+    }
+    .spot-bg__img.is-ready { opacity: 0.52; }
+    html[data-theme="dark"] .spot-bg__img.is-ready { opacity: 0.24; }
+    .spot-bg::after {
+      content: ''; position: absolute; inset: 0;
+      background:
+        radial-gradient(880px 480px at 50% 18%, rgba(var(--primary-rgb), 0.14), transparent 65%),
+        linear-gradient(180deg, rgba(247, 250, 253, 0.26), var(--bg-body) 86%);
+    }
+    html[data-theme="dark"] .spot-bg::after {
+      background:
+        radial-gradient(880px 480px at 50% 18%, rgba(var(--primary-rgb), 0.16), transparent 65%),
+        linear-gradient(180deg, rgba(2, 6, 23, 0.34), var(--bg-body) 86%);
+    }
+
+    /* ---------- 顶部轻栏 ---------- */
+    .bar {
+      width: 100%; max-width: 960px; margin: 0 auto;
+      padding: calc(16px + env(safe-area-inset-top, 0px)) 20px 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; min-width: 0; }
+    .brand img { width: 28px; height: 28px; border-radius: 8px; }
+    .brand__name { font-weight: 700; font-size: var(--fs-md); letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar__pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 6px; border-radius: var(--r-pill);
+      background: var(--glass-surface); border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-soft);
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+    }
+
+    /* ---------- 中央聚焦舞台 ---------- */
+    .stage {
+      flex: 1;
+      width: 100%; max-width: 680px; margin: 0 auto;
+      padding: 24px 16px calc(28px + env(safe-area-inset-bottom, 0px));
+      display: flex; flex-direction: column; justify-content: center; gap: 22px;
+    }
+
+    .head { text-align: center; animation: riseInSm 0.45s var(--ease-fluid); }
+    .head h1 { font-size: clamp(1.7rem, 4.2vw, 2.4rem); font-weight: 760; letter-spacing: -0.035em; }
+    .head__meta {
+      margin-top: 10px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+      font-size: var(--fs-xs); color: var(--text-muted);
+    }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: var(--r-pill);
+      background: var(--glass-surface); border: 1px solid var(--glass-border);
+      color: var(--text-sub); font-weight: 600;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+    .dot.ok { background: var(--c-success); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2); }
+    .dot.info { background: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.2); }
+    .dot.warn { background: var(--c-warn); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2); }
+
+    /* ---------- Spotlight 命令面板 ---------- */
+    .spotlight {
+      border-radius: var(--r-xl);
+      background: var(--glass-elevated);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-elevated);
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+      overflow: hidden;
+      transition: box-shadow 0.28s var(--ease-fluid), border-color 0.28s var(--ease-fluid);
+      animation: riseInSm 0.52s var(--ease-fluid);
+    }
+    html[data-theme="dark"] .spotlight {
+      background: rgba(15, 23, 42, 0.84);
+      border-color: rgba(148, 163, 184, 0.2);
+    }
+    .spotlight:focus-within {
+      border-color: rgba(var(--primary-rgb), 0.55);
+      box-shadow: 0 22px 48px -12px rgba(var(--primary-rgb), 0.22), 0 0 0 4px rgba(var(--primary-rgb), 0.1);
+    }
+
+    .omni {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px 14px 12px 18px;
+    }
+    .omni__icon {
+      width: 24px; text-align: center; font-size: 1.05rem;
+      color: var(--primary); flex: none;
+      transition: transform 0.2s var(--ease-spring);
+    }
+    .omni__input {
+      flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
+      font: inherit; font-size: 1.02rem; font-weight: 500; color: var(--text-main);
+      height: 36px;
+    }
+    .omni__input::placeholder { color: var(--text-muted); opacity: 0.82; }
+    .omni__tools { display: flex; align-items: center; gap: 6px; flex: none; }
+    .kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.7rem; font-weight: 600; color: var(--text-muted);
+      padding: 3px 7px; border-radius: 7px;
+      background: rgba(15, 23, 42, 0.06); border: 1px solid rgba(15, 23, 42, 0.08);
+    }
+    html[data-theme="dark"] .kbd { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.12); }
+
+    /* ---------- 下拉命令建议 ---------- */
+    .palette {
+      border-top: 1px solid rgba(15, 23, 42, 0.07);
+      padding: 8px;
+      display: none;
+      gap: 3px;
+    }
+    html[data-theme="dark"] .palette { border-top-color: rgba(148, 163, 184, 0.14); }
+    .palette.show { display: grid; animation: paneItemIn 0.2s var(--ease-fluid); }
+
+    .cmd {
+      width: 100%; border: 0; background: transparent; color: var(--text-main);
+      display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+      padding: 9px 10px; border-radius: var(--r-sm);
+      font: inherit; text-align: left; cursor: pointer;
+      transition: background-color 0.14s ease;
+    }
+    .cmd:hover, .cmd.is-selected { background: rgba(var(--primary-rgb), 0.1); }
+    .cmd__ico {
+      width: 32px; height: 32px; border-radius: 9px;
+      display: grid; place-items: center; font-size: 0.88rem;
+      background: rgba(var(--primary-rgb), 0.1); color: var(--primary-dark);
+    }
+    html[data-theme="dark"] .cmd__ico { color: var(--primary-light); background: rgba(var(--primary-rgb), 0.18); }
+    .cmd__title { font-size: var(--fs-sm); font-weight: 650; }
+    .cmd__desc { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cmd__hint { font-size: var(--fs-xs); color: var(--text-muted); font-weight: 600; }
+
+    /* ---------- 内联活动工作区（快传 / 转存 / 隔空投送） ---------- */
+    .drawer {
+      border-top: 1px solid rgba(15, 23, 42, 0.07);
+      padding: 16px 18px;
+      display: none; gap: 14px;
+      background: rgba(var(--primary-rgb), 0.03);
+    }
+    html[data-theme="dark"] .drawer { border-top-color: rgba(148, 163, 184, 0.14); background: rgba(var(--primary-rgb), 0.05); }
+    .drawer.show { display: grid; animation: paneItemIn 0.24s var(--ease-fluid); }
+    .drawer__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .drawer__title { font-size: var(--fs-sm); font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .drawer__title i { color: var(--primary); }
+
+    .progress { height: 5px; border-radius: 5px; background: rgba(100, 116, 139, 0.18); overflow: hidden; }
+    .progress > span { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--primary-light), var(--primary)); transition: width 0.25s var(--ease-fluid); }
+    .progress.is-done > span { background: var(--c-success); }
+    .progress.is-err > span { background: var(--c-danger); }
+
+    .result-row {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: var(--r-sm);
+      background: var(--glass-surface); border: 1px solid rgba(15, 23, 42, 0.08);
+    }
+    html[data-theme="dark"] .result-row { background: rgba(255, 255, 255, 0.05); border-color: rgba(148, 163, 184, 0.16); }
+    .result-row input {
+      flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: var(--fs-xs); color: var(--text-main);
+    }
+
+    .airdrop-box { display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: center; }
+    .qr-box { padding: 8px; border-radius: 12px; background: #fff; box-shadow: var(--shadow-sm); line-height: 0; }
+    .qr-box svg { width: 124px; height: 124px; display: block; }
+    .code-digits { display: flex; gap: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .code-digits span {
+      width: 34px; height: 42px; display: grid; place-items: center; border-radius: 9px;
+      background: var(--glass-elevated); border: 1px solid rgba(var(--primary-rgb), 0.28);
+      font-size: 1.25rem; font-weight: 750; color: var(--primary-dark);
+    }
+    html[data-theme="dark"] .code-digits span { background: rgba(255, 255, 255, 0.08); color: var(--primary-light); }
+    .note { font-size: var(--fs-sm); color: var(--text-sub); line-height: 1.5; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .node-pill {
+      border: 1px solid rgba(15, 23, 42, 0.1); background: transparent; color: var(--text-sub);
+      padding: 3px 10px; border-radius: var(--r-pill); font: inherit; font-size: var(--fs-xs); font-weight: 600; cursor: pointer;
+    }
+    html[data-theme="dark"] .node-pill { border-color: rgba(148, 163, 184, 0.22); }
+    .node-pill.is-active { border-color: var(--primary); background: rgba(var(--primary-rgb), 0.12); color: var(--primary-dark); }
+    html[data-theme="dark"] .node-pill.is-active { color: var(--primary-light); }
+
+    /* ---------- 底部快捷 Dock ---------- */
+    .dock {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+      animation: riseInSm 0.6s var(--ease-fluid);
+    }
+    .dock-item {
+      display: flex; flex-direction: column; align-items: center; gap: 7px;
+      width: 86px; padding: 12px 6px; border-radius: var(--r-md);
+      background: var(--glass-surface); border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-soft);
+      text-decoration: none; color: var(--text-main); font: inherit; cursor: pointer;
+      transition: var(--transition);
+    }
+    .dock-item:hover:not(:disabled) { transform: translateY(-3px); box-shadow: var(--shadow-elevated); border-color: rgba(var(--primary-rgb), 0.4); }
+    .dock-item:disabled { opacity: 0.45; cursor: not-allowed; }
+    .dock-item__ico {
+      width: 38px; height: 38px; border-radius: 12px;
+      display: grid; place-items: center; font-size: 1rem;
+      background: rgba(var(--primary-rgb), 0.11); color: var(--primary-dark);
+    }
+    html[data-theme="dark"] .dock-item__ico { color: var(--primary-light); background: rgba(var(--primary-rgb), 0.18); }
+    .dock-item--primary .dock-item__ico { background: var(--primary); color: #fff; box-shadow: var(--glow-primary); }
+    .dock-item span { font-size: var(--fs-xs); font-weight: 650; white-space: nowrap; }
+
+    /* ---------- 最近直链胶囊 ---------- */
+    .recent {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+      animation: fadeIn 0.4s ease;
+    }
+    .recent-chip {
+      display: inline-flex; align-items: center; gap: 6px; max-width: 210px;
+      padding: 5px 11px; border-radius: var(--r-pill);
+      background: var(--glass-subtle); border: 1px solid var(--glass-border);
+      font: inherit; font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub);
+      cursor: pointer; transition: var(--transition);
+    }
+    .recent-chip:hover { border-color: rgba(var(--primary-rgb), 0.45); color: var(--primary-dark); }
+    html[data-theme="dark"] .recent-chip:hover { color: var(--primary-light); }
+    .recent-chip i { color: var(--primary); font-size: 0.72rem; flex: none; }
+    .recent-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* ---------- 拖拽遮罩 & Toast ---------- */
+    .drag-mask {
+      position: fixed; inset: 0; z-index: 80; display: none; place-items: center;
+      background: rgba(var(--primary-rgb), 0.12);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    }
+    .drag-mask.show { display: grid; animation: fadeIn 0.18s ease; }
+    .drag-mask__box {
+      padding: 34px 44px; border-radius: var(--r-xl); text-align: center;
+      background: var(--glass-elevated); border: 2px dashed var(--primary); box-shadow: var(--shadow-elevated);
+      pointer-events: none;
+    }
+    .drag-mask__box i { display: block; font-size: 2rem; color: var(--primary); margin-bottom: 10px; }
+    .drag-mask__box strong { display: block; font-size: var(--fs-lg); }
+    .drag-mask__box span { display: block; margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
+
+    .toast-stack { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+    .toast {
+      display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: var(--r-pill);
+      background: var(--action-bg); color: var(--action-text); font-size: var(--fs-sm); font-weight: 600;
+      box-shadow: var(--shadow-elevated); animation: toastCapsuleIn 0.3s var(--ease-spring);
+    }
+    .toast.is-out { animation: toastCapsuleOut 0.25s var(--ease-press) forwards; }
+    .toast .fa-circle-check { color: var(--c-success); }
+    .toast .fa-circle-exclamation { color: var(--c-danger-strong); }
+
+    .footer { text-align: center; color: var(--text-muted); font-size: var(--fs-xs); padding: 8px 16px calc(20px + env(safe-area-inset-bottom, 0px)); }
+    .footer a { color: inherit; }
+    [hidden] { display: none !important; }
+
+    @media (max-width: 560px) {
+      .kbd { display: none; }
+      .airdrop-box { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+      .dock-item { width: 76px; padding: 10px 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body class="spot">
+  <div class="spot-bg" aria-hidden="true"><div class="spot-bg__img" id="bgImg"></div></div>
+
+  <!-- 极简顶栏 -->
+  <header class="bar">
+    <a class="brand" href="/index2.html">
+      <img src="/assets/img/logo-64.png" alt="" width="28" height="28">
+      <span class="brand__name" data-brand-name>K-Vault-NEXT</span>
+    </a>
+    <div class="bar__pill">
+      <a class="btn btn--sm btn--primary" id="loginBtn" href="/login.html?redirect=%2Findex2.html" hidden><i class="fas fa-right-to-bracket"></i>登录</a>
+      <button type="button" class="btn btn--sm btn--ghost" id="logoutBtn" hidden><i class="fas fa-right-from-bracket"></i>退出</button>
+      <button type="button" class="btn btn--ghost btn--icon btn--sm" id="bgBtn" title="切换背景" aria-label="切换背景"><i class="fas fa-mountain-sun"></i></button>
+      <button type="button" class="btn btn--ghost btn--icon btn--sm" data-theme-toggle><i class="fas fa-moon" data-theme-icon></i></button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="head">
+      <h1 data-brand-name>K-Vault-NEXT</h1>
+      <div class="head__meta" id="statusMeta"></div>
+    </section>
+
+    <!-- Spotlight 万能命令框 -->
+    <section class="spotlight" id="spotlight">
+      <div class="omni">
+        <span class="omni__icon" id="omniIcon"><i class="fas fa-magnifying-glass"></i></span>
+        <input
+          type="text"
+          class="omni__input"
+          id="omniInput"
+          placeholder="输入 6 位取件码、粘贴 URL 转存、拖入文件，或搜索模块…"
+          autocomplete="off"
+          spellcheck="false"
+        >
+        <div class="omni__tools">
+          <span class="kbd" id="kbdHint">⌘K</span>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" id="pickQuickFileBtn" title="选择小文件秒传"><i class="fas fa-paperclip"></i></button>
+          <button type="button" class="btn btn--primary btn--sm" id="omniGoBtn" hidden>执行</button>
+        </div>
+      </div>
+      <input type="file" id="quickFileInput" hidden>
+      <input type="file" id="airdropFileInput" multiple hidden>
+
+      <!-- 命令建议列表 -->
+      <div class="palette" id="palette" role="listbox"></div>
+
+      <!-- 内联运行态抽屉（快传 / URL 转存 / 隔空投送） -->
+      <div class="drawer" id="drawer">
+        <div class="drawer__head">
+          <div class="drawer__title" id="drawerTitle"><i class="fas fa-bolt"></i><span>就绪</span></div>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" id="drawerCloseBtn" aria-label="关闭"><i class="fas fa-xmark"></i></button>
+        </div>
+        <div id="drawerBody"></div>
+      </div>
+    </section>
+
+    <!-- 极简 Dock 快捷入口 -->
+    <nav class="dock" id="dock" aria-label="快捷入口">
+      <a class="dock-item dock-item--primary" href="/upload.html" id="dockUpload">
+        <div class="dock-item__ico"><i class="fas fa-cloud-arrow-up"></i></div>
+        <span>上传台</span>
+      </a>
+      <a class="dock-item" href="/admin.html" id="dockAdmin">
+        <div class="dock-item__ico"><i class="fas fa-folder-tree"></i></div>
+        <span>文件管理</span>
+      </a>
+      <button type="button" class="dock-item" id="dockAirdrop">
+        <div class="dock-item__ico"><i class="fas fa-paper-plane"></i></div>
+        <span>隔空投送</span>
+      </button>
+      <a class="dock-item" href="/vault.html" id="dockVault">
+        <div class="dock-item__ico"><i class="fas fa-key"></i></div>
+        <span>密码库</span>
+      </a>
+      <a class="dock-item" href="/webdav.html" id="dockWebdav">
+        <div class="dock-item__ico"><i class="fas fa-network-wired"></i></div>
+        <span>外部接入</span>
+      </a>
+      <a class="dock-item" href="/show.html" id="dockShow">
+        <div class="dock-item__ico"><i class="fas fa-images"></i></div>
+        <span>公开展示</span>
+      </a>
+    </nav>
+
+    <!-- 最近直链（最多 3 条） -->
+    <div class="recent" id="recentBar" hidden></div>
+  </main>
+
+  <footer class="footer">
+    <span data-brand-name>K-Vault-NEXT</span> · 拖入文件或按 <kbd class="kbd">Ctrl+V</kbd> 直接上传 ·
+    <a href="/">切换 Bento 首页</a> ·
+    <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener">GitHub</a>
+  </footer>
+
+  <div class="drag-mask" id="dragMask">
+    <div class="drag-mask__box">
+      <i class="fas fa-bolt"></i>
+      <strong>松开即可秒传</strong>
+      <span>单文件 ≤ 20MB 立即直传并复制链接 · 大文件或多文件自动前往上传台</span>
+    </div>
+  </div>
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    var MB = 1024 * 1024;
+    var QUICK_UPLOAD_MAX = 20 * MB;
+    var BACKGROUNDS = ['surf', 'clouds', 'mist', 'glacier', 'snow'];
+    var LS = { bg: 'kv_home_bg', history: 'kv_home_history', storage: 'kv_home_storage' };
+    var NODE_LABELS = {
+      r2: 'R2', telegram: 'Telegram', s3: 'S3', webdav: 'WebDAV',
+      github: 'GitHub', huggingface: 'HuggingFace', discord: 'Discord'
+    };
+
+    var state = {
+      auth: { authenticated: false, authRequired: false },
+      guestUpload: null,
+      airdrop: { enabled: false, guestAllowed: false, guestReceiveAllowed: true, nodes: [] },
+      enabledNodes: [],
+      defaultNode: 'telegram',
+      webdavServer: null,
+      airdropNode: '',
+      privateLocked: false,
+      paletteItems: [],
+      selectedIdx: 0,
+      activeAbort: null
+    };
+
+    var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
+    var airdropRecv = { code: '', token: '', timer: null, downloading: false };
+
+    var $ = function (id) { return document.getElementById(id); };
+    function read(k, fb) { try { var v = localStorage.getItem(k); return v == null ? fb : v; } catch (e) { return fb; } }
+    function write(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+    function readJSON(k, fb) { try { return JSON.parse(read(k, '')) || fb; } catch (e) { return fb; } }
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+    function formatSize(bytes) {
+      if (!bytes && bytes !== 0) return '';
+      var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+      while (bytes >= 1024 && i < u.length - 1) { bytes /= 1024; i++; }
+      return (i ? bytes.toFixed(bytes >= 100 ? 0 : 1) : bytes) + ' ' + u[i];
+    }
+    function absUrl(src) { return /^https?:\/\//i.test(src) ? src : location.origin + src; }
+    function extractSrc(data) {
+      if (!data) return '';
+      if (Array.isArray(data)) return (data[0] && (data[0].src || data[0].url)) || '';
+      return data.src || data.url || '';
+    }
+
+    function toast(msg, kind) {
+      var el = document.createElement('div');
+      el.className = 'toast';
+      var icon = kind === 'error' ? 'fa-circle-exclamation' : kind === 'info' ? 'fa-circle-info' : 'fa-circle-check';
+      el.innerHTML = '<i class="fas ' + icon + '"></i><span></span>';
+      el.lastChild.textContent = msg;
+      $('toastStack').appendChild(el);
+      setTimeout(function () {
+        el.classList.add('is-out');
+        setTimeout(function () { el.remove(); }, 260);
+      }, 2400);
+    }
+
+    function copyText(text) {
+      if (!text) return Promise.resolve(false);
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return fallbackCopy(text); });
+      }
+      return Promise.resolve(fallbackCopy(text));
+    }
+    function fallbackCopy(text) {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
+      ta.remove(); return ok;
+    }
+
+    /* ================= 背景与退出 ================= */
+    var bgIndex = Math.max(0, BACKGROUNDS.indexOf(read(LS.bg, BACKGROUNDS[0])));
+    function applyBg() {
+      var name = BACKGROUNDS[bgIndex], el = $('bgImg'), img = new Image();
+      el.classList.remove('is-ready');
+      img.onload = function () { el.style.backgroundImage = 'url(' + img.src + ')'; el.classList.add('is-ready'); };
+      img.src = '/assets/img/home/' + name + '.webp';
+      write(LS.bg, name);
+    }
+    $('bgBtn').addEventListener('click', function () { bgIndex = (bgIndex + 1) % BACKGROUNDS.length; applyBg(); });
+    applyBg();
+
+    $('logoutBtn').addEventListener('click', async function () {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        toast('已退出登录', 'info');
+        setTimeout(function () { location.reload(); }, 400);
+      } catch (e) { toast('退出失败', 'error'); }
+    });
+
+    /* ================= 最近直链 ================= */
+    function renderRecent() {
+      var list = readJSON(LS.history, []).slice(0, 3);
+      var show = !state.privateLocked && list.length > 0;
+      $('recentBar').hidden = !show;
+      if (!show) return;
+      $('recentBar').innerHTML = list.map(function (it, i) {
+        return '<button type="button" class="recent-chip" data-recent="' + i + '" title="复制直链">' +
+          '<i class="fas fa-link"></i><span>' + escapeHtml(it.name || '文件') + '</span></button>';
+      }).join('');
+    }
+    function pushRecent(entry) {
+      var list = readJSON(LS.history, []);
+      list.unshift(entry);
+      write(LS.history, JSON.stringify(list.slice(0, 30)));
+      renderRecent();
+    }
+    $('recentBar').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-recent]');
+      if (!btn) return;
+      var item = readJSON(LS.history, [])[+btn.dataset.recent];
+      if (item && item.src) copyText(absUrl(item.src)).then(function (ok) { toast(ok ? '已复制直链' : '复制失败', ok ? '' : 'error'); });
+    });
+
+    /* ================= 内联抽屉控制 ================= */
+    function showDrawer(icon, title, html) {
+      $('palette').classList.remove('show');
+      $('drawerTitle').innerHTML = '<i class="fas ' + icon + '"></i><span>' + escapeHtml(title) + '</span>';
+      $('drawerBody').innerHTML = html;
+      $('drawer').classList.add('show');
+    }
+    function closeDrawer() {
+      if (state.activeAbort) { try { state.activeAbort(); } catch (e) {} state.activeAbort = null; }
+      stopAirdropSend(true);
+      stopAirdropRecv(true);
+      $('drawer').classList.remove('show');
+    }
+    $('drawerCloseBtn').addEventListener('click', closeDrawer);
+
+    /* ================= 智能命令匹配与建议 ================= */
+    function baseCommands() {
+      var cmds = [];
+      if (state.privateLocked) {
+        cmds.push({ id: 'login', ico: 'fa-right-to-bracket', title: '登录进入空间', desc: '前往登录页解锁上传台与文件管理', hint: '/login.html', keys: 'login dl 登录', run: function () { location.href = '/login.html?redirect=%2Findex2.html'; } });
+        cmds.push({ id: 'show', ico: 'fa-images', title: '公开展示页', desc: '浏览公开分享的图片与画廊', hint: '/show.html', keys: 'show gallery 展示 画廊', run: function () { location.href = '/show.html'; } });
+        cmds.push({ id: 'vault', ico: 'fa-key', title: '本地密码库', desc: '浏览器端 AES-GCM 零知识加密', hint: '/vault.html', keys: 'vault pwd 密码', run: function () { location.href = '/vault.html'; } });
+      } else {
+        cmds.push({ id: 'upload', ico: 'fa-cloud-arrow-up', title: '打开专业上传台', desc: '多文件队列、大文件分片、分享保护', hint: '/upload.html', keys: 'upload up sc 上传', run: function () { location.href = '/upload.html'; } });
+        cmds.push({ id: 'quickfile', ico: 'fa-bolt', title: '选择小文件立即秒传', desc: '≤ 20MB 走 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + ' 直传并自动复制链接', hint: '直传', keys: 'quick file 秒传 选文件', run: function () { $('quickFileInput').click(); } });
+        cmds.push({ id: 'admin', ico: 'fa-folder-tree', title: '文件管理后台', desc: '目录树、外链分享、回收站与系统设置', hint: '/admin.html', keys: 'admin files gl 管理 后台 文件', run: function () { location.href = '/admin.html'; } });
+        if (state.airdrop.enabled && (state.auth.authenticated || !state.auth.authRequired || state.airdrop.guestAllowed)) {
+          cmds.push({ id: 'airdrop-send', ico: 'fa-paper-plane', title: '隔空投送 · 发送文件', desc: '生成 6 位取件码与二维码，传完即焚', hint: 'Airdrop', keys: 'airdrop send ad 投送 隔空 发送', run: openAirdropSendPicker });
+        }
+        cmds.push({ id: 'vault', ico: 'fa-key', title: '本地密码库', desc: '浏览器端零知识 AES-GCM 加密与 TOTP', hint: '/vault.html', keys: 'vault pwd mm 密码', run: function () { location.href = '/vault.html'; } });
+        cmds.push({ id: 'webdav', ico: 'fa-network-wired', title: 'WebDAV / MCP 接入', desc: '挂载 /dav 磁盘或配置 AI MCP 工具', hint: '/webdav.html', keys: 'webdav dav mcp api 接入 挂载', run: function () { location.href = '/webdav.html'; } });
+        cmds.push({ id: 'show', ico: 'fa-images', title: '公开展示页', desc: '对外画廊展示', hint: '/show.html', keys: 'show zs 展示 画廊', run: function () { location.href = '/show.html'; } });
+      }
+      cmds.push({ id: 'theme', ico: 'fa-circle-half-stroke', title: '切换亮色 / 夜间主题', desc: '在浅色与深色界面间切换', hint: '外观', keys: 'theme dark light 主题 夜间 亮色', run: function () { if (window.ThemeManager) window.ThemeManager.toggleTheme(); } });
+      cmds.push({ id: 'bg', ico: 'fa-mountain-sun', title: '切换背景风景图', desc: '轮换内置 5 张氛围背景图', hint: '外观', keys: 'bg background wallpaper 背景 壁纸', run: function () { $('bgBtn').click(); } });
+      return cmds;
+    }
+
+    function detectInputMode(raw) {
+      var v = raw.trim();
+      if (/^\d{6}$/.test(v)) return { kind: 'airdrop', value: v };
+      if (/^https?:\/\/\S+$/i.test(v)) return { kind: 'url', value: v };
+      return { kind: 'search', value: v };
+    }
+
+    function updateOmniUI(showPalette) {
+      var raw = $('omniInput').value;
+      var det = detectInputMode(raw);
+      var ico = $('omniIcon');
+      var goBtn = $('omniGoBtn');
+      var items = [];
+
+      if (det.kind === 'airdrop') {
+        ico.innerHTML = '<i class="fas fa-inbox"></i>';
+        goBtn.textContent = '接收文件';
+        goBtn.hidden = false;
+        items = [{
+          ico: 'fa-inbox',
+          title: '连接隔空投送 · ' + det.value,
+          desc: '凭 6 位取件码配对并自动下载文件',
+          hint: 'Enter',
+          run: function () { startAirdropReceive(det.value); }
+        }];
+      } else if (det.kind === 'url') {
+        ico.innerHTML = '<i class="fas fa-link"></i>';
+        goBtn.textContent = state.privateLocked ? '去登录' : '立即转存';
+        goBtn.hidden = false;
+        items = [{
+          ico: 'fa-cloud-arrow-down',
+          title: state.privateLocked ? '登录后转存远程链接' : '转存到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode),
+          desc: det.value,
+          hint: 'Enter',
+          run: function () {
+            if (state.privateLocked) { location.href = '/login.html?redirect=%2Findex2.html'; return; }
+            startUrlMirror(det.value);
+          }
+        }];
+      } else {
+        ico.innerHTML = '<i class="fas fa-magnifying-glass"></i>';
+        goBtn.hidden = true;
+        var q = det.value.toLowerCase();
+        items = baseCommands().filter(function (c) {
+          if (!q) return true;
+          return (c.title + ' ' + c.desc + ' ' + c.keys).toLowerCase().indexOf(q) !== -1;
+        });
+      }
+
+      state.paletteItems = items;
+      if (state.selectedIdx >= items.length) state.selectedIdx = 0;
+
+      var shouldOpen = Boolean(showPalette && items.length && !$('drawer').classList.contains('show'));
+      $('palette').classList.toggle('show', shouldOpen);
+      if (shouldOpen) renderPalette();
+    }
+
+    function renderPalette() {
+      $('palette').innerHTML = state.paletteItems.map(function (c, i) {
+        return '<button type="button" class="cmd' + (i === state.selectedIdx ? ' is-selected' : '') + '" data-cmd="' + i + '" role="option">' +
+          '<span class="cmd__ico"><i class="fas ' + c.ico + '"></i></span>' +
+          '<span style="min-width:0"><div class="cmd__title">' + escapeHtml(c.title) + '</div><div class="cmd__desc">' + escapeHtml(c.desc) + '</div></span>' +
+          '<span class="cmd__hint">' + escapeHtml(c.hint || '') + '</span>' +
+        '</button>';
+      }).join('');
+    }
+
+    function executeSelected() {
+      var item = state.paletteItems[state.selectedIdx] || state.paletteItems[0];
+      if (!item) return;
+      $('palette').classList.remove('show');
+      item.run();
+    }
+
+    $('omniInput').addEventListener('focus', function () { updateOmniUI(true); });
+    $('omniInput').addEventListener('input', function () {
+      state.selectedIdx = 0;
+      if ($('drawer').classList.contains('show') && this.value.trim()) closeDrawer();
+      updateOmniUI(true);
+    });
+    $('omniInput').addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') {
+        if (!state.paletteItems.length) return;
+        e.preventDefault();
+        state.selectedIdx = (state.selectedIdx + 1) % state.paletteItems.length;
+        renderPalette();
+      } else if (e.key === 'ArrowUp') {
+        if (!state.paletteItems.length) return;
+        e.preventDefault();
+        state.selectedIdx = (state.selectedIdx - 1 + state.paletteItems.length) % state.paletteItems.length;
+        renderPalette();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        updateOmniUI(false);
+        executeSelected();
+      } else if (e.key === 'Escape') {
+        $('palette').classList.remove('show');
+        this.blur();
+      }
+    });
+    $('omniGoBtn').addEventListener('click', function () { updateOmniUI(false); executeSelected(); });
+    $('palette').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-cmd]');
+      if (!btn) return;
+      state.selectedIdx = +btn.dataset.cmd;
+      executeSelected();
+    });
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest('#spotlight')) $('palette').classList.remove('show');
+    });
+
+    /* 全局快捷键 Cmd/Ctrl+K 或 / 聚焦 */
+    document.addEventListener('keydown', function (e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        $('omniInput').focus();
+        $('omniInput').select();
+      } else if (e.key === '/' && document.activeElement !== $('omniInput') && !/^(INPUT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) || '')) {
+        e.preventDefault();
+        $('omniInput').focus();
+      }
+    });
+
+    /* ================= 秒传（POST /upload） ================= */
+    $('pickQuickFileBtn').addEventListener('click', function () {
+      if (state.privateLocked) { location.href = '/login.html?redirect=%2Findex2.html'; return; }
+      $('quickFileInput').click();
+    });
+    $('quickFileInput').addEventListener('change', function () {
+      var f = this.files[0];
+      this.value = '';
+      if (!f) return;
+      if (f.size > QUICK_UPLOAD_MAX) {
+        toast('文件大于 20MB，正在前往专业上传台…', 'info');
+        setTimeout(function () { location.href = '/upload.html'; }, 700);
+        return;
+      }
+      startQuickUpload(f);
+    });
+
+    function startQuickUpload(file) {
+      closeDrawer();
+      showDrawer('fa-cloud-arrow-up', '正在上传 · ' + file.name,
+        '<div class="note" id="upStatus">准备直传到 ' + escapeHtml(NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…</div>' +
+        '<div class="progress" id="upProg"><span></span></div>'
+      );
+      var fd = new FormData();
+      fd.append('file', file, file.name);
+      fd.append('storageMode', state.defaultNode);
+      var xhr = new XMLHttpRequest();
+      state.activeAbort = function () { xhr.abort(); };
+      xhr.open('POST', '/upload');
+      xhr.upload.onprogress = function (e) {
+        if (!e.lengthComputable) return;
+        var pct = Math.min(99, Math.round(e.loaded / e.total * 100));
+        var bar = $('upProg') && $('upProg').firstChild;
+        if (bar) bar.style.width = pct + '%';
+        if ($('upStatus')) $('upStatus').textContent = '上传中 ' + pct + '%…';
+      };
+      xhr.onload = function () {
+        state.activeAbort = null;
+        var data; try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+        var src = extractSrc(data);
+        if (xhr.status >= 200 && xhr.status < 300 && src) {
+          var full = absUrl(src);
+          pushRecent({ name: file.name, src: src, type: file.type, size: file.size, ts: Date.now() });
+          renderUploadDone(file.name, full);
+          copyText(full).then(function (ok) { toast(ok ? '上传成功，直链已复制' : '上传成功'); });
+        } else {
+          var msg = (data && (data.error || data.message)) || (xhr.status === 401 ? '请先登录后上传' : 'HTTP ' + xhr.status);
+          renderUploadError(msg);
+        }
+      };
+      xhr.onerror = function () { state.activeAbort = null; renderUploadError('网络错误'); };
+      xhr.onabort = function () { state.activeAbort = null; };
+      xhr.send(fd);
+    }
+
+    function renderUploadDone(name, fullUrl) {
+      showDrawer('fa-circle-check', '已完成 · ' + name,
+        '<div class="result-row">' +
+          '<input type="text" readonly value="' + escapeHtml(fullUrl) + '" id="doneUrlInput">' +
+          '<button type="button" class="btn btn--primary btn--sm" id="doneCopyBtn"><i class="fas fa-copy"></i>复制</button>' +
+          '<a class="btn btn--sm" href="' + escapeHtml(fullUrl) + '" target="_blank" rel="noopener"><i class="fas fa-arrow-up-right-from-square"></i></a>' +
+        '</div>'
+      );
+      $('doneCopyBtn').addEventListener('click', function () {
+        copyText(fullUrl).then(function (ok) { toast(ok ? '已复制直链' : '复制失败', ok ? '' : 'error'); });
+      });
+    }
+    function renderUploadError(msg) {
+      if ($('upProg')) $('upProg').classList.add('is-err');
+      if ($('upStatus')) $('upStatus').textContent = '失败：' + msg;
+      toast(msg, 'error');
+    }
+
+    /* ================= URL 远程转存（NDJSON 流式进度） ================= */
+    async function startUrlMirror(url) {
+      closeDrawer();
+      var ctrl = new AbortController();
+      state.activeAbort = function () { ctrl.abort(); };
+      showDrawer('fa-cloud-arrow-down', '远程链接转存',
+        '<div class="note" id="upStatus">正在连接源站…</div>' +
+        '<div class="progress" id="upProg"><span style="width:15%"></span></div>'
+      );
+      try {
+        var res = await fetch('/api/upload-from-url', {
+          method: 'POST', credentials: 'same-origin', signal: ctrl.signal,
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/x-ndjson, application/json' },
+          body: JSON.stringify({ url: url, storageMode: state.defaultNode })
+        });
+        var ct = (res.headers.get('Content-Type') || '').toLowerCase();
+        var finalName = decodeURIComponent(url.split('?')[0].split('/').pop() || 'remote-file');
+        var src = '';
+        if (ct.indexOf('application/x-ndjson') !== -1 && res.body && res.body.getReader) {
+          var reader = res.body.getReader(), dec = new TextDecoder(), buf = '', finalEvt = null;
+          while (true) {
+            var step = await reader.read();
+            if (step.done) break;
+            buf += dec.decode(step.value, { stream: true });
+            var lines = buf.split('\n'); buf = lines.pop();
+            for (var i = 0; i < lines.length; i++) {
+              var line = lines[i].trim(); if (!line) continue;
+              var evt; try { evt = JSON.parse(line); } catch (e) { continue; }
+              if (evt.type === 'phase') {
+                if (evt.fileName) finalName = evt.fileName;
+                var map = { connecting: '连接源站…', transferring: '拉取文件中…', saving: '写入存储节点…', finalizing: '完成中…' };
+                if ($('upStatus')) $('upStatus').textContent = map[evt.phase] || (evt.phase + '…');
+              } else if (evt.type === 'progress') {
+                var bar = $('upProg') && $('upProg').firstChild;
+                if (evt.totalBytes && evt.receivedBytes) {
+                  var pct = Math.min(95, Math.round(evt.receivedBytes / evt.totalBytes * 100));
+                  if (bar) bar.style.width = pct + '%';
+                  if ($('upStatus')) $('upStatus').textContent = '拉取中 ' + pct + '%（' + formatSize(evt.receivedBytes) + ' / ' + formatSize(evt.totalBytes) + '）';
+                } else if (evt.receivedBytes && $('upStatus')) {
+                  $('upStatus').textContent = '已拉取 ' + formatSize(evt.receivedBytes) + '…';
+                }
+              } else if (evt.type === 'result') {
+                finalEvt = evt;
+              }
+            }
+          }
+          if (!finalEvt) throw new Error('连接提前结束');
+          if (finalEvt.status >= 200 && finalEvt.status < 300) src = extractSrc(finalEvt.data);
+          else throw new Error((finalEvt.data && (finalEvt.data.error || finalEvt.data.message)) || ('HTTP ' + finalEvt.status));
+        } else {
+          var data = await res.json().catch(function () { return null; });
+          if (res.ok) src = extractSrc(data);
+          else throw new Error((data && (data.error || data.message)) || (res.status === 401 ? '请先登录' : 'HTTP ' + res.status));
+        }
+        if (!src) throw new Error('未返回有效文件地址');
+        var full = absUrl(src);
+        $('omniInput').value = '';
+        pushRecent({ name: finalName, src: src, type: '', size: 0, ts: Date.now() });
+        renderUploadDone(finalName, full);
+        copyText(full).then(function (ok) { toast(ok ? '转存完成，直链已复制' : '转存完成'); });
+      } catch (err) {
+        if (err.name !== 'AbortError') renderUploadError(err.message || '转存失败');
+      } finally {
+        state.activeAbort = null;
+      }
+    }
+
+    /* ================= 隔空投送（内联抽屉收发完整闭环） ================= */
+    function stopAirdropSend(silent) {
+      if (airdropSend.timer) { clearInterval(airdropSend.timer); airdropSend.timer = null; }
+      var prevCode = airdropSend.code, prevToken = airdropSend.token;
+      airdropSend.code = ''; airdropSend.token = ''; airdropSend.files = []; airdropSend.uploading = false;
+      if (!silent && prevCode && prevToken) {
+        fetch('/api/airdrop/cancel', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: prevCode, token: prevToken }) }).catch(function () {});
+      }
+    }
+    function stopAirdropRecv(silent) {
+      if (airdropRecv.timer) { clearInterval(airdropRecv.timer); airdropRecv.timer = null; }
+      var prevCode = airdropRecv.code, prevToken = airdropRecv.token;
+      airdropRecv.code = ''; airdropRecv.token = ''; airdropRecv.downloading = false;
+      if (!silent && prevCode && prevToken) {
+        fetch('/api/airdrop/cancel', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: prevCode, token: prevToken }) }).catch(function () {});
+      }
+    }
+
+    function openAirdropSendPicker() {
+      if (!state.airdrop.enabled) { toast('隔空投送未启用或无可用中转节点', 'error'); return; }
+      if (state.auth.authRequired && !state.auth.authenticated && !state.airdrop.guestAllowed) {
+        toast('发起投送需要先登录', 'error');
+        return;
+      }
+      var nodes = state.airdrop.nodes || [];
+      if (!state.airdropNode || nodes.indexOf(state.airdropNode) === -1) state.airdropNode = nodes[0] || '';
+      var nodeHtml = nodes.length > 1
+        ? '<div class="row"><span class="note">中转节点：</span>' + nodes.map(function (n) {
+            return '<button type="button" class="node-pill' + (n === state.airdropNode ? ' is-active' : '') + '" data-adnode="' + escapeHtml(n) + '">' + escapeHtml(NODE_LABELS[n] || n) + '</button>';
+          }).join('') + '</div>'
+        : '';
+      showDrawer('fa-paper-plane', '隔空投送 · 发送文件',
+        '<div class="note">选择文件生成 6 位取件码与扫码二维码，对方配对后自动传输，接收完成即焚。</div>' +
+        nodeHtml +
+        '<div class="row"><button type="button" class="btn btn--primary" id="adChooseBtn"><i class="fas fa-file-arrow-up"></i>选择文件并生成取件码</button></div>'
+      );
+      $('drawerBody').querySelectorAll('[data-adnode]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          state.airdropNode = this.dataset.adnode;
+          openAirdropSendPicker();
+        });
+      });
+      $('adChooseBtn').addEventListener('click', function () { $('airdropFileInput').click(); });
+    }
+
+    $('dockAirdrop').addEventListener('click', function () {
+      if (state.privateLocked || (state.auth.authRequired && !state.auth.authenticated && !state.airdrop.guestAllowed)) {
+        $('omniInput').focus();
+        toast('在上方输入 6 位取件码即可接收文件', 'info');
+        return;
+      }
+      openAirdropSendPicker();
+    });
+
+    $('airdropFileInput').addEventListener('change', async function () {
+      var files = Array.prototype.slice.call(this.files || []);
+      this.value = '';
+      if (!files.length) return;
+      closeDrawer();
+      showDrawer('fa-paper-plane', '隔空投送 · 正在创建房间', '<div class="note" id="adSendStatus">正在向服务器申请 6 位取件码…</div>');
+      try {
+        var res = await fetch('/api/airdrop/create', { method: 'POST', credentials: 'same-origin' });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.ok) throw new Error(data.error || ('创建失败 (HTTP ' + res.status + ')'));
+        if (data.maxBytes) {
+          var over = files.filter(function (f) { return f.size > data.maxBytes; })[0];
+          if (over) {
+            fetch('/api/airdrop/cancel', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: data.code, token: data.senderToken }) }).catch(function () {});
+            throw new Error(over.name + ' 超过单文件上限（' + formatSize(data.maxBytes) + '）');
+          }
+        }
+        airdropSend.code = data.code;
+        airdropSend.token = data.senderToken;
+        airdropSend.files = files;
+        airdropSend.node = state.airdropNode || data.backend || 'r2';
+
+        var shareUrl = location.origin + '/index2.html?airdrop=' + encodeURIComponent(data.code);
+        var total = files.reduce(function (a, f) { return a + f.size; }, 0);
+        showDrawer('fa-paper-plane', '隔空投送 · 等待对方配对',
+          '<div class="airdrop-box">' +
+            '<div class="qr-box" id="adQr" hidden></div>' +
+            '<div style="display:grid;gap:10px">' +
+              '<div class="code-digits">' + String(data.code).split('').map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join('') + '</div>' +
+              '<div class="note" id="adSendStatus">已选 ' + files.length + ' 个文件（' + formatSize(total) + '），等待对方扫码或输入取件码…</div>' +
+              '<div class="row">' +
+                '<button type="button" class="btn btn--sm" id="adCopyLink"><i class="fas fa-copy"></i>复制取件链接</button>' +
+                '<button type="button" class="btn btn--sm btn--danger" id="adCancelSend"><i class="fas fa-xmark"></i>取消</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        );
+        if (window.QRCode && window.QRCode.canEncode(shareUrl)) {
+          window.QRCode.renderTo($('adQr'), shareUrl, { size: 124, margin: 2 });
+          $('adQr').hidden = false;
+        }
+        $('adCopyLink').addEventListener('click', function () {
+          copyText(shareUrl).then(function (ok) { toast(ok ? '已复制取件链接' : '复制失败', ok ? '' : 'error'); });
+        });
+        $('adCancelSend').addEventListener('click', function () {
+          stopAirdropSend(false);
+          $('drawer').classList.remove('show');
+          toast('已取消投送', 'info');
+        });
+        copyText(data.code).then(function (ok) { if (ok) toast('取件码已复制'); });
+        airdropSend.timer = setInterval(pollAirdropSend, 1500);
+      } catch (err) {
+        if ($('adSendStatus')) $('adSendStatus').textContent = err.message || '创建失败';
+        toast(err.message || '创建失败', 'error');
+      }
+    });
+
+    async function pollAirdropSend() {
+      if (!airdropSend.code || !airdropSend.token) return;
+      try {
+        var res = await fetch('/api/airdrop/status?code=' + encodeURIComponent(airdropSend.code) + '&token=' + encodeURIComponent(airdropSend.token), { credentials: 'same-origin' });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.session) {
+          if ($('adSendStatus')) $('adSendStatus').textContent = data.error || '房间已过期';
+          stopAirdropSend(true);
+          return;
+        }
+        var s = data.session;
+        if (s.status === 'linked' && !airdropSend.uploading) {
+          airdropSend.uploading = true;
+          uploadAirdropFiles();
+        } else if (s.status === 'uploaded') {
+          if ($('adSendStatus')) $('adSendStatus').textContent = '已送达中转，等待对方下载（' + (s.downloadedCount || 0) + '/' + (s.fileCount || airdropSend.files.length) + '）…';
+        } else if (s.status === 'done') {
+          if ($('adSendStatus')) $('adSendStatus').textContent = '对方已全部接收，临时文件已销毁。';
+          toast('隔空投送已送达');
+          stopAirdropSend(true);
+        } else if (s.status === 'cancelled' || s.status === 'expired' || s.status === 'failed') {
+          if ($('adSendStatus')) $('adSendStatus').textContent = s.error || (s.status === 'cancelled' ? '投送已取消' : '投送已结束');
+          stopAirdropSend(true);
+        }
+      } catch (e) { /* ignore */ }
+    }
+
+    async function uploadAirdropFiles() {
+      var files = airdropSend.files.slice();
+      var code = airdropSend.code, token = airdropSend.token, node = airdropSend.node;
+      try {
+        for (var i = 0; i < files.length; i++) {
+          if (airdropSend.code !== code) return;
+          var f = files[i], isFinal = i === files.length - 1;
+          if ($('adSendStatus')) $('adSendStatus').textContent = '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…';
+          var fd = new FormData();
+          fd.append('file', f, f.name);
+          var url = '/api/airdrop/upload?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&node=' + encodeURIComponent(node) + '&final=' + (isFinal ? '1' : '0');
+          var res = await fetch(url, { method: 'POST', credentials: 'same-origin', body: fd });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok || !data.ok) throw new Error(data.error || ('发送失败 (HTTP ' + res.status + ')'));
+        }
+        if ($('adSendStatus')) $('adSendStatus').textContent = '已送达中转，等待对方下载完成…';
+      } catch (err) {
+        if ($('adSendStatus')) $('adSendStatus').textContent = err.message || '发送失败';
+        toast(err.message || '发送失败', 'error');
+        stopAirdropSend(true);
+      }
+    }
+
+    async function startAirdropReceive(code) {
+      closeDrawer();
+      showDrawer('fa-inbox', '隔空投送 · 接收 ' + code,
+        '<div class="note" id="adRecvStatus">正在连接房间…</div>' +
+        '<div class="row"><button type="button" class="btn btn--sm btn--danger" id="adCancelRecv"><i class="fas fa-xmark"></i>取消接收</button></div>'
+      );
+      $('adCancelRecv').addEventListener('click', function () {
+        stopAirdropRecv(false);
+        $('drawer').classList.remove('show');
+        toast('已取消接收', 'info');
+      });
+      try {
+        var res = await fetch('/api/airdrop/join', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: code })
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.ok) throw new Error(data.error || ('连接失败 (HTTP ' + res.status + ')'));
+        airdropRecv.code = data.code;
+        airdropRecv.token = data.receiverToken;
+        if ($('adRecvStatus')) $('adRecvStatus').textContent = '已配对，等待发送方上传文件…';
+        airdropRecv.timer = setInterval(pollAirdropRecv, 1500);
+        pollAirdropRecv();
+      } catch (err) {
+        if ($('adRecvStatus')) $('adRecvStatus').textContent = err.message || '连接失败';
+        toast(err.message || '连接失败', 'error');
+      }
+    }
+
+    async function pollAirdropRecv() {
+      if (!airdropRecv.code || !airdropRecv.token) return;
+      try {
+        var res = await fetch('/api/airdrop/status?code=' + encodeURIComponent(airdropRecv.code) + '&token=' + encodeURIComponent(airdropRecv.token), { credentials: 'same-origin' });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.session) {
+          if ($('adRecvStatus')) $('adRecvStatus').textContent = data.error || '房间已过期';
+          stopAirdropRecv(true);
+          return;
+        }
+        var s = data.session;
+        if (s.status === 'uploading') {
+          if ($('adRecvStatus')) $('adRecvStatus').textContent = '发送方正在上传文件…';
+        } else if (s.status === 'uploaded' && !airdropRecv.downloading) {
+          airdropRecv.downloading = true;
+          if (airdropRecv.timer) { clearInterval(airdropRecv.timer); airdropRecv.timer = null; }
+          downloadAirdropFiles(s.files || []);
+        } else if (s.status === 'done') {
+          if ($('adRecvStatus')) $('adRecvStatus').textContent = '接收已完成。';
+          stopAirdropRecv(true);
+        } else if (s.status === 'cancelled' || s.status === 'expired' || s.status === 'failed') {
+          if ($('adRecvStatus')) $('adRecvStatus').textContent = s.error || (s.status === 'cancelled' ? '对方已取消投送' : '房间已结束');
+          stopAirdropRecv(true);
+        }
+      } catch (e) { /* ignore */ }
+    }
+
+    async function downloadAirdropFiles(files) {
+      var code = airdropRecv.code, token = airdropRecv.token;
+      try {
+        for (var i = 0; i < files.length; i++) {
+          if (airdropRecv.code !== code) return;
+          var f = files[i], idx = typeof f.idx === 'number' ? f.idx : i;
+          if ($('adRecvStatus')) $('adRecvStatus').textContent = '正在下载 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…';
+          var dlUrl = '/api/airdrop/download?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&idx=' + idx;
+          var res = await fetch(dlUrl, { credentials: 'same-origin' });
+          if (!res.ok) {
+            var errData = await res.json().catch(function () { return {}; });
+            throw new Error(errData.error || ('下载失败 (HTTP ' + res.status + ')'));
+          }
+          var receipt = res.headers.get('X-KVault-Download-Receipt') || '';
+          var blob = await res.blob();
+          var objUrl = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = objUrl; a.download = f.name || ('airdrop-' + idx);
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(function (u) { URL.revokeObjectURL(u); }, 10000, objUrl);
+          if (receipt) {
+            var ackRes = await fetch(dlUrl, { method: 'POST', credentials: 'same-origin', headers: { 'X-KVault-Download-Receipt': receipt } });
+            if (!ackRes.ok) throw new Error('下载回执确认失败');
+          }
+        }
+        await fetch('/api/airdrop/complete', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: code, token: token })
+        });
+        if ($('adRecvStatus')) $('adRecvStatus').textContent = '已接收全部 ' + files.length + ' 个文件，临时文件已销毁。';
+        $('omniInput').value = '';
+        toast('已接收 ' + files.length + ' 个文件');
+        stopAirdropRecv(true);
+      } catch (err) {
+        if ($('adRecvStatus')) $('adRecvStatus').textContent = err.message || '下载失败';
+        toast(err.message || '下载失败', 'error');
+        stopAirdropRecv(true);
+      }
+    }
+
+    /* ================= 整页拖拽 & 粘贴秒传 ================= */
+    var dragDepth = 0;
+    function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1; }
+    window.addEventListener('dragenter', function (e) {
+      if (!hasFiles(e) || state.privateLocked) return;
+      e.preventDefault(); dragDepth++;
+      $('dragMask').classList.add('show');
+    });
+    window.addEventListener('dragover', function (e) { if (hasFiles(e) && !state.privateLocked) e.preventDefault(); });
+    window.addEventListener('dragleave', function (e) {
+      if (!hasFiles(e)) return;
+      if (--dragDepth <= 0) { dragDepth = 0; $('dragMask').classList.remove('show'); }
+    });
+    window.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); dragDepth = 0;
+      $('dragMask').classList.remove('show');
+      if (state.privateLocked) return;
+      var files = Array.prototype.slice.call(e.dataTransfer.files || []);
+      if (!files.length) return;
+      if (files.length > 1 || files[0].size > QUICK_UPLOAD_MAX) {
+        toast('大文件或多文件请使用专业上传台', 'info');
+        setTimeout(function () { location.href = '/upload.html'; }, 700);
+        return;
+      }
+      startQuickUpload(files[0]);
+    });
+
+    document.addEventListener('paste', function (e) {
+      if (state.privateLocked) return;
+      var items = (e.clipboardData && e.clipboardData.items) || [];
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].kind === 'file') {
+          var f = items[i].getAsFile();
+          if (f) {
+            e.preventDefault();
+            if (!f.name || f.name === 'image.png') {
+              var ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+              f = new File([f], 'paste-' + new Date().toISOString().replace(/[:.]/g, '-') + '.' + ext, { type: f.type });
+            }
+            if (f.size > QUICK_UPLOAD_MAX) {
+              toast('文件超过 20MB，请前往上传台', 'info');
+              setTimeout(function () { location.href = '/upload.html'; }, 700);
+            } else {
+              startQuickUpload(f);
+            }
+            return;
+          }
+        }
+      }
+    });
+
+    /* ================= 初始化状态探测 ================= */
+    function renderStatus() {
+      var auth = state.auth;
+      state.privateLocked = auth.authRequired && !auth.authenticated && !(state.guestUpload && state.guestUpload.enabled);
+
+      $('loginBtn').hidden = !(auth.authRequired && !auth.authenticated);
+      $('logoutBtn').hidden = !(auth.authRequired && auth.authenticated);
+
+      var pills = [];
+      if (!auth.authRequired) pills.push('<span class="chip"><span class="dot ok"></span>开放空间</span>');
+      else if (auth.authenticated) pills.push('<span class="chip"><span class="dot ok"></span>管理员已登录</span>');
+      else if (state.guestUpload && state.guestUpload.enabled) pills.push('<span class="chip"><span class="dot info"></span>访客模式</span>');
+      else pills.push('<span class="chip"><span class="dot warn"></span>需要登录</span>');
+
+      if (!state.privateLocked && state.enabledNodes.length) {
+        var label = state.enabledNodes.slice(0, 3).map(function (k) { return NODE_LABELS[k] || k; }).join(' · ');
+        if (state.enabledNodes.length > 3) label += ' +' + (state.enabledNodes.length - 3);
+        pills.push('<span class="chip"><span class="dot ok"></span>' + escapeHtml(label) + '</span>');
+      }
+      if (!state.privateLocked && state.webdavServer && state.webdavServer.enabled) {
+        pills.push('<span class="chip"><span class="dot info"></span>/dav 运行中</span>');
+      }
+      $('statusMeta').innerHTML = pills.join('');
+
+      if (state.privateLocked) {
+        $('omniInput').placeholder = state.airdrop.enabled && state.airdrop.guestReceiveAllowed
+          ? '输入 6 位取件码接收文件，或按回车登录…'
+          : '此空间已开启保护，按回车登录…';
+        $('dockUpload').hidden = true;
+        $('dockAdmin').hidden = true;
+        $('dockWebdav').hidden = true;
+        $('dockAirdrop').hidden = !(state.airdrop.enabled && state.airdrop.guestReceiveAllowed);
+        $('pickQuickFileBtn').hidden = true;
+      } else {
+        $('dockUpload').hidden = false;
+        $('dockAdmin').hidden = false;
+        $('dockWebdav').hidden = false;
+        $('dockAirdrop').hidden = !state.airdrop.enabled;
+        $('pickQuickFileBtn').hidden = false;
+      }
+      renderRecent();
+    }
+
+    var authP = fetch('/api/auth/check', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).catch(function () { return null; });
+    var statusP = fetch('/api/status', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+
+    Promise.all([authP, statusP]).then(function (res) {
+      var authData = res[0], statusData = res[1];
+      if (authData) {
+        state.auth = { authenticated: Boolean(authData.authenticated), authRequired: Boolean(authData.authRequired) };
+        if (authData.guestUpload) state.guestUpload = authData.guestUpload;
+        if (authData.airdrop) state.airdrop = authData.airdrop;
+      }
+      if (statusData) {
+        if (statusData.guestUpload) state.guestUpload = statusData.guestUpload;
+        if (statusData.webdavServer) state.webdavServer = statusData.webdavServer;
+        var keys = ['r2', 'telegram', 's3', 'webdav', 'github', 'huggingface', 'discord'];
+        state.enabledNodes = keys.filter(function (k) {
+          var v = statusData[k];
+          return v && typeof v === 'object' && (v.connected || v.configured || v.enabled) && v.enabled !== false;
+        });
+        var saved = read(LS.storage, '');
+        if (saved && state.enabledNodes.indexOf(saved) !== -1) state.defaultNode = saved;
+        else if (state.enabledNodes.length) state.defaultNode = state.enabledNodes[0];
+      }
+      renderStatus();
+
+      var code = (new URLSearchParams(location.search).get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
+      if (code.length === 6) {
+        $('omniInput').value = code;
+        updateOmniUI(false);
+        startAirdropReceive(code);
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
