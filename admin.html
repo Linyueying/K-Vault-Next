@@ -44,24 +44,23 @@
         secondarySystemBackground 是「比页面底色提亮一档」的近实色。
      3) --r-md 是 16px，用在密集列表里偏胖；分组需要一档 12px（HIG 10~12pt）。
      按 HIG 的语义角色命名而非视觉值 —— 换主题只改这一处。 */
-  --hairline: rgba(60,60,67,.18);        /* separator */
-  --group-bg: rgba(255,255,255,.72);     /* secondarySystemBackground */
-  --group-bg-elevated: rgba(255,255,255,.98); /* 分段控件里浮起的滑块 */
+  --hairline: rgba(60,60,67,.14);        /* separator */
+  --group-bg: rgba(255,255,255,.94);     /* 干净的圆角选项卡片底色 */
+  --group-bg-elevated: #ffffff;          /* 分段控件与聚焦态浮起底色 */
   --label-secondary: rgba(60,60,67,.6);  /* secondaryLabel */
   --seg-bg: rgba(118,118,128,.12);       /* UISegmentedControl 轨道 */
-  --fill-secondary: rgba(120,120,128,.12);
+  --fill-secondary: rgba(15,23,42,.055);
   --stat-num: 1.75rem;                   /* 28px：统计大数字 */
-  --group-radius: 12px;
+  --group-radius: 20px;
 }
 html[data-theme="dark"]{
   --text-muted:#a3b1c6;--primary-text:#7dd3fc;--c-success-text:#4ade80;
-  --hairline: rgba(148,163,184,.28);
-  --group-bg: rgba(45,59,82,.55);        /* 面板底色是蓝调 #0F1B31，取提亮的蓝灰，
-                                            避免中性灰浮在蓝底上发脏 */
-  --group-bg-elevated: rgba(78,95,122,.95);
+  --hairline: rgba(148,163,184,.22);
+  --group-bg: rgba(30,41,59,.72);        /* 暗色圆角选项卡片底色 */
+  --group-bg-elevated: rgba(51,65,85,.95);
   --label-secondary: rgba(235,235,245,.6);
   --seg-bg: rgba(118,118,128,.20);
-  --fill-secondary: rgba(120,120,128,.24);
+  --fill-secondary: rgba(148,163,184,.14);
 }
 /* =========================================================
 Reset & Base
@@ -1841,50 +1840,68 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .database-status__mode{white-space:normal}
 .database-status__detail,.database-status__issues{margin:10px 4px 0;color:var(--text-muted);font-size:.78rem;line-height:1.5}
 .database-status__issues{padding-inline-start:1.4em}
-.cfg-group-label{margin:16px 0 7px 4px;color:var(--text-muted);font-size:.73rem;font-weight:720;letter-spacing:.01em}
-.cfg-group-label--first{margin-top:2px}
-.cfg-group{border-radius:var(--group-radius);background:var(--group-bg);border:1px solid var(--hairline);overflow:hidden}
-.cfg-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 15px;min-height:52px}
-.cfg-row + .cfg-row{border-top:1px solid var(--hairline)}
+.cfg-group-label{margin:18px 0 8px 16px;color:var(--text-muted);font-size:.78rem;font-weight:500;letter-spacing:0}
+.cfg-group-label--first{margin-top:4px}
+.cfg-group{padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:1px solid rgba(15,23,42,.04);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
+html[data-theme="dark"] .cfg-group{border-color:rgba(148,163,184,.12);box-shadow:none}
+.cfg-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 18px;min-height:58px;transition:background-color .16s ease}
+.cfg-row + .cfg-row{border-top:0}
 .cfg-row__meta{min-width:0;flex:1}
-.cfg-row__meta strong{display:block;font-size:.86rem;font-weight:680;color:var(--text-main);line-height:1.35}
-.cfg-row__meta span{display:block;margin-top:2px;font-size:.75rem;color:var(--text-muted);line-height:1.4}
+.cfg-row__meta strong{display:block;font-size:.95rem;font-weight:560;color:var(--text-main);line-height:1.38;letter-spacing:-.01em}
+.cfg-row__meta span{display:block;margin-top:3px;font-size:.78rem;color:var(--text-muted);line-height:1.48}
 .cfg-row__ctrl{display:flex;align-items:center;gap:8px;flex:none}
-.cfg-input,.cfg-select{height:36px;padding:0 11px;border-radius:10px;border:1px solid var(--hairline);background:var(--group-bg-elevated);color:var(--text-main);font-size:.84rem;outline:none;transition:border-color .18s ease,box-shadow .18s ease}
+.cfg-input{height:38px;padding:0 13px;border-radius:12px;border:1px solid transparent;background:var(--fill-secondary);color:var(--text-main);font-size:.86rem;outline:none;transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
 .cfg-input{width:240px;max-width:100%}
-.cfg-select{min-width:160px;cursor:pointer}
-.cfg-select--sm{height:32px;min-width:112px;width:auto;padding:0 10px;font-size:.78rem}
-.cfg-input:focus,.cfg-select:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
-.cfg-num-wrap{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 10px 0 2px;border-radius:10px;border:1px solid var(--hairline);background:var(--group-bg-elevated);transition:border-color .18s ease,box-shadow .18s ease}
-.cfg-num-wrap:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
-.cfg-num-wrap input{width:76px;height:100%;padding:0 6px 0 10px;border:0;background:transparent;color:var(--text-main);font-size:.86rem;font-weight:650;text-align:right;outline:none;font-variant-numeric:tabular-nums}
-.cfg-num-unit{color:var(--text-muted);font-size:.74rem;font-weight:600;white-space:nowrap}
-.cfg-alert{display:flex;align-items:flex-start;gap:9px;margin-top:12px;padding:10px 13px;border-radius:12px;border:1px solid rgba(245,158,11,.34);background:rgba(245,158,11,.1);color:var(--text-main);font-size:.78rem;line-height:1.5}
+.cfg-input:focus{background:var(--group-bg-elevated);border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
+.cfg-select{
+  appearance:none;-webkit-appearance:none;
+  height:36px;min-width:0;max-width:100%;padding:0 24px 0 10px;
+  border-radius:10px;border:0;background-color:transparent;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 4px center;background-size:15px 15px;
+  color:var(--text-muted);font-family:inherit;font-size:.88rem;font-weight:500;
+  text-align:right;text-align-last:right;cursor:pointer;outline:none;
+  transition:background-color .16s ease,color .16s ease,box-shadow .18s ease;
+}
+html[data-theme="dark"] .cfg-select{
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3'/%3E%3C/svg%3E");
+}
+.cfg-select option{background:var(--group-bg-elevated);color:var(--text-main)}
+.cfg-select:hover{background-color:var(--fill-secondary);color:var(--text-main)}
+.cfg-select:focus-visible{background-color:var(--fill-secondary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
+.cfg-select--sm{height:32px;width:auto;padding:0 22px 0 8px;font-size:.82rem}
+.cfg-num-wrap{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 12px 0 4px;border-radius:12px;border:1px solid transparent;background:var(--fill-secondary);transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
+.cfg-num-wrap:focus-within{background:var(--group-bg-elevated);border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
+.cfg-num-wrap input{width:76px;height:100%;padding:0 6px 0 10px;border:0;background:transparent;color:var(--text-main);font-size:.88rem;font-weight:600;text-align:right;outline:none;font-variant-numeric:tabular-nums}
+.cfg-num-unit{color:var(--text-muted);font-size:.76rem;font-weight:500;white-space:nowrap}
+.cfg-alert{display:flex;align-items:flex-start;gap:9px;margin-top:12px;padding:12px 15px;border-radius:16px;border:1px solid rgba(245,158,11,.28);background:rgba(245,158,11,.09);color:var(--text-main);font-size:.78rem;line-height:1.5}
 .cfg-alert i{color:var(--c-warn);margin-top:2px;flex:none}
 .cfg-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:16px;padding:14px 0 2px;border-top:1px solid var(--hairline)}
 .cfg-actions__spacer{margin-right:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.cfg-reset-link{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:var(--r-pill);border:1px solid var(--hairline);background:transparent;color:var(--text-muted);font-family:inherit;font-size:.7rem;font-weight:650;cursor:pointer;white-space:nowrap;transition:color .16s ease,border-color .16s ease,background .16s ease}
+.cfg-reset-link{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border-radius:var(--r-pill);border:1px solid var(--hairline);background:transparent;color:var(--text-muted);font-family:inherit;font-size:.72rem;font-weight:600;cursor:pointer;white-space:nowrap;transition:color .16s ease,border-color .16s ease,background .16s ease}
 .cfg-reset-link:hover:not(:disabled){color:var(--primary);border-color:rgba(var(--primary-rgb),.38);background:rgba(var(--primary-rgb),.07)}
 .cfg-reset-link:disabled{opacity:.45;cursor:not-allowed}
 .cfg-subrows{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;pointer-events:none;transform:translate3d(0,0,0);transition:grid-template-rows .24s var(--ease-apple),opacity .18s var(--ease-apple),visibility 0s linear .24s}
 .cfg-subrows.is-open{grid-template-rows:1fr;opacity:1;visibility:visible;pointer-events:auto;transition:grid-template-rows .24s var(--ease-apple),opacity .2s var(--ease-apple),visibility 0s}
 .cfg-subrows__inner{overflow:hidden;min-height:0}
-.cfg-subrows__inner > .cfg-row:first-child{border-top:1px solid var(--hairline)}
-.cfg-usage-idle{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:var(--group-radius);background:var(--group-bg);border:1px solid var(--hairline)}
+.cfg-subrows__inner > .cfg-row:first-child{border-top:0}
+.cfg-usage-idle{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:1px solid rgba(15,23,42,.04);box-shadow:0 2px 12px -4px rgba(15,23,42,.05)}
+html[data-theme="dark"] .cfg-usage-idle{border-color:rgba(148,163,184,.12);box-shadow:none}
 .cfg-usage-idle__text{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
 .cfg-usage-idle__text i{color:var(--primary);font-size:1.05rem;flex:none}
-.cfg-usage-idle__text strong{display:block;font-size:.85rem;font-weight:680;color:var(--text-main)}
-.cfg-usage-idle__text span{display:block;margin-top:2px;font-size:.75rem;color:var(--text-muted)}
+.cfg-usage-idle__text strong{display:block;font-size:.92rem;font-weight:580;color:var(--text-main)}
+.cfg-usage-idle__text span{display:block;margin-top:2px;font-size:.78rem;color:var(--text-muted)}
 .cfg-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:26px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:1px dashed var(--hairline);color:var(--text-muted);font-size:.78rem;line-height:1.5}
 .cfg-empty i{font-size:1.15rem;color:var(--text-muted);opacity:.55;margin-bottom:2px}
-.cfg-empty strong{font-size:.85rem;font-weight:680;color:var(--text-main)}
+.cfg-empty strong{font-size:.88rem;font-weight:600;color:var(--text-main)}
 .share-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:var(--fill-secondary);border:1px solid var(--hairline);margin-bottom:14px}
 .share-tabs__btn{height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.81rem;font-weight:650;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
 .share-tabs__btn:hover{color:var(--text-main)}
 .share-tabs__btn.is-on{background:var(--group-bg-elevated);color:var(--text-main);font-weight:750;box-shadow:0 1px 3px rgba(0,0,0,.08),0 0 0 .5px var(--hairline)}
 .share-tabs__cnt{font-size:.69rem;font-weight:700;padding:1px 6px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-variant-numeric:tabular-nums}
 .share-tabs__btn.is-on .share-tabs__cnt{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
-.share-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-radius:var(--group-radius);background:var(--group-bg);border:1px solid var(--hairline);overflow:hidden;margin-bottom:14px}
+.share-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-radius:var(--group-radius);background:var(--group-bg);border:1px solid rgba(15,23,42,.04);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden;margin-bottom:14px}
+html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-shadow:none}
 .share-metrics--6{grid-template-columns:repeat(6,1fr)}
 .share-metric{padding:11px 8px;text-align:center;border-right:1px solid var(--hairline)}
 .share-metric:last-child{border-right:0}
@@ -1905,11 +1922,12 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .share-search-box i{color:var(--text-muted);font-size:.76rem;flex:none}
 .share-search-box input{border:0;background:transparent;outline:none;font-family:inherit;font-size:.8rem;color:var(--text-main);width:100%;min-width:0}
 @media (max-width:640px){
-  .cfg-row{flex-direction:column;align-items:stretch;gap:10px;padding:12px 13px}
-  .cfg-row--switch{flex-direction:row;align-items:center}
+  .cfg-row{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px}
+  .cfg-row--switch,.cfg-row:has(.cfg-select){flex-direction:row;align-items:center}
   .database-status .cfg-row{flex-direction:row;align-items:center}
   .cfg-row__ctrl{justify-content:flex-end}
-  .cfg-input,.cfg-select:not(.cfg-select--sm),.cfg-num-wrap{width:100%}
+  .cfg-input,.cfg-num-wrap{width:100%}
+  .cfg-select{width:auto}
   .cfg-num-wrap{justify-content:space-between}
   .cfg-num-wrap input{flex:1;width:auto;text-align:left}
   .cfg-actions{justify-content:stretch}
@@ -2272,7 +2290,7 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
                     <button v-if="searchAcrossFolders" type="button" class="entry-location" :tabindex="fileTabIndex(item)"
                             :title="'前往所在文件夹：' + (entryParent(item) || '根目录')"
                             @click.stop="revealEntryFolder(item)">{{ entryParent(item) || '根目录' }}</button>
-                    <span v-else-if="item.__isFolder">{{ item.fileCount }} 个文件</span>
+                    <span v-else-if="item.__isFolder">{{ formatFolderSummary(item.folderCount, item.fileCount) }}</span>
                     <span v-else-if="viewMode==='list'" class="file-compact-details">
                       {{ formatSize(item.metadata.fileSize || 0) }} · {{ storageLabelOf(item.metadata.storageType || storageType(item.name)) }}
                     </span>
@@ -2315,9 +2333,8 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
         </transition>
       </div>
 
-      <div class="pager" v-if="entriesTotal">
-        <span class="file-result-count" aria-live="polite">共 {{ entriesTotal }} 项</span>
-        <nav class="pager-pages" v-if="entriesTotal > pageSize" aria-label="文件分页">
+      <div class="pager" v-if="entriesTotal > pageSize">
+        <nav class="pager-pages" aria-label="文件分页">
           <button class="page-btn" aria-label="上一页" :disabled="currentPage<=1" @click="currentPage--">
             <i class="fas fa-chevron-left"></i>
           </button>
@@ -5546,11 +5563,30 @@ const __kvApp = Vue.createApp({
          · __isFolder = true  →  模板据此走文件夹分支
          · name 用 `dir:<path>` 前缀  →  保证与真实文件名不冲突（:key 唯一）
          · id 同样是 `dir:<path>`，拖拽时不会被误当成文件 id */
+    directSubFolderCounts() {
+      const counts = Object.create(null);
+      const seen = new Set();
+      (this.folders || []).forEach(f => {
+        const p = this.normalizeFolderPath(f.path || f.folderPath || '');
+        if (!p) return;
+        const parts = p.split('/').filter(Boolean);
+        let cur = '';
+        for (let i = 0; i < parts.length; i++) {
+          const parent = cur;
+          cur = cur ? cur + '/' + parts[i] : parts[i];
+          if (seen.has(cur)) continue;
+          seen.add(cur);
+          if (parent) counts[parent] = (counts[parent] || 0) + 1;
+        }
+      });
+      return counts;
+    },
     currentFolders() {
       if (this.activeFilterCount) return [];
       const cur = this.normalizeFolderPath(this.folderPath);
       const prefix = cur ? cur + '/' : '';
       const term = this.search.trim().toLowerCase();
+      const subFolderCounts = this.directSubFolderCounts;
       const out = [];
       (this.folders || []).forEach(f => {
         const p = this.normalizeFolderPath(f.path || f.folderPath || '');
@@ -5565,6 +5601,7 @@ const __kvApp = Vue.createApp({
           name: 'dir:' + p,
           path: p,
           folderName: f.name || p.split('/').pop() || p,
+          folderCount: subFolderCounts[p] || 0,
           fileCount: f.fileCount || 0,
           selected: this.selectedFolders.indexOf(p) > -1,
         });
@@ -5812,12 +5849,13 @@ const __kvApp = Vue.createApp({
     moveOptions() {
       const kw = this.moveSearch.trim().toLowerCase();
       const sources = (this.moveFolderSources || []).map(s => this.normalizeFolderPath(s)).filter(Boolean);
+      const subFolderCounts = this.directSubFolderCounts;
       const a = [{ path: '', label: '根目录', count: '' }];
       (this.folders || []).forEach(f => {
         const p = this.normalizeFolderPath(f.path || f.folderPath || '');
         if (!p) return;
         if (sources.some(src => p === src || p.startsWith(src + '/'))) return;
-        a.push({ path: p, label: p, count: (f.fileCount || 0) + ' 个文件' });
+        a.push({ path: p, label: p, count: this.formatFolderSummary(subFolderCounts[p] || 0, f.fileCount || 0) });
       });
       return a
         .filter(x => !kw || x.label.toLowerCase().includes(kw))
@@ -6056,6 +6094,13 @@ const __kvApp = Vue.createApp({
     },
     entryParent(item) {
       return item.__isFolder ? item.path.split('/').slice(0, -1).join('/') : (item.metadata.folderPath || '');
+    },
+    formatFolderSummary(folderCount, fileCount) {
+      const dirs = Number(folderCount) || 0;
+      const files = Number(fileCount) || 0;
+      if (dirs && files) return `${dirs} 个文件夹 · ${files} 个文件`;
+      if (dirs) return `${dirs} 个文件夹`;
+      return `${files} 个文件`;
     },
     setEntrySelected(item, selected) {
       if (item.__isFolder) this.setFolderSelected(item.path, selected);
