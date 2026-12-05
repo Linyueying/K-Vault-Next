@@ -125,170 +125,182 @@ html[data-theme="dark"] .brand-logo-wrap{background:linear-gradient(135deg,rgba(
 .brand-logo-wrap img{width:24px;height:24px;object-fit:contain}
 .brand-text-wrap h1{font-size:var(--fs-xl);font-weight:800;letter-spacing:-.02em;background:linear-gradient(135deg,var(--text-main) 30%,var(--primary));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;}
 .brand-text-wrap span{font-size:.75rem;font-weight:600;color:var(--text-muted);display:block;margin-top:-2px}
-.top-actions,.toolbar-tools,.token-row-top{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
-/* 与搜索行并排时不参与伸展：宽度由内容决定，稳定地收在右侧 */
-.toolbar-tools{flex:0 0 auto}
-/* 顶栏操作组禁止换行：顶栏是 space-between 的两端布局，一旦操作组换行，
-   「上传 / 主题 / 登出」会被整组甩到标题下方另起一行 —— 上面是品牌、
-   下面孤零零一排按钮，左密右空，这正是顶栏显得不均衡的来源。
-   （上传按钮去掉文字后，一行放得下的余量是够的。） */
+.top-actions,.token-row-top{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
+/* 统一线性图标（Lucide 风格：18px / 1.65px 线宽） */
+.lucide-ico{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+.lucide-ico--sm{width:16px;height:16px}
+.lucide-ico--xs{width:14px;height:14px}
+/* 管理后台极简顶栏（去描边、去投影、压缩高度） */
+.admin-header-wrap{--kv-header-max:1280px;padding:calc(6px + env(safe-area-inset-top,0px)) 0 4px}
+.admin-header-wrap .kv-header{min-height:46px;padding:4px 0;gap:12px}
+.admin-header-wrap .kv-brand{gap:8px}
+.admin-header-wrap .kv-brand__mark{width:28px;height:28px;border-radius:8px;border:0;background:transparent;box-shadow:none}
+.admin-header-wrap .kv-brand:hover .kv-brand__mark{transform:none;box-shadow:none}
+.admin-header-wrap .kv-brand__mark img{width:24px;height:24px;filter:none}
+.admin-header-wrap .kv-brand__name{font-size:.94rem;font-weight:700;letter-spacing:-.02em}
+.admin-header-wrap .kv-nav{border-color:transparent;background:rgba(15,23,42,.045);box-shadow:none;padding:2px}
+html[data-theme="dark"] .admin-header-wrap .kv-nav{background:rgba(255,255,255,.06)}
+.admin-header-wrap .kv-nav a{padding:5px 12px;font-size:.82rem;font-weight:600}
+.admin-header-wrap .kv-nav__pill{top:2px;bottom:2px;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+.admin-header-wrap .kv-actions{gap:4px}
+.hdr-ghost-btn,.admin-header-wrap .kv-nav-toggle{
+  position:relative;display:inline-grid;place-items:center;
+  width:34px;height:34px;min-height:34px;padding:0;
+  border:0;border-radius:8px;background:transparent;box-shadow:none;
+  color:var(--text-sub);cursor:pointer;
+  transition:background-color .16s ease,color .16s ease;
+}
+.admin-header-wrap .kv-nav-toggle{display:none}
+.hdr-ghost-btn:hover,.admin-header-wrap .kv-nav-toggle:hover{
+  background:rgba(15,23,42,.06);color:var(--text-main);border-color:transparent;transform:none;
+}
+.hdr-ghost-btn:active,.hdr-ghost-btn.is-open,.admin-header-wrap .kv-nav-toggle:active{
+  background:rgba(15,23,42,.1);color:var(--text-main);transform:none;
+}
+html[data-theme="dark"] .hdr-ghost-btn:hover,
+html[data-theme="dark"] .admin-header-wrap .kv-nav-toggle:hover{background:rgba(255,255,255,.08);color:var(--text-main)}
+html[data-theme="dark"] .hdr-ghost-btn:active,
+html[data-theme="dark"] .hdr-ghost-btn.is-open,
+html[data-theme="dark"] .admin-header-wrap .kv-nav-toggle:active{background:rgba(255,255,255,.14);color:var(--text-main)}
+.hdr-status-dot{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1.5px var(--bg-body,#f8fafc)}
+.hdr-menu-wrap{position:relative}
+.hdr-menu{min-width:178px;padding:5px;border-radius:12px;background:var(--group-bg-elevated,#fff);border:1px solid rgba(15,23,42,.08);box-shadow:0 10px 28px -8px rgba(15,23,42,.16);backdrop-filter:none;-webkit-backdrop-filter:none}
+html[data-theme="dark"] .hdr-menu{background:#1e293b;border-color:rgba(148,163,184,.16);box-shadow:0 14px 32px -8px rgba(0,0,0,.5)}
+.hdr-menu .dropdown-item{gap:10px;padding:8px 10px;font-size:.84rem;font-weight:500;color:var(--text-main);border-radius:8px}
+.hdr-menu .dropdown-item:hover{background:rgba(15,23,42,.05);color:var(--text-main)}
+html[data-theme="dark"] .hdr-menu .dropdown-item:hover{background:rgba(255,255,255,.07)}
+.hdr-menu .dropdown-item .lucide-ico{color:var(--text-muted)}
+.hdr-menu .dropdown-item.danger-item,.hdr-menu .dropdown-item.danger-item .lucide-ico{color:var(--c-danger-strong)}
+.hdr-menu .dropdown-item.danger-item:hover{background:var(--c-danger-soft)}
+@media (max-width:820px){
+  .admin-header-wrap{padding:calc(4px + env(safe-area-inset-top,0px)) 0 2px}
+  .admin-header-wrap .kv-header{min-height:44px;padding:2px 0}
+  .admin-header-wrap .kv-nav-toggle{display:inline-grid}
+}
+/* 顶栏操作组禁止换行 */
 .top-actions{flex-wrap:nowrap;flex:0 0 auto}
-/* 品牌区允许收缩：极窄屏（320px）下先截断副标题，也好过把操作组挤出第一行 */
 .brand-box{min-width:0}
 .brand-text-wrap{min-width:0}
 .brand-text-wrap span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.status-cluster{display:inline-flex;align-items:center;gap:2px;padding:6px 10px;border-radius:var(--r-pill);background:var(--glass-surface);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-soft);cursor:pointer;transition:var(--transition);}
-.status-cluster:hover{border-color:var(--primary);transform:translateY(-1px)}
-.status-cluster:active{transform:scale(.96);transition-duration:.1s}
-.status-chip{display:inline-flex;align-items:center;gap:var(--sp-1);font-size:var(--fs-xs);font-weight:700;color:var(--text-muted);padding:2px 5px;border-radius:var(--r-xs)}
-.status-chip i{font-size:.42rem}
-/* 状态脉冲点（移植 index .status-pill__pulse） */
-/* L5：pulseRing 已删，改为静态绿点 */
-.status-pulse{width:8px;height:8px;border-radius:50%;background:var(--c-success);flex:none}
-.icon-round{width:36px;height:36px;border-radius:50%;border:1px solid var(--glass-border-ice);background:var(--glass-surface);color:var(--text-main);display:flex;align-items:center;justify-content:center;cursor:pointer;transition:transform .4s var(--ease-spring),background var(--dur-base) var(--ease-apple),color var(--dur-base) var(--ease-apple),border-color var(--dur-base) var(--ease-apple);font-size:.88rem;flex-shrink:0;}
-.icon-round:hover{color:var(--primary);transform:rotate(14deg) scale(1.06)}
-.icon-round:active{transform:scale(.9);transition-duration:.09s;transition-timing-function:var(--ease-press)}
-.icon-round.danger:hover{color:var(--c-danger-strong);transform:rotate(-14deg) scale(1.06)}
+.icon-round{width:34px;height:34px;border-radius:8px;border:0;background:transparent;color:var(--text-sub);display:flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .16s ease,color .16s ease;font-size:.88rem;flex-shrink:0;}
+.icon-round:hover{background:rgba(15,23,42,.06);color:var(--text-main)}
+html[data-theme="dark"] .icon-round:hover{background:rgba(255,255,255,.08)}
+.icon-round:active{background:rgba(15,23,42,.1)}
+.icon-round.danger:hover{color:var(--c-danger-strong);background:var(--c-danger-soft)}
 /* =========================================================
-工具栏：搜索 → 筛选 + 工具条 → 统计
+文件操作栏：扁平轻量、去外框嵌套、紧凑三行（路径 / 搜索 / 左右分组操作）
 ========================================================= */
-.toolbar-card{padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-4);display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2) 10px;overflow:visible;z-index:10}
-.file-toolbar-path{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);width:100%;min-width:0}
-.file-shortcuts{display:flex;flex:none;align-items:center;gap:var(--sp-1)}
-.file-shortcuts .tool-btn{font-size:var(--fs-xs);white-space:nowrap}
-.toolbar-top{display:flex;align-items:center;gap:10px;flex:1 1 260px;min-width:0}
+.toolbar-card{padding:2px 0 8px;margin-bottom:6px;display:flex;flex-direction:column;gap:8px;overflow:visible;z-index:10;background:transparent;border:0;box-shadow:none}
+.file-toolbar-path{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;min-height:28px}
+.toolbar-top{display:flex;align-items:center;width:100%;min-width:0}
+.toolbar-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:nowrap}
 .d1-upgrade-notice{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-3);padding:var(--sp-3);margin-bottom:var(--sp-4);font-size:var(--fs-sm)}
 .d1-upgrade-notice p,.d1-upgrade-notice ul{margin-top:var(--sp-1);color:var(--text-sub)}
 .d1-upgrade-notice ul{padding-inline-start:1.5em}
 .d1-upgrade-notice button{flex:none}
 .file-workspace-error{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);color:var(--c-danger-text);font-size:var(--fs-sm)}
 .file-result-count{font-size:var(--fs-xs);color:var(--text-muted)}
-.file-view-options{display:flex;align-items:center;gap:var(--sp-2)}
-.file-sort{display:flex;align-items:center;gap:6px;color:var(--text-sub);font-size:var(--fs-xs)}
-.file-sort select{max-width:100%;background:var(--glass-subtle);border:1px solid var(--glass-border-ice);border-radius:var(--r-pill);padding:5px 8px;color:var(--text-main);font:inherit}
-.search-box{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:var(--sp-2);padding:9px var(--sp-4);border-radius:var(--r-pill);background:var(--glass-subtle);border:1px solid var(--glass-border-ice);transition:border-color var(--dur-base) var(--ease-apple),box-shadow var(--dur-base) var(--ease-apple);}
-.search-box:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.12)}
-.search-box>i{color:var(--text-muted);font-size:var(--fs-sm);flex-shrink:0}
-.search-box input{flex:1;min-width:0;border:none;background:transparent;outline:none;color:var(--text-main);font-size:var(--fs-md);font-family:inherit}
+.file-view-options{display:inline-flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap}
+.file-sort{display:inline-flex;align-items:center;margin:0}
+.file-sort select{
+  appearance:none;-webkit-appearance:none;
+  height:34px;max-width:132px;padding:0 22px 0 8px;
+  border:0;border-radius:8px;background-color:transparent;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 4px center;background-size:14px 14px;
+  color:var(--text-sub);font:inherit;font-size:.82rem;font-weight:500;cursor:pointer;outline:none;
+  transition:background-color .16s ease,color .16s ease;
+}
+html[data-theme="dark"] .file-sort select{
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+}
+.file-sort select:hover,.file-sort select:focus-visible{background-color:rgba(15,23,42,.06);color:var(--text-main)}
+html[data-theme="dark"] .file-sort select:hover,
+html[data-theme="dark"] .file-sort select:focus-visible{background-color:rgba(255,255,255,.08)}
+.file-sort select option{background:var(--group-bg-elevated,#fff);color:var(--text-main)}
+.search-box{flex:1 1 auto;min-width:0;height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:10px;background:rgba(15,23,42,.045);border:1px solid transparent;transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease;}
+html[data-theme="dark"] .search-box{background:rgba(255,255,255,.06)}
+.search-box:focus-within{background:var(--group-bg-elevated,#fff);border-color:rgba(var(--primary-rgb),.45);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.1)}
+html[data-theme="dark"] .search-box:focus-within{background:rgba(30,41,59,.92)}
+.search-box .lucide-ico{color:var(--text-muted)}
+.search-box input{flex:1;min-width:0;border:none;background:transparent;outline:none;color:var(--text-main);font-size:.86rem;font-family:inherit}
 .search-box input::placeholder{color:var(--text-muted)}
 .search-box select{max-width:45%;border:0;border-inline-start:1px solid var(--hairline);padding:2px 4px;background:transparent;color:var(--text-sub);font:inherit;font-size:var(--fs-xs)}
 .entry-location{padding:0;background:none;border:0;font:inherit;color:var(--primary-text);text-align:start;cursor:pointer}
 .entry-location:hover{text-decoration:underline}
 .entry-location:focus-visible,.vault-card:focus-visible,.vault-row:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
-.search-clear{cursor:pointer;color:var(--text-muted);font-size:var(--fs-sm);transition:color var(--dur-fast),transform .2s var(--ease-spring)}
-.search-clear:hover{color:var(--c-danger);transform:scale(1.15)}
-.search-clear:active{transform:scale(.9)}
-/* 视图切换（对齐 index .view-toggle）
-   选中态由下方的 .view-toggle__thumb 胶囊滑块承担（对齐 index .dock__indicator），
-   按钮自身不再画实心块，只负责图标变色 —— 与 index 底栏 dock 的处理一致。 */
-.view-toggle{position:relative;--vt-pad:3px;--vt-gap:3px;display:inline-flex;padding:var(--vt-pad);gap:var(--vt-gap);border-radius:var(--r-pill);border:1px solid var(--glass-border);background:var(--glass-surface);flex-shrink:0}
-.view-toggle button{position:relative;z-index:1;width:30px;height:30px;border:none;background:transparent;color:var(--text-muted);border-radius:50%;cursor:pointer;font-size:.76rem;transition:background .28s var(--ease-apple),color .28s var(--ease-apple),box-shadow .28s var(--ease-apple),transform .14s var(--ease-press);display:inline-flex;align-items:center;justify-content:center;}
-.view-toggle button:hover{color:var(--primary)}
-.view-toggle button:active{transform:scale(.92)}
-.view-toggle button.active{background:transparent;color:var(--primary-dark);box-shadow:none}
-
-/* 滑动指示器（iOS 式液态玻璃胶囊）——对齐 index.css 的 .dock__indicator
-   ------------------------------------------------------------------
-   独立绝对定位层，不占 flex 轨道；由单一变量 --vt-pos 驱动位移：
-     translateX = pos * (自身宽 + gap)
-   transform 里的 100% 指「指示器自身宽」= 单个按钮宽 W，
-   故 100% + gap == W + gap，天然对齐 flex 间隙、无需知道容器像素宽。
-   pos=1 时右边缘 = 1*(W+gap) + W 恰好落到容器右内边缘。
-   注意：absolute 元素的 % 参照**padding box**（含 .view-toggle 的 padding），
-   故先减掉两侧 padding 还原内容盒宽，再按 2 等分减 1 个 gap —— 否则会宽出
-   2*pad/2，且误差会累积。 */
+.search-clear{cursor:pointer;color:var(--text-muted);font-size:var(--fs-sm);transition:color var(--dur-fast)}
+.search-clear:hover{color:var(--c-danger)}
+/* 视图切换：标准分段控件（浅灰底槽 + 白色滑块 + 极轻投影） */
+.view-toggle{position:relative;--vt-pad:2px;--vt-gap:2px;display:inline-flex;align-items:center;height:34px;padding:var(--vt-pad);gap:var(--vt-gap);border-radius:9px;border:0;background:rgba(15,23,42,.06);flex-shrink:0}
+html[data-theme="dark"] .view-toggle{background:rgba(255,255,255,.08)}
+.view-toggle button{position:relative;z-index:1;width:30px;height:30px;border:none;background:transparent;color:var(--text-muted);border-radius:7px;cursor:pointer;transition:color .18s ease;display:inline-flex;align-items:center;justify-content:center;}
+.view-toggle button:hover{color:var(--text-main)}
+.view-toggle button.active{background:transparent;color:var(--text-main);box-shadow:none}
 .view-toggle__thumb{
   position:absolute;
   top:var(--vt-pad);
   bottom:var(--vt-pad);
   left:var(--vt-pad);
   width:calc((100% - 2 * var(--vt-pad) - var(--vt-gap)) / 2);
-  border-radius:var(--r-pill);
+  border-radius:7px;
   z-index:0;
   pointer-events:none;
-  /* 高透玻璃胶囊：顶部 inset 高光 + 柔和蓝色投影，模拟液体浮起 */
-  background:linear-gradient(
-    180deg,
-    rgba(255,255,255,.72),
-    rgba(255,255,255,.34) 42%,
-    rgba(255,255,255,.22)
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.9),
-    inset 0 -1px 1px rgba(0,0,0,.06),
-    0 6px 16px -4px rgba(2,132,199,.28),
-    0 2px 6px -2px rgba(0,0,0,.12);
+  background:#ffffff;
+  box-shadow:0 1px 2px rgba(15,23,42,.1),0 0 0 .5px rgba(15,23,42,.04);
   transform:translate3d(calc(var(--vt-pos, 0) * (100% + var(--vt-gap))), 0, 0);
-  transition:transform .52s var(--ease-spring);
+  transition:transform .28s var(--ease-apple);
   will-change:transform;
 }
-/* 暗色：指示器转冷调半透，避免白胶囊过亮（与 index .dock__indicator 一致） */
 html[data-theme="dark"] .view-toggle__thumb{
-  background:linear-gradient(
-    180deg,
-    rgba(255,255,255,.16),
-    rgba(255,255,255,.08) 45%,
-    rgba(56,189,248,.1)
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.22),
-    inset 0 -1px 1px rgba(0,0,0,.3),
-    0 6px 16px -4px rgba(0,0,0,.5),
-    0 0 0 1px rgba(56,189,248,.12);
+  background:rgba(255,255,255,.16);
+  box-shadow:0 1px 2px rgba(0,0,0,.3);
 }
 /* 筛选触发器 + 徽标 */
 .filter-trigger{position:relative}
-.badge-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-pill);background:var(--primary);color:#fff;font-size:.66rem;font-weight:800;display:inline-flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;animation:pop .28s var(--ease-apple) backwards;}
+.badge-count{min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-pill);background:var(--primary);color:#fff;font-size:.64rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;animation:pop .24s var(--ease-apple) backwards;}
 /* 生效条件 chips */
-.active-filters{display:flex;align-items:center;gap:7px;flex-wrap:wrap;flex:1 0 100%}
-.active-filters .af-label{font-size:.75rem;font-weight:700;color:var(--text-muted)}
-.filter-pill{display:inline-flex;align-items:center;gap:6px;padding:var(--sp-1) 10px;border-radius:var(--r-pill);border:1px solid rgba(var(--primary-rgb),.32);background:rgba(var(--primary-rgb),.08);color:var(--primary-text);font-family:inherit;font-size:var(--fs-xs);font-weight:700;cursor:pointer;transition:transform .3s var(--ease-spring),background .3s var(--ease-apple),border-color .3s var(--ease-apple);}
-.filter-pill i{font-size:.66rem;opacity:.75;transition:opacity var(--dur-fast)}
-.filter-pill:hover{background:rgba(var(--primary-rgb),.16);border-color:rgba(var(--primary-rgb),.5);transform:translateY(-2px)}
-.filter-pill:active{transform:scale(.94);transition-duration:.09s;transition-timing-function:var(--ease-press)}
-.filter-pill:hover i{opacity:1}
-.filter-pill.clear-all{border-color:transparent;background:transparent;color:var(--text-muted);padding:var(--sp-1) 6px}
+.active-filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%}
+.active-filters .af-label{font-size:.75rem;font-weight:600;color:var(--text-muted)}
+.filter-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;border:0;background:rgba(var(--primary-rgb),.09);color:var(--primary-text);font-family:inherit;font-size:var(--fs-xs);font-weight:600;cursor:pointer;transition:background-color .16s ease;}
+.filter-pill:hover{background:rgba(var(--primary-rgb),.15)}
+.filter-pill.clear-all{background:transparent;color:var(--text-muted);padding:4px 6px}
 .filter-pill.clear-all:hover{color:var(--c-danger);background:rgba(244,63,94,.08)}
-/* 筛选抽屉：进场走 expo-out + 轻微上浮，而不是硬切 */
-.filter-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:var(--sp-3);margin-top:2px;padding:var(--sp-3);border-radius:var(--r-md);background:rgba(var(--primary-rgb),.045);border:1px solid var(--glass-border-ice);animation:dropIn .34s var(--ease-fluid) backwards;flex:1 0 100%;}
-html[data-theme="dark"] .filter-sheet{background:rgba(255,255,255,.035)}
-.filter-field{display:flex;flex-direction:column;gap:7px;min-width:0}
-.filter-field>label{font-size:.75rem;font-weight:800;color:var(--text-muted);letter-spacing:.02em;padding-left:2px}
-.filter-select{display:flex;align-items:center;gap:9px;padding:9px var(--sp-3);border-radius:11px;border:1px solid var(--glass-border);background:var(--glass-surface);color:var(--text-main);font-family:inherit;font-size:.83rem;font-weight:600;cursor:pointer;transition:var(--transition);text-align:left;min-width:0;}
-.filter-select:hover{border-color:rgba(var(--primary-rgb),.42);transform:translateY(-1px)}
-.filter-select:active{transform:scale(.985);transition-duration:.09s;transition-timing-function:var(--ease-press)}
-.filter-select>i:first-child{color:var(--primary);font-size:var(--fs-sm);flex:none;width:15px;text-align:center}
+/* 筛选抽屉 */
+.filter-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:var(--sp-3);padding:12px;border-radius:14px;background:var(--group-bg);border:1px solid rgba(15,23,42,.06);box-shadow:0 2px 10px -4px rgba(15,23,42,.06);animation:dropIn .28s var(--ease-fluid) backwards;width:100%;}
+html[data-theme="dark"] .filter-sheet{border-color:rgba(148,163,184,.12);box-shadow:none}
+.filter-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.filter-field>label{font-size:.74rem;font-weight:600;color:var(--text-muted);padding-left:2px}
+.filter-select{display:flex;align-items:center;gap:8px;height:36px;padding:0 11px;border-radius:10px;border:1px solid transparent;background:var(--fill-secondary);color:var(--text-main);font-family:inherit;font-size:.82rem;font-weight:560;cursor:pointer;transition:background-color .16s ease,border-color .16s ease;text-align:left;min-width:0;}
+.filter-select:hover{background:rgba(15,23,42,.08)}
+html[data-theme="dark"] .filter-select:hover{background:rgba(255,255,255,.12)}
+.filter-select>i:first-child{color:var(--text-muted);font-size:var(--fs-sm);flex:none;width:15px;text-align:center}
 .filter-select>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.filter-select .caret{font-size:.55rem;opacity:.55;flex:none;transition:transform .34s var(--ease-spring)}
-.filter-select.on{border-color:rgba(var(--primary-rgb),.5);background:rgba(var(--primary-rgb),.07);color:var(--primary)!important}
-.filter-switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px var(--sp-3);border-radius:11px;border:1px solid var(--glass-border);background:var(--glass-surface);}
-.filter-switch-row .switch-text{display:flex;align-items:center;gap:9px;font-size:.83rem;font-weight:600;min-width:0}
-.filter-switch-row .switch-text i{color:var(--primary);font-size:var(--fs-sm)}
+.filter-select .caret{color:var(--text-muted);flex:none;transition:transform .24s var(--ease-apple)}
+.filter-select.on{background:rgba(var(--primary-rgb),.1);color:var(--primary-text)}
+.filter-select.on>i:first-child{color:var(--primary)}
+.filter-switch-row{display:flex;align-items:center;justify-content:space-between;gap:10px;height:36px;padding:0 11px;border-radius:10px;border:0;background:var(--fill-secondary);}
+.filter-switch-row .switch-text{display:flex;align-items:center;gap:8px;font-size:.82rem;font-weight:560;min-width:0}
+.filter-switch-row .switch-text .lucide-ico{color:var(--text-muted)}
 /* 下拉菜单容器 */
 .dropdown-wrap{position:relative}
-.tool-btn{display:inline-flex;align-items:center;gap:7px;padding:7px 14px;border-radius:var(--r-pill);border:1px solid var(--glass-border-ice);background:var(--glass-subtle);color:var(--text-sub);font-size:var(--fs-sm);font-weight:600;font-family:inherit;cursor:pointer;transition:var(--transition);white-space:nowrap;}
-.tool-btn:hover{border-color:var(--primary-light);color:var(--primary);transform:translateY(-1px)}
-.tool-btn:active{transform:scale(.96);transition-duration:.09s;transition-timing-function:var(--ease-press)}
-.tool-btn.active{background:var(--primary);color:#fff;border-color:var(--primary);box-shadow:0 4px var(--sp-3) rgba(var(--primary-rgb),.3)}
-.tool-btn i:first-child{font-size:var(--fs-sm)}
-.tool-btn .caret{font-size:.55rem;opacity:.6;transition:transform .34s var(--ease-spring)}
-.tool-btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
-.tool-btn.danger:hover{border-color:var(--c-danger-strong);color:var(--c-danger-strong);background:var(--c-danger-soft)}
-/* 工具栏里的图标型按钮（搜索 / 新建文件夹 / 筛选）统一为**正圆**，不再用胶囊。
-   三个尺寸属性必须一起写 —— width / height / min-height：
-   只写 height 的话，(pointer:coarse) 里的 .tool-btn{min-height:44px} 仍会把
-   它们撑高，出来是「宽 36 / 高 44」的竖椭圆，这正是「看着不是圆」的根源。
-   .dir-actions 用后代选择器一并纳入 —— 于是桌面端也不再是「图标 + 文字」的胶囊。
-   **必须写在 .tool-btn 之后**：同为单类选择器、优先级相同，靠后定义者胜。 */
-.search-toggle,.filter-trigger,.dir-actions .tool-btn{
-  width:36px;height:36px;min-height:36px;padding:0;justify-content:center;
-  flex:0 0 auto;border-radius:50%
-}
-/* 筛选的生效条数徽标叠加到右上角：留在文档流里会把正圆按钮重新撑宽 */
-.filter-trigger .badge-count{position:absolute;top:-4px;right:-4px}
-/* 目录操作组：靠左聚拢 */
-.dir-actions{display:inline-flex;align-items:center;gap:var(--sp-1);flex-wrap:nowrap}
-.dir-actions .file-new-folder{width:auto;padding-inline:var(--sp-3);border-radius:var(--r-pill);white-space:nowrap}
+.tool-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;min-height:34px;padding:0 12px;border-radius:9px;border:0;background:transparent;color:var(--text-sub);font-size:.82rem;font-weight:560;font-family:inherit;cursor:pointer;transition:background-color .16s ease,color .16s ease;white-space:nowrap;}
+.tool-btn:hover{background:rgba(15,23,42,.06);color:var(--text-main)}
+html[data-theme="dark"] .tool-btn:hover{background:rgba(255,255,255,.08);color:var(--text-main)}
+.tool-btn:active{background:rgba(15,23,42,.1)}
+html[data-theme="dark"] .tool-btn:active{background:rgba(255,255,255,.14)}
+.tool-btn.active{background:rgba(var(--primary-rgb),.12);color:var(--primary-text);box-shadow:none}
+.tool-btn:disabled{opacity:.45;cursor:not-allowed}
+.tool-btn.danger:hover{color:var(--c-danger-strong);background:var(--c-danger-soft)}
+.tool-ghost-btn{padding:0 10px;border-radius:8px}
+.filter-trigger{width:34px;padding:0}
+.filter-trigger .badge-count{position:absolute;top:1px;right:1px}
+/* 目录操作组：左侧分组，全栏唯一品牌主色 CTA 为「新建文件夹」 */
+.dir-actions{display:inline-flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap}
+.dir-actions .file-new-folder{padding:0 12px;border-radius:9px;background:var(--primary);color:#fff;font-weight:600;box-shadow:none}
+.dir-actions .file-new-folder:hover{background:var(--primary-dark);color:#fff}
+.dir-actions .file-new-folder:active{background:var(--primary-dark);opacity:.92}
+.file-new-folder__short{display:none}
 /* 下拉面板：transform-origin 决定「从触发点长出来」的方向感 */
 .dropdown-panel{position:absolute;top:calc(100% + 8px);left:0;min-width:190px;z-index:999;padding:6px;border-radius:var(--r-md);background:var(--glass-elevated);backdrop-filter:blur(28px) saturate(1.8);-webkit-backdrop-filter:blur(28px) saturate(1.8);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);transform-origin:top left;}
 .dropdown-panel.right{left:auto;right:0;transform-origin:top right}
@@ -440,13 +452,14 @@ html[data-theme="dark"] .folder-tree-row.active{background:linear-gradient(135de
 /* 内容区 */
 .content-area{display:flex;flex-direction:column;gap:var(--sp-3);min-width:0}
 /* 路径按目录分段换行，分隔符始终与后面的目录名在一起。 */
-.toolbar-crumbs{display:flex;align-items:center;gap:4px 6px;flex:1 1 auto;min-width:0;flex-wrap:wrap}
-.folder-crumb-segment{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%}
-.folder-crumb{display:block;min-width:0;max-width:100%;padding:var(--sp-1) 7px;border-radius:var(--r-xs);font-size:.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.folder-crumb[aria-current="location"]{color:var(--text-main);font-weight:700}
-.folder-crumb.entry-location:hover{background:rgba(var(--primary-rgb),.12)}
-.folder-crumb .crumb-home{margin-inline-end:4px}
-.folder-crumb-sep{font-size:.55rem;color:var(--text-muted);opacity:.7;flex:none}
+.toolbar-crumbs{display:flex;align-items:center;gap:2px 4px;flex:1 1 auto;min-width:0;flex-wrap:wrap}
+.folder-crumb-segment{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+.folder-crumb{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;padding:3px 6px;border-radius:6px;font-size:.86rem;font-weight:500;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .15s ease,color .15s ease}
+.folder-crumb[aria-current="location"]{color:var(--text-main);font-weight:650;padding-left:2px}
+.folder-crumb.entry-location{color:var(--text-muted);text-decoration:none}
+.folder-crumb.entry-location:hover{background:rgba(15,23,42,.05);color:var(--text-main);text-decoration:none}
+html[data-theme="dark"] .folder-crumb.entry-location:hover{background:rgba(255,255,255,.07)}
+.folder-crumb-sep{color:var(--text-muted);opacity:.55;flex:none}
 /* 卡片网格 */
 .vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:var(--sp-3)}
 /* 空态并入 grid/list 分支内部后（切目录零转场，见视图分支注释）：
@@ -1189,19 +1202,8 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .mini-icon-btn{width:44px;height:44px;border-radius:var(--r-sm)}
   .panel-actions{gap:6px}
   .page-btn{min-width:44px;height:44px}
-  .view-toggle{padding:4px}
-  .view-toggle button{width:44px;height:44px;border-radius:50%}
-  .tool-btn{min-height:44px;padding:0 16px}
-  /* 触摸设备上图标型按钮直接给 44×44 正圆（HIG 的触屏建议尺寸）。
-     必须写在上面 .tool-btn 那行**之后** —— 宽度本来就是固定的，
-     高度若被 44px 的 min-height 单方面撑开，出来就是竖椭圆。
-     窄屏再被 680px 的媒体查询覆盖为 34×34。 */
-  .search-toggle,.filter-trigger,.dir-actions .tool-btn{
-    width:44px;height:44px;min-height:44px;padding:0;justify-content:center;border-radius:50%
-  }
-  .seg__opt,.filter-pill{min-height:44px}
-  .filter-select{padding-block:12px}
-  .dropdown-item{min-height:44px}
+  .seg__opt,.filter-pill{min-height:36px}
+  .dropdown-item{min-height:40px}
   .dialog-input,.token-input,.token-select{min-height:44px}
   /* 搜索框清除键：保持小图标，用伪元素把热区撑到 44px */
   .search-clear{position:relative;padding:0 4px}
@@ -1212,18 +1214,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .check{width:28px;height:28px}
   .move-item{padding:12px 11px}
 }
-/* 窄屏：图标按钮再收一档到 34×34 正圆。
-   **必须放在 (pointer:coarse) 之后** —— 手机同时命中「触摸」与「窄屏」两个
-   媒体查询，上面那块给的是 44×44（触屏建议尺寸），只有靠后定义才收得回来。
-   （这条原先写在文件前面的另一个 680px 块里，被上面的 44px 覆盖了，
-     于是实际渲染成「宽 34 / 高 44」的竖椭圆。）
-   width / height / min-height 三个要一起写：只改 height 会被 min-height 压住。 */
-@media (max-width:680px){
-  .dir-actions{gap:8px;flex-wrap:nowrap}
-  .search-toggle,.filter-trigger,.dir-actions .tool-btn{
-    width:34px;height:34px;min-height:34px;padding:0;justify-content:center;border-radius:50%
-  }
-}
 
 /* =========================================================
 响应式
@@ -1233,27 +1223,21 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .folders-panel{max-height:280px}
   .collapse-only{display:inline-flex}
 }
-/* 小屏（≤680）目录面板与面包屑一并紧凑化：
-   工具栏压缩后，目录面板（实测 280px）成了首屏剩余的最大障碍 —— 12 个目录时
-   它就是最后一根稻草。这里把面板限到 172px、行高压到 32px，并把面包屑收成单行。
-   面板本身仍是 flex 列容器，172px 会被压到低于 .folder-tree-panel 的 min-height，
-   因此基础样式补了 min-height:0（有 header 与内层面板两块，结构上不必保底），
-   让目录列表自身滚动而不是撑破面板、盖到面包屑上。 */
+/* 小屏（≤680）保持极简紧凑：工具栏单行不挤压、不换行 */
 @media (max-width:680px){
   .folders-panel{padding:9px 10px;max-height:172px}
   .folders-panel .panel-head{margin-bottom:7px}
   .folders-panel .panel-title{font-size:.8rem;gap:6px}
   .folders-panel .panel-title i{font-size:.76rem}
   .folders-panel .panel-actions{gap:2px}
-  /* 目录行与图标降高，仍保留整行可点 */
   .folder-tree-panel{padding:4px;min-height:72px;border-radius:var(--r-sm)}
   .folder-tree-row{padding:5px 8px;font-size:.78rem;gap:6px;min-height:32px}
   .folder-tree-icon{font-size:.76rem}
   .folder-tree-count{font-size:.62rem;padding:0 5px}
   .folder-tree-empty{padding:14px var(--sp-2);font-size:.74rem;gap:6px}
   .folder-tree-empty i{font-size:1.1rem}
-  .toolbar-crumbs,.folder-crumb-segment{gap:4px}
-  .folder-crumb{padding:3px 5px;font-size:.74rem}
+  .toolbar-crumbs,.folder-crumb-segment{gap:3px}
+  .folder-crumb{padding:2px 5px;font-size:.8rem}
   .admin-content{
     padding:
       0
@@ -1262,67 +1246,40 @@ Apple 风格动效 · 应用层（首屏错峰入场）
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
   }
   .brand-text-wrap h1{font-size:1.02rem}
-  /* 状态点被收起，但「连接状态」功能仍可从工具箱进入 */
-  .status-cluster{display:none}
-  .toolbar-tools{gap:6px}
-  .tool-btn{padding:6px 11px;font-size:var(--fs-xs)}
-  /* ===== 移动端工具栏紧凑化 =====
-     原先工具栏卡片在小屏上要占掉约 370px（搜索 54 + 筛选/统计 68 + 工具箱 201 + 间距），
-     叠加其上的目录面板与面包屑后，首屏一张文件卡都露不出来。
-     这里逐层收紧：搜索框、统计行、工具箱一律降高，目标把工具栏压到 ~200px 以内。 */
-  /* 窄屏同样保持单行：搜索已收成一个图标、统计已移除，左侧「搜索 + 视图切换」
-     与右侧「新建 / 筛选 / 同步点」在 360px 上也放得下（实测约 221px / 368px 可用）。
-     wrap 仍然保留 —— 筛选抽屉（flex:1 0 100%）展开时要靠它换到第二行。 */
-  .toolbar-card{padding:9px 11px;gap:8px;margin-bottom:10px;border-radius:var(--r-lg);flex-direction:row;flex-wrap:wrap;align-items:center}
-  /* 搜索框 / 视图切换 / 工具按钮**统一 34px 高**：此前三者分别是 34 / 30 / 32，
-     同一行里高低参差，是"乱"最直观的来源。 */
-  .toolbar-top{gap:8px;flex:1 0 100%;justify-content:flex-start}
-  .file-shortcuts .tool-btn{width:36px;height:36px;min-height:36px;padding:0;justify-content:center}
-  .file-shortcuts .tool-btn span{display:none}
-  .file-view-options{gap:var(--sp-1)}
-  .file-sort>span,.file-new-folder>span{display:none}
-  .file-sort select{max-width:104px}
-  .dir-actions .file-new-folder{width:34px;padding:0}
-  .toolbar-card .toolbar-tools{flex:1 1 100%;justify-content:space-between;flex-wrap:wrap}
-  .search-box{padding:5px 11px;min-width:0;height:34px}
+  .toolbar-card{padding:0 0 6px;gap:6px;margin-bottom:6px}
+  .file-toolbar-path{min-height:24px}
+  .search-box{height:34px;padding:0 10px}
   .search-box input{font-size:.82rem}
-  .search-box>i{font-size:.78rem}
-  /* 视图切换：pointer:coarse 里被撑到 44×44 的按钮在这里收回，
-     改用伪元素保留 44px 热区（视觉小、可点区域不缩水，符合 HIG）。 */
-  .view-toggle{padding:2px;gap:2px}
-  .view-toggle button{position:relative;width:30px;height:30px;font-size:.72rem;border-radius:50%}
-  .view-toggle button::after{content:'';position:absolute;top:50%;left:50%;width:44px;height:44px;transform:translate(-50%,-50%)}
-  /* 这一排只剩「新建图标 / 筛选 / 同步点」三个小件，靠右收尾即可 ——
-     统计移除后这里已没有需要伸缩的长文本，不必再参与伸展。 */
-  .toolbar-tools{gap:6px;flex-wrap:nowrap;align-items:center;flex:0 0 auto}
-  .tool-btn{padding:5px 11px;font-size:.72rem;height:34px}
-  /* 图标型按钮在窄屏同样收成 34×34 正方形（写在 .tool-btn 之后才能覆盖它的 padding） */
-  .search-toggle,.filter-trigger{width:34px;height:34px;padding:0;justify-content:center}
-  /* 工具箱：标签与首行标题合并成一行，条目降高、收紧间距 */
+  .toolbar-tools{gap:6px;flex-wrap:nowrap}
+  .dir-actions{gap:6px}
+  .dir-actions .file-new-folder{padding:0 10px;gap:5px;font-size:.8rem}
+  .file-new-folder__full{display:none}
+  .file-new-folder__short{display:inline}
+  .tool-ghost-btn{padding:0 8px;font-size:.8rem}
+  .file-view-options{gap:4px}
+  .file-sort select{max-width:92px;padding:0 18px 0 6px;font-size:.78rem}
+  .view-toggle button{width:28px;height:30px}
   .vault-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
   .card-thumb{height:118px}
   .card-body{padding:var(--sp-2) var(--sp-3)}
   .row-actions{flex-wrap:nowrap}
   .kv-ops-grid{grid-template-columns:repeat(2,1fr)}
-  /* 工具箱的紧凑化规则已上移到本媒体查询开头（与 .toolbar-card 相邻），此处不再重复 */
-  .filter-sheet{grid-template-columns:1fr;padding:var(--sp-3);gap:11px}
+  .filter-sheet{grid-template-columns:1fr;padding:10px;gap:10px}
   .batch-dock{border-radius:var(--r-md);padding:var(--sp-2)}
   .dropdown-panel{max-height:min(60vh,360px);overflow-y:auto;-webkit-overflow-scrolling:touch;z-index:1200;padding:var(--sp-2);}
-  .dropdown-item{padding:11px 13px;font-size:.85rem}
+  .dropdown-item{padding:10px 12px;font-size:.84rem}
   .dropdown-item i:first-child{font-size:.88rem;width:var(--sp-5)}
   .card-actions,.row-actions{gap:0}
-  /* 与 (pointer:coarse) 保持一致：不再缩到 38px */
   .act{width:44px;height:44px;font-size:.9rem}
   .vault-row{min-height:60px;padding:var(--sp-2) 10px;gap:10px}
-  /* 分享面板搜索框在窄屏独占一行，避免被筛选项挤爆 */
   .share-search{margin-left:0;width:100%;min-width:0}
-  /* 小屏去掉转场模糊，保住帧率 */
   .view-forward-enter-from,.view-forward-leave-to,
   .view-back-enter-from,.view-back-leave-to{filter:none}
 }
 @media (max-width:360px){
-  /* 360px 下再收紧一档 */
-  .tool-btn{padding:5px 8px}
+  .file-sort select{max-width:78px;font-size:.75rem}
+  .dir-actions .file-new-folder{padding:0 8px;font-size:.78rem}
+  .tool-ghost-btn{padding:0 6px;font-size:.78rem}
 }
 
 /* =========================================================
@@ -1826,82 +1783,123 @@ html[data-perf="low"] .dock-appear-enter-from{opacity:1}
 .file-action-dialog.is-sheet { inset:auto 0 calc(env(safe-area-inset-bottom,0px) + 12px);width:min(480px,calc(100% - 24px));max-height:min(70vh,520px);max-height:min(70svh,520px); }
 .file-action-group + .file-action-group { border-top:1px solid var(--hairline); margin-top:var(--sp-1); padding-top:var(--sp-1); }
 /* =========================================================
-   统一设置面板样式（存储 / 分享 / 设置共用，Apple HIG 分组列表）
+   极简设置选项样式（分组圆角卡片 + 精致弹出选择框）
    ========================================================= */
+.cfg-section{display:flex;flex-direction:column;gap:0;background:transparent;border:0;box-shadow:none;padding:0}
+.cfg-group-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 16px 8px}
+.cfg-group-title{margin:0;color:var(--text-muted);font-size:.8rem;font-weight:500;letter-spacing:0}
+.cfg-group-ops{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:14px;flex-wrap:wrap}
 .cfg-head--compact{align-items:center;margin-bottom:0}
 .cfg-head__text{min-width:0;flex:1}
-.cfg-head__title{margin:0;display:flex;align-items:center;gap:8px;font-size:1.02rem;font-weight:780;letter-spacing:-.02em;color:var(--text-main)}
-.cfg-head__title i{color:var(--primary);font-size:.94rem}
+.cfg-head__title{margin:0;display:flex;align-items:center;gap:8px;font-size:1rem;font-weight:650;letter-spacing:-.015em;color:var(--text-main)}
 .cfg-head__sub{margin:4px 0 0;color:var(--text-muted);font-size:.78rem;line-height:1.45}
 .cfg-head__right{display:flex;align-items:center;gap:8px;flex:none}
-.cfg-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-size:.7rem;font-weight:660;white-space:nowrap}
+.cfg-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-size:.72rem;font-weight:550;white-space:nowrap}
 .cfg-pill--custom{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
+.database-status{position:relative}
 .database-status__mode{white-space:normal}
-.database-status__detail,.database-status__issues{margin:10px 4px 0;color:var(--text-muted);font-size:.78rem;line-height:1.5}
+.database-status__detail,.database-status__issues{margin:10px 16px 0;color:var(--text-muted);font-size:.78rem;line-height:1.5}
 .database-status__issues{padding-inline-start:1.4em}
-.cfg-group-label{margin:18px 0 8px 16px;color:var(--text-muted);font-size:.78rem;font-weight:500;letter-spacing:0}
+.cfg-group-label{margin:18px 0 8px 16px;color:var(--text-muted);font-size:.8rem;font-weight:500;letter-spacing:0}
 .cfg-group-label--first{margin-top:4px}
-.cfg-group{padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:1px solid rgba(15,23,42,.04);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
-html[data-theme="dark"] .cfg-group{border-color:rgba(148,163,184,.12);box-shadow:none}
-.cfg-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 18px;min-height:58px;transition:background-color .16s ease}
+.cfg-group{position:relative;padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:visible}
+html[data-theme="dark"] .cfg-group{border:1px solid rgba(148,163,184,.12);box-shadow:none}
+.cfg-row{position:relative;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 18px;min-height:56px;transition:background-color .16s ease}
+.cfg-row--switch{align-items:center}
+.cfg-row:first-child{border-top-left-radius:var(--group-radius);border-top-right-radius:var(--group-radius)}
+.cfg-row:last-child{border-bottom-left-radius:var(--group-radius);border-bottom-right-radius:var(--group-radius)}
 .cfg-row + .cfg-row{border-top:0}
+.cfg-row--btn{width:100%;border:0;background:transparent;text-align:left;font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.cfg-row--btn:hover,.cfg-row--picker:hover{background:rgba(15,23,42,.028)}
+.cfg-row--btn:active{background:rgba(15,23,42,.055)}
+html[data-theme="dark"] .cfg-row--btn:hover,
+html[data-theme="dark"] .cfg-row--picker:hover{background:rgba(255,255,255,.04)}
+html[data-theme="dark"] .cfg-row--btn:active{background:rgba(255,255,255,.07)}
+.cfg-row--picker{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+.cfg-row--picker.is-picker-open{background:rgba(15,23,42,.055);z-index:40}
+html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,255,.07)}
 .cfg-row__meta{min-width:0;flex:1}
-.cfg-row__meta strong{display:block;font-size:.95rem;font-weight:560;color:var(--text-main);line-height:1.38;letter-spacing:-.01em}
-.cfg-row__meta span{display:block;margin-top:3px;font-size:.78rem;color:var(--text-muted);line-height:1.48}
+.cfg-row__meta strong{display:block;font-size:.96rem;font-weight:500;color:var(--text-main);line-height:1.38;letter-spacing:-.01em}
+.cfg-row__meta span{display:block;margin-top:3px;font-size:.78rem;color:var(--text-muted);line-height:1.45}
 .cfg-row__ctrl{display:flex;align-items:center;gap:8px;flex:none}
-.cfg-input{height:38px;padding:0 13px;border-radius:12px;border:1px solid transparent;background:var(--fill-secondary);color:var(--text-main);font-size:.86rem;outline:none;transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
-.cfg-input{width:240px;max-width:100%}
-.cfg-input:focus{background:var(--group-bg-elevated);border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
-.cfg-select{
-  appearance:none;-webkit-appearance:none;
-  height:36px;min-width:0;max-width:100%;padding:0 24px 0 10px;
-  border-radius:10px;border:0;background-color:transparent;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3'/%3E%3C/svg%3E");
-  background-repeat:no-repeat;background-position:right 4px center;background-size:15px 15px;
-  color:var(--text-muted);font-family:inherit;font-size:.88rem;font-weight:500;
-  text-align:right;text-align-last:right;cursor:pointer;outline:none;
-  transition:background-color .16s ease,color .16s ease,box-shadow .18s ease;
+.cfg-row__val{color:var(--text-muted);font-size:.9rem;font-weight:450;white-space:nowrap}
+.cfg-row__chevron{width:16px;height:16px;fill:none;stroke:var(--text-muted);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.7;flex:none}
+/* 弹出式选择器（仿图片悬浮白卡 + 弹性缩放弹出动画） */
+.cfg-picker-val{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:4px 0;color:var(--text-muted);font-family:inherit;font-size:.9rem;font-weight:450;cursor:pointer;white-space:nowrap}
+.cfg-picker-val:focus-visible{outline:2px solid var(--primary);outline-offset:3px;border-radius:6px}
+.cfg-picker-arrows{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;opacity:.8;flex:none}
+.cfg-picker-inline{position:relative;display:inline-flex;align-items:center}
+.cfg-picker-inline.is-picker-open{z-index:40}
+.cfg-popover{
+  position:absolute;top:4px;right:12px;
+  min-width:196px;max-width:min(264px,calc(100vw - 36px));
+  padding:6px 0;border-radius:22px;
+  background:#ffffff;
+  box-shadow:0 16px 48px -8px rgba(15,23,42,.18),0 4px 14px -4px rgba(15,23,42,.06);
+  z-index:220;transform-origin:top right;overflow:hidden;
 }
-html[data-theme="dark"] .cfg-select{
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3'/%3E%3C/svg%3E");
+.cfg-picker-inline .cfg-popover{right:0;top:calc(100% + 6px);min-width:160px}
+html[data-theme="dark"] .cfg-popover{
+  background:#1e293b;
+  box-shadow:0 18px 48px -6px rgba(0,0,0,.55),0 0 0 1px rgba(148,163,184,.16);
 }
-.cfg-select option{background:var(--group-bg-elevated);color:var(--text-main)}
-.cfg-select:hover{background-color:var(--fill-secondary);color:var(--text-main)}
-.cfg-select:focus-visible{background-color:var(--fill-secondary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
-.cfg-select--sm{height:32px;width:auto;padding:0 22px 0 8px;font-size:.82rem}
-.cfg-num-wrap{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 12px 0 4px;border-radius:12px;border:1px solid transparent;background:var(--fill-secondary);transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
-.cfg-num-wrap:focus-within{background:var(--group-bg-elevated);border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
-.cfg-num-wrap input{width:76px;height:100%;padding:0 6px 0 10px;border:0;background:transparent;color:var(--text-main);font-size:.88rem;font-weight:600;text-align:right;outline:none;font-variant-numeric:tabular-nums}
-.cfg-num-unit{color:var(--text-muted);font-size:.76rem;font-weight:500;white-space:nowrap}
-.cfg-alert{display:flex;align-items:flex-start;gap:9px;margin-top:12px;padding:12px 15px;border-radius:16px;border:1px solid rgba(245,158,11,.28);background:rgba(245,158,11,.09);color:var(--text-main);font-size:.78rem;line-height:1.5}
-.cfg-alert i{color:var(--c-warn);margin-top:2px;flex:none}
-.cfg-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:16px;padding:14px 0 2px;border-top:1px solid var(--hairline)}
+.cfg-popover.is-up{top:auto;bottom:4px;transform-origin:bottom right}
+.cfg-picker-inline .cfg-popover.is-up{bottom:calc(100% + 6px)}
+.cfg-popover__opt{
+  width:100%;min-height:48px;padding:12px 20px;border:0;background:transparent;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  font-family:inherit;font-size:.96rem;font-weight:480;color:var(--text-main);
+  text-align:left;cursor:pointer;transition:background-color .14s ease,color .14s ease;
+}
+.cfg-popover__opt:hover{background:rgba(15,23,42,.04)}
+.cfg-popover__opt:active{background:rgba(15,23,42,.07)}
+html[data-theme="dark"] .cfg-popover__opt:hover{background:rgba(255,255,255,.06)}
+html[data-theme="dark"] .cfg-popover__opt:active{background:rgba(255,255,255,.1)}
+.cfg-popover__opt.is-selected{color:var(--primary);font-weight:560}
+.cfg-popover__check{width:18px;height:18px;fill:none;stroke:var(--primary);stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.cfg-pop-enter-active{transition:opacity 200ms cubic-bezier(.22,1,.36,1),transform 340ms cubic-bezier(.22,1.18,.36,1)}
+.cfg-pop-leave-active{transition:opacity 140ms cubic-bezier(.4,0,1,1),transform 160ms cubic-bezier(.4,0,1,1)}
+.cfg-pop-enter-from{opacity:0;transform:scale(.84) translate3d(0,-8px,0)}
+.cfg-pop-leave-to{opacity:0;transform:scale(.92) translate3d(0,-4px,0)}
+.cfg-popover.is-up.cfg-pop-enter-from{opacity:0;transform:scale(.84) translate3d(0,8px,0)}
+.cfg-popover.is-up.cfg-pop-leave-to{opacity:0;transform:scale(.92) translate3d(0,4px,0)}
+/* 无框内联输入（右对齐、聚焦轻灰底） */
+.cfg-input{width:200px;max-width:52vw;height:36px;padding:0 10px;border-radius:10px;border:0;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.9rem;text-align:right;outline:none;transition:background-color .16s ease,color .16s ease}
+.cfg-input:hover{background:var(--fill-secondary)}
+.cfg-input:focus{background:var(--fill-secondary);color:var(--text-main)}
+.cfg-num-wrap{display:inline-flex;align-items:center;gap:4px;height:34px;padding:0 8px 0 4px;border-radius:10px;border:0;background:transparent;transition:background-color .16s ease}
+.cfg-num-wrap:hover,.cfg-num-wrap:focus-within{background:var(--fill-secondary)}
+.cfg-num-wrap input{width:72px;height:100%;padding:0 4px;border:0;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.9rem;font-weight:500;text-align:right;outline:none;font-variant-numeric:tabular-nums}
+.cfg-num-wrap:focus-within input{color:var(--text-main)}
+.cfg-num-unit{color:var(--text-muted);font-size:.82rem;font-weight:450;white-space:nowrap}
+.cfg-alert{display:flex;align-items:flex-start;gap:9px;margin-top:10px;padding:12px 16px;border-radius:16px;border:0;background:rgba(245,158,11,.1);color:var(--text-main);font-size:.78rem;line-height:1.5}
+.cfg-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:12px;padding:4px 0}
 .cfg-actions__spacer{margin-right:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.cfg-reset-link{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border-radius:var(--r-pill);border:1px solid var(--hairline);background:transparent;color:var(--text-muted);font-family:inherit;font-size:.72rem;font-weight:600;cursor:pointer;white-space:nowrap;transition:color .16s ease,border-color .16s ease,background .16s ease}
-.cfg-reset-link:hover:not(:disabled){color:var(--primary);border-color:rgba(var(--primary-rgb),.38);background:rgba(var(--primary-rgb),.07)}
+.cfg-reset-link{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border-radius:8px;border:0;background:transparent;color:var(--primary);font-family:inherit;font-size:.78rem;font-weight:500;text-decoration:none;cursor:pointer;white-space:nowrap;transition:background-color .15s ease}
+.cfg-reset-link:hover:not(:disabled){background:rgba(var(--primary-rgb),.08)}
 .cfg-reset-link:disabled{opacity:.45;cursor:not-allowed}
+.cfg-reset-link--danger{color:var(--c-danger-strong)}
+.cfg-reset-link--danger:hover:not(:disabled){background:var(--c-danger-soft)}
 .cfg-subrows{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;pointer-events:none;transform:translate3d(0,0,0);transition:grid-template-rows .24s var(--ease-apple),opacity .18s var(--ease-apple),visibility 0s linear .24s}
 .cfg-subrows.is-open{grid-template-rows:1fr;opacity:1;visibility:visible;pointer-events:auto;transition:grid-template-rows .24s var(--ease-apple),opacity .2s var(--ease-apple),visibility 0s}
 .cfg-subrows__inner{overflow:hidden;min-height:0}
 .cfg-subrows__inner > .cfg-row:first-child{border-top:0}
-.cfg-usage-idle{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:1px solid rgba(15,23,42,.04);box-shadow:0 2px 12px -4px rgba(15,23,42,.05)}
-html[data-theme="dark"] .cfg-usage-idle{border-color:rgba(148,163,184,.12);box-shadow:none}
+.cfg-usage-idle{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05)}
+html[data-theme="dark"] .cfg-usage-idle{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 .cfg-usage-idle__text{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
-.cfg-usage-idle__text i{color:var(--primary);font-size:1.05rem;flex:none}
-.cfg-usage-idle__text strong{display:block;font-size:.92rem;font-weight:580;color:var(--text-main)}
+.cfg-usage-idle__text strong{display:block;font-size:.94rem;font-weight:500;color:var(--text-main)}
 .cfg-usage-idle__text span{display:block;margin-top:2px;font-size:.78rem;color:var(--text-muted)}
-.cfg-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:26px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:1px dashed var(--hairline);color:var(--text-muted);font-size:.78rem;line-height:1.5}
-.cfg-empty i{font-size:1.15rem;color:var(--text-muted);opacity:.55;margin-bottom:2px}
-.cfg-empty strong{font-size:.88rem;font-weight:600;color:var(--text-main)}
-.share-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:var(--fill-secondary);border:1px solid var(--hairline);margin-bottom:14px}
-.share-tabs__btn{height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.81rem;font-weight:650;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
+.cfg-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:24px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:0;color:var(--text-muted);font-size:.82rem;line-height:1.5}
+.cfg-empty strong{font-size:.88rem;font-weight:550;color:var(--text-main)}
+.share-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:var(--fill-secondary);border:0;margin-bottom:14px}
+.share-tabs__btn{height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.81rem;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
 .share-tabs__btn:hover{color:var(--text-main)}
-.share-tabs__btn.is-on{background:var(--group-bg-elevated);color:var(--text-main);font-weight:750;box-shadow:0 1px 3px rgba(0,0,0,.08),0 0 0 .5px var(--hairline)}
+.share-tabs__btn.is-on{background:var(--group-bg-elevated);color:var(--text-main);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.08)}
 .share-tabs__cnt{font-size:.69rem;font-weight:700;padding:1px 6px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-variant-numeric:tabular-nums}
 .share-tabs__btn.is-on .share-tabs__cnt{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
-.share-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-radius:var(--group-radius);background:var(--group-bg);border:1px solid rgba(15,23,42,.04);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden;margin-bottom:14px}
-html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-shadow:none}
+.share-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden;margin-bottom:14px}
+html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 .share-metrics--6{grid-template-columns:repeat(6,1fr)}
 .share-metric{padding:11px 8px;text-align:center;border-right:1px solid var(--hairline)}
 .share-metric:last-child{border-right:0}
@@ -1922,14 +1920,9 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
 .share-search-box i{color:var(--text-muted);font-size:.76rem;flex:none}
 .share-search-box input{border:0;background:transparent;outline:none;font-family:inherit;font-size:.8rem;color:var(--text-main);width:100%;min-width:0}
 @media (max-width:640px){
-  .cfg-row{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px}
-  .cfg-row--switch,.cfg-row:has(.cfg-select){flex-direction:row;align-items:center}
-  .database-status .cfg-row{flex-direction:row;align-items:center}
-  .cfg-row__ctrl{justify-content:flex-end}
-  .cfg-input,.cfg-num-wrap{width:100%}
-  .cfg-select{width:auto}
-  .cfg-num-wrap{justify-content:space-between}
-  .cfg-num-wrap input{flex:1;width:auto;text-align:left}
+  .cfg-row{padding:14px 16px;min-height:54px}
+  .cfg-input{width:150px;max-width:48vw}
+  .cfg-num-wrap input{width:58px}
   .cfg-actions{justify-content:stretch}
   .cfg-actions .btn{flex:1 1 auto;justify-content:center}
   .cfg-actions__spacer{width:100%;margin-right:0}
@@ -1945,7 +1938,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
   .share-search-box{flex:none;width:100%;min-width:0}
 }
 @media (prefers-reduced-motion:reduce){
-  .cfg-subrows{transition:none}
+  .cfg-subrows,.cfg-pop-enter-active,.cfg-pop-leave-active{transition:none}
 }
 </style>
 </head>
@@ -1968,55 +1961,85 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
 <div id="app" v-cloak :class="{'is-booted': booted}">
 
   <!-- ===== 顶栏 ===== -->
-  <div class="kv-header-wrap kv-header-wrap--static">
-        <header class="kv-header" data-kv-header>
-          <a class="kv-brand" href="/" @click.prevent="goHome" title="返回首页">
-            <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
-            <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
-            <span class="kv-brand__tag">管理后台</span>
-          </a>
-          <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
-            <a href="/">首页</a>
-            <a href="/upload.html">上传</a>
-            <a href="/show">Show</a>
-            <a href="/vault.html">密码库</a>
-            <a href="/webdav.html">接入</a>
-            <a href="/admin/files" aria-current="page">后台</a>
-          </nav>
-          <div class="kv-actions">
-            <button type="button" class="kv-icon-btn" @click="openShowManager" title="管理 Show" aria-label="管理 Show">
-              <i class="fas fa-images" aria-hidden="true"></i>
-            </button>
-            <div class="status-cluster" @click="checkStatus" title="点击检查全部连接状态">
-              <span class="status-pulse" :class="{'is-settling': statusChecking}"></span>
-              <span class="status-chip" v-for="s in statusItems" :key="s.key">
-                <i class="fas" :class="statusIcon(s.key)" :style="{color: dot(s.key)}"></i>
-                <span>{{ s.short }}</span>
-              </span>
-            </div>
-            <button type="button" class="kv-icon-btn kv-icon-btn--danger" @click="logout" title="退出登录" aria-label="退出登录">
-              <i class="fas fa-right-from-bracket" aria-hidden="true"></i>
-            </button>
-            <button class="kv-theme" type="button" @click="toggleTheme" :title="currentTheme==='dark'?'浅色模式':'深色模式'" aria-label="切换主题">
-              <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+  <div class="kv-header-wrap kv-header-wrap--static admin-header-wrap">
+    <header class="kv-header" data-kv-header>
+      <a class="kv-brand" href="/" @click.prevent="goHome" title="返回首页">
+        <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
+        <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
+      </a>
+      <nav class="kv-nav" aria-label="主导航">
+        <span class="kv-nav__pill" aria-hidden="true"></span>
+        <a href="/">首页</a>
+        <a href="/upload.html">上传</a>
+        <a href="/show">Show</a>
+        <a href="/vault.html">密码库</a>
+        <a href="/webdav.html">接入</a>
+        <a href="/admin/files" aria-current="page">后台</a>
+      </nav>
+      <div class="kv-actions">
+        <button type="button" class="hdr-ghost-btn" @click="checkStatus" title="检查连接状态" aria-label="检查连接状态">
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>
+          </svg>
+          <span class="hdr-status-dot" :style="{background: headerStatusColor}" aria-hidden="true"></span>
+        </button>
+        <div class="dropdown-wrap hdr-menu-wrap">
+          <button type="button" class="hdr-ghost-btn" :class="{'is-open': openMenu==='headerMore'}"
+                  @click.stop="toggleMenu('headerMore', $event.currentTarget)"
+                  title="更多操作" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="String(openMenu==='headerMore')">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>
+            </svg>
+          </button>
+          <transition name="menu">
+          <div class="dropdown-panel right hdr-menu" role="menu" v-if="openMenu==='headerMore'">
+            <button type="button" class="dropdown-item" role="menuitem" @click="openMenu=null; goSection('trash')">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>
               </svg>
-              <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
+              <span>回收站</span>
             </button>
-            <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M4 7h16" />
-                <path d="M4 12h16" />
-                <path d="M4 17h16" />
+            <button type="button" class="dropdown-item" role="menuitem" @click="openMenu=null; goSection('transfers')">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>
               </svg>
+              <span>传输记录</span>
+            </button>
+            <button type="button" class="dropdown-item" role="menuitem" @click="openMenu=null; openShowManager()">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+              </svg>
+              <span>管理 Show</span>
+            </button>
+            <div class="dropdown-divider" role="separator"></div>
+            <button type="button" class="dropdown-item" role="menuitem" @click="openMenu=null; toggleTheme()">
+              <svg v-if="currentTheme==='dark'" class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+              </svg>
+              <svg v-else class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+              </svg>
+              <span>{{ currentTheme==='dark' ? '浅色模式' : '深色模式' }}</span>
+            </button>
+            <button type="button" class="dropdown-item danger-item" role="menuitem" @click="openMenu=null; logout()">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>
+              </svg>
+              <span>退出登录</span>
             </button>
           </div>
-        </header>
+          </transition>
+        </div>
+        <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7h16" />
+            <path d="M4 12h16" />
+            <path d="M4 17h16" />
+          </svg>
+        </button>
       </div>
+    </header>
+  </div>
 
   <div class="admin-content">
   <!-- ===== 工具栏 ===== -->
@@ -2060,36 +2083,42 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
     </div>
   </div>
 
-  <!-- ===== 工具栏（面包屑 + 搜索 / 视图切换 / 目录操作 / 筛选，合为一体） ===== -->
-  <section class="liquid-card toolbar-card">
+  <!-- ===== 文件操作栏（扁平去框：路径 / 搜索 / 左右分组操作） ===== -->
+  <section class="toolbar-card">
     <div class="file-toolbar-path">
       <nav class="toolbar-crumbs" aria-label="当前目录路径">
         <button v-if="crumbs.length" type="button" class="folder-crumb entry-location" @click="selectFolder('')">
-          <i class="fas fa-house crumb-home" aria-hidden="true"></i>根目录
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          </svg>
+          <span>根目录</span>
         </button>
         <span v-else class="folder-crumb" aria-current="location">
-          <i class="fas fa-house crumb-home" aria-hidden="true"></i>根目录
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          </svg>
+          <span>根目录</span>
         </span>
         <span v-for="(c, index) in crumbs" :key="c.path" class="folder-crumb-segment">
-          <i class="fas fa-chevron-right folder-crumb-sep" aria-hidden="true"></i>
+          <svg class="lucide-ico lucide-ico--xs folder-crumb-sep" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"/>
+          </svg>
           <button v-if="index < crumbs.length - 1" type="button" class="folder-crumb entry-location"
                   :title="c.name" @click="selectFolder(c.path)">{{ c.name }}</button>
           <span v-else class="folder-crumb" aria-current="location" :title="c.name">{{ c.name }}</span>
         </span>
       </nav>
-      <div class="file-shortcuts">
-        <button class="tool-btn" type="button" @click="goSection('trash')" aria-label="回收站" title="回收站">
-          <i class="fas fa-trash" aria-hidden="true"></i><span>回收站</span>
-        </button>
-        <button class="tool-btn" type="button" @click="goSection('transfers')" aria-label="传输记录" title="传输记录">
-          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i><span>传输记录</span>
-        </button>
-      </div>
+      <button class="sync-dot-btn" type="button" :class="{ 'is-idle': syncState === 'idle' }"
+              @click="showSyncExplain" :title="syncDotTitle" aria-label="同步状态">
+        <span class="sync-dot" :class="syncDotClass"></span>
+      </button>
     </div>
 
     <div class="toolbar-top">
       <div class="search-box">
-        <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+        <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+        </svg>
         <input ref="searchInput" type="search" v-model="search" placeholder="搜索文件和文件夹"
                aria-label="搜索文件和文件夹" @keydown.esc="onSearchEscape">
         <select v-if="search.trim()" v-model="searchScope" aria-label="搜索范围">
@@ -2099,45 +2128,48 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
     </div>
 
-    <!-- 第二层：目录操作 + 筛选入口 + 统计 -->
+    <!-- 操作栏：左侧「新建 / 选择」，右侧「排序 / 筛选 / 视图切换」 -->
     <div class="toolbar-tools">
       <div class="dir-actions">
-        <button ref="fileSelectionToggle" type="button" class="tool-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
         <button class="tool-btn file-new-folder" type="button" @click="createFolder" aria-label="新建文件夹" title="新建文件夹">
-          <i class="fas fa-folder-plus" aria-hidden="true"></i><span>新建文件夹</span>
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+          </svg>
+          <span class="file-new-folder__full">新建文件夹</span>
+          <span class="file-new-folder__short" aria-hidden="true">新建</span>
         </button>
+        <button ref="fileSelectionToggle" type="button" class="tool-btn tool-ghost-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
       </div>
 
       <div class="file-view-options" role="group" aria-label="显示选项">
-        <div class="view-toggle" :style="{'--vt-pos': viewMode==='grid' ? 0 : 1}">
-          <span class="view-toggle__thumb" aria-hidden="true"></span>
-          <button type="button" :class="{active: viewMode==='grid'}" :aria-pressed="viewMode==='grid'"
-                  @click="setView('grid','back')" title="平铺视图" aria-label="平铺视图"><i class="fas fa-grip" aria-hidden="true"></i></button>
-          <button type="button" :class="{active: viewMode==='list'}" :aria-pressed="viewMode==='list'"
-                  @click="setView('list','forward')" title="列表视图" aria-label="列表视图"><i class="fas fa-list" aria-hidden="true"></i></button>
-        </div>
         <label class="file-sort">
-          <span>排序</span>
           <select aria-label="排序方式" :value="sort" @change="setSort($event.target.value)">
             <option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </label>
-        <button class="tool-btn filter-trigger" :class="{active: filterSheetOpen}"
+        <button class="tool-btn tool-ghost-btn filter-trigger" :class="{active: filterSheetOpen || activeFilterCount}"
                 @click.stop="filterSheetOpen = !filterSheetOpen" title="筛选" aria-label="筛选" :aria-expanded="filterSheetOpen" aria-controls="file-filters">
-          <i class="fas fa-sliders"></i>
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>
+          </svg>
           <span class="badge-count" v-if="activeFilterCount" :key="activeFilterCount">{{ activeFilterCount }}</span>
         </button>
+        <div class="view-toggle" :style="{'--vt-pos': viewMode==='grid' ? 0 : 1}">
+          <span class="view-toggle__thumb" aria-hidden="true"></span>
+          <button type="button" :class="{active: viewMode==='grid'}" :aria-pressed="viewMode==='grid'"
+                  @click="setView('grid','back')" title="平铺视图" aria-label="平铺视图">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>
+            </svg>
+          </button>
+          <button type="button" :class="{active: viewMode==='list'}" :aria-pressed="viewMode==='list'"
+                  @click="setView('list','forward')" title="列表视图" aria-label="列表视图">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
       </div>
-
-      <!-- 同步状态点：黄=同步中 / 绿=已同步 / 红=失败；无动作时隐藏。
-           点击查看「延迟为何不可避免」。
-           固定收在这一排末尾：idle 时它是 opacity:0 + visibility:hidden，但**保留占位**
-           （见 design-system.css —— 为了出现/消失时旁边元素不跳动），
-           若夹在一排按钮中间，这份占位会把两侧间距撑宽、整排看起来不匀。 -->
-      <button class="sync-dot-btn" type="button" :class="{ 'is-idle': syncState === 'idle' }"
-              @click="showSyncExplain" :title="syncDotTitle" aria-label="同步状态">
-        <span class="sync-dot" :class="syncDotClass"></span>
-      </button>
     </div>
 
     <!-- 筛选抽屉 -->
@@ -2147,17 +2179,19 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         <label>文件类型</label>
         <div class="dropdown-wrap">
           <button class="filter-select" :class="{on: fileType!=='all'}" @click.stop="toggleMenu('type', $event.currentTarget)">
-            <i :class="typeIcon"></i>
             <span>{{ typeLabel }}</span>
-            <i class="fas fa-chevron-down caret" :style="{transform: openMenu==='type' ? 'rotate(180deg)' : 'none'}"></i>
+            <svg class="lucide-ico lucide-ico--xs caret" viewBox="0 0 24 24" :style="{transform: openMenu==='type' ? 'rotate(180deg)' : 'none'}" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"/>
+            </svg>
           </button>
           <transition name="menu">
           <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='type'">
             <button class="dropdown-item" v-for="o in typeOptions" :key="o.value"
                     :class="{active: fileType===o.value}" @click="setType(o.value)">
-              <i :class="o.icon"></i>
               <span>{{ o.label }}</span>
-              <i class="fas fa-check tick" v-if="fileType===o.value"></i>
+              <svg v-if="fileType===o.value" class="lucide-ico lucide-ico--xs tick" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5"/>
+              </svg>
             </button>
           </div>
           </transition>
@@ -2168,29 +2202,33 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         <label>存储节点</label>
         <div class="dropdown-wrap">
           <button class="filter-select" :class="{on: storage!=='all'}" @click.stop="toggleMenu('storage', $event.currentTarget)">
-            <i :class="storageIcon"></i>
             <span>{{ storageLabelOf(storage) }}</span>
-            <i class="fas fa-chevron-down caret" :style="{transform: openMenu==='storage' ? 'rotate(180deg)' : 'none'}"></i>
+            <svg class="lucide-ico lucide-ico--xs caret" viewBox="0 0 24 24" :style="{transform: openMenu==='storage' ? 'rotate(180deg)' : 'none'}" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"/>
+            </svg>
           </button>
           <transition name="menu">
           <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='storage'">
             <button class="dropdown-item" v-for="o in storageOptions" :key="o.value"
                     :class="{active: storage===o.value}" @click="setStorage(o.value)">
-              <i :class="o.icon"></i>
               <span>{{ o.label }}</span>
-              <i class="fas fa-check tick" v-if="storage===o.value"></i>
+              <svg v-if="storage===o.value" class="lucide-ico lucide-ico--xs tick" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5"/>
+              </svg>
             </button>
           </div>
           </transition>
         </div>
       </div>
 
-      <!-- 收藏：开关（与 index .switch 对齐，带回弹 + 拉伸） -->
+      <!-- 收藏：开关 -->
       <div class="filter-field">
         <label>范围</label>
         <div class="filter-switch-row">
           <span class="switch-text">
-            <i :class="filter==='favorites' ? 'fas fa-bookmark' : 'far fa-bookmark'"></i>
+            <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
+            </svg>
             <span>仅看收藏</span>
           </span>
           <label class="switch">
@@ -2203,20 +2241,19 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
     </div>
     </transition>
 
-    <!-- 生效条件回显。
-         搜索词**不在**这里回显：它已经显示在搜索框里（旁边还有清除按钮），
-         再放一个 chip 属于重复信息，且会把工具栏挤成第二行。
-         这里只回显「筛选抽屉」里设置的条件 —— 抽屉收起后它们没有别的可见处。 -->
     <transition-group name="pop" tag="div" class="active-filters" v-if="activeFilterCount">
       <span class="af-label" key="af-label">仅显示符合条件的文件</span>
       <button class="filter-pill" v-if="fileType!=='all'" key="af-type" @click="setType('all')">
-        <i :class="typeIcon"></i>{{ typeLabel }}<i class="fas fa-xmark"></i>
+        <span>{{ typeLabel }}</span>
+        <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
       <button class="filter-pill" v-if="storage!=='all'" key="af-storage" @click="setStorage('all')">
-        <i :class="storageIcon"></i>{{ storageLabelOf(storage) }}<i class="fas fa-xmark"></i>
+        <span>{{ storageLabelOf(storage) }}</span>
+        <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
       <button class="filter-pill" v-if="filter==='favorites'" key="af-fav" @click="setFilter('all')">
-        <i class="fas fa-bookmark"></i>仅收藏<i class="fas fa-xmark"></i>
+        <span>仅收藏</span>
+        <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
       <button class="filter-pill clear-all" v-if="activeFilterCount > 1" key="af-clear" @click="clearFileFilters">
         清除筛选
@@ -2823,43 +2860,22 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
 
 
     <!-- ===== 上传与存储策略 ===== -->
-    <section class="liquid-card panel-inline">
-      <div class="cfg-head">
-        <div class="cfg-head__text">
-          <h2 class="cfg-head__title">
-            <i class="fas fa-user-lock"></i>
-            <span>上传与存储策略</span>
-          </h2>
-          <p class="cfg-head__sub">控制访客上传权限与 D1/KV 元数据写入方式，修改后自动生效。</p>
-        </div>
-        <div class="cfg-head__right">
-          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="ui-btn" @click="flushAutoSave('guest')">重试保存</button>
-          <span v-if="settingsSaving" class="cfg-pill cfg-pill--custom">
-            <i class="fas fa-circle-notch fa-spin"></i> 保存中…
-          </span>
-          <template v-else>
-            <button v-if="settingsSource === 'kv' || storageSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">
-              <i class="fas fa-rotate-left"></i> 恢复默认
-            </button>
-            <span class="cfg-pill" :class="{ 'cfg-pill--custom': settingsSource === 'kv' || storageSource === 'kv' }">
-              {{ (settingsSource === 'kv' || storageSource === 'kv') ? '已自定义' : '环境变量默认' }}
-            </span>
-          </template>
+    <section class="cfg-section">
+      <div class="cfg-group-head">
+        <span class="cfg-group-title">访客上传</span>
+        <div class="cfg-group-ops">
+          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('guest')">重试保存</button>
+          <span v-else-if="settingsSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+          <button v-else-if="settingsSource === 'kv' || storageSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
         </div>
       </div>
 
-      <div class="settings-loading" v-if="settingsLoading">
-        <i class="fas fa-spinner fa-spin"></i> 正在读取设置…
-      </div>
+      <div class="settings-loading" v-if="settingsLoading">正在读取设置…</div>
 
       <template v-else>
-        <div class="cfg-group-label cfg-group-label--first">访客上传</div>
         <div class="cfg-group">
           <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta">
-              <strong>允许访客上传</strong>
-              <span>关闭后未登录访客无法上传，将自动引导登录</span>
-            </div>
+            <div class="cfg-row__meta"><strong>允许访客上传</strong></div>
             <div class="cfg-row__ctrl">
               <label class="switch">
                 <input type="checkbox" v-model="guestForm.enabled" role="switch"
@@ -2874,10 +2890,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
           <div class="cfg-subrows" :class="{ 'is-open': guestForm.enabled }" :aria-hidden="String(!guestForm.enabled)">
             <div class="cfg-subrows__inner">
               <div class="cfg-row">
-                <div class="cfg-row__meta">
-                  <strong>单文件上限</strong>
-                  <span>默认基线 {{ formatSize(settingsEnvBaseline.maxFileSize) }}</span>
-                </div>
+                <div class="cfg-row__meta"><strong>单文件上限</strong></div>
                 <div class="cfg-row__ctrl">
                   <div class="cfg-num-wrap">
                     <input type="number" min="1" v-model.number="guestForm.maxFileSizeMb"
@@ -2889,10 +2902,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
               </div>
 
               <div class="cfg-row">
-                <div class="cfg-row__meta">
-                  <strong>每日上传次数</strong>
-                  <span>按访客 IP 每日自动重置（默认 {{ settingsEnvBaseline.dailyLimit || '—' }}）</span>
-                </div>
+                <div class="cfg-row__meta"><strong>每日上传次数</strong></div>
                 <div class="cfg-row__ctrl">
                   <div class="cfg-num-wrap">
                     <input type="number" min="1" step="1" v-model.number="guestForm.dailyLimit"
@@ -2906,13 +2916,12 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
           </div>
         </div>
 
-        <div class="cfg-group-label">元数据写入策略</div>
+        <div class="cfg-group-head" style="margin-top:12px">
+          <span class="cfg-group-title">元数据写入</span>
+        </div>
         <div class="cfg-group">
           <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta">
-              <strong>KV + D1 双写备份</strong>
-              <span>{{ d1Upgrade?.phase === 'ready' ? 'D1 已接管，文件元数据仅写入 D1。' : '兼容模式下可同时写入 KV 作为回滚副本。' }}</span>
-            </div>
+            <div class="cfg-row__meta"><strong>KV + D1 双写备份</strong></div>
             <div class="cfg-row__ctrl">
               <label class="switch">
                 <input type="checkbox" role="switch"
@@ -2926,55 +2935,26 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
             </div>
           </div>
         </div>
-
-        <div class="cfg-alert" v-if="d1Upgrade?.phase !== 'ready' && !storageForm.writeKvLegacy && hasD1Binding">
-          <i class="fas fa-triangle-exclamation"></i>
-          <span>当前仅写入 D1：请确认 D1 运行正常，需要回滚备份时随时重新开启上方开关。</span>
-        </div>
-        <div class="cfg-alert" v-else-if="!storageForm.writeKvLegacy && !hasD1Binding">
-          <i class="fas fa-triangle-exclamation"></i>
-          <span>未检测到 D1（DB）绑定，当前仍以 KV 为唯一元数据存储，关闭双写不会生效。</span>
-        </div>
       </template>
     </section>
 
     <!-- ===== 图片缩略图 ===== -->
-    <section class="liquid-card panel-inline">
-      <div class="cfg-head">
-        <div class="cfg-head__text">
-          <h2 class="cfg-head__title">
-            <i class="fas fa-image"></i>
-            <span>图片缩略图</span>
-          </h2>
-          <p class="cfg-head__sub">上传时在浏览器生成 WebP 预览图，加快图库与列表加载，修改后自动生效。</p>
-        </div>
-        <div class="cfg-head__right">
-          <button v-if="cfgSaveFailed.thumb && thumbDirty" type="button" class="ui-btn" @click="flushAutoSave('thumb')">重试保存</button>
-          <span v-if="thumbSaving" class="cfg-pill cfg-pill--custom">
-            <i class="fas fa-circle-notch fa-spin"></i> 保存中…
-          </span>
-          <template v-else>
-            <button v-if="thumbSource === 'kv'" type="button" class="cfg-reset-link" @click="resetThumbSettings">
-              <i class="fas fa-rotate-left"></i> 恢复默认
-            </button>
-            <span class="cfg-pill" :class="{ 'cfg-pill--custom': thumbSource === 'kv' }">
-              {{ thumbSource === 'kv' ? '已自定义' : '环境变量默认' }}
-            </span>
-          </template>
+    <section class="cfg-section">
+      <div class="cfg-group-head">
+        <span class="cfg-group-title">图片缩略图</span>
+        <div class="cfg-group-ops">
+          <button v-if="cfgSaveFailed.thumb && thumbDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('thumb')">重试保存</button>
+          <span v-else-if="thumbSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+          <button v-else-if="thumbSource === 'kv'" type="button" class="cfg-reset-link" @click="resetThumbSettings">恢复默认</button>
         </div>
       </div>
 
-      <div class="settings-loading" v-if="thumbLoading">
-        <i class="fas fa-spinner fa-spin"></i> 正在读取缩略图设置…
-      </div>
+      <div class="settings-loading" v-if="thumbLoading">正在读取设置…</div>
 
       <template v-else>
         <div class="cfg-group">
           <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta">
-              <strong>启用自动生成缩略图</strong>
-              <span>关闭后不再生成新缩略图，已有缩略图继续生效</span>
-            </div>
+            <div class="cfg-row__meta"><strong>自动生成缩略图</strong></div>
             <div class="cfg-row__ctrl">
               <label class="switch">
                 <input type="checkbox" v-model="thumbForm.enabled" role="switch"
@@ -2987,10 +2967,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
           </div>
 
           <div class="cfg-row">
-            <div class="cfg-row__meta">
-              <strong>最长边尺寸</strong>
-              <span>范围 64 ~ 2048，默认基线 {{ thumbEnvBaseline.maxEdge }} px</span>
-            </div>
+            <div class="cfg-row__meta"><strong>最长边尺寸</strong></div>
             <div class="cfg-row__ctrl">
               <div class="cfg-num-wrap">
                 <input type="number" min="64" max="2048" v-model.number="thumbForm.maxEdge"
@@ -3002,10 +2979,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
           </div>
 
           <div class="cfg-row">
-            <div class="cfg-row__meta">
-              <strong>WebP 压缩质量</strong>
-              <span>范围 0.1 ~ 1，推荐 0.72（默认 {{ thumbEnvBaseline.quality }}）</span>
-            </div>
+            <div class="cfg-row__meta"><strong>WebP 压缩质量</strong></div>
             <div class="cfg-row__ctrl">
               <div class="cfg-num-wrap">
                 <input type="number" min="0.1" max="1" step="0.01" v-model.number="thumbForm.quality"
@@ -3016,17 +2990,32 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
             </div>
           </div>
 
-          <div class="cfg-row">
-            <div class="cfg-row__meta">
-              <strong>缩略图存储位置</strong>
-              <span>图片量大优先选 R2 或 D1，减少 KV 写入消耗</span>
-            </div>
+          <div class="cfg-row cfg-row--picker" :class="{'is-picker-open': openMenu==='picker:thumbBackend'}"
+               @click.stop="toggleCfgPicker('picker:thumbBackend', $event.currentTarget)">
+            <div class="cfg-row__meta"><strong>存储位置</strong></div>
             <div class="cfg-row__ctrl">
-              <select class="cfg-select" v-model="thumbForm.backend"
-                      @change="flushAutoSave('thumb')" aria-label="缩略图存储位置">
-                <option v-for="b in thumbBackends" :key="b.value" :value="b.value">{{ b.label }}</option>
-              </select>
+              <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
+                      :aria-expanded="String(openMenu==='picker:thumbBackend')" aria-label="缩略图存储位置">
+                <span>{{ thumbBackendLabel }}</span>
+                <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+                </svg>
+              </button>
             </div>
+            <transition name="cfg-pop">
+              <div v-if="openMenu==='picker:thumbBackend'" :class="['cfg-popover', {'is-up': menuUp}]"
+                   role="listbox" aria-label="缩略图存储位置" @click.stop>
+                <button type="button" v-for="b in thumbBackends" :key="b.value"
+                        class="cfg-popover__opt" :class="{'is-selected': thumbForm.backend === b.value}"
+                        role="option" :aria-selected="String(thumbForm.backend === b.value)"
+                        @click="selectThumbBackend(b.value)">
+                  <span>{{ b.label }}</span>
+                  <svg v-if="thumbForm.backend === b.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                </button>
+              </div>
+            </transition>
           </div>
         </div>
       </template>
@@ -3229,44 +3218,22 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
     </section>
 
   <!-- ===== 隔空投送 ===== -->
-  <section class="liquid-card panel-inline">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title">
-          <i class="fas fa-paper-plane"></i>
-          <span>隔空投送</span>
-          <span class="badge-beta">BETA</span>
-        </h2>
-        <p class="cfg-head__sub">跨设备扫码或输入连接码瞬时传输文件，经中转节点送达后自动释放，修改后自动生效。</p>
-      </div>
-      <div class="cfg-head__right">
-        <button v-if="cfgSaveFailed.airdrop && airdropDirty" type="button" class="ui-btn" @click="flushAutoSave('airdrop')">重试保存</button>
-          <span v-if="airdropSaving" class="cfg-pill cfg-pill--custom">
-          <i class="fas fa-circle-notch fa-spin"></i> 保存中…
-        </span>
-        <template v-else>
-          <button v-if="airdropSource === 'kv'" type="button" class="cfg-reset-link" @click="resetAirdropSettings">
-            <i class="fas fa-rotate-left"></i> 恢复默认
-          </button>
-          <span class="cfg-pill" :class="{ 'cfg-pill--custom': airdropSource === 'kv' }">
-            {{ airdropSource === 'kv' ? '已自定义' : '环境变量默认' }}
-          </span>
-        </template>
+  <section class="cfg-section">
+    <div class="cfg-group-head">
+      <span class="cfg-group-title">隔空投送</span>
+      <div class="cfg-group-ops">
+        <button v-if="cfgSaveFailed.airdrop && airdropDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('airdrop')">重试保存</button>
+        <span v-else-if="airdropSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+        <button v-else-if="airdropSource === 'kv'" type="button" class="cfg-reset-link" @click="resetAirdropSettings">恢复默认</button>
       </div>
     </div>
 
-    <div class="settings-loading" v-if="airdropLoading">
-      <i class="fas fa-spinner fa-spin"></i> 正在读取隔空投送设置…
-    </div>
+    <div class="settings-loading" v-if="airdropLoading">正在读取设置…</div>
 
     <template v-else>
-      <div class="cfg-group-label cfg-group-label--first">功能与访客权限</div>
       <div class="cfg-group">
         <div class="cfg-row cfg-row--switch">
-          <div class="cfg-row__meta">
-            <strong>启用隔空投送</strong>
-            <span>关闭后隐藏入口；进行中的房间不受中断并自然过期</span>
-          </div>
+          <div class="cfg-row__meta"><strong>启用隔空投送</strong></div>
           <div class="cfg-row__ctrl">
             <label class="switch">
               <input type="checkbox" v-model="airdropForm.enabled" role="switch"
@@ -3279,10 +3246,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
 
         <div class="cfg-row cfg-row--switch">
-          <div class="cfg-row__meta">
-            <strong>允许访客发起投送</strong>
-            <span>控制发送端；开放匿名发起会持续消耗中转存储与流量（默认关闭）</span>
-          </div>
+          <div class="cfg-row__meta"><strong>允许访客发起投送</strong></div>
           <div class="cfg-row__ctrl">
             <label class="switch">
               <input type="checkbox" v-model="airdropForm.guestAllowed" role="switch"
@@ -3295,10 +3259,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
 
         <div class="cfg-row cfg-row--switch">
-          <div class="cfg-row__meta">
-            <strong>允许访客接收文件</strong>
-            <span>凭连接码或扫码接收文件，不计入每日次数（默认开启）</span>
-          </div>
+          <div class="cfg-row__meta"><strong>允许访客接收文件</strong></div>
           <div class="cfg-row__ctrl">
             <label class="switch">
               <input type="checkbox" v-model="airdropForm.guestReceiveAllowed" role="switch"
@@ -3311,13 +3272,12 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
       </div>
 
-      <div class="cfg-group-label">配额与房间生命周期</div>
+      <div class="cfg-group-head" style="margin-top:12px">
+        <span class="cfg-group-title">配额与有效期</span>
+      </div>
       <div class="cfg-group">
         <div class="cfg-row">
-          <div class="cfg-row__meta">
-            <strong>单文件上限</strong>
-            <span>当前中转节点：{{ airdropBackendLabel }}（能力上限 {{ airdropBackendMaxLabel }}）</span>
-          </div>
+          <div class="cfg-row__meta"><strong>单文件上限</strong></div>
           <div class="cfg-row__ctrl">
             <div class="cfg-num-wrap">
               <input type="number" min="1" v-model.number="airdropForm.maxFileSizeMb"
@@ -3329,10 +3289,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
 
         <div class="cfg-row">
-          <div class="cfg-row__meta">
-            <strong>每 IP 每日次数</strong>
-            <span>限制单 IP 每日发起投送次数（默认基线 {{ airdropEnvBaseline.dailyLimit }}）</span>
-          </div>
+          <div class="cfg-row__meta"><strong>每 IP 每日次数</strong></div>
           <div class="cfg-row__ctrl">
             <div class="cfg-num-wrap">
               <input type="number" min="1" v-model.number="airdropForm.dailyLimit"
@@ -3344,10 +3301,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
 
         <div class="cfg-row">
-          <div class="cfg-row__meta">
-            <strong>房间有效期</strong>
-            <span>超时自动失效并清理临时文件（1 ~ 1440，默认 5 分钟）</span>
-          </div>
+          <div class="cfg-row__meta"><strong>房间有效期</strong></div>
           <div class="cfg-row__ctrl">
             <div class="cfg-num-wrap">
               <input type="number" min="1" max="1440" v-model.number="airdropForm.ttlMinutes"
@@ -3359,10 +3313,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
 
         <div class="cfg-row">
-          <div class="cfg-row__meta">
-            <strong>使用记录保留条数</strong>
-            <span>超出自动清理最旧记录；0 为不自动清理（默认 500）</span>
-          </div>
+          <div class="cfg-row__meta"><strong>记录保留条数</strong></div>
           <div class="cfg-row__ctrl">
             <div class="cfg-num-wrap">
               <input type="number" min="0" max="100000" v-model.number="airdropForm.statsRetention"
@@ -3374,36 +3325,42 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
       </div>
 
-      <div class="cfg-alert" v-if="!airdropLoading && airdropBackendLoaded && !airdropBackendName">
-        <i class="fas fa-triangle-exclamation"></i>
-        <span>未检测到 R2_BUCKET 绑定或 Telegram 环境变量，隔空投送缺少中转节点。</span>
+      <!-- 使用情况 -->
+      <div class="cfg-group-head" style="margin-top:14px">
+        <span class="cfg-group-title">使用情况</span>
+        <div class="cfg-group-ops">
+          <div class="cfg-picker-inline" :class="{'is-picker-open': openMenu==='picker:airdropDays'}">
+            <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
+                    :aria-expanded="String(openMenu==='picker:airdropDays')" aria-label="统计周期"
+                    @click.stop="toggleCfgPicker('picker:airdropDays', $event.currentTarget.parentElement)">
+              <span>{{ airdropDaysLabel }}</span>
+              <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+              </svg>
+            </button>
+            <transition name="cfg-pop">
+              <div v-if="openMenu==='picker:airdropDays'" :class="['cfg-popover', {'is-up': menuUp}]"
+                   role="listbox" aria-label="统计周期" @click.stop>
+                <button type="button" v-for="d in airdropDayOptions" :key="d.value"
+                        class="cfg-popover__opt" :class="{'is-selected': airdropDays === d.value}"
+                        role="option" :aria-selected="String(airdropDays === d.value)"
+                        @click="selectAirdropDays(d.value)">
+                  <span>{{ d.label }}</span>
+                  <svg v-if="airdropDays === d.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                </button>
+              </div>
+            </transition>
+          </div>
+          <button type="button" class="cfg-reset-link cfg-reset-link--danger" @click="clearAirdropStats"
+                  :disabled="airdropStatsLoading || !airdropStats || !airdropStats.total">
+            清空
+          </button>
+        </div>
       </div>
 
-      <!-- 使用情况 -->
-      <div class="token-section" style="margin-top:18px;margin-bottom:0">
-        <div class="token-section-head">
-          <h3 class="token-section-title">
-            <i class="fas fa-magnifying-glass-chart"></i>
-            <span>使用情况</span>
-            <span class="cfg-pill" v-if="airdropStats">进行中 {{ airdropStats.activeSessions }} 房间</span>
-          </h3>
-          <div class="airdrop-section-actions">
-            <select class="cfg-select cfg-select--sm" v-model="airdropDays" @change="loadAirdropStats">
-              <option :value="1">近 24 小时</option>
-              <option :value="7">近 7 天</option>
-              <option :value="30">近 30 天</option>
-            </select>
-            <button type="button" class="airdrop-clear-btn" @click="clearAirdropStats"
-                    :disabled="airdropStatsLoading || !airdropStats || !airdropStats.total"
-                    :title="airdropStats && airdropStats.total ? '清空全部使用记录' : '暂无可清空的记录'">
-              <i class="fas fa-trash-can"></i> 清空记录
-            </button>
-          </div>
-        </div>
-
-        <div class="settings-loading" v-if="airdropStatsLoading">
-          <i class="fas fa-spinner fa-spin"></i> 正在统计…
-        </div>
+      <div class="settings-loading" v-if="airdropStatsLoading">正在统计…</div>
 
         <template v-else-if="airdropStats">
           <div class="share-metrics share-metrics--6">
@@ -3454,15 +3411,13 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
             </div>
           </div>
           <div class="cfg-empty" v-else>
-            <i class="fas fa-paper-plane"></i>
-            <span>该时间段内暂无投送记录</span>
+            <span>暂无投送记录</span>
           </div>
         </template>
 
         <div class="cfg-alert" v-else-if="airdropStatsError">
-          <i class="fas fa-triangle-exclamation"></i><span>{{ airdropStatsError }}</span>
+          <span>{{ airdropStatsError }}</span>
         </div>
-      </div>
 
     </template>
   </section>
@@ -3471,38 +3426,27 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
 
   <!-- ④ 系统设置 -->
   <section class="section" data-section="system" v-show="activeSection==='system'">
-  <section class="liquid-card card-panel database-status" aria-labelledby="database-status-title">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title" id="database-status-title">
-          <i class="fas fa-database" aria-hidden="true"></i>
-          <span>D1 / KV 状态</span>
-        </h2>
-      </div>
-      <div class="cfg-head__right">
-        <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
-          @click="checkD1Upgrade()">
-          <i class="fas fa-rotate" aria-hidden="true"></i><span>刷新状态</span>
-        </button>
+  <section class="cfg-section database-status" aria-labelledby="database-status-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="database-status-title">数据库状态</h2>
+      <div class="cfg-group-ops">
+        <button type="button" class="cfg-reset-link" :disabled="d1UpgradeBusy" @click="checkD1Upgrade()">刷新</button>
       </div>
     </div>
     <div class="cfg-group">
       <div class="cfg-row" role="status">
         <div class="cfg-row__meta"><strong>运行模式</strong></div>
-        <span class="cfg-pill database-status__mode" :class="{ 'cfg-pill--custom': d1Upgrade?.phase === 'ready' }">
-          {{ d1UpgradeTitle }}
-        </span>
+        <span class="cfg-row__val database-status__mode">{{ d1UpgradeTitle }}</span>
       </div>
       <div class="cfg-row">
-        <div class="cfg-row__meta"><strong>D1</strong><span>DB</span></div>
-        <span class="cfg-pill">{{ d1UpgradeD1Label }}</span>
+        <div class="cfg-row__meta"><strong>D1</strong></div>
+        <span class="cfg-row__val">{{ d1UpgradeD1Label }}</span>
       </div>
       <div class="cfg-row">
-        <div class="cfg-row__meta"><strong>KV</strong><span>img_url</span></div>
-        <span class="cfg-pill">{{ d1UpgradeKvLabel }}</span>
+        <div class="cfg-row__meta"><strong>KV</strong></div>
+        <span class="cfg-row__val">{{ d1UpgradeKvLabel }}</span>
       </div>
     </div>
-    <p v-if="d1UpgradeDetail" class="database-status__detail">{{ d1UpgradeDetail }}</p>
     <ul v-if="d1Upgrade?.phase === 'review'" class="database-status__issues">
       <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
     </ul>
@@ -3521,38 +3465,52 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
     </div>
   </section>
 
-  <!-- ===== 系统连接状态 ===== -->
-  <section class="liquid-card card-panel">
-    <div class="cfg-head cfg-head--compact">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title">
-          <i class="fas fa-heart-pulse"></i>
-          <span>系统连接状态</span>
-        </h2>
-        <p class="cfg-head__sub">手动检测 7 大存储后端与 KV / R2 实时连通性。</p>
-      </div>
-      <div class="cfg-head__right">
-        <button type="button" class="btn btn--sm" @click="checkStatus" :disabled="statusChecking">
-          <i class="fas" :class="statusChecking ? 'fa-circle-notch fa-spin' : 'fa-heart-pulse'"></i>
-          <span>{{ statusChecking ? '检查中…' : '立即检查' }}</span>
-        </button>
-      </div>
+  <!-- ===== 接入与凭据 ===== -->
+  <section class="cfg-section">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title">接入与服务</h2>
+    </div>
+    <div class="cfg-group">
+      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('webdav')">
+        <span class="cfg-row__meta"><strong>WebDAV</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ webdavForm.enabled ? '已开启' : '未开启' }}</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+
+      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('mcp')">
+        <span class="cfg-row__meta"><strong>MCP</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ mcpForm.enabled ? '已开启' : '未开启' }}</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+
+      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('token')">
+        <span class="cfg-row__meta"><strong>API Token</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ tokens.length }} 个</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+
+      <button type="button" class="cfg-row cfg-row--btn" @click="checkStatus" :disabled="statusChecking">
+        <span class="cfg-row__meta"><strong>连接状态检测</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ statusChecking ? '检查中…' : '立即检查' }}</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
     </div>
   </section>
 
-  <section class="liquid-card card-panel" aria-labelledby="account-sessions-title">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title" id="account-sessions-title">
-          <i class="fas fa-laptop" aria-hidden="true"></i>
-          <span>设备与会话</span>
-        </h2>
-      </div>
-      <div class="cfg-head__right">
-        <button type="button" class="btn btn--sm" :disabled="sessionsBusy" @click="loadSessions">
-          <i class="fas fa-rotate" aria-hidden="true"></i><span>刷新</span>
-        </button>
-        <button type="button" class="btn btn--sm btn--danger-solid"
+  <section class="cfg-section" aria-labelledby="account-sessions-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="account-sessions-title">设备与会话</h2>
+      <div class="cfg-group-ops">
+        <button type="button" class="cfg-reset-link" :disabled="sessionsBusy" @click="loadSessions">刷新</button>
+        <button type="button" class="cfg-reset-link cfg-reset-link--danger"
           :disabled="sessionsBusy || !accountSessions.some(session => !session.current)" @click="revokeSession()">
           退出其他会话
         </button>
@@ -3566,10 +3524,9 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         <div class="ui-row" v-for="session in accountSessions" :key="session.id">
           <span class="ui-row__body">
             <span class="ui-row__title">{{ sessionDeviceName(session.userAgent) }}{{ session.method === 'passkey' ? ' · Passkey' : '' }}</span>
-            <span class="ui-row__sub">登录于 {{ formatDateTime(session.createdAt) }} · 最近活动 {{ formatDateTime(session.lastSeenAt) }}</span>
           </span>
-          <span v-if="session.current" class="ui-badge is-on">当前会话</span>
-          <button v-else type="button" class="ui-btn ui-btn--danger" :disabled="sessionsBusy"
+          <span v-if="session.current" class="cfg-row__val">当前会话</span>
+          <button v-else type="button" class="cfg-reset-link cfg-reset-link--danger" :disabled="sessionsBusy"
             :aria-label="'退出 ' + sessionDeviceName(session.userAgent) + ' 会话'" @click="revokeSession(session)">
             退出
           </button>
@@ -3578,81 +3535,27 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
     </div>
   </section>
 
-  <section class="liquid-card card-panel" v-if="passkeyAvailable" aria-labelledby="passkey-title">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title" id="passkey-title">Passkey</h2>
-        <p class="cfg-head__sub" v-if="passkeyRp">登录域名 {{ passkeyRp }}</p>
-      </div>
+  <section class="cfg-section" v-if="passkeyAvailable" aria-labelledby="passkey-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="passkey-title">Passkey</h2>
     </div>
-    <div class="access-overview" :aria-busy="passkeyBusy">
-      <form class="kv-passkey-form" v-if="passkeyBrowserSupported" @submit.prevent="addPasskey">
-        <input class="input" v-model.trim="passkeyLabel" maxlength="60" required aria-label="Passkey 名称" placeholder="Passkey 名称">
-        <button class="btn btn--primary btn--sm" :disabled="passkeyBusy">添加 Passkey</button>
-      </form>
-      <p class="ui-note" v-else>此浏览器无法注册 Passkey。</p>
-      <p class="ui-note" role="status" v-if="passkeyError">{{ passkeyError }}</p>
-      <p class="ui-note" v-else-if="!passkeyBusy && !passkeys.length">此域名尚未登记 Passkey。</p>
-      <div class="ui-group" v-if="passkeys.length">
-        <div class="ui-row" v-for="key in passkeys" :key="key.id">
-          <span class="ui-row__body">
-            <span class="ui-row__title">{{ key.label }}</span>
-            <span class="ui-row__sub">登记于 {{ formatDateTime(key.createdAt) }} · 最近使用 {{ key.lastUsedAt ? formatDateTime(key.lastUsedAt) : '尚未使用' }}</span>
-          </span>
-          <button class="ui-btn ui-btn--danger" type="button" :disabled="passkeyBusy" @click="removePasskey(key.id)">
-            撤销
-          </button>
+    <div class="cfg-group" :aria-busy="passkeyBusy">
+      <div class="cfg-row" v-if="passkeyBrowserSupported">
+        <form class="kv-passkey-form" style="width:100%" @submit.prevent="addPasskey">
+          <input class="input" v-model.trim="passkeyLabel" maxlength="60" required aria-label="Passkey 名称" placeholder="Passkey 名称">
+          <button class="btn btn--primary btn--sm" :disabled="passkeyBusy">添加 Passkey</button>
+        </form>
+      </div>
+      <div class="cfg-row" v-else><span class="cfg-row__val">此浏览器无法注册 Passkey。</span></div>
+      <div class="cfg-row" role="status" v-if="passkeyError"><span class="cfg-row__val">{{ passkeyError }}</span></div>
+      <div class="cfg-row" v-else-if="!passkeyBusy && !passkeys.length"><span class="cfg-row__val">此域名尚未登记 Passkey。</span></div>
+      <div class="cfg-row" v-for="key in passkeys" :key="key.id">
+        <div class="cfg-row__meta"><strong>{{ key.label }}</strong></div>
+        <div class="cfg-row__ctrl">
+          <button class="cfg-reset-link cfg-reset-link--danger" type="button" :disabled="passkeyBusy" @click="removePasskey(key.id)">撤销</button>
         </div>
       </div>
     </div>
-  </section>
-
-  <!-- ===== 接入与凭据 ===== -->
-  <section class="liquid-card card-panel">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title">
-          <i class="fas fa-plug"></i>
-          <span>接入与凭据</span>
-        </h2>
-        <p class="cfg-head__sub">配置 WebDAV 挂载服务、MCP AI 端点与 API Token 密钥，点击条目展开详情。</p>
-      </div>
-    </div>
-    <div class="access-overview">
-      <div class="ui-group ui-group--icons">
-        <button type="button" class="ui-row" @click="openAccessSheet('webdav')">
-          <span class="ui-row__icon"><i class="fas fa-network-wired"></i></span>
-          <span class="ui-row__body">
-            <span class="ui-row__title">WebDAV</span>
-            <span class="ui-row__sub">{{ webdavAccessSummary }}</span>
-          </span>
-          <span class="ui-badge" :class="webdavForm.enabled ? 'is-on' : 'is-off'">{{ webdavForm.enabled ? '已开启' : '未开启' }}</span>
-          <i class="fas fa-chevron-right ui-chevron"></i>
-        </button>
-
-        <button type="button" class="ui-row" @click="openAccessSheet('mcp')">
-          <span class="ui-row__icon is-purple"><i class="fas fa-plug"></i></span>
-          <span class="ui-row__body">
-            <span class="ui-row__title">MCP</span>
-            <span class="ui-row__sub">{{ mcpAccessSummary }}</span>
-          </span>
-          <span class="ui-badge" :class="mcpForm.enabled ? 'is-on' : 'is-off'">{{ mcpForm.enabled ? '已开启' : '未开启' }}</span>
-          <i class="fas fa-chevron-right ui-chevron"></i>
-        </button>
-
-        <button type="button" class="ui-row" @click="openAccessSheet('token')">
-          <span class="ui-row__icon is-green"><i class="fas fa-key"></i></span>
-          <span class="ui-row__body">
-            <span class="ui-row__title">API Token</span>
-            <span class="ui-row__sub">MCP 与 REST 共用</span>
-          </span>
-          <span class="ui-row__value">{{ tokens.length }} 个</span>
-          <i class="fas fa-chevron-right ui-chevron"></i>
-        </button>
-      </div>
-      <p class="ui-note">WebDAV 挂成磁盘，MCP 交给 AI，Token 管住两者。</p>
-    </div>
-
   </section>
     <transition name="veil">
       <div class="ui-sheet-mask" v-if="accessSheet" @click="closeAccessSheet"></div>
@@ -3987,133 +3890,102 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
 
 
   <!-- ===== 系统设置：网站信息 ===== -->
-  <section class="liquid-card panel-inline">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title">
-          <i class="fas fa-signature"></i>
-          <span>网站信息</span>
-        </h2>
-        <p class="cfg-head__sub">自定义全站显示名称与浏览器标签标题，修改后自动生效。</p>
-      </div>
-      <div class="cfg-head__right">
-        <button v-if="cfgSaveFailed.branding && brandingDirty" type="button" class="ui-btn" @click="flushAutoSave('branding')">重试保存</button>
-          <span v-if="brandingSaving" class="cfg-pill cfg-pill--custom">
-          <i class="fas fa-circle-notch fa-spin"></i> 保存中…
-        </span>
-        <template v-else>
-          <button v-if="brandingSource === 'kv'" type="button" class="cfg-reset-link" @click="resetBrandingSettings">
-            <i class="fas fa-rotate-left"></i> 恢复默认
-          </button>
-          <span class="cfg-pill" :class="{ 'cfg-pill--custom': brandingSource === 'kv' }">
-            {{ brandingSource === 'kv' ? '已自定义' : '环境变量默认' }}
-          </span>
-        </template>
+  <section class="cfg-section">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title">网站信息</h2>
+      <div class="cfg-group-ops">
+        <button v-if="cfgSaveFailed.branding && brandingDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('branding')">重试保存</button>
+        <span v-else-if="brandingSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+        <button v-else-if="brandingSource === 'kv'" type="button" class="cfg-reset-link" @click="resetBrandingSettings">恢复默认</button>
       </div>
     </div>
 
     <div class="cfg-group">
       <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <strong>站点名称</strong>
-          <span>显示在导航栏、页眉与分享页（默认 {{ brandingEnvBaseline.siteName }}）</span>
-        </div>
+        <div class="cfg-row__meta"><strong>站点名称</strong></div>
         <div class="cfg-row__ctrl">
           <input class="cfg-input" type="text" maxlength="120" v-model="brandingForm.siteName"
                  @input="scheduleAutoSave('branding')" @change="flushAutoSave('branding')"
-                 placeholder="如：K-Vault-Next" aria-label="站点名称" />
+                 placeholder="K-Vault-Next" aria-label="站点名称" />
         </div>
       </div>
 
       <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <strong>浏览器标题</strong>
-          <span>显示在标签页与分享卡片标题（默认 {{ brandingEnvBaseline.siteTitle }}）</span>
-        </div>
+        <div class="cfg-row__meta"><strong>浏览器标题</strong></div>
         <div class="cfg-row__ctrl">
           <input class="cfg-input" type="text" maxlength="120" v-model="brandingForm.siteTitle"
                  @input="scheduleAutoSave('branding')" @change="flushAutoSave('branding')"
-                 placeholder="如：K-Vault-Next" aria-label="浏览器标题" />
+                 placeholder="K-Vault-Next" aria-label="浏览器标题" />
         </div>
       </div>
     </div>
   </section>
 
-  <section class="liquid-card panel-inline" aria-labelledby="office-online-title">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title" id="office-online-title">Microsoft Office 在线预览</h2>
-        <p class="cfg-head__sub">仅适用于可公开读取的 HTTPS 文件。访客选择在线预览时，Microsoft 会读取该文件。</p>
-      </div>
-      <div class="cfg-head__right">
-        <label class="ui-switch">
-          <input type="checkbox" role="switch" aria-labelledby="office-online-title"
-                 :checked="officeOnlineEnabled" :disabled="settingsLoading || officeOnlineSaving"
-                 @change="saveOfficeOnline($event.target.checked)">
-          <span></span>
-        </label>
+  <!-- ===== 系统设置：在线预览 ===== -->
+  <section class="cfg-section" aria-labelledby="office-online-title">
+    <div class="cfg-group-head">
+      <span class="cfg-group-title">在线预览</span>
+    </div>
+    <div class="cfg-group">
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta"><strong id="office-online-title">Microsoft Office 在线预览</strong></div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" role="switch" aria-labelledby="office-online-title"
+                   :checked="officeOnlineEnabled" :disabled="settingsLoading || officeOnlineSaving"
+                   @change="saveOfficeOnline($event.target.checked)">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
       </div>
     </div>
   </section>
 
   <!-- ===== 系统设置：Show 公开影像展 ===== -->
-  <section class="liquid-card panel-inline">
-    <div class="cfg-head">
-      <div class="cfg-head__text">
-        <h2 class="cfg-head__title">
-          <i class="fas fa-images"></i>
-          <span>Show 展示设置</span>
-        </h2>
-        <p class="cfg-head__sub">控制公开影像展 /show 的视觉样式、交互开关与封面文案，修改后自动生效。</p>
-      </div>
-      <div class="cfg-head__right">
-        <button v-if="cfgSaveFailed.show && showDirty" type="button" class="ui-btn" @click="flushAutoSave('show')">重试保存</button>
-          <span v-if="showConfigSaving" class="cfg-pill cfg-pill--custom">
-          <i class="fas fa-circle-notch fa-spin"></i> 保存中…
-        </span>
-        <template v-else>
-          <button v-if="showConfigSource === 'kv'" type="button" class="cfg-reset-link" @click="resetShowSettings">
-            <i class="fas fa-rotate-left"></i> 恢复默认
-          </button>
-          <span class="cfg-pill" :class="{ 'cfg-pill--custom': showConfigSource === 'kv' }">
-            {{ showConfigSource === 'kv' ? '已自定义' : '默认配置' }}
-          </span>
-        </template>
+  <section class="cfg-section">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title">Show 展示设置</h2>
+      <div class="cfg-group-ops">
+        <a class="cfg-reset-link" :href="'/show?preview_style=' + showForm.style" target="_blank" rel="noopener">预览</a>
+        <button type="button" class="cfg-reset-link" @click="openShowManager">管理作品</button>
+        <button v-if="cfgSaveFailed.show && showDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('show')">重试保存</button>
+        <span v-else-if="showConfigSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+        <button v-else-if="showConfigSource === 'kv'" type="button" class="cfg-reset-link" @click="resetShowSettings">恢复默认</button>
       </div>
     </div>
 
-    <div class="cfg-group-label cfg-group-label--first">展示样式</div>
-    <div class="show-style-grid" role="radiogroup" aria-label="Show 展示样式">
-      <button type="button"
-              v-for="opt in showStyleOptions"
-              :key="opt.value"
-              class="show-style-card"
-              :class="{ 'is-selected': showForm.style === opt.value }"
-              role="radio"
-              :aria-checked="String(showForm.style === opt.value)"
-              @click="selectShowStyle(opt.value)">
-        <div class="show-style-thumb" :class="{ 'show-style-thumb--journal': opt.value === 'journal', 'show-style-thumb--gallery': opt.value === 'gallery', 'show-style-thumb--filmstrip': opt.value === 'filmstrip' }" aria-hidden="true">
-          <template v-if="opt.value === 'gallery'"><span></span><span></span><span></span></template>
-          <template v-else-if="opt.value === 'filmstrip'"><span></span><span></span><span></span></template>
-        </div>
-        <div class="show-style-meta">
-          <div class="show-style-name">
-            <span>{{ opt.label }}</span>
-            <span class="show-style-tag" v-if="showForm.style === opt.value">已选中</span>
-            <span class="show-style-tag" v-else-if="opt.badge">{{ opt.badge }}</span>
-          </div>
-          <span class="show-style-desc">{{ opt.desc }}</span>
-        </div>
-      </button>
-    </div>
-
-    <div class="cfg-group-label">功能开关</div>
     <div class="cfg-group">
-      <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta">
-          <strong>开放公开 Show 页面</strong>
-          <span>关闭后 /show 显示暂未开放，已发布作品记录不会丢失</span>
+      <div class="cfg-row cfg-row--picker" :class="{'is-picker-open': openMenu==='picker:showStyle'}"
+           @click.stop="toggleCfgPicker('picker:showStyle', $event.currentTarget)">
+        <div class="cfg-row__meta"><strong>展示样式</strong></div>
+        <div class="cfg-row__ctrl">
+          <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
+                  :aria-expanded="String(openMenu==='picker:showStyle')" aria-label="Show 展示样式">
+            <span>{{ showStyleLabel }}</span>
+            <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+            </svg>
+          </button>
         </div>
+        <transition name="cfg-pop">
+          <div v-if="openMenu==='picker:showStyle'" :class="['cfg-popover', {'is-up': menuUp}]"
+               role="listbox" aria-label="Show 展示样式" @click.stop>
+            <button type="button" v-for="opt in showStyleOptions" :key="opt.value"
+                    class="cfg-popover__opt" :class="{'is-selected': showForm.style === opt.value}"
+                    role="option" :aria-selected="String(showForm.style === opt.value)"
+                    @click="pickShowStyle(opt.value)">
+              <span>{{ opt.label }}</span>
+              <svg v-if="showForm.style === opt.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5"/>
+              </svg>
+            </button>
+          </div>
+        </transition>
+      </div>
+
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta"><strong>开放公开 Show 页面</strong></div>
         <div class="cfg-row__ctrl">
           <label class="switch">
             <input type="checkbox" v-model="showForm.enabled" role="switch"
@@ -4126,10 +3998,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
 
       <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta">
-          <strong>显示分享按钮</strong>
-          <span>在 Show 页眉右侧提供分享与复制链接入口</span>
-        </div>
+        <div class="cfg-row__meta"><strong>显示分享按钮</strong></div>
         <div class="cfg-row__ctrl">
           <label class="switch">
             <input type="checkbox" v-model="showForm.showShareButton" role="switch"
@@ -4142,10 +4011,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
 
       <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta">
-          <strong>显示标签筛选栏</strong>
-          <span>包含 2 个及以上标签分组时，在顶部展示快速筛选胶囊</span>
-        </div>
+        <div class="cfg-row__meta"><strong>显示标签筛选栏</strong></div>
         <div class="cfg-row__ctrl">
           <label class="switch">
             <input type="checkbox" v-model="showForm.showTagFilter" role="switch"
@@ -4158,10 +4024,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
 
       <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta">
-          <strong>列表卡片显示标题与说明</strong>
-          <span>关闭后列表保持纯净影像，点开灯箱仍可查看说明</span>
-        </div>
+        <div class="cfg-row__meta"><strong>卡片显示标题与说明</strong></div>
         <div class="cfg-row__ctrl">
           <label class="switch">
             <input type="checkbox" v-model="showForm.showCaptions" role="switch"
@@ -4174,10 +4037,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
 
       <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta">
-          <strong>允许灯箱下载原文件</strong>
-          <span>开启后访客可在放大预览中直接下载原图或原视频</span>
-        </div>
+        <div class="cfg-row__meta"><strong>允许灯箱下载原文件</strong></div>
         <div class="cfg-row__ctrl">
           <label class="switch">
             <input type="checkbox" v-model="showForm.allowDownload" role="switch"
@@ -4190,13 +4050,12 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
     </div>
 
-    <div class="cfg-group-label">封面文案与分页</div>
+    <div class="cfg-group-head" style="margin-top:12px">
+      <span class="cfg-group-title">封面与分页</span>
+    </div>
     <div class="cfg-group">
       <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <strong>页面主标题</strong>
-          <span>显示在封面主标题与浏览器标题（默认 {{ showConfigEnvBaseline.title }}）</span>
-        </div>
+        <div class="cfg-row__meta"><strong>页面主标题</strong></div>
         <div class="cfg-row__ctrl">
           <input class="cfg-input" type="text" maxlength="40" v-model="showForm.title"
                  @input="scheduleAutoSave('show')" @change="flushAutoSave('show')"
@@ -4205,10 +4064,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
 
       <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <strong>封面眉标</strong>
-          <span>主标题上方的短标语（默认 {{ showConfigEnvBaseline.eyebrow }}）</span>
-        </div>
+        <div class="cfg-row__meta"><strong>封面眉标</strong></div>
         <div class="cfg-row__ctrl">
           <input class="cfg-input" type="text" maxlength="40" v-model="showForm.eyebrow"
                  @input="scheduleAutoSave('show')" @change="flushAutoSave('show')"
@@ -4217,22 +4073,16 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
       </div>
 
       <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <strong>封面简介</strong>
-          <span>主标题下方的简介文案，最多 160 字</span>
-        </div>
+        <div class="cfg-row__meta"><strong>封面简介</strong></div>
         <div class="cfg-row__ctrl">
           <input class="cfg-input" type="text" maxlength="160" v-model="showForm.intro"
                  @input="scheduleAutoSave('show')" @change="flushAutoSave('show')"
-                 :placeholder="showConfigEnvBaseline.intro || '用照片和视频记录值得分享的片刻。'" aria-label="Show 封面简介" />
+                 :placeholder="showConfigEnvBaseline.intro || '简介'" aria-label="Show 封面简介" />
         </div>
       </div>
 
       <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <strong>每页加载数量</strong>
-          <span>范围 6 ~ 36，默认每次加载 12 条作品</span>
-        </div>
+        <div class="cfg-row__meta"><strong>每页加载数量</strong></div>
         <div class="cfg-row__ctrl">
           <div class="cfg-num-wrap">
             <input type="number" min="6" max="36" step="1" v-model.number="showForm.pageSize"
@@ -4243,22 +4093,7 @@ html[data-theme="dark"] .share-metrics{border-color:rgba(148,163,184,.12);box-sh
         </div>
       </div>
     </div>
-
-    <div class="cfg-actions">
-      <div class="cfg-actions__spacer">
-        <a class="btn" :href="'/show?preview_style=' + showForm.style" target="_blank" rel="noopener">
-          <i class="fas fa-up-right-from-square"></i>
-          <span>预览样式</span>
-        </a>
-        <button type="button" class="btn" @click="openShowManager">
-          <i class="fas fa-layer-group"></i>
-          <span>管理作品</span>
-        </button>
-      </div>
-    </div>
   </section>
-
-
   </section>
 
   <!-- /① 文件浏览 -->
@@ -5252,6 +5087,11 @@ const __kvApp = Vue.createApp({
        缺节点警告必须等它为 true 才显示，否则加载中途会误报"没有绑定"。 */
     airdropBackendLoaded: false,
     airdropDays: 7,
+    airdropDayOptions: [
+      { value: 1, label: '近 24 小时' },
+      { value: 7, label: '近 7 天' },
+      { value: 30, label: '近 30 天' },
+    ],
     airdropStatsLoading: false,
     airdropStats: null,
     airdropStatsError: '',
@@ -5933,6 +5773,30 @@ const __kvApp = Vue.createApp({
         discord:'fab fa-discord', huggingface:'fas fa-robot', webdav:'fas fa-hard-drive', github:'fab fa-github'
       }[this.storage] || 'fas fa-database';
     },
+    headerStatusColor() {
+      if (this.statusChecking) return '#f59e0b';
+      const items = this.statusItems || [];
+      let hasConnected = false;
+      for (const item of items) {
+        const s = this.status?.[item.key];
+        if (!s) continue;
+        if (s.connected) hasConnected = true;
+        else if (!this.unconf(s)) return '#ef4444';
+      }
+      return hasConnected ? '#22c55e' : '#94a3b8';
+    },
+    thumbBackendLabel() {
+      const hit = (this.thumbBackends || []).find(b => b.value === this.thumbForm.backend);
+      return hit ? hit.label : (this.thumbForm.backend || '');
+    },
+    showStyleLabel() {
+      const hit = (this.showStyleOptions || []).find(o => o.value === this.showForm.style);
+      return hit ? hit.label : (this.showForm.style || '');
+    },
+    airdropDaysLabel() {
+      const hit = (this.airdropDayOptions || []).find(d => d.value === this.airdropDays);
+      return hit ? hit.label : (this.airdropDays + ' 天');
+    },
   },
 
   created() {
@@ -6071,6 +5935,40 @@ const __kvApp = Vue.createApp({
         this.menuUp = panel.offsetHeight > below && above > below;
         panel.style.maxHeight = Math.max(56, this.menuUp ? above : below) + 'px';
       });
+    },
+    toggleCfgPicker(key, hostEl) {
+      this.openMenu = this.openMenu === key ? null : key;
+      this.menuUp = false;
+      if (!this.openMenu) return;
+      this.$nextTick(() => {
+        if (this.openMenu !== key) return;
+        const panel = hostEl?.querySelector?.('.cfg-popover');
+        if (!panel) return;
+        const rect = hostEl.getBoundingClientRect();
+        const height = document.documentElement.clientHeight;
+        const obstacles = [...document.querySelectorAll('.dock, .batch-dock')]
+          .map(element => element.getBoundingClientRect())
+          .filter(bounds => bounds.height && bounds.top > 0 && bounds.top < height);
+        const below = Math.min(height, ...obstacles.map(bounds => bounds.top)) - rect.bottom - 12;
+        const above = rect.top - 12;
+        this.menuUp = panel.offsetHeight > below && above > below;
+      });
+    },
+    selectThumbBackend(value) {
+      this.openMenu = null;
+      if (this.thumbForm.backend === value) return;
+      this.thumbForm.backend = value;
+      this.flushAutoSave('thumb');
+    },
+    pickShowStyle(style) {
+      this.openMenu = null;
+      this.selectShowStyle(style);
+    },
+    selectAirdropDays(days) {
+      this.openMenu = null;
+      if (this.airdropDays === days) return;
+      this.airdropDays = days;
+      this.loadAirdropStats();
     },
 
     /* ================= 长按选择（替代常显的圆形勾选框） =================
