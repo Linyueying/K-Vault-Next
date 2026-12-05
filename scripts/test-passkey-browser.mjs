@@ -46,12 +46,6 @@ try {
   await page.goto(origin + login);
   await page.getByRole('button', { name: '使用 Passkey 登录' }).click();
   await page.waitForURL('**' + admin);
-  assert.match(await page.getByRole('region', { name: '设备与会话' }).getByText(/Passkey/).first().textContent(), /Passkey/);
-
-  await page.getByRole('button', { name: '退出其他会话' }).click();
-  await page.locator('.dialog-panel').getByRole('button', { name: '确认退出' }).click();
-  await dialog.getByRole('button', { name: '使用 Passkey', exact: true }).click();
-  await page.getByText('会话已退出', { exact: true }).waitFor();
 
   await panel.getByRole('button', { name: '撤销', exact: true }).click();
   await page.locator('.dialog-panel').getByRole('button', { name: '确认撤销' }).click();

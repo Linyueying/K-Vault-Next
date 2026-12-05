@@ -31,11 +31,14 @@ import {
     readMcpConfigFromEnv,
     readThumbConfigFromEnv,
     readShowConfigFromEnv,
+    readSessionConfigFromEnv,
     WEBDAV_BACKENDS,
     THUMB_BACKENDS,
     SHOW_STYLES,
     MIN_SHOW_PAGE_SIZE,
     MAX_SHOW_PAGE_SIZE,
+    MIN_SESSION_REMEMBER_HOURS,
+    MAX_SESSION_REMEMBER_HOURS,
     MAX_AIRDROP_STATS_RETENTION,
     MCP_TOOL_IDS,
     CONFIG_GROUPS
@@ -57,7 +60,7 @@ function json(data, status = 200) {
 
 /** 组装给前端的完整视图 */
 async function buildView(env) {
-    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office] = await Promise.all([
+    const [guest, cors, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office, session] = await Promise.all([
         getRuntimeConfig(env, 'guest'),
         getRuntimeConfig(env, 'cors'),
         getRuntimeConfig(env, 'upload'),
@@ -68,7 +71,8 @@ async function buildView(env) {
         getRuntimeConfig(env, 'mcp'),
         getRuntimeConfig(env, 'thumb'),
         getRuntimeConfig(env, 'show'),
-        getRuntimeConfig(env, 'office')
+        getRuntimeConfig(env, 'office'),
+        getRuntimeConfig(env, 'session')
     ]);
 
     return {
@@ -147,6 +151,10 @@ async function buildView(env) {
             available: availableThumbBackends(env)
         },
         office: { enabled: office.enabled === true },
+        session: {
+            rememberHours: session.rememberHours,
+            source: session.source
+        },
         show: {
             enabled: show.enabled !== false,
             style: show.style,
@@ -189,6 +197,8 @@ async function buildView(env) {
         thumbEnvBaseline: readThumbConfigFromEnv(env),
         // Show 公开影像展的环境变量基线
         showEnvBaseline: readShowConfigFromEnv(env),
+        // 登录态保持时间的环境变量基线（SESSION_TTL_HOURS，缺省 24 小时）
+        sessionEnvBaseline: readSessionConfigFromEnv(env),
         hasKvBinding: Boolean(env?.img_url),
         // D1 是否绑定 —— 回滚模式关闭后 D1 是唯一数据源，前端据此给出风险提示
         hasD1Binding: Boolean(env?.DB && typeof env.DB.prepare === 'function')
@@ -568,6 +578,19 @@ export function validateShow(input) {
     return { ok: true, value };
 }
 
+/**
+ * 校验登录态保持时间配置。
+ */
+export function validateSession(input) {
+    if (!input || typeof input !== 'object') return { error: 'session 必须是对象。' };
+    if (input.rememberHours === undefined) return { ok: true, value: {} };
+    const hours = Number(input.rememberHours);
+    if (!Number.isInteger(hours) || hours < MIN_SESSION_REMEMBER_HOURS || hours > MAX_SESSION_REMEMBER_HOURS) {
+        return { error: `登录态保持时间需为 ${MIN_SESSION_REMEMBER_HOURS} ~ ${MAX_SESSION_REMEMBER_HOURS} 小时之间的整数。` };
+    }
+    return { ok: true, value: { rememberHours: hours } };
+}
+
 export async function onRequestGet(context) {
     const { env } = context;
     try {
@@ -599,12 +622,13 @@ export async function onRequestPost(context) {
     const thumbInput = body?.thumb;
     const showInput = body?.show;
     const officeInput = body?.office;
+    const sessionInput = body?.session;
     if (officeInput !== undefined && typeof officeInput?.enabled !== 'boolean') {
         return json({ error: 'office.enabled 必须是布尔值。' }, 400);
     }
 
-    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput) {
-        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show / office）。' }, 400);
+    if (!guestInput && !corsInput && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput && !sessionInput) {
+        return json({ error: '缺少要保存的配置分组（guest / cors / upload / storage / branding / airdrop / webdav / mcp / thumb / show / office / session）。' }, 400);
     }
 
     // 先做全量校验，避免「前半组写进去、后半组校验失败」的半更新状态
@@ -620,6 +644,7 @@ export async function onRequestPost(context) {
     if (thumbInput) checks.push(['thumb', validateThumb(thumbInput, env), thumbInput]);
     if (showInput) checks.push(['show', validateShow(showInput), showInput]);
     if (officeInput) checks.push(['office', { value: { enabled: officeInput.enabled } }, officeInput]);
+    if (sessionInput) checks.push(['session', validateSession(sessionInput), sessionInput]);
 
     for (const [, result] of checks) {
         if (result.error) return json({ error: result.error }, 400);

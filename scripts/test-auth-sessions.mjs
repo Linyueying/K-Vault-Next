@@ -9,6 +9,12 @@ import { onRequestPost as passkeyAction } from '../functions/api/auth/passkey.js
 import { onRequestGet as check } from '../functions/api/auth/check.js';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
+import {
+  onRequestGet as getSettings,
+  onRequestPost as postSettings,
+  onRequestDelete as deleteSettings,
+} from '../functions/api/manage/settings.js';
+import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
 import { checkAuthentication, createSession } from '../functions/utils/auth.js';
 import '../assets/js/vault-sync.js';
 
@@ -24,20 +30,30 @@ function context(env, path, cookie, options = {}) {
   return { env, request, data: {}, next: () => new Response('protected') };
 }
 
-async function signIn(env, userAgent) {
+async function signIn(env, userAgent, { remember, expectedMaxAge = 86400 } = {}) {
+  const payload = { username, password: env.BASIC_PASS };
+  if (remember !== undefined) payload.remember = remember;
   const response = await login(context(env, '/api/auth/login', null, {
-    method: 'POST', body: JSON.stringify({ username, password: env.BASIC_PASS }),
+    method: 'POST', body: JSON.stringify(payload),
     headers: { 'User-Agent': userAgent },
   }));
   assert.equal(response.status, 200, await response.clone().text());
   const cookie = response.headers.get('Set-Cookie');
-  assert.match(cookie, /^k_vault_session=[a-f0-9]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=86400$/);
+  if (expectedMaxAge === null) {
+    assert.match(cookie, /^k_vault_session=[a-f0-9]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+  } else {
+    assert.match(cookie, new RegExp(`^k_vault_session=[a-f0-9]{64}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${expectedMaxAge}$`));
+  }
   return cookie.split(';')[0];
 }
 
-test('D1 login, throttled activity, device management, API denial and password rotation', async t => {
+test('D1 login, read-only verify, remember-me, configurable TTL, API denial and password rotation', async t => {
+  invalidateRuntimeConfigCache();
   const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
+  t.after(() => {
+    invalidateRuntimeConfigCache();
+    db.close();
+  });
   const binding = wrapAsD1(db);
   const queries = [];
   const kv = new Map();
@@ -87,6 +103,7 @@ test('D1 login, throttled activity, device management, API denial and password r
   assert.match(stored.token_digest, /^[a-f0-9]{64}$/);
   assert.notEqual(stored.token_digest, primary.split('=')[1]);
 
+  // Read-only session verification: zero UPDATE writes to auth_sessions.
   queries.length = 0;
   const sameRequest = context(env, vault, primary);
   const checks = await Promise.all([checkAuthentication(sameRequest), checkAuthentication(sameRequest)]);
@@ -95,8 +112,46 @@ test('D1 login, throttled activity, device management, API denial and password r
   db.prepare('UPDATE auth_sessions SET last_seen_at = 0 WHERE id = ?').run(current.id);
   await protectedRequest(primary);
   await protectedRequest(primary);
-  assert.equal(queries.filter(sql => sql.includes('UPDATE auth_sessions')).length, 1);
-  assert.ok((await listFor(primary)).sessions.find(device => device.current).lastSeenAt > 0);
+  assert.equal(queries.filter(sql => sql.includes('UPDATE auth_sessions')).length, 0);
+
+  // Remember-me disabled issues a browser session cookie (no Max-Age) with <=12h server TTL.
+  const ephemeral = await signIn(env, 'Ephemeral Browser', { remember: false, expectedMaxAge: null });
+  assert.equal((await protectedRequest(ephemeral)).status, 200);
+  const ephemeralRow = (await listFor(ephemeral)).sessions.find(s => s.current);
+  assert.equal(ephemeralRow.expiresAt - ephemeralRow.createdAt, 12 * 60 * 60 * 1000);
+
+  // Configurable login session duration via /api/manage/settings.
+  const badSet = await postSettings(context(env, '/api/manage/settings', primary, {
+    method: 'POST', body: JSON.stringify({ session: { rememberHours: 0 } }),
+  }));
+  assert.equal(badSet.status, 400);
+  const savedSet = await postSettings(context(env, '/api/manage/settings', primary, {
+    method: 'POST', body: JSON.stringify({ session: { rememberHours: 168 } }),
+  }));
+  assert.equal(savedSet.status, 200);
+  const savedView = await savedSet.json();
+  assert.equal(savedView.session.rememberHours, 168);
+  assert.equal(savedView.session.source, 'kv');
+
+  const weekCookie = await signIn(env, 'Week Device', { remember: true, expectedMaxAge: 168 * 3600 });
+  const weekRow = (await listFor(weekCookie)).sessions.find(s => s.current);
+  assert.equal(weekRow.expiresAt - weekRow.createdAt, 168 * 3600 * 1000);
+
+  // Short configured duration also caps ephemeral remember=false server expiry.
+  const shortSet = await postSettings(context(env, '/api/manage/settings', primary, {
+    method: 'POST', body: JSON.stringify({ session: { rememberHours: 4 } }),
+  }));
+  assert.equal(shortSet.status, 200);
+  const shortEphemeral = await signIn(env, 'Short Ephemeral', { remember: false, expectedMaxAge: null });
+  const shortRow = (await listFor(shortEphemeral)).sessions.find(s => s.current);
+  assert.equal(shortRow.expiresAt - shortRow.createdAt, 4 * 3600 * 1000);
+
+  // Resetting session setting reverts to 24h baseline.
+  const resetRes = await deleteSettings(context(env, '/api/manage/settings?group=session', primary, { method: 'DELETE' }));
+  assert.equal(resetRes.status, 200);
+  const resetView = await (await getSettings(context(env, '/api/manage/settings', primary))).json();
+  assert.equal(resetView.session.rememberHours, 24);
+  assert.equal(resetView.session.source, 'env');
 
   const phoneID = devices.find(device => device.userAgent === 'Test Phone').id;
   assert.equal((await remove('?id=' + phoneID, primary, { Origin: 'https://elsewhere.test' })).status, 403);
@@ -107,7 +162,7 @@ test('D1 login, throttled activity, device management, API denial and password r
   assert.equal((await uploadChunk(context(env, '/api/chunked-upload/chunk', phone, { method: 'POST' }))).status, 401);
   assert.equal((await (await check(context(env, '/api/auth/check', phone))).json()).authenticated, false);
   assert.equal((await remove('?scope=others', phone)).status, 401);
-  assert.deepEqual(await (await remove('?scope=others', primary, await confirm('session:revoke:others', primary))).json(), { revoked: 1 });
+  assert.deepEqual(await (await remove('?scope=others', primary, await confirm('session:revoke:others', primary))).json(), { revoked: 4 });
   assert.equal((await protectedRequest(passkey)).status, 401);
   assert.equal((await protectedRequest(primary)).status, 200);
 

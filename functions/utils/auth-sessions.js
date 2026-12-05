@@ -1,7 +1,8 @@
 import { ensureSchema } from './schema.js';
+import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-config.js';
 
-export const SESSION_DURATION = 24 * 60 * 60 * 1000;
-const ACTIVITY_INTERVAL = 5 * 60 * 1000;
+export const SESSION_DURATION = DEFAULT_SESSION_REMEMBER_HOURS * 60 * 60 * 1000;
+export const EPHEMERAL_SESSION_DURATION = 12 * 60 * 60 * 1000;
 const encoder = new TextEncoder();
 const tokenPattern = /^[a-f0-9]{64}$/;
 
@@ -15,6 +16,16 @@ export function generateSessionToken() {
 
 export function hasSessionDatabase(env) {
   return typeof env.DB?.prepare === 'function';
+}
+
+export async function resolveSessionPolicy(env, { remember = true } = {}) {
+  const cfg = await getSessionConfig(env);
+  const rememberMs = cfg.rememberHours * 60 * 60 * 1000;
+  if (remember === false) {
+    const durationMs = Math.min(rememberMs, EPHEMERAL_SESSION_DURATION);
+    return { durationMs, maxAge: null };
+  }
+  return { durationMs: rememberMs, maxAge: Math.floor(rememberMs / 1000) };
 }
 
 async function sessionDatabase(env) {
@@ -31,7 +42,7 @@ async function tokenDigest(token, env) {
     encoder.encode(JSON.stringify(['k-vault-session', env.BASIC_USER, token]))));
 }
 
-// The account tag lets the device list exclude sessions from an earlier password.
+// The account tag lets sessions from an earlier password be pruned on login.
 // Stretch it only for issuance, outside the per-request lookup path.
 async function credentialTag(env) {
   const key = await crypto.subtle.importKey('raw', encoder.encode(env.BASIC_PASS), 'PBKDF2', false, ['deriveBits']);
@@ -41,21 +52,25 @@ async function credentialTag(env) {
   }, key, 256));
 }
 
-export async function createSession(user, env, request, { method = 'password', passkeyId = null } = {}) {
+export async function createSession(user, env, request, { method = 'password', passkeyId = null, remember = true, durationMs = null } = {}) {
   if (user !== env.BASIC_USER || !env.BASIC_PASS) throw new Error('Invalid session account');
 
   if (method === 'passkey' && (!passkeyId || !hasSessionDatabase(env))) {
     throw new Error('Passkey sessions require an active credential');
   }
 
+  const ttlMs = (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 60_000)
+    ? Math.round(durationMs)
+    : (await resolveSessionPolicy(env, { remember })).durationMs;
+
   const token = generateSessionToken();
   const digest = await tokenDigest(token, env);
   const now = Date.now();
-  const expiresAt = now + SESSION_DURATION;
+  const expiresAt = now + ttlMs;
 
   if (!hasSessionDatabase(env)) {
     await env.img_url.put(`session:v2:${digest}`, JSON.stringify({ user, createdAt: now, expiresAt, method }), {
-      expirationTtl: SESSION_DURATION / 1000,
+      expirationTtl: Math.max(60, Math.floor(ttlMs / 1000)),
     });
     return token;
   }
@@ -88,24 +103,11 @@ export async function verifySession(token, env) {
   }
 
   const db = await sessionDatabase(env);
-  const row = await db.prepare(`SELECT id, username AS user, auth_method AS method, passkey_id AS passkeyId,
+  // 只读校验：不再周期性 UPDATE last_seen_at，减少 D1 写入额度消耗。
+  return await db.prepare(`SELECT id, username AS user, auth_method AS method, passkey_id AS passkeyId,
     created_at AS createdAt, last_seen_at AS lastSeenAt, expires_at AS expiresAt, credential_tag AS credentialTag
     FROM auth_sessions WHERE token_digest = ? AND username = ? AND expires_at > ?`)
-    .bind(digest, env.BASIC_USER, now).first();
-  if (!row) return null;
-
-  const cutoff = now - ACTIVITY_INTERVAL;
-  if (row.lastSeenAt <= cutoff) {
-    const update = await db.prepare(`UPDATE auth_sessions SET last_seen_at = ?
-      WHERE id = ? AND last_seen_at <= ? AND expires_at > ?`).bind(now, row.id, cutoff, now).run();
-    if (update.meta?.changes === 0) {
-      // Another request may have just touched this row or revoked it.
-      return await db.prepare(`SELECT id, username AS user, auth_method AS method, passkey_id AS passkeyId,
-        created_at AS createdAt, expires_at AS expiresAt, credential_tag AS credentialTag
-        FROM auth_sessions WHERE id = ? AND expires_at > ?`).bind(row.id, Date.now()).first();
-    }
-  }
-  return row;
+    .bind(digest, env.BASIC_USER, now).first() || null;
 }
 
 export async function deleteSession(token, env) {

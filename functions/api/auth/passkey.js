@@ -3,7 +3,7 @@ import {
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from '../../vendor/webauthn/server.js';
 import { checkAuthentication, createClearSessionCookieHeader, createLegacyClearSessionCookieHeader,
-  createSession, createSessionCookieHeader, safeStringEqual } from '../../utils/auth.js';
+  createSession, createSessionCookieHeader, resolveSessionPolicy, safeStringEqual } from '../../utils/auth.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 import { applyFailure, fixedWindowRateLimit, getAccountLockState, getClientIp, resetFailures } from '../../utils/ratelimit.js';
 import { hasStepUp, validStepUpTarget } from '../../utils/step-up.js';
@@ -126,10 +126,12 @@ async function post(context, site, body) {
     const tx = await consumePasskeyTransaction(db, site, { token: loginTransaction(request), purpose: 'login' });
     if (!tx) throw denied();
     const passkeyId = await assertion(db, site, tx.challenge, body.response, true);
-    const token = await createSession(site.user, env, request, { method: 'passkey', passkeyId });
+    const remember = body?.remember !== false;
+    const { durationMs, maxAge } = await resolveSessionPolicy(env, { remember });
+    const token = await createSession(site.user, env, request, { method: 'passkey', passkeyId, remember, durationMs });
     if (!token) throw denied();
     const headers = new Headers(apiSuccess().headers);
-    headers.append('Set-Cookie', createSessionCookieHeader(token));
+    headers.append('Set-Cookie', createSessionCookieHeader(token, maxAge));
     headers.append('Set-Cookie', cookie('', 0));
     return Response.json({ success: true }, { headers });
   }

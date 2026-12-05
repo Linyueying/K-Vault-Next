@@ -6,6 +6,7 @@ import {
   createSession,
   createSessionCookieHeader,
   isAuthRequired,
+  resolveSessionPolicy,
   safeStringEqual,
 } from '../../utils/auth.js';
 import {
@@ -83,6 +84,7 @@ export async function onRequestPost(context) {
     const body = await request.json();
     const username = String(body?.username ?? body?.user ?? '').trim();
     const password = String(body?.password ?? body?.pass ?? '');
+    const remember = body?.remember !== false;
 
     if (!username || password === '') {
       return new Response(JSON.stringify({
@@ -123,7 +125,8 @@ export async function onRequestPost(context) {
       if (passMatch) {
         // 登录成功：清零失败计数
         await resetFailures(env, username, 'login-account');
-        const sessionToken = await createSession(username, env, request);
+        const { durationMs, maxAge } = await resolveSessionPolicy(env, { remember });
+        const sessionToken = await createSession(username, env, request, { remember, durationMs });
 
         return new Response(JSON.stringify({
           success: true,
@@ -132,7 +135,7 @@ export async function onRequestPost(context) {
           headers: {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'Set-Cookie': createSessionCookieHeader(sessionToken)
+            'Set-Cookie': createSessionCookieHeader(sessionToken, maxAge)
           }
         });
       }

@@ -315,23 +315,26 @@ KV / R2 用量面板
   .kv-plan-badge,.kv-usage-date{flex:none;white-space:nowrap}
   .kv-usage-date{font-size:.68rem}
 }
-.kv-usage-date{font-size:.72rem;font-weight:600;color:var(--text-muted);background:var(--glass-subtle);padding:2px var(--sp-2);border-radius:var(--r-pill);border:1px solid var(--glass-border-ice);font-family:'JetBrains Mono',monospace;white-space:nowrap}
-.kv-plan-badge{font-size:var(--fs-xs);font-weight:800;padding:3px 10px;border-radius:var(--r-pill);letter-spacing:.03em;animation:pop .28s var(--ease-apple) backwards}
-.kv-plan-badge.free{background:rgba(100,116,139,.16);color:var(--text-muted);border:1px solid rgba(100,116,139,.35)}
-.kv-plan-badge.paid{background:linear-gradient(135deg,rgba(251,191,36,.2),rgba(245,158,11,.12));color:#92400e;border:1px solid rgba(245,158,11,.4)}
-html[data-theme="dark"] .kv-plan-badge.paid{color:#fbbf24;border-color:rgba(251,191,36,.35)}
+.kv-usage-date{font-size:.72rem;font-weight:600;color:var(--text-muted);background:var(--fill-secondary);padding:2px var(--sp-2);border-radius:var(--r-pill);border:0;font-family:'JetBrains Mono',monospace;white-space:nowrap}
+.kv-plan-badge{font-size:var(--fs-xs);font-weight:700;padding:3px 10px;border-radius:var(--r-pill);letter-spacing:.02em;animation:pop .28s var(--ease-apple) backwards}
+.kv-plan-badge.free{background:var(--fill-secondary);color:var(--text-muted);border:0}
+.kv-plan-badge.paid{background:rgba(245,158,11,.14);color:#92400e;border:0}
+html[data-theme="dark"] .kv-plan-badge.paid{color:#fbbf24;background:rgba(251,191,36,.16)}
 
 /* BETA 徽章 —— 隔空投送仍在 Beta，入口与管理面板都要让人一眼看出来 */
 .badge-beta{font-size:.62rem;font-weight:800;letter-spacing:.05em;padding:1px 6px;margin-left:5px;border-radius:var(--r-pill);background:linear-gradient(135deg,rgba(2,132,199,.16),rgba(139,92,246,.14));color:var(--primary-dark);border:1px solid rgba(2,132,199,.3)}
 html[data-theme="dark"] .badge-beta{color:#7dd3fc;border-color:rgba(56,189,248,.35)}
 
-/* 隔空投送 · 使用记录表 */
-.airdrop-recent{margin-top:var(--sp-3);border:1px solid var(--glass-border-ice);border-radius:var(--r-md);overflow:hidden}
+/* 隔空投送 · 使用记录表（与 20px 圆角卡片风格统一） */
+.airdrop-recent{margin-top:var(--sp-3);border:0;border-radius:var(--group-radius);background:var(--group-bg);box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
+html[data-theme="dark"] .airdrop-recent{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 /* 第二列用 minmax(0,1fr) 而非 1fr：1fr 的隐式最小值是 auto，
    长用户名/长编码会把这一列撑宽、顶破卡片；minmax(0,...) 才能收缩。 */
-.airdrop-recent__row{display:grid;grid-template-columns:76px 68px minmax(190px,1fr) 84px 104px 56px;gap:var(--sp-2);align-items:center;padding:8px var(--sp-3);font-size:var(--fs-sm)}
-.airdrop-recent__row + .airdrop-recent__row{border-top:1px solid rgba(148,163,184,.16)}
-.airdrop-recent__row--head{background:var(--glass-subtle);font-weight:700;font-size:var(--fs-xs);color:var(--text-muted)}
+.airdrop-recent__row{display:grid;grid-template-columns:76px 68px minmax(190px,1fr) 84px 104px 56px;gap:var(--sp-2);align-items:center;padding:10px 16px;font-size:var(--fs-sm);transition:background-color .15s ease}
+.airdrop-recent__row:not(.airdrop-recent__row--head):hover{background:rgba(15,23,42,.025)}
+html[data-theme="dark"] .airdrop-recent__row:not(.airdrop-recent__row--head):hover{background:rgba(255,255,255,.035)}
+.airdrop-recent__row + .airdrop-recent__row{border-top:1px solid var(--hairline)}
+.airdrop-recent__row--head{background:var(--fill-secondary);font-weight:600;font-size:var(--fs-xs);color:var(--text-muted)}
 .airdrop-recent__row > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .airdrop-recent__row .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700}
 .airdrop-recent__row .airdrop-ip{display:flex;flex-direction:column;gap:1px;font-size:var(--fs-xs);color:var(--text-sub);line-height:1.35;min-width:0}
@@ -345,7 +348,7 @@ html[data-theme="dark"] .airdrop-clear-btn{color:#fca5a5;border-color:rgba(248,1
 @media (max-width:760px){
   /* 条目改为两行卡片：上行 连接码 + 状态 + 时间，下行 收发 IP + 角色。
      手机也要看得到 IP —— 之前把 IP 列直接隐藏，管理员在移动端永远看不到。 */
-  .airdrop-recent__row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"code code" "status time" "ip ip" "role role";gap:4px var(--sp-3);padding:10px var(--sp-3);align-items:start}
+  .airdrop-recent__row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"code code" "status time" "ip ip" "role role";gap:4px var(--sp-3);padding:12px 14px;align-items:start}
   .airdrop-recent__row > span:nth-child(1){grid-area:code}
   .airdrop-recent__row > span:nth-child(2){grid-area:status;justify-self:start}
   .airdrop-recent__row > span:nth-child(3){grid-area:ip}
@@ -354,23 +357,23 @@ html[data-theme="dark"] .airdrop-clear-btn{color:#fca5a5;border-color:rgba(248,1
   .airdrop-recent__row--head{display:none}
 }
 .kv-usage-actions{display:flex;gap:var(--sp-1)}
-.kv-usage-empty{padding:var(--sp-6);text-align:center;color:var(--text-muted);font-size:var(--fs-sm);display:flex;flex-direction:column;align-items:center;gap:var(--sp-2);line-height:1.6}
+.kv-usage-empty{padding:var(--sp-5) var(--sp-4);text-align:center;color:var(--text-muted);font-size:var(--fs-sm);display:flex;flex-direction:column;align-items:center;gap:var(--sp-2);line-height:1.6}
 /* L5：floatSoft 无限浮动已删 */
-.kv-usage-empty i{font-size:1.6rem;opacity:.4}
-.kv-usage-warn{margin-bottom:var(--sp-3);padding:9px var(--sp-3);border-radius:var(--r-md);background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.35);font-size:var(--fs-xs);color:#92400e;display:flex;align-items:flex-start;gap:var(--sp-2);line-height:1.55;animation:shakeIn .45s var(--ease-apple) backwards;}
+.kv-usage-empty i{font-size:1.4rem;opacity:.4}
+.kv-usage-warn{margin-bottom:var(--sp-3);padding:9px var(--sp-3);border-radius:12px;background:rgba(245,158,11,.1);border:0;font-size:var(--fs-xs);color:#92400e;display:flex;align-items:flex-start;gap:var(--sp-2);line-height:1.55;animation:shakeIn .45s var(--ease-apple) backwards;}
 html[data-theme="dark"] .kv-usage-warn{color:#fbbf24}
 .kv-usage-warn i{flex-shrink:0;margin-top:2px}
-.kv-usage-body{display:flex;flex-direction:column;gap:var(--sp-4)}
-.kv-usage-block{padding:var(--sp-3) 14px;border-radius:var(--r-md);border:1px solid var(--glass-border-ice);background:var(--glass-subtle);transition:background .45s var(--ease-apple),border-color .45s var(--ease-apple),box-shadow .45s var(--ease-apple)}
-.kv-usage-label{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-sm);font-weight:700;flex-wrap:wrap;gap:6px}
+.kv-usage-body{display:flex;flex-direction:column;gap:var(--sp-3)}
+.kv-usage-block{padding:var(--sp-3) 14px;border-radius:14px;border:1px solid var(--hairline);background:var(--fill-secondary);transition:background .3s var(--ease-apple),border-color .3s var(--ease-apple)}
+.kv-usage-label{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-sm);font-weight:650;flex-wrap:wrap;gap:6px}
 .kv-usage-label i{color:var(--primary);margin-right:var(--sp-1)}
 .kv-usage-total{font-family:'JetBrains Mono',monospace;font-size:var(--fs-xs);color:var(--text-muted)}
 .kv-usage-total.muted{color:var(--text-muted)}
 .kv-usage-meta{display:flex;justify-content:space-between;margin-top:7px;font-size:var(--fs-xs);color:var(--text-muted);flex-wrap:wrap;gap:6px}
 .kv-usage-meta strong{color:var(--text-main);font-family:'JetBrains Mono',monospace}
-.kv-ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:10px}
-.kv-op-item{padding:9px 11px;border-radius:var(--r-xs);background:var(--glass-surface);border:1px solid var(--glass-border-ice)}
-.kv-op-head{display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);font-weight:700;margin-bottom:7px}
+.kv-ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px}
+.kv-op-item{padding:9px 11px;border-radius:10px;background:var(--group-bg-elevated);border:1px solid var(--hairline)}
+.kv-op-head{display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);font-weight:650;margin-bottom:7px}
 .kv-op-bar{height:5px;border-radius:var(--r-pill);background:rgba(148,163,184,.2);overflow:hidden;margin-bottom:6px}
 .kv-op-bar-inner{height:100%;border-radius:var(--r-pill);transition:transform .4s var(--ease-fluid);transform-origin:left center}
 .kv-op-nums{display:flex;justify-content:space-between;font-size:var(--fs-xs);color:var(--text-muted);font-family:'JetBrains Mono',monospace}
@@ -1854,10 +1857,11 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
 .cfg-popover{
   position:absolute;top:4px;right:12px;
   min-width:196px;max-width:min(264px,calc(100vw - 36px));
+  max-height:min(60vh,360px);overflow-y:auto;
   padding:6px 0;border-radius:22px;
   background:#ffffff;
   box-shadow:0 16px 48px -8px rgba(15,23,42,.18),0 4px 14px -4px rgba(15,23,42,.06);
-  z-index:220;transform-origin:top right;overflow:hidden;
+  z-index:220;transform-origin:top right;
 }
 .cfg-picker-inline .cfg-popover{right:0;top:calc(100% + 6px);min-width:160px}
 html[data-theme="dark"] .cfg-popover{
@@ -1905,19 +1909,16 @@ html[data-theme="dark"] .cfg-popover__opt:active{background:rgba(255,255,255,.1)
 .cfg-subrows.is-open{grid-template-rows:1fr;opacity:1;visibility:visible;pointer-events:auto;transition:grid-template-rows .24s var(--ease-apple),opacity .2s var(--ease-apple),visibility 0s}
 .cfg-subrows__inner{overflow:hidden;min-height:0}
 .cfg-subrows__inner > .cfg-row:first-child{border-top:0}
-.cfg-usage-idle{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05)}
-html[data-theme="dark"] .cfg-usage-idle{border:1px solid rgba(148,163,184,.12);box-shadow:none}
-.cfg-usage-idle__text{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
-.cfg-usage-idle__text strong{display:block;font-size:.94rem;font-weight:500;color:var(--text-main)}
-.cfg-usage-idle__text span{display:block;margin-top:2px;font-size:.78rem;color:var(--text-muted)}
-.cfg-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:24px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:0;color:var(--text-muted);font-size:.82rem;line-height:1.5}
+.kv-usage-card{overflow:hidden}
+.kv-usage-trigger .kv-usage-chevron{transition:transform .22s var(--ease-apple)}
+.kv-usage-trigger.is-open .kv-usage-chevron{transform:rotate(90deg)}
+.kv-usage-drawer{padding:0 18px 18px;border-top:1px solid var(--hairline)}
+.kv-usage-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 8px}
+.kv-usage-bar__meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.kv-usage-footer{display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);color:var(--text-muted);padding-top:2px}
+.cfg-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;padding:24px 18px;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);color:var(--text-muted);font-size:.82rem;line-height:1.5}
+html[data-theme="dark"] .cfg-empty{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 .cfg-empty strong{font-size:.88rem;font-weight:550;color:var(--text-main)}
-.share-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:var(--fill-secondary);border:0;margin-bottom:14px}
-.share-tabs__btn{height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--text-muted);font-family:inherit;font-size:.81rem;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
-.share-tabs__btn:hover{color:var(--text-main)}
-.share-tabs__btn.is-on{background:var(--group-bg-elevated);color:var(--text-main);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.08)}
-.share-tabs__cnt{font-size:.69rem;font-weight:700;padding:1px 6px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-variant-numeric:tabular-nums}
-.share-tabs__btn.is-on .share-tabs__cnt{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
 .share-metrics{display:grid;grid-template-columns:repeat(4,1fr);border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden;margin-bottom:14px}
 html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 .share-metrics--6{grid-template-columns:repeat(6,1fr)}
@@ -1927,20 +1928,27 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
 .share-metric__val.is-ok{color:var(--c-success-text)}
 .share-metric__val.is-warn{color:var(--c-warn)}
 .share-metric__label{margin-top:3px;font-size:.71rem;font-weight:600;color:var(--text-muted)}
-.share-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
-.share-chips{display:flex;align-items:center;gap:6px;overflow-x:auto;max-width:100%;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-.share-chips::-webkit-scrollbar{display:none}
-.share-chip{flex:none;height:30px;padding:0 11px;border-radius:var(--r-pill);border:1px solid var(--hairline);background:var(--group-bg);color:var(--text-sub);font-family:inherit;font-size:.74rem;font-weight:650;display:inline-flex;align-items:center;gap:5px;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease}
-.share-chip:hover{border-color:var(--primary-light);color:var(--primary)}
-.share-chip.is-on{background:var(--primary);border-color:var(--primary);color:#fff}
-.share-chip__cnt{font-size:.68rem;opacity:.82;font-variant-numeric:tabular-nums}
-.share-search-box{display:flex;align-items:center;gap:8px;height:34px;padding:0 11px;border-radius:10px;border:1px solid var(--hairline);background:var(--group-bg);flex:0 1 240px;min-width:180px;transition:border-color .18s ease,box-shadow .18s ease}
-.share-search-box--full{flex:1 1 100%;max-width:100%}
-.share-search-box:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px rgba(var(--primary-rgb),.14)}
-.share-search-box i{color:var(--text-muted);font-size:.76rem;flex:none}
-.share-search-box input{border:0;background:transparent;outline:none;font-family:inherit;font-size:.8rem;color:var(--text-main);width:100%;min-width:0}
+/* 分享管理：与文件/回收站/传输记录统一的极简工具栏与行操作 */
+.share-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:34px}
+.share-seg-scroll{max-width:100%;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.share-seg-scroll::-webkit-scrollbar{display:none}
+.rec-row.is-muted{opacity:.62}
+.rec-row__head{display:flex;align-items:center;gap:6px;min-width:0}
+.rec-tag{display:inline-flex;align-items:center;max-width:180px;padding:1px 7px;border-radius:6px;background:var(--fill-secondary);color:var(--text-sub);font-size:.7rem;font-weight:560;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
+.rec-badge--warn{background:rgba(245,158,11,.14);color:#b45309}
+html[data-theme="dark"] .rec-badge--warn{color:#fbbf24}
+.rec-badge--lock{gap:3px}
+.rec-slug{font-family:'JetBrains Mono',monospace;color:var(--text-sub)}
+.share-icon-btn{width:32px;height:32px;min-height:32px;border-radius:8px;border:0;background:transparent;color:var(--text-sub);display:inline-grid;place-items:center;cursor:pointer;flex:none;transition:background-color .15s ease,color .15s ease}
+.share-icon-btn:hover{background:rgba(15,23,42,.06);color:var(--text-main)}
+html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);color:var(--text-main)}
+.share-icon-btn--danger:hover{background:var(--c-danger-soft);color:var(--c-danger-strong)}
+@media (pointer:coarse){
+  .share-icon-btn{width:38px;height:38px;min-height:38px}
+}
 @media (max-width:640px){
   .cfg-row{padding:14px 16px;min-height:54px}
+  .kv-usage-drawer{padding:0 16px 16px}
   .cfg-input{width:150px;max-width:48vw}
   .cfg-num-wrap input{width:58px}
   .cfg-actions{justify-content:stretch}
@@ -1954,11 +1962,9 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
   .share-metrics--6 .share-metric:nth-child(3n){border-right:0}
   .share-metrics--6 .share-metric:nth-child(3){border-top:0}
   .share-metrics--6 .share-metric:nth-child(n+4){border-top:1px solid var(--hairline)}
-  .share-toolbar{flex-direction:column;align-items:stretch;gap:8px}
-  .share-search-box{flex:none;width:100%;min-width:0}
 }
 @media (prefers-reduced-motion:reduce){
-  .cfg-subrows,.cfg-pop-enter-active,.cfg-pop-leave-active{transition:none}
+  .cfg-subrows,.cfg-pop-enter-active,.cfg-pop-leave-active,.kv-usage-trigger .kv-usage-chevron{transition:none}
 }
 </style>
 </head>
@@ -2614,63 +2620,59 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
   <!-- ③ 存储与上传：用量监控 / 上传设置 -->
   <section class="section" data-section="storage" v-show="activeSection==='storage'">
 
-    <!-- ===== KV / R2 / D1 用量监控（按需手动触发） ===== -->
-    <section class="liquid-card card-panel">
-    <div class="kv-usage-panel">
-      <div class="cfg-head">
-        <div class="cfg-head__text">
-          <h2 class="cfg-head__title">
-            <i class="fas fa-chart-pie" :class="{'is-settling': kvUsage.loading}"></i>
-            <span>用量监控</span>
-            <span class="kv-plan-badge" :class="kvUsage.planType || 'free'" v-if="kvUsage.loaded && kvUsage.planType" :key="kvUsage.planType">
-              {{ kvUsage.planType === 'paid' ? '付费计划' : '免费计划' }}
-            </span>
-            <span class="kv-usage-date" v-if="kvUsage.loaded && kvUsage.date">{{ kvUsage.date }}</span>
-          </h2>
-          <p class="cfg-head__sub">按需手动查询 KV / R2 / D1 实时存储与配额，避免无谓消耗 Cloudflare 接口额度。</p>
-        </div>
-        <div class="cfg-head__right">
-          <span v-if="!kvUsage.loaded && !kvUsage.loading" class="cfg-pill">手动触发</span>
-          <button v-else type="button" class="btn btn--sm" @click="loadKvUsage" :disabled="kvUsage.loading">
-            <i class="fas fa-rotate" :class="{'fa-spin': kvUsage.loading}"></i>
-            <span>{{ kvUsage.loading ? '查询中…' : '刷新用量' }}</span>
-          </button>
-        </div>
-      </div>
-
-      <transition name="pop">
-      <div class="kv-usage-warn" v-if="kvUsage.loaded && kvUsage.detectionError">
-        <i class="fas fa-triangle-exclamation"></i>
-        <span>计划检测失败（已回退免费计划）：{{ kvUsage.detectionError }}。如需准确显示，请为 API Token 添加 <b>Account Settings:Read</b> 权限。</span>
-      </div>
-      </transition>
-
-      <transition name="fade" mode="out-in">
-      <div v-if="!kvUsage.loaded && !kvUsage.loading" class="cfg-usage-idle" key="idle">
-        <div class="cfg-usage-idle__text">
-          <i class="fas fa-chart-pie" aria-hidden="true"></i>
-          <div>
-            <strong>用量监控未加载</strong>
-            <span>已改为手动触发模式，点击按钮即时获取 KV / R2 / D1 实时用量。</span>
-          </div>
-        </div>
-        <button type="button" class="btn btn--sm btn--primary" @click="loadKvUsage">
-          <i class="fas fa-bolt" aria-hidden="true"></i>
-          <span>立即查询</span>
+    <!-- ===== KV / R2 / D1 用量监控（按需点击展开） ===== -->
+    <section class="cfg-section">
+      <div class="cfg-group kv-usage-card">
+        <button type="button" class="cfg-row cfg-row--btn kv-usage-trigger"
+                :class="{'is-open': kvUsage.visible}"
+                :aria-expanded="String(kvUsage.visible)"
+                aria-controls="kv-usage-drawer"
+                @click="toggleKvUsage">
+          <span class="cfg-row__meta"><strong>用量监控</strong></span>
+          <span class="cfg-row__ctrl">
+            <svg class="cfg-row__chevron kv-usage-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 18 6-6-6-6"/>
+            </svg>
+          </span>
         </button>
-      </div>
 
-      <div v-else-if="kvUsage.loading" class="kv-usage-empty" key="loading">
-        <div class="spinner-ring" style="width:22px;height:22px;border-width:2px"></div>
-        <span>正在查询用量...</span>
-      </div>
+        <div id="kv-usage-drawer" class="cfg-subrows" :class="{'is-open': kvUsage.visible}" :aria-hidden="String(!kvUsage.visible)">
+          <div class="cfg-subrows__inner">
+            <div class="kv-usage-drawer">
+              <div class="kv-usage-bar" v-if="kvUsage.loaded && !kvUsage.loading">
+                <div class="kv-usage-bar__meta">
+                  <span class="kv-plan-badge" :class="kvUsage.planType || 'free'" v-if="kvUsage.planType" :key="kvUsage.planType">
+                    {{ kvUsage.planType === 'paid' ? '付费计划' : '免费计划' }}
+                  </span>
+                  <span class="kv-usage-date" v-if="kvUsage.date">{{ kvUsage.date }}</span>
+                </div>
+                <button type="button" class="hdr-ghost-btn" @click="loadKvUsage" :disabled="kvUsage.loading" title="刷新用量" aria-label="刷新用量">
+                  <svg class="lucide-ico" :class="{'rec-spin': kvUsage.loading}" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+                  </svg>
+                </button>
+              </div>
 
-      <div v-else-if="!kvUsage.configured" class="kv-usage-empty" key="no-cfg">
-        <i class="fas fa-plug-circle-xmark"></i>
-        <span>{{ kvUsage.error || '未检测到 KV 或 R2 绑定，请检查 Pages 项目设置' }}</span>
-      </div>
+              <transition name="pop">
+              <div class="kv-usage-warn" v-if="kvUsage.loaded && kvUsage.detectionError">
+                <i class="fas fa-triangle-exclamation"></i>
+                <span>计划检测失败（已回退免费计划）：{{ kvUsage.detectionError }}。如需准确显示，请为 API Token 添加 <b>Account Settings:Read</b> 权限。</span>
+              </div>
+              </transition>
 
-      <div v-else class="kv-usage-body" key="body">
+              <transition name="fade" mode="out-in">
+              <div v-if="kvUsage.loading" class="kv-usage-empty" key="loading">
+                <div class="spinner-ring" style="width:22px;height:22px;border-width:2px"></div>
+                <span>正在查询用量…</span>
+              </div>
+
+              <div v-else-if="!kvUsage.configured || kvUsage.error" class="kv-usage-empty" key="no-cfg">
+                <i class="fas fa-plug-circle-xmark"></i>
+                <span>{{ kvUsage.error || '未检测到 KV 或 R2 绑定，请检查 Pages 项目设置' }}</span>
+                <button type="button" class="rec-act" @click="loadKvUsage">重试</button>
+              </div>
+
+              <div v-else-if="kvUsage.loaded" class="kv-usage-body" key="body">
 
         <!-- KV 存储用量 -->
         <div class="kv-usage-block" v-if="kvUsage.kv">
@@ -2881,9 +2883,12 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
         <div class="kv-usage-footer">
           <i class="fas fa-clock"></i> {{ kvUsage.planType === 'paid' ? '按月计费，超出按量付费' : 'KV 每日 00:00 UTC 重置 · R2 按月重置' }}
         </div>
+              </div>
+              </transition>
+            </div>
+          </div>
+        </div>
       </div>
-      </transition>
-    </div>
     </section>
 
 
@@ -3054,122 +3059,147 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
   <!-- ② 分享管理 -->
   <section class="section" data-section="shares" v-show="activeSection==='shares'">
     <!-- ===== 分享管理 ===== -->
-    <section class="liquid-card panel-inline">
-      <div class="cfg-head">
-        <div class="cfg-head__text">
-          <h2 class="cfg-head__title">
-            <i class="fas fa-share-nodes"></i>
-            <span>分享管理</span>
-          </h2>
-          <p class="cfg-head__sub">管理外链有效期与提取密码。</p>
+    <section class="rec-page" aria-labelledby="shares-title">
+      <header class="rec-bar">
+        <div class="rec-bar__left">
+          <h2 id="shares-title" class="rec-bar__title">分享管理</h2>
         </div>
-        <div class="cfg-head__right">
-          <button type="button" class="btn btn--sm"
+        <div class="rec-bar__right">
+          <button type="button" class="hdr-ghost-btn"
                   :disabled="shareTab === 'files' ? sharesLoading : shareBundlesLoading"
-                  @click="shareTab === 'files' ? loadShares() : loadShareBundles()">
-            <i class="fas" :class="(shareTab === 'files' ? sharesLoading : shareBundlesLoading) ? 'fa-circle-notch fa-spin' : 'fa-rotate'"></i>
-            <span>刷新</span>
+                  @click="shareTab === 'files' ? loadShares() : loadShareBundles()"
+                  title="刷新" aria-label="刷新分享列表">
+            <svg class="lucide-ico" :class="{'rec-spin': shareTab === 'files' ? sharesLoading : shareBundlesLoading}" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+            </svg>
           </button>
+        </div>
+      </header>
+
+      <div class="toolbar-top">
+        <div class="search-box">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input v-if="shareTab === 'files'" type="search" v-model="shareSearch"
+                 placeholder="搜索文件名或短链" aria-label="搜索文件名或短链">
+          <input v-else type="search" v-model="shareBundleSearch"
+                 placeholder="搜索目录路径、标题或短链" aria-label="搜索目录路径、标题或短链">
         </div>
       </div>
 
-      <div class="share-tabs" role="tablist" aria-label="分享类型">
-        <button type="button" class="share-tabs__btn" :class="{'is-on': shareTab==='files'}"
-                role="tab" :aria-selected="String(shareTab==='files')"
-                @click="switchShareTab('files')">
-          <span>文件分享</span>
-          <span class="share-tabs__cnt">{{ shares.length }}</span>
-        </button>
-        <button type="button" class="share-tabs__btn" :class="{'is-on': shareTab==='bundles'}"
-                role="tab" :aria-selected="String(shareTab==='bundles')"
-                @click="switchShareTab('bundles')">
-          <span>合集 / 目录</span>
-          <span class="share-tabs__cnt">{{ shareBundles.length }}</span>
-        </button>
+      <div class="share-controls">
+        <div class="rec-seg" role="tablist" aria-label="分享类型">
+          <button type="button" class="rec-seg__btn" :class="{'is-active': shareTab==='files'}"
+                  role="tab" :aria-selected="String(shareTab==='files')"
+                  @click="switchShareTab('files')">
+            <span>文件分享</span>
+            <span class="rec-seg__cnt">{{ shares.length }}</span>
+          </button>
+          <button type="button" class="rec-seg__btn" :class="{'is-active': shareTab==='bundles'}"
+                  role="tab" :aria-selected="String(shareTab==='bundles')"
+                  @click="switchShareTab('bundles')">
+            <span>合集 / 目录</span>
+            <span class="rec-seg__cnt">{{ shareBundles.length }}</span>
+          </button>
+        </div>
+
+        <div v-if="shareTab === 'files'" class="rec-seg share-seg-scroll" role="group" aria-label="按分享状态筛选">
+          <button type="button" v-for="f in shareFilters" :key="f.value"
+                  class="rec-seg__btn" :class="{'is-active': shareFilter === f.value}"
+                  :aria-pressed="String(shareFilter === f.value)"
+                  @click="shareFilter = f.value">
+            <span>{{ f.label }}</span>
+            <span class="rec-seg__cnt" v-if="shareFilterCounts[f.value]">{{ shareFilterCounts[f.value] }}</span>
+          </button>
+        </div>
+        <span v-else class="rec-count" aria-live="polite">{{ filteredShareBundles.length }} 项</span>
       </div>
 
       <template v-if="shareTab === 'files'">
-        <div class="share-metrics" v-if="shareStats">
-          <div class="share-metric">
-            <div class="share-metric__val">{{ shareStats.total ?? 0 }}</div>
-            <div class="share-metric__label">分享总数</div>
-          </div>
-          <div class="share-metric">
-            <div class="share-metric__val is-ok">{{ shareStats.active ?? 0 }}</div>
-            <div class="share-metric__label">生效中</div>
-          </div>
-          <div class="share-metric">
-            <div class="share-metric__val">{{ shareStats.passwordProtected ?? 0 }}</div>
-            <div class="share-metric__label">密码保护</div>
-          </div>
-        </div>
-
-        <div class="share-toolbar">
-          <div class="share-chips">
-            <button type="button" v-for="f in shareFilters" :key="f.value"
-                    class="share-chip"
-                    :class="{'is-on': shareFilter === f.value}"
-                    @click="shareFilter = f.value">
-              <span>{{ f.label }}</span>
-              <span class="share-chip__cnt" v-if="shareFilterCounts[f.value]">{{ shareFilterCounts[f.value] }}</span>
-            </button>
-          </div>
-          <div class="share-search-box">
-            <i class="fas fa-magnifying-glass"></i>
-            <input type="text" v-model="shareSearch" placeholder="搜索文件名或短链…">
-          </div>
-        </div>
-
         <transition name="fade" mode="out-in">
-          <div v-if="sharesLoading && !shares.length" class="cfg-empty" key="loading">
-            <i class="fas fa-circle-notch fa-spin"></i>
-            <span>正在加载分享列表…</span>
+          <div v-if="sharesLoading && !shares.length" class="rec-empty" key="loading">
+            <div class="spinner-ring" aria-hidden="true"></div>
+            <span role="status">正在加载…</span>
           </div>
-          <div v-else-if="!shares.length" class="cfg-empty" key="empty">
-            <i class="fas fa-share-nodes"></i>
-            <strong>还没有任何文件分享</strong>
-            <span>在「文件」标签页点击任意文件的分享按钮即可创建外链。</span>
+          <div v-else-if="!shares.length" class="rec-empty" key="empty">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+              <line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>
+            </svg>
+            <strong>暂无文件分享</strong>
+            <span>在「文件」页点击任意文件的分享即可创建外链</span>
           </div>
-          <div v-else-if="!filteredShares.length" class="cfg-empty" key="nofilter">
-            <i class="fas fa-magnifying-glass"></i>
+          <div v-else-if="!filteredShares.length" class="rec-empty" key="nofilter">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
             <strong>没有匹配的分享</strong>
-            <span>尝试切换筛选状态或清空搜索关键词。</span>
+            <button type="button" class="rec-act" @click="shareFilter = 'all'; shareSearch = ''">清除筛选</button>
           </div>
-          <component :is="shareListWrap" v-else class="token-list share-list" key="list" :name="shareListLean ? undefined : 'list'" :tag="shareListLean ? undefined : 'div'">
-            <div class="token-row" v-for="s in filteredShares" :key="s.kvKey"
-                 :class="{disabled: !s.active}">
-              <div class="token-row-top">
-                <span class="token-name" :title="s.fileName">{{ s.fileName }}</span>
-                <span class="token-badge title" v-if="s.shareTitle" :title="s.shareTitle">
-                  <i class="fas fa-hashtag"></i> {{ s.shareTitle }}
-                </span>
-                <span class="token-preview">{{ formatShareSize(s.fileSize) }}</span>
-                <span class="token-badge" v-if="s.shareSlug">/s/{{ s.shareSlug }}</span>
-                <span class="token-badge off" v-else>自动短链</span>
-                <span class="token-badge" v-if="s.passwordProtected"><i class="fas fa-lock"></i> 密码</span>
-                <span class="token-badge warn" v-if="s.expired">已过期</span>
-                <div class="token-row-actions">
-                  <button class="mini-icon-btn" @click="editShareFromPanel(s)" title="修改分享（标题 / 短链 / 有效期…）">
-                    <i class="fas fa-pen"></i>
-                  </button>
-                  <button class="mini-icon-btn" @click="copyShareLink(s)" title="复制分享链接">
-                    <i class="fas fa-link"></i>
-                  </button>
-                  <button class="mini-icon-btn" @click="showShareQr(shareFullUrl(s), s.shareTitle || s.fileName)" title="二维码">
-                    <i class="fas fa-hashtag"></i>
-                  </button>
-                  <button class="mini-icon-btn" @click="openSharePage(s)" title="打开分享页">
-                    <i class="fas fa-arrow-up-right-from-square"></i>
-                  </button>
-                  <button class="mini-icon-btn danger" @click="revokeShareFromPanel(s)" title="取消分享">
-                    <i class="fas fa-ban"></i>
-                  </button>
+          <component :is="shareListWrap" v-else class="rec-group" key="list" :name="shareListLean ? undefined : 'list'" :tag="shareListLean ? undefined : 'div'">
+            <div class="rec-row" v-for="s in filteredShares" :key="s.kvKey" :class="{'is-muted': !s.active}">
+              <div class="rec-row__main">
+                <div class="rec-ico" aria-hidden="true">
+                  <svg class="lucide-ico" viewBox="0 0 24 24">
+                    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+                  </svg>
+                </div>
+                <div class="rec-body">
+                  <div class="rec-row__head">
+                    <div class="rec-name" :title="s.fileName">{{ s.fileName }}</div>
+                    <span class="rec-tag" v-if="s.shareTitle" :title="s.shareTitle">{{ s.shareTitle }}</span>
+                  </div>
+                  <div class="rec-meta">
+                    <span class="rec-slug">{{ s.shareSlug ? '/s/' + s.shareSlug : '自动短链' }}</span>
+                    <span class="rec-meta__dot" aria-hidden="true">·</span>
+                    <span>{{ formatShareSize(s.fileSize) }}</span>
+                    <span class="rec-meta__dot" aria-hidden="true">·</span>
+                    <span>{{ formatShareExpiry(s) }}</span>
+                    <span class="rec-meta__dot" aria-hidden="true">·</span>
+                    <span>{{ s.storageType }}</span>
+                    <template v-if="s.createdAt">
+                      <span class="rec-meta__dot" aria-hidden="true">·</span>
+                      <span>{{ formatTokenTime(s.createdAt) }}</span>
+                    </template>
+                    <span class="rec-badge rec-badge--lock" v-if="s.passwordProtected">
+                      <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                      </svg>
+                      <span>密码</span>
+                    </span>
+                    <span class="rec-badge rec-badge--warn" v-if="s.expired">已过期</span>
+                  </div>
                 </div>
               </div>
-              <div class="token-row-meta">
-                <span><i class="fas fa-hourglass-half"></i> {{ formatShareExpiry(s) }}</span>
-                <span><i class="fas fa-database"></i> {{ s.storageType }}</span>
-                <span v-if="s.createdAt"><i class="fas fa-clock"></i> 上传 {{ formatTokenTime(s.createdAt) }}</span>
+              <div class="rec-actions">
+                <button type="button" class="share-icon-btn" @click="editShareFromPanel(s)" title="修改分享" aria-label="修改分享">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn" @click="copyShareLink(s)" title="复制分享链接" aria-label="复制分享链接">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn" @click="showShareQr(shareFullUrl(s), s.shareTitle || s.fileName)" title="二维码" aria-label="二维码">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/>
+                    <path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/>
+                    <path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn" @click="openSharePage(s)" title="打开分享页" aria-label="打开分享页">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn share-icon-btn--danger" @click="revokeShareFromPanel(s)" title="取消分享" aria-label="取消分享">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>
+                  </svg>
+                </button>
               </div>
             </div>
           </component>
@@ -3177,66 +3207,93 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
       </template>
 
       <template v-else>
-        <div class="share-toolbar">
-          <div class="share-search-box share-search-box--full">
-            <i class="fas fa-magnifying-glass"></i>
-            <input type="text" v-model="shareBundleSearch" placeholder="搜索目录路径、标题或短链…">
-          </div>
-        </div>
-
         <transition name="fade" mode="out-in">
-          <div v-if="shareBundlesLoading && !shareBundles.length" class="cfg-empty" key="bloading">
-            <i class="fas fa-circle-notch fa-spin"></i>
-            <span>正在加载合集与目录分享…</span>
+          <div v-if="shareBundlesLoading && !shareBundles.length" class="rec-empty" key="bloading">
+            <div class="spinner-ring" aria-hidden="true"></div>
+            <span role="status">正在加载…</span>
           </div>
-          <div v-else-if="!shareBundles.length" class="cfg-empty" key="bempty">
-            <i class="fas fa-folder-tree"></i>
-            <strong>还没有合集或目录分享</strong>
-            <span>在「文件」标签页多选文件点「合集分享」，或直接分享目录即可创建。</span>
+          <div v-else-if="!shareBundles.length" class="rec-empty" key="bempty">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>
+              <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>
+            </svg>
+            <strong>暂无合集或目录分享</strong>
+            <span>在「文件」页多选文件或直接分享文件夹即可创建</span>
           </div>
-          <div v-else-if="!filteredShareBundles.length" class="cfg-empty" key="bnofilter">
-            <i class="fas fa-magnifying-glass"></i>
+          <div v-else-if="!filteredShareBundles.length" class="rec-empty" key="bnofilter">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
             <strong>没有匹配的分享</strong>
-            <span>尝试清空搜索关键词查看全部合集与目录分享。</span>
+            <button type="button" class="rec-act" @click="shareBundleSearch = ''">清除搜索</button>
           </div>
-          <component :is="bundleListWrap" v-else class="token-list share-list" key="blist" :name="bundleListLean ? undefined : 'list'" :tag="bundleListLean ? undefined : 'div'">
-            <div class="token-row" v-for="b in filteredShareBundles" :key="b.slug"
-                 :class="{disabled: !b.active}">
-              <div class="token-row-top">
-                <span class="token-name" :title="b.folderShare ? b.folderPath : (b.files[0] && b.files[0].fileName)">
-                  <i class="fas" :class="b.folderShare ? 'fa-folder' : 'fa-layer-group'"></i>
-                  {{ b.folderShare ? (b.folderPath || '根目录') : ((b.files[0] && b.files[0].fileName) || ('合集 ' + b.slug)) }}
-                </span>
-                <span class="token-preview">{{ b.fileCount }} 个文件</span>
-                <span class="token-badge title" v-if="b.title" :title="b.title">
-                  <i class="fas fa-hashtag"></i> {{ b.title }}
-                </span>
-                <span class="token-badge" v-if="b.folderShare"><i class="fas fa-arrows-rotate"></i> 实时</span>
-                <span class="token-badge" v-if="b.folderShare && b.includeSubfolders">含子目录</span>
-                <span class="token-badge" v-if="b.passwordProtected"><i class="fas fa-lock"></i> 密码</span>
-                <span class="token-badge warn" v-if="b.expired">已过期</span>
-                <div class="token-row-actions">
-                  <button class="mini-icon-btn" @click="editBundleFromPanel(b)" title="修改分享（标题 / 短链 / 有效期…）">
-                    <i class="fas fa-pen"></i>
-                  </button>
-                  <button class="mini-icon-btn" @click="copyBundleLink(b)" title="复制分享链接">
-                    <i class="fas fa-link"></i>
-                  </button>
-                  <button class="mini-icon-btn" @click="showShareQr(bundleFullUrl(b), b.title || (b.folderShare ? b.folderPath : b.slug))" title="二维码">
-                    <i class="fas fa-hashtag"></i>
-                  </button>
-                  <button class="mini-icon-btn" @click="openBundlePage(b)" title="打开分享页">
-                    <i class="fas fa-arrow-up-right-from-square"></i>
-                  </button>
-                  <button class="mini-icon-btn danger" @click="revokeShareBundle(b)" title="取消分享">
-                    <i class="fas fa-ban"></i>
-                  </button>
+          <component :is="bundleListWrap" v-else class="rec-group" key="blist" :name="bundleListLean ? undefined : 'list'" :tag="bundleListLean ? undefined : 'div'">
+            <div class="rec-row" v-for="b in filteredShareBundles" :key="b.slug" :class="{'is-muted': !b.active}">
+              <div class="rec-row__main">
+                <div class="rec-ico" :class="{'rec-ico--folder': b.folderShare}" aria-hidden="true">
+                  <svg v-if="b.folderShare" class="lucide-ico" viewBox="0 0 24 24">
+                    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+                  </svg>
+                  <svg v-else class="lucide-ico" viewBox="0 0 24 24">
+                    <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>
+                    <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>
+                  </svg>
+                </div>
+                <div class="rec-body">
+                  <div class="rec-row__head">
+                    <div class="rec-name" :title="b.folderShare ? b.folderPath : (b.files[0] && b.files[0].fileName)">
+                      {{ b.folderShare ? (b.folderPath || '根目录') : ((b.files[0] && b.files[0].fileName) || ('合集 ' + b.slug)) }}
+                    </div>
+                    <span class="rec-tag" v-if="b.title" :title="b.title">{{ b.title }}</span>
+                  </div>
+                  <div class="rec-meta">
+                    <span>{{ b.fileCount }} 个文件</span>
+                    <span class="rec-meta__dot" aria-hidden="true">·</span>
+                    <span>{{ bundleExpiryText(b) }}</span>
+                    <template v-if="b.createdAt">
+                      <span class="rec-meta__dot" aria-hidden="true">·</span>
+                      <span>{{ formatTokenTime(b.createdAt) }}</span>
+                    </template>
+                    <span class="rec-badge" v-if="b.folderShare">实时</span>
+                    <span class="rec-badge" v-if="b.folderShare && b.includeSubfolders">含子目录</span>
+                    <span class="rec-badge rec-badge--lock" v-if="b.passwordProtected">
+                      <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                      </svg>
+                      <span>密码</span>
+                    </span>
+                    <span class="rec-badge rec-badge--warn" v-if="b.expired">已过期</span>
+                  </div>
                 </div>
               </div>
-              <div class="token-row-meta">
-                <span><i class="fas fa-hourglass-half"></i> {{ bundleExpiryText(b) }}</span>
-                <span v-if="b.folderShare"><i class="fas fa-folder-tree"></i> {{ b.folderPath || '根目录' }}</span>
-                <span v-if="b.createdAt"><i class="fas fa-clock"></i> 创建 {{ formatTokenTime(b.createdAt) }}</span>
+              <div class="rec-actions">
+                <button type="button" class="share-icon-btn" @click="editBundleFromPanel(b)" title="修改分享" aria-label="修改分享">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn" @click="copyBundleLink(b)" title="复制分享链接" aria-label="复制分享链接">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn" @click="showShareQr(bundleFullUrl(b), b.title || (b.folderShare ? b.folderPath : b.slug))" title="二维码" aria-label="二维码">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/>
+                    <path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/>
+                    <path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn" @click="openBundlePage(b)" title="打开分享页" aria-label="打开分享页">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  </svg>
+                </button>
+                <button type="button" class="share-icon-btn share-icon-btn--danger" @click="revokeShareBundle(b)" title="取消分享" aria-label="取消分享">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>
+                  </svg>
+                </button>
               </div>
             </div>
           </component>
@@ -3425,14 +3482,14 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
             <div class="airdrop-recent__row" v-for="r in airdropStats.recent" :key="r.code + r.createdAt">
               <span class="mono">{{ r.code }}</span>
               <span>
-                <span class="token-badge" :class="r.outcome === 'completed' ? '' : 'warn'">{{ airdropOutcomeLabel(r.outcome) }}</span>
+                <span class="rec-badge" :class="{'rec-badge--warn': r.outcome !== 'completed'}">{{ airdropOutcomeLabel(r.outcome) }}</span>
               </span>
               <span class="airdrop-ip">
                 <span :title="'发送端 IP：' + (r.senderIp || '未知')"><b>发</b><u>{{ r.senderIp || '—' }}</u></span>
                 <span :title="'接收端 IP：' + (r.receiverIp || '未知')"><b>收</b><u>{{ r.receiverIp || '—' }}</u></span>
               </span>
               <span>
-                <span class="token-badge" :class="r.isGuest ? 'warn' : ''">{{ r.isGuest ? '访客' : '授权用户' }}</span>
+                <span class="rec-badge" :class="{'rec-badge--warn': r.isGuest}">{{ r.isGuest ? '访客' : '授权用户' }}</span>
               </span>
               <span>{{ formatDateTime(r.createdAt) }}</span>
               <span>{{ formatDuration(r.completedAt ? (r.completedAt - r.createdAt) : null) }}</span>
@@ -3533,32 +3590,42 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
     </div>
   </section>
 
-  <section class="cfg-section" aria-labelledby="account-sessions-title">
+  <section class="cfg-section" aria-labelledby="session-settings-title">
     <div class="cfg-group-head">
-      <h2 class="cfg-group-title" id="account-sessions-title">设备与会话</h2>
+      <h2 class="cfg-group-title" id="session-settings-title">登录态</h2>
       <div class="cfg-group-ops">
-        <button type="button" class="cfg-reset-link" :disabled="sessionsBusy" @click="loadSessions">刷新</button>
-        <button type="button" class="cfg-reset-link cfg-reset-link--danger"
-          :disabled="sessionsBusy || !accountSessions.some(session => !session.current)" @click="revokeSession()">
-          退出其他会话
-        </button>
+        <button v-if="cfgSaveFailed.session && sessionDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('session')">重试保存</button>
+        <span v-else-if="sessionSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+        <button v-else-if="sessionSource === 'kv'" type="button" class="cfg-reset-link" @click="resetSessionSettings">恢复默认</button>
       </div>
     </div>
-    <div class="access-overview" :aria-busy="sessionsBusy">
-      <p class="ui-note" role="status" v-if="sessionsError">{{ sessionsError }}</p>
-      <p class="ui-note" role="status" v-else-if="sessionsBusy && !accountSessions.length">正在读取会话…</p>
-      <p class="ui-note" v-else-if="!accountSessions.length">没有活动会话。</p>
-      <div class="ui-group" v-if="accountSessions.length">
-        <div class="ui-row" v-for="session in accountSessions" :key="session.id">
-          <span class="ui-row__body">
-            <span class="ui-row__title">{{ sessionDeviceName(session.userAgent) }}{{ session.method === 'passkey' ? ' · Passkey' : '' }}</span>
-          </span>
-          <span v-if="session.current" class="cfg-row__val">当前会话</span>
-          <button v-else type="button" class="cfg-reset-link cfg-reset-link--danger" :disabled="sessionsBusy"
-            :aria-label="'退出 ' + sessionDeviceName(session.userAgent) + ' 会话'" @click="revokeSession(session)">
-            退出
+    <div class="cfg-group">
+      <div class="cfg-row cfg-row--picker" :class="{'is-picker-open': openMenu==='picker:sessionTtl'}"
+           @click.stop="toggleCfgPicker('picker:sessionTtl', $event.currentTarget)">
+        <div class="cfg-row__meta"><strong>登录态保持时间</strong></div>
+        <div class="cfg-row__ctrl">
+          <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
+                  :aria-expanded="String(openMenu==='picker:sessionTtl')" aria-label="登录态保持时间">
+            <span>{{ sessionTtlLabel }}</span>
+            <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+            </svg>
           </button>
         </div>
+        <transition name="cfg-pop">
+          <div v-if="openMenu==='picker:sessionTtl'" :class="['cfg-popover', {'is-up': menuUp}]"
+               role="listbox" aria-label="登录态保持时间" @click.stop>
+            <button type="button" v-for="opt in sessionTtlOptions" :key="opt.value"
+                    class="cfg-popover__opt" :class="{'is-selected': sessionForm.rememberHours === opt.value}"
+                    role="option" :aria-selected="String(sessionForm.rememberHours === opt.value)"
+                    @click="selectSessionTtl(opt.value)">
+              <span>{{ opt.label }}</span>
+              <svg v-if="sessionForm.rememberHours === opt.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5"/>
+              </svg>
+            </button>
+          </div>
+        </transition>
       </div>
     </div>
   </section>
@@ -4788,9 +4855,20 @@ const __kvApp = Vue.createApp({
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
     activeSection: 'files',
-    accountSessions: [],
-    sessionsBusy: false,
-    sessionsError: '',
+    sessionSaving: false,
+    sessionSource: 'env',
+    sessionEnvBaseline: { rememberHours: 24 },
+    sessionForm: { rememberHours: 24 },
+    sessionTtlOptions: [
+      { value: 12,   label: '12 小时' },
+      { value: 24,   label: '1 天' },
+      { value: 72,   label: '3 天' },
+      { value: 168,  label: '7 天' },
+      { value: 336,  label: '14 天' },
+      { value: 720,  label: '30 天' },
+      { value: 2160, label: '90 天' },
+      { value: 8760, label: '365 天' }
+    ],
     passkeyAvailable: false,
     passkeyBrowserSupported: window.KVaultPasskey.supported(),
     passkeyBusy: false,
@@ -5209,7 +5287,8 @@ const __kvApp = Vue.createApp({
       thumb: '',
       airdrop: '',
       branding: '',
-      show: ''
+      show: '',
+      session: ''
     }
   } },
 
@@ -5228,6 +5307,16 @@ const __kvApp = Vue.createApp({
     },
     showDirty() {
       return Boolean(this.cfgSnapshots.show) && JSON.stringify(this.showForm) !== this.cfgSnapshots.show;
+    },
+    sessionDirty() {
+      return Boolean(this.cfgSnapshots.session) && JSON.stringify(this.sessionForm) !== this.cfgSnapshots.session;
+    },
+    sessionTtlLabel() {
+      const hours = Number(this.sessionForm.rememberHours) || 24;
+      const hit = (this.sessionTtlOptions || []).find(opt => opt.value === hours);
+      if (hit) return hit.label;
+      if (hours >= 24 && hours % 24 === 0) return (hours / 24) + ' 天';
+      return hours + ' 小时';
     },
     /* ---------- 板块分页 / Dock ---------- */
     transferFilters() {
@@ -5372,7 +5461,7 @@ const __kvApp = Vue.createApp({
     },
 
     shareFilterCounts() {
-      const counts = { active: 0, expired: 0, password: 0 };
+      const counts = { all: this.shares.length, active: 0, expired: 0, password: 0 };
       for (const s of this.shares) {
         if (s.active) counts.active += 1;
         if (s.expired) counts.expired += 1;
@@ -5387,6 +5476,7 @@ const __kvApp = Vue.createApp({
       return this.shareBundles.filter((b) => {
         if (!kw) return true;
         return String(b.folderPath || '').toLowerCase().includes(kw)
+          || String(b.title || '').toLowerCase().includes(kw)
           || String(b.slug || '').toLowerCase().includes(kw);
       });
     },
@@ -5987,6 +6077,12 @@ const __kvApp = Vue.createApp({
       if (this.thumbForm.backend === value) return;
       this.thumbForm.backend = value;
       this.flushAutoSave('thumb');
+    },
+    selectSessionTtl(hours) {
+      this.openMenu = null;
+      if (this.sessionForm.rememberHours === hours) return;
+      this.sessionForm.rememberHours = hours;
+      this.flushAutoSave('session');
     },
     pickShowStyle(style) {
       this.openMenu = null;
@@ -7059,6 +7155,13 @@ const __kvApp = Vue.createApp({
 
 
     /* ================= 用量监控（KV + R2） ================= */
+    toggleKvUsage() {
+      this.kvUsage.visible = !this.kvUsage.visible;
+      if (this.kvUsage.visible && !this.kvUsage.loaded && !this.kvUsage.loading) {
+        this.loadKvUsage();
+      }
+    },
+
     async loadKvUsage() {
       this.kvUsage.loading = true;
       this.kvUsage.error = '';
@@ -7227,7 +7330,6 @@ const __kvApp = Vue.createApp({
         this.loadTransferRecords();
       } else if (name === 'system') {
         if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade();
-        this.loadSessions();
         if (this.passkeyAvailable) this.loadPasskeys();
         this.loadSettings();
         this.loadWebdavMountRoot();
@@ -7349,6 +7451,7 @@ const __kvApp = Vue.createApp({
     toggleKvUsagePanel() {
       /* 用量监控已内联进「存储与上传」板块，此方法保留为兼容垫片 */
       this.goSection('storage');
+      if (!this.kvUsage.visible) this.toggleKvUsage();
     },
 
     opPercent(op) {
@@ -8643,6 +8746,18 @@ const __kvApp = Vue.createApp({
         };
         this.cfgSnapshots.show = this.settingsDraft("show");
       }
+      if (!group || group === 'session') {
+        const session = data.session || {};
+        const sessionBase = data.sessionEnvBaseline || {};
+        this.sessionSource = session.source === 'kv' ? 'kv' : 'env';
+        this.sessionEnvBaseline = {
+          rememberHours: Number(sessionBase.rememberHours) || 24
+        };
+        this.sessionForm = {
+          rememberHours: Number(session.rememberHours) || this.sessionEnvBaseline.rememberHours
+        };
+        this.cfgSnapshots.session = this.settingsDraft('session');
+      }
     },
 
     /* ================= 设置项即点即生效（自动保存） ================= */
@@ -8687,7 +8802,8 @@ const __kvApp = Vue.createApp({
         thumb: this.saveThumbSettings,
         airdrop: this.saveAirdropSettings,
         branding: this.saveBrandingSettings,
-        show: this.saveShowSettings
+        show: this.saveShowSettings,
+        session: this.saveSessionSettings
       }[key];
       this._cfgSaveInFlight[key] = true;
       try {
@@ -9183,6 +9299,56 @@ const __kvApp = Vue.createApp({
         this.showToast(e.message || '恢复失败', 'error');
       } finally {
         this.brandingSaving = false;
+      }
+    },
+
+    async saveSessionSettings(submitted) {
+      const hours = Number(this.sessionForm.rememberHours);
+      if (!Number.isInteger(hours) || hours < 1 || hours > 8760) {
+        this.showToast('登录态保持时间需为 1 ~ 8760 小时之间的整数', 'error');
+        return;
+      }
+      this.sessionSaving = true;
+      try {
+        const res = await fetch('/api/manage/settings', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session: { rememberHours: hours } })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
+        const saved = this.applyAutoSaveResult('session', submitted, data);
+        this.showToast('登录态保持时间已保存（新登录生效）', 'success');
+        return saved;
+      } catch (e) {
+        this.showToast(e.message || '保存失败', 'error');
+      } finally {
+        this.sessionSaving = false;
+      }
+    },
+
+    async resetSessionSettings() {
+      const ok = await this.askConfirm(
+        '将清除后台保存的登录态保持时间，恢复为环境变量配置（或默认的 1 天）。确定继续吗？',
+        '恢复默认登录态保持时间'
+      );
+      if (!ok) return;
+
+      this.sessionSaving = true;
+      try {
+        const res = await fetch('/api/manage/settings?group=session', {
+          method: 'DELETE',
+          credentials: 'include'
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(KVault.errorMessage(data, '恢复失败'));
+        this.applySettingsView(data, 'session');
+        this.showToast('已恢复为默认登录态保持时间', 'success');
+      } catch (e) {
+        this.showToast(e.message || '恢复失败', 'error');
+      } finally {
+        this.sessionSaving = false;
       }
     },
 
@@ -10074,7 +10240,7 @@ const __kvApp = Vue.createApp({
           location.replace('/login.html?redirect=%2Fadmin%2Fsystem');
           return;
         }
-        await Promise.all([this.loadPasskeys(), this.loadSessions()]);
+        await this.loadPasskeys();
       } catch (error) {
         if (error.name !== 'AbortError') this.showToast(error.message, 'error');
       } finally {
@@ -10086,59 +10252,6 @@ const __kvApp = Vue.createApp({
       return this.tokenStepUpRequired
         ? { [KVaultPasskey.header]: await KVaultPasskey.stepUp('api-token:' + target) }
         : {};
-    },
-
-    sessionDeviceName(userAgent) {
-      const ua = userAgent || '';
-      const platforms = [
-        [/iPhone|iPad|iPod/i, 'iOS'], [/Android/i, 'Android'], [/Windows/i, 'Windows'],
-        [/Macintosh|Mac OS X/i, 'macOS'], [/CrOS/i, 'ChromeOS'], [/Linux/i, 'Linux'],
-      ];
-      const browsers = [
-        [/Edg(?:e|A|iOS)?\//i, 'Edge'], [/OPR\//i, 'Opera'], [/Firefox\/|FxiOS\//i, 'Firefox'],
-        [/Chrome\/|CriOS\//i, 'Chrome'], [/Safari\//i, 'Safari'],
-      ];
-      return [platforms.find(([pattern]) => pattern.test(ua))?.[1],
-        browsers.find(([pattern]) => pattern.test(ua))?.[1]].filter(Boolean).join(' · ') || '未知设备';
-    },
-
-    async loadSessions() {
-      if (this.sessionsBusy) return;
-      this.sessionsBusy = true;
-      this.sessionsError = '';
-      try {
-        const data = await KVault.fetchJSON('/api/auth/sessions');
-        this.accountSessions = data.sessions;
-      } catch (error) {
-        this.accountSessions = [];
-        this.sessionsError = error.message || '无法读取设备列表。';
-      } finally {
-        this.sessionsBusy = false;
-      }
-    },
-
-    async revokeSession(session) {
-      if (this.sessionsBusy) return;
-      const title = session ? '退出此会话' : '退出其他会话';
-      const message = session
-        ? '确定退出 ' + this.sessionDeviceName(session.userAgent) + ' 上的这个登录会话吗？'
-        : '确定退出除当前会话外的所有登录会话吗？';
-      if (!await this.askConfirm(message, title, true, '确认退出') || this.sessionsBusy) return;
-      this.sessionsBusy = true;
-      try {
-        const target = session ? 'id=' + encodeURIComponent(session.id) : 'scope=others';
-        const grant = await KVaultPasskey.stepUp('session:revoke:' + (session ? session.id : 'others'));
-        await KVault.fetchJSON('/api/auth/sessions?' + target, {
-          method: 'DELETE', headers: { [KVaultPasskey.header]: grant },
-        });
-        this.accountSessions = this.accountSessions.filter(row => row.current || (session && row.id !== session.id));
-        this.showToast('会话已退出', 'success');
-      } catch (error) {
-        if (error.name !== 'AbortError') this.showToast(error.message || '退出会话失败', 'error');
-      } finally {
-        this.sessionsBusy = false;
-      }
-      await this.loadSessions();
     },
 
     async logout() {
@@ -10162,7 +10275,8 @@ const __kvApp = Vue.createApp({
       thumb: JSON.stringify(this.thumbForm),
       airdrop: JSON.stringify(this.airdropForm),
       branding: JSON.stringify(this.brandingForm),
-      show: JSON.stringify(this.showForm)
+      show: JSON.stringify(this.showForm),
+      session: JSON.stringify(this.sessionForm)
     };
 
     /* 主题：无显式偏好时跟随系统（HIG 要求） */

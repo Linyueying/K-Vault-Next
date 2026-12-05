@@ -18,10 +18,10 @@
     });
   }
 
-  async function login() {
+  async function login({ remember = true } = {}) {
     const { options: optionsJSON } = await post("login-options");
     const response = await browser.startAuthentication({ optionsJSON });
-    await post("login-verify", { response });
+    await post("login-verify", { response, remember: remember !== false });
   }
 
   async function register(label) {

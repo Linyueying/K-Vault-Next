@@ -112,6 +112,17 @@ export const DEFAULT_SHOW_CAPTIONS = true;
 export const DEFAULT_SHOW_ALLOW_DOWNLOAD = false;
 
 /**
+ * 登录态保持时间配置。
+ *
+ * 存 `{ rememberHours }`：登录页勾选「保持登录状态」时的会话有效期（小时）。
+ * 默认 24 小时（1 天），支持环境变量 SESSION_TTL_HOURS 基线与后台在线调整。
+ */
+export const SESSION_CONFIG_KEY = 'config:session';
+export const DEFAULT_SESSION_REMEMBER_HOURS = 24;
+export const MIN_SESSION_REMEMBER_HOURS = 1;
+export const MAX_SESSION_REMEMBER_HOURS = 8760;
+
+/**
  * 所有配置组的名字，供后台设置接口遍历。
  *
  * 注意这里**没有 perf 组**：下载链路的四项加速（Telegram 路径缓存、
@@ -125,7 +136,7 @@ export const DEFAULT_SHOW_ALLOW_DOWNLOAD = false;
  * 那是分钟级操作；而把开关留给用户，等于把「默认该不该开」这个决策
  * 推给了绝大多数并不想配置它的人。
  */
-export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office'];
+export const CONFIG_GROUPS = ['guest', 'cors', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office', 'session'];
 
 const DEFAULT_GUEST_MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const DEFAULT_GUEST_DAILY_LIMIT = 10;
@@ -508,8 +519,37 @@ const GROUPS = {
       allowDownload: toBool(env?.SHOW_ALLOW_DOWNLOAD, DEFAULT_SHOW_ALLOW_DOWNLOAD)
     }),
     normalize: (raw, base) => normalizeShowConfig(raw, base)
+  },
+  session: {
+    key: SESSION_CONFIG_KEY,
+    fromEnv: (env) => ({
+      rememberHours: normalizeSessionRememberHours(env?.SESSION_TTL_HOURS, DEFAULT_SESSION_REMEMBER_HOURS)
+    }),
+    normalize: (raw, base) => normalizeSessionConfig(raw, base)
   }
 };
+
+export function normalizeSessionRememberHours(val, fallback = DEFAULT_SESSION_REMEMBER_HOURS) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(MAX_SESSION_REMEMBER_HOURS, Math.max(MIN_SESSION_REMEMBER_HOURS, n));
+}
+
+export function normalizeSessionConfig(raw, fallback) {
+  const base = fallback || { rememberHours: DEFAULT_SESSION_REMEMBER_HOURS };
+  if (!raw || typeof raw !== 'object') return { ...base };
+  return {
+    rememberHours: normalizeSessionRememberHours(raw.rememberHours, base.rememberHours)
+  };
+}
+
+export function readSessionConfigFromEnv(env) {
+  return GROUPS.session.fromEnv(env);
+}
+
+export async function getSessionConfig(env) {
+  return getRuntimeConfig(env, 'session');
+}
 
 function cleanShowText(val, maxLen, fallback) {
   const s = typeof val === 'string' ? val.trim() : '';

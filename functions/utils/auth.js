@@ -5,7 +5,7 @@
 
 import { SESSION_DURATION, verifySession } from './auth-sessions.js';
 
-export { createSession, deleteSession, generateSessionToken, verifySession } from './auth-sessions.js';
+export { createSession, deleteSession, generateSessionToken, resolveSessionPolicy, verifySession } from './auth-sessions.js';
 
 const SESSION_COOKIE_NAME = 'k_vault_session';
 const LEGACY_SESSION_COOKIE_NAME = 'katelya_session';
@@ -60,10 +60,12 @@ export function getSessionFromCookie(request) {
 }
 
 /**
- * 创建带会话 Cookie 的响应
+ * 创建带会话 Cookie 的响应；maxAge 为 null/false 时签发浏览器会话 Cookie（关闭浏览器失效）
  */
 export function createSessionCookieHeader(token, maxAge = SESSION_DURATION / 1000) {
-  return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+  const base = `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict`;
+  if (maxAge === null || maxAge === false) return base;
+  return `${base}; Max-Age=${maxAge}`;
 }
 
 /**
