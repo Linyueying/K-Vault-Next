@@ -6568,25 +6568,20 @@ const __kvApp = Vue.createApp({
         const y0 = window.scrollY;
         /* 内容没变矮、或位置本就合法（桌面端 sy=0 常见）→ 无需收敛 */
         if (!(hNatural && hNatural < lockH) || y0 <= y1) return;
-        const t0 = performance.now(), dur = 420;
-        let last = y0;
-        const tick = (now) => {
-          /* 用户在转场期间自己滚了 → 立即放权，不与之抢滚动 */
-          if (Math.abs(window.scrollY - last) > 48) { this._stagePreRaf = 0; return; }
-          const p = Math.min(1, (now - t0) / dur);
-          /* quad-out（1−(1−p)²）缓出：新内容锚定在舞台顶部，视口停在旧
-             滚动位置时它整个在视口上方之外 —— smoothstep 慢启动会把
-             「空白期」拉到 ~200ms（实测）。缓出起步快，~57ms 就把视口拉到
-             新内容入画位置，与旧内容 0.24s 的淡出无缝衔接；收尾极缓无硬停。
-             峰值斜率 2×平均（cubic-out 达 3×，实测单帧 56px 逼近跳感阈值） */
-          const e = 1 - Math.pow(1 - p, 2);
-          const y = Math.round(y0 + (y1 - y0) * e);
-          if (y !== window.scrollY) window.scrollTo(0, y);
-          last = window.scrollY;
-          if (p < 1) this._stagePreRaf = requestAnimationFrame(tick);
-          else this._stagePreRaf = 0;
-        };
-        this._stagePreRaf = requestAnimationFrame(tick);
+        /* 一帧到位，不做逐帧滚动动画。
+           ── 为什么放弃 420ms 缓动（2026-12-05 实测）──
+           逐帧 window.scrollTo() 会在 420ms 内持续派发 scroll 事件，移动端
+           浏览器据此判定「用户正在向下滚动」→ 地址栏收起，动画结束后又
+           展开。布局视口高度随之变化，position:fixed 的底部 dock 就在这段
+           时间里先下沉再回弹，dock 内的指示器胶囊同步位移 —— 这正是用户
+           报的「进入文件夹时导航栏和提示胶囊移动抽搐」。
+           越界的 scrollY 本来就必须让位（新内容更矮，不滚也会被浏览器
+           clamp），区别只在于「跳一次」还是「抖 420ms」。这里选择跳一次：
+           位置在转场第一帧就落到终态，此后画面完全静止，地址栏不会再被
+           反复触发的 scroll 事件推来推去。
+           min-height 仍保持锁定（见 lockStageHeight），新内容更长时不会有
+           高度塌陷；这里只处理「变矮且越界」这一种必须让位的情况。 */
+        window.scrollTo(0, y1);
       });
     },
     unlockStageHeight() {
