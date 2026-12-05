@@ -13,50 +13,52 @@
   <link rel="stylesheet" href="/assets/css/theme.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
   <script defer src="/assets/js/branding.js"></script>
+  <script defer src="/assets/vendor/qrcode.js"></script>
   <style>
-    /* 设计令牌 / 按钮 / 卡片统一取自 design-system.css，这里只写首页专属布局 */
+    /* 令牌 / 卡片 / 按钮 / 关键帧复用 design-system.css，本页只定义启动台布局 */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-    body.home {
+    body.hub {
       min-height: 100vh;
       min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
       color: var(--text-main);
-      -webkit-font-smoothing: antialiased;
       background: var(--bg-body);
+      -webkit-font-smoothing: antialiased;
     }
 
     /* ---------- 背景 ---------- */
-    .home-bg {
-      position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
-    }
-    .home-bg__img {
-      position: absolute; inset: -20px;
+    .hub-bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+    .hub-bg__img {
+      position: absolute; inset: -24px;
       background-size: cover; background-position: center;
-      filter: blur(2px) saturate(1.05);
-      opacity: 0; transition: opacity 0.8s var(--ease-apple);
+      filter: blur(2px) saturate(1.06);
+      opacity: 0; transition: opacity 0.85s var(--ease-apple);
     }
-    .home-bg__img.is-ready { opacity: 0.55; }
-    html[data-theme="dark"] .home-bg__img.is-ready { opacity: 0.22; }
-    .home-bg::after {
+    .hub-bg__img.is-ready { opacity: 0.56; }
+    html[data-theme="dark"] .hub-bg__img.is-ready { opacity: 0.24; }
+    .hub-bg::after {
       content: ''; position: absolute; inset: 0;
       background:
-        radial-gradient(1200px 600px at 10% -10%, rgba(var(--primary-rgb), 0.12), transparent 60%),
-        linear-gradient(180deg, rgba(247, 250, 253, 0.35), var(--bg-body) 85%);
+        radial-gradient(980px 520px at 14% -8%, rgba(var(--primary-rgb), 0.14), transparent 62%),
+        radial-gradient(760px 440px at 88% 8%, rgba(56, 189, 248, 0.10), transparent 60%),
+        linear-gradient(180deg, rgba(247, 250, 253, 0.28), var(--bg-body) 84%);
     }
-    html[data-theme="dark"] .home-bg::after {
+    html[data-theme="dark"] .hub-bg::after {
       background:
-        radial-gradient(1200px 600px at 10% -10%, rgba(var(--primary-rgb), 0.14), transparent 60%),
-        linear-gradient(180deg, rgba(2, 6, 23, 0.4), var(--bg-body) 85%);
+        radial-gradient(980px 520px at 14% -8%, rgba(var(--primary-rgb), 0.16), transparent 62%),
+        linear-gradient(180deg, rgba(2, 6, 23, 0.36), var(--bg-body) 84%);
     }
 
     /* ---------- 顶栏 ---------- */
     .topbar {
       position: sticky; top: 0; z-index: 30;
-      padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+      padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 8px;
     }
     .topbar__inner {
-      max-width: 1080px; margin: 0 auto;
-      display: flex; align-items: center; gap: var(--sp-3);
+      max-width: 960px; margin: 0 auto;
+      display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
       padding: 8px 10px 8px 14px;
       border-radius: var(--r-pill);
       background: var(--glass-surface);
@@ -66,260 +68,264 @@
       -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
     }
     .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; min-width: 0; }
-    .brand img { width: 28px; height: 28px; border-radius: 8px; }
+    .brand img { width: 28px; height: 28px; border-radius: 8px; flex: none; }
     .brand__name { font-weight: 700; font-size: var(--fs-lg); letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .nav { display: flex; gap: 2px; margin-left: auto; }
-    .nav a {
+    .topbar__right { display: flex; align-items: center; gap: 6px; flex: none; }
+
+    /* ---------- 主容器 ---------- */
+    .hub-main {
+      flex: 1;
+      width: 100%; max-width: 960px; margin: 0 auto;
+      padding: 28px 16px calc(32px + env(safe-area-inset-bottom, 0px));
+      display: flex; flex-direction: column; gap: var(--sp-6);
+    }
+
+    /* ---------- Hero ---------- */
+    .hero { text-align: center; padding: 14px 0 4px; animation: riseInSm 0.5s var(--ease-fluid); }
+    .hero__eyebrow {
       display: inline-flex; align-items: center; gap: 6px;
-      height: var(--h-ctrl); padding: 0 12px; border-radius: var(--r-pill);
-      color: var(--text-sub); text-decoration: none; font-size: var(--fs-sm); font-weight: 600;
+      font-size: var(--fs-xs); font-weight: 600; color: var(--primary-dark);
+      padding: 4px 12px; border-radius: var(--r-pill);
+      background: rgba(var(--primary-rgb), 0.1);
+      margin-bottom: 12px;
+    }
+    html[data-theme="dark"] .hero__eyebrow { color: var(--primary-light); background: rgba(var(--primary-rgb), 0.16); }
+    .hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); font-weight: 760; letter-spacing: -0.035em; line-height: 1.18; }
+    .hero__sub { margin-top: 10px; color: var(--text-muted); font-size: var(--fs-md); }
+    .status-strip { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; min-height: 28px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 12px; border-radius: var(--r-pill);
+      font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub);
+      background: var(--glass-surface); border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-sm);
+    }
+    .pill__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex: none; }
+    .pill__dot.ok { background: var(--c-success); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2); }
+    .pill__dot.warn { background: var(--c-warn); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2); }
+    .pill__dot.info { background: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.2); }
+
+    /* ---------- Bento 入口网格 ---------- */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: var(--sp-4);
+      animation: riseInSm 0.55s var(--ease-fluid);
+    }
+    .tile {
+      position: relative;
+      display: flex; flex-direction: column; justify-content: space-between; gap: var(--sp-4);
+      padding: 22px;
+      text-decoration: none; color: inherit;
+      overflow: hidden;
+    }
+    a.tile:hover, .tile--interactive:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-elevated);
+      border-color: rgba(var(--primary-rgb), 0.35);
+    }
+    .tile--upload  { grid-column: span 4; background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.13), var(--glass-surface) 58%); }
+    .tile--admin   { grid-column: span 2; }
+    .tile--airdrop { grid-column: span 3; }
+    .tile--vault   { grid-column: span 3; }
+    .tile--webdav  { grid-column: span 3; }
+    .tile--show    { grid-column: span 3; }
+
+    html[data-theme="dark"] .tile--upload {
+      background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.2), var(--glass-surface) 62%);
+    }
+
+    .tile__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .tile__icon {
+      width: 44px; height: 44px; border-radius: 14px;
+      display: grid; place-items: center; font-size: 1.15rem;
+      color: var(--primary-dark); background: rgba(var(--primary-rgb), 0.12);
+      flex: none;
+    }
+    html[data-theme="dark"] .tile__icon { color: var(--primary-light); background: rgba(var(--primary-rgb), 0.18); }
+    .tile--upload .tile__icon { background: var(--primary); color: #fff; box-shadow: var(--glow-primary); }
+
+    .tile__badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: var(--r-pill);
+      font-size: var(--fs-xs); font-weight: 600; color: var(--text-muted);
+      background: rgba(15, 23, 42, 0.05);
+      white-space: nowrap;
+    }
+    html[data-theme="dark"] .tile__badge { background: rgba(255, 255, 255, 0.08); }
+    .tile__badge--primary { color: var(--primary-dark); background: rgba(var(--primary-rgb), 0.12); }
+    html[data-theme="dark"] .tile__badge--primary { color: var(--primary-light); }
+
+    .tile__body h2 { font-size: var(--fs-xl); font-weight: 720; letter-spacing: -0.02em; }
+    .tile__body p { margin-top: 6px; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.55; }
+
+    .tile__foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding-top: 4px;
+    }
+    .tile__arrow {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: var(--fs-sm); font-weight: 650; color: var(--primary-dark);
+      transition: transform var(--dur-fast) var(--ease-fluid);
+    }
+    html[data-theme="dark"] .tile__arrow { color: var(--primary-light); }
+    a.tile:hover .tile__arrow i { transform: translateX(3px); }
+    .tile__arrow i { transition: transform var(--dur-fast) var(--ease-fluid); font-size: 0.78rem; }
+
+    .node-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .node-tag {
+      font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub);
+      padding: 2px 8px; border-radius: var(--r-pill);
+      background: rgba(255, 255, 255, 0.65); border: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    html[data-theme="dark"] .node-tag { background: rgba(255, 255, 255, 0.06); border-color: rgba(148, 163, 184, 0.14); }
+
+    .tile__btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* ---------- 私有安全门面 ---------- */
+    .gate {
+      max-width: 460px; width: 100%; margin: 8px auto 0;
+      padding: 32px 26px; text-align: center;
+      display: grid; gap: 16px;
+      animation: riseInSm 0.45s var(--ease-fluid);
+    }
+    .gate__icon {
+      width: 56px; height: 56px; margin: 0 auto; border-radius: 18px;
+      display: grid; place-items: center; font-size: 1.35rem;
+      color: var(--primary); background: rgba(var(--primary-rgb), 0.12);
+    }
+    .gate h2 { font-size: var(--fs-xl); font-weight: 720; letter-spacing: -0.02em; }
+    .gate p { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.6; }
+    .gate__actions { display: grid; gap: 10px; margin-top: 4px; }
+    .gate__links { display: flex; justify-content: center; gap: 16px; margin-top: 4px; font-size: var(--fs-xs); }
+    .gate__links a { color: var(--text-muted); text-decoration: none; font-weight: 600; }
+    .gate__links a:hover { color: var(--primary); }
+
+    /* ---------- 最近直链极简条 ---------- */
+    .recent { padding: 14px 18px; display: grid; gap: 10px; }
+    .recent__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .recent__title { font-size: var(--fs-sm); font-weight: 700; color: var(--text-sub); display: flex; align-items: center; gap: 7px; }
+    .recent__title i { color: var(--primary); }
+    .recent__list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .recent__item {
+      display: flex; align-items: center; gap: 10px; min-width: 0;
+      padding: 8px 10px; border-radius: var(--r-sm);
+      background: rgba(15, 23, 42, 0.035); border: 1px solid rgba(15, 23, 42, 0.05);
+      cursor: pointer; text-align: left; font: inherit; color: inherit;
       transition: var(--transition);
     }
-    .nav a:hover { background: rgba(var(--primary-rgb), 0.1); color: var(--primary-dark); }
-    .nav a i { font-size: 0.8rem; opacity: 0.85; }
-    .topbar__actions { display: flex; gap: 4px; }
-    .menu-btn { display: none; }
-
-    /* ---------- 主体 ---------- */
-    .page {
-      max-width: 1080px; margin: 0 auto;
-      padding: 12px 16px calc(40px + env(safe-area-inset-bottom, 0px));
-      display: grid; gap: var(--sp-5);
+    html[data-theme="dark"] .recent__item { background: rgba(255, 255, 255, 0.04); border-color: rgba(148, 163, 184, 0.1); }
+    .recent__item:hover { border-color: rgba(var(--primary-rgb), 0.4); background: rgba(var(--primary-rgb), 0.06); }
+    .recent__thumb {
+      width: 30px; height: 30px; border-radius: 8px; overflow: hidden; flex: none;
+      display: grid; place-items: center; background: rgba(var(--primary-rgb), 0.1); color: var(--primary); font-size: 0.78rem;
     }
-    .hero { text-align: center; padding: 28px 0 4px; animation: riseInSm 0.5s var(--ease-fluid); }
-    .hero h1 { font-size: clamp(1.6rem, 3.6vw, 2.3rem); font-weight: 760; letter-spacing: -0.035em; }
-    .hero p { margin-top: 8px; color: var(--text-muted); font-size: var(--fs-md); }
-    .hero__chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 14px; }
-    .chip {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 10px; border-radius: var(--r-pill);
-      font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub);
-      background: var(--glass-subtle); border: 1px solid var(--glass-border);
+    .recent__thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .recent__meta { min-width: 0; flex: 1; }
+    .recent__name { font-size: var(--fs-xs); font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .recent__sub { font-size: 0.66rem; color: var(--text-muted); margin-top: 2px; }
+
+    /* ---------- 弹窗（隔空投送） ---------- */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 60;
+      display: none; place-items: center; padding: 16px;
+      background: rgba(15, 23, 42, 0.42);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     }
-    .chip i { color: var(--primary); }
-
-    .notice {
-      display: none; align-items: center; gap: 10px;
-      padding: 10px 14px; border-radius: var(--r-sm);
-      background: rgba(245, 158, 11, 0.1); color: #b45309; font-size: var(--fs-sm);
+    .modal-backdrop.show { display: grid; animation: fadeIn 0.2s ease; }
+    .modal {
+      width: min(440px, 100%);
+      padding: 22px; border-radius: var(--r-xl);
+      background: var(--glass-elevated); border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-elevated);
+      display: grid; gap: 16px;
+      animation: panelIn 0.28s var(--ease-fluid);
     }
-    html[data-theme="dark"] .notice { color: #fbbf24; }
-    .notice.show { display: flex; }
-    .notice a { color: inherit; font-weight: 700; margin-left: auto; white-space: nowrap; }
+    html[data-theme="dark"] .modal { background: rgba(15, 23, 42, 0.92); border-color: rgba(148, 163, 184, 0.18); }
+    .modal__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .modal__title { font-size: var(--fs-lg); font-weight: 720; display: flex; align-items: center; gap: 8px; }
+    .modal__title i { color: var(--primary); }
 
-    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--sp-5); align-items: start; }
-
-    /* ---------- 分段 Tabs ---------- */
     .seg {
-      display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--r-pill);
-      background: rgba(15, 23, 42, 0.05);
+      display: grid; grid-template-columns: 1fr 1fr; padding: 3px; gap: 3px;
+      border-radius: var(--r-pill); background: rgba(15, 23, 42, 0.06);
     }
-    html[data-theme="dark"] .seg { background: rgba(255, 255, 255, 0.06); }
+    html[data-theme="dark"] .seg { background: rgba(255, 255, 255, 0.07); }
     .seg button {
       border: 0; background: transparent; color: var(--text-muted);
-      height: 30px; padding: 0 14px; border-radius: var(--r-pill);
-      font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
-      display: inline-flex; align-items: center; gap: 6px;
+      height: 34px; border-radius: var(--r-pill);
+      font: inherit; font-size: var(--fs-sm); font-weight: 650; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       transition: var(--transition);
     }
     .seg button.is-active { background: var(--glass-elevated); color: var(--text-main); box-shadow: var(--shadow-sm); }
-    html[data-theme="dark"] .seg button.is-active { background: rgba(255, 255, 255, 0.12); }
+    html[data-theme="dark"] .seg button.is-active { background: rgba(255, 255, 255, 0.14); }
 
-    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-4); flex-wrap: wrap; }
-    .panel-title { font-size: var(--fs-md); font-weight: 700; display: flex; align-items: center; gap: 8px; }
-    .panel-title i { color: var(--primary); }
-    .panel-body { padding: 0 var(--sp-4) var(--sp-4); }
-    .tab-pane { display: none; animation: paneItemIn 0.3s var(--ease-fluid); }
-    .tab-pane.is-active { display: block; }
+    .airdrop-pane { display: none; gap: 14px; }
+    .airdrop-pane.is-active { display: grid; animation: paneItemIn 0.24s var(--ease-fluid); }
+    .airdrop-hint { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.55; }
 
-    /* ---------- 拖拽区 ---------- */
-    .dropzone {
-      position: relative;
-      display: grid; place-items: center; text-align: center;
-      min-height: 230px; padding: 28px 20px;
-      border-radius: var(--r-md);
-      border: 1.5px dashed rgba(var(--primary-rgb), 0.35);
-      background: rgba(var(--primary-rgb), 0.035);
-      cursor: pointer; outline: none;
+    .node-switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); color: var(--text-muted); }
+    .node-pills { display: flex; gap: 6px; }
+    .node-pill {
+      border: 1px solid rgba(15, 23, 42, 0.1); background: transparent; color: var(--text-sub);
+      padding: 4px 10px; border-radius: var(--r-pill); font: inherit; font-weight: 600; cursor: pointer;
       transition: var(--transition);
     }
-    .dropzone:hover, .dropzone:focus-visible { border-color: rgba(var(--primary-rgb), 0.6); background: rgba(var(--primary-rgb), 0.06); }
-    .dropzone.is-over { border-color: var(--primary); background: rgba(var(--primary-rgb), 0.1); transform: scale(1.005); }
-    .dropzone__icon {
-      width: 60px; height: 60px; border-radius: 18px; margin: 0 auto 14px;
-      display: grid; place-items: center; font-size: 1.5rem; color: var(--primary);
-      background: rgba(var(--primary-rgb), 0.12);
-    }
-    .dropzone__title { font-weight: 700; font-size: var(--fs-lg); }
-    .dropzone__hint { margin-top: 6px; color: var(--text-muted); font-size: var(--fs-sm); line-height: 1.6; }
-    .dropzone__hint kbd {
-      font-family: inherit; font-size: var(--fs-xs); padding: 1px 6px; border-radius: 6px;
-      background: rgba(15, 23, 42, 0.07); border: 1px solid rgba(15, 23, 42, 0.08);
-    }
-    html[data-theme="dark"] .dropzone__hint kbd { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.1); }
-    .dropzone__btns { display: flex; gap: 8px; justify-content: center; margin-top: 16px; flex-wrap: wrap; }
+    html[data-theme="dark"] .node-pill { border-color: rgba(148, 163, 184, 0.2); }
+    .node-pill.is-active { border-color: var(--primary); background: rgba(var(--primary-rgb), 0.12); color: var(--primary-dark); }
+    html[data-theme="dark"] .node-pill.is-active { color: var(--primary-light); }
 
-    /* ---------- 表单 ---------- */
-    .field { display: grid; gap: 6px; }
-    .field > label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); padding-left: 2px; }
-    .input, .select, .textarea {
-      width: 100%; height: 40px; padding: 0 12px;
-      border: 1px solid transparent; border-radius: var(--r-sm);
+    .code-panel {
+      display: none; justify-items: center; gap: 12px;
+      padding: 16px; border-radius: var(--r-md);
+      background: rgba(var(--primary-rgb), 0.05); border: 1px solid rgba(var(--primary-rgb), 0.15);
+    }
+    .code-panel.show { display: grid; animation: pop 0.32s var(--ease-spring); }
+    .code-digits { display: flex; gap: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .code-digits span {
+      width: 38px; height: 46px; display: grid; place-items: center; border-radius: 10px;
+      background: var(--glass-elevated); border: 1px solid rgba(var(--primary-rgb), 0.28);
+      font-size: 1.35rem; font-weight: 750; color: var(--primary-dark);
+    }
+    html[data-theme="dark"] .code-digits span { background: rgba(255, 255, 255, 0.08); color: var(--primary-light); }
+    .qr-box { padding: 10px; border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm); line-height: 0; }
+    .qr-box svg { width: 148px; height: 148px; display: block; }
+
+    .code-input {
+      width: 100%; height: 50px; padding: 0 14px;
+      border: 1px solid rgba(15, 23, 42, 0.1); border-radius: var(--r-sm);
       background: rgba(15, 23, 42, 0.045); color: var(--text-main);
-      font: inherit; font-size: var(--fs-md); outline: none;
-      transition: var(--transition);
-    }
-    .textarea { height: auto; min-height: 120px; padding: 10px 12px; resize: vertical; line-height: 1.55; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--fs-sm); }
-    html[data-theme="dark"] .input, html[data-theme="dark"] .select, html[data-theme="dark"] .textarea { background: rgba(255, 255, 255, 0.06); }
-    .input:focus, .select:focus, .textarea:focus {
-      background: var(--glass-elevated); border-color: rgba(var(--primary-rgb), 0.5);
-      box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12);
-    }
-    html[data-theme="dark"] .input:focus, html[data-theme="dark"] .select:focus, html[data-theme="dark"] .textarea:focus { background: rgba(15, 23, 42, 0.65); }
-    .input-group { position: relative; }
-    .input-group > i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: 0.8rem; pointer-events: none; }
-    .input-group > .input { padding-left: 34px; }
-    .row { display: flex; gap: 8px; align-items: center; }
-    .row > .grow { flex: 1; min-width: 0; }
-
-    /* ---------- 存储后端选择 ---------- */
-    .storage-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
-    .storage-opt {
-      position: relative; display: flex; align-items: center; gap: 8px;
-      padding: 10px 12px; border-radius: var(--r-sm);
-      border: 1px solid rgba(15, 23, 42, 0.08); background: var(--glass-subtle);
-      font: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--text-sub);
-      cursor: pointer; text-align: left; transition: var(--transition);
-    }
-    html[data-theme="dark"] .storage-opt { border-color: rgba(148, 163, 184, 0.14); background: rgba(255, 255, 255, 0.03); }
-    .storage-opt i { width: 18px; text-align: center; font-size: 0.95rem; color: var(--text-muted); }
-    .storage-opt small { display: block; font-size: var(--fs-xs); font-weight: 500; color: var(--text-muted); }
-    .storage-opt:hover:not(:disabled) { border-color: rgba(var(--primary-rgb), 0.4); }
-    .storage-opt.is-active { border-color: var(--primary); background: rgba(var(--primary-rgb), 0.08); color: var(--text-main); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.1); }
-    .storage-opt.is-active i { color: var(--primary); }
-    .storage-opt:disabled { opacity: 0.45; cursor: not-allowed; }
-
-    /* ---------- 开关 ---------- */
-    .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
-    .switch-row + .switch-row { border-top: 1px solid rgba(15, 23, 42, 0.06); }
-    html[data-theme="dark"] .switch-row + .switch-row { border-top-color: rgba(148, 163, 184, 0.1); }
-    .switch-row__text { font-size: var(--fs-sm); font-weight: 600; }
-    .switch-row__text small { display: block; font-weight: 500; color: var(--text-muted); font-size: var(--fs-xs); margin-top: 2px; }
-    .switch { position: relative; width: 40px; height: 24px; flex: none; }
-    .switch input { position: absolute; opacity: 0; inset: 0; cursor: pointer; z-index: 1; margin: 0; }
-    .switch span { position: absolute; inset: 0; border-radius: var(--r-pill); background: rgba(100, 116, 139, 0.3); transition: var(--transition); }
-    .switch span::after {
-      content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
-      background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); transition: transform var(--dur-base) var(--ease-spring);
-    }
-    .switch input:checked + span { background: var(--primary); }
-    .switch input:checked + span::after { transform: translateX(16px); }
-    .switch input:focus-visible + span { box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.2); }
-
-    .range-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-sm); color: var(--text-muted); }
-    .range-row input[type="range"] { flex: 1; accent-color: var(--primary); }
-
-    /* ---------- 上传队列 ---------- */
-    .queue { display: grid; gap: 8px; }
-    .queue-empty { text-align: center; color: var(--text-muted); font-size: var(--fs-sm); padding: 22px 0; }
-    .queue-empty i { display: block; font-size: 1.4rem; margin-bottom: 8px; opacity: 0.5; }
-    .task {
-      display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; align-items: center;
-      padding: 10px; border-radius: var(--r-sm);
-      background: var(--glass-surface-flat); border: 1px solid rgba(15, 23, 42, 0.06);
-      animation: taskIn 0.32s var(--ease-fluid);
-    }
-    html[data-theme="dark"] .task { border-color: rgba(148, 163, 184, 0.1); background: rgba(255, 255, 255, 0.03); }
-    .task__thumb {
-      width: 44px; height: 44px; border-radius: 10px; overflow: hidden;
-      display: grid; place-items: center; background: rgba(var(--primary-rgb), 0.1); color: var(--primary);
-    }
-    .task__thumb img { width: 100%; height: 100%; object-fit: cover; }
-    .task__name { font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .task__meta { display: flex; gap: 8px; font-size: var(--fs-xs); color: var(--text-muted); margin-top: 3px; flex-wrap: wrap; }
-    .task__meta .ok { color: var(--c-success-text); }
-    .task__meta .err { color: var(--c-danger); }
-    .bar { height: 4px; margin-top: 7px; border-radius: 4px; background: rgba(100, 116, 139, 0.16); overflow: hidden; }
-    .bar > span { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--primary-light), var(--primary)); transition: width 0.25s var(--ease-fluid); }
-    .task.is-done .bar > span { background: var(--c-success); }
-    .task.is-error .bar > span { background: var(--c-danger); }
-    .task__actions { display: flex; gap: 2px; }
-
-    /* ---------- 结果 ---------- */
-    .result-box { display: none; margin-top: var(--sp-4); }
-    .result-box.show { display: block; animation: paneItemIn 0.3s var(--ease-fluid); }
-    .result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-
-    /* ---------- 侧栏 ---------- */
-    .side { display: grid; gap: var(--sp-5); position: sticky; top: 84px; }
-    .side .panel-body { display: grid; gap: var(--sp-4); }
-
-    .history { display: grid; gap: 6px; max-height: 340px; overflow: auto; }
-    .history-item {
-      display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 10px; align-items: center;
-      padding: 6px; border-radius: 10px; transition: var(--transition);
-    }
-    .history-item:hover { background: rgba(var(--primary-rgb), 0.06); }
-    .history-item .task__thumb { width: 32px; height: 32px; border-radius: 8px; font-size: 0.8rem; }
-    .history-item__name { font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .history-item__time { font-size: var(--fs-xs); color: var(--text-muted); }
-
-    .quick-links { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .quick-link {
-      display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--r-sm);
-      background: var(--glass-subtle); border: 1px solid rgba(15, 23, 42, 0.06);
-      text-decoration: none; color: var(--text-main); font-size: var(--fs-sm); font-weight: 600;
-      transition: var(--transition);
-    }
-    html[data-theme="dark"] .quick-link { background: rgba(255, 255, 255, 0.03); border-color: rgba(148, 163, 184, 0.1); }
-    .quick-link:hover { border-color: rgba(var(--primary-rgb), 0.4); transform: translateY(-1px); }
-    .quick-link i { color: var(--primary); font-size: 1rem; }
-    .quick-link small { color: var(--text-muted); font-weight: 500; font-size: var(--fs-xs); }
-
-    /* ---------- 隔空投送 ---------- */
-    .airdrop { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
-    .airdrop-card { padding: var(--sp-4); border-radius: var(--r-md); background: rgba(var(--primary-rgb), 0.04); border: 1px solid rgba(var(--primary-rgb), 0.12); display: grid; gap: 12px; align-content: start; }
-    .airdrop-card h3 { font-size: var(--fs-md); display: flex; align-items: center; gap: 8px; }
-    .airdrop-card h3 i { color: var(--primary); }
-    .airdrop-card p { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.6; }
-    .code-display {
-      display: none; justify-content: center; gap: 6px; padding: 8px 0;
+      text-align: center; letter-spacing: 0.45em; font-weight: 750; font-size: 1.25rem;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      outline: none; transition: var(--transition);
     }
-    .code-display.show { display: flex; animation: pop 0.35s var(--ease-spring); }
-    .code-display span {
-      width: 36px; height: 44px; display: grid; place-items: center; border-radius: 10px;
-      background: var(--glass-elevated); border: 1px solid rgba(var(--primary-rgb), 0.25);
-      font-size: 1.3rem; font-weight: 700; color: var(--primary-dark);
-    }
-    html[data-theme="dark"] .code-display span { background: rgba(255, 255, 255, 0.06); color: var(--primary); }
-    .code-input { text-align: center; letter-spacing: 0.5em; font-weight: 700; font-size: 1.1rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    html[data-theme="dark"] .code-input { background: rgba(255, 255, 255, 0.06); border-color: rgba(148, 163, 184, 0.18); }
+    .code-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.14); background: var(--glass-elevated); }
+    html[data-theme="dark"] .code-input:focus { background: rgba(15, 23, 42, 0.7); }
 
-    /* ---------- 全屏拖拽遮罩 ---------- */
+    .status-note {
+      padding: 10px 12px; border-radius: var(--r-sm);
+      background: rgba(15, 23, 42, 0.045); color: var(--text-sub);
+      font-size: var(--fs-sm); line-height: 1.5;
+    }
+    html[data-theme="dark"] .status-note { background: rgba(255, 255, 255, 0.06); }
+
+    /* ---------- 整页拖拽快传遮罩 ---------- */
     .drag-mask {
       position: fixed; inset: 0; z-index: 80; display: none; place-items: center;
       background: rgba(var(--primary-rgb), 0.12);
       backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     }
-    .drag-mask.show { display: grid; animation: fadeIn 0.2s ease; }
-    .drag-mask__inner {
-      padding: 36px 48px; border-radius: var(--r-xl); text-align: center;
+    .drag-mask.show { display: grid; animation: fadeIn 0.18s ease; }
+    .drag-mask__box {
+      padding: 34px 46px; border-radius: var(--r-xl); text-align: center;
       background: var(--glass-elevated); border: 2px dashed var(--primary); box-shadow: var(--shadow-elevated);
-      font-weight: 700; font-size: var(--fs-xl); pointer-events: none;
+      pointer-events: none;
     }
-    .drag-mask__inner i { display: block; font-size: 2rem; color: var(--primary); margin-bottom: 10px; }
-
-    /* ---------- 移动端抽屉菜单 ---------- */
-    .mobile-nav {
-      display: none; position: fixed; z-index: 40; top: calc(66px + env(safe-area-inset-top, 0px)); left: 16px; right: 16px;
-      padding: 8px; border-radius: var(--r-lg);
-      background: var(--glass-elevated); border: 1px solid var(--glass-border); box-shadow: var(--shadow-elevated);
-      backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
-    }
-    .mobile-nav.show { display: grid; animation: menuIn 0.24s var(--ease-fluid); }
-    .mobile-nav a { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: var(--r-sm); color: var(--text-main); text-decoration: none; font-weight: 600; font-size: var(--fs-md); }
-    .mobile-nav a:hover { background: rgba(var(--primary-rgb), 0.08); }
-    .mobile-nav a i { width: 18px; color: var(--primary); text-align: center; }
+    .drag-mask__box i { display: block; font-size: 2rem; color: var(--primary); margin-bottom: 10px; }
+    .drag-mask__box strong { display: block; font-size: var(--fs-lg); }
+    .drag-mask__box span { display: block; margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
 
     /* ---------- Toast ---------- */
     .toast-stack { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
@@ -332,30 +338,33 @@
     .toast .fa-circle-check { color: var(--c-success); }
     .toast .fa-circle-exclamation { color: var(--c-danger-strong); }
 
-    .footer { text-align: center; color: var(--text-muted); font-size: var(--fs-xs); padding-top: 8px; }
-    .footer a { color: inherit; }
-    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-
-    @media (max-width: 920px) {
-      .layout { grid-template-columns: 1fr; }
-      .side { position: static; }
+    .footer {
+      text-align: center; color: var(--text-muted); font-size: var(--fs-xs);
+      padding: 8px 16px calc(22px + env(safe-area-inset-bottom, 0px));
     }
-    @media (max-width: 760px) {
-      .nav { display: none; }
-      .menu-btn { display: inline-flex; }
-      .topbar__actions { margin-left: auto; }
-      .airdrop { grid-template-columns: 1fr; }
-      .hero { padding-top: 14px; }
-      .seg button span { display: none; }
-      .seg button { padding: 0 12px; }
+    .footer a { color: inherit; }
+
+    [hidden] { display: none !important; }
+
+    @media (max-width: 780px) {
+      .hub-main { padding-top: 16px; gap: var(--sp-5); }
+      .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tile--upload, .tile--airdrop { grid-column: span 2; }
+      .tile--admin, .tile--vault, .tile--webdav, .tile--show { grid-column: span 1; }
+      .recent__list { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 480px) {
+      .bento { grid-template-columns: 1fr; }
+      .tile--upload, .tile--admin, .tile--airdrop, .tile--vault, .tile--webdav, .tile--show { grid-column: span 1; }
+      .tile { padding: 18px; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
     }
   </style>
 </head>
-<body class="home">
-  <div class="home-bg" aria-hidden="true"><div class="home-bg__img" id="bgImg"></div></div>
+<body class="hub">
+  <div class="hub-bg" aria-hidden="true"><div class="hub-bg__img" id="bgImg"></div></div>
 
   <!-- 顶栏 -->
   <header class="topbar">
@@ -364,263 +373,232 @@
         <img src="/assets/img/logo-64.png" alt="" width="28" height="28">
         <span class="brand__name" data-brand-name>K-Vault-NEXT</span>
       </a>
-      <nav class="nav" aria-label="主导航">
-        <a href="/admin.html"><i class="fas fa-folder-tree"></i>文件管理</a>
-        <a href="/vault.html"><i class="fas fa-key"></i>密码库</a>
-        <a href="/webdav.html"><i class="fas fa-network-wired"></i>WebDAV</a>
-        <a href="/show.html"><i class="fas fa-images"></i>展示页</a>
-      </nav>
-      <div class="topbar__actions">
+      <div class="topbar__right">
+        <a class="btn btn--sm btn--primary" id="loginNavBtn" href="/login.html?redirect=%2F" hidden><i class="fas fa-right-to-bracket"></i>登录</a>
+        <button type="button" class="btn btn--sm btn--ghost" id="logoutNavBtn" hidden><i class="fas fa-right-from-bracket"></i>退出</button>
         <button type="button" class="btn btn--ghost btn--icon" id="bgBtn" title="切换背景" aria-label="切换背景"><i class="fas fa-mountain-sun"></i></button>
         <button type="button" class="btn btn--ghost btn--icon" data-theme-toggle><i class="fas fa-moon" data-theme-icon></i></button>
-        <button type="button" class="btn btn--ghost btn--icon menu-btn" id="menuBtn" aria-label="菜单" aria-expanded="false"><i class="fas fa-bars"></i></button>
       </div>
     </div>
   </header>
-  <nav class="mobile-nav" id="mobileNav" aria-label="移动端导航">
-    <a href="/admin.html"><i class="fas fa-folder-tree"></i>文件管理</a>
-    <a href="/vault.html"><i class="fas fa-key"></i>密码库</a>
-    <a href="/webdav.html"><i class="fas fa-network-wired"></i>WebDAV</a>
-    <a href="/show.html"><i class="fas fa-images"></i>展示页</a>
-  </nav>
 
-  <main class="page">
+  <main class="hub-main">
+    <!-- 问候与实例状态 -->
     <section class="hero">
+      <div class="hero__eyebrow" id="greetingText"><i class="fas fa-sparkles"></i><span>欢迎回来</span></div>
       <h1 data-brand-name>K-Vault-NEXT</h1>
-      <p>拖拽、粘贴或选择文件，一键上传并获取直链</p>
-      <div class="hero__chips">
-        <span class="chip"><i class="fas fa-bolt"></i>分片上传 · 最高 10GB</span>
-        <span class="chip"><i class="fas fa-database"></i>7 种存储后端</span>
-        <span class="chip"><i class="fas fa-link"></i>多格式外链</span>
+      <p class="hero__sub">跑在 Cloudflare Pages 上的轻量文件层 · 图床 · 网盘 · WebDAV · MCP</p>
+      <div class="status-strip" id="statusStrip" aria-live="polite"></div>
+    </section>
+
+    <!-- 私有实例安全门面（未登录且未开启访客上传时显示） -->
+    <section class="card gate" id="privateGate" hidden>
+      <div class="gate__icon"><i class="fas fa-shield-halved"></i></div>
+      <h2>此空间已开启访问保护</h2>
+      <p>请登录后使用上传台、文件管理与外部接入；如果有人向你发送了隔空投送取件码，可直接点击下方接收。</p>
+      <div class="gate__actions">
+        <a class="btn btn--primary btn--lg btn--block" href="/login.html?redirect=%2F"><i class="fas fa-right-to-bracket"></i>登录进入空间</a>
+        <button type="button" class="btn btn--lg btn--block" id="gateAirdropBtn" hidden><i class="fas fa-inbox"></i>凭 6 位取件码接收文件</button>
+      </div>
+      <div class="gate__links">
+        <a href="/show.html"><i class="fas fa-images"></i> 公开展示页</a>
+        <a href="/vault.html"><i class="fas fa-key"></i> 本地密码库</a>
       </div>
     </section>
 
-    <div class="notice" id="authNotice" role="status">
-      <i class="fas fa-lock"></i>
-      <span id="authNoticeText">当前未登录，上传可能受访客策略限制。</span>
-      <a href="/login.html?redirect=%2F">去登录 <i class="fas fa-arrow-right"></i></a>
-    </div>
-
-    <div class="layout">
-      <!-- 主面板 -->
-      <section class="card">
-        <div class="panel-head">
-          <div class="seg" role="tablist" id="tabs">
-            <button type="button" role="tab" class="is-active" data-tab="local"><i class="fas fa-cloud-arrow-up"></i><span>本地上传</span></button>
-            <button type="button" role="tab" data-tab="url"><i class="fas fa-link"></i><span>链接导入</span></button>
-            <button type="button" role="tab" data-tab="airdrop"><i class="fas fa-paper-plane"></i><span>隔空投送</span></button>
-          </div>
-          <span class="chip" id="storageBadge"><i class="fas fa-paper-plane"></i>Telegram</span>
+    <!-- Bento 启动台网格 -->
+    <section class="bento" id="bentoGrid">
+      <!-- 1. 上传台（主卡） -->
+      <a class="card tile tile--upload" href="/upload.html">
+        <div class="tile__top">
+          <div class="tile__icon"><i class="fas fa-cloud-arrow-up"></i></div>
+          <span class="tile__badge tile__badge--primary" id="uploadLimitBadge">支持大文件分片</span>
         </div>
+        <div class="tile__body">
+          <h2>上传台</h2>
+          <p>多文件队列、大文件断点分片、URL 远程转存与分享保护设置。也可以直接把小文件拖到本页快速直传。</p>
+        </div>
+        <div class="tile__foot">
+          <div class="node-tags" id="nodeTags"></div>
+          <span class="tile__arrow">进入上传台 <i class="fas fa-arrow-right"></i></span>
+        </div>
+      </a>
 
-        <div class="panel-body">
-          <!-- 本地上传 -->
-          <div class="tab-pane is-active" data-pane="local">
-            <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="选择文件上传">
-              <div>
-                <div class="dropzone__icon"><i class="fas fa-cloud-arrow-up"></i></div>
-                <div class="dropzone__title">拖拽文件到这里，或点击选择</div>
-                <div class="dropzone__hint">支持多文件与文件夹 · 也可以 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴截图</div>
-                <div class="dropzone__btns">
-                  <button type="button" class="btn btn--primary" id="pickFileBtn"><i class="fas fa-file-arrow-up"></i>选择文件</button>
-                  <button type="button" class="btn" id="pickFolderBtn"><i class="fas fa-folder-open"></i>选择文件夹</button>
-                </div>
-              </div>
-            </div>
-            <input type="file" id="fileInput" multiple hidden>
-            <input type="file" id="folderInput" webkitdirectory multiple hidden>
-          </div>
+      <!-- 2. 文件管理 -->
+      <a class="card tile tile--admin" href="/admin.html" id="adminTile">
+        <div class="tile__top">
+          <div class="tile__icon"><i class="fas fa-folder-tree"></i></div>
+          <span class="tile__badge" id="adminBadge">控制台</span>
+        </div>
+        <div class="tile__body">
+          <h2>文件管理</h2>
+          <p>目录树浏览、外链分享、回收站与系统配置。</p>
+        </div>
+        <div class="tile__foot">
+          <span class="tile__arrow">打开后台 <i class="fas fa-arrow-right"></i></span>
+        </div>
+      </a>
 
-          <!-- 链接导入 -->
-          <div class="tab-pane" data-pane="url">
-            <div class="field">
-              <label for="urlInput">远程文件地址（每行一个）</label>
-              <textarea id="urlInput" class="textarea" placeholder="https://example.com/image.png&#10;https://example.com/archive.zip"></textarea>
-            </div>
-            <div class="row" style="margin-top:12px; justify-content:flex-end">
-              <button type="button" class="btn btn--ghost" id="urlClearBtn">清空</button>
-              <button type="button" class="btn btn--primary" id="urlImportBtn"><i class="fas fa-download"></i>开始导入</button>
-            </div>
-          </div>
-
-          <!-- 隔空投送 -->
-          <div class="tab-pane" data-pane="airdrop">
-            <div class="airdrop">
-              <div class="airdrop-card">
-                <h3><i class="fas fa-arrow-up-from-bracket"></i>发送</h3>
-                <p>选择文件后生成 6 位取件码，对方输入连接后自动传输，传完即焚。</p>
-                <input type="file" id="airdropFile" multiple hidden>
-                <button type="button" class="btn btn--primary btn--block" id="airdropSendBtn"><i class="fas fa-file"></i>选择文件并生成取件码</button>
-                <div class="code-display" id="airdropCode" aria-live="polite"></div>
-                <p id="airdropSendInfo" hidden></p>
-                <button type="button" class="btn btn--danger btn--sm" id="airdropSendCancelBtn" hidden><i class="fas fa-xmark"></i>取消投送</button>
-              </div>
-              <div class="airdrop-card">
-                <h3><i class="fas fa-inbox"></i>接收</h3>
-                <p>输入发送方提供的 6 位取件码，配对后自动下载。</p>
-                <input type="text" class="input code-input" id="airdropCodeInput" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
-                <button type="button" class="btn btn--block" id="airdropRecvBtn"><i class="fas fa-download"></i>连接并接收</button>
-                <p id="airdropRecvInfo" hidden></p>
-                <button type="button" class="btn btn--danger btn--sm" id="airdropRecvCancelBtn" hidden><i class="fas fa-xmark"></i>取消接收</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 队列 -->
-          <div style="margin-top: var(--sp-5)">
-            <div class="result-head">
-              <div class="panel-title"><i class="fas fa-list-check"></i>上传队列 <span class="chip" id="queueCount">0</span></div>
-              <div class="row">
-                <button type="button" class="btn btn--sm btn--ghost" id="retryAllBtn" hidden><i class="fas fa-rotate-right"></i>重试失败</button>
-                <button type="button" class="btn btn--sm btn--ghost" id="clearDoneBtn"><i class="fas fa-broom"></i>清除已完成</button>
-              </div>
-            </div>
-            <div class="queue" id="queue">
-              <div class="queue-empty" id="queueEmpty"><i class="fas fa-inbox"></i>暂无上传任务</div>
-            </div>
-          </div>
-
-          <!-- 结果 -->
-          <div class="result-box" id="resultBox">
-            <div class="result-head">
-              <div class="seg" id="formatSeg">
-                <button type="button" class="is-active" data-format="url">URL</button>
-                <button type="button" data-format="markdown">Markdown</button>
-                <button type="button" data-format="html">HTML</button>
-                <button type="button" data-format="bbcode">BBCode</button>
-              </div>
-              <button type="button" class="btn btn--sm btn--primary" id="copyAllBtn"><i class="fas fa-copy"></i>复制全部</button>
-            </div>
-            <textarea class="textarea" id="resultText" readonly aria-label="上传结果"></textarea>
+      <!-- 3. 隔空投送 -->
+      <div class="card tile tile--airdrop tile--interactive" id="airdropTile">
+        <div class="tile__top">
+          <div class="tile__icon"><i class="fas fa-paper-plane"></i></div>
+          <span class="tile__badge" id="airdropBadge">6 位码 · 传完即焚</span>
+        </div>
+        <div class="tile__body">
+          <h2>隔空投送</h2>
+          <p>跨设备临时传文件，无需登录对方账号，扫码或输入 6 位码即可接收。</p>
+        </div>
+        <div class="tile__foot">
+          <div class="tile__btns">
+            <button type="button" class="btn btn--primary btn--sm" id="openAirdropSend"><i class="fas fa-arrow-up-from-bracket"></i>发送文件</button>
+            <button type="button" class="btn btn--sm" id="openAirdropRecv"><i class="fas fa-inbox"></i>输入取件码</button>
           </div>
         </div>
-      </section>
+      </div>
 
-      <!-- 侧栏 -->
-      <aside class="side">
-        <section class="card">
-          <div class="panel-head"><div class="panel-title"><i class="fas fa-sliders"></i>上传设置</div></div>
-          <div class="panel-body">
-            <div class="field">
-              <label>存储后端</label>
-              <div class="storage-grid" id="storageGrid"></div>
-            </div>
-            <div class="field">
-              <label for="folderPath">目标目录</label>
-              <div class="input-group">
-                <i class="fas fa-folder"></i>
-                <input type="text" class="input" id="folderPath" placeholder="/（根目录）" autocomplete="off">
-              </div>
-            </div>
-            <div>
-              <div class="switch-row">
-                <div class="switch-row__text">上传后自动复制<small>按当前链接格式复制</small></div>
-                <label class="switch"><input type="checkbox" id="optAutoCopy" checked><span></span></label>
-              </div>
-              <div class="switch-row">
-                <div class="switch-row__text">压缩图片<small>上传前在浏览器端转 WebP</small></div>
-                <label class="switch"><input type="checkbox" id="optCompress"><span></span></label>
-              </div>
-              <div class="range-row" id="qualityRow" hidden>
-                <span>质量</span>
-                <input type="range" id="optQuality" min="40" max="100" step="5" value="85">
-                <span id="optQualityVal">85%</span>
-              </div>
-              <div class="switch-row">
-                <div class="switch-row__text">保留原文件名<small>关闭后使用随机名</small></div>
-                <label class="switch"><input type="checkbox" id="optKeepName" checked><span></span></label>
-              </div>
-            </div>
-          </div>
-        </section>
+      <!-- 4. 密码库 -->
+      <a class="card tile tile--vault" href="/vault.html">
+        <div class="tile__top">
+          <div class="tile__icon"><i class="fas fa-key"></i></div>
+          <span class="tile__badge">零知识 AES-GCM</span>
+        </div>
+        <div class="tile__body">
+          <h2>密码库</h2>
+          <p>浏览器端本地加密保存账号密码、私密笔记与 TOTP 动态验证码。</p>
+        </div>
+        <div class="tile__foot">
+          <span class="tile__arrow">打开密码库 <i class="fas fa-arrow-right"></i></span>
+        </div>
+      </a>
 
-        <section class="card">
-          <div class="panel-head">
-            <div class="panel-title"><i class="fas fa-clock-rotate-left"></i>最近上传</div>
-            <button type="button" class="btn btn--sm btn--ghost" id="clearHistoryBtn" title="清空记录"><i class="fas fa-trash-can"></i></button>
-          </div>
-          <div class="panel-body">
-            <div class="history" id="history"></div>
-          </div>
-        </section>
+      <!-- 5. 接入中心 -->
+      <a class="card tile tile--webdav" href="/webdav.html">
+        <div class="tile__top">
+          <div class="tile__icon"><i class="fas fa-network-wired"></i></div>
+          <span class="tile__badge" id="webdavBadge">WebDAV · MCP</span>
+        </div>
+        <div class="tile__body">
+          <h2>外部接入</h2>
+          <p>挂载 <code>/dav</code> 到系统磁盘与 rclone，或配置无状态 <code>/mcp</code> 与 REST API。</p>
+        </div>
+        <div class="tile__foot">
+          <span class="tile__arrow">查看配置 <i class="fas fa-arrow-right"></i></span>
+        </div>
+      </a>
 
-        <section class="card">
-          <div class="panel-head"><div class="panel-title"><i class="fas fa-compass"></i>更多功能</div></div>
-          <div class="panel-body">
-            <div class="quick-links">
-              <a class="quick-link" href="/admin.html"><i class="fas fa-folder-tree"></i>文件管理<small>目录 · 分享 · 回收站</small></a>
-              <a class="quick-link" href="/vault.html"><i class="fas fa-shield-halved"></i>密码库<small>本地零知识加密</small></a>
-              <a class="quick-link" href="/webdav.html"><i class="fas fa-network-wired"></i>WebDAV<small>挂载到系统</small></a>
-              <a class="quick-link" href="/paste.html"><i class="fas fa-clipboard"></i>剪贴板<small>文本快速分享</small></a>
-            </div>
-          </div>
-        </section>
-      </aside>
-    </div>
+      <!-- 6. 公开展示 -->
+      <a class="card tile tile--show" href="/show.html">
+        <div class="tile__top">
+          <div class="tile__icon"><i class="fas fa-images"></i></div>
+          <span class="tile__badge">画廊</span>
+        </div>
+        <div class="tile__body">
+          <h2>公开展示</h2>
+          <p>对外展示精选图片与公开分享内容，轻快浏览。</p>
+        </div>
+        <div class="tile__foot">
+          <span class="tile__arrow">前往展示页 <i class="fas fa-arrow-right"></i></span>
+        </div>
+      </a>
+    </section>
 
-    <footer class="footer">
-      <span data-brand-name>K-Vault-NEXT</span> · Powered by Cloudflare Pages ·
-      <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener">GitHub</a>
-    </footer>
+    <!-- 最近直链（本地有记录时才展示） -->
+    <section class="card recent" id="recentSection" hidden>
+      <div class="recent__head">
+        <div class="recent__title"><i class="fas fa-clock-rotate-left"></i>最近直链（点击复制）</div>
+        <button type="button" class="btn btn--ghost btn--sm" id="clearRecentBtn">清空</button>
+      </div>
+      <div class="recent__list" id="recentList"></div>
+    </section>
   </main>
 
-  <div class="drag-mask" id="dragMask"><div class="drag-mask__inner"><i class="fas fa-cloud-arrow-up"></i>松开即可上传</div></div>
+  <footer class="footer">
+    <span data-brand-name>K-Vault-NEXT</span> · Powered by Cloudflare Pages ·
+    <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener">GitHub</a>
+  </footer>
+
+  <!-- 隔空投送弹窗 -->
+  <div class="modal-backdrop" id="airdropModal" role="dialog" aria-modal="true" aria-labelledby="airdropModalTitle">
+    <div class="modal">
+      <div class="modal__head">
+        <div class="modal__title" id="airdropModalTitle"><i class="fas fa-paper-plane"></i>隔空投送</div>
+        <button type="button" class="btn btn--ghost btn--icon btn--sm" id="closeAirdropModal" aria-label="关闭"><i class="fas fa-xmark"></i></button>
+      </div>
+      <div class="seg" id="airdropSeg" role="tablist">
+        <button type="button" role="tab" class="is-active" data-mode="send"><i class="fas fa-arrow-up-from-bracket"></i>发送</button>
+        <button type="button" role="tab" data-mode="recv"><i class="fas fa-inbox"></i>接收</button>
+      </div>
+
+      <!-- 发送页签 -->
+      <div class="airdrop-pane is-active" data-pane="send">
+        <p class="airdrop-hint">选择文件创建临时房间，对方扫码或输入 6 位码配对后自动传输，接收完成即销毁。</p>
+        <div class="node-switch" id="airdropNodeRow" hidden>
+          <span>中转节点</span>
+          <div class="node-pills" id="airdropNodePills"></div>
+        </div>
+        <input type="file" id="airdropFile" multiple hidden>
+        <button type="button" class="btn btn--primary btn--lg btn--block" id="airdropSendBtn"><i class="fas fa-file-arrow-up"></i>选择文件并生成取件码</button>
+        <div class="code-panel" id="airdropCodePanel">
+          <div class="code-digits" id="airdropCodeDigits" aria-live="polite"></div>
+          <div class="qr-box" id="airdropQr" hidden></div>
+          <button type="button" class="btn btn--sm" id="airdropCopyLinkBtn"><i class="fas fa-copy"></i>复制取件链接</button>
+        </div>
+        <div class="status-note" id="airdropSendInfo" hidden></div>
+        <button type="button" class="btn btn--danger btn--block" id="airdropSendCancelBtn" hidden><i class="fas fa-xmark"></i>取消本次投送</button>
+      </div>
+
+      <!-- 接收页签 -->
+      <div class="airdrop-pane" data-pane="recv">
+        <p class="airdrop-hint">输入发送方提供的 6 位数字取件码，配对成功后自动下载文件。</p>
+        <input type="text" class="code-input" id="airdropCodeInput" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
+        <button type="button" class="btn btn--primary btn--lg btn--block" id="airdropRecvBtn"><i class="fas fa-download"></i>连接并接收</button>
+        <div class="status-note" id="airdropRecvInfo" hidden></div>
+        <button type="button" class="btn btn--danger btn--block" id="airdropRecvCancelBtn" hidden><i class="fas fa-xmark"></i>取消接收</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 整页拖拽快传遮罩 -->
+  <div class="drag-mask" id="dragMask">
+    <div class="drag-mask__box">
+      <i class="fas fa-bolt"></i>
+      <strong>松开即可快速直传</strong>
+      <span>单文件 ≤ 20MB 直接上传并复制链接；大文件或批量任务请前往上传台</span>
+    </div>
+  </div>
+
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script>
   (function () {
     'use strict';
 
-    /* ================= 常量与状态 ================= */
     var MB = 1024 * 1024;
-    var GB = 1024 * MB;
-    var CHUNK_SIZE_R2 = 50 * MB;
-    var CHUNK_SIZE_KV = 20 * MB;
-    var CHUNK_SIZE_TELEGRAM = 18 * MB;
-    var DEFAULT_DIRECT_THRESHOLD = 20 * MB;
-    var DEFAULT_LIMITS = {
-      telegram:    { maxBytes: 2 * GB,  directThreshold: 20 * MB, supportsChunkUpload: true },
-      r2:          { maxBytes: 10 * GB, directThreshold: 20 * MB, supportsChunkUpload: true },
-      s3:          { maxBytes: 40 * MB, directThreshold: 20 * MB, supportsChunkUpload: true },
-      webdav:      { maxBytes: 40 * MB, directThreshold: 20 * MB, supportsChunkUpload: true },
-      github:      { maxBytes: 40 * MB, directThreshold: 20 * MB, supportsChunkUpload: true },
-      huggingface: { maxBytes: 35 * MB, directThreshold: 20 * MB, supportsChunkUpload: true },
-      discord:     { maxBytes: 25 * MB, directThreshold: 20 * MB, supportsChunkUpload: true }
-    };
-    var STORAGES = [
-      { type: 'telegram',    label: 'Telegram',    icon: 'fab fa-telegram',   hint: '最高 2GB' },
-      { type: 'r2',          label: 'R2',          icon: 'fas fa-cloud',      hint: '最高 10GB' },
-      { type: 's3',          label: 'S3',          icon: 'fas fa-bucket',     hint: 'S3 兼容' },
-      { type: 'webdav',      label: 'WebDAV',      icon: 'fas fa-server',     hint: '远端挂载' },
-      { type: 'github',      label: 'GitHub',      icon: 'fab fa-github',     hint: '仓库存储' },
-      { type: 'huggingface', label: 'HuggingFace', icon: 'fas fa-face-smile', hint: 'Dataset' },
-      { type: 'discord',     label: 'Discord',     icon: 'fab fa-discord',    hint: '频道附件' }
-    ];
+    var QUICK_UPLOAD_MAX = 20 * MB;
     var BACKGROUNDS = ['surf', 'clouds', 'mist', 'glacier', 'snow'];
-    var LS = { storage: 'kv_home_storage', folder: 'kv_home_folder', format: 'kv_home_format', opts: 'kv_home_opts', history: 'kv_home_history', bg: 'kv_home_bg' };
-    var HISTORY_MAX = 50;
-    var CONCURRENCY = 2;
+    var LS = { bg: 'kv_home_bg', history: 'kv_home_history', storage: 'kv_home_storage' };
+    var NODE_LABELS = {
+      r2: 'R2', telegram: 'Telegram', s3: 'S3', webdav: 'WebDAV',
+      github: 'GitHub', huggingface: 'HuggingFace', discord: 'Discord'
+    };
 
     var state = {
-      storage: read(LS.storage, 'telegram'),
-      format: read(LS.format, 'url'),
-      tasks: [],
-      running: 0,
-      seq: 0,
-      r2Available: false,
-      limits: Object.assign({}, DEFAULT_LIMITS),
       auth: { authenticated: false, authRequired: false },
-      airdropCap: { enabled: true, guestAllowed: true, guestReceiveAllowed: true, nodes: [] }
+      guestUpload: null,
+      airdrop: { enabled: false, guestAllowed: false, guestReceiveAllowed: true, nodes: [] },
+      enabledNodes: [],
+      defaultUploadNode: 'telegram',
+      limits: {},
+      webdavServer: null,
+      airdropNode: ''
     };
 
     var $ = function (id) { return document.getElementById(id); };
 
-    function read(key, fallback) {
-      try { var v = localStorage.getItem(key); return v == null ? fallback : v; } catch (e) { return fallback; }
-    }
-    function write(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* ignore */ } }
-    function readJSON(key, fallback) { try { return JSON.parse(read(key, '')) || fallback; } catch (e) { return fallback; } }
-    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    function read(k, fb) { try { var v = localStorage.getItem(k); return v == null ? fb : v; } catch (e) { return fb; } }
+    function write(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+    function readJSON(k, fb) { try { return JSON.parse(read(k, '')) || fb; } catch (e) { return fb; } }
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, function (c) {
@@ -631,57 +609,11 @@
       if (!bytes && bytes !== 0) return '';
       var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
       while (bytes >= 1024 && i < u.length - 1) { bytes /= 1024; i++; }
-      return (i ? bytes.toFixed(1) : bytes) + ' ' + u[i];
+      return (i ? bytes.toFixed(bytes >= 100 ? 0 : 1) : bytes) + ' ' + u[i];
     }
-    function timeAgo(ts) {
-      var d = (Date.now() - ts) / 1000;
-      if (d < 60) return '刚刚';
-      if (d < 3600) return Math.floor(d / 60) + ' 分钟前';
-      if (d < 86400) return Math.floor(d / 3600) + ' 小时前';
-      return new Date(ts).toLocaleDateString();
-    }
-    function fileIcon(name, type) {
-      type = type || '';
-      if (/^image\//.test(type)) return 'fa-image';
-      if (/^video\//.test(type)) return 'fa-film';
-      if (/^audio\//.test(type)) return 'fa-music';
-      var ext = (name.split('.').pop() || '').toLowerCase();
-      if (/(zip|rar|7z|tar|gz)$/.test(ext)) return 'fa-file-zipper';
-      if (ext === 'pdf') return 'fa-file-pdf';
-      if (/(js|ts|py|go|rs|java|c|cpp|html|css|json)$/.test(ext)) return 'fa-file-code';
-      if (/(txt|md|log)$/.test(ext)) return 'fa-file-lines';
-      return 'fa-file';
-    }
-    function isImage(name, type) { return /^image\//.test(type || '') || /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i.test(name); }
-    function extractSrc(data) {
-      if (!data) return '';
-      if (Array.isArray(data)) return (data[0] && (data[0].src || data[0].url)) || '';
-      return data.src || data.url || '';
-    }
+    function isImage(name, type) { return /^image\//.test(type || '') || /\.(png|jpe?g|gif|webp|avif|svg|bmp)$/i.test(name || ''); }
+    function absUrl(src) { return /^https?:\/\//i.test(src) ? src : location.origin + src; }
 
-    /* ================= SHA-256 与文件指纹 ================= */
-    function toHex(buf) {
-      var bytes = new Uint8Array(buf), out = '';
-      for (var i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-      return out;
-    }
-    async function sha256Hex(buffer) {
-      return toHex(await crypto.subtle.digest('SHA-256', buffer));
-    }
-    async function computeFileId(file, fileName) {
-      var SAMPLE = 64 * 1024;
-      var head = await file.slice(0, Math.min(SAMPLE, file.size)).arrayBuffer();
-      var tailStart = Math.max(0, file.size - SAMPLE);
-      var tail = await file.slice(tailStart, file.size).arrayBuffer();
-      var meta = new TextEncoder().encode(fileName + ':' + file.size + ':' + (file.lastModified || 0));
-      var combined = new Uint8Array(meta.byteLength + head.byteLength + tail.byteLength);
-      combined.set(meta, 0);
-      combined.set(new Uint8Array(head), meta.byteLength);
-      combined.set(new Uint8Array(tail), meta.byteLength + head.byteLength);
-      return 'sha256-sample-v1-' + (await sha256Hex(combined.buffer));
-    }
-
-    /* ================= Toast & 复制 ================= */
     function toast(msg, kind) {
       var el = document.createElement('div');
       el.className = 'toast';
@@ -710,766 +642,190 @@
       ta.remove(); return ok;
     }
 
-    /* ================= 链接格式 ================= */
-    function absUrl(src) { return /^https?:\/\//i.test(src) ? src : location.origin + src; }
-    function formatLink(item, fmt) {
-      var url = absUrl(item.src), name = item.name || 'file';
-      var img = isImage(name, item.type);
-      switch (fmt) {
-        case 'markdown': return img ? '![' + name + '](' + url + ')' : '[' + name + '](' + url + ')';
-        case 'html': return img ? '<img src="' + url + '" alt="' + escapeHtml(name) + '">' : '<a href="' + url + '">' + escapeHtml(name) + '</a>';
-        case 'bbcode': return img ? '[img]' + url + '[/img]' : '[url=' + url + ']' + name + '[/url]';
-        default: return url;
-      }
-    }
-    function refreshResult() {
-      var done = state.tasks.filter(function (t) { return t.status === 'done'; });
-      $('resultBox').classList.toggle('show', done.length > 0);
-      $('resultText').value = done.map(function (t) { return formatLink(t, state.format); }).join('\n');
-    }
+    /* ================= 问候语与背景 ================= */
+    (function () {
+      var h = new Date().getHours();
+      var greet = h < 6 ? '夜深了' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 19 ? '下午好' : '晚上好';
+      $('greetingText').querySelector('span').textContent = greet;
+    })();
 
-    /* ================= Tabs / 分段 ================= */
-    function bindSeg(container, attr, onChange) {
-      container.addEventListener('click', function (e) {
-        var btn = e.target.closest('button[' + attr + ']');
-        if (!btn) return;
-        container.querySelectorAll('button').forEach(function (b) { b.classList.toggle('is-active', b === btn); });
-        onChange(btn.getAttribute(attr));
-      });
+    var bgIndex = Math.max(0, BACKGROUNDS.indexOf(read(LS.bg, BACKGROUNDS[0])));
+    function applyBg() {
+      var name = BACKGROUNDS[bgIndex], el = $('bgImg'), img = new Image();
+      el.classList.remove('is-ready');
+      img.onload = function () { el.style.backgroundImage = 'url(' + img.src + ')'; el.classList.add('is-ready'); };
+      img.src = '/assets/img/home/' + name + '.webp';
+      write(LS.bg, name);
     }
-    bindSeg($('tabs'), 'data-tab', function (tab) {
-      document.querySelectorAll('.tab-pane').forEach(function (p) { p.classList.toggle('is-active', p.dataset.pane === tab); });
-    });
-    bindSeg($('formatSeg'), 'data-format', function (fmt) { state.format = fmt; write(LS.format, fmt); refreshResult(); });
-    $('formatSeg').querySelectorAll('button').forEach(function (b) { b.classList.toggle('is-active', b.dataset.format === state.format); });
+    $('bgBtn').addEventListener('click', function () { bgIndex = (bgIndex + 1) % BACKGROUNDS.length; applyBg(); });
+    applyBg();
 
-    /* ================= 存储后端 ================= */
-    function renderStorage(available) {
-      var grid = $('storageGrid');
-      grid.innerHTML = '';
-      STORAGES.forEach(function (s) {
-        var enabled = !available || available[s.type] !== false;
-        var limit = state.limits[s.type];
-        var hint = enabled ? (limit && limit.maxBytes ? '最高 ' + formatSize(limit.maxBytes) : s.hint) : '未配置';
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'storage-opt' + (s.type === state.storage ? ' is-active' : '');
-        btn.disabled = !enabled;
-        btn.dataset.type = s.type;
-        btn.title = enabled ? s.label : s.label + '（未配置）';
-        btn.innerHTML = '<i class="' + s.icon + '"></i><span>' + s.label + '<small>' + hint + '</small></span>';
-        grid.appendChild(btn);
-      });
-      if (available && available[state.storage] === false) {
-        var first = STORAGES.filter(function (s) { return available[s.type] !== false; })[0];
-        if (first) selectStorage(first.type);
-      }
-      updateBadge();
-    }
-    function selectStorage(type) {
-      state.storage = type; write(LS.storage, type);
-      $('storageGrid').querySelectorAll('.storage-opt').forEach(function (b) { b.classList.toggle('is-active', b.dataset.type === type); });
-      updateBadge();
-    }
-    function updateBadge() {
-      var s = STORAGES.filter(function (x) { return x.type === state.storage; })[0] || STORAGES[0];
-      $('storageBadge').innerHTML = '<i class="' + s.icon + '"></i>' + s.label;
-    }
-    $('storageGrid').addEventListener('click', function (e) {
-      var btn = e.target.closest('.storage-opt');
-      if (btn && !btn.disabled) selectStorage(btn.dataset.type);
-    });
-
-    /* ================= 选项 ================= */
-    var opts = readJSON(LS.opts, {});
-    ['AutoCopy', 'Compress', 'KeepName'].forEach(function (k) {
-      var el = $('opt' + k);
-      if (typeof opts[k] === 'boolean') el.checked = opts[k];
-      el.addEventListener('change', saveOpts);
-    });
-    if (opts.Quality) $('optQuality').value = opts.Quality;
-    $('optQuality').addEventListener('input', saveOpts);
-    $('folderPath').value = read(LS.folder, '');
-    $('folderPath').addEventListener('change', function () { write(LS.folder, this.value.trim()); });
-    function saveOpts() {
-      opts = { AutoCopy: $('optAutoCopy').checked, Compress: $('optCompress').checked, KeepName: $('optKeepName').checked, Quality: +$('optQuality').value };
-      $('qualityRow').hidden = !opts.Compress;
-      $('optQualityVal').textContent = opts.Quality + '%';
-      write(LS.opts, JSON.stringify(opts));
-    }
-    saveOpts();
-
-    /* ================= 队列 ================= */
-    function addFiles(fileList) {
-      var files = Array.prototype.slice.call(fileList || []).filter(function (f) { return f && f.size >= 0; });
-      if (!files.length) return;
-      files.forEach(function (file) {
-        var task = {
-          id: ++state.seq, file: file, name: file.name || ('paste-' + Date.now() + '.png'),
-          size: file.size, type: file.type, progress: 0, status: 'pending', detail: '', src: '', error: '',
-          relPath: file.webkitRelativePath || '', canceled: false, abortFns: [], uploadId: null
-        };
-        if (isImage(task.name, task.type) && file.size < 15 * MB) task.preview = URL.createObjectURL(file);
-        state.tasks.push(task);
-        renderTask(task);
-      });
-      updateQueueMeta();
-      pump();
-    }
-
-    function addUrls(urls) {
-      urls.forEach(function (u) {
-        var name = decodeURIComponent((u.split('?')[0].split('/').pop() || 'remote-file'));
-        var task = {
-          id: ++state.seq, url: u, name: name, size: 0, type: '', progress: 0, status: 'pending',
-          detail: '', src: '', error: '', canceled: false, abortFns: []
-        };
-        if (isImage(name)) task.preview = u;
-        state.tasks.push(task);
-        renderTask(task);
-      });
-      updateQueueMeta();
-      pump();
-    }
-
-    function renderTask(task) {
-      var el = document.querySelector('.task[data-id="' + task.id + '"]');
-      if (!el) {
-        el = document.createElement('div');
-        el.className = 'task';
-        el.dataset.id = task.id;
-        $('queue').prepend(el);
-      }
-      el.classList.toggle('is-done', task.status === 'done');
-      el.classList.toggle('is-error', task.status === 'error');
-      var thumb = task.preview
-        ? '<img src="' + escapeHtml(task.preview) + '" alt="" loading="lazy">'
-        : '<i class="fas ' + fileIcon(task.name, task.type) + '"></i>';
-      var statusText = {
-        pending: '<span>等待中</span>',
-        compressing: '<span>压缩中…</span>',
-        uploading: '<span>' + escapeHtml(task.detail || (task.progress + '%')) + '</span>',
-        done: '<span class="ok"><i class="fas fa-check"></i> 已完成</span>',
-        error: '<span class="err" title="' + escapeHtml(task.error) + '"><i class="fas fa-xmark"></i> ' + escapeHtml(task.error || '上传失败') + '</span>'
-      }[task.status];
-      var actions = '';
-      if (task.status === 'done') {
-        actions = '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="copy" title="复制链接"><i class="fas fa-copy"></i></button>' +
-                  '<a class="btn btn--ghost btn--icon btn--sm" href="' + escapeHtml(task.src) + '" target="_blank" rel="noopener" title="打开"><i class="fas fa-arrow-up-right-from-square"></i></a>';
-      } else if (task.status === 'error') {
-        actions = '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="retry" title="重试"><i class="fas fa-rotate-right"></i></button>';
-      }
-      if (task.status !== 'uploading' && task.status !== 'compressing') {
-        actions += '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="remove" title="移除"><i class="fas fa-xmark"></i></button>';
-      } else {
-        actions += '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-act="cancel" title="取消"><i class="fas fa-stop"></i></button>';
-      }
-      el.innerHTML =
-        '<div class="task__thumb">' + thumb + '</div>' +
-        '<div style="min-width:0">' +
-          '<div class="task__name" title="' + escapeHtml(task.relPath || task.name) + '">' + escapeHtml(task.relPath || task.name) + '</div>' +
-          '<div class="task__meta">' + (task.size ? '<span>' + formatSize(task.size) + '</span>' : (task.url ? '<span>远程导入</span>' : '')) + statusText + '</div>' +
-          '<div class="bar"><span style="width:' + (task.status === 'done' ? 100 : task.progress) + '%"></span></div>' +
-        '</div>' +
-        '<div class="task__actions">' + actions + '</div>';
-    }
-
-    function updateQueueMeta() {
-      $('queueEmpty').style.display = state.tasks.length ? 'none' : '';
-      $('queueCount').textContent = state.tasks.length;
-      $('retryAllBtn').hidden = !state.tasks.some(function (t) { return t.status === 'error'; });
-      refreshResult();
-    }
-
-    function cancelTask(task) {
-      task.canceled = true;
-      (task.abortFns || []).forEach(function (fn) { try { fn(); } catch (e) { /* ignore */ } });
-      task.abortFns = [];
-      if (task.uploadId) {
-        var uid = task.uploadId;
-        task.uploadId = null;
-        fetch('/api/chunked-upload/abort', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ uploadId: uid })
-        }).catch(function () { /* ignore */ });
-      }
-    }
-
-    $('queue').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-act]');
-      if (!btn) return;
-      var id = +btn.closest('.task').dataset.id;
-      var task = state.tasks.filter(function (t) { return t.id === id; })[0];
-      if (!task) return;
-      var act = btn.dataset.act;
-      if (act === 'copy') copyText(formatLink(task, state.format)).then(function (ok) { toast(ok ? '已复制链接' : '复制失败', ok ? '' : 'error'); });
-      if (act === 'retry') { task.status = 'pending'; task.progress = 0; task.detail = ''; task.error = ''; task.canceled = false; task.abortFns = []; renderTask(task); updateQueueMeta(); pump(); }
-      if (act === 'cancel') cancelTask(task);
-      if (act === 'remove') removeTask(task);
-    });
-
-    function removeTask(task) {
-      state.tasks = state.tasks.filter(function (t) { return t !== task; });
-      var el = document.querySelector('.task[data-id="' + task.id + '"]');
-      if (el) el.remove();
-      if (task.preview && task.preview.indexOf('blob:') === 0) URL.revokeObjectURL(task.preview);
-      updateQueueMeta();
-    }
-
-    $('clearDoneBtn').addEventListener('click', function () {
-      state.tasks.filter(function (t) { return t.status === 'done'; }).forEach(removeTask);
-    });
-    $('retryAllBtn').addEventListener('click', function () {
-      state.tasks.forEach(function (t) {
-        if (t.status === 'error') { t.status = 'pending'; t.progress = 0; t.detail = ''; t.error = ''; t.canceled = false; t.abortFns = []; renderTask(t); }
-      });
-      updateQueueMeta(); pump();
-    });
-
-    /* ================= 上传调度 ================= */
-    function pump() {
-      var maxConc = state.storage === 'telegram' ? 1 : CONCURRENCY;
-      while (state.running < maxConc) {
-        var next = state.tasks.filter(function (t) { return t.status === 'pending'; })[0];
-        if (!next) break;
-        state.running++;
-        runTask(next).then(function () {
-          state.running--;
-          updateQueueMeta();
-          if (!state.tasks.some(function (t) { return t.status === 'pending' || t.status === 'uploading' || t.status === 'compressing'; })) onBatchDone();
-          pump();
-        });
-      }
-    }
-
-    var batchStart = 0;
-    function onBatchDone() {
-      var done = state.tasks.filter(function (t) { return t.status === 'done' && t.finishedAt > batchStart; });
-      batchStart = Date.now();
-      if (!done.length) return;
-      if ($('optAutoCopy').checked) {
-        var text = done.map(function (t) { return formatLink(t, state.format); }).join('\n');
-        copyText(text).then(function (ok) { toast(ok ? ('上传完成，已复制 ' + done.length + ' 条链接') : '上传完成', ''); });
-      } else {
-        toast('上传完成 · ' + done.length + ' 个文件');
-      }
-    }
-
-    async function runTask(task) {
-      task.canceled = false;
-      task.abortFns = [];
-      task.detail = '';
-      task.status = task.file && shouldCompress(task) ? 'compressing' : 'uploading';
-      renderTask(task);
+    /* ================= 退出登录 ================= */
+    $('logoutNavBtn').addEventListener('click', async function () {
       try {
-        var file = task.status === 'compressing' ? await compressImage(task.file) : task.file;
-        if (task.canceled) throw new Error('已取消');
-        task.status = 'uploading';
-        renderTask(task);
-        var src = task.url ? await importUrl(task) : await uploadAuto(task, file);
-        task.status = 'done';
-        task.src = src;
-        task.progress = 100;
-        task.detail = '';
-        task.finishedAt = Date.now();
-        pushHistory(task);
-      } catch (err) {
-        task.status = 'error';
-        task.detail = '';
-        task.error = (err && err.message) || '上传失败';
-      } finally {
-        task.abortFns = [];
-        task.uploadId = null;
-        renderTask(task);
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        toast('已退出登录', 'info');
+        setTimeout(function () { location.reload(); }, 400);
+      } catch (e) {
+        toast('退出失败', 'error');
       }
-    }
+    });
 
-    function shouldCompress(task) {
-      return $('optCompress').checked && /^image\/(jpeg|png|bmp)$/.test(task.type || '');
-    }
-    function compressImage(file) {
-      return new Promise(function (resolve) {
-        var img = new Image(), url = URL.createObjectURL(file);
-        img.onload = function () {
-          var canvas = document.createElement('canvas');
-          canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-          canvas.getContext('2d').drawImage(img, 0, 0);
-          URL.revokeObjectURL(url);
-          canvas.toBlob(function (blob) {
-            if (!blob || blob.size >= file.size) return resolve(file);
-            resolve(new File([blob], file.name.replace(/\.\w+$/, '') + '.webp', { type: 'image/webp' }));
-          }, 'image/webp', (+$('optQuality').value || 85) / 100);
-        };
-        img.onerror = function () { URL.revokeObjectURL(url); resolve(file); };
-        img.src = url;
-      });
-    }
-
-    function randomName(name) {
-      var ext = (name.match(/\.[^.]+$/) || [''])[0];
-      return Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + ext;
-    }
-
-    function targetFolder(task) {
-      var base = ($('folderPath').value || '').trim().replace(/^\/+|\/+$/g, '');
-      var rel = task.relPath ? task.relPath.split('/').slice(0, -1).join('/') : '';
-      return [base, rel].filter(Boolean).join('/');
-    }
-
-    /* ================= 直传与分片上传 ================= */
-    async function uploadAuto(task, file) {
-      var storage = state.storage;
-      var limit = state.limits[storage] || DEFAULT_LIMITS[storage] || { maxBytes: 40 * MB, directThreshold: DEFAULT_DIRECT_THRESHOLD, supportsChunkUpload: true };
-      var directThreshold = limit.directThreshold || DEFAULT_DIRECT_THRESHOLD;
-      if (limit.maxBytes && file.size > limit.maxBytes) {
-        throw new Error('文件超过 ' + storage + ' 上限（' + formatSize(limit.maxBytes) + '）');
-      }
-      var finalName = $('optKeepName').checked ? file.name : randomName(file.name);
-      if (file.size > directThreshold && limit.supportsChunkUpload !== false) {
-        return await uploadChunked(task, file, finalName, storage);
-      }
-      return await uploadDirectWithRetry(task, file, finalName, storage);
-    }
-
-    async function uploadDirectWithRetry(task, file, finalName, storage) {
-      var maxAttempts = 3;
-      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (task.canceled) throw new Error('已取消');
-        try {
-          return await uploadDirectOnce(task, file, finalName, storage);
-        } catch (err) {
-          if (task.canceled || !err.retryAfter || attempt >= maxAttempts) throw err;
-          var waitSec = Math.min(30, Math.max(1, Math.ceil(err.retryAfter)));
-          task.detail = '限流冷却 ' + waitSec + 's…';
-          renderTask(task);
-          await sleep(waitSec * 1000);
-          task.detail = '';
-        }
-      }
-    }
-
-    function uploadDirectOnce(task, file, finalName, storage) {
-      return new Promise(function (resolve, reject) {
-        var fd = new FormData();
-        fd.append('file', file, finalName);
-        fd.append('folderPath', targetFolder(task));
-        fd.append('storageMode', storage);
-        var xhr = new XMLHttpRequest();
-        task.abortFns.push(function () { xhr.abort(); });
-        xhr.open('POST', '/upload');
-        xhr.upload.onprogress = function (e) {
-          if (!e.lengthComputable) return;
-          var p = Math.min(99, Math.round(e.loaded / e.total * 100));
-          if (p !== task.progress) { task.progress = p; task.detail = p + '%'; renderTask(task); }
-        };
-        xhr.onload = function () {
-          var data; try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
-          if (xhr.status >= 200 && xhr.status < 300) {
-            var src = extractSrc(data);
-            if (src) return resolve(src);
-          }
-          if (xhr.status === 401) return reject(new Error('需要登录'));
-          var err = new Error((data && (data.error || data.message)) || ('HTTP ' + xhr.status));
-          if (xhr.status === 429) {
-            var ra = Number(xhr.getResponseHeader('Retry-After')) || (data && Number(data.retryAfter)) || 3;
-            err.retryAfter = ra;
-          }
-          reject(err);
-        };
-        xhr.onerror = function () { reject(new Error('网络错误')); };
-        xhr.onabort = function () { reject(new Error('已取消')); };
-        xhr.send(fd);
-      });
-    }
-
-    function resolveClientChunkSize(storage) {
-      if (storage === 'telegram') return CHUNK_SIZE_TELEGRAM;
-      if (storage === 'r2') return CHUNK_SIZE_R2;
-      return state.r2Available ? CHUNK_SIZE_R2 : CHUNK_SIZE_KV;
-    }
-
-    async function uploadChunked(task, file, finalName, storage) {
-      task.detail = '计算文件指纹…';
-      renderTask(task);
-      var fileId = await computeFileId(file, finalName);
-      if (task.canceled) throw new Error('已取消');
-
-      var clientChunkSize = resolveClientChunkSize(storage);
-      var totalChunks = Math.ceil(file.size / clientChunkSize);
-
-      task.detail = '初始化分片…';
-      renderTask(task);
-      var initRes = await fetch('/api/chunked-upload/init', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          uploadProtocol: 2,
-          fileName: finalName,
-          fileSize: file.size,
-          fileType: file.type || 'application/octet-stream',
-          totalChunks: totalChunks,
-          storageMode: storage,
-          folderPath: targetFolder(task),
-          fileId: fileId
-        })
-      });
-      var initData = await initRes.json().catch(function () { return {}; });
-      if (!initRes.ok || !initData.uploadId) {
-        if (initRes.status === 401) throw new Error('分片上传需要登录');
-        throw new Error(initData.error || ('初始化失败 (HTTP ' + initRes.status + ')'));
-      }
-
-      var uploadId = initData.uploadId;
-      task.uploadId = uploadId;
-      var chunkSize = Number(initData.chunkSize) || clientChunkSize;
-      totalChunks = Number(initData.totalChunks) || Math.ceil(file.size / chunkSize);
-
-      var uploadedSet = new Set(Array.isArray(initData.uploadedChunks) ? initData.uploadedChunks : []);
-      var partChecksums = new Array(totalChunks);
-      if (Array.isArray(initData.parts)) {
-        initData.parts.forEach(function (p) {
-          if (p && Number.isInteger(p.chunkIndex) && p.sha256) partChecksums[p.chunkIndex] = p.sha256;
-        });
-      }
-
-      var chunkLoaded = new Array(totalChunks).fill(0);
-      uploadedSet.forEach(function (idx) {
-        var start = idx * chunkSize;
-        chunkLoaded[idx] = Math.min(chunkSize, Math.max(0, file.size - start));
-      });
-
-      function updateChunkProgress(note) {
-        var sum = chunkLoaded.reduce(function (a, b) { return a + b; }, 0);
-        task.progress = Math.min(99, Math.round(sum / file.size * 100));
-        task.detail = note || ('分片上传 ' + task.progress + '%');
-        renderTask(task);
-      }
-
-      async function uploadOneChunk(idx) {
-        var start = idx * chunkSize;
-        var end = Math.min(file.size, start + chunkSize);
-        var blob = file.slice(start, end);
-        var buf = await blob.arrayBuffer();
-        if (task.canceled) throw new Error('已取消');
-        var hash = await sha256Hex(buf);
-        partChecksums[idx] = hash;
-        if (uploadedSet.has(idx)) {
-          chunkLoaded[idx] = blob.size;
-          return;
-        }
-        var maxRetries = 3;
-        for (var attempt = 1; attempt <= maxRetries; attempt++) {
-          if (task.canceled) throw new Error('已取消');
-          try {
-            await sendRawChunk(task, uploadId, idx, blob, hash, function (loaded) {
-              chunkLoaded[idx] = loaded;
-              updateChunkProgress();
-            });
-            chunkLoaded[idx] = blob.size;
-            uploadedSet.add(idx);
-            updateChunkProgress();
-            return;
-          } catch (err) {
-            if (task.canceled || attempt >= maxRetries || err.fatal) throw err;
-            var waitSec = err.retryAfter || (attempt * 2);
-            updateChunkProgress('分片 ' + (idx + 1) + '/' + totalChunks + ' 重试中(' + waitSec + 's)…');
-            await sleep(waitSec * 1000);
-          }
-        }
-      }
-
-      async function runIndices(indices) {
-        var chunkConc = (storage === 'telegram' || initData.telegramChunked) ? 1 : 2;
-        var cursor = 0;
-        async function worker() {
-          while (cursor < indices.length) {
-            if (task.canceled) throw new Error('已取消');
-            var idx = indices[cursor++];
-            await uploadOneChunk(idx);
-          }
-        }
-        var workers = [];
-        for (var w = 0; w < Math.min(chunkConc, indices.length); w++) workers.push(worker());
-        await Promise.all(workers);
-      }
-
-      var allIndices = [];
-      for (var i = 0; i < totalChunks; i++) allIndices.push(i);
-      updateChunkProgress();
-      await runIndices(allIndices);
-
-      /* 合并完成（支持 retryable 与缺片补传） */
-      for (var cAttempt = 1; cAttempt <= 4; cAttempt++) {
-        if (task.canceled) throw new Error('已取消');
-        task.detail = '合并分片…';
-        renderTask(task);
-        var compRes = await fetch('/api/chunked-upload/complete', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ uploadId: uploadId, partChecksums: partChecksums })
-        });
-        var compData = await compRes.json().catch(function () { return {}; });
-        if (compRes.ok) {
-          var src = extractSrc(compData);
-          if (src) { task.uploadId = null; return src; }
-        }
-        if (compData.code === 'CHUNKS_INCOMPLETE' && Array.isArray(compData.missingChunks) && compData.missingChunks.length && cAttempt < 4) {
-          compData.missingChunks.forEach(function (m) { uploadedSet.delete(m); chunkLoaded[m] = 0; });
-          await runIndices(compData.missingChunks);
-          continue;
-        }
-        if (compData.retryable && cAttempt < 4) {
-          task.detail = '等待合并确认…';
-          renderTask(task);
-          await sleep(cAttempt * 1500);
-          continue;
-        }
-        throw new Error(compData.error || ('合并失败 (HTTP ' + compRes.status + ')'));
-      }
-      throw new Error('合并超时');
-    }
-
-    function sendRawChunk(task, uploadId, chunkIndex, blob, sha256, onProgress) {
-      return new Promise(function (resolve, reject) {
-        var xhr = new XMLHttpRequest();
-        task.abortFns.push(function () { xhr.abort(); });
-        xhr.open('POST', '/api/chunked-upload/chunk?uploadId=' + encodeURIComponent(uploadId) + '&chunkIndex=' + chunkIndex);
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.setRequestHeader('X-Chunk-SHA256', sha256);
-        xhr.upload.onprogress = function (e) {
-          if (e.lengthComputable && onProgress) onProgress(e.loaded);
-        };
-        xhr.onload = function () {
-          var data; try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
-          if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
-          var err = new Error((data && (data.error || data.message)) || ('分片 ' + (chunkIndex + 1) + ' 失败 (HTTP ' + xhr.status + ')'));
-          if (xhr.status === 400 || xhr.status === 401 || xhr.status === 403 || xhr.status === 404 || xhr.status === 413) err.fatal = true;
-          if (xhr.status === 429 || xhr.status === 503) {
-            err.retryAfter = Number(xhr.getResponseHeader('Retry-After')) || (data && Number(data.retryAfter)) || 3;
-          }
-          reject(err);
-        };
-        xhr.onerror = function () { reject(new Error('分片网络错误')); };
-        xhr.onabort = function () { var e = new Error('已取消'); e.fatal = true; reject(e); };
-        xhr.send(blob);
-      });
-    }
-
-    /* ================= 链接导入（NDJSON 流式进度） ================= */
-    async function importUrl(task) {
-      var ctrl = new AbortController();
-      task.abortFns.push(function () { ctrl.abort(); });
-      task.detail = '连接远程地址…';
-      renderTask(task);
-
-      var res;
-      try {
-        res = await fetch('/api/upload-from-url', {
-          method: 'POST',
-          credentials: 'same-origin',
-          signal: ctrl.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/x-ndjson, application/json'
-          },
-          body: JSON.stringify({
-            url: task.url,
-            folderPath: targetFolder(task),
-            storageMode: state.storage
-          })
-        });
-      } catch (err) {
-        if (task.canceled || err.name === 'AbortError') throw new Error('已取消');
-        throw new Error('网络错误');
-      }
-
-      var ct = (res.headers.get('Content-Type') || '').toLowerCase();
-      if (ct.indexOf('application/x-ndjson') !== -1 && res.body && res.body.getReader) {
-        var reader = res.body.getReader();
-        var decoder = new TextDecoder();
-        var buf = '';
-        var finalResult = null;
-        while (true) {
-          var step = await reader.read();
-          if (step.done) break;
-          buf += decoder.decode(step.value, { stream: true });
-          var lines = buf.split('\n');
-          buf = lines.pop();
-          for (var i = 0; i < lines.length; i++) {
-            var line = lines[i].trim();
-            if (!line) continue;
-            var evt; try { evt = JSON.parse(line); } catch (e) { continue; }
-            if (evt.type === 'phase') {
-              if (evt.fileName) task.name = evt.fileName;
-              if (evt.totalBytes) task.size = evt.totalBytes;
-              var labelMap = { connecting: '连接源站…', transferring: '拉取中…', saving: '写入存储…', finalizing: '完成中…' };
-              task.detail = labelMap[evt.phase] || (evt.phase + '…');
-              renderTask(task);
-            } else if (evt.type === 'progress') {
-              if (evt.totalBytes) task.size = evt.totalBytes;
-              if (evt.totalBytes && evt.receivedBytes) {
-                task.progress = Math.min(95, Math.round(evt.receivedBytes / evt.totalBytes * 100));
-                task.detail = '拉取 ' + task.progress + '%';
-              } else if (evt.receivedBytes) {
-                task.detail = '已拉取 ' + formatSize(evt.receivedBytes);
-              }
-              renderTask(task);
-            } else if (evt.type === 'result') {
-              finalResult = evt;
-            }
-          }
-        }
-        if (!finalResult) throw new Error('转存连接提前结束');
-        if (finalResult.status >= 200 && finalResult.status < 300) {
-          var src = extractSrc(finalResult.data);
-          if (src) return src;
-        }
-        throw new Error((finalResult.data && (finalResult.data.error || finalResult.data.message)) || ('HTTP ' + finalResult.status));
-      }
-
-      var data = await res.json().catch(function () { return null; });
-      if (res.ok) {
-        var src2 = extractSrc(data);
-        if (src2) return src2;
-      }
-      if (res.status === 401) throw new Error('需要登录');
-      throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
-    }
-
-    /* ================= 历史 ================= */
-    function pushHistory(task) {
-      var list = readJSON(LS.history, []);
-      list.unshift({ name: task.name, src: task.src, type: task.type, size: task.size, storage: state.storage, ts: Date.now() });
-      write(LS.history, JSON.stringify(list.slice(0, HISTORY_MAX)));
-      renderHistory();
-    }
-    function renderHistory() {
-      var list = readJSON(LS.history, []);
-      var box = $('history');
-      if (!list.length) { box.innerHTML = '<div class="queue-empty"><i class="fas fa-clock"></i>还没有上传记录</div>'; return; }
-      box.innerHTML = list.map(function (h, i) {
-        var thumb = isImage(h.name, h.type)
-          ? '<img src="' + escapeHtml(h.src) + '" alt="" loading="lazy">'
-          : '<i class="fas ' + fileIcon(h.name, h.type) + '"></i>';
-        return '<div class="history-item">' +
-          '<div class="task__thumb">' + thumb + '</div>' +
-          '<div style="min-width:0"><div class="history-item__name" title="' + escapeHtml(h.name) + '">' + escapeHtml(h.name) + '</div>' +
-          '<div class="history-item__time">' + timeAgo(h.ts) + (h.size ? ' · ' + formatSize(h.size) : '') + '</div></div>' +
-          '<button type="button" class="btn btn--ghost btn--icon btn--sm" data-hist="' + i + '" title="复制链接"><i class="fas fa-copy"></i></button>' +
-        '</div>';
+    /* ================= 最近直链（最多展示 3 条） ================= */
+    function renderRecent() {
+      var list = readJSON(LS.history, []).slice(0, 3);
+      $('recentSection').hidden = list.length === 0;
+      if (!list.length) return;
+      $('recentList').innerHTML = list.map(function (item, idx) {
+        var thumb = isImage(item.name, item.type)
+          ? '<img src="' + escapeHtml(item.src) + '" alt="" loading="lazy">'
+          : '<i class="fas fa-file"></i>';
+        return '<button type="button" class="recent__item" data-recent="' + idx + '" title="点击复制直链">' +
+          '<div class="recent__thumb">' + thumb + '</div>' +
+          '<div class="recent__meta"><div class="recent__name">' + escapeHtml(item.name || '文件') + '</div>' +
+          '<div class="recent__sub">' + (item.size ? formatSize(item.size) + ' · ' : '') + '点击复制直链</div></div>' +
+        '</button>';
       }).join('');
     }
-    $('history').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-hist]');
+    function pushRecent(entry) {
+      var list = readJSON(LS.history, []);
+      list.unshift(entry);
+      write(LS.history, JSON.stringify(list.slice(0, 30)));
+      renderRecent();
+    }
+    $('recentList').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-recent]');
       if (!btn) return;
-      var h = readJSON(LS.history, [])[+btn.dataset.hist];
-      if (h) copyText(formatLink(h, state.format)).then(function (ok) { toast(ok ? '已复制链接' : '复制失败', ok ? '' : 'error'); });
+      var item = readJSON(LS.history, [])[+btn.dataset.recent];
+      if (item && item.src) copyText(absUrl(item.src)).then(function (ok) { toast(ok ? '已复制直链' : '复制失败', ok ? '' : 'error'); });
     });
-    $('clearHistoryBtn').addEventListener('click', function () {
-      if (!confirm('清空本地上传记录？（不会删除服务器上的文件）')) return;
-      write(LS.history, '[]'); renderHistory(); toast('已清空记录', 'info');
+    $('clearRecentBtn').addEventListener('click', function () {
+      write(LS.history, '[]');
+      renderRecent();
+      toast('已清空本地记录', 'info');
     });
+    renderRecent();
 
-    /* ================= 输入方式：点击 / 拖拽 / 粘贴 ================= */
-    $('pickFileBtn').addEventListener('click', function (e) { e.stopPropagation(); $('fileInput').click(); });
-    $('pickFolderBtn').addEventListener('click', function (e) { e.stopPropagation(); $('folderInput').click(); });
-    $('dropzone').addEventListener('click', function () { $('fileInput').click(); });
-    $('dropzone').addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('fileInput').click(); } });
-    $('fileInput').addEventListener('change', function () { addFiles(this.files); this.value = ''; });
-    $('folderInput').addEventListener('change', function () { addFiles(this.files); this.value = ''; });
+    /* ================= 状态汇总渲染 ================= */
+    function renderWorkspace() {
+      var auth = state.auth;
+      var isPrivateLocked = auth.authRequired && !auth.authenticated && !(state.guestUpload && state.guestUpload.enabled);
 
-    var dragDepth = 0;
-    function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1; }
-    window.addEventListener('dragenter', function (e) {
-      if (!hasFiles(e)) return;
-      e.preventDefault(); dragDepth++;
-      $('dragMask').classList.add('show'); $('dropzone').classList.add('is-over');
-    });
-    window.addEventListener('dragover', function (e) { if (hasFiles(e)) e.preventDefault(); });
-    window.addEventListener('dragleave', function (e) {
-      if (!hasFiles(e)) return;
-      if (--dragDepth <= 0) { dragDepth = 0; $('dragMask').classList.remove('show'); $('dropzone').classList.remove('is-over'); }
-    });
-    window.addEventListener('drop', function (e) {
-      if (!hasFiles(e)) return;
-      e.preventDefault(); dragDepth = 0;
-      $('dragMask').classList.remove('show'); $('dropzone').classList.remove('is-over');
-      collectDropped(e.dataTransfer).then(addFiles);
-    });
+      $('loginNavBtn').hidden = !(auth.authRequired && !auth.authenticated);
+      $('logoutNavBtn').hidden = !(auth.authRequired && auth.authenticated);
 
-    /* 递归读取拖入的文件夹 */
-    function collectDropped(dt) {
-      var items = dt.items ? Array.prototype.slice.call(dt.items) : [];
-      var entries = items.map(function (it) { return it.webkitGetAsEntry && it.webkitGetAsEntry(); }).filter(Boolean);
-      if (!entries.length) return Promise.resolve(Array.prototype.slice.call(dt.files));
-      var out = [];
-      function walk(entry, path) {
-        if (entry.isFile) {
-          return new Promise(function (res) {
-            entry.file(function (f) {
-              if (path) { try { Object.defineProperty(f, 'webkitRelativePath', { value: path + f.name }); } catch (e) { /* ignore */ } }
-              out.push(f); res();
-            }, function () { res(); });
-          });
-        }
-        if (entry.isDirectory) {
-          var reader = entry.createReader();
-          return new Promise(function (res) {
-            var all = [];
-            (function readBatch() {
-              reader.readEntries(function (batch) {
-                if (!batch.length) {
-                  Promise.all(all.map(function (c) { return walk(c, path + entry.name + '/'); })).then(res);
-                } else { all = all.concat(Array.prototype.slice.call(batch)); readBatch(); }
-              }, function () { res(); });
-            })();
-          });
-        }
-        return Promise.resolve();
+      $('privateGate').hidden = !isPrivateLocked;
+      $('bentoGrid').hidden = isPrivateLocked;
+      if (isPrivateLocked) $('recentSection').hidden = true;
+
+      /* 状态胶囊 */
+      var pills = [];
+      if (!auth.authRequired) {
+        pills.push('<span class="pill"><span class="pill__dot ok"></span>开放空间</span>');
+      } else if (auth.authenticated) {
+        pills.push('<span class="pill"><span class="pill__dot ok"></span>管理员已登录</span>');
+      } else if (state.guestUpload && state.guestUpload.enabled) {
+        pills.push('<span class="pill"><span class="pill__dot info"></span>访客模式</span>');
+      } else {
+        pills.push('<span class="pill"><span class="pill__dot warn"></span>需要登录</span>');
       }
-      return Promise.all(entries.map(function (en) { return walk(en, ''); })).then(function () { return out; });
+
+      if (!isPrivateLocked && state.enabledNodes.length) {
+        var names = state.enabledNodes.slice(0, 3).map(function (k) { return NODE_LABELS[k] || k; }).join(' · ');
+        if (state.enabledNodes.length > 3) names += ' +' + (state.enabledNodes.length - 3);
+        pills.push('<span class="pill"><span class="pill__dot ok"></span>' + escapeHtml(names) + ' 已就绪</span>');
+      }
+
+      if (!isPrivateLocked && state.webdavServer && state.webdavServer.enabled) {
+        pills.push('<span class="pill"><span class="pill__dot info"></span>WebDAV /dav 运行中</span>');
+        $('webdavBadge').textContent = state.webdavServer.readOnly ? '/dav 只读' : '/dav 运行中';
+      }
+      $('statusStrip').innerHTML = pills.join('');
+
+      /* 上传台卡片节点徽章与上限 */
+      if (state.enabledNodes.length) {
+        $('nodeTags').innerHTML = state.enabledNodes.map(function (k) {
+          return '<span class="node-tag">' + escapeHtml(NODE_LABELS[k] || k) + '</span>';
+        }).join('');
+        var maxBytes = 0;
+        state.enabledNodes.forEach(function (k) {
+          var m = state.limits[k] && state.limits[k].maxBytes;
+          if (m && m > maxBytes) maxBytes = m;
+        });
+        if (maxBytes) $('uploadLimitBadge').textContent = '单文件最高 ' + formatSize(maxBytes);
+      }
+
+      /* 访客模式下的后台卡片提示 */
+      if (auth.authRequired && !auth.authenticated) {
+        $('adminBadge').textContent = '需登录';
+      }
+
+      /* 隔空投送入口权限 */
+      var ad = state.airdrop;
+      var canSend = ad.enabled && (auth.authenticated || !auth.authRequired || ad.guestAllowed);
+      var canRecv = ad.enabled && (auth.authenticated || !auth.authRequired || ad.guestReceiveAllowed);
+      $('gateAirdropBtn').hidden = !canRecv;
+      $('openAirdropSend').disabled = !canSend;
+      $('openAirdropRecv').disabled = !canRecv;
+      if (!ad.enabled) {
+        $('airdropBadge').textContent = '未启用';
+      } else if (!canSend && canRecv) {
+        $('airdropBadge').textContent = '仅支持接收';
+      } else {
+        $('airdropBadge').textContent = '6 位码 · 传完即焚';
+      }
+
+      renderAirdropNodes();
     }
 
-    document.addEventListener('paste', function (e) {
-      var tag = (e.target && e.target.tagName) || '';
-      if (/^(INPUT|TEXTAREA)$/.test(tag)) return;
-      var files = [];
-      Array.prototype.forEach.call((e.clipboardData && e.clipboardData.items) || [], function (it) {
-        if (it.kind === 'file') {
-          var f = it.getAsFile();
-          if (f) {
-            if (!f.name || f.name === 'image.png') {
-              var ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-              f = new File([f], 'paste-' + new Date().toISOString().replace(/[:.]/g, '-') + '.' + ext, { type: f.type });
-            }
-            files.push(f);
-          }
-        }
-      });
-      if (files.length) { e.preventDefault(); addFiles(files); toast('已添加 ' + files.length + ' 个粘贴文件', 'info'); return; }
-      var text = e.clipboardData && e.clipboardData.getData('text');
-      if (text && /^https?:\/\/\S+$/i.test(text.trim())) {
-        document.querySelector('[data-tab="url"]').click();
-        $('urlInput').value = ($('urlInput').value ? $('urlInput').value + '\n' : '') + text.trim();
-      }
-    });
-
-    /* ================= 链接导入按钮 ================= */
-    $('urlImportBtn').addEventListener('click', function () {
-      var urls = $('urlInput').value.split(/\s+/).map(function (s) { return s.trim(); }).filter(function (s) { return /^https?:\/\//i.test(s); });
-      if (!urls.length) { toast('请输入有效的 http(s) 链接', 'error'); return; }
-      addUrls(urls);
-      $('urlInput').value = '';
-    });
-    $('urlClearBtn').addEventListener('click', function () { $('urlInput').value = ''; });
-
-    /* ================= 隔空投送（完整后端对接） ================= */
+    /* ================= 隔空投送弹窗与状态机 ================= */
     var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
+
+    function renderAirdropNodes() {
+      var nodes = (state.airdrop && state.airdrop.nodes) || [];
+      var row = $('airdropNodeRow');
+      if (nodes.length <= 1) {
+        row.hidden = true;
+        state.airdropNode = nodes[0] || '';
+        return;
+      }
+      if (!state.airdropNode || nodes.indexOf(state.airdropNode) === -1) state.airdropNode = nodes[0];
+      row.hidden = false;
+      $('airdropNodePills').innerHTML = nodes.map(function (n) {
+        return '<button type="button" class="node-pill' + (n === state.airdropNode ? ' is-active' : '') + '" data-adnode="' + escapeHtml(n) + '">' + escapeHtml(NODE_LABELS[n] || n) + '</button>';
+      }).join('');
+    }
+    $('airdropNodePills').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-adnode]');
+      if (!btn) return;
+      state.airdropNode = btn.dataset.adnode;
+      renderAirdropNodes();
+    });
+
+    function switchAirdropTab(mode) {
+      $('airdropSeg').querySelectorAll('button').forEach(function (b) { b.classList.toggle('is-active', b.dataset.mode === mode); });
+      document.querySelectorAll('.airdrop-pane').forEach(function (p) { p.classList.toggle('is-active', p.dataset.pane === mode); });
+      if (mode === 'recv') setTimeout(function () { $('airdropCodeInput').focus(); }, 60);
+    }
+    function openAirdrop(mode) {
+      switchAirdropTab(mode || 'send');
+      $('airdropModal').classList.add('show');
+    }
+    function closeAirdrop() {
+      $('airdropModal').classList.remove('show');
+    }
+
+    $('airdropSeg').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-mode]');
+      if (btn) switchAirdropTab(btn.dataset.mode);
+    });
+    $('openAirdropSend').addEventListener('click', function () { openAirdrop('send'); });
+    $('openAirdropRecv').addEventListener('click', function () { openAirdrop('recv'); });
+    $('gateAirdropBtn').addEventListener('click', function () { openAirdrop('recv'); });
+    $('closeAirdropModal').addEventListener('click', closeAirdrop);
+    $('airdropModal').addEventListener('click', function (e) { if (e.target === this) closeAirdrop(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAirdrop(); });
 
     function stopAirdropSend(resetUi) {
       if (airdropSend.timer) { clearInterval(airdropSend.timer); airdropSend.timer = null; }
@@ -1477,7 +833,7 @@
       $('airdropSendBtn').disabled = false;
       $('airdropSendCancelBtn').hidden = true;
       if (resetUi) {
-        $('airdropCode').classList.remove('show');
+        $('airdropCodePanel').classList.remove('show');
         $('airdropSendInfo').hidden = true;
       }
     }
@@ -1489,15 +845,8 @@
       if (resetUi) $('airdropRecvInfo').hidden = true;
     }
 
-    function pickAirdropNode(defaultNode) {
-      var nodes = (state.airdropCap && state.airdropCap.nodes) || [];
-      if (nodes.indexOf(state.storage) !== -1) return state.storage;
-      if (defaultNode && (!nodes.length || nodes.indexOf(defaultNode) !== -1)) return defaultNode;
-      return nodes[0] || defaultNode || 'r2';
-    }
-
     $('airdropSendBtn').addEventListener('click', function () {
-      if (state.airdropCap && state.airdropCap.enabled === false) { toast('隔空投送未启用或无可用中转节点', 'error'); return; }
+      if (!state.airdrop.enabled) { toast('隔空投送未启用或无可用中转节点', 'error'); return; }
       $('airdropFile').click();
     });
 
@@ -1524,12 +873,21 @@
         airdropSend.code = data.code;
         airdropSend.token = data.senderToken;
         airdropSend.files = files;
-        airdropSend.node = pickAirdropNode(data.backend);
-        $('airdropCode').innerHTML = String(data.code).split('').map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join('');
-        $('airdropCode').classList.add('show');
+        airdropSend.node = state.airdropNode || data.backend || 'r2';
+
+        $('airdropCodeDigits').innerHTML = String(data.code).split('').map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join('');
+        var shareLink = location.origin + '/?airdrop=' + encodeURIComponent(data.code);
+        var qrBox = $('airdropQr');
+        if (window.QRCode && window.QRCode.canEncode(shareLink)) {
+          window.QRCode.renderTo(qrBox, shareLink, { size: 148, margin: 2 });
+          qrBox.hidden = false;
+        } else {
+          qrBox.hidden = true;
+        }
+        $('airdropCodePanel').classList.add('show');
         $('airdropSendCancelBtn').hidden = false;
         var total = files.reduce(function (a, f) { return a + f.size; }, 0);
-        info.textContent = '已选 ' + files.length + ' 个文件（' + formatSize(total) + '），等待对方输入取件码…';
+        info.textContent = '已选 ' + files.length + ' 个文件（' + formatSize(total) + '），等待对方扫码或输入取件码…';
         copyText(data.code).then(function (ok) { if (ok) toast('取件码已复制'); });
         airdropSend.timer = setInterval(pollAirdropSend, 1500);
       } catch (err) {
@@ -1537,6 +895,12 @@
         toast(info.textContent, 'error');
         $('airdropSendBtn').disabled = false;
       }
+    });
+
+    $('airdropCopyLinkBtn').addEventListener('click', function () {
+      if (!airdropSend.code) return;
+      var url = location.origin + '/?airdrop=' + encodeURIComponent(airdropSend.code);
+      copyText(url).then(function (ok) { toast(ok ? '已复制取件链接' : '复制失败', ok ? '' : 'error'); });
     });
 
     async function pollAirdropSend() {
@@ -1563,7 +927,7 @@
           $('airdropSendInfo').textContent = s.error || (s.status === 'cancelled' ? '投送已取消' : '投送已结束');
           stopAirdropSend(false);
         }
-      } catch (e) { /* 忽略偶发网络抖动 */ }
+      } catch (e) { /* ignore */ }
     }
 
     async function uploadAirdropFiles() {
@@ -1583,7 +947,7 @@
           var data = await res.json().catch(function () { return {}; });
           if (!res.ok || !data.ok) throw new Error(data.error || ('发送失败 (HTTP ' + res.status + ')'));
         }
-        info.textContent = '文件已发送，等待对方接收完成…';
+        info.textContent = '文件已上传中转，等待对方接收完成…';
       } catch (err) {
         info.textContent = err.message || '发送失败';
         toast(info.textContent, 'error');
@@ -1601,9 +965,11 @@
     });
 
     $('airdropCodeInput').addEventListener('input', function () { this.value = this.value.replace(/\D/g, '').slice(0, 6); });
+    $('airdropCodeInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('airdropRecvBtn').click(); });
+
     $('airdropRecvBtn').addEventListener('click', async function () {
       var code = $('airdropCodeInput').value.trim();
-      if (code.length !== 6) { toast('请输入 6 位取件码', 'error'); return; }
+      if (code.length !== 6) { toast('请输入 6 位数字取件码', 'error'); return; }
       stopAirdropRecv(true);
       $('airdropRecvBtn').disabled = true;
       var info = $('airdropRecvInfo');
@@ -1611,8 +977,7 @@
       info.textContent = '正在连接房间…';
       try {
         var res = await fetch('/api/airdrop/join', {
-          method: 'POST',
-          credentials: 'same-origin',
+          method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code: code })
         });
@@ -1655,7 +1020,7 @@
           $('airdropRecvInfo').textContent = s.error || (s.status === 'cancelled' ? '对方已取消投送' : '房间已结束');
           stopAirdropRecv(false);
         }
-      } catch (e) { /* 忽略偶发抖动 */ }
+      } catch (e) { /* ignore */ }
     }
 
     async function downloadAirdropFiles(files) {
@@ -1686,8 +1051,7 @@
           }
         }
         await fetch('/api/airdrop/complete', {
-          method: 'POST',
-          credentials: 'same-origin',
+          method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code: code, token: token })
         });
@@ -1711,92 +1075,92 @@
       toast('已取消接收', 'info');
     });
 
-    /* 支持 ?airdrop=123456 扫码直达 */
-    (function () {
-      var params = new URLSearchParams(location.search);
-      var code = (params.get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
-      if (code.length === 6) {
-        var tab = document.querySelector('[data-tab="airdrop"]');
-        if (tab) tab.click();
-        $('airdropCodeInput').value = code;
-      }
-    })();
-
-    /* ================= 结果复制 ================= */
-    $('copyAllBtn').addEventListener('click', function () {
-      copyText($('resultText').value).then(function (ok) { toast(ok ? '已复制全部链接' : '复制失败', ok ? '' : 'error'); });
-    });
-
-    /* ================= 背景 ================= */
-    var bgIndex = Math.max(0, BACKGROUNDS.indexOf(read(LS.bg, BACKGROUNDS[0])));
-    function applyBg() {
-      var name = BACKGROUNDS[bgIndex], el = $('bgImg'), img = new Image();
-      el.classList.remove('is-ready');
-      img.onload = function () { el.style.backgroundImage = 'url(' + img.src + ')'; el.classList.add('is-ready'); };
-      img.src = '/assets/img/home/' + name + '.webp';
-      write(LS.bg, name);
+    /* ================= 整页拖拽快传彩蛋（仅小文件直传，重任务引导去上传台） ================= */
+    var dragDepth = 0;
+    function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1; }
+    function canQuickDrop() {
+      return !($('privateGate') && !$('privateGate').hidden) && !$('airdropModal').classList.contains('show');
     }
-    $('bgBtn').addEventListener('click', function () { bgIndex = (bgIndex + 1) % BACKGROUNDS.length; applyBg(); });
-    applyBg();
 
-    /* ================= 移动端菜单 ================= */
-    $('menuBtn').addEventListener('click', function (e) {
-      e.stopPropagation();
-      var open = $('mobileNav').classList.toggle('show');
-      this.setAttribute('aria-expanded', open ? 'true' : 'false');
+    window.addEventListener('dragenter', function (e) {
+      if (!hasFiles(e) || !canQuickDrop()) return;
+      e.preventDefault(); dragDepth++;
+      $('dragMask').classList.add('show');
     });
-    document.addEventListener('click', function (e) {
-      if (!e.target.closest('#mobileNav')) { $('mobileNav').classList.remove('show'); $('menuBtn').setAttribute('aria-expanded', 'false'); }
+    window.addEventListener('dragover', function (e) { if (hasFiles(e) && canQuickDrop()) e.preventDefault(); });
+    window.addEventListener('dragleave', function (e) {
+      if (!hasFiles(e)) return;
+      if (--dragDepth <= 0) { dragDepth = 0; $('dragMask').classList.remove('show'); }
+    });
+    window.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); dragDepth = 0;
+      $('dragMask').classList.remove('show');
+      if (!canQuickDrop()) return;
+      var files = Array.prototype.slice.call(e.dataTransfer.files || []);
+      if (!files.length) return;
+      if (files.length > 1 || files[0].size > QUICK_UPLOAD_MAX) {
+        toast('大文件或多文件请使用专业上传台', 'info');
+        setTimeout(function () { location.href = '/upload.html'; }, 700);
+        return;
+      }
+      quickUpload(files[0]);
     });
 
-    /* ================= 初始化：认证与存储状态探测 ================= */
-    renderStorage(null);
-    renderHistory();
-    updateQueueMeta();
-
-    fetch('/api/auth/check', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d) return;
-      state.auth = { authenticated: Boolean(d.authenticated), authRequired: Boolean(d.authRequired) };
-      if (d.airdrop) state.airdropCap = d.airdrop;
-      if (d.authRequired && !d.authenticated) {
-        $('authNotice').classList.add('show');
-        if (d.guestUpload && d.guestUpload.enabled) {
-          $('authNoticeText').textContent = '当前为访客模式，可直接使用访客额度上传，或登录解锁完整功能。';
-        }
+    async function quickUpload(file) {
+      toast('正在直传 ' + file.name + '…', 'info');
+      var fd = new FormData();
+      fd.append('file', file, file.name);
+      fd.append('storageMode', state.defaultUploadNode);
+      try {
+        var res = await fetch('/upload', { method: 'POST', credentials: 'same-origin', body: fd });
+        var data = await res.json().catch(function () { return null; });
+        var src = Array.isArray(data) ? data[0] && data[0].src : data && (data.src || data.url);
+        if (!res.ok || !src) throw new Error((data && (data.error || data.message)) || (res.status === 401 ? '请先登录' : 'HTTP ' + res.status));
+        pushRecent({ name: file.name, src: src, type: file.type, size: file.size, ts: Date.now() });
+        copyText(absUrl(src)).then(function (ok) { toast(ok ? '上传成功，直链已复制' : '上传成功'); });
+      } catch (err) {
+        toast('快传失败：' + (err.message || '未知错误'), 'error');
       }
-    }).catch(function () { /* ignore */ });
+    }
 
-    fetch('/api/status', { credentials: 'same-origin' }).then(function (r) {
-      if (r.status === 401) {
-        $('authNotice').classList.add('show');
-        $('authNoticeText').textContent = '当前站点已开启认证，请先登录后上传文件。';
-        return null;
+    /* ================= 初始化：探测认证、存储节点与扫码参数 ================= */
+    var authP = fetch('/api/auth/check', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .catch(function () { return null; });
+
+    var statusP = fetch('/api/status', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { return null; });
+
+    Promise.all([authP, statusP]).then(function (res) {
+      var authData = res[0], statusData = res[1];
+      if (authData) {
+        state.auth = { authenticated: Boolean(authData.authenticated), authRequired: Boolean(authData.authRequired) };
+        if (authData.guestUpload) state.guestUpload = authData.guestUpload;
+        if (authData.airdrop) state.airdrop = authData.airdrop;
       }
-      return r.json();
-    }).then(function (d) {
-      if (!d || typeof d !== 'object') return;
-      if (d.uploadLimits && typeof d.uploadLimits === 'object') {
-        Object.keys(d.uploadLimits).forEach(function (k) {
-          state.limits[k] = Object.assign({}, DEFAULT_LIMITS[k] || {}, d.uploadLimits[k]);
+      if (statusData) {
+        if (statusData.guestUpload) state.guestUpload = statusData.guestUpload;
+        if (statusData.uploadLimits) state.limits = statusData.uploadLimits;
+        if (statusData.webdavServer) state.webdavServer = statusData.webdavServer;
+        var keys = ['r2', 'telegram', 's3', 'webdav', 'github', 'huggingface', 'discord'];
+        state.enabledNodes = keys.filter(function (k) {
+          var v = statusData[k];
+          return v && typeof v === 'object' && (v.connected || v.configured || v.enabled) && v.enabled !== false;
         });
+        var saved = read(LS.storage, '');
+        if (saved && state.enabledNodes.indexOf(saved) !== -1) state.defaultUploadNode = saved;
+        else if (state.enabledNodes.length) state.defaultUploadNode = state.enabledNodes[0];
       }
-      var map = {};
-      var hasAny = false;
-      STORAGES.forEach(function (s) {
-        var v = d[s.type];
-        if (v && typeof v === 'object') {
-          hasAny = true;
-          map[s.type] = Boolean((v.connected || v.configured || v.enabled) && v.enabled !== false);
-        }
-      });
-      if (hasAny) {
-        state.r2Available = Boolean(map.r2);
-        renderStorage(map);
-      }
-    }).catch(function () { /* ignore */ });
+      renderWorkspace();
 
-    window.addEventListener('beforeunload', function (e) {
-      if (state.tasks.some(function (t) { return t.status === 'uploading' || t.status === 'compressing'; })) { e.preventDefault(); e.returnValue = ''; }
+      /* 支持 ?airdrop=123456 扫码直达 */
+      var code = (new URLSearchParams(location.search).get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
+      if (code.length === 6) {
+        $('airdropCodeInput').value = code;
+        openAirdrop('recv');
+      }
     });
   })();
   </script>
