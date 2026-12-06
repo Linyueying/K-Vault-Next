@@ -1986,6 +1986,65 @@ async function uploadLifecyclePart(env, uploadId, chunkIndex) {
   return { status: response.status, body: await response.json() };
 }
 
+test('Telegram receipt reports the remaining channel spacing, but the next part still needs a permit', async t => {
+  const {env} = makeEnv({d1: true});
+  const uploadId = await startLifecycleUpload(env);
+  const telegram = createMockTelegramServer();
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  const payload = new Uint8Array(MB);
+  const digest = sha256(payload);
+  const ask = chunkIndex => lifecycleRequest(env, 'prepare', preparePost, {
+    uploadId, chunkIndex, attemptId: crypto.randomUUID(), size: MB, sha256: digest,
+  });
+  async function send(chunkIndex, ticket) {
+    const ctx = makeContext(authedRequest(
+      `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=${chunkIndex}`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/octet-stream','Content-Length':String(MB),'X-Chunk-SHA256':digest,
+          ...(ticket ? {'X-Upload-Permit':ticket} : {})},
+        body: payload,
+      }), env);
+    const response = await chunkPostRaw(ctx);
+    await ctx.flush();
+    return {status:response.status, body:await response.json()};
+  }
+  const first = await ask(0);
+  assert.equal(first.body.state, 'send');
+  const receipt = await send(0, first.body.ticket);
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.body.nextPrepareWaitMs, 3200);
+  assert.equal(receipt.body.ticket, undefined);
+  assert.equal((await ask(1)).body.state, 'wait');
+  t.mock.timers.tick(receipt.body.nextPrepareWaitMs);
+  const second = await ask(1);
+  assert.equal(second.body.state, 'send');
+  const unlicensed = await send(1);
+  assert.equal(unlicensed.status, 409);
+  assert.equal(unlicensed.body.code, 'PREPARE_REQUIRED');
+  const final = await send(1, second.body.ticket);
+  assert.equal(final.status, 200);
+  assert.equal(final.body.nextPrepareWaitMs, undefined);
+});
+
+test('a Telegram transfer longer than the spacing window adds no wait', async t => {
+  const {env} = makeEnv({d1: true});
+  const uploadId = await startLifecycleUpload(env);
+  const telegram = createMockTelegramServer();
+  t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    if (String(input).includes('/sendDocument')) t.mock.timers.tick(3500);
+    return telegram.mockFetch(input, options);
+  });
+  const result = await uploadLifecyclePart(env, uploadId, 0);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.nextPrepareWaitMs, 0);
+  const next = await lifecycleRequest(env, 'prepare', preparePost, {
+    uploadId, chunkIndex:1, attemptId:crypto.randomUUID(), size:MB, sha256:sha256(new Uint8Array(MB)),
+  });
+  assert.equal(next.body.state, 'send');
+});
+
 test('Telegram retains an early FloodWait body before aborting the outgoing stream', async (t) => {
   const { env } = makeEnv();
   const uploadId = await startLifecycleUpload(env);
@@ -2004,6 +2063,7 @@ test('Telegram retains an early FloodWait body before aborting the outgoing stre
   const result = await uploadLifecyclePart(env, uploadId, 0);
   assert.equal(result.status, 429);
   assert.equal(result.body.retryAfter, 95);
+  assert.equal(result.body.nextPrepareWaitMs, undefined);
 
   const permit = await lifecycleRequest(env, 'prepare', preparePost, {
     uploadId, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: sha256(new Uint8Array(MB)),

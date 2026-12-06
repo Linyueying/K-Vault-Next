@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setTimeout as delay, setImmediate as flush } from 'node:timers/promises';
 import test from 'node:test';
 
 test('upload console uses shared XHR and only finalizes after out-of-order R2 receipts', async () => {
@@ -90,18 +90,20 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
   assert.deepEqual(checkpoints,[[0],[0,2],[0,2,1]]);
 });
 
-for (const scenario of ['resume', 'range fallback', 'wrong receipt']) {
-  test('URL transfer shared planner: ' + scenario, async () => {
+for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram pacing']) {
+  test('URL transfer shared planner: ' + scenario, async t => {
+    const telegram = scenario === 'Telegram pacing';
+    if (telegram) t.mock.timers.enable({apis:['Date','setTimeout']});
     const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
     const chunkSize = 5 * 1024 * 1024;
     const size = 2 * chunkSize + 7;
-    const probe = { size, chunkSize, totalChunks: 3, storage: 'r2', finalUrl: 'https://source.example/file', validator: '"stable-etag"' };
+    const probe = { size, chunkSize, totalChunks: 3, storage: telegram ? 'telegram' : 'r2', finalUrl: 'https://source.example/file', validator: '"stable-etag"' };
     const task = { url: probe.finalUrl };
-    const chunks = [];
+    const chunks = [], prepares = [];
     let aborts = 0, done = 0, methods;
     const ctx = {
       location: { search: '' }, document: { hidden: false }, URLSearchParams,
-      Date, crypto, AbortController, DOMException,
+      Date, crypto, AbortController, DOMException, setTimeout, clearTimeout, performance:{now:()=>Date.now()},
       Vue: { reactive: value => value, markRaw: value => value, createApp(opts) { methods = opts.methods; return { mount() {} }; } },
       async fetch(url, options) {
         const action = url.split('/').at(-1);
@@ -112,13 +114,20 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt']) {
             ...(scenario === 'resume' ? { uploadedChunks: [0], parts: [{ partNumber: 1, etag: 'part-1' }] } : {}),
           });
         }
+        if (action === 'prepare') {
+          assert.equal(telegram,true);
+          prepares.push(body.chunkIndex);
+          return Response.json({state:'send', ticket:'fixture-' + body.chunkIndex, validForMs:15_000});
+        }
         if (action === 'url-chunk') {
+          if (telegram) assert.equal(options.headers['X-Upload-Permit'],'fixture-' + body.chunkIndex);
           chunks.push(body.chunkIndex);
           if (scenario === 'range fallback') return Response.json({ code: 'RANGE_NOT_SUPPORTED' }, { status: 422 });
           if (scenario === 'wrong receipt') return Response.json({ success: true, etag: 'wrong', partNumber: 999 });
           assert.equal(body.validator, probe.validator);
           return Response.json({ success: true, partNumber: body.chunkIndex + 1,
             etag: 'part-' + (body.chunkIndex + 1), size: body.chunkIndex === 2 ? 7 : chunkSize,
+            ...(telegram && body.chunkIndex === 0 ? {nextPrepareWaitMs:1200} : {}),
           });
         }
         assert.equal(action, 'complete');
@@ -137,7 +146,19 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt']) {
       applyUrlTaskSuccess: () => { done++; },
     });
     const run = app.runRangeChunkedUrlTask(task, probe, new AbortController());
-    if (scenario === 'wrong receipt') {
+    if (telegram) {
+      await flush();
+      assert.deepEqual(prepares,[0]);
+      assert.deepEqual(chunks,[0]);
+      t.mock.timers.tick(1000);
+      await flush();
+      assert.deepEqual(prepares,[0]);
+      t.mock.timers.tick(200);
+      assert.equal((await run).done,true);
+      assert.deepEqual(prepares,[0,1,2]);
+      assert.deepEqual(chunks,[0,1,2]);
+      assert.equal(done,1);
+    } else if (scenario === 'wrong receipt') {
       await assert.rejects(run, /云端回执与分片不匹配/);
       assert.equal(task.uploadedBytes, 0);
       assert.equal(done, 0);

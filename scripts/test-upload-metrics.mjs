@@ -51,10 +51,10 @@ test('metrics endpoint accepts only a bounded same-origin report and logs allowl
   assert.equal((await onRequestPost({ request: request('x'.repeat(2049)) })).status, 413);
   assert.equal((await onRequestPost({ request: request('{"outcome":"unknown"}') })).status, 400);
   assert.equal(log.mock.callCount(), 0);
-  const report = { outcome: 'failed', source: 'url', backend: 'r2', elapsedMs: 32, fileName: 'secret.txt', url: 'https://private.test' };
+  const report = { outcome: 'failed', source: 'url', backend: 'telegram', elapsedMs: 32, prepareMs: 4.3, permitWaitMs: 8.2, fileName: 'secret.txt', url: 'https://private.test' };
   assert.equal((await onRequestPost({ request: request(JSON.stringify(report)) })).status, 204);
   assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[0]), {
-    event: 'upload_client', outcome: 'failed', source: 'url', backend: 'r2', elapsedMs: 32,
+    event: 'upload_client', outcome: 'failed', source: 'url', backend: 'telegram', elapsedMs: 32, prepareMs: 4, permitWaitMs: 8,
   });
 });
 

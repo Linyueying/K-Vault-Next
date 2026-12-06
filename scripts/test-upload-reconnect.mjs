@@ -9,7 +9,7 @@ import uploadEngine from '../assets/js/upload-engine.js';
 const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
 const chunkSize = 5 * 1024 * 1024;
 
-function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse } = {}) {
+function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse, firstPartPending = false, receiptHint } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
     KVaultUploadEngine: uploadEngine,
@@ -26,10 +26,10 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
     if (phase === 'init' || phase === 'complete' || phase === 'prepare') throw new TypeError('Failed to fetch');
     throw Object.assign(new Error('Network connection failed'), { networkError: true });
   };
-  let methods;
+  let methods, readyAt = 0;
   runInNewContext(source, {
     window: browser, navigator, document: { hidden: false },
-    Date, URLSearchParams, crypto, performance, AbortController, FormData, TypeError, Error,
+    Date, URLSearchParams, crypto, performance: { now: () => Date.now() }, AbortController, DOMException, FormData, TypeError, Error,
     setInterval, clearInterval, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(),
     KVault: { errorMessage: (_, fallback) => fallback },
     Vue: {
@@ -47,9 +47,12 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
         }));
       }
       if (phase === 'init') {
-        return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks: 2, uploadedChunks: [0] });
+        return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks: 2, uploadedChunks: firstPartPending ? [] : [0] });
       }
       if (phase === 'prepare' && firstAttempt && prepareWait) return Response.json(prepareWait);
+      if (phase === 'prepare' && firstPartPending && Date.now() < readyAt) {
+        return Response.json({ state: 'wait', retryAfterMs: readyAt - Date.now(), reason: 'channel' });
+      }
       if (phase === 'prepare') return Response.json({ state: 'send', ticket: 'permit', validForMs: 30_000 });
       return Response.json({ src: '/file/uploaded' });
     },
@@ -62,15 +65,21 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
     applyShareResult() {}, addToHistory() {}, submitThumbnail() {},
     writeResumeState() {}, clearResumeState() {}, scheduleQueueCleanup() {},
     computeRetryDelay: (_, __, ___, retryAfterMs) => retryAfterMs || 0,
-    xhrUpload: async url => {
+    xhrUpload: async (url, _body, _progress, _timeout, _task, _type, _sha, ticket) => {
       if (url.endsWith('/upload')) {
         request('direct');
         return [{ src: '/file/uploaded' }];
       }
       const params = new URL(url).searchParams;
       assert.equal(params.get('uploadId'), 'existing-session');
-      assert.equal(params.get('chunkIndex'), '1');
+      const index = Number(params.get('chunkIndex'));
+      if (!firstPartPending) assert.equal(index, 1);
+      if (mode === 'telegram') assert.equal(ticket, 'permit');
       request('part');
+      if (firstPartPending && index === 0) {
+        readyAt = Date.now() + 1200;
+        return { success: true, partNumber: 1, etag: 'part-1', nextPrepareWaitMs: receiptHint };
+      }
       return { success: true, partNumber: 2, etag: 'part-2' };
     },
   });
@@ -195,4 +204,35 @@ test('Telegram retries an interrupted completion response in the existing sessio
   await app.drainUploadScheduler();
   assert.equal(item.status, 'success');
   assert.deepEqual(requests, ['init', 'prepare', 'part', 'complete', 'complete']);
+});
+
+for (const [label, receiptHint, expectedPrepareCount] of [
+  ['hinted', 1200, 2], ['old server', undefined, 3], ['invalid hint', 100_000, 3],
+]) {
+  test(`Telegram ${label} upload preserves the channel wait and issues ${expectedPrepareCount} prepares`, async t => {
+    const {app, item, requests} = setup(t, {mode:'telegram', chunked:true, firstPartPending:true, receiptHint});
+    const upload = app.drainUploadScheduler();
+    await flush();
+    t.mock.timers.tick(1000);
+    await flush();
+    assert.equal(requests.filter(x => x === 'part').length, 1);
+    assert.equal(requests.filter(x => x === 'prepare').length, expectedPrepareCount - 1);
+    t.mock.timers.tick(200);
+    await upload;
+    assert.equal(item.status, 'success');
+    assert.equal(requests.filter(x => x === 'part').length, 2);
+    assert.equal(requests.filter(x => x === 'prepare').length, expectedPrepareCount);
+  });
+}
+
+test('pausing during a Telegram pacing hint sends no more requests', async t => {
+  const {app, item, requests} = setup(t, {mode:'telegram', chunked:true, firstPartPending:true, receiptHint:1200});
+  const upload = app.drainUploadScheduler();
+  await flush();
+  assert.deepEqual(requests, ['init','prepare','part']);
+  app.pauseUpload(item);
+  await upload;
+  t.mock.timers.tick(2000);
+  assert.equal(item.status, 'paused');
+  assert.deepEqual(requests, ['init','prepare','part']);
 });

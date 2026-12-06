@@ -2678,13 +2678,13 @@
         }
         return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}${String(size).padStart(16, "0").slice(-16)}`;
       },
-      async sleepUrlWait(ms, signal, onTick = null) {
+      async sleepUrlWait(ms, signal, onTick = null, clock = Date.now) {
         if (ms <= 0) return;
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const deadline = Date.now() + ms;
-        while (Date.now() < deadline) {
+        const deadline = clock() + ms;
+        while (clock() < deadline) {
           if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-          const remainMs = deadline - Date.now();
+          const remainMs = Math.max(0, deadline - clock());
           if (typeof onTick === "function") onTick(Math.max(1, Math.ceil(remainMs / 1000)));
           const step = Math.min(remainMs, 1000);
           await new Promise((resolve, reject) => {
@@ -2817,6 +2817,7 @@
         task._lastSampleAt = Date.now();
         task.phase = "transferring";
 
+        const telegramPacing = { notBefore: 0 };
         let fatalError, fallbackSingle = false, pausedByCooldown = false;
         const active = () => !fatalError && !fallbackSingle && !pausedByCooldown && !signal.aborted;
         const holdForCooldown = (seconds, message) => {
@@ -2831,6 +2832,7 @@
           concurrency: task.storage === "r2" ? 2 : 1,
           shouldContinue: active,
           onConfirmed: (range, data, view) => {
+            if (task.telegramChunked) this.noteTelegramPrepareHint(telegramPacing, data);
             partsMap.set(range.index, {partNumber: range.number, etag: data.etag, size: range.size});
             task.cooldownSeconds = 0;
             if (task.phase === "resuming") task.phase = "transferring";
@@ -2872,7 +2874,7 @@
                     const permit = await this.prepareTelegramSend(part, signal, sec => {
                       task.phase = "resuming";
                       task.cooldownSeconds = sec;
-                    });
+                    }, task, telegramPacing);
                     task.phase = "transferring";
                     if (permit.state === "confirmed") return {response: {ok: true}, data: permit};
                     return send(permit.ticket);
@@ -4133,7 +4135,20 @@
           console.warn("thumbnail upload failed:", error && error.message);
         }
       },
-      async prepareTelegramSend(part, signal, onWait) {
+      noteTelegramPrepareHint(pacing, receipt) {
+        const waitMs = receipt?.nextPrepareWaitMs;
+        // Old servers may omit this field. Bad or oversized hints never block prepare.
+        if (Number.isFinite(waitMs) && waitMs > 0 && waitMs <= 5000) {
+          pacing.notBefore = Math.max(pacing.notBefore, performance.now() + waitMs);
+        }
+      },
+      async prepareTelegramSend(part, signal, onWait, task, pacing) {
+        signal.throwIfAborted();
+        const hintedWait = (pacing?.notBefore || 0) - performance.now();
+        if (hintedWait > 0) {
+          await this.measureUpload(task, "permitWaitMs", () =>
+            this.sleepUrlWait(hintedWait, signal, onWait, () => performance.now()));
+        }
         while (true) {
           signal.throwIfAborted();
           if (document.hidden) {
@@ -4143,11 +4158,12 @@
           const started = performance.now();
           let res, data;
           try {
-            const result = await UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/prepare", {
-              fetcher: fetch, timeoutMs: 15000,
-              request: {method: "POST", credentials: "include", signal,
-                headers: {"Content-Type": "application/json"}, body: JSON.stringify(part)},
-            });
+            const result = await this.measureUpload(task, "prepareMs", () =>
+              UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/prepare", {
+                fetcher: fetch, timeoutMs: 15000,
+                request: {method: "POST", credentials: "include", signal,
+                  headers: {"Content-Type": "application/json"}, body: JSON.stringify(part)},
+              }));
             res = result.response; data = result.data;
           } catch (error) {
             signal.throwIfAborted();
@@ -4174,7 +4190,7 @@
             error.longCooldown = true;
             throw error;
           }
-          await this.sleepUrlWait(delay, signal, onWait);
+          await this.measureUpload(task, "permitWaitMs", () => this.sleepUrlWait(delay, signal, onWait));
         }
       },
       /* 任务已不该继续跑时立刻中断当前调用栈 */
@@ -4372,6 +4388,7 @@
 
           const plan = UploadEngine.createPlan({size: file.size, partSize: chunkSize, totalParts: totalChunks, confirmed: integrity ? candidates : serverDone});
           const doneSet = plan.done;
+          const telegramPacing = { notBefore: 0 };
           const collectedParts = (initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
           repairMissingChunks = null;
           let uploadedBase = UploadEngine.computeUploadedBytes(doneSet, chunkSize, file.size);
@@ -4399,6 +4416,7 @@
                   progress: UploadEngine.computeProgressPercent(progress.displayBytes, file.size)});
               },
               onConfirmed: (part, receipt, progress) => {
+                if (isTelegramChunked) this.noteTelegramPrepareHint(telegramPacing, receipt);
                 if (receipt.etag) collectedParts.push({partNumber: receipt.partNumber, etag: receipt.etag});
                 uploadedBase = progress.confirmedBytes;
                 if (!receipt.reused) window.KVaultUploadMetrics?.confirmed(item, part.size);
@@ -4418,7 +4436,7 @@
                       item.statusText = "正在申请发送第 " + number + " 片";
                       const permit = await this.prepareTelegramSend(part, signal, sec => {
                         item.statusText = "等待频道可用 (" + sec + "s) · 已确认 " + doneSet.size + "/" + totalChunks + " 片";
-                      });
+                      }, item, telegramPacing);
                       if (permit.state === "confirmed") return permit;
                       ticket = permit.ticket;
                     }

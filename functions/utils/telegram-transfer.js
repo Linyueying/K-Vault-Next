@@ -1,4 +1,4 @@
-import { consumePermit, releasePermit, commitReceipt } from './telegram-permit.js';
+import { consumePermit, releasePermit, commitReceipt, TELEGRAM_SEND_SPACING_MS } from './telegram-permit.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
 import { buildTelegramBotApiUrl, pickTelegramFileId } from './telegram.js';
 import { recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './telegram-cooldown.js';
@@ -17,7 +17,8 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   const ticket = request.headers.get('X-Upload-Permit');
   const chat = task.telegramChatId;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
-  if (!ticket || !await consumePermit(env.DB, chat, task.uploadId, index, ticket, sha256 || '')) {
+  const nextStartAt = ticket ? await consumePermit(env.DB, chat, task.uploadId, index, ticket, sha256 || '') : null;
+  if (nextStartAt === null) {
     return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
   }
 
@@ -64,7 +65,12 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     timing?.phase('receipt');
     saved = await commitReceipt(env.DB, task, index, ticket, receipt);
     if (!saved) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
-    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt });
+    // Report the remaining part of the pacing window already written.
+    // This is not a reservation: the next prepare still enforces live channel state.
+    const nextPrepareWaitMs = Math.max(0, Math.min(TELEGRAM_SEND_SPACING_MS, nextStartAt - Date.now()));
+    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt,
+      ...(index + 1 < task.totalChunks ? { nextPrepareWaitMs } : {}),
+    });
   } catch (error) {
     if (error.code === 'CHUNK_BYTES_MISMATCH') {
       return Response.json(

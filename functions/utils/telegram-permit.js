@@ -2,6 +2,8 @@ import { ensureSchema } from './schema.js';
 import { envValue } from './env-config.js';
 import { isChunkSha256 } from './upload-integrity.js';
 
+export const TELEGRAM_SEND_SPACING_MS = 3200;
+
 export async function createTelegramSession(env, task) {
   if (!(await ensureSchema(env))?.ok) throw new Error('Telegram upload database unavailable');
   await env.DB.prepare(`INSERT INTO telegram_upload_sessions
@@ -77,12 +79,13 @@ export async function prepareTelegramPart(env, owner, input) {
 
 export async function consumePermit(db, chat, uploadId, index, ticket, sha256) {
   const now = Date.now();
+  const nextStartAt = now + TELEGRAM_SEND_SPACING_MS;
   const result = await db.prepare(`UPDATE telegram_channel_permits SET sending=1, until_ms=?, next_start_ms=?
     WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND until_ms>?
     AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND next_index=? AND ${openSession})
     AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
-    .bind(now + 270000, now + 3200, chat, uploadId, index, ticket, sha256, now, uploadId, index, chat, now).run();
-  return result.meta.changes === 1;
+    .bind(now + 270000, nextStartAt, chat, uploadId, index, ticket, sha256, now, uploadId, index, chat, now).run();
+  return result.meta.changes === 1 ? nextStartAt : null;
 }
 
 export function releasePermit(db, chat, ticket) {

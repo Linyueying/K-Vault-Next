@@ -3,7 +3,7 @@ const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BYTES = 1024 ** 4;
 const BACKENDS = new Set(['telegram', 'r2', 'kv', 's3', 'discord', 'huggingface', 'webdav', 'github', 'auto']);
 const OUTCOMES = new Set(['complete', 'abort', 'failed']);
-const DURATIONS = ['elapsedMs', 'queueMs', 'fingerprintMs', 'probeMs', 'initMs', 'firstSendMs', 'transferMs', 'confirmMs', 'retryWaitMs', 'completeMs'];
+const DURATIONS = ['elapsedMs', 'queueMs', 'fingerprintMs', 'probeMs', 'initMs', 'prepareMs', 'permitWaitMs', 'firstSendMs', 'transferMs', 'confirmMs', 'retryWaitMs', 'completeMs'];
 
 export async function onRequestPost({ request }) {
   // Includes guest uploads. Accept only same-origin browser reports and log
