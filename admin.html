@@ -23,6 +23,7 @@
 <script src="/assets/vendor/webauthn/browser.js"></script>
 <script src="/assets/js/passkey.js"></script>
 <script src="/assets/js/transfer-records.js"></script>
+<script src="/assets/js/collect-admin.js"></script>
 <style>
 /* =========================================================
    admin 局部令牌覆盖
@@ -1975,6 +1976,27 @@ html[data-theme="dark"] .share-metrics{border:1px solid rgba(148,163,184,.12);bo
 .share-metric__label{margin-top:3px;font-size:.71rem;font-weight:600;color:var(--text-muted)}
 /* 分享管理：与文件/回收站/传输记录统一的极简工具栏与行操作 */
 .share-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:34px}
+.collect-manage__intro{color:var(--text-muted);font-size:var(--fs-sm);line-height:1.5;overflow-wrap:anywhere}
+.collect-manage__form{display:grid;gap:var(--sp-3);padding:var(--sp-4)}
+.collect-manage__fields,.collect-manage__limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
+.collect-manage__limits{grid-template-columns:repeat(4,minmax(0,1fr))}
+.collect-manage__wide{grid-column:1/-1}
+.collect-manage__receipt{border:1px solid var(--glass-border-ice)}
+.collect-manage__actions{flex-wrap:wrap}
+.collect-manage__locators{max-height:12rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.collect-manage__preferences summary{cursor:pointer;list-style:none}
+.collect-manage__preferences summary::-webkit-details-marker{display:none}
+.collect-manage__preferences[open] summary .cfg-row__chevron{transform:rotate(90deg)}
+.collect-manage__form .rec-toolbar{justify-content:space-between}
+.collect-manage__form .dialog-input{min-width:0}
+@media(max-width:640px){
+  .collect-manage__fields,.collect-manage__limits{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .collect-manage .rec-act{min-height:44px}
+  .collect-manage .rec-bar__left{min-width:0;overflow-wrap:anywhere}
+  .collect-manage .rec-toolbar__left{flex-basis:100%}
+}
+@media(max-width:400px){.collect-manage__fields{grid-template-columns:minmax(0,1fr)}}
+
 .share-seg-scroll{max-width:100%;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .share-seg-scroll::-webkit-scrollbar{display:none}
 .rec-row.is-muted{opacity:.62}
@@ -3121,19 +3143,18 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
           <h2 id="shares-title" class="rec-bar__title">分享管理</h2>
         </div>
         <div class="rec-bar__right">
-          <a class="btn btn--sm" href="/collect-admin.html">收文件链接</a>
           <button type="button" class="hdr-ghost-btn"
-                  :disabled="shareTab === 'files' ? sharesLoading : shareBundlesLoading"
-                  @click="shareTab === 'files' ? loadShares() : loadShareBundles()"
+                  :disabled="shareTab === 'collect' ? (!collectAdmin.authReady || collectAdmin.loginRequired || collectAdmin.linksLoading || collectAdmin.entriesLoading) : shareTab === 'files' ? sharesLoading : shareBundlesLoading"
+                  @click="shareTab === 'collect' ? refreshCollectPanel() : shareTab === 'files' ? loadShares() : loadShareBundles()"
                   title="刷新" aria-label="刷新分享列表">
-            <svg class="lucide-ico" :class="{'rec-spin': shareTab === 'files' ? sharesLoading : shareBundlesLoading}" viewBox="0 0 24 24" aria-hidden="true">
+            <svg class="lucide-ico" :class="{'rec-spin': shareTab === 'collect' ? (collectAdmin.linksLoading || collectAdmin.entriesLoading) : shareTab === 'files' ? sharesLoading : shareBundlesLoading}" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
             </svg>
           </button>
         </div>
       </header>
 
-      <div class="toolbar-top">
+      <div v-if="shareTab !== 'collect'" class="toolbar-top">
         <div class="search-box">
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
@@ -3146,19 +3167,23 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       </div>
 
       <div class="share-controls">
-        <div class="rec-seg" role="tablist" aria-label="分享类型">
+        <div class="rec-seg" role="tablist" aria-label="分享类型" @keydown="handleShareTabsKey">
           <button type="button" class="rec-seg__btn" :class="{'is-active': shareTab==='files'}"
-                  role="tab" :aria-selected="String(shareTab==='files')"
+                  id="share-tab-files" role="tab" data-share-tab="files" aria-controls="share-panel-files" :tabindex="shareTab==='files' ? 0 : -1" :aria-selected="String(shareTab==='files')"
                   @click="switchShareTab('files')">
             <span>文件分享</span>
             <span class="rec-seg__cnt">{{ shares.length }}</span>
           </button>
           <button type="button" class="rec-seg__btn" :class="{'is-active': shareTab==='bundles'}"
-                  role="tab" :aria-selected="String(shareTab==='bundles')"
+                  id="share-tab-bundles" role="tab" data-share-tab="bundles" aria-controls="share-panel-bundles" :tabindex="shareTab==='bundles' ? 0 : -1" :aria-selected="String(shareTab==='bundles')"
                   @click="switchShareTab('bundles')">
             <span>合集 / 目录</span>
             <span class="rec-seg__cnt">{{ shareBundles.length }}</span>
           </button>
+          <button type="button" class="rec-seg__btn" :class="{'is-active': shareTab==='collect'}"
+                  id="share-tab-collect" role="tab" data-share-tab="collect" aria-controls="share-panel-collect"
+                  :tabindex="shareTab==='collect' ? 0 : -1" :aria-selected="String(shareTab==='collect')"
+                  @click="switchShareTab('collect')">收文件链接</button>
         </div>
 
         <div v-if="shareTab === 'files'" class="rec-seg share-seg-scroll" role="group" aria-label="按分享状态筛选">
@@ -3170,10 +3195,10 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
             <span class="rec-seg__cnt" v-if="shareFilterCounts[f.value]">{{ shareFilterCounts[f.value] }}</span>
           </button>
         </div>
-        <span v-else class="rec-count" aria-live="polite">{{ filteredShareBundles.length }} 项</span>
+        <span v-else-if="shareTab === 'bundles'" class="rec-count" aria-live="polite">{{ filteredShareBundles.length }} 项</span>
       </div>
 
-      <template v-if="shareTab === 'files'">
+      <section v-if="shareTab === 'files'" id="share-panel-files" role="tabpanel" aria-labelledby="share-tab-files" tabindex="0">
         <transition name="fade" mode="out-in">
           <div v-if="sharesLoading && !shares.length" class="rec-empty" key="loading">
             <div class="spinner-ring" aria-hidden="true"></div>
@@ -3261,9 +3286,9 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
             </div>
           </component>
         </transition>
-      </template>
+      </section>
 
-      <template v-else>
+      <section v-else-if="shareTab === 'bundles'" id="share-panel-bundles" role="tabpanel" aria-labelledby="share-tab-bundles" tabindex="0">
         <transition name="fade" mode="out-in">
           <div v-if="shareBundlesLoading && !shareBundles.length" class="rec-empty" key="bloading">
             <div class="spinner-ring" aria-hidden="true"></div>
@@ -3355,7 +3380,178 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
             </div>
           </component>
         </transition>
-      </template>
+      </section>
+
+      <section v-else id="share-panel-collect" class="rec-page collect-manage" role="tabpanel" aria-labelledby="share-tab-collect" tabindex="0">
+        <div class="rec-toolbar">
+          <div class="rec-toolbar__left">
+            <p class="collect-manage__intro">发一个链接让别人上传文件。访客不能浏览目录，文件由你审核后再接收。</p>
+          </div>
+          <div class="rec-toolbar__right">
+            <button type="button" class="rec-act" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired || !collectAdmin.loaded" @click="cleanupCollectEntries">重试清理</button>
+            <button type="button" class="rec-act rec-act--primary" :disabled="collectAdmin.loginRequired || !collectAdmin.authReady" @click="openCollectForm">
+              <i class="fas fa-plus" aria-hidden="true"></i><span>新建收件链接</span>
+            </button>
+          </div>
+        </div>
+
+        <p v-if="collectAdmin.error" class="dialog-error" role="alert">{{ collectAdmin.error }}</p>
+        <div v-if="collectAdmin.loginRequired" class="rec-notice" role="status">
+          <span>登录已过期。重新登录后会回到此处。</span>
+          <div><a class="rec-act rec-act--primary" :href="collectAdmin.loginHref">重新登录</a></div>
+        </div>
+
+        <form v-if="collectAdmin.formOpen" class="cfg-group collect-manage__form" @submit.prevent="submitCollectLink">
+          <header class="rec-bar">
+            <h3 class="rec-bar__title">新建收件链接</h3>
+            <button type="button" class="rec-act" :disabled="collectAdmin.busy === 'create'" @click="collectAdmin.formOpen = false; clearCollectSecret()">收起</button>
+          </header>
+          <div class="collect-manage__fields">
+            <label class="field-col">
+              <span class="field-label">收件标题</span>
+              <input ref="collectTitle" v-model="collectAdmin.draft.title" class="dialog-input mb0" required maxlength="80" placeholder="例如：十二月活动照片">
+            </label>
+            <label class="field-col">
+              <span class="field-label">目标目录</span>
+              <input v-model="collectAdmin.draft.folderPath" class="dialog-input mb0" maxlength="512" placeholder="留空表示根目录">
+            </label>
+            <label class="field-col collect-manage__wide">
+              <span class="field-label">本链接收件存储（创建后不可更改）</span>
+              <select v-model="collectAdmin.draft.storage" class="dialog-input mb0" @change="collectAdmin.storageEdited = true">
+                <option value="telegram">Telegram · 复用现有 Bot 和私有会话</option>
+                <option value="r2">Cloudflare R2 · 需私有桶</option>
+              </select>
+            </label>
+          </div>
+          <div class="collect-manage__limits">
+            <label class="field-col"><span class="field-label">有效期（天）</span><input v-model.number="collectAdmin.draft.days" class="dialog-input mb0" type="number" min="1" max="30" required></label>
+            <label class="field-col"><span class="field-label">总文件数</span><input v-model.number="collectAdmin.draft.maxFiles" class="dialog-input mb0" type="number" min="1" max="500" required></label>
+            <label class="field-col"><span class="field-label">单文件上限（MiB）</span><input v-model.number="collectAdmin.draft.fileMiB" class="dialog-input mb0" type="number" min="1" max="2048" required></label>
+            <label class="field-col"><span class="field-label">总容量（MiB）</span><input v-model.number="collectAdmin.draft.totalMiB" class="dialog-input mb0" type="number" min="1" max="4096" required></label>
+          </div>
+          <div class="rec-toolbar">
+            <p class="dialog-hint">单文件最高 2 GiB（2048 MiB）。</p>
+            <button type="submit" class="rec-act rec-act--primary" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired || !collectAdmin.loaded">
+              {{ collectAdmin.busy === 'create' ? '正在创建…' : '创建收件链接' }}
+            </button>
+          </div>
+        </form>
+
+        <div v-if="collectAdmin.secret" class="rec-notice collect-manage__receipt" aria-labelledby="collect-secret-label">
+          <label class="field-col">
+            <span id="collect-secret-label" class="field-label">此链接只显示一次，请复制后发给投递人</span>
+            <input ref="collectSecret" class="dialog-input mb0" :value="collectAdmin.secret" readonly autocomplete="off" spellcheck="false">
+          </label>
+          <div class="rec-actions">
+            <button type="button" class="rec-act" @click="clearCollectSecret">隐藏链接</button>
+            <button type="button" class="rec-act rec-act--primary" @click="copyCollectSecret">复制链接</button>
+          </div>
+        </div>
+
+        <div class="rec-bar"><h3 class="rec-bar__title">收件链接</h3></div>
+        <div v-if="collectAdmin.linksError" class="rec-notice" role="alert">
+          <span>{{ collectAdmin.linksError }}</span>
+          <div v-if="!collectAdmin.loginRequired"><button type="button" class="rec-act" @click="loadCollectLinks()">重新加载</button></div>
+        </div>
+        <div v-if="collectAdmin.linksLoading && !collectAdmin.links.length" class="rec-empty" role="status">
+          <div class="spinner-ring" aria-hidden="true"></div><span>正在加载收件链接…</span>
+        </div>
+        <div v-else-if="collectAdmin.loaded && !collectAdmin.links.length" class="rec-empty">
+          <i class="fas fa-link" aria-hidden="true"></i>
+          <strong>还没有收件链接</strong><span>创建一个链接，就可以收作业、照片和其他文件。</span>
+        </div>
+        <ul v-if="collectAdmin.links.length" class="rec-group" aria-label="收件链接列表" :aria-busy="collectAdmin.linksLoading">
+          <li v-for="link in collectAdmin.links" :key="link.id" class="rec-row" :class="{'is-selected': collectAdmin.inbox?.id === link.id}">
+            <div class="rec-row__main">
+              <div class="rec-ico" aria-hidden="true"><i class="fas fa-link"></i></div>
+              <div class="rec-body">
+                <div class="rec-name" :title="link.title">{{ link.title }}</div>
+                <div class="rec-meta">
+                  <span class="rec-badge" :class="{'rec-badge--warn': collectLinkStatus(link) !== '收件中'}">{{ collectLinkStatus(link) }}</span>
+                  <span :title="link.folder_path">{{ link.folder_path || '根目录' }}</span>
+                  <span>{{ collectStorageLabel(link.backend) }}</span>
+                  <span>截止 {{ formatTokenTime(link.expires_at) }}</span>
+                </div>
+              </div>
+            </div>
+            <div class="rec-actions collect-manage__actions">
+              <button type="button" class="rec-act" @click="openCollectInbox(link)" :disabled="collectAdmin.loginRequired">查看收件</button>
+              <button v-if="collectLinkStatus(link) === '收件中'" type="button" class="rec-act rec-act--danger" @click="revokeCollectLink(link)" :disabled="!!collectAdmin.busy || collectAdmin.linksLoading || collectAdmin.loginRequired">撤销</button>
+            </div>
+          </li>
+        </ul>
+        <div v-if="collectAdmin.hasMoreLinks" class="rec-toolbar">
+          <button type="button" class="rec-act" :disabled="collectAdmin.linksLoading" @click="loadCollectLinks(true)">加载更多链接</button>
+        </div>
+
+        <section v-if="collectAdmin.inbox" class="rec-page" aria-labelledby="collect-inbox-title">
+          <header class="rec-bar">
+            <div class="rec-bar__left"><h3 id="collect-inbox-title" ref="collectInboxHead" class="rec-bar__title" tabindex="-1">{{ collectAdmin.inbox.title }} · 收件记录</h3></div>
+            <button type="button" class="rec-act" @click="closeCollectInbox">关闭收件记录</button>
+          </header>
+          <p class="collect-manage__intro">先下载检查再接收。接收到目录后，遵循原有的分享设置。</p>
+          <div v-if="collectAdmin.entriesError" class="rec-notice" role="alert">
+            <span>{{ collectAdmin.entriesError }}</span>
+            <div v-if="!collectAdmin.loginRequired"><button type="button" class="rec-act" @click="loadCollectEntries()">重新加载</button></div>
+          </div>
+          <div v-if="collectAdmin.entriesLoading && !collectAdmin.entries.length" class="rec-empty" role="status"><span>正在加载收件…</span></div>
+          <div v-else-if="!collectAdmin.entries.length && !collectAdmin.entriesError" class="rec-empty"><strong>这个链接还没有收件</strong></div>
+          <ul v-if="collectAdmin.entries.length" class="rec-group" aria-label="收件记录列表" :aria-busy="collectAdmin.entriesLoading">
+            <li v-for="entry in collectAdmin.entries" :key="entry.id" class="rec-row">
+              <div class="rec-row__main">
+                <div class="rec-ico" aria-hidden="true"><i class="fas fa-file"></i></div>
+                <div class="rec-body">
+                  <div class="rec-name" :title="entry.name">{{ entry.name }}</div>
+                  <div class="rec-meta"><span class="rec-badge">{{ collectEntryStatus(entry) }}</span><span>{{ formatShareSize(entry.bytes) }}</span></div>
+                </div>
+              </div>
+              <div class="rec-actions collect-manage__actions">
+                <template v-if="entry.state === 'received'">
+                  <a class="rec-act" :href="collectDownloadHref(entry.id)" target="_blank" rel="noopener noreferrer">下载检查</a>
+                  <button type="button" class="rec-act rec-act--primary" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="collectEntryAction('accept', entry)">接收到目录</button>
+                  <button type="button" class="rec-act rec-act--danger" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="collectEntryAction('reject', entry)">拒收并清理</button>
+                </template>
+                <template v-if="collectCanLocate(entry)">
+                  <button type="button" class="rec-act" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="showCollectLocators(entry)">查看 Telegram 定位名</button>
+                  <button v-if="entry.state === 'mp_open'" type="button" class="rec-act rec-act--danger" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="collectEntryAction('stop-telegram', entry)">停止投递</button>
+                  <button v-else type="button" class="rec-act" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="collectEntryAction('confirm-telegram-cleanup', entry)">确认手动清理</button>
+                </template>
+              </div>
+            </li>
+          </ul>
+          <div v-if="collectAdmin.locators" class="rec-notice">
+            <div class="rec-notice__head"><strong>Telegram 定位名</strong><button type="button" class="rec-act" @click="collectAdmin.locators = null">收起</button></div>
+            <pre v-if="collectAdmin.locators.length" class="collect-manage__locators">{{ collectAdmin.locators.map(item => item.name).join('\n') }}</pre>
+            <p v-else>暂无待核对的 Telegram 消息。</p>
+          </div>
+          <div v-if="collectAdmin.hasMoreEntries" class="rec-toolbar">
+            <button type="button" class="rec-act" :disabled="collectAdmin.entriesLoading" @click="loadCollectEntries(true)">加载更多收件</button>
+          </div>
+        </section>
+
+        <details class="cfg-group collect-manage__preferences">
+          <summary class="cfg-row cfg-row--btn">
+            <span class="cfg-row__meta"><strong>默认收件存储</strong><span>只对以后创建的链接生效。</span></span>
+            <span class="cfg-row__val">{{ collectStorageLabel(collectAdmin.savedDefault) }}</span>
+            <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </summary>
+          <form class="collect-manage__form" @submit.prevent="saveCollectDefault">
+            <label class="field-col">
+              <span class="field-label">新链接的默认存储</span>
+              <select v-model="collectAdmin.defaultStorage" class="dialog-input mb0">
+                <option value="telegram">Telegram</option><option value="r2">私有 R2</option>
+              </select>
+            </label>
+            <div class="rec-toolbar">
+              <p v-if="collectAdmin.backends" class="dialog-hint">
+                {{ collectAdmin.backends.telegram ? '已有 Telegram 配置。' : 'Telegram 未配置。' }}
+                {{ collectAdmin.backends.r2 ? '已绑定 R2。' : 'R2 未绑定。' }}
+              </p>
+              <button type="submit" class="rec-act rec-act--primary" :disabled="collectAdmin.defaultStorage === collectAdmin.savedDefault || !!collectAdmin.busy || collectAdmin.loginRequired || !collectAdmin.loaded">保存默认存储</button>
+            </div>
+          </form>
+        </details>
+      </section>
 
     </section>
 
@@ -4937,6 +5133,7 @@ const qTipComponent = {
 };
 
 const __kvApp = Vue.createApp({
+  mixins: [window.KVaultCollectAdmin],
   components: {
     'folder-node': folderNodeComponent,
     'q-tip': qTipComponent,
@@ -5855,7 +6052,7 @@ const __kvApp = Vue.createApp({
       if (item?.__isFolder) return [
         [action('open', '打开', 'fa-folder-open', () => this.openEntry(item))],
         [action('share', '分享文件夹', 'fa-share-nodes', () => this.openFolderShare(item.path, item.folderName)),
-         action('collect', '收文件链接', 'fa-link', () => window.location.assign('/collect-admin.html?folder=' + encodeURIComponent(item.path)))],
+         action('collect', '收文件链接', 'fa-link', () => this.openCollectFolder(item.path))],
         [
           action('rename', '重命名', 'fa-pen', () => this.renameFolderAt(item.path)),
           action('move', '移动到…', 'fa-folder-tree', () => this.openMoveFolder(item.path)),
@@ -7526,12 +7723,13 @@ const __kvApp = Vue.createApp({
     /* 切板块唯一入口：改状态 + 写路径 + 触发进入钩子。
        同一板块重复点击直接返回，避免在浏览器历史里堆栈。
        用真实路径（非 hash）是为了去掉锚点滚动与历史污染带来的卡顿。 */
-    goSection(name) {
+    goSection(name, href = null) {
       if (name === 'access') name = 'system';
       if (!FILE_SUB_SECTIONS.includes(name) && !SECTION_ORDER.includes(name)) name = 'files';
       if (this.activeSection === name) return;
+      if (this.activeSection === 'shares') this.clearCollectSecret();
       this.activeSection = name;
-      try { history.pushState(null, '', '/admin/' + name); }
+      try { history.pushState(null, '', href || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name)); }
       catch (e) { /* 极端环境下 pushState 不可用：状态照切，只是地址栏不同步 */ }
       KVaultQuickLook.close();
       this.openMenu = null;
@@ -7548,6 +7746,7 @@ const __kvApp = Vue.createApp({
         this.shareBundleSearch = '';
         this.loadShares();
         this.loadShareBundles();
+        if (this.shareTab === 'collect') this.activateCollectPanel();
         // 隔空投送的设置卡片已迁到「分享」分区，数据也必须在这里加载。
         // 之前挂在 storage 分支下是搬迁时漏改的：进「分享」不加载 → airdropBackend
         // 保持初始 { name: null } → 误显示"未检测到 R2"；手动切天数走 @change
@@ -9964,12 +10163,21 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 合集 / 目录分享管理 ================= */
-    switchShareTab(tab) {
+    switchShareTab(tab, folder = null) {
+      if (!['files', 'bundles', 'collect'].includes(tab)) return;
+      if (tab === this.shareTab && folder === null && this.activeSection === 'shares') return;
+      if (this.shareTab === 'collect' && tab !== 'collect') this.clearCollectSecret();
       this.shareTab = tab;
-      // 进入合集标签页时按需加载（首次或尚未加载），避免每次切换都打接口。
-      if (tab === 'bundles' && !this.shareBundles.length && !this.shareBundlesLoading) {
-        this.loadShareBundles();
+      const href = this.collectTabHref(tab, folder);
+      if (this.activeSection !== 'shares') {
+        this.goSection('shares', href);
+        return;
       }
+      if (location.pathname + location.search !== href) {
+        try { history.pushState(null, '', href); } catch (e) { /* noop */ }
+      }
+      if (tab === 'bundles' && !this.shareBundles.length && !this.shareBundlesLoading) this.loadShareBundles();
+      if (tab === 'collect') this.activateCollectPanel();
     },
 
     async loadShareBundles() {
@@ -10613,13 +10821,17 @@ const __kvApp = Vue.createApp({
        replaceState 规范化到 /admin/<section>，且不留额外历史记录。 */
     window.addEventListener('storage', this.loadTransferRecords);
     window.addEventListener('pageshow', this.loadTransferRecords);
+    window.addEventListener('pagehide', this.clearCollectSecret);
     this.activeSection = this.sectionFromPath();
     if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
+    if (this.activeSection === 'shares') this.readCollectShareRoute();
     try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search); } catch (e) { /* noop */ }
     this.onSectionEnter(this.activeSection);
     /* pushState 不触发 hashchange，历史回退走 popstate */
     this._popHandler = () => {
       const s = this.sectionFromPath();
+      if (s === 'shares') this.readCollectShareRoute();
+      else if (this.activeSection === 'shares') this.clearCollectSecret();
       if (s !== this.activeSection) {
         this.activeSection = s;
         KVaultQuickLook.close();
@@ -10640,6 +10852,8 @@ const __kvApp = Vue.createApp({
         location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
         return;
       }
+      this.collectAdmin.authReady = true;
+      if (this.activeSection === 'shares' && this.shareTab === 'collect') this.activateCollectPanel();
     } catch (e) {
       this.showToast('认证检查失败', 'error');
       return;
@@ -10680,6 +10894,7 @@ const __kvApp = Vue.createApp({
     window.removeEventListener('popstate', this._popHandler);
     window.removeEventListener('storage', this.loadTransferRecords);
     window.removeEventListener('pageshow', this.loadTransferRecords);
+    window.removeEventListener('pagehide', this.clearCollectSecret);
     if (this._stageLockTimer) { clearTimeout(this._stageLockTimer); this._stageLockTimer = null; }
     if (this._stageSettleRaf) { cancelAnimationFrame(this._stageSettleRaf); this._stageSettleRaf = 0; }
     if (this._stagePreRaf) { cancelAnimationFrame(this._stagePreRaf); this._stagePreRaf = 0; }

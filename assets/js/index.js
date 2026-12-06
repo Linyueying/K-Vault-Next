@@ -5451,9 +5451,56 @@
         if (this.resultSelectMode) file.selected = !file.selected;
         else this.openPreview(file, source);
       },
-      toggleFileMenu(idx) {
+      toggleFileMenu(idx, trigger) {
         this.resultFormatMenuOpen = false;
-        this.resultMenuFor = this.resultMenuFor === idx ? null : idx;
+        const file = this.uploadedFiles[idx];
+        if (!file || this.resultMenuFor === file) { this.menuAct(); return; }
+        this.resultMenuFor = file; // New uploads prepend rows; never bind an open menu to an index.
+        this.$nextTick(() => {
+          if (this.resultMenuFor !== file) return;
+          const menu = document.getElementById("upload-file-actions");
+          const anchor = trigger || menu?.previousElementSibling;
+          if (!menu || !anchor?.isConnected) return;
+          const rect = anchor.parentElement.getBoundingClientRect();
+          const root = document.documentElement;
+          const dockTop = document.querySelector(".dock")?.getBoundingClientRect().top;
+          const bottom = dockTop > rect.bottom ? Math.min(root.clientHeight - 8, dockTop - 8) : root.clientHeight - 8;
+          const below = bottom - rect.bottom - 6, above = rect.top - 14;
+          const up = menu.scrollHeight > below && above > below;
+          menu.classList.toggle("menu--up", up);
+          menu.style.maxHeight = Math.max(46, up ? above : below) + "px";
+          const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, root.clientWidth - menu.offsetWidth - 8));
+          menu.style.right = Math.round(rect.right - left - menu.offsetWidth) + "px";
+          menu.querySelector('[role="menuitem"]')?.focus({ preventScroll: true });
+        });
+      },
+      resultMenuBlur(e) {
+        const menu = e.currentTarget;
+        if (!menu.contains(e.relatedTarget) && e.relatedTarget !== menu.previousElementSibling) this.menuAct();
+      },
+      resultMenuKey(e) {
+        const menu = e.currentTarget;
+        if (e.key === "Escape" || e.key === "Tab") {
+          if (e.key === "Escape") e.preventDefault();
+          e.stopPropagation();
+          menu.previousElementSibling?.focus({ preventScroll: true });
+          this.menuAct();
+          return;
+        }
+        const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+        const i = items.indexOf(document.activeElement), n = items.length;
+        const to = { ArrowDown: (i + 1) % n, ArrowUp: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+        if (!Number.isInteger(to)) return;
+        e.preventDefault(); e.stopPropagation(); items[to]?.focus();
+      },
+      runResultMenuAction(action, file) {
+        if (this.resultMenuFor !== file) return;
+        const anchor = document.getElementById("upload-file-actions")?.previousElementSibling;
+        anchor?.focus({ preventScroll: true });
+        this.menuAct();
+        if (action === "preview") this.openPreview(file, anchor);
+        else if (action === "download") this.downloadFile(file);
+        else if (action === "copy" && this.hasShare(file)) this.copyShareLink(file);
       },
       toggleFormatMenu() { this.resultMenuFor = null; this.resultFormatMenuOpen = !this.resultFormatMenuOpen; },
       pickFormat(key) { this.linkFormat = key; this.resultFormatMenuOpen = false; },

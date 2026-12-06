@@ -36,7 +36,7 @@
 
 ---
 
-**Upload-only file requests:** In Admin → Shares, create an expiring link with file-count and byte limits. Requires authoritative D1. The existing Telegram bot and private chat are the default, and admins can select private R2. Multipart upload supports up to 2 GiB per file. Submissions remain quarantined until explicitly accepted. [Usage and recovery guide (Chinese)](docs/guides/file-requests.md)
+**Upload-only file requests:** In Admin → Shares → File requests, create an expiring link with file-count and byte limits. Requires authoritative D1. The existing Telegram bot and private chat are the default, and admins can select private R2. Multipart upload supports up to 2 GiB per file. Submissions remain quarantined until explicitly accepted. [Usage and recovery guide (Chinese)](docs/guides/file-requests.md)
 
 ## Quick Deploy
 
