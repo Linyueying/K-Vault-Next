@@ -516,8 +516,19 @@
   const withR2RequestSlot = UploadEngine.createRequestSemaphore(2);
   const withTelegramSlot = UploadEngine.createRequestSemaphore(1);
   let partHashTail = Promise.resolve();
-  const retryParam = new URLSearchParams(window.location.search).get("retry");
+  const uploadParams = new URLSearchParams(window.location.search);
+  const retryParam = uploadParams.get("retry");
   const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
+
+  /* 后台文件工具栏传入目录：空字符串明确代表根目录；null 代表没有可用提示。
+     只接受与后台一致的规范目录，避免上传时重写点号、斜杠或空白段。 */
+  const folderParams = uploadParams.getAll("folder");
+  const requestedFolder = folderParams[0];
+  const uploadFolderHint = !transferRetryId && folderParams.length === 1 &&
+    requestedFolder.length <= 2048 && !/[\x00-\x1f\x7f\\]/.test(requestedFolder) &&
+    (requestedFolder === "" || requestedFolder.split("/").every(part =>
+      part && part === part.trim() && part !== "." && part !== ".."))
+    ? requestedFolder : null;
 
   const app = Vue.createApp({
     components: {
@@ -677,6 +688,7 @@
         uploadAccessMessage: "",
         rejectedUploads: [],
         folderPath: "",
+        useUploadFolderHint: uploadFolderHint !== null,
         uploadFolders: [],
         uploadFoldersLoading: false,
         uploadFoldersFetched: false,
@@ -2119,6 +2131,12 @@
         } catch (e) {}
       },
       loadFolderPathForMode(mode) {
+        // 从后台打开的目录在本页切换节点时仍然有效，不覆盖各节点原有目录偏好。
+        if (this.isAuthenticated && this.useUploadFolderHint) {
+          this.folderPath = uploadFolderHint;
+          if (this.folderPath) this.autoExpandAncestors(this.folderPath);
+          return;
+        }
         let stored = "";
         try { stored = localStorage.getItem(`uploadFolderPath:${mode}`) || ""; } catch (e) {}
         this.folderPath = this.normalizeFolderPath(stored);
@@ -2134,6 +2152,7 @@
       },
       folderPathUpTo(index) { return this.folderPathSegments.slice(0, index + 1).join("/"); },
       selectUploadFolder(p, silent = false) {
+        this.useUploadFolderHint = false;
         this.folderPath = this.normalizeFolderPath(p);
         this.persistFolderPath();
         if (this.folderPath) this.autoExpandAncestors(this.folderPath);
@@ -5936,6 +5955,13 @@
           this.authRequired = data.authRequired === true;
           this.isAuthenticated = Boolean(data.authenticated) && data.authRequired !== false;
           this.isGuest = !this.isAuthenticated;
+          // 私有目录入口不能在会话过期时退化成投递到其他目录的访客上传。
+          if (this.authRequired && this.isGuest && this.useUploadFolderHint) {
+            this.guestUploadConfig = null;
+            this.guestBlocked = true;
+            this.uploadAccessMessage = "请登录后上传到指定目录";
+            return;
+          }
           this.guestBlocked = false;
           this.uploadAccessMessage = "";
           await this.checkStorageTarget(data.guestUpload);

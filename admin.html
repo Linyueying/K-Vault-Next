@@ -271,6 +271,7 @@ html[data-theme="dark"] .tool-btn:active{background:rgba(255,255,255,.14)}
 .filter-trigger .badge-count{position:absolute;top:1px;right:1px}
 /* 目录操作组：左侧分组，全栏唯一品牌主色 CTA 为「新建文件夹」 */
 .dir-actions{display:inline-flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap}
+.file-upload-link{text-decoration:none}
 .dir-actions .file-new-folder{padding:0 12px;border-radius:9px;background:var(--primary);color:#fff;font-weight:600;box-shadow:none}
 .dir-actions .file-new-folder:hover{background:var(--primary-dark);color:#fff}
 .dir-actions .file-new-folder:active{background:var(--primary-dark);opacity:.92}
@@ -1229,6 +1230,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .search-box input{font-size:.82rem}
   .toolbar-tools{gap:6px;flex-wrap:nowrap}
   .dir-actions{gap:6px}
+  .file-upload-link .lucide-ico{display:none}
   .dir-actions .file-new-folder{padding:0 10px;gap:5px;font-size:.8rem}
   .file-new-folder__full{display:none}
   .file-new-folder__short{display:inline}
@@ -1256,8 +1258,10 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 @media (max-width:360px){
   .file-sort select{max-width:78px;font-size:.75rem}
   .dir-actions .file-new-folder{padding:0 8px;font-size:.78rem}
+  .dir-actions{gap:4px}
   .tool-ghost-btn{padding:0 6px;font-size:.78rem}
 }
+@media (max-width:350px){.toolbar-tools{flex-wrap:wrap}}
 
 /* =========================================================
 无障碍：尊重系统「减弱动态效果」
@@ -1895,6 +1899,19 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
 .cfg-row__ctrl{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-row__val{color:var(--text-muted);font-size:.9rem;font-weight:450;white-space:nowrap}
 .cfg-row__chevron{width:16px;height:16px;fill:none;stroke:var(--text-muted);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.7;flex:none}
+/* 新建目录：沿用设置卡片的圆角、分组和输入框，和普通警示框区分。 */
+.folder-create-dialog{box-sizing:border-box;width:min(420px,calc(100% - 32px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;border:1px solid var(--hairline);border-radius:var(--group-radius);background:var(--group-bg-elevated);color:var(--text-main);box-shadow:var(--shadow-elevated)}
+.folder-create-dialog::backdrop{background:rgba(15,23,42,.36)}
+.folder-create-form{display:grid;gap:var(--sp-4);padding:clamp(16px,5vw,24px)}
+.folder-create-form .cfg-head{margin:0}
+.folder-create-form .cfg-head__sub{overflow-wrap:anywhere}
+.folder-create-form .cfg-group{padding:0;background:var(--fill-secondary);box-shadow:none}
+.folder-create-field{display:grid;gap:var(--sp-2);min-height:0;padding:var(--sp-3)}
+.folder-create-field .cfg-input{box-sizing:border-box;width:100%;min-height:44px;max-width:none;text-align:start;color:var(--text-main)}
+.folder-create-field .cfg-input:focus{background:var(--group-bg-elevated);outline:2px solid var(--focus-ring);outline-offset:-2px}
+.folder-create-error{margin:0;color:var(--c-danger-strong);font-size:var(--fs-xs);line-height:1.5}
+.folder-create-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--sp-2)}
+.folder-create-actions .btn{min-height:44px}
 /* 弹出式选择器（仿图片悬浮白卡 + 弹性缩放弹出动画） */
 .cfg-picker-val{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:4px 0;color:var(--text-muted);font-family:inherit;font-size:.9rem;font-weight:450;cursor:pointer;white-space:nowrap}
 .cfg-picker-val:focus-visible{outline:2px solid var(--primary);outline-offset:3px;border-radius:6px}
@@ -2225,7 +2242,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       </div>
     </div>
 
-    <!-- 操作栏：左侧「新建 / 选择」，右侧「排序 / 筛选 / 视图切换」 -->
+    <!-- 操作栏：左侧「新建 / 选择 / 上传」，右侧「排序 / 筛选 / 视图切换」 -->
     <div class="toolbar-tools">
       <div class="dir-actions">
         <button class="tool-btn file-new-folder" type="button" @click="createFolder" aria-label="新建文件夹" title="新建文件夹">
@@ -2236,6 +2253,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
           <span class="file-new-folder__short" aria-hidden="true">新建</span>
         </button>
         <button ref="fileSelectionToggle" type="button" class="tool-btn tool-ghost-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
+        <a class="tool-btn tool-ghost-btn file-upload-link" :href="uploadFolderHref" title="上传到当前目录">
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>
+          </svg>
+          <span>上传</span>
+        </a>
       </div>
 
       <div class="file-view-options" role="group" aria-label="显示选项">
@@ -4694,6 +4717,33 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </div>
   </transition>
+  <!-- ===== 当前目录下新建一个子目录 ===== -->
+  <dialog ref="folderCreateDialog" class="folder-create-dialog" aria-labelledby="folder-create-title"
+          aria-describedby="folder-create-location" @click.self="closeFolderCreate">
+    <form class="folder-create-form" @submit.prevent="submitCreateFolder">
+      <header class="cfg-head">
+        <div class="cfg-head__text">
+          <h2 id="folder-create-title" class="cfg-head__title">新建目录</h2>
+          <p id="folder-create-location" class="cfg-head__sub">位置：{{ folderCreate.parent || '根目录' }}</p>
+        </div>
+      </header>
+      <div class="cfg-group">
+        <div class="cfg-row folder-create-field">
+          <label class="field-label" for="folder-create-name">目录名称</label>
+          <input id="folder-create-name" ref="folderCreateName" v-model="folderCreate.name" class="cfg-input" type="text"
+                 placeholder="例如：学习笔记" autocomplete="off" autofocus
+                 :aria-invalid="folderCreate.error ? 'true' : null"
+                 :aria-describedby="folderCreate.error ? 'folder-create-error' : null"
+                 @input="folderCreate.error = ''">
+          <p v-if="folderCreate.error" id="folder-create-error" class="folder-create-error" role="alert">{{ folderCreate.error }}</p>
+        </div>
+      </div>
+      <div class="folder-create-actions">
+        <button class="btn" type="button" @click="closeFolderCreate">取消</button>
+        <button class="btn btn--primary" type="submit">创建</button>
+      </div>
+    </form>
+  </dialog>
   <!-- ===== 移动文件对话框 ===== -->
   <transition name="dialog">
   <div class="overlay" v-if="moveVisible" @click.self="closeMovePicker">
@@ -5300,6 +5350,7 @@ const __kvApp = Vue.createApp({
     drag: { ids: [], folderPath: '', target: null },
 
     moveVisible: false, moveBusy: false, moveError: '', moveFiles: [], moveFolderSources: [], moveTarget: '', moveSearch: '', newFolder: '',
+    folderCreate: { parent: '', name: '', error: '' },
 
     /* 合集分享：把选中文件聚合成一个分享链接 */
     bundleVisible: false,
@@ -6112,6 +6163,9 @@ const __kvApp = Vue.createApp({
       };
       sortRec(root);
       return root;
+    },
+    uploadFolderHref() {
+      return '/upload?' + new URLSearchParams({ folder: this.normalizeFolderPath(this.folderPath) });
     },
     crumbs() {
       const parts = this.normalizeFolderPath(this.folderPath).split('/').filter(Boolean);
@@ -8007,12 +8061,28 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 目录操作 ================= */
-    async createFolder() {
-      const def = this.folderPath ? this.folderPath + '/新目录' : '新目录';
-      const val = await this.askPrompt('新建目录', def, '例如：相册/2026');
-      if (val === null) return;
-      const path = this.normalizeFolderPath(val);
-      if (!path) { this.showToast('目录不能为空', 'error'); return; }
+    createFolder() {
+      const dialog = this.$refs.folderCreateDialog;
+      if (!dialog || dialog.open) return;
+      this.folderCreate = { parent: this.normalizeFolderPath(this.folderPath), name: '', error: '' };
+      dialog.showModal();
+      this.$nextTick(() => { if (dialog.open) this.$refs.folderCreateName?.focus(); });
+    },
+    closeFolderCreate() {
+      const dialog = this.$refs.folderCreateDialog;
+      if (dialog?.open) dialog.close();
+    },
+    async submitCreateFolder() {
+      if (!this.$refs.folderCreateDialog?.open) return;
+      const { parent } = this.folderCreate;
+      const name = String(this.folderCreate.name || '').trim();
+      if (!name || name === '.' || name === '..' || /[\\/\u0000-\u001f\u007f]/.test(name)) {
+        this.folderCreate.error = name ? '请输入单个目录名称，不能包含斜杠或使用「.」「..」。' : '请输入目录名称。';
+        this.$refs.folderCreateName?.focus();
+        return;
+      }
+      const path = parent ? `${parent}/${name}` : name;
+      this.closeFolderCreate();
 
       // 乐观更新：先本地插入目录，界面即时响应；请求转后台，失败回滚
       const foldersSnapshot = this.folders;

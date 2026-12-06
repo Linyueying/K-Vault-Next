@@ -177,3 +177,108 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
     }
   });
 }
+
+const readSource = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
+
+async function adminUploadLink(folderPath) {
+  const html = await readSource('admin.html');
+  const selection = html.indexOf('ref="fileSelectionToggle"');
+  const action = html.indexOf('class="tool-btn tool-ghost-btn file-upload-link"');
+  const sort = html.indexOf('class="file-view-options"', selection);
+  assert.ok(selection !== -1 && selection < action && action < sort);
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .find(match => match[1].includes('const __kvApp = Vue.createApp'))?.[1];
+  assert.ok(script);
+  let options;
+  const ctx = { URLSearchParams, Vue: { createApp(value) { options = value; return { mount() {} }; } } };
+  ctx.window = ctx;
+  runInNewContext(script, ctx);
+  return options.computed.uploadFolderHref.call({ folderPath, normalizeFolderPath: options.methods.normalizeFolderPath });
+}
+
+async function uploadDirectoryFixture(href, authenticated) {
+  let options;
+  const calls = [];
+  const location = new URL(href, 'https://vault.example');
+  const preferences = new Map([
+    ['storageMode', 'r2'],
+    ['uploadFolderPath:telegram', 'old-telegram'],
+    ['uploadFolderPath:r2', 'old-r2'],
+  ]);
+  const ctx = {
+    location, document: { location }, URL, URLSearchParams, performance,
+    localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
+    Vue: { reactive: value => value, createApp(value) { options = value; return { mount() {} }; } },
+    KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
+    async fetch(path) {
+      calls.push(path);
+      if (path === '/api/auth/check') {
+        return Response.json({ authenticated, authRequired: true, guestUpload: { enabled: true } });
+      }
+      assert.equal(path, '/api/status');
+      return Response.json({ r2: { connected: true }, guestUpload: { enabled: true } });
+    },
+  };
+  ctx.window = ctx;
+  runInNewContext(await readSource('assets/js/upload-engine.js'), ctx);
+  runInNewContext(await readSource('assets/js/index.js'), ctx);
+  const app = Object.assign(options.data(), options.methods, { showToast() {}, pulseNodeSettle() {} });
+  await app.checkAuth();
+  return { app, calls, options, preferences };
+}
+
+for (const folderPath of ['', '项目A/课件 #2 + & 50%?/资料']) {
+  test('admin upload sends the current folder, including ' + (folderPath || 'explicit root'), async () => {
+    const href = await adminUploadLink(folderPath);
+    const url = new URL(href, 'https://vault.example');
+    assert.equal(url.pathname, '/upload');
+    assert.deepEqual([...url.searchParams], [['folder', folderPath]]);
+    assert.equal(url.hash, '');
+    const { app, calls, preferences } = await uploadDirectoryFixture(href, true);
+    assert.deepEqual(calls, ['/api/auth/check', '/api/status']);
+    assert.equal(app.storageMode, 'r2');
+    assert.equal(app.folderPath, folderPath);
+    assert.equal(app.createUploadTask({ name: 'file.txt', size: 1 }, 'r2').folderPath, folderPath);
+    app.setStorageMode('telegram');
+    assert.equal(app.folderPath, folderPath);
+    assert.equal(preferences.get('uploadFolderPath:r2'), 'old-r2');
+    assert.equal(preferences.get('uploadFolderPath:telegram'), 'old-telegram');
+    app.selectUploadFolder('manual');
+    app.setStorageMode('r2');
+    assert.equal(app.folderPath, 'old-r2');
+    app.setStorageMode('telegram');
+    assert.equal(app.folderPath, 'manual');
+  });
+}
+
+test('a directory link with expired auth preserves its same-site login return and never falls back to guest upload', async () => {
+  const folder = '测试 & 资料/#';
+  const href = await adminUploadLink(folder);
+  const { app, options, calls } = await uploadDirectoryFixture(href, false);
+  assert.deepEqual(calls, ['/api/auth/check']);
+  assert.equal(app.guestBlocked, true);
+  assert.equal(app.guardUploadAllowed(), false);
+  assert.equal(app.authChecking, false);
+  const login = new URL(options.computed.loginUrl.call(app), 'https://vault.example');
+  const source = await readSource('login.html');
+  let returned;
+  const logic = source.slice(source.indexOf('    function safeRedirectPath'), source.indexOf('    function togglePassword'));
+  runInNewContext(logic + '\nredirectToTarget();', { URL, URLSearchParams, window: {
+    location: { origin: login.origin, search: login.search, replace: url => { returned = url; } },
+  } });
+  assert.equal(returned, href);
+  assert.equal(new URL(returned, login.origin).searchParams.get('folder'), folder);
+});
+
+test('normal and retry uploads preserve their original folder behavior; malformed hints are ignored', async () => {
+  for (const suffix of ['', '?folder=one&folder=two', '?folder=wrong%2F..%2Froot', '?folder=unsafe%00name']) {
+    const { app } = await uploadDirectoryFixture('/upload' + suffix, true);
+    assert.equal(app.folderPath, 'old-r2');
+    assert.equal(app.useUploadFolderHint, false);
+  }
+  const { app: retry } = await uploadDirectoryFixture('/upload?folder=ignored&retry=retry-fixture', true);
+  assert.equal(retry.transferRetryRecord.folderPath, 'retry-original');
+  assert.equal(retry.useUploadFolderHint, false);
+  const { app: guest } = await uploadDirectoryFixture('/upload', false);
+  assert.equal(guest.guestBlocked, false);
+});
