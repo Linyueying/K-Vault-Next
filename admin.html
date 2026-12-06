@@ -3109,6 +3109,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
           <h2 id="shares-title" class="rec-bar__title">分享管理</h2>
         </div>
         <div class="rec-bar__right">
+          <a class="btn btn--sm" href="/collect-admin.html">收文件链接</a>
           <button type="button" class="hdr-ghost-btn"
                   :disabled="shareTab === 'files' ? sharesLoading : shareBundlesLoading"
                   @click="shareTab === 'files' ? loadShares() : loadShareBundles()"
@@ -5841,7 +5842,8 @@ const __kvApp = Vue.createApp({
       const action = (id, label, icon, run, danger = false) => ({ id, label, icon, run, danger });
       if (item?.__isFolder) return [
         [action('open', '打开', 'fa-folder-open', () => this.openEntry(item))],
-        [action('share', '分享文件夹', 'fa-share-nodes', () => this.openFolderShare(item.path, item.folderName))],
+        [action('share', '分享文件夹', 'fa-share-nodes', () => this.openFolderShare(item.path, item.folderName)),
+         action('collect', '收文件链接', 'fa-link', () => window.location.assign('/collect-admin.html?folder=' + encodeURIComponent(item.path)))],
         [
           action('rename', '重命名', 'fa-pen', () => this.renameFolderAt(item.path)),
           action('move', '移动到…', 'fa-folder-tree', () => this.openMoveFolder(item.path)),

@@ -36,6 +36,8 @@
 
 ---
 
+**Upload-only file requests:** In Admin → Shares, create an expiring link with file-count and byte limits. Requires authoritative D1 and a private R2 bucket; up to 4 MiB per file. Submissions remain quarantined until explicitly accepted. [Usage and recovery guide (Chinese)](docs/guides/file-requests.md)
+
 ## Quick Deploy
 
 First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a server or a Telegram bot. The button opens the Cloudflare dashboard; it won't deploy anything for you.
