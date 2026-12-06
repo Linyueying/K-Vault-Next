@@ -1798,67 +1798,48 @@ html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-sh
   .rec-meta__dot{display:none}
   .rec-actions{justify-content:flex-end}
 }
+/* 文件操作弹出菜单（与管理后台 .cfg-popover 多选项悬浮白卡样式统一） */
 .file-action-dialog{
-  position:fixed;inset:0;width:min(320px,calc(100% - 24px));max-height:min(76dvh,540px);margin:auto;padding:0;
+  position:fixed;inset:var(--actions-top,auto) auto auto var(--actions-left,auto);
+  margin:0;padding:0;border:0;
+  min-width:196px;width:auto;max-width:min(264px,calc(100vw - 32px));
+  max-height:var(--actions-max-h,min(72dvh,520px));
   overflow:hidden;border-radius:22px;color:var(--text-main);
-  background:rgba(255,255,255,.78);
-  backdrop-filter:blur(28px) saturate(1.9);-webkit-backdrop-filter:blur(28px) saturate(1.9);
-  border:1px solid rgba(255,255,255,.72);
-  box-shadow:0 22px 54px -12px rgba(15,23,42,.22),0 4px 16px -4px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.86);
-  opacity:0;transform:translate3d(0,12px,0) scale(.96);
-  transition:opacity .22s var(--ease-apple),transform .32s cubic-bezier(.22,1.12,.36,1);
+  background:#ffffff;
+  box-shadow:0 16px 48px -8px rgba(15,23,42,.18),0 4px 14px -4px rgba(15,23,42,.06);
+  transform-origin:var(--actions-origin,top right);
+  opacity:0;transform:scale(.84) translate3d(0,-8px,0);
+  transition:opacity 200ms cubic-bezier(.22,1,.36,1),transform 340ms cubic-bezier(.22,1.18,.36,1);
 }
 html[data-theme="dark"] .file-action-dialog{
-  background:rgba(24,34,52,.76);
-  border-color:rgba(148,163,184,.18);
-  box-shadow:0 24px 60px -12px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.09);
+  background:#1e293b;
+  box-shadow:0 18px 48px -6px rgba(0,0,0,.55),0 0 0 1px rgba(148,163,184,.16);
 }
 .file-action-dialog[open]{display:flex;flex-direction:column}
-.file-action-dialog.is-open{opacity:1;transform:translate3d(0,0,0) scale(1)}
-.file-action-dialog.is-closing{opacity:0;pointer-events:none;transition:opacity .18s cubic-bezier(.4,0,1,1),transform .2s cubic-bezier(.4,0,1,1)}
-.file-action-dialog::backdrop{
-  background:rgba(15,23,42,.26);
-  backdrop-filter:blur(8px) saturate(1.2);-webkit-backdrop-filter:blur(8px) saturate(1.2);
-  opacity:0;transition:opacity .24s var(--ease-apple);
+.file-action-dialog.is-up{transform:scale(.84) translate3d(0,8px,0)}
+.file-action-dialog.is-open{opacity:1;transform:scale(1) translate3d(0,0,0)}
+.file-action-dialog.is-closing{
+  opacity:0;transform:scale(.92) translate3d(0,-4px,0);pointer-events:none;
+  transition:opacity 140ms cubic-bezier(.4,0,1,1),transform 160ms cubic-bezier(.4,0,1,1);
 }
-html[data-theme="dark"] .file-action-dialog::backdrop{background:rgba(2,6,23,.48)}
-.file-action-dialog.is-open::backdrop{opacity:1}
-.file-action-dialog.is-closing::backdrop{opacity:0;transition:opacity .18s cubic-bezier(.4,0,1,1)}
-.file-action-dialog.is-sheet{
-  inset:auto 0 calc(env(safe-area-inset-bottom,0px) + 12px);
-  width:min(440px,calc(100% - 20px));max-height:min(74svh,540px);
-  border-radius:24px;transform:translate3d(0,32px,0) scale(.97);
-}
-.file-action-dialog.is-sheet.is-open{transform:translate3d(0,0,0) scale(1)}
-.file-action-dialog.is-sheet.is-closing{transform:translate3d(0,26px,0) scale(.97)}
-.file-action-dialog.is-positioned{
-  inset:var(--actions-top) auto auto var(--actions-left);margin:0;
-  width:min(252px,calc(100% - 24px));border-radius:18px;
-  transform-origin:top left;transform:translate3d(0,-6px,0) scale(.95);
-}
-.file-action-dialog.is-positioned.is-open{transform:translate3d(0,0,0) scale(1)}
-.file-action-dialog.is-positioned.is-closing{transform:translate3d(0,-4px,0) scale(.96)}
-.file-action-dialog.is-positioned::backdrop{
-  background:rgba(15,23,42,.08);
-  backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);
-}
-html[data-theme="dark"] .file-action-dialog.is-positioned::backdrop{background:rgba(2,6,23,.2)}
-.file-action-handle{display:none;width:36px;height:4px;margin:9px auto 2px;border-radius:999px;background:rgba(100,116,139,.3);flex:none}
-.file-action-dialog.is-sheet .file-action-handle{display:block}
-.file-action-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 12px 10px 18px;border-bottom:1px solid var(--hairline);flex:none}
-.file-action-dialog.is-sheet .file-action-head{padding:8px 12px 10px 18px}
-.file-action-title{margin:0;min-width:0;flex:1;font-size:.9rem;font-weight:620;line-height:1.35;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.file-action-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 8px 10px}
-.file-action-dialog .dropdown-item{min-height:42px;padding:9px 11px;gap:11px;border-radius:11px;font-size:.86rem;font-weight:540;color:var(--text-main)}
-.file-action-dialog .dropdown-item .lucide-ico{color:var(--text-muted);flex:none}
-.file-action-dialog .dropdown-item:hover{background:rgba(15,23,42,.055);color:var(--text-main)}
-.file-action-dialog .dropdown-item:hover .lucide-ico{color:var(--text-main)}
-html[data-theme="dark"] .file-action-dialog .dropdown-item:hover{background:rgba(255,255,255,.075)}
-.file-action-dialog .dropdown-item.danger-item,
-.file-action-dialog .dropdown-item.danger-item .lucide-ico{color:var(--c-danger-strong)}
-.file-action-dialog .dropdown-item.danger-item:hover{background:var(--c-danger-soft);color:var(--c-danger-strong)}
-.file-action-dialog .dropdown-item.danger-item:hover .lucide-ico{color:var(--c-danger-strong)}
-.file-action-group + .file-action-group{border-top:1px solid var(--hairline);margin-top:5px;padding-top:5px}
+.file-action-dialog.is-up.is-closing{transform:scale(.92) translate3d(0,4px,0)}
+.file-action-dialog::backdrop{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
+.file-action-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 0}
+.file-action-group + .file-action-group{border-top:1px solid rgba(15,23,42,.07);margin-top:4px;padding-top:4px}
+html[data-theme="dark"] .file-action-group + .file-action-group{border-top-color:rgba(148,163,184,.14)}
+.file-action-dialog .file-action-opt{min-height:46px;padding:11px 20px;font-size:.95rem}
+.file-action-dialog .file-action-opt:focus-visible{outline:none;background:rgba(15,23,42,.06)}
+html[data-theme="dark"] .file-action-dialog .file-action-opt:focus-visible{background:rgba(255,255,255,.09)}
+.file-action-opt__ico{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--text-muted);opacity:.72;flex:none}
+.file-action-dialog .file-action-opt.is-danger,
+.file-action-dialog .file-action-opt.is-danger .file-action-opt__ico{color:var(--c-danger-strong);opacity:1}
+.file-action-dialog .file-action-opt.is-danger:hover,
+html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:hover{background:var(--c-danger-soft)}
+.file-action-dialog .file-action-opt.is-danger:active,
+html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:active{background:rgba(244,63,94,.18)}
+.vault-row.is-menu-open:not(.selected),.vault-card.is-menu-open:not(.selected){background:rgba(15,23,42,.055);border-color:rgba(15,23,42,.08)}
+html[data-theme="dark"] .vault-row.is-menu-open:not(.selected),
+html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){background:rgba(255,255,255,.07);border-color:rgba(148,163,184,.22)}
 /* =========================================================
    极简设置选项样式（分组圆角卡片 + 精致弹出选择框）
    ========================================================= */
@@ -2361,6 +2342,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
                    viewMode==='grid' ? 'vault-card' : 'vault-row',
                    {
                      selected:item.selected, 'is-folder':item.__isFolder, picking:longPressActive,
+                     'is-menu-open': fileActionOpenKey === entryKey(item),
                      dragging:item.__isFolder ? drag.folderPath===item.path : drag.ids.includes(item.id || item.name),
                      'drop-target':item.__isFolder && drag.target===item.path,
                      'is-trashing':trashingNames.includes(item.name),
@@ -2414,7 +2396,8 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
                 <span class="file-list-detail">{{ item.__isFolder ? '—' : storageLabelOf(item.metadata.storageType || storageType(item.name)) }}</span>
               </template>
               <div :class="viewMode==='grid' ? 'card-actions' : 'row-actions'">
-                <button class="act" type="button" :tabindex="fileTabIndex(item)" :aria-label="entryName(item) + '的更多操作'" aria-haspopup="dialog"
+                <button class="act" type="button" :tabindex="fileTabIndex(item)" :aria-label="entryName(item) + '的更多操作'" aria-haspopup="menu"
+                        :aria-expanded="String(fileActionOpenKey === entryKey(item))"
                         @click.stop="showFileActions(item, $event.currentTarget, $event)">
                   <i class="fas fa-ellipsis" aria-hidden="true"></i>
                 </button>
@@ -4304,7 +4287,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       <button v-if="selectedCount" class="dock-act" type="button" @click="openMoveSelected">
         <i class="fas fa-folder-tree" aria-hidden="true"></i><span>移动到</span>
       </button>
-      <button v-if="selectedCount" class="dock-act" type="button" aria-haspopup="dialog"
+      <button v-if="selectedCount" class="dock-act" type="button" aria-haspopup="menu"
               @click="showFileActions(null, $event.currentTarget, $event)">
         <i class="fas fa-ellipsis" aria-hidden="true"></i><span>更多</span>
       </button>
@@ -4318,28 +4301,18 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   </main>
   <!-- /.section-host -->
 
-  <dialog ref="fileActionDialog" class="file-action-dialog" aria-labelledby="file-action-title"
+  <dialog ref="fileActionDialog" class="file-action-dialog"
+          :aria-label="fileActionItem ? entryName(fileActionItem) + '的操作' : `已选 ${selectedCount} 项的操作`"
           @click.self="closeFileActions()" @cancel.prevent="closeFileActions()" @close="restoreFileActionFocus">
-    <div class="file-action-handle" aria-hidden="true"></div>
-    <header class="file-action-head">
-      <h3 id="file-action-title" class="file-action-title"
-          :title="fileActionItem ? entryName(fileActionItem) : `已选 ${selectedCount} 项`">
-        {{ fileActionItem ? entryName(fileActionItem) : `已选 ${selectedCount} 项` }}
-      </h3>
-      <button type="button" class="hdr-ghost-btn" @click="closeFileActions()" aria-label="关闭" title="关闭">
-        <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
-        </svg>
-      </button>
-    </header>
-    <div class="file-action-body">
+    <div class="file-action-body" role="menu">
       <div v-for="group in fileActionGroups" :key="group[0].id" class="file-action-group">
-        <button v-for="action in group" :key="action.id" type="button"
-                :class="['dropdown-item', {'danger-item': action.danger}]" @click="runFileAction(action)">
-          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+        <button v-for="action in group" :key="action.id" type="button" role="menuitem"
+                :class="['cfg-popover__opt', 'file-action-opt', {'is-danger': action.danger}]"
+                @click="runFileAction(action)">
+          <span>{{ action.label }}</span>
+          <svg class="file-action-opt__ico" viewBox="0 0 24 24" aria-hidden="true">
             <path v-for="(d, idx) in fileActionIcon(action.icon)" :key="idx" :d="d"/>
           </svg>
-          <span>{{ action.label }}</span>
         </button>
       </div>
     </div>
@@ -5026,6 +4999,7 @@ const __kvApp = Vue.createApp({
     logoSrc: '/assets/img/logo-64.png',
 
     fileActionItem: null,
+    fileActionOpenKey: null,
     r2Move: null,
     focusedEntryKey: null,
     selectionAnchor: null,
@@ -6347,32 +6321,66 @@ const __kvApp = Vue.createApp({
       if (!dialog) return;
       clearTimeout(this._fileActionCloseTimer);
       if (dialog.open) {
-        dialog.classList.remove('is-open', 'is-closing');
+        dialog.classList.remove('is-open', 'is-closing', 'is-up');
         dialog.close();
       }
       this.openMenu = null;
       this.fileActionItem = item?.selected && this.selectedCount > 1 ? null : item;
+      this.fileActionOpenKey = item ? this.entryKey(item) : null;
       this._fileActionTrigger = trigger;
-      const touch = event?.pointerType
-        ? ['touch', 'pen'].includes(event.pointerType)
-        : matchMedia('(pointer: coarse)').matches;
-      const sheet = touch || document.documentElement.clientWidth <= 680;
       this.$nextTick(() => {
         if (dialog.open || !dialog.isConnected) return;
-        dialog.classList.remove('is-positioned', 'is-open', 'is-closing');
-        dialog.classList.toggle('is-sheet', sheet);
+        dialog.classList.remove('is-up', 'is-open', 'is-closing');
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        const batchDock = trigger?.closest?.('.batch-dock');
+        const obstacles = [...document.querySelectorAll('.dock, .batch-dock')]
+          .map(element => element.getBoundingClientRect())
+          .filter(bounds => bounds.height && bounds.top > 0 && bounds.top < height);
+        const dockTop = obstacles.length ? Math.min(...obstacles.map(bounds => bounds.top)) : height;
+        const safeBottom = batchDock
+          ? Math.max(120, batchDock.getBoundingClientRect().top - 8)
+          : (dockTop - 10 >= 260 ? Math.min(height - 12, dockTop - 10) : height - 12);
+        const maxH = Math.max(180, Math.min(520, safeBottom - 12));
+        dialog.style.setProperty('--actions-max-h', maxH + 'px');
         dialog.showModal();
-        if (!sheet && trigger) {
+        const menuW = dialog.offsetWidth;
+        const menuH = dialog.offsetHeight;
+        const atPointer = event?.type === 'contextmenu' && (event.clientX || event.clientY);
+        let left;
+        let top;
+        let isUp = false;
+        let originX = 'right';
+        if (atPointer) {
+          const flipLeft = event.clientX + menuW > width - 12 && event.clientX - menuW >= 12;
+          left = Math.max(12, Math.min(flipLeft ? event.clientX - menuW : event.clientX, width - menuW - 12));
+          originX = flipLeft ? 'right' : 'left';
+          const below = safeBottom - event.clientY;
+          const above = event.clientY - 12;
+          isUp = menuH > below && above > below;
+          top = Math.max(12, Math.min(isUp ? event.clientY - menuH : event.clientY, safeBottom - menuH));
+        } else if (trigger) {
           const rect = trigger.getBoundingClientRect();
-          const atPointer = event?.type === 'contextmenu' && (event.clientX || event.clientY);
-          const x = atPointer ? event.clientX : rect.left;
-          const y = atPointer ? event.clientY : rect.bottom;
-          const width = document.documentElement.clientWidth;
-          const height = document.documentElement.clientHeight;
-          dialog.style.setProperty('--actions-left', Math.max(12, Math.min(x, width - dialog.offsetWidth - 12)) + 'px');
-          dialog.style.setProperty('--actions-top', Math.max(12, Math.min(y, height - dialog.offsetHeight - 12)) + 'px');
-          dialog.classList.add('is-positioned');
+          left = Math.max(12, Math.min(rect.right - menuW, width - menuW - 12));
+          const triggerCenter = (rect.left + rect.right) / 2;
+          originX = (triggerCenter - left) < (left + menuW - triggerCenter) ? 'left' : 'right';
+          if (batchDock) {
+            isUp = true;
+            top = Math.max(12, safeBottom - menuH);
+          } else {
+            const below = safeBottom - rect.top;
+            const above = rect.bottom - 12;
+            isUp = menuH > below && above > below;
+            top = Math.max(12, Math.min(isUp ? rect.bottom - menuH : rect.top, safeBottom - menuH));
+          }
+        } else {
+          left = Math.max(12, Math.round((width - menuW) / 2));
+          top = Math.max(12, Math.round((safeBottom - menuH) / 2));
         }
+        dialog.style.setProperty('--actions-left', Math.round(left) + 'px');
+        dialog.style.setProperty('--actions-top', Math.round(top) + 'px');
+        dialog.style.setProperty('--actions-origin', `${isUp ? 'bottom' : 'top'} ${originX}`);
+        dialog.classList.toggle('is-up', isUp);
         void dialog.offsetWidth;
         requestAnimationFrame(() => {
           if (dialog.open) dialog.classList.add('is-open');
@@ -6381,11 +6389,12 @@ const __kvApp = Vue.createApp({
     },
     closeFileActions(immediate = false) {
       const dialog = this.$refs.fileActionDialog;
+      this.fileActionOpenKey = null;
       if (!dialog || !dialog.open) return;
       clearTimeout(this._fileActionCloseTimer);
       const reduced = immediate || matchMedia('(prefers-reduced-motion: reduce)').matches;
       if (reduced) {
-        dialog.classList.remove('is-open', 'is-closing');
+        dialog.classList.remove('is-open', 'is-closing', 'is-up');
         dialog.close();
         return;
       }
@@ -6395,12 +6404,12 @@ const __kvApp = Vue.createApp({
       const finish = () => {
         clearTimeout(this._fileActionCloseTimer);
         dialog.removeEventListener('transitionend', onEnd);
-        dialog.classList.remove('is-closing');
+        dialog.classList.remove('is-closing', 'is-up');
         if (dialog.open) dialog.close();
       };
       const onEnd = (e) => { if (e.target === dialog) finish(); };
       dialog.addEventListener('transitionend', onEnd);
-      this._fileActionCloseTimer = setTimeout(finish, 230);
+      this._fileActionCloseTimer = setTimeout(finish, 190);
     },
     openEntryContext(item, event) {
       if (event.type === 'contextmenu' && ['touch', 'pen'].includes(event.pointerType || this._entryPointerType)) return;
@@ -6415,10 +6424,11 @@ const __kvApp = Vue.createApp({
     restoreFileActionFocus() {
       const dialog = this.$refs.fileActionDialog;
       if (dialog?.open) return;
-      dialog?.classList.remove('is-open', 'is-closing');
+      dialog?.classList.remove('is-open', 'is-closing', 'is-up');
       this._fileActionTrigger?.focus({ preventScroll:true });
       this._fileActionTrigger = null;
       this.fileActionItem = null;
+      this.fileActionOpenKey = null;
     },
 
     onCardPressStart(item, event) {
