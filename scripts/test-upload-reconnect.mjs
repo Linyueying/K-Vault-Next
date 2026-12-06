@@ -9,10 +9,13 @@ import uploadEngine from '../assets/js/upload-engine.js';
 const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
 const chunkSize = 5 * 1024 * 1024;
 
-function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse, firstPartPending = false, receiptHint } = {}) {
+function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse,
+  firstPartPending = false, receiptHint, totalChunks = 2, XMLHttpRequest, onControl } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
-    KVaultUploadEngine: uploadEngine,
+    KVaultUploadEngine: XMLHttpRequest ? {
+      ...uploadEngine, xhrJson: (url, options) => uploadEngine.xhrJson(url, { ...options, XMLHttpRequest }),
+    } : uploadEngine,
     location: { search: '' },
   });
   const navigator = { onLine: true };
@@ -38,7 +41,9 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
     },
     async fetch(url, options) {
       const phase = url.split('/').at(-1);
-      assert.equal(JSON.parse(options.body).uploadId, 'existing-session');
+      const payload = JSON.parse(options.body);
+      assert.equal(payload.uploadId, 'existing-session');
+      onControl?.(phase, payload);
       request(phase);
       const firstAttempt = requests.indexOf(phase) === requests.length - 1;
       if (firstAttempt && phase === interruptedResponse) {
@@ -47,7 +52,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
         }));
       }
       if (phase === 'init') {
-        return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks: 2, uploadedChunks: firstPartPending ? [] : [0] });
+        return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks, uploadedChunks: firstPartPending ? [] : [0] });
       }
       if (phase === 'prepare' && firstAttempt && prepareWait) return Response.json(prepareWait);
       if (phase === 'prepare' && firstPartPending && Date.now() < readyAt) {
@@ -83,7 +88,8 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
       return { success: true, partNumber: 2, etag: 'part-2' };
     },
   });
-  const file = new File([new Uint8Array(chunked ? chunkSize + 1 : 1)], 'test.bin');
+  if (XMLHttpRequest) app.xhrUpload = methods.xhrUpload;
+  const file = new File([new Uint8Array(chunked ? (totalChunks - 1) * chunkSize + 1 : 1)], 'test.bin');
   const item = app.createUploadTask(file, mode);
   if (chunked) Object.assign(item, { fileId: 'legacy-file-id', uploadId: 'existing-session', chunkSize });
   app.uploadingFiles.push(item);
@@ -235,4 +241,164 @@ test('pausing during a Telegram pacing hint sends no more requests', async t => 
   t.mock.timers.tick(2000);
   assert.equal(item.status, 'paused');
   assert.deepEqual(requests, ['init','prepare','part']);
+});
+
+// Only XHR events, the local digest, and the control-plane responses are faked.
+// The page adapter, hash queue, permit logic and receipt validation are real.
+const digest = index => (index + 1).toString(16).repeat(64);
+function controlledParts(t, { totalChunks = 3, mode = 'telegram', read } = {}) {
+  const writes = [], controls = [], reads = [];
+  class PartXHR {
+    upload = {}; headers = new Headers();
+    open(method, raw) {
+      const url = new URL(raw);
+      assert.equal(method, 'POST');
+      assert.equal(url.origin + url.pathname, 'https://vault.test/api/chunked-upload/chunk');
+      this.index = Number(url.searchParams.get('chunkIndex'));
+    }
+    setRequestHeader(name, value) { this.headers.set(name, value); }
+    getResponseHeader() { return null; }
+    send(body) { this.bytes = body.size; writes.push(this); }
+    sent() { this.upload.onload({ lengthComputable: true, total: this.bytes, loaded: this.bytes }); }
+    reply(overrides = {}) {
+      this.status = 200;
+      this.responseText = JSON.stringify({ success: true, partNumber: this.index + 1,
+        etag: 'part-' + this.index, sha256: this.headers.get('X-Chunk-SHA256'), ...overrides });
+      this.onload();
+    }
+    abort() { this.onabort(); }
+  }
+  const rig = setup(t, { mode, chunked: true, firstPartPending: true, totalChunks,
+    XMLHttpRequest: PartXHR, onControl: (action, payload) => controls.push({ action, payload }) });
+  const { app, item } = rig;
+  item.fileId = 'sha256-sample-v1-fixture';
+  const slice = item.file.slice.bind(item.file);
+  item.file.slice = (start, end) => Object.assign(slice(start, end), { index: start / chunkSize });
+  app.hashFileBlob = blob => {
+    reads.push(blob.index);
+    return read?.(blob.index) ?? digest(blob.index);
+  };
+  // The tests explicitly start each run after changing its pause/resume intent.
+  app.restartUploadNow = app.requestUploadScheduling = () => {};
+  return { ...rig, writes, controls, reads, start: () => app.chunkedUpload(item, item.runToken),
+    prepares: () => controls.filter(c => c.action === 'prepare').map(c => c.payload.chunkIndex) };
+}
+
+test('Telegram pre-reads only the next digest; no next permit, send or checkpoint before the receipt', async t => {
+  const r = controlledParts(t);
+  const upload = r.start();
+  for (let index = 0; index < 3; index++) {
+    await flush();
+    assert.deepEqual(r.reads, [0, 1, 2].slice(0, index + 2));
+    assert.deepEqual(r.prepares(), [0, 1, 2].slice(0, index + 1));
+    assert.deepEqual(r.writes.map(w => w.index), r.prepares());
+    assert.deepEqual(Array.from(r.item.chunkDone), [0, 1, 2].slice(0, index));
+    r.writes[index].reply();
+  }
+  await upload;
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1, 2].map(digest));
+});
+
+test('Telegram does not send or finalize a pre-read part after an invalid preceding receipt', async t => {
+  const r = controlledParts(t);
+  const rejected = assert.rejects(r.start(), /存储回执与发送的分片不匹配/);
+  // Every permitted retry is still for part zero; none may consume the pre-read.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await flush();
+    assert.deepEqual(r.reads, [0, 1]);
+    assert.equal(r.writes[attempt].index, 0);
+    r.writes[attempt].reply({ sha256: 'wrong' });
+  }
+  await rejected;
+  assert.deepEqual(r.prepares(), [0, 0, 0, 0, 0]);
+  assert.equal(r.writes.length, 5);
+  assert.deepEqual(Array.from(r.item.chunkDone), []);
+  assert.equal(r.controls.some(c => c.action === 'complete'), false);
+});
+
+test('a speculative digest rejected after the foreground joined is recomputed once on demand', async t => {
+  const pending = Promise.withResolvers();
+  let first = true;
+  const r = controlledParts(t, { totalChunks: 2, read(index) {
+    if (index === 1 && first) { first = false; return pending.promise; }
+  } });
+  const upload = r.start();
+  await flush();
+  assert.deepEqual(r.reads, [0, 1]);
+  r.writes[0].reply();
+  await flush();
+  assert.deepEqual(Array.from(r.item.chunkDone), [0]);
+  assert.deepEqual(r.prepares(), [0]);
+  pending.reject(new Error('temporary speculative read failure'));
+  await flush();
+  assert.deepEqual(r.reads, [0, 1, 1]);
+  assert.deepEqual(r.prepares(), [0, 1]);
+  r.writes[1].reply();
+  await upload;
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1].map(digest));
+});
+
+test('pausing with a digest in flight discards its late result; resume obtains fresh permits in order', async t => {
+  const stale = Promise.withResolvers();
+  let first = true;
+  const r = controlledParts(t, { totalChunks: 2, read(index) {
+    if (index === 1 && first) { first = false; return stale.promise; }
+  } });
+  const stopped = assert.rejects(r.start(), /__ABORTED__/);
+  await flush();
+  assert.deepEqual(r.reads, [0, 1]);
+  r.app.pauseUpload(r.item);
+  await stopped;
+  assert.deepEqual(Array.from(r.item.chunkDone), []);
+  assert.deepEqual(r.prepares(), [0]);
+  r.app.resumeUpload(r.item);
+  const resumed = r.start();
+  stale.resolve('f'.repeat(64));
+  await flush();
+  assert.deepEqual(r.prepares(), [0, 0]);
+  r.writes[1].reply();
+  await flush();
+  assert.deepEqual(r.prepares(), [0, 0, 1]);
+  assert.deepEqual(r.reads, [0, 1, 0, 1]);
+  r.writes[2].reply();
+  await resumed;
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1].map(digest));
+});
+
+test('R2 still reads only its two active lanes, with no Telegram lookahead', async t => {
+  const r = controlledParts(t, { mode: 'r2' });
+  const upload = r.start();
+  await flush();
+  assert.deepEqual(r.reads, [0, 1]);
+  assert.deepEqual(r.writes.map(w => w.index), [0, 1]);
+  r.writes[1].reply();
+  await flush();
+  assert.deepEqual(r.reads, [0, 1, 2]);
+  r.writes[2].reply();
+  r.writes[0].reply();
+  await upload;
+  assert.deepEqual(r.prepares(), []);
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1, 2].map(digest));
+});
+
+test('the page counts 1s of multipart XHR sending and 0.5s of receipt wait only once', async t => {
+  const r = controlledParts(t, { totalChunks: 1 });
+  const reports = [];
+  runInNewContext(readFileSync(new URL('../assets/js/upload-metrics.js', import.meta.url), 'utf8'), {
+    window: r.browser, performance: { now: () => Date.now() },
+    fetch: async (url, options) => { assert.equal(url, '/api/upload-metrics'); reports.push(JSON.parse(options.body)); },
+  });
+  const upload = r.app.drainUploadScheduler();
+  await flush();
+  assert.equal(r.writes.length, 1);
+  t.mock.timers.tick(1000);
+  r.writes[0].sent();
+  t.mock.timers.tick(500);
+  r.writes[0].reply();
+  await upload;
+  assert.equal(r.item.status, 'success');
+  assert.equal(reports.length, 1);
+  const { elapsedMs, transferMs, confirmMs, sentBytes } = reports[0];
+  assert.deepEqual({ elapsedMs, transferMs, confirmMs, sentBytes },
+    { elapsedMs: 1500, transferMs: 1000, confirmMs: 500, sentBytes: 1 });
 });

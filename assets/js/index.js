@@ -4393,8 +4393,16 @@
             hashes = new Map();
             checksumsBySize.set(chunkSize, hashes);
           }
-          const getPartHash = (index, blob = file.slice(index * chunkSize, (index + 1) * chunkSize)) => {
-            if (!hashes.has(index)) hashes.set(index, this.hashUploadPart(blob, item, token));
+          let lookahead = null;
+          const readPartHash = (index, blob) =>
+            this.hashUploadPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), item, token);
+          const getPartHash = (index, blob) => {
+            if (!hashes.has(index)) {
+              const read = () => readPartHash(index, blob);
+              // Join an in-flight pre-read. If it failed, perform the normal required read;
+              // a speculative error must never become a checksum or poison the manifest.
+              hashes.set(index, lookahead?.index === index ? lookahead.digest.then(hash => hash ?? read()) : read());
+            }
             return hashes.get(index);
           };
           const serverHashes = initData.partChecksums || {};
@@ -4424,6 +4432,12 @@
           const plan = UploadEngine.createPlan({size: file.size, partSize: chunkSize, totalParts: totalChunks, confirmed: integrity ? candidates : serverDone});
           const doneSet = plan.done;
           const telegramPacing = { notBefore: 0 };
+          const prehashNext = index => {
+            if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
+                hashes.has(index) || lookahead?.index === index) return;
+            // One local read only. Neither permits nor bytes for this part are sent here.
+            lookahead = {index, digest: Promise.resolve().then(() => readPartHash(index)).catch(() => null)};
+          };
           const collectedParts = (initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
           repairMissingChunks = null;
           let uploadedBase = UploadEngine.computeUploadedBytes(doneSet, chunkSize, file.size);
@@ -4478,13 +4492,16 @@
                     this.assertTaskRunning(item, token);
                     item.statusText = "正在发送第 " + number + "/" + totalChunks + " 片";
                     const startedAt = Date.now();
-                    return this.measureUpload(item, "transferMs", () => this.xhrUpload(url, blob, loaded => {
+                    // xhrUpload already measures the byte transfer and receipt wait separately.
+                    const sending = this.xhrUpload(url, blob, loaded => {
                       if (item.runToken !== token) return;
                       lane.report(loaded);
                       if (loaded === size) item.statusText = "第 " + number + " 片已发送，等待存储确认";
                       setQueueView(item, {speed: this.formatSpeedWithEta(loaded * 1000 / Math.max(1, Date.now() - startedAt),
                         Math.max(0, file.size - lane.snapshot().displayBytes))});
-                    }, 300000, item, "application/octet-stream", sha256, ticket));
+                    }, 300000, item, "application/octet-stream", sha256, ticket);
+                    prehashNext(index + 1);
+                    return sending;
                   });
                   this.assertTaskRunning(item, token);
                   if (!receipt?.success || (sha256 && receipt.sha256 !== sha256) ||
