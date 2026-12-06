@@ -1452,16 +1452,33 @@
     var sampleBytes = 0;
     var lastReport = 0;
     var lastStatus = "";
+    var progressTimer = null;
 
-    function progress(status, extra) {
+    function clearProgressTimer() {
+      if (progressTimer !== null) clearTimeout(progressTimer);
+      progressTimer = null;
+    }
+
+    function progress(status, extra, flush) {
       if (!onProgress || cancelled) return;
       if (paused) status = "paused";
       var now = Date.now();
       // Speed counts network traffic; progress counts only bytes still retained by this job.
       // An interrupted range loses its partial buffer. Publish that rollback even inside the throttle window.
-      var retained = total ? Math.min(total, loaded) : loaded;
-      if (retained >= displayed && status === lastStatus && ((status === "downloading" && now - lastReport < 100) ||
-          (status === "cooldown" && now - lastReport < 1000))) return;
+      var retained = Math.max(0, total ? Math.min(total, loaded) : loaded);
+      var delay = status === "downloading" ? 100 : status === "cooldown" ? 1000 : 0;
+      var elapsed = Math.max(0, now - lastReport);
+      if (!flush && retained >= displayed && status === lastStatus && elapsed < delay) {
+        if (retained > displayed && progressTimer === null) {
+          // Render the latest bytes even if no further response chunks arrive before the window ends.
+          progressTimer = setTimeout(function () {
+            progressTimer = null;
+            progress(cooldownUntil() > Date.now() ? "cooldown" : "downloading", null, true);
+          }, delay - elapsed);
+        }
+        return;
+      }
+      clearProgressTimer();
       lastStatus = status;
       lastReport = now;
       displayed = retained;
@@ -1939,6 +1956,7 @@
 
     async function run() {
       for (var version = 0; version < 2; version++) {
+        clearProgressTimer();
         var meta = await probeTarget();
         checkCancelled();
         var telegram = meta.storageHint === "telegram-chunked";
@@ -1996,6 +2014,7 @@
       throw err;
     }).finally(async function () {
       settled = true;
+      clearProgressTimer();
       if (window.removeEventListener) window.removeEventListener("online", notify);
       await abortWriter();
       if (spool) await spool.remove();
@@ -2022,6 +2041,7 @@
         if (settled || cancelled || (committing && !spool)) return;
         cancelled = true;
         paused = false;
+        clearProgressTimer();
         abortRequests();
         if (!committing) abortWriter();
         if (delivery) delivery.abort();

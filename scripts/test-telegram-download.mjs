@@ -554,6 +554,148 @@ for (const resumeImmediately of [false, true]) {
   });
 }
 
+function mountAdminDownload(KVault) {
+  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+  const start = html.indexOf('    async startTelegramDownload(');
+  const end = html.indexOf('    /* ================= 下载（交给浏览器原生下载栏）', start);
+  assert.ok(start >= 0 && end > start);
+  const methods = vm.runInNewContext('({' + html.slice(start, end) + '})', { KVault });
+  const messages = [];
+  return Object.assign(methods, {
+    telegramDownload: null, messages,
+    showToast(message, tone) { messages.push([message, tone]); },
+  });
+}
+
+function holdDownloadProgressReport() {
+  let sample;
+  return {
+    get pending() { return Boolean(sample); },
+    flush() {
+      const callback = sample.callback;
+      sample = null;
+      callback();
+    },
+    globals: {
+      Date: class extends Date { static now() { return 500; } },
+      setTimeout(callback, delay) {
+        if (delay !== 100) return setTimeout(callback, delay);
+        const token = {};
+        sample = { token, callback };
+        return token;
+      },
+      clearTimeout(token) {
+        if (token && token === sample?.token) sample = null;
+        else clearTimeout(token);
+      },
+    },
+  };
+}
+
+test('admin download paints the latest bytes before the first Telegram slice finishes', { timeout: 5000 }, async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const clock = holdDownloadProgressReport();
+  let firstSlice;
+  const run = loadDownloader(async (_url, req) => {
+    if (req.method === 'HEAD') return telegramHead(8);
+    if (req.headers.Range === 'bytes=0-3') {
+      const body = new ReadableStream({ start(controller) { firstSlice = controller; } });
+      return new Response(body, { status: 206, headers: { 'Content-Range': 'bytes 0-3/8' } });
+    }
+    return segmentResponse(req.headers.Range, 8);
+  }, clock.globals);
+  const admin = mountAdminDownload({
+    guardDownload: () => false,
+    formatBytes: n => n + ' B',
+    prepareResumableDownload: async url => ({ url, writable: { write() {}, close() {}, async abort() {} } }),
+    downloadResumable: (url, options) => run(url, { ...options, maxConcurrency: 1 }),
+  });
+  const transfer = admin.startTelegramDownload('https://vault.test/file/demo', 'demo', 6);
+  try {
+    await tick();
+    firstSlice.enqueue(Uint8Array.of(0));
+    await tick();
+    assert.equal(admin.telegramDownload.loaded, 1);
+    assert.equal(admin.telegramDownload.total, 8);
+    firstSlice.enqueue(Uint8Array.of(1));
+    await tick();
+    assert.ok(clock.pending, 'the coalesced byte update needs a trailing paint even while the stream waits');
+    clock.flush();
+    assert.equal(admin.telegramDownload.loaded, 2);
+    assert.equal(admin.telegramDownload.status, '2 B / 8 B');
+    firstSlice.enqueue(Uint8Array.of(2, 3));
+    firstSlice.close();
+    await transfer;
+    assert.equal(admin.messages.at(-1)[1], 'success');
+    assert.equal(clock.pending, false, 'successful completion cancels any scheduled trailing paint');
+  } finally {
+    admin.telegramDownload?.cancel();
+    await transfer;
+  }
+});
+
+for (const action of ['pause', 'cancel']) {
+  test(action + ' cancels a pending trailing download progress update', { timeout: 5000 }, async () => {
+    const clock = holdDownloadProgressReport();
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    let slice;
+    const run = loadDownloader(async (_url, req) => {
+      if (req.method === 'HEAD') return telegramHead(8);
+      const body = new ReadableStream({ start(controller) { slice = controller; } });
+      return new Response(body, { status: 206, headers: { 'Content-Range': 'bytes 0-3/8' } });
+    }, clock.globals);
+    const events = [];
+    const job = run('https://vault.test/file/demo', {
+      autoSave: false, maxConcurrency: 1, onProgress: p => events.push(p.status),
+    });
+    const cancelled = assert.rejects(job.promise, /__CANCELLED__/);
+    try {
+      await tick();
+      slice.enqueue(Uint8Array.of(0));
+      await tick();
+      slice.enqueue(Uint8Array.of(1));
+      await tick();
+      assert.equal(clock.pending, true);
+      job[action]();
+      await tick();
+      assert.equal(clock.pending, false);
+      assert.equal(events.at(-1), action === 'pause' ? 'paused' : 'downloading');
+    } finally {
+      job.cancel();
+      await cancelled;
+    }
+  });
+}
+
+test('admin download clamps overreported bytes against the latest valid total', async () => {
+  let report, finish;
+  const admin = mountAdminDownload({
+    guardDownload: () => false,
+    formatBytes: n => n + ' B',
+    prepareResumableDownload: async url => ({ url, writable: null }),
+    downloadResumable(_url, { onProgress }) {
+      report = onProgress;
+      return { promise: new Promise(resolve => { finish = resolve; }), cancel() {} };
+    },
+  });
+  const transfer = admin.startTelegramDownload('https://vault.test/file/demo', 'demo', 12);
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    report({ loaded: 15, total: 8 });
+    assert.equal(admin.telegramDownload.loaded, 8);
+    assert.equal(admin.telegramDownload.total, 8);
+    report({ status: 'cooldown', cooldownSec: 3, loaded: 4, total: 0 });
+    assert.equal(admin.telegramDownload.total, 8, 'an absent size must not restore the stale listing size');
+    assert.equal(admin.telegramDownload.status, '限流等待 3 秒 · 4 B / 8 B');
+    report({ loaded: -1, total: NaN });
+    assert.equal(admin.telegramDownload.loaded, 0);
+    assert.equal(admin.telegramDownload.total, 8);
+  } finally {
+    finish({ ok: true });
+    await transfer;
+  }
+});
+
 test('the direct page displays the download error and reference separately', async () => {
   const id = '12345678-abcd-efab-1234-1234567890ab';
   const ui = mountDirectDownload({

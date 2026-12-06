@@ -6942,20 +6942,27 @@ const __kvApp = Vue.createApp({
         return;
       }
       if (KVault.guardDownload(url, fileName)) return;
-      this.telegramDownload = { fileName, loaded: 0, total: size, status: '准备下载…', cancel: null };
+      const listedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
+      this.telegramDownload = { fileName, loaded: 0, total: listedSize, status: '准备下载…', cancel: null };
       let writable;
       try {
-        const prepared = await KVault.prepareResumableDownload(url, fileName, size, 'admin');
+        const prepared = await KVault.prepareResumableDownload(url, fileName, listedSize, 'admin');
         writable = prepared.writable;
         const job = KVault.downloadResumable(prepared.url, {
-          fileName, writable, requireTelegramChunks: true,
+          fileName, writable, requireTelegramChunks: true, reportSaving: true,
           onProgress: (update) => {
             const current = this.telegramDownload;
-            current.loaded = update.loaded;
-            current.total = update.total || size;
-            current.status = update.status === 'cooldown'
-              ? `限流等待 ${update.cooldownSec || 1} 秒`
-              : `${KVault.formatBytes(current.loaded)} / ${KVault.formatBytes(current.total)}`;
+            if (!current) return;
+            const total = Number.isSafeInteger(update.total) && update.total > 0 ? update.total : current.total;
+            const loaded = Number.isSafeInteger(update.loaded) ? Math.max(0, update.loaded) : 0;
+            current.total = total;
+            current.loaded = total > 0 ? Math.min(loaded, total) : loaded;
+            const amount = `${KVault.formatBytes(current.loaded)} / ${total > 0 ? KVault.formatBytes(total) : '未知大小'}`;
+            const detail = update.status === 'cooldown' ? `限流等待 ${update.cooldownSec || 1} 秒`
+              : update.status === 'retrying' ? '正在重试'
+              : update.status === 'saving' ? '正在保存到本地'
+              : '';
+            current.status = detail ? `${detail} · ${amount}` : amount;
           },
         });
         this.telegramDownload.cancel = job.cancel;
