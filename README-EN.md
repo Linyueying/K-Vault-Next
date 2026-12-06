@@ -36,7 +36,7 @@
 
 ---
 
-**Upload-only file requests:** In Admin → Shares, create an expiring link with file-count and byte limits. Requires authoritative D1 and a private R2 bucket; up to 4 MiB per file. Submissions remain quarantined until explicitly accepted. [Usage and recovery guide (Chinese)](docs/guides/file-requests.md)
+**Upload-only file requests:** In Admin → Shares, create an expiring link with file-count and byte limits. Requires authoritative D1 and a private R2 bucket; multipart upload, up to 512 MiB per file subject to the link quota. Submissions remain quarantined until explicitly accepted. [Usage and recovery guide (Chinese)](docs/guides/file-requests.md)
 
 ## Quick Deploy
 

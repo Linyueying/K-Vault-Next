@@ -2,56 +2,143 @@ import { collectMessage } from './collect-message.js';
 (() => {
   const el=id=>document.getElementById(id);
   const token=location.hash.slice(1);
-  const selected=el('files'),send=el('send'),queue=el('queue'),status=el('status');
+  const selected=el('files'),send=el('send'),queue=el('queue'),status=el('status'),cancel=el('cancel');
   let items=[],limit=0,busy=false;
   function draw() {
     queue.replaceChildren();
     for (const item of items) {
       const li=document.createElement('li'),line=document.createElement('span');
       line.textContent=item.file.name+' · '+item.message; li.append(line);
-      if (item.running) { const progress=document.createElement('progress'); progress.max=100; progress.value=item.percent; progress.setAttribute('aria-label','上传进度'); li.append(progress); }
+      if (item.running) {
+        const progress=document.createElement('progress');
+        progress.max=item.file.size; progress.value=item.uploaded;
+        progress.setAttribute('aria-label','上传进度'); li.append(progress);
+      }
       queue.append(li);
     }
     send.disabled=busy || !items.some(x=>!x.done && x.valid);
-    selected.disabled=busy || !limit;
+    const unfinished=items.some(x=>x.started && !x.done);
+    selected.disabled=busy || !limit || unfinished;
+    cancel.hidden=!unfinished; cancel.disabled=busy;
   }
   selected.addEventListener('change',()=>{
     items=Array.from(selected.files).slice(0,50).map(file=>{
       const valid=file.size>0 && file.size<=limit;
       return {file,valid,key:crypto.randomUUID(),message:valid?'等待提交':'不符合文件大小限制'};
-    }); status.textContent=selected.files.length>50?'每批最多选择 50 个文件。':''; draw();
+    });
+    status.textContent=selected.files.length>50?'每批最多选择 50 个文件。':'';
+    draw();
   });
-  function transmit(item) {
+  function networkError(payload,httpStatus,retryAfter) {
+    const error=new Error(collectMessage(payload,httpStatus===429?'收件繁忙，请稍后重试。':'网络中断，可以重试本批次。'));
+    error.httpStatus=httpStatus;
+    error.retryAfter=Math.min(Math.max(Number(retryAfter)||0,0),60);
+    return error;
+  }
+  async function retry(run,item) {
+    for(let step=0;;step++) {
+      try { return await run(); }
+      catch(error){
+        if(step>=3 || ![0,408,429,500,502,503,504].includes(error.httpStatus)) throw error;
+        const wait=Math.max(800*2**step,error.retryAfter*1000);
+        item.message='连接不稳定，'+Math.ceil(wait/1000)+' 秒后重试'; draw();
+        await new Promise(resolve=>setTimeout(resolve,wait));
+      }
+    }
+  }
+  async function control(action,item) {
+    const headers={Authorization:'Collect '+token,'X-Submission-Key':item.key};
+    if(action==='init') {
+      headers['X-File-Name']=encodeURIComponent(item.file.name);
+      headers['X-File-Size']=String(item.file.size);
+    }
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),40000);
+    try {
+      let response;
+      try {
+        response=await fetch('/api/collect?action='+action,{method:'POST',headers,credentials:'omit',cache:'no-store',signal:controller.signal,referrerPolicy:'no-referrer'});
+      } catch { throw networkError(null,0,0); }
+      const data=await response.json().catch(()=>null);
+      if(!response.ok || !data) throw networkError(data,response.status,response.headers.get('Retry-After'));
+      return data;
+    } finally {clearTimeout(timer);}
+  }
+  function transmit(item,number,bytes) {
     return new Promise((resolve,reject)=>{
-      const xhr=new XMLHttpRequest(); xhr.open('POST','/api/collect');
-      xhr.timeout=90000; xhr.responseType='json';
+      const xhr=new XMLHttpRequest(); xhr.open('POST','/api/collect?action=part&number='+number);
+      xhr.timeout=140000; xhr.responseType='json';
       xhr.setRequestHeader('Authorization','Collect '+token);
       xhr.setRequestHeader('Content-Type','application/octet-stream');
-      xhr.setRequestHeader('X-File-Name',encodeURIComponent(item.file.name));
-      xhr.setRequestHeader('X-File-Size',String(item.file.size));
       xhr.setRequestHeader('X-Submission-Key',item.key);
-      xhr.upload.onprogress=e=>{if(e.lengthComputable){item.percent=Math.floor(100*e.loaded/e.total); item.message=item.percent===100?'等待收件确认':item.percent+'%'; draw();}};
-      xhr.onload=()=>{if(xhr.status===201 && xhr.response?.received) resolve(); else reject(new Error(collectMessage(xhr.response,'提交失败，请稍后重试。')));};
-      xhr.onerror=xhr.ontimeout=()=>reject(new Error('网络中断，可以重试本批次。'));
-      xhr.send(item.file);
+      xhr.upload.onprogress=e=>{
+        item.uploaded=item.confirmed+Math.min(e.loaded,bytes.size);
+        item.message=Math.floor(100*item.uploaded/item.file.size)+'% · 分片 '+number;
+        if(item.uploaded===item.file.size) item.message='等待收件确认';
+        draw();
+      };
+      xhr.onload=()=>{if(xhr.status===200 && xhr.response?.uploaded) resolve(); else reject(networkError(xhr.response,xhr.status,xhr.getResponseHeader('Retry-After')));};
+      xhr.onerror=xhr.ontimeout=()=>reject(networkError(null,0,0));
+      xhr.send(bytes);
     });
+  }
+  async function submit(item) {
+    // Resume data lives on the server and is scoped to this random per-file
+    // key. Only slice the requested part; never load the whole file into RAM.
+    const state=await retry(()=>control('init',item),item);
+    item.started=true;
+    if(state.received) return;
+    if(!Number.isSafeInteger(state.partBytes) || state.partBytes<1 || state.partBytes>8*1048576 ||
+       state.totalParts!==Math.ceil(item.file.size/state.partBytes) || !Array.isArray(state.uploadedParts)) throw new Error('服务端分片配置无效。');
+    const sent=new Set(state.uploadedParts);
+    const sizeAt=n=>Math.min(state.partBytes,item.file.size-(n-1)*state.partBytes);
+    item.confirmed=0;
+    for(let n=1;n<=state.totalParts;n++) if(sent.has(n)) item.confirmed+=sizeAt(n);
+    item.uploaded=item.confirmed; draw();
+    for(let number=1;number<=state.totalParts;number++){
+      if(sent.has(number))continue;
+      const from=(number-1)*state.partBytes,bytes=item.file.slice(from,from+sizeAt(number));
+      await retry(()=>transmit(item,number,bytes),item);
+      item.confirmed+=bytes.size; item.uploaded=item.confirmed; draw();
+    }
+    item.message='正在确认完整文件'; draw();
+    const result=await retry(()=>control('complete',item),item);
+    if(!result.received) throw new Error('尚未确认收件，请重试。');
   }
   send.addEventListener('click',async()=>{
     if(busy) return;
-    busy=true; status.textContent='正在提交，请保持页面打开。'; draw();
+    busy=true; status.textContent='正在逐片提交，请保持页面打开。'; draw();
     for (const item of items) {
       if (!item.valid || item.done) continue;
-      item.running=true; item.percent=0; item.message='正在上传'; draw();
-      try {await transmit(item); item.done=true; item.message='已投递';}
+      item.running=true; item.uploaded=0; item.message='准备上传'; draw();
+      try {await submit(item); item.done=true; item.message='已投递';}
       catch(error){item.message=error.message; item.running=false; draw(); break;}
       item.running=false; draw();
     }
-    busy=false; status.textContent='已投递 '+items.filter(i=>i.done).length+' 个文件。'; draw();
+    busy=false;
+    const left=items.some(i=>!i.done && i.valid);
+    send.textContent=left?'重试 / 继续提交':'开始提交';
+    status.textContent='已投递 '+items.filter(i=>i.done).length+' 个文件。'+(left?'保留本页文件选择即可继续。':'');
+    draw();
+  });
+  cancel.addEventListener('click',async()=>{
+    if(busy || !confirm('取消尚未投递的文件？已经收到的文件不受影响。'))return;
+    busy=true; draw();
+    try{
+      for(const item of items){
+        if(!item.started || item.done)continue;
+        const result=await retry(()=>control('abort',item),item);
+        item.started=false; item.valid=false; item.done=Boolean(result.received);
+        item.message=item.done?'已投递':'已取消';
+      }
+      status.textContent='未完成的投递已取消。';
+    }catch(error){status.textContent=error.message;}
+    finally{busy=false;draw();}
   });
   async function init(){
     if(!/^[a-f0-9]{64}$/.test(token)) throw new Error('链接不完整，请重新打开收件人发来的完整链接。');
     const response=await fetch('/api/collect',{headers:{Authorization:'Collect '+token},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
-    const data=await response.json(); if(!response.ok) throw new Error(collectMessage(data,'链接不可用。'));
+    const data=await response.json().catch(()=>null); if(!response.ok || !data) throw new Error(collectMessage(data,'链接不可用。'));
     limit=data.maxFileBytes; el('title').textContent=data.title;
     el('limit').textContent='单文件上限 '+(limit/1048576).toLocaleString()+' MiB · 截止 '+new Date(data.expiresAt).toLocaleString(); draw();
   }

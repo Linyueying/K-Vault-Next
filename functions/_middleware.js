@@ -153,7 +153,7 @@ const SECURITY_HEADERS = {
 const LOCAL_WINDOW_MS = 60_000;
 // 路径只用于选桶。各 IP 在桶内共享额度，媒体的 Range 和缩略图批量加载有独立额度。
 const rateBuckets = [
-  { matches: (path) => path === '/api/collect' || path === '/api/collect/', max: 60, public: false },
+  { matches: (path) => path === '/api/collect' || path === '/api/collect/', max: 180, public: false },
   { matches: (path) => path === '/api/share-info', max: 60, public: true },
   { matches: (path) => path === '/s' || path.startsWith('/s/'), max: 120, public: true },
   { matches: (path) => path === '/file' || path.startsWith('/file/'), max: 600, public: true, media: true },

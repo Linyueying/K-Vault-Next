@@ -855,6 +855,22 @@ const M0035_FILE_REQUESTS = [
     END`,
 ];
 
+const M0036_FILE_REQUEST_MULTIPART = [
+  `CREATE TABLE IF NOT EXISTS collect_multipart (
+    entry_id TEXT PRIMARY KEY REFERENCES collect_entries(id),
+    upload_id TEXT, op_token TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+    touched_at INTEGER NOT NULL, init_attempts INTEGER NOT NULL DEFAULT 0,
+    complete_attempts INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_collect_multipart_touch ON collect_multipart(touched_at,entry_id)`,
+  `CREATE TABLE IF NOT EXISTS collect_multipart_parts (
+    entry_id TEXT NOT NULL REFERENCES collect_multipart(entry_id),
+    number INTEGER NOT NULL, attempt INTEGER NOT NULL, bytes INTEGER NOT NULL,
+    sha256 TEXT, etag TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(entry_id,number)
+  )`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -947,6 +963,7 @@ export const MIGRATIONS = [
   { id: '0033_telegram_upload_cooldowns', statements: M0033_TELEGRAM_UPLOAD_COOLDOWNS },
   { id: '0034_telegram_upload_permits', statements: M0034_TELEGRAM_UPLOAD_PERMITS },
   { id: '0035_file_requests', atomic: true, statements: M0035_FILE_REQUESTS },
+  { id: '0036_file_request_multipart', atomic: true, statements: M0036_FILE_REQUEST_MULTIPART },
 ];
 
 // ============================================================================
