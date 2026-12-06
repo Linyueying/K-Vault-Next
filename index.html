@@ -782,6 +782,15 @@
     var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
 
+    function airdropErrorMessage(payload, fallback) {
+      if (!payload || typeof payload !== 'object') return fallback;
+      var error = payload.error;
+      if (typeof error === 'string' && error) return error;
+      if (error && typeof error.message === 'string' && error.message) return error.message;
+      if (typeof payload.message === 'string' && payload.message) return payload.message;
+      return fallback;
+    }
+
     function renderAirdropNodes() {
       var nodes = (state.airdrop && state.airdrop.nodes) || [];
       var row = $('airdropNodeRow');
@@ -862,7 +871,7 @@
       try {
         var res = await fetch('/api/airdrop/create', { method: 'POST', credentials: 'same-origin' });
         var data = await res.json().catch(function () { return {}; });
-        if (!res.ok || !data.ok) throw new Error(data.error || ('创建失败 (HTTP ' + res.status + ')'));
+        if (!res.ok || !data || !data.ok) throw new Error(airdropErrorMessage(data, '创建失败 (HTTP ' + res.status + ')'));
         if (data.maxBytes) {
           var over = files.filter(function (f) { return f.size > data.maxBytes; })[0];
           if (over) {
@@ -945,7 +954,7 @@
           var url = '/api/airdrop/upload?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&node=' + encodeURIComponent(node) + '&final=' + (isFinal ? '1' : '0');
           var res = await fetch(url, { method: 'POST', credentials: 'same-origin', body: fd });
           var data = await res.json().catch(function () { return {}; });
-          if (!res.ok || !data.ok) throw new Error(data.error || ('发送失败 (HTTP ' + res.status + ')'));
+          if (!res.ok || !data || !data.ok) throw new Error(airdropErrorMessage(data, '发送失败 (HTTP ' + res.status + ')'));
         }
         info.textContent = '文件已上传中转，等待对方接收完成…';
       } catch (err) {
@@ -982,7 +991,7 @@
           body: JSON.stringify({ code: code })
         });
         var data = await res.json().catch(function () { return {}; });
-        if (!res.ok || !data.ok) throw new Error(data.error || ('连接失败 (HTTP ' + res.status + ')'));
+        if (!res.ok || !data || !data.ok) throw new Error(airdropErrorMessage(data, '连接失败 (HTTP ' + res.status + ')'));
         airdropRecv.code = data.code;
         airdropRecv.token = data.receiverToken;
         $('airdropRecvCancelBtn').hidden = false;
@@ -1036,7 +1045,7 @@
           var res = await fetch(dlUrl, { credentials: 'same-origin' });
           if (!res.ok) {
             var errData = await res.json().catch(function () { return {}; });
-            throw new Error(errData.error || ('下载失败 (HTTP ' + res.status + ')'));
+            throw new Error(airdropErrorMessage(errData, '下载失败 (HTTP ' + res.status + ')'));
           }
           var receipt = res.headers.get('X-KVault-Download-Receipt') || '';
           var blob = await res.blob();
