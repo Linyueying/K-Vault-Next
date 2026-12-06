@@ -1210,7 +1210,7 @@ export function telegramDownloadPage(fileName, totalSize) {
     ? `${(totalSize / (1024 * 1024)).toFixed(1)} MB`
     : totalSize >= 1024 ? `${(totalSize / 1024).toFixed(1)} KB` : `${totalSize} B`;
   const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-own-theme-toggle>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1218,38 +1218,44 @@ export function telegramDownloadPage(fileName, totalSize) {
 <meta name="robots" content="noindex, nofollow, noarchive">
 <title>下载 · ${name} · K-Vault</title>
 <link rel="icon" href="/assets/img/favicon.ico">
+<link rel="stylesheet" href="/assets/css/design-system.css">
+<link rel="stylesheet" href="/assets/css/theme.css">
+<link rel="stylesheet" href="/assets/css/transfer-console.css">
 <link rel="stylesheet" href="/assets/css/direct-download.css">
+<script src="/assets/js/theme.js"></script>
 <script defer src="/assets/js/app-core.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
 </head>
 <body>
-<main class="download-card" data-direct-download data-file-size="${totalSize}">
+<main class="card download-card" data-direct-download data-file-size="${totalSize}">
   <div class="download-topline">
     <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
     <span class="download-kicker">文件下载</span>
   </div>
-  <header class="download-file">
-    <div class="download-file-icon" data-kind="${fileKind}">
+  <header class="kv-transfer-card download-file">
+    <div class="kv-transfer-card__icon download-file-icon" data-kind="${fileKind}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7"/>
         ${fileIcons[fileKind]}
       </svg>
     </div>
-    <h1 id="file-name">${name}</h1>
-    <div class="download-file-meta">
-      <span>${size}</span>
-      <span>${extension ? extension.toUpperCase() : '文件'}</span>
+    <div class="kv-transfer-card__body">
+      <h1 class="kv-transfer-card__name" id="file-name">${name}</h1>
+      <div class="kv-transfer-card__meta">
+        <span>${size}</span>
+        <span>${extension ? extension.toUpperCase() : '文件'}</span>
+      </div>
     </div>
   </header>
 
-  <div class="download-meter">
+  <div class="kv-transfer-card kv-transfer-card--stack download-meter">
     <div class="download-meter-heading">
-      <p id="download-status" role="status">等待下载</p>
-      <span id="download-percent" aria-hidden="true">0%</span>
+      <p class="kv-transfer-card__name" id="download-status" role="status">等待下载</p>
+      <span class="kv-transfer-card__status kv-transfer-card__status--info" id="download-percent" aria-hidden="true">0%</span>
     </div>
     <progress class="download-visually-hidden" id="download-progress" max="${totalSize}" value="0" aria-label="下载进度"></progress>
-    <div class="download-track" aria-hidden="true"><span id="download-fill"></span></div>
-    <div class="download-meter-footer">
+    <div class="progress kv-transfer-progress" aria-hidden="true"><div class="progress__val" id="download-fill"></div></div>
+    <div class="kv-transfer-card__meta download-meter-footer">
       <p id="download-bytes">0 B / ${size}</p>
       <p id="download-detail"></p>
     </div>
@@ -1265,19 +1271,19 @@ export function telegramDownloadPage(fileName, totalSize) {
       <strong id="download-feedback-title"></strong>
       <p id="download-feedback-message"></p>
       <p id="download-reference" hidden>下载编号 <code id="download-reference-id"></code></p>
-      <button class="download-button download-copy" id="download-copy" type="button" hidden>复制链接</button>
+      <button class="btn btn--sm download-copy" id="download-copy" type="button" hidden>复制链接</button>
       <p id="download-copy-status" role="status"></p>
     </div>
   </div>
 
-  <div class="download-actions">
-    <button class="download-button download-primary" id="download-start" type="button" disabled>
+  <div class="kv-transfer-card__actions download-actions">
+    <button class="btn btn--primary" id="download-start" type="button" disabled>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
       </svg>
       <span id="download-start-label">开始下载</span>
     </button>
-    <button class="download-button download-primary download-pause" id="download-pause" type="button"
+    <button class="btn btn--primary" id="download-pause" type="button"
       aria-describedby="download-session-note" hidden disabled>
       <svg class="download-pause-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <path d="M9 5v14m6-14v14"/>
@@ -1287,7 +1293,7 @@ export function telegramDownloadPage(fileName, totalSize) {
       </svg>
       <span id="download-pause-label">暂停</span>
     </button>
-    <button class="download-button download-secondary" id="download-cancel" aria-describedby="download-session-note"
+    <button class="btn" id="download-cancel" aria-describedby="download-session-note"
       type="button" hidden disabled>取消下载</button>
   </div>
   <p class="download-session-note" id="download-session-note">可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>

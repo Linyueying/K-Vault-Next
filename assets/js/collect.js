@@ -2,25 +2,47 @@ import { collectMessage } from './collect-message.js';
 (() => {
   const el=id=>document.getElementById(id);
   const token=location.hash.slice(1);
-  const selected=el('files'),send=el('send'),queue=el('queue'),status=el('status'),cancel=el('cancel');
-  let items=[],limit=0,busy=false;
+  const selected=el('files'),pick=el('pick'),send=el('send'),queue=el('queue'),status=el('status'),cancel=el('cancel');
+  let items=[],limit=0,busy=false,builtFor=null,rows=[];
+  function makeRow(item) {
+    const li=document.createElement('li'),icon=document.createElement('span');
+    const glyph=document.createElement('i'),body=document.createElement('div');
+    const name=document.createElement('strong'),meta=document.createElement('div'),detail=document.createElement('span');
+    const progress=document.createElement('progress');
+    li.className='kv-transfer-card'; icon.className='kv-transfer-card__icon';
+    icon.setAttribute('aria-hidden','true'); glyph.className='fas fa-file'; icon.append(glyph);
+    body.className='kv-transfer-card__body'; name.className='kv-transfer-card__name';
+    name.textContent=item.file.name; name.title=item.file.name;
+    meta.className='kv-transfer-card__meta'; detail.className='kv-transfer-card__status';
+    progress.className='kv-transfer-progress'; progress.max=item.file.size || 1;
+    progress.setAttribute('aria-label','上传进度：'+item.file.name);
+    meta.append(detail); body.append(name,meta,progress); li.append(icon,body);
+    return {li,detail,progress};
+  }
   function draw() {
-    queue.replaceChildren();
-    for (const item of items) {
-      const li=document.createElement('li'),line=document.createElement('span');
-      line.textContent=item.file.name+' · '+item.message; li.append(line);
-      if (item.running) {
-        const progress=document.createElement('progress');
-        progress.max=item.file.size; progress.value=item.uploaded;
-        progress.setAttribute('aria-label','上传进度'); li.append(progress);
-      }
-      queue.append(li);
+    if (builtFor!==items) {
+      builtFor=items; rows=items.map(makeRow);
+      queue.replaceChildren(...rows.map(({li})=>li));
+    }
+    for (let i=0;i<items.length;i++) {
+      const item=items[i],{detail,progress}=rows[i];
+      const failed=Boolean(item.failed||(!item.done&&!item.valid&&item.message!=='已取消'));
+      detail.classList.toggle('kv-transfer-card__status--success',Boolean(item.done));
+      detail.classList.toggle('kv-transfer-card__status--error',failed);
+      if (detail.textContent!==item.message) detail.textContent=item.message;
+      progress.classList.toggle('is-done',Boolean(item.done));
+      progress.classList.toggle('is-err',failed);
+      progress.hidden=!(item.running || item.done || item.uploaded>0);
+      const amount=item.done ? item.file.size : (item.uploaded || 0);
+      if (progress.value!==amount) progress.value=amount;
     }
     send.disabled=busy || !items.some(x=>!x.done && x.valid);
     const unfinished=items.some(x=>x.started && !x.done);
     selected.disabled=busy || !limit || unfinished;
+    pick.disabled=selected.disabled;
     cancel.hidden=!unfinished; cancel.disabled=busy;
   }
+  pick.addEventListener('click',()=>{if(!selected.disabled)selected.click();});
   selected.addEventListener('change',()=>{
     items=Array.from(selected.files).slice(0,50).map(file=>{
       const valid=file.size>0 && file.size<=limit;
@@ -110,9 +132,9 @@ import { collectMessage } from './collect-message.js';
     busy=true; status.textContent='正在逐片提交，请保持页面打开。'; draw();
     for (const item of items) {
       if (!item.valid || item.done) continue;
-      item.running=true; item.uploaded=0; item.message='准备上传'; draw();
+      item.running=true; item.failed=false; item.uploaded=0; item.message='准备上传'; draw();
       try {await submit(item); item.done=true; item.message='已投递';}
-      catch(error){item.message=error.message; item.running=false; draw(); break;}
+      catch(error){item.message=error.message; item.failed=true; item.running=false; draw(); break;}
       item.running=false; draw();
     }
     busy=false;
@@ -128,7 +150,7 @@ import { collectMessage } from './collect-message.js';
       for(const item of items){
         if(!item.started || item.done)continue;
         const result=await retry(()=>control('abort',item),item);
-        item.started=false; item.valid=false; item.done=Boolean(result.received);
+        item.started=false; item.valid=false; item.failed=false; item.done=Boolean(result.received);
         item.message=item.done?'已投递':'已取消';
       }
       status.textContent='未完成的投递已取消。';

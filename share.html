@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
 <link rel="stylesheet" href="/assets/css/design-system.css">
 <link rel="stylesheet" href="/assets/css/theme.css">
+<link rel="stylesheet" href="/assets/css/transfer-console.css">
 <script src="/assets/js/theme.js?v=20260305"></script>
 <script src="/assets/js/app-core.js"></script>
   <link rel="stylesheet" href="/assets/css/quick-look.css">
@@ -532,6 +533,9 @@
     padding: 0 var(--sp-3);
   }
   .side__actions .btn i { flex: none; font-size: 0.82rem; }
+  .side__actions .kv-transfer-card__actions .btn { width: auto; flex: 1; min-height: var(--h-ctrl-lg); }
+  .side__actions .kv-transfer-card__actions { margin-top: var(--sp-2); }
+  .share-transfer--paused .progress__val { background: var(--c-warn); }
   .side__hint {
     font-size: var(--fs-xs);
     color: var(--text-muted);
@@ -948,19 +952,24 @@
                 >
                   <i class="fas fa-bolt"></i> 多路断点加速下载
                 </button>
-                <div v-if="fastDl.active" class="meta__meter">
-                  <div class="progress">
-                    <div class="progress__val" :style="{ transform: 'scaleX(' + (fastDl.percent / 100) + ')' }"></div>
-                  </div>
-                  <p class="side__hint" v-text="fastDlSummary"></p>
-                  <div class="side__linkrow">
-                    <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
-                      <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'"></i>
-                      <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
-                    </button>
-                    <button class="btn btn--sm" type="button" @click="cancelFastDownload">
-                      <i class="fas fa-xmark"></i> 取消
-                    </button>
+                <div v-if="fastDl.active" class="kv-transfer-card" :class="{ 'share-transfer--paused': fastDl.paused }">
+                  <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
+                  <div class="kv-transfer-card__body">
+                    <p class="kv-transfer-card__name">文件下载</p>
+                    <p class="kv-transfer-card__meta" v-if="fastDl.total > 0">{{ formatSize(fastDl.loaded) }} / {{ formatSize(fastDl.total) }}</p>
+                    <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="fastDl.percent">
+                      <div class="progress__val" :style="{ transform: 'scaleX(' + (fastDl.percent / 100) + ')' }"></div>
+                    </div>
+                    <p class="kv-transfer-card__detail" v-text="fastDlSummary"></p>
+                    <div class="kv-transfer-card__actions">
+                      <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
+                        <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'" aria-hidden="true"></i>
+                        <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
+                      </button>
+                      <button class="btn btn--sm btn--ghost" type="button" @click="cancelFastDownload">
+                        <i class="fas fa-xmark" aria-hidden="true"></i> 取消
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <div class="side__linkrow">

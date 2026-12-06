@@ -52,6 +52,7 @@ PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html'
 COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css', 'assets/css/passkey.css', 'assets/css/quick-look.css',
               'assets/css/mobile-refactor.css', 'assets/css/index.css', 'assets/css/show.css',
               'assets/css/vault.css', 'assets/css/airdrop.css', 'assets/css/direct-download.css',
+              'assets/css/transfer-console.css',
               'assets/vendor/glassfx/glass.css']
 
 # 共享 JS 层。类名可能由 JS 动态拼接（'prefix-' + x），必须一并扫描。

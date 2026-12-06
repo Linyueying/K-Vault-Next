@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
   <link rel="stylesheet" href="/assets/css/design-system.css">
   <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/transfer-console.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
@@ -179,11 +180,6 @@
     .drawer__title { font-size: var(--fs-sm); font-weight: 700; display: flex; align-items: center; gap: 8px; }
     .drawer__title i { color: var(--primary); }
 
-    .progress { height: 5px; border-radius: 5px; background: rgba(100, 116, 139, 0.18); overflow: hidden; }
-    .progress > span { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--primary-light), var(--primary)); transition: width 0.25s var(--ease-fluid); }
-    .progress.is-done > span { background: var(--c-success); }
-    .progress.is-err > span { background: var(--c-danger); }
-
     .result-row {
       display: flex; align-items: center; gap: 8px;
       padding: 8px 10px; border-radius: var(--r-sm);
@@ -265,14 +261,8 @@
       backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     }
     .drag-mask.show { display: grid; animation: fadeIn 0.18s ease; }
-    .drag-mask__box {
-      padding: 34px 44px; border-radius: var(--r-xl); text-align: center;
-      background: var(--glass-elevated); border: 2px dashed var(--primary); box-shadow: var(--shadow-elevated);
-      pointer-events: none;
-    }
-    .drag-mask__box i { display: block; font-size: 2rem; color: var(--primary); margin-bottom: 10px; }
-    .drag-mask__box strong { display: block; font-size: var(--fs-lg); }
-    .drag-mask__box span { display: block; margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
+    .drag-mask__box { width: min(calc(100% - var(--sp-6)), 26rem); pointer-events: none; }
+    .drag-mask__box .kv-transfer-drop__hint { display: block; }
 
     .toast-stack { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
     .toast {
@@ -391,10 +381,10 @@
   </footer>
 
   <div class="drag-mask" id="dragMask">
-    <div class="drag-mask__box">
-      <i class="fas fa-bolt"></i>
-      <strong>松开即可秒传</strong>
-      <span>单文件 ≤ 20MB 立即直传并复制链接 · 大文件或多文件自动前往上传台</span>
+    <div class="card kv-transfer-drop drag-mask__box">
+      <span class="kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
+      <strong class="kv-transfer-drop__title">松开即可秒传</strong>
+      <span class="kv-transfer-drop__hint">单文件 ≤ 20MB 立即直传并复制链接 · 大文件或多文件自动前往上传台</span>
     </div>
   </div>
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
@@ -701,11 +691,20 @@
       startQuickUpload(f);
     });
 
+    function uploadDrawerTask(icon, name, detail, initial) {
+      return '<div class="kv-transfer-card">' +
+        '<span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas ' + icon + '"></i></span>' +
+        '<div class="kv-transfer-card__body">' +
+          '<strong class="kv-transfer-card__name">' + escapeHtml(name) + '</strong>' +
+          '<div class="kv-transfer-card__meta"><span class="kv-transfer-card__status" id="upStatus">' + escapeHtml(detail) + '</span></div>' +
+          '<progress class="kv-transfer-progress" id="upProg" max="100"' + (initial == null ? '' : ' value="' + initial + '"') + ' aria-label="传输进度"></progress>' +
+        '</div></div>';
+    }
+
     function startQuickUpload(file) {
       closeDrawer();
-      showDrawer('fa-cloud-arrow-up', '正在上传 · ' + file.name,
-        '<div class="note" id="upStatus">准备直传到 ' + escapeHtml(NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…</div>' +
-        '<div class="progress" id="upProg"><span></span></div>'
+      showDrawer('fa-cloud-arrow-up', '快速上传',
+        uploadDrawerTask('fa-file', file.name, '准备直传到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…', 0)
       );
       var fd = new FormData();
       fd.append('file', file, file.name);
@@ -716,8 +715,8 @@
       xhr.upload.onprogress = function (e) {
         if (!e.lengthComputable) return;
         var pct = Math.min(99, Math.round(e.loaded / e.total * 100));
-        var bar = $('upProg') && $('upProg').firstChild;
-        if (bar) bar.style.width = pct + '%';
+        var bar = $('upProg');
+        if (bar) bar.value = pct;
         if ($('upStatus')) $('upStatus').textContent = '上传中 ' + pct + '%…';
       };
       xhr.onload = function () {
@@ -740,12 +739,15 @@
     }
 
     function renderUploadDone(name, fullUrl) {
-      showDrawer('fa-circle-check', '已完成 · ' + name,
-        '<div class="result-row">' +
+      showDrawer('fa-circle-check', '传输完成',
+        '<div class="kv-transfer-card">' +
+          '<span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-circle-check"></i></span>' +
+          '<div class="kv-transfer-card__body"><strong class="kv-transfer-card__name">' + escapeHtml(name) + '</strong>' +
+          '<div class="result-row">' +
           '<input type="text" readonly value="' + escapeHtml(fullUrl) + '" id="doneUrlInput">' +
           '<button type="button" class="btn btn--primary btn--sm" id="doneCopyBtn"><i class="fas fa-copy"></i>复制</button>' +
           '<a class="btn btn--sm" href="' + escapeHtml(fullUrl) + '" target="_blank" rel="noopener"><i class="fas fa-arrow-up-right-from-square"></i></a>' +
-        '</div>'
+        '</div></div></div>'
       );
       $('doneCopyBtn').addEventListener('click', function () {
         copyText(fullUrl).then(function (ok) { toast(ok ? '已复制直链' : '复制失败', ok ? '' : 'error'); });
@@ -753,7 +755,10 @@
     }
     function renderUploadError(msg) {
       if ($('upProg')) $('upProg').classList.add('is-err');
-      if ($('upStatus')) $('upStatus').textContent = '失败：' + msg;
+      if ($('upStatus')) {
+        $('upStatus').classList.add('kv-transfer-card__status--error');
+        $('upStatus').textContent = '失败：' + msg;
+      }
       toast(msg, 'error');
     }
 
@@ -763,8 +768,7 @@
       var ctrl = new AbortController();
       state.activeAbort = function () { ctrl.abort(); };
       showDrawer('fa-cloud-arrow-down', '远程链接转存',
-        '<div class="note" id="upStatus">正在连接源站…</div>' +
-        '<div class="progress" id="upProg"><span style="width:15%"></span></div>'
+        uploadDrawerTask('fa-link', '远程文件', '正在连接源站…', null)
       );
       try {
         var res = await fetch('/api/upload-from-url', {
@@ -790,10 +794,10 @@
                 var map = { connecting: '连接源站…', transferring: '拉取文件中…', saving: '写入存储节点…', finalizing: '完成中…' };
                 if ($('upStatus')) $('upStatus').textContent = map[evt.phase] || (evt.phase + '…');
               } else if (evt.type === 'progress') {
-                var bar = $('upProg') && $('upProg').firstChild;
+                var bar = $('upProg');
                 if (evt.totalBytes && evt.receivedBytes) {
                   var pct = Math.min(95, Math.round(evt.receivedBytes / evt.totalBytes * 100));
-                  if (bar) bar.style.width = pct + '%';
+                  if (bar) bar.value = pct;
                   if ($('upStatus')) $('upStatus').textContent = '拉取中 ' + pct + '%（' + formatSize(evt.receivedBytes) + ' / ' + formatSize(evt.totalBytes) + '）';
                 } else if (evt.receivedBytes && $('upStatus')) {
                   $('upStatus').textContent = '已拉取 ' + formatSize(evt.receivedBytes) + '…';
@@ -883,7 +887,7 @@
       this.value = '';
       if (!files.length) return;
       closeDrawer();
-      showDrawer('fa-paper-plane', '隔空投送 · 正在创建房间', '<div class="note" id="adSendStatus">正在向服务器申请 6 位取件码…</div>');
+      showDrawer('fa-paper-plane', '隔空投送 · 正在创建房间', '<div class="kv-transfer-card kv-transfer-card__detail" id="adSendStatus" role="status">正在向服务器申请 6 位取件码…</div>');
       try {
         var res = await fetch('/api/airdrop/create', { method: 'POST', credentials: 'same-origin' });
         var data = await res.json().catch(function () { return {}; });
@@ -907,7 +911,7 @@
             '<div class="qr-box" id="adQr" hidden></div>' +
             '<div style="display:grid;gap:10px">' +
               '<div class="code-digits">' + String(data.code).split('').map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join('') + '</div>' +
-              '<div class="note" id="adSendStatus">已选 ' + files.length + ' 个文件（' + formatSize(total) + '），等待对方扫码或输入取件码…</div>' +
+              '<div class="kv-transfer-card kv-transfer-card__detail" id="adSendStatus" role="status">已选 ' + files.length + ' 个文件（' + formatSize(total) + '），等待对方扫码或输入取件码…</div>' +
               '<div class="row">' +
                 '<button type="button" class="btn btn--sm" id="adCopyLink"><i class="fas fa-copy"></i>复制取件链接</button>' +
                 '<button type="button" class="btn btn--sm btn--danger" id="adCancelSend"><i class="fas fa-xmark"></i>取消</button>' +
@@ -988,7 +992,7 @@
     async function startAirdropReceive(code) {
       closeDrawer();
       showDrawer('fa-inbox', '隔空投送 · 接收 ' + code,
-        '<div class="note" id="adRecvStatus">正在连接房间…</div>' +
+        '<div class="kv-transfer-card kv-transfer-card__detail" id="adRecvStatus" role="status">正在连接房间…</div>' +
         '<div class="row"><button type="button" class="btn btn--sm btn--danger" id="adCancelRecv"><i class="fas fa-xmark"></i>取消接收</button></div>'
       );
       $('adCancelRecv').addEventListener('click', function () {

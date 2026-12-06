@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
 <link rel="stylesheet" href="/assets/css/design-system.css">
 <link rel="stylesheet" href="/assets/css/theme.css">
+<link rel="stylesheet" href="/assets/css/transfer-console.css">
 <script src="/assets/js/theme.js?v=20260305"></script>
 <link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
@@ -1748,6 +1749,8 @@ html[data-theme="dark"] .rec-seg{background:rgba(255,255,255,.08)}
 .rec-seg__btn.is-active{background:#ffffff;color:var(--text-main);font-weight:620;box-shadow:0 1px 2px rgba(15,23,42,.1),0 0 0 .5px rgba(15,23,42,.04)}
 html[data-theme="dark"] .rec-seg__btn.is-active{background:rgba(255,255,255,.16);box-shadow:0 1px 2px rgba(0,0,0,.3)}
 .rec-seg__cnt{font-size:.72rem;opacity:.7;font-variant-numeric:tabular-nums}
+.admin-transfer-card { margin-bottom: var(--sp-2); }
+.admin-transfer-records { display: grid; gap: var(--sp-2); list-style: none; padding: 0; margin: 0; }
 .rec-group{list-style:none;margin:0;padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
 html[data-theme="dark"] .rec-group{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 .rec-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;min-height:64px;transition:background-color .15s ease}
@@ -2126,22 +2129,31 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
 
-  <div v-if="telegramDownload" class="liquid-card d1-upgrade-notice">
-    <div role="status">
-      <strong>正在下载「{{ telegramDownload.fileName }}」</strong>
-      <p>{{ telegramDownload.status }}</p>
-      <progress v-if="telegramDownload.total" :value="telegramDownload.loaded"
+  <div v-if="telegramDownload" class="kv-transfer-card admin-transfer-card">
+    <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-download"></i></span>
+    <div class="kv-transfer-card__body">
+      <strong class="kv-transfer-card__name" :title="telegramDownload.fileName">{{ telegramDownload.fileName }}</strong>
+      <div class="kv-transfer-card__meta">
+        <span v-if="telegramDownload.total">{{ formatSize(telegramDownload.loaded) }} / {{ formatSize(telegramDownload.total) }}</span>
+        <span class="kv-transfer-card__status kv-transfer-card__status--info" role="status">{{ telegramDownload.status }}</span>
+      </div>
+      <progress v-if="telegramDownload.total" class="kv-transfer-progress" :value="telegramDownload.loaded"
                 :max="telegramDownload.total" aria-label="下载进度"></progress>
     </div>
-    <button v-if="telegramDownload.cancel" class="btn btn--sm" type="button"
-            @click="telegramDownload.cancel()">取消</button>
+    <div v-if="telegramDownload.cancel" class="kv-transfer-card__actions">
+      <button class="btn btn--ghost btn--sm" type="button" @click="telegramDownload.cancel()">取消</button>
+    </div>
   </div>
 
-  <div v-if="r2Move" class="liquid-card d1-upgrade-notice" role="status">
-    <div>
-      <strong>正在将「{{ r2Move.name }}」移动到 R2</strong>
-      <p v-if="r2Move.total">{{ formatSize(r2Move.bytes) }} / {{ formatSize(r2Move.total) }}{{ r2Move.bytes === r2Move.total ? ' · 正在校验' : '' }}</p>
-      <progress v-if="r2Move.total" :value="r2Move.bytes" :max="r2Move.total" aria-label="迁移进度"></progress>
+  <div v-if="r2Move" class="kv-transfer-card admin-transfer-card">
+    <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
+    <div class="kv-transfer-card__body">
+      <strong class="kv-transfer-card__name" :title="r2Move.name">{{ r2Move.name }}</strong>
+      <div class="kv-transfer-card__meta">
+        <span class="kv-transfer-card__status kv-transfer-card__status--info" role="status">{{ r2Move.total && r2Move.bytes === r2Move.total ? '正在校验' : '正在移动到 R2' }}</span>
+        <span v-if="r2Move.total">{{ formatSize(r2Move.bytes) }} / {{ formatSize(r2Move.total) }}</span>
+      </div>
+      <progress v-if="r2Move.total" class="kv-transfer-progress" :value="r2Move.bytes" :max="r2Move.total" aria-label="迁移进度"></progress>
     </div>
   </div>
 
@@ -2618,17 +2630,17 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
           <span class="rec-count" aria-live="polite">{{ visibleTransferRecords.length }} 条</span>
         </div>
 
-        <ul v-if="visibleTransferRecords.length" class="rec-group" aria-label="上传记录">
-          <li v-for="record in visibleTransferRecords" :key="record.id" class="rec-row">
+        <ul v-if="visibleTransferRecords.length" class="admin-transfer-records" aria-label="上传记录">
+          <li v-for="record in visibleTransferRecords" :key="record.id" class="kv-transfer-card">
             <div class="rec-row__main">
-              <div class="rec-ico" aria-hidden="true">
+              <div class="kv-transfer-card__icon" aria-hidden="true">
                 <svg class="lucide-ico" viewBox="0 0 24 24">
                   <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
                 </svg>
               </div>
-              <div class="rec-body">
-                <div class="rec-name" :title="record.name">{{ record.name }}</div>
-                <div class="rec-meta">
+              <div class="kv-transfer-card__body">
+                <div class="kv-transfer-card__name" :title="record.name">{{ record.name }}</div>
+                <div class="kv-transfer-card__meta">
                   <span :title="record.folderPath || '根目录'">{{ record.folderPath || '根目录' }}</span>
                   <span class="rec-meta__dot" aria-hidden="true">·</span>
                   <span>{{ formatSize(record.size) }}</span>
@@ -2637,14 +2649,14 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
                   <span class="rec-meta__dot" aria-hidden="true">·</span>
                   <span>{{ formatDateTime(record.updatedAt) }}</span>
                 </div>
-                <p v-if="record.error" class="transfer-error">{{ record.error }}</p>
+                <p v-if="record.error" class="kv-transfer-card__detail kv-transfer-card__status--error">{{ record.error }}</p>
               </div>
             </div>
-            <div class="rec-actions">
-              <span class="rec-status" :class="record.status === 'success' ? 'rec-status--ok' : 'rec-status--err'">
+            <div class="kv-transfer-card__actions">
+              <span class="kv-transfer-card__status" :class="record.status === 'success' ? 'kv-transfer-card__status--success' : 'kv-transfer-card__status--error'">
                 {{ record.status === 'success' ? '成功' : '失败' }}
               </span>
-              <a v-if="record.status === 'failed'" class="rec-act rec-act--primary"
+              <a v-if="record.status === 'failed'" class="btn btn--sm"
                  :aria-label="'重试上传 ' + record.name"
                  :href="'/upload?retry=' + encodeURIComponent(record.id)">重试</a>
             </div>

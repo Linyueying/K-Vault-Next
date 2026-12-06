@@ -1576,12 +1576,13 @@
             <span class="ad-flow__bridge"><span class="ad-flow__signal"></span><i aria-hidden="true" class="fas" :class="phase === 'done' ? 'fa-check' : 'fa-link'"></i></span>
             <span class="ad-device"><span class="ad-device__icon"><i aria-hidden="true" class="fas" :class="paired ? 'fa-check' : 'fa-paper-plane'"></i></span>对方设备</span>
           </div>
-          <div v-if="transferring" class="ad-progress">
-            <div class="ad-progress__track">
-              <progress :value="activeProgress" max="1" :aria-label="role === 'send' ? '上传进度' : '接收进度'"></progress>
-              <span class="ad-progress__fill" :style="{ transform: 'scaleX(' + activeProgress + ')' }" aria-hidden="true"></span>
+          <div v-if="transferring" class="ad-progress kv-transfer-card">
+            <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas" :class="role === 'send' ? 'fa-upload' : 'fa-arrow-down'"></i></span>
+            <div class="kv-transfer-card__body">
+              <strong class="kv-transfer-card__name">{{ role === 'send' ? '正在发送文件' : '正在接收文件' }}</strong>
+              <div class="kv-transfer-card__meta"><span class="kv-transfer-card__status">{{ Math.round(activeProgress * 100) }}%</span></div>
+              <progress class="kv-transfer-progress" :value="activeProgress" max="1" :aria-label="role === 'send' ? '上传进度' : '接收进度'"></progress>
             </div>
-            <span aria-hidden="true">{{ Math.round(activeProgress * 100) }}%</span>
           </div>
         </div>
 
@@ -1662,14 +1663,14 @@
             <span v-if="totalSelectedSize">{{ formatSizeLabel(totalSelectedSize) }}</span>
           </div>
           <div class="ad-files__list">
-            <div class="ad-file" v-for="(f, i) in selectedFiles" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }">
-              <span class="ad-file__icon" :class="fileIcon(f).cls"><i aria-hidden="true" class="fas" :class="fileIcon(f).icon"></i></span>
-              <span class="ad-file__meta">
-                <span class="ad-file__name">{{ f.name }}</span>
-                <span class="ad-file__size">{{ formatSizeLabel(f.size) }} · 来自{{ f.kind === 'local' ? '本地' : '云端' }}</span>
+            <div class="ad-file kv-transfer-card" v-for="(f, i) in selectedFiles" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }">
+              <span class="ad-file__icon kv-transfer-card__icon" :class="fileIcon(f).cls"><i aria-hidden="true" class="fas" :class="fileIcon(f).icon"></i></span>
+              <span class="kv-transfer-card__body">
+                <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
+                <span class="kv-transfer-card__meta">{{ formatSizeLabel(f.size) }} · 来自{{ f.kind === 'local' ? '本地' : '云端' }}</span>
               </span>
               <!-- 只有选文件阶段可移除；传输/完成后这颗 × 只是视觉噪音，直接不渲染 -->
-              <button class="btn btn--ghost btn--icon btn--sm" v-if="phase === 'picking'" @click="removeFile(i)" title="移除">
+              <button class="btn btn--ghost btn--icon btn--sm" v-if="phase === 'picking'" @click="removeFile(i)" title="移除" aria-label="移除文件">
                 <i aria-hidden="true" class="fas fa-xmark"></i>
               </button>
             </div>
@@ -1682,14 +1683,14 @@
             <span v-if="session.totalSize">{{ formatSizeLabel(session.totalSize) }}</span>
           </div>
           <div class="ad-files__list">
-            <div class="ad-file" v-for="(f, i) in session.files" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }"
+            <div class="ad-file kv-transfer-card" v-for="(f, i) in session.files" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }"
                  :class="{ 'is-live': phase === 'downloading' && i === doneCount, 'is-done': phase === 'done' || f.status === 'downloaded' }">
-              <span class="ad-file__icon" :class="fileIcon(f).cls">
+              <span class="ad-file__icon kv-transfer-card__icon" :class="fileIcon(f).cls">
                 <i aria-hidden="true" class="fas" :class="(phase === 'done' || f.status === 'downloaded') ? 'fa-circle-check' : fileIcon(f).icon"></i>
               </span>
-              <span class="ad-file__meta">
-                <span class="ad-file__name">{{ f.name }}</span>
-                <span class="ad-file__size">
+              <span class="kv-transfer-card__body">
+                <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
+                <span class="kv-transfer-card__meta">
                   {{ formatSizeLabel(f.size) }}
                   <template v-if="phase === 'downloading' && i === doneCount"> · 接收中…</template>
                 </span>

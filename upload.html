@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css" />
     <link rel="stylesheet" href="/assets/css/design-system.css" />
     <link rel="stylesheet" href="/assets/css/theme.css" />
+    <link rel="stylesheet" href="/assets/css/transfer-console.css" />
     <link rel="stylesheet" href="/assets/css/index.css?v=chunk-launch-1" />
     <link rel="stylesheet" href="/assets/css/airdrop.css" />
     <script src="/assets/js/theme.js?v=20260305"></script>
@@ -114,22 +115,22 @@
             :expanded-names="expandedTaskNames" @toggle-name="toggleNameExpanded"></upload-queue>
         </template>
         <template v-else>
-        <section class="card upload-zone"
+        <section class="card upload-zone kv-transfer-drop"
           @click="!guestBlocked && triggerUpload()"
           @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver"
           @dragleave.prevent="onDragLeave" @drop.prevent="onDrop"
           :class="{ dragover: isDragging && !guestBlocked, 'is-settling': nodeResolving, 'is-blocked': guestBlocked }">
-          <div class="upload-zone__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up" :class="{ 'is-settling': nodeResolving }"></i></div>
-          <h2 class="upload-zone__title">{{ uploadAccessMessage || '上传文件' }}</h2>
+          <div class="upload-zone__icon kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up" :class="{ 'is-settling': nodeResolving }"></i></div>
+          <h2 class="upload-zone__title kv-transfer-drop__title">{{ uploadAccessMessage || '上传文件' }}</h2>
           <a v-if="guestBlocked && authRequired" class="btn btn--primary upload-zone__cta" :href="loginUrl">去登录</a>
-          <p v-else-if="guestBlocked && uploadAccessMessage === '访客上传已关闭'" class="upload-zone__sub">请联系站点管理员开启访客上传。</p>
+          <p v-else-if="guestBlocked && uploadAccessMessage === '访客上传已关闭'" class="upload-zone__sub kv-transfer-drop__hint">请联系站点管理员开启访客上传。</p>
           <button v-else-if="guestBlocked" class="btn upload-zone__cta" type="button" :disabled="authChecking" @click.stop="checkAuth">重新检查</button>
           <template v-else>
-            <p class="upload-zone__sub">支持拖拽文件或粘贴剪贴板中的文件。</p>
+            <p class="upload-zone__sub kv-transfer-drop__hint">支持拖拽文件或粘贴剪贴板中的文件。</p>
             <button class="btn btn--primary upload-zone__cta" type="button" :disabled="authChecking" @click.stop="triggerUpload">
               <i class="fas fa-folder-open" aria-hidden="true"></i> 选择文件
             </button>
-            <p v-if="authChecking" class="upload-zone__sub" role="status">正在检查权限和存储设置…</p>
+            <p v-if="authChecking" class="upload-zone__sub kv-transfer-drop__hint" role="status">正在检查权限和存储设置…</p>
             <div v-else class="upload-destination">
               <span class="upload-destination__folder" :title="folderPath">目录 <strong>{{ folderPath || '根目录' }}</strong></span>
               <span>
@@ -293,9 +294,9 @@
               </div>
 
               <div class="url-queue__list">
-                <div class="url-task" v-for="task in urlTasks" :key="task.id" :class="'is-' + task.phase">
+                <div class="url-task kv-transfer-card" v-for="task in urlTasks" :key="task.id" :class="'is-' + task.phase">
                   <div class="url-task__top">
-                    <span class="url-task__icon" aria-hidden="true">
+                    <span class="url-task__icon kv-transfer-card__icon" aria-hidden="true">
                       <i v-if="task.phase === 'done'" class="fas fa-circle-check"></i>
                       <i v-else-if="task.phase === 'failed'" class="fas fa-circle-exclamation"></i>
                       <i v-else-if="task.phase === 'canceled'" class="fas fa-ban"></i>
@@ -303,9 +304,9 @@
                       <i v-else-if="task.phase === 'queued'" class="fas fa-clock"></i>
                       <i v-else :class="getFileIcon(task.fileName)"></i>
                     </span>
-                    <div class="url-task__info">
+                    <div class="url-task__info kv-transfer-card__body">
                       <div class="url-task__title-row">
-                        <span class="url-task__name" :title="task.fileName">{{ task.fileName }}</span>
+                        <span class="url-task__name kv-transfer-card__name" :title="task.fileName">{{ task.fileName }}</span>
                       </div>
                       <div class="url-task__sub">
                         <strong role="status">{{ urlTaskPhaseLabel(task) }}</strong>
@@ -365,7 +366,7 @@
 
                   <!-- 流光渐变进度条 -->
                   <div v-if="task.phase !== 'failed' && task.phase !== 'canceled'" class="url-progress">
-                    <div class="url-progress__track">
+                    <div class="url-progress__track kv-transfer-progress" role="progressbar" aria-label="转存进度" :aria-valuenow="urlTaskPercent(task)">
                       <div class="url-progress__fill"
                         :class="{ 'is-indeterminate': urlTaskPercent(task) === null && task.phase !== 'queued' && task.phase !== 'paused', 'is-saving': task.phase === 'saving' || task.phase === 'finalizing', 'is-done': task.phase === 'done', 'is-queued': task.phase === 'queued', 'is-paused': task.phase === 'paused' }"
                         :style="urlTaskPercent(task) !== null ? { width: urlTaskPercent(task) + '%' } : null"></div>
@@ -1174,18 +1175,18 @@
 
       <!-- 下载进度 -->
       <transition name="pop">
-      <div class="download-panel" v-if="downloadProgress.active">
-        <div class="download-panel__title">
-          <i class="fas fa-download"></i>
-          <span class="download-panel__name">{{ downloadProgress.fileName || '下载中' }}</span>
-          <span class="download-panel__pct">{{ downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) + '%' : '' }}</span>
-        </div>
-        <div class="progress" style="margin-top: 0;">
-          <div class="progress__val" :style="{ transform: 'scaleX(' + (downloadProgress.total > 0 ? (downloadProgress.loaded / downloadProgress.total) : 0) + ')' }"></div>
-        </div>
-        <div class="download-panel__meta">
-          <span>{{ formatSize(downloadProgress.loaded) }} / {{ downloadProgress.total > 0 ? formatSize(downloadProgress.total) : '未知大小' }}</span>
-          <span class="speed" v-if="downloadProgress.speed">{{ downloadProgress.speed }}</span>
+      <div class="download-panel kv-transfer-card kv-transfer-card--raised" v-if="downloadProgress.active">
+        <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-download"></i></span>
+        <div class="kv-transfer-card__body">
+          <div class="kv-transfer-card__name">{{ downloadProgress.fileName || '下载中' }}</div>
+          <div class="kv-transfer-card__meta">
+            <span>{{ formatSize(downloadProgress.loaded) }} / {{ downloadProgress.total > 0 ? formatSize(downloadProgress.total) : '未知大小' }}</span>
+            <span class="kv-transfer-card__status kv-transfer-card__status--info">{{ downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) + '%' : '下载中' }}</span>
+            <span class="kv-transfer-card__detail--speed" v-if="downloadProgress.speed">{{ downloadProgress.speed }}</span>
+          </div>
+          <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) : null">
+            <div class="progress__val" :style="{ transform: 'scaleX(' + (downloadProgress.total > 0 ? (downloadProgress.loaded / downloadProgress.total) : 0) + ')' }"></div>
+          </div>
         </div>
       </div>
       </transition>

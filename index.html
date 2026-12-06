@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
   <link rel="stylesheet" href="/assets/css/design-system.css">
   <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/transfer-console.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
   <script src="/assets/js/app-core.js"></script>
   <script defer src="/assets/js/branding.js"></script>
@@ -319,14 +320,8 @@
       backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     }
     .drag-mask.show { display: grid; animation: fadeIn 0.18s ease; }
-    .drag-mask__box {
-      padding: 34px 46px; border-radius: var(--r-xl); text-align: center;
-      background: var(--glass-elevated); border: 2px dashed var(--primary); box-shadow: var(--shadow-elevated);
-      pointer-events: none;
-    }
-    .drag-mask__box i { display: block; font-size: 2rem; color: var(--primary); margin-bottom: 10px; }
-    .drag-mask__box strong { display: block; font-size: var(--fs-lg); }
-    .drag-mask__box span { display: block; margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
+    .drag-mask__box { width: min(calc(100% - var(--sp-6)), 26rem); pointer-events: none; }
+    .drag-mask__box .kv-transfer-drop__hint { display: block; }
 
     /* ---------- Toast ---------- */
     .toast-stack { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
@@ -542,7 +537,7 @@
           <div class="qr-box" id="airdropQr" hidden></div>
           <button type="button" class="btn btn--sm" id="airdropCopyLinkBtn"><i class="fas fa-copy"></i>复制取件链接</button>
         </div>
-        <div class="status-note" id="airdropSendInfo" hidden></div>
+        <div class="kv-transfer-card kv-transfer-card__detail" id="airdropSendInfo" role="status" hidden></div>
         <button type="button" class="btn btn--danger btn--block" id="airdropSendCancelBtn" hidden><i class="fas fa-xmark"></i>取消本次投送</button>
       </div>
 
@@ -551,7 +546,7 @@
         <p class="airdrop-hint">输入发送方提供的 6 位数字取件码，配对成功后自动下载文件。</p>
         <input type="text" class="code-input" id="airdropCodeInput" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
         <button type="button" class="btn btn--primary btn--lg btn--block" id="airdropRecvBtn"><i class="fas fa-download"></i>连接并接收</button>
-        <div class="status-note" id="airdropRecvInfo" hidden></div>
+        <div class="kv-transfer-card kv-transfer-card__detail" id="airdropRecvInfo" role="status" hidden></div>
         <button type="button" class="btn btn--danger btn--block" id="airdropRecvCancelBtn" hidden><i class="fas fa-xmark"></i>取消接收</button>
       </div>
     </div>
@@ -559,10 +554,10 @@
 
   <!-- 整页拖拽快传遮罩 -->
   <div class="drag-mask" id="dragMask">
-    <div class="drag-mask__box">
-      <i class="fas fa-bolt"></i>
-      <strong>松开即可快速直传</strong>
-      <span>单文件 ≤ 20MB 直接上传并复制链接；大文件或批量任务请前往上传台</span>
+    <div class="card kv-transfer-drop drag-mask__box">
+      <span class="kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
+      <strong class="kv-transfer-drop__title">松开即可快速直传</strong>
+      <span class="kv-transfer-drop__hint">单文件 ≤ 20MB 直接上传并复制链接；大文件或批量任务请前往上传台</span>
     </div>
   </div>
 

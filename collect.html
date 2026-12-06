@@ -1,8 +1,42 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>提交文件 · K-Vault</title>
-<link rel="stylesheet" href="/assets/css/design-system.css"><link rel="stylesheet" href="/assets/css/collect.css"><script type="module" src="/assets/js/collect.js"></script></head>
-<body><main class="collect-shell"><header><p class="eyebrow">K-VAULT / 文件收集</p><h1 id="title">提交文件</h1><p id="limit">正在检查收件链接…</p></header>
-<section class="sheet"><h2>选择要提交的文件</h2><p>待接收文件不会出现在站内公开目录。接收后遵循目标目录原有的分享规则。此链接本身不能浏览或下载文件。大文件分片提交，遇到断网请保持页面打开再继续。</p>
-<label class="picker">选择文件（可多选）<input type="file" id="files" multiple disabled></label>
-<ul id="queue" aria-label="所选文件"></ul><button id="send" type="button" disabled>开始提交</button><button id="cancel" class="subtle" type="button" hidden>取消未完成提交</button>
-<p id="status" role="status" aria-live="polite"></p><noscript>需要启用 JavaScript 才能上传。</noscript></section></main></body></html>
+<html lang="zh-CN" data-own-theme-toggle>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>提交文件 · K-Vault</title>
+  <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/assets/css/design-system.css">
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/collect.css">
+  <link rel="stylesheet" href="/assets/css/transfer-console.css">
+  <script src="/assets/js/theme.js?v=20260305"></script>
+  <script type="module" src="/assets/js/collect.js"></script>
+</head>
+<body>
+  <main class="collect-shell collect-shell--guest">
+    <header>
+      <p class="eyebrow">K-VAULT / 文件收集</p>
+      <h1 id="title">提交文件</h1>
+      <p id="limit" role="status">正在检查收件链接…</p>
+    </header>
+    <section class="card kv-transfer-drop" aria-labelledby="collect-picker-title">
+      <span class="kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
+      <h2 id="collect-picker-title" class="kv-transfer-drop__title">选择要提交的文件</h2>
+      <p class="kv-transfer-drop__hint">待接收文件不会出现在站内公开目录。收件人确认接收后，遵循目标目录原有的分享规则。此链接不能浏览或下载文件。断网时保留此页面，可以继续提交。</p>
+      <button id="pick" class="btn btn--primary" type="button" disabled><i class="fas fa-folder-open" aria-hidden="true"></i>选择文件</button>
+      <input type="file" id="files" multiple hidden disabled>
+    </section>
+    <section class="sheet" aria-labelledby="collect-queue-title">
+      <h2 id="collect-queue-title">提交队列</h2>
+      <ul id="queue" class="collect-transfer-list" aria-label="所选文件"></ul>
+      <div class="row">
+        <button id="send" class="btn btn--primary" type="button" disabled>开始提交</button>
+        <button id="cancel" class="btn" type="button" hidden>取消未完成提交</button>
+      </div>
+      <p id="status" role="status" aria-live="polite"></p>
+      <noscript>需要启用 JavaScript 才能上传。</noscript>
+    </section>
+  </main>
+</body>
+</html>

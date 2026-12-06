@@ -375,17 +375,17 @@
       },
     },
     template: `
-<div class="task">
-  <img v-if="file.preview" :src="file.preview" class="task__thumb" loading="lazy" decoding="async" alt="" />
-  <div v-else class="task__thumb" :data-task-uid="file.previewDeferred ? file.uid : null"><i :class="icon"></i></div>
-  <div class="task__info">
+<div class="task kv-transfer-card">
+  <img v-if="file.preview" :src="file.preview" class="task__thumb kv-transfer-card__icon" loading="lazy" decoding="async" alt="" />
+  <div v-else class="task__thumb kv-transfer-card__icon" :data-task-uid="file.previewDeferred ? file.uid : null"><i :class="icon"></i></div>
+  <div class="task__info kv-transfer-card__body">
     <div class="task__header">
-      <div class="task__name"
+      <div class="task__name kv-transfer-card__name"
            :class="{ 'task__name--long': longName, 'is-open': expanded }"
            :title="file.name"
            @click="toggleName">{{ file.name }}</div>
     </div>
-    <div class="task__meta">
+    <div class="task__meta kv-transfer-card__meta">
       <span class="task__nowrap">{{ ui.formatSize(file.uploadedBytes || 0) }} / {{ ui.formatSize(file.size) }}</span>
       <span class="task__status" :title="statusText" :class="{ 'task__status--warn': file.statusTone === 'warn', 'task__status--info': file.statusTone === 'info' }">• {{ statusText }}<span v-if="file.progress !== undefined" class="task__nowrap"> ({{ file.progress }}%)</span></span>
       <span v-if="chunkHint" class="task__chunkhint" :title="chunkHintTitle">{{ chunkHint }}</span>
@@ -397,7 +397,7 @@
         <span v-else-if="file.statusHint" class="task__hint" :class="{ 'task__hint--warn': file.statusTone === 'warn' }" :title="file.statusHint">• {{ file.statusHint }}</span>
       </span>
     </div>
-    <div class="progress" v-if="showProgress">
+    <div class="progress kv-transfer-progress" v-if="showProgress">
       <div class="progress__val" :class="{ 'progress__val--warn': file.statusTone === 'warn' }" :style="{ transform: progressScale }"></div>
     </div>
   </div>
