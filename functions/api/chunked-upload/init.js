@@ -381,6 +381,12 @@ async function handleUploadRequest(context) {
       chunkSize: requestedChunkSize,
       storageMode: normalizedStorage,
       folderPath,
+    }).catch((error) => {
+      if (!isTelegramChunked) throw error;
+      console.warn('Telegram upload resume lookup failed:', error?.message || error);
+      return Response.json({ error: '暂时无法读取上传断点，请重试', code: 'TG_RESUME_RETRY', retryable: true }, {
+        status: 503, headers: { 'Retry-After': '3' },
+      });
     });
     if (resumedResponse) return resumedResponse;
     if (isTelegramChunked && (!env.DB?.prepare || (!remoteSourceId && !isSampledUpload(normalizedFileId)))) {
@@ -814,6 +820,7 @@ async function tryResumeTask(env, ownerId, req) {
       const mapped = await env.img_url.get(resumeMapKey(ownerId, req.fileId));
       candidateId = normalizeUploadId(mapped);
     } catch (err) {
+      if (req.storageMode === 'telegram') throw err;
       console.error('read resume-map failed:', err);
     }
   }
@@ -847,8 +854,8 @@ async function tryResumeTask(env, ownerId, req) {
   try {
     taskData = await readUploadTask(env, candidateId);
   } catch (err) {
+    if (req.storageMode === 'telegram' || req.recoverCompleted) throw err;
     console.error('read upload task for resume failed:', err);
-    if (req.recoverCompleted) throw err;
     return null;
   }
 

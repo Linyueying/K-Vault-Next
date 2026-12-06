@@ -72,7 +72,7 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
   }
   const retryAt = Math.max(at + 500, slot.cooldown, slot.next_start_ms, Math.min(slot.until_ms, at + 5000));
-  return Response.json({ state: 'wait', retryAt, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
+  return Response.json({ state: 'wait', retryAt, retryAfterMs: retryAt - at, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
 }
 
 export async function consumePermit(db, chat, uploadId, index, ticket, sha256) {

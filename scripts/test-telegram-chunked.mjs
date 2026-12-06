@@ -1986,6 +1986,102 @@ async function uploadLifecyclePart(env, uploadId, chunkIndex) {
   return { status: response.status, body: await response.json() };
 }
 
+test('Telegram retains an early FloodWait body before aborting the outgoing stream', async (t) => {
+  const { env } = makeEnv();
+  const uploadId = await startLifecycleUpload(env);
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    const body = new ReadableStream({
+      async pull(controller) {
+        await new Promise(setImmediate);
+        signal.throwIfAborted();
+        controller.enqueue(new TextEncoder().encode('{"ok":false,"parameters":{"retry_after":95}}'));
+        controller.close();
+      },
+    });
+    return new Response(body, { status: 429 });
+  });
+
+  const result = await uploadLifecyclePart(env, uploadId, 0);
+  assert.equal(result.status, 429);
+  assert.equal(result.body.retryAfter, 95);
+
+  const permit = await lifecycleRequest(env, 'prepare', preparePost, {
+    uploadId, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: sha256(new Uint8Array(MB)),
+  });
+  assert.equal(permit.body.reason, 'cooldown');
+  assert.ok(permit.body.retryAfterMs > 90_000 && permit.body.retryAfterMs <= 95_000);
+});
+
+test('Telegram preserves Retry-After when persisting the channel cooldown fails', async (t) => {
+  const { env, db } = makeEnv();
+  const uploadId = await startLifecycleUpload(env);
+  const telegram = createMockTelegramServer();
+  telegram.setInject429Once(95);
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+  const prepare = db.prepare.bind(db);
+  t.mock.method(db, 'prepare', sql => {
+    if (sql.startsWith('INSERT INTO telegram_upload_cooldowns')) throw new Error('D1 temporarily unavailable');
+    return prepare(sql);
+  });
+
+  const result = await uploadLifecyclePart(env, uploadId, 0);
+  assert.equal(result.status, 429);
+  assert.equal(result.body.retryAfter, 95);
+});
+
+test('Telegram retries a failed session lookup without replacing the saved upload', async (t) => {
+  const { env, db } = makeEnv();
+  const telegram = createMockTelegramServer();
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+  const input = {
+    fileName: 'resume-after-outage.bin', fileSize: 2 * MB, totalChunks: 2,
+    chunkSize: MB, storageMode: 'telegram', fileId: 'resume-after-outage',
+  };
+  const { body: { uploadId } } = await lifecycleRequest(env, 'init', initPost, input);
+  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
+
+  const prepare = db.prepare.bind(db);
+  let failLookup = true;
+  t.mock.method(db, 'prepare', sql => {
+    if (failLookup && sql.startsWith('SELECT contract,expires_at FROM telegram_upload_sessions')) {
+      failLookup = false;
+      throw new Error('D1 temporarily unavailable');
+    }
+    return prepare(sql);
+  });
+  const unavailable = await lifecycleRequest(env, 'init', initPost, input);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.body.code, 'TG_RESUME_RETRY');
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM telegram_upload_sessions').get().count, 1);
+
+  const resumed = await lifecycleRequest(env, 'init', initPost, input);
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.uploadId, uploadId);
+  assert.deepEqual(resumed.body.uploadedChunks, [0]);
+});
+
+test('Telegram keeps a mismatched upstream size out of the upload receipts', async (t) => {
+  const { env } = makeEnv();
+  const uploadId = await startLifecycleUpload(env);
+  const telegram = createMockTelegramServer();
+  let wrongSize = true;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const response = await telegram.mockFetch(url, options);
+    if (!wrongSize) return response;
+    const data = await response.json();
+    data.result.document.file_size -= 1;
+    return Response.json(data);
+  });
+
+  const failed = await uploadLifecyclePart(env, uploadId, 0);
+  assert.equal(failed.status, 503);
+  const session = await env.DB.prepare('SELECT next_index FROM telegram_upload_sessions WHERE upload_id=?').bind(uploadId).first();
+  assert.equal(session.next_index, 0);
+
+  wrongSize = false;
+  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).body.success, true);
+});
+
 test('Telegram requires a stored receipt before confirming a part', async (t) => {
   const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
@@ -2183,6 +2279,7 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
       duplex: 'half',
     });
     const rawBytes = new Uint8Array(await rawReq.clone().arrayBuffer());
+    init.signal.throwIfAborted();
     assert.equal(rawBytes.byteLength, capturedContentLength, 'Streamed multipart byte length must match Content-Length');
     const fd = await rawReq.formData();
     assert.equal(fd.get('chat_id'), '-100999888777');
@@ -2266,8 +2363,7 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
     const badBody = await badRes.json();
     assert.equal(badBody.code, 'CHUNK_BYTES_MISMATCH');
 
-    // Each read takes 10s, so the complete upload exceeds the 25s timeout
-    // for a 1 MiB sendDocument while continuing to make progress.
+    // Each read takes 35s, so the stream is still making progress after two minutes.
     const slowEnv = makeEnv({ d1: true }).env;
     const slowId = await startLifecycleUpload(slowEnv, 1);
     sendSignal = null;
@@ -2275,27 +2371,15 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
     let offset = 0;
     const slowStream = new ReadableStream({
       pull(controller) {
-        t.mock.timers.tick(10_000);
+        t.mock.timers.tick(35_000);
         const end = Math.min(offset + 256 * 1024, payload.byteLength);
         controller.enqueue(payload.subarray(offset, end));
         offset = end;
         if (offset === payload.byteLength) controller.close();
       },
     }, { highWaterMark: 0 });
-    const slowRes = await chunkPost(makeContext(
-      authedRequest(`https://vault.test/api/chunked-upload/chunk?uploadId=${slowId}&chunkIndex=0`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(chunkSize),
-        },
-        body: slowStream,
-        duplex: 'half',
-      }),
-      slowEnv
-    ));
+    const slowRes = await uploadChunkWithSignal(slowEnv, slowId, 0, undefined, payload, slowStream);
     assert.equal(offset, payload.byteLength);
-    // 新实现使用 120s 硬超时：40s 的稳定推进不会被中断
     assert.equal(slowRes.status, 200);
     assert.equal(sha256(capturedPayload), sha256(payload));
   } finally {
@@ -2381,8 +2465,7 @@ test('prepare serializes the channel, and a client disconnect aborts the upstrea
   assert.equal(resumed.body.success, true);
 });
 
-async function uploadChunkWithSignal(env, uploadId, chunkIndex, signal) {
-  const bytes = new Uint8Array(MB);
+async function uploadChunkWithSignal(env, uploadId, chunkIndex, signal, bytes = new Uint8Array(MB), body = bytes) {
   const sha = crypto.createHash('sha256').update(bytes).digest('hex');
   const ticket = crypto.randomUUID();
   await env.DB.prepare(`INSERT OR REPLACE INTO telegram_channel_permits
@@ -2400,12 +2483,42 @@ async function uploadChunkWithSignal(env, uploadId, chunkIndex, signal) {
         'X-Upload-Permit': ticket,
         'X-Chunk-SHA256': sha,
       },
-      body: bytes,
+      body,
+      ...(body instanceof ReadableStream ? { duplex: 'half' } : {}),
       signal,
     }
   ), env);
   return chunkPostRaw(ctx);
 }
+
+test('Telegram retries a part when the upload is sent but Telegram stalls before returning a receipt', async (t) => {
+  const { env } = makeEnv();
+  const uploadId = await startLifecycleUpload(env);
+  const telegram = createMockTelegramServer();
+  let acknowledged = false;
+  let requestDrained;
+  const drained = new Promise(resolve => { requestDrained = resolve; });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (acknowledged) return telegram.mockFetch(url, init);
+    await new Response(init.body).arrayBuffer();
+    requestDrained();
+    return new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    });
+  });
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const uploading = uploadChunkWithSignal(env, uploadId, 0);
+  await drained;
+  await new Promise(setImmediate);
+  t.mock.timers.tick(45_000);
+  const response = await uploading;
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { code: 'TG_PART_RETRY', retryable: true, timedOut: true });
+
+  acknowledged = true;
+  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).body.success, true);
+});
 
 test('Telegram resume recovers all uploaded chunks from D1 receipts', async (t) => {
   const { env, kv } = makeEnv();

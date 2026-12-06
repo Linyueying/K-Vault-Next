@@ -1617,6 +1617,17 @@
           item.abortControllers.delete(controller);
         }
       },
+      async readUploadJson(response) {
+        try {
+          return await response.json();
+        } catch (error) {
+          if (!response.ok) return null;
+          if (error.name === "SyntaxError") {
+            throw Object.assign(new Error("上传服务响应不完整"), { retryable: true });
+          }
+          throw error;
+        }
+      },
       /* 可随任务暂停/取消即时中断的 fetch 封装（用于 init / complete 等控制面请求） */
       async fetchWithAbort(item, token, url, options = {}) {
         const rawCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -1633,8 +1644,8 @@
         try {
           const fetchOpts = Object.assign({ credentials: "include" }, options);
           if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
-          const res = await fetch(url, fetchOpts);
-          return res;
+          const response = await fetch(url, fetchOpts);
+          return { response, data: await this.readUploadJson(response) };
         } catch (err) {
           if (err && err.name === "AbortError") {
             if (!item || item.runToken !== token || item.want !== "run" || item.cancelRequested || this.schedulerDisposed) {
@@ -1644,7 +1655,7 @@
             tErr.isTimeout = true;
             throw tErr;
           }
-          if (err instanceof Error && !err.networkError) err.networkError = true;
+          if (err instanceof Error && !err.retryable) err.networkError = true;
           throw err;
         } finally {
           if (item && controller && item.abortControllers) {
@@ -2906,7 +2917,7 @@
                       validator: probe.validator || undefined,
                     }),
                   });
-                  return { res, data: await res.json().catch(() => null) };
+                  return { res, data: await this.readUploadJson(res) };
                 });
                 const result = task.storage === "r2"
                   ? await withR2RequestSlot(signal, () => fatalError || fallbackSingle ? null : send())
@@ -3069,7 +3080,7 @@
                 shareOptions: task.shareOptions,
               }),
             }));
-            completeData = await response.json().catch(() => null);
+            completeData = await this.readUploadJson(response);
             if (response.ok && completeData) break;
             if (task.storage === "telegram" && allowRepair && completeData?.code === "CHUNKS_INCOMPLETE") {
               return this.runRangeChunkedUrlTask(task, probe, controller, false);
@@ -3740,32 +3751,30 @@
         }
         return Math.min(30000, jittered);
       },
-      async waitForOnlineWhileRunning(item, token, maxWaitMs = 60000, statusText = "网络已断开，等待恢复...") {
-        if (typeof navigator === "undefined" || navigator.onLine !== false) return;
-        item.statusText = statusText;
+      async waitForOnlineWhileRunning(item, token, err) {
+        if (err.status || !(err.networkError || err.isTimeout) || navigator.onLine !== false) return false;
+        item.statusText = "上传连接中断，等待网络恢复...";
+        item.statusTone = "warn";
+        /* 浏览器的离线状态可能滞后。等待 online，同时定期用原请求确认连接。 */
+        const probeAt = Date.now() + 10000;
         await new Promise((resolve) => {
-          let settled = false;
-          let elapsed = 0;
-          const step = 200;
           const finish = () => {
-            if (settled) return;
-            settled = true;
             clearInterval(timer);
-            if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
+            window.removeEventListener("online", finish);
             resolve();
           };
-          const onOnline = () => finish();
-          if (typeof window !== "undefined") window.addEventListener("online", onOnline, { once: true });
           const timer = setInterval(() => {
-            elapsed += step;
             if (
               this.schedulerDisposed || item.want !== "run" || item.runToken !== token
-              || item.cancelRequested || navigator.onLine !== false || elapsed >= maxWaitMs
+              || item.cancelRequested || navigator.onLine !== false || Date.now() >= probeAt
             ) {
               finish();
             }
-          }, step);
+          }, 200);
+          window.addEventListener("online", finish, { once: true });
         });
+        this.assertTaskRunning(item, token);
+        return true;
       },
       isBlockingError(err) {
         if (!err) return false;
@@ -4190,11 +4199,12 @@
         };
         const MAX_DIRECT_ATTEMPTS = 3;
         let data = null;
-        for (let attempt = 1; attempt <= MAX_DIRECT_ATTEMPTS; attempt++) {
+        for (let attempt = 1; ;) {
           this.assertTaskRunning(item, token);
           let lastTime = Date.now();
           let lastLoaded = 0;
-          if (attempt === 1) item.statusText = "上传中";
+          item.statusText = "上传中";
+          item.statusTone = "";
           try {
             data = await this.withFileUploadSlot(mode, item, token, () => this.xhrUpload(`${this.baseURL}/upload`, buildFormData(), (loaded, total) => {
               /* 过期令牌的进度一律丢弃，避免旧请求把新进度条拽回去 */
@@ -4219,13 +4229,15 @@
           } catch (err) {
             if (err?.message === "__ABORTED__") throw err;
             this.assertTaskRunning(item, token);
-            if (!this.isTransientUploadError(err) || attempt >= MAX_DIRECT_ATTEMPTS) throw err;
+            if (!this.isTransientUploadError(err)) throw err;
             setQueueView(item, { uploadedBytes: 0, progress: 0, speed: "" });
-            await this.waitForOnlineWhileRunning(item, token);
+            if (await this.waitForOnlineWhileRunning(item, token, err)) continue;
             this.assertTaskRunning(item, token);
+            if (attempt >= MAX_DIRECT_ATTEMPTS) throw err;
             const wait = this.computeRetryDelay(attempt, 600, 8000, err.retryAfterMs);
             item.statusText = `上传重试 (${attempt}/${MAX_DIRECT_ATTEMPTS - 1})...`;
             await this.measureUpload(item, "retryWaitMs", () => this.sleepWhileRunning(item, wait, token));
+            attempt++;
           }
         }
         if (item.runToken !== token) throw new Error("__ABORTED__");
@@ -4271,7 +4283,7 @@
             await this.sleepUrlWait(1000, signal);
             continue;
           }
-          const started = Date.now();
+          const started = performance.now();
           const controller = new AbortController();
           const abort = () => controller.abort();
           signal.addEventListener("abort", abort, { once: true });
@@ -4282,10 +4294,11 @@
               method: "POST", credentials: "include", signal: controller.signal,
               headers: { "Content-Type": "application/json" }, body: JSON.stringify(part),
             });
-            data = await res.json().catch(() => null);
+            data = await this.readUploadJson(res);
           } catch (error) {
             signal.throwIfAborted();
-            if (controller.signal.aborted) throw this.uploadResponseError(408, { timedOut: true }, "申请发送超时");
+            if (controller.signal.aborted) throw Object.assign(new Error("申请发送超时"), { isTimeout: true });
+            if (error instanceof Error && !error.retryable) error.networkError = true;
             throw error;
           } finally {
             clearTimeout(timeout);
@@ -4297,13 +4310,14 @@
           if (data?.state === "confirmed") return data;
           if (data?.state === "send" && data.ticket) {
             if (document.hidden) continue;
-            if (Date.now() - started + 250 >= data.validForMs || !Number.isFinite(data.validForMs)) {
+            if (performance.now() - started + 250 >= data.validForMs || !Number.isFinite(data.validForMs)) {
               throw this.uploadResponseError(409, { code: "PREPARE_REQUIRED", retryable: true }, "发送许可即将到期");
             }
             return data;
           }
-          if (data?.state !== "wait" || !Number.isFinite(data.retryAt)) throw new Error("分片许可响应无效");
-          const delay = Math.max(250, data.retryAt - Date.now());
+          const waitMs = Number.isFinite(data?.retryAfterMs) ? data.retryAfterMs : data?.retryAt - Date.now();
+          if (data?.state !== "wait" || !Number.isFinite(waitMs)) throw new Error("分片许可响应无效");
+          const delay = Math.max(250, waitMs);
           if (data.reason === "cooldown" && delay > 300000) {
             const error = this.uploadResponseError(429, { code: "TG_RATE_LIMITED" }, "Telegram 长时间频控", delay);
             error.longCooldown = true;
@@ -4391,19 +4405,20 @@
           const plannedTotalChunks = Math.ceil(file.size / plannedChunkSize);
           const isResume = Boolean(item.uploadId) && !forceFreshSession;
           if (!isResume) { item.progress = 0; item.uploadedBytes = 0; }
-          item.statusText = repairMissingChunks
+          const initStatusText = repairMissingChunks
             ? `补传缺失分片 (${repairMissingChunks.length} 片)...`
             : isResume ? "恢复上传..." : "初始化任务...";
-          item.statusTone = "info";
           item.statusHint = "";
 
           /* init 控制面支持最多 3 次瞬态重试（含离线等待与 Retry-After） */
           let initData = null;
           const maxInitAttempts = 3;
-          for (let initAttempt = 1; initAttempt <= maxInitAttempts; initAttempt++) {
+          for (let initAttempt = 1; ;) {
             this.assertTaskRunning(item, token);
+            item.statusText = initStatusText;
+            item.statusTone = "info";
             try {
-              const initRes = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/init`, {
+              const { response: initRes, data } = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/init`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -4415,21 +4430,23 @@
                   recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
                 }),
               }));
-              initData = await initRes.json().catch(() => null);
+              initData = data;
               if (initRes.ok && initData) break;
               const retryAfterMs = this.parseRetryAfterMs(initRes.headers.get("Retry-After"));
               throw this.uploadResponseError(initRes.status, initData, "初始化分片失败", retryAfterMs);
             } catch (err) {
               if (err?.message === "__ABORTED__") throw err;
               this.assertTaskRunning(item, token);
-              if (!this.isTransientUploadError(err) || initAttempt >= maxInitAttempts) throw err;
-              await this.waitForOnlineWhileRunning(item, token);
+              if (!this.isTransientUploadError(err)) throw err;
+              if (await this.waitForOnlineWhileRunning(item, token, err)) continue;
               this.assertTaskRunning(item, token);
+              if (initAttempt >= maxInitAttempts) throw err;
               const wait = this.computeRetryDelay(initAttempt, 500, 8000, err.retryAfterMs);
               await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
                 item.statusText = `初始化重试 (${initAttempt}/${maxInitAttempts - 1})，${sec}s 后继续`;
                 item.statusTone = "warn";
               }));
+              initAttempt++;
             }
           }
           this.assertTaskRunning(item, token);
@@ -4533,11 +4550,12 @@
             const sha256 = integrity ? await getPartHash(index, blob) : undefined;
             const part = { uploadId, chunkIndex: index, size: blob.size, sha256, attemptId: crypto.randomUUID() };
             const url = `${this.baseURL}/api/chunked-upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${index}`;
-            for (let attempt = 1; ; attempt++) {
+            for (let attempt = 1; !failed;) {
               this.assertTaskRunning(item, token);
               try {
                 const receipt = await this.withFileUploadSlot(effectiveMode, item, token, async signal => {
                   let ticket;
+                  item.statusTone = "";
                   if (isTelegramChunked) {
                     item.statusText = `正在申请发送第 ${index + 1} 片`;
                     const permit = await this.prepareTelegramSend(part, signal, sec => {
@@ -4572,15 +4590,21 @@
                 err.chunkIndex = index;
                 setQueueView(item, { speed: "" });
                 if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) err.longCooldown = true;
-                if (err.longCooldown || this.isUploadExpiredError(err) || !this.isTransientUploadError(err) || attempt >= 5) {
+                if (err.longCooldown || this.isUploadExpiredError(err) || !this.isTransientUploadError(err)) {
                   err.chunkRetryExhausted = !this.isUploadExpiredError(err);
                   throw err;
                 }
-                await this.waitForOnlineWhileRunning(item, token);
+                if (await this.waitForOnlineWhileRunning(item, token, err)) continue;
+                this.assertTaskRunning(item, token);
+                if (attempt >= 5) {
+                  err.chunkRetryExhausted = true;
+                  throw err;
+                }
                 const delay = Math.max(err.retryAfterMs || 0, this.computeRetryDelay(attempt, 2000, 30000));
                 await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, delay, token, sec => {
-                  item.statusText = `第 ${index + 1} 片等待恢复 (${sec}s)`;
+                  item.statusText = `第 ${index + 1} 片 · ${this.formatRetryReason(err)}，${sec}s 后重试`;
                 }));
+                attempt++;
               }
             }
           };
@@ -4603,7 +4627,8 @@
           this.assertTaskRunning(item, token);
           dropQueueView(item);
           item.status = "processing";
-          item.statusText = isTelegramChunked ? "正在生成文件清单..." : "校验与合并中...";
+          const completeStatusText = isTelegramChunked ? "正在生成文件清单..." : "校验与合并中...";
+          item.statusText = completeStatusText;
           item.statusTone = "info";
           item.statusHint = isTelegramChunked ? `全部分片（${totalChunks}/${totalChunks}）已写入 Telegram` : "";
           item.speed = "";
@@ -4620,15 +4645,17 @@
           let sessionExpiredAtComplete = false;
           let missingTelegramChunks = null;
           const maxCompleteAttempts = 5;
-          for (let attempt = 1; attempt <= maxCompleteAttempts; attempt++) {
+          for (let attempt = 1; ;) {
             this.assertTaskRunning(item, token);
+            item.statusText = completeStatusText;
+            item.statusTone = "info";
             try {
-              const completeRes = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/complete`, {
+              const { response: completeRes, data } = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/complete`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ uploadId, parts: collectedParts, partChecksums }),
               }));
-              completeData = await completeRes.json().catch(() => null);
+              completeData = data;
               if ((integrity || isTelegramChunked) && completeData?.code === "CHUNKS_INCOMPLETE" &&
                   sessionAttempt < MAX_SESSION_ATTEMPTS) {
                 missingTelegramChunks = Array.isArray(completeData.missingChunks) ? completeData.missingChunks : [];
@@ -4648,14 +4675,16 @@
                 || err.code === "R2_HEAD_RETRY"
                 || err.code === "R2_COMPLETE_RETRY"
                 || err.retryable === true;
-              if (!retryableComplete || attempt >= maxCompleteAttempts) throw err;
-              await this.waitForOnlineWhileRunning(item, token);
+              if (!retryableComplete) throw err;
+              if (await this.waitForOnlineWhileRunning(item, token, err)) continue;
               this.assertTaskRunning(item, token);
+              if (attempt >= maxCompleteAttempts) throw err;
               const wait = this.computeRetryDelay(attempt, 1000, 12000, err.retryAfterMs);
               await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
                 item.statusText = `云端校验合并重试 (${attempt}/${maxCompleteAttempts - 1})，${sec}s 后继续`;
                 item.statusTone = "warn";
               }));
+              attempt++;
             }
           }
 
