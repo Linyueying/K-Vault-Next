@@ -532,13 +532,14 @@ export function getTelegramFileFromMessage(message) {
 
 const TG_DELETE_BATCH_MAX = 100;
 
-async function postTelegramDelete(url, payload, signal) {
+async function postTelegramDelete(url, payload, signal, strict=false) {
   const body = JSON.stringify(payload);
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     if (signal?.aborted) return { ok: false, status: 0 };
     try {
       const response = await fetch(url, {
         method: "POST",
+        ...(strict ? { redirect:'manual' } : {}),
         headers: { "Content-Type": "application/json" },
         body,
         ...(signal ? { signal } : {}),
@@ -607,12 +608,22 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(singleUrl, {
       chat_id: chatId,
       message_id: ids[0],
-    }, options.signal);
+    }, options.signal,Boolean(env.COLLECT_TELEGRAM_READ_SCOPE));
     if (deletedOrMissing(res)) pending.delete(ids[0]);
     else options.onSingleFailure?.(res.status, res.data?.description);
     return { deleted: 1 - pending.size, total: 1, method: "single", truncated: false, ...pendingResult() };
   }
 
+  if (options.requireSingleConfirmation) {
+    const limit=Math.min(24,Math.max(1,Number(options.maxFallbackMessages)||6));
+    for (const msgId of ids.slice(0,limit)) {
+      if(options.signal?.aborted)break;
+      const result=await postTelegramDelete(singleUrl,{chat_id:chatId,message_id:msgId},options.signal,Boolean(env.COLLECT_TELEGRAM_READ_SCOPE));
+      if(deletedOrMissing(result))pending.delete(msgId);
+      else options.onSingleFailure?.(result.status,result.data?.description);
+    }
+    return {deleted:ids.length-pending.size,total:ids.length,method:"single",truncated:ids.length>limit,...pendingResult()};
+  }
   const batchUrl = buildTelegramBotApiUrl(env, "deleteMessages");
   const maxFallback = Math.max(1, Number(options.maxFallbackMessages) || 36);
   let deleted = 0;

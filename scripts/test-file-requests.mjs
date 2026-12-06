@@ -4,6 +4,8 @@ import { listFileRecords } from '../functions/utils/metadata-d1.js';
 import { onRequest as admin } from '../functions/api/manage/collect.js';
 import { onRequest as publicRequest } from '../functions/api/collect.js';
 import { onRequest as edge } from '../functions/_middleware.js';
+import { onRequest as readAccepted } from '../functions/file/[[path]].js';
+import { onRequestPost as telegramWebhook } from '../functions/api/telegram/webhook.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
 const origin='https://example.test';
@@ -44,7 +46,7 @@ function fixture(t) {
   const manage=(data,headers={},auth=true)=>admin({env,data:auth?{manageAuth:{authenticated:true}}:{},request:request('/api/manage/collect',data?{
     method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify(data)}:{headers})});
   const create=async(opts={})=>{
-    const resp=await manage({action:'create',title:'收件',days:2,maxFiles:5,maxFileBytes:20,maxTotalBytes:60,folderPath:'',...opts});
+    const resp=await manage({action:'create',title:'收件',days:2,maxFiles:5,maxFileBytes:20,maxTotalBytes:60,folderPath:'',storage:'r2',...opts});
     assert.equal(resp.status,201,await resp.clone().text()); const data=await resp.json();return {id:data.id,token:new URL(data.url).hash.slice(1)};
   };
   const visit=(token,{url='/api/collect',...opts}={})=>publicRequest({env,request:request(url,{...opts,headers:{Authorization:'Collect '+token,...opts.headers}})});
@@ -164,7 +166,7 @@ test('cleanup is bounded, rotates ownership mismatches, and never removes unrela
 });
 test('concurrent first use of one DB in two private buckets can activate only one bucket',async t=>{
   const {env,manage,db}=fixture(t),secondBucket=r2(),other={...env,R2_BUCKET:secondBucket};
-  const body={action:'create',folderPath:'',title:'two buckets',days:1,maxFiles:1,maxFileBytes:2,maxTotalBytes:2};
+  const body={action:'create',folderPath:'',title:'two buckets',days:1,maxFiles:1,maxFileBytes:2,maxTotalBytes:2,storage:'r2'};
   let count=0,unblock;
   const both=new Promise(resolve=>{unblock=resolve;});
   for(const bucket of [env.R2_BUCKET,secondBucket]){
@@ -282,12 +284,12 @@ test('a late actor cannot overwrite a newer attempt in object storage',async t=>
   assert.equal((await f.finish()).status,201);
   assert.deepEqual(env.R2_BUCKET.completed.at(-1).physical,[2]);
 });
-test('retains one high-limit file session for the max 64 parts without holding its entire size',async t=>{
-  const {create,visit,db}=fixture(t),max=512*1048576,{token}=await create({maxFiles:1,maxFileBytes:max,maxTotalBytes:max});
+test('retains one high-limit file session for the max 256 R2 parts without holding its entire size',async t=>{
+  const {create,visit,db}=fixture(t),max=2048*1048576,{token}=await create({maxFiles:1,maxFileBytes:max,maxTotalBytes:max});
   const valid=multipartClient(visit,token),other=multipartClient(visit,token);
   assert.equal((await other.start(max+1)).status,413);
-  assert.deepEqual(await (await valid.start(max)).json(),{partBytes,totalParts:64,uploadedParts:[],received:false});
-  assert.equal((await valid.part(65,'x')).status,400);
+  assert.deepEqual(await (await valid.start(max)).json(),{partBytes,totalParts:256,uploadedParts:[],received:false});
+  assert.equal((await valid.part(257,'x')).status,400);
   assert.equal(db.prepare('SELECT bytes FROM collect_entries').get().bytes,max);
 });
 
@@ -298,7 +300,7 @@ test('cleanup rechecks recent activity after scanning its page',async t=>{
   const prepare=env.DB.prepare;
   env.DB.prepare=sql=>{
     const q=prepare(sql),bind=q.bind;
-    if(!sql.includes("SELECT e.id,e.state FROM collect_entries"))return q;
+    if(!sql.includes("SELECT e.id,e.state,l.backend FROM collect_entries"))return q;
     q.bind=(...params)=>{
       const bound=bind(...params),all=bound.all;
       bound.all=async()=>{
@@ -325,4 +327,177 @@ test('an unacknowledged init retries under a fresh object key',async t=>{
   assert.notEqual(db.prepare('SELECT object_key FROM collect_entries').get().object_key,first);
   assert.equal((await f.part(1,'abc')).status,200);
   assert.equal((await f.finish()).status,201);
+});
+
+const telegramBytes=16*1048576;
+const tgChat='-1009876543210',tgBot='123456789',tgToken=tgBot+':local_fixture_token_never_sent';
+function fakeTelegram(t,env){
+  env.TG_Bot_Token=tgToken;env.TG_Chat_ID=tgChat;
+  const state={objects:new Map(),writes:0,deletes:[],api:[],type:'channel'};
+  const before=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=before;});
+  const ok=result=>Response.json({ok:true,result});
+  const bad=(status,description,parameters)=>Response.json({ok:false,error_code:status,description,parameters},{status});
+  globalThis.fetch=async(input,options={})=>{
+    const url=new URL(input instanceof Request?input.url:input);
+    assert.equal(url.hostname,'api.telegram.org');
+    if(url.pathname.startsWith('/file/bot')){
+      assert.equal(options.redirect,'manual');
+      const id=decodeURIComponent(url.pathname.split('/').at(-1)).replace(/\.bin$/,'');
+      const obj=state.objects.get(id);
+      return obj?new Response(obj.bytes,{headers:{'Content-Length':String(obj.bytes.byteLength)}}):new Response(null,{status:404});
+    }
+    assert.equal(url.pathname.split('/')[1],'bot'+tgToken);
+    const api=url.pathname.split('/').at(-1);state.api.push(api);
+    assert.equal(options.redirect,'manual');
+    if(api==='getMe')return ok({id:Number(tgBot),is_bot:true});
+    if(api==='getChat')return ok({id:Number(tgChat),type:state.type,username:state.username,linked_chat_id:state.linkedChat});
+    if(api==='sendDocument'){
+      const doc=options.body.get('document');
+      assert.equal(options.body.get('chat_id'),tgChat);
+      assert.equal(options.body.get('protect_content'),'true');
+      assert.equal(options.body.get('caption'),doc.name);
+      assert.match(doc.name,/^kvault-collect-[a-f0-9]{32}-[0-9]+\.bin$/);
+      const mid=++state.writes;
+      if(state.rate){state.rate=false;return bad(429,'slow down',{retry_after:3});}
+      const data=new Uint8Array(await doc.arrayBuffer());
+      const key='test_file_'+mid;
+      state.objects.set(key,{bytes:data,messageId:mid});
+      if(state.onWrite)await state.onWrite();
+      if(state.unknown)throw Error('Connection lost with no receipt');
+      if(state.redirect)return new Response(null,{status:302,headers:{Location:'https://example.test/redir'}});
+      return ok({chat:{id:Number(tgChat)},message_id:mid,document:{file_id:key,file_size:state.wrongLength?data.byteLength+1:data.byteLength}});
+    }
+    if(api==='getFile'){
+      const id=url.searchParams.get('file_id');const obj=state.objects.get(id);
+      return obj?ok({file_path:'documents/'+id+'.bin',file_size:obj.bytes.byteLength}):bad(404,'not found');
+    }
+    if(api==='deleteMessage'){
+      const request=JSON.parse(options.body);assert.equal(request.chat_id,tgChat);state.deletes.push(request.message_id);
+      if(state.denyDelete)return bad(400,"message can't be deleted");
+      for(const [id,item] of state.objects)if(item.messageId===request.message_id)state.objects.delete(id);
+      return ok(true);
+    }
+    throw Error('Unexpected Telegram operation: '+api);
+  };
+  return state;
+}
+test('Telegram default reuses configured aliases; optional R2 can initialize after Telegram and defaults never move links',async t=>{
+  const {env,db,manage,create}=fixture(t);
+  const p=fakeTelegram(t,env);
+  const oldBucket=env.R2_BUCKET;delete env.R2_BUCKET;
+  const first=await create({storage:undefined});
+  assert.equal((await (await manage()).json()).defaultStorage,'telegram');
+  assert.equal(db.prepare('SELECT backend FROM collect_links WHERE id=?').get(first.id).backend,'telegram');
+  assert.deepEqual(p.api,['getMe','getChat']);
+  env.R2_BUCKET=oldBucket;
+  const r2=await create();
+  assert.equal(db.prepare('SELECT backend FROM collect_links WHERE id=?').get(r2.id).backend,'r2');
+  assert.deepEqual(await (await manage({action:'set-default-storage',storage:'r2'})).json(),{ok:true,defaultStorage:'r2'});
+  const second=await create({storage:undefined});
+  assert.equal(db.prepare('SELECT backend FROM collect_links WHERE id=?').get(second.id).backend,'r2');
+  assert.equal(db.prepare('SELECT backend FROM collect_links WHERE id=?').get(first.id).backend,'telegram');
+});
+test('Telegram multi-part file stays private until explicit acceptance and retains original bot/chat in file storage metadata',async t=>{
+  const {env,db,manage,create,visit}=fixture(t); const p=fakeTelegram(t,env);delete env.R2_BUCKET;
+  const target=await create({storage:'telegram',maxFileBytes:telegramBytes+5,maxTotalBytes:telegramBytes+5}),
+    f=multipartClient(visit,target.token);
+  const started=await f.start(telegramBytes+5,'target.html');assert.equal(started.status,200);
+  assert.deepEqual(await started.json(),{partBytes:telegramBytes,totalParts:2,uploadedParts:[],received:false});
+  assert.equal((await f.part(1,'too short')).status,400);assert.equal(p.writes,0);
+  const one=new Uint8Array(telegramBytes).fill(17);
+  assert.deepEqual(await (await f.part(1,one)).json(),{uploaded:true});
+  assert.deepEqual((await (await f.start(telegramBytes+5,'target.html')).json()).uploadedParts,[1]);
+  assert.equal((await f.part(2,'hello')).status,200);
+  assert.deepEqual(await (await f.finish()).json(),{received:true});assert.equal(p.writes,2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n,0);
+  const entry=state(db);
+  const download=(auth,options={})=>admin({env,data:auth?{manageAuth:{authenticated:true}}:{},request:new Request(origin+'/api/manage/collect?download='+entry.id,options)});
+  assert.equal((await download(false)).status,401);
+  const head=await download(true,{method:'HEAD'});assert.equal(head.status,200);assert.equal(Number(head.headers.get('X-KVault-Chunk-Size')),telegramBytes);
+  const tail=await download(true,{headers:{Range:'bytes='+telegramBytes+'-'+(telegramBytes+4)}});
+  assert.equal(tail.status,206);assert.equal(await tail.text(),'hello');assert.match(tail.headers.get('Content-Disposition'),/^attachment/);
+  assert.equal((await manage({action:'accept',id:entry.id})).status,200);
+  const row=db.prepare('SELECT * FROM files').get();
+  assert.equal(row.storage,'telegram');assert.equal(row.file_size,telegramBytes+5);
+  assert.deepEqual(JSON.parse(row.storage_extra).collectTelegram,{botId:tgBot,chatId:tgChat});
+  assert.deepEqual(JSON.parse(row.storage_extra).telegramChunks.map(e=>e.size),[telegramBytes,5]);
+  const scope=await readAccepted({request:new Request(origin+'/file/'+row.id,{headers:{Range:'bytes='+telegramBytes+'-'+(telegramBytes+4)}}),params:{path:[row.id]},env});
+  assert.equal(scope.status,206);assert.equal(await scope.text(),'hello');
+  env.TG_Chat_ID='-1001111111111';
+  assert.equal((await readAccepted({request:new Request(origin+'/file/'+row.id),params:{path:[row.id]},env})).status,503);
+  assert.equal((await download(true)).status,404);
+});
+test('Telegram refuses public current targets and exact-identity changes before storing',async t=>{
+  const {env,create,manage,visit}=fixture(t);const tg=fakeTelegram(t,env);delete env.R2_BUCKET;
+  const opts={action:'create',folderPath:'',title:'test',days:1,maxFiles:1,maxFileBytes:100,maxTotalBytes:100};
+  tg.username='public_channel';
+  assert.equal((await manage(opts)).status,503);
+  tg.username=null;tg.linkedChat=-1001234567890;
+  assert.equal((await manage(opts)).status,503);
+  tg.linkedChat=null;tg.type='private';tg.username='recipient_username';
+  const l=await create({storage:'telegram'}),f=multipartClient(visit,l.token);
+  assert.equal((await f.start(5)).status,200);
+  tg.type='supergroup';tg.username=null;tg.linkedChat=-1001234567890;assert.equal((await f.part(1,'hello')).status,503);
+  tg.linkedChat=null;env.TG_Chat_ID='-1009999999999';
+  assert.equal((await f.part(1,'hello')).status,503);
+  assert.equal(tg.writes,0);
+});
+test('Telegram unknown send is never retried or counted complete; administrator can reconcile after grace',async t=>{
+  const {env,db,create,visit,manage}=fixture(t);const p=fakeTelegram(t,env);delete env.R2_BUCKET;
+  const l=await create({storage:'telegram',maxFiles:1}),a=multipartClient(visit,l.token),b=multipartClient(visit,l.token);
+  assert.equal((await a.start(3)).status,200);
+  p.unknown=true;assert.equal((await a.part(1,'abc')).status,409);p.unknown=false;
+  assert.equal((await a.part(1,'abc')).status,409);assert.equal((await a.finish()).status,409);
+  assert.equal(p.writes,1);const entry=state(db);
+  assert.equal((await a.abort()).status,503);assert.equal((await b.start(3)).status,409);
+  const location=await (await manage({action:'telegram-locators',id:entry.id})).json();
+  assert.match(location.locators[0].name,/^kvault-collect-[0-9a-f]{32}-1\.bin$/);
+  assert.equal((await manage({action:'confirm-telegram-cleanup',id:entry.id,confirmed:true})).status,409);
+  db.exec('UPDATE collect_multipart_parts SET telegram_sent_at=0');
+  p.objects.clear(); // trusted administrator actually removed the opaque part in their chat
+  const done=await manage({action:'confirm-telegram-cleanup',id:entry.id,confirmed:true});
+  assert.deepEqual(await done.json(),{ok:true,manual:true});
+  assert.equal(db.prepare('SELECT telegram_status FROM collect_multipart_parts').get().telegram_status,'manual');
+  assert.equal((await b.start(3)).status,200);
+});
+test('Telegram rate limit is safe to retry, revocation retains confirmed custody until deletion',async t=>{
+  const {env,db,create,visit,manage}=fixture(t);const p=fakeTelegram(t,env);delete env.R2_BUCKET;
+  const l=await create({storage:'telegram'}),a=multipartClient(visit,l.token);assert.equal((await a.start(3)).status,200);
+  p.rate=true;const rate=await a.part(1,'abc');assert.equal(rate.status,429);assert.equal(rate.headers.get('Retry-After'),'3');
+  assert.equal((await a.part(1,'abc')).status,429);assert.equal(p.writes,1);
+  db.exec('UPDATE telegram_upload_cooldowns SET until_ms=0');
+  p.onWrite=async()=>{assert.equal((await manage({action:'revoke',id:l.id})).status,200);};
+  assert.equal((await a.part(1,'abc')).status,409);assert.equal((await a.finish()).status,404);
+  const entry=state(db);
+  assert.notEqual(entry.state,'received');p.denyDelete=true;
+  const pending=await (await manage({action:'cleanup'})).json();assert.deepEqual(pending,{examined:1,cleaned:0});
+  assert.equal(state(db).state,'mp_cleanup');
+  p.denyDelete=false;
+  db.exec('UPDATE collect_entries SET cleanup_after=0; UPDATE collect_multipart_parts SET telegram_cleanup_after=0');
+  assert.deepEqual(await (await manage({action:'cleanup'})).json(),{examined:1,cleaned:1});
+  assert.equal(state(db).state,'failed');assert.equal(p.objects.size,0);
+});
+test('configured 2 GiB Telegram boundary accepts 128 parts and exceeds neither file nor aggregate quota',async t=>{
+  const {env,db,create,visit}=fixture(t);fakeTelegram(t,env);delete env.R2_BUCKET;
+  const max=2147483648,l=await create({storage:'telegram',maxFileBytes:max,maxTotalBytes:max});
+  const a=multipartClient(visit,l.token),b=multipartClient(visit,l.token);
+  assert.equal((await b.start(max+1)).status,413);
+  assert.deepEqual(await (await a.start(max)).json(),{partBytes:telegramBytes,totalParts:128,uploadedParts:[],received:false});
+  assert.equal((await b.start(1)).status,409);
+  assert.equal((await a.part(129,'z')).status,400);
+  assert.equal(db.prepare('SELECT bytes FROM collect_entries').get().bytes,max);
+});
+test('normal Telegram webhook skips quarantined part marker, not ordinary existing channel posts',async t=>{
+  const {env,db}=fixture(t);env.TG_Bot_Token=tgToken;env.TG_Chat_ID=tgChat;
+  env.TELEGRAM_WEBHOOK_SECRET='fixture_webhook_secret';env.TG_UPLOAD_NOTIFY='false';
+  const send=(name,caption)=>telegramWebhook({env,request:new Request(origin+'/api/telegram/webhook',{
+    method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'fixture_webhook_secret'},
+    body:JSON.stringify({channel_post:{message_id:101,chat:{id:Number(tgChat)},caption,document:{file_id:'telegram_file_101',file_size:3,file_name:name,mime_type:'application/octet-stream'}}}),
+  })});
+  assert.deepEqual(await (await send('kvault-collect-reserved.bin')).json(),{ok:true,ignored:'intake'});
+  assert.deepEqual(await (await send('renamed.bin','kvault-collect-reserved.bin')).json(),{ok:true,ignored:'intake'});
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n,0);
+  const normal=await send('notes.txt');assert.equal(normal.status,200);assert.match((await normal.json()).directLink,/\/file\//);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n,1);
 });

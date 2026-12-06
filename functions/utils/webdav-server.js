@@ -1,3 +1,4 @@
+import { collectTelegramEnv } from './collect-telegram-storage.js';
 import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js';
 /**
  * WebDAV **服务端** 核心逻辑。
@@ -954,10 +955,13 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
   let stored, fileSize;
   if (sourceMetadata.telegramChunked && Array.isArray(sourceMetadata.telegramChunks)) {
     const manifest = readTelegramManifest(sourceMetadata);
+    if(sourceMetadata.collectTelegram && manifest.chunks.length>8)throw new Error('较大的 Telegram 收件请先下载或移动到 R2，再进行 WebDAV 复制。');
+    const sourceEnv=sourceMetadata.collectTelegram?collectTelegramEnv(env,sourceMetadata.collectTelegram):env;
+    if(!sourceEnv)throw new Error('Telegram intake source unavailable');
     const telegramChunks = [];
     try {
       for (const chunk of manifest.chunks) {
-        const bytes = await readTelegramBytes(env, chunk.fileId);
+        const bytes = await readTelegramBytes(sourceEnv, chunk.fileId);
         if (!bytes || bytes.byteLength !== chunk.size) throw new Error('Telegram 分片长度不匹配。');
         const part = await putToTelegram(bytes, name + '.part', 'application/octet-stream', env);
         telegramChunks.push({ i: chunk.i, size: chunk.size, fileId: part.extra.telegramFileId,
@@ -1145,19 +1149,22 @@ async function readBackendBytes(env, stat) {
 
   if (storage === 'telegram') {
     const fileId = metadata.telegramFileId || String(stat.kvKey).split('.')[0];
-    return readTelegramBytes(env, fileId);
+    const scoped=metadata.collectTelegram?collectTelegramEnv(env,metadata.collectTelegram):env;
+    return scoped?readTelegramBytes(scoped,fileId):null;
   }
 
   return null;
 }
 
 async function readTelegramBytes(env, fileId) {
-  const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`);
+  const options=env.COLLECT_TELEGRAM_READ_SCOPE?{redirect:'manual'}:{};
+  const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`,options);
   const data = await res.json().catch(() => null);
   const filePath = data?.result?.file_path;
   if (!res.ok || !filePath) return null;
+  if(env.COLLECT_TELEGRAM_READ_SCOPE && !/^[A-Za-z0-9_/-]+\.[A-Za-z0-9]+$/.test(filePath))return null;
   const origin = envValue(env, 'TG_API_BASE') || 'https://api.telegram.org';
-  const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`);
+  const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`,options);
   return binRes.ok ? binRes.arrayBuffer() : null;
 }
 

@@ -1,3 +1,4 @@
+import { collectTelegramEnv } from '../utils/collect-telegram-storage.js';
 import { getRuntimeConfig } from '../utils/runtime-config.js';
 import { readTelegramManifest } from '../utils/telegram.js';
 import { createS3Client } from '../utils/s3client.js';
@@ -590,7 +591,7 @@ export function markPublicCacheable(context, response) {
  */
 function isImmutablePublic(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
-  if (metadata.isFolder === true) return false;
+  if (metadata.isFolder === true || metadata.collectTelegram) return false;
   if (Number(metadata.shareExpiresAt || 0) > 0) return false;
   if (metadata.sharePasswordHash) return false;
   return true;
@@ -713,6 +714,8 @@ if (!fileId) {
     if (recordResult?.trashedAt || (env.img_url && !record?.metadata)) {
       return errorResponse('File not found', 404);
     }
+
+    if (record?.metadata?.collectTelegram && !collectTelegramEnv(env,record.metadata.collectTelegram)) return errorResponse('Telegram intake storage unavailable',503);
 
     const fullTelegramDownload = request.method === 'GET' && !request.headers.has('Range') &&
       record?.metadata?.telegramChunked === true &&
@@ -1096,15 +1099,16 @@ function extractFileNameFromDisposition(header) {
 }
 
 export async function handleTelegramFile(context, fileId, record = null) {
-  const { request, env } = context;
-
-  const metadata = record?.metadata || {};
+  const {request}=context;
+  const metadata=record?.metadata||{};
+  const env=metadata.collectTelegram?collectTelegramEnv(context.env,metadata.collectTelegram):context.env;
+  if(!env)return errorResponse('Telegram intake storage unavailable',503);
   const fileName = metadata.fileName || fileId;
-  const mimeType = getMimeType(fileName);
+  const mimeType = metadata.collectTelegram?'application/octet-stream':getMimeType(fileName);
 
   // Telegram 虚拟分片对象：流式拼接 + 跨分片原生 Range
   if (metadata.telegramChunked === true) {
-    return handleChunkedTelegramFile(context, fileId, record);
+    return handleChunkedTelegramFile(context, fileId, record, env);
   }
 
   // 优先用 metadata 里记录的 file_id，其次才回退到「kvKey 第一段即 file_id」
@@ -1185,7 +1189,7 @@ function isBrowserFileNavigation(request) {
   return /\b(?:Via|Mozilla|AppleWebKit|Gecko|CriOS|FxiOS|Chrome|Chromium|Safari|Firefox|EdgA?|SamsungBrowser)\b/i.test(agent);
 }
 
-function telegramDownloadPage(fileName, totalSize) {
+export function telegramDownloadPage(fileName, totalSize) {
   const name = String(fileName).replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
@@ -1495,11 +1499,11 @@ async function openTelegramChunkSlice(
  * - 响应头发出后的流内失败无法再改状态码，因此把可能失败的窗口压到最小：
  *   首片在发头前打开，整片透传不再有 JS 泵与多片调度
  */
-async function handleChunkedTelegramFile(context, fileId, record) {
-  const { request, env } = context;
+async function handleChunkedTelegramFile(context, fileId, record, env) {
+  const { request } = context;
   const metadata = record?.metadata || {};
   const fileName = metadata.fileName || fileId;
-  const mimeType = getMimeType(fileName);
+  const mimeType = metadata.collectTelegram?'application/octet-stream':getMimeType(fileName);
 
   const downloadId = crypto.randomUUID();
   let originRequests = 0;
@@ -1878,6 +1882,7 @@ async function fetchTelegramUpstream(env, request, filePath) {
 
   return fetch(buildTelegramFileUrl(env, filePath), {
     method: isHead ? 'HEAD' : 'GET',
+    ...(env.COLLECT_TELEGRAM_READ_SCOPE ? { redirect:'manual' } : {}),
     headers: fetchHeaders,
     cf: { cacheTtl: 0, cacheEverything: false },
   });
@@ -2469,14 +2474,17 @@ export function clearTgFilePathMemoryCache() {
  * 触发时机：用该路径去取文件却失败了。此时多半是 Telegram 侧的路径轮换，
  * 而不是文件真的没了 —— 清掉后下一次访问会重新走一次 getFile。
  */
+function scopedTelegramId(env,fileId) {
+  return env?.COLLECT_TELEGRAM_READ_SCOPE?env.COLLECT_TELEGRAM_READ_SCOPE+':'+fileId:fileId;
+}
 async function invalidateTelegramFilePath(env, fileId, context = null, options = null) {
   if (!fileId) return;
-  tgFilePathCache.delete(fileId);
+  tgFilePathCache.delete(scopedTelegramId(env,fileId));
   const useKv = options?.useKv !== false;
   const useEdgeCache = options?.useEdgeCache !== false;
 
   if (useEdgeCache && typeof caches !== 'undefined' && caches?.default) {
-    const edgeKey = buildTgPathEdgeCacheKey(context?.request?.url, fileId);
+    const edgeKey = buildTgPathEdgeCacheKey(context?.request?.url, scopedTelegramId(env,fileId));
     if (edgeKey) {
       await caches.default.delete(edgeKey).catch(() => {});
     }
@@ -2484,7 +2492,7 @@ async function invalidateTelegramFilePath(env, fileId, context = null, options =
 
   if (!useKv || !env?.img_url) return;
   try {
-    await env.img_url.delete(`${TG_PATH_KV_PREFIX}${fileId}`);
+    await env.img_url.delete(`${TG_PATH_KV_PREFIX}${scopedTelegramId(env,fileId)}`);
   } catch (error) {
     console.warn('Failed to invalidate tgpath cache:', error?.message || error);
   }
@@ -2502,19 +2510,20 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
   }
 
   // ---- L1：isolate 内存（零往返） ----
-  const cached = tgFilePathCache.get(fileId);
+  const cacheId=scopedTelegramId(env,fileId);
+  const cached = tgFilePathCache.get(cacheId);
   if (cached) {
     if (cached.expiresAt > Date.now()) {
       if (context) context.__kvTgPathSource = 'memory';
       return { ok: true, path: cached.path };
     }
-    tgFilePathCache.delete(fileId);
+    tgFilePathCache.delete(cacheId);
   }
 
   const useKv = options?.useKv !== false;
   const useEdgeCache = !useKv && options?.useEdgeCache !== false;
   const edgeCache = useEdgeCache && typeof caches !== 'undefined' && caches?.default ? caches.default : null;
-  const edgeKey = edgeCache ? buildTgPathEdgeCacheKey(context?.request?.url, fileId) : null;
+  const edgeKey = edgeCache ? buildTgPathEdgeCacheKey(context?.request?.url, scopedTelegramId(env,fileId)) : null;
 
   // ---- L2a：Cloudflare Edge Cache API（单片虚拟分片专用：免费、不占 KV 额度、同 PoP 跨 isolate 共享） ----
   if (edgeCache && edgeKey) {
@@ -2523,7 +2532,7 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
       if (edgeResp && edgeResp.ok) {
         const stored = (await edgeResp.text()).trim();
         if (stored) {
-          rememberTgFilePath(fileId, stored);
+          rememberTgFilePath(cacheId, stored);
           if (context) context.__kvTgPathSource = 'edge-cache';
           return { ok: true, path: stored };
         }
@@ -2546,12 +2555,12 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
 
   // ---- L2b：KV（普通单文件：跨 isolate / 跨 PoP 共享，边缘读 ~5-20ms） ----
   const persistKv = useKv && Boolean(env?.img_url);
-  const kvCacheKey = `${TG_PATH_KV_PREFIX}${fileId}`;
+  const kvCacheKey = `${TG_PATH_KV_PREFIX}${scopedTelegramId(env,fileId)}`;
   if (persistKv) {
     try {
       const stored = await env.img_url.get(kvCacheKey);
       if (stored) {
-        rememberTgFilePath(fileId, stored);
+        rememberTgFilePath(cacheId, stored);
         if (context) context.__kvTgPathSource = 'kv';
         return { ok: true, path: stored };
       }
@@ -2561,12 +2570,12 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
   }
 
   // ---- L3：Bot API（唯一可能跨洋的一跳） ----
-  let pending = tgFilePathInFlight.get(fileId);
+  let pending = tgFilePathInFlight.get(cacheId);
   if (!pending) {
     pending = getTelegramFilePathDetailed(env, fileId, options?.budget).finally(() => {
-      tgFilePathInFlight.delete(fileId);
+      tgFilePathInFlight.delete(cacheId);
     });
-    tgFilePathInFlight.set(fileId, pending);
+    tgFilePathInFlight.set(cacheId, pending);
   }
 
   const res = await pending;
@@ -2574,7 +2583,7 @@ async function resolveTelegramFilePathDetailed(env, fileId, context = null, opti
     return res || { ok: false, path: null, status: 503, retryAfter: 2, error: 'Telegram getFile failed' };
   }
 
-  rememberTgFilePath(fileId, res.path);
+  rememberTgFilePath(cacheId, res.path);
   if (context) context.__kvTgPathSource = 'api';
 
   // 回填 L2：单片虚拟分片写免费 Edge Cache（45min，0 KV 写）；普通单文件回填 KV
@@ -2639,11 +2648,12 @@ async function getTelegramFilePathDetailed(env, fileId, budget = null) {
     try {
       const response = await fetch(url, {
         method: 'GET',
-        ...(budget ? { redirect: 'manual' } : {}),
+        ...((budget || env.COLLECT_TELEGRAM_READ_SCOPE) ? { redirect: 'manual' } : {}),
         ...(ctrl ? { signal: ctrl.signal } : {}),
       });
       const data = await response.json().catch(() => null);
-      if (response.ok && data?.ok && data?.result?.file_path) {
+      if (response.ok && data?.ok && data?.result?.file_path &&
+          (!env.COLLECT_TELEGRAM_READ_SCOPE || /^[A-Za-z0-9_/-]+\.[A-Za-z0-9]+$/.test(data.result.file_path))) {
         return { ok: true, path: data.result.file_path };
       }
 

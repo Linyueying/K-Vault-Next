@@ -1,3 +1,4 @@
+import { collectTelegramEnv } from './collect-telegram-storage.js';
 import { canDeleteFromStorageNode } from './storage-location.js';
 import { inferStorageType } from './file-list.js';
 import { createS3Client } from './s3client.js';
@@ -39,8 +40,12 @@ export function telegramMessageIds(metadata) {
   return [...new Set([telegramMessageId(metadata.telegramMessageId), ...chunks.map(telegramChunkId)].filter(Boolean))];
 }
 
+export function telegramStorageReference(metadata,id) {
+  const scoped=metadata.collectTelegram;
+  return scoped?'telegram:collect:'+String(scoped.botId)+':'+String(scoped.chatId)+':'+id:'telegram:'+id;
+}
 export function storageReferences(key, metadata, storage = inferStorageType(key, metadata)) {
-  if (isTelegramStorage(storage)) return telegramMessageIds(metadata).map(id => 'telegram:' + id);
+  if (isTelegramStorage(storage)) return telegramMessageIds(metadata).map(id => telegramStorageReference(metadata,id));
   const location = objectLocator(storage, key, metadata);
   return location ? [storage + ':' + location] : [];
 }
@@ -48,7 +53,7 @@ export function storageReferences(key, metadata, storage = inferStorageType(key,
 async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects, completedMessages) {
   const ids = telegramMessageIds(metadata);
   const chunks = metadata.telegramChunks;
-  const eligible = ids.filter(id => !protectedObjects.has('telegram:' + id));
+  const eligible = ids.filter(id => !protectedObjects.has(telegramStorageReference(metadata,id)));
   const alreadyDone = eligible.filter(id => completedMessages.has(id));
   const remaining = eligible.filter(id => !completedMessages.has(id));
   const result = {
@@ -57,11 +62,13 @@ async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects, c
       (!Array.isArray(chunks) || !chunks.length || !chunks.every(telegramChunkId))),
   };
   if (!remaining.length) return result;
-  if (verifiedObjects && remaining.some(id => !verifiedObjects.has('telegram:' + id))) {
+  if (verifiedObjects && remaining.some(id => !verifiedObjects.has(telegramStorageReference(metadata,id)))) {
     return { ...result, reason: 'ownership' };
   }
-  const chat = envValue(env, 'TG_CHAT_ID');
-  if (!chat || !envValue(env, 'TG_BOT_TOKEN')) return { ...result, reason: 'configuration' };
+  const scoped=metadata.collectTelegram?collectTelegramEnv(env,metadata.collectTelegram):env;
+  if(!scoped)return {...result,reason:'channel'};
+  const chat = envValue(scoped, 'TG_CHAT_ID');
+  if (!chat || !envValue(scoped, 'TG_BOT_TOKEN')) return { ...result, reason: 'configuration' };
   if ((!metadata.telegramChatId && envValue(env, 'ALLOW_UNVERIFIED_LEGACY_PURGE').toLowerCase() !== 'true') ||
       (metadata.telegramChatId && String(metadata.telegramChatId) !== String(chat))) {
     return { ...result, reason: 'channel' };
@@ -70,9 +77,15 @@ async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects, c
   try {
     const reasons = new Set();
     const signal = AbortSignal.timeout(8000);
-    const batch = remaining.slice(0, 400);
-    const { deleted, truncated, pendingMessageIds } = await deleteTelegramMessagesBatch(env, batch, {
+    const scope=Boolean(metadata.collectTelegram);
+    const cursor=Number(metadata.trashTelegramCleanup?.nextMessageCursor)||0;
+    const sorted=scope?remaining.slice().sort((left,right)=>left-right):remaining;
+    const start=scope?sorted.findIndex(id=>id>cursor):-1;
+    const ordered=start<0?sorted:sorted.slice(start).concat(sorted.slice(0,start));
+    const batch = ordered.slice(0,scope?12:400);
+    const { deleted, truncated, pendingMessageIds } = await deleteTelegramMessagesBatch(scoped, batch, {
       missingIsSuccess: true, maxFallbackMessages: 12, includePending: true, signal,
+      requireSingleConfirmation:Boolean(metadata.collectTelegram),
       onSingleFailure(status, description = '') {
         if (status === 429) reasons.add('rateLimit');
         else if (status === 401 || status === 403 || /not enough rights/i.test(description)) reasons.add('permission');
@@ -86,6 +99,7 @@ async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects, c
     return {
       ...result, confirmed: alreadyDone.length + deleted, unconfirmed: remaining.length - deleted,
       ...(reasons.size ? { reasons: [...reasons] } : {}),
+      ...(scope && batch.length ? {nextMessageCursor:batch.at(-1)} : {}),
     };
   } catch {
     return result;

@@ -871,6 +871,20 @@ const M0036_FILE_REQUEST_MULTIPART = [
   )`,
 ];
 
+const M0037_FILE_REQUEST_TELEGRAM = [
+  `CREATE TABLE IF NOT EXISTS collect_preferences (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), backend TEXT NOT NULL CHECK(backend IN ('telegram','r2'))
+  )`,
+  `ALTER TABLE collect_links ADD COLUMN backend TEXT NOT NULL DEFAULT 'r2'`,
+  `ALTER TABLE collect_links ADD COLUMN telegram_bot_id TEXT`,
+  `ALTER TABLE collect_links ADD COLUMN telegram_chat_id TEXT`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_status TEXT`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_message_id INTEGER`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_file_id TEXT`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_sent_at INTEGER`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_cleanup_after INTEGER NOT NULL DEFAULT 0`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -964,6 +978,7 @@ export const MIGRATIONS = [
   { id: '0034_telegram_upload_permits', statements: M0034_TELEGRAM_UPLOAD_PERMITS },
   { id: '0035_file_requests', atomic: true, statements: M0035_FILE_REQUESTS },
   { id: '0036_file_request_multipart', atomic: true, statements: M0036_FILE_REQUEST_MULTIPART },
+  { id: '0037_file_request_telegram', atomic: true, guard: {type:'column',table:'collect_links',column:'backend'}, statements: M0037_FILE_REQUEST_TELEGRAM },
 ];
 
 // ============================================================================

@@ -1,3 +1,4 @@
+import { COLLECT_TG_FILE_PREFIX } from '../../utils/collect-telegram-storage.js';
 import { envValue } from '../../utils/env-config.js';
 import {
   checkAuthentication,
@@ -90,6 +91,15 @@ export async function onRequestPost(context) {
   const message = update?.message || update?.channel_post;
   if (!message) {
     return jsonResponse({ ok: true, ignored: 'no-message' });
+  }
+
+  // Parts share the configured Telegram chat with ordinary uploads. A
+  // reserved opaque document name and caption distinguish them from ordinary
+  // channel posts, even after a binding change. Never create an index/backlink.
+  const names=[message.caption,message.document?.file_name,message.video?.file_name,
+    message.audio?.file_name,message.animation?.file_name,message.voice?.file_name,message.video_note?.file_name,message.sticker?.file_name];
+  if (names.some(name=>typeof name==='string' && name.startsWith(COLLECT_TG_FILE_PREFIX))) {
+    return jsonResponse({ok:true,ignored:'intake'});
   }
 
   // ---- 可选加固：来源会话白名单 ----

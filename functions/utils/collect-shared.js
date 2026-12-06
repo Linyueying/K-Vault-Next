@@ -10,7 +10,7 @@ export function json(data, status=200) {
 }
 export function errorResponse(err) {
   return err instanceof CollectError ? json({error:err.message},err.status)
-    : json({error:'收件服务暂不可用，请确认 D1 已接管且 R2 已绑定后重试。'},503);
+    : json({error:'收件服务暂不可用，请确认 D1 与所选收件存储正常后重试。'},503);
 }
 function cleanName(value) {
   if (typeof value!=='string') fail(400,'文件名无效。');
@@ -52,7 +52,7 @@ export function submissionHeaders(request, maxBytes) {
   let decoded; try { decoded=decodeURIComponent(request.headers.get('X-File-Name')||''); } catch { fail(400,'文件名编码无效。'); }
   const name=cleanName(decoded), key=submissionKey(request);
   const raw=request.headers.get('X-File-Size')||'', size=Number(raw);
-  if (!/^[1-9][0-9]{0,8}$/.test(raw) || size>maxBytes) fail(413,'文件为空或超出单文件上限。');
+  if (!/^[1-9][0-9]{0,9}$/.test(raw) || size>maxBytes) fail(413,'文件为空或超出单文件上限。');
   return {name,key,size};
 }
 export function reserveSubmission(env,{entry,key,name,size,objectKey,link,state}) {

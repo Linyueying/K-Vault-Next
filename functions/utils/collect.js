@@ -1,6 +1,8 @@
 import { CollectError, LIVE, NOW, TARGET, boundedBody, fail, hex, json, matchesOwner, random, reserveSubmission, statement, submissionHeaders } from './collect-shared.js';
 export { errorResponse } from './collect-shared.js';
-import { multipartRequest, cleanupMultipart, MAX_FILE_BYTES } from './collect-multipart.js';
+import { multipartRequest, cleanupMultipart, collectTelegramManifest, telegramCleanupRecords, stopTelegramIntake, attestTelegramCleanup, MAX_FILE_BYTES, MAX_LINK_BYTES } from './collect-multipart.js';
+import { checkIntakePrivacy, collectTelegramConfig, collectTelegramEnv } from './collect-telegram-storage.js';
+import { handleTelegramFile, telegramDownloadPage } from '../file/[[path]].js';
 import { requireOperationalD1, readD1Authority } from './d1-authority.js';
 import { changedCount } from './d1-result.js';
 import { invalidateFileList } from './file-list.js';
@@ -21,7 +23,7 @@ function id(value) {
   return value;
 }
 export async function requireCollect(env) {
-  if (!env.DB?.batch || !env.img_url?.get) fail(503,'收件需要已接管的 D1 和私有 R2。');
+  if (!env.DB?.batch || !env.img_url?.get) fail(503,'收件需要已接管的 D1 与 KV。');
   await requireOperationalD1(env);
   const authority=await readD1Authority(env);
   if (!authority?.databaseId) fail(503,'仅在 D1 已接管时可以收件。');
@@ -35,7 +37,7 @@ async function boundBucket(env, initialize=false) {
   if (!bucket?.head || !bucket?.put || !bucket?.delete || !bucket?.get) fail(503,'需要绑定私有 R2。');
   let row=await statement(env,'SELECT marker,bucket_nonce,ready FROM collect_bucket WHERE singleton=1').first();
   if (!row && initialize) {
-    await statement(env,'INSERT INTO collect_bucket(singleton,marker) SELECT 1,? WHERE NOT EXISTS(SELECT 1 FROM collect_links) ON CONFLICT(singleton) DO NOTHING',random(32)).run();
+    await statement(env,"INSERT INTO collect_bucket(singleton,marker) SELECT 1,? WHERE NOT EXISTS(SELECT 1 FROM collect_links WHERE backend='r2') ON CONFLICT(singleton) DO NOTHING",random(32)).run();
     row=await statement(env,'SELECT marker,bucket_nonce,ready FROM collect_bucket WHERE singleton=1').first();
   }
   if (!row) fail(503,'收件存储未初始化。');
@@ -73,7 +75,7 @@ async function publicLink(env,request) {
   const match=/^Collect ([0-9a-f]{64})$/.exec(request.headers.get('Authorization')||'');
   if (!match) invalidLink();
   const digest=hex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(match[1]))));
-  const link=await statement(env,'SELECT l.id,l.max_file_bytes,l.title,l.expires_at FROM collect_links l WHERE l.token_hash=? AND '+LIVE,digest).first();
+  const link=await statement(env,'SELECT l.id,l.max_file_bytes,l.title,l.expires_at,l.backend,l.telegram_bot_id,l.telegram_chat_id FROM collect_links l WHERE l.token_hash=? AND '+LIVE,digest).first();
   if (!link) invalidLink();
   return link;
 }
@@ -91,10 +93,14 @@ export async function visitorRequest({env,request}) {
   if (!/^Collect [a-f0-9]{64}$/.test(request.headers.get('Authorization')||'')) invalidLink();
   await requireCollect(env);
   const link=await publicLink(env,request);
-  const bucket=await boundBucket(env);
+  const storage=link.backend==='telegram'
+    ? collectTelegramEnv(env,{botId:link.telegram_bot_id,chatId:link.telegram_chat_id})
+    : link.backend==='r2'?await boundBucket(env):null;
+  if(!storage)fail(503,'收件存储配置已变更，请联系收件人。');
   if (request.method==='GET') return json({title:link.title,expiresAt:link.expires_at,maxFileBytes:link.max_file_bytes});
   const url=new URL(request.url);
-  if (url.searchParams.has('action')) return multipartRequest(env,bucket,link,request,url);
+  if (url.searchParams.has('action')) return multipartRequest(env,storage,link,request,url);
+  if(link.backend!=='r2')fail(405,'Telegram 收件必须使用分片上传。');
   if (request.headers.get('Content-Type')?.toLowerCase()!=='application/octet-stream') fail(415,'请选择要上传的文件。');
   const {name,key,size}=submissionHeaders(request, Math.min(link.max_file_bytes,MAX_BYTES));
   const actual=request.headers.get('Content-Length');
@@ -165,26 +171,76 @@ async function discardObject(env,entry,verifiedBucket=null) {
   await statement(env,"UPDATE collect_entries SET state=? WHERE id=? AND state=?",r.state==='discard'?'rejected':'failed',entry,r.state).run();
   return true;
 }
+async function preferredStorage(env) {
+  const row=await statement(env,'SELECT backend FROM collect_preferences WHERE singleton=1').first();
+  return row?.backend==='r2'?'r2':'telegram';
+}
 async function createLink(env,request,b) {
   const title=typeof b.title==='string'?b.title.trim():'';
   if (!title || title.length>80 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(title)) fail(400,'标题应为 1 至 80 个字符。');
   const folder=b.folderPath;
   if (typeof folder!=='string' || folder.length>512 || /[\\\u0000-\u001f]/u.test(folder) ||
       (folder && folder.split('/').some(s=>!s || s==='.' || s==='..' || s!==s.trim()))) fail(400,'请选择有效的目标目录。');
-  const days=num(b.days,1,30), files=num(b.maxFiles,1,500), max=num(b.maxFileBytes,1,MAX_FILE_BYTES), total=num(b.maxTotalBytes,max,MAX_FILE_BYTES);
-  await boundBucket(env,true);
+  const days=num(b.days,1,30), files=num(b.maxFiles,1,500), max=num(b.maxFileBytes,1,MAX_FILE_BYTES), total=num(b.maxTotalBytes,max,MAX_LINK_BYTES);
+  const backend=b.storage??await preferredStorage(env);
+  if(!['r2','telegram'].includes(backend))fail(400,'请选择收件存储类型。');
+  const identity=backend==='telegram'?collectTelegramConfig(env):null;
+  if(backend==='r2')await boundBucket(env,true);
+  else {
+    const scoped=collectTelegramEnv(env,identity);
+    if(!scoped || !await checkIntakePrivacy(scoped,identity,true))fail(503,'无法使用当前 Telegram 收件：请确认现有 Bot 和数字聊天 ID 指向未公开的会话，或选择私有 R2。');
+  }
   const token=random(32), link=random(16);
   const hash=hex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))));
-  const result=await statement(env,'INSERT INTO collect_links (id,token_hash,title,folder_path,created_at,expires_at,max_files,max_file_bytes,max_total_bytes) SELECT ?,?,?,?,'+NOW+','+NOW+"+?,?,?,? WHERE ?='' OR EXISTS(SELECT 1 FROM files WHERE id='folder:'||? AND is_folder=1 AND trashed_at IS NULL AND folder_path=?)",
-    link,hash,title,folder,days*DAY,files,max,total,folder,folder,folder).run();
+  const result=await statement(env,'INSERT INTO collect_links (id,token_hash,title,folder_path,created_at,expires_at,max_files,max_file_bytes,max_total_bytes,backend,telegram_bot_id,telegram_chat_id) SELECT ?,?,?,?,'+NOW+','+NOW+"+?,?,?,?,?,?,? WHERE ?='' OR EXISTS(SELECT 1 FROM files WHERE id='folder:'||? AND is_folder=1 AND trashed_at IS NULL AND folder_path=?)",
+    link,hash,title,folder,days*DAY,files,max,total,backend,identity?.botId??null,identity?.chatId??null,folder,folder,folder).run();
   if (!changedCount(result)) fail(409,'目标目录不存在，或缺少目录标记。请先在文件管理中创建目录。');
   return json({id:link,url:new URL('/collect.html#'+token,request.url).href},201);
 }
-async function acceptEntry(env,entry) {
-  const row=await statement(env,"SELECT id,name,bytes,object_key,r2_etag FROM collect_entries WHERE id=? AND state='received'" ,entry).first();
-  if (!row) fail(409,'收件不存在或已处理。');
+function receivedEntry(env,entry) {
+  return statement(env,"SELECT e.id,e.name,e.bytes,e.object_key,e.r2_etag,l.backend,l.telegram_bot_id,l.telegram_chat_id FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.id=? AND e.state='received'",entry).first();
+}
+async function checkStoredEntry(env,row) {
+  if(row.backend==='telegram'){
+    const metadata=await collectTelegramManifest(env,row);
+    const scoped=collectTelegramEnv(env,metadata.collectTelegram);
+    if(!await checkIntakePrivacy(scoped,metadata.collectTelegram))fail(503,'Telegram 收件频道目前不可验证。');
+    return metadata;
+  }
   const bucket=await boundBucket(env);
-  if (!matchesOwner(await bucket.head(row.object_key),row)) fail(503,'原始文件缺失或身份不符，不会接收到目录。');
+  if(!matchesOwner(await bucket.head(row.object_key),row))fail(503,'原始文件缺失或身份不符，不会接收到目录。');
+  return null;
+}
+function attachment(response,name) {
+  const headers=new Headers(response.headers);
+  headers.set('Content-Type','application/octet-stream');
+  headers.set('Content-Disposition',"attachment; filename=\"submission.bin\"; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16)));
+  headers.set('Cache-Control','private, no-store');
+  headers.set('X-Content-Type-Options','nosniff');
+  headers.set('Content-Security-Policy',"sandbox; default-src 'none'");
+  headers.delete('Access-Control-Allow-Origin');
+  headers.delete('Access-Control-Allow-Credentials');
+  return new Response(response.body,{status:response.status,headers});
+}
+async function downloadEntry(context,entry) {
+  const {env,request}=context,row=await receivedEntry(env,entry);
+  if(!row)fail(404,'收件不可用。');
+  if(row.backend==='telegram'){
+    const metadata=await collectTelegramManifest(env,row);
+    if(request.method==='GET'&&!request.headers.has('Range')&&metadata.telegramChunks.length>1)return telegramDownloadPage(row.name,row.bytes);
+    const response=await handleTelegramFile(context,row.id,{metadata});
+    if(![200,206].includes(response.status))return response;
+    return attachment(response,row.name);
+  }
+  const bucket=await boundBucket(env);
+  const object=request.method==='HEAD'?await bucket.head(row.object_key):await bucket.get(row.object_key);
+  if(!matchesOwner(object,row))fail(503,'收件内容不可用。');
+  return attachment(new Response(request.method==='HEAD'?null:object.body,{headers:{'Content-Length':String(row.bytes)}}),row.name);
+}
+async function acceptEntry(env,entry) {
+  const row=await receivedEntry(env,entry);
+  if (!row) fail(409,'收件不存在或已处理。');
+  const tg=await checkStoredEntry(env,row);
   // Dynamic folder shares may see this file ONLY after this explicit action.
   // Insert (never upsert), check the destination at commit, and name collisions
   // without confirming their existence to the sender.
@@ -194,37 +250,37 @@ async function acceptEntry(env,entry) {
   const [insert,update]=await env.DB.batch([
     statement(env,
       "WITH candidate AS (SELECT e.object_key,e.bytes,l.folder_path,CASE WHEN EXISTS(SELECT 1 FROM files f WHERE f.trashed_at IS NULL AND ((f.is_folder=0 AND coalesce(f.folder_path,'')=l.folder_path AND f.file_name=e.name COLLATE NOCASE) OR (f.is_folder=1 AND f.folder_path=(CASE WHEN l.folder_path='' THEN '' ELSE l.folder_path||'/' END)||e.name COLLATE NOCASE))) THEN ? ELSE e.name END AS display_name FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.id=? AND e.state='received' AND l.target_lost=0 AND "+TARGET+") "+
-      "INSERT INTO files(id,kv_key,storage,storage_key,file_name,file_size,mime,folder_path,uploaded_at,created_at,updated_at,file_type) "+
-      "SELECT ?,?,'r2',object_key,display_name,bytes,'application/octet-stream',NULLIF(folder_path,''),"+NOW+","+NOW+","+NOW+",? FROM candidate c WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.trashed_at IS NULL AND ((f.is_folder=0 AND coalesce(f.folder_path,'')=c.folder_path AND f.file_name=c.display_name COLLATE NOCASE) OR (f.is_folder=1 AND f.folder_path=(CASE WHEN c.folder_path='' THEN '' ELSE c.folder_path||'/' END)||c.display_name COLLATE NOCASE)))",
-      duplicate,entry,key,'r2:'+key,inferFileType(row.name)),
+      "INSERT INTO files(id,kv_key,storage,storage_key,storage_extra,file_name,file_size,mime,folder_path,uploaded_at,created_at,updated_at,file_type) "+
+      "SELECT ?,?,?,CASE WHEN ?='r2' THEN object_key ELSE ? END,?,display_name,bytes,'application/octet-stream',NULLIF(folder_path,''),"+NOW+","+NOW+","+NOW+",? FROM candidate c WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.trashed_at IS NULL AND ((f.is_folder=0 AND coalesce(f.folder_path,'')=c.folder_path AND f.file_name=c.display_name COLLATE NOCASE) OR (f.is_folder=1 AND f.folder_path=(CASE WHEN c.folder_path='' THEN '' ELSE c.folder_path||'/' END)||c.display_name COLLATE NOCASE)))",
+      duplicate,entry,key,tg?key:'r2:'+key,row.backend,row.backend,key,tg?JSON.stringify(tg):null,inferFileType(row.name)),
     statement(env,"UPDATE collect_entries SET state='accepted' WHERE id=? AND state='received' AND changes()=1",entry),
   ]);
   if (!changedCount(insert) || !changedCount(update)) fail(409,'文件已处理、目录已变化或发生命名冲突。');
   invalidateFileList();
   return json({ok:true});
 }
-export async function managerRequest({env,request,data}) {
+export async function managerRequest(context) {
+  const {env,request,data}=context;
   // The Pages /api/manage middleware authenticates; a raw route invocation, v1
   // bearer, or collection capability must never substitute for admin auth.
   if (!data?.manageAuth?.authenticated) fail(401,'需要管理员登录。');
-  if (!['GET','POST'].includes(request.method)) fail(405,'不支持此操作。');
+  if (!['GET','HEAD','POST'].includes(request.method)) fail(405,'不支持此操作。');
   await requireCollect(env);
   const url=new URL(request.url);
-  if (request.method==='GET') {
-    if (url.searchParams.has('download')) {
-      const entry=id(url.searchParams.get('download'));
-      const row=await statement(env,"SELECT id,object_key,name,bytes,r2_etag FROM collect_entries WHERE id=? AND state='received'",entry).first();
-      if (!row) fail(404,'收件不可用。');
-      const bucket=await boundBucket(env);
-      const object=await bucket.get(row.object_key); if (!matchesOwner(object,row)) fail(503,'收件内容不可用。');
-      return new Response(object.body,{headers:{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename=\"submission.bin\"; filename*=UTF-8''"+encodeURIComponent(row.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16)), 'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'"}});
-    }
+  if (request.method==='GET' || request.method==='HEAD') {
+    if(url.searchParams.has('download'))return downloadEntry(context,id(url.searchParams.get('download')));
+    if(request.method==='HEAD')fail(405,'不支持此操作。');
     const offset=num(Number(url.searchParams.get('offset')||0),0,10000000);
-    const rows=await statement(env,'SELECT id,title,folder_path,created_at,expires_at,max_files,max_file_bytes,max_total_bytes,revoked,target_lost FROM collect_links ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?',offset).all();
-    return json({links:rows.results.slice(0,50),hasMore:rows.results.length>50});
+    const rows=await statement(env,'SELECT id,title,folder_path,created_at,expires_at,max_files,max_file_bytes,max_total_bytes,revoked,target_lost,backend FROM collect_links ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?',offset).all();
+    return json({links:rows.results.slice(0,50),hasMore:rows.results.length>50,defaultStorage:await preferredStorage(env),storages:{telegram:Boolean(collectTelegramConfig(env)),r2:Boolean(env.R2_BUCKET?.head)}});
   }
   const b=await adminBody(request);
   if (b.action==='create') return createLink(env,request,b);
+  if(b.action==='set-default-storage'){
+    if(!['telegram','r2'].includes(b.storage))fail(400,'收件存储无效。');
+    await statement(env,'INSERT INTO collect_preferences(singleton,backend) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET backend=excluded.backend',b.storage).run();
+    return json({ok:true,defaultStorage:b.storage});
+  }
   if (b.action==='revoke') {
     const r=await statement(env,'UPDATE collect_links SET revoked=1 WHERE id=?',id(b.id)).run();
     if (!changedCount(r)) fail(404,'未找到链接。');
@@ -232,31 +288,49 @@ export async function managerRequest({env,request,data}) {
   }
   if (b.action==='submissions') {
     const offset=num(b.offset??0,0,10000000);
-    const r=await statement(env,"SELECT id,name,bytes,state,created_at FROM collect_entries WHERE link_id=? AND state IN ('received','accepted','discard','rejected') ORDER BY created_at DESC,id DESC LIMIT 51 OFFSET ?",id(b.id),offset).all();
+    const r=await statement(env,"SELECT e.id,e.name,e.bytes,e.state,e.created_at,l.backend AS storage FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.link_id=? AND (e.state IN ('received','accepted','discard','rejected') OR (l.backend='telegram' AND e.state IN ('mp_open','mp_cleanup','tg_discard'))) ORDER BY e.created_at DESC,e.id DESC LIMIT 51 OFFSET ?",id(b.id),offset).all();
     return json({entries:r.results.slice(0,50),hasMore:r.results.length>50});
   }
   if (b.action==='accept') return acceptEntry(env,id(b.id));
   if (b.action==='reject') {
     const entry=id(b.id);
+    const link=await statement(env,"SELECT l.backend FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.id=?",entry).first();
+    if(link?.backend==='telegram'){
+      await stopTelegramIntake(env,entry,true);
+      return json({ok:true,pendingCleanup:true});
+    }
     const r=await statement(env,"UPDATE collect_entries SET state='discard' WHERE id=? AND state IN ('received','discard')",entry).run();
     if (!changedCount(r)) fail(409,'文件已处理。');
     if (!await discardObject(env,entry)) fail(503,'清理未完成，可使用「重试清理」。');
     return json({ok:true});
   }
+  if(b.action==='stop-telegram'){
+    await stopTelegramIntake(env,id(b.id),false);
+    return json({ok:true,pendingCleanup:true});
+  }
+  if(b.action==='telegram-locators'){
+    const entry=id(b.id),row=await statement(env,"SELECT e.state,l.backend FROM collect_entries e JOIN collect_links l ON l.id=e.link_id WHERE e.id=?",entry).first();
+    if(row?.backend!=='telegram'||!['mp_open','mp_cleanup','tg_discard'].includes(row.state))fail(404,'没有待清理 Telegram 文件。');
+    return json({locators:await telegramCleanupRecords(env,entry)});
+  }
+  if(b.action==='confirm-telegram-cleanup'){
+    if(b.confirmed!==true)fail(400,'需要确认已在原频道核对并删除残留。');
+    await attestTelegramCleanup(env,id(b.id));
+    return json({ok:true,manual:true});
+  }
   if (b.action==='cleanup') {
-    // Admin-driven bounded recovery, not an anonymous resource amplifier.
-    const bucket=await boundBucket(env);
     await statement(env,"UPDATE collect_entries SET state='failed' WHERE id IN (SELECT id FROM collect_entries WHERE state='reading' AND created_at<? ORDER BY created_at LIMIT 25)",Date.now()-CLEAN_AFTER).run();
     await statement(env,"UPDATE collect_entries SET state='abandoned' WHERE id IN (SELECT id FROM collect_entries WHERE state='writing' AND created_at<? ORDER BY created_at LIMIT 25)",Date.now()-CLEAN_AFTER).run();
-    // Stay below the free D1 per-invocation limit. Back off unresolved
-    // rows so that a persistent mismatch cannot starve the next batch.
     const rows=await statement(env,"SELECT id FROM collect_entries WHERE state IN ('discard','abandoned') AND cleanup_after<=? ORDER BY cleanup_after,created_at,id LIMIT 5",Date.now()).all();
+    let bucketPromise;
+    const originalR2=()=>bucketPromise??=(boundBucket(env).catch(()=>null));
     let cleaned=0;
     for (const r of rows.results) {
-      if (await discardObject(env,r.id,bucket)) cleaned++;
+      const bucket=await originalR2();
+      if (bucket && await discardObject(env,r.id,bucket)) cleaned++;
       else await statement(env,"UPDATE collect_entries SET cleanup_after=? WHERE id=? AND state IN ('discard','abandoned')",Date.now()+60000,r.id).run();
     }
-    const multipart=await cleanupMultipart(env,bucket);
+    const multipart=await cleanupMultipart(env,originalR2);
     return json({examined:rows.results.length+multipart.examined,cleaned:cleaned+multipart.cleaned});
   }
   fail(400,'未知操作。');

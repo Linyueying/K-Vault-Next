@@ -1,11 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>收文件链接 · 管理后台</title>
 <link rel="stylesheet" href="/assets/css/design-system.css"><link rel="stylesheet" href="/assets/css/collect.css"><script type="module" src="/assets/js/collect-admin.js"></script></head>
-<body><main class="collect-shell"><header><a href="/admin/shares">← 返回分享管理</a><p class="eyebrow">K-VAULT / 管理后台</p><h1>收文件链接</h1><p>访客只能投递，不能浏览。文件先暂存在私有 R2；你确认接收后才会出现在目标目录。</p></header>
+<body><main class="collect-shell"><header><a href="/admin/shares">← 返回分享管理</a><p class="eyebrow">K-VAULT / 管理后台</p><h1>收文件链接</h1><p>访客只能投递，不能浏览。文件先暂存在所选存储的私有区域；你确认接收后才会进入目标目录。</p></header>
+<section class="sheet"><h2>新链接默认存储</h2><p>只影响以后创建的链接，已有链接和收件都不会搬迁。</p>
+<label>默认收件存储<select id="default-storage"><option value="telegram">Telegram</option><option value="r2">私有 R2</option></select></label><button id="save-default" class="subtle" type="button">保存默认存储</button><p id="storage-info" aria-live="polite"></p></section>
 <section class="sheet"><h2>创建链接</h2><form id="create"><label>收件标题<input name="title" required maxlength="80" placeholder="例如：十二月活动照片"></label>
 <label>目标目录（留空表示根目录）<input name="folderPath" maxlength="512" placeholder="例如：活动/十二月"></label>
-<div class="grid"><label>有效期（天）<input name="days" type="number" min="1" max="30" value="7" required></label><label>总文件数<input name="maxFiles" type="number" min="1" max="500" value="20" required></label><label>单文件上限（MiB）<input name="fileMiB" type="number" min="1" max="512" value="128" required></label><label>总容量（MiB）<input name="totalMiB" type="number" min="1" max="512" value="256" required></label></div>
+<label>本链接收件存储<select name="storage"><option value="telegram">Telegram · 复用现有 Bot 和私有会话</option><option value="r2">Cloudflare R2 · 需私有桶</option></select></label>
+<p>单文件最高 2 GiB（2048 MiB）。链接建立后存储不能切换。</p>
+<div class="grid"><label>有效期（天）<input name="days" type="number" min="1" max="30" value="7" required></label><label>总文件数<input name="maxFiles" type="number" min="1" max="500" value="20" required></label><label>单文件上限（MiB）<input name="fileMiB" type="number" min="1" max="2048" value="2048" required></label><label>总容量（MiB）<input name="totalMiB" type="number" min="1" max="4096" value="2048" required></label></div>
 <button type="submit">创建收件链接</button></form><div id="new-link" hidden><label>链接只显示一次，请复制给投递人<input id="secret" readonly autocomplete="off"></label><button id="copy" type="button">复制链接</button><button id="hide" class="subtle" type="button">隐藏链接</button></div></section>
 <section class="sheet"><div class="row"><h2>已有链接</h2><button id="refresh" class="subtle" type="button">刷新</button><button id="cleanup" class="subtle" type="button">重试清理</button></div><ul id="links"></ul><button id="more-links" class="subtle" type="button" hidden>更多链接</button></section>
-<section class="sheet" id="inbox" hidden><h2 id="inbox-title">待处理收件</h2><p>先下载检查后再接收。接收后的文件遵循目标目录原有分享规则；撤销链接不删除已经投递的文件。</p><ul id="entries"></ul><button id="more-entries" class="subtle" type="button" hidden>更多收件</button></section>
+<section class="sheet" id="inbox" hidden><h2 id="inbox-title">待处理收件</h2><p>先下载检查后再接收。接收后的文件遵循目标目录原有分享规则；撤销链接不删除已经投递的文件。</p><ul id="entries"></ul><pre id="locators" hidden aria-live="polite"></pre><button id="more-entries" class="subtle" type="button" hidden>更多收件</button></section>
 <p class="notice" id="status" role="status" aria-live="polite"></p><a id="login" href="/login.html" hidden>登录管理后台</a></main></body></html>

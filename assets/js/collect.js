@@ -67,7 +67,7 @@ import { collectMessage } from './collect-message.js';
   function transmit(item,number,bytes) {
     return new Promise((resolve,reject)=>{
       const xhr=new XMLHttpRequest(); xhr.open('POST','/api/collect?action=part&number='+number);
-      xhr.timeout=140000; xhr.responseType='json';
+      xhr.timeout=285000; xhr.responseType='json';
       xhr.setRequestHeader('Authorization','Collect '+token);
       xhr.setRequestHeader('Content-Type','application/octet-stream');
       xhr.setRequestHeader('X-Submission-Key',item.key);
@@ -88,7 +88,7 @@ import { collectMessage } from './collect-message.js';
     const state=await retry(()=>control('init',item),item);
     item.started=true;
     if(state.received) return;
-    if(!Number.isSafeInteger(state.partBytes) || state.partBytes<1 || state.partBytes>8*1048576 ||
+    if(!Number.isSafeInteger(state.partBytes) || state.partBytes<1 || state.partBytes>16*1048576 ||
        state.totalParts!==Math.ceil(item.file.size/state.partBytes) || !Array.isArray(state.uploadedParts)) throw new Error('服务端分片配置无效。');
     const sent=new Set(state.uploadedParts);
     const sizeAt=n=>Math.min(state.partBytes,item.file.size-(n-1)*state.partBytes);

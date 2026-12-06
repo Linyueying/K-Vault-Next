@@ -7,7 +7,7 @@ import { ensureSchema } from './schema.js';
 import { purgeByteCache } from './byte-cache.js';
 import { cleanupShareSlugMapping } from './share-options.js';
 import { deleteThumb } from './thumb-store.js';
-import { isTelegramStorage, purgeTrashFile, storageReferences, telegramMessageIds } from './purge-trash-file.js';
+import { isTelegramStorage, purgeTrashFile, storageReferences, telegramMessageIds, telegramStorageReference } from './purge-trash-file.js';
 import { isTreeJobId, listedTreeJobs, resumeTreeJob } from './kv-folder-trash.js';
 
 const PAGE_SIZE = 50;
@@ -442,12 +442,15 @@ async function purgeIndexedFile(env, db, row, origin, direct = false) {
         const ids = telegramMessageIds(metadata);
         try {
           const protectedObjects = new Set();
+          const identity=[String(metadata.collectTelegram?.botId||''),String(metadata.collectTelegram?.chatId||'')];
+          const jsonScope="CASE WHEN json_valid(other.storage_extra) THEN other.storage_extra ELSE '{}' END";
+          const scope="COALESCE(json_extract("+jsonScope+", '$.collectTelegram.botId'),'')=? AND COALESCE(json_extract("+jsonScope+", '$.collectTelegram.chatId'),'')=?";
           const shared = ids.length && row.storage_key && await db.prepare(
-            `SELECT 1 FROM files WHERE storage IN ('telegram', 'kv') AND storage_key = ?
-              AND id <> ? AND is_folder = 0 AND purge_started < 2 LIMIT 1`
-          ).bind(row.storage_key, row.id).first();
+            `SELECT 1 FROM files other WHERE storage IN ('telegram', 'kv') AND storage_key = ?
+              AND id <> ? AND is_folder = 0 AND purge_started < 2 AND ${scope} LIMIT 1`
+          ).bind(row.storage_key, row.id,...identity).first();
           if (shared) {
-            for (const id of ids) protectedObjects.add('telegram:' + id);
+            for (const id of ids) protectedObjects.add(telegramStorageReference(metadata,id));
           } else if (ids.length) {
             // 同一 Telegram 消息可能被不同索引键的单文件或分片清单引用。
             const matches = await db.prepare(
@@ -457,9 +460,9 @@ async function purgeIndexedFile(env, db, row, origin, direct = false) {
                 WHERE other.id <> ? AND other.is_folder = 0 AND other.purge_started < 2
                   AND other.storage IN ('telegram', 'kv')
                   AND ref.key IN ('telegramMessageId', 'msgId', 'messageId')
-                  AND CAST(ref.atom AS INTEGER) IN (SELECT value FROM json_each(?))`
-            ).bind(row.id, JSON.stringify(ids)).all();
-            for (const match of matches.results || []) protectedObjects.add('telegram:' + match.id);
+                  AND CAST(ref.atom AS INTEGER) IN (SELECT value FROM json_each(?)) AND ${scope}`
+            ).bind(row.id, JSON.stringify(ids),...identity).all();
+            for (const match of matches.results || []) protectedObjects.add(telegramStorageReference(metadata,match.id));
           }
           if (fallback) await protectLegacyReferences(env, key, storageReferences(key, metadata), protectedObjects);
           telegramCleanup = await purgeTrashFile(env, row.storage, metadata, { protectedObjects, completedMessages });
