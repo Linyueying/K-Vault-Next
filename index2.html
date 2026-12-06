@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/assets/css/theme.css">
   <link rel="stylesheet" href="/assets/css/transfer-console.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
+  <script src="/assets/js/upload-engine.js?v=1"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
   <style>
@@ -709,33 +710,34 @@
       var fd = new FormData();
       fd.append('file', file, file.name);
       fd.append('storageMode', state.defaultNode);
-      var xhr = new XMLHttpRequest();
-      state.activeAbort = function () { xhr.abort(); };
-      xhr.open('POST', '/upload');
-      xhr.upload.onprogress = function (e) {
-        if (!e.lengthComputable) return;
-        var pct = Math.min(99, Math.round(e.loaded / e.total * 100));
+      var controller = new AbortController();
+      var abort = function () { controller.abort(); };
+      state.activeAbort = abort;
+      KVaultUploadEngine.xhrJson('/upload', { body: fd, signal: controller.signal, onProgress: function (loaded, total) {
+        if (state.activeAbort !== abort) return;
+        var bytes = KVaultUploadEngine.scaleProgress(loaded, total, file.size);
+        var pct = KVaultUploadEngine.computeProgressPercent(bytes, file.size);
         var bar = $('upProg');
         if (bar) bar.value = pct;
         if ($('upStatus')) $('upStatus').textContent = '上传中 ' + pct + '%…';
-      };
-      xhr.onload = function () {
+      } }).then(function (result) {
+        if (state.activeAbort !== abort) return;
         state.activeAbort = null;
-        var data; try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
-        var src = extractSrc(data);
-        if (xhr.status >= 200 && xhr.status < 300 && src) {
+        var src = extractSrc(result.data);
+        if (result.ok && src) {
           var full = absUrl(src);
           pushRecent({ name: file.name, src: src, type: file.type, size: file.size, ts: Date.now() });
           renderUploadDone(file.name, full);
           copyText(full).then(function (ok) { toast(ok ? '上传成功，直链已复制' : '上传成功'); });
         } else {
-          var msg = (data && (data.error || data.message)) || (xhr.status === 401 ? '请先登录后上传' : 'HTTP ' + xhr.status);
+          var msg = (result.data && (result.data.error || result.data.message)) || (result.status === 401 ? '请先登录后上传' : 'HTTP ' + result.status);
           renderUploadError(msg);
         }
-      };
-      xhr.onerror = function () { state.activeAbort = null; renderUploadError('网络错误'); };
-      xhr.onabort = function () { state.activeAbort = null; };
-      xhr.send(fd);
+      }, function (error) {
+        if (state.activeAbort !== abort) return;
+        state.activeAbort = null;
+        if (error.message !== '__ABORTED__') renderUploadError('网络错误');
+      });
     }
 
     function renderUploadDone(name, fullUrl) {
@@ -766,7 +768,8 @@
     async function startUrlMirror(url) {
       closeDrawer();
       var ctrl = new AbortController();
-      state.activeAbort = function () { ctrl.abort(); };
+      var abort = function () { ctrl.abort(); };
+      state.activeAbort = abort;
       showDrawer('fa-cloud-arrow-down', '远程链接转存',
         uploadDrawerTask('fa-link', '远程文件', '正在连接源站…', null)
       );
@@ -780,15 +783,9 @@
         var finalName = decodeURIComponent(url.split('?')[0].split('/').pop() || 'remote-file');
         var src = '';
         if (ct.indexOf('application/x-ndjson') !== -1 && res.body && res.body.getReader) {
-          var reader = res.body.getReader(), dec = new TextDecoder(), buf = '', finalEvt = null;
-          while (true) {
-            var step = await reader.read();
-            if (step.done) break;
-            buf += dec.decode(step.value, { stream: true });
-            var lines = buf.split('\n'); buf = lines.pop();
-            for (var i = 0; i < lines.length; i++) {
-              var line = lines[i].trim(); if (!line) continue;
-              var evt; try { evt = JSON.parse(line); } catch (e) { continue; }
+          var finalEvt = await KVaultUploadEngine.readTransferEvents(res, {missingResult: '连接提前结束',
+            onEvent: function (evt) {
+              if (state.activeAbort !== abort) return;
               if (evt.type === 'phase') {
                 if (evt.fileName) finalName = evt.fileName;
                 var map = { connecting: '连接源站…', transferring: '拉取文件中…', saving: '写入存储节点…', finalizing: '完成中…' };
@@ -802,12 +799,9 @@
                 } else if (evt.receivedBytes && $('upStatus')) {
                   $('upStatus').textContent = '已拉取 ' + formatSize(evt.receivedBytes) + '…';
                 }
-              } else if (evt.type === 'result') {
-                finalEvt = evt;
               }
             }
-          }
-          if (!finalEvt) throw new Error('连接提前结束');
+          });
           if (finalEvt.status >= 200 && finalEvt.status < 300) src = extractSrc(finalEvt.data);
           else throw new Error((finalEvt.data && (finalEvt.data.error || finalEvt.data.message)) || ('HTTP ' + finalEvt.status));
         } else {
@@ -815,6 +809,7 @@
           if (res.ok) src = extractSrc(data);
           else throw new Error((data && (data.error || data.message)) || (res.status === 401 ? '请先登录' : 'HTTP ' + res.status));
         }
+        if (state.activeAbort !== abort) return;
         if (!src) throw new Error('未返回有效文件地址');
         var full = absUrl(src);
         $('omniInput').value = '';
@@ -822,9 +817,9 @@
         renderUploadDone(finalName, full);
         copyText(full).then(function (ok) { toast(ok ? '转存完成，直链已复制' : '转存完成'); });
       } catch (err) {
-        if (err.name !== 'AbortError') renderUploadError(err.message || '转存失败');
+        if (state.activeAbort === abort && err.name !== 'AbortError') renderUploadError(err.message || '转存失败');
       } finally {
-        state.activeAbort = null;
+        if (state.activeAbort === abort) state.activeAbort = null;
       }
     }
 
@@ -977,9 +972,11 @@
           var fd = new FormData();
           fd.append('file', f, f.name);
           var url = '/api/airdrop/upload?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&node=' + encodeURIComponent(node) + '&final=' + (isFinal ? '1' : '0');
-          var res = await fetch(url, { method: 'POST', credentials: 'same-origin', body: fd });
-          var data = await res.json().catch(function () { return {}; });
-          if (!res.ok || !data.ok) throw new Error(data.error || ('发送失败 (HTTP ' + res.status + ')'));
+          var sent = await KVaultUploadEngine.fetchJson(url, { request: { method: 'POST', credentials: 'same-origin', body: fd },
+            parse: function (res) { return res.json().catch(function () { return {}; }); } });
+          if (!sent.response.ok || !sent.data || !sent.data.ok) {
+            throw new Error((sent.data && sent.data.error) || ('发送失败 (HTTP ' + sent.response.status + ')'));
+          }
         }
         if ($('adSendStatus')) $('adSendStatus').textContent = '已送达中转，等待对方下载完成…';
       } catch (err) {

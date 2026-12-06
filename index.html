@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/assets/css/transfer-console.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
   <script src="/assets/js/app-core.js"></script>
+  <script src="/assets/js/upload-engine.js?v=1"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
   <style>
@@ -936,9 +937,9 @@
           var fd = new FormData();
           fd.append('file', f, f.name);
           var url = '/api/airdrop/upload?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&node=' + encodeURIComponent(node) + '&final=' + (isFinal ? '1' : '0');
-          var res = await fetch(url, { method: 'POST', credentials: 'same-origin', body: fd });
-          var data = await res.json().catch(function () { return {}; });
-          if (!res.ok || !data || !data.ok) throw new Error(airdropErrorMessage(data, '发送失败 (HTTP ' + res.status + ')'));
+          var sent = await KVaultUploadEngine.fetchJson(url, { request: { method: 'POST', credentials: 'same-origin', body: fd },
+            parse: function (res) { return res.json().catch(function () { return {}; }); } });
+          if (!sent.response.ok || !sent.data || !sent.data.ok) throw new Error(airdropErrorMessage(sent.data, '发送失败 (HTTP ' + sent.response.status + ')'));
         }
         info.textContent = '文件已上传中转，等待对方接收完成…';
       } catch (err) {
@@ -1106,8 +1107,9 @@
       fd.append('file', file, file.name);
       fd.append('storageMode', state.defaultUploadNode);
       try {
-        var res = await fetch('/upload', { method: 'POST', credentials: 'same-origin', body: fd });
-        var data = await res.json().catch(function () { return null; });
+        var sent = await KVaultUploadEngine.fetchJson('/upload', { request: { method: 'POST', credentials: 'same-origin', body: fd },
+          parse: function (res) { return res.json().catch(function () { return null; }); } });
+        var res = sent.response, data = sent.data;
         var src = Array.isArray(data) ? data[0] && data[0].src : data && (data.src || data.url);
         if (!res.ok || !src) throw new Error(KVault.errorMessage(data, res.status === 401 ? '请先登录' : 'HTTP ' + res.status));
         pushRecent({ name: file.name, src: src, type: file.type, size: file.size, ts: Date.now() });

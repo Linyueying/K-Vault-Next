@@ -45,7 +45,7 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 | **无构建步骤** | 仓库根目录即发布产物，禁止引入 Vite / Webpack / TS 编译产物或 `dist/` |
 | **零运行时依赖** | 业务代码仅使用 Cloudflare Workers / Web Standard API，禁止添加 `dependencies` |
 | **样式单一真源** | 公共 Design Token、组件与 `@keyframes` 必须写在 `assets/css/design-system.css`；**严禁在任何 `.html` 页面内联 `<style>` 中定义 `@keyframes`** |
-| **共享 JS 层** | 通用工具统一收口在 `assets/js/app-core.js`（`window.KVault`），不在页面中重复实现 |
+| **共享 JS 层** | 通用页面工具在 `assets/js/app-core.js`（`window.KVault`）；浏览器上传机制在 `assets/js/upload-engine.js`（`window.KVaultUploadEngine`），不在页面里重复实现 |
 | **静态资源本地化** | 第三方前端库与图标字体放在 `assets/vendor/`，不引入外部 CDN（受严格 CSP 约束） |
 | **D1 迁移真源** | 表结构唯一真源为 `functions/utils/schema.js`，修改后运行 `npm run d1:migrations` 自动生成 `migrations/*.sql`，不要手改 SQL 文件 |
 
@@ -57,7 +57,7 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 # 1. 全量静态守卫 + 跨页共享层 + Functions 语法 + 模板编译（必跑）
 npm run check
 
-# 2. 后端单元测试套件（改动 functions/ 或迁移时必跑）
+# 2. 全量回归（改动共享上传引擎、functions/ 或迁移时必跑）
 npm test
 ```
 
@@ -69,7 +69,15 @@ npm test
 
 ---
 
-## 4. 上传性能基线
+## 4. 浏览器上传引擎
+
+复用 `assets/js/upload-engine.js` 的请求取消与超时、分片排程、并发控制、重试循环、进度统计和转存事件解析。新增上传入口优先接入共享引擎，只扩展需要的协议行为。
+
+- “已发送”只是请求体已经发出，不能当作存储确认。适配器验证回执之后，引擎才计入已确认的分片；续传跳过的也是完成核对的分片。
+- 鉴权、存储回执、重复请求是否安全由入口判断。上传台保留 Telegram 频道许可和 R2 分片回执；匿名收文件保留独立链接凭证与待审核流程。新增入口不能只因为遇到超时，就给没有幂等保证的直传加上自动重发。
+- 浏览器共享层不负责服务端拉取 URL，也不改变 Pages Functions、WebDAV 或 API 的授权和存储规则。
+
+### 性能基线
 
 - 浏览器在内存累计阶段耗时与字节数，在上传成功、取消或最终失败后向 `/api/upload-metrics` 发送一次摘要。暂停和自动重试保留统计。上报采用尽力交付，失败不影响上传。客户端报告是非可信观测，日志只接受限定字段；URL 转存的源站发送量不在客户端估算。
 - Pages Functions 全量记录上传异常，对成功请求按 `UPLOAD_METRICS_SAMPLE_RATE` 抽样记录 `upload_request`。默认 `0.01`，本地或预发可设为 `1`，也可设为 `0` 只保留异常。R2 / Telegram 分片分别记录存储及回执耗时，Telegram 记录分片锁竞争、回执写入失败、上游 429 和超时等原因。观测本身不写 D1/KV。并行请求的阶段耗时可重叠，端到端时长以 `elapsedMs` 为准。

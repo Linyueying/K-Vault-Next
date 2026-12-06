@@ -1185,13 +1185,11 @@
               form.append('file', f.file, f.name);
               await this.xhrUpload(url, form, f.size, total, active);
             } else {
-              const res = await fetch(url, {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ source: 'cloud', url: f.url, fileName: f.name })
+              const {response: res, data} = await window.KVaultUploadEngine.fetchJson(url, {
+                request: {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({source: 'cloud', url: f.url, fileName: f.name})},
+                parse: response => response.json().catch(() => ({})),
               });
-              const data = await res.json().catch(() => ({}));
               if (!active()) return;
               if (!res.ok) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
               this.sentBytes += f.size;
@@ -1214,36 +1212,26 @@
        * 用 XHR 而不是 fetch：只有 XHR 能给出可靠的上传进度事件。
        * 云端文件是服务端自己拉的（不经过浏览器），所以那边没有进度可报。
        */
-      xhrUpload(url, form, fileSize, total, active) {
-        const self = this;
-        return new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', url);
-          xhr.withCredentials = true;
-          xhr.upload.onprogress = (e) => {
-            if (active() && e.lengthComputable && e.total) {
-              const fraction = Math.min(1, e.loaded / e.total);
-              const p = total ? (self.sentBytes + fileSize * fraction) / total : fraction;
-              self.uploadProgress = Math.min(0.99, p);
-            }
-          };
-          xhr.onload = () => {
-            let data = {};
-            try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { /* 非 JSON 忽略 */ }
-            if (xhr.status >= 200 && xhr.status < 300) {
-              if (active()) {
-                self.sentBytes += fileSize;
-                self.uploadProgress = total ? Math.min(1, self.sentBytes / total) : 1;
-              }
-              resolve(data);
-            } else {
-              const fb = '上传失败（HTTP ' + xhr.status + '）';
-              reject(new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, fb) : fb));
-            }
-          };
-          xhr.onerror = () => reject(new Error('网络异常，上传失败。'));
-          xhr.send(form);
+      async xhrUpload(url, form, fileSize, total, active) {
+        // Sending to the relay isn't made idempotent by sharing a transport.
+        // A failed/ambiguous upload still follows the existing AirDrop flow.
+        const {status, ok, data} = await window.KVaultUploadEngine.xhrJson(url, {
+          body: form, withCredentials: true,
+          onProgress: (loaded, wireBytes) => {
+            if (!active() || !wireBytes) return;
+            const amount = window.KVaultUploadEngine.scaleProgress(loaded, wireBytes, fileSize);
+            this.uploadProgress = Math.min(0.99, (this.sentBytes + amount) / (total || fileSize || 1));
+          },
         });
+        if (!ok) {
+          const fallback = '上传失败（HTTP ' + status + '）';
+          throw new Error(window.KVault ? KVault.errorMessage(data, fallback) : fallback);
+        }
+        if (active()) {
+          this.sentBytes += fileSize;
+          this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 1;
+        }
+        return data || {};
       },
 
       // ── 接收（多文件，逐文件下载）────────────────────────

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { setImmediate as flush } from 'node:timers/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import chunkScheduler from '../assets/js/chunk-scheduler.js';
+import uploadEngine from '../assets/js/upload-engine.js';
 
 const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
 const chunkSize = 5 * 1024 * 1024;
@@ -12,7 +12,7 @@ const chunkSize = 5 * 1024 * 1024;
 function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
-    KVaultChunkScheduler: chunkScheduler,
+    KVaultUploadEngine: uploadEngine,
     location: { search: '' },
   });
   const navigator = { onLine: true };

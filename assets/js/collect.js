@@ -1,5 +1,7 @@
+import './upload-engine.js';
 import { collectMessage } from './collect-message.js';
 (() => {
+  const engine=window.KVaultUploadEngine;
   const el=id=>document.getElementById(id);
   const token=location.hash.slice(1);
   const selected=el('files'),pick=el('pick'),send=el('send'),queue=el('queue'),status=el('status'),cancel=el('cancel');
@@ -57,16 +59,18 @@ import { collectMessage } from './collect-message.js';
     error.retryAfter=Math.min(Math.max(Number(retryAfter)||0,0),60);
     return error;
   }
-  async function retry(run,item) {
-    for(let step=0;;step++) {
-      try { return await run(); }
-      catch(error){
-        if(step>=3 || ![0,408,429,500,502,503,504].includes(error.httpStatus)) throw error;
-        const wait=Math.max(800*2**step,error.retryAfter*1000);
-        item.message='连接不稳定，'+Math.ceil(wait/1000)+' 秒后重试'; draw();
-        await new Promise(resolve=>setTimeout(resolve,wait));
-      }
-    }
+  function retry(run,item,reset) {
+    return engine.retry(run,{maxAttempts:4,onFailure:async(error,{attempt,remaining})=>{
+      reset?.();
+      // 409 may be an ambiguous Telegram send to reconcile server-side.
+      // Only the protocol's explicitly recoverable transport/status errors
+      // may be retried automatically with the original submission key.
+      if(!remaining || ![0,408,429,500,502,503,504].includes(error.httpStatus))return;
+      const wait=Math.max(800*2**(attempt-1),error.retryAfter*1000);
+      item.message='连接不稳定，'+Math.ceil(wait/1000)+' 秒后重试'; draw();
+      await new Promise(resolve=>setTimeout(resolve,wait));
+      return 'retry';
+    }});
   }
   async function control(action,item) {
     const headers={Authorization:'Collect '+token,'X-Submission-Key':item.key};
@@ -74,58 +78,49 @@ import { collectMessage } from './collect-message.js';
       headers['X-File-Name']=encodeURIComponent(item.file.name);
       headers['X-File-Size']=String(item.file.size);
     }
-    const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),40000);
+    let result;
     try {
-      let response;
-      try {
-        response=await fetch('/api/collect?action='+action,{method:'POST',headers,credentials:'omit',cache:'no-store',signal:controller.signal,referrerPolicy:'no-referrer'});
-      } catch { throw networkError(null,0,0); }
-      const data=await response.json().catch(()=>null);
-      if(!response.ok || !data) throw networkError(data,response.status,response.headers.get('Retry-After'));
-      return data;
-    } finally {clearTimeout(timer);}
+      result=await engine.fetchJson('/api/collect?action='+action,{timeoutMs:40000,
+        request:{method:'POST',headers,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'},
+        parse:response=>response.json().catch(()=>null)});
+    } catch {throw networkError(null,0,0);}
+    const {response,data}=result;
+    if(!response.ok || !data)throw networkError(data,response.status,response.headers.get('Retry-After'));
+    return data;
   }
-  function transmit(item,number,bytes) {
-    return new Promise((resolve,reject)=>{
-      const xhr=new XMLHttpRequest(); xhr.open('POST','/api/collect?action=part&number='+number);
-      xhr.timeout=285000; xhr.responseType='json';
-      xhr.setRequestHeader('Authorization','Collect '+token);
-      xhr.setRequestHeader('Content-Type','application/octet-stream');
-      xhr.setRequestHeader('X-Submission-Key',item.key);
-      xhr.upload.onprogress=e=>{
-        item.uploaded=item.confirmed+Math.min(e.loaded,bytes.size);
-        item.message=Math.floor(100*item.uploaded/item.file.size)+'% · 分片 '+number;
-        if(item.uploaded===item.file.size) item.message='等待收件确认';
-        draw();
-      };
-      xhr.onload=()=>{if(xhr.status===200 && xhr.response?.uploaded) resolve(); else reject(networkError(xhr.response,xhr.status,xhr.getResponseHeader('Retry-After')));};
-      xhr.onerror=xhr.ontimeout=()=>reject(networkError(null,0,0));
-      xhr.send(bytes);
-    });
+  async function transmit(item,number,bytes,onProgress) {
+    let result;
+    try {
+      result=await engine.xhrJson('/api/collect?action=part&number='+number,{body:bytes,timeoutMs:285000,
+        headers:{Authorization:'Collect '+token,'Content-Type':'application/octet-stream','X-Submission-Key':item.key},
+        onProgress:loaded=>onProgress(loaded)});
+    } catch {throw networkError(null,0,0);}
+    if(result.status!==200 || !result.data?.uploaded)throw networkError(result.data,result.status,result.retryAfter);
   }
   async function submit(item) {
-    // Resume data lives on the server and is scoped to this random per-file
-    // key. Only slice the requested part; never load the whole file into RAM.
     const state=await retry(()=>control('init',item),item);
     item.started=true;
-    if(state.received) return;
-    if(!Number.isSafeInteger(state.partBytes) || state.partBytes<1 || state.partBytes>16*1048576 ||
-       state.totalParts!==Math.ceil(item.file.size/state.partBytes) || !Array.isArray(state.uploadedParts)) throw new Error('服务端分片配置无效。');
-    const sent=new Set(state.uploadedParts);
-    const sizeAt=n=>Math.min(state.partBytes,item.file.size-(n-1)*state.partBytes);
-    item.confirmed=0;
-    for(let n=1;n<=state.totalParts;n++) if(sent.has(n)) item.confirmed+=sizeAt(n);
-    item.uploaded=item.confirmed; draw();
-    for(let number=1;number<=state.totalParts;number++){
-      if(sent.has(number))continue;
-      const from=(number-1)*state.partBytes,bytes=item.file.slice(from,from+sizeAt(number));
-      await retry(()=>transmit(item,number,bytes),item);
-      item.confirmed+=bytes.size; item.uploaded=item.confirmed; draw();
-    }
+    if(state.received)return;
+    if(state.partBytes>16*1048576 || !Array.isArray(state.uploadedParts))throw new Error('服务端分片配置无效。');
+    const plan=engine.createPlan({size:item.file.size,partSize:state.partBytes,totalParts:state.totalParts,
+      confirmed:state.uploadedParts.filter(Number.isInteger).map(number=>number-1)});
+    await engine.runParts(plan,{
+      concurrency:1,
+      onProgress:progress=>{item.confirmed=progress.confirmedBytes; item.uploaded=progress.displayBytes; draw();},
+      send:(part,lane)=>{
+        const bytes=item.file.slice(part.start,part.end);
+        return retry(()=>transmit(item,part.number,bytes,loaded=>{
+          lane.report(loaded);
+          const sent=lane.snapshot().displayBytes;
+          item.message=sent===item.file.size?'等待收件确认':
+            engine.computeProgressPercent(sent,item.file.size)+'% · 分片 '+part.number;
+          draw();
+        }),item,lane.reset);
+      },
+    });
     item.message='正在确认完整文件'; draw();
     const result=await retry(()=>control('complete',item),item);
-    if(!result.received) throw new Error('尚未确认收件，请重试。');
+    if(!result.received)throw new Error('尚未确认收件，请重试。');
   }
   send.addEventListener('click',async()=>{
     if(busy) return;
@@ -159,8 +154,10 @@ import { collectMessage } from './collect-message.js';
   });
   async function init(){
     if(!/^[a-f0-9]{64}$/.test(token)) throw new Error('链接不完整，请重新打开收件人发来的完整链接。');
-    const response=await fetch('/api/collect',{headers:{Authorization:'Collect '+token},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
-    const data=await response.json().catch(()=>null); if(!response.ok || !data) throw new Error(collectMessage(data,'链接不可用。'));
+    const {response,data}=await engine.fetchJson('/api/collect',{timeoutMs:40000,
+      request:{headers:{Authorization:'Collect '+token},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'},
+      parse:response=>response.json().catch(()=>null)});
+    if(!response.ok || !data)throw new Error(collectMessage(data,'链接不可用。'));
     limit=data.maxFileBytes; el('title').textContent=data.title;
     el('limit').textContent='单文件上限 '+(limit/1048576).toLocaleString()+' MiB · 截止 '+new Date(data.expiresAt).toLocaleString(); draw();
   }

@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+
+test('upload console uses shared XHR and only finalizes after out-of-order R2 receipts', async () => {
+  const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
+  const partSize=5*1024*1024;
+  const size=partSize*2+7;
+  const sent=new Map();
+  const checkpoints=[];
+  let methods,finalized=0,initializations=0;
+  const connection=new EventTarget();
+  const ctx=Object.assign(connection,{
+    location:{search:''},document:{hidden:false},navigator:{onLine:true},Date,URL,URLSearchParams,crypto,performance,AbortController,FormData,TypeError,Error,Blob,
+    setInterval,clearInterval,setTimeout,clearTimeout,requestAnimationFrame:fn=>fn(),
+    KVault:{errorMessage:(_, fallback)=>fallback},
+    Vue:{reactive:x=>x,markRaw:x=>x,createApp(opts){methods=opts.methods;return {mount(){}}}},
+    fetch:async(url,options)=>{
+      const action=url.split('/').at(-1);
+      const body=JSON.parse(options.body);
+      assert.equal(body.uploadId,'known-r2');
+      if(action==='init'){
+        initializations++;
+        return Response.json({uploadId:'known-r2',chunkSize:partSize,totalChunks:3,uploadedChunks:[0],parts:[{partNumber:1,etag:'fixture1'}]});
+      }
+      assert.equal(action,'complete');
+      assert.deepEqual(body.parts.map(p=>[p.partNumber,p.etag]),[[1,'fixture1'],[2,'fixture2'],[3,'fixture3']]);
+      finalized++;
+      return Response.json({src:'/file/uploaded'});
+    },
+    XMLHttpRequest:class{
+      upload={}; headers=new Headers();
+      open(method,url){
+        assert.equal(method,'POST');this.path=new URL(url);assert.equal(this.path.pathname,'/api/chunked-upload/chunk');
+        this.index=+this.path.searchParams.get('chunkIndex');
+      }
+      setRequestHeader(k,v){this.headers.set(k,v);}
+      getResponseHeader(){return null;}
+      send(body){
+        assert.equal(this.headers.get('content-type'),'application/octet-stream');
+        assert.equal(this.withCredentials,true);
+        assert.ok([1,2].includes(this.index));
+        assert.equal(body.size,this.index===1?partSize:7);
+        assert.ok(!sent.has(this.index));
+        sent.set(this.index,this);
+        this.upload.onprogress({lengthComputable:true,loaded:body.size,total:body.size});
+      }
+      ack(){
+        this.status=200;this.responseText=JSON.stringify({success:true,partNumber:this.index+1,etag:'fixture'+(this.index+1)});
+        this.onload();
+      }
+      abort(){this.onabort?.();}
+    },
+  });
+  ctx.window=ctx;
+  runInNewContext(await read('assets/js/upload-engine.js'),ctx);
+  runInNewContext(await read('assets/js/index.js'),ctx);
+  const app=Object.assign({},methods,{
+    baseURL:'https://vault.example',folderPath:'',uploadingFiles:[],uploadedFiles:[],uploadConfig:{},uploadEpoch:0,
+    concurrencyForPool:()=>1,getUploadLimit:()=>({supportsChunkUpload:true,directThreshold:partSize}),
+    resolveChunkSizeForMode:()=>partSize,buildShareOptions:()=>null,applyShareResult(){},addToHistory(){},submitThumbnail(){},
+    writeResumeState(){checkpoints.push(Array.from(item.chunkDone));},clearResumeState(){},scheduleQueueCleanup(){},
+  });
+  const file=new File([new Uint8Array(size)],'fixture.bin');
+  const item=app.createUploadTask(file,'r2');
+  Object.assign(item,{fileId:'legacy-file-id',uploadId:'known-r2',chunkSize:partSize});
+  app.uploadingFiles.push(item);
+  const task=app.drainUploadScheduler();
+  for(let i=0;i<100&&sent.size<2;i++) await delay(5);
+  assert.deepEqual([...sent.keys()],[1,2]);
+  await delay(150);
+  assert.deepEqual(Array.from(item.chunkDone),[0]);
+  assert.equal(item.uploadedBytes,size);
+  assert.equal(item.progress,99);
+  assert.equal(finalized,0);
+  sent.get(2).ack();
+  await delay(20);
+  assert.deepEqual(Array.from(item.chunkDone),[0,2]);
+  assert.equal(finalized,0);
+  sent.get(1).ack();
+  await task;
+  assert.equal(item.status,'success');
+  assert.equal(item.progress,100);
+  assert.equal(item.uploadedBytes,size);
+  assert.equal(item.activeXhrs.size,0);
+  assert.equal(initializations,1);
+  assert.equal(finalized,1);
+  assert.deepEqual(checkpoints,[[0],[0,2],[0,2,1]]);
+});
+
+for (const scenario of ['resume', 'range fallback', 'wrong receipt']) {
+  test('URL transfer shared planner: ' + scenario, async () => {
+    const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
+    const chunkSize = 5 * 1024 * 1024;
+    const size = 2 * chunkSize + 7;
+    const probe = { size, chunkSize, totalChunks: 3, storage: 'r2', finalUrl: 'https://source.example/file', validator: '"stable-etag"' };
+    const task = { url: probe.finalUrl };
+    const chunks = [];
+    let aborts = 0, done = 0, methods;
+    const ctx = {
+      location: { search: '' }, document: { hidden: false }, URLSearchParams,
+      Date, crypto, AbortController, DOMException,
+      Vue: { reactive: value => value, markRaw: value => value, createApp(opts) { methods = opts.methods; return { mount() {} }; } },
+      async fetch(url, options) {
+        const action = url.split('/').at(-1);
+        const body = JSON.parse(options.body);
+        if (action === 'init') {
+          assert.equal(body.rangeSource.validator, probe.validator);
+          return Response.json({ uploadId: 'range-fixture', chunkSize, totalChunks: 3,
+            ...(scenario === 'resume' ? { uploadedChunks: [0], parts: [{ partNumber: 1, etag: 'part-1' }] } : {}),
+          });
+        }
+        if (action === 'url-chunk') {
+          chunks.push(body.chunkIndex);
+          if (scenario === 'range fallback') return Response.json({ code: 'RANGE_NOT_SUPPORTED' }, { status: 422 });
+          if (scenario === 'wrong receipt') return Response.json({ success: true, etag: 'wrong', partNumber: 999 });
+          assert.equal(body.validator, probe.validator);
+          return Response.json({ success: true, partNumber: body.chunkIndex + 1,
+            etag: 'part-' + (body.chunkIndex + 1), size: body.chunkIndex === 2 ? 7 : chunkSize,
+          });
+        }
+        assert.equal(action, 'complete');
+        assert.deepEqual(body.parts.map(part => part.partNumber), [1, 2, 3]);
+        assert.equal(task.uploadedBytes, size);
+        return Response.json({ src: '/file/range-fixture' });
+      },
+    };
+    ctx.window = ctx;
+    runInNewContext(await read('assets/js/upload-engine.js'), ctx);
+    runInNewContext(await read('assets/js/index.js'), ctx);
+    const app = Object.assign({}, methods, {
+      baseURL: 'https://vault.example',
+      computeUrlRangeFileId: async () => 'source-fixture',
+      abortUrlChunkSession: async id => { assert.equal(id, 'range-fixture'); aborts++; },
+      applyUrlTaskSuccess: () => { done++; },
+    });
+    const run = app.runRangeChunkedUrlTask(task, probe, new AbortController());
+    if (scenario === 'wrong receipt') {
+      await assert.rejects(run, /云端回执与分片不匹配/);
+      assert.equal(task.uploadedBytes, 0);
+      assert.equal(done, 0);
+    } else {
+      const result = await run;
+      if (scenario === 'range fallback') {
+        assert.equal(result.fallbackSingle, true);
+        assert.equal(aborts, 1);
+        assert.equal(done, 0);
+      } else {
+        assert.equal(result.done, true);
+        assert.deepEqual(chunks.sort(), [1, 2]);
+        assert.equal(aborts, 0);
+        assert.equal(done, 1);
+      }
+    }
+  });
+}
