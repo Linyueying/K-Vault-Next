@@ -1,3 +1,5 @@
+;(function () {
+  "use strict";
 
   /* ===== 统一自定义对话框：默认配置（替代 alert / confirm / prompt） ===== */
   const DLG_DEFAULTS = {
@@ -530,7 +532,7 @@
       part && part === part.trim() && part !== "." && part !== ".."))
     ? requestedFolder : null;
 
-  const app = Vue.createApp({
+  const uploadConsoleOptions = {
     components: {
       "folder-node": folderNodeComponent,
       "upload-queue": uploadQueueComponent,
@@ -1534,6 +1536,12 @@
         }
       },
 
+      fileUploadEndpoint(action) {
+        return this.baseURL + (this.adminUploadRouteBase
+          ? this.adminUploadRouteBase + action
+          : action === "direct" ? "/upload" : "/api/chunked-upload/" + action);
+      },
+
       /* Application adapter: keep active XHRs out of Vue's proxy and keep
          transport-byte metrics separate from server-confirmed file bytes. */
       xhrUpload(url, body, onProgress, timeoutMs, task, contentType, sha256, ticket) {
@@ -1546,6 +1554,7 @@
           onSent: () => uploadMetrics?.sent(),
           onOpen: xhr => {
             if (!task) return;
+            if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("direct")) task.adminDirectStarted = true;
             const raw = Vue.markRaw(xhr);
             task.xhr = raw;
             if (!task.activeXhrs) task.activeXhrs = Vue.markRaw(new Set());
@@ -1602,8 +1611,13 @@
         try {
           const fetchOpts = Object.assign({ credentials: "include" }, options);
           if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
-          return await UploadEngine.fetchJson(url, {request: fetchOpts, fetcher: fetch});
+          const result = await UploadEngine.fetchJson(url, {request: fetchOpts, fetcher: fetch});
+          if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("complete") &&
+              (result.response.ok || result.response.status === 408 || result.response.status >= 500) &&
+              result.data?.code !== "CHUNKS_INCOMPLETE") item.adminCompletionUncertain = true;
+          return result;
         } catch (err) {
+          if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("complete")) item.adminCompletionUncertain = true;
           if (err && err.name === "AbortError") {
             if (!item || item.runToken !== token || item.want !== "run" || item.cancelRequested || this.schedulerDisposed) {
               throw new Error("__ABORTED__");
@@ -1659,7 +1673,7 @@
         partHashTail = result.catch(() => {});
         return result;
       },
-      resumeKey(fileId) { return `chunkResume:${fileId}`; },
+      resumeKey(fileId) { return (this.fileResumeNamespace || "chunkResume:") + fileId; },
       readResumeState(fileId) {
         if (!fileId) return null;
         try {
@@ -1675,7 +1689,7 @@
         try { localStorage.setItem(this.resumeKey(fileId), JSON.stringify(Object.assign({ ts: Date.now() }, state))); }
         catch (e) {
           try {
-            const keys = Object.keys(localStorage).filter((k) => k.startsWith("chunkResume:"));
+            const keys = Object.keys(localStorage).filter((k) => k.startsWith(this.fileResumeNamespace || "chunkResume:"));
             keys.sort((a, b) => (JSON.parse(localStorage.getItem(a) || "{}").ts || 0) - (JSON.parse(localStorage.getItem(b) || "{}").ts || 0))
               .slice(0, Math.ceil(keys.length / 2)).forEach((k) => localStorage.removeItem(k));
             localStorage.setItem(this.resumeKey(fileId), JSON.stringify(Object.assign({ ts: Date.now() }, state)));
@@ -4088,7 +4102,7 @@
           let lastLoaded = 0;
           item.statusText = "上传中";
           item.statusTone = "";
-          return this.withFileUploadSlot(mode, item, token, () => this.xhrUpload(this.baseURL + "/upload", buildFormData(), (loaded, total) => {
+          return this.withFileUploadSlot(mode, item, token, () => this.xhrUpload(this.fileUploadEndpoint("direct"), buildFormData(), (loaded, total) => {
             if (item.runToken !== token) return;
             const now = Date.now(), elapsed = (now - lastTime) / 1000;
             const bytes = UploadEngine.scaleProgress(loaded, total, item.size);
@@ -4108,6 +4122,8 @@
           maxAttempts,
           assertActive: () => this.assertTaskRunning(item, token),
           onFailure: async (err, {attempt, remaining}) => {
+            // The admin surface must never replay a potentially accepted direct write.
+            if (this.adminUploadRouteBase && item.adminDirectStarted) return;
             if (err?.message === "__ABORTED__" || !this.isTransientUploadError(err)) return;
             setQueueView(item, { uploadedBytes: 0, progress: 0, speed: "" });
             if (await this.waitForOnlineWhileRunning(item, token, err)) return "again";
@@ -4178,7 +4194,7 @@
           let res, data;
           try {
             const result = await this.measureUpload(task, "prepareMs", () =>
-              UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/prepare", {
+              UploadEngine.fetchJson(this.fileUploadEndpoint("prepare"), {
                 fetcher: fetch, timeoutMs: 15000,
                 request: {method: "POST", credentials: "include", signal,
                   headers: {"Content-Type": "application/json"}, body: JSON.stringify(part)},
@@ -4300,7 +4316,7 @@
           const initData = await UploadEngine.retry(async () => {
             item.statusText = initStatusText;
             item.statusTone = "info";
-            const { response: initRes, data } = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/init`, {
+            const { response: initRes, data } = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, this.fileUploadEndpoint("init"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -4445,7 +4461,7 @@
                 const blob = file.slice(start, end);
                 const sha256 = integrity ? await getPartHash(index, blob) : undefined;
                 const part = {uploadId, chunkIndex: index, size, sha256, attemptId: crypto.randomUUID()};
-                const url = this.baseURL + "/api/chunked-upload/chunk?uploadId=" + encodeURIComponent(uploadId) + "&chunkIndex=" + index;
+                const url = this.fileUploadEndpoint("chunk") + "?uploadId=" + encodeURIComponent(uploadId) + "&chunkIndex=" + index;
                 return UploadEngine.retry(async () => {
                   if (!lane.canRetry()) return UploadEngine.SKIP_PART;
                   const receipt = await this.withFileUploadSlot(effectiveMode, item, token, async signal => {
@@ -4534,12 +4550,13 @@
             completeData = await UploadEngine.retry(async () => {
               item.statusText = completeStatusText;
               item.statusTone = "info";
-              const { response: completeRes, data } = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, this.baseURL + "/api/chunked-upload/complete", {
+              const { response: completeRes, data } = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, this.fileUploadEndpoint("complete"), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({uploadId, parts: collectedParts, partChecksums}),
               }));
-              if ((integrity || isTelegramChunked) && data?.code === "CHUNKS_INCOMPLETE" && sessionAttempt < MAX_SESSION_ATTEMPTS) {
+              if ((integrity || isTelegramChunked) && data?.code === "CHUNKS_INCOMPLETE" && sessionAttempt < MAX_SESSION_ATTEMPTS &&
+                  !(this.adminUploadRouteBase && item.adminCompletionUncertain)) {
                 missingTelegramChunks = Array.isArray(data.missingChunks) ? data.missingChunks : [];
                 return data;
               }
@@ -4550,7 +4567,8 @@
               assertActive: () => this.assertTaskRunning(item, token),
               onFailure: async (err, {attempt, remaining}) => {
                 if (err?.message === "__ABORTED__") return;
-                if ((this.isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS) {
+                if ((this.isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS &&
+                    !(this.adminUploadRouteBase && item.adminCompletionUncertain)) {
                   sessionExpiredAtComplete = true;
                   return;
                 }
@@ -6274,6 +6292,90 @@
         window.removeEventListener("drop", this.globalDragGuard);
       }
     },
-  });
+  };
 
-  app.mount("#app");
+  // The admin dialog uses precisely the existing file protocol and retry
+  // machinery, without creating, mounting, or initializing another Vue app.
+  if (window.document?.currentScript?.dataset.kvaultUploadAdapter === "1") {
+    window.KVaultHeadlessFileUpload = async function (file, { folderPath, node, signal, onProgress }) {
+      const methods = uploadConsoleOptions.methods;
+      const resumeNamespace = "adminChunkResume:" + await methods.hashFileBlob(new Blob([JSON.stringify([node.id, folderPath])])) + ":";
+      signal?.throwIfAborted();
+      const adapter = Object.assign({}, methods, {
+        adminUploadRouteBase: "/api/manage/upload/",
+        fileResumeNamespace: resumeNamespace,
+        baseURL: window.location.origin,
+        folderPath, storageMode: node.id,
+        uploadLimits: { [node.id]: node },
+        uploadConfig: { smallFileThreshold: node.directThreshold },
+        uploadedFiles: [],
+        uploadingFiles: [],
+        buildShareOptions: () => null,
+        applyShareResult() {},
+        addToHistory() {},
+        submitThumbnail() {},
+      });
+      let task;
+      const notify = (done = false) => {
+        if (!task || signal?.aborted && !done) return;
+        const bytes = Math.min(file.size, Math.max(0, Number(task.uploadedBytes) || 0));
+        // A progress listener is not part of the upload's commit path.
+        try {
+          onProgress?.({
+            bytes: done ? file.size : bytes, totalBytes: file.size,
+            percent: done ? 100 : UploadEngine.computeProgressPercent(bytes, file.size),
+            phase: done ? "success" : task.status === "processing" || (file.size > 0 && bytes === file.size) ? "processing" : "uploading",
+            text: done ? "已上传" : task.statusText,
+          });
+        } catch (_) {}
+      };
+      task = new Proxy(Object.assign(adapter.createUploadTask(file, node.id), {
+        uid: null, runToken: 1, status: "uploading", statusText: "准备上传",
+      }), {
+        set(item, key, value) {
+          if (item[key] === value) return true;
+          item[key] = value;
+          if (key === "status" || key === "statusText" || key === "uploadedBytes") notify();
+          return true;
+        },
+      });
+      const stop = () => {
+        task.want = "stop";
+        adapter.invalidateTaskRun(task);
+        dropQueueView(task);
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      try {
+        signal?.throwIfAborted();
+        notify();
+        await adapter.uploadOne(task, 1);
+        const result = adapter.uploadedFiles[0];
+        const filePrefix = adapter.baseURL + "/file/";
+        const key = result?.url?.startsWith(filePrefix) ? result.url.slice(filePrefix.length) : "";
+        if (!key) throw new Error("存储回执无效");
+        // Upload responses return raw object keys, including literal #, ?, and
+        // slashes. Encode that key as one segment just like the admin file list.
+        const url = filePrefix + encodeURIComponent(key);
+        notify(true);
+        return { name: result.name, url, size: result.size };
+      } catch (error) {
+        const status = Number(error?.status);
+        if (task.adminCompletionUncertain || task.adminDirectStarted &&
+            (!status || status === 408 || status >= 500)) {
+          throw Object.assign(new Error("无法确认文件是否已保存，请先刷新文件列表核对，再决定是否重传"), {
+            outcomeUnknown: true, retryable: false,
+          });
+        }
+        signal?.throwIfAborted();
+        if (status === 401) throw Object.assign(new Error("登录已失效，请重新登录"), { status, retryable: false });
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", stop);
+        dropQueueView(task);
+        if (task.preview) try { URL.revokeObjectURL(task.preview); } catch (_) {}
+      }
+    };
+  } else {
+    Vue.createApp(uploadConsoleOptions).mount("#app");
+  }
+})();

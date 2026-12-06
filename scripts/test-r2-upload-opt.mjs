@@ -1005,3 +1005,57 @@ test('init returns while expired multipart cleanup is blocked and retains the ne
     await wu.flush();
   }
 });
+
+test('KV-only multipart completion indexes the exact selected folder', async () => {
+  const kv = makeKv(), partSize = 5 * MB, fileSize = partSize + 17;
+  const folderPath = '课程/数学 #2 & 资料';
+  const pieces = new Map();
+  let object;
+  const env = {
+    img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret',
+    R2_BUCKET: {
+      async put() {},
+      async list() { return { objects: [], truncated: false }; },
+      async createMultipartUpload() { return { uploadId: 'folder-multipart' }; },
+      resumeMultipartUpload(key) {
+        return {
+          async uploadPart(partNumber, body) {
+            pieces.set(partNumber, (await new Response(body).arrayBuffer()).byteLength);
+            return { partNumber, etag: 'part-' + partNumber };
+          },
+          async complete(parts) {
+            object = { key, size: parts.reduce((sum, part) => sum + pieces.get(part.partNumber), 0) };
+            return { ...object, etag: 'done' };
+          },
+          async abort() {},
+        };
+      },
+      async head() { return object || null; },
+      async delete() { object = undefined; },
+    },
+  };
+  const request = (path, body) => new Request('https://example.test/api/chunked-upload/' + path, {
+    method: 'POST',
+    headers: makeAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body),
+  });
+  const initRes = await initChunks({ request: request('init', {
+    fileName: 'nested.bin', fileSize, fileType: 'application/octet-stream', totalChunks: 2,
+    chunkSize: partSize, storageMode: 'r2', folderPath, uploadProtocol: 2, fileId: 'fp-kv-folder',
+  }), env });
+  assert.equal(initRes.status, 200);
+  const { uploadId } = await initRes.json();
+  const parts = [];
+  for (let i = 0; i < 2; i++) {
+    const res = await uploadChunk({ request: makeChunkRequest(uploadId, i, i ? 17 : partSize), env });
+    assert.equal(res.status, 200);
+    const part = await res.json();
+    parts.push({ partNumber: part.partNumber, etag: part.etag });
+  }
+  const result = await completeChunks({ request: request('complete', { uploadId, parts }), env });
+  assert.equal(result.status, 200);
+  const { src } = await result.json();
+  const { value, metadata } = await kv.getWithMetadata(src.slice('/file/'.length));
+  assert.equal(JSON.parse(value).folderPath, folderPath);
+  assert.equal(metadata.folderPath, folderPath);
+});

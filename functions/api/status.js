@@ -79,16 +79,7 @@ export async function onRequestGet(context) {
     return jsonResponse(body, guest?.enabled ? 200 : 401);
   }
 
-  const configuredMap = {
-    telegram: Boolean(envValue(env, 'TG_BOT_TOKEN') && envValue(env, 'TG_CHAT_ID')),
-    kv: Boolean(env.img_url),
-    r2: Boolean(env.R2_BUCKET),
-    s3: Boolean(env.S3_ENDPOINT && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY && env.S3_BUCKET),
-    discord: Boolean(env.DISCORD_WEBHOOK_URL || env.DISCORD_BOT_TOKEN),
-    huggingface: hasHuggingFaceConfig(env),
-    webdav: hasWebDAVConfig(env),
-    github: hasGitHubConfig(env),
-  };
+  const configuredMap = getConfiguredUploadBackends(env);
 
   // `enabled` mirrors `configured` here so index.html's isEnabled() check
   // (connected || configured || enabled, with enabled !== false) still resolves
@@ -421,7 +412,20 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function getUploadLimits() {
+export function getConfiguredUploadBackends(env) {
+  return {
+    telegram: Boolean(envValue(env, 'TG_BOT_TOKEN') && envValue(env, 'TG_CHAT_ID')),
+    kv: Boolean(env.img_url),
+    r2: Boolean(env.R2_BUCKET),
+    s3: Boolean(env.S3_ENDPOINT && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY && env.S3_BUCKET),
+    discord: Boolean(env.DISCORD_WEBHOOK_URL || env.DISCORD_BOT_TOKEN),
+    huggingface: hasHuggingFaceConfig(env),
+    webdav: hasWebDAVConfig(env),
+    github: hasGitHubConfig(env),
+  };
+}
+
+export function getUploadLimits() {
   return {
     telegram: {
       maxBytes: TELEGRAM_CHUNKED_MAX_FILE_SIZE, // 2GB（18MB 虚拟分片直传，免中转服务器）

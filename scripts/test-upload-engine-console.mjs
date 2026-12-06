@@ -180,20 +180,10 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
 
 const readSource = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 
-async function adminUploadLink(folderPath) {
-  const html = await readSource('admin.html');
-  const selection = html.indexOf('ref="fileSelectionToggle"');
-  const action = html.indexOf('class="tool-btn tool-ghost-btn file-upload-link"');
-  const sort = html.indexOf('class="file-view-options"', selection);
-  assert.ok(selection !== -1 && selection < action && action < sort);
-  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-    .find(match => match[1].includes('const __kvApp = Vue.createApp'))?.[1];
-  assert.ok(script);
-  let options;
-  const ctx = { URLSearchParams, Vue: { createApp(value) { options = value; return { mount() {} }; } } };
-  ctx.window = ctx;
-  runInNewContext(script, ctx);
-  return options.computed.uploadFolderHref.call({ folderPath, normalizeFolderPath: options.methods.normalizeFolderPath });
+// Keep previously issued folder links/bookmarks working even though the
+// admin Files button now uploads in place.
+function legacyFolderUploadLink(folderPath) {
+  return '/upload?' + new URLSearchParams({ folder: folderPath });
 }
 
 async function uploadDirectoryFixture(href, authenticated) {
@@ -228,8 +218,8 @@ async function uploadDirectoryFixture(href, authenticated) {
 }
 
 for (const folderPath of ['', '项目A/课件 #2 + & 50%?/资料']) {
-  test('admin upload sends the current folder, including ' + (folderPath || 'explicit root'), async () => {
-    const href = await adminUploadLink(folderPath);
+  test('legacy upload folder link selects its directory, including ' + (folderPath || 'explicit root'), async () => {
+    const href = legacyFolderUploadLink(folderPath);
     const url = new URL(href, 'https://vault.example');
     assert.equal(url.pathname, '/upload');
     assert.deepEqual([...url.searchParams], [['folder', folderPath]]);
@@ -253,7 +243,7 @@ for (const folderPath of ['', '项目A/课件 #2 + & 50%?/资料']) {
 
 test('a directory link with expired auth preserves its same-site login return and never falls back to guest upload', async () => {
   const folder = '测试 & 资料/#';
-  const href = await adminUploadLink(folder);
+  const href = legacyFolderUploadLink(folder);
   const { app, options, calls } = await uploadDirectoryFixture(href, false);
   assert.deepEqual(calls, ['/api/auth/check']);
   assert.equal(app.guestBlocked, true);

@@ -24,6 +24,8 @@
 <script src="/assets/js/passkey.js"></script>
 <script src="/assets/js/transfer-records.js"></script>
 <script src="/assets/js/collect-admin.js"></script>
+<script src="/assets/js/upload-engine.js"></script>
+<script src="/assets/js/admin-upload-ui.js"></script>
 <style>
 /* =========================================================
    admin 局部令牌覆盖
@@ -271,7 +273,6 @@ html[data-theme="dark"] .tool-btn:active{background:rgba(255,255,255,.14)}
 .filter-trigger .badge-count{position:absolute;top:1px;right:1px}
 /* 目录操作组：左侧分组，全栏唯一品牌主色 CTA 为「新建文件夹」 */
 .dir-actions{display:inline-flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap}
-.file-upload-link{text-decoration:none}
 .dir-actions .file-new-folder{padding:0 12px;border-radius:9px;background:var(--primary);color:#fff;font-weight:600;box-shadow:none}
 .dir-actions .file-new-folder:hover{background:var(--primary-dark);color:#fff}
 .dir-actions .file-new-folder:active{background:var(--primary-dark);opacity:.92}
@@ -1230,7 +1231,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .search-box input{font-size:.82rem}
   .toolbar-tools{gap:6px;flex-wrap:nowrap}
   .dir-actions{gap:6px}
-  .file-upload-link .lucide-ico{display:none}
+  .file-upload-trigger .lucide-ico{display:none}
   .dir-actions .file-new-folder{padding:0 10px;gap:5px;font-size:.8rem}
   .file-new-folder__full{display:none}
   .file-new-folder__short{display:inline}
@@ -1912,6 +1913,76 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
 .folder-create-error{margin:0;color:var(--c-danger-strong);font-size:var(--fs-xs);line-height:1.5}
 .folder-create-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--sp-2)}
 .folder-create-actions .btn{min-height:44px}
+/* In-place upload: native modal with the admin settings surface and the
+   same drop affordance, file rows and progress used on the upload console. */
+.admin-upload-dialog {
+  box-sizing: border-box;
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--group-radius);
+  background: var(--group-bg-elevated);
+  color: var(--text-main);
+  box-shadow: var(--shadow-elevated);
+}
+.admin-upload-dialog::backdrop { background: rgba(15, 23, 42, .36); }
+.admin-upload-form { display: grid; gap: var(--sp-3); padding: clamp(16px, 5vw, 24px); }
+.admin-upload-form .cfg-head { margin: 0; }
+.admin-upload-form .cfg-head__sub { overflow-wrap: anywhere; }
+.admin-upload-form .admin-upload-drop {
+  display: grid;
+  justify-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-4) var(--sp-3);
+  font: inherit;
+  cursor: pointer;
+}
+.admin-upload-form .admin-upload-drop:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.admin-upload-form .kv-transfer-drop__icon {
+  width: 38px;
+  height: 38px;
+  margin: 0 0 var(--sp-1);
+  box-shadow: none;
+  font-size: 1rem;
+}
+.admin-upload-form .kv-transfer-drop__title { margin: 0; font-size: var(--fs-md); }
+.admin-upload-form .kv-transfer-drop__hint { margin: 0; font-size: var(--fs-xs); }
+.admin-upload-form .cfg-group { padding: 0; background: var(--fill-secondary); box-shadow: none; }
+.admin-upload-form .admin-upload-node { flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); }
+.admin-upload-node .cfg-input {
+  width: auto; max-width: 100%; min-height: 44px;
+  padding: 0 6px;
+  text-align: start;
+  color: var(--text-main);
+}
+.admin-upload-node .cfg-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.admin-upload-queue { display: grid; gap: var(--sp-2); max-height: 32vh; overflow: auto; margin: 0; padding: 0; }
+.admin-upload-form .admin-upload-row { padding: var(--sp-2); gap: var(--sp-2); }
+.admin-upload-form .admin-upload-row .kv-transfer-card__icon { width: 34px; height: 34px; font-size: .95rem; }
+.admin-upload-form .admin-upload-row .kv-transfer-card__actions .btn { min-width: 44px; min-height: 44px; padding: 0 var(--sp-2); }
+.admin-upload-note { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+.admin-upload-note--error { color: var(--c-danger-strong); }
+.admin-upload-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-2); }
+.admin-upload-actions .btn { min-height: 44px; }
+.admin-upload-page-drag {
+  position: fixed;
+  inset: 0;
+  z-index: 2400;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, .38);
+  pointer-events: none;
+}
+.admin-upload-page-drag .kv-transfer-drop { width: min(380px, 100%); background: var(--group-bg-elevated); }
+.admin-upload-page-drag .kv-transfer-drop__hint { overflow-wrap: anywhere; }
 /* 弹出式选择器（仿图片悬浮白卡 + 弹性缩放弹出动画） */
 .cfg-picker-val{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:4px 0;color:var(--text-muted);font-family:inherit;font-size:.9rem;font-weight:450;cursor:pointer;white-space:nowrap}
 .cfg-picker-val:focus-visible{outline:2px solid var(--primary);outline-offset:3px;border-radius:6px}
@@ -2253,12 +2324,13 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
           <span class="file-new-folder__short" aria-hidden="true">新建</span>
         </button>
         <button ref="fileSelectionToggle" type="button" class="tool-btn tool-ghost-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
-        <a class="tool-btn tool-ghost-btn file-upload-link" :href="uploadFolderHref" title="上传到当前目录">
+        <button class="tool-btn tool-ghost-btn file-upload-trigger" type="button"
+                @click="openAdminUpload()" aria-haspopup="dialog" title="上传到当前目录">
           <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>
           </svg>
           <span>上传</span>
-        </a>
+        </button>
       </div>
 
       <div class="file-view-options" role="group" aria-label="显示选项">
@@ -4744,6 +4816,87 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       </div>
     </form>
   </dialog>
+  <!-- ===== 在当前目录内直接上传 ===== -->
+  <div v-if="activeSection === 'files' && adminUpload.pageDrag" class="admin-upload-page-drag" aria-hidden="true">
+    <div class="kv-transfer-drop dragover">
+      <span class="kv-transfer-drop__icon"><i class="fas fa-cloud-arrow-up"></i></span>
+      <p class="kv-transfer-drop__title">拖放文件到当前目录</p>
+      <p class="kv-transfer-drop__hint">{{ folderPath || '根目录' }} · 松开后可预览并确认</p>
+    </div>
+  </div>
+  <dialog ref="adminUploadDialog" class="admin-upload-dialog" aria-labelledby="admin-upload-title"
+          aria-describedby="admin-upload-location" @cancel.prevent="closeAdminUpload" @close="resetAdminUpload"
+          @dragenter="onAdminUploadModalDrag" @dragover="onAdminUploadModalDrag"
+          @dragleave="onAdminUploadModalDrag" @drop="onAdminUploadModalDrag">
+    <form class="admin-upload-form" @submit.prevent="startAdminUpload">
+      <header class="cfg-head">
+        <div class="cfg-head__text">
+          <h2 id="admin-upload-title" class="cfg-head__title">上传文件</h2>
+          <p id="admin-upload-location" class="cfg-head__sub">目标目录：{{ adminUpload.folderPath || '根目录' }}</p>
+        </div>
+      </header>
+      <input ref="adminUploadInput" type="file" multiple hidden @change="onAdminUploadPicked">
+      <button v-if="!adminUpload.started" class="kv-transfer-drop admin-upload-drop" type="button"
+              :class="{dragover: adminUpload.modalDrag}" @click="chooseAdminUploadFiles" autofocus>
+        <span class="kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
+        <span class="kv-transfer-drop__title">选择文件</span>
+        <span class="kv-transfer-drop__hint">也可把文件拖进来</span>
+      </button>
+      <div class="cfg-group">
+        <div class="cfg-row admin-upload-node">
+          <label class="cfg-row__meta" for="admin-upload-node">
+            <strong>存储位置</strong>
+            <span v-if="adminUploadTarget && adminUploadTarget.maxBytes">单个文件最多 {{ formatSize(adminUploadTarget.maxBytes) }}</span>
+          </label>
+          <select id="admin-upload-node" v-model="adminUpload.storage" class="cfg-input"
+                  :disabled="adminUpload.started || adminUpload.loading || !adminUpload.targets.length">
+            <option value="" disabled>{{ adminUpload.loading ? '正在读取…' : '没有可用存储' }}</option>
+            <option v-for="node in adminUpload.targets" :key="node.id" :value="node.id">{{ node.label }}</option>
+          </select>
+        </div>
+      </div>
+      <p v-if="adminUpload.optionsError" class="admin-upload-note admin-upload-note--error" role="alert">
+        {{ adminUpload.optionsError }}
+        <button class="btn btn--ghost btn--sm" type="button" @click="loadAdminUploadTargets">重试</button>
+      </p>
+      <p v-else-if="!adminUpload.loading && !adminUpload.targets.length" class="admin-upload-note" role="status">请先在部署中配置存储位置。</p>
+      <p v-if="adminUpload.fileNotice" class="admin-upload-note" role="status">{{ adminUpload.fileNotice }}</p>
+      <ul v-if="adminUpload.files.length" ref="adminUploadQueue" class="admin-upload-queue"
+          role="list" tabindex="-1" aria-label="上传文件列表">
+        <li v-for="item in adminUpload.files" :key="item.id" class="kv-transfer-card admin-upload-row">
+          <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-file"></i></span>
+          <div class="kv-transfer-card__body">
+            <strong class="kv-transfer-card__name">{{ item.file.name }}</strong>
+            <div class="kv-transfer-card__meta">
+              <span v-if="item.state === 'uploading'">{{ formatSize(item.bytes) }} / {{ formatSize(item.file.size) }}</span>
+              <span v-else>{{ formatSize(item.file.size) }}</span>
+              <span class="kv-transfer-card__status" :class="adminUploadStatusClass(item)">
+                {{ adminUploadStatus(item) }}
+              </span>
+            </div>
+            <progress v-if="item.state === 'uploading'" class="kv-transfer-progress"
+                      :value="item.percent" max="100" :aria-label="item.file.name + '的上传进度'"></progress>
+            <p v-if="item.note" class="kv-transfer-card__detail" :class="{'kv-transfer-card__detail--error': item.state === 'failed'}">{{ item.note }}</p>
+          </div>
+          <div class="kv-transfer-card__actions" v-if="!adminUpload.started || item.state === 'uploading' || (!adminUpload.busy && item.retryable && ['failed', 'cancelled'].includes(item.state))">
+            <button v-if="!adminUpload.started" class="btn btn--ghost btn--sm" type="button"
+                    :aria-label="'移除 ' + item.file.name" @click="removeAdminUploadFile(item)">移除</button>
+            <button v-else-if="item.state === 'uploading'" class="btn btn--ghost btn--sm" type="button"
+                    :aria-label="'取消上传 ' + item.file.name" :disabled="item.cancelling" @click="cancelAdminUploadFile(item)">取消</button>
+            <button v-else class="btn btn--ghost btn--sm" type="button"
+                    :aria-label="'重试 ' + item.file.name" @click="retryAdminUpload(item)">重试</button>
+          </div>
+        </li>
+      </ul>
+      <p v-if="adminUploadResult" class="admin-upload-note" role="status">{{ adminUploadResult }}</p>
+      <div class="admin-upload-actions">
+        <button v-if="adminUpload.busy" class="btn" type="button"
+                :disabled="adminUpload.stopRequested" @click="cancelAdminUploadBatch">停止队列</button>
+        <button v-else class="btn" type="button" @click="closeAdminUpload">{{ adminUpload.started ? '关闭' : '取消' }}</button>
+        <button v-if="!adminUpload.started" class="btn btn--primary" type="submit" :disabled="!adminUploadCanStart">开始上传</button>
+      </div>
+    </form>
+  </dialog>
   <!-- ===== 移动文件对话框 ===== -->
   <transition name="dialog">
   <div class="overlay" v-if="moveVisible" @click.self="closeMovePicker">
@@ -5238,7 +5391,7 @@ const qTipComponent = {
 };
 
 const __kvApp = Vue.createApp({
-  mixins: [window.KVaultCollectAdmin],
+  mixins: [window.KVaultCollectAdmin, window.KVaultAdminUpload],
   components: {
     'folder-node': folderNodeComponent,
     'q-tip': qTipComponent,
@@ -6163,9 +6316,6 @@ const __kvApp = Vue.createApp({
       };
       sortRec(root);
       return root;
-    },
-    uploadFolderHref() {
-      return '/upload?' + new URLSearchParams({ folder: this.normalizeFolderPath(this.folderPath) });
     },
     crumbs() {
       const parts = this.normalizeFolderPath(this.folderPath).split('/').filter(Boolean);

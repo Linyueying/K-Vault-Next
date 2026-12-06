@@ -299,10 +299,80 @@
     return { ...snapshot(), complete: done.size === plan.totalParts };
   }
 
+  const ADMIN_UPLOAD_PATH = "/api/manage/upload/";
+  const ADMIN_UPLOAD_MODES = new Set(["telegram", "r2", "s3", "discord", "huggingface", "webdav", "github"]);
+  let adminProtocolPromise;
+
+  function loadAdminUploadProtocol() {
+    if (typeof scope.KVaultHeadlessFileUpload === "function") return Promise.resolve(scope.KVaultHeadlessFileUpload);
+    if (adminProtocolPromise) return adminProtocolPromise;
+    adminProtocolPromise = new Promise((resolve, reject) => {
+      const script = scope.document.createElement("script");
+      script.src = "/assets/js/index.js";
+      script.dataset.kvaultUploadAdapter = "1";
+      const finish = (error, adapter) => {
+        clearTimeout(timer);
+        script.remove();
+        if (error) reject(error);
+        else resolve(adapter);
+      };
+      const unavailable = () => finish(new Error("无法加载上传组件，请重试"));
+      const timer = setTimeout(unavailable, 15000);
+      script.onerror = unavailable;
+      script.onload = () => typeof scope.KVaultHeadlessFileUpload === "function"
+        ? finish(null, scope.KVaultHeadlessFileUpload) : unavailable();
+      scope.document.head.append(script);
+    }).catch(error => { adminProtocolPromise = null; throw error; });
+    return adminProtocolPromise;
+  }
+
+  function createAdminFilesUploader() {
+    let configured = null;
+    async function getOptions({ signal } = {}) {
+      const { response, data } = await fetchJson(ADMIN_UPLOAD_PATH + "options", {
+        timeoutMs: 12000, request: { credentials: "same-origin", signal, cache: "no-store" },
+      });
+      signal?.throwIfAborted();
+      if (!response.ok || !Array.isArray(data?.options)) {
+        const error = response.status === 401 ? "登录已失效，请重新登录"
+          : data?.error?.message || (typeof data?.error === "string" && data.error) || "暂时无法获取可用存储";
+        throw Object.assign(new Error(error), { status: response.status });
+      }
+      const nodes = new Map();
+      for (const node of data.options) {
+        if (!ADMIN_UPLOAD_MODES.has(node?.id) || typeof node.label !== "string" || !node.label ||
+            !Number.isSafeInteger(node.maxBytes) || node.maxBytes <= 0 ||
+            !Number.isSafeInteger(node.directThreshold) || node.directThreshold <= 0) continue;
+        nodes.set(node.id, {
+          id: node.id, label: node.label, maxBytes: node.maxBytes, directThreshold: node.directThreshold,
+          supportsChunkUpload: node.supportsChunkUpload === true,
+        });
+      }
+      configured = nodes;
+      return [...nodes.values()].map(node => ({ ...node }));
+    }
+    async function upload(file, { folderPath, storage, signal, onProgress } = {}) {
+      signal?.throwIfAborted();
+      if (!configured) await getOptions({ signal });
+      const node = configured.get(storage);
+      if (!node) throw new Error("请选择可用的存储节点");
+      if (!file || typeof file.slice !== "function" || !Number.isSafeInteger(file.size) ||
+          file.size < 0 || file.size > node.maxBytes) throw new Error("文件大小超出此存储节点的允许范围");
+      if (typeof folderPath !== "string" || /[\x00-\x1f\x7f\\]/.test(folderPath) ||
+          (folderPath && !folderPath.split("/").every(part => part && part === part.trim() && part !== "." && part !== ".."))) {
+        throw new Error("上传目录无效");
+      }
+      const adapter = await loadAdminUploadProtocol();
+      signal?.throwIfAborted();
+      return adapter(file, { folderPath, node, signal, onProgress });
+    }
+    return Object.freeze({ getOptions, upload });
+  }
+
   // Explicit halt for range-fallback/AirDrop adapters, never an ACK.
   const SKIP_PART = Symbol("upload-part-skipped");
   const api = Object.freeze({ xhrJson, fetchJson, readJson, readTransferEvents, retry, createPlan, runParts,
-    computeUploadedBytes, computeProgressPercent, scaleProgress, createRequestSemaphore, SKIP_PART });
+    computeUploadedBytes, computeProgressPercent, scaleProgress, createRequestSemaphore, createAdminFilesUploader, SKIP_PART });
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (scope && typeof scope === "object") scope.KVaultUploadEngine = api;

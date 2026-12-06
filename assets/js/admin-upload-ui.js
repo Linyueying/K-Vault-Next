@@ -1,0 +1,320 @@
+/* The in-place admin queue owns only UI state. The upload engine owns
+   node discovery, authorization, transfer retries and storage receipts. */
+(function (scope) {
+  'use strict';
+
+  function blankUpload(folderPath = '') {
+    return {
+      folderPath, files: [], nextId: 0, targets: [], storage: '', loading: false,
+      optionsError: '', fileNotice: '', started: false, busy: false,
+      stopRequested: false, pageDrag: 0, modalDrag: 0,
+    };
+  }
+
+  function isFileDrag(transfer) {
+    return !!transfer && (Array.from(transfer.types || []).includes('Files') ||
+      Array.from(transfer.items || []).some(item => item.kind === 'file') ||
+      !!transfer.files?.length);
+  }
+
+  function droppedFiles(transfer) {
+    let skipped = false;
+    const items = Array.from(transfer.items || []).filter(item => item.kind === 'file');
+    if (!items.length) return { files: Array.from(transfer.files || []), skipped };
+    const files = [];
+    for (const item of items) {
+      // Check synchronously while the native drop event still owns the data.
+      if (item.webkitGetAsEntry?.()?.isDirectory) { skipped = true; continue; }
+      const file = item.getAsFile?.();
+      if (file) files.push(file);
+      else skipped = true;
+    }
+    return { files, skipped };
+  }
+
+  scope.KVaultAdminUpload = {
+    data() {
+      return { adminUpload: blankUpload() };
+    },
+
+    computed: {
+      adminUploadTarget() {
+        return this.adminUpload.targets.find(node => node.id === this.adminUpload.storage);
+      },
+      adminUploadCanStart() {
+        const upload = this.adminUpload;
+        const target = this.adminUploadTarget;
+        return !upload.started && !upload.busy && !upload.loading && !!target &&
+          upload.files.length > 0 &&
+          upload.files.every(item => item.state === 'queued' && !this.adminUploadFileProblem(item));
+      },
+      adminUploadResult() {
+        const files = this.adminUpload.files;
+        const done = files.filter(item => item.state === 'done').length;
+        return this.adminUpload.started && !this.adminUpload.busy && files.length
+          ? '上传成功 ' + done + ' / ' + files.length + ' 个文件'
+          : '';
+      },
+    },
+
+    methods: {
+      adminUploadBlocked() {
+        return this.activeSection !== 'files' || !!this.drag?.ids?.length || !!this.drag?.folderPath ||
+          !!this.dialog?.visible || this.moveVisible || this.bundleVisible || this.qrVisible ||
+          !!document.querySelector('dialog[open]');
+      },
+
+      openAdminUpload(files = [], skipped = false) {
+        const dialog = this.$refs.adminUploadDialog;
+        if (!dialog || this.adminUploadBlocked()) return;
+        this.adminUpload = blankUpload(this.normalizeFolderPath(this.folderPath));
+        this.addAdminUploadFiles(files, skipped);
+        dialog.showModal();
+        this.loadAdminUploadTargets();
+      },
+
+      closeAdminUpload() {
+        if (this.adminUpload.busy) return;
+        this.$refs.adminUploadDialog?.close();
+      },
+
+      resetAdminUpload() {
+        if (this.$refs.adminUploadDialog?.open) return;
+        this._adminUploadOptionsController?.abort();
+        this.adminUpload = blankUpload();
+      },
+
+      async loadAdminUploadTargets() {
+        const upload = this.adminUpload;
+        if (!this.$refs.adminUploadDialog?.open || upload.loading || upload.started) return;
+        upload.loading = true;
+        upload.optionsError = '';
+        const controller = new AbortController();
+        this._adminUploadOptionsController = controller;
+        try {
+          if (!this._adminUploader) this._adminUploader = scope.KVaultUploadEngine.createAdminFilesUploader();
+          const targets = await this._adminUploader.getOptions({ signal: controller.signal });
+          if (controller.signal.aborted || this.adminUpload !== upload) return;
+          if (!Array.isArray(targets)) throw new Error('无效的存储节点列表');
+          upload.targets = targets;
+          upload.storage = upload.targets[0]?.id || '';
+        } catch (error) {
+          if (controller.signal.aborted || this.adminUpload !== upload) return;
+          upload.optionsError = error.status === 401 ? '登录已失效，请重新登录。' : '无法读取存储位置，请重试。';
+        } finally {
+          if (this._adminUploadOptionsController === controller) this._adminUploadOptionsController = null;
+          if (!controller.signal.aborted && this.adminUpload === upload) upload.loading = false;
+        }
+      },
+
+      chooseAdminUploadFiles() {
+        if (!this.adminUpload.started) this.$refs.adminUploadInput?.click();
+      },
+
+      onAdminUploadPicked(event) {
+        const field = event.currentTarget;
+        this.addAdminUploadFiles(Array.from(field.files || []));
+        field.value = '';
+      },
+
+      addAdminUploadFiles(files, skipped = false) {
+        const upload = this.adminUpload;
+        if (upload.started) return;
+        upload.fileNotice = skipped ? '不能直接上传文件夹，请展开后选择文件。' : '';
+        for (const file of files) {
+          upload.files.push({
+            id: ++upload.nextId, file, state: 'queued', phase: '', bytes: 0, percent: 0,
+            note: '', retryable: true, cancelling: false,
+          });
+        }
+      },
+
+      removeAdminUploadFile(item) {
+        const upload = this.adminUpload;
+        if (!upload.started) upload.files = upload.files.filter(file => file.id !== item.id);
+      },
+
+      adminUploadFileProblem(item) {
+        if (!item.file.size) return '空文件无法上传';
+        const maxBytes = this.adminUploadTarget?.maxBytes;
+        return Number.isFinite(maxBytes) && maxBytes > 0 && item.file.size > maxBytes ? '超出单文件上限' : '';
+      },
+
+      adminUploadStatus(item) {
+        if (item.cancelling) return '正在取消…';
+        if (item.state === 'queued' && this.adminUploadFileProblem(item)) return this.adminUploadFileProblem(item);
+        if (item.state === 'uploading') return item.phase === 'processing' ? '正在确认…' : '上传中';
+        return ({ queued: '待上传', done: '已上传', failed: '上传失败', cancelled: '已取消', unknown: '结果待确认' })[item.state];
+      },
+
+      adminUploadStatusClass(item) {
+        if (item.state === 'done') return 'kv-transfer-card__status--success';
+        if (item.state === 'failed' || (item.state === 'queued' && this.adminUploadFileProblem(item))) return 'kv-transfer-card__status--error';
+        if (item.state === 'unknown') return 'kv-transfer-card__status--warn';
+        return item.state === 'uploading' ? 'kv-transfer-card__status--info' : '';
+      },
+
+      startAdminUpload() {
+        if (!this.adminUploadCanStart || !this.$refs.adminUploadDialog?.open) return;
+        return this.runAdminUpload(this.adminUpload.files.slice());
+      },
+
+      retryAdminUpload(item) {
+        if (this.adminUpload.busy || !this.$refs.adminUploadDialog?.open || !item.retryable ||
+            !['failed', 'cancelled'].includes(item.state) || !this.adminUpload.files.includes(item)) return;
+        return this.runAdminUpload([item]);
+      },
+
+      async runAdminUpload(items) {
+        const upload = this.adminUpload;
+        if (upload.busy || !this.adminUploadTarget) return;
+        const { folderPath, storage } = upload;
+        upload.started = upload.busy = true;
+        upload.stopRequested = false;
+        this.$nextTick(() => this.$refs.adminUploadQueue?.focus({ preventScroll: true }));
+        let refreshNeeded = false;
+        let credentialLost = false;
+        try {
+          for (const item of items) {
+            if (upload.stopRequested) {
+              item.state = 'cancelled';
+              if (credentialLost) {
+                item.retryable = false;
+                item.note = '登录已失效，请重新登录。';
+              }
+              continue;
+            }
+            const controller = new AbortController();
+            this._adminUploadActive = { id: item.id, controller };
+            Object.assign(item, { state: 'uploading', phase: '', bytes: 0, percent: 0, note: '', cancelling: false });
+            try {
+              await this._adminUploader.upload(item.file, {
+                folderPath, storage, signal: controller.signal,
+                onProgress: progress => {
+                  if (controller.signal.aborted || this.adminUpload !== upload || item.state !== 'uploading') return;
+                  item.phase = progress.phase;
+                  if (Number.isFinite(progress.bytes)) {
+                    item.bytes = Math.min(Math.max(0, progress.bytes), item.file.size);
+                  }
+                  const percent = Number.isFinite(progress.percent) ? progress.percent
+                    : item.bytes * 100 / Math.max(1, item.file.size);
+                  item.percent = Math.max(0, Math.min(percent, 99.9));
+                },
+              });
+              item.bytes = item.file.size;
+              item.percent = 100;
+              item.state = 'done';
+              refreshNeeded = true;
+            } catch (error) {
+              item.retryable = error.retryable !== false && !error.outcomeUnknown && error.status !== 401;
+              if (error.outcomeUnknown) {
+                item.state = 'unknown';
+                item.note = '服务器可能已收到文件，请先刷新当前目录核对，避免重复上传。';
+                refreshNeeded = true;
+              } else if (error.name === 'AbortError') {
+                item.state = 'cancelled';
+              } else {
+                item.state = 'failed';
+                item.note = error.status === 401 ? '登录已失效，请重新登录。' : (error.message || '上传失败，请重试。');
+              }
+              if (error.status === 401) upload.stopRequested = credentialLost = true;
+            } finally {
+              this._adminUploadActive = null;
+              item.cancelling = false;
+            }
+          }
+        } finally {
+          upload.busy = false;
+          if (!this._adminUploadDisposed && refreshNeeded && this.activeSection === 'files' &&
+              this.normalizeFolderPath(this.folderPath) === folderPath) this.loadList({ silent: !this.loadingMore });
+        }
+      },
+
+      cancelAdminUploadFile(item) {
+        const active = this._adminUploadActive;
+        if (active?.id !== item.id || item.cancelling) return;
+        item.cancelling = true;
+        active.controller.abort();
+      },
+
+      cancelAdminUploadBatch() {
+        this.adminUpload.stopRequested = true;
+        const item = this.adminUpload.files.find(file => file.state === 'uploading');
+        if (item) this.cancelAdminUploadFile(item);
+      },
+
+      onAdminUploadPageDrag(event) {
+        const upload = this.adminUpload;
+        if (event.type === 'dragleave') {
+          if (upload.pageDrag) upload.pageDrag = event.relatedTarget ? Math.max(0, upload.pageDrag - 1) : 0;
+          return;
+        }
+        if (this.adminUploadBlocked() || !isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === 'drop') {
+          upload.pageDrag = 0;
+          const { files, skipped } = droppedFiles(event.dataTransfer);
+          if (files.length || skipped) this.openAdminUpload(files, skipped);
+        } else {
+          if (event.type === 'dragenter') upload.pageDrag += 1;
+          else upload.pageDrag ||= 1;
+          event.dataTransfer.dropEffect = 'copy';
+        }
+      },
+
+      onAdminUploadModalDrag(event) {
+        const upload = this.adminUpload;
+        if (event.type === 'dragleave') {
+          if (upload.modalDrag) upload.modalDrag = event.relatedTarget ? Math.max(0, upload.modalDrag - 1) : 0;
+          return;
+        }
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === 'drop') {
+          upload.modalDrag = 0;
+          if (upload.started) return;
+          const { files, skipped } = droppedFiles(event.dataTransfer);
+          this.addAdminUploadFiles(files, skipped);
+        } else {
+          if (!upload.started) {
+            if (event.type === 'dragenter') upload.modalDrag += 1;
+            else upload.modalDrag ||= 1;
+          }
+          event.dataTransfer.dropEffect = upload.started ? 'none' : 'copy';
+        }
+      },
+
+      resetAdminUploadDrag() {
+        this.adminUpload.pageDrag = this.adminUpload.modalDrag = 0;
+      },
+    },
+
+    watch: {
+      activeSection(next) {
+        this.resetAdminUploadDrag();
+        if (next !== 'files' && this.$refs.adminUploadDialog?.open) this.closeAdminUpload();
+      },
+    },
+
+    mounted() {
+      for (const event of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+        document.addEventListener(event, this.onAdminUploadPageDrag, true);
+      }
+      scope.addEventListener('blur', this.resetAdminUploadDrag);
+      scope.addEventListener('dragend', this.resetAdminUploadDrag);
+    },
+
+    beforeUnmount() {
+      this._adminUploadDisposed = true;
+      this._adminUploadOptionsController?.abort();
+      this.cancelAdminUploadBatch();
+      for (const event of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+        document.removeEventListener(event, this.onAdminUploadPageDrag, true);
+      }
+      scope.removeEventListener('blur', this.resetAdminUploadDrag);
+      scope.removeEventListener('dragend', this.resetAdminUploadDrag);
+    },
+  };
+})(window);

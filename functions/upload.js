@@ -77,6 +77,7 @@ export async function onRequestHead(context) {
 
 export async function onRequestPost(context, {
   parsedForm,
+  adminOnly = false,
   writeMetadata = persistUploadMetadata,
 } = {}) {
   const { request, env } = context;
@@ -87,6 +88,7 @@ export async function onRequestPost(context, {
     // 仅当「要求认证」且用户真实登录（或持有 API token）时才视为管理员；
     // 未配置认证（开放实例）时匿名访客走普通访客流程，禁止被当成管理员。
     const isAdmin = isApiTokenRequest || (isAuthRequired(env) && await isUserAuthenticated(context));
+    if (adminOnly && !isAdmin) return errorResponse("请重新登录后上传", 401);
 
     /* 访客门禁必须发生在解析 multipart 之前。
        旧实现先 `request.clone().formData()` 把整个文件体读进内存，之后才判断访客是否

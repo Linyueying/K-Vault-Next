@@ -1615,9 +1615,14 @@ async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions) {
   // 未绑定 D1：KV 是唯一数据源，此时写入是硬要求。
   // 注意走 env.img_url.put 而非 putKvFileMetadata —— 回滚模式开关
   // 不应该让「唯一数据源」也停写。
-  await env.img_url.put(metadataKey, value, {
-    metadata: minimalMetadata,
-  });
+  // The KV-only browser list reads the bounded index, not every full
+  // value. Keep the exact folder there too, otherwise a chunked file
+  // uploaded from a subfolder appears under root after refreshing.
+  const kvListMetadata = fileMetadata.folderPath
+    ? { ...minimalMetadata, folderPath: fileMetadata.folderPath }
+    : minimalMetadata;
+  assertMetadataSizeSafe(kvListMetadata);
+  await env.img_url.put(metadataKey, value, { metadata: kvListMetadata });
 
   return fileMetadata;
 }
