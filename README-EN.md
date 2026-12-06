@@ -40,7 +40,7 @@
 
 First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a server or a Telegram bot. The button opens the Cloudflare dashboard; it won't deploy anything for you.
 
-1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. Uncheck **Copy the `dev` branch only** so your fork also has `main`.
+1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. After forking, check that your repository has a `main` branch.
 2. **Create your Pages site.** [Open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and choose **Create application → Pages → Import an existing Git repository**. Pick your fork, set the production branch to `main` and the framework to `None`, **leave the build command and output directory blank**, then deploy.
 3. **Connect storage and set your admin password.** Create the resources below in Cloudflare, then connect them under your Pages project's **Settings → Bindings**. Copy the binding names exactly; the resource names can be different.
 

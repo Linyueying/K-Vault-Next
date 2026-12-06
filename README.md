@@ -40,7 +40,7 @@
 
 第一次装？**用 Cloudflare Pages + R2 最省事**，不用服务器，也不用准备 Telegram Bot。顶部按钮只打开 Cloudflare 控制台，下面四步需要自己点。
 
-1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。取消勾选「仅复制 `dev` 分支」，确保你的仓库里也有 `main`。
+1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。Fork 好后，确认你的仓库里有 `main` 分支。
 2. **在 Cloudflare 建站。** [打开控制台](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选「创建应用 → Pages → 导入现有 Git 仓库」。选刚复制的仓库，生产分支选 `main`，框架选 `None`，**构建命令和输出目录留空**，然后点部署。
 3. **接上存储，设置后台密码。** 在 Cloudflare 创建下表里的资源，再到 Pages 项目的「设置 → 绑定」把它们接上。绑定名照抄，不是资源本身的名字。
 
