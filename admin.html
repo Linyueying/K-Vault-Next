@@ -111,6 +111,11 @@ App 布局
 ========================================================= */
 #app{
   --admin-bottom-safe-area:env(safe-area-max-inset-bottom,env(safe-area-inset-bottom,0px));
+  --admin-nav-control:48px;
+  --admin-nav-pad:var(--sp-1);
+  --admin-nav-height:calc(var(--admin-nav-control) + 2 * var(--admin-nav-pad) + 2px);
+  --admin-nav-inset:var(--sp-3);
+  --admin-nav-clearance:calc(var(--admin-nav-height) + var(--admin-nav-inset));
   position:relative;z-index:2;
 }
 .admin-content{
@@ -118,7 +123,7 @@ App 布局
   padding:
     0
     calc(var(--sp-5) + env(safe-area-inset-right,0px))
-    calc(156px + var(--admin-bottom-safe-area))
+    calc(var(--admin-nav-clearance) + var(--sp-4) + var(--admin-bottom-safe-area))
     calc(var(--sp-5) + env(safe-area-inset-left,0px));}
 /* 顶栏 */
 .micro-topbar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);margin-bottom:18px;padding:var(--sp-1);flex-wrap:wrap}
@@ -587,7 +592,7 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 .page-btn.active{background:linear-gradient(135deg,var(--primary),var(--primary-dark));color:#fff;border-color:transparent;box-shadow:0 4px var(--sp-3) rgba(var(--primary-rgb),.3)}
 .page-btn:disabled{opacity:.35;cursor:not-allowed}
 /* 批量栏与导航共用安全区锚点，95px = 导航底距 16px + 实测高度 67px + 间隙 12px。 */
-.batch-dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 95px);transform:translateX(-50%);
+.batch-dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + var(--sp-2));transform:translateX(-50%);
   width:min(680px,calc(100% - var(--sp-5) - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px)));
   padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);border-radius:var(--r-lg);background:var(--glass-elevated);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);z-index:1000;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:nowrap;}
 .batch-dock__info{font-size:var(--fs-md);font-weight:700;color:var(--primary-text);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
@@ -1221,7 +1226,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
     padding:
       0
       calc(var(--sp-3) + env(safe-area-inset-right,0px))
-      calc(230px + var(--admin-bottom-safe-area))
+      calc(var(--admin-nav-clearance) + var(--sp-4) + var(--admin-bottom-safe-area))
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
   }
   .brand-text-wrap h1{font-size:1.02rem}
@@ -1264,17 +1269,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 }
 @media (max-width:350px){.toolbar-tools{flex-wrap:wrap}}
 
-/* =========================================================
-无障碍：尊重系统「减弱动态效果」
-—— 但加载指示器属于「状态信息」，冻结会让页面看起来像卡死，
-   因此显式豁免（原始版本把它一起冻住了）
-========================================================= */
-/* =========================================================
-无障碍：尊重系统「减弱动态效果」
-—— 全站冻结规则由 design-system.css 提供；这里只写两处例外：
-   1) 加载指示器属于「状态信息」，冻结会让页面看起来像卡死，显式解冻；
-   2) Dock 的 layout 增量（间距 / 字号 / blur 降级）。
-========================================================= */
+/* 加载指示器保留慢速转动，避免在减弱动效下看起来像卡死。 */
 @media (prefers-reduced-motion: reduce){
   .spinner-ring,
   .fa-spin,
@@ -1282,12 +1277,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
     animation-duration:.9s !important;
     animation-iteration-count:infinite !important;
   }
-  /* Dock：小屏收紧间距并缩字号；指示器宽度用百分比，自动等分无需改公式。
-     blur 也要降级 —— .dock 内联的 --glass-blur 特异性高于共享层，不显式覆盖就不会降。 */
-  .dock{--dock-pad:5px;--dock-gap:5px;--glass-blur:14px;--glass-saturate:1.5}
-  .dock__btn{padding:var(--sp-1);gap:2px}
-  .dock__btn i{font-size:.98rem}
-  .dock__btn span{font-size:.68rem}
 }
 
 /* =========================================================
@@ -1298,10 +1287,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    也不会重播首屏动画（与「切目录不抽搐」的既有理念一致）。
    ========================================================= */
 .section-host{display:block}
-/* 批量操作栏是 fixed 悬浮（不占文档流），#app 预留的 156px 底部净空只够
-   导航 dock —— 批量栏出现时（bottom:95px + 自高 ~70px ≈ 顶到 165px+），
-   列表最后一行会被压在栏底下：点它命中的是批量栏，选择毫无反应
-   （用户实测「在下面多选文件时点了没变化」）。栏出现时追加 96px 净空。 */
+/* 批量栏浮在主导航上方，额外留出双行空间，使文件列表最后一行仍能滚到操作栏上方。 */
 .section-host.has-batch-dock{padding-bottom:96px}
 .section{display:flex;flex-direction:column;gap:var(--sp-4)}
 /* 接入板块：WebDAV 与 MCP 并排，Token 占满整行。
@@ -1355,168 +1341,95 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 .card-panel > .kv-usage-panel:first-child,
 .panel-inline > .kv-usage-panel:first-child{margin-top:0;padding-top:0;border-top:0}
 
-/* =========================================================
-   底部 Dock（复用 index 的 iOS 27 式高透液态玻璃 + 滑动指示器）
-   ---------------------------------------------------------
-   玻璃底/边/模糊/rim/bloom 由 glassfx 的 .glass 承担，
-   这里只覆盖 --glass-* 令牌，**不声明** background / backdrop-filter / border
-   —— 内联样式优先级高于共享层，重写会压掉 glassfx。
-   ========================================================= */
-.dock{
-  position:fixed;
-  /* 让浏览器随工具栏更新固定底边，安全区只参与 bottom 的计算。 */
-  bottom:calc(env(safe-area-inset-bottom,0px) + 16px);
-  /* 水平定位（v4，2026-10-02）。
-     ── 问题 ──
-     切换视图时 window.innerWidth 会从 393 涨到 410（+17 = 滚动条宽，
-     同一时刻 documentElement.clientWidth 因 scrollbar-gutter:stable
-     恒为 393）。position:fixed 的包含块是「视口」，宽度跟 innerWidth 走，
-     且包含块左边界固定在 0（滚动条在右侧）—— 因此：
-       · left:0; right:0; margin-inline:auto   → 两边等分，右移 8.5px
-       · left:50% + translateX(-50%)           → 中心点右移 7.5px
-     两种居中写法都跟着抖，这就是用户报的「轻微右移再恢复」。
-     ── 解法：单锚点 + 定宽 ──
-     left 固定 12px（包含块左边界不随滚动条变化，故绝对稳定），
-     right 置 auto（不参与定位，避免被拉伸），宽度由 width 单独决定。
-     margin-inline:auto 在 left+right 同时存在时才做居中，这里 right:auto
-     下它会退化为 0，因此居中改由下面那条 @media 在宽屏启用（那时视口
-     远大于 dock 最大宽 500px，包含块抖动 17px 对居中的影响可忽略，
-     且宽屏基本不会出现滚动条抖动）。 */
-  left:12px;
-  right:auto;
-  width:min(400px,calc(100vw - 24px));
-  /* 几何令牌：指示器位移公式依赖它们，改这里即可整体调间距 */
-  --dock-pad:6px;
-  --dock-gap:6px;
+/* 后台底部导航：与设置卡片共用底色与细边，不使用折射或图标弹跳。 */
+.admin-dock{
+  --dock-gap:var(--sp-1);
   --dock-count:4;
-  /* 指示器位置真源（单位：格，可为小数）：静态默认 0。
-     点击 -> 整数落点；拖拽 -> 连续小数。 */
   --dock-pos:0;
-  --glass-tint:255,255,255;
-  --glass-alpha:.42;
-  --glass-blur:20px;
-  --glass-saturate:1.8;
-  --glass-sheen:.16;
-  --glass-rim:.55;
-  --glass-radius:9999px;
-  padding:var(--dock-pad);
-  border-radius:var(--r-pill);
-  box-shadow:0 16px 40px -10px rgba(2,132,199,.22),0 4px 14px -3px rgba(0,0,0,.08);
-  z-index:100;
+  --dock-edge-start:max(var(--sp-3),env(safe-area-inset-left,0px));
+  --dock-edge-end:max(var(--sp-3),env(safe-area-inset-right,0px));
+  box-sizing:border-box;
+  position:fixed;
+  bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-inset));
+  /* 窄屏用固定左锚点，滚动条变化不会让导航在切目录时横向抖动。 */
+  left:var(--dock-edge-start);
+  width:min(416px,calc(100vw - var(--dock-edge-start) - var(--dock-edge-end)));
+  height:var(--admin-nav-height);
+  padding:var(--admin-nav-pad);
   display:grid;
-  grid-template-columns:repeat(var(--dock-count),1fr);
+  grid-template-columns:repeat(var(--dock-count),minmax(0,1fr));
   gap:var(--dock-gap);
-  overflow:visible;
+  border:1px solid var(--hairline);
+  border-radius:var(--r-md);
+  background:var(--group-bg-elevated);
+  color:var(--text-sub);
+  box-shadow:var(--shadow-soft);
+  z-index:100;
   touch-action:pan-y;
-  -webkit-user-select:none;
-  user-select:none;
 }
-/* 宽屏才居中（窄屏 ≤523px 见 .dock 主规则：left:12px 固定）。
-   ── 为什么不用 left:50% ──
-   left 的百分比以「包含块宽度」为基准 —— 对 fixed 元素即视口宽度，
-   但它含滚动条占位；而下面的 translateX(-50%) 以「元素自身宽度」为基准，
-   width 里的 100vw 又**不含**滚动条。三个基准不一致，实测在 768 视口下
-   居中偏差 7.5px（= 滚动条宽的一半）。
-   ── 解法：全程只用「自身宽度」这一个基准 ──
-   left:0 起排 + translateX(calc((100vw - 100%) / 2))：
-     100vw = 可视宽度（不含滚动条），100% = dock 自身宽度，
-     两者之差的一半即左右各留的边距 —— 所有量都与滚动条无关，
-     因此既居中又不受 innerWidth 抖动影响（窄屏那套固定 12px 同理）。
-   该式在窄屏也成立（100vw-100% = 24px → 左右各 12px），
-   之所以仍分两段写，是因为窄屏用 left:12px 更直观、且能避开
-   某些旧内核对 100vw 含滚动条的处理差异。 */
 @media (min-width:524px){
-  .dock{
-    left:0;right:auto;
-    transform:translateX(calc((100vw - 100%) / 2));
-  }
+  .admin-dock{left:0;transform:translateX(calc((100vw - 100%) / 2))}
 }
-
-.dock__btn{
-  position:relative;z-index:1;   /* 抬到指示器之上，保证命中区不被盖 */
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  gap:3px;padding:var(--sp-2) var(--sp-1);
-  border-radius:var(--r-pill);
-  border:1px solid transparent;
+.admin-dock .dock__btn{
+  position:relative;
+  z-index:1;
+  min-width:0;
+  min-height:44px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  padding:0 var(--sp-1);
+  border:0;
+  border-radius:var(--r-sm);
   background:transparent;
   color:var(--text-sub);
+  font:inherit;
   cursor:pointer;
-  transition:background .3s var(--ease-apple),color .3s var(--ease-apple),
-             border-color .3s var(--ease-apple),box-shadow .3s var(--ease-apple),
-             transform .1s var(--ease-press);
-  text-decoration:none;
   user-select:none;
   -webkit-tap-highlight-color:transparent;
 }
-.dock__btn i{font-size:1.05rem;transition:transform .4s var(--ease-spring)}
-.dock__btn span{font-size:.74rem;font-weight:600;white-space:nowrap}
-.dock__btn:hover{color:var(--primary);background:rgba(2,132,199,.06)}
-.dock__btn:hover i{transform:scale(1.14) translateY(-1px)}
-.dock__btn:active{transform:scale(.92)}
-/* 选中态：背景由滑动指示器承担，这里只负责文字/图标变色 */
-.dock__btn.active{color:var(--primary-dark);background:transparent;border-color:transparent;box-shadow:none}
-html[data-theme="dark"] .dock__btn.active{color:#f0f9ff;background:transparent;border-color:transparent}
-
-/* 滑动指示器（液态玻璃胶囊）
-   独立绝对定位层，不参与 grid 轨道；由单一变量 --dock-pos 驱动位移：
-     translateX = pos * (自身宽 + gap)
-   translateX 里的 100% 指「指示器自身宽」= 槽宽 W，
-   故 100% + gap == W + gap，天然对齐 grid 间隙、无需知道 dock 像素宽。 */
-.dock__indicator{
+.admin-dock .dock__btn i{font-size:.98rem;line-height:1}
+.admin-dock .dock__btn span{font-size:var(--fs-xs);font-weight:600;line-height:1.2;white-space:nowrap}
+.admin-dock .dock__btn.active{color:var(--primary-text)}
+.admin-dock .dock__btn.active span{font-weight:700}
+.admin-dock .dock__btn:focus-visible{outline-offset:-2px}
+@media (hover:hover){
+  .admin-dock .dock__btn:not(.active):hover{background:var(--fill-secondary)}
+}
+@media (min-width:640px){
+  .admin-dock .dock__btn{flex-direction:row;gap:var(--sp-2)}
+  .admin-dock .dock__btn span{font-size:var(--fs-sm)}
+}
+.admin-dock .dock__indicator{
   position:absolute;
-  top:var(--dock-pad);
-  bottom:var(--dock-pad);
-  left:var(--dock-pad);
-  /* absolute 的 % 参照 padding box（含 dock padding），而按钮槽宽基于内容盒，
-     故先减掉两侧 padding 还原内容盒宽，再 5 等分减 4 个 gap。 */
-  width:calc((100% - 2 * var(--dock-pad) - (var(--dock-count) - 1) * var(--dock-gap)) / var(--dock-count));
-  border-radius:var(--r-pill);
-  z-index:0;
+  inset:var(--admin-nav-pad) auto var(--admin-nav-pad) var(--admin-nav-pad);
+  width:calc((100% - 2 * var(--admin-nav-pad) - (var(--dock-count) - 1) * var(--dock-gap)) / var(--dock-count));
+  border-radius:var(--r-sm);
+  background:rgba(var(--primary-rgb),.10);
   pointer-events:none;
-  background:linear-gradient(
-    180deg,
-    rgba(255,255,255,.72),
-    rgba(255,255,255,.34) 42%,
-    rgba(255,255,255,.22)
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.9),
-    inset 0 -1px 1px rgba(0,0,0,.06),
-    0 6px 16px -4px rgba(2,132,199,.28),
-    0 2px 6px -2px rgba(0,0,0,.12);
-  transform:translate3d(calc(var(--dock-pos,0) * (100% + var(--dock-gap))),0,0)
-            scale(var(--dock-scale,1));
-  transition:transform .52s var(--ease-spring);
-  will-change:transform;
-  transform-origin:center;
+  transform:translateX(calc(var(--dock-pos) * (100% + var(--dock-gap))));
+  transition:transform .18s var(--ease-apple);
 }
-/* 跟手拖拽：仅关掉过渡 + 轻微缩放。transform 公式与常态完全一致 ——
-   拖拽期间位移已由浮点 pos 连续表达，再叠加像素偏移就会重复计算。 */
-.dock.is-dragging .dock__indicator{--dock-scale:.96;transition:none}
-
-/* 暗色：指示器转冷调半透，避免白胶囊过亮 */
-html[data-theme="dark"] .dock{--glass-tint:30,38,48;--glass-alpha:.42;--glass-rim:.32;--glass-sheen:.1}
-html[data-theme="dark"] .dock__indicator{
-  background:linear-gradient(
-    180deg,
-    rgba(255,255,255,.16),
-    rgba(255,255,255,.08) 45%,
-    rgba(56,189,248,.1)
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.22),
-    inset 0 -1px 1px rgba(0,0,0,.3),
-    0 6px 16px -4px rgba(0,0,0,.5),
-    0 0 0 1px rgba(56,189,248,.12);
+.admin-dock .dock__indicator::after{
+  content:"";
+  position:absolute;
+  bottom:3px;
+  left:calc(50% - 7px);
+  width:14px;
+  height:2px;
+  border-radius:var(--r-pill);
+  background:var(--primary-text);
 }
-/* 首次挂载时淡入，工具栏收放期间由浏览器直接更新底边。 */
-.dock{transition:opacity .5s var(--ease-fluid)}
-.dock-appear-enter-from{opacity:0}
-html[data-perf="low"] .dock{transition:none}
-html[data-perf="low"] .dock-appear-enter-from{opacity:1}
-@media (prefers-reduced-motion: reduce){
-  .dock{transition:none}
-  .dock-appear-enter-from{opacity:1}
+.admin-dock.is-dragging .dock__indicator,
+html[data-perf="low"] .admin-dock .dock__indicator{transition:none}
+@media (prefers-reduced-motion:reduce){
+  .admin-dock .dock__indicator{transition:none}
+}
+@media (forced-colors:active){
+  .admin-dock,.admin-dock .dock__btn.active{border:1px solid ButtonText}
+  .admin-dock .dock__btn.active{color:Highlight}
 }
 
 /* =========================================================
@@ -5145,37 +5058,39 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   </transition>
 
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
-  <transition appear name="dock-appear" type="transition">
-    <nav class="dock glass glass-refract"
-         ref="dockEl"
-         :class="{ 'is-dragging': dockDragActive }"
-         :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
-         @pointerdown="onDockPointerDown"
-         @pointermove="onDockPointerMove"
-         @pointerup="onDockPointerUp"
-         @pointercancel="onDockPointerCancel">
-      <span class="dock__indicator" aria-hidden="true"></span>
+  <nav class="dock admin-dock" aria-label="后台板块"
+       ref="dockEl"
+       :class="{ 'is-dragging': dockDragActive }"
+       :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
+       @pointerdown="onDockPointerDown"
+       @pointermove="onDockPointerMove"
+       @pointerup="onDockPointerUp"
+       @pointercancel="onDockPointerCancel">
+    <span class="dock__indicator" aria-hidden="true"></span>
 
-      <button class="dock__btn" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash' || activeSection==='transfers'}"
-              @click="onDockClick(0, () => goSection('files'))">
-        <i class="fas fa-folder-open"></i><span>文件</span>
-      </button>
-      <button class="dock__btn" data-dock-slot="1" :class="{active: activeSection==='shares'}"
-              @click="onDockClick(1, () => goSection('shares'))">
-        <i class="fas fa-share-nodes"></i><span>分享</span>
-      </button>
-      <button class="dock__btn" data-dock-slot="2" :class="{active: activeSection==='storage'}"
-              @click="onDockClick(2, () => goSection('storage'))">
-        <i class="fas fa-cloud-arrow-up"></i><span>存储</span>
-      </button>
-      <button class="dock__btn" data-dock-slot="3" :class="{active: activeSection==='system'}"
-              @click="onDockClick(3, () => goSection('system'))">
-        <!-- fa-gear 不在 FontAwesome 子集内（见 scripts/subset-fontawesome.py
-             的裁剪白名单），改用子集内已有的 fa-sliders。 -->
-        <i class="fas fa-sliders"></i><span>设置</span>
-      </button>
-    </nav>
-  </transition>
+    <button class="dock__btn" type="button" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash' || activeSection==='transfers'}"
+            :aria-current="activeSection==='files' ? 'page' : (['trash', 'transfers'].includes(activeSection) ? 'true' : null)"
+            @click="onDockClick(0, () => goSection('files'))">
+      <i class="fas fa-folder-open" aria-hidden="true"></i><span>文件</span>
+    </button>
+    <button class="dock__btn" type="button" data-dock-slot="1" :class="{active: activeSection==='shares'}"
+            :aria-current="activeSection==='shares' ? 'page' : null"
+            @click="onDockClick(1, () => goSection('shares'))">
+      <i class="fas fa-share-nodes" aria-hidden="true"></i><span>分享</span>
+    </button>
+    <button class="dock__btn" type="button" data-dock-slot="2" :class="{active: activeSection==='storage'}"
+            :aria-current="activeSection==='storage' ? 'page' : null"
+            @click="onDockClick(2, () => goSection('storage'))">
+      <i class="fas fa-cloud-arrow-up" aria-hidden="true"></i><span>存储</span>
+    </button>
+    <button class="dock__btn" type="button" data-dock-slot="3" :class="{active: activeSection==='system'}"
+            :aria-current="activeSection==='system' ? 'page' : null"
+            @click="onDockClick(3, () => goSection('system'))">
+      <!-- fa-gear 不在 FontAwesome 子集内（见 scripts/subset-fontawesome.py
+           的裁剪白名单），改用子集内已有的 fa-sliders。 -->
+      <i class="fas fa-sliders" aria-hidden="true"></i><span>设置</span>
+    </button>
+  </nav>
   </div>
 </div>
 
@@ -8128,9 +8043,10 @@ const __kvApp = Vue.createApp({
       if (!dock) return null;
       const r = dock.getBoundingClientRect();
       const cs = getComputedStyle(dock);
-      const pad = parseFloat(cs.paddingLeft) || 6;
-      const gap = parseFloat(cs.columnGap || cs.gap) || 6;
-      const inner = r.width - pad * 2;
+      const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
+      const padEnd = (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      const gap = parseFloat(cs.columnGap) || 0;
+      const inner = r.width - pad - padEnd;
       const count = dock.querySelectorAll('[data-dock-slot]').length || 1;
       const slotW = (inner - gap * (count - 1)) / count;
       return { r, pad, gap, slotW, inner, step: slotW + gap, count };
@@ -8202,7 +8118,7 @@ const __kvApp = Vue.createApp({
       const target = d.to;
       d.active = false; d.lock = '';
       if (!wasDrag) { this.clearDockPos(); return; }   // 没拖动 -> 交给按钮自己的 click
-      /* 拖拽已生效：撤掉内联 --dock-pos 与 is-dragging，由整数落点 + CSS 弹簧吸附 */
+      /* 拖拽已生效：撤掉内联 --dock-pos 与 is-dragging，由整数落点与 CSS 过渡完成归位 */
       this.clearDockPos();
       this._dockSuppressClick = true;
       setTimeout(() => { this._dockSuppressClick = false; }, 350);
