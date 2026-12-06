@@ -1,0 +1,170 @@
+// Optional local Pages/workerd rehearsal. Uses disposable bindings, no Cloudflare account.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { prepareFileRecord } from '../functions/utils/metadata-d1.js';
+import { ensureSchema } from '../functions/utils/schema.js';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const cli = join(root, 'node_modules/wrangler/bin/wrangler.js');
+const localDir = await mkdtemp(join(tmpdir(), 'kvault-d1-pages-'));
+const buildDir = join(localDir, 'compiled');
+const bundle = join(buildDir, 'index.js');
+const origin = 'https://kvault-rehearsal.example.invalid';
+process.env.XDG_CONFIG_HOME = join(localDir, 'config');
+process.env.WRANGLER_SEND_METRICS = 'false';
+// Resolve the workerd harness bundled by the project's pinned Wrangler version.
+const { Miniflare } = createRequire(cli)('miniflare');
+const password = 'fixture-only-never-use-in-production';
+const auth = 'Basic ' + Buffer.from('fixture-admin:' + password).toString('base64');
+const kvId = '000000000000000000000000000000f1';
+const originalId = '52914303-ab7c-4eeb-843b-56844c780331';
+const wrongId = '56c8bcdb-52b4-45be-b7f7-eaa85486496b';
+const body = 'K-Vault local upgrade rehearsal\n';
+const digest = value => createHash('sha256').update(value).digest('hex');
+const oldFile = {
+  fileName: 'upgrade-fixture.txt', fileSize: Buffer.byteLength(body), fileType: 'text/plain',
+  TimeStamp: 1700000000000, storageType: 'r2', r2Key: 'upgrade-fixture.txt',
+  folderPath: 'rehearsal', shareSlug: 'upgrade-fixture-old-link',
+};
+
+async function withPages(databaseId, callback) {
+  const worker = new Miniflare({
+    modules: true,
+    modulesRoot: buildDir,
+    rootPath: localDir,
+    scriptPath: bundle,
+    compatibilityDate: '2026-05-03',
+    compatibilityFlags: ['enable_request_signal'],
+    bindings: { BASIC_USER: 'fixture-admin', BASIC_PASS: password },
+    kvNamespaces: { img_url: kvId },
+    kvPersist: join(localDir, 'kv'),
+    r2Buckets: { R2_BUCKET: 'kvault-upgrade-rehearsal' },
+    r2Persist: join(localDir, 'r2'),
+    d1Databases: databaseId ? { DB: databaseId } : {},
+    d1Persist: join(localDir, 'd1'),
+    serviceBindings: { ASSETS: () => new Response('Not Found', { status: 404 }) },
+  });
+  try {
+    const call = (endpoint, options = {}) => worker.dispatchFetch(origin + endpoint, { redirect: 'manual', ...options });
+    return await callback(call, worker);
+  } finally {
+    await worker.dispose();
+  }
+}
+
+async function admin(call, path, payload, status = 200) {
+  const headers = { Authorization: auth };
+  if (payload) headers['Content-Type'] = 'application/json';
+  const response = await call(path, { method: payload ? 'POST' : 'GET', headers,
+    ...(payload && { body: JSON.stringify(payload) }) });
+  const raw = await response.text();
+  assert.equal(response.status, status, raw.slice(0, 250));
+  return JSON.parse(raw);
+}
+
+const upgrade = '/api/admin/d1-upgrade';
+const filePath = '/file/upgrade-fixture.txt';
+const shareInfo = '/api/share-info?s=upgrade-fixture-old-link';
+const orphanKey = 'r2:possibly-deleted.txt';
+const trash = '/api/manage/trash';
+
+async function verifyFile(call) {
+  const response = await call(filePath);
+  assert.equal(response.status, 200);
+  assert.equal(digest(Buffer.from(await response.arrayBuffer())), digest(body));
+  const share = await call('/s/upgrade-fixture-old-link');
+  assert.equal(share.status, 302);
+  assert.equal(new URL(share.headers.get('location')).searchParams.get('s'), 'upgrade-fixture-old-link');
+  const info = await call(shareInfo);
+  assert.equal(info.status, 200, await info.text());
+}
+
+try {
+  execFileSync(process.execPath, [cli, 'pages', 'functions', 'build', 'functions', '--outdir', buildDir,
+    '--compatibility-date', '2026-05-03', '--compatibility-flag', 'enable_request_signal'], { cwd: root, stdio: 'inherit' });
+  await withPages(originalId, async (_call, worker) => {
+    const env = await worker.getBindings();
+    assert.equal((await ensureSchema(env)).ok, true);
+    await env.R2_BUCKET.put(oldFile.r2Key, body);
+    await env.img_url.put('r2:' + oldFile.r2Key, '', { metadata: oldFile });
+    await env.img_url.put('share_slug:' + oldFile.shareSlug, 'r2:' + oldFile.r2Key);
+    await env.img_url.put('config:legacy-fixture', 'preserve');
+    await prepareFileRecord(env, oldFile.r2Key, 'r2:' + oldFile.r2Key, oldFile).run();
+  });
+  await withPages(null, async call => {
+    assert.equal((await admin(call, upgrade)).phase, 'kv');
+    await verifyFile(call);
+    console.log('PASS: KV-only serves the legacy file and share before cutover');
+  });
+  await withPages(originalId, async (call, worker) => {
+    const env = await worker.getBindings();
+    await env.img_url.put(orphanKey, '', { metadata: { ...oldFile, fileName: 'possibly-deleted.txt',
+      r2Key: 'possibly-deleted.txt', shareSlug: '' } });
+    assert.equal((await admin(call, upgrade)).phase, 'idle');
+    assert.equal((await admin(call, upgrade, { action: 'start' })).phase, 'checking');
+    assert.equal((await call(filePath)).status, 503);
+    assert.equal((await admin(call, upgrade, { action: 'pause' })).phase, 'idle');
+    await verifyFile(call);
+    async function finishMigration() {
+      await admin(call, upgrade, { action: 'start' });
+      for (let step = 0; step < 25; step += 1) {
+        const state = await admin(call, upgrade, { action: 'continue' });
+        if (state.phase !== 'checking') return state;
+      }
+      assert.fail('Upgrade did not reach a terminal phase');
+    }
+    const review = await finishMigration();
+    assert.equal(review.phase, 'review', JSON.stringify(review));
+    assert.equal(review.conflicts.file_origin, 1);
+    const orphanLocator = review.locators?.find(item => item.kind === 'file_origin');
+    assert.ok(orphanLocator?.locator);
+    assert.equal(JSON.stringify(review).includes(orphanKey), false);
+    assert.equal(await env.DB.prepare('SELECT id FROM files WHERE id = ?')
+      .bind('possibly-deleted.txt').first(), null);
+    console.log('PASS: unknown legacy KV record pauses cutover without reimporting or exposing the key');
+    // This fixture is known to be stale; remove only the test copy to resolve review.
+    await env.img_url.delete(orphanKey);
+    const state = await finishMigration();
+    assert.equal(state?.phase, 'ready', JSON.stringify(state));
+    assert.equal(state.cleanup.phase, 'idle');
+    await verifyFile(call);
+    const removed = await admin(call, trash, { kind: 'folder', id: 'rehearsal', action: 'trash' });
+    assert.equal(removed.success, true);
+    assert.ok(Number.isSafeInteger(removed.entry?.trashedAt), JSON.stringify(removed));
+    assert.equal((await call(filePath)).status, 404);
+    const restored = await admin(call, trash, { kind: 'folder', id: removed.entry.id,
+      trashedAt: removed.entry.trashedAt, action: 'restore' });
+    assert.equal(restored.restoredPath, 'rehearsal');
+    await verifyFile(call);
+    console.log('PASS: dual-binding cutover, pause/restart, old link and directory restore');
+  });
+  await withPages(wrongId, async call => {
+    assert.equal((await admin(call, upgrade)).phase, 'binding_mismatch');
+    assert.equal((await call(filePath)).status, 503);
+    assert.equal((await call(shareInfo)).status, 503);
+    console.log('PASS: wrong D1 blocks file and share instead of reading old KV');
+  });
+  await withPages(null, async call => {
+    assert.equal((await admin(call, upgrade)).phase, 'unavailable');
+    assert.equal((await call(filePath)).status, 503);
+    console.log('PASS: removed D1 binding remains blocked after cutover');
+  });
+  await withPages(originalId, async call => {
+    assert.equal((await admin(call, upgrade)).phase, 'ready');
+    await verifyFile(call);
+    console.log('PASS: restoring the original D1 binding recovers the old file and share');
+  });
+  await withPages(originalId, async (_call, worker) => {
+    const env = await worker.getBindings();
+    assert.equal(await env.img_url.get('config:legacy-fixture'), 'preserve');
+    assert.ok((await env.img_url.getWithMetadata('r2:' + oldFile.r2Key)).metadata);
+  });
+} finally {
+  await rm(localDir, { recursive: true, force: true });
+}

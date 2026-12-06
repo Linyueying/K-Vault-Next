@@ -19,7 +19,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 
 ### 配置与运维 `guides/`
 - [`storage-backends.md`](guides/storage-backends.md) — Telegram / R2（含绑定排障）/ S3 / Discord / HuggingFace / WebDAV / GitHub 七种后端逐步配置指南
-- [`d1-migration-checklist.md`](guides/d1-migration-checklist.md) — D1 迁移上线、对账校验、回滚策略与用量监控清单
+- [`d1-migration-checklist.md`](guides/d1-migration-checklist.md) — 旧实例升级、KV / D1 分工、验收与异常恢复
 
 ### 技术参考 `reference/`
 - [`architecture.md`](reference/architecture.md) — 项目定位、页面与后端模块、数据层（KV / R2 / D1）、缩略图与安全设计

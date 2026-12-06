@@ -10,7 +10,9 @@ import { validateVaultEnvelope } from './vault-store.js';
 
 const PAGE_SIZE = 250;
 const IMPORT_SIZE = 6;
-const VERIFICATION_VERSION = 2;
+const VERIFICATION_VERSION = 3;
+const MAX_LOCATORS = 16;
+const MAX_LOCATORS_PER_KIND = 4;
 const STATE = 'SELECT * FROM deployment_d1_upgrade WHERE singleton = 1';
 
 const PREFIXES = [
@@ -37,10 +39,10 @@ export async function d1UpgradeStatus(env) {
 }
 
 function readyStatus(readyAt, state) {
-  const { deleted = 0, retained = 0, doneAt, paused } = state.cleanup || {};
+  const { deleted = 0, retained = 0, doneAt, paused, locators = [] } = state.cleanup || {};
   return {
     phase: 'ready', readyAt,
-    cleanup: { phase: doneAt ? 'done' : paused ? 'paused' : state.cleanup ? 'running' : 'idle', deleted, retained, doneAt },
+    cleanup: { phase: doneAt ? 'done' : paused ? 'paused' : state.cleanup ? 'running' : 'idle', deleted, retained, doneAt, locators },
   };
 }
 
@@ -49,7 +51,7 @@ function progressOf(state, readyAt) {
   return {
     phase: readyAt || state.active ? 'checking' : review ? 'review' : 'idle',
     canPause: Boolean(state.active && !readyAt),
-    scanned: state.scanned || 0, imported: state.imported || 0, conflicts: state.conflicts || {},
+    scanned: state.scanned || 0, imported: state.imported || 0, conflicts: state.conflicts || {}, locators: state.locators || [],
     retryAfter: 750,
   };
 }
@@ -76,9 +78,23 @@ function entryOf(key, now) {
   };
 }
 
-function noteConflict(state, type) {
+async function addLocator(state, kind, entry) {
+  // KV keys can include paths or historical credentials. Never return the key
+  // or metadata; the admin can match a known candidate locally in the browser.
+  const locators = state.locators ||= [];
+  if (!entry?.key || locators.length >= MAX_LOCATORS ||
+      locators.filter(item => item.kind === kind).length >= MAX_LOCATORS_PER_KIND) return;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(entry.key));
+  const locator = Array.from(new Uint8Array(digest, 0, 8), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (!locators.some(item => item.kind === kind && item.locator === locator)) {
+    locators.push({ kind, recordType: entry.type, locator });
+  }
+}
+
+async function noteConflict(state, kind, entry) {
   state.conflicts ||= {};
-  state.conflicts[type] = (state.conflicts[type] || 0) + 1;
+  state.conflicts[kind] = (state.conflicts[kind] || 0) + 1;
+  if (entry) await addLocator(state, kind, entry);
 }
 
 async function missingEntries(db, entries, state) {
@@ -104,12 +120,12 @@ async function missingEntries(db, entries, state) {
       const row = known.get(entry.id);
       if (row) {
         if (row.missing_members) missing.push({ ...entry, repairMembers: true });
-        if (type === 'file' && (row.kv_key || row.id) !== entry.key) noteConflict(state, 'file_identity');
+        if (type === 'file' && (row.kv_key || row.id) !== entry.key) await noteConflict(state, 'file_identity', entry);
         else if (type === 'file' || type === 'vault') missing.push(entry);
         continue;
       }
       if (entry.tree || type === 'tree') {
-        noteConflict(state, 'kv_trash');
+        await noteConflict(state, 'kv_trash', entry);
       } else if (entry.mirror) {
         // An orphaned D1 mirror can outlive a permanent deletion.
         continue;
@@ -181,23 +197,23 @@ async function importFile(env, entry, metadata, state) {
   if (checked) {
     if (folder) return;
     if (!matchesLegacyFile(checked, entry, metadata)) {
-      noteConflict(state, 'file_metadata');
+      await noteConflict(state, 'file_metadata', entry);
       return;
     }
     return;
   }
   if (entry.tree) {
-    noteConflict(state, 'kv_trash');
+    await noteConflict(state, 'kv_trash', entry);
     return;
   }
   if (entry.mirror) return;
   if (!hasLegacySource(env)) {
-    noteConflict(state, folder ? 'folder_origin' : 'file_origin');
+    await noteConflict(state, folder ? 'folder_origin' : 'file_origin', entry);
     return;
   }
   if (metadata.shareSlug && await env.DB.prepare('SELECT 1 FROM bundles WHERE slug = ?')
     .bind(metadata.shareSlug).first()) {
-    noteConflict(state, 'file_identity_or_slug');
+    await noteConflict(state, 'file_identity_or_slug', entry);
     return;
   }
   const record = legacyFileMetadata(entry, metadata);
@@ -211,11 +227,12 @@ async function importFile(env, entry, metadata, state) {
   if (inserted) state.imported += 1;
   else {
     const row = await env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(id).first();
-    if (!row || (!folder && !matchesLegacyFile(row, entry, metadata))) noteConflict(state, 'file_identity_or_slug');
+    if (!row || (!folder && !matchesLegacyFile(row, entry, metadata))) await noteConflict(state, 'file_identity_or_slug', entry);
   }
 }
 
-async function importBundle(db, { id: slug, repairMembers }, metadata, state) {
+async function importBundle(db, entry, metadata, state) {
+  const { id: slug, repairMembers } = entry;
   const folder = metadata.type === 'folder';
   const ids = Array.isArray(metadata.fileIds) ? [...new Set(metadata.fileIds.filter(id => typeof id === 'string' && id))] : [];
   if (repairMembers) {
@@ -230,7 +247,7 @@ async function importBundle(db, { id: slug, repairMembers }, metadata, state) {
     }
     return;
   }
-  if (!folder && !ids.length) { noteConflict(state, 'bundle'); return; }
+  if (!folder && !ids.length) { await noteConflict(state, 'bundle', entry); return; }
   const [inserted] = await db.batch([
     db.prepare(
       `INSERT INTO bundles (slug,type,folder_path,include_subfolders,expires_at,
@@ -248,7 +265,7 @@ async function importBundle(db, { id: slug, repairMembers }, metadata, state) {
     ).bind(slug, JSON.stringify(folder ? [] : ids)),
   ]);
   if (changedCount(inserted)) state.imported += 1;
-  else if (!await db.prepare('SELECT 1 FROM bundles WHERE slug = ?').bind(slug).first()) noteConflict(state, 'bundle_slug');
+  else if (!await db.prepare('SELECT 1 FROM bundles WHERE slug = ?').bind(slug).first()) await noteConflict(state, 'bundle_slug', entry);
 }
 
 async function importRecord(env, entry, state) {
@@ -260,18 +277,18 @@ async function importRecord(env, entry, state) {
       if (raw.metadata && (entry.repairMembers || hasLegacySource(env))) await importBundle(db, entry, raw.metadata, state);
       else if (raw.metadata) {
         // The same share may have been created by another batch before this page was processed.
-        if (!await db.prepare('SELECT 1 FROM bundles WHERE slug = ?').bind(entry.id).first()) noteConflict(state, 'bundle_origin');
+        if (!await db.prepare('SELECT 1 FROM bundles WHERE slug = ?').bind(entry.id).first()) await noteConflict(state, 'bundle_origin', entry);
       }
-      else noteConflict(state, 'bundle');
+      else await noteConflict(state, 'bundle', entry);
       return;
     }
     const metadata = hydrateKvRecord(raw)?.metadata;
     const current = entryOf({ name: entry.key, metadata }, Date.now());
     if (!current) return;
-    if (current.tree && !entry.tree) { noteConflict(state, 'kv_trash'); return; }
+    if (current.tree && !entry.tree) { await noteConflict(state, 'kv_trash', entry); return; }
     if (current.type === 'folder' && !hasLegacySource(env)) {
       if (!await db.prepare('SELECT 1 FROM files WHERE is_folder = 1 AND folder_path = ?').bind(current.path).first()) {
-        noteConflict(state, 'folder_origin');
+        await noteConflict(state, 'folder_origin', entry);
       }
       return;
     }
@@ -283,9 +300,9 @@ async function importRecord(env, entry, state) {
   if (raw === null) return;
   let record;
   try { record = JSON.parse(raw); }
-  catch { noteConflict(state, 'invalid_record'); return; }
+  catch { await noteConflict(state, 'invalid_record', entry); return; }
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
-    noteConflict(state, 'invalid_record');
+    await noteConflict(state, 'invalid_record', entry);
     return;
   }
   if (date(record.expiresAt) && record.expiresAt <= Date.now()) return;
@@ -295,12 +312,12 @@ async function importRecord(env, entry, state) {
     // unless the operator identifies this namespace as an original KV-only source.
     if (!hasLegacySource(env) &&
         !(entry.type === 'paste' && record.language === 'kvault-vault-v1')) {
-      noteConflict(state, entry.type + '_origin');
+      await noteConflict(state, entry.type + '_origin', entry);
       return;
     }
     if (entry.type === 'token') {
       if (typeof record.tokenHash !== 'string' || !record.tokenHash || !record.tokenSalt) {
-        noteConflict(state, 'token'); return;
+        await noteConflict(state, 'token', entry); return;
       }
       result = await db.prepare(
         `INSERT OR IGNORE INTO api_tokens (token_id,name,scopes,policies,secret_hash,secret_salt,
@@ -318,12 +335,12 @@ async function importRecord(env, entry, state) {
       `INSERT OR IGNORE INTO token_stats (token_id,request_count,last_used_at,last_success_at,
         last_failure_at,last_operation,last_client,last_touch_at)
         SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM api_tokens WHERE token_id = ?)`
-    ).bind(entry.id, date(record.requestCount), date(record.lastUsedAt), date(record.lastSuccessAt),
+    ).bind(entry.id, legacyUsageCount(record), date(record.lastUsedAt), date(record.lastSuccessAt),
       date(record.lastFailureAt), record.lastOperation || null, record.lastClient || null, date(record.lastTouchAt), entry.id).run();
   } else if (entry.type === 'vault') {
     let envelope;
     try { envelope = validateVaultEnvelope(record.envelope); }
-    catch { noteConflict(state, 'vault'); return; }
+    catch { await noteConflict(state, 'vault', entry); return; }
     const revision = date(record.revision) || 1;
     result = await db.prepare(
       `INSERT OR IGNORE INTO vault_records (vault_key,revision,envelope,updated_at,updated_by,byte_size)
@@ -333,7 +350,7 @@ async function importRecord(env, entry, state) {
     if (!changedCount(result)) {
       const row = await db.prepare('SELECT revision, envelope FROM vault_records WHERE vault_key = ?')
         .bind(entry.id).first();
-      if (!row || !vaultMatch(row, revision, envelope.envelope)) noteConflict(state, 'vault_revision');
+      if (!row || !vaultMatch(row, revision, envelope.envelope)) await noteConflict(state, 'vault_revision', entry);
     }
   } else if (entry.type === 'audit') {
     const timestamp = date(record.timestamp);
@@ -361,7 +378,7 @@ function savePaste(db, id, record) {
 async function verifyCutover(env, state) {
   const structure = await schemaStatus(env, { counts: false });
   if (!structure.healthy || Object.values(structure.columns).some(exists => exists !== true)) {
-    noteConflict(state, 'schema');
+    await noteConflict(state, 'schema');
     return;
   }
   const [collision, emptyBundle] = await env.DB.batch([
@@ -370,84 +387,175 @@ async function verifyCutover(env, state) {
       "SELECT 1 FROM bundles WHERE type = 'files' AND NOT EXISTS (SELECT 1 FROM bundle_files WHERE bundle_slug = bundles.slug) LIMIT 1"
     ),
   ]);
-  if (collision.results?.length) noteConflict(state, 'bundle_slug');
-  if (emptyBundle.results?.length) noteConflict(state, 'bundle');
+  if (collision.results?.length) await noteConflict(state, 'bundle_slug');
+  if (emptyBundle.results?.length) await noteConflict(state, 'bundle');
+}
+
+function legacyUsageCount(record) {
+  // KV writers call this usageCount; accept the earlier importer fixture/variant
+  // as well. These are two names for one cumulative counter, never additive.
+  return Math.max(date(record.usageCount), date(record.requestCount));
+}
+
+function numericFieldsAreValid(record, fields) {
+  return fields.every(field => {
+    const value = record[field];
+    if (value == null) return true;
+    const number = Number(value);
+    return (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&
+      Number.isSafeInteger(number) && number >= 0;
+  });
+}
+
+function parseLegacyObject(raw) {
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch { return null; }
+}
+
+function tokenMatches(row, legacy) {
+  if (!row || !date(legacy.createdAt) || row.created_at !== date(legacy.createdAt) ||
+      !numericFieldsAreValid(legacy, ['expiresAt', 'rotatedAt']) ||
+      (legacy.enabled != null && typeof legacy.enabled !== 'boolean') ||
+      typeof legacy.tokenHash !== 'string' || !legacy.tokenHash ||
+      typeof legacy.tokenSalt !== 'string' || !legacy.tokenSalt ||
+      String(row.name || '') !== (legacy.name || '') ||
+      row.secret_hash !== legacy.tokenHash || row.secret_salt !== legacy.tokenSalt ||
+      String(row.secret_suffix || '') !== (legacy.tokenSuffix || '') ||
+      Boolean(row.enabled) !== (legacy.enabled !== false) ||
+      date(row.expires_at) !== date(legacy.expiresAt) || date(row.rotated_at) !== date(legacy.rotatedAt)) return false;
+  try {
+    return equalJson(JSON.parse(row.scopes || '[]'), legacy.scopes || []) &&
+      equalJson(JSON.parse(row.policies || 'null'), legacy.policies || null);
+  } catch { return false; }
+}
+
+function pasteMatches(row, legacy) {
+  return Boolean(row && date(legacy.createdAt) && row.created_at === date(legacy.createdAt) &&
+    numericFieldsAreValid(legacy, ['size', 'expiresAt']) &&
+    typeof legacy.content === 'string' && row.content === legacy.content &&
+    row.language === (legacy.language || 'text') && date(row.size) === date(legacy.size) &&
+    date(row.expires_at) === date(legacy.expiresAt) &&
+    (row.password_hash || null) === (legacy.passwordHash || null) &&
+    (row.password_salt || null) === (legacy.passwordSalt || null));
+}
+
+function statsCoverLegacy(row, legacy) {
+  const timeFields = [
+    ['last_used_at', 'lastUsedAt'], ['last_success_at', 'lastSuccessAt'],
+    ['last_failure_at', 'lastFailureAt'], ['last_touch_at', 'lastTouchAt'],
+  ];
+  if (!row || !numericFieldsAreValid(legacy, ['usageCount', 'requestCount', ...timeFields.map(([, field]) => field)]) ||
+      row.request_count < legacyUsageCount(legacy) ||
+      timeFields.some(([column, field]) => date(row[column]) < date(legacy[field]))) return false;
+  // A later event legitimately changes its operation and client. At the same
+  // timestamp, require that any legacy context is actually represented.
+  return date(row.last_used_at) > date(legacy.lastUsedAt) ||
+    ((!legacy.lastOperation || row.last_operation === legacy.lastOperation) &&
+      (!legacy.lastClient || row.last_client === legacy.lastClient));
 }
 
 async function canCleanLegacyRecord(env, entry) {
   const db = env.DB;
   if (entry.type === 'tree') return false;
-  if (entry.type === 'folder') {
-    return Boolean(await db.prepare(
-      'SELECT 1 FROM files WHERE kv_key = ? AND folder_path = ? AND is_folder = 1'
-    ).bind(entry.key, entry.path).first());
-  }
-  if (entry.type === 'file') {
-    const row = await db.prepare('SELECT * FROM files WHERE id = ?').bind(entry.id).first();
-    if (!row) return false;
+  if (entry.type === 'file' || entry.type === 'folder') {
     const raw = await env.img_url.getWithMetadata(entry.key);
     const metadata = hydrateKvRecord(raw)?.metadata;
     const current = entryOf({ name: entry.key, metadata }, Date.now());
-    if (current?.type !== 'file' || !matchesLegacyFile(row, current, metadata)) return false;
+    if (raw?.value == null || !metadata || current?.type !== entry.type || current.id !== entry.id) return false;
+    const folder = entry.type === 'folder';
+    const row = folder
+      ? await db.prepare('SELECT * FROM files WHERE kv_key = ? AND folder_path = ? AND is_folder = 1')
+        .bind(entry.key, current.path).first()
+      : await db.prepare('SELECT * FROM files WHERE id = ?').bind(entry.id).first();
+    const contentSha = metadata.contentSha || metadata.sha256;
+    if (!row || (contentSha && row.content_sha !== contentSha) ||
+        (date(metadata.TimeStamp) && date(row.uploaded_at) !== date(metadata.TimeStamp))) return false;
+    if (folder) {
+      const columns = metadataToColumns(legacyFileMetadata(current, metadata), entry.key);
+      return !current.tree && date(row.trashed_at) === date(metadata.trashedAt) &&
+        !row.trash_group && FILE_FIELDS.every(field => (row[field] ?? null) === (columns[field] ?? null));
+    }
+    if (!matchesLegacyFile(row, current, metadata)) return false;
+    const slugKey = typeof metadata.shareSlug === 'string' && metadata.shareSlug
+      ? 'share_slug:' + metadata.shareSlug : null;
+    const owner = slugKey ? await env.img_url.get(slugKey) : null;
+    if (owner !== null && owner !== entry.key) return false;
     const retiredCounter = DOWNLOAD_COUNT_PREFIX + entry.key;
     if (await env.img_url.get(retiredCounter) !== null) await env.img_url.delete(retiredCounter);
-    if (typeof metadata.shareSlug === 'string' && metadata.shareSlug) {
-      const slugKey = 'share_slug:' + metadata.shareSlug;
-      if (await env.img_url.get(slugKey) === entry.key) await env.img_url.delete(slugKey);
-    }
+    if (owner !== null) await env.img_url.delete(slugKey);
     return true;
   }
   if (entry.type === 'bundle') {
+    // Compare the D1 definition and its ordered members in one snapshot. An
+    // existing D1 slug is not proof that its historical KV mirror is redundant.
     const row = await db.prepare(
-      `SELECT type, created_at FROM bundles WHERE slug = ? AND
-        (type = 'folder' OR EXISTS (SELECT 1 FROM bundle_files WHERE bundle_slug = bundles.slug))`
+      `SELECT b.*, (SELECT json_group_array(file_id) FROM (
+        SELECT file_id FROM bundle_files WHERE bundle_slug = b.slug ORDER BY position, file_id
+      )) AS members FROM bundles b WHERE b.slug = ?`
     ).bind(entry.id).first();
     if (!row) return false;
     const raw = await env.img_url.getWithMetadata(entry.key);
     const metadata = raw?.metadata;
-    if (!metadata || row.created_at !== date(metadata.createdAt) ||
-        row.type !== (metadata.type === 'folder' ? 'folder' : 'files')) return false;
-    if (row.type === 'files') {
-      const { results } = await db.prepare(
-        'SELECT file_id FROM bundle_files WHERE bundle_slug = ? ORDER BY position'
-      ).bind(entry.id).all();
-      const ids = new Set(results.map(member => member.file_id));
-      if (!Array.isArray(metadata.fileIds) || metadata.fileIds.some(id => !ids.has(id))) return false;
+    const type = metadata?.type || 'files';
+    const createdAt = date(metadata?.createdAt);
+    if (raw?.value == null || !metadata || !createdAt || row.created_at !== createdAt || row.type !== type ||
+        (metadata.slug && metadata.slug !== entry.id) ||
+        Number(row.expires_at || 0) !== (Number(metadata.expiresAt) || 0) ||
+        String(row.password_salt || '') !== String(metadata.passwordSalt || '') ||
+        String(row.password_hash || '') !== String(metadata.passwordHash || '') ||
+        String(row.label || '') !== String(metadata.label || '') ||
+        String(row.title || row.label || '') !== String(metadata.title || metadata.label || '') ||
+        String(row.description || '') !== String(metadata.description || '')) return false;
+    if (type === 'folder') {
+      if (String(row.folder_path || '') !== normalizeFolderPath(metadata.folderPath || '') ||
+          Boolean(row.include_subfolders) !== Boolean(metadata.includeSubfolders)) return false;
+    } else if (type === 'files') {
+      const ids = Array.isArray(metadata.fileIds)
+        ? metadata.fileIds.map(id => String(id || '')).filter(Boolean) : [];
+      if (!ids.length || !equalJson(JSON.parse(row.members), ids)) return false;
+    } else {
+      return false;
     }
-    await env.img_url.delete('bundle_slug:' + entry.id);
+    const indexKey = 'bundle_slug:' + entry.id;
+    const owner = await env.img_url.get(indexKey);
+    if (owner !== null && owner !== entry.id) return false;
+    if (owner !== null) await env.img_url.delete(indexKey);
     return true;
   }
-  if (['vault', 'paste', 'token'].includes(entry.type)) {
-    const raw = await env.img_url.get(entry.key);
-    let legacy;
-    try { legacy = JSON.parse(raw); }
+  const legacy = parseLegacyObject(await env.img_url.get(entry.key));
+  if (!legacy) return false;
+  if (entry.type === 'vault') {
+    const row = await db.prepare('SELECT revision, envelope FROM vault_records WHERE vault_key = ?')
+      .bind(entry.id).first();
+    if (!row) return false;
+    const revision = date(legacy.revision) || 1;
+    try { return vaultMatch(row, revision, validateVaultEnvelope(legacy.envelope).envelope); }
     catch { return false; }
-    if (!legacy) return false;
-    if (entry.type === 'vault') {
-      const row = await db.prepare('SELECT revision, envelope FROM vault_records WHERE vault_key = ?')
-        .bind(entry.id).first();
-      if (!row) return false;
-      const revision = date(legacy.revision) || 1;
-      try { return vaultMatch(row, revision, validateVaultEnvelope(legacy.envelope).envelope); }
-      catch { return false; }
-    }
-    if (entry.type === 'token') {
-      const row = await db.prepare('SELECT created_at FROM api_tokens WHERE token_id = ?').bind(entry.id).first();
-      return row?.created_at === date(legacy.createdAt);
-    }
-    const row = await db.prepare('SELECT created_at, content FROM pastes WHERE paste_id = ?').bind(entry.id).first();
-    return row?.created_at === date(legacy.createdAt) && row.content === legacy.content;
+  }
+  if (entry.type === 'token') {
+    return tokenMatches(await db.prepare('SELECT * FROM api_tokens WHERE token_id = ?').bind(entry.id).first(), legacy);
+  }
+  if (entry.type === 'paste') {
+    return pasteMatches(await db.prepare('SELECT * FROM pastes WHERE paste_id = ?').bind(entry.id).first(), legacy);
   }
   if (entry.type === 'token_stat') {
-    const row = await db.prepare('SELECT request_count FROM token_stats WHERE token_id = ?').bind(entry.id).first();
-    if (!row) return false;
-    const raw = await env.img_url.get(entry.key);
-    try {
-      const legacy = JSON.parse(raw);
-      return legacy && row.request_count >= date(legacy.requestCount);
-    } catch { return false; }
+    return statsCoverLegacy(await db.prepare('SELECT * FROM token_stats WHERE token_id = ?').bind(entry.id).first(), legacy);
   }
-  return Boolean(await db.prepare('SELECT 1 FROM deployment_d1_imported WHERE source_key = ?').bind(entry.key).first());
+  if (entry.type === 'audit') {
+    const timestamp = date(legacy.timestamp);
+    if (!timestamp || ['event', 'tokenId', 'operation', 'client', 'detail']
+      .some(field => legacy[field] != null && typeof legacy[field] !== 'string')) return false;
+    return Boolean(await db.prepare(
+      `SELECT 1 FROM audit_logs
+       WHERE timestamp = ? AND event = ? AND token_id IS ? AND operation IS ? AND success = ?
+         AND client IS ? AND detail IS ?
+         AND EXISTS (SELECT 1 FROM deployment_d1_imported WHERE source_key = ?) LIMIT 1`
+    ).bind(timestamp, legacy.event || 'UNKNOWN', legacy.tokenId || null, legacy.operation || null,
+      legacy.success === false ? 0 : 1, legacy.client || null, legacy.detail || null, entry.key).first());
+  }
+  return false;
 }
 
 async function cleanLegacyPage(env, state) {
@@ -469,6 +577,7 @@ async function cleanLegacyPage(env, state) {
         await env.img_url.delete(entry.key);
         cleanup.deleted = (cleanup.deleted || 0) + 1;
       } else {
+        await addLocator(cleanup, entry.type, entry);
         cleanup.retained = (cleanup.retained || 0) + 1;
       }
       processed += 1;

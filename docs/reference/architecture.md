@@ -99,7 +99,7 @@ Cloudflare Pages Functions（`functions/`），无 Node 服务器、无 Docker�
 | `functions/thumb/[[path]].js` | 图片缩略图（独立于文件直链；命中返回 webp，否则 302 回退原图） |
 | `functions/file-info/[[path]].js` | 文件元信息 |
 | `functions/s/[slug].js` | 短分享链 → 302 到 `/share.html` |
-| `functions/utils/` | 存储适配器、D1/KV 双路径读写、回收站与公共工具 |
+| `functions/utils/` | 存储适配器、D1 接管与旧 KV 兼容、回收站与公共工具 |
 
 #### 2.1 MCP 端点：传输与鉴权分层
 
@@ -125,16 +125,16 @@ Cloudflare Pages Functions（`functions/`），无 Node 服务器、无 Docker�
 
 | 绑定 | 名称 | 用途 | 必需 |
 | :--- | :--- | :--- | :---: |
-| KV | **`img_url`** | 会话、Token、分片任务、运行时配置；未绑 D1 时的文件元数据 | ✅ |
+| KV | **`img_url`** | 运行配置、缓存、上传暂存和接管标记；纯 KV 兼容模式的业务数据 | ✅ |
 | R2 | **`R2_BUCKET`** | 对象存储，唯一支持原生分片的后端 | 强烈推荐 |
-| D1 | **`DB`** | 文件元数据、文件夹标记、合集分享、API Token、粘贴、审计日志、Airdrop | 可选 |
+| D1 | **`DB`** | 文件与目录索引、回收站、分享、管理会话和其他业务记录 | 新部署必需；旧实例可继续纯 KV 兼容模式 |
 
 三者都是 **Pages 绑定**（Settings → Functions），**不是环境变量**。名称写错整个项目跑不起来。
 
-**D1 是渐进启用的**：代码层走「D1 优先 / KV 兜底」双路径，**不绑 D1 时行为与接入前完全一致**，所以可以先合代码、后建库，不存在「必须同时切」的压力。
+**绑定 D1 不等于接管**：老实例先保留原绑定，再由管理员启动一次性核对。接管后 D1 是文件索引等业务数据的权威来源；原 D1 不可用或绑错库时，相关业务请求返回 503，而不是改读旧 KV。
 
 - **建表是自动的**：运行时首次访问 D1 触发懒迁移（`functions/utils/schema.js` 的 `ensureSchema()`），按 `schema_migrations` 记账依次补齐，同 isolate 内只跑一次。DDL 的唯一真源是 `schema.js` 里的 JS 常量——Workers 没有文件系统，读不到 `.sql`；`migrations/*.sql` 只是 `scripts/gen-migrations.py` 生成的副本，**不要手改**（会被覆盖）
-- **建库只能靠 CLI**：`bash scripts/setup-d1.sh`（Cloudflare 没有「部署时建库」的 API）。它会建库并把 `database_id` 回填进 `wrangler.toml`，这是全流程唯一需要动手的地方
+- **建库或绑定不替代迁移**：可在 Cloudflare 控制台准备数据库与 Pages 绑定，或使用仓库的建库脚本准备本地配置。上线前仍需按清单核对历史数据。
 - 上线与灰度验证的完整清单见 [`guides/d1-migration-checklist.md`](../guides/d1-migration-checklist.md)
 
 ### 4. 存储后端

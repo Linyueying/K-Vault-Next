@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as upgrade } from '../functions/api/admin/d1-upgrade.js';
@@ -40,6 +41,7 @@ async function request(env, action, authenticated = true) {
     body: action && JSON.stringify({ action }),
   });
   const response = await admin({ request, env, next: () => upgrade({ request, env }) });
+  if (response.status === 200) assert.equal(response.headers.get('Cache-Control'), 'no-store');
   return { status: response.status, ...await response.json() };
 }
 
@@ -75,7 +77,7 @@ test('manual start, pause, multi-page migration, authority and cleanup', async t
   await env.img_url.put('folder:notes', '', { metadata: { folderMarker: true, folderPath: 'notes' } });
   await env.img_url.put('bundle:collection', '', { metadata: { fileIds: ['old.txt'], createdAt: file.TimeStamp } });
   await env.img_url.put('api_token:fixture', JSON.stringify({ tokenHash: 'hash', tokenSalt: 'salt', createdAt: file.TimeStamp }));
-  await env.img_url.put('token_stat:fixture', JSON.stringify({ requestCount: 4 }));
+  await env.img_url.put('token_stat:fixture', JSON.stringify({ usageCount: 4 }));
   await env.img_url.put('paste:fixture', JSON.stringify({ content: 'legacy', createdAt: file.TimeStamp }));
   await env.img_url.put('vault:record:fixture', JSON.stringify({ envelope: vault, revision: 3 }));
   await env.img_url.put('audit:fixture', JSON.stringify({ event: 'FIXTURE', timestamp: Date.now() }));
@@ -143,6 +145,157 @@ test('cleanup retains conflicting metadata and can rescan after reconciliation',
   const second = await finishCleanup(env);
   assert.equal(second.cleanup.deleted, 1);
   assert.equal(await env.img_url.get('r2:old.txt'), null);
+});
+
+test('cleanup retains file metadata and its old count if the KV short link has another owner', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  await env.img_url.put('r2:old.txt', '', { metadata: file });
+  await env.img_url.put('dlc:r2:old.txt', '7');
+  await env.img_url.put('share_slug:old-link', 'r2:other.txt');
+  await request(env, 'start');
+  assert.equal((await finishMigration(env)).phase, 'ready');
+  const { cleanup } = await finishCleanup(env);
+  assert.deepEqual([cleanup.deleted, cleanup.retained], [0, 1]);
+  assert.notEqual(await env.img_url.get('r2:old.txt'), null);
+  assert.equal(await env.img_url.get('dlc:r2:old.txt'), '7');
+  assert.equal(await env.img_url.get('share_slug:old-link'), 'r2:other.txt');
+});
+
+test('cleanup removes only equivalent legacy bundle definitions and their own indexes', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  const expiresAt = Date.now() + 86_400_000;
+  const folder = {
+    type: 'folder', folderPath: 'notes', includeSubfolders: true, expiresAt,
+    createdAt: file.TimeStamp, passwordSalt: 'fixture-salt', passwordHash: 'fixture-hash',
+    label: '旧标题', description: '说明',
+  };
+  const files = { type: 'files', fileIds: ['one', 'two'], expiresAt, createdAt: file.TimeStamp };
+  const mirrors = {
+    exact: folder,
+    'different-path': folder,
+    'different-recursion': folder,
+    'different-expiry': folder,
+    'different-password': folder,
+    'different-title': folder,
+    'extra-member': files,
+    'different-order': files,
+    'different-index': files,
+  };
+  for (const [slug, metadata] of Object.entries(mirrors)) {
+    await env.img_url.put('bundle:' + slug, '', { metadata });
+    await env.img_url.put('bundle_slug:' + slug, slug);
+  }
+  await request(env, 'start');
+  assert.equal((await finishMigration(env)).phase, 'ready');
+  env._db.exec(`
+    UPDATE bundles SET folder_path = 'archive' WHERE slug = 'different-path';
+    UPDATE bundles SET include_subfolders = 0 WHERE slug = 'different-recursion';
+    UPDATE bundles SET expires_at = expires_at + 1000 WHERE slug = 'different-expiry';
+    UPDATE bundles SET password_hash = 'replacement' WHERE slug = 'different-password';
+    UPDATE bundles SET title = '另一标题' WHERE slug = 'different-title';
+    INSERT INTO bundle_files (bundle_slug, position, file_id) VALUES ('extra-member', 2, 'extra');
+    UPDATE bundle_files SET position = 1 - position WHERE bundle_slug = 'different-order';
+  `);
+  await env.img_url.put('bundle_slug:different-index', 'other-owner');
+
+  const { cleanup } = await finishCleanup(env);
+  assert.deepEqual([cleanup.deleted, cleanup.retained], [1, Object.keys(mirrors).length - 1]);
+  assert.equal(await env.img_url.get('bundle:exact'), null);
+  assert.equal(await env.img_url.get('bundle_slug:exact'), null);
+  for (const slug of Object.keys(mirrors).filter(slug => slug !== 'exact')) {
+    assert.notEqual(await env.img_url.get('bundle:' + slug), null, slug);
+    assert.notEqual(await env.img_url.get('bundle_slug:' + slug), null, slug);
+  }
+  assert.equal(await env.img_url.get('bundle_slug:different-index'), 'other-owner');
+  assert.equal(env._db.prepare("SELECT password_hash FROM bundles WHERE slug = 'different-password'").get().password_hash, 'replacement');
+});
+
+test('cleanup preserves changed credentials, paste settings, usage, folders, and disappeared audit rows', async t => {
+  const env = fixture(t);
+  env.KVAULT_LEGACY_KV_IMPORT = '1';
+  const ts = file.TimeStamp;
+  const secret = 'fixture-token-hash-must-not-appear';
+  const body = 'fixture-paste-body-must-not-appear';
+  const token = {
+    tokenHash: secret, tokenSalt: 'fixture-salt', createdAt: ts, enabled: true,
+    scopes: ['read'], policies: { paths: ['notes'] },
+  };
+  const paste = { content: body, language: 'text', size: body.length, passwordSalt: 'salt',
+    passwordHash: 'hidden', createdAt: ts };
+  await env.img_url.put('api_token:changed', JSON.stringify(token));
+  await env.img_url.put('api_token:aligned', JSON.stringify(token));
+  await env.img_url.put('api_token:newer', JSON.stringify(token));
+  await env.img_url.put('paste:changed', JSON.stringify(paste));
+  await env.img_url.put('paste:aligned', JSON.stringify(paste));
+  await env.img_url.put('token_stat:changed', JSON.stringify({
+    usageCount: 12, lastUsedAt: ts + 2, lastFailureAt: ts, lastTouchAt: ts + 2, lastOperation: 'read',
+  }));
+  await env.img_url.put('token_stat:newer', JSON.stringify({ requestCount: 4, lastUsedAt: ts, lastOperation: 'read' }));
+  await env.img_url.put('folder:notes', '', { metadata: { folderMarker: true, folderPath: 'notes' } });
+  await env.img_url.put('audit:missing', JSON.stringify({ event: 'RECEIPT_ONLY', timestamp: Date.now() }));
+
+  await request(env, 'start');
+  assert.equal((await finishMigration(env)).phase, 'ready');
+  assert.equal(env._db.prepare("SELECT request_count FROM token_stats WHERE token_id = 'changed'").get().request_count, 12);
+  env._db.exec(`
+    UPDATE api_tokens SET scopes = '[]', enabled = 0 WHERE token_id = 'changed';
+    UPDATE pastes SET password_salt = NULL, password_hash = NULL WHERE paste_id = 'changed';
+    UPDATE token_stats SET last_failure_at = 0 WHERE token_id = 'changed';
+    UPDATE token_stats SET request_count = 5, last_used_at = last_used_at + 1,
+      last_operation = 'write' WHERE token_id = 'newer';
+    UPDATE files SET trashed_at = 1 WHERE is_folder = 1;
+    DELETE FROM audit_logs WHERE event = 'RECEIPT_ONLY';
+  `);
+
+  const conflicting = ['api_token:changed', 'paste:changed', 'token_stat:changed', 'folder:notes', 'audit:missing'];
+  const gone = ['api_token:aligned', 'api_token:newer', 'paste:aligned', 'token_stat:newer'];
+  const { cleanup } = await finishCleanup(env);
+  assert.deepEqual([cleanup.deleted, cleanup.retained], [gone.length, conflicting.length]);
+  for (const key of conflicting) assert.notEqual(await env.img_url.get(key), null, key);
+  for (const key of gone) assert.equal(await env.img_url.get(key), null, key);
+  const expected = conflicting.map(key => createHash('sha256').update(key).digest('hex').slice(0, 16)).sort();
+  assert.deepEqual(cleanup.locators.map(item => item.locator).sort(), expected);
+  const output = JSON.stringify(await request(env));
+  for (const material of [...conflicting, body, secret]) assert.ok(!output.includes(material));
+});
+
+test('upgrade diagnostics give bounded opaque references only through the authenticated endpoint', async t => {
+  const env = fixture(t);
+  const keys = new Map();
+  async function seed(key, kind, record, metadata) {
+    keys.set(key, kind);
+    await env.img_url.put(key, record ? JSON.stringify(record) : '', { metadata });
+  }
+  for (let i = 0; i < 12; i += 1) {
+    const name = 'private-example-' + i;
+    await seed('api_token:' + name, 'token_origin', { tokenHash: 'private-credential-digest', tokenSalt: 'salt' });
+    await seed('bundle:' + name, 'bundle_origin', null, { createdAt: file.TimeStamp, fileIds: ['old.txt'] });
+    await seed('folder:' + name, 'folder_origin', null, { folderMarker: true, folderPath: name });
+    await seed('paste:' + name, 'paste_origin', { content: 'private-message-body' });
+    await seed('r2:' + name, 'file_origin', null, { ...file, fileName: name, shareSlug: null });
+  }
+  const unauthenticated = await request(env, undefined, false);
+  assert.equal(unauthenticated.status, 401);
+  assert.ok(!('locators' in unauthenticated));
+  await request(env, 'start');
+  const status = await finishMigration(env);
+  assert.equal(status.phase, 'review');
+  assert.deepEqual(status.conflicts, {
+    token_origin: 12, bundle_origin: 12, folder_origin: 12, paste_origin: 12, file_origin: 12,
+  });
+  assert.equal(status.locators.length, 16);
+  assert.equal(status.locators.filter(item => item.kind === 'token_origin').length, 4);
+  const known = new Map([...keys].map(([key, kind]) => [createHash('sha256').update(key).digest('hex').slice(0, 16), kind]));
+  for (const { kind, locator } of status.locators) assert.equal(known.get(locator), kind);
+  assert.equal(new Set(status.locators.map(item => item.locator)).size, status.locators.length);
+  assert.deepEqual((await request(env)).locators, status.locators);
+  const denied = await request(env, undefined, false);
+  assert.equal(denied.status, 401);
+  assert.doesNotMatch(JSON.stringify(denied), /locators|private-example|private-credential-digest/);
+  const output = JSON.stringify(status);
+  assert.doesNotMatch(output, /private-example|private-credential-digest|private-message-body/);
 });
 
 test('D1 outage permits compatibility but blocks an active migration or cutover', async t => {

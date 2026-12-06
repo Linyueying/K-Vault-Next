@@ -1857,6 +1857,13 @@ html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){background:rgba(
 .cfg-pill--custom{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
 .database-status{position:relative}
 .database-status__mode{white-space:normal}
+.database-status__locators{margin:0 16px;color:var(--text-muted);font-size:.8rem;line-height:1.5}
+.database-status__locators summary{color:var(--text-main);cursor:pointer}
+.database-status__locators p{margin:6px 0}
+.database-status__locators ul{margin:6px 0;padding-inline-start:1.25rem}
+.database-status__locators code{color:var(--text-main)}
+.database-status__match{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}
+.database-status__match .cfg-input{text-align:start}
 .database-status__detail,.database-status__issues{margin:10px 16px 0;color:var(--text-muted);font-size:.78rem;line-height:1.5}
 .database-status__issues{padding-inline-start:1.4em}
 .cfg-group-label{margin:18px 0 8px 16px;color:var(--text-muted);font-size:.8rem;font-weight:500;letter-spacing:0}
@@ -3572,6 +3579,22 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     <ul v-if="d1Upgrade?.phase === 'review'" class="database-status__issues">
       <li v-for="(count, kind) in d1Upgrade.conflicts" :key="kind">{{ d1UpgradeIssue(kind) }}（{{ count }}）</li>
     </ul>
+    <details v-if="d1UpgradeLocatorRows.length" class="database-status__locators">
+      <summary>查看定位编号（抽样）</summary>
+      <p>在 Cloudflare 的原 KV 命名空间，以候选记录的完整键名比对编号。比对只在本机进行，不上传键名或内容。</p>
+      <ul>
+        <li v-for="item in d1UpgradeLocatorRows" :key="item.kind + ':' + item.locator">
+          <code>{{ item.locator }}</code> {{ d1UpgradeLocatorLabel(item) }}
+        </li>
+      </ul>
+      <form class="database-status__match" @submit.prevent="matchD1UpgradeLocator">
+        <label for="d1-locator-key">候选 KV 键名</label>
+        <input id="d1-locator-key" ref="d1LocatorKey" class="cfg-input"
+          type="password" autocomplete="off" maxlength="512" spellcheck="false" required>
+        <button type="submit" class="btn btn--sm">比对</button>
+      </form>
+      <p v-if="d1UpgradeLocatorResult" role="status">{{ d1UpgradeLocatorResult }}</p>
+    </details>
     <div v-if="['idle','checking','review'].includes(d1Upgrade?.phase) || (d1Upgrade?.phase === 'ready' && (d1Upgrade.cleanup?.phase !== 'done' || d1Upgrade.cleanup?.retained > 0))" class="cfg-actions">
       <button type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
         v-if="d1Upgrade.phase === 'idle' || d1Upgrade.phase === 'review'"
@@ -4986,7 +5009,7 @@ const __kvApp = Vue.createApp({
        令兄弟节点 FLIP 补位；撤销时先挂 is-restoring 再落地数据。 */
     trashingNames: [], deletingNames: [], restoringNames: [],
     loadError: '', folderLoadError: '',
-    d1Upgrade: null, d1UpgradeBusy: false,
+    d1Upgrade: null, d1UpgradeBusy: false, d1UpgradeLocatorResult: '',
 
     search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
     /* 搜索框是否展开：默认收起为一个图标（工具栏要压成一行） */
@@ -5645,6 +5668,11 @@ const __kvApp = Vue.createApp({
     },
     pageEntries() {
       return this.currentEntries.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
+    },
+    d1UpgradeLocatorRows() {
+      const status = this.d1Upgrade;
+      if (status?.phase === 'review') return status.locators || [];
+      return status?.phase === 'ready' ? status.cleanup?.locators || [] : [];
     },
     d1UpgradeTitle() {
       return {
@@ -7099,6 +7127,31 @@ const __kvApp = Vue.createApp({
         invalid_record: '旧记录格式无法识别',
       }[kind] || '待核对的历史记录';
     },
+    d1UpgradeLocatorLabel(item) {
+      if (this.d1Upgrade?.phase === 'review') return this.d1UpgradeIssue(item.kind);
+      const labels = {
+        file: '文件记录', folder: '目录标记', bundle: '合集', token: 'Token',
+        paste: '粘贴', token_stat: '使用统计', vault: '密码库密文记录',
+        audit: '审计记录', tree: '回收站记录',
+      };
+      return (labels[item.recordType] || '旧记录') + '未能确认与 D1 等价，已保留';
+    },
+    async matchD1UpgradeLocator() {
+      const input = this.$refs.d1LocatorKey;
+      if (!input?.value) return;
+      const key = input.value;
+      input.value = '';
+      try {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+        const locator = Array.from(new Uint8Array(digest, 0, 8),
+          byte => byte.toString(16).padStart(2, '0')).join('');
+        this.d1UpgradeLocatorResult = this.d1UpgradeLocatorRows.some(item => item.locator === locator)
+          ? '与当前样本匹配：' + locator
+          : '未出现在当前样本中：' + locator + '。这不能排除该记录有差异。';
+      } catch {
+        this.d1UpgradeLocatorResult = '当前浏览器无法计算编号，请通过 HTTPS 打开后台再试。';
+      }
+    },
     async startD1Upgrade() {
       if (await this.askConfirm(
         '请先等待在途上传与写入完成。迁移期间业务接口暂停，核对通过后 D1 接管。关闭后台后可手动继续。',
@@ -7120,6 +7173,7 @@ const __kvApp = Vue.createApp({
         return;
       }
       if (action) clearTimeout(this._d1UpgradeTimer);
+      if (action === 'start' || action === 'cleanup_restart') this.d1UpgradeLocatorResult = '';
       this.d1UpgradeBusy = true;
       const previous = this.d1Upgrade?.phase;
       try {
