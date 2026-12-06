@@ -46,11 +46,12 @@ import re
 import sys
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
-         'share.html', 'preview.html', 'webdav.html', 'login.html']
+         'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 # 各页引用的样式表。页面自己的 <style> 单独处理。
 COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css', 'assets/css/passkey.css', 'assets/css/quick-look.css',
               'assets/css/mobile-refactor.css', 'assets/css/index.css', 'assets/css/show.css',
+              'assets/css/vault.css', 'assets/css/airdrop.css', 'assets/css/direct-download.css',
               'assets/vendor/glassfx/glass.css']
 
 # 共享 JS 层。类名可能由 JS 动态拼接（'prefix-' + x），必须一并扫描。
@@ -105,7 +106,7 @@ KNOWN_STYLELESS = {
     'route-hint--direct': '语义修饰符，:class 动态绑定取胜；直接子选择器已覆盖',
     'share-result__hint--live': '语义修饰符，仅用于标识"实时同步"态，无独立视觉',
     'kv-usage-footer': '布局钩子，间距由相邻兄弟选择器给出',
-    'glass-refract': 'glassfx 运行时标记，由 vendor/glassfx/glass.css 读取',
+    'glass-refract': 'glassfx 运行时标记，由 assets/vendor/glassfx/glass.css 读取',
 
     # `:class="dlg.tone ? 'dlg--' + dlg.tone : ''"` 的引号内只剩前缀，
     # 实际拼出 dlg--danger / dlg--warn —— index.css 里两条都定义了。
@@ -117,6 +118,8 @@ KNOWN_STYLELESS = {
     'hist-group': '纯布局容器，自有规则仅 margin，样式落在 .hist-group__label',
     'settings-group': '纯布局容器，自有规则仅 margin，样式落在 __header / __footer',
     'task__node-full': '布局钩子，样式由 .task 与子元素共同决定',
+    'vault-main': '纯布局容器，自有规则仅 padding-top（见 vault.css）',
+    'cf-del': 'vault.html 自定义字段删除按钮钩子，外观由 .icon-btn.danger 提供',
 
     # ⚠ 真问题（本次未修，仅登记以免掩盖）：两处按钮绑定 :class="{'share-active': hasShare(item)}"，
     # 但全站没有任何 .share-active 规则 —— 这个状态标记目前不会产生任何视觉反馈。
@@ -134,39 +137,28 @@ def read(path):
 
 
 def iter_rules(text):
-    """逐字符扫描出 (选择器, 声明块) 对。
-
-    正则做不了这件事：`@media` 里嵌套着规则，`[^{}]*` 形式的声明块会在
-    遇到内层 `}` 时提前截断，导致 @media 内的规则被整片漏掉。这里用花括号
-    深度显式扫描 —— 遇到 `{` 时把此前累积的文本当作选择器，深度回到 0 时
-    结束声明块。@media / @supports 的条件文本会作为"选择器"出现，它们没有
-    类名，天然被忽略。
-    """
-    depth = 0
-    buf = ''
-    selector = ''
-    for ch in text:
-        if ch == '{':
-            if depth == 0:
-                selector = buf.strip()
-                buf = ''
-            depth += 1
-            continue
-        if ch == '}':
-            depth -= 1
-            if depth <= 0:
-                depth = 0
-                if selector:
-                    yield selector, buf
-                selector = ''
-                buf = ''
-            else:
-                buf = ''
-            continue
-        if ch == ';' and depth == 0:
-            buf = ''
-            continue
-        buf += ch
+    """逐字符扫描出 (选择器, 声明块) 对，并递归下探 @media / @supports 内部规则。"""
+    i, n = 0, len(text)
+    while i < n:
+        open_i = text.find('{', i)
+        if open_i < 0:
+            break
+        prelude = text[i:open_i]
+        depth, j = 1, open_i + 1
+        while j < n and depth > 0:
+            if text[j] == '{':
+                depth += 1
+            elif text[j] == '}':
+                depth -= 1
+            j += 1
+        body = text[open_i + 1:j - 1]
+        sel = prelude.split(';')[-1].strip()
+        if sel.startswith('@'):
+            if not sel.startswith('@keyframes'):
+                yield from iter_rules(body)
+        elif sel:
+            yield sel, body
+        i = j
     return
 
 
@@ -242,23 +234,25 @@ def literal_class_names(expr):
     """从 :class 表达式里抽出**字符串字面量**形式的类名。
 
     难点在于 `:class="a === 'asc' ? 'fa-up' : 'fa-down'"` —— `'asc'` 只是比较
-    用的字符串，不是类名。用两条规则区分：
+    用的字符串，不是类名。用三条规则区分：
 
-      1. 三元表达式里，`?` 之后、`:` 之前的字面量才是取值分支；
-      2. `===` / `!==` / `==` / `!=` 紧邻的字面量一律排除。
+      1. 剥离函数调用参数（如 `isRevealed('pw')` / `isRevealed('card:'+k)`）；
+      2. `===` / `!==` / `==` / `!=` 紧邻的字面量一律排除；
+      3. 过滤明显非类名的字面量（含空白/括号/冒号等）。
 
     绑定变量（`toneClass`、`isImage(f)`）求值才知道结果，静态分析无法判断，
     直接跳过 —— 硬报出来只会淹没真问题。
     """
     names = set()
-    # 先摘掉比较运算的右操作数，避免 'asc' 这类误入
-    cleaned = re.sub(r"[=!]==?\s*(['\"])[^'\"]*\1", "", expr)
+    # 先摘掉函数调用参数（如 isRevealed('pw')）与比较运算的右操作数
+    cleaned = re.sub(r"\b[a-zA-Z_$][\w$]*\s*\([^()]*\)", "", expr)
+    cleaned = re.sub(r"[=!]==?\s*(['\"])[^'\"]*\1", "", cleaned)
 
     for quoted in re.findall(r"'([^']*)'", cleaned) + re.findall(r'"([^"]*)"', cleaned):
         text = str(quoted).strip()
         # `'dialog-' + kind` 这类拼接在引号里就断掉了，天然被排除；
-        # 含空白 / 括号 / 变量插值的也不是单个类名
-        if not text or re.search(r'[\s(){}\[\]$]', text):
+        # 含空白 / 括号 / 变量插值 / 冒号的也不是单个类名
+        if not text or re.search(r'[\s(){}\[\]$:]', text):
             continue
         names.add(text)
     return names

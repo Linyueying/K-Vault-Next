@@ -4,15 +4,16 @@
 // 又被 SSRF 防护挡住回环地址，所以「先上传再验证」这条路在本地走不通。
 // 这里按真实上传写下的 metadata 形状直接落库，让合集用例有真实数据可依赖。
 //
-// 前提：wrangler pages dev 必须用 --persist-to /tmp/kvdata 启动（默认路径），
-// 且已经跑过一次让它把库文件建出来。
+// 前提：本地 wrangler pages dev 以纯 KV 模式启动（未绑定 D1，使用 --persist-to ./data 或 /tmp/kvdata），
+// 且已启动过一次建出本地 KV SQLite 库。若绑定了 D1 且已开启 D1 权威态，需经真实上传接口写入。
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const PERSIST = process.env.KV_PERSIST || '/tmp/kvdata';
+const PERSIST = process.env.KV_PERSIST
+  || (fs.existsSync(path.join('./data', 'v3', 'kv')) ? './data' : '/tmp/kvdata');
 const KV_ROOT = path.join(PERSIST, 'v3', 'kv');
 const NS_DIR = path.join(KV_ROOT, 'miniflare-KVNamespaceObject');
 const BLOBS = path.join(KV_ROOT, 'img_url', 'blobs');

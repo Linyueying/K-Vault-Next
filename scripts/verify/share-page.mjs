@@ -1,15 +1,15 @@
-// 端到端验证：重写后的 share.html 分享详情页
+// 端到端验证：share.html 分享详情页
 //
 // 覆盖「单文件分享」与「合集分享」两条形态在真实页面上的表现：
 //   A. 双栏骨架：桌面左右并排 / 窄屏上下堆叠 / 三档视口不横向溢出
-//   B. 单文件：hero 概览、FontAwesome 图标、无 emoji、完整元信息面板
-//   C. 单文件：有效期与配额的「阻断态」（不是点了下载才失败）
-//   D. 合集：清单图标按类型分色、搜索、排序、多选批量下载
+//   B. 单文件：hero 概览、FontAwesome 图标、无 emoji、完整 5 行元信息面板
+//   C. 单文件：有效期「阻断态」（不是点了下载才失败）
+//   D. 合集：图片缩略图 + 非图片图标按类型分色、搜索、排序、多选批量下载
 //   E. 合集：静默刷新保留勾选
 //   F. 密码门 / 失效态 / 无 JS 报错
 //
 // 为什么必须跑在 wrangler pages dev 上：
-//   分享的有效期 / 次数 / 密码校验全在 Functions 侧，静态服务器 + mock 接口
+//   分享的有效期 / 密码校验全在 Functions 侧，静态服务器 + mock 接口
 //   测不出任何真实语义；清单成员也要由服务端按 bundle.fileIds 真实解析。
 //
 // 为什么在页面里发请求而不是 context.request：
@@ -17,7 +17,7 @@
 //   的网络栈不会持久化它；页面内的 fetch 走「非安全上下文豁免」路径能正常带上。
 //
 // 用法：
-//   1) 起本地全栈（见 AI-OPERATIONS.md §0）：
+//   1) 起本地全栈（见 docs/development.md）：
 //        npx wrangler pages dev ./ \
 //          --kv "img_url" --r2=R2_BUCKET \
 //          --compatibility-date=2026-05-03 \
@@ -358,11 +358,13 @@ try {
 
   const items = await page.evaluate(() => {
     return [...document.querySelectorAll('.bitem')].map((li) => {
+      const thumb = li.querySelector('img.bitem__thumb');
       const icon = li.querySelector('.bitem__icon');
       const i = icon?.querySelector('i');
       return {
         name: li.querySelector('.bitem__name')?.textContent.trim() || '',
         sub: li.querySelector('.bitem__sub')?.textContent.replace(/\s+/g, ' ').trim() || '',
+        hasThumb: !!thumb,
         tone: icon?.className.replace('bitem__icon', '').trim() || '',
         iconClass: i ? i.className : '',
         color: icon ? getComputedStyle(icon).color : '',
@@ -379,15 +381,19 @@ try {
     items.every((x) => x.hasCheck && x.hasPreview && /dl=1/.test(x.dlHref)),
     JSON.stringify(items.map((x) => [x.hasCheck, x.hasPreview, /dl=1/.test(x.dlHref)])));
 
-  const toneSet = [...new Set(items.map((x) => x.tone))].sort();
-  const colorSet = [...new Set(items.map((x) => x.color))];
-  rec('D8 图标按类型分色：至少 5 个色调类生效',
-    toneSet.length >= 5, JSON.stringify(toneSet));
-  rec('D9 图标按类型分色：实际渲染出至少 5 种颜色',
-    colorSet.length >= 5, JSON.stringify(colorSet));
-  rec('D10 图标是 FontAwesome 且各不相同',
-    items.every((x) => /^fas fa-/.test(x.iconClass)) && new Set(items.map((x) => x.iconClass)).size >= 5,
-    JSON.stringify(items.map((x) => x.iconClass)));
+  const imageItems = items.filter((x) => /\.(png|jpe?g|gif|webp)$/i.test(x.name));
+  const iconItems = items.filter((x) => !/\.(png|jpe?g|gif|webp)$/i.test(x.name));
+  const toneSet = [...new Set(iconItems.map((x) => x.tone).filter(Boolean))].sort();
+  const colorSet = [...new Set(iconItems.map((x) => x.color).filter(Boolean))];
+  rec('D8 非图片图标按类型分色：至少 4 个色调类生效',
+    toneSet.length >= 4, JSON.stringify(toneSet));
+  rec('D9 非图片图标按类型分色：实际渲染出至少 4 种颜色',
+    colorSet.length >= 4, JSON.stringify(colorSet));
+  rec('D10 图片走缩略图，其余 5 项为各自独立的 FontAwesome 图标',
+    imageItems.every((x) => x.hasThumb)
+      && iconItems.every((x) => /^fas fa-/.test(x.iconClass))
+      && new Set(iconItems.map((x) => x.iconClass)).size >= 5,
+    JSON.stringify(items.map((x) => (x.hasThumb ? 'thumb' : x.iconClass))));
 
   const expectLabel = {
     'sp-a-alpha.png': '图片', 'sp-b-beta.mp4': '视频', 'sp-c-gamma.mp3': '音频',

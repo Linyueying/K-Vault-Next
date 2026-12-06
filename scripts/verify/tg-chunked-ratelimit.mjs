@@ -1,20 +1,17 @@
 #!/usr/bin/env node
 /**
- * tg-chunked-ratelimit.mjs —— Telegram 虚拟分片尾片 429 频控冷却 + 状态指示浏览器回归
+ * tg-chunked-ratelimit.mjs —— Telegram 虚拟分片上传协议 v2（prepare 许可 + 429 冷却 + 503 恢复）与分片下载浏览器回归
  *
- * 验证（真实 Chromium 渲染 upload.html + assets/js/index.js + assets/css/index.css）：
- *   1. Retry-After 长退避透传（95s 不被截断到 30s，含正向抖动与 JSON body 回落）
- *   2. Telegram 分片最小超时下限（90s），防止末片小块被 30s 误杀
- *   3. 尾片 48/49 同时撞 429 FloodWait：
- *      - 429 前保留 2 路并行（保持高吞吐速度）
- *      - 429 触发后：所有路共享 cooldownUntil 冷静期（不提前抢跑重传）
- *      - 冷却后强制单路串行 + 自适应节流（maxConcurrentAfter429 === 1），零双路互撞
- *      - 48/49 冷却后一次过关（不再出现 8~9 次重试风暴）
- *   4. 状态指示器：
- *      - 429 期间展示「Telegram 频控等待 Xs · N/49 片」+ 琥珀色 warn 态 + 次行提示
- *      - 503 瞬态错误后降为单路（activeLimit === 1）时，分片恢复成功后状态立即清回「上传中」（不再卡死「重试」）
- *      - 进度条全程单调递增（重试不倒退、complete 阶段保持 99% 不回退到 96%）
- *   5. 360px 窄屏在最长频控倒计时文案下无横向溢出（scrollWidth === clientWidth），零 pageerror
+ * 验证（真实 Chromium 渲染 upload.html + assets/js/index.js + assets/js/app-core.js）：
+ *   1. 核心重试 / 超时 / ETA 辅助函数契约（parseRetryAfterMs / computeRetryDelay / estimateTimeout / formatEta）
+ *   2. 场景 1（360px 窄屏 + 协议 v2 prepare 许可 + 尾片 429 冷却）：
+ *      - Telegram 分片严格单路串行发送（maxConcurrent === 1），每片先调 /api/chunked-upload/prepare 领票并携带 X-Upload-Permit
+ *      - prepare 返回 wait（频道冷却）时展示「等待频道可用」倒计时
+ *      - 尾片撞 429 时等待足额 Retry-After 并展示「等待恢复」倒计时，冷却后 1 次重试完成上传
+ *      - 进度条全程单调递增，complete 阶段保持 >=99%，360px 窄屏零横向溢出
+ *   3. 场景 2（503 瞬态重试恢复）：展示「第 48 片等待恢复」并在重试成功后恢复正常发送/合并状态
+ *   4. 场景 3（KVault.downloadResumable）：1:1 分片对齐、<=3 路收敛、429 共享冷却恢复
+ *   5. 场景 4（>300s 超长 FloodWait 优雅暂停保留断点 + downloadFile 分片路由）
  *
  * 用法：
  *   python3 -m http.server 8788 --bind 127.0.0.1 &
@@ -33,11 +30,11 @@ const check = (name, ok, detail = '') => {
   if (!ok) failed += 1;
 };
 
-const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
+const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 
 try {
   // =========================================================================
-  // 场景 1：360px 窄屏 + 49 片尾片（46/47 正常 2 路并行 → 48/49 触发 429 FloodWait）
+  // 场景 1：360px 窄屏 + 协议 v2（prepare wait/send + 尾片 429 冷却恢复）
   // =========================================================================
   {
     const ctx = await browser.newContext({ viewport: { width: 360, height: 800 } });
@@ -47,18 +44,17 @@ try {
 
     const TOTAL_CHUNKS = 49;
     const CHUNK_SIZE = 18 * 1024 * 1024;
-    const FILE_SIZE = 48 * CHUNK_SIZE + 5 * 1024 * 1024; // 49 chunks (~869MB)
-    const RESUMED_COUNT = 45; // 跳过 0..44，真实上传 45, 46, 47, 48（第 46~49 片）
+    const FILE_SIZE = 48 * CHUNK_SIZE + 5 * 1024 * 1024;
+    const RESUMED_COUNT = 46; // 跳过 0..45，真实上传 46, 47, 48（第 47~49 片）
     const UPLOAD_ID = 'abcdef0123456789abcdef0123456789';
 
     let inFlightNow = 0;
-    let maxConcurrentBefore429 = 0;
-    let maxConcurrentAfter429 = 0;
-    let rateLimitedSeen = false;
+    let maxConcurrent = 0;
+    let prepareCalls = 0;
+    let permitHeadersSeen = 0;
+    let injectedPrepareWait = false;
     let first429At = 0;
     let retryAfter429At = 0;
-    let chunk47SuccessAt = 0;
-    let chunk48Post429StartAt = 0;
     const chunkAttempts = new Map();
     const injected429 = new Set();
 
@@ -125,32 +121,53 @@ try {
       });
     });
 
+    await page.route('**/api/chunked-upload/prepare', async (route) => {
+      prepareCalls += 1;
+      const body = route.request().postDataJSON() || {};
+      // 第 47 片首次申请时模拟服务端频道冷却（wait → 约 1.2s 后放行）
+      if (body.chunkIndex === 46 && !injectedPrepareWait) {
+        injectedPrepareWait = true;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            state: 'wait',
+            retryAt: Date.now() + 1200,
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          state: 'send',
+          ticket: `permit-${body.chunkIndex}-${prepareCalls}`,
+          validForMs: 30000,
+        }),
+      });
+    });
+
     await page.route('**/api/chunked-upload/chunk*', async (route) => {
-      const url = new URL(route.request().url());
+      const req = route.request();
+      const url = new URL(req.url());
       const idx = Number(url.searchParams.get('chunkIndex'));
       const count = (chunkAttempts.get(idx) || 0) + 1;
       chunkAttempts.set(idx, count);
+      if (req.headers()['x-upload-permit']) permitHeadersSeen += 1;
+      const reqSha = req.headers()['x-chunk-sha256'] || undefined;
 
       inFlightNow += 1;
-      if (!rateLimitedSeen) {
-        maxConcurrentBefore429 = Math.max(maxConcurrentBefore429, inFlightNow);
-      } else {
-        if (!retryAfter429At) retryAfter429At = Date.now();
-        if (idx === 48) chunk48Post429StartAt = Date.now();
-        maxConcurrentAfter429 = Math.max(maxConcurrentAfter429, inFlightNow);
+      maxConcurrent = Math.max(maxConcurrent, inFlightNow);
+      if (first429At && idx === 47 && count === 2 && !retryAfter429At) {
+        retryAfter429At = Date.now();
       }
 
-      // 给 45/46 稍长一点响应时间，确保 2 路并发必然重叠
-      const delayMs = idx <= 46 ? 180 : 120;
-      await new Promise((r) => setTimeout(r, delayMs));
+      await new Promise((r) => setTimeout(r, 120));
 
-      // 模拟尾片 48（idx=47）与 49（idx=48）首次触发 Telegram 429（Retry-After: 2s）
-      if ((idx === 47 || idx === 48) && !injected429.has(idx)) {
+      // 尾片 48（idx=47）首次返回 Telegram 429（Retry-After: 2s）
+      if (idx === 47 && !injected429.has(idx)) {
         injected429.add(idx);
-        if (!rateLimitedSeen) {
-          rateLimitedSeen = true;
-          first429At = Date.now();
-        }
+        first429At = Date.now();
         inFlightNow -= 1;
         return route.fulfill({
           status: 429,
@@ -168,7 +185,6 @@ try {
       }
 
       inFlightNow -= 1;
-      if (idx === 47) chunk47SuccessAt = Date.now();
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -179,6 +195,7 @@ try {
           etag: `tg:${JSON.stringify({ f: `fid_${idx}`, m: 1000 + idx })}`,
           size: idx === TOTAL_CHUNKS - 1 ? 5 * 1024 * 1024 : CHUNK_SIZE,
           chunkBackend: 'telegram',
+          ...(reqSha ? { sha256: reqSha } : {}),
         }),
       });
     });
@@ -204,9 +221,9 @@ try {
     await page.waitForFunction(() => {
       const app = document.querySelector('#app')?._vnode?.component?.proxy;
       return app && !app.authChecking;
-    }, { timeout: 20000 });
+    }, null, { timeout: 20000 });
 
-    // 先验证核心重试、超时与 ETA 函数契约
+    // 验证核心重试、超时与 ETA 函数契约
     const helperAudit = await page.evaluate(() => {
       const app = document.querySelector('#app')._vnode.component.proxy;
       const ra95 = app.parseRetryAfterMs('95');
@@ -256,7 +273,6 @@ try {
       `got ${helperAudit.etaShort} / ${helperAudit.etaMin} / ${helperAudit.countMin} / ${helperAudit.speedEta}`
     );
 
-    // 构造虚拟 869MB File（仅切小块字节送出，避免真实分配 869MB 内存）并观察全过程 UI 状态
     const result = await page.evaluate(async ({ fileSize }) => {
       const app = document.querySelector('#app')._vnode.component.proxy;
       app.computeFileId = async () => 'mock-fp-49-chunks';
@@ -273,11 +289,9 @@ try {
       };
 
       const snapshots = [];
-      let sawCooldownText = false;
-      let sawWarnClass = false;
-      let sawHintWarn = false;
-      let sawProgressWarn = false;
-      let sawRecoveredAfterCooldown = false;
+      let sawChannelWaitText = false;
+      let sawRecoveryWaitText = false;
+      let sawRecoveredSending = false;
       let sawCompletePhase = false;
       let completeProgress = null;
       let maxOverflowPx = 0;
@@ -294,18 +308,17 @@ try {
         }
         prevProgress = Math.max(prevProgress, p);
 
-        if (statusText.includes('Telegram 频控等待')) {
-          sawCooldownText = true;
-          const warnEl = document.querySelector('.task__status--warn');
-          const hintEl = document.querySelector('.task__hint--warn');
-          const barEl = document.querySelector('.progress__val--warn');
-          if (warnEl) sawWarnClass = true;
-          if (hintEl) sawHintWarn = true;
-          if (barEl) sawProgressWarn = true;
+        if (statusText.includes('等待频道可用')) {
+          sawChannelWaitText = true;
           const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
           if (overflow > maxOverflowPx) maxOverflowPx = overflow;
-        } else if (sawCooldownText && (statusText.startsWith('上传中') || statusText.startsWith('写入 Telegram'))) {
-          sawRecoveredAfterCooldown = true;
+        }
+        if (statusText.includes('等待恢复')) {
+          sawRecoveryWaitText = true;
+          const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+          if (overflow > maxOverflowPx) maxOverflowPx = overflow;
+        } else if (sawRecoveryWaitText && (statusText.includes('正在发送第') || statusText.includes('正在生成文件清单'))) {
+          sawRecoveredSending = true;
         }
         if (task.status === 'processing') {
           sawCompletePhase = true;
@@ -332,11 +345,9 @@ try {
           finalProgress: task.progress,
           finalError: task.error,
           uploadedCount: app.uploadedFiles.length,
-          sawCooldownText,
-          sawWarnClass,
-          sawHintWarn,
-          sawProgressWarn,
-          sawRecoveredAfterCooldown,
+          sawChannelWaitText,
+          sawRecoveryWaitText,
+          sawRecoveredSending,
           sawCompletePhase,
           completeProgress,
           progressDropped,
@@ -348,30 +359,23 @@ try {
       }
     }, { fileSize: FILE_SIZE });
 
-    check('49 片尾片遇 429 后顺利完成上传', result.finalStatus === 'success' && result.uploadedCount === 1, `status=${result.finalStatus}, err=${result.finalError}`);
-    check('429 触发前保留 2 路并行（保持高吞吐）', maxConcurrentBefore429 === 2, `maxConcurrentBefore429=${maxConcurrentBefore429}`);
-    check('429 触发后严格切换单路串行（零双路互撞）', maxConcurrentAfter429 === 1, `maxConcurrentAfter429=${maxConcurrentAfter429}`);
+    check('协议 v2：49 片尾片遇 prepare wait + 429 后顺利完成上传', result.finalStatus === 'success' && result.uploadedCount === 1, `status=${result.finalStatus}, err=${result.finalError}`);
+    check('协议 v2：每片上传前均走 /prepare 领票并携带 X-Upload-Permit', prepareCalls >= 4 && permitHeadersSeen >= 4, `prepare=${prepareCalls}, permitHeaders=${permitHeadersSeen}`);
+    check('协议 v2：Telegram 分片全程严格单路串行（maxConcurrent === 1）', maxConcurrent === 1, `maxConcurrent=${maxConcurrent}`);
     const waitedAfter429 = retryAfter429At - first429At;
-    check('共享冷却栅栏严格等足 Retry-After（不提前抢跑）', waitedAfter429 >= 2000, `waited=${waitedAfter429}ms`);
-    const pacingGap = chunk48Post429StartAt - chunk47SuccessAt;
-    check('触限后分片 48→49 启用自适应节流间隔（>=1.2s）', pacingGap >= 1200, `gap=${pacingGap}ms`);
-    check(
-      '分片 48/49 仅需冷却后 1 次重试即成功（非 8~9 次风暴）',
-      chunkAttempts.get(47) === 2 && chunkAttempts.get(48) === 2,
-      `chunk48=${chunkAttempts.get(47)}次, chunk49=${chunkAttempts.get(48)}次`
-    );
-    check('UI 展示「Telegram 频控等待」倒计时与 warn 样式', result.sawCooldownText && result.sawWarnClass && result.sawHintWarn && result.sawProgressWarn);
-    check('冷却结束后状态立即恢复正常（未卡死在重试/频控文案）', result.sawRecoveredAfterCooldown, `snapshots=${JSON.stringify(result.snapshots.slice(-6))}`);
+    check('429 恢复等待严格等足 Retry-After（>=2000ms）', waitedAfter429 >= 2000, `waited=${waitedAfter429}ms`);
+    check('第 48 片仅需冷却后 1 次重试即成功', chunkAttempts.get(47) === 2 && chunkAttempts.get(48) === 1, `chunk48=${chunkAttempts.get(47)}次, chunk49=${chunkAttempts.get(48)}次`);
+    check('UI 展示频道冷却与 429 恢复倒计时，冷却后立即恢复正常状态', result.sawChannelWaitText && result.sawRecoveryWaitText && result.sawRecoveredSending, `snapshots=${JSON.stringify(result.snapshots.slice(-8))}`);
     check('进度条全程单调递增，无倒退抖动', !result.progressDropped, `snapshots=${JSON.stringify(result.snapshots)}`);
-    check('complete 合并阶段保持 99%（修复旧版回退到 96% 的缺陷）', !result.sawCompletePhase || result.completeProgress >= 99, `completeProgress=${result.completeProgress}`);
-    check('360px 窄屏在最长频控倒计时文案下零横向溢出', result.maxOverflowPx === 0, `overflow=${result.maxOverflowPx}px`);
+    check('complete 合并阶段保持 >=99%', !result.sawCompletePhase || result.completeProgress >= 99, `completeProgress=${result.completeProgress}`);
+    check('360px 窄屏在冷却倒计时文案下零横向溢出', result.maxOverflowPx === 0, `overflow=${result.maxOverflowPx}px`);
     check('场景 1 全程零 JS pageerror', pageErrors.length === 0, pageErrors.join('; '));
 
     await ctx.close();
   }
 
   // =========================================================================
-  // 场景 2：503 瞬态错误触发降级到 activeLimit === 1 后，状态必须清回「上传中」
+  // 场景 2：503 瞬态错误后展示「第 48 片等待恢复」并在重试成功后恢复正常状态
   // =========================================================================
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -384,6 +388,7 @@ try {
     const FILE_SIZE = 48 * CHUNK_SIZE + 2 * 1024 * 1024;
     const UPLOAD_ID = '11223344556677881122334455667788';
     let failed503Once = false;
+    let prepN = 0;
 
     await page.route('**/api/auth/check*', (route) =>
       route.fulfill({
@@ -425,8 +430,18 @@ try {
         }),
       });
     });
+    await page.route('**/api/chunked-upload/prepare', (route) => {
+      prepN += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ state: 'send', ticket: `p503-${prepN}`, validForMs: 30000 }),
+      });
+    });
     await page.route('**/api/chunked-upload/chunk*', async (route) => {
-      const idx = Number(new URL(route.request().url()).searchParams.get('chunkIndex'));
+      const req = route.request();
+      const idx = Number(new URL(req.url()).searchParams.get('chunkIndex'));
+      const reqSha = req.headers()['x-chunk-sha256'] || undefined;
       if (idx === 47 && !failed503Once) {
         failed503Once = true;
         return route.fulfill({
@@ -435,7 +450,7 @@ try {
           body: JSON.stringify({ error: 'Telegram 分片上传暂时失败，请重试', code: 'TG_PART_RETRY', retryable: true }),
         });
       }
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 150));
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -446,6 +461,7 @@ try {
           etag: `tg:${JSON.stringify({ f: `fid_${idx}`, m: 2000 + idx })}`,
           size: idx === 48 ? 2 * 1024 * 1024 : CHUNK_SIZE,
           chunkBackend: 'telegram',
+          ...(reqSha ? { sha256: reqSha } : {}),
         }),
       });
     });
@@ -462,14 +478,14 @@ try {
     await page.waitForFunction(() => {
       const app = document.querySelector('#app')?._vnode?.component?.proxy;
       return app && !app.authChecking;
-    }, { timeout: 20000 });
+    }, null, { timeout: 20000 });
 
     const r2 = await page.evaluate(async ({ fileSize }) => {
       const app = document.querySelector('#app')._vnode.component.proxy;
       app.computeFileId = async () => 'mock-fp-503';
       const tiny = new Blob([new Uint8Array(64)]);
       const fakeFile = { name: 'recover-503.bin', size: fileSize, type: 'application/octet-stream', lastModified: Date.now(), slice: () => tiny };
-      let saw503Reason = false;
+      let saw503Wait = false;
       let clearedAfterRetry = false;
       const seen = [];
       const timer = setInterval(() => {
@@ -477,8 +493,8 @@ try {
         if (!t) return;
         const txt = String(t.statusText || '');
         if (!seen.length || seen[seen.length - 1] !== txt) seen.push(txt);
-        if (txt.includes('服务端繁忙') && txt.includes('重试第 48 片')) saw503Reason = true;
-        if (saw503Reason && (txt.startsWith('上传中') || txt.startsWith('写入 Telegram') || txt.includes('文件清单'))) {
+        if (txt.includes('第 48 片等待恢复')) saw503Wait = true;
+        if (saw503Wait && (txt.includes('正在发送第') || txt.includes('文件清单'))) {
           clearedAfterRetry = true;
         }
       }, 30);
@@ -491,14 +507,14 @@ try {
           if (task.status === 'success' || task.status === 'error') break;
           await new Promise((r) => setTimeout(r, 60));
         }
-        return { finalStatus: task.status, saw503Reason, clearedAfterRetry, seen };
+        return { finalStatus: task.status, saw503Wait, clearedAfterRetry, seen };
       } finally {
         clearInterval(timer);
       }
     }, { fileSize: FILE_SIZE });
 
-    check('503 故障清晰展示原因与重试计数', r2.saw503Reason, `seen=${JSON.stringify(r2.seen)}`);
-    check('单路降级（activeLimit=1）后重试成功立即清回正常状态', r2.clearedAfterRetry && r2.finalStatus === 'success', `seen=${JSON.stringify(r2.seen)}`);
+    check('503 瞬态故障清晰展示「第 48 片等待恢复」倒计时', r2.saw503Wait, `seen=${JSON.stringify(r2.seen)}`);
+    check('重试成功后立即清回正常发送/合并状态并完成上传', r2.clearedAfterRetry && r2.finalStatus === 'success', `seen=${JSON.stringify(r2.seen)}`);
     check('场景 2 全程零 JS pageerror', pageErrors.length === 0, pageErrors.join('; '));
 
     await ctx.close();
@@ -513,7 +529,7 @@ try {
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
 
-    const TG_CHUNK = 6 * 1024 * 1024; // 6MB × 3 = 18MB（正常 18MB 文件原逻辑会按 4MB 分 5 段，全部错位）
+    const TG_CHUNK = 6 * 1024 * 1024;
     const TOTAL_DL = 3 * TG_CHUNK;
     const requestedRanges = [];
     let injectedDl429 = false;
@@ -597,7 +613,7 @@ try {
     });
 
     await page.goto(`${BASE}/upload.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.waitForFunction(() => typeof window.KVault?.downloadResumable === 'function', { timeout: 15000 });
+    await page.waitForFunction(() => typeof window.KVault?.downloadResumable === 'function', null, { timeout: 15000 });
 
     const dlRes = await page.evaluate(async ({ url }) => {
       let sawCooldown = false;
@@ -662,7 +678,7 @@ try {
 
     const CHUNK_SIZE = 18 * 1024 * 1024;
     const FILE_SIZE = 2 * CHUNK_SIZE;
-    let chunk0Calls = 0;
+    let chunkCalls = 0;
 
     await page.route('**/api/auth/check*', (route) =>
       route.fulfill({
@@ -714,8 +730,15 @@ try {
         }),
       })
     );
+    await page.route('**/api/chunked-upload/prepare', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ state: 'send', ticket: 'longwait-ticket', validForMs: 30000 }),
+      })
+    );
     await page.route('**/api/chunked-upload/chunk*', (route) => {
-      chunk0Calls += 1;
+      chunkCalls += 1;
       return route.fulfill({
         status: 429,
         headers: { 'Content-Type': 'application/json', 'Retry-After': '600' },
@@ -736,7 +759,7 @@ try {
     await page.waitForFunction(() => {
       const app = document.querySelector('#app')?._vnode?.component?.proxy;
       return app && !app.authChecking;
-    }, { timeout: 20000 });
+    }, null, { timeout: 20000 });
 
     const longWaitRes = await page.evaluate(async ({ fileSize }) => {
       const app = document.querySelector('#app')._vnode.component.proxy;
@@ -764,7 +787,6 @@ try {
       const elapsedMs = Date.now() - started;
       const savedResume = app.readResumeState(fp);
 
-      // 同时验证 downloadFile 对大 Telegram 文件（60MB）走 startResumableDownload，对普通小文件/R2 走 triggerDownload
       let routedResumable = 0;
       let routedNative = 0;
       const origResumable = app.startResumableDownload;
@@ -785,7 +807,7 @@ try {
         autoRetryExhausted: task.autoRetryExhausted,
         elapsedMs,
         savedUploadId: savedResume?.uploadId || null,
-        savedDoneCount: savedResume?.doneIndices?.length || 0,
+        savedMode: savedResume?.mode || null,
         routedResumable,
         routedNative,
       };
@@ -797,16 +819,16 @@ try {
         longWaitRes.statusTone === 'warn' &&
         longWaitRes.autoRetryExhausted === true &&
         longWaitRes.elapsedMs < 3000 &&
-        chunk0Calls === 1,
-      `status=${longWaitRes.status}, tone=${longWaitRes.statusTone}, exhausted=${longWaitRes.autoRetryExhausted}, elapsed=${longWaitRes.elapsedMs}ms, calls=${chunk0Calls}`
+        chunkCalls === 1,
+      `status=${longWaitRes.status}, tone=${longWaitRes.statusTone}, exhausted=${longWaitRes.autoRetryExhausted}, elapsed=${longWaitRes.elapsedMs}ms, calls=${chunkCalls}`
     );
     check(
-      '>300s FloodWait 保留断点并输出明确提示文案',
+      '>300s FloodWait 保留断点会话并输出明确提示文案',
       String(longWaitRes.statusText).includes('已保存断点') &&
         String(longWaitRes.error).includes('10 分钟') &&
         longWaitRes.savedUploadId === 'longwait0123456789abcdef01234567' &&
-        longWaitRes.savedDoneCount === 1,
-      `text="${longWaitRes.statusText}", savedDone=${longWaitRes.savedDoneCount}`
+        longWaitRes.savedMode === 'telegram',
+      `text="${longWaitRes.statusText}", savedUploadId=${longWaitRes.savedUploadId}`
     );
     check(
       'downloadFile 仅将 >20MB Telegram 文件路由到 Range 分片下载，普通/R2 文件保持原生下载',

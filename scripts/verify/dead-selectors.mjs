@@ -19,7 +19,7 @@ const BASE = process.env.BASE || 'http://127.0.0.1:8788';
 
 const { chromium } = await loadPlaywright();
 
-const PAGES = ['index', 'admin', 'gallery', 'paste', 'share', 'preview', 'webdav', 'login'];
+const PAGES = ['index', 'upload', 'admin', 'show', 'vault', 'share', 'preview', 'webdav', 'login', 'promo'];
 
 const DEFAULT_SELECTORS = [
   '.header-content', '.nav-links', '.home-btn', '.status-panel',

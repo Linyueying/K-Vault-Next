@@ -1,7 +1,7 @@
 // 共享的 playwright-core 解析器：脚本放在仓库里也不怕找不到依赖
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
+import path from 'node:path';
 
 export async function loadPlaywright() {
   const candidates = [
@@ -33,21 +33,34 @@ export async function loadPlaywright() {
   process.exit(2);
 }
 
-// Chromium 可执行文件：优先环境变量，其次常见安装位置
+// Chromium 可执行文件：优先环境变量，其次 Playwright 缓存与系统浏览器
 export function findChrome() {
-  const cands = [
+  const direct = [
     process.env.CHROME_PATH,
-    '/root/.cache/ms-playwright/chromium-1208/chrome-linux64/chrome',
+    process.env.KVAULT_CHROMIUM,
   ].filter(Boolean);
-  for (const c of cands) if (fs.existsSync(c)) return c;
-  // 兜底：在 ms-playwright 缓存里找任意一个 chromium
-  const base = '/root/.cache/ms-playwright';
-  if (fs.existsSync(base)) {
-    for (const d of fs.readdirSync(base)) {
-      const p = `${base}/${d}/chrome-linux64/chrome`;
-      if (d.startsWith('chromium') && fs.existsSync(p)) return p;
+  for (const c of direct) if (fs.existsSync(c)) return c;
+
+  const cacheRoots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    process.env.HOME ? path.join(process.env.HOME, '.cache', 'ms-playwright') : null,
+    '/root/.cache/ms-playwright',
+  ].filter(Boolean);
+  for (const base of cacheRoots) {
+    if (!fs.existsSync(base)) continue;
+    for (const d of fs.readdirSync(base).sort().reverse()) {
+      if (!d.startsWith('chromium')) continue;
+      for (const rel of ['chrome-linux64/chrome', 'chrome-linux/chrome']) {
+        const p = path.join(base, d, rel);
+        if (fs.existsSync(p)) return p;
+      }
     }
   }
+
+  for (const sys of ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']) {
+    if (fs.existsSync(sys)) return sys;
+  }
+
   console.error('找不到 Chromium。设置 CHROME_PATH=/path/to/chrome，或：');
   console.error('  npx playwright install chromium');
   process.exit(2);

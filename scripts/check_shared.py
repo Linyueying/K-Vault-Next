@@ -24,7 +24,7 @@ import sys
 from collections import defaultdict
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
-         'share.html', 'preview.html', 'webdav.html', 'login.html']
+         'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 SHARED_CSS = 'assets/css/design-system.css'
 SHARED_JS = 'assets/js/app-core.js'
@@ -217,14 +217,7 @@ def script_loaded_order(html):
 # 格式：{ 页面: { 允许的类名: '理由' } }
 # 只有在「该页面确实是某个组件的唯一实现者 / 有意保留独立外观」时才登记，
 # 并必须写明理由。这里的每一项都应在后续收敛时逐个消除。
-CRITICAL_EXCEPTIONS = {
-    'gallery.html': {
-        'theme-toggle-round':
-            'gallery 自绘的圆形图标按钮（40px 仅图标），与 theme.css 的'
-            '带文字胶囊按钮是两套设计，保留其独立外观；'
-            '该按钮通过 data-theme-toggle 走共享行为，仅样式独立。',
-    },
-}
+CRITICAL_EXCEPTIONS = {}
 
 
 # ------------------------------------------------- 加载顺序的允许例外
@@ -233,15 +226,7 @@ CRITICAL_EXCEPTIONS = {
 LATE_LOAD_CSS = {
     'mobile-refactor.css':
         '移动端覆盖层：必须在 design-system.css / theme.css 之后加载才能生效'
-        '（内含量覆盖规则）。目前由 gallery / preview / webdav / login 四页引入。'
-        '重要认知：它【不是】共享层 —— 全文件 71 个 class 里只有 .btn 一个被 4 页以上使用，'
-        '其余全是单页/两页的移动端专属布局增量（.header-title 只有 webdav 用、'
-        '.preview-close 只有 gallery 用 …）。因此不能整体上收进 design-system.css，'
-        '否则会把 webdav 的头部规则、gallery 的预览规则强加给其余 6 页。'
-        '已于 2024 收敛：删除 350 行指向「8 页均不存在」的类的死代码'
-        '（.header-content / .nav-links / .home-btn / .status-panel / .el-* 等），'
-        '781 -> 433 行，清理前后用修正过 getPropertyValue 大小写陷阱的真实计算样式值'
-        '（520 项，5 视口×8 页×13 元素×23 属性去重后）逐一比对，0 差异 —— 见 visual-snapshot.mjs / visual-diff.mjs。',
+        '（内含覆盖规则），目前仅由 preview.html 引入。',
 }
 
 
@@ -536,7 +521,11 @@ def main():
                 for t in m.group(1).split():
                     if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]*', t):
                         used.add(t)
-        for js in sorted(f for f in os.listdir('.') if f.endswith('.js')):
+        js_files = []
+        if os.path.isdir('assets/js'):
+            js_files.extend(os.path.join('assets/js', f)
+                            for f in sorted(os.listdir('assets/js')) if f.endswith('.js'))
+        for js in js_files:
             src = read(js)
             for m in re.finditer(r'''classList\.(?:add|remove|toggle)\(\s*["']([^"']+)["']''', src):
                 for t in m.group(1).split():

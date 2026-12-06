@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const origin = process.env.KVAULT_PASSKEY_PREVIEW;
 if (!origin || !/^http:\/\/localhost:\d+$/.test(origin)) {
-  throw new Error('Set KVAULT_PASSKEY_PREVIEW to a disposable local Wrangler Pages preview on localhost.');
+  throw new Error(
+    'Set KVAULT_PASSKEY_PREVIEW=http://localhost:<port> to a disposable local Wrangler Pages preview ' +
+    '(e.g. npx wrangler pages dev ./ --kv img_url --d1 DB --r2 R2_BUCKET --port 8099 ' +
+    '--binding BASIC_USER=vault-test --binding BASIC_PASS=synthetic-site-password).'
+  );
 }
 const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+const executablePath = [
+  process.env.KVAULT_CHROMIUM,
+  process.env.CHROME_PATH,
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
+].find((p) => p && fs.existsSync(p));
 const browser = await chromium.launch({
-  executablePath: process.env.KVAULT_CHROMIUM || '/usr/bin/chromium',
+  ...(executablePath ? { executablePath } : {}),
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });
-const password = 'synthetic-site-password';
+const user = process.env.KVAULT_TEST_USER || process.env.BASIC_USER || 'vault-test';
+const password = process.env.KVAULT_TEST_PASS || process.env.BASIC_PASS || 'synthetic-site-password';
 const admin = '/admin/system';
 const login = '/login?redirect=' + encodeURIComponent(admin);
 
@@ -27,7 +40,7 @@ try {
 
   async function passwordLogin() {
     await page.goto(origin + login);
-    await page.locator('#username').fill('vault-test');
+    await page.locator('#username').fill(user);
     await page.locator('#password').fill(password);
     await page.locator('#loginBtn').click();
     await page.waitForURL('**' + admin);

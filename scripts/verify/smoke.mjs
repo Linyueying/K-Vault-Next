@@ -1,9 +1,9 @@
-// 8 页全量冒烟测试 —— 每次改完前端都该跑一遍
+// 全站活跃页面冒烟测试 —— 每次改完前端都该跑一遍
 //
 // 检查：每页在桌面/移动两种视口下
 //   1. 有没有 JS 报错（pageerror）
 //   2. 有没有出现「已确认删除的死选择器」对应的 DOM 节点
-//   3. 主题切换是否可用（能改 data-theme 并写进 localStorage）
+//   3. 主题切换是否可用（show.html 使用独立预设样式，不加载 ThemeManager）
 //
 // 用法：
 //   1) 先起一个静态服务（仓库根目录）：
@@ -20,7 +20,9 @@ const BASE = process.env.BASE || 'http://127.0.0.1:8788';
 
 const { chromium } = await loadPlaywright();
 
-const PAGES = ['index', 'admin', 'gallery', 'paste', 'share', 'preview', 'webdav', 'login'];
+// 覆盖全部 10 个活跃页面（gallery.html / paste.html 已退化为纯跳转桩，不在此列）
+const PAGES = ['index', 'upload', 'admin', 'show', 'vault', 'share', 'preview', 'webdav', 'login', 'promo'];
+const NO_THEME_MANAGER = new Set(['show']);
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'mobile', width: 390, height: 844 },
@@ -56,15 +58,17 @@ for (const vp of VIEWPORTS) {
       return { deadNodes: document.querySelectorAll(sels.join(',')).length };
     }, DEAD_SELECTORS);
 
-    // 主题切换：能改 data-theme 就算通过
-    const themeOk = await page.evaluate(async () => {
-      if (!window.ThemeManager) return 'no-TM';
-      const before = document.documentElement.getAttribute('data-theme');
-      window.ThemeManager.toggleTheme();
-      await new Promise((r) => setTimeout(r, 150));
-      return document.documentElement.getAttribute('data-theme') !== before
-        ? 'ok' : 'no-change';
-    });
+    // 主题切换：能改 data-theme 就算通过；show.html 使用独立预设，跳过 ThemeManager 校验
+    const themeOk = NO_THEME_MANAGER.has(p)
+      ? 'n/a'
+      : await page.evaluate(async () => {
+        if (!window.ThemeManager) return 'no-TM';
+        const before = document.documentElement.getAttribute('data-theme');
+        window.ThemeManager.toggleTheme();
+        await new Promise((r) => setTimeout(r, 150));
+        return document.documentElement.getAttribute('data-theme') !== before
+          ? 'ok' : 'no-change';
+      });
 
     results.push({ vp: vp.name, page: p, errors, ...probe, themeOk });
     await page.close();
@@ -78,7 +82,8 @@ console.log('viewport | page     | err | dead | theme');
 console.log('-'.repeat(52));
 for (const r of results) {
   const errN = r.errors.length;
-  const flag = errN > 0 || r.deadNodes > 0 || r.themeOk !== 'ok' ? '  <== 检查' : '';
+  const themeFail = r.themeOk !== 'ok' && r.themeOk !== 'n/a';
+  const flag = errN > 0 || r.deadNodes > 0 || themeFail ? '  <== 检查' : '';
   if (flag) bad++;
   console.log(
     `${r.vp.padEnd(8)} | ${r.page.padEnd(8)} | ${String(errN).padEnd(3)} | ${String(r.deadNodes).padEnd(4)} | ${r.themeOk}${flag}`

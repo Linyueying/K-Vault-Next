@@ -658,3 +658,5 @@ if real_failed:
 else:
     print("真实失败项：无 ✅")
 print("=" * 60)
+if real_failed:
+    raise SystemExit(1)

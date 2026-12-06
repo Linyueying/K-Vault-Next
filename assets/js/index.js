@@ -2214,7 +2214,7 @@
           const data = await this._syncTrack(async () => {
             const res = await fetch("/api/manage/folders", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: createdPath }) });
             const d = await res.json();
-            if (!res.ok || !d.success) throw new Error(d.error || "创建失败");
+            if (!res.ok || !d.success) throw new Error(KVault.errorMessage(d, "创建失败"));
             return d;
           }, "新建目录", { settle: "evidence" });
           this.showToast(`已创建目录：${createdPath}`, "success");
@@ -2272,7 +2272,7 @@
           const data = await this._syncTrack(async () => {
             const res = await fetch("/api/manage/folders", { method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourcePath: node.path, targetPath }) });
             const d = await res.json();
-            if (!res.ok || !d.success) throw new Error(d.error || "重命名失败");
+            if (!res.ok || !d.success) throw new Error(KVault.errorMessage(d, "重命名失败"));
             return d;
           }, "重命名目录", { settle: "evidence" });
           this.showToast(`已重命名：${targetPath}`, "success");
@@ -2325,7 +2325,7 @@
           const data = await this._syncTrack(async () => {
             const res = await fetch(`/api/manage/folders?path=${encodeURIComponent(node.path)}&recursive=1`, { method: "DELETE", credentials: "include" });
             const d = await res.json();
-            if (!res.ok || !d.success) throw new Error(d.error || "删除失败");
+            if (!res.ok || !d.success) throw new Error(KVault.errorMessage(d, "删除失败"));
             return d;
           }, "删除目录", { settle: "evidence" });
           this.showToast(`已删除目录：${node.path}`, "success");
@@ -4229,7 +4229,7 @@
           }
         }
         if (item.runToken !== token) throw new Error("__ABORTED__");
-        if (Array.isArray(data) && data[0]?.error) throw new Error(data[0]?.error || "上传未成功");
+        if (Array.isArray(data) && data[0]?.error) throw new Error(KVault.errorMessage(data[0], "上传未成功"));
         const src = data?.[0]?.src;
         if (!src) throw new Error("上传未返回文件地址");
         window.KVaultUploadMetrics?.confirmed(item, item.size);

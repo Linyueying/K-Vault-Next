@@ -97,14 +97,25 @@ console.log('\n[4] 任意输入都不会产出 [object Object]');
   check(`★ ${cases.length} 种输入均未产出 [object Object]`, dirty === 0, `${dirty} 种出现`);
 }
 
-console.log('\n[5] 页面已不再直接拼接 error 对象');
+console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
 {
   const root = path.join(import.meta.dirname, '..');
-  for (const f of ['admin.html', 'paste.html', 'index.html', 'upload.html']) {
-    const src = fs.readFileSync(path.join(root, f), 'utf8');
-    // 匹配 new Error(xxx.error) / new Error(a.error || ...) —— 都应改走 helper
-    const bad = src.match(/new Error\((\w+)\.error(\s*\|\||\s*\))/g) || [];
-    check(`${f} 无 new Error(x.error) 残留`, bad.length === 0, bad.join(', '));
+  const htmlFiles = [
+    'index.html', 'upload.html', 'admin.html', 'vault.html',
+    'share.html', 'preview.html', 'webdav.html', 'login.html',
+    'show.html', 'promo.html',
+  ];
+  const jsDir = path.join(root, 'assets/js');
+  const jsFiles = fs.readdirSync(jsDir)
+    .filter((f) => f.endsWith('.js') && f !== 'app-core.js')
+    .sort()
+    .map((f) => path.join('assets/js', f));
+
+  for (const rel of [...htmlFiles, ...jsFiles]) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    // 匹配 new Error(xxx.error) / new Error(a[0]?.error || ...) —— 都应改走 helper
+    const bad = src.match(/new Error\([^)\n]*?\.error(\s*\|\||\s*\))/g) || [];
+    check(`${rel} 无 new Error(*.error) 残留`, bad.length === 0, bad.join(', '));
   }
   const admin = fs.readFileSync(path.join(root, 'admin.html'), 'utf8');
   check('admin.html 已改用 KVault.errorMessage',

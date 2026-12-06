@@ -1,17 +1,29 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const { chromium, devices } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
 const origin = process.env.KVAULT_VAULT_PREVIEW;
 if (!origin || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
-  throw new Error('Set KVAULT_VAULT_PREVIEW to a disposable local Wrangler Pages preview.');
+  throw new Error(
+    'Set KVAULT_VAULT_PREVIEW=http://localhost:<port> to a disposable local Wrangler Pages preview ' +
+    '(e.g. npx wrangler pages dev ./ --kv img_url --d1 DB --r2 R2_BUCKET --port 8099 ' +
+    '--binding BASIC_USER=vault-test --binding BASIC_PASS=synthetic-site-password).'
+  );
 }
 
-const user = 'vault-test';
-const sitePassword = 'synthetic-site-password';
+const user = process.env.KVAULT_TEST_USER || process.env.BASIC_USER || 'vault-test';
+const sitePassword = process.env.KVAULT_TEST_PASS || process.env.BASIC_PASS || 'synthetic-site-password';
 const vaultPassword = 'local synthetic Vault main passphrase';
 const backupPassword = 'local synthetic Vault backup passphrase';
+const executablePath = [
+  process.env.KVAULT_CHROMIUM,
+  process.env.CHROME_PATH,
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
+].find((p) => p && fs.existsSync(p));
 const browser = await chromium.launch({
-  executablePath: process.env.KVAULT_CHROMIUM || '/usr/bin/chromium',
+  ...(executablePath ? { executablePath } : {}),
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });
 const errors = [];

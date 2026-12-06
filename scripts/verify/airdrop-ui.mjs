@@ -60,9 +60,16 @@ async function openPanel(viewport, { guest = false, dark = false, reducedMotion 
       return route.fulfill({ json: { session } });
     }
     if (pathname === '/api/airdrop/download') {
+      if (route.request().method() === 'POST') {
+        return route.fulfill({ json: { ok: true } });
+      }
       downloadHeaders.push(route.request().headers()['x-kvault-accept-risk']);
       await downloadGate;
-      return route.fulfill({ body: 'example', contentType: 'text/plain' });
+      return route.fulfill({
+        body: 'example',
+        contentType: 'text/plain',
+        headers: { 'X-KVault-Download-Receipt': 'A'.repeat(43) + '=' },
+      });
     }
     if (pathname === '/api/airdrop/cancel') {
       cancellations += 1;

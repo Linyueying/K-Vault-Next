@@ -35,11 +35,19 @@ def check(path):
     if n:
         problems.append('内联仍定义 %d 处 @keyframes（应只在 design-system.css）' % n)
 
-    # 3) 减弱动效降级：允许页面写「豁免加载指示器」的补充规则，
-    #    但不能自己再写一遍全站冻结（design-system.css 已提供）
-    for m in re.finditer(r'@media \(prefers-reduced-motion: reduce\)\s*\{', html):
-        seg = html[m.start():m.start() + 900]
-        if not re.search(r'spinner|fa-spin', seg):
+    # 3) 减弱动效降级：允许页面写局部组件降级或豁免加载指示器的补充规则，
+    #    但不能自己再写一遍全站冻结（* / 0.01ms，design-system.css 已提供）
+    for m in re.finditer(r'@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{', html):
+        depth = 1
+        pos = m.end()
+        while pos < len(html) and depth > 0:
+            if html[pos] == '{':
+                depth += 1
+            elif html[pos] == '}':
+                depth -= 1
+            pos += 1
+        block = html[m.end():pos - 1]
+        if re.search(r'(?:^|[,}\s])\*[\s,{:]|0\.01ms', block):
             problems.append('内联重复定义了全站 prefers-reduced-motion 冻结规则')
 
     # 4) 是否引入了 design-system.css
@@ -51,7 +59,7 @@ def check(path):
     uses_fa = re.search(r'class="[^"]*\bfa[sbr]?\b', html) or re.search(r"class=\\?[\"'][^\"']*\bfa[sbr]?\b", html)
     if uses_fa and 'fontawesome' not in html:
         problems.append('使用了 FontAwesome 图标（fa/fas/far/fab）但未引入 '
-                        '/vendor/fontawesome/css/all.min.css')
+                        '/assets/vendor/fontawesome/css/all.min.css')
 
     # 6) 引用的 CSS 变量是否在共享层里有定义
     return problems

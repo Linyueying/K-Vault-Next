@@ -47,6 +47,8 @@ import {
   saveRuntimeConfig,
 } from '../functions/utils/runtime-config.js';
 import { TOOL_HANDLERS, baseCtx, decodeBase64, mimeFromDataUrl, synthRequest, withDirectLink } from '../functions/mcp/handlers.js';
+import { onRequest as mcpMiddleware } from '../functions/mcp/_middleware.js';
+import { onRequest as mcpEndpoint } from '../functions/mcp/[[path]].js';
 
 let pass = 0;
 let fail = 0;
@@ -388,29 +390,78 @@ console.log('\n[15b] 上传响应强调 directLink（MCP 侧包装）');
   check('字符串输入安全', withDirectLink('x') === 'x');
 }
 
-console.log('\n[16] 握手方法免鉴权：方法级判定表');
+console.log('\n[16] 握手方法免鉴权：真实调用 /mcp 中间件与端点');
 {
-  // 这一组是「条件鉴权」的核心契约：initialize / ping / notifications 允许匿名，
-  // tools/* 必须有 Token。回归时若有人把守卫改回 HTTP 层一刀切，这里会亮红。
-  const HANDSHAKE = ['initialize', 'ping', 'notifications/initialized',
-    'notifications/cancelled', 'notifications/progress'];
-  const PROTECTED = ['tools/list', 'tools/call'];
+  invalidateRuntimeConfigCache();
+  const mcpEnv = {
+    MCP_ENABLED: 'true',
+    img_url: { async get() { return null; } },
+  };
+  async function callMcp(rpcBody, tokenRecord = null) {
+    const request = new Request('https://vault.test/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify(rpcBody),
+    });
+    const ctx = {
+      request,
+      env: mcpEnv,
+      data: tokenRecord ? { apiToken: tokenRecord } : {},
+      waitUntil() {},
+      next: () => mcpEndpoint(ctx),
+    };
+    return mcpMiddleware(ctx);
+  }
 
-  check('握手方法被 isNotificationMethod 之外的清单覆盖',
-    HANDSHAKE.every((m) => typeof m === 'string'));
-  check('通知类方法恒无需鉴权',
-    HANDSHAKE.filter((m) => m.startsWith('notifications/')).every((m) => isNotificationMethod(m)));
-  check('tools/* 不在通知清单里（必须鉴权）',
-    PROTECTED.every((m) => !isNotificationMethod(m)));
-
-  // capabilities：匿名握手不暴露 tools
-  const authed = { tools: { listChanged: false } };
+  // 1. 匿名 initialize 应放行（HTTP 200），但不暴露 tools 能力与 instructions
+  const anonInitRes = await callMcp({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'unit', version: '1' } },
+  });
+  const anonInit = await anonInitRes.json();
+  check('匿名 initialize → HTTP 200', anonInitRes.status === 200, `status=${anonInitRes.status}`);
   check('匿名 initialize 的 capabilities 为空对象',
-    Object.keys({}).length === 0, '空 capabilities');
-  check('带 Token 的 capabilities 声明 tools',
-    Object.keys(authed).length === 1 && !!authed.tools);
+    Object.keys(anonInit?.result?.capabilities || {}).length === 0,
+    JSON.stringify(anonInit?.result?.capabilities));
+  check('匿名 initialize 不返回 instructions', !anonInit?.result?.instructions);
 
-  // 兜底：SERVER_CAPABILITIES 本身只含 tools（能力声明 = 承诺，不是菜单）
+  // 2. 匿名 ping 与 notifications/initialized 均应免鉴权放行
+  const pingRes = await callMcp({ jsonrpc: '2.0', id: 2, method: 'ping' });
+  check('匿名 ping → HTTP 200', pingRes.status === 200, `status=${pingRes.status}`);
+  const notifRes = await callMcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  check('匿名 notifications/initialized → HTTP 202', notifRes.status === 202, `status=${notifRes.status}`);
+
+  // 3. 匿名调 tools/list 必须在中间件层返回 HTTP 401
+  const anonListRes = await callMcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+  check('匿名 tools/list → HTTP 401', anonListRes.status === 401, `status=${anonListRes.status}`);
+
+  // 4. 鉴权后的 initialize 应暴露 SERVER_CAPABILITIES（仅含 tools）与 instructions
+  const authInitCtx = {
+    request: new Request('https://vault.test/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'unit', version: '1' } },
+      }),
+    }),
+    env: mcpEnv,
+    data: { apiToken: { id: 'tok_unit', scopes: ['read'] } },
+    waitUntil() {},
+  };
+  const authInitRes = await mcpEndpoint(authInitCtx);
+  const authInit = await authInitRes.json();
+  check('带 Token 的 initialize → HTTP 200 且声明 tools 能力',
+    authInitRes.status === 200 && Boolean(authInit?.result?.capabilities?.tools),
+    JSON.stringify(authInit?.result?.capabilities));
+  check('带 Token 的 initialize 返回 instructions', Boolean(authInit?.result?.instructions));
   check('SERVER_CAPABILITIES 仅含 tools',
     Object.keys(SERVER_CAPABILITIES).length === 1 && 'tools' in SERVER_CAPABILITIES,
     Object.keys(SERVER_CAPABILITIES).join(','));

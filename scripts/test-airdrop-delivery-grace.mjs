@@ -1,24 +1,11 @@
 /**
  * 隔空投送 —— 交付宽限（getSessionForDelivery）与清理边界的回归测试。
  *
- * ============================================================================
- * 防的是什么
- * ============================================================================
- *
- * 房间的 expires_at 是**建房间那一刻**钉死的（= created_at + TTL），
- * 它不给"传输本身"留任何余量。发端传大文件很容易把窗口吃掉大半，
- * 等到房间翻到 uploaded、收端真正开始逐个下载时，可能已经踩线甚至超时。
- *
- * 此时如果所有读取都走严格的 getSession（过期即拒 + 顺手删中转文件），
- * 就会出现最坏的一种失败：
- *   收端正下到第 N 个文件 → 跨过 expires_at → 剩余文件被清理 →
- *   下载中断，用户看到"文件已失效"，可实际上发端已经传完、文件也还在。
- *
- * 所以取件路径改用 getSessionForDelivery：已 uploaded 的房间在宽限窗口内
- * 仍然放行读取。本套件锁住三件事：
- *   [1] 严格 getSession：过期就是过期（轮询靠它停下来，不能松）
- *   [2] 宽限读取：uploaded + 刚过期 → 仍然放行；超窗 → 拒绝
- *   [3] 非 uploaded（还在等/传一半）不享受宽限，照常过期清理
+ * 使用真实 SQLite（makeMigratedEnv）验证：
+ *   [1] 严格 getSession：过期即拒（轮询靠它停下来）
+ *   [2] 宽限读取：uploaded + 刚过期 → 仍然放行且不删中转文件；超窗 → 拒绝并触发真实清理
+ *   [3] 非 uploaded（waiting / uploading）不享受宽限，照常过期并触发真实清理
+ *   [4] 边界：5 分钟宽限窗口两侧 + 不存在房间
  *
  * 运行：node scripts/test-airdrop-delivery-grace.mjs
  */
@@ -26,7 +13,8 @@ import {
   getSession,
   getSessionForDelivery,
 } from '../functions/utils/airdrop.js';
-import { ensureSchema } from '../functions/utils/schema.js';
+import { resetSchemaCache } from '../functions/utils/schema.js';
+import { makeMigratedEnv } from './test-utils.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -38,74 +26,32 @@ const check = (label, cond, detail = '') => {
 const NOW = Date.now();
 const MIN = 60 * 1000;
 
-/**
- * 极简 D1 桩：只认本套件用到的两类语句。
- * 之所以自己写而不是引 better-sqlite3，是因为仓库里没有原生依赖，
- * 而这里只需要"按 code 存取一行"的行为。
- */
-function makeDb(rows) {
-  const store = new Map(rows.map((r) => [r.code, { ...r }]));
-  const deleted = [];   // 记录被 cleanupExpired 删掉的中转文件
-  return {
-    _store: store,
-    _deleted: deleted,
-    prepare(sql) {
-      const self = this;
-      return {
-        _args: [],
-        bind(...args) { this._args = args; return this; },
-        async first() {
-          if (/SELECT \* FROM airdrop_sessions WHERE code = \?/.test(sql)) {
-            const code = String(this._args[0]).toUpperCase();
-            return store.get(code) || null;
-          }
-          return null;
-        },
-        async all() {
-          if (/SELECT code, files_json, status FROM airdrop_sessions WHERE code = \?/.test(sql)) {
-            const row = store.get(this._args[0]);
-            return { results: row ? [row] : [] };
-          }
-          if (/SELECT code, files_json, status FROM airdrop_sessions/.test(sql)) {
-            const [now, graceCutoff] = this._args;
-            const results = [...store.values()].filter((row) =>
-              row.expires_at < now && !['done', 'failed', 'cancelled', 'expired'].includes(row.status) &&
-              (row.status !== 'uploaded' || row.expires_at < graceCutoff)).slice(0, 50);
-            return { results };
-          }
-          return { results: [] };
-        },
-        async run() {
-          if (/UPDATE airdrop_sessions SET status = 'expired'/.test(sql)) {
-            for (const code of this._args) {
-              const row = store.get(code);
-              if (row && !['done', 'failed', 'cancelled', 'expired'].includes(row.status)) {
-                row.status = 'expired';
-              }
-            }
-          }
-          return { success: true };
-        },
-      };
-    },
-    // schema 初始化会用到 batch/exec，给个空实现
-    async batch() { return []; },
-    async exec() { return { success: true }; },
-  };
-}
-
 function makeEnv(rows) {
-  const db = makeDb(rows);
+  resetSchemaCache();
+  const base = makeMigratedEnv();
+  const deleted = [];
+  const stmt = base._db.prepare(
+    `INSERT INTO airdrop_sessions (
+      code, status, sender_token, receiver_token, progress,
+      files_json, file_count, total_size, created_at, expires_at,
+      uploaded_at, linked_at, completed_at, error
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const r of rows) {
+    stmt.run(
+      r.code, r.status, r.sender_token, r.receiver_token, r.progress,
+      r.files_json, r.file_count, r.total_size, r.created_at, r.expires_at,
+      r.uploaded_at, r.linked_at, r.completed_at, r.error
+    );
+  }
   return {
-    DB: db,
-    // 中转节点的删除动作：记录调用，用来断言"宽限期内没有删文件"
+    ...base,
+    _deleted: deleted,
     R2_BUCKET: {
       put: async () => {},
       get: async () => null,
-      delete: async (key) => { db._deleted.push(key); },
+      delete: async (key) => { deleted.push(key); },
     },
-    // 让 ensureSchema 认为表已就绪（schema.js 会 SELECT sqlite_master）
-    __schemaReady: true,
   };
 }
 
@@ -114,7 +60,7 @@ function makeRow(code, status, expiresAt, files = []) {
     code,
     status,
     sender_token: 'st_' + code,
-    receiver_token: 'rt_' + code,
+    receiver_token: status === 'waiting' ? null : 'rt_' + code,
     progress: 0,
     files_json: JSON.stringify(files),
     file_count: files.length,
@@ -122,8 +68,8 @@ function makeRow(code, status, expiresAt, files = []) {
     created_at: NOW - 6 * MIN,
     expires_at: expiresAt,
     uploaded_at: status === 'uploaded' ? NOW - MIN : null,
-    linked_at: null,
-    completed_at: null,
+    linked_at: status === 'waiting' ? null : NOW - 5 * MIN,
+    completed_at: status === 'done' ? NOW - 30 * 1000 : null,
     error: null,
   };
 }
@@ -136,17 +82,19 @@ const FILES = [
 // ============================================================================
 console.log('[1] 严格 getSession：不允许过期后执行常规操作');
 {
-  const env = makeEnv([makeRow('AAA11111', 'waiting', NOW - 1000)]);
-  const s = await getSession(env, 'AAA11111');
+  const env = makeEnv([makeRow('111111', 'waiting', NOW - 1000)]);
+  const s = await getSession(env, '111111');
   check('[1] ★ 过期房间严格读取返回 null', s === null, String(s));
 
-  const env2 = makeEnv([makeRow('BBB22222', 'waiting', NOW + 5 * MIN)]);
-  const s2 = await getSession(env2, 'BBB22222');
-  check('[1] 未过期正常返回', s2 !== null && s2.code === 'BBB22222');
+  const env2 = makeEnv([makeRow('222222', 'waiting', NOW + 5 * MIN)]);
+  // 6 位码在未配对时需在 pairingDeadline 内，created_at 设为刚创建
+  env2._db.prepare('UPDATE airdrop_sessions SET created_at = ? WHERE code = ?').run(NOW - 5000, '222222');
+  const s2 = await getSession(env2, '222222');
+  check('[1] 未过期正常返回', s2 !== null && s2.code === '222222');
 
   // uploaded 且已过期 → 严格读取也必须拒绝（不能因为 uploaded 就永不判过期）
-  const env3 = makeEnv([makeRow('CCC33333', 'uploaded', NOW - 1000, FILES)]);
-  const s3 = await getSession(env3, 'CCC33333');
+  const env3 = makeEnv([makeRow('333333', 'uploaded', NOW - 1000, FILES)]);
+  const s3 = await getSession(env3, '333333');
   check('[1] ★ 已 uploaded 但过期 → 严格读取仍拒绝', s3 === null, String(s3));
 }
 
@@ -154,40 +102,44 @@ console.log('[1] 严格 getSession：不允许过期后执行常规操作');
 console.log('[2] 交付宽限：uploaded 刚过期仍可继续取件');
 {
   // 刚过期 10 秒，仍在 5 分钟宽限内
-  const env = makeEnv([makeRow('DDD44444', 'uploaded', NOW - 10 * 1000, FILES)]);
-  const s = await getSessionForDelivery(env, 'DDD44444');
-  check('[2] ★ uploaded 刚过期 → 宽限放行（收端能取完剩下的）', s !== null, String(s));
-  check('[2] ★ 且没有删任何中转文件', env.DB._deleted.length === 0,
-    JSON.stringify(env.DB._deleted));
+  const env = makeEnv([makeRow('444444', 'uploaded', NOW - 10 * 1000, FILES)]);
+  const s = await getSessionForDelivery(env, '444444');
+  check('[2] ★ uploaded 刚过期 → 宽限放行（收端能取完剩下的）', s !== null, s ? s.code : 'null');
+  check('[2] ★ 宽限期内不删任何中转文件', env._deleted.length === 0, JSON.stringify(env._deleted));
 
   // 未过期，正常放行
-  const env2 = makeEnv([makeRow('EEE55555', 'uploaded', NOW + MIN, FILES)]);
-  const s2 = await getSessionForDelivery(env2, 'EEE55555');
+  const env2 = makeEnv([makeRow('555555', 'uploaded', NOW + MIN, FILES)]);
+  const s2 = await getSessionForDelivery(env2, '555555');
   check('[2] 未过期正常放行', s2 !== null);
 
-  // 超过宽限窗口（过期 6 分钟 > 5 分钟宽限）→ 拒绝
-  const env3 = makeEnv([makeRow('FFF66666', 'uploaded', NOW - 6 * MIN, FILES)]);
-  const s3 = await getSessionForDelivery(env3, 'FFF66666');
-  check('[2] ★ 超出宽限窗口 → 拒绝并清理', s3 === null, String(s3));
+  // 超过宽限窗口（过期 6 分钟 > 5 分钟宽限）→ 拒绝并真实触发 R2 中转文件清理
+  const env3 = makeEnv([makeRow('666666', 'uploaded', NOW - 6 * MIN, FILES)]);
+  const s3 = await getSessionForDelivery(env3, '666666');
+  check('[2] ★ 超出宽限窗口 → 拒绝', s3 === null, s3 ? s3.code : 'null');
+  check('[2] ★ 超出宽限窗口 → 触发真实 R2 临时文件清理',
+    env3._deleted.includes('airdrop/T1/0') && env3._deleted.includes('airdrop/T1/1'),
+    JSON.stringify(env3._deleted));
 }
 
 // ============================================================================
 console.log('[3] 非 uploaded 不享受宽限');
 {
   // 还在等配对就过期了 → 没有文件要交付，照常清理
-  const env = makeEnv([makeRow('GGG77777', 'waiting', NOW - 10 * 1000, [])]);
-  const s = await getSessionForDelivery(env, 'GGG77777');
-  check('[3] ★ waiting 过期 → 不宽限', s === null, String(s));
+  const env = makeEnv([makeRow('777777', 'waiting', NOW - 10 * 1000, [])]);
+  const s = await getSessionForDelivery(env, '777777');
+  check('[3] ★ waiting 过期 → 不宽限', s === null, s ? s.code : 'null');
 
-  // 传了一半就过期 → 清单不完整，没有交付价值，照常清理
+  // 传了一半就过期 → 清单不完整，没有交付价值，照常清理并删已传中转文件
   const half = [{ idx: 0, name: 'a.bin', size: 10, backend: 'r2', key: 'airdrop/H/0', status: 'uploaded' }];
-  const env2 = makeEnv([makeRow('HHH88888', 'uploading', NOW - 10 * 1000, half)]);
-  const s2 = await getSessionForDelivery(env2, 'HHH88888');
-  check('[3] ★ uploading 过期 → 不宽限', s2 === null, String(s2));
+  const env2 = makeEnv([makeRow('888888', 'uploading', NOW - 10 * 1000, half)]);
+  const s2 = await getSessionForDelivery(env2, '888888');
+  check('[3] ★ uploading 过期 → 不宽限', s2 === null, s2 ? s2.code : 'null');
+  check('[3] ★ uploading 过期 → 清理已传临时文件',
+    env2._deleted.includes('airdrop/H/0'), JSON.stringify(env2._deleted));
 
-  // 已 done 的房间：终态，不受过期影响（由 cleanup 之外的路径处理）
-  const env3 = makeEnv([makeRow('III99999', 'done', NOW - 10 * 1000, FILES)]);
-  const s3 = await getSessionForDelivery(env3, 'III99999');
+  // 已 done 的房间：终态，不受过期影响
+  const env3 = makeEnv([makeRow('999999', 'done', NOW - 10 * 1000, FILES)]);
+  const s3 = await getSessionForDelivery(env3, '999999');
   check('[3] 终态(done)不受过期判定影响', s3 !== null);
 }
 
@@ -195,18 +147,19 @@ console.log('[3] 非 uploaded 不享受宽限');
 console.log('[4] 边界：宽限窗口两侧');
 {
   // 恰好过期 5 分钟 - 1 秒 → 仍在窗口内
-  const env = makeEnv([makeRow('JJJ10101', 'uploaded', NOW - (5 * MIN - 1000), FILES)]);
-  const s = await getSessionForDelivery(env, 'JJJ10101');
-  check('[4] ★ 过期 4分59秒 → 仍放行（窗口边界内）', s !== null, String(s));
+  const env = makeEnv([makeRow('101010', 'uploaded', NOW - (5 * MIN - 1000), FILES)]);
+  const s = await getSessionForDelivery(env, '101010');
+  check('[4] ★ 过期 4分59秒 → 仍放行（窗口边界内）', s !== null, s ? s.code : 'null');
 
   // 恰好过期 5 分钟 + 1 秒 → 出窗口
-  const env2 = makeEnv([makeRow('KKK20202', 'uploaded', NOW - (5 * MIN + 1000), FILES)]);
-  const s2 = await getSessionForDelivery(env2, 'KKK20202');
-  check('[4] ★ 过期 5分01秒 → 拒绝（窗口边界外）', s2 === null, String(s2));
+  const env2 = makeEnv([makeRow('202020', 'uploaded', NOW - (5 * MIN + 1000), FILES)]);
+  const s2 = await getSessionForDelivery(env2, '202020');
+  check('[4] ★ 过期 5分01秒 → 拒绝（窗口边界外）', s2 === null, s2 ? s2.code : 'null');
+  check('[4] ★ 窗口边界外触发清理', env2._deleted.length === 2, JSON.stringify(env2._deleted));
 
   // 不存在的房间
   const env3 = makeEnv([]);
-  const s3 = await getSessionForDelivery(env3, 'ZZZ99999');
+  const s3 = await getSessionForDelivery(env3, '000999');
   check('[4] 不存在的房间 → null', s3 === null);
 }
 

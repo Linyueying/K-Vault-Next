@@ -79,11 +79,11 @@ for (const [mode, fullLabel, shortLabel] of CASES) {
     page.on('pageerror', (e) => pageErrors.push(e.message));
 
     await page.addInitScript((m) => localStorage.setItem('storageMode', m), mode);
-    await page.goto(`${BASE}/index.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(`${BASE}/upload.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForFunction(() => {
       const app = document.querySelector('#app')?._vnode?.component?.proxy;
       return app && !app.authChecking;
-    }, { timeout: 30000 });
+    }, null, { timeout: 30000 });
     await page.evaluate((m) => {
       document.querySelector('#app')._vnode.component.proxy.setStorageMode(m, true);
     }, mode);
@@ -93,6 +93,12 @@ for (const [mode, fullLabel, shortLabel] of CASES) {
       return app.storageMode === m || !app.nodeResolving;
     }, mode, { timeout: 15000 });
     await page.waitForTimeout(400);
+
+    // 轻微延迟上传请求，避免本地 R2 在 pauseUpload 执行前就瞬间完成导致 .task 消失
+    await page.route('**/upload*', async (route) => {
+      await new Promise((res) => setTimeout(res, 1500));
+      await route.continue().catch(() => {});
+    });
 
     await page.evaluate((name) => {
       const app = document.querySelector('#app')._vnode.component.proxy;

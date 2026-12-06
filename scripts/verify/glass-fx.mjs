@@ -12,10 +12,11 @@
  * 运行：BASE=http://127.0.0.1:8099 CHROME_PATH=/usr/bin/chromium \
  *        node scripts/verify/glass-fx.mjs
  */
-import { chromium } from "playwright-core";
+import { loadPlaywright, findChrome } from "./_playwright.mjs";
+
+const { chromium } = await loadPlaywright();
 
 const BASE = process.env.BASE || "http://127.0.0.1:8099";
-const CHROME = process.env.CHROME_PATH || undefined;
 const USER = process.env.BASIC_USER || "admin";
 const PASS = process.env.BASIC_PASS || "123";
 
@@ -24,22 +25,25 @@ const ok = (m) => console.log(`PASS  ${m}`);
 const bad = (m) => { failures++; console.log(`FAIL  ${m}`); };
 
 async function loginAndBoot(page) {
-  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
-  // 基础认证（若页面跳到登录/密码门）
-  const pwd = page.locator('input[type="password"]').first();
-  if (await pwd.count().catch(() => 0)) {
-    await pwd.fill(PASS).catch(() => {});
-    const btn = page.locator('button[type="submit"], .btn--primary').first();
-    if (await btn.count().catch(() => 0)) await btn.click().catch(() => {});
-    await page.waitForTimeout(800);
-  }
-  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("#app", { timeout: 15000 });
-  await page.waitForTimeout(2000); // 等 boot / glassfx 挂载（页面含轮询，不等 networkidle）
+  await page.goto(`${BASE}/upload.html`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(async ({ u, p }) => {
+    await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: u, password: p }),
+    }).catch(() => {});
+  }, { u: USER, p: PASS });
+  await page.goto(`${BASE}/upload.html`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#app .glass", { timeout: 15000 });
+  await page.waitForTimeout(1500); // 等 boot / glassfx 挂载（页面含轮询，不等 networkidle）
 }
 
 async function main() {
-  const browser = await chromium.launch({ executablePath: CHROME });
+  const browser = await chromium.launch({
+    executablePath: findChrome(),
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
 
   /* ---------- 桌面视口 ---------- */
   const ctx = await browser.newContext({
@@ -92,7 +96,7 @@ async function main() {
     ? ok("backdrop-filter 含 saturate(180%) 提升")
     : bad(`backdrop-filter 缺 saturate：${probe.backdrop}`);
   probe.radius >= 20 && probe.radius <= 9999
-    ? ok(`圆角在 20–28px（实测 ${probe.radius}px）`)
+    ? ok(`圆角在 20–28px 或胶囊圆角（实测 ${probe.radius}px）`)
     : bad(`圆角越界：${probe.radius}px`);
 
   // ③ 指针 bloom 追踪：移动鼠标到 .glass 上，检查 --glass-mx 被写入
@@ -135,11 +139,9 @@ async function main() {
   await loginAndBoot(mpage);
 
   const mBlur = await mpage.evaluate(() => {
-    /* 优先取「普通玻璃容器」验证移动端降级；.dock 有自己内联的
-       --glass-blur，属于特例，单独看它会把结论带偏。 */
+    // .card 已按性能规范移除 backdrop-filter；探测真实保留毛玻璃的 .dock.glass / .glass
     const el =
-      document.querySelector(".card") ||
-      document.querySelector(".panel") ||
+      document.querySelector(".dock.glass") ||
       document.querySelector(".glass");
     if (!el) return -1;
     const cs = getComputedStyle(el);

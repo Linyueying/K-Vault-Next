@@ -1193,7 +1193,7 @@
               });
               const data = await res.json().catch(() => ({}));
               if (!active()) return;
-              if (!res.ok) throw new Error(data.error || '发送失败');
+              if (!res.ok) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
               this.sentBytes += f.size;
               this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 1;
             }
@@ -1237,7 +1237,8 @@
               }
               resolve(data);
             } else {
-              reject(new Error(data.error || ('上传失败（HTTP ' + xhr.status + '）')));
+              const fb = '上传失败（HTTP ' + xhr.status + '）';
+              reject(new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, fb) : fb));
             }
           };
           xhr.onerror = () => reject(new Error('网络异常，上传失败。'));

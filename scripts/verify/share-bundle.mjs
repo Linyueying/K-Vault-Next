@@ -1,11 +1,11 @@
 // 端到端验证：合集分享（bundle share）全链路
 //
-// 覆盖「一个链接带多个文件」从创建到访问的每一道门：
-//   创建 → 分享信息 → /s/:slug 跳转 → 无密码访问 → 密码 401 → 次数用尽 410
-//        → 过期 410 → revoke 后 404 → 列表接口 → 旧的文件级分享无回归
+// 覆盖「一个链接带多个文件 / 目录合集」从创建到访问的每一道门：
+//   创建 → 分享信息 → /s/:slug 跳转 → 无密码访问 → 密码 401/403
+//        → 过期 410 → revoke 后 404 → 列表接口 → 动态/快照目录合集 → 文件级分享无回归
 //
 // 为什么必须跑在 wrangler pages dev 上：
-//   合集的密码/次数/过期校验全部在 Functions 侧，静态服务器 + mock 接口
+//   合集的密码/过期校验全部在 Functions 侧，静态服务器 + mock 接口
 //   测不出任何真实语义。
 //
 // 为什么用页面里的 fetch 而不是 context.request：
@@ -14,7 +14,7 @@
 //   走的是「非安全上下文豁免」路径，能正常带上。所以统一在页面里发请求。
 //
 // 用法：
-//   1) 起本地全栈（见 AI-OPERATIONS.md §0）：
+//   1) 起本地全栈（见 docs/development.md）：
 //        npx wrangler pages dev ./ \
 //          --kv "img_url" --r2=R2_BUCKET \
 //          --compatibility-date=2026-05-03 \
@@ -287,12 +287,26 @@ try {
     rec('目录成员文件名正确', false, '未拿到目录合集 slug');
   }
 
-  const dirEmpty = await call('/api/manage/share-bundle', {
+  // 动态目录合集（默认 live: true）允许空目录（后续新文件自动纳入）
+  const dirEmptyLive = await call('/api/manage/share-bundle', {
     method: 'POST', body: { action: 'create', folderPath: 'verify-nonexistent-dir' },
   });
-  rec('空目录/不存在目录：明确拒绝（400）',
-    dirEmpty.status === 400 && dirEmpty.body?.success === false,
-    `HTTP ${dirEmpty.status} ${JSON.stringify(dirEmpty.body).slice(0, 120)}`);
+  rec('空目录动态分享（默认 live=true）：允许创建（200）',
+    dirEmptyLive.status === 200 && dirEmptyLive.body?.live === true && dirEmptyLive.body?.fileCount === 0,
+    `HTTP ${dirEmptyLive.status} ${JSON.stringify(dirEmptyLive.body).slice(0, 120)}`);
+  if (dirEmptyLive.body?.slug) {
+    await call('/api/manage/share-bundle', {
+      method: 'POST', body: { action: 'revoke', slug: dirEmptyLive.body.slug },
+    });
+  }
+
+  // 快照目录合集（live: false）对空目录/不存在目录必须拒绝（400）
+  const dirEmptySnap = await call('/api/manage/share-bundle', {
+    method: 'POST', body: { action: 'create', folderPath: 'verify-nonexistent-dir', live: false },
+  });
+  rec('空目录快照分享（live=false）：明确拒绝（400）',
+    dirEmptySnap.status === 400 && dirEmptySnap.body?.success === false,
+    `HTTP ${dirEmptySnap.status} ${JSON.stringify(dirEmptySnap.body).slice(0, 120)}`);
 
   rec('无 JS 报错', jsErrors.length === 0, jsErrors.join(' | '));
 } finally {

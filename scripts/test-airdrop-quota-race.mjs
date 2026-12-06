@@ -1,24 +1,19 @@
 /**
  * 隔空投送 —— 当日额度并发竞态回归测试
  *
- * 背景（红队结论）：每日额度原本是「读 KV → 判定 → 写 KV」，三步都有 await。
- * 并发请求会同时读到同一个旧值、一起放行 —— 实测 dailyLimit=3 时并发 12 个
- * 建房间请求**全部成功**，额度形同虚设。KV 没有原子自增，跨 isolate 无法根治。
- *
- * 修复：在 checkAirdropAccess 里加一层 isolate 内**同步**计数（claimDailySlot），
- * 在任何 await 之前完成判定与占用；KV 退化为跨 isolate 的粗粒度约束。
- *
- * 本测试构造真实并发（Promise.all），断言：
- *   [1] 并发 N 个 create，成功数不超过 dailyLimit
- *   [2] 顺序请求仍能正常耗尽额度（不能因加锁而误伤）
- *   [3] 建房间失败时归还额度（releaseDailySlot）
- *   [4] 收端 join 不消耗发起额度
- *
- * 用最小 D1 / KV 打桩驱动真实 onRequestPost。
+ * 使用真实 SQLite（makeMigratedEnv）+ 带延迟的 KV 驱动真实 onRequestPost，断言：
+ *   [1] 并发 N 个 create，恰好放行 dailyLimit 次、其余 429
+ *   [2] 顺序请求正常耗尽额度并在超额后返回 429
+ *   [3] 不同 IP 互不影响额度
+ *   [4] 建房间写入 D1 失败时归还额度（releaseDailySlot），下一次请求仍可成功
+ *   [5] 同一 IP 发起额度耗尽后，收端 join 仍不受影响
+ *   [6] DISABLE_RATE_LIMIT=true 时每日额度依然独立生效（第 2 次返回 429）
  */
 import { onRequestPost as createPost } from '../functions/api/airdrop/create.js';
 import { onRequestPost as joinPost } from '../functions/api/airdrop/join.js';
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { resetSchemaCache } from '../functions/utils/schema.js';
+import { makeMigratedEnv } from './test-utils.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -27,17 +22,9 @@ function ok(msg) { pass++; console.log(`  ✅ ${msg}`); }
 function bad(msg) { fail++; console.log(`  ❌ ${msg}`); }
 function info(msg) { console.log(`  ℹ️  ${msg}`); }
 
-/**
- * 每个用例前必须清一次运行时配置缓存。
- *
- * getAirdropConfig 的 configCache 是**模块级单例**（按 group 作键，
- * 30s TTL）—— 生产环境一个 isolate 只有一个 env，这是合理优化；
- * 但测试里不同用例会传不同的环境变量，缓存会把上一段的
- * dailyLimit 带进下一段（实测：第二段 limit=2 却按 limit=3 放行）。
- * 这不是产品 bug，是测试必须自己处理的隔离问题。
- */
 function resetConfigCache() {
   invalidateRuntimeConfigCache();
+  resetSchemaCache();
 }
 
 // ── 最小 KV 打桩（带一点延迟，放大读-改-写竞态） ──────────────────
@@ -45,7 +32,6 @@ function makeKv(store = new Map()) {
   return {
     store,
     async get(key, opts) {
-      // 模拟 KV 网络往返：正是这个 await 让"读-判定-写"变成竞态
       await new Promise((r) => setTimeout(r, 1));
       const raw = store.get(key);
       if (raw === undefined) return null;
@@ -55,61 +41,7 @@ function makeKv(store = new Map()) {
       await new Promise((r) => setTimeout(r, 1));
       store.set(key, value);
     },
-    async delete(key) { store.delete(key); }
-  };
-}
-
-// ── 最小 D1 打桩：只支持 airdrop 相关 SQL ────────────────────────
-function makeDb(sessions = new Map()) {
-  return {
-    sessions,
-    prepare(sql) {
-      const s = String(sql);
-      const stmt = {
-        _args: [],
-        bind(...args) { stmt._args = args; return stmt; },
-        async first() {
-          // SELECT * FROM airdrop_sessions WHERE code = ?
-          if (/SELECT \* FROM airdrop_sessions WHERE code = \?/i.test(s)) {
-            const row = sessions.get(stmt._args[0]);
-            return row ? { ...row } : null;
-          }
-          // 存在性检查类查询（ensureSchema 探针）
-          if (/SELECT 1/i.test(s) || /sqlite_master/i.test(s)) return { 1: 1 };
-          return null;
-        },
-        async all() { return { results: [], success: true }; },
-        async run() {
-          // INSERT OR REPLACE INTO airdrop_sessions (code, sender_token, created_at, expires_at)
-          if (/INSERT OR REPLACE INTO airdrop_sessions/i.test(s)) {
-            const [code, senderToken, createdAt, expiresAt] = stmt._args;
-            sessions.set(code, {
-              code, sender_token: senderToken, receiver_token: null,
-              created_at: createdAt, expires_at: expiresAt,
-              status: 'waiting', files_json: '[]', fail_reason: null
-            });
-            return { success: true, meta: { changes: 1 } };
-          }
-          if (/SET receiver_token/i.test(s)) {
-            const [receiverToken, code] = stmt._args;
-            const row = sessions.get(code);
-            // 模拟 "WHERE ... AND receiver_token IS NULL"：已被抢占则不生效
-            if (row && !row.receiver_token) {
-              row.receiver_token = receiverToken;
-              row.status = 'linked';
-              return { success: true, meta: { changes: 1 } };
-            }
-            return { success: true, meta: { changes: 0 } };
-          }
-          if (/INSERT INTO airdrop_stats/i.test(s)) return { success: true, meta: { changes: 1 } };
-          if (/CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(s)) return { success: true, meta: { changes: 0 } };
-          return { success: true, meta: { changes: 1 } };
-        },
-      };
-      return stmt;
-    },
-    async batch(stmts) { return Promise.all(stmts.map((x) => x.run())); },
-    async exec() { return { count: 0, duration: 0 }; },
+    async delete(key) { store.delete(key); },
   };
 }
 
@@ -120,13 +52,14 @@ function req(path, headers = {}, ip = '9.9.9.9', init = {}) {
 }
 
 function ctx(env, request) {
-  return { request, env, params: {}, next: async () => new Response(null) };
+  return { request, env, params: {}, waitUntil() {}, next: async () => new Response(null) };
 }
 
 function makeEnv(extra = {}) {
+  const base = makeMigratedEnv();
   return {
+    ...base,
     img_url: makeKv(),
-    DB: makeDb(),
     AIRDROP_ENABLED: 'true',
     AIRDROP_DAILY_LIMIT: '3',
     AIRDROP_TTL_MINUTES: '5',
@@ -135,7 +68,7 @@ function makeEnv(extra = {}) {
     R2_BUCKET: null,
     TG_BOT_TOKEN: 'x',
     TG_CHAT_ID: '1',
-    ...extra
+    ...extra,
   };
 }
 
@@ -143,7 +76,7 @@ async function postCreate(env, ip) {
   return createPost(ctx(env, req('/api/airdrop/create', {}, ip, { method: 'POST' })));
 }
 
-console.log('\n[1] 并发建房间：成功数不得超过每日额度');
+console.log('\n[1] 并发建房间：成功数恰好等于每日额度');
 {
   resetConfigCache();
   const env = makeEnv({ AIRDROP_DAILY_LIMIT: '3' });
@@ -154,8 +87,8 @@ console.log('\n[1] 并发建房间：成功数不得超过每日额度');
   const created = results.filter((r) => r.status === 200).length;
   const limited = results.filter((r) => r.status === 429).length;
   info(`并发 ${N} 次（限额 3）：成功 ${created}，被限 ${limited}`);
-  if (created <= 3) ok(`并发下成功数 ${created} ≤ 限额 3（本地同步计数生效）`);
-  else bad(`并发绕过额度：限额 3，实际成功 ${created}`);
+  if (created === 3 && limited === N - 3) ok(`并发下恰好放行 ${created} 次、拦截 ${limited} 次`);
+  else bad(`并发额度异常：期望 3 成功 / ${N - 3} 被限，实际 ${created} / ${limited}`);
 }
 
 console.log('\n[2] 顺序建房间：额度应被正常耗尽（未误伤）');
@@ -181,39 +114,66 @@ console.log('\n[3] 不同 IP 互不影响额度');
   const env = makeEnv({ AIRDROP_DAILY_LIMIT: '2' });
   const a = await Promise.all([postCreate(env, '10.0.0.1'), postCreate(env, '10.0.0.1'), postCreate(env, '10.0.0.1')]);
   const b = await postCreate(env, '10.0.0.2');
-  info(`IP-A 连打 3（限额 2）成功 ${a.filter((r) => r.status === 200).length}；IP-B 1 次 → ${b.status}`);
-  if (a.filter((r) => r.status === 200).length <= 2 && b.status === 200) {
+  const aOk = a.filter((r) => r.status === 200).length;
+  const aLimited = a.filter((r) => r.status === 429).length;
+  info(`IP-A 连打 3（限额 2）成功 ${aOk} / 被限 ${aLimited}；IP-B 1 次 → ${b.status}`);
+  if (aOk === 2 && aLimited === 1 && b.status === 200) {
     ok('额度按 IP 隔离，不互相消耗');
   } else {
-    bad('IP 额度隔离失效');
+    bad(`IP 额度隔离失效：aOk=${aOk}, aLimited=${aLimited}, b=${b.status}`);
   }
 }
 
-console.log('\n[4] 收端 join 不消耗发起额度');
+console.log('\n[4] 建房间失败时归还额度（releaseDailySlot）');
+{
+  resetConfigCache();
+  const env = makeEnv({ AIRDROP_DAILY_LIMIT: '1' });
+  let failInserts = true;
+  const origPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => {
+    if (failInserts && /INSERT(?:\s+OR\s+REPLACE)?\s+INTO\s+airdrop_sessions/i.test(sql)) {
+      throw new Error('simulated D1 insert failure');
+    }
+    return origPrepare(sql);
+  };
+  const failed = await postCreate(env, '15.0.0.1');
+  failInserts = false;
+  const retry = await postCreate(env, '15.0.0.1');
+  const after = await postCreate(env, '15.0.0.1');
+  info(`故障→${failed.status}，重试→${retry.status}，再试→${after.status}`);
+  if (failed.status >= 500 && retry.status === 200 && after.status === 429) {
+    ok('建房间失败后正确归还额度，重试成功且随后限额生效');
+  } else {
+    bad(`额度归还异常：failed=${failed.status}, retry=${retry.status}, after=${after.status}`);
+  }
+}
+
+console.log('\n[5] 同一 IP 发起额度耗尽后，收端 join 仍不受影响');
 {
   resetConfigCache();
   const env = makeEnv({ AIRDROP_DAILY_LIMIT: '2' });
-  const first = await postCreate(env, '20.0.0.1');
+  const ip = '20.0.0.1';
+  const first = await postCreate(env, ip);
   const body = await first.json();
   const code = body.code;
-  // 用掉剩余 1 次额度后，join 仍应可用
-  await postCreate(env, '20.0.0.1');
-  const exhausted = await postCreate(env, '20.0.0.1');
-  const j = await joinPost(ctx(env, req('/api/airdrop/join', { 'content-type': 'application/json' }, '20.0.0.9',
+  await postCreate(env, ip);
+  const exhausted = await postCreate(env, ip);
+  const j = await joinPost(ctx(env, req('/api/airdrop/join', { 'content-type': 'application/json' }, ip,
     { method: 'POST', body: JSON.stringify({ code }) })));
-  info(`发起额度耗尽后 create → ${exhausted.status}；join → ${j.status}`);
+  info(`同 IP 发起额度耗尽后 create → ${exhausted.status}；join → ${j.status}`);
   if (exhausted.status === 429 && j.status === 200) ok('join 不受发起额度影响');
   else bad(`额度语义串味：create=${exhausted.status}, join=${j.status}`);
 }
 
-console.log('\n[5] 限流开关：DISABLE_RATE_LIMIT 时行为可预期');
+console.log('\n[6] 限流开关：DISABLE_RATE_LIMIT=true 时每日额度仍独立生效');
 {
   resetConfigCache();
   const env = makeEnv({ AIRDROP_DAILY_LIMIT: '1', DISABLE_RATE_LIMIT: 'true' });
-  const r = await postCreate(env, '30.0.0.1');
-  info(`关闭限流后 create → ${r.status}（额度仍应生效）`);
-  if (r.status === 200) ok('关闭限流不影响每日额度（两者独立）');
-  else bad(`关闭限流后行为异常：${r.status}`);
+  const r1 = await postCreate(env, '30.0.0.1');
+  const r2 = await postCreate(env, '30.0.0.1');
+  info(`关闭限流后第 1 次 → ${r1.status}，第 2 次 → ${r2.status}`);
+  if (r1.status === 200 && r2.status === 429) ok('关闭限流不影响每日额度（两者独立）');
+  else bad(`关闭限流后行为异常：r1=${r1.status}, r2=${r2.status}`);
 }
 
 console.log('\n═══════════════════════════════════════════════════════════');

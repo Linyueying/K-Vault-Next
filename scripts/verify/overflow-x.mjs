@@ -43,19 +43,26 @@ const check = (name, ok, detail = '') => {
   if (!ok) failed++;
 };
 
-// 1) 应用层登录
-const login = await ctx.request.post(`${BASE}/api/auth/login`, {
-  data: { username: ADMIN_USER, password: ADMIN_PASS },
-});
-check('登录 /api/auth/login', login.status() === 200, `HTTP ${login.status()}`);
-
-// 2) 预置 r2（本地 telegram 不可达）
+// 1) 应用层登录（页面内 fetch 兼容 http://localhost 的 Secure Cookie 豁免）
 await page.addInitScript(() => localStorage.setItem('storageMode', 'r2'));
-await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+await page.goto(`${BASE}/upload.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+const loginStatus = await page.evaluate(async ({ u, p }) => {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: u, password: p }),
+  });
+  return res.status;
+}, { u: ADMIN_USER, p: ADMIN_PASS });
+check('登录 /api/auth/login', loginStatus === 200, `HTTP ${loginStatus}`);
+
+// 2) 重新加载上传页并预置 r2（本地 telegram 不可达）
+await page.goto(`${BASE}/upload.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(() => {
   const app = document.querySelector('#app')?._vnode?.component?.proxy;
   return app && !app.authChecking && app.r2Available === true;
-}, { timeout: 30000 });
+}, null, { timeout: 30000 });
 await page.evaluate(() => {
   const app = document.querySelector('#app')._vnode.component.proxy;
   app.setStorageMode('r2', true);
@@ -74,7 +81,7 @@ await page.evaluate(() => {
 await page.waitForFunction(() => {
   const app = document.querySelector('#app')._vnode.component.proxy;
   return app.uploadedFiles.length > 0;
-}, { timeout: 30000 });
+}, null, { timeout: 30000 });
 check('真实上传成功（结果面板有条目）', true);
 
 // 4) 等 collapse 进场动画结束（0.5s）+ 布局稳定再量

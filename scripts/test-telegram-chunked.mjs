@@ -585,7 +585,7 @@ test('init.js validates Telegram chunked limits and metadata requirement', async
     assert.equal(data.code, 'TELEGRAM_FILE_TOO_LARGE');
   }
 
-  // 2. >20MB with WRITE_TG_METADATA=false rejected with 409
+  // 2. >20MB with TELEGRAM_METADATA_MODE=off rejected with 409
   {
     const { env } = makeEnv({ writeTgMeta: false });
     const res = await initPost(
@@ -1337,7 +1337,7 @@ test('chunk.js idempotently reuses already-persisted Telegram chunks without dup
   }
 });
 
-test('file/[[path]].js exposes chunk-alignment headers and recovers from same-path 503 + getFile 502 with pipelined prefetch', async () => {
+test('file/[[path]].js exposes chunk-alignment headers and recovers from same-path 503 + getFile 502', async () => {
   const tg = createMockTelegramServer();
   const origFetch = globalThis.fetch;
   globalThis.fetch = tg.mockFetch;
@@ -1993,11 +1993,16 @@ test('Telegram requires a stored receipt before confirming a part', async (t) =>
   const uploadId = await startLifecycleUpload(env);
 
   assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
+  const chunkSha = crypto.createHash('sha256').update(new Uint8Array(MB)).digest('hex');
 
-  // 只落库了 1/2 片：complete 必须指出缺片，而不是仅凭会话计数放行
-  const incomplete = await lifecycleRequest(env, 'complete', completePost, { uploadId });
-  assert.equal(incomplete.status, 400);
-  assert.equal(incomplete.body.code, 'CHUNK_SHA256_REQUIRED');
+  // 只落库了 1/2 片：即使携带完整的 2 片 SHA-256 清单，complete 也必须返回 409 CHUNKS_INCOMPLETE
+  const incomplete = await lifecycleRequest(env, 'complete', completePost, {
+    uploadId,
+    partChecksums: [chunkSha, chunkSha],
+  });
+  assert.equal(incomplete.status, 409);
+  assert.equal(incomplete.body.code, 'CHUNKS_INCOMPLETE');
+  assert.deepEqual(incomplete.body.missingChunks, [1]);
 
   assert.equal((await uploadLifecyclePart(env, uploadId, 1)).status, 200);
   assert.equal((await lifecycleRequest(env, 'complete', completePost, { uploadId })).status, 200);
@@ -2115,7 +2120,7 @@ test('Telegram expiration sweeps fragments after the D1 session expires', async 
   assert.equal(journal.totalChunks, 2);
 });
 
-test('KV-only Telegram cancellation waits for cross-location visibility before deleting fragments', async (t) => {
+test('D1 Telegram cancellation deletes uploaded fragments and clears the cleanup journal', async (t) => {
   const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.method(globalThis, 'fetch', telegram.mockFetch);
@@ -2124,6 +2129,7 @@ test('KV-only Telegram cancellation waits for cross-location visibility before d
 
   const canceled = await lifecycleRequest(env, 'abort', abortPost, { uploadId });
   assert.equal(canceled.status, 200);
+  assert.equal(canceled.body.cleanupPending, false);
   const { sweepTelegramUploads } = await import('../functions/utils/telegram-upload-state.js');
   await sweepTelegramUploads(env);
   assert.equal(telegram.deletedMsgIds.length, 1);
@@ -2411,7 +2417,7 @@ test('Telegram resume recovers all uploaded chunks from D1 receipts', async (t) 
     assert.equal((await uploadLifecyclePart(env, uploadId, idx)).status, 200);
   }
 
-  // Simulate Cloudflare KV eventual consistency where kv.list() misses recently written part-state keys
+  // Even if kv.list() returns empty (eventual consistency), D1 upload_parts receipts remain authoritative.
   const origList = kv.list.bind(kv);
   t.mock.method(kv, 'list', async (opts) => {
     if (String(opts?.prefix || '').startsWith('part-state:')) {
@@ -2434,7 +2440,7 @@ test('Telegram resume recovers all uploaded chunks from D1 receipts', async (t) 
   assert.deepEqual(
     resumed.body.uploadedChunks,
     [0, 1, 2],
-    'Resume must find all uploaded parts via direct KV batch gets instead of returning [] from stale kv.list()'
+    'Resume must recover all uploaded parts from D1 receipts independent of kv.list()'
   );
   assert.equal(resumed.body.parts.length, 3);
 });

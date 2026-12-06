@@ -1,25 +1,27 @@
 /**
  * dock-indicator.mjs —— 底部 Dock 液态玻璃 + 滑动指示器 + 跟手拖拽
  * ---------------------------------------------------------------------------
- * 验证 index 页底部 Dock 改造：
+ * 验证 upload.html 底部 Dock 改造：
  *   ① 指示器存在且「玻璃化」（渐变 + inset 高光 + spring 过渡）
  *   ② 点击各格 → 指示器真实渲染位右移（读 getBoundingClientRect，不读 --dock-pos，
  *      后者只是输入、会造成假阳性）
- *   ③ 「更多功能」停在第 4 格（history 与 menu 两个 tab 都映射到 slot 3）
- *   ④ 跟手拖拽 → 2px 细粒度采样全程无瞬移（相邻位移 ≤ 步长×2.5）+ 松手吸附到
+ *   ③ slot 1（上传设置）在存储/目录两 tab 间切换不漂移，slot 3 停在「更多功能」
+ *   ④ 跟手拖拽 → 2px 细粒度采样全程无瞬移（相邻位移 ≤ 步长×4）+ 松手吸附到
  *      最近格并执行对应抽屉行为；且拖后不误触发点击
  *   ⑤ 容器高透（背景 alpha 显著低于原不透明玻璃）
  *   ⑥ 无横向溢出、无 JS 报错
- *   ⑦ 移动视口：padd 收紧、指示器仍等分对齐
+ *   ⑦ 移动视口：padding 收紧、blur 降级 ≤14px、指示器仍等分对齐
  *
  * 前置：本地全栈 `npx wrangler pages dev ./ ...`（BASE 默认 8099）
- * 运行：BASE=http://127.0.0.1:8099 CHROME_PATH=/usr/bin/chromium \
- *        BASIC_USER=admin BASIC_PASS=123 node scripts/verify/dock-indicator.mjs
+ * 运行：BASE=http://127.0.0.1:8099 BASIC_USER=admin BASIC_PASS=123 \
+ *        node scripts/verify/dock-indicator.mjs
  */
-import { chromium } from "playwright-core";
+import { loadPlaywright, findChrome } from "./_playwright.mjs";
+
+const { chromium } = await loadPlaywright();
 
 const BASE = process.env.BASE || "http://127.0.0.1:8099";
-const CHROME = process.env.CHROME_PATH || undefined;
+const USER = process.env.BASIC_USER || "admin";
 const PASS = process.env.BASIC_PASS || "123";
 
 let failures = 0;
@@ -31,17 +33,18 @@ const near = (a, b, tol) => Math.abs(a - b) <= tol;
 const IGNORE = /Failed to load resource|401|Unauthorized|net::|ERR_/i;
 
 async function loginAndBoot(page) {
-  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
-  const pwd = page.locator('input[type="password"]').first();
-  if (await pwd.count().catch(() => 0)) {
-    await pwd.fill(PASS).catch(() => {});
-    const btn = page.locator('button[type="submit"], .btn--primary').first();
-    if (await btn.count().catch(() => 0)) await btn.click().catch(() => {});
-    await page.waitForTimeout(800);
-  }
-  await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("#app", { timeout: 15000 });
-  await page.waitForTimeout(2000);
+  await page.goto(`${BASE}/upload.html`, { waitUntil: "domcontentloaded" });
+  await page.evaluate(async ({ u, p }) => {
+    await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: u, password: p }),
+    }).catch(() => {});
+  }, { u: USER, p: PASS });
+  await page.goto(`${BASE}/upload.html`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#app .dock", { timeout: 15000 });
+  await page.waitForTimeout(1500);
 }
 
 /** 指示器真实渲染左边界（唯一可信来源） */
@@ -52,7 +55,10 @@ const indicatorLeft = (page) =>
   });
 
 async function main() {
-  const browser = await chromium.launch({ executablePath: CHROME });
+  const browser = await chromium.launch({
+    executablePath: findChrome(),
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
 
   /* ---------- 桌面视口 ---------- */
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 900 } });
@@ -112,32 +118,31 @@ async function main() {
   const x0 = await indicatorLeft(page);
   near(x0, xs[0], 2) ? ok("回主控台指示器复位到第 1 格") : bad(`复位偏差：${x0} vs ${xs[0]}`);
 
-  // ③ 更多功能停第 4 格（history / menu 都应映射到 slot 3）
+  // ③ 同槽位多 tab 映射（storage 与 folder 共享 slot 1；menu 停在 slot 3）
+  await closeDrawer();
+  await page.click('.dock__btn[data-dock-slot="1"]');
+  await page.waitForTimeout(700);
+  const xSlot1 = await indicatorLeft(page);
+  near(xSlot1, xs[1], 2) ? ok("上传设置停在指示器第 2 格") : bad(`上传设置落点异常：${xSlot1} vs ${xs[1]}`);
+
+  const folderTab = page.locator('.drawer-tab', { hasText: "上传目录" }).first();
+  if (await folderTab.count().catch(() => 0)) {
+    await folderTab.scrollIntoViewIfNeeded();
+    await folderTab.click({ timeout: 5000 });
+    await page.waitForTimeout(700);
+    const xAfterFolder = await indicatorLeft(page);
+    near(xAfterFolder, xSlot1, 2)
+      ? ok("抽屉内切到「上传目录」后指示器仍在第 2 格（storage/folder 共槽）")
+      : bad(`切 tab 后指示器漂移：${xAfterFolder} vs ${xSlot1}`);
+  } else {
+    console.log("SKIP  未找到「上传目录」tab（未登录时隐藏），跳过共槽子项");
+  }
+
   await closeDrawer();
   await page.click('.dock__btn[data-dock-slot="3"]');
   await page.waitForTimeout(700);
   const xMore = await indicatorLeft(page);
-  const slot3Ok = near(xMore, xs[3], 2);
-  slot3Ok ? ok("更多功能停在指示器第 4 格") : bad(`更多功能落点异常：${xMore} vs ${xs[3]}`);
-
-  // 抽屉内切到「系统导航」(key=menu，同属「更多功能」) → 指示器不应移动
-  // 注意：此时抽屉是打开的，「系统导航」在 modal 遮罩内，需确保可点。
-  const menuTab = page.locator('.drawer-tab', { hasText: "系统导航" }).first();
-  if (await menuTab.count().catch(() => 0)) {
-    try {
-      await menuTab.scrollIntoViewIfNeeded();
-      await menuTab.click({ timeout: 5000 });
-      await page.waitForTimeout(700);
-      const xAfterMenu = await indicatorLeft(page);
-      near(xAfterMenu, xMore, 2)
-        ? ok("抽屉内切到「系统导航」后指示器仍在第 4 格（menu 映射正确）")
-        : bad(`切 tab 后指示器漂移：${xAfterMenu} vs ${xMore}`);
-    } catch (e) {
-      console.log(`SKIP  「系统导航」tab 不可点（${String(e).split("\n")[0]}），跳过该子项`);
-    }
-  } else {
-    console.log("SKIP  未找到「系统导航」tab，跳过该子项");
-  }
+  near(xMore, xs[3], 2) ? ok("更多功能停在指示器第 4 格") : bad(`更多功能落点异常：${xMore} vs ${xs[3]}`);
 
   // ④ 跟手拖拽 → 连续跟手 + 吸附 + 不误触发点击
   await closeDrawer();

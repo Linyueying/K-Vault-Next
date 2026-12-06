@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/assets/css/design-system.css">
   <link rel="stylesheet" href="/assets/css/theme.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
+  <script src="/assets/js/app-core.js"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
   <style>
@@ -233,7 +234,7 @@
       backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     }
     .modal-backdrop.show { display: grid; animation: fadeIn 0.2s ease; }
-    .modal {
+    .hub-modal {
       width: min(440px, 100%);
       padding: 22px; border-radius: var(--r-xl);
       background: var(--glass-elevated); border: 1px solid var(--glass-border);
@@ -241,7 +242,7 @@
       display: grid; gap: 16px;
       animation: panelIn 0.28s var(--ease-fluid);
     }
-    html[data-theme="dark"] .modal { background: rgba(15, 23, 42, 0.92); border-color: rgba(148, 163, 184, 0.18); }
+    html[data-theme="dark"] .hub-modal { background: rgba(15, 23, 42, 0.92); border-color: rgba(148, 163, 184, 0.18); }
     .modal__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .modal__title { font-size: var(--fs-lg); font-weight: 720; display: flex; align-items: center; gap: 8px; }
     .modal__title i { color: var(--primary); }
@@ -329,14 +330,14 @@
 
     /* ---------- Toast ---------- */
     .toast-stack { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
-    .toast {
+    .hub-toast {
       display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: var(--r-pill);
       background: var(--action-bg); color: var(--action-text); font-size: var(--fs-sm); font-weight: 600;
       box-shadow: var(--shadow-elevated); animation: toastCapsuleIn 0.3s var(--ease-spring);
     }
-    .toast.is-out { animation: toastCapsuleOut 0.25s var(--ease-press) forwards; }
-    .toast .fa-circle-check { color: var(--c-success); }
-    .toast .fa-circle-exclamation { color: var(--c-danger-strong); }
+    .hub-toast.is-out { animation: toastCapsuleOut 0.25s var(--ease-press) forwards; }
+    .hub-toast .fa-circle-check { color: var(--c-success); }
+    .hub-toast .fa-circle-exclamation { color: var(--c-danger-strong); }
 
     .footer {
       text-align: center; color: var(--text-muted); font-size: var(--fs-xs);
@@ -357,9 +358,6 @@
       .bento { grid-template-columns: 1fr; }
       .tile--upload, .tile--admin, .tile--airdrop, .tile--vault, .tile--webdav, .tile--show { grid-column: span 1; }
       .tile { padding: 18px; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
     }
   </style>
 </head>
@@ -520,7 +518,7 @@
 
   <!-- 隔空投送弹窗 -->
   <div class="modal-backdrop" id="airdropModal" role="dialog" aria-modal="true" aria-labelledby="airdropModalTitle">
-    <div class="modal">
+    <div class="hub-modal">
       <div class="modal__head">
         <div class="modal__title" id="airdropModalTitle"><i class="fas fa-paper-plane"></i>隔空投送</div>
         <button type="button" class="btn btn--ghost btn--icon btn--sm" id="closeAirdropModal" aria-label="关闭"><i class="fas fa-xmark"></i></button>
@@ -616,7 +614,7 @@
 
     function toast(msg, kind) {
       var el = document.createElement('div');
-      el.className = 'toast';
+      el.className = 'hub-toast';
       var icon = kind === 'error' ? 'fa-circle-exclamation' : kind === 'info' ? 'fa-circle-info' : 'fa-circle-check';
       el.innerHTML = '<i class="fas ' + icon + '"></i><span></span>';
       el.lastChild.textContent = msg;
@@ -628,18 +626,9 @@
     }
 
     function copyText(text) {
-      if (!text) return Promise.resolve(false);
-      if (navigator.clipboard && window.isSecureContext) {
-        return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return fallbackCopy(text); });
-      }
-      return Promise.resolve(fallbackCopy(text));
-    }
-    function fallbackCopy(text) {
-      var ta = document.createElement('textarea');
-      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      var ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
-      ta.remove(); return ok;
+      return window.KVault && typeof window.KVault.copy === 'function'
+        ? window.KVault.copy(text)
+        : Promise.resolve(false);
     }
 
     /* ================= 问候语与背景 ================= */
@@ -1125,7 +1114,7 @@
         var res = await fetch('/upload', { method: 'POST', credentials: 'same-origin', body: fd });
         var data = await res.json().catch(function () { return null; });
         var src = Array.isArray(data) ? data[0] && data[0].src : data && (data.src || data.url);
-        if (!res.ok || !src) throw new Error((data && (data.error || data.message)) || (res.status === 401 ? '请先登录' : 'HTTP ' + res.status));
+        if (!res.ok || !src) throw new Error(KVault.errorMessage(data, res.status === 401 ? '请先登录' : 'HTTP ' + res.status));
         pushRecent({ name: file.name, src: src, type: file.type, size: file.size, ts: Date.now() });
         copyText(absUrl(src)).then(function (ok) { toast(ok ? '上传成功，直链已复制' : '上传成功'); });
       } catch (err) {

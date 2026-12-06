@@ -511,8 +511,8 @@ Paste、API Token。取向与 `test-dedup-d1.mjs` 一致 —— 断言
 3. **鉴权链路全程不碰 KV**，含 4 种失败分支（scope 不足 / 禁用 / 过期 /
    未知 id）。
 
-配套的 `scripts/bench-p5.mjs` 输出四场景的 KV 调用对比（降级态 vs D1），
-用来在改动后快速确认额度收益没有悄悄退化。
+上述「零 KV 调用」约束已由 `scripts/test-p5-d1.mjs`（纳入 `npm test`）自动守卫，
+改动后运行 `npm test` 即可确认 D1 额度收益没有悄悄退化。
 
 `test-slug-owner-d1.mjs`（33 用例）与 `test-metadata-write-d1.mjs`（36 用例）
 是 **P3（停止 KV 双写）的准入检查**，锁住的是两个已经真实发生过的 bug：

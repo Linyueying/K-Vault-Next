@@ -5,7 +5,7 @@
  * 模板直接写在 DOM 里，由 Vue 全局构建在浏览器里现编译。模板里写错一个
  * 指令，本地没有任何环节会报错，只有页面打开时整块白屏才被发现。
  *
- * 这里在 Node 里跑同一份编译器（vendor/vue.global.prod.min.js），把 #app
+ * 这里在 Node 里跑同一份编译器（assets/vendor/vue.global.prod.min.js），把 #app
  * 的内容编译一遍：语法错误在提交前就炸出来。
  *
  * 只做编译期检查、不做渲染 —— 渲染要完整 DOM，成本远高于收益。
@@ -16,7 +16,7 @@
 import fs from 'fs';
 import vm from 'vm';
 
-const PAGES = ['index.html', 'upload.html', 'admin.html', 'share.html', 'paste.html', 'preview.html', 'webdav.html', 'vault.html'];
+const PAGES = ['upload.html', 'admin.html', 'share.html', 'vault.html', 'preview.html', 'webdav.html'];
 
 /** 以 `<div id="app">` 为根，按 div 深度配平取出它的 innerHTML。 */
 function appTemplate(src) {
@@ -26,6 +26,12 @@ function appTemplate(src) {
   let depth = 1;
   let i = start;
   while (i < src.length) {
+    // HTML 注释里的 `<div>` 不能计入深度，否则会把合法模板错判为未闭合
+    if (src.startsWith('<!--', i)) {
+      const end = src.indexOf('-->', i + 4);
+      i = end === -1 ? src.length : end + 3;
+      continue;
+    }
     // 脚本 / 样式里的 `<div>` 是字符串内容，不能计入深度
     if (/^<script\b/i.test(src.slice(i, i + 7))) {
       const end = src.indexOf('</script>', i);

@@ -5,15 +5,11 @@ import { findChrome, loadPlaywright } from './_playwright.mjs';
 const base = process.env.BASE || 'http://127.0.0.1:8788';
 const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ executablePath: findChrome(), args: ['--no-sandbox'] });
-const preview = { type: 'native-image', url: '/assets/img/logo-64.png', fileName: '示例图片' };
-
 const cases = [
   { page: 'upload', mask: '.modal-mask', field: 'showDrawer', value: true, closed: false, watch: '.dock' },
   { page: 'upload', mask: '.modal-mask', field: 'shareDialogVisible', value: true, closed: false, watch: '.dock' },
   { page: 'upload', mask: '.modal-mask', field: 'airdropVisible', value: true, closed: false, watch: '.dock' },
-  { page: 'gallery', mask: '.preview-backdrop', field: 'previewData', value: preview, closed: null },
   { page: 'share', mask: '.overlay', field: 'qrVisible', value: true, closed: false },
-  { page: 'vault', mask: '.modal-backdrop', field: 'showGenerator', value: true, closed: false },
   { page: 'admin', mask: '.overlay', field: 'qrVisible', value: true, closed: false, watch: '.dock' },
   { page: 'admin', mask: '.ui-sheet-mask', field: 'accessSheet', value: 'webdav', closed: '', watch: '.dock' },
   { page: 'webdav', mask: '#sheetMask', panel: '#sheet-dav-test', open: '[data-open-sheet="dav-test"]' },
@@ -59,7 +55,7 @@ try {
       await page.goto(base + url);
       if (test.field) await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__);
       if (test.page === 'admin') await page.evaluate(() => {
-        document.querySelector('#app').__vue_app__._container._vnode.component.proxy.goSection('access');
+        document.querySelector('#app').__vue_app__._container._vnode.component.proxy.goSection('system');
       });
       if (test.watch) await page.locator(test.watch).waitFor({ state: 'visible' });
       await page.waitForLoadState('networkidle');

@@ -55,7 +55,7 @@ LEVELS = {
 # 自定位到仓库根：不要写死绝对路径，否则仓库克隆到别处会立刻失效
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE_SNIPPET = """
-const QR = require('%s/vendor/qrcode.js');
+const QR = require('%s/assets/vendor/qrcode.js');
 const m = QR.matrix(process.argv[1], {ecl: process.argv[2]});
 console.log(JSON.stringify({
   version: m.version, mask: m.mask, size: m.size,

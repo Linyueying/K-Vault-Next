@@ -857,10 +857,10 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
             var data = await res.json();
             if (res.status === 409) {
               await loadMountRoot();
-              $("davRootStatus").textContent = data.error;
+              $("davRootStatus").textContent = (window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, "保存失败") : (data.error || "保存失败");
               return;
             }
-            if (!res.ok) throw new Error(data.error || "保存失败");
+            if (!res.ok) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, "保存失败") : "保存失败");
             renderMountRoot(data);
           } catch (error) {
             $("davRootStatus").textContent = error.message || "保存失败，请重试。";
