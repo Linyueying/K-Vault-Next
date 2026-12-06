@@ -18,6 +18,20 @@
 
 > Zero build step, zero runtime dependencies, no VPS or Docker required. Fork the repo, attach your Cloudflare bindings, set your environment variables, and go live in 5 minutes.
 
+## Stable release and upgrades
+
+Current stable release: [v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0). Cloudflare Pages deploys source from a Git branch; there is no binary to install. For a new project, use `main` for production and `dev` for previews. For an existing project, check its current production branch and bindings first.
+
+| What you are running | How to proceed |
+| :--- | :--- |
+| **New installation** | Bind both D1 (`DB`) and KV (`img_url`) and set `KVAULT_REQUIRE_D1=1`. Sign in and complete the initial D1 cutover before testing uploads. |
+| **Existing KV-only installation** | Keep your original `img_url` to stay in compatibility mode. If you choose to upgrade, add `DB` and follow the migration guide. |
+| **Existing D1 + KV installation** | Keep both original bindings and back up both stores. Start the one-time migration from **Settings → Database status**. Resolve any reported differences before continuing; do not force-import old records. |
+
+After cutover, D1 owns business data such as file and folder indexes, trash, sharing, and admin sessions. KV still holds runtime settings, caches, and temporary state. File bodies stay where they are. **Do not unbind KV.** Verify existing links, folders, and trash recovery before considering optional legacy KV cleanup. If D1 points to the wrong database, restore the original binding rather than deleting migration markers. Rolling back code does not restore data.
+
+[Migration and recovery guide](docs/guides/d1-migration-checklist.md) · [Release notes](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+
 ---
 
 ## Core Features
@@ -50,9 +64,9 @@ In the Cloudflare Dashboard sidebar, create the resources you need:
 
 1. Fork this repository to your GitHub account.
 2. Go to Cloudflare Dashboard → `Workers & Pages → Create → Pages → Connect to Git` and select your fork.
-3. Configure build settings exactly as below, then click **Save and Deploy**:
+3. For a new project, select `main` as the production branch. Configure the build as follows, then click **Save and Deploy**:
    - **Framework preset**: `None`
-   - **Build command**: **leave empty** (this project has no build step; setting one breaks deployment)
+   - **Build command**: **leave empty** (this project has no build step; no development dependencies are needed)
    - **Build output directory**: **leave empty** (or `/`)
 
 ### Step 3: Attach Pages Bindings (Functions Bindings)
@@ -61,7 +75,7 @@ Go to project `Settings → Functions` (or `Settings → Bindings`) and attach b
 
 | Resource Type | Variable Name (Exact Match) | Required | Purpose |
 | :--- | :--- | :---: | :--- |
-| **KV Namespace** | `img_url` | **Required** | Sessions, tokens, upload tasks, runtime settings |
+| **KV Namespace** | `img_url` | **Required** | Runtime settings, cache, temporary upload state, and KV-only compatibility records |
 | **R2 Bucket** | `R2_BUCKET` | Recommended | R2 object storage (single files up to 10GB) |
 | **D1 Database** | `DB` | Required for new installs, compatibility for existing KV-only installs | File and trash indexes, upload parts, sharing, sessions, audit logs |
 
@@ -92,9 +106,9 @@ TG_CHAT_ID=your_channel_or_group_chat_id
 
 ### Step 5: Verify Deployment
 
-- Open `https://your-domain/`: upload a test file and confirm you get a working link.
-- Open `https://your-domain/admin/files`: sign in with `BASIC_USER` / `BASIC_PASS`.
-- Open `https://your-domain/api/status`: verify configured storage backends report available.
+1. Open `https://your-domain/admin/files` and sign in with `BASIC_USER` / `BASIC_PASS`.
+2. **New installation:** Open **Settings → Database status**, start the one-time migration, and wait for D1 to take over. For an existing installation, read the [migration guide](docs/guides/d1-migration-checklist.md) first.
+3. Upload a test file on the home page and download it from the resulting link. Check `/api/status` for storage status.
 
 ### Required D1 and existing deployments
 
@@ -107,7 +121,7 @@ TG_CHAT_ID=your_channel_or_group_chat_id
 
 ### Devices and sessions
 
-With the existing `DB` D1 binding, open **Settings → Devices and sessions** in the admin dashboard to see browser sessions, their sign-in and last activity times, and the current session. You can sign out one session or all other sessions. The session table is created automatically. Sessions expire after 24 hours and last activity updates at most once every five minutes.
+After D1 (`DB`) takes over, open **Settings → Devices and sessions** in the admin dashboard to see browser sessions, their sign-in and last activity times, and the current session. You can sign out one session or all other sessions. The session table is created automatically. Sessions expire after 24 hours and last activity updates at most once every five minutes.
 
 After changing `BASIC_PASS` in Cloudflare Pages and redeploying, old sessions fail authentication on the new deployment. The first successful sign-in with the new password removes the account's old session records. Sessions created before this upgrade require a fresh sign-in. KV-only installations still support sign-in. The device list and cross-device revocation require D1.
 
