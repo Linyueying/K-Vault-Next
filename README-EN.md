@@ -18,21 +18,7 @@
 
 </div>
 
-> Zero build step, zero runtime dependencies, no VPS or Docker required. Fork the repo, attach your Cloudflare bindings, set your environment variables, and go live in 5 minutes.
-
-## Stable release and upgrades
-
-Current stable release: [v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0). Cloudflare Pages deploys source from a Git branch; there is no binary to install. For a new project, use `main` for production and `dev` for previews. For an existing project, check its current production branch and bindings first.
-
-| What you are running | How to proceed |
-| :--- | :--- |
-| **New installation** | Bind both D1 (`DB`) and KV (`img_url`) and set `KVAULT_REQUIRE_D1=1`. Sign in and complete the initial D1 cutover before testing uploads. |
-| **Existing KV-only installation** | Keep your original `img_url` to stay in compatibility mode. If you choose to upgrade, add `DB` and follow the migration guide. |
-| **Existing D1 + KV installation** | Keep both original bindings and back up both stores. Start the one-time migration from **Settings → Database status**. Resolve any reported differences before continuing; do not force-import old records. |
-
-After cutover, D1 owns business data such as file and folder indexes, trash, sharing, and admin sessions. KV still holds runtime settings, caches, and temporary state. File bodies stay where they are. **Do not unbind KV.** Verify existing links, folders, and trash recovery before considering optional legacy KV cleanup. If D1 points to the wrong database, restore the original binding rather than deleting migration markers. Rolling back code does not restore data.
-
-[Migration and recovery guide](docs/guides/d1-migration-checklist.md) · [Release notes](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+> No build step, no server, and no Docker. Cloudflare Pages runs the site straight from your GitHub repository.
 
 ---
 
@@ -52,76 +38,30 @@ After cutover, D1 owns business data such as file and folder indexes, trash, sha
 
 ## Quick Deploy
 
-> **Quick start:** [Fork the repository](https://github.com/Linyueying/K-Vault-Next/fork) and turn off **Copy the `dev` branch only** so your fork includes `main`. Then [open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages), choose **Create application → Pages → Import an existing Git repository**, select your fork, and set `main` as the production branch.
->
-> The button opens the dashboard; it does not deploy or create resources for you. Follow the steps below to bind D1 (`DB`) and KV (`img_url`), configure credentials, and complete the initial D1 setup.
+First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a server or a Telegram bot. The button opens the Cloudflare dashboard; it won't deploy anything for you.
 
-### Step 1: Create Cloudflare Resources
+1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. Uncheck **Copy the `dev` branch only** so your fork also has `main`.
+2. **Create your Pages site.** [Open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and choose **Create application → Pages → Import an existing Git repository**. Pick your fork, set the production branch to `main` and the framework to `None`, **leave the build command and output directory blank**, then deploy.
+3. **Connect storage and set your admin password.** Create the resources below in Cloudflare, then connect them under your Pages project's **Settings → Bindings**. Copy the binding names exactly; the resource names can be different.
 
-In the Cloudflare Dashboard sidebar, create the resources you need:
+   | Create | Binding name | What it does |
+   | :--- | :--- | :--- |
+   | D1 database | `DB` | Keeps track of files, folders, and share links |
+   | KV namespace | `img_url` | Holds site settings and temporary state |
+   | R2 bucket | `R2_BUCKET` | Stores your files; recommended for new installs |
 
-1. **KV Namespace (Required)**: `Workers & Pages → KV → Create a namespace` (e.g. `kvault-kv`).
-2. **R2 Bucket (Recommended for up to 10GB files)**: `R2 → Create bucket`.
-3. **D1 Database (Required for new installs. Provides file indexing and full administration)**: `Workers & Pages → D1 → Create database` (tables auto-migrate on first request; no manual SQL needed).
+   Under **Settings → Variables and Secrets**, add `BASIC_USER` (your admin username), `BASIC_PASS` (a strong password, stored as a secret), and `KVAULT_REQUIRE_D1=1`. You can use Telegram instead of R2 by setting `TG_BOT_TOKEN` and `TG_CHAT_ID`. For other storage options, see [the configuration examples](.env.example). Then go to **Deployments → Retry deployment** to apply the settings.
+4. **Sign in and try a file.** Open `/admin/files` on your site and sign in with your new credentials. Under **Settings → Database status**, click **Start one-time migration**. New sites need this step too; there is no SQL to run. Once the dashboard confirms D1 has taken over, upload a file on the home page and check that its download link works.
 
-### Step 2: Fork & Create Pages Project
+## Stable release and upgrades
 
-1. Fork this repository to your GitHub account.
-2. Go to Cloudflare Dashboard → `Workers & Pages → Create → Pages → Connect to Git` and select your fork.
-3. For a new project, select `main` as the production branch. Configure the build as follows, then click **Save and Deploy**:
-   - **Framework preset**: `None`
-   - **Build command**: **leave empty** (this project has no build step; no development dependencies are needed)
-   - **Build output directory**: **leave empty** (or `/`)
+Current stable release: [v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0). If you already have a site, you don't need to create another Pages project.
 
-### Step 3: Attach Pages Bindings (Functions Bindings)
+- **Already using only KV?** Keep your original `img_url` and continue running in compatibility mode. To move to D1, add a `DB` binding and follow the migration guide.
+- **Already using D1 and KV?** Keep both original bindings and back up both stores. Wait for uploads to finish and start the one-time migration during a quiet period. If the dashboard asks you to review differences, don't force the import.
+- **After migration:** Your files stay where they were. Test existing links, folders, and trash recovery first. **Keep KV bound and don't rush to clear old copies.** If the wrong D1 is attached, restore the original binding. Rolling back code won't restore your data.
 
-Go to project `Settings → Functions` (or `Settings → Bindings`) and attach bindings using these **exact variable names** (**these are Bindings, not Environment Variables**):
-
-| Resource Type | Variable Name (Exact Match) | Required | Purpose |
-| :--- | :--- | :---: | :--- |
-| **KV Namespace** | `img_url` | **Required** | Runtime settings, cache, temporary upload state, and KV-only compatibility records |
-| **R2 Bucket** | `R2_BUCKET` | Recommended | R2 object storage (single files up to 10GB) |
-| **D1 Database** | `DB` | Required for new installs, compatibility for existing KV-only installs | File and trash indexes, upload parts, sharing, sessions, audit logs |
-
-For cross-region uploads, enable [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/) on the main bucket and measure both upload completion and the first read from another region. This setting requires a bucket without jurisdictional restrictions.
-
-In the admin file list, open a Telegram file’s action menu and choose **Move to R2**. This uses the `DB` file index and the primary `R2_BUCKET` binding. The server copies the bytes and records multipart progress in D1 so you can resume by choosing the action again. New moves reclaim transfers that have been idle for more than a day. After verification, the existing links and sharing settings stay with the file. The Telegram copy goes to the recycle bin. Purging it there attempts to delete its channel messages.
-
-Telegram chunk downloads read one chunk per request and pass the upstream body straight through; the download page continues with per-chunk Range requests. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
-
-### Step 4: Set Environment Variables
-
-Go to project `Settings → Environment variables` and add the **minimal required set**:
-
-```env
-# 1. Admin credentials (required for public deployment; admin APIs fail closed with 503 if unset)
-BASIC_USER=admin
-BASIC_PASS=replace_with_a_strong_password
-KVAULT_REQUIRE_D1=1
-
-# 2. At least one storage backend (free Telegram example; optional if R2_BUCKET is already bound)
-TG_BOT_TOKEN=your_bot_token
-TG_CHAT_ID=your_channel_or_group_chat_id
-```
-
-> - Variable casing is normalized automatically (e.g. `TG_BOT_TOKEN` or `TG_Bot_Token` both work).
-> - See [`.env.example`](.env.example) for the complete list (S3, WebDAV, GitHub, HuggingFace, Discord, Webhooks, etc.).
-> - **After saving bindings and environment variables, trigger a redeploy (`Deployments → Retry deployment`) so changes take effect.**
-
-### Step 5: Verify Deployment
-
-1. Open `https://your-domain/admin/files` and sign in with `BASIC_USER` / `BASIC_PASS`.
-2. **New installation:** Open **Settings → Database status**, start the one-time migration, and wait for D1 to take over. For an existing installation, read the [migration guide](docs/guides/d1-migration-checklist.md) first.
-3. Upload a test file on the home page and download it from the resulting link. Check `/api/status` for storage status.
-
-### Required D1 and existing deployments
-
-- Bind both `DB` and `img_url` for new deployments. Set `KVAULT_REQUIRE_D1=1` to keep business APIs unavailable until the initial audit succeeds.
-- Start the one-time migration from **Settings → Database status** after in-flight uploads and writes finish. Business API traffic pauses during migration. After D1 takes over, verify existing links, directories, and trash recovery. Cleanup of verified legacy KV copies is optional; back up before starting it.
-- Existing KV-only deployments retain compatibility features and receive an upgrade notice. Keep the current KV namespace when adding D1. Permanent deletion of individual files and device management require D1.
-- After cutover, requests return 503 if the original `DB` binding is missing or points to a different database. The admin diagnostics and upgrade endpoints remain available for recovery.
-
-[Data ownership and historical conflict handling](docs/guides/d1-migration-checklist.md)
+[Migration and recovery guide](docs/guides/d1-migration-checklist.md) · [Release notes](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
 
 ### Devices and sessions
 
@@ -163,6 +103,14 @@ npm run pages:deploy
 | **GitHub** | 40MB | 40MB via Releases mode; 20MB via Contents mode |
 | **HuggingFace** | 35MB | Dataset repository |
 | **Discord** | 25MB | Bot token or Webhook URL |
+
+### R2 and Telegram: advanced options
+
+For cross-region uploads, enable [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/) on the main bucket and measure both upload completion and the first read from another region. This setting requires a bucket without jurisdictional restrictions.
+
+In the admin file list, open a Telegram file’s action menu and choose **Move to R2**. This uses the `DB` file index and the primary `R2_BUCKET` binding. The server copies the bytes and records multipart progress in D1 so you can resume by choosing the action again. New moves reclaim transfers that have been idle for more than a day. After verification, the existing links and sharing settings stay with the file. The Telegram copy goes to the recycle bin. Purging it there attempts to delete its channel messages.
+
+Telegram chunk downloads read one chunk per request and pass the upstream body straight through; the download page continues with per-chunk Range requests. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
 
 ---
 

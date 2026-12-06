@@ -18,21 +18,7 @@
 
 </div>
 
-> 零构建、零运行时依赖、无 VPS / Docker。Fork 仓库，在 Cloudflare Pages 绑定资源并填好变量，5 分钟上线。
-
-## 稳定版与升级
-
-当前稳定版：[v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)。Cloudflare Pages 从 Git 分支部署源码，无需下载二进制安装包。新建项目建议选 `main` 为生产分支；`dev` 用于预览。已有项目请先核对 Pages 当前的生产分支和绑定。
-
-| 当前实例 | 建议 |
-| :--- | :--- |
-| **新部署** | 同时绑定 D1（`DB`）和 KV（`img_url`），设置 `KVAULT_REQUIRE_D1=1`。先登录后台完成初次接管，再测试上传。 |
-| **已有纯 KV** | 可保留原 `img_url` 继续兼容运行。需要升级时再添加 `DB`，按迁移指南操作。 |
-| **已有 D1 + KV** | 保留原绑定，先备份 D1 和 KV，在后台「系统设置 → 数据库状态」手动发起一次性迁移。若提示有待核对项，先处理差异，不要强行导入旧记录。 |
-
-接管后，D1 管理文件和目录索引、回收站、分享和管理会话等业务数据；KV 仍保存运行配置、缓存和临时状态。文件本体不搬迁，**不要解绑 KV**。先验证旧链接、目录和回收站，再考虑是否清理旧 KV 副本。错绑 D1 时恢复原绑定，不要通过删除迁移标记绕过；回退代码不会还原数据。
-
-[迁移与恢复指南](docs/guides/d1-migration-checklist.md) · [版本说明](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+> 不用买服务器，也不用装 Docker。Cloudflare Pages 直接用你 GitHub 仓库里的代码建站。
 
 ---
 
@@ -52,76 +38,30 @@
 
 ## 快速部署
 
-> **快速入口：** 先 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，取消勾选「仅复制 `dev` 分支」，让 Fork 包含 `main`。接着[打开 Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选择「创建应用 → Pages → 导入现有 Git 仓库」，选中你的 Fork，把 `main` 设为生产分支。
->
-> 按钮只打开控制台，不会自动部署或创建资源。请按下面步骤绑定 D1（`DB`）和 KV（`img_url`）、填写管理员账号和密码，再完成首次 D1 接管。
+第一次装？**用 Cloudflare Pages + R2 最省事**，不用服务器，也不用准备 Telegram Bot。顶部按钮只打开 Cloudflare 控制台，下面四步需要自己点。
 
-### 第 1 步：准备资源（Cloudflare 控制台）
+1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。取消勾选「仅复制 `dev` 分支」，确保你的仓库里也有 `main`。
+2. **在 Cloudflare 建站。** [打开控制台](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选「创建应用 → Pages → 导入现有 Git 仓库」。选刚复制的仓库，生产分支选 `main`，框架选 `None`，**构建命令和输出目录留空**，然后点部署。
+3. **接上存储，设置后台密码。** 在 Cloudflare 创建下表里的资源，再到 Pages 项目的「设置 → 绑定」把它们接上。绑定名照抄，不是资源本身的名字。
 
-在 Cloudflare Dashboard 左侧提前创建所需绑定资源：
+   | 创建什么 | 绑定名 | 用来做什么 |
+   | :--- | :--- | :--- |
+   | D1 数据库 | `DB` | 记住文件、目录和分享链接 |
+   | KV 命名空间 | `img_url` | 保存站点设置和临时状态 |
+   | R2 存储桶 | `R2_BUCKET` | 存文件，建议新手用它 |
 
-1. **KV 命名空间（必需）**：`Workers & Pages → KV → Create a namespace`（例如命名 `kvault-kv`）。
-2. **R2 存储桶（推荐，开启 10GB 大文件）**：`R2 → Create bucket`。
-3. **D1 数据库（新部署必需，提供文件索引与完整管理能力）**：`Workers & Pages → D1 → Create database`（首次访问会自动建表迁移，无需手动执行 SQL）。
+   在「设置 → 变量和机密」添加 `BASIC_USER`（后台用户名）、`BASIC_PASS`（自己设的强密码，存为机密）和 `KVAULT_REQUIRE_D1=1`。如果不用 R2，也可以用 Telegram，填好 `TG_BOT_TOKEN` 和 `TG_CHAT_ID`；其他存储见 [配置清单](.env.example)。改完后到「部署 → 重试部署」，让设置生效。
+4. **登录后台，试传一个文件。** 打开站点的 `/admin/files`，用刚设的账号密码登录。在「系统设置 → 数据库状态」点「开始一次性迁移」。新站也要点一次，让 D1 接手，不用自己写 SQL。等页面显示「D1 已接管」，回首页上传一个文件，再点生成的链接试试能不能下载。
 
-### 第 2 步：Fork 并创建 Pages 项目
+## 稳定版与升级
 
-1. Fork 本仓库到你的 GitHub 账号。
-2. 进入 Cloudflare Dashboard → `Workers & Pages → Create → Pages → Connect to Git`，选择刚 Fork 的仓库。
-3. 新项目的生产分支选择 `main`。构建配置按如下填写，然后点击 **Save and Deploy**：
-   - **Framework preset**：`None`
-   - **Build command**：**留空**（本项目无构建步骤，无需安装开发依赖）
-   - **Build output directory**：**留空**（或 `/`）
+当前稳定版：[v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)。已部署的站点升级不需要再建一个 Pages 项目。
 
-### 第 3 步：添加 Pages 绑定（Functions Bindings）
+- **之前只用 KV：** 可以不迁移，保留原来的 `img_url` 就能继续用。想启用 D1 时，再绑定 `DB` 并按指南迁移。
+- **之前已经绑定 D1 + KV：** 保留原绑定，先备份两边。在低峰时等上传任务结束，再从后台发起一次性迁移。提示有差异就先核对，不要强行导入。
+- **迁移完成后：** 文件还在原来的存储里。先试旧链接、目录和回收站；**别解绑 KV，旧副本也不用急着清理**。如果 D1 绑错了，恢复原绑定。只回退代码不会恢复数据。
 
-进入项目 `Settings → Functions`（或 `Settings → Bindings`），严格按以下**变量名**添加绑定（**这是绑定，不是环境变量**）：
-
-| 资源类型 | 变量名（必须完全一致） | 是否必需 | 用途 |
-| :--- | :--- | :---: | :--- |
-| **KV Namespace** | `img_url` | **必需** | 运行时配置、缓存、临时上传状态、纯 KV 兼容记录 |
-| **R2 Bucket** | `R2_BUCKET` | 推荐 | R2 对象存储（单文件最高 10GB） |
-| **D1 Database** | `DB` | 新部署必需，纯 KV 存量兼容 | 文件与回收站索引、分片状态、分享、会话、审计日志 |
-
-跨地域上传可在主桶 Settings 中启用 [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/)，分别测量上传完成和异地首次读取耗时。带司法辖区限制的桶不支持此功能。
-
-在管理后台的文件列表打开 Telegram 文件的「更多操作 → 移动到 R2」。此操作使用文件索引 `DB` 和主存储桶 `R2_BUCKET`。传输由服务端完成，分片进度保存在 D1，中断后可再次点击继续。超过一天未推进的任务会在后续发起迁移时分批回收。校验成功后，原链接和分享设置随原记录保留。Telegram 源副本进入回收站，彻底删除时才会尝试清理频道消息。
-
-Telegram 分片下载一次只读取一个分片并直接透传上游响应体，跨片由下载页按分片大小逐段 Range 请求完成。自建 Telegram 文件代理支持 HTTP Range 时，可设置 `TG_FILE_RANGE=1` 减少冷读取流量。
-
-### 第 4 步：配置环境变量
-
-进入项目 `Settings → Environment variables`，填入**最小必填集**：
-
-```env
-# 1. 管理员账密（公网部署必填，不配则管理后台 fail-closed 返回 503）
-BASIC_USER=admin
-BASIC_PASS=请替换为强密码
-KVAULT_REQUIRE_D1=1
-
-# 2. 至少配置一个存储后端（以免费的 Telegram 为例；若已绑 R2 可选填）
-TG_BOT_TOKEN=你的_Bot_Token
-TG_CHAT_ID=你的频道或群组_Chat_ID
-```
-
-> - 环境变量大小写自动兼容（如 `TG_BOT_TOKEN` / `TG_Bot_Token` 填一个即可）。
-> - 完整变量清单（S3 / WebDAV / GitHub / HuggingFace / Discord / Webhook 等）见 [`.env.example`](.env.example)。
-> - **保存绑定和环境变量后，务必在 `Deployments` 中触发一次重新部署（Retry deployment）使其生效。**
-
-### 第 5 步：验证上线
-
-1. 访问 `https://你的域名/admin/files`，用 `BASIC_USER` / `BASIC_PASS` 登录后台。
-2. **新部署**：打开「系统设置 → 数据库状态」，点「开始一次性迁移」，等到显示「D1 已接管」。旧实例请先看[迁移指南](docs/guides/d1-migration-checklist.md)。
-3. 回到首页上传测试文件，再打开获得的直链，验证下载；可访问 `/api/status` 检查存储状态。
-
-### D1 强制模式与存量升级
-
-- 新部署请同时绑定 `DB` 和 `img_url`，并设置 `KVAULT_REQUIRE_D1=1`，让业务 API 等待核对完成。
-- 确认在途上传和写入已完成后，在「数据库状态」点击「开始一次性迁移」。业务接口在核对期间暂停，核对通过后由 D1 接管。接管后先验证旧链接、目录和回收站，清理旧 KV 副本不是必需步骤。
-- 纯 KV 实例仍可使用兼容功能。后台会提示可用范围。绑定 D1 后仍应使用原 KV 命名空间。单文件永久删除、设备管理等功能需要 D1。
-- 切换后若 `DB` 丢失或指向其他数据库，业务 API 将返回 503。管理诊断和升级接口仍可用，恢复原绑定即可继续。
-
-[查看数据分工和历史冲突处理说明](docs/guides/d1-migration-checklist.md)
+[迁移与恢复指南](docs/guides/d1-migration-checklist.md) · [版本说明](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
 
 ### 设备与会话
 
@@ -163,6 +103,14 @@ npm run pages:deploy
 | **GitHub** | 40MB | Releases 模式 40MB，Contents 模式 20MB |
 | **HuggingFace** | 35MB | Dataset 仓库 |
 | **Discord** | 25MB | Bot Token 或 Webhook |
+
+### R2 和 Telegram 进阶用法
+
+跨地域上传可在主桶 Settings 中启用 [R2 Local Uploads](https://developers.cloudflare.com/r2/buckets/local-uploads/)，分别测量上传完成和异地首次读取耗时。带司法辖区限制的桶不支持此功能。
+
+在管理后台的文件列表打开 Telegram 文件的「更多操作 → 移动到 R2」。此操作使用文件索引 `DB` 和主存储桶 `R2_BUCKET`。传输由服务端完成，分片进度保存在 D1，中断后可再次点击继续。超过一天未推进的任务会在后续发起迁移时分批回收。校验成功后，原链接和分享设置随原记录保留。Telegram 源副本进入回收站，彻底删除时才会尝试清理频道消息。
+
+Telegram 分片下载一次只读取一个分片并直接透传上游响应体，跨片由下载页按分片大小逐段 Range 请求完成。自建 Telegram 文件代理支持 HTTP Range 时，可设置 `TG_FILE_RANGE=1` 减少冷读取流量。
 
 ---
 
