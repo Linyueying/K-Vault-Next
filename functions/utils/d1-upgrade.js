@@ -10,7 +10,7 @@ import { validateVaultEnvelope } from './vault-store.js';
 
 const PAGE_SIZE = 250;
 const IMPORT_SIZE = 6;
-const VERIFICATION_VERSION = 3;
+const VERIFICATION_VERSION = 4;
 const MAX_LOCATORS = 16;
 const MAX_LOCATORS_PER_KIND = 4;
 const STATE = 'SELECT * FROM deployment_d1_upgrade WHERE singleton = 1';
@@ -119,7 +119,9 @@ async function missingEntries(db, entries, state) {
     for (const entry of selected) {
       const row = known.get(entry.id);
       if (row) {
-        if (row.missing_members) missing.push({ ...entry, repairMembers: true });
+        // An existing empty D1 definition does not prove that the legacy KV
+        // membership is current, even if every referenced file still exists.
+        if (row.missing_members) await noteConflict(state, 'bundle_members_unverified', entry);
         if (type === 'file' && (row.kv_key || row.id) !== entry.key) await noteConflict(state, 'file_identity', entry);
         else if (type === 'file' || type === 'vault') missing.push(entry);
         continue;
@@ -232,21 +234,9 @@ async function importFile(env, entry, metadata, state) {
 }
 
 async function importBundle(db, entry, metadata, state) {
-  const { id: slug, repairMembers } = entry;
+  const { id: slug } = entry;
   const folder = metadata.type === 'folder';
   const ids = Array.isArray(metadata.fileIds) ? [...new Set(metadata.fileIds.filter(id => typeof id === 'string' && id))] : [];
-  if (repairMembers) {
-    if (!folder && ids.length) {
-      const repaired = await db.prepare(
-        `INSERT INTO bundle_files(bundle_slug,position,file_id)
-         SELECT ?, key, value FROM json_each(?)
-         WHERE EXISTS (SELECT 1 FROM bundles WHERE slug = ? AND type = 'files' AND created_at = ?)
-           AND NOT EXISTS (SELECT 1 FROM bundle_files WHERE bundle_slug = ?)`
-      ).bind(slug, JSON.stringify(ids), slug, date(metadata.createdAt), slug).run();
-      state.imported += changedCount(repaired);
-    }
-    return;
-  }
   if (!folder && !ids.length) { await noteConflict(state, 'bundle', entry); return; }
   const [inserted] = await db.batch([
     db.prepare(
@@ -274,7 +264,7 @@ async function importRecord(env, entry, state) {
     const raw = await env.img_url.getWithMetadata(entry.key);
     if (!raw || raw.value === null) return;
     if (entry.type === 'bundle') {
-      if (raw.metadata && (entry.repairMembers || hasLegacySource(env))) await importBundle(db, entry, raw.metadata, state);
+      if (raw.metadata && hasLegacySource(env)) await importBundle(db, entry, raw.metadata, state);
       else if (raw.metadata) {
         // The same share may have been created by another batch before this page was processed.
         if (!await db.prepare('SELECT 1 FROM bundles WHERE slug = ?').bind(entry.id).first()) await noteConflict(state, 'bundle_origin', entry);

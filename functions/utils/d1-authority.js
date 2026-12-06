@@ -63,18 +63,21 @@ export function d1Unavailable() {
 export async function requireOperationalD1(env) {
   const authority = await readD1Authority(env);
   if (!authority && !configuredD1Required(env)) {
+    // A stale authority read and a correctly initialized but incorrect D1
+    // binding can both look like a pre-upgrade installation. The maintenance
+    // marker still blocks compatibility when it is visible.
+    if (await env.img_url?.get?.(MIGRATION_KEY)) throw d1Unavailable();
     let upgrade;
     try {
       upgrade = await env.DB?.prepare?.(
         "SELECT ready_at, json_extract(state, '$.active') AS active FROM deployment_d1_upgrade WHERE singleton = 1"
       ).first();
     } catch {
-      // A compatible deployment may still use KV when D1 is unavailable.
-      if (await env.img_url?.get?.(MIGRATION_KEY)) throw d1Unavailable();
+      // Without a maintenance marker, an installation that has not cut over
+      // may still use its KV compatibility path if D1 is unavailable.
       return;
     }
     if (upgrade?.active || upgrade?.ready_at) throw d1Unavailable();
-    if (!hasD1Binding(env) && await env.img_url?.get?.(MIGRATION_KEY)) throw d1Unavailable();
     return;
   }
   if (!hasD1Binding(env) || !authority) throw d1Unavailable();

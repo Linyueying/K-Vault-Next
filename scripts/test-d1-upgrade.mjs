@@ -130,6 +130,81 @@ test('unknown file origin, changed metadata and conflicting vault block cutover'
   await requireOperationalD1(env);
 });
 
+test('empty D1 bundles keep unproven KV members in review, even with trusted source enabled', async t => {
+  for (const trusted of [false, true]) await t.test(trusted ? 'trusted original namespace' : 'dual-bound namespace', async t => {
+    const env = fixture(t);
+    if (trusted) env.KVAULT_LEGACY_KV_IMPORT = '1';
+    await prepareFileRecord(env, 'old.txt', 'r2:old.txt', file).run();
+    const candidates = ['missing-member', 'present-member'];
+    for (const [i, slug] of candidates.entries()) {
+      env._db.prepare("INSERT INTO bundles (slug, type, created_at) VALUES (?, 'files', ?)").run(slug, file.TimeStamp);
+      await env.img_url.put('bundle:' + slug, '', {
+        metadata: { fileIds: [i ? 'old.txt' : 'missing.txt'], createdAt: file.TimeStamp },
+      });
+      await env.img_url.put('bundle_slug:' + slug, slug);
+    }
+    await env.img_url.put('bundle:new-pure-kv', '', {
+      metadata: { fileIds: ['old.txt'], createdAt: file.TimeStamp },
+    });
+
+    assert.equal((await request(env, 'start')).phase, 'checking');
+    assert.equal((await request(env, 'continue', false)).status, 401);
+    const result = await finishMigration(env);
+    assert.equal(result.phase, 'review');
+    assert.deepEqual(result.conflicts, trusted
+      ? { bundle_members_unverified: 2 } : { bundle_members_unverified: 2, bundle_origin: 1 });
+    assert.deepEqual(result.locators.filter(item => item.kind === 'bundle_members_unverified').map(item => item.locator).sort(),
+      candidates.map(slug => createHash('sha256').update('bundle:' + slug).digest('hex').slice(0, 16)).sort());
+    assert.equal(env._db.prepare('SELECT COUNT(*) AS n FROM bundles').get().n, trusted ? 3 : 2);
+    const members = env._db.prepare('SELECT bundle_slug, file_id FROM bundle_files').all();
+    assert.deepEqual(members.map(row => [row.bundle_slug, row.file_id]),
+      trusted ? [['new-pure-kv', 'old.txt']] : []);
+    assert.equal(await env.img_url.get('config:d1-authority'), null);
+    assert.equal((await request(env, 'cleanup')).phase, 'review');
+    for (const slug of candidates) {
+      assert.equal(await env.img_url.get('bundle:' + slug), '');
+      assert.equal(await env.img_url.get('bundle_slug:' + slug), slug);
+    }
+  });
+});
+
+test('old pending or staged authority is re-audited; confirmed authority is left alone', async t => {
+  for (const [mode, staged, confirmed] of [
+    ['pending v3 batch', false, false],
+    ['staged v3 without authority', true, false],
+    ['confirmed v3 authority', true, true],
+  ]) await t.test(mode, async t => {
+    const env = fixture(t);
+    const databaseId = 'fixture-database';
+    env._db.prepare("INSERT INTO bundles (slug, type, created_at) VALUES ('ambiguous', 'files', ?)").run(file.TimeStamp);
+    await env.img_url.put('bundle:ambiguous', '', {
+      metadata: { fileIds: ['old.txt'], createdAt: file.TimeStamp },
+    });
+    await env.img_url.put('config:d1-migration', databaseId);
+    if (confirmed) await env.img_url.put('config:d1-authority', JSON.stringify({ databaseId }));
+    const pending = [{ type: 'bundle', id: 'ambiguous', key: 'bundle:ambiguous', repairMembers: true }];
+    const state = JSON.stringify({
+      manual: true, active: !staged, complete: staged, lastPage: true,
+      pending: staged ? [] : pending, verificationVersion: 3,
+    });
+    env._db.prepare(
+      'INSERT INTO deployment_d1_upgrade (singleton, database_id, state, ready_at) VALUES (1, ?, ?, ?)'
+    ).run(databaseId, state, staged ? file.TimeStamp : null);
+
+    const result = await finishMigration(env);
+    assert.equal(result.phase, confirmed ? 'ready' : 'review');
+    assert.equal(env._db.prepare('SELECT ready_at FROM deployment_d1_upgrade').get().ready_at,
+      confirmed ? file.TimeStamp : null);
+    if (confirmed) await requireOperationalD1(env);
+    else {
+      assert.deepEqual(result.conflicts, { bundle_members_unverified: 1 });
+      assert.equal(await env.img_url.get('config:d1-authority'), null);
+    }
+    assert.deepEqual(env._db.prepare('SELECT file_id FROM bundle_files').all(), []);
+    assert.equal(await env.img_url.get('bundle:ambiguous'), '');
+  });
+});
+
 test('cleanup retains conflicting metadata and can rescan after reconciliation', async t => {
   const env = fixture(t);
   env.KVAULT_LEGACY_KV_IMPORT = '1';

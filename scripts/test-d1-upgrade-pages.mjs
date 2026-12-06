@@ -72,6 +72,8 @@ const upgrade = '/api/admin/d1-upgrade';
 const filePath = '/file/upgrade-fixture.txt';
 const shareInfo = '/api/share-info?s=upgrade-fixture-old-link';
 const orphanKey = 'r2:possibly-deleted.txt';
+const emptyBundle = 'unverified-bundle';
+const bundleKey = 'bundle:' + emptyBundle;
 const trash = '/api/manage/trash';
 
 async function verifyFile(call) {
@@ -106,6 +108,11 @@ try {
     const env = await worker.getBindings();
     await env.img_url.put(orphanKey, '', { metadata: { ...oldFile, fileName: 'possibly-deleted.txt',
       r2Key: 'possibly-deleted.txt', shareSlug: '' } });
+    await env.DB.prepare("INSERT INTO bundles(slug,type,created_at) VALUES (?,'files',?)")
+      .bind(emptyBundle, oldFile.TimeStamp).run();
+    await env.img_url.put(bundleKey, '', { metadata: {
+      createdAt: oldFile.TimeStamp, type: 'files', fileIds: [oldFile.r2Key, 'missing-file.txt'],
+    } });
     assert.equal((await admin(call, upgrade)).phase, 'idle');
     assert.equal((await admin(call, upgrade, { action: 'start' })).phase, 'checking');
     assert.equal((await call(filePath)).status, 503);
@@ -127,9 +134,15 @@ try {
     assert.equal(JSON.stringify(review).includes(orphanKey), false);
     assert.equal(await env.DB.prepare('SELECT id FROM files WHERE id = ?')
       .bind('possibly-deleted.txt').first(), null);
-    console.log('PASS: unknown legacy KV record pauses cutover without reimporting or exposing the key');
+    assert.equal(review.conflicts.bundle_members_unverified, 1);
+    assert.equal(await env.DB.prepare('SELECT 1 FROM bundle_files WHERE bundle_slug = ? LIMIT 1')
+      .bind(emptyBundle).first(), null);
+    assert.ok((await env.img_url.getWithMetadata(bundleKey)).metadata);
+    console.log('PASS: unknown legacy file and empty bundle require review without importing records');
     // This fixture is known to be stale; remove only the test copy to resolve review.
     await env.img_url.delete(orphanKey);
+    await env.img_url.delete(bundleKey);
+    await env.DB.prepare('DELETE FROM bundles WHERE slug = ?').bind(emptyBundle).run();
     const state = await finishMigration();
     assert.equal(state?.phase, 'ready', JSON.stringify(state));
     assert.equal(state.cleanup.phase, 'idle');
@@ -160,8 +173,27 @@ try {
     await verifyFile(call);
     console.log('PASS: restoring the original D1 binding recovers the old file and share');
   });
+  const authorityKey = 'config:d1-authority';
+  const savedAuthority = await withPages(originalId, async (_call, worker) => {
+    const env = await worker.getBindings();
+    const authority = await env.img_url.get(authorityKey);
+    assert.ok(authority);
+    assert.ok(await env.img_url.get('config:d1-migration'));
+    // This namespace is disposable. Simulate an edge that sees maintenance
+    // but not the authoritative marker; use the already initialized wrong DB.
+    await env.img_url.delete(authorityKey);
+    return authority;
+  });
+  await withPages(wrongId, async call => {
+    const blocked = await call(filePath);
+    assert.equal(blocked.status, 503);
+    assert.equal((await blocked.json()).code, 'D1_UNAVAILABLE');
+    assert.equal((await call(shareInfo)).status, 503);
+    console.log('PASS: initialized wrong D1 cannot bypass the visible maintenance marker');
+  });
   await withPages(originalId, async (_call, worker) => {
     const env = await worker.getBindings();
+    await env.img_url.put(authorityKey, savedAuthority);
     assert.equal(await env.img_url.get('config:legacy-fixture'), 'preserve');
     assert.ok((await env.img_url.getWithMetadata('r2:' + oldFile.r2Key)).metadata);
   });
