@@ -1954,15 +1954,10 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
 }
 .admin-upload-form .kv-transfer-drop__title { margin: 0; font-size: var(--fs-md); }
 .admin-upload-form .kv-transfer-drop__hint { margin: 0; font-size: var(--fs-xs); }
-.admin-upload-form .cfg-group { padding: 0; background: var(--fill-secondary); box-shadow: none; }
-.admin-upload-form .admin-upload-node { flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); }
-.admin-upload-node .cfg-input {
-  width: auto; max-width: 100%; min-height: 44px;
-  padding: 0 6px;
-  text-align: start;
-  color: var(--text-main);
-}
-.admin-upload-node .cfg-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.admin-upload-form .admin-upload-storage { padding: 0; }
+.admin-upload-node .cfg-picker-val { min-height: 44px; }
+.admin-upload-node .cfg-picker-val:disabled { cursor: default; }
+.admin-upload-node .cfg-popover { max-width: calc(100% - 24px); }
 .admin-upload-queue { display: grid; gap: var(--sp-2); max-height: 32vh; overflow: auto; margin: 0; padding: 0; }
 .admin-upload-form .admin-upload-row { padding: var(--sp-2); gap: var(--sp-2); }
 .admin-upload-form .admin-upload-row .kv-transfer-card__icon { width: 34px; height: 34px; font-size: .95rem; }
@@ -4825,7 +4820,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </div>
   <dialog ref="adminUploadDialog" class="admin-upload-dialog" aria-labelledby="admin-upload-title"
-          aria-describedby="admin-upload-location" @cancel.prevent="closeAdminUpload" @close="resetAdminUpload"
+          aria-describedby="admin-upload-location" @cancel.prevent="cancelAdminUploadDialog" @close="resetAdminUpload"
           @dragenter="onAdminUploadModalDrag" @dragover="onAdminUploadModalDrag"
           @dragleave="onAdminUploadModalDrag" @drop="onAdminUploadModalDrag">
     <form class="admin-upload-form" @submit.prevent="startAdminUpload">
@@ -4842,17 +4837,43 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         <span class="kv-transfer-drop__title">选择文件</span>
         <span class="kv-transfer-drop__hint">也可把文件拖进来</span>
       </button>
-      <div class="cfg-group">
-        <div class="cfg-row admin-upload-node">
-          <label class="cfg-row__meta" for="admin-upload-node">
-            <strong>存储位置</strong>
+      <div class="cfg-group admin-upload-storage">
+        <div ref="adminUploadStorage" class="cfg-row admin-upload-node"
+             :class="{'cfg-row--picker': adminUploadCanPickStorage, 'is-picker-open': openMenu === 'picker:adminUploadStorage'}"
+             @click.stop="toggleAdminUploadStorage($event)">
+          <div class="cfg-row__meta">
+            <strong id="admin-upload-node-label">存储位置</strong>
             <span v-if="adminUploadTarget && adminUploadTarget.maxBytes">单个文件最多 {{ formatSize(adminUploadTarget.maxBytes) }}</span>
-          </label>
-          <select id="admin-upload-node" v-model="adminUpload.storage" class="cfg-input"
-                  :disabled="adminUpload.started || adminUpload.loading || !adminUpload.targets.length">
-            <option value="" disabled>{{ adminUpload.loading ? '正在读取…' : '没有可用存储' }}</option>
-            <option v-for="node in adminUpload.targets" :key="node.id" :value="node.id">{{ node.label }}</option>
-          </select>
+          </div>
+          <div class="cfg-row__ctrl">
+            <button ref="adminUploadStorageButton" id="admin-upload-node" type="button" class="cfg-picker-val"
+                    :disabled="!adminUploadCanPickStorage"
+                    aria-labelledby="admin-upload-node-label admin-upload-node-value" aria-haspopup="listbox"
+                    :aria-controls="openMenu === 'picker:adminUploadStorage' ? 'admin-upload-node-options' : null"
+                    :aria-expanded="String(openMenu === 'picker:adminUploadStorage')"
+                    @keydown.down.prevent.stop="openAdminUploadStorageByKeyboard">
+              <span id="admin-upload-node-value">{{ adminUploadTarget?.label || (adminUpload.loading ? '正在读取…' : '没有可用存储') }}</span>
+              <svg v-if="adminUploadCanPickStorage" class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+              </svg>
+            </button>
+          </div>
+          <transition name="cfg-pop">
+            <div v-if="openMenu === 'picker:adminUploadStorage'" id="admin-upload-node-options"
+                 :class="['cfg-popover', {'is-up': menuUp}]" role="listbox"
+                 aria-labelledby="admin-upload-node-label" @click.stop
+                 @keydown="navigateAdminUploadStorage">
+              <button type="button" v-for="node in adminUpload.targets" :key="node.id"
+                      class="cfg-popover__opt" :class="{'is-selected': adminUpload.storage === node.id}"
+                      role="option" :aria-selected="String(adminUpload.storage === node.id)"
+                      @click="pickAdminUploadStorage(node.id)">
+                <span>{{ node.label }}</span>
+                <svg v-if="adminUpload.storage === node.id" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20 6 9 17l-5-5"/>
+                </svg>
+              </button>
+            </div>
+          </transition>
         </div>
       </div>
       <p v-if="adminUpload.optionsError" class="admin-upload-note admin-upload-note--error" role="alert">
@@ -6656,7 +6677,7 @@ const __kvApp = Vue.createApp({
         panel.style.maxHeight = Math.max(56, this.menuUp ? above : below) + 'px';
       });
     },
-    toggleCfgPicker(key, hostEl) {
+    toggleCfgPicker(key, hostEl, withinDialog) {
       this.openMenu = this.openMenu === key ? null : key;
       this.menuUp = false;
       if (!this.openMenu) return;
@@ -6666,6 +6687,14 @@ const __kvApp = Vue.createApp({
         if (!panel) return;
         const rect = hostEl.getBoundingClientRect();
         const height = document.documentElement.clientHeight;
+        if (withinDialog) {
+          const bounds = withinDialog.getBoundingClientRect();
+          const below = Math.min(bounds.bottom, height) - rect.top - 12;
+          const above = rect.bottom - Math.max(bounds.top, 0) - 12;
+          this.menuUp = panel.offsetHeight > below && above > below;
+          panel.style.maxHeight = 'min(60vh, 360px, ' + Math.max(48, this.menuUp ? above : below) + 'px)';
+          return;
+        }
         const obstacles = [...document.querySelectorAll('.dock, .batch-dock')]
           .map(element => element.getBoundingClientRect())
           .filter(bounds => bounds.height && bounds.top > 0 && bounds.top < height);

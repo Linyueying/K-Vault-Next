@@ -3,6 +3,8 @@
 (function (scope) {
   'use strict';
 
+  const STORAGE_PICKER = 'picker:adminUploadStorage';
+
   function blankUpload(folderPath = '') {
     return {
       folderPath, files: [], nextId: 0, targets: [], storage: '', loading: false,
@@ -41,6 +43,10 @@
       adminUploadTarget() {
         return this.adminUpload.targets.find(node => node.id === this.adminUpload.storage);
       },
+      adminUploadCanPickStorage() {
+        const upload = this.adminUpload;
+        return !upload.started && !upload.loading && upload.targets.length > 0;
+      },
       adminUploadCanStart() {
         const upload = this.adminUpload;
         const target = this.adminUploadTarget;
@@ -73,6 +79,57 @@
         this.loadAdminUploadTargets();
       },
 
+      toggleAdminUploadStorage(event) {
+        if (!this.adminUploadCanPickStorage) return;
+        this.toggleCfgPicker(STORAGE_PICKER, this.$refs.adminUploadStorage, this.$refs.adminUploadDialog);
+        if (this.openMenu === STORAGE_PICKER && event?.detail === 0 && event.target === this.$refs.adminUploadStorageButton) {
+          this.focusAdminUploadStorageOption();
+        }
+      },
+
+      focusAdminUploadStorageOption() {
+        this.$nextTick(() => {
+          if (this.openMenu === STORAGE_PICKER) {
+            this.$refs.adminUploadStorage?.querySelector('[aria-selected="true"]')?.focus();
+          }
+        });
+      },
+
+      openAdminUploadStorageByKeyboard() {
+        if (this.openMenu !== STORAGE_PICKER) this.toggleAdminUploadStorage();
+        this.focusAdminUploadStorageOption();
+      },
+
+      navigateAdminUploadStorage(event) {
+        const options = [...event.currentTarget.querySelectorAll('[role="option"]')];
+        const index = options.indexOf(event.target);
+        let next;
+        if (event.key === 'ArrowDown') next = Math.min(index + 1, options.length - 1);
+        else if (event.key === 'ArrowUp') next = Math.max(0, index - 1);
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = options.length - 1;
+        else return;
+        event.preventDefault();
+        options[next]?.focus();
+      },
+
+      pickAdminUploadStorage(value) {
+        if (!this.adminUploadCanPickStorage || !this.adminUpload.targets.some(node => node.id === value)) return;
+        this.adminUpload.storage = value;
+        this.closeAdminUploadStorage(true);
+      },
+
+      closeAdminUploadStorage(restoreFocus = false) {
+        if (this.openMenu !== STORAGE_PICKER) return;
+        this.openMenu = null;
+        if (restoreFocus) this.$refs.adminUploadStorageButton?.focus();
+      },
+
+      cancelAdminUploadDialog() {
+        if (this.openMenu === STORAGE_PICKER) this.closeAdminUploadStorage(true);
+        else this.closeAdminUpload();
+      },
+
       closeAdminUpload() {
         if (this.adminUpload.busy) return;
         this.$refs.adminUploadDialog?.close();
@@ -80,6 +137,7 @@
 
       resetAdminUpload() {
         if (this.$refs.adminUploadDialog?.open) return;
+        this.closeAdminUploadStorage();
         this._adminUploadOptionsController?.abort();
         this.adminUpload = blankUpload();
       },
@@ -156,6 +214,7 @@
 
       startAdminUpload() {
         if (!this.adminUploadCanStart || !this.$refs.adminUploadDialog?.open) return;
+        this.closeAdminUploadStorage();
         return this.runAdminUpload(this.adminUpload.files.slice());
       },
 

@@ -36,6 +36,8 @@ function setup(opts = {}) {
   };
   const app = {
     ...mixin.data(), ...mixin.methods,
+    openMenu: null,
+    toggleCfgPicker(key) { this.openMenu = this.openMenu === key ? null : key; },
     activeSection: 'files', folderPath: '/学习/物理/', drag: { ids: [], folderPath: '' },
     normalizeFolderPath(path) { return path.split('/').filter(Boolean).join('/'); },
     loadList(request) { refreshes.push(request.silent); },
@@ -70,7 +72,10 @@ test('admin toolbar opens a native settings modal with explicit storage/file UI,
   assert.match(html, /<form class="admin-upload-form" @submit\.prevent="startAdminUpload">/);
   assert.match(html, /目标目录：\{\{ adminUpload\.folderPath \|\| '根目录' \}\}/);
   assert.match(html, /type="file" multiple hidden @change="onAdminUploadPicked"/);
-  assert.match(html, /<label class="cfg-row__meta" for="admin-upload-node">/);
+  const modal = html.split('<dialog ref="adminUploadDialog"')[1].split('</dialog>')[0];
+  assert.doesNotMatch(modal, /<select\b/);
+  assert.match(modal, /id="admin-upload-node" type="button" class="cfg-picker-val"/);
+  assert.match(modal, /class="cfg-popover__opt"[\s\S]*?role="option"[\s\S]*?class="cfg-popover__check"/);
   assert.match(html, /<progress v-if="item.state === 'uploading'" class="kv-transfer-progress"/);
   assert.match(html, /<script src="\/assets\/js\/upload-engine\.js"><\/script>[\s\S]*?admin-upload-ui\.js/);
   assert.match(html, /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
@@ -94,7 +99,8 @@ test('opening/picking never writes, validates node limits and keeps the original
   assert.equal(h.app.adminUploadStatus(h.app.adminUpload.files[1]), '空文件无法上传');
   h.app.removeAdminUploadFile(h.app.adminUpload.files[1]);
   assert.equal(h.app.adminUploadCanStart, false);
-  h.app.adminUpload.storage = 'r2';
+  h.app.toggleAdminUploadStorage();
+  h.app.pickAdminUploadStorage('r2');
   assert.equal(h.app.adminUploadCanStart, true);
   assert.equal(h.writes.length, 0);
   await h.app.startAdminUpload();
@@ -248,4 +254,26 @@ test('stale storage reads after cancel cannot enable writes in a reopened dialog
   assert.equal(h.app.adminUpload.targets.length, 0);
   assert.equal(h.app.adminUploadCanStart, false);
   assert.equal(h.writes.length, 0);
+});
+
+test('storage picker guards invalid/locked selections and dismisses before the upload dialog', async () => {
+  const h = setup();
+  h.app.openAdminUpload();
+  h.app.toggleAdminUploadStorage();
+  assert.equal(h.app.openMenu, null, 'disabled until storage arrives');
+  await wait();
+  h.app.toggleAdminUploadStorage();
+  assert.equal(h.app.openMenu, 'picker:adminUploadStorage');
+  h.app.pickAdminUploadStorage('missing');
+  assert.equal(h.app.adminUpload.storage, 'telegram');
+  h.app.cancelAdminUploadDialog();
+  assert.equal(h.app.openMenu, null);
+  assert.equal(h.dialog.open, true);
+  h.app.adminUpload.started = true;
+  h.app.toggleAdminUploadStorage();
+  h.app.pickAdminUploadStorage('r2');
+  assert.equal(h.app.openMenu, null);
+  assert.equal(h.app.adminUpload.storage, 'telegram');
+  h.app.cancelAdminUploadDialog();
+  assert.equal(h.dialog.open, false);
 });
