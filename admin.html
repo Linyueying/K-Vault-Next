@@ -2971,14 +2971,14 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </section>
 
 
-    <!-- ===== 上传与存储策略 ===== -->
+    <!-- ===== 访客上传 ===== -->
     <section class="cfg-section">
       <div class="cfg-group-head">
         <span class="cfg-group-title">访客上传</span>
         <div class="cfg-group-ops">
           <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('guest')">重试保存</button>
           <span v-else-if="settingsSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
-          <button v-else-if="settingsSource === 'kv' || storageSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
+          <button v-else-if="settingsSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
         </div>
       </div>
 
@@ -3024,26 +3024,6 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="cfg-group-head" style="margin-top:12px">
-          <span class="cfg-group-title">元数据写入</span>
-        </div>
-        <div class="cfg-group">
-          <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta"><strong>KV + D1 双写备份</strong></div>
-            <div class="cfg-row__ctrl">
-              <label class="switch">
-                <input type="checkbox" role="switch"
-                       :checked="d1Upgrade?.phase !== 'ready' && storageForm.writeKvLegacy"
-                       :disabled="d1Upgrade?.phase === 'ready'"
-                       @input="storageForm.writeKvLegacy = $event.target.checked"
-                       @change="flushAutoSave('guest')" />
-                <span class="switch__track"></span>
-                <span class="switch__thumb"></span>
-              </label>
             </div>
           </div>
         </div>
@@ -3834,6 +3814,23 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       <div class="cfg-row">
         <div class="cfg-row__meta"><strong>KV</strong></div>
         <span class="cfg-row__val">{{ d1UpgradeKvLabel }}</span>
+      </div>
+      <div v-if="showLegacyWriteSetting" class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta"><strong id="legacy-write-title">KV + D1 双写备份</strong></div>
+        <div class="cfg-row__ctrl">
+          <span v-if="storageSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+          <button v-else-if="cfgSaveFailed.storage && storageDirty" type="button" class="cfg-reset-link"
+                  :disabled="d1UpgradeBusy" @click="flushAutoSave('storage')">重试保存</button>
+          <button v-else-if="storageSource === 'kv'" type="button" class="cfg-reset-link"
+                  :disabled="d1UpgradeBusy" @click="resetStorageSettings">恢复默认</button>
+          <label class="switch">
+            <input type="checkbox" role="switch" aria-labelledby="legacy-write-title"
+                   v-model="storageForm.writeKvLegacy" :disabled="d1UpgradeBusy || storageSaving"
+                   @change="flushAutoSave('storage')" />
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
       </div>
     </div>
     <ul v-if="d1Upgrade?.phase === 'review'" class="database-status__issues">
@@ -5475,7 +5472,7 @@ const __kvApp = Vue.createApp({
       enabled: true
     },
 
-    /* ---------- 上传设置（访客上传 + 存储回滚模式） ---------- */
+    /* ---------- 访客上传设置 ---------- */
     settingsLoading: false,
     settingsSaving: false,
     hotlinkForm: null,
@@ -5488,8 +5485,7 @@ const __kvApp = Vue.createApp({
     /* 存储回滚模式：true = 继续把文件元数据写进 KV（默认，行为与迁移前一致） */
     storageForm: { writeKvLegacy: true },
     storageSource: 'env',
-    storageEnvBaseline: { writeKvLegacy: true },
-    hasD1Binding: false,
+    storageSaving: false,
 
     /* ---------- WebDAV 服务端（让别人把本站当网盘挂载） ---------- */
     /* 注意：这里的「WebDAV 服务端」与上方 storageOptions 里的 webdav 是两回事：
@@ -5652,6 +5648,7 @@ const __kvApp = Vue.createApp({
     cfgSaveFailed: {},
     cfgSnapshots: {
       guest: '',
+      storage: '',
       thumb: '',
       airdrop: '',
       branding: '',
@@ -5662,7 +5659,10 @@ const __kvApp = Vue.createApp({
 
   computed: {
     guestDirty() {
-      return Boolean(this.cfgSnapshots.guest) && JSON.stringify({ g: this.guestForm, s: this.storageForm }) !== this.cfgSnapshots.guest;
+      return Boolean(this.cfgSnapshots.guest) && this.settingsDraft('guest') !== this.cfgSnapshots.guest;
+    },
+    storageDirty() {
+      return Boolean(this.cfgSnapshots.storage) && this.settingsDraft('storage') !== this.cfgSnapshots.storage;
     },
     thumbDirty() {
       return Boolean(this.cfgSnapshots.thumb) && JSON.stringify(this.thumbForm) !== this.cfgSnapshots.thumb;
@@ -5964,6 +5964,9 @@ const __kvApp = Vue.createApp({
     },
     pageEntries() {
       return this.currentEntries.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
+    },
+    showLegacyWriteSetting() {
+      return !this.settingsLoading && Boolean(this.cfgSnapshots.storage) && this.d1Upgrade?.canConfigureLegacyWrite === true;
     },
     d1UpgradeLocatorRows() {
       const status = this.d1Upgrade;
@@ -9172,18 +9175,13 @@ const __kvApp = Vue.createApp({
           maxFileSizeMb: Math.max(1, Math.round((guest.maxFileSize || 5 * 1024 * 1024) / 1024 / 1024)),
           dailyLimit: Number(guest.dailyLimit) || 10
         };
-
-        // 存储回滚模式：只有明确返回 false 才算"已停写"，其余一律按开启处理
-        // —— 与后端 `writeKvLegacy !== false` 的判定保持同一口径，
-        // 避免"后端说开着、前端显示关了"这类显示层错配。
-        const storage = data.storage || {};
+        this.cfgSnapshots.guest = this.settingsDraft('guest');
+      }
+      if ((!group || group === 'storage') && data.storage) {
+        const storage = data.storage;
         this.storageSource = storage.source === 'kv' ? 'kv' : 'env';
-        this.storageEnvBaseline = {
-          writeKvLegacy: !(data.storageEnvBaseline && data.storageEnvBaseline.writeKvLegacy === false)
-        };
         this.storageForm = { writeKvLegacy: storage.writeKvLegacy !== false };
-        this.hasD1Binding = Boolean(data.hasD1Binding);
-        this.cfgSnapshots.guest = this.settingsDraft("guest");
+        this.cfgSnapshots.storage = this.settingsDraft('storage');
       }
       if (!group || group === 'webdav') {
         // WebDAV 服务端：密码永不下发明文，前端只知"是否已设置"
@@ -9319,7 +9317,7 @@ const __kvApp = Vue.createApp({
     },
 
     settingsDraft(key) {
-      return JSON.stringify(key === 'guest' ? { g: this.guestForm, s: this.storageForm } : this[key + 'Form']);
+      return JSON.stringify(this[key + 'Form']);
     },
 
     applyAutoSaveResult(key, submitted, data) {
@@ -9329,13 +9327,7 @@ const __kvApp = Vue.createApp({
       else this.applySettingsView(data, key);
 
       if (draft !== submitted) {
-        const current = JSON.parse(draft);
-        if (key === 'guest') {
-          this.guestForm = current.g;
-          this.storageForm = current.s;
-        } else {
-          this[key + 'Form'] = current;
-        }
+        this[key + 'Form'] = JSON.parse(draft);
       }
       return true;
     },
@@ -9348,6 +9340,7 @@ const __kvApp = Vue.createApp({
 
       const save = {
         guest: this.saveGuestSettings,
+        storage: this.saveStorageSettings,
         thumb: this.saveThumbSettings,
         airdrop: this.saveAirdropSettings,
         branding: this.saveBrandingSettings,
@@ -9373,23 +9366,11 @@ const __kvApp = Vue.createApp({
     },
 
     async saveGuestSettings(submitted) {
-      const { g: guest, s: storage } = JSON.parse(submitted);
+      const guest = JSON.parse(submitted);
       const mb = Number(guest.maxFileSizeMb);
       const limit = Number(guest.dailyLimit);
       if (!Number.isFinite(mb) || mb <= 0) { this.showToast('单文件上限需为正数（MB）', 'error'); return; }
       if (!Number.isInteger(limit) || limit <= 0) { this.showToast('每日次数需为正整数', 'error'); return; }
-
-      // 关闭双写是不可逆风险操作 —— 先让用户确认一次
-      if (!storage.writeKvLegacy && this.storageSource !== 'kv') {
-        const ok = await this.askConfirm(
-          '关闭后文件元数据将只写入 D1，KV 不再保留副本。请确认 D1 已正常工作 —— 若 D1 出问题，KV 里的旧记录不足以恢复新上传的文件。确定关闭吗？',
-          '关闭 KV 双写'
-        );
-        if (!ok) {
-          if (this.settingsDraft("guest") === submitted) this.storageForm.writeKvLegacy = true;
-          return;
-        }
-      }
 
       this.settingsSaving = true;
       try {
@@ -9402,21 +9383,13 @@ const __kvApp = Vue.createApp({
               enabled: guest.enabled,
               maxFileSize: Math.round(mb * 1024 * 1024),
               dailyLimit: limit
-            },
-            storage: {
-              writeKvLegacy: storage.writeKvLegacy
             }
           })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
         const saved = this.applyAutoSaveResult('guest', submitted, data);
-        this.showToast(
-          storage.writeKvLegacy
-            ? '设置已保存，立即生效'
-            : '设置已保存：KV 双写已关闭，仅写 D1',
-          'success'
-        );
+        this.showToast('设置已保存，立即生效', 'success');
         return saved;
       } catch (e) {
         this.showToast(e.message || '保存失败', 'error');
@@ -9427,32 +9400,70 @@ const __kvApp = Vue.createApp({
 
     async resetGuestSettings() {
       const ok = await this.askConfirm(
-        '将清除后台保存的设置（访客上传 + 存储回滚模式），改为使用 Cloudflare Pages 上配置的环境变量。确定继续吗？',
-        '恢复默认设置'
+        '将清除后台保存的访客上传设置，改为使用 Cloudflare Pages 上配置的环境变量。确定继续吗？',
+        '恢复默认访客上传设置'
       );
       if (!ok) return;
 
       this.settingsSaving = true;
       try {
-        // 逐组清除：两个组可能只有一个被 KV 覆盖过，
-        // 全量 DELETE 会把没保存过的那组也无谓地"重置"一遍。
         const res = await fetch('/api/manage/settings?group=guest', { method: 'DELETE', credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '重置失败'));
         this.applySettingsView(data, 'guest');
-
-        if (this.storageSource === 'kv') {
-          const res2 = await fetch('/api/manage/settings?group=storage', { method: 'DELETE', credentials: 'include' });
-          const data2 = await res2.json();
-          if (!res2.ok) throw new Error(KVault.errorMessage(data2, '重置存储设置失败'));
-          this.applySettingsView(data2, 'guest');
-        }
 
         this.showToast('已恢复为环境变量配置', 'success');
       } catch (e) {
         this.showToast(e.message || '重置失败', 'error');
       } finally {
         this.settingsSaving = false;
+      }
+    },
+
+    async saveStorageSettings(submitted) {
+      if (!this.showLegacyWriteSetting || this.d1UpgradeBusy) return false;
+      const storage = JSON.parse(submitted);
+      this.storageSaving = true;
+      try {
+        if (!storage.writeKvLegacy) {
+          const ok = await this.askConfirm(
+            '关闭后，新的文件元数据将不再同步到 KV。确定关闭吗？',
+            '关闭 KV 双写'
+          );
+          if (!ok || !this.showLegacyWriteSetting || this.d1UpgradeBusy) {
+            if (this.settingsDraft('storage') === submitted) {
+              this.storageForm = JSON.parse(this.cfgSnapshots.storage);
+            }
+            return true;
+          }
+        }
+        const data = await KVault.fetchJSON('/api/manage/settings', { method: 'POST', body: { storage } });
+        const saved = this.applyAutoSaveResult('storage', submitted, data);
+        this.showToast(storage.writeKvLegacy ? 'KV 双写已开启' : 'KV 双写已关闭', 'success');
+        return saved;
+      } catch (e) {
+        this.showToast(e.message || '保存失败', 'error');
+      } finally {
+        this.storageSaving = false;
+      }
+    },
+
+    async resetStorageSettings() {
+      const ok = await this.askConfirm(
+        '将清除后台保存的双写设置，恢复为环境变量配置。确定继续吗？',
+        '恢复默认双写设置'
+      );
+      if (!ok || !this.showLegacyWriteSetting || this.d1UpgradeBusy) return;
+
+      this.storageSaving = true;
+      try {
+        const data = await KVault.fetchJSON('/api/manage/settings?group=storage', { method: 'DELETE' });
+        this.applySettingsView(data, 'storage');
+        this.showToast('双写已恢复为环境变量配置', 'success');
+      } catch (e) {
+        this.showToast(e.message || '重置失败', 'error');
+      } finally {
+        this.storageSaving = false;
       }
     },
 
@@ -10853,14 +10864,14 @@ const __kvApp = Vue.createApp({
   },
 
   async mounted() {
-    this.cfgSnapshots = {
-      guest: JSON.stringify({ g: this.guestForm, s: this.storageForm }),
+    Object.assign(this.cfgSnapshots, {
+      guest: this.settingsDraft('guest'),
       thumb: JSON.stringify(this.thumbForm),
       airdrop: JSON.stringify(this.airdropForm),
       branding: JSON.stringify(this.brandingForm),
       show: JSON.stringify(this.showForm),
       session: JSON.stringify(this.sessionForm)
-    };
+    });
 
     /* 主题：无显式偏好时跟随系统（HIG 要求） */
     try {

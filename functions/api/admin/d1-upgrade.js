@@ -1,12 +1,19 @@
+import { isD1Required } from '../../utils/d1-authority.js';
 import { advanceD1Upgrade, d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 
 function json(body, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
+async function upgradeResponse(env, status) {
+  const canConfigureLegacyWrite = !status.busy &&
+    ['idle', 'review'].includes(status.phase) && !await isD1Required(env);
+  return json({ ...status, canConfigureLegacyWrite });
+}
+
 export async function onRequest({ request, env }) {
   try {
-    if (request.method === 'GET') return json(await d1UpgradeStatus(env));
+    if (request.method === 'GET') return await upgradeResponse(env, await d1UpgradeStatus(env));
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
     const origin = request.headers.get('Origin');
@@ -19,7 +26,7 @@ export async function onRequest({ request, env }) {
     if (!['start', 'continue', 'pause', 'cleanup', 'cleanup_restart'].includes(body.action)) {
       return json({ error: '请选择迁移操作。' }, 400);
     }
-    return json(await advanceD1Upgrade(env, body.action));
+    return await upgradeResponse(env, await advanceD1Upgrade(env, body.action));
   } catch (error) {
     console.warn('D1 upgrade step deferred:', error?.name || 'Error');
     return json({ phase: 'unavailable', error: '暂时无法推进升级，请稍后重试。' }, 503);
