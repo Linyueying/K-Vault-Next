@@ -6,11 +6,13 @@
 
 **Lightweight File Layer on Cloudflare Pages: Image Host · Cloud Drive · WebDAV · MCP**
 
-[![Deploy to Cloudflare Pages](https://img.shields.io/badge/Deploy-Cloudflare%20Pages-F38020?logo=cloudflare&logoColor=white)](#quick-deploy)
+[![Deploy to Cloudflare Pages](https://img.shields.io/badge/Cloudflare%20Pages-Deploy-F38020?logo=cloudflare&logoColor=white)](https://dash.cloudflare.com/?to=/:account/workers-and-pages)
 ![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
 ![Storage Backends](https://img.shields.io/badge/storage%20backends-7-blue)
 ![Max File Size](https://img.shields.io/badge/single%20file-up%20to%2010GB-orange)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
+
+[Deployment guide](#quick-deploy) · [Fork on GitHub](https://github.com/Linyueying/K-Vault-Next/fork)
 
 [中文](README.md) | **English**
 
@@ -50,7 +52,9 @@ After cutover, D1 owns business data such as file and folder indexes, trash, sha
 
 ## Quick Deploy
 
-> **Cloudflare Pages only** (no Docker / self-hosted runtime). Go live in 5 steps:
+> **Quick start:** [Fork the repository](https://github.com/Linyueying/K-Vault-Next/fork) and turn off **Copy the `dev` branch only** so your fork includes `main`. Then [open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages), choose **Create application → Pages → Import an existing Git repository**, select your fork, and set `main` as the production branch.
+>
+> The button opens the dashboard; it does not deploy or create resources for you. Follow the steps below to bind D1 (`DB`) and KV (`img_url`), configure credentials, and complete the initial D1 setup.
 
 ### Step 1: Create Cloudflare Resources
 

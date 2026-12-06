@@ -6,11 +6,13 @@
 
 **跑在 Cloudflare Pages 上的轻量文件层：图床 · 网盘 · WebDAV · MCP**
 
-[![Deploy to Cloudflare Pages](https://img.shields.io/badge/Deploy-Cloudflare%20Pages-F38020?logo=cloudflare&logoColor=white)](#快速部署)
+[![部署到 Cloudflare Pages](https://img.shields.io/badge/Cloudflare%20Pages-%E9%83%A8%E7%BD%B2-F38020?logo=cloudflare&logoColor=white)](https://dash.cloudflare.com/?to=/:account/workers-and-pages)
 ![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
 ![Storage Backends](https://img.shields.io/badge/storage%20backends-7-blue)
 ![Max File Size](https://img.shields.io/badge/single%20file-up%20to%2010GB-orange)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
+
+[部署步骤](#快速部署) · [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)
 
 **中文** | [English](README-EN.md)
 
@@ -50,7 +52,9 @@
 
 ## 快速部署
 
-> 仅支持 **Cloudflare Pages**（无 Docker / 自托管）。以下 5 步即可上线：
+> **快速入口：** 先 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，取消勾选「仅复制 `dev` 分支」，让 Fork 包含 `main`。接着[打开 Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选择「创建应用 → Pages → 导入现有 Git 仓库」，选中你的 Fork，把 `main` 设为生产分支。
+>
+> 按钮只打开控制台，不会自动部署或创建资源。请按下面步骤绑定 D1（`DB`）和 KV（`img_url`）、填写管理员账号和密码，再完成首次 D1 接管。
 
 ### 第 1 步：准备资源（Cloudflare 控制台）
 
