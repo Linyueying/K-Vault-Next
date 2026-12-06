@@ -428,7 +428,7 @@ function mountDirectDownload(KVault, fileSize = 1024) {
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
   const elements = Object.fromEntries([
     'file-name', ...[
-      'progress', 'fill', 'percent', 'bytes', 'status', 'start', 'start-label', 'cancel',
+      'progress', 'fill', 'percent', 'bytes', 'detail', 'status', 'start', 'start-label', 'pause', 'pause-label', 'cancel',
       'feedback', 'feedback-title', 'feedback-message', 'reference', 'reference-id', 'copy', 'copy-status',
     ].map(name => 'download-' + name),
   ].map(id => [id, {
@@ -489,6 +489,70 @@ test('the direct page starts on click, retains authentication, and shows progres
   assert.equal(ui('start-label').textContent, '重新下载');
   assert.equal(ui('cancel').hidden, true);
 });
+
+// Exercise the actual buttons, counter and scheduler; only the network and local writer are simulated.
+for (const resumeImmediately of [false, true]) {
+  test('direct page reports retained bytes after ' + (resumeImmediately ? 'rapid' : 'settled') + ' pause/resume', { timeout: 5000 }, async () => {
+    const MiB = 1024 * 1024, block = 18 * MiB, size = 40 * MiB, recovered = MiB / 16;
+    let now = 123456;
+    const streams = [], ranges = [], writes = [];
+    const run = loadDownloader(async (_url, req) => {
+      if (req.method === 'HEAD') return new Response(null, { headers: {
+        'Content-Length': String(size), 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+        'X-KVault-Chunk-Size': String(block), ETag: '"v1"',
+      } });
+      const [_, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.Range).map(Number);
+      ranges.push(start);
+      const body = start === block
+        ? new ReadableStream({ start(controller) { streams.push(controller); } })
+        : new Uint8Array(end - start + 1);
+      return new Response(body, { status: 206, headers: {
+        'Content-Range': `bytes ${start}-${end}/${size}`, ETag: '"v1"',
+      } });
+    }, { Date: class extends Date { static now() { return now; } } });
+    const ui = mountDirectDownload({
+      downloadBlobBudget: size, detectInAppBrowser: () => null,
+      prepareResumableDownload: async url => ({ url, writable: {
+        write({ position, data }) { writes.push([position, data.size]); },
+        truncate() {}, close() {}, abort() {},
+      } }),
+      downloadResumable: (url, options) => run(url, { ...options, maxConcurrency: 1 }),
+    }, size);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const transfer = ui('start').click();
+    try {
+      await tick();
+      now += 1000;
+      streams[0].enqueue(new Uint8Array(12 * MiB));
+      await tick();
+      assert.equal(ui('progress').value, 30 * MiB);
+      ui('pause').click();
+      assert.equal(ui('pause-label').textContent, '继续下载');
+      if (!resumeImmediately) {
+        await tick();
+        assert.equal(ui('progress').value, block, 'only the completed first slice survives pause');
+      }
+      ui('pause').click();
+      await tick();
+      assert.equal(ui('progress').value, block, 'a quick resume must still publish the asynchronous rollback');
+      now += 1000;
+      streams[1].enqueue(new Uint8Array(recovered));
+      await tick();
+      assert.equal(ui('progress').value, block + recovered, 'first retried bytes move progress below the former high-water mark');
+      assert.equal(ui('fill').style.transform, `scaleX(${(block + recovered) / size})`);
+      assert.match(ui('detail').textContent, /KB\/s/);
+      streams[1].enqueue(new Uint8Array(block - recovered));
+      streams[1].close();
+      await transfer;
+      assert.equal(ui('percent').textContent, '100%');
+      assert.deepEqual(ranges, [0, block, block, 2 * block]);
+      assert.deepEqual(writes, [[0, block], [block, block], [2 * block, size - 2 * block]]);
+    } finally {
+      ui('cancel').click();
+      await transfer;
+    }
+  });
+}
 
 test('the direct page displays the download error and reference separately', async () => {
   const id = '12345678-abcd-efab-1234-1234567890ab';

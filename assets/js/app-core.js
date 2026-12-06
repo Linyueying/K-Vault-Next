@@ -1457,11 +1457,14 @@
       if (!onProgress || cancelled) return;
       if (paused) status = "paused";
       var now = Date.now();
-      if (status === lastStatus && ((status === "downloading" && now - lastReport < 100) ||
+      // Speed counts network traffic; progress counts only bytes still retained by this job.
+      // An interrupted range loses its partial buffer. Publish that rollback even inside the throttle window.
+      var retained = total ? Math.min(total, loaded) : loaded;
+      if (retained >= displayed && status === lastStatus && ((status === "downloading" && now - lastReport < 100) ||
           (status === "cooldown" && now - lastReport < 1000))) return;
       lastStatus = status;
       lastReport = now;
-      displayed = Math.max(displayed, total ? Math.min(total, loaded) : loaded);
+      displayed = retained;
       var transferring = status === "downloading";
       onProgress(Object.assign({
         loaded: displayed, total: total || displayed,
@@ -1735,6 +1738,7 @@
               if (size !== null) total = size;
               chunks.length = batch.length = batchBytes = 0;
               loaded = offset = 0;
+              if (displayed) progress("downloading");
             }
             if (!writable && size > maxBlobBytes) throw downloadError("文件超过内存预算", "budget");
             await readBody(res, touch, check, signal, function (bytes) {
@@ -1778,10 +1782,11 @@
       var overlapWrite = false;
       var windowAt = Date.now(), windowBytes = 0, previousRate = 0;
 
-      function scheduleRetry(seg, error, generation) {
+      function scheduleRetry(seg, error, generation, discardedBytes) {
         if (error.kind === "pause" || (!error.kind && offline())) {
           seg.after = 0;
           retries.push(seg);
+          if (discardedBytes) progress(error.kind === "pause" ? "downloading" : "retrying", { segment: seg.index + 1 });
           return;
         }
         if (error.kind && error.kind !== "retry") throw error;
@@ -1871,7 +1876,7 @@
         } catch (err) {
           loaded -= bytesRead;
           if (!fatal && !cancelled) {
-            try { scheduleRetry(seg, err, generation); }
+            try { scheduleRetry(seg, err, generation, bytesRead); }
             catch (failure) {
               fatal = failure;
               if (telegram && !["version", "no-stream"].includes(fatal.kind)) {

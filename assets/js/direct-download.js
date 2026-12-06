@@ -46,11 +46,12 @@
 
   function showProgress(loaded, total, complete = false) {
     const received = Math.max(0, Math.min(total, Number(loaded) || 0));
-    const percent = complete ? 100 : total > 0 ? Math.min(99, Math.floor(received / total * 100)) : 0;
+    const ratio = total > 0 ? received / total : 0;
+    const percent = complete ? 100 : Math.min(99, Math.floor(ratio * 100));
     progress.max = total || 1;
     progress.value = received;
     setText(percentage, percent + "%");
-    fill.style.transform = "scaleX(" + percent / 100 + ")";
+    fill.style.transform = "scaleX(" + (complete ? 1 : ratio) + ")";
     const useMB = total >= 1024 * 1024;
     const unit = useMB ? " MB" : " KB";
     const divisor = useMB ? 1024 * 1024 : 1024;
@@ -112,7 +113,7 @@
     showProgress(update.loaded, total, update.status === "done");
     if (update.status === "paused") {
       setPhase("paused");
-      showStatus("已暂停", "继续时会保留已完成的分片。");
+      showStatus("已暂停", "已完成的分片会保留，未完成的分片将重新下载。");
     } else if (update.status === "saving" || update.status === "done") {
       setPhase("saving", { canCancel: update.status === "saving" && update.canCancel });
       showStatus("正在保存到本地…");
