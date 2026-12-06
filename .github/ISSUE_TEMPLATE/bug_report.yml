@@ -1,0 +1,43 @@
+name: 问题报告 / Bug report
+description: 报告部署或使用问题，不用于安全漏洞。 / Report a setup or usage problem, not a security vulnerability.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **这是公开 Issue。** 安全问题请[私下报告](https://github.com/Linyueying/K-Vault-Next/security/advisories/new)。不要提交密码、Bot Token、API Token、Cookie、私有链接、用户数据或完整 `.env`。
+
+        **This issue is public.** [Report security issues privately](https://github.com/Linyueying/K-Vault-Next/security/advisories/new). Remove passwords, tokens, cookies, private links, user data, and `.env` files from attachments.
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交号 / Release or commit
+      placeholder: v1.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 使用环境 / Environment
+      description: 填存储后端、绑定类型和浏览器或客户端，不填资源 ID 或密钥。 / List the storage backend, binding types, and browser or client. Do not include resource IDs or secrets.
+      placeholder: Cloudflare Pages, D1 + KV, R2, Chrome on Android
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 重现步骤、预期和实际结果 / Steps, expected and actual behavior
+      description: 用测试数据说明做了什么、预期看到什么、实际发生了什么。 / Describe what you did with test data, what you expected, and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 错误信息或截图（可选） / Error or screenshot (optional)
+      description: 仅贴脱敏后的片段；检查截图是否露出私有链接、密钥或个人信息。 / Share only redacted excerpts. Check screenshots for private links, secrets, and personal information.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: 提交前确认 / Before submitting
+      options:
+        - label: 这不是安全漏洞，我已删除所有敏感内容。 / This is not a vulnerability report, and I removed sensitive information.
+          required: true
