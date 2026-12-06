@@ -1860,8 +1860,6 @@ html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){background:rgba(
 .cfg-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-size:.72rem;font-weight:550;white-space:nowrap}
 .cfg-pill--custom{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
 .deployment-version__state{text-align:end;white-space:normal}
-.deployment-version__details{margin:8px 16px 0;color:var(--text-muted);font-size:.78rem;line-height:1.55}
-.deployment-version__details ol{margin:6px 0;padding-inline-start:1.3em}
 .database-status{position:relative}
 .database-status__mode{white-space:normal}
 .database-status__locators{margin:0 16px;color:var(--text-muted);font-size:.8rem;line-height:1.5}
@@ -3769,8 +3767,28 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   <section class="section" data-section="system" v-show="activeSection==='system'">
   <section class="cfg-section" aria-labelledby="deployment-version-title">
     <div class="cfg-group-head">
-      <h2 class="cfg-group-title" id="deployment-version-title">版本更新</h2>
+      <h2 class="cfg-group-title" id="deployment-version-title">版本更新
+        <q-tip v-if="activeSection === 'system'" glyph="?">
+          <template v-if="!deploymentVersionFailed && deploymentVersion?.status === 'update'">
+            1. 查看变更，升级前备份 D1 和 KV。<br>
+            2. 在 Cloudflare 所连接的 GitHub 仓库，把 <code>{{ deploymentVersion.current.branch }}</code> 同步到上游同名分支。不用切换分支。<br>
+            3. 等 Cloudflare Pages 重新部署，再在这里核对提交号。
+          </template>
+          <template v-else-if="!deploymentVersionFailed && deploymentVersion?.status === 'unknown'">
+            Cloudflare Pages Git 部署可把「构建命令」设为 <code>npm run build</code>，保持输出为项目根目录，重新部署后即可识别。直接上传没有 Git 构建信息时，可在 Cloudflare 的部署记录核对提交。
+          </template>
+          <template v-else-if="!deploymentVersionFailed && deploymentVersion?.status === 'unsupported'">
+            仅自动检查 <code>main</code> 和 <code>dev</code>，不会把其他分支当成稳定版。
+          </template>
+          <template v-else-if="!deploymentVersionFailed && ['ahead', 'diverged', 'unrelated'].includes(deploymentVersion?.status)">
+            当前部署和上游不能直接同步。先在 GitHub 核对分支与本地修改，不要强制覆盖。
+          </template>
+          <template v-else>比较当前部署和官方同名分支的提交，只检查，不会自动更新。</template>
+        </q-tip>
+      </h2>
       <div class="cfg-group-ops">
+        <a v-if="!deploymentVersionFailed && deploymentVersionCompareLink" class="cfg-reset-link"
+          :href="deploymentVersionCompareLink" target="_blank" rel="noopener noreferrer">{{ deploymentVersion?.status === 'update' ? '查看变更' : '对比提交' }}</a>
         <button type="button" class="cfg-reset-link" :disabled="deploymentVersionBusy || !deploymentVersionReady"
           @click="loadDeploymentVersion(true)">检查更新</button>
       </div>
@@ -3796,27 +3814,6 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
           :class="{ 'cfg-pill--custom': !deploymentVersionFailed && deploymentVersion?.status === 'update' }">{{ deploymentVersionState }}</span>
       </div>
     </div>
-    <template v-if="!deploymentVersionFailed">
-      <div v-if="deploymentVersion?.status === 'update'" class="deployment-version__details">
-        <ol>
-          <li>先查看变更，升级前备份 D1 和 KV。</li>
-          <li>打开你连接到 Cloudflare 的 GitHub 仓库，把它的 <code>{{ deploymentVersion.current.branch }}</code> 分支同步到上游同名分支。不用切换分支。</li>
-          <li>等 Cloudflare Pages 重新部署，在这里核对新提交号。</li>
-        </ol>
-        <a class="cfg-reset-link" :href="deploymentVersionCompareLink" target="_blank" rel="noopener noreferrer">查看这次变更</a>
-      </div>
-      <p v-else-if="deploymentVersion?.status === 'unknown'" class="deployment-version__details">
-        Cloudflare Pages Git 部署可把「构建命令」设为 <code>npm run build</code>，保持输出为项目根目录，重新部署后即可识别。直接上传没有 Git 构建信息时，也可以在 Cloudflare 的部署记录核对提交。
-      </p>
-      <p v-else-if="deploymentVersion?.status === 'unsupported'" class="deployment-version__details">
-        仅自动检查 <code>main</code> 和 <code>dev</code>，不会把其他分支当成稳定版。
-      </p>
-      <p v-else-if="['ahead', 'diverged', 'unrelated'].includes(deploymentVersion?.status)" class="deployment-version__details">
-        当前部署和上游不能直接同步。先在 GitHub 核对分支与本地修改，不要强制覆盖。
-        <a v-if="deploymentVersionCompareLink" class="cfg-reset-link" :href="deploymentVersionCompareLink"
-          target="_blank" rel="noopener noreferrer">对比提交</a>
-      </p>
-    </template>
   </section>
   <section class="cfg-section database-status" aria-labelledby="database-status-title">
     <div class="cfg-group-head">
@@ -4360,31 +4357,38 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </section>
 
-  <section class="liquid-card panel-inline">
-    <h2 class="dialog-title">
-      <i class="fas fa-shield-halved"></i>
-      <span>直链防盗链</span>
-      <q-tip>保护文件直链和缩略图。同源和地址栏直访自动放行。通过其他网站访问时，浏览器需提供允许的来源。</q-tip>
-    </h2>
-    <div class="token-section" v-if="hotlinkForm">
-      <div class="settings-switch-row">
-        <div class="settings-switch-text"><strong>启用 Referer 防盗链</strong></div>
-        <label class="switch">
-          <input type="checkbox" v-model="hotlinkForm.enabled" role="switch" aria-label="启用 Referer 防盗链"
-                 :disabled="hotlinkSaving || settingsLoading" />
-          <span class="switch__track"></span>
-          <span class="switch__thumb"></span>
-        </label>
+  <!-- ===== 系统设置：直链防盗链 ===== -->
+  <section class="cfg-section" aria-labelledby="hotlink-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="hotlink-title">
+        直链防盗链
+        <q-tip v-if="activeSection === 'system'">保护文件直链和缩略图。同源和地址栏直访自动放行。通过其他网站访问时，浏览器需提供允许的来源。</q-tip>
+      </h2>
+      <div class="cfg-group-ops" v-if="hotlinkForm">
+        <button type="button" class="cfg-reset-link" :disabled="hotlinkSaving || settingsLoading" @click="saveHotlinkSettings">
+          {{ hotlinkSaving ? '保存中…' : '保存设置' }}
+        </button>
       </div>
-      <div class="token-field">
-        <label for="hotlink-origins">额外允许的来源（每行一个）</label>
-        <textarea id="hotlink-origins" class="token-input" v-model="hotlinkForm.origins" rows="3"
-                  :disabled="hotlinkSaving || settingsLoading" placeholder="https://example.com"></textarea>
+    </div>
+    <div class="cfg-group" v-if="hotlinkForm" :aria-busy="String(hotlinkSaving || settingsLoading)">
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta"><strong id="hotlink-enabled-label">启用防盗链</strong></div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" v-model="hotlinkForm.enabled" role="switch"
+                   aria-labelledby="hotlink-enabled-label" :disabled="hotlinkSaving || settingsLoading">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
       </div>
-      <button type="button" class="btn btn--primary" :disabled="hotlinkSaving || settingsLoading" @click="saveHotlinkSettings">
-        <i class="fas" :class="hotlinkSaving ? 'fa-circle-notch fa-spin' : 'fa-check'"></i>
-        <span>{{ hotlinkSaving ? '保存中…' : '保存防盗链设置' }}</span>
-      </button>
+      <div class="cfg-row">
+        <div class="cfg-row__meta">
+          <label for="hotlink-origins"><strong>额外允许的来源</strong><span>每行一个，包含 http:// 或 https://</span></label>
+          <textarea id="hotlink-origins" class="textarea" v-model="hotlinkForm.origins" rows="3"
+                    :disabled="hotlinkSaving || settingsLoading" spellcheck="false" placeholder="https://example.com"></textarea>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -5103,6 +5107,7 @@ const QTIP_PAD = 10;  // 浮层与视口边缘的最小留白
 
 const qTipComponent = {
   name: 'q-tip',
+  props: { glyph: { type: String, default: 'i' } },
   data() { return { open: false, pinned: false, pos: { left: '0px', top: '0px' } }; },
   mounted() {
     this._onDocDown = (e) => {
@@ -5175,7 +5180,7 @@ const qTipComponent = {
       <button type="button" class="qtip__dot" ref="dot"
               aria-label="查看说明"
               :aria-expanded="String(open)"
-              @click.stop="toggle"><i class="qtip__glyph">i</i></button>
+              @click.stop="toggle"><i class="qtip__glyph">{{ glyph }}</i></button>
       <teleport to="body">
         <span class="qtip__pop" v-show="open" ref="pop" role="tooltip"
               :style="pos"
