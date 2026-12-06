@@ -43,7 +43,7 @@
             <a href="/admin/files">后台</a>
           </nav>
           <div class="kv-actions">
-            <button type="button" class="kv-pill-btn" v-if="phase==='unlocked'" @click="lock">
+            <button type="button" class="kv-pill-btn vault-lock-btn" v-if="phase==='unlocked'" @click="lock">
               <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
                 <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
                 <path d="M7 11V7a5 5 0 0 1 10 0v4" />
@@ -79,7 +79,10 @@
 
   <div class="vault-content">
   <main class="vault-main">
-  <p v-if="syncAlert" class="hint" role="alert">{{ syncAlert }}</p>
+  <div v-if="syncAlert && phase !== 'unlocked'" class="vault-banner vault-banner--danger" role="alert">
+    <i aria-hidden="true" class="fas fa-triangle-exclamation"></i>
+    <span class="vault-banner__text">{{ syncAlert }}</span>
+  </div>
   <!-- 启动中 -->
   <div v-if="phase==='loading'" class="vault-surface loading-block" role="status">
     <i aria-hidden="true" class="fas fa-circle-notch fa-spin"></i> 正在校验登录状态…
@@ -161,108 +164,213 @@
     <template v-else>
       <section class="workspace-head" aria-labelledby="workspace-title">
         <div class="workspace-identity">
-          <span class="workspace-mark" aria-hidden="true"><i class="fas fa-shield-halved"></i></span>
-          <div>
-            <h1 id="workspace-title">密码库</h1>
-            <p class="workspace-status">
-              <span><i aria-hidden="true" class="fas fa-shield-halved"></i> 已解锁</span>
-              <button type="button" class="sync-trigger" :disabled="syncState==='syncing'"
-                      @click="syncNow({ manual: true })" title="立即同步" :aria-description="lastSyncedAt ? '上次同步 ' + formatTime(lastSyncedAt) : undefined">
-                <span :class="syncDotClass" aria-hidden="true"></span>
-                <span role="status">{{ syncText }}</span>
-                <i aria-hidden="true" class="fas fa-rotate" :class="{'fa-spin': syncState==='syncing'}"></i>
-              </button>
-              <button v-if="syncState==='deleted'" type="button" class="text-btn" @click="startNewVault">新建云端密码库</button>
-            </p>
-          </div>
+          <h1 id="workspace-title">密码库</h1>
+          <button type="button" class="sync-trigger" :class="syncTriggerClass" :disabled="syncState==='syncing'"
+                  @click="syncNow({ manual: true })" :title="syncText" :aria-description="lastSyncedAt ? '上次同步 ' + formatTime(lastSyncedAt) : undefined">
+            <span :class="syncDotClass" aria-hidden="true"></span>
+            <span role="status">{{ syncShortText }}</span>
+            <i aria-hidden="true" class="fas fa-rotate" :class="{'fa-spin': syncState==='syncing'}"></i>
+          </button>
         </div>
-        <div class="workspace-tools" aria-label="密码库工具">
-          <button class="btn btn--sm" @click="openGenerator()"><i aria-hidden="true" class="fas fa-wand-magic-sparkles"></i>生成器</button>
-          <button class="btn btn--sm" @click="openSecurity()"><i aria-hidden="true" class="fas fa-stethoscope"></i>安全检查</button>
-          <button class="btn btn--sm" @click="showIo=true"><i aria-hidden="true" class="fas fa-file-import"></i>导入导出</button>
-          <button class="btn btn--sm" @click="showSettings=true"><i aria-hidden="true" class="fas fa-gear"></i>设置</button>
+        <div class="workspace-actions">
+          <div class="sec" ref="moreMenu" @keydown.esc.stop="closeMoreMenu(true)" @keydown="onMenuKeydown($event, 'moreMenu')">
+            <button ref="moreTrigger" type="button" class="btn btn--sm vault-more-btn"
+                    @click="toggleMoreMenu" :aria-expanded="menuMore" aria-haspopup="menu" aria-controls="vault-more-options">
+              <i aria-hidden="true" class="fas fa-ellipsis"></i>
+              <span>更多</span>
+            </button>
+            <div v-if="menuMore" id="vault-more-options" class="menu-pop" role="menu" aria-label="密码库工具">
+              <button type="button" class="menu-item" role="menuitem" @click="runMoreAction('generator')">
+                <i aria-hidden="true" class="fas fa-wand-magic-sparkles"></i><span>生成器</span>
+              </button>
+              <button type="button" class="menu-item" role="menuitem" @click="runMoreAction('security')">
+                <i aria-hidden="true" class="fas fa-stethoscope"></i><span>安全检查</span>
+              </button>
+              <button type="button" class="menu-item" role="menuitem" @click="runMoreAction('io')">
+                <i aria-hidden="true" class="fas fa-file-import"></i><span>导入导出</span>
+              </button>
+              <button type="button" class="menu-item" role="menuitem" @click="runMoreAction('settings')">
+                <i aria-hidden="true" class="fas fa-gear"></i><span>设置</span>
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 
-    <div class="vault-shell" :data-view="uiView">
+      <div v-if="syncState==='failed' || syncAlert || syncState==='deleted' || conflictItems.length || recoveryCount" class="vault-banners">
+        <div v-if="syncState==='failed' || syncAlert" class="vault-banner vault-banner--danger" role="alert">
+          <i aria-hidden="true" class="fas fa-triangle-exclamation"></i>
+          <span class="vault-banner__text">{{ syncAlert || '云端同步失败，当前修改暂存在本地。' }}</span>
+          <button type="button" class="btn btn--sm vault-banner__act" :disabled="syncState==='syncing'" @click="syncNow({ manual: true })">重试同步</button>
+        </div>
+        <div v-if="syncState==='deleted'" class="vault-banner vault-banner--danger" role="alert">
+          <i aria-hidden="true" class="fas fa-triangle-exclamation"></i>
+          <span class="vault-banner__text">云端密码库已删除，当前仅保留本地加密副本。</span>
+          <button type="button" class="btn btn--sm vault-banner__act" :disabled="busy" @click="startNewVault">新建云端密码库</button>
+        </div>
+        <div v-if="conflictItems.length" class="vault-banner vault-banner--warn" role="alert">
+          <i aria-hidden="true" class="fas fa-triangle-exclamation"></i>
+          <span class="vault-banner__text">检测到 {{ conflictItems.length }} 条同步冲突副本，请核对处理。</span>
+          <button v-if="!filterConflict" type="button" class="btn btn--sm vault-banner__act" @click="viewConflicts">查看冲突</button>
+          <button v-else type="button" class="btn btn--sm vault-banner__act" @click="clearFilters(true)">返回全部</button>
+        </div>
+        <div v-if="recoveryCount" class="vault-banner vault-banner--warn" role="status">
+          <i aria-hidden="true" class="fas fa-clock-rotate-left"></i>
+          <span class="vault-banner__text">有 {{ recoveryCount }} 份改密前的待同步本地副本。</span>
+          <button type="button" class="btn btn--sm vault-banner__act" @click="showIo=true">去恢复</button>
+        </div>
+      </div>
 
-      <!-- 侧栏 -->
-      <aside class="vault-sidebar" aria-label="记录分类">
-        <div class="side-sec" role="group" aria-label="视图">
-          <div class="side-label">视图</div>
-          <button class="side-item" :class="{active:filterType==='all' && !filterFolder}" :aria-pressed="filterType==='all' && !filterFolder" @click="setFilter('all')">
-            <i aria-hidden="true" class="fas fa-inbox si"></i>全部项目<span class="si-count">{{ liveCount('all') }}</span>
-          </button>
-          <button class="side-item" :class="{active:filterType==='favorites'}" :aria-pressed="filterType==='favorites'" @click="setFilter('favorites')">
-            <i aria-hidden="true" class="fas fa-star si"></i>收藏<span class="si-count">{{ liveCount('favorites') }}</span>
-          </button>
-          <button class="side-item" :class="{active:filterType==='totp'}" :aria-pressed="filterType==='totp'" @click="setFilter('totp')">
-            <i aria-hidden="true" class="fas fa-clock-rotate-left si"></i>验证码<span class="si-count">{{ totpItems.length }}</span>
-          </button>
-          <button class="side-item" :class="{active:filterType==='trash'}" :aria-pressed="filterType==='trash'" @click="setFilter('trash')">
-            <i aria-hidden="true" class="fas fa-trash-can si"></i>回收站<span class="si-count">{{ doc.deleted.length }}</span>
-          </button>
-        </div>
-        <div class="side-sec" role="group" aria-label="类型">
-          <div class="side-label">类型</div>
-          <button class="side-item" v-for="t in typeList" :key="t.key"
-                  :class="{active:filterType===t.key}" :aria-pressed="filterType===t.key" @click="setFilter(t.key)">
-            <i aria-hidden="true" class="fas si" :class="t.icon"></i>{{ t.label }}<span class="si-count">{{ liveCount(t.key) }}</span>
-          </button>
-        </div>
-        <div class="side-sec">
-          <div class="side-label">文件夹<button class="icon-btn" @click="startAddFolder" title="新建文件夹" aria-label="新建文件夹"><i aria-hidden="true" class="fas fa-plus"></i></button></div>
-          <div v-if="addingFolder" style="padding:0 4px 6px">
-            <input ref="folderInput" class="input" v-model="newFolderName" aria-label="文件夹名称" placeholder="文件夹名称" @keyup.enter="confirmAddFolder" @keyup.esc="cancelAddFolder" @blur="confirmAddFolder">
-          </div>
-          <div v-for="f in sortedFolders" :key="f.id" class="folder-row">
-            <button class="side-item" :class="{active:filterFolder===f.id}" :aria-pressed="filterFolder===f.id" @click="setFolder(f.id)">
-              <i aria-hidden="true" class="fas fa-folder si"></i><span>{{ f.name }}</span>
-            </button>
-            <span class="si-act">
-              <button class="icon-btn" @click="renameFolder(f)" title="重命名文件夹" :aria-label="'重命名 ' + f.name"><i aria-hidden="true" class="fas fa-pen"></i></button>
-              <button class="icon-btn danger" @click="deleteFolder(f)" title="删除文件夹" :aria-label="'删除 ' + f.name"><i aria-hidden="true" class="fas fa-trash"></i></button>
-            </span>
-          </div>
-        </div>
-      </aside>
+    <div class="vault-shell" :data-view="uiView">
 
       <!-- 列表 -->
       <section class="vault-list" aria-labelledby="list-title">
+        <h2 id="list-title" class="vault-sr-only">{{ listTitle }}（{{ displayedCount }} 项）</h2>
         <div class="list-toolbar">
-          <div class="list-heading">
-            <div>
-              <h2 id="list-title">{{ listTitle }}</h2>
-              <p class="hint">{{ displayedCount }} 项</p>
+          <div class="list-primary">
+            <div class="search-wrap">
+              <i aria-hidden="true" class="fas fa-magnifying-glass"></i>
+              <input ref="searchInput" class="input" v-model="search" aria-label="搜索密码库"
+                     placeholder="搜索记录、账号或网址" @keydown.esc.stop="search=''">
+              <button type="button" class="search-clear" v-if="search" @click="clearSearch" title="清空搜索" aria-label="清空搜索"><i aria-hidden="true" class="fas fa-xmark"></i></button>
             </div>
-            <div class="sec" ref="newMenu" @keydown.esc.stop="closeNewMenu(true)">
-              <button ref="newTrigger" class="btn btn--primary btn--sm" @click="toggleNewMenu"
-                      :aria-expanded="menuNew" aria-controls="vault-new-options"><i aria-hidden="true" class="fas fa-plus"></i>新建</button>
-              <div v-if="menuNew" id="vault-new-options" class="menu-pop">
-                <button v-for="t in typeList" :key="t.key" class="menu-item" @click="newItem(t.key)">
-                  <i aria-hidden="true" class="fas" :class="t.icon"></i>{{ t.label }}
+            <div class="sec" ref="newMenu" @keydown.esc.stop="closeNewMenu(true)" @keydown="onMenuKeydown($event, 'newMenu')">
+              <button ref="newTrigger" type="button" class="btn btn--primary btn--sm vault-new-btn" @click="toggleNewMenu"
+                      :aria-expanded="menuNew" aria-haspopup="menu" aria-controls="vault-new-options">
+                <i aria-hidden="true" class="fas fa-plus"></i><span>新建</span>
+              </button>
+              <div v-if="menuNew" id="vault-new-options" class="menu-pop" role="menu" aria-label="新建记录类型">
+                <button type="button" v-for="t in typeList" :key="t.key" class="menu-item" role="menuitem" @click="newItem(t.key)">
+                  <i aria-hidden="true" class="fas" :class="t.icon"></i><span>{{ t.label }}</span>
                 </button>
               </div>
             </div>
           </div>
-          <div class="list-actions">
-            <div class="search-wrap">
-              <i aria-hidden="true" class="fas fa-magnifying-glass"></i>
-              <input ref="searchInput" class="input" v-model="search" aria-label="搜索密码库"
-                     placeholder="搜索记录" @keydown.esc.stop="search=''">
-              <button class="search-clear" v-if="search" @click="clearSearch" title="清空搜索" aria-label="清空搜索"><i aria-hidden="true" class="fas fa-xmark"></i></button>
+
+          <div class="list-nav">
+            <div class="vault-tabs" role="group" aria-label="快捷视图">
+              <button type="button" class="vault-tab" :class="{'is-on': filterType==='all' && !filterFolder && !filterConflict}"
+                      :aria-pressed="filterType==='all' && !filterFolder && !filterConflict" @click="selectFilter('all')">
+                <span>全部</span><span class="vault-tab__count">{{ liveCount('all') }}</span>
+              </button>
+              <button type="button" class="vault-tab" :class="{'is-on': filterType==='favorites' && !filterConflict}"
+                      :aria-pressed="filterType==='favorites' && !filterConflict" @click="selectFilter('favorites')">
+                <span>收藏</span><span class="vault-tab__count">{{ liveCount('favorites') }}</span>
+              </button>
+              <button type="button" class="vault-tab" :class="{'is-on': filterType==='totp' && !filterConflict}"
+                      :aria-pressed="filterType==='totp' && !filterConflict" @click="selectFilter('totp')">
+                <span>验证码</span><span class="vault-tab__count">{{ totpItems.length }}</span>
+              </button>
             </div>
-            <select class="select" v-model="sort" title="排序" aria-label="排序">
-              <option value="edited">最近修改</option>
-              <option value="created">最近创建</option>
-              <option value="name">名称 A–Z</option>
-            </select>
+
+            <div class="sec filter-anchor" ref="filterMenu" @keydown.esc.stop="onFilterEsc">
+              <button ref="filterTrigger" type="button" class="vault-filter-btn"
+                      :class="{'is-active': hasActiveFilter || sort !== 'edited'}"
+                      @click="toggleFilterMenu" :aria-expanded="menuFilter" aria-haspopup="dialog" aria-controls="vault-filter-panel">
+                <i aria-hidden="true" class="fas fa-sliders"></i>
+                <span>筛选</span>
+                <span v-if="hasActiveFilter" class="vault-filter-dot" aria-hidden="true"></span>
+              </button>
+
+              <div v-if="menuFilter" id="vault-filter-panel" class="filter-pop" role="region" aria-label="筛选、文件夹与回收站">
+                <div class="filter-sec" role="group" aria-label="按类型筛选">
+                  <div class="filter-sec-head">
+                    <span class="filter-sec-title">类型</span>
+                  </div>
+                  <button type="button" class="filter-opt" v-for="t in typeList" :key="t.key"
+                          :class="{'is-selected': filterType===t.key && !filterFolder && !filterConflict}"
+                          :aria-pressed="filterType===t.key && !filterFolder && !filterConflict"
+                          @click="selectFilter(t.key)">
+                    <i aria-hidden="true" class="fas filter-opt__ico" :class="t.icon"></i>
+                    <span class="filter-opt__name">{{ t.label }}</span>
+                    <span class="filter-opt__count">{{ liveCount(t.key) }}</span>
+                    <i v-if="filterType===t.key && !filterFolder && !filterConflict" aria-hidden="true" class="fas fa-check filter-opt__check"></i>
+                  </button>
+                </div>
+
+                <div class="filter-sec" role="group" aria-label="文件夹">
+                  <div class="filter-sec-head">
+                    <span class="filter-sec-title">文件夹</span>
+                    <button type="button" class="text-btn filter-add-btn" @click="startAddFolder">
+                      <i aria-hidden="true" class="fas fa-plus"></i> 新建
+                    </button>
+                  </div>
+                  <div v-if="addingFolder" class="filter-add-row">
+                    <input ref="folderInput" class="input" v-model="newFolderName" aria-label="文件夹名称" placeholder="输入文件夹名称后回车"
+                           @keyup.enter="confirmAddFolder" @keydown.esc.stop="cancelAddFolder" @blur="confirmAddFolder">
+                  </div>
+                  <p v-if="!sortedFolders.length && !addingFolder" class="filter-empty">暂无文件夹</p>
+                  <div v-for="f in sortedFolders" :key="f.id" class="filter-folder-item">
+                    <div class="filter-folder-row">
+                      <button type="button" class="filter-opt filter-folder-btn" :class="{'is-selected': filterFolder===f.id && !filterConflict}"
+                              :aria-pressed="filterFolder===f.id && !filterConflict" :title="f.name" @click="selectFolder(f.id)">
+                        <i aria-hidden="true" class="fas fa-folder filter-opt__ico"></i>
+                        <span class="filter-opt__name">{{ f.name }}</span>
+                        <span class="filter-opt__count">{{ folderCount(f.id) }}</span>
+                        <i v-if="filterFolder===f.id && !filterConflict" aria-hidden="true" class="fas fa-check filter-opt__check"></i>
+                      </button>
+                      <button type="button" class="icon-btn folder-more-btn" :data-folder-trigger="f.id"
+                              :aria-label="'管理文件夹 ' + f.name" :aria-expanded="folderMenuId===f.id"
+                              @click.stop="toggleFolderMenu(f.id)">
+                        <i aria-hidden="true" class="fas fa-ellipsis"></i>
+                      </button>
+                    </div>
+                    <div v-if="folderMenuId===f.id" class="folder-action-bar" role="group" :aria-label="f.name + ' 操作'">
+                      <button type="button" class="folder-action-btn" @click.stop="onRenameFolder(f)">
+                        <i aria-hidden="true" class="fas fa-pen"></i>重命名
+                      </button>
+                      <button type="button" class="folder-action-btn is-danger" @click.stop="onDeleteFolder(f)">
+                        <i aria-hidden="true" class="fas fa-trash"></i>删除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="filter-sec" role="group" aria-label="其他视图">
+                  <button type="button" class="filter-opt filter-trash-opt" :class="{'is-selected': filterType==='trash'}"
+                          :aria-pressed="filterType==='trash'" @click="selectFilter('trash')">
+                    <i aria-hidden="true" class="fas fa-trash-can filter-opt__ico"></i>
+                    <span class="filter-opt__name">回收站</span>
+                    <span class="filter-opt__count">{{ doc.deleted.length }}</span>
+                    <i v-if="filterType==='trash'" aria-hidden="true" class="fas fa-check filter-opt__check"></i>
+                  </button>
+                </div>
+
+                <div class="filter-sec filter-sort-sec">
+                  <label class="filter-sort-label" for="vault-sort-select">排序</label>
+                  <select id="vault-sort-select" class="select" v-model="sort" title="排序" aria-label="排序">
+                    <option value="edited">最近修改</option>
+                    <option value="created">最近创建</option>
+                    <option value="name">名称 A–Z</option>
+                  </select>
+                </div>
+
+                <div v-if="hasActiveFilter" class="filter-pop-foot">
+                  <button type="button" class="text-btn" @click="clearFilters(true)">清除筛选</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="hasActiveFilter" class="active-filter-bar" :class="{'is-trash': filterType==='trash', 'is-warn': filterConflict}">
+            <span class="active-filter-chip" :title="activeFilterLabel">
+              <i aria-hidden="true" class="fas" :class="activeFilterIcon"></i>
+              <span class="active-filter-text">{{ activeFilterLabel }}</span>
+              <span class="active-filter-count">{{ displayedCount }} 项</span>
+            </span>
+            <button type="button" class="active-filter-clear" @click="clearFilters(true)" aria-label="清除当前筛选">
+              <i aria-hidden="true" class="fas fa-xmark"></i><span>清除</span>
+            </button>
           </div>
         </div>
 
         <!-- 验证码视图 -->
         <div v-if="filterType==='totp'" class="vault-items list-arrival">
-          <div v-if="!visibleTotpItems.length" class="empty-state empty-state--sm"><i aria-hidden="true" class="fas fa-clock-rotate-left"></i><div>{{ search ? '没有匹配的验证码' : '没有绑定 TOTP 的登录项' }}</div></div>
+          <div v-if="!visibleTotpItems.length" class="empty-state empty-state--sm">
+            <i aria-hidden="true" class="fas fa-clock-rotate-left"></i>
+            <div>{{ search ? '没有匹配的验证码' : '没有绑定 TOTP 的登录项' }}</div>
+            <button v-if="search" type="button" class="btn btn--sm empty-state-act" @click="clearSearch">清空搜索</button>
+          </div>
           <div v-for="it in visibleTotpItems" :key="'t'+it.id" class="totp-card">
             <div class="vi-icon">
               <i aria-hidden="true" class="fas fa-shield-halved"></i>
@@ -280,13 +388,13 @@
                 <circle class="fg" cx="17" cy="17" r="14" :stroke-dasharray="ringLen" :stroke-dashoffset="ringOffset(it.id)"></circle>
               </svg>
             </div>
-            <button class="icon-btn" @click="copyField(totpMap[it.id] && totpMap[it.id].code, '验证码已复制', true)" :disabled="!totpMap[it.id]" title="复制验证码"><i aria-hidden="true" class="fas fa-copy"></i></button>
+            <button type="button" class="icon-btn" @click="copyField(totpMap[it.id] && totpMap[it.id].code, '验证码已复制', true)" :disabled="!totpMap[it.id]" title="复制验证码" aria-label="复制验证码"><i aria-hidden="true" class="fas fa-copy"></i></button>
           </div>
         </div>
 
         <!-- 常规列表 -->
-        <div v-else-if="visibleItems.length" :key="filterFolder || filterType" class="vault-items list-arrival">
-          <button class="vault-item" v-for="it in visibleItems" :key="it.id" :data-kind="it.type"
+        <div v-else-if="visibleItems.length" :key="(filterConflict ? 'conflict:' : '') + (filterFolder || filterType)" class="vault-items list-arrival">
+          <button type="button" class="vault-item" v-for="it in visibleItems" :key="it.id" :data-kind="it.type"
                   :class="{active:selectedId===it.id}" :aria-pressed="selectedId===it.id" @click="openItem(it, $event)">
             <div class="vi-icon">
               <i aria-hidden="true" class="fas" :class="typeIcon(it.type)"></i>
@@ -298,14 +406,22 @@
               <div class="vi-title">{{ it.name || '（无名称）' }}</div>
               <div class="vi-sub">{{ subtitle(it) }}</div>
             </div>
+            <span v-if="it.conflictOf" class="chip chip-warn vi-badge">冲突</span>
             <i aria-hidden="true" class="fas fa-star vi-star" v-if="it.favorite"></i>
           </button>
         </div>
         <div v-else class="empty-state empty-state--sm">
-          <i aria-hidden="true" class="fas fa-inbox"></i>
+          <i aria-hidden="true" class="fas" :class="filterType==='trash' ? 'fa-trash-can' : 'fa-inbox'"></i>
           <div v-if="filterType==='trash'">回收站是空的。</div>
           <div v-else-if="search">没有匹配「{{ search }}」的项目。</div>
-          <div v-else>此视图没有记录。你可以新建一条。</div>
+          <div v-else-if="filterConflict">当前没有未处理的冲突副本。</div>
+          <div v-else-if="hasActiveFilter">「{{ listTitle }}」暂无记录。</div>
+          <div v-else>暂无记录，点击「新建」添加第一条。</div>
+          <div class="btn-row empty-state-act">
+            <button v-if="search" type="button" class="btn btn--sm" @click="clearSearch">清空搜索</button>
+            <button v-if="hasActiveFilter" type="button" class="btn btn--sm" @click="clearFilters(true)">{{ filterType==='trash' ? '返回全部' : '清除筛选' }}</button>
+            <button v-else-if="!search" type="button" class="btn btn--primary btn--sm" @click="newItem('login')"><i aria-hidden="true" class="fas fa-plus"></i>新建登录</button>
+          </div>
         </div>
       </section>
 
@@ -585,9 +701,9 @@
         </div>
 
         <div v-else class="pane-empty pane-arrival">
-          <vault-seal class="pane-art" compact></vault-seal>
+          <span class="pane-empty__mark" aria-hidden="true"><i class="fas fa-lock"></i></span>
           <h2>查看记录</h2>
-          <p>从列表选择一条记录，或使用「新建」添加记录。</p>
+          <p>从左侧列表选择一条记录，或点击「新建」添加。</p>
         </div>
       </section>
     </div>

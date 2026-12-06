@@ -45,10 +45,15 @@ async function login(page) {
   await page.waitForURL(/\/vault(?:\.html)?$/);
 }
 
+async function openMoreTool(page, name) {
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
 async function unlock(page) {
   await page.locator('#unlock-master').fill(vaultPassword);
   await page.getByRole('button', { name: '解锁', exact: true }).click();
-  await page.getByRole('button', { name: '导入导出' }).waitFor();
+  await page.getByRole('button', { name: '更多', exact: true }).waitFor();
 }
 
 try {
@@ -81,12 +86,12 @@ try {
     await page.locator('#setup-master').fill(vaultPassword);
     await page.locator('#setup-confirm').fill(vaultPassword);
     await page.getByRole('button', { name: '创建密码库' }).click();
-    await page.getByRole('button', { name: '导入导出' }).waitFor();
+    await page.getByRole('button', { name: '更多', exact: true }).waitFor();
   } else {
     await unlock(page);
   }
 
-  await page.getByRole('button', { name: '导入导出' }).click();
+  await openMoreTool(page, '导入导出');
   await page.getByRole('button', { name: '导入', exact: true }).click();
   await page.locator('input[type=file]').setInputFiles({
     name: 'synthetic.csv', mimeType: 'text/csv',
@@ -95,7 +100,7 @@ try {
   await page.getByRole('button', { name: '导入', exact: true }).last().click();
   await page.getByText('Synthetic browser entry', { exact: true }).first().waitFor();
 
-  await page.getByRole('button', { name: '导入导出' }).click();
+  await openMoreTool(page, '导入导出');
   await page.getByRole('button', { name: '导出', exact: true }).click();
   await page.locator('#vault-backup-export').fill(backupPassword);
   const [download] = await Promise.all([
@@ -133,7 +138,7 @@ try {
   await login(phone);
   await unlock(phone);
   await phone.getByText('Synthetic browser entry', { exact: true }).first().waitFor();
-  await phone.getByRole('button', { name: '导入导出' }).click();
+  await openMoreTool(phone, '导入导出');
   await phone.getByRole('button', { name: '导入', exact: true }).click();
   await phone.locator('input[type=file]').setInputFiles({
     name: 'synthetic-encrypted.json', mimeType: 'application/json', buffer: Buffer.from(backupText),
@@ -142,7 +147,7 @@ try {
   await phone.getByRole('button', { name: '导入', exact: true }).last().click();
   await phone.getByText(/已导入 \d+ 条记录/).waitFor();
   await phone.clock.install();
-  await phone.getByRole('button', { name: '设置', exact: true }).click();
+  await openMoreTool(phone, '设置');
   await phone.getByLabel('自动锁定', { exact: true }).selectOption('1');
   await phone.clock.fastForward(61_000);
   await phone.locator('#unlock-master').waitFor();
