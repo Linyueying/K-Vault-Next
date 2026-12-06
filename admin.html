@@ -2397,7 +2397,6 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
                  :data-ql-key="item.__isFolder ? null : item.name"
                  :draggable="desktopDrag"
                  @click="onEntryClick(item, $event)"
-                 @dblclick="onEntryDoubleClick(item, $event)"
                  @keydown.self="onEntryKey(item, index, $event)"
                  @contextmenu.prevent.stop="openEntryContext(item, $event)"
                  @pointerdown="onCardPressStart(item, $event)"
@@ -6586,15 +6585,14 @@ const __kvApp = Vue.createApp({
         this._pressFiredId = null;
         return;
       }
-      const pointer = event.pointerType || this._entryPointerType;
-      if (this.longPressActive || (pointer === 'mouse' && event.detail)) this.selectEntry(item, event);
-      else this.openEntry(item, event.currentTarget);
-    },
-    onEntryDoubleClick(item, event) {
-      if (!this.longPressActive && this._entryPointerType === 'mouse' &&
-          !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.target.closest('button, a, input')) {
-        this.openEntry(item, event.currentTarget);
+      if (this.longPressActive || event.shiftKey || event.ctrlKey || event.metaKey) {
+        this.selectEntry(item, event);
+        return;
       }
+      // A double-click already opened on its first click. Don't reopen the
+      // preview or navigate again on the second click in that sequence.
+      if (event.detail > 1) return;
+      this.openEntry(item, event.currentTarget);
     },
     onEntryKey(item, index, event) {
       const source = event.currentTarget;
