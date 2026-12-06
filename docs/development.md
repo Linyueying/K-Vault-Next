@@ -6,7 +6,7 @@
 
 ## 1. 快速启动本地全栈
 
-本项目为纯 **Cloudflare Pages + Pages Functions** 架构，**无构建步骤、零运行时依赖**（仅需 Node 22+ 与 Python 3）：
+本项目为纯 **Cloudflare Pages + Pages Functions** 架构，**无需编译打包、零运行时依赖**（仅需 Node 22+ 与 Python 3）：
 
 ```bash
 npm install
@@ -42,7 +42,7 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 
 | 维度 | 约定 |
 | :--- | :--- |
-| **无构建步骤** | 仓库根目录即发布产物，禁止引入 Vite / Webpack / TS 编译产物或 `dist/` |
+| **无需编译打包** | 仓库根目录即发布产物，禁止引入 Vite / Webpack / TS 编译产物或 `dist/`。`npm run build` 只生成可选的部署版本信息。 |
 | **零运行时依赖** | 业务代码仅使用 Cloudflare Workers / Web Standard API，禁止添加 `dependencies` |
 | **样式单一真源** | 公共 Design Token、组件与 `@keyframes` 必须写在 `assets/css/design-system.css`；**严禁在任何 `.html` 页面内联 `<style>` 中定义 `@keyframes`** |
 | **共享 JS 层** | 通用页面工具在 `assets/js/app-core.js`（`window.KVault`）；浏览器上传机制在 `assets/js/upload-engine.js`（`window.KVaultUploadEngine`），不在页面里重复实现 |

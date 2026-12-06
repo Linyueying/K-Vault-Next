@@ -59,6 +59,12 @@ First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a
 
 Current stable release: [v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0). If you already have a site, you don't need to create another Pages project.
 
+### Check for updates in the admin panel
+
+After deploying code that includes this feature, open **System Settings → Version updates**. The card shows the deployed branch and commit. It compares `main` only with upstream `main`, and `dev` only with upstream `dev`. If an update is available, sync that branch in your fork and check the new commit under **Deployments** in Cloudflare. Checking for updates does not merge, deploy, or migrate anything for you.
+
+If the card cannot identify the deployment, set the Pages **Build command** to `npm run build` and the **Build output directory** to `.`, then redeploy. This only records the branch and commit Cloudflare supplied. No new bindings or GitHub token are needed.
+
 - **Already using only KV?** Keep your original `img_url` and continue running in compatibility mode. To move to D1, add a `DB` binding and follow the migration guide.
 - **Already using D1 and KV?** Keep both original bindings and back up both stores. Wait for uploads to finish and start the one-time migration during a quiet period. If the dashboard asks you to review differences, don't force the import.
 - **After migration:** Your files stay where they were. Test existing links, folders, and trash recovery first. **Keep KV bound and don't rush to clear old copies.** If the wrong D1 is attached, restore the original binding. Rolling back code won't restore your data.

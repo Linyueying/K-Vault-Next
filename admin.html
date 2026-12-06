@@ -1859,6 +1859,9 @@ html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){background:rgba(
 .cfg-head__right{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-size:.72rem;font-weight:550;white-space:nowrap}
 .cfg-pill--custom{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
+.deployment-version__state{text-align:end;white-space:normal}
+.deployment-version__details{margin:8px 16px 0;color:var(--text-muted);font-size:.78rem;line-height:1.55}
+.deployment-version__details ol{margin:6px 0;padding-inline-start:1.3em}
 .database-status{position:relative}
 .database-status__mode{white-space:normal}
 .database-status__locators{margin:0 16px;color:var(--text-muted);font-size:.8rem;line-height:1.5}
@@ -3764,6 +3767,57 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 
   <!-- ④ 系统设置 -->
   <section class="section" data-section="system" v-show="activeSection==='system'">
+  <section class="cfg-section" aria-labelledby="deployment-version-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="deployment-version-title">版本更新</h2>
+      <div class="cfg-group-ops">
+        <button type="button" class="cfg-reset-link" :disabled="deploymentVersionBusy || !deploymentVersionReady"
+          @click="loadDeploymentVersion(true)">检查更新</button>
+      </div>
+    </div>
+    <div class="cfg-group" :aria-busy="String(deploymentVersionBusy)">
+      <div class="cfg-row">
+        <div class="cfg-row__meta"><strong>当前部署</strong><span>{{ deploymentVersionChannel }}</span></div>
+        <code v-if="deploymentVersion?.current" class="cfg-row__val"
+          :title="deploymentVersion.current.commit" :aria-label="'提交 ' + deploymentVersion.current.commit">{{ deploymentVersion.current.commit.slice(0, 12) }}</code>
+        <span v-else class="cfg-row__val">—</span>
+      </div>
+      <div v-if="deploymentVersion?.upstream" class="cfg-row">
+        <div class="cfg-row__meta"><strong>上游 {{ deploymentVersion.current.branch }}</strong></div>
+        <code class="cfg-row__val" :title="deploymentVersion.upstream.commit"
+          :aria-label="'提交 ' + deploymentVersion.upstream.commit">{{ deploymentVersion.upstream.commit.slice(0, 12) }}</code>
+      </div>
+      <div class="cfg-row">
+        <div class="cfg-row__meta">
+          <strong>更新状态</strong>
+          <span v-if="deploymentVersion?.checkedAt">上次检查：{{ new Date(deploymentVersion.checkedAt).toLocaleString() }}</span>
+        </div>
+        <span role="status" class="cfg-pill deployment-version__state"
+          :class="{ 'cfg-pill--custom': !deploymentVersionFailed && deploymentVersion?.status === 'update' }">{{ deploymentVersionState }}</span>
+      </div>
+    </div>
+    <template v-if="!deploymentVersionFailed">
+      <div v-if="deploymentVersion?.status === 'update'" class="deployment-version__details">
+        <ol>
+          <li>先查看变更，升级前备份 D1 和 KV。</li>
+          <li>打开你连接到 Cloudflare 的 GitHub 仓库，把它的 <code>{{ deploymentVersion.current.branch }}</code> 分支同步到上游同名分支。不用切换分支。</li>
+          <li>等 Cloudflare Pages 重新部署，在这里核对新提交号。</li>
+        </ol>
+        <a class="cfg-reset-link" :href="deploymentVersionCompareLink" target="_blank" rel="noopener noreferrer">查看这次变更</a>
+      </div>
+      <p v-else-if="deploymentVersion?.status === 'unknown'" class="deployment-version__details">
+        Cloudflare Pages Git 部署可把「构建命令」设为 <code>npm run build</code>，保持输出为项目根目录，重新部署后即可识别。直接上传没有 Git 构建信息时，也可以在 Cloudflare 的部署记录核对提交。
+      </p>
+      <p v-else-if="deploymentVersion?.status === 'unsupported'" class="deployment-version__details">
+        仅自动检查 <code>main</code> 和 <code>dev</code>，不会把其他分支当成稳定版。
+      </p>
+      <p v-else-if="['ahead', 'diverged', 'unrelated'].includes(deploymentVersion?.status)" class="deployment-version__details">
+        当前部署和上游不能直接同步。先在 GitHub 核对分支与本地修改，不要强制覆盖。
+        <a v-if="deploymentVersionCompareLink" class="cfg-reset-link" :href="deploymentVersionCompareLink"
+          target="_blank" rel="noopener noreferrer">对比提交</a>
+      </p>
+    </template>
+  </section>
   <section class="cfg-section database-status" aria-labelledby="database-status-title">
     <div class="cfg-group-head">
       <h2 class="cfg-group-title" id="database-status-title">数据库状态</h2>
@@ -5156,6 +5210,11 @@ const __kvApp = Vue.createApp({
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
     activeSection: 'files',
+    deploymentVersion: null,
+    deploymentVersionReady: false,
+    deploymentVersionBusy: false,
+    deploymentVersionFailed: false,
+    deploymentVersionRecheckAt: 0,
     sessionSaving: false,
     sessionSource: 'env',
     sessionEnvBaseline: { rememberHours: 24 },
@@ -5643,6 +5702,28 @@ const __kvApp = Vue.createApp({
     sharePanelVisible()     { return this.activeSection === 'shares'; },
     tokenPanelVisible()     { return this.activeSection === 'access'; },
     brandingPanelVisible()  { return this.activeSection === 'system'; },
+
+    deploymentVersionChannel() {
+      const branch = this.deploymentVersion?.current?.branch;
+      return { main: '稳定版 · main', dev: '开发版 · dev', other: '其他分支' }[branch] || '分支未识别';
+    },
+    deploymentVersionState() {
+      if (this.deploymentVersionBusy) return '检查中…';
+      if (this.deploymentVersionFailed) return '暂时无法检查';
+      const state = this.deploymentVersion;
+      return {
+        unknown: '缺少部署信息', unsupported: '不检查此分支', current: '已是最新',
+        update: '有更新 · ' + state?.behindBy + ' 个提交', ahead: '当前部署领先上游',
+        diverged: '当前部署与上游已分叉', unrelated: '无法确认与上游的关系',
+        unavailable: '暂时无法访问上游',
+      }[state?.status] || '等待检查';
+    },
+    deploymentVersionCompareLink() {
+      const { current, upstream, status } = this.deploymentVersion || {};
+      if (!['update', 'ahead', 'diverged'].includes(status) ||
+          !/^[a-f0-9]{40}$/.test(current?.commit || '') || !/^[a-f0-9]{40}$/.test(upstream?.commit || '')) return '';
+      return 'https://github.com/Linyueying/K-Vault-Next/compare/' + current.commit + '...' + upstream.commit;
+    },
 
     /* ---------- 接入摘要 ---------- */
     webdavAccessSummary() {
@@ -7711,6 +7792,29 @@ const __kvApp = Vue.createApp({
       }
     },
 
+    async loadDeploymentVersion(force = false) {
+      if (!this.deploymentVersionReady || this.deploymentVersionBusy ||
+          (!force && Date.now() < this.deploymentVersionRecheckAt)) return;
+      this.deploymentVersionBusy = true;
+      this.deploymentVersionFailed = false;
+      try {
+        const data = await KVault.fetchJSON('/api/manage/version');
+        if (!['unknown','unsupported','current','update','ahead','diverged','unrelated','unavailable'].includes(data?.status) ||
+            (data.current && !/^[a-f0-9]{40}$/.test(data.current.commit)) ||
+            (data.upstream && (!data.current || !/^[a-f0-9]{40}$/.test(data.upstream.commit)))) {
+          throw new Error('Invalid deployment version response');
+        }
+        this.deploymentVersion = data;
+        const ttl = Math.max(1000, Number(data.nextCheckAt) - Number(data.checkedAt));
+        this.deploymentVersionRecheckAt = Date.now() + (Number.isFinite(ttl) ? Math.min(ttl, 600000) : 60000);
+      } catch {
+        this.deploymentVersionFailed = true;
+        this.deploymentVersionRecheckAt = Date.now() + 30000;
+      } finally {
+        this.deploymentVersionBusy = false;
+      }
+    },
+
     /* ================= 板块分页导航（dock） ================= */
     /* 从真实路径末段取板块名：/admin/storage → 'storage'。
        非 /admin/* 的路径（如直接开 /admin.html）与未知段一律回落 'files'，
@@ -7761,6 +7865,7 @@ const __kvApp = Vue.createApp({
       } else if (name === 'transfers') {
         this.loadTransferRecords();
       } else if (name === 'system') {
+        this.loadDeploymentVersion();
         if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade();
         if (this.passkeyAvailable) this.loadPasskeys();
         this.loadSettings();
@@ -10853,6 +10958,8 @@ const __kvApp = Vue.createApp({
         return;
       }
       this.collectAdmin.authReady = true;
+      this.deploymentVersionReady = a.authenticated === true && a.authRequired === true;
+      if (this.activeSection === 'system') this.loadDeploymentVersion();
       if (this.activeSection === 'shares' && this.shareTab === 'collect') this.activateCollectPanel();
     } catch (e) {
       this.showToast('认证检查失败', 'error');
