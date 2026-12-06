@@ -1220,7 +1220,10 @@ function telegramDownloadPage(fileName, totalSize) {
 </head>
 <body>
 <main class="download-card" data-direct-download data-file-size="${totalSize}">
-  <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
+  <div class="download-topline">
+    <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
+    <span class="download-kicker">文件下载</span>
+  </div>
   <header class="download-file">
     <div class="download-file-icon" data-kind="${fileKind}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1242,7 +1245,10 @@ function telegramDownloadPage(fileName, totalSize) {
     </div>
     <progress class="download-visually-hidden" id="download-progress" max="${totalSize}" value="0" aria-label="下载进度"></progress>
     <div class="download-track" aria-hidden="true"><span id="download-fill"></span></div>
-    <p id="download-bytes">0 B / ${size}</p>
+    <div class="download-meter-footer">
+      <p id="download-bytes">0 B / ${size}</p>
+      <p id="download-detail"></p>
+    </div>
   </div>
 
   <div class="download-feedback" id="download-feedback" hidden>
@@ -1267,9 +1273,21 @@ function telegramDownloadPage(fileName, totalSize) {
       </svg>
       <span id="download-start-label">开始下载</span>
     </button>
-    <button class="download-button download-secondary" id="download-cancel" type="button" hidden disabled>取消下载</button>
+    <button class="download-button download-primary download-pause" id="download-pause" type="button"
+      aria-describedby="download-session-note" hidden disabled>
+      <svg class="download-pause-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <path d="M9 5v14m6-14v14"/>
+      </svg>
+      <svg class="download-resume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+        <path d="m9 5 11 7-11 7z"/>
+      </svg>
+      <span id="download-pause-label">暂停</span>
+    </button>
+    <button class="download-button download-secondary" id="download-cancel" aria-describedby="download-session-note"
+      type="button" hidden disabled>取消下载</button>
   </div>
-  <noscript><p>请启用 JavaScript 以分段下载此文件。</p></noscript>
+  <p class="download-session-note" id="download-session-note">可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>
+  <noscript><p class="download-session-note">请启用 JavaScript 以分段下载此文件。</p></noscript>
 </main>
 </body>
 </html>`;

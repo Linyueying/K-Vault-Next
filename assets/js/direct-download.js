@@ -12,9 +12,12 @@
   const fill = element("fill");
   const percentage = element("percent");
   const bytes = element("bytes");
+  const detail = element("detail");
   const status = element("status");
   const start = element("start");
   const startLabel = element("start-label");
+  const pause = element("pause");
+  const pauseLabel = element("pause-label");
   const cancel = element("cancel");
   const feedback = element("feedback");
   const feedbackTitle = element("feedback-title");
@@ -29,55 +32,142 @@
   const canSave = !needsStorage || typeof window.showSaveFilePicker === "function" ||
     KVault.canStageTelegramDownload();
   let job = null;
+  let phase = "idle";
+  let focusControls = false;
 
-  function showStatus(message) {
-    if (status.textContent !== message) status.textContent = message;
+  function setText(node, message) {
+    if (node && node.textContent !== message) node.textContent = message;
+  }
+
+  function showStatus(message, secondary = "") {
+    setText(status, message);
+    setText(detail, secondary);
   }
 
   function showProgress(loaded, total, complete = false) {
     const received = Math.max(0, Math.min(total, Number(loaded) || 0));
-    const percent = complete ? 100 : Math.min(99, Math.floor(received / total * 100));
-    progress.max = total;
+    const percent = complete ? 100 : total > 0 ? Math.min(99, Math.floor(received / total * 100)) : 0;
+    progress.max = total || 1;
     progress.value = received;
-    percentage.textContent = percent + "%";
+    setText(percentage, percent + "%");
     fill.style.transform = "scaleX(" + percent / 100 + ")";
     const useMB = total >= 1024 * 1024;
     const unit = useMB ? " MB" : " KB";
     const divisor = useMB ? 1024 * 1024 : 1024;
-    bytes.textContent = total < 1024 ? received + " B / " + total + " B"
-      : (received / divisor).toFixed(1) + unit + " / " + (total / divisor).toFixed(1) + unit;
+    setText(bytes, total < 1024 ? received + " B / " + total + " B"
+      : (received / divisor).toFixed(1) + unit + " / " + (total / divisor).toFixed(1) + unit);
+  }
+
+  function speedLabel(speed) {
+    if (!(speed > 0)) return "";
+    return speed >= 1024 * 1024 ? (speed / (1024 * 1024)).toFixed(1) + " MB/s"
+      : Math.max(1, Math.round(speed / 1024)) + " KB/s";
+  }
+
+  function etaLabel(seconds) {
+    if (!(seconds > 0)) return "";
+    if (seconds >= 3600) return "约 " + Math.ceil(seconds / 3600) + " 小时";
+    if (seconds >= 60) return "约 " + Math.ceil(seconds / 60) + " 分钟";
+    return "约 " + seconds + " 秒";
   }
 
   function showFeedback(tone, title, message, { id = "", offerCopy = false } = {}) {
     feedback.dataset.tone = tone;
-    feedbackTitle.textContent = title;
-    feedbackMessage.textContent = message;
-    referenceId.textContent = id;
+    setText(feedbackTitle, title);
+    setText(feedbackMessage, message);
+    setText(referenceId, id);
     reference.hidden = !id;
     copy.hidden = !offerCopy;
-    copyStatus.textContent = "";
+    setText(copyStatus, "");
     feedback.hidden = false;
   }
 
+  function setPhase(next, { canCancel = false } = {}) {
+    phase = next;
+    panel.dataset.state = next;
+    const working = ["active", "paused", "saving", "cancelling"].includes(next);
+    start.hidden = working;
+    start.disabled = working || next === "preparing" || (!inApp && !canSave);
+    if (pause) {
+      pause.hidden = !working;
+      pause.disabled = !["active", "paused"].includes(next);
+    }
+    setText(pauseLabel, next === "paused" ? "继续下载" : "暂停");
+    cancel.hidden = !working;
+    cancel.disabled = !["active", "paused"].includes(next) && !(next === "saving" && canCancel);
+  }
+
+  function showConnection() {
+    if (phase !== "active") return;
+    if (window.navigator?.onLine === false) {
+      showStatus("等待网络连接…", "网络恢复后会自动继续。");
+    } else {
+      showStatus("正在下载…");
+    }
+  }
+
+  function updateProgress(update) {
+    if (phase === "cancelling") return;
+    const total = update.total || fileSize;
+    showProgress(update.loaded, total, update.status === "done");
+    if (update.status === "paused") {
+      setPhase("paused");
+      showStatus("已暂停", "继续时会保留已完成的分片。");
+    } else if (update.status === "saving" || update.status === "done") {
+      setPhase("saving", { canCancel: update.status === "saving" && update.canCancel });
+      showStatus("正在保存到本地…");
+    } else if (phase === "paused") {
+      return;
+    } else if (window.navigator?.onLine === false) {
+      showConnection();
+    } else if (update.status === "cooldown") {
+      showStatus("等待重试…", (update.cooldownSec || 1) + " 秒后继续");
+    } else if (update.status === "retrying") {
+      showStatus(update.segment ? "正在重试第 " + update.segment + " 片…" : "正在重试…",
+        "已完成的分片不会重下。");
+    } else if (update.loaded >= total) {
+      showStatus("正在保存到本地…");
+    } else {
+      showStatus("正在下载…", [speedLabel(update.speedBps), etaLabel(update.etaSeconds)].filter(Boolean).join(" · "));
+    }
+  }
+
+  setPhase("idle");
   if (inApp) {
-    startLabel.textContent = "在系统浏览器中打开";
+    setText(startLabel, "在系统浏览器中打开");
     showStatus("等待打开系统浏览器");
     showFeedback("notice", "请在系统浏览器中打开", "点击右上角菜单，选择「在浏览器中打开」。也可以复制链接后粘贴到系统浏览器。", { offerCopy: true });
   } else if (!canSave) {
+    setPhase("blocked");
     showStatus("当前浏览器无法保存");
     showFeedback("notice", "当前浏览器无法流式保存此文件", browserHint, { offerCopy: true });
   }
-  start.disabled = !inApp && !canSave;
+
+  window.addEventListener?.("offline", showConnection);
+  window.addEventListener?.("online", showConnection);
 
   copy.addEventListener("click", async () => {
     let copied = false;
     try { copied = await KVault.copy(window.location.href); } catch { /* Show a manual fallback. */ }
-    copyStatus.textContent = copied ? "链接已复制" : "复制失败，请手动复制地址栏中的链接。";
+    setText(copyStatus, copied ? "链接已复制" : "复制失败，请手动复制地址栏中的链接。");
+  });
+
+  pause?.addEventListener("click", () => {
+    if (!job) return;
+    if (phase === "paused") {
+      setPhase("active");
+      job.resume();
+      if (window.navigator?.onLine === false) showConnection();
+      else showStatus("正在继续…");
+    } else if (phase === "active") {
+      job.pause();
+    }
   });
 
   cancel.addEventListener("click", () => {
-    if (!job) return;
-    cancel.disabled = true;
+    if (!job || cancel.disabled) return;
+    focusControls ||= document.activeElement === cancel;
+    setPhase("cancelling");
     showStatus("正在取消…");
     job.cancel();
   });
@@ -87,8 +177,10 @@
       KVault.guardDownload(window.location.href, fileName);
       return;
     }
+    if (start.disabled) return;
 
-    start.disabled = true;
+    focusControls = document.activeElement === start;
+    setPhase("preparing");
     feedback.hidden = true;
     showProgress(0, fileSize);
     showStatus("正在准备…");
@@ -96,61 +188,53 @@
     url.searchParams.delete("dl");
     url.searchParams.delete("preview");
     let writable;
+    let resultPhase = "idle";
     try {
-      // Start the picker directly in the click handler to retain user activation.
+      // Open the save picker in the click handler to retain user activation.
       const prepared = await KVault.prepareResumableDownload(url.href, fileName, fileSize, "direct");
       writable = prepared.writable;
+      setPhase("active");
+      showConnection();
       job = KVault.downloadResumable(prepared.url, {
-        fileName, writable, requireTelegramChunks: true,
-        onProgress(update) {
-          const total = update.total || fileSize;
-          showProgress(update.loaded, total, update.status === "done");
-          if (cancel.disabled && !cancel.hidden) return;
-          if (update.status === "cooldown") {
-            showStatus(`限流等待 ${update.cooldownSec || 1} 秒…`);
-          } else if (update.status === "retrying") {
-            showStatus(`遇到波动，正在重试第 ${update.segment} 片…`);
-          } else {
-            showStatus(update.loaded >= total ? "正在保存到本地…" : "正在下载…");
-          }
-        },
+        fileName, writable, requireTelegramChunks: true, reportSaving: true, onProgress: updateProgress,
       });
-      const moveFocus = document.activeElement === start;
-      start.hidden = true;
-      cancel.hidden = false;
-      cancel.disabled = false;
-      if (moveFocus) cancel.focus();
+      if (focusControls && [document.body, start].includes(document.activeElement)) (pause || cancel).focus();
 
       const result = await job.promise;
       if (result?.fallbackNative) {
+        resultPhase = "error";
         showStatus("需要更换浏览器");
         showFeedback("notice", "当前浏览器无法保存此文件", browserHint, { offerCopy: true });
       } else {
+        resultPhase = "done";
         showProgress(result?.size || fileSize, result?.size || fileSize, true);
         showStatus("下载完成");
         showFeedback("success", "下载完成", "请在浏览器的下载记录或所选保存位置查看文件。");
-        startLabel.textContent = "重新下载";
+        setText(startLabel, "重新下载");
       }
     } catch (error) {
-      if (writable) await writable.abort().catch(() => {});
+      if (writable && !job) await writable.abort().catch(() => {});
       if (error?.name === "AbortError" || error?.message === "__CANCELLED__") {
-        showStatus("下载已取消");
+        showProgress(0, fileSize);
+        showStatus(job ? "下载已取消" : "未选择保存位置", job ? "再次开始将从头下载。" : "");
+        if (job) resultPhase = "cancelled";
+        setText(startLabel, "开始下载");
       } else {
+        resultPhase = "error";
         const message = error?.message || "下载失败，请稍后重试。";
         const id = /\s*·\s*下载编号 ([a-f0-9-]{36})$/i.exec(message);
-        showStatus("下载失败");
+        showStatus("下载失败", "重新下载会从头开始。");
         showFeedback("error", "下载失败", (id ? message.slice(0, id.index) : message) +
           (needsStorage && !writable ? " " + browserHint : ""), { id: id?.[1] });
-        startLabel.textContent = "重新下载";
+        setText(startLabel, "重新下载");
       }
     } finally {
       job = null;
-      const moveFocus = document.activeElement === cancel;
-      cancel.disabled = true;
-      cancel.hidden = true;
-      start.hidden = false;
-      start.disabled = false;
-      if (moveFocus) start.focus();
+      const target = document.activeElement;
+      const restoreFocus = (pause && target === pause) || target === cancel || (focusControls && target === document.body);
+      setPhase(resultPhase);
+      if (restoreFocus) start.focus();
+      focusControls = false;
     }
   });
 })();

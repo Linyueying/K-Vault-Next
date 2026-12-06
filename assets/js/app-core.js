@@ -1966,6 +1966,7 @@
         while (paused) await wait();
         checkCancelled();
         committing = true;
+        if (opts.reportSaving) progress("saving", { canCancel: Boolean(spool) });
         if (writable) {
           if (typeof writable.close === "function") await writable.close();
           writable = null;
