@@ -62,7 +62,6 @@ const STREAM_HEARTBEAT_MS = 8_000;
 const FETCH_MAX_RETRIES = 2;
 const MAX_RESUME_ATTEMPTS = 2;
 const TELEGRAM_UPLOAD_TIMEOUT_MS = 55_000;
-const TELEGRAM_RETRY_DELAY_MS = 600;
 const BACKEND_RETRY_DELAY_MS = 500;
 const PROGRESS_TYPE = "application/x-ndjson";
 const AUTO_STORAGE_ORDER = ["r2", "s3", "github", "discord", "huggingface", "webdav", "telegram"];
@@ -620,6 +619,13 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       throw error;
     }
 
+    if (storage === "telegram") {
+      const remaining = await getTelegramCooldownRemainingSec(env, envValue(env, 'TG_CHAT_ID'));
+      if (remaining) {
+        void remote.body?.cancel().catch(() => {});
+        return telegramRateLimitResponse(remaining, true);
+      }
+    }
     const contentType = remote.headers.get("Content-Type") || "application/octet-stream";
     const fileName = resolveFileName(
       finalUrl,
@@ -1381,10 +1387,6 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
         }
         return { response: telegramRateLimitResponse(retryAfter) };
       }
-      if (response.status >= 500 && attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
-        await new Promise((resolve) => setTimeout(resolve, TELEGRAM_RETRY_DELAY_MS));
-        continue;
-      }
       return { response, data };
     } catch (error) {
       if (signal?.aborted) {
@@ -1394,10 +1396,6 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
         console.log(JSON.stringify({ event: 'upload_request', operation: 'url-transfer', backend: 'telegram',
           status: 504, failure: 'transfer_timeout' }));
         return { timedOut: true, error };
-      }
-      if (attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
-        await new Promise((resolve) => setTimeout(resolve, TELEGRAM_RETRY_DELAY_MS));
-        continue;
       }
       return { networkError: error };
     } finally {
@@ -1409,13 +1407,10 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
 }
 
 function formatTelegramUploadFailure(result) {
-  if (result?.timedOut) {
-    return jsonResponse({ error: "Telegram 上传超时，请稍后重试", retryable: true, timedOut: true }, 504);
-  }
-  if (result?.networkError) {
-    return jsonResponse({ error: `Telegram request failed: ${result.networkError.message}` }, 502);
-  }
   const status = result?.response?.status || 500;
+  if (result?.timedOut || result?.networkError || status >= 500 || status === 408) {
+    return jsonResponse({ code: 'TG_RESULT_UNKNOWN', error: '未收到 Telegram 的有效确认，请先检查频道再决定是否重传。' }, 409);
+  }
   if (status === 429) return result.response;
   const description = result?.data?.description || `Telegram upload failed (HTTP ${status})`;
   return jsonResponse({ error: description }, status >= 500 ? 502 : 500);
@@ -1446,7 +1441,7 @@ async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentTyp
     return processTelegramSuccess(primary.data, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin, folderPath, context);
   }
 
-  if (apiEndpoint === "sendAudio" && !primary.timedOut && !primary.networkError && primary.response?.status !== 429) {
+  if (apiEndpoint === "sendAudio" && primary.response?.status === 400 && primary.data?.ok === false) {
     const fallback = await postTelegramUpload(
       env,
       chatId,
@@ -1473,7 +1468,7 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
   const messageId = responseData?.result?.message_id;
 
   if (!fileId) {
-    return jsonResponse({ error: "Telegram 已接收文件，但未返回可用的文件 ID" }, 500);
+    return jsonResponse({ code: "TG_RESULT_UNKNOWN", error: "Telegram 未返回可用的文件 ID，请先检查频道再决定是否重传。" }, 409);
   }
 
   const directId = await buildTelegramDirectId(fileId, fileExtension, fileName, mimeType, fileSize, messageId, env);
@@ -1623,8 +1618,8 @@ async function uploadToTelegramChunked(
     const fileId = pickTelegramFileId(res.data);
     const msgId = res.data?.result?.message_id;
     if (!fileId) {
-      throw new RemoteUploadError(502, `Telegram 分片 ${partIndex + 1} 未返回可用的文件 ID`, {
-        retryable: true,
+      throw new RemoteUploadError(409, `Telegram 分片 ${partIndex + 1} 未返回可用的文件 ID，请检查频道。`, {
+        code: "TG_RESULT_UNKNOWN",
       });
     }
     if (msgId) uploadedMsgIds.push(msgId);

@@ -506,6 +506,19 @@ export async function onRequestPost(context) {
     if (!uploadResponse.ok) {
       const message = uploadPayload?.error || uploadPayload?.message || '上传失败。';
       const status = resolveUploadErrorStatus(uploadResponse.status || 500, message);
+      if (uploadPayload?.code === 'TG_RATE_LIMITED') {
+        return apiError('TG_RATE_LIMITED', message, 429, { retryAfter: uploadPayload.retryAfter },
+          { 'Retry-After': String(uploadPayload.retryAfter) });
+      }
+      if (uploadPayload?.code === 'TG_RESULT_UNKNOWN') {
+        const response = apiError('TG_RESULT_UNKNOWN', message, 409);
+        if (idempotency?.state === 'acquired') {
+          await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease,
+            status: response.status, body: await response.clone().json() });
+          idempotencySettled = true;
+        }
+        return response;
+      }
       const code = status === 413 ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED';
       return apiError(code, message, status);
     }

@@ -1,3 +1,4 @@
+import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter } from './telegram-cooldown.js';
 import { envValue } from './env-config.js';
 const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
 
@@ -266,7 +267,10 @@ async function postTelegramMessage(payload, env) {
     body: JSON.stringify(payload),
   });
   const data = await response.json().catch(() => ({}));
-  return { ok: response.ok && data?.ok, data };
+  if (response.status === 429) {
+    await recordTelegramCooldown(env, payload.chat_id, telegramRetryAfter(response, data));
+  }
+  return { ok: response.ok && data?.ok, status: response.status, data };
 }
 
 export async function sendTelegramUploadNotice(
@@ -313,8 +317,11 @@ export async function sendTelegramUploadNotice(
   }
 
   try {
+    if (await getTelegramCooldownRemainingSec(env, targetChatId)) {
+      return { ok: false, skipped: true, reason: "cooldown" };
+    }
     let result = await postTelegramMessage(payload, env);
-    if (!result.ok && payload.reply_to_message_id) {
+    if (result.status === 400 && payload.reply_to_message_id) {
       // Some channel configurations reject replies. Retry once without reply target.
       const fallbackPayload = {
         chat_id: targetChatId,

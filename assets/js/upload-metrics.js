@@ -22,10 +22,16 @@
     return metrics;
   }
 
+  function add(task, field, value = 1) {
+    const metrics = attempts.get(task);
+    if (metrics) metrics.phases[field] = (metrics.phases[field] || 0) + value;
+  }
+
   async function measure(task, field, run) {
     const metrics = attempts.get(task);
     if (!metrics) return run();
     const started = clock();
+    if (field === "prepareMs") add(task, "prepareCount");
     if (field === "transferMs") metrics.phases.firstSendMs ??= started - metrics.started;
     try {
       return await run();
@@ -97,5 +103,5 @@
     }).catch(() => {});
   }
 
-  window.KVaultUploadMetrics = { start, measure, request, confirmed, finish };
+  window.KVaultUploadMetrics = { start, add, measure, request, confirmed, finish };
 })();

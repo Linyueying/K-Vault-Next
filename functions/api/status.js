@@ -392,12 +392,13 @@ export async function onRequestGet(context) {
   return jsonResponse(status);
 }
 
-/** 匿名可见的上传限额字段：只留上传必需的三个，`message` 是运维说明，不下发 */
+/** 匿名可见的上传限额字段：只留下发给客户端的能力字段，`message` 是运维说明，不下发 */
 function publicLimit(limit = {}) {
   return {
     maxBytes: limit.maxBytes,
     directThreshold: limit.directThreshold,
     supportsChunkUpload: Boolean(limit.supportsChunkUpload),
+    ...(limit.streamDirect ? { streamDirect: true } : {}),
   };
 }
 
@@ -428,6 +429,7 @@ export function getConfiguredUploadBackends(env) {
 export function getUploadLimits() {
   return {
     telegram: {
+      streamDirect: typeof FixedLengthStream === "function",
       maxBytes: TELEGRAM_CHUNKED_MAX_FILE_SIZE, // 2GB（18MB 虚拟分片直传，免中转服务器）
       directThreshold: TELEGRAM_WEB_UPLOAD_LIMIT, // 20MB 以内直传，超过自动切 18MB 虚拟分片
       supportsChunkUpload: true,

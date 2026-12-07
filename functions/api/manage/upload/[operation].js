@@ -35,10 +35,11 @@ export function onRequestGet(context) {
   const limits = getUploadLimits();
   const options = nodes.filter(([id]) => configured[id]).map(([id, label]) => {
     const { directThreshold, maxBytes, supportsChunkUpload } = limits[id];
+    const capability = limits[id].streamDirect ? { streamDirect: true } : {};
     if (id === 'telegram' && (typeof context.env.DB?.prepare !== 'function' || !shouldWriteTelegramMetadata(context.env))) {
-      return { id, label, directThreshold, maxBytes: directThreshold, supportsChunkUpload: false };
+      return { id, label, ...capability, directThreshold, maxBytes: directThreshold, supportsChunkUpload: false };
     }
-    return { id, label, directThreshold, maxBytes, supportsChunkUpload };
+    return { id, label, ...capability, directThreshold, maxBytes, supportsChunkUpload };
   });
   return json({ options });
 }

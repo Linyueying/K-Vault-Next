@@ -81,10 +81,10 @@ export async function consumePermit(db, chat, uploadId, index, ticket, sha256) {
   const now = Date.now();
   const nextStartAt = now + TELEGRAM_SEND_SPACING_MS;
   const result = await db.prepare(`UPDATE telegram_channel_permits SET sending=1, until_ms=?, next_start_ms=?
-    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND until_ms>?
+    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND until_ms>? AND next_start_ms<=?
     AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND next_index=? AND ${openSession})
     AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
-    .bind(now + 270000, nextStartAt, chat, uploadId, index, ticket, sha256, now, uploadId, index, chat, now).run();
+    .bind(now + 270000, nextStartAt, chat, uploadId, index, ticket, sha256, now, now, uploadId, index, chat, now).run();
   return result.meta.changes === 1 ? nextStartAt : null;
 }
 
@@ -93,11 +93,11 @@ export function releasePermit(db, chat, ticket) {
     .bind(chat, ticket);
 }
 
-export async function commitReceipt(db, task, index, ticket, receipt) {
+export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
   const { uploadId, telegramChatId: chat } = task;
   // D1 batch is transactional. A fenced INSERT produces zero rows; the cursor can
   // advance only for the exact Telegram message inserted by this operation.
-  const [insert] = await db.batch([
+  const statements = [
     db.prepare(`INSERT INTO upload_parts(upload_id,chunk_index,part_number,etag,size,uploaded_at,expires_at,sha256)
       SELECT s.upload_id,?,?,?,?,?,s.expires_at,? FROM telegram_upload_sessions s
       JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
@@ -107,9 +107,35 @@ export async function commitReceipt(db, task, index, ticket, receipt) {
     db.prepare(`UPDATE telegram_upload_sessions SET next_index=next_index+1, expires_at=unixepoch()+86400 WHERE upload_id=? AND next_index=?
       AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)`)
       .bind(uploadId, index, uploadId, index, receipt.etag),
-    releasePermit(db, chat, ticket),
-  ]);
-  return insert.meta.changes === 1;
+  ];
+  // Only hand the channel back to a lone active upload. An abandoned
+  // session can disable this shortcut until expiry without blocking prepare.
+  const now = Date.now();
+  let nextTicket;
+  const expires = now + 15000;
+  const canOffer = index + 1 < task.totalChunks &&
+    (task.remoteSourceId ? nextSha === '' : isChunkSha256(nextSha));
+  if (canOffer) {
+    nextTicket = crypto.randomUUID();
+    statements.push(db.prepare(`UPDATE telegram_channel_permits
+      SET chunk_index=?,ticket=?,sha256=?,sending=0,until_ms=?
+      WHERE chat_id=? AND ticket=? AND sending=1 AND next_start_ms<=?
+      AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.next_index=? AND ${openSession})
+      AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.chat_id=? AND s.upload_id<>?
+        AND s.next_index<s.total_chunks AND ${openSession})
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
+      .bind(index + 1, nextTicket, nextSha, expires, chat, ticket, now, uploadId, index + 1,
+        uploadId, index, receipt.etag, chat, uploadId, chat, now));
+  }
+  statements.push(releasePermit(db, chat, ticket));
+  const [insert, , handoff] = await db.batch(statements);
+  return {
+    saved: insert.meta.changes === 1,
+    nextPermit: canOffer && handoff.meta.changes === 1
+      ? { chunkIndex: index + 1, ticket: nextTicket, validForMs: Math.max(0, expires - Date.now()) }
+      : undefined,
+  };
 }
 
 export async function listTelegramReceipts(env, uploadId) {

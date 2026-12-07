@@ -33,6 +33,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   const startReplyTimeout = () => {
     if (awaitingReply || ctrl.signal.aborted) return;
     awaitingReply = true;
+    timing?.phase('telegramReply');
     clearTimeout(timer);
     timer = setTimeout(timeout, Math.min(REPLY_TIMEOUT_MS, Math.max(0, endsAt - Date.now())));
   };
@@ -47,7 +48,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     // 回执写入 D1，供 complete 阶段比对；长度由 FixedLengthStream 精确约束，
     // 传输完整性由 HTTPS + Telegram 侧 file_size 保障。
     timing?.phase('storage');
-    const { response, data } = await sendTelegramDocumentStreaming(buildTelegramBotApiUrl(env, 'sendDocument'),
+    const { response, data } = await sendTelegramFileStreaming(buildTelegramBotApiUrl(env, 'sendDocument'),
       chat, task.uploadId + '.part' + index, source, size, ctrl, startReplyTimeout);
     if (response.status === 429) {
       const seconds = await recordTelegramCooldown(env, chat, telegramRetryAfter(response, data));
@@ -63,12 +64,15 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     }
     const receipt = { etag: encodeTelegramPartRef(fileId, messageId), size, sha256: sha256 || null };
     timing?.phase('receipt');
-    saved = await commitReceipt(env.DB, task, index, ticket, receipt);
+    const nextHeader = request.headers.get('X-Telegram-Next-Part');
+    const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
+    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
+    saved = committed.saved;
     if (!saved) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
     // Report the remaining part of the pacing window already written.
     // This is not a reservation: the next prepare still enforces live channel state.
     const nextPrepareWaitMs = Math.max(0, Math.min(TELEGRAM_SEND_SPACING_MS, nextStartAt - Date.now()));
-    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt,
+    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed.nextPermit,
       ...(index + 1 < task.totalChunks ? { nextPrepareWaitMs } : {}),
     });
   } catch (error) {
@@ -121,7 +125,8 @@ function ignoreRejection(promise) {
   return promise;
 }
 
-async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller, startReplyTimeout) {
+export async function sendTelegramFileStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller,
+  startReplyTimeout, field = 'document', contentType = 'application/octet-stream') {
   const signal = controller?.signal;
   const boundary = `----kvaulttg${crypto.randomUUID().replace(/-/g, '')}`;
   const safePartName = String(partName || 'chunk.bin').replace(/["\\\r\n]/g, '_');
@@ -131,8 +136,8 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
     `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
     `${tgChatId}\r\n` +
     `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="document"; filename="${safePartName}"\r\n` +
-    `Content-Type: application/octet-stream\r\n\r\n`
+    `Content-Disposition: form-data; name="${field}"; filename="${safePartName}"\r\n` +
+    `Content-Type: ${contentType}\r\n\r\n`
   );
   const footerBytes = encoder.encode(`\r\n--${boundary}--\r\n`);
   const totalBytes = headerBytes.byteLength + contentLength + footerBytes.byteLength;

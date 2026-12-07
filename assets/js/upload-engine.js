@@ -346,6 +346,7 @@
         nodes.set(node.id, {
           id: node.id, label: node.label, maxBytes: node.maxBytes, directThreshold: node.directThreshold,
           supportsChunkUpload: node.supportsChunkUpload === true,
+          ...(node.id === "telegram" && node.streamDirect === true ? { streamDirect: true } : {}),
         });
       }
       configured = nodes;

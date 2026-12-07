@@ -1,3 +1,6 @@
+import { sendTelegramFileStreaming } from './utils/telegram-transfer.js';
+import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './utils/telegram-cooldown.js';
+import { observeUploadRequest } from './utils/upload-metrics.js';
 import { recordStorageNode } from './utils/storage-location.js';
 import { envValue } from './utils/env-config.js';
 import { checkAuthentication, isAuthRequired } from "./utils/auth.js";
@@ -75,7 +78,9 @@ export async function onRequestHead(context) {
   return serveUploadPage(context, true);
 }
 
-export async function onRequestPost(context, {
+export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
+
+async function handleDirectUpload(context, timing, {
   parsedForm,
   adminOnly = false,
   writeMetadata = persistUploadMetadata,
@@ -151,9 +156,32 @@ export async function onRequestPost(context, {
       }
     }
 
-    const formData = parsedForm ?? await request.formData();
-
-    const uploadFile = formData.get("file");
+    const descriptor = !parsedForm && request.headers.get('X-Telegram-File');
+    let rawFile;
+    let formData = parsedForm;
+    if (descriptor) {
+      if (!request.body || declaredLength <= 0 || !Number.isSafeInteger(declaredLength) ||
+          typeof FixedLengthStream !== 'function') {
+        return Response.json({ code: 'USE_MULTIPART' }, { status: 415 });
+      }
+      let meta;
+      try {
+        if (descriptor.length > 8192) throw new Error();
+        meta = JSON.parse(decodeURIComponent(descriptor));
+        if (!meta || typeof meta.fields !== 'object' || Array.isArray(meta.fields) ||
+            typeof meta.name !== 'string' || !meta.name || meta.name.length > 1024 ||
+            meta.size !== declaredLength || typeof meta.type !== 'string' ||
+            !/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(meta.type)) throw new Error();
+      } catch {
+        return errorResponse('直传文件描述无效', 400);
+      }
+      rawFile = { name: meta.name, size: declaredLength, type: meta.type, body: request.body };
+      formData = new URLSearchParams(meta.fields || {});
+      formData.set('storageMode', 'telegram');
+    } else {
+      formData ??= await request.formData();
+    }
+    const uploadFile = rawFile ?? formData.get("file");
     if (!uploadFile) {
       throw new Error("未选择上传文件");
     }
@@ -189,6 +217,7 @@ export async function onRequestPost(context, {
       isAdmin && !isApiTokenRequest ? parseShareOptions(formData) : null;
 
     const storageMode = String(formData.get("storageMode") || "telegram").toLowerCase();
+    if (storageMode === "telegram") timing.backend = storageMode;
     const uploadValidation = validateDirectUpload(storageMode, uploadFile.size);
     if (!uploadValidation.ok) {
       return errorResponse(uploadValidation.message, uploadValidation.status);
@@ -254,7 +283,9 @@ export async function onRequestPost(context, {
         env,
         new URL(request.url).origin,
         folderPath,
-        writeMetadata
+        writeMetadata,
+        context,
+        timing
       );
     }
 
@@ -486,25 +517,64 @@ async function uploadToTelegramStorage(
   env,
   fallbackOrigin,
   folderPath,
-  writeMetadata
+  writeMetadata,
+  context,
+  timing
 ) {
-  const telegramFormData = new FormData();
-  telegramFormData.append("chat_id", envValue(env, 'TG_CHAT_ID'));
-
-  const { method: apiEndpoint, field } = getTelegramUploadMethodAndField(uploadFile.type);
-  telegramFormData.append(field, uploadFile);
-
-  const result = await sendToTelegram(telegramFormData, apiEndpoint, env);
-
-  if (!result.success) {
-    throw new Error(result.error);
+  const chat = envValue(env, 'TG_CHAT_ID');
+  const cooldown = await getTelegramCooldownRemainingSec(env, chat);
+  if (cooldown) return telegramRateLimitResponse(cooldown, true);
+  const { method, field } = getTelegramUploadMethodAndField(uploadFile.type);
+  const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  const signal = context.request.signal;
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  const timer = setTimeout(abort, 240000);
+  let result;
+  try {
+    timing.phase('storage');
+    if (uploadFile.body) {
+      result = await sendTelegramFileStreaming(buildTelegramBotApiUrl(env, method), chat, fileName,
+        uploadFile.body, uploadFile.size, ctrl, () => timing.phase('telegramReply'), field, uploadFile.type);
+    } else {
+      const send = async (endpoint, name) => {
+        const form = new FormData();
+        form.append('chat_id', chat);
+        form.append(name, uploadFile);
+        const response = await fetch(buildTelegramBotApiUrl(env, endpoint), {
+          method: 'POST', body: form, signal: ctrl.signal,
+        });
+        return { response, data: await response.json().catch(() => null) };
+      };
+      result = await send(method, field);
+      // Audio has a replayable body and Telegram explicitly rejected its format.
+      if (method === 'sendAudio' && result.response.status === 400 && result.data?.ok === false) {
+        result = await send('sendDocument', 'document');
+      }
+    }
+  } catch (error) {
+    if (error.code === 'CHUNK_BYTES_MISMATCH') return errorResponse('文件长度与声明不符', 400);
+    return unknownTelegramOutcome(timing);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
   }
-
+  if (result.response.status === 429) {
+    const seconds = await recordTelegramCooldown(env, chat, telegramRetryAfter(result.response, result.data));
+    return telegramRateLimitResponse(seconds);
+  }
+  if (!result.response.ok) {
+    if (result.response.status >= 500 || result.response.status === 408) return unknownTelegramOutcome(timing);
+    return errorResponse(result.data?.description || 'Telegram 拒绝了上传', result.response.status === 413 ? 413 : 422);
+  }
+  timing.phase('receipt');
   const fileId = pickTelegramFileId(result.data);
   const messageId = result.messageId || result.data?.result?.message_id;
 
-  if (!fileId) {
-    throw new Error("Telegram 已接收文件，但未返回可用的文件 ID。");
+  const reportedSize = result.data?.result?.[field]?.file_size ?? result.data?.result?.document?.file_size;
+  if (!fileId || (reportedSize != null && reportedSize !== uploadFile.size)) {
+    return unknownTelegramOutcome(timing);
   }
 
   const directId = await buildTelegramDirectId(
@@ -540,28 +610,19 @@ async function uploadToTelegramStorage(
   }
 
   const directLink = buildTelegramDirectLink(env, directId, fallbackOrigin);
-  try {
-    const noticeResult = await sendTelegramUploadNotice(
-      {
-        chatId: envValue(env, 'TG_CHAT_ID'),
-        replyToMessageId: messageId || undefined,
-        directLink,
-        fileId,
-        messageId,
-        fileName,
-        fileSize: uploadFile.size,
-      },
-      env
-    );
+  const notice = sendTelegramUploadNotice({
+    chatId: chat, replyToMessageId: messageId || undefined, directLink, fileId,
+    messageId, fileName, fileSize: uploadFile.size,
+  }, env).then(noticeResult => {
     if (!noticeResult?.ok && !noticeResult?.skipped) {
       console.warn(
         "Telegram upload notice failed:",
         noticeResult?.data?.description || noticeResult?.error || "unknown error"
       );
     }
-  } catch (error) {
-    console.warn("Telegram upload notice error:", error.message);
-  }
+  }).catch(error => console.warn("Telegram upload notice error:", error.message));
+  if (context.waitUntil) context.waitUntil(notice);
+  else await notice;
 
   return new Response(JSON.stringify([{ src: `/file/${directId}` }]), {
     status: 200,
@@ -569,70 +630,9 @@ async function uploadToTelegramStorage(
   });
 }
 
-async function sendToTelegram(formData, apiEndpoint, env, retryCount = 0) {
-  const maxRetries = 3;
-  const apiUrl = buildTelegramBotApiUrl(env, apiEndpoint);
-
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
-
-    let response;
-    try {
-      response = await fetch(apiUrl, {
-        method: "POST",
-        body: formData,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    const responseData = await response.json();
-
-    if (response.ok) {
-      return { success: true, data: responseData, messageId: responseData?.result?.message_id };
-    }
-
-    if (response.status === 429) {
-      const retryAfter = responseData.parameters?.retry_after || 5;
-      if (retryCount < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
-        return sendToTelegram(formData, apiEndpoint, env, retryCount + 1);
-      }
-      return { success: false, error: `Rate limited. Retry after ${retryAfter}s.` };
-    }
-
-    if (response.status === 413) {
-      return { success: false, error: "Telegram 文件大小超过限制。" };
-    }
-
-    if (retryCount < maxRetries && apiEndpoint === "sendAudio") {
-      const newFormData = new FormData();
-      newFormData.append("chat_id", formData.get("chat_id"));
-      newFormData.append("document", formData.get("audio"));
-      return sendToTelegram(newFormData, "sendDocument", env, retryCount + 1);
-    }
-
-    return {
-      success: false,
-      error: responseData.description || "上传到 Telegram 失败",
-    };
-  } catch (error) {
-    if (error.name === "AbortError") {
-      if (retryCount < maxRetries) {
-        await new Promise((resolve) => setTimeout(resolve, 2000 * (retryCount + 1)));
-        return sendToTelegram(formData, apiEndpoint, env, retryCount + 1);
-      }
-      return { success: false, error: "Telegram 请求超时。" };
-    }
-
-    if (retryCount < maxRetries) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 * Math.pow(2, retryCount)));
-      return sendToTelegram(formData, apiEndpoint, env, retryCount + 1);
-    }
-    return { success: false, error: "上传到 Telegram 时网络异常。" };
-  }
+function unknownTelegramOutcome(timing) {
+  timing.failure = 'telegram_result_unknown';
+  return Response.json({ code: 'TG_RESULT_UNKNOWN', error: '未收到 Telegram 的有效确认，请先检查频道再决定是否重传。' }, { status: 409 });
 }
 
 async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata) {

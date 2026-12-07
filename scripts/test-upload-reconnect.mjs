@@ -93,7 +93,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
   const item = app.createUploadTask(file, mode);
   if (chunked) Object.assign(item, { fileId: 'legacy-file-id', uploadId: 'existing-session', chunkSize });
   app.uploadingFiles.push(item);
-  return { app, item, browser, navigator, connection, requests };
+  return { app, item, browser, navigator, connection, requests, chooseSize: methods.resolveChunkSizeForMode };
 }
 
 async function passOfflineTime(t) {
@@ -127,6 +127,16 @@ for (const phase of ['direct', 'init', 'prepare', 'part', 'complete']) {
     assert.equal(getEventListeners(browser, 'online').length, 0);
   });
 }
+
+test('Telegram direct upload stops automatic replay after losing the confirmation', async t => {
+  const r = setup(t, { mode: 'telegram', httpError: Object.assign(new Error('connection lost'), {
+    bodySent: true, networkError: true,
+  }) });
+  await r.app.drainUploadScheduler();
+  assert.deepEqual(r.requests, ['direct']);
+  assert.equal(r.item.autoRetryExhausted, true);
+  assert.equal(r.item.statusText, '上传结果待确认');
+});
 
 test('pausing an offline upload prevents it from restarting on reconnect', async t => {
   const { app, item, browser, navigator, connection, requests } = setup(t);
@@ -297,6 +307,26 @@ test('Telegram pre-reads only the next digest; no next permit, send or checkpoin
   }
   await upload;
   assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1, 2].map(digest));
+});
+
+test('Telegram uses a carried permit and sizes future uploads from confirmed transfer time', async t => {
+  const r = controlledParts(t, { totalChunks: 2 });
+  const MB = 1024 * 1024;
+  assert.equal(r.chooseSize('telegram', 2 ** 31), 18 * MB);
+  const upload = r.start();
+  await flush();
+  assert.equal(r.writes[0].headers.get('X-Telegram-Next-Part'), digest(1));
+  t.mock.timers.tick(90000);
+  r.writes[0].reply({ nextPermit: { ticket: 'next-ticket', chunkIndex: 1, validForMs: 15000 } });
+  await flush();
+  assert.deepEqual(r.prepares(), [0]);
+  assert.equal(r.writes[1].headers.get('X-Upload-Permit'), 'next-ticket');
+  assert.equal(r.item.chunkSize, chunkSize);
+  r.writes[1].reply();
+  await upload;
+  assert.equal(r.chooseSize('telegram', 2 ** 31), 8 * MB);
+  t.mock.timers.tick(300001);
+  assert.equal(r.chooseSize('telegram', 2 ** 31), 18 * MB);
 });
 
 test('Telegram does not send or finalize a pre-read part after an invalid preceding receipt', async t => {

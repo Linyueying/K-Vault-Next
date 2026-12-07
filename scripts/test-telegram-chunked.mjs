@@ -23,6 +23,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { installFixedLengthStream } from './test-utils.mjs';
 
+import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestGet as statusGet } from '../functions/api/status.js';
 import { onRequestPost as initPost } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as preparePost } from '../functions/api/chunked-upload/prepare.js';
@@ -2043,6 +2044,63 @@ test('a Telegram transfer longer than the spacing window adds no wait', async t 
     uploadId, chunkIndex:1, attemptId:crypto.randomUUID(), size:MB, sha256:sha256(new Uint8Array(MB)),
   });
   assert.equal(next.body.state, 'send');
+});
+
+test('Telegram carried permit survives a lost receipt and still checks the channel cooldown', async t => {
+  const { env } = makeEnv();
+  const uploadId = await startLifecycleUpload(env);
+  const telegram = createMockTelegramServer();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    t.mock.timers.tick(3500);
+    return telegram.mockFetch(url, options);
+  });
+  const payload = new Uint8Array(MB);
+  const hash = sha256(payload);
+  const attemptId = crypto.randomUUID();
+  const prepare = i => lifecycleRequest(env, 'prepare', preparePost, {
+    uploadId, chunkIndex: i, attemptId, size: MB, sha256: hash,
+  });
+  const send = (index, ticket) => chunkPostRaw(makeContext(authedRequest(
+    `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=${index}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
+        'X-Upload-Permit': ticket, 'X-Chunk-SHA256': hash, 'X-Telegram-Next-Part': hash }, body: payload,
+    }), env));
+  const first = await prepare(0);
+  const receipt = await (await send(0, first.body.ticket)).json();
+  assert.equal(receipt.nextPermit.chunkIndex, 1);
+  assert.equal((await prepare(0)).body.reused, true);
+  assert.equal((await prepare(1)).body.ticket, receipt.nextPermit.ticket);
+  await env.DB.prepare('INSERT INTO telegram_upload_cooldowns VALUES (?,?)')
+    .bind(env.TG_CHAT_ID, Date.now() + 1000).run();
+  assert.equal((await send(1, receipt.nextPermit.ticket)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  t.mock.timers.tick(1001);
+  assert.equal((await send(1, receipt.nextPermit.ticket)).status, 200);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+});
+
+test('Telegram streams direct bytes and shares FloodWait with multipart clients', async t => {
+  const { env } = makeEnv({ writeTgMeta: false });
+  env.TG_UPLOAD_NOTIFY = "0";
+  const telegram = createMockTelegramServer();
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+  const payload = new Uint8Array([0, 255, 13, 10]);
+  const raw = () => directUpload(makeContext(authedRequest('https://vault.test/upload', {
+    method: 'POST', body: payload, headers: { 'Content-Type': 'application/octet-stream',
+      'Content-Length': String(payload.length), 'X-Telegram-File': encodeURIComponent(JSON.stringify({
+        name: '归档.bin', size: payload.length, type: 'application/octet-stream', fields: {},
+      })) },
+  }), env));
+  assert.equal((await raw()).status, 200);
+  assert.deepEqual([...telegram.files.values().next().value.bytes], [...payload]);
+  telegram.setInject429Once(25);
+  assert.equal((await raw()).headers.get('Retry-After'), '25');
+  const form = new FormData();
+  form.append('file', new Blob([payload]), 'archive.bin');
+  const blocked = await directUpload(makeContext(authedRequest('https://vault.test/upload', { method: 'POST', body: form }), env));
+  assert.equal(blocked.status, 429);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
 });
 
 test('Telegram retains an early FloodWait body before aborting the outgoing stream', async (t) => {

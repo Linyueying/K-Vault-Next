@@ -1,6 +1,6 @@
 // Sample request timings without adding storage operations to the upload path.
 export function observeUploadRequest(operation, handler) {
-  return async function (context) {
+  return async function (context, ...args) {
     const configured = String(context.env?.UPLOAD_METRICS_SAMPLE_RATE ?? '').trim();
     const rate = Number(configured);
     const successRate = configured && Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : 0.01;
@@ -21,7 +21,7 @@ export function observeUploadRequest(operation, handler) {
       },
     };
     try {
-      const response = await handler(context, timing);
+      const response = await handler(context, timing, ...args);
       status = response.status;
       return response;
     } finally {
