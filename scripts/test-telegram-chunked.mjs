@@ -2080,6 +2080,106 @@ test('Telegram carried permit survives a lost receipt and still checks the chann
   assert.equal(telegram.stats.sendDocumentCalls, 2);
 });
 
+// Exercise the public handlers without chunkPost's test-only automatic permit.
+function localPermitFixture(t) {
+  const { env } = makeEnv();
+  const telegram = createMockTelegramServer();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(globalThis, 'fetch', (...args) => {
+    t.mock.timers.tick(3500); // enough time to offer the next permit
+    return telegram.mockFetch(...args);
+  });
+  const payload = new Uint8Array(MB), hash = sha256(payload);
+  const begin = () => startLifecycleUpload(env);
+  const prepare = (uploadId, chunkIndex, attemptId) => lifecycleRequest(env, 'prepare', preparePost,
+    { uploadId, chunkIndex, attemptId, size: MB, sha256: hash });
+  async function send(uploadId, index, ticket, attemptId) {
+    const ctx = makeContext(authedRequest(
+      `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=${index}`, {
+        method: 'POST', headers: {
+          'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
+          'X-Chunk-SHA256': hash, 'X-Upload-Permit': ticket, 'X-Telegram-Next-Part': hash,
+          ...(attemptId ? { 'X-Telegram-Upload-Attempt': attemptId } : {}),
+        }, body: payload,
+      }), env);
+    const response = await chunkPostRaw(ctx);
+    await ctx.flush();
+    return { status: response.status, body: await response.json() };
+  }
+  return { env, telegram, begin, prepare, send };
+}
+
+test('delayed ingress after a valid Telegram prepare completes the first and carried parts without resending bytes', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const uploadId = await begin(), attempt = crypto.randomUUID();
+  const first = await prepare(uploadId, 0, attempt);
+  t.mock.timers.tick(20_000); // browser has sent the Blob; a buffering proxy only now reaches the Worker
+  const expired = await send(uploadId, 0, first.body.ticket); // legacy/unknown attempts still fail closed
+  assert.equal(expired.body.code, 'PREPARE_REQUIRED');
+  assert.equal((await send(uploadId, 0, first.body.ticket, crypto.randomUUID())).body.code, 'PREPARE_REQUIRED');
+  assert.equal(telegram.stats.sendDocumentCalls, 0);
+  const duplicates = await Promise.all([send(uploadId, 0, first.body.ticket, attempt),
+    send(uploadId, 0, first.body.ticket, attempt)]);
+  assert.deepEqual(duplicates.map(r => r.status).sort(), [200, 409]);
+  const ack = duplicates.find(r => r.status === 200);
+  assert.equal(ack.body.partNumber, 1);
+  assert.ok(ack.body.nextPermit?.ticket);
+  assert.equal((await prepare(uploadId, 0, attempt)).body.reused, true); // lost receipt
+  assert.equal((await send(uploadId, 0, first.body.ticket, attempt)).status, 409); // no replay
+  t.mock.timers.tick(20_000);
+  await env.DB.prepare('INSERT INTO telegram_upload_cooldowns VALUES (?,?)')
+    .bind(env.TG_CHAT_ID, Date.now() + 1000).run();
+  assert.equal((await send(uploadId, 1, ack.body.nextPermit.ticket, attempt)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+  t.mock.timers.tick(1001);
+  assert.equal((await send(uploadId, 1, ack.body.nextPermit.ticket, attempt)).status, 200);
+  assert.equal((await lifecycleRequest(env, 'complete', completePost, { uploadId })).status, 200);
+  assert.equal(telegram.stats.sendDocumentCalls, 2);
+});
+
+test('delayed Telegram ingress cannot take a superseded reservation or renew after the request deadline', async t => {
+  const { telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), one = crypto.randomUUID(), two = crypto.randomUUID();
+  const stale = await prepare(id, 0, one);
+  t.mock.timers.tick(20_000);
+  const fresh = await prepare(id, 0, two);
+  assert.notEqual(fresh.body.ticket, stale.body.ticket);
+  assert.equal((await send(id, 0, stale.body.ticket, one)).body.code, 'PREPARE_REQUIRED');
+  t.mock.timers.tick(305_000);
+  assert.equal((await send(id, 0, fresh.body.ticket, two)).body.code, 'PREPARE_REQUIRED');
+  assert.equal(telegram.stats.sendDocumentCalls, 0);
+});
+
+test('a lost D1 batch acknowledgement reuses the exact committed Telegram receipt without resending', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const first = await prepare(id, 0, attempt);
+  const realBatch = env.DB.batch.bind(env.DB);
+  t.mock.method(env.DB, 'batch', async statements => {
+    await realBatch(statements);
+    throw new Error('simulated lost acknowledgement after commit');
+  }, { times: 1 });
+  const result = await send(id, 0, first.body.ticket, attempt);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.partNumber, 1);
+  const retry = await prepare(id, 0, attempt);
+  assert.equal(retry.body.reused, true);
+  assert.equal(retry.body.etag, result.body.etag);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
+test('a receipt write failure after Telegram accepted bytes is not a retryable permit rejection', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const first = await prepare(id, 0, attempt);
+  t.mock.method(env.DB, 'batch', async () => { throw new Error('simulated batch rejection'); }, { times: 1 });
+  const result = await send(id, 0, first.body.ticket, attempt);
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, 'TG_PART_RECEIPT_UNCONFIRMED');
+  assert.equal(result.body.retryable, false);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
 test('Telegram streams direct bytes and shares FloodWait with multipart clients', async t => {
   const { env } = makeEnv({ writeTgMeta: false });
   env.TG_UPLOAD_NOTIFY = "0";

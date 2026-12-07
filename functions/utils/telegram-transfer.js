@@ -1,4 +1,6 @@
-import { consumePermit, releasePermit, commitReceipt, TELEGRAM_SEND_SPACING_MS } from './telegram-permit.js';
+import {
+  consumePermit, releasePermit, commitReceipt, hasCommittedTelegramReceipt, TELEGRAM_SEND_SPACING_MS,
+} from './telegram-permit.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
 import { buildTelegramBotApiUrl, pickTelegramFileId } from './telegram.js';
 import { recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './telegram-cooldown.js';
@@ -14,13 +16,13 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
   const { request, env } = context;
   timing.uploadId = task.uploadId;
   timing.chunkIndex = index;
-  const ticket = request.headers.get('X-Upload-Permit');
+  const offered = request.headers.get('X-Upload-Permit');
   const chat = task.telegramChatId;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
-  const nextStartAt = ticket ? await consumePermit(env.DB, chat, task.uploadId, index, ticket, sha256 || '') : null;
-  if (nextStartAt === null) {
-    return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
-  }
+  const permit = offered ? await consumePermit(env.DB, task, index, offered, sha256 || '',
+    request.headers.get('X-Telegram-Upload-Attempt')) : null;
+  if (!permit) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
+  const { ticket, nextStartAt } = permit;
 
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
@@ -38,6 +40,10 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     timer = setTimeout(timeout, Math.min(REPLY_TIMEOUT_MS, Math.max(0, endsAt - Date.now())));
   };
   let saved = false, messageId;
+  const unconfirmedReceipt = () => Response.json({
+    code: 'TG_PART_RECEIPT_UNCONFIRMED', error: 'Telegram 已接收分片，但存储回执未确认；请检查上传状态后续传',
+    retryable: false,
+  }, { status: 409 });
   try {
     if (request.signal.aborted) abort();
     ctrl.signal.throwIfAborted();
@@ -66,13 +72,21 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     timing?.phase('receipt');
     const nextHeader = request.headers.get('X-Telegram-Next-Part');
     const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
-    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
-    saved = committed.saved;
-    if (!saved) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
+    let committed;
+    try {
+      committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
+    } catch {
+      // The batch may have committed despite the binding error.
+    }
+    saved = committed?.saved || await hasCommittedTelegramReceipt(env.DB, task, index, receipt).catch(() => false);
+    if (!saved) {
+      timing.failure = 'receipt_unconfirmed';
+      return unconfirmedReceipt();
+    }
     // Report the remaining part of the pacing window already written.
     // This is not a reservation: the next prepare still enforces live channel state.
     const nextPrepareWaitMs = Math.max(0, Math.min(TELEGRAM_SEND_SPACING_MS, nextStartAt - Date.now()));
-    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed.nextPermit,
+    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed?.nextPermit,
       ...(index + 1 < task.totalChunks ? { nextPrepareWaitMs } : {}),
     });
   } catch (error) {
