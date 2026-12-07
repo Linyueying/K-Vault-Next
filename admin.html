@@ -1058,8 +1058,6 @@ html[data-theme="dark"] .badge-env{color:#fbbf24}
 Apple 风格动效 · 应用层（首屏错峰入场）
 ========================================================= */
 #app:not(.is-booted) .micro-topbar   {animation:riseInSm .5s var(--ease-fluid) .02s backwards;}
-#app:not(.is-booted) .toolbar-card   {animation:riseIn .62s var(--ease-fluid) .06s backwards;}
-/* 面包屑已合并进 .toolbar-card，其入场由上面 .toolbar-card 的 riseIn 统一覆盖 */
 #app:not(.is-booted) .brand-box      {animation:riseInSm .5s var(--ease-fluid) .04s backwards;}
 #app:not(.is-booted) .top-actions > *{animation:riseInSm .5s var(--ease-fluid) backwards;}
 #app:not(.is-booted) .top-actions > *:nth-child(1){animation-delay:.06s;}
@@ -5250,8 +5248,23 @@ const folderNodeComponent = {
 /* Dock 顺序同时用于后台路径和滑动指示器格位（4 格：文件 / 分享 / 存储 / 设置）。 */
 const SECTION_ORDER = ['files', 'shares', 'system'];
 const STORAGE_SETTINGS_HASH = '#storage-settings';
+const ADMIN_VIEW_MODE_KEY = 'adminViewMode';
+
+function initialAdminViewMode() {
+  // The keyed view and its toggle must mount in the same mode, before any auth/network reads.
+  try { return localStorage.getItem(ADMIN_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'; }
+  catch { return 'grid'; }
+}
+
 const FILE_SUB_SECTIONS = ['trash', 'transfers'];
 const DOCK_SLOT_BY_SECTION = Object.fromEntries(SECTION_ORDER.map((section, index) => [section, index]));
+
+function adminSectionFromPath(path) {
+  const seg = String(path || '').split('/').filter(Boolean).pop() || '';
+  if (seg === 'access' || seg === 'storage') return 'system';
+  return FILE_SUB_SECTIONS.includes(seg) || SECTION_ORDER.includes(seg) ? seg : 'files';
+}
+
 
 /* 长按判定阈值（毫秒）。450~500ms 是移动端长按的常见区间：
    短于 400ms 会与「点按」混淆，长于 600ms 用户会以为没反应。 */
@@ -5380,7 +5393,7 @@ const __kvApp = Vue.createApp({
        activeSection 是唯一真源；URL 路径 /admin/<section> 与之双向同步
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
-    activeSection: 'files',
+    activeSection: adminSectionFromPath(location.pathname),
     deploymentVersion: null,
     deploymentVersionReady: false,
     deploymentVersionBusy: false,
@@ -5455,7 +5468,7 @@ const __kvApp = Vue.createApp({
 
     search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
     /* 搜索框是否展开：默认收起为一个图标（工具栏要压成一行） */
-    sort: 'dateDesc', filter: 'all', fileType: 'all', storage: 'all', viewMode: 'grid',
+    sort: 'dateDesc', filter: 'all', fileType: 'all', storage: 'all', viewMode: initialAdminViewMode(),
 
     folderPath: '', folderLoading: false,
     folderPanelCollapsed: false,
@@ -7255,7 +7268,7 @@ const __kvApp = Vue.createApp({
       this.lockStageHeight();          /* 先锁高，再切换，杜绝高度塌陷 */
       this.viewMode = mode;
       this.openMenu = null;
-      try { localStorage.setItem('adminViewMode', mode); } catch (e) {}
+      try { localStorage.setItem(ADMIN_VIEW_MODE_KEY, mode); } catch (e) {}
     },
 
     /* 视图切换锁高：把切换前 .view-stage 的实测高度写进 --stage-lock-h，
@@ -7884,7 +7897,6 @@ const __kvApp = Vue.createApp({
         this.filter    = localStorage.getItem('filter') || this.filter;
         this.fileType  = localStorage.getItem('fileType') || this.fileType;
         this.storage   = localStorage.getItem('storage') || this.storage;
-        this.viewMode  = localStorage.getItem('adminViewMode') || this.viewMode;
         this.folderPath = this.normalizeFolderPath(localStorage.getItem('adminFolderPath') || '');
       } catch (e) {}
 
@@ -8128,9 +8140,7 @@ const __kvApp = Vue.createApp({
        非 /admin/* 的路径（如直接开 /admin.html）与未知段一律回落 'files'，
        由 mounted 里的 replaceState 一次性规范化成 /admin/<section>。 */
     sectionFromPath(path = location.pathname) {
-      const seg = String(path || '').split('/').filter(Boolean).pop() || '';
-      if (seg === 'access' || seg === 'storage') return 'system';
-      return FILE_SUB_SECTIONS.includes(seg) || SECTION_ORDER.includes(seg) ? seg : 'files';
+      return adminSectionFromPath(path);
     },
     isLegacyStorageRoute(path = location.pathname) {
       return /^\/admin\/storage\/?$/.test(path);
@@ -11478,7 +11488,6 @@ const __kvApp = Vue.createApp({
     window.addEventListener('storage', this.loadTransferRecords);
     window.addEventListener('pageshow', this.loadTransferRecords);
     window.addEventListener('pagehide', this.clearCollectSecret);
-    this.activeSection = this.sectionFromPath();
     if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
     if (this.activeSection === 'shares') this.readCollectShareRoute();
     const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
@@ -11545,7 +11554,6 @@ const __kvApp = Vue.createApp({
     filter(v)    { this.resetFileQuerySelection(); try { localStorage.setItem('filter', v); } catch (e) {} },
     fileType(v)  { this.resetFileQuerySelection(); try { localStorage.setItem('fileType', v); } catch (e) {} },
     storage(v)   { this.resetFileQuerySelection(); try { localStorage.setItem('storage', v); } catch (e) {} },
-    viewMode(v)  { try { localStorage.setItem('adminViewMode', v); } catch (e) {} },
     totalPages(total) {
       this.currentPage = Math.min(this.currentPage, total);
     },

@@ -9,10 +9,10 @@ const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
 assert.ok(script);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function setup() {
+function setup(localStorage = { getItem() { return null; } }, path = '/admin/files') {
   let component;
   const requests = [];
-  const location = { origin: 'https://vault.test', pathname: '/admin/files', search: '?q=test' };
+  const location = { origin: 'https://vault.test', pathname: path, search: '?q=test' };
   function request(kind, query = '') {
     if (kind === 'status') return Promise.resolve({ json: async () => ({}) });
     return new Promise((resolve, reject) => requests.push({ kind, query, resolve, reject }));
@@ -27,7 +27,7 @@ function setup() {
   }
   runInNewContext(script, {
     location,
-    localStorage: { getItem() { return null; } },
+    localStorage,
     window: { KVaultPasskey: { supported: () => false } },
     URLSearchParams,
     Vue: { createApp(options) { component = options; return { mount() {} }; } },
@@ -46,7 +46,7 @@ function setup() {
     get selectedFiles() { return this.files.filter(file => file.selected); },
     get totalPages() { return 2; },
   };
-  for (const prop of ['fileWorkspaceLoading', 'fileWorkspaceInitialLoading', 'fileWorkspaceError', 'visibleFileEntries']) {
+  for (const prop of ['fileWorkspaceLoading', 'fileWorkspaceInitialLoading', 'fileWorkspaceError', 'visibleFileEntries', 'dockIndicatorIndex']) {
     Object.defineProperty(app, prop, { get: component.computed[prop].bind(app) });
   }
   return { app, requests, take, response, location };
@@ -166,4 +166,65 @@ test('latest silent request supersedes visible work and clears inherited loading
   assert.equal(app.fileWorkspaceError, '');
   assert.equal(app.visibleFileEntries.length, 1);
   assert.equal(app.visibleFileEntries[0]?.name, '新记录');
+});
+
+test('the saved view is applied during data initialization, not after auth', async () => {
+  let stored = 'list';
+  const viewReads = [], writes = [];
+  const { app, response, take } = setup({
+    getItem(key) {
+      if (key !== 'adminViewMode') return null;
+      viewReads.push(stored);
+      return stored;
+    },
+    setItem(key, mode) { writes.push([key, mode]); stored = mode; },
+  });
+  assert.equal(app.viewMode, 'list');
+  assert.deepEqual(viewReads, ['list']);
+  assert.deepEqual(writes, [], 'initial read must not rewrite the preference');
+  const boot = app.initializeFileWorkspace();
+  assert.equal(app.viewMode, 'list');
+  // Another tab can update storage while this tab loads. Do not override this tab's initial layout.
+  stored = 'grid';
+  response('auth', authenticated);
+  await tick();
+  take('files').resolve(emptyFiles);
+  response('folders', emptyFolders);
+  await boot;
+  assert.equal(app.viewMode, 'list');
+  assert.deepEqual(viewReads, ['list']);
+
+  let locked = 0;
+  app.lockStageHeight = () => { locked++; };
+  app.setView('grid', 'back');
+  assert.equal(app.viewMode, 'grid');
+  assert.equal(app.viewTransition, 'view-back');
+  assert.deepEqual(writes, [['adminViewMode', 'grid']]);
+  assert.equal(locked, 1);
+  assert.equal(setup({ getItem: () => stored }).app.viewMode, 'grid');
+});
+
+test('unknown, missing and inaccessible view preferences default to grid', () => {
+  assert.equal(setup({ getItem: () => 'column' }).app.viewMode, 'grid');
+  assert.equal(setup().app.viewMode, 'grid');
+  const denied = () => { throw new Error('storage blocked'); };
+  const { app } = setup({ getItem: denied, setItem: denied });
+  assert.equal(app.viewMode, 'grid');
+  app.lockStageHeight = () => {};
+  app.setView('list', 'forward');
+  assert.equal(app.viewMode, 'list', 'storage failure must not block a manual view switch');
+});
+
+test('the dock renders its real starting section before the app mounts', () => {
+  for (const [path, section, dock] of [
+    ['/admin/files', 'files', 0], ['/admin/shares', 'shares', 1], ['/admin/system', 'system', 2],
+    ['/admin/trash', 'trash', 0], ['/admin/transfers', 'transfers', 0], ['/admin/storage', 'system', 2],
+    ['/admin.html', 'files', 0],
+  ]) {
+    const { app } = setup(undefined, path);
+    assert.equal(app.activeSection, section);
+    assert.equal(app.dockIndicatorIndex, dock);
+    assert.equal(app.sectionFromPath(path), section);
+  }
+  assert.doesNotMatch(html, /#app:not\(\.is-booted\)\s+\.toolbar-card[^{}]*\{[^}]*animation\s*:/);
 });
