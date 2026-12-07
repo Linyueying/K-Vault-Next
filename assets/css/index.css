@@ -1676,6 +1676,8 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         -webkit-user-select: none;
         user-select: none;
       }
+      /* The Dock keeps its glass surface, but not the vendor’s idle sheen animation. */
+      .dock.glass { animation: none; }
       .dock__btn {
         position: relative; z-index: 1;   /* 抬到指示器之上，保证命中区不被盖 */
         display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -1692,10 +1694,10 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         user-select: none;
         -webkit-tap-highlight-color: transparent;
       }
-      .dock__btn i { font-size: 1.05rem; transition: transform 0.4s var(--ease-spring); }
+      .dock__btn .lucide-ico { width: 1.05rem; height: 1.05rem; transition: transform 0.4s var(--ease-spring); }
       .dock__btn span { font-size: 0.74rem; font-weight: 600; white-space: nowrap; }
       .dock__btn:hover { color: var(--primary); background: rgba(2, 132, 199, 0.06); }
-      .dock__btn:hover i { transform: scale(1.14) translateY(-1px); }
+      .dock__btn:hover .lucide-ico { transform: scale(1.14) translateY(-1px); }
       .dock__btn:active { transform: scale(0.92); }
       /* 选中态：背景由滑动指示器承担，这里只负责文字/图标变色
          （原先是不透明浅蓝实心块，与「高透液态玻璃」冲突，已移除背景） */
@@ -1891,16 +1893,8 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       /* =========================================================
          Apple 风格动效 · 应用层
          ========================================================= */
-      #app:not(.is-booted) .topbar         { animation: riseInSm 0.5s var(--ease-fluid) 0.02s backwards; }
       #app:not(.is-booted) .guest-banner   { animation: riseInSm 0.5s var(--ease-fluid) 0.06s backwards; }
       #app:not(.is-booted) .upload-zone    { animation: riseIn  0.62s var(--ease-fluid) 0.08s backwards; }
-      #app:not(.is-booted) .quick-actions > * { animation: riseInSm 0.5s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(1) { animation-delay: 0.14s; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(2) { animation-delay: 0.18s; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(3) { animation-delay: 0.22s; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(4) { animation-delay: 0.26s; }
-      #app:not(.is-booted) .url-bar        { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .dock           { animation: dockIn 0.72s var(--ease-fluid) 0.1s backwards; }
 
       #app:not(.is-booted) .panel          { animation: riseIn 0.52s var(--ease-fluid) backwards; }
       #app:not(.is-booted) .selection-bar  { animation: riseIn 0.46s var(--ease-spring) backwards; }
@@ -1967,7 +1961,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
            @media(max-width:680px) 里的 :root，不显式覆盖就不会降。 */
         .dock { --dock-pad: 5px; --dock-gap: 5px; --glass-blur: 14px; --glass-saturate: 1.5; }
         .dock__btn { padding: var(--sp-1); gap: 2px; }
-        .dock__btn i { font-size: 0.98rem; }
+        .dock__btn .lucide-ico { width: 0.98rem; height: 0.98rem; }
         .dock__btn span { font-size: 0.68rem; }
       }
 

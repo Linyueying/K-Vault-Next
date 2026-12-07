@@ -125,7 +125,7 @@
           :class="{ dragover: isDragging && !guestBlocked, 'is-settling': nodeResolving, 'is-blocked': guestBlocked }">
           <div class="upload-zone__icon kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up" :class="{ 'is-settling': nodeResolving }"></i></div>
           <h2 class="upload-zone__title kv-transfer-drop__title">{{ uploadAccessMessage || '上传文件' }}</h2>
-          <a v-if="guestBlocked && authRequired" class="btn btn--primary upload-zone__cta" :href="loginUrl">去登录</a>
+          <a v-if="guestBlocked && authRequired && storageState !== 'error'" class="btn btn--primary upload-zone__cta" :href="loginUrl">去登录</a>
           <p v-else-if="guestBlocked && uploadAccessMessage === '访客上传已关闭'" class="upload-zone__sub kv-transfer-drop__hint">请联系站点管理员开启访客上传。</p>
           <button v-else-if="guestBlocked" class="btn upload-zone__cta" type="button" :disabled="authChecking" @click.stop="checkAuth">重新检查</button>
           <template v-else>
@@ -148,15 +148,15 @@
         </section>
 
         <div class="quick-actions">
-          <a v-if="isAuthenticated" href="/admin/files" class="btn"><i class="fas fa-folder-tree" aria-hidden="true"></i><span>我的文件</span></a>
-          <a href="/show" class="btn"><i class="fas fa-images" aria-hidden="true"></i><span>Show</span></a>
+          <a v-if="isAuthenticated" href="/admin/files" class="btn"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg><span>我的文件</span></a>
+          <a href="/show" class="btn"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.5"/><path d="m5 15 4-4 3 3 3-3 6 5M3 7v13a1 1 0 0 0 1 1h13"/></svg><span>Show</span></a>
           <button v-if="!guestBlocked" class="btn" :class="{ 'is-url-active': urlActiveCount > 0 || showUrlInput }" @click="showUrlInput = !showUrlInput" :aria-expanded="showUrlInput" aria-controls="url-transfer">
-            <i class="fas fa-link" aria-hidden="true"></i>
+            <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17H7a5 5 0 0 1 0-10h2m6 0h2a5 5 0 0 1 0 10h-2m-7-5h8"/></svg>
             <span>URL 转存</span>
             <span v-if="urlActiveCount > 0" class="url-btn-badge">{{ urlActiveCount }}</span>
           </button>
           <button class="btn" @click="openAirdrop" :class="{ 'is-airdrop': airdropCapability.enabled }">
-            <i class="fas fa-paper-plane" aria-hidden="true"></i><span>隔空投送</span>
+            <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m22 2-7 20-4-9-9-4Zm-11 11L22 2"/></svg><span>隔空投送</span>
           </button>
         </div>
 
@@ -516,7 +516,7 @@
       </main>
 
       <!-- 底部 Dock：iOS 27 式高透液态玻璃 + 滑动指示器 + 跟手拖拽 -->
-      <nav v-if="!transferRetryId" class="dock glass glass-refract"
+      <nav v-if="!transferRetryId" class="dock glass glass-refract" aria-label="上传台导航"
            ref="dockEl"
            :class="{ 'is-dragging': dockDragActive }"
            :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
@@ -528,16 +528,16 @@
         <span class="dock__indicator" aria-hidden="true"></span>
 
         <button class="dock__btn" data-dock-slot="0" :class="{ active: !showDrawer }" @click="onDockClick(0, () => (showDrawer = false))">
-          <i class="fas fa-cloud-arrow-up"></i><span>上传</span>
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg><span>上传</span>
         </button>
         <button class="dock__btn" data-dock-slot="1" @click="onDockClick(1, () => openDrawer('storage'))" :class="{ active: showDrawer && dockIndicatorIndex === 1 }">
-          <i class="fas fa-sliders" aria-hidden="true"></i><span>上传设置</span>
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>上传设置</span>
         </button>
         <button class="dock__btn" data-dock-slot="2" @click="onDockClick(2, () => openDrawer('history'))" :class="{ active: showDrawer && activeDrawerTab === 'history' }">
-          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i><span>本地历史</span>
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>本地历史</span>
         </button>
         <button class="dock__btn" data-dock-slot="3" @click="onDockClick(3, () => openDrawer('menu'))" :class="{ active: showDrawer && activeDrawerTab === 'menu' }">
-          <i class="fas fa-layer-group"></i><span>更多功能</span>
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>更多功能</span>
         </button>
       </nav>
 
@@ -564,6 +564,10 @@
           <!-- Tab 1: 存储节点 -->
           <div v-if="activeDrawerTab === 'storage'" key="storage" class="drawer-pane"
                :class="{ 'drawer-pane--dragging': drawerPaneDragging }" :style="drawerPaneStyle">
+            <p v-if="authChecking" role="status">正在读取存储节点…</p>
+            <div v-else-if="storageState === 'error'" role="alert">{{ uploadAccessMessage }} <button type="button" class="btn btn--sm" @click="checkAuth">重试</button></div>
+            <p v-else-if="guestBlocked" role="status">{{ uploadAccessMessage }}</p>
+            <template v-else>
             <div class="summary">
               <span class="summary__label">当前存储单文件上限</span>
               <transition name="label" mode="out-in">
@@ -634,6 +638,7 @@
               </div>
             </div>
 
+            </template>
           </div>
 
           <!-- Tab 2: 上传目录 -->
@@ -686,7 +691,7 @@
             <div class="section-label">
               <i class="fas fa-sitemap"></i>
               <span>云端目录结构</span>
-              <span class="count">{{ uploadFolderOptions.length }} 个目录</span>
+              <span class="count" v-if="uploadFoldersFetched">{{ uploadFolderOptions.length }} 个目录</span>
             </div>
 
             <div class="tree-panel">
@@ -705,10 +710,13 @@
                 @rename="handleRenameFolder" @delete="handleDeleteFolder" @share="handleShareFolder"></folder-node>
 
               <transition name="fade" mode="out-in">
-              <div class="tree-empty" v-if="uploadFoldersLoading && !uploadFolderTree.children.length" key="loading">
+              <div class="tree-empty" role="status" v-if="!uploadFoldersFetched && !uploadFoldersError" key="loading">
                 <i class="fas fa-spinner fa-spin"></i><span>正在读取目录结构...</span>
               </div>
-              <div class="tree-empty" v-else-if="!uploadFolderTree.children.length" key="empty">
+              <div class="tree-empty" v-else-if="uploadFoldersError" key="error" role="alert">
+                <span>{{ uploadFoldersError }}</span><button type="button" class="btn btn--sm" @click="fetchUploadFolders(true)">重试</button>
+              </div>
+              <div class="tree-empty" v-else-if="uploadFoldersFetched && !uploadFolderTree.children.length" key="empty">
                 <i class="fas fa-folder-open"></i><span>暂无子目录，可在上方直接输入路径或新建</span>
               </div>
               </transition>

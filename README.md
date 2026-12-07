@@ -89,11 +89,12 @@ D1（`DB`）接管后，可在后台「设置 → 设备与会话」查看当前
 
 ```bash
 npm install
-npm start          # 启动 wrangler pages dev (http://localhost:8080，默认账密 admin / 123)
+read -rs -p '设置本地开发密码: ' BASIC_PASS; echo
+[ -n "$BASIC_PASS" ] && npm --silent start -- --binding BASIC_USER=admin --binding "BASIC_PASS=$BASIC_PASS" --log-level warn
 npm run check      # 运行静态守卫与模板编译校验
 ```
 
-本地开发读取根目录 `.dev.vars` / `.env`；如需通过命令行直接发布到 Cloudflare Pages：
+打开 `http://localhost:8080`，用 `admin` 和刚输入的密码登录。仅用本地开发密码，不要复用线上密码。更多用法见[本地开发指南](docs/development.md)。如需通过命令行直接发布到 Cloudflare Pages：
 
 ```bash
 npm run pages:deploy

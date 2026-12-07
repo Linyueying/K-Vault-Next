@@ -50,7 +50,11 @@
       toDark ? "切换到夜间模式" : "切换到亮色模式"
     );
 
-    if (icon) {
+    if (icon && root.hasAttribute("data-product-corners") && icon.namespaceURI === "http://www.w3.org/2000/svg") {
+      icon.innerHTML = toDark
+        ? '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
+        : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>';
+    } else if (icon) {
       icon.className = toDark ? "fas fa-moon" : "fas fa-sun";
     }
     if (label) {
@@ -106,8 +110,9 @@
     button.type = "button";
     button.className = className;
     button.setAttribute("data-theme-toggle", "");
-    button.innerHTML =
-      '<i class="fas fa-moon" data-theme-icon></i><span data-theme-label>夜间</span>';
+    button.innerHTML = (root.hasAttribute("data-product-corners")
+      ? '<svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-theme-icon></svg>'
+      : '<i class="fas fa-moon" data-theme-icon></i>') + '<span data-theme-label>夜间</span>';
     return button;
   }
 

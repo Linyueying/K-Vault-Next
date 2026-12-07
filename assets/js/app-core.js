@@ -2112,7 +2112,8 @@
     var nav = headerEl.querySelector(".kv-nav");
     if (nav) {
       var links = Array.prototype.slice.call(nav.querySelectorAll("a"));
-      var quietIntro = nav.hasAttribute("data-kv-nav-no-intro");
+      var quietIntro = nav.hasAttribute("data-kv-nav-no-intro") ||
+        headerEl.ownerDocument.documentElement.hasAttribute("data-product-corners");
       var hoveredLink = null;
       var focusedLink = null;
 
@@ -2125,7 +2126,7 @@
       }
 
       function positionPill(interacting) {
-        // Admin starts at the selected link even if the first font/layout measurement is late.
+        // Product navigation starts at the selected link even if the first measurement is late.
         // Layout-only updates on that page must not look like a navigation gesture.
         if (quietIntro) nav.classList.toggle("is-pill-interacting", interacting === true);
         var current = getCurrentLink();

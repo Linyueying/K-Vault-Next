@@ -12,8 +12,11 @@
 
 ```bash
 npm install
-npm start
+read -rs -p '设置本地开发密码: ' BASIC_PASS; echo
+[ -n "$BASIC_PASS" ] && npm --silent start -- --binding BASIC_USER=admin --binding "BASIC_PASS=$BASIC_PASS" --log-level warn
 ```
+
+启动后访问 `http://localhost:8080`。上面的 Bash 示例隐藏输入，不把密码写入命令历史；本机进程参数仍可见，因此只使用专门的本地开发密码，不要复用线上密码。用户名可修改。不再提供默认账密。
 
 需要自定义端口与持久化目录时，可直接运行：
 
@@ -24,13 +27,13 @@ npx wrangler pages dev ./ \
   --compatibility-date=2026-05-03 \
   --port 8099 \
   --persist-to /tmp/kvdata \
-  --binding BASIC_USER=admin \
-  --binding BASIC_PASS=123
+  --binding BASIC_USER=admin --binding "BASIC_PASS=$BASIC_PASS" \
+  --log-level warn
 ```
 
 关键说明：
 - KV 绑定名必须为 `img_url`，R2 绑定名必须为 `R2_BUCKET`，D1 绑定名（可选）必须为 `DB`。
-- 本地 `wrangler pages dev` 会读取 `.env` / `.dev.vars`；线上 Cloudflare Pages **不会**读取仓库内的 `.env`，仅认控制台环境变量与绑定。
+- 启动参数只为本次本地运行提供凭据。线上 Cloudflare Pages 仍使用控制台变量与绑定。
 - 不传 `BASIC_USER` / `BASIC_PASS` 时，管理接口默认 Fail-Closed 返回 `503`（生产环境必须配置）。
 
 Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 时通过自动迁移的

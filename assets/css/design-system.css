@@ -2568,6 +2568,10 @@ html[data-show-style="gallery"] .kv-header-wrap {
     padding 380ms var(--kv-nav-ease),
     min-height 380ms var(--kv-nav-ease);
 }
+/* Product navigation is present without an entrance transition. The separate
+   promotional page does not declare data-product-corners. */
+html[data-product-corners] .kv-header { animation: none; }
+html[data-product-corners] .kv-nav:not(.is-pill-interacting) .kv-nav__pill { transition: none; }
 .kv-header::before {
   content: "";
   position: absolute;

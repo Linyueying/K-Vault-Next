@@ -88,7 +88,12 @@
   </div>
   <!-- 启动中 -->
   <div v-if="phase==='loading'" class="vault-surface loading-block" role="status">
-    <i aria-hidden="true" class="fas fa-circle-notch fa-spin"></i> 正在校验登录状态…
+    <i aria-hidden="true" class="fas fa-circle-notch fa-spin"></i> 正在读取密码库状态…
+  </div>
+
+  <div v-else-if="phase==='read-error'" class="vault-surface empty-state" role="alert">
+    <div>无法确认密码库状态，请检查网络后重试。</div>
+    <button type="button" class="btn btn--primary" @click="init">重新读取</button>
   </div>
 
   <!-- 未登录 -->
@@ -232,15 +237,15 @@
         <div class="list-toolbar">
           <div class="list-primary">
             <div class="search-wrap">
-              <i aria-hidden="true" class="fas fa-magnifying-glass"></i>
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
               <input ref="searchInput" class="input" v-model="search" aria-label="搜索密码库"
                      placeholder="搜索记录、账号或网址" @keydown.esc.stop="search=''">
-              <button type="button" class="search-clear" v-if="search" @click="clearSearch" title="清空搜索" aria-label="清空搜索"><i aria-hidden="true" class="fas fa-xmark"></i></button>
+              <button type="button" class="search-clear" v-if="search" @click="clearSearch" title="清空搜索" aria-label="清空搜索"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
             </div>
             <div class="sec" ref="newMenu" @keydown.esc.stop="closeNewMenu(true)" @keydown="onMenuKeydown($event, 'newMenu')">
               <button ref="newTrigger" type="button" class="btn btn--primary btn--sm vault-new-btn" @click="toggleNewMenu"
                       :aria-expanded="menuNew" aria-haspopup="menu" aria-controls="vault-new-options">
-                <i aria-hidden="true" class="fas fa-plus"></i><span>新建</span>
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>新建</span>
               </button>
               <div v-if="menuNew" id="vault-new-options" class="menu-pop" role="menu" aria-label="新建记录类型">
                 <button type="button" v-for="t in typeList" :key="t.key" class="menu-item" role="menuitem" @click="newItem(t.key)">
@@ -270,7 +275,7 @@
               <button ref="filterTrigger" type="button" class="vault-filter-btn"
                       :class="{'is-active': hasActiveFilter || sort !== 'edited'}"
                       @click="toggleFilterMenu" :aria-expanded="menuFilter" aria-haspopup="dialog" aria-controls="vault-filter-panel">
-                <i aria-hidden="true" class="fas fa-sliders"></i>
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
                 <span>筛选</span>
                 <span v-if="hasActiveFilter" class="vault-filter-dot" aria-hidden="true"></span>
               </button>

@@ -28,9 +28,11 @@ npx playwright install chromium
     --kv "img_url" --r2=R2_BUCKET \
     --compatibility-date=2026-05-03 \
     --port 8099 --persist-to /tmp/kvdata \
-    --binding BASIC_USER=admin --binding BASIC_PASS=123
+    --binding BASIC_USER=admin --binding "BASIC_PASS=${BASIC_PASS:?请先设置本地开发密码}" \
+    --log-level warn
   BASE=http://127.0.0.1:8099 node scripts/verify/<script>.mjs
   ```
+  需要登录的验证脚本请按脚本头部提示，通过 `BASIC_USER` / `BASIC_PASS` 或 `ADMIN_USER` / `ADMIN_PASS` 提供同一组本地凭据。
 - **自包含 Miniflare 类**（无需先启服务）：直接 `node scripts/verify/download-content-length.mjs`。
 
 ---

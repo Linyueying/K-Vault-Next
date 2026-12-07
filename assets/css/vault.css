@@ -329,14 +329,14 @@ h1, h2, p { margin: 0; }
   background: var(--vault-surface);
   font-size: .85rem;
 }
-.search-wrap > i {
+.search-wrap > .lucide-ico {
   position: absolute;
   top: 50%;
   left: 11px;
   transform: translateY(-50%);
   color: var(--vault-sub);
   pointer-events: none;
-  font-size: .78rem;
+  width: .88rem; height: .88rem;
 }
 .search-clear {
   position: absolute;

@@ -89,11 +89,12 @@ Credential changes, signing out other sessions, D1-backed API token changes, and
 
 ```bash
 npm install
-npm start          # Starts wrangler pages dev at http://localhost:8080 (default login: admin / 123)
+read -rs -p 'Set a local development password: ' BASIC_PASS; echo
+[ -n "$BASIC_PASS" ] && npm --silent start -- --binding BASIC_USER=admin --binding "BASIC_PASS=$BASIC_PASS" --log-level warn
 npm run check      # Runs static guards and template verification
 ```
 
-Local development reads `.dev.vars` / `.env` in the repo root. To deploy via CLI:
+Open `http://localhost:8080` and sign in as `admin` with the password you just entered. Do not reuse your production password. See the [local development guide](docs/development.md) for details. To deploy via CLI:
 
 ```bash
 npm run pages:deploy

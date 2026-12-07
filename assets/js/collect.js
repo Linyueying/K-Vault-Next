@@ -157,9 +157,21 @@ import { collectMessage } from './collect-message.js';
     const {response,data}=await engine.fetchJson('/api/collect',{timeoutMs:40000,
       request:{headers:{Authorization:'Collect '+token},credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'},
       parse:response=>response.json().catch(()=>null)});
-    if(!response.ok || !data)throw new Error(collectMessage(data,'链接不可用。'));
+    if(!response.ok) throw Object.assign(new Error(collectMessage(data,'链接不可用。')), {status:response.status});
+    if(!data || !Number.isFinite(data.maxFileBytes) || data.maxFileBytes<=0) throw new Error('暂时无法读取收件限制。');
     limit=data.maxFileBytes; el('title').textContent=data.title;
     el('limit').textContent='单文件上限 '+(limit/1048576).toLocaleString()+' MiB · 截止 '+new Date(data.expiresAt).toLocaleString(); draw();
   }
-  init().catch(e=>{el('limit').textContent=e.message;});
+  const retryLimit=el('retry-limit');
+  async function checkLink(){
+    retryLimit.hidden=true;
+    el('limit').textContent='正在检查收件链接…';
+    try { await init(); }
+    catch(e) {
+      el('limit').textContent=e.message;
+      retryLimit.hidden=!/^[a-f0-9]{64}$/.test(token) || (e.status>=400 && e.status<500 && ![408,429].includes(e.status));
+    }
+  }
+  retryLimit.addEventListener('click',checkLink);
+  void checkLink();
 })();

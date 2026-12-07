@@ -62,7 +62,7 @@ setTimeout(function () {
     render: VaultRender.page,
     data: function () {
       return {
-        phase: "loading",       // loading | setup | locked | unlocked | unsupported
+        phase: "loading",       // loading | read-error | setup | locked | unlocked | unsupported
         authenticated: false,
         sessionExpired: false,
         cryptoOk: READ ? READ.isWebCryptoAvailable() : false,
@@ -531,6 +531,7 @@ setTimeout(function () {
 
       /* ---------------- 初始化 / 认证 ---------------- */
       init: async function () {
+        this.phase = "loading";
         await this.checkAuth();
         if (!this.authenticated) return;
         if (!this.cryptoOk || !SYNC) { this.phase = "unsupported"; return; }
@@ -568,11 +569,14 @@ setTimeout(function () {
           this.syncRevision = chosenRev;
           this.hasPendingLocalChanges = pending;
           this.phase = "locked";
-        } else {
+        } else if (cloud && cloud.exists === false) {
           this.envelope = null;
           this.syncRevision = 0;
           this.hasPendingLocalChanges = false;
           this.phase = "setup";
+        } else {
+          // A failed read (or an unreadable existing envelope) isn't proof of an empty vault.
+          this.phase = "read-error";
         }
       },
       refreshLockedFromCloud: async function () {
@@ -601,14 +605,15 @@ setTimeout(function () {
       checkAuth: async function () {
         try {
           var data = await KVault.fetchJSON("./api/auth/check");
-          this.authenticated = Boolean(data && data.authenticated) || !(data && data.authRequired);
+          if (!data || typeof data.authRequired !== "boolean") throw new Error("无法确认登录状态");
+          this.authenticated = data.authenticated === true || !data.authRequired;
           if (data && data.authRequired && !data.authenticated) {
             this.invalidateSession();
             location.href = "./login.html?redirect=" + encodeURIComponent("/vault.html");
           }
         } catch (e) {
           this.authenticated = false;
-          this.phase = "locked";
+          this.phase = "read-error";
         }
       },
 

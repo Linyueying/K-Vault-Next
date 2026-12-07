@@ -130,13 +130,11 @@
   .card { overflow: hidden; }
 
   /* ===== 首屏入场编排（与 index / admin / paste / webdav 同一套 riseIn / riseInSm / pop） ===== */
-  .topbar { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
   .state-box,
   .password-gate { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
-  .layout .card { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
+  .layout .card:not(.share-primary-card) { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
   .layout .side .card { animation-delay: 0.12s; }
   .hero { animation: riseInSm 0.44s var(--ease-fluid) 0.1s backwards; }
-  .toolbar { animation: riseInSm 0.44s var(--ease-fluid) 0.14s backwards; }
   .bitem { animation: riseInSm 0.4s var(--ease-fluid) backwards; }
 
   /* ===== 类型配色 =====
@@ -239,12 +237,13 @@
   }
   /* 折行之后搜索框应该吃掉剩余的整行，而不是缩成一条缝 */
   .search { position: relative; flex: 1 1 150px; min-width: 0; }
-  .search > i {
+  .search > .lucide-ico {
     position: absolute;
     left: 11px;
     top: 50%;
     transform: translateY(-50%);
-    font-size: var(--fs-xs);
+    width: 14px;
+    height: 14px;
     color: var(--text-muted);
     pointer-events: none;
   }
@@ -262,6 +261,11 @@
     font-size: var(--fs-xs);
   }
   .toolbar .btn--icon { flex: none; }
+  .pickline .check .lucide-ico {
+    width: 12px; height: 12px; pointer-events: none;
+    transform: scale(.5); transition: transform var(--dur-base) var(--ease-spring);
+  }
+  .pickline .check.on .lucide-ico { transform: scale(1); animation: pop .32s var(--ease-spring); }
   .toolbar__stat {
     margin-left: auto;
     font-size: var(--fs-xs);
@@ -741,7 +745,7 @@
       <div class="layout">
 
         <!-- ---------- 左：主体 ---------- -->
-        <section class="card">
+        <section class="card share-primary-card">
           <!-- 单文件 -->
           <template v-if="!isBundle">
             <div class="hero" :class="toneClass">
@@ -805,7 +809,7 @@
 
             <div class="toolbar">
               <div class="search">
-                <i class="fas fa-magnifying-glass"></i>
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
                 <input class="input" type="search" v-model="bundleQuery" placeholder="搜索文件名" />
               </div>
               <select class="select" v-model="bundleSort" aria-label="排序方式">
@@ -815,22 +819,24 @@
               </select>
               <button class="btn btn--sm btn--icon" type="button" @click="toggleSortDir"
                       :title="bundleSortDir === 'asc' ? '当前升序，点击改降序' : '当前降序，点击改升序'">
-                <i :class="bundleSortDir === 'asc' ? 'fas fa-arrow-up-short-wide' : 'fas fa-arrow-down-wide-short'"></i>
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path :d="bundleSortDir === 'asc' ? 'M3 14V5m-2 2 2-2 2 2m5 1h4m-4 4h7m-7 4h10' : 'M3 5v9m-2-2 2 2 2-2m5-4h10m-10 4h7m-7 4h4'"/>
+                </svg>
               </button>
               <!-- 列表 / 网格切换：图片类合集用网格挑图比读文件名快得多，
                    但文档类合集用列表能看清完整文件名 —— 两种都得有。 -->
               <div class="viewswitch" role="group" aria-label="视图切换">
                 <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'list' }"
-                        @click="bundleView = 'list'" title="列表视图"><i class="fas fa-list"></i></button>
+                        @click="bundleView = 'list'" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
                 <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'grid' }"
-                        @click="bundleView = 'grid'" title="网格视图"><i class="fas fa-grip"></i></button>
+                        @click="bundleView = 'grid'" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
               </div>
             </div>
 
             <div class="toolbar toolbar--split">
               <span class="pickline" @click="toggleSelectAllFiltered" style="cursor: pointer;">
                 <span class="check" :class="{ on: allFilteredPicked }">
-                  <i class="fas fa-check"></i>
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
                 </span>
                 <span>全选</span>
               </span>
@@ -840,6 +846,7 @@
               </span>
             </div>
 
+            <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新暂时失败，仍显示上次读取的文件。</p>
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
             <ul class="blist" v-if="bundleView === 'list'">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem" :class="{ 'is-picked': f.selected }">
@@ -875,7 +882,7 @@
               </li>
               <li v-if="!filteredFiles.length" class="empty-state empty-state--sm">
                 <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                没有匹配「{{ bundleQuery }}」的文件
+                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
               </li>
             </ul>
 
@@ -904,7 +911,7 @@
               </li>
               <li v-if="!filteredFiles.length" class="empty-state empty-state--sm" style="grid-column: 1 / -1;">
                 <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                没有匹配「{{ bundleQuery }}」的文件
+                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
               </li>
             </ul>
 
@@ -1188,6 +1195,7 @@ setTimeout(function () {
         bundleFiles: [],
         // 服务端声明的成员总数，与 bundleFiles.length 的差额即失效文件数
         bundleExpectedCount: 0,
+        bundleRefreshFailed: false,
         // 合集清单的筛选 / 排序（纯前端，不回服务端）
         bundleQuery: '',
         bundleSort: 'name',
@@ -1561,6 +1569,7 @@ setTimeout(function () {
           })
           .catch(function (err) {
             self.verifying = false;
+            if (self.retainBundleOnError(opts)) return;
             self.showError(
               '加载失败',
               '无法连接到服务器，请检查网络后重试。',
@@ -1570,13 +1579,25 @@ setTimeout(function () {
           });
       },
 
+      retainBundleOnError: function (opts) {
+        if (!opts || !opts.silent || this.state !== 'ready' || !this.isBundle) return false;
+        this.bundleRefreshFailed = true;
+        return true;
+      },
+
       handleInfoResult: function (status, body, opts) {
         var data = body || {};
 
         if (status === 200) {
           // 合集与单文件共用 info 中的有效期/次数/密码字段，
           // 只在文件清单上分叉。
-          var files = Array.isArray(data.files) ? data.files : [];
+          if (Boolean(data.bundle) !== this.isBundle || (data.bundle ? !Array.isArray(data.files) : !data.fileUrl)) {
+            if (this.retainBundleOnError(opts)) return;
+            this.showError('加载失败', '分享数据不完整，请重试。');
+            return;
+          }
+          this.bundleRefreshFailed = false;
+          var files = data.bundle ? data.files : [];
 
           /* 展示文案先落位，再拼 info ——
              displayTitle 依赖 shareTitle / folderName，晚一步赋值会让首帧
@@ -1677,6 +1698,7 @@ setTimeout(function () {
           return;
         }
 
+        if ((status >= 500 || status === 408 || status === 429) && this.retainBundleOnError(opts)) return;
         this.showError(
           '暂时无法访问',
           (data && data.message) ? String(data.message) : '服务器返回了意外状态，请稍后重试。',

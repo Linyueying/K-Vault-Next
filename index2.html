@@ -106,7 +106,6 @@
       -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
       overflow: hidden;
       transition: box-shadow 0.28s var(--ease-fluid), border-color 0.28s var(--ease-fluid);
-      animation: riseInSm 0.52s var(--ease-fluid);
     }
     html[data-theme="dark"] .spotlight {
       background: rgba(15, 23, 42, 0.84);
@@ -121,8 +120,9 @@
       display: flex; align-items: center; gap: 10px;
       padding: 12px 14px 12px 18px;
     }
+    .omni__icon [hidden] { display: none; }
     .omni__icon {
-      width: 24px; text-align: center; font-size: 1.05rem;
+      width: 24px; display: grid; place-items: center;
       color: var(--primary); flex: none;
       transition: transform 0.2s var(--ease-spring);
     }
@@ -218,7 +218,6 @@
     /* ---------- 底部快捷 Dock ---------- */
     .dock {
       display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
-      animation: riseInSm 0.6s var(--ease-fluid);
     }
     .dock-item {
       display: flex; flex-direction: column; align-items: center; gap: 7px;
@@ -287,23 +286,24 @@
       <span class="brand__name" data-brand-name>K-Vault-NEXT</span>
     </a>
     <div class="bar__pill">
-      <a class="btn btn--sm btn--primary" id="loginBtn" href="/login.html?redirect=%2Findex2.html" hidden><i class="fas fa-right-to-bracket"></i>登录</a>
-      <button type="button" class="btn btn--sm btn--ghost" id="logoutBtn" hidden><i class="fas fa-right-from-bracket"></i>退出</button>
-      <button type="button" class="btn btn--ghost btn--icon btn--sm" id="bgBtn" title="切换背景" aria-label="切换背景"><i class="fas fa-mountain-sun"></i></button>
-      <button type="button" class="btn btn--ghost btn--icon btn--sm" data-theme-toggle><i class="fas fa-moon" data-theme-icon></i></button>
+      <a class="btn btn--sm btn--primary" id="loginBtn" href="/login.html?redirect=%2Findex2.html" hidden><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 17l5-5-5-5m5 5H3m9-8h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/></svg>登录</a>
+      <button type="button" class="btn btn--sm btn--ghost" id="logoutBtn" hidden><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 17l5-5-5-5m5 5H9m3-8H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6"/></svg>退出</button>
+      <button type="button" class="btn btn--ghost btn--icon btn--sm" id="bgBtn" title="切换背景" aria-label="切换背景"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="16" cy="5" r="3"/><path d="m2 20 7-11 4 6 2-3 7 8H2Z"/></svg></button>
+      <button type="button" class="btn btn--ghost btn--icon btn--sm" data-theme-toggle><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-theme-icon><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
     </div>
   </header>
 
   <main class="stage">
     <section class="head">
       <h1 data-brand-name>K-Vault-NEXT</h1>
-      <div class="head__meta" id="statusMeta"></div>
+      <div class="head__meta" id="statusMeta" role="status">正在读取访问与存储状态…</div>
+      <button type="button" class="btn btn--sm" id="retryStartup" hidden>重新读取</button>
     </section>
 
     <!-- Spotlight 万能命令框 -->
-    <section class="spotlight" id="spotlight">
+    <section class="spotlight" id="spotlight" inert>
       <div class="omni">
-        <span class="omni__icon" id="omniIcon"><i class="fas fa-magnifying-glass"></i></span>
+        <span class="omni__icon" id="omniIcon"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-omni-icon="search"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-omni-icon="airdrop" hidden><path d="M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5l2-10ZM2 14h6l2 3h4l2-3h6"/></svg><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-omni-icon="url" hidden><path d="M9 17H7a5 5 0 0 1 0-10h2m6 0h2a5 5 0 0 1 0 10h-2m-7-5h8"/></svg></span>
         <input
           type="text"
           class="omni__input"
@@ -314,7 +314,7 @@
         >
         <div class="omni__tools">
           <span class="kbd" id="kbdHint">⌘K</span>
-          <button type="button" class="btn btn--ghost btn--icon btn--sm" id="pickQuickFileBtn" title="选择小文件秒传"><i class="fas fa-paperclip"></i></button>
+          <button type="button" class="btn btn--ghost btn--icon btn--sm" id="pickQuickFileBtn" title="选择小文件秒传"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8 13 6-6a2.8 2.8 0 1 1 4 4l-8 8a4 4 0 0 1-6-6l8-8"/></svg></button>
           <button type="button" class="btn btn--primary btn--sm" id="omniGoBtn" hidden>执行</button>
         </div>
       </div>
@@ -336,28 +336,28 @@
 
     <!-- 极简 Dock 快捷入口 -->
     <nav class="dock" id="dock" aria-label="快捷入口">
-      <a class="dock-item dock-item--primary" href="/upload.html" id="dockUpload">
-        <div class="dock-item__ico"><i class="fas fa-cloud-arrow-up"></i></div>
+      <a class="dock-item dock-item--primary" href="/upload.html" id="dockUpload" hidden>
+        <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg></div>
         <span>上传台</span>
       </a>
-      <a class="dock-item" href="/admin.html" id="dockAdmin">
-        <div class="dock-item__ico"><i class="fas fa-folder-tree"></i></div>
+      <a class="dock-item" href="/admin.html" id="dockAdmin" hidden>
+        <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg></div>
         <span>文件管理</span>
       </a>
-      <button type="button" class="dock-item" id="dockAirdrop">
-        <div class="dock-item__ico"><i class="fas fa-paper-plane"></i></div>
+      <button type="button" class="dock-item" id="dockAirdrop" hidden>
+        <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m22 2-7 20-4-9-9-4Zm-11 11L22 2"/></svg></div>
         <span>隔空投送</span>
       </button>
       <a class="dock-item" href="/vault.html" id="dockVault">
-        <div class="dock-item__ico"><i class="fas fa-key"></i></div>
+        <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15.5 7.5 2 2M21 7a5 5 0 0 1-6.8 4.7L7 19H3v-4l7.3-7.2A5 5 0 1 1 21 7Z"/></svg></div>
         <span>密码库</span>
       </a>
-      <a class="dock-item" href="/webdav.html" id="dockWebdav">
-        <div class="dock-item__ico"><i class="fas fa-network-wired"></i></div>
+      <a class="dock-item" href="/webdav.html" id="dockWebdav" hidden>
+        <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="2" width="8" height="6" rx="1"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/></svg></div>
         <span>外部接入</span>
       </a>
       <a class="dock-item" href="/show.html" id="dockShow">
-        <div class="dock-item__ico"><i class="fas fa-images"></i></div>
+        <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.5"/><path d="m5 15 4-4 3 3 3-3 6 5M3 7v13a1 1 0 0 0 1 1h13"/></svg></div>
         <span>公开展示</span>
       </a>
     </nav>
@@ -412,7 +412,7 @@
       defaultNode: 'telegram',
       webdavServer: null,
       airdropNode: '',
-      privateLocked: false,
+      privateLocked: true, storageKnown: false,
       paletteItems: [],
       selectedIdx: 0,
       activeAbort: null
@@ -514,7 +514,7 @@
         cmds.push({ id: 'vault', ico: 'fa-key', title: '本地密码库', desc: '浏览器端 AES-GCM 零知识加密', hint: '/vault.html', keys: 'vault pwd 密码', run: function () { location.href = '/vault.html'; } });
       } else {
         cmds.push({ id: 'upload', ico: 'fa-cloud-arrow-up', title: '打开专业上传台', desc: '多文件队列、大文件分片、分享保护', hint: '/upload.html', keys: 'upload up sc 上传', run: function () { location.href = '/upload.html'; } });
-        cmds.push({ id: 'quickfile', ico: 'fa-bolt', title: '选择小文件立即秒传', desc: '≤ 20MB 走 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + ' 直传并自动复制链接', hint: '直传', keys: 'quick file 秒传 选文件', run: function () { $('quickFileInput').click(); } });
+        if (state.storageKnown) cmds.push({ id: 'quickfile', ico: 'fa-bolt', title: '选择小文件立即秒传', desc: '≤ 20MB 走 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + ' 直传并自动复制链接', hint: '直传', keys: 'quick file 秒传 选文件', run: function () { $('quickFileInput').click(); } });
         cmds.push({ id: 'admin', ico: 'fa-folder-tree', title: '文件管理后台', desc: '目录树、外链分享、回收站与系统设置', hint: '/admin.html', keys: 'admin files gl 管理 后台 文件', run: function () { location.href = '/admin.html'; } });
         if (state.airdrop.enabled && (state.auth.authenticated || !state.auth.authRequired || state.airdrop.guestAllowed)) {
           cmds.push({ id: 'airdrop-send', ico: 'fa-paper-plane', title: '隔空投送 · 发送文件', desc: '生成 6 位取件码与二维码，传完即焚', hint: 'Airdrop', keys: 'airdrop send ad 投送 隔空 发送', run: openAirdropSendPicker });
@@ -538,12 +538,14 @@
     function updateOmniUI(showPalette) {
       var raw = $('omniInput').value;
       var det = detectInputMode(raw);
-      var ico = $('omniIcon');
+      $('omniIcon').querySelectorAll('[data-omni-icon]').forEach(function (icon) {
+        icon.toggleAttribute('hidden', icon.dataset.omniIcon !== det.kind);
+      });
       var goBtn = $('omniGoBtn');
       var items = [];
 
       if (det.kind === 'airdrop') {
-        ico.innerHTML = '<i class="fas fa-inbox"></i>';
+
         goBtn.textContent = '接收文件';
         goBtn.hidden = false;
         items = [{
@@ -554,12 +556,12 @@
           run: function () { startAirdropReceive(det.value); }
         }];
       } else if (det.kind === 'url') {
-        ico.innerHTML = '<i class="fas fa-link"></i>';
+
         goBtn.textContent = state.privateLocked ? '去登录' : '立即转存';
         goBtn.hidden = false;
         items = [{
           ico: 'fa-cloud-arrow-down',
-          title: state.privateLocked ? '登录后转存远程链接' : '转存到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode),
+          title: state.privateLocked ? '登录后转存远程链接' : (state.storageKnown ? '转存到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) : '存储状态未知，请重试'),
           desc: det.value,
           hint: 'Enter',
           run: function () {
@@ -568,7 +570,7 @@
           }
         }];
       } else {
-        ico.innerHTML = '<i class="fas fa-magnifying-glass"></i>';
+
         goBtn.hidden = true;
         var q = det.value.toLowerCase();
         items = baseCommands().filter(function (c) {
@@ -679,6 +681,7 @@
     }
 
     function startQuickUpload(file) {
+      if (!state.storageKnown) return toast('请先重新读取存储状态。', 'info');
       closeDrawer();
       showDrawer('fa-cloud-arrow-up', '快速上传',
         uploadDrawerTask('fa-file', file.name, '准备直传到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…', 0)
@@ -742,6 +745,7 @@
 
     /* ================= URL 远程转存（NDJSON 流式进度） ================= */
     async function startUrlMirror(url) {
+      if (!state.storageKnown) return toast('请先重新读取存储状态。', 'info');
       closeDrawer();
       var ctrl = new AbortController();
       var abort = function () { ctrl.abort(); };
@@ -1150,42 +1154,73 @@
         $('dockAdmin').hidden = false;
         $('dockWebdav').hidden = false;
         $('dockAirdrop').hidden = !state.airdrop.enabled;
-        $('pickQuickFileBtn').hidden = false;
+        $('pickQuickFileBtn').hidden = !state.storageKnown;
       }
       renderRecent();
     }
 
-    var authP = fetch('/api/auth/check', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).catch(function () { return null; });
-    var statusP = fetch('/api/status', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    async function loadInitialState() {
+      const retry = $('retryStartup');
+      retry.hidden = true;
+      $('statusMeta').textContent = '正在读取访问与存储状态…';
+      try {
+        const [authRes, statusRes] = await Promise.all([
+          fetch('/api/auth/check', { credentials: 'same-origin' }),
+          fetch('/api/status', { credentials: 'same-origin' }).catch(() => null)
+        ]);
+        if (!authRes.ok) throw new Error();
+        const authData = await authRes.json();
+        if (typeof authData?.authenticated !== 'boolean' || typeof authData.authRequired !== 'boolean') throw new Error();
+        // A private instance intentionally returns 401 from /api/status to a signed-out visitor.
+        const privateStatus = statusRes?.status === 401 && authData.authRequired && !authData.authenticated;
+        const response = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
+        const statusData = response && typeof response === 'object' &&
+          ('uploadLimits' in response || 'guestUpload' in response || 'telegram' in response || 'r2' in response) ? response : null;
+        state.storageKnown = Boolean(statusData);
+        state.auth = { authenticated: authData.authenticated, authRequired: authData.authRequired };
+        state.guestUpload = authData.guestUpload || null;
+        state.airdrop = authData.airdrop || { enabled: false, guestAllowed: false, guestReceiveAllowed: false, nodes: [] };
+        state.enabledNodes = [];
+        state.webdavServer = null;
+        state.defaultNode = 'telegram';
+        if (statusData) {
+          if (statusData.guestUpload) state.guestUpload = statusData.guestUpload;
+          if (statusData.webdavServer) state.webdavServer = statusData.webdavServer;
+          var keys = ['r2', 'telegram', 's3', 'webdav', 'github', 'huggingface', 'discord'];
+          state.enabledNodes = keys.filter(function (k) {
+            var v = statusData[k];
+            return v && typeof v === 'object' && (v.connected || v.configured || v.enabled) && v.enabled !== false;
+          });
+          var saved = read(LS.storage, '');
+          if (saved && state.enabledNodes.indexOf(saved) !== -1) state.defaultNode = saved;
+          else if (state.enabledNodes.length) state.defaultNode = state.enabledNodes[0];
+        }
+        renderStatus();
+        if (!state.storageKnown && !privateStatus) {
+          const notice = document.createElement('span');
+          notice.textContent = '存储状态未知';
+          $('statusMeta').append(notice);
+          retry.hidden = false;
+        }
+        $('spotlight').inert = false;
 
-    Promise.all([authP, statusP]).then(function (res) {
-      var authData = res[0], statusData = res[1];
-      if (authData) {
-        state.auth = { authenticated: Boolean(authData.authenticated), authRequired: Boolean(authData.authRequired) };
-        if (authData.guestUpload) state.guestUpload = authData.guestUpload;
-        if (authData.airdrop) state.airdrop = authData.airdrop;
+        var code = (new URLSearchParams(location.search).get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
+        if (code.length === 6 && !state.startupCodeHandled) {
+          state.startupCodeHandled = true;
+          $('omniInput').value = code;
+          updateOmniUI(false);
+          startAirdropReceive(code);
+        }
+      } catch (_) {
+        state.privateLocked = true; state.storageKnown = false;
+        $('spotlight').inert = true;
+        ['dockUpload','dockAdmin','dockWebdav','dockAirdrop','loginBtn','logoutBtn','recentBar'].forEach(id => { $(id).hidden = true; });
+        $('statusMeta').textContent = '暂时无法确认访问状态。';
+        retry.hidden = false;
       }
-      if (statusData) {
-        if (statusData.guestUpload) state.guestUpload = statusData.guestUpload;
-        if (statusData.webdavServer) state.webdavServer = statusData.webdavServer;
-        var keys = ['r2', 'telegram', 's3', 'webdav', 'github', 'huggingface', 'discord'];
-        state.enabledNodes = keys.filter(function (k) {
-          var v = statusData[k];
-          return v && typeof v === 'object' && (v.connected || v.configured || v.enabled) && v.enabled !== false;
-        });
-        var saved = read(LS.storage, '');
-        if (saved && state.enabledNodes.indexOf(saved) !== -1) state.defaultNode = saved;
-        else if (state.enabledNodes.length) state.defaultNode = state.enabledNodes[0];
-      }
-      renderStatus();
-
-      var code = (new URLSearchParams(location.search).get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
-      if (code.length === 6) {
-        $('omniInput').value = code;
-        updateOmniUI(false);
-        startAirdropReceive(code);
-      }
-    });
+    }
+    $('retryStartup').addEventListener('click', loadInitialState);
+    void loadInitialState();
   })();
   </script>
 </body>

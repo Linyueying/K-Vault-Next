@@ -1205,8 +1205,9 @@
           cursor = null;
           break;
         }
+        if (!Array.isArray(data.items)) throw new Error("invalid works response");
         cursor = data.next;
-        appendItems(data.items || []);
+        appendItems(data.items);
         if ((data.items && data.items.length) || !cursor) break;
       }
       if (isDisabled) {

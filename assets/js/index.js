@@ -692,7 +692,7 @@
         folderPath: "",
         useUploadFolderHint: uploadFolderHint !== null,
         uploadFolders: [],
-        uploadFoldersLoading: false,
+        uploadFoldersLoading: false, uploadFoldersError: "", uploadFolderReadSeq: 0,
         uploadFoldersFetched: false,
         showUploadFolderCreator: false,
         newUploadFolderPath: "",
@@ -702,7 +702,7 @@
         storageTarget: STORAGE_META.telegram.label,
         r2Available: false, s3Available: false, discordAvailable: false,
         huggingfaceAvailable: false, githubAvailable: false,
-        authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false,
+        storageState: "pending", authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false,
         uploadConfig: { maxSize: 10 * 1024 * 1024 * 1024, chunkSize: 50 * 1024 * 1024, smallFileThreshold: 20 * 1024 * 1024 },
         uploadLimits: {},
         /* 「虚拟分片正式上线」公告：仅首次进入上传台展示一次（见 maybeShowChunkLaunch） */
@@ -2362,7 +2362,9 @@
         if (this.isGuest) { this.uploadFoldersLoading = false; return; }
         if (this.uploadFoldersFetched && !force) return;
         /* silent：写后静默校正不转圈，不打扰用户 */
-        if (!opts.silent) this.uploadFoldersLoading = true;
+        const seq = ++this.uploadFolderReadSeq;
+        this.uploadFoldersLoading = true;
+        this.uploadFoldersError = "";
         try {
           /* 目录列表是读操作，【不】走同步状态点 —— 绿点只由用户写操作驱动。
              fresh=1：写后校正绕开后端 fstat: 快照直扫 KV（快照键在 KV
@@ -2374,13 +2376,15 @@
           const data = await res.json();
           /* 防回退：与「刚完成的乐观写操作」矛盾（刚删的目录复活/刚建的丢失）
              说明是过期数据，丢弃本次刷新，保持乐观状态 */
-          if (!this.folderDataIsStale(data.folders || [])) {
-            this.uploadFolders = data.folders || [];
+          if (seq !== this.uploadFolderReadSeq) return;
+          if (!Array.isArray(data?.folders)) throw new Error("目录列表格式无效");
+          if (!this.folderDataIsStale(data.folders)) {
+            this.uploadFolders = data.folders;
             this.uploadFoldersFetched = true;
             if (this.folderPath) this.autoExpandAncestors(this.folderPath);
           }
-        } catch (e) {}
-        finally { if (!opts.silent) this.uploadFoldersLoading = false; }
+        } catch (e) { if (seq === this.uploadFolderReadSeq) this.uploadFoldersError = "暂时无法读取云端目录。"; }
+        finally { if (seq === this.uploadFolderReadSeq) this.uploadFoldersLoading = false; }
       },
 
       /* ===== 上传入口 ===== */
@@ -5982,7 +5986,7 @@
             this.airdropCapability = data.airdrop;
             this.airdropCapabilityLoaded = true;
           }
-          if (!res.ok) throw new Error("上传权限检查失败");
+          if (!res.ok || typeof data.authRequired !== "boolean" || typeof data.authenticated !== "boolean") throw new Error("上传权限检查失败");
           this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
           if (this.transferRecordsAllowed && this.transferRetryId) {
             this.transferRetryRecord = transfers.read(this.transferRetryId);
@@ -6001,8 +6005,9 @@
           this.uploadAccessMessage = "";
           await this.checkStorageTarget(data.guestUpload);
         } catch (e) {
+          this.storageState = "error";
           this.guestBlocked = true;
-          this.uploadAccessMessage = "暂时无法检查上传权限，请刷新后重试";
+          this.uploadAccessMessage = "暂时无法检查上传权限，请重试";
         } finally {
           this.authChecking = false;
           // 将探测期间的点击交给已确认的隔空投送能力处理。
@@ -6067,10 +6072,17 @@
         this.showToast(message, tone || "info");
       },
       async checkStorageTarget(guestFromAuth) {
+        this.storageState = "pending";
         this.beginNodeSettle();
         try {
           const res = await fetch("/api/status", { credentials: "include" });
           const st = await res.json();
+          if (res.status === 401 && this.isGuest) {
+            this.setGuestUploadAccess(null, 401);
+            this.storageState = "unavailable";
+            return;
+          }
+          if (!res.ok || !st || !(st.r2 || st.telegram || st.guestUpload || st.uploadLimits)) throw new Error("暂时无法读取存储状态");
           if (this.isGuest) this.setGuestUploadAccess(st.guestUpload || guestFromAuth, res.status);
           this.uploadLimits = st.uploadLimits || {};
           const isEnabled = (backend) => !!(backend && (backend.connected || backend.configured || backend.enabled) && backend.enabled !== false);
@@ -6086,7 +6098,8 @@
             else if (savedFallback === "1") this.overflowFallback = true;
           } catch (e) {}
           this.restoreParallelSettings();
-          const saved = localStorage.getItem("storageMode") || "telegram";
+          let saved = "telegram";
+          try { saved = localStorage.getItem("storageMode") || saved; } catch (_) {}
           if (saved === "auto") {
             // 兼容旧版「智能节点」：平滑迁移至 Telegram 主节点 + 超限自动回落开启
             this.overflowFallback = true;
@@ -6097,9 +6110,12 @@
           } else {
             this.setStorageMode("telegram", true);
           }
+          this.storageState = "ready";
         } catch (e) {
-          if (this.isGuest) this.setGuestUploadAccess(guestFromAuth);
-          this.setStorageMode("telegram", true);
+          // Do not replace a user's saved R2/etc. destination with Telegram on a failed probe.
+          this.storageState = "error";
+          this.guestBlocked = true;
+          this.uploadAccessMessage = "暂时无法确认上传存储位置";
           this.restoreParallelSettings();
         }
       },
@@ -6150,6 +6166,12 @@
       },
     },
     created() {
+      // Synchronous local state belongs before the first Vue render, independent of auth/network.
+      this.loadHistory();
+      try {
+        const expanded = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
+        if (expanded && typeof expanded === "object" && !Array.isArray(expanded)) this.expandedFolders = expanded;
+      } catch (_) {}
       /* 同步状态点：状态机在共享层，这里只创建 + 订阅。
          失败重试 2 次由 track() 内部完成（退避 600ms / 1500ms），
          重试期间保持「同步中」不闪红，只有真正耗尽才置红。 */
@@ -6228,10 +6250,7 @@
         const th = localStorage.getItem("theme") || "light";
         this.currentTheme = th;
         document.documentElement.setAttribute("data-theme", th);
-        const ex = localStorage.getItem("folderTreeExpanded");
-        if (ex) this.expandedFolders = JSON.parse(ex) || {};
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
-        this.loadHistory();
       } catch (e) {}
 
       /* 「虚拟分片正式上线」公告：首次进入上传台弹一次，不阻塞任何初始化 */

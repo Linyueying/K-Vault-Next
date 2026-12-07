@@ -2725,13 +2725,13 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
                   id="share-tab-files" role="tab" data-share-tab="files" aria-controls="share-panel-files" :tabindex="shareTab==='files' ? 0 : -1" :aria-selected="String(shareTab==='files')"
                   @click="switchShareTab('files')">
             <span>文件分享</span>
-            <span class="kv-segment__count">{{ shares.length }}</span>
+            <span class="kv-segment__count">{{ sharesLoaded ? shares.length : '—' }}</span>
           </button>
           <button type="button" class="kv-segment__item" :class="{'is-active': shareTab==='bundles'}"
                   id="share-tab-bundles" role="tab" data-share-tab="bundles" aria-controls="share-panel-bundles" :tabindex="shareTab==='bundles' ? 0 : -1" :aria-selected="String(shareTab==='bundles')"
                   @click="switchShareTab('bundles')">
             <span>合集 / 目录</span>
-            <span class="kv-segment__count">{{ shareBundles.length }}</span>
+            <span class="kv-segment__count">{{ shareBundlesLoaded ? shareBundles.length : '—' }}</span>
           </button>
           <button type="button" class="kv-segment__item" :class="{'is-active': shareTab==='collect'}"
                   id="share-tab-collect" role="tab" data-share-tab="collect" aria-controls="share-panel-collect"
@@ -2748,14 +2748,18 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
             <span class="kv-segment__count" v-if="shareFilterCounts[f.value]">{{ shareFilterCounts[f.value] }}</span>
           </button>
         </div>
-        <span v-else-if="shareTab === 'bundles'" class="rec-count" aria-live="polite">{{ filteredShareBundles.length }} 项</span>
+        <span v-else-if="shareTab === 'bundles' && shareBundlesLoaded" class="rec-count" aria-live="polite">{{ filteredShareBundles.length }} 项</span>
       </div>
 
       <section v-if="shareTab === 'files'" id="share-panel-files" role="tabpanel" aria-labelledby="share-tab-files" tabindex="0">
         <transition name="fade" mode="out-in">
-          <div v-if="sharesLoading && !shares.length" class="rec-empty" key="loading">
+          <div role="status" v-if="!sharesLoaded && !sharesReadError" class="rec-empty" key="loading">
             <div class="spinner-ring" aria-hidden="true"></div>
             <span role="status">正在加载…</span>
+          </div>
+          <div v-else-if="sharesReadError && !shares.length" class="rec-empty" key="shares-error" role="alert">
+            <span>文件分享读取失败：{{ sharesReadError }}</span>
+            <button type="button" class="btn btn--sm" @click="loadShares">重试</button>
           </div>
           <div v-else-if="!shares.length" class="rec-empty" key="empty">
             <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -2843,9 +2847,13 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 
       <section v-else-if="shareTab === 'bundles'" id="share-panel-bundles" role="tabpanel" aria-labelledby="share-tab-bundles" tabindex="0">
         <transition name="fade" mode="out-in">
-          <div v-if="shareBundlesLoading && !shareBundles.length" class="rec-empty" key="bloading">
+          <div role="status" v-if="!shareBundlesLoaded && !shareBundlesReadError" class="rec-empty" key="bloading">
             <div class="spinner-ring" aria-hidden="true"></div>
             <span role="status">正在加载…</span>
+          </div>
+          <div v-else-if="shareBundlesReadError && !shareBundles.length" class="rec-empty" key="shareBundles-error" role="alert">
+            <span>合集分享读取失败：{{ shareBundlesReadError }}</span>
+            <button type="button" class="btn btn--sm" @click="loadShareBundles">重试</button>
           </div>
           <div v-else-if="!shareBundles.length" class="rec-empty" key="bempty">
             <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -3009,7 +3017,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         <div v-if="collectAdmin.linksLoading && !collectAdmin.links.length" class="rec-empty" role="status">
           <div class="spinner-ring" aria-hidden="true"></div><span>正在加载收件链接…</span>
         </div>
-        <div v-else-if="collectAdmin.loaded && !collectAdmin.links.length" class="rec-empty">
+        <div v-else-if="collectAdmin.loaded && !collectAdmin.linksError && !collectAdmin.links.length" class="rec-empty">
           <i class="fas fa-link" aria-hidden="true"></i>
           <strong>还没有收件链接</strong><span>创建一个链接，就可以收作业、照片和其他文件。</span>
         </div>
@@ -3959,8 +3967,9 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </form>
       </div>
       <div class="cfg-row" v-else><span class="cfg-row__val">此浏览器无法注册 Passkey。</span></div>
-      <div class="cfg-row" role="status" v-if="passkeyError"><span class="cfg-row__val">{{ passkeyError }}</span></div>
-      <div class="cfg-row" v-else-if="!passkeyBusy && !passkeys.length"><span class="cfg-row__val">此域名尚未登记 Passkey。</span></div>
+      <div class="cfg-row" role="alert" v-if="passkeyError"><span class="cfg-row__val">{{ passkeyError }}</span><button v-if="passkeyAvailable" type="button" class="btn btn--sm" :disabled="passkeyBusy" @click="loadPasskeys">重新读取</button></div>
+      <div class="cfg-row" v-else-if="passkeyAvailable && !passkeysLoaded" role="status">正在读取 Passkey…</div>
+      <div class="cfg-row" v-else-if="passkeysLoaded && !passkeys.length"><span class="cfg-row__val">此域名尚未登记 Passkey。</span></div>
       <div class="cfg-row" v-for="key in passkeys" :key="key.id">
         <div class="cfg-row__meta"><strong>{{ key.label }}</strong></div>
         <div class="cfg-row__ctrl">
@@ -4257,14 +4266,18 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       <!-- 列表 -->
       <div class="token-section no-margin">
         <div class="token-section-head">
-          <h3 class="token-section-title"><i class="fas fa-list"></i><span>已有 Token（{{ tokens.length }}）</span></h3>
+          <h3 class="token-section-title"><i class="fas fa-list"></i><span>已有 Token（{{ tokenLoaded ? tokens.length : '—' }}）</span></h3>
           <button class="btn" :disabled="tokenLoading" @click="loadTokens">
             <i class="fas" :class="tokenLoading ? 'fa-circle-notch fa-spin' : 'fa-rotate'"></i> 刷新
           </button>
         </div>
 
         <transition name="fade" mode="out-in">
-          <div v-if="tokenLoading && !tokens.length" class="token-empty" key="loading"><i class="fas fa-circle-notch fa-spin"></i> 加载中…</div>
+          <div role="status" v-if="!tokenLoaded && !tokenReadError" class="token-empty" key="loading"><i class="fas fa-circle-notch fa-spin"></i> 加载中…</div>
+          <div v-else-if="tokenReadError && !tokens.length" class="rec-empty" key="token-error" role="alert">
+            <span>Token读取失败：{{ tokenReadError }}</span>
+            <button type="button" class="btn btn--sm" @click="loadTokens">重试</button>
+          </div>
           <div v-else-if="!tokens.length" class="token-empty" key="empty">还没有任何 Token。</div>
           <component :is="tokenListWrap" v-else class="token-list" key="list" :name="tokenListLean ? undefined : 'list'" :tag="tokenListLean ? undefined : 'div'">
             <div class="token-row" v-for="t in tokens" :key="t.id" :class="{disabled: !t.enabled}">
@@ -5423,7 +5436,7 @@ const __kvApp = Vue.createApp({
     ],
     passkeyAvailable: false,
     passkeyBrowserSupported: window.KVaultPasskey.supported(),
-    passkeyBusy: false,
+    passkeyBusy: false, passkeysLoaded: false,
     passkeyLabel: '',
     passkeyRp: '',
     passkeyError: '',
@@ -5641,7 +5654,7 @@ const __kvApp = Vue.createApp({
     ],
 
     /* ================= API Token 管理 ================= */
-    tokenLoading: false,
+    tokenLoading: false, tokenLoaded: false, tokenReadSeq: 0, tokenReadError: '',
     tokenSubmitting: false,
     tokens: [],
     accessSheet: '',
@@ -5823,7 +5836,7 @@ const __kvApp = Vue.createApp({
     },
 
     /* ---------- 分享管理 ---------- */
-    sharesLoading: false,
+    sharesLoading: false, sharesLoaded: false, sharesReadSeq: 0, sharesReadError: '',
     shares: [],
     shareStats: null,
     shareFilter: 'all',
@@ -5839,7 +5852,7 @@ const __kvApp = Vue.createApp({
     /* ---------- 合集 / 目录分享管理 ---------- */
     shareTab: 'files',
     shareBundles: [],
-    shareBundlesLoading: false,
+    shareBundlesLoading: false, shareBundlesLoaded: false, shareBundlesReadSeq: 0, shareBundlesReadError: '',
     shareBundleRevokingSlug: '',
     shareBundleSearch: '',
 
@@ -10611,17 +10624,24 @@ const __kvApp = Vue.createApp({
       };
     },
     async loadTokens() {
+      const seq = ++this.tokenReadSeq;
       this.tokenLoading = true;
+      this.tokenReadError = '';
       try {
         const res = await fetch('/api/admin/tokens', { credentials: 'include' });
         const data = await res.json().catch(() => ({}));
+        if (seq !== this.tokenReadSeq) return;
         if (!res.ok || !data.success) throw new Error(KVault.errorMessage(data, 'HTTP ' + res.status));
         this.tokenStepUpRequired = data.stepUpRequired === true;
-        this.tokens = Array.isArray(data.tokens) ? data.tokens : [];
+        if (!Array.isArray(data.tokens)) throw new Error('列表格式无效');
+        this.tokens = data.tokens;
+        this.tokenLoaded = true;
       } catch (e) {
+        if (seq !== this.tokenReadSeq) return;
+        this.tokenReadError = e.message || '读取失败';
         this.showToast('读取 Token 列表失败：' + (e.message || ''), 'error');
       } finally {
-        this.tokenLoading = false;
+        if (seq === this.tokenReadSeq) this.tokenLoading = false;
       }
     },
     toggleTokenScope(scope) {
@@ -10811,7 +10831,9 @@ const __kvApp = Vue.createApp({
     openSharePanel() { this.goSection('shares'); },
     closeSharePanel() { /* no-op：内联后无关闭语义 */ },
     async loadShares() {
+      const seq = ++this.sharesReadSeq;
       this.sharesLoading = true;
+      this.sharesReadError = '';
       try {
         const res = await fetch('/api/manage/shares', {
           headers: { 'Accept': 'application/json' },
@@ -10819,20 +10841,24 @@ const __kvApp = Vue.createApp({
           cache: 'no-store'
         });
         if (res.status === 401) {
-          this.showToast('登录已过期，请重新登录', 'error');
-          return;
+          throw new Error('登录已过期，请重新登录');
         }
         const data = await res.json().catch(() => ({}));
+        if (seq !== this.sharesReadSeq) return;
         if (!res.ok || data.success === false) {
           throw new Error(KVault.errorMessage(data, 'HTTP ' + res.status));
         }
-        this.shares = Array.isArray(data.shares) ? data.shares : [];
+        if (!Array.isArray(data.shares)) throw new Error('列表格式无效');
+        this.shares = data.shares;
+        this.sharesLoaded = true;
         this.shareStats = data.stats || null;
       } catch (err) {
+        if (seq !== this.sharesReadSeq) return;
+        this.sharesReadError = err.message || '读取失败';
         console.error('加载分享列表失败:', err);
         this.showToast('加载分享列表失败：' + (err.message || '未知错误'), 'error');
       } finally {
-        this.sharesLoading = false;
+        if (seq === this.sharesReadSeq) this.sharesLoading = false;
       }
     },
 
@@ -10855,7 +10881,9 @@ const __kvApp = Vue.createApp({
     },
 
     async loadShareBundles() {
+      const seq = ++this.shareBundlesReadSeq;
       this.shareBundlesLoading = true;
+      this.shareBundlesReadError = '';
       try {
         const res = await fetch('/api/manage/share-bundles', {
           headers: { 'Accept': 'application/json' },
@@ -10863,20 +10891,24 @@ const __kvApp = Vue.createApp({
           cache: 'no-store'
         });
         if (res.status === 401) {
-          this.showToast('登录已过期，请重新登录', 'error');
-          return;
+          throw new Error('登录已过期，请重新登录');
         }
         const data = await res.json().catch(() => ({}));
+        if (seq !== this.shareBundlesReadSeq) return;
         if (!res.ok || data.success === false) {
           throw new Error(KVault.errorMessage(data, 'HTTP ' + res.status));
         }
         // 后端按目录实时统计，因此这里的 fileCount 永远是当前真实成员数 —— 分享管理同步更新。
-        this.shareBundles = Array.isArray(data.bundles) ? data.bundles : [];
+        if (!Array.isArray(data.bundles)) throw new Error('列表格式无效');
+        this.shareBundles = data.bundles;
+        this.shareBundlesLoaded = true;
       } catch (err) {
+        if (seq !== this.shareBundlesReadSeq) return;
+        this.shareBundlesReadError = err.message || '读取失败';
         console.error('加载合集分享列表失败:', err);
         this.showToast('加载合集分享列表失败：' + (err.message || '未知错误'), 'error');
       } finally {
-        this.shareBundlesLoading = false;
+        if (seq === this.shareBundlesReadSeq) this.shareBundlesLoading = false;
       }
     },
 
@@ -11353,7 +11385,9 @@ const __kvApp = Vue.createApp({
       this.passkeyError = '';
       try {
         const data = await KVaultPasskey.list();
+        if (!Array.isArray(data.credentials)) throw new Error('Passkey 列表格式无效');
         this.passkeys = data.credentials;
+        this.passkeysLoaded = true;
         this.passkeyRp = data.rpID;
       } catch (error) {
         this.passkeyError = error.message;

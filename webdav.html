@@ -255,6 +255,7 @@
                 <span class="ui-row__sub" id="davMeta">检测中</span>
               </span>
               <span class="ui-badge" id="davBadge">检测中</span>
+              <button type="button" class="btn btn--sm" id="davStatusRetry" hidden>重试</button>
             </div>
             <div class="ui-row">
               <span class="ui-row__label">地址</span>
@@ -278,11 +279,12 @@
               <div class="ui-row dav-root-row">
                 <label class="ui-row__label" for="davRoot">挂载根目录</label>
                 <select class="select" id="davRoot" aria-describedby="davRootStatus" disabled>
-                  <option value="">文件库根目录（默认）</option>
+                  <option value="">正在读取挂载目录…</option>
                 </select>
                 <button type="submit" class="btn btn--lg" id="davRootSave" disabled>保存</button>
               </div>
               <p class="ui-note dav-root-status" id="davRootStatus" role="status"></p>
+              <button type="button" class="btn btn--sm" id="davRootRetry" hidden>重新读取目录</button>
             </form>
             <p class="ui-note">保存后，所有使用 /dav/ 的客户端都会看到所选目录的内容。切换前建议暂停备份任务。</p>
           </section>
@@ -306,6 +308,7 @@
                 <span class="ui-row__sub">Streamable HTTP</span>
               </span>
               <span class="ui-badge" id="mcpBadge">检测中</span>
+              <button type="button" class="btn btn--sm" id="mcpStatusRetry" hidden>重试</button>
             </div>
             <div class="ui-row">
               <span class="ui-row__label">地址</span>
@@ -673,6 +676,9 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         }
 
         function loadSettings() {
+          $("davStatusRetry").hidden = true;
+          setBadge($("davBadge"), null, "检测中");
+          $("davMeta").textContent = "正在读取配置";
           return fetch("/api/manage/settings", { credentials: "include" })
             .then(function (res) {
               if (res.status === 401) {
@@ -686,7 +692,8 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
             })
             .then(function (data) {
               if (!data) return;
-              var w = data.webdav || {};
+              var w = data.webdav;
+              if (!w || typeof w.enabled !== "boolean") throw new Error("状态未知");
               var enabled = w.enabled === true;
               setBadge($("davBadge"), enabled, enabled ? "已开启" : "未开启");
               $("davMeta").textContent = enabled
@@ -706,6 +713,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         var mountRoot = null;
 
         function renderMountRoot(data) {
+          if (!Array.isArray(data?.folders) || !["ready","library","missing","unsupported"].includes(data.status)) throw new Error("挂载目录响应无效");
           mountRoot = data;
           var select = $("davRoot");
           var options = [new Option("文件库根目录（默认）", "")];
@@ -740,6 +748,10 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         }
 
         async function loadMountRoot() {
+          mountRoot = null;
+          $("davRoot").disabled = true;
+          refreshMountSave();
+          $("davRootRetry").hidden = true;
           $("davRootSettings").hidden = false;
           $("davRootStatus").textContent = "正在读取挂载根目录…";
           try {
@@ -747,10 +759,13 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
             if (!res.ok) throw new Error();
             renderMountRoot(await res.json());
           } catch (error) {
-            $("davRootStatus").textContent = "暂时无法读取挂载根目录，请刷新页面重试。";
+            $("davRoot").replaceChildren(new Option("目录状态未知", ""));
+            $("davRootStatus").textContent = "暂时无法读取挂载根目录。";
+            $("davRootRetry").hidden = false;
           }
         }
 
+        $("davRootRetry").addEventListener("click", loadMountRoot);
         $("davRoot").addEventListener("change", refreshMountSave);
         $("davRootForm").addEventListener("submit", async function (event) {
           event.preventDefault();
@@ -787,10 +802,12 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
 
         function setDavStatusUnknown() {
           setBadge($("davBadge"), null, "状态未知");
-          $("davMeta").textContent = "可手动测试连接";
+          $("davMeta").textContent = "无法读取配置";
+          $("davStatusRetry").hidden = false;
         }
 
         function probeMcp() {
+          $("mcpStatusRetry").hidden = true;
           setBadge($("mcpBadge"), null, "检测中");
           return fetch("/mcp", {
             method: "POST",
@@ -812,13 +829,17 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
                 return false;
               }
               setBadge($("mcpBadge"), null, "状态未知");
+              $("mcpStatusRetry").hidden = false;
               return null;
             })
             .catch(function () {
               setBadge($("mcpBadge"), null, "状态未知");
+              $("mcpStatusRetry").hidden = false;
             });
         }
 
+        $("davStatusRetry").addEventListener("click", loadSettings);
+        $("mcpStatusRetry").addEventListener("click", probeMcp);
         /* ---- 自检 ---- */
         $("probeBtn").addEventListener("click", function () {
           var out = $("probeResult");
