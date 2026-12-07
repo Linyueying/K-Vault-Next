@@ -59,7 +59,7 @@ html[data-theme="dark"] .download-kicker { color: var(--primary-light); }
 }
 .download-actions .btn, .download-copy { min-height: var(--h-ctrl-lg); }
 .download-actions svg { flex: none; width: 18px; height: 18px; }
-#download-start { grid-column: 1 / -1; }
+#download-start, #download-browser-save { grid-column: 1 / -1; }
 .download-resume-icon, .download-card[data-state="paused"] .download-pause-icon { display: none; }
 .download-card[data-state="paused"] .download-resume-icon { display: inline; }
 .download-card .download-session-note { margin-top: var(--sp-3); color: var(--text-muted); font-size: var(--fs-xs); text-align: center; }

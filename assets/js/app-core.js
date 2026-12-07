@@ -1169,11 +1169,13 @@
     return size > 20 * 1024 * 1024 && (storage === "telegram" || /\/file\/telegram(?::|%3a)/i.test(String(url || "")));
   }
 
-  async function prepareResumableDownload(url, fileName, size, source) {
+  async function prepareResumableDownload(url, fileName, size, source, options) {
     var target = new URL(url, window.location.href);
     if (source) target.searchParams.set("downloadSource", source);
     var writable = null;
-    if (size > DL_DEFAULT_MAX_BLOB_BYTES && typeof window.showSaveFilePicker === "function") {
+    // A separate user action can choose the browser's bounded staging path.
+    if (!options?.useBrowserStorage && size > DL_DEFAULT_MAX_BLOB_BYTES &&
+        typeof window.showSaveFilePicker === "function") {
       try {
         var handle = await window.showSaveFilePicker({ suggestedName: fileName || "download" });
         writable = await handle.createWritable();

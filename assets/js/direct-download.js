@@ -16,6 +16,7 @@
   const status = element("status");
   const start = element("start");
   const startLabel = element("start-label");
+  const browserSave = element("browser-save");
   const pause = element("pause");
   const pauseLabel = element("pause-label");
   const cancel = element("cancel");
@@ -29,8 +30,11 @@
   const inApp = KVault.detectInAppBrowser();
   const browserHint = "请用系统浏览器打开此链接，并确保设备存储空间充足。";
   const needsStorage = fileSize > KVault.downloadBlobBudget;
-  const canSave = !needsStorage || typeof window.showSaveFilePicker === "function" ||
-    KVault.canStageTelegramDownload();
+  const canChooseFile = typeof window.showSaveFilePicker === "function";
+  const canStageFile = needsStorage && KVault.canStageTelegramDownload();
+  const offerBrowserSave = !inApp && needsStorage && canChooseFile && canStageFile;
+  const canSave = !needsStorage || canChooseFile || canStageFile;
+  const startText = !canChooseFile && canStageFile ? "由浏览器保存" : "开始下载";
   let job = null;
   let phase = "idle";
   let focusControls = false;
@@ -89,6 +93,10 @@
     const working = ["active", "paused", "saving", "cancelling"].includes(next);
     start.hidden = working;
     start.disabled = working || next === "preparing" || (!inApp && !canSave);
+    if (browserSave) {
+      browserSave.hidden = working || !offerBrowserSave;
+      browserSave.disabled = browserSave.hidden || next === "preparing";
+    }
     if (pause) {
       pause.hidden = !working;
       pause.disabled = !["active", "paused"].includes(next);
@@ -134,6 +142,7 @@
   }
 
   setPhase("idle");
+  setText(startLabel, startText);
   if (inApp) {
     setText(startLabel, "在系统浏览器中打开");
     showStatus("等待打开系统浏览器");
@@ -173,14 +182,14 @@
     job.cancel();
   });
 
-  start.addEventListener("click", async () => {
+  async function startDownload(trigger, useBrowserStorage = false) {
     if (inApp) {
       KVault.guardDownload(window.location.href, fileName);
       return;
     }
-    if (start.disabled) return;
+    if (trigger.disabled || trigger.hidden) return;
 
-    focusControls = document.activeElement === start;
+    focusControls = document.activeElement === trigger;
     setPhase("preparing");
     feedback.hidden = true;
     showProgress(0, fileSize);
@@ -192,14 +201,14 @@
     let resultPhase = "idle";
     try {
       // Open the save picker in the click handler to retain user activation.
-      const prepared = await KVault.prepareResumableDownload(url.href, fileName, fileSize, "direct");
+      const prepared = await KVault.prepareResumableDownload(url.href, fileName, fileSize, "direct", { useBrowserStorage });
       writable = prepared.writable;
       setPhase("active");
       showConnection();
       job = KVault.downloadResumable(prepared.url, {
         fileName, writable, requireTelegramChunks: true, reportSaving: true, onProgress: updateProgress,
       });
-      if (focusControls && [document.body, start].includes(document.activeElement)) (pause || cancel).focus();
+      if (focusControls && [document.body, trigger].includes(document.activeElement)) (pause || cancel).focus();
 
       const result = await job.promise;
       if (result?.fallbackNative) {
@@ -217,9 +226,10 @@
       if (writable && !job) await writable.abort().catch(() => {});
       if (error?.name === "AbortError" || error?.message === "__CANCELLED__") {
         showProgress(0, fileSize);
-        showStatus(job ? "下载已取消" : "未选择保存位置", job ? "再次开始将从头下载。" : "");
+        showStatus(job ? "下载已取消" : "未选择保存位置", job ? "再次开始将从头下载。"
+          : offerBrowserSave ? "可重新选择保存位置，或点击「由浏览器保存」。" : "");
         if (job) resultPhase = "cancelled";
-        setText(startLabel, "开始下载");
+        setText(startLabel, startText);
       } else {
         resultPhase = "error";
         const message = error?.message || "下载失败，请稍后重试。";
@@ -234,8 +244,11 @@
       const target = document.activeElement;
       const restoreFocus = (pause && target === pause) || target === cancel || (focusControls && target === document.body);
       setPhase(resultPhase);
-      if (restoreFocus) start.focus();
+      if (restoreFocus) trigger.focus();
       focusControls = false;
     }
-  });
+  }
+
+  start.addEventListener("click", () => startDownload(start));
+  browserSave?.addEventListener("click", () => startDownload(browserSave, true));
 })();
