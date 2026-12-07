@@ -7498,24 +7498,25 @@ const __kvApp = Vue.createApp({
       await this.showInfo('关于同步与延迟', head + body);
     },
 
-    showToast(message, type = 'info') {
-      KVault.showToast(message, type);
+    showToast(message, type = 'info', options) {
+      KVault.showToast(message, type, options);
     },
     showUndoToast(message, onUndo) {
       KVault.showToast(message, 'undo', { duration: UNDO_MS, action: onUndo });
     },
 
-    downloadEntry(item) {
+    downloadEntry(item, { fromPreview = false } = {}) {
       const url = this.baseURL + '/file/' + encodeURIComponent(item.name);
       const fileName = this.entryName(item);
       const metadata = item.metadata || {};
       if (KVault.isChunkedTelegramDownload({ ...metadata, storage: metadata.storageType || metadata.storage }, url)) {
+        if (fromPreview) KVaultQuickLook.close();
         return this.startTelegramDownload(url, fileName, Number(metadata.fileSize) || 0);
       }
       this.triggerDownload(url, fileName);
     },
 
-    async startTelegramDownload(url, fileName, size) {
+    async startTelegramDownload(url, fileName, size, useBrowserStorage = false) {
       if (this.telegramDownload) {
         this.showToast('已有分片下载正在进行', 'info');
         return;
@@ -7523,11 +7524,11 @@ const __kvApp = Vue.createApp({
       if (KVault.guardDownload(url, fileName)) return;
       const listedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
       this.telegramDownload = { fileName, loaded: 0, total: listedSize, status: '准备下载…', cancel: null };
-      let writable;
+      let writable, job;
       try {
-        const prepared = await KVault.prepareResumableDownload(url, fileName, listedSize, 'admin');
+        const prepared = await KVault.prepareResumableDownload(url, fileName, listedSize, 'admin', { useBrowserStorage });
         writable = prepared.writable;
-        const job = KVault.downloadResumable(prepared.url, {
+        job = KVault.downloadResumable(prepared.url, {
           fileName, writable, requireTelegramChunks: true, reportSaving: true,
           onProgress: (update) => {
             const current = this.telegramDownload;
@@ -7548,22 +7549,31 @@ const __kvApp = Vue.createApp({
         this.showToast(`正在分片下载「${fileName}」`, 'info');
         const result = await job.promise;
         if (result?.fallbackNative) {
-          // 浏览器既不能流式落盘、体积又超出内存预算：交回服务端下载页，
-          // 否则这里会「什么都没发生」——下载器只返回标记，没保存任何文件。
-          // 注意：这里已经脱离用户手势，window.open() 会被弹窗拦截；
-          // 同标签页跳转不会被拦截，浏览器返回键可回到后台。
-          // 必须补 dl=1：元数据过期时这里可能落到一个已经迁到 R2 的文件上，
-          // 不带 dl=1 就是 inline 内联打开（docx 还会外跳 Office 预览）；
-          // 对真正的 Telegram 大分片文件，服务端仍按浏览器导航返回下载页。
-          this.showToast('当前浏览器无法直接保存，正在打开下载页', 'info');
+          if (result.reason !== 'storage-moved') {
+            this.showToast('当前浏览器无法保存此 Telegram 大文件，请换用支持文件写入的浏览器', 'error');
+            return;
+          }
+          // Only a confirmed storage migration may switch to a non-Telegram download.
+          this.showToast('文件已不在 Telegram，已切换浏览器原生下载', 'info');
           window.location.assign(this.buildDownloadUrl(url));
           return;
         }
         this.showToast(`已下载「${fileName}」`, 'success');
       } catch (error) {
         if (writable) await writable.abort().catch(() => {});
-        if (error?.message === '__CANCELLED__') this.showToast('已取消下载', 'info');
-        else if (error?.name !== 'AbortError') this.showToast(error?.message || '分片下载失败', 'error');
+        if (error?.message === '__CANCELLED__') {
+          this.showToast('已取消下载', 'info');
+        } else if (job && error?.name === 'AbortError') {
+          this.showToast('下载已中断，请重试', 'error');
+        } else if (error?.name === 'AbortError') {
+          if (!useBrowserStorage && listedSize > KVault.downloadBlobBudget && KVault.canStageTelegramDownload()) {
+            this.showToast('未选择保存位置，下载未开始', 'info', {
+              duration: 12000,
+              actionLabel: '由浏览器保存',
+              action: () => this.startTelegramDownload(url, fileName, size, true),
+            });
+          } else this.showToast('未选择保存位置，下载未开始', 'info');
+        } else this.showToast(error?.message || '分片下载失败', 'error');
       } finally {
         this.telegramDownload = null;
       }
@@ -9429,7 +9439,7 @@ const __kvApp = Vue.createApp({
         return {
           key: file.name, url, name, size: file.metadata.fileSize, nativeImage: true,
           copyUrl: url,
-          download: () => this.downloadEntry(file),
+          download: () => this.downloadEntry(file, { fromPreview: true }),
         };
       });
     },

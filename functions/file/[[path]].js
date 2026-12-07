@@ -1261,6 +1261,7 @@ export function telegramDownloadPage(fileName, totalSize) {
       </svg>
       <span id="download-start-label">开始下载</span>
     </button>
+    <button class="btn" id="download-browser-save" type="button" hidden disabled>由浏览器保存</button>
     <button class="btn btn--primary" id="download-pause" type="button"
       aria-describedby="download-session-note" hidden disabled>
       <svg class="download-pause-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">

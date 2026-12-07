@@ -753,6 +753,7 @@
            掉，避免上一个定时器把刚点开的下载状态提前清掉。 */
         downloadStateTimers: {},
         downloadProgress: { active: false, url: '', fileName: '', loaded: 0, total: 0, speed: '' },
+        downloadPreparing: false,
 
         historyCleanupRunning: false,
         historyCleanupProgress: { checked: 0, total: 0 },
@@ -1360,8 +1361,8 @@
         }
         return false;
       },
-      showToast(message, type = "info") {
-        KVault.showToast(message, type);
+      showToast(message, type = "info", options) {
+        KVault.showToast(message, type, options);
       },
 
       /* ===== 同步状态点 ===== */
@@ -5777,22 +5778,34 @@
           delete this.downloadStateTimers[url];
         }, 1500);
       },
-      async startResumableDownload(rawUrl, fileName, expectedSize = 0) {
+      async startResumableDownload(rawUrl, fileName, expectedSize = 0, useBrowserStorage = false) {
         if (!rawUrl) return;
         const kv = window.KVault;
         const nativeUrl = this.buildDownloadUrl(rawUrl);
-        if (this.downloadProgress.active) {
+        if (this.downloadProgress.active || this.downloadPreparing) {
           this.showToast("已有分片下载正在进行", "info");
           return;
         }
 
+        if (kv.guardDownload(nativeUrl, fileName)) return;
         const size = Number(expectedSize) || 0;
+        this.downloadPreparing = true;
         let download;
         try {
-          download = await kv.prepareResumableDownload(nativeUrl, fileName, size, "home");
+          download = await kv.prepareResumableDownload(nativeUrl, fileName, size, "home", { useBrowserStorage });
         } catch (err) {
-          if (err?.name !== "AbortError") this.showToast("无法准备文件下载", "error");
+          if (err?.name === "AbortError") {
+            if (!useBrowserStorage && size > kv.downloadBlobBudget && kv.canStageTelegramDownload()) {
+              this.showToast("未选择保存位置，下载未开始", "info", {
+                duration: 12000,
+                actionLabel: "由浏览器保存",
+                action: () => this.startResumableDownload(rawUrl, fileName, size, true),
+              });
+            } else this.showToast("未选择保存位置，下载未开始", "info");
+          } else this.showToast("无法准备文件下载", "error");
           return;
+        } finally {
+          this.downloadPreparing = false;
         }
         const { url: dlUrl, writable } = download;
 
@@ -5805,35 +5818,34 @@
           speed: "",
         };
 
-        const job = kv.downloadResumable(dlUrl, {
-          fileName: fileName || "download",
-          maxConcurrency: 3,
-          writable,
-          onProgress: (p) => {
-            const loaded = p.loaded || 0;
-            const total = p.total || this.downloadProgress.total || 0;
-            let speedText = "";
-            if (p.status === "cooldown" && p.cooldownSec > 0) {
-              speedText = `频控等待 ${this.formatCountdownSec(p.cooldownSec)}`;
-            } else if (p.speedBps > 0) {
-              speedText = this.formatSpeedWithEta(p.speedBps, Math.max(0, total - loaded));
-            }
-            this.downloadProgress.loaded = loaded;
-            this.downloadProgress.total = total;
-            this.downloadProgress.speed = speedText;
-          },
-        });
-
         try {
+          const job = kv.downloadResumable(dlUrl, {
+            fileName: fileName || "download",
+            maxConcurrency: 3,
+            writable,
+            requireTelegramChunks: true,
+            onProgress: (p) => {
+              const loaded = p.loaded || 0;
+              const total = p.total || this.downloadProgress.total || 0;
+              let speedText = "";
+              if (p.status === "cooldown" && p.cooldownSec > 0) {
+                speedText = `频控等待 ${this.formatCountdownSec(p.cooldownSec)}`;
+              } else if (p.speedBps > 0) {
+                speedText = this.formatSpeedWithEta(p.speedBps, Math.max(0, total - loaded));
+              }
+              this.downloadProgress.loaded = loaded;
+              this.downloadProgress.total = total;
+              this.downloadProgress.speed = speedText;
+            },
+          });
           const res = await job.promise;
           if (res && res.fallbackNative) {
             if (kv.guardDownload(dlUrl, fileName)) return;
-            this.showToast(
-              res.reason === "storage-moved"
-                ? "文件已不在 Telegram，已切换浏览器原生下载"
-                : "超大 Telegram 文件已切换浏览器原生下载；若中途中断，建议用桌面 Chrome/Edge 或支持 Range 续传的下载器",
-              "info"
-            );
+            if (res.reason !== "storage-moved") {
+              this.showToast("当前浏览器无法保存此 Telegram 大文件，请换用支持文件写入的浏览器", "error");
+              return;
+            }
+            this.showToast("文件已不在 Telegram，已切换浏览器原生下载", "info");
             this._doNativeDownload(dlUrl, fileName);
           } else {
             this.showToast(`已下载 [${fileName || "文件"}]`, "success");
@@ -5853,13 +5865,16 @@
           this.downloadProgress.speed = "";
         }
       },
-      downloadFile(file) {
+      downloadFile(file, { fromPreview = false } = {}) {
         const rawUrl = this.getCleanFileUrl(file);
         const fileName = this.getDisplayName(file);
         const kv = (typeof window !== "undefined") ? window.KVault : null;
         if (kv?.isChunkedTelegramDownload?.(file, rawUrl)) {
-          this.startResumableDownload(rawUrl, fileName, Number(file?.size || file?.fileSize) || 0);
-          return;
+          // Quick Look is a top-layer dialog; close it synchronously so the
+          // transfer card and any save notice are visible without losing the click.
+          if (fromPreview) KVaultQuickLook.close();
+          const size = Number(file?.size || file?.fileSize || file?.metadata?.fileSize || file?.metadata?.size) || 0;
+          return this.startResumableDownload(rawUrl, fileName, size);
         }
         this.triggerDownload(rawUrl, fileName);
       },
@@ -5872,7 +5887,7 @@
             key: url, url, name, size: item.metadata?.fileSize || item.size,
             nativeImage: true,
             copyUrl: url,
-            download: () => this.triggerDownload(url, name),
+            download: () => this.downloadFile(item, { fromPreview: true }),
           };
         });
       },

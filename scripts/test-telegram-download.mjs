@@ -469,11 +469,11 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   assert.equal((await direct.arrayBuffer()).byteLength, 4);
 });
 
-function mountDirectDownload(KVault, fileSize = 1024) {
+function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}) {
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
   const elements = Object.fromEntries([
     'file-name', ...[
-      'progress', 'fill', 'percent', 'bytes', 'detail', 'status', 'start', 'start-label', 'pause', 'pause-label', 'cancel',
+      'progress', 'fill', 'percent', 'bytes', 'detail', 'status', 'start', 'start-label', 'browser-save', 'pause', 'pause-label', 'cancel',
       'feedback', 'feedback-title', 'feedback-message', 'reference', 'reference-id', 'copy', 'copy-status',
     ].map(name => 'download-' + name),
   ].map(id => [id, {
@@ -481,7 +481,7 @@ function mountDirectDownload(KVault, fileSize = 1024) {
   }]));
   elements['file-name'].textContent = 'video.mp4';
   vm.runInNewContext(script, {
-    URL, window: { KVault, location: { href: 'https://vault.test/file/video?dl=1&password=secret' } },
+    URL, window: { KVault, location: { href: 'https://vault.test/file/video?dl=1&password=secret' }, ...windowOptions },
     document: {
       querySelector: () => ({ dataset: { fileSize: String(fileSize) } }),
       getElementById: id => elements[id],
@@ -533,6 +533,72 @@ test('the direct page starts on click, retains authentication, and shows progres
   assert.equal(ui('feedback').dataset.tone, 'success');
   assert.equal(ui('start-label').textContent, '重新下载');
   assert.equal(ui('cancel').hidden, true);
+});
+
+test('direct Android-style picker interruption requires a separate browser-save click', async () => {
+  const size = 500 * 1024 * 1024;
+  let pickerCalls = 0, starts = 0;
+  const window = {
+    location: { href: 'https://vault.test/file/video?dl=1&password=secret' },
+    async showSaveFilePicker() { pickerCalls++; throw new DOMException('picker closed', 'AbortError'); },
+  };
+  loadDownloader(() => assert.fail('only the mocked downloader may start'), {
+    window, navigator: { storage: { getDirectory() {} }, serviceWorker: {} },
+  });
+  window.KVault.detectInAppBrowser = () => null;
+  window.KVault.downloadResumable = (url, options) => {
+    starts++;
+    assert.equal(options.requireTelegramChunks, true);
+    assert.equal(options.writable, null);
+    assert.equal(new URL(url).searchParams.get('password'), 'secret');
+    assert.equal(new URL(url).searchParams.get('downloadSource'), 'direct');
+    return { promise: Promise.resolve({ ok: true, size }) };
+  };
+  const ui = mountDirectDownload(window.KVault, size, window);
+  assert.equal(ui('browser-save').hidden, false);
+  const first = ui('start').click();
+  assert.equal(pickerCalls, 1, 'picker opens during the original click');
+  await first;
+  assert.equal(ui('status').textContent, '未选择保存位置');
+  assert.equal(starts, 0, 'dismissing the picker does not start a download');
+  await ui('browser-save').click();
+  assert.equal(pickerCalls, 1, 'explicit browser-save does not reopen the picker');
+  assert.equal(starts, 1);
+  assert.equal(ui('status').textContent, '下载完成');
+});
+
+test('the direct page hides browser-save if staging is unavailable', async () => {
+  const size = 500 * 1024 * 1024;
+  const cancelled = new DOMException('picker closed', 'AbortError');
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 256 * 1024 * 1024,
+    detectInAppBrowser: () => null, canStageTelegramDownload: () => false,
+    async prepareResumableDownload() { throw cancelled; },
+    downloadResumable: () => assert.fail('a cancelled chooser cannot start a job'),
+  }, size, { showSaveFilePicker() {} });
+  assert.equal(ui('browser-save').hidden, true);
+  await ui('start').click();
+  assert.equal(ui('status').textContent, '未选择保存位置');
+  assert.equal(ui('browser-save').hidden, true);
+});
+
+test('the direct page offers one browser-save action when there is no native picker', async () => {
+  const size = 500 * 1024 * 1024;
+  let starts = 0;
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 256 * 1024 * 1024, detectInAppBrowser: () => null,
+    canStageTelegramDownload: () => true,
+    prepareResumableDownload: async url => ({ url, writable: null }),
+    downloadResumable(_url, options) {
+      starts++;
+      assert.equal(options.requireTelegramChunks, true);
+      return { promise: Promise.resolve({ ok: true, size }) };
+    },
+  }, size);
+  assert.equal(ui('start-label').textContent, '由浏览器保存');
+  assert.equal(ui('browser-save').hidden, true);
+  await ui('start').click();
+  assert.equal(starts, 1);
 });
 
 // Exercise the actual buttons, counter and scheduler; only the network and local writer are simulated.
@@ -608,9 +674,59 @@ function mountAdminDownload(KVault) {
   const messages = [];
   return Object.assign(methods, {
     telegramDownload: null, messages,
-    showToast(message, tone) { messages.push([message, tone]); },
+    showToast(...args) { messages.push(args); },
   });
 }
+
+test('admin shows chooser interruption and browser-save only starts on its explicit action', async () => {
+  const size = 500 * 1024 * 1024;
+  const cancelled = new DOMException('picker closed', 'AbortError');
+  let capable = true, prepared = 0, started = 0;
+  const admin = mountAdminDownload({
+    guardDownload: () => false, downloadBlobBudget: 256 * 1024 * 1024,
+    canStageTelegramDownload: () => capable,
+    async prepareResumableDownload(url, _name, _size, source, options) {
+      prepared++;
+      assert.equal(source, 'admin');
+      if (!options?.useBrowserStorage) throw cancelled;
+      return { url, writable: null };
+    },
+    downloadResumable(_url, options) {
+      started++;
+      assert.equal(options.requireTelegramChunks, true);
+      return { promise: Promise.resolve({ ok: true }) };
+    },
+  });
+  await admin.startTelegramDownload('https://vault.test/file/demo', 'demo', size);
+  assert.equal(admin.telegramDownload, null);
+  assert.equal(started, 0);
+  assert.match(admin.messages.at(-1)[0], /未选择保存位置/);
+  const action = admin.messages.at(-1)[2];
+  assert.equal(action.actionLabel, '由浏览器保存');
+  await action.action();
+  assert.equal(prepared, 2);
+  assert.equal(started, 1);
+  assert.equal(admin.messages.at(-1)[1], 'success');
+
+  capable = false;
+  await admin.startTelegramDownload('https://vault.test/file/demo', 'demo', size);
+  assert.match(admin.messages.at(-1)[0], /未选择保存位置/);
+  assert.equal(admin.messages.at(-1)[2], undefined);
+  assert.equal(started, 1);
+});
+
+test('admin reports interruption after a download starts without offering the picker alternative', async () => {
+  let aborted = 0;
+  const admin = mountAdminDownload({
+    guardDownload: () => false, downloadBlobBudget: 1, canStageTelegramDownload: () => true,
+    prepareResumableDownload: async url => ({ url, writable: { async abort() { aborted++; } } }),
+    downloadResumable() { return { promise: Promise.reject(new DOMException('interrupted', 'AbortError')) }; },
+  });
+  await admin.startTelegramDownload('https://vault.test/file/demo', 'demo', 10);
+  assert.deepEqual(admin.messages.at(-1), ['下载已中断，请重试', 'error']);
+  assert.equal(admin.telegramDownload, null);
+  assert.equal(aborted, 1);
+});
 
 function holdDownloadProgressReport() {
   let sample;
@@ -1159,10 +1275,10 @@ test('admin list and preview both use the shared downloader for a large Telegram
     };
   };
   const admin = vm.runInNewContext('({' +
-    extract('    downloadEntry(item) {', '    /* ================= 下载（') +
+    extract('    downloadEntry(', '    /* ================= 下载（') +
     extract('    openPreview(item, source) {', '    onSearchEscape(') +
     '})', {
-      KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); } },
+      KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); }, close() {} },
     });
   const menu = vm.runInNewContext('({' + extract('    fileActionGroups() {', '    allPageSelected() {') + '})');
   Object.assign(admin, {
@@ -1191,4 +1307,56 @@ test('admin list and preview both use the shared downloader for a large Telegram
   assert.deepEqual(notices.at(-1), ['Telegram HTTP 503', 'error']);
   admin.downloadEntry(small);
   assert.deepEqual(native, [['https://vault.test/file/small.flac', 'small.flac']]);
+});
+
+test('upload preview uses the real item-aware path during the click and preserves ordinary downloads', async () => {
+  const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
+  const section = source.slice(source.indexOf('      async startResumableDownload('), source.indexOf('      /* ===== 历史管理 ===== */'));
+  const size = 500 * 1024 * 1024;
+  const large = { url: 'https://vault.test/file/telegram%3Alarge.mp4', name: 'large.mp4',
+    metadata: { fileSize: size, storageType: 'telegram', telegramChunked: true } };
+  const ordinary = { url: 'https://vault.test/file/r2.mp4', name: 'r2.mp4', size, storageType: 'r2' };
+  const calls = [], notices = [];
+  let preview;
+  const window = { location: { href: 'https://vault.test/upload' } };
+  loadDownloader(() => assert.fail('network must be mocked'), { window });
+  const KVault = window.KVault;
+  KVault.guardDownload = () => false;
+  KVault.canStageTelegramDownload = () => true;
+  KVault.prepareResumableDownload = async (url, name, bytes, source, options) => {
+    calls.push(['prepare', url, name, bytes, source]);
+    if (!options?.useBrowserStorage) throw new DOMException('chooser closed', 'AbortError');
+    return { url, writable: null };
+  };
+  KVault.downloadResumable = (_url, options) => {
+    calls.push(['segmented']);
+    assert.equal(options.requireTelegramChunks, true);
+    return { promise: Promise.resolve({ ok: true, size }) };
+  };
+  const app = Object.assign(vm.runInNewContext('({' + section + '})', {
+    window, KVaultQuickLook: {
+      open(files, index, _source, describe) { preview = describe(files[index]); },
+      close() { calls.push(['close']); },
+    },
+  }), {
+    uploadedFiles: [large, ordinary], downloadProgress: { active: false },
+    getCleanFileUrl: file => file.url, getDisplayName: file => file.name, buildDownloadUrl: url => url,
+    triggerDownload(...args) { calls.push(['native', ...args]); },
+    showToast(...args) { notices.push(args); },
+  });
+
+  app.openPreview(large);
+  const originalClick = preview.download();
+  assert.deepEqual(calls, [['close'], ['prepare', large.url, large.name, size, 'home']],
+    'close the modal and open the picker in the same click, not a later task');
+  await originalClick;
+  assert.match(notices.at(-1)[0], /未选择保存位置/);
+  assert.equal(calls.length, 2);
+  await notices.at(-1)[2].action();
+  assert.deepEqual(calls.slice(2), [['prepare', large.url, large.name, size, 'home'], ['segmented']]);
+
+  app.openPreview(ordinary);
+  preview.download();
+  assert.deepEqual(calls.at(-1), ['native', ordinary.url, ordinary.name]);
+  assert.equal(calls.filter(call => call[0] === 'close').length, 1);
 });
