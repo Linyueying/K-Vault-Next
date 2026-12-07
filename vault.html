@@ -22,6 +22,8 @@
 <script src="/assets/js/vault-core.js"></script>
 <script src="/assets/js/vault-sync.js"></script>
 <link rel="stylesheet" href="/assets/css/vault.css">
+<link rel="stylesheet" href="/assets/css/product-controls.css">
+<script src="/assets/js/product-controls.js"></script>
 </head>
 <body>
 
@@ -919,22 +921,22 @@
       <div class="modal-body">
         <div class="settings-row">
           <div><div style="font-weight:700;font-size:.85rem">自动锁定</div><div class="hint">无操作多久后自动锁定密码库</div></div>
-          <select class="select" style="width:130px" aria-label="自动锁定" v-model.number="doc.settings.autoLockMinutes" :disabled="busy" @change="onSettingsChange">
+          <span class="kv-choice"><select v-product-choice class="select" style="width:130px" aria-label="自动锁定" v-model.number="doc.settings.autoLockMinutes" :disabled="busy" @change="onSettingsChange">
             <option :value="1">1 分钟</option>
             <option :value="5">5 分钟</option>
             <option :value="15">15 分钟</option>
             <option :value="30">30 分钟</option>
             <option :value="0">从不</option>
-          </select>
+          </select></span>
         </div>
         <div class="settings-row">
           <div><div style="font-weight:700;font-size:.85rem">剪贴板清除</div><div class="hint">浏览器已授权读取剪贴板时，自动清除尚未替换的密码</div></div>
-          <select class="select" style="width:130px" aria-label="剪贴板清除" v-model.number="doc.settings.clipboardClearSeconds" :disabled="busy" @change="onSettingsChange">
+          <span class="kv-choice"><select v-product-choice class="select" style="width:130px" aria-label="剪贴板清除" v-model.number="doc.settings.clipboardClearSeconds" :disabled="busy" @change="onSettingsChange">
             <option :value="0">从不</option>
             <option :value="15">15 秒</option>
             <option :value="30">30 秒</option>
             <option :value="60">60 秒</option>
-          </select>
+          </select></span>
         </div>
         <div class="settings-row">
           <div><div style="font-weight:700;font-size:.85rem">显示网站图标</div><div class="hint">开启后，浏览器会直接向登录项对应的网站请求图标</div></div>

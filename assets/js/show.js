@@ -582,15 +582,16 @@
     }
 
     filterBar.hidden = false;
+    const restoreFocus = filterBar.contains(document.activeElement);
     const buttons = [];
     const makeBtn = (key, text, count) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'show-filter__btn' + (activeTagFilter === key ? ' is-active' : '');
+      btn.className = 'kv-segment__item';
       btn.setAttribute('aria-pressed', String(activeTagFilter === key));
       btn.append(document.createTextNode(text));
       const c = document.createElement('span');
-      c.className = 'show-filter__count';
+      c.className = 'kv-segment__count';
       c.textContent = String(count);
       btn.append(c);
       btn.addEventListener('click', () => {
@@ -605,6 +606,7 @@
       buttons.push(makeBtn(key, stack.label, stack.items.length));
     }
     filterBar.replaceChildren(...buttons);
+    if (restoreFocus) filterBar.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
   }
 
   function applyTagFilter() {

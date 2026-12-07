@@ -149,6 +149,42 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 - **新页面默认继承。** 先列使用的后台样板、页面保留的任务差异、复用的共享组件；共享层确实缺口才按现有方式扩展。存量偏差分批收敛，只迁移本次涉及的路径，不捎带大规模重写。
 - **promo 变更单独看。** 涉及共享样式、主题切换、导航跳转时额外验收 promo 未受意外影响；只改 promo 的局部表现不要求让产品页跟着变化。产品页的首屏、工作流和组件不导入 promo 专属表现。
 
+## 8.1 产品控件模板：复用样式和交互，不接管业务
+
+新组件先从下表选模板，不要从某页复制整段 CSS。管理后台是默认视觉基准；页面可留定位、宽度、文案及业务回调，通用材质、选中态和焦点态只在共享层定义。产品页需显式引入 `assets/css/product-controls.css`，需要白卡增强或键盘标签时再引入 `assets/js/product-controls.js`。这两个文件不在 `promo.html` 加载，禁止把产品规则改成全局覆盖来省一次引入。
+
+| 场景 | 首选模板及约定 | 已迁移入口 / 刻意保留 |
+| --- | --- | --- |
+| 互斥的模式、布局、标签页 | `.kv-segment` + 直接子元素 `.kv-segment__item`。真实面板用 `tablist/tab/tabpanel` 与 `aria-selected`；仅改同一列表视图时用按钮 + `aria-pressed`。计数用 `.kv-segment__count`；按空间选 `--fill`、`--wrap` 或容器内 `--scroll`，不用固定宽度硬撑。 | 首页隔空投送、后台分享视图、上传历史/模式、Show 筛选与 WebDAV 的切换。已自带键盘逻辑的不重复绑定；静态真实标签可单独加 `data-kv-tabkeys`。筛选与只读徽章不是标签页。 |
+| 设置级单选 | 后台既有 `.cfg-picker-val`、`.cfg-popover` 和选中勾是白卡基准。原表单已有 `select` 时用 `.kv-choice` 包住有名称的原控件，再由 `KVaultControls.mountChoice(select)` 或 Vue `v-product-choice` 增强。选项的实际值仍由原表单持有；方向键只移动焦点，Enter/空格或点击才确认，Esc 关闭并归还焦点；值未变化不重复保存。 | 上传历史排序、后台 WebDAV 存储、Vault 自动锁与剪贴板设置复用白卡。浏览器不支持 Popover 时保留可用的原生选择；紧凑的文件排序、自由输入、多选及开关各保留自身语义。 |
+| 三点命令菜单 | `.kv-command-surface` + `.kv-command-item`，共用实心白卡、暗色、焦点、分组线。定位、是否原生 `dialog` 以及关闭后的焦点交给入口。保持命令名称、危险项和二次确认，不把动作写成选项勾选。 | 后台文件菜单和上传结果菜单共用表面与命令项。嵌在其他浮层里的文件夹操作、全屏预览和需要额外确认的流程不强行改成同一个实现。 |
+| 按钮、表单与短反馈 | `.btn` / `.btn--primary` / `.btn--danger-solid` 分清主次和确认；普通表单用共享输入及焦点样式。轻量操作提示统一 `KVault.showToast(text, type)`；错误、权限阻断及可重试状态留在操作附近。 | 后台/WebDAV 接入按钮、登录与收件页相关控件、备用首页 Toast 已归并。原生危险确认仍保留原有阻断和后续验证，本轮不改成异步。 |
+| 传输面板、页尾与底部导航 | 传输卡、拖放、进度优先复用 `.kv-transfer-*`，总量未知时保留不定态。产品文档流页尾用 `.kv-site-footer`。 | 本轮不合并上传/下载实现、暂停续传或认证状态机；全屏媒体控制、后台和上传台的 Dock、宣传页页尾独立。 |
+
+### 可复制的最小结构
+
+只切换同一列表的排列方式，不用 `role="tab"`：
+
+```html
+<div class="kv-segment" role="group" aria-label="列表布局">
+  <button type="button" class="kv-segment__item" aria-pressed="true">列表</button>
+  <button type="button" class="kv-segment__item" aria-pressed="false">网格</button>
+</div>
+```
+
+表单设置仍沿用原有存值、验证和提交逻辑。Vue 页面先调用 `KVaultControls.installVue(app)`，再挂载；非 Vue 页面在 DOM 就绪后调用 `mountChoice`，外部改值用 `syncChoice`，卸载用 `destroyChoice`。例：
+
+```html
+<span class="kv-choice">
+  <select class="select" aria-label="存储节点" v-model="backend" v-product-choice>
+    <option value="telegram">Telegram</option>
+    <option value="r2">R2</option>
+  </select>
+</span>
+```
+
+**迁移验收：**新页面只加语义和页面约束，不覆盖白卡外观或状态色。核对 320/390/1440 px 的浅深主题、键盘打开/选择/Esc/归还焦点、禁用项不可选和同值不重复保存。触碰 Vault 模板后同步重新生成并校验 `vault-render.js`。若公共依赖有变，除了确认 `promo.html` 字节不变，还要对照首屏主按钮、滚动和展开后的顶栏、页尾及焦点，不只看 Git 文件清单。
+
 ## 9. QA 与 PR 验收清单
 
 在 PR 写明「**后台对照入口 → 复用类/方法 → 必要差异 → 实际跑过的检查**」。改产品页外观时提供后台样板与新实现的同尺寸、同主题截图或录屏；改 promo 时提供它自己的前后对比，并注明样式作用域。只改文档不需要页面截图。如实列出未验证的设备和服务。

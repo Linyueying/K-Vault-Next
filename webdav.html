@@ -98,40 +98,6 @@
         background-clip: text;
       }
       .access-head p { margin-top: 6px; color: var(--ui-secondary); font-size: var(--fs-md); }
-      .access-tabs {
-        display: inline-flex;
-        gap: 2px;
-        padding: 3px;
-        border: 1px solid var(--glass-border-ice);
-        border-radius: var(--r-pill);
-        background: var(--glass-surface);
-        box-shadow: var(--shadow-soft);
-      }
-      .access-tab {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        height: 32px;
-        padding: 0 15px;
-        border: none;
-        border-radius: var(--r-pill);
-        background: transparent;
-        color: var(--text-sub);
-        font-family: inherit;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 0.16s ease, box-shadow 0.16s ease;
-        -webkit-tap-highlight-color: transparent;
-      }
-      .access-tab.is-active {
-        background: var(--glass-elevated);
-        color: var(--primary-dark);
-        box-shadow: var(--shadow-sm);
-      }
-      html[data-theme="dark"] .access-tab.is-active { color: var(--primary-light); }
-
       .access-panel { display: none; }
       .access-panel.is-active { display: block; animation: riseIn 0.36s var(--ease-fluid) backwards; }
       .access-panel .ui-group { margin-top: 4px; }
@@ -140,40 +106,7 @@
       .dav-root-row .select { flex: 1 1 180px; min-width: 0; }
       .dav-root-status { margin-inline: var(--sp-4); }
 
-      .seg-tabs {
-        display: flex;
-        gap: 2px;
-        padding: 3px;
-        margin-bottom: 14px;
-        border: 1px solid var(--glass-border-ice);
-        border-radius: var(--r-pill);
-        background: var(--glass-subtle);
-        overflow-x: auto;
-        scrollbar-width: none;
-      }
-      .seg-tabs::-webkit-scrollbar { display: none; }
-      .seg-tab {
-        flex: 1;
-        min-width: max-content;
-        height: 32px;
-        padding: 0 10px;
-        border: none;
-        border-radius: var(--r-pill);
-        background: transparent;
-        color: var(--text-sub);
-        font-family: inherit;
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 0.16s ease, box-shadow 0.16s ease;
-      }
-      .seg-tab.is-active {
-        background: var(--glass-elevated);
-        color: var(--primary-dark);
-        box-shadow: var(--shadow-sm);
-      }
-      html[data-theme="dark"] .seg-tab.is-active { color: var(--primary-light); }
-
+      .seg-tabs { margin-bottom: var(--sp-3); }
       .guide { display: none; }
       .guide.is-active { display: block; }
       .guide ol { margin: 0; padding-left: 18px; color: var(--text-sub); font-size: 14px; line-height: 1.8; }
@@ -248,7 +181,9 @@
         .ui-row code.ui-row__value { max-width: 48%; }
       }
     </style>
-  </head>
+  <link rel="stylesheet" href="/assets/css/product-controls.css">
+<script defer src="/assets/js/product-controls.js"></script>
+</head>
   <body>
     <div class="ambient-glow">
       <div class="ambient-orb orb-1"></div>
@@ -299,18 +234,18 @@
             <h1>接入</h1>
             <p>挂成磁盘，或交给 AI。</p>
           </div>
-          <div class="access-tabs" role="tablist" aria-label="接入方式">
-            <button class="access-tab is-active" type="button" role="tab" aria-selected="true" data-tab="webdav">
+          <div class="access-tabs kv-segment" data-kv-tabkeys role="tablist" aria-label="接入方式">
+            <button class="kv-segment__item access-tab is-active" type="button" role="tab" aria-selected="true" data-tab="webdav" id="tab-webdav" aria-controls="panel-webdav" tabindex="0">
               <i class="fas fa-hard-drive"></i>WebDAV
             </button>
-            <button class="access-tab" type="button" role="tab" aria-selected="false" data-tab="mcp">
+            <button class="kv-segment__item access-tab" type="button" role="tab" aria-selected="false" data-tab="mcp" id="tab-mcp" aria-controls="panel-mcp" tabindex="-1">
               <i class="fas fa-robot"></i>MCP
             </button>
           </div>
         </div>
 
         <!-- WebDAV -->
-        <section class="access-panel is-active" id="panel-webdav" role="tabpanel">
+        <section class="access-panel is-active" id="panel-webdav" role="tabpanel" aria-labelledby="tab-webdav">
           <div class="ui-group ui-group--icons">
             <div class="ui-row">
               <span class="ui-row__icon"><i class="fas fa-hard-drive"></i></span>
@@ -344,7 +279,7 @@
                 <select class="select" id="davRoot" aria-describedby="davRootStatus" disabled>
                   <option value="">文件库根目录（默认）</option>
                 </select>
-                <button type="submit" class="ui-btn ui-btn--secondary" id="davRootSave" disabled>保存</button>
+                <button type="submit" class="btn btn--lg" id="davRootSave" disabled>保存</button>
               </div>
               <p class="ui-note dav-root-status" id="davRootStatus" role="status"></p>
             </form>
@@ -352,8 +287,8 @@
           </section>
 
           <div class="ui-actions">
-            <button class="ui-btn" type="button" data-open-sheet="dav-test"><i class="fas fa-satellite-dish"></i>测试连接</button>
-            <button class="ui-btn ui-btn--secondary" type="button" data-open-sheet="dav-guide"><i class="fas fa-list-check"></i>挂载步骤</button>
+            <button class="btn btn--lg btn--primary" type="button" data-open-sheet="dav-test"><i class="fas fa-satellite-dish"></i>测试连接</button>
+            <button class="btn btn--lg" type="button" data-open-sheet="dav-guide"><i class="fas fa-list-check"></i>挂载步骤</button>
           </div>
 
           <p class="ui-note login-note" id="davLogin" hidden>登录后可查看用户名与完整连接信息。<a id="davLoginLink" href="./login.html?redirect=%2Fwebdav.html">去登录</a></p>
@@ -361,7 +296,7 @@
         </section>
 
         <!-- MCP -->
-        <section class="access-panel" id="panel-mcp" role="tabpanel">
+        <section class="access-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
           <div class="ui-group ui-group--icons">
             <div class="ui-row">
               <span class="ui-row__icon is-purple"><i class="fas fa-robot"></i></span>
@@ -384,8 +319,8 @@
           </div>
 
           <div class="ui-actions">
-            <button class="ui-btn" type="button" data-open-sheet="mcp-test"><i class="fas fa-satellite-dish"></i>测试 Token</button>
-            <button class="ui-btn ui-btn--secondary" type="button" data-open-sheet="mcp-clients"><i class="fas fa-code"></i>客户端配置</button>
+            <button class="btn btn--lg btn--primary" type="button" data-open-sheet="mcp-test"><i class="fas fa-satellite-dish"></i>测试 Token</button>
+            <button class="btn btn--lg" type="button" data-open-sheet="mcp-clients"><i class="fas fa-code"></i>客户端配置</button>
           </div>
 
           <p class="ui-note">Token 只在创建时显示一次；工具还受后台的可用工具开关约束。</p>
@@ -430,7 +365,7 @@
           </div>
         </div>
         <div class="ui-actions">
-          <button class="ui-btn" type="button" id="probeBtn"><i class="fas fa-plug-circle-check"></i>测试</button>
+          <button class="btn btn--lg btn--primary" type="button" id="probeBtn"><i class="fas fa-plug-circle-check"></i>测试</button>
         </div>
         <p class="ui-note" id="probeResult">填入账号密码，验证服务端是否可达。</p>
       </div>
@@ -444,14 +379,14 @@
         <button class="ui-sheet__close" type="button" data-close-sheet aria-label="关闭"><i class="fas fa-xmark"></i></button>
       </header>
       <div class="ui-sheet__body">
-        <div class="seg-tabs" role="tablist" aria-label="操作系统">
-          <button class="seg-tab is-active" type="button" data-guide="win">Windows</button>
-          <button class="seg-tab" type="button" data-guide="mac">macOS</button>
-          <button class="seg-tab" type="button" data-guide="mobile">手机</button>
-          <button class="seg-tab" type="button" data-guide="cli">命令行</button>
+        <div class="seg-tabs kv-segment kv-segment--fill kv-segment--scroll" data-kv-tabkeys role="tablist" aria-label="操作系统">
+          <button class="kv-segment__item is-active" type="button" role="tab" id="tab-guide-win" aria-controls="guide-win" tabindex="0" aria-selected="true" data-guide="win">Windows</button>
+          <button class="kv-segment__item" type="button" role="tab" id="tab-guide-mac" aria-controls="guide-mac" tabindex="-1" aria-selected="false" data-guide="mac">macOS</button>
+          <button class="kv-segment__item" type="button" role="tab" id="tab-guide-mobile" aria-controls="guide-mobile" tabindex="-1" aria-selected="false" data-guide="mobile">手机</button>
+          <button class="kv-segment__item" type="button" role="tab" id="tab-guide-cli" aria-controls="guide-cli" tabindex="-1" aria-selected="false" data-guide="cli">命令行</button>
         </div>
 
-        <div class="guide is-active" id="guide-win">
+        <div class="guide is-active" id="guide-win" role="tabpanel" aria-labelledby="tab-guide-win">
           <ol>
             <li>此电脑 → 映射网络驱动器。</li>
             <li>地址填 <code id="winPath">\\host@SSL\dav</code>，勾选「使用其他凭据」。</li>
@@ -463,7 +398,7 @@
           </div>
         </div>
 
-        <div class="guide" id="guide-mac">
+        <div class="guide" id="guide-mac" role="tabpanel" aria-labelledby="tab-guide-mac">
           <ol>
             <li>Finder 按 <code>⌘K</code>，打开「连接服务器」。</li>
             <li>地址填 <code id="macPath">https://host/dav</code>。</li>
@@ -471,14 +406,14 @@
           </ol>
         </div>
 
-        <div class="guide" id="guide-mobile">
+        <div class="guide" id="guide-mobile" role="tabpanel" aria-labelledby="tab-guide-mobile">
           <ol>
             <li>安装支持 WebDAV 的文件管理器：Documents、Solid Explorer、Material Files 等。</li>
             <li>新建连接 → 选 WebDAV → 填入上方地址与账号。</li>
           </ol>
         </div>
 
-        <div class="guide" id="guide-cli">
+        <div class="guide" id="guide-cli" role="tabpanel" aria-labelledby="tab-guide-cli">
           <ol>
             <li>列目录：</li>
           </ol>
@@ -506,7 +441,7 @@
           </div>
         </div>
         <div class="ui-actions">
-          <button class="ui-btn" type="button" id="mcpTest"><i class="fas fa-satellite-dish"></i>测试</button>
+          <button class="btn btn--lg btn--primary" type="button" id="mcpTest"><i class="fas fa-satellite-dish"></i>测试</button>
         </div>
         <p class="ui-note" id="mcpTestResult">填入 API Token，验证能否列出工具。</p>
       </div>
@@ -520,21 +455,21 @@
         <button class="ui-sheet__close" type="button" data-close-sheet aria-label="关闭"><i class="fas fa-xmark"></i></button>
       </header>
       <div class="ui-sheet__body">
-        <div class="seg-tabs" role="tablist" aria-label="MCP 客户端">
-          <button class="seg-tab is-active" type="button" data-client="claude">Claude Code</button>
-          <button class="seg-tab" type="button" data-client="cursor">Cursor</button>
-          <button class="seg-tab" type="button" data-client="codex">Codex</button>
-          <button class="seg-tab" type="button" data-client="curl">cURL</button>
+        <div class="seg-tabs kv-segment kv-segment--fill kv-segment--scroll" data-kv-tabkeys role="tablist" aria-label="MCP 客户端">
+          <button class="kv-segment__item is-active" type="button" role="tab" id="tab-client-claude" aria-controls="client-claude" tabindex="0" aria-selected="true" data-client="claude">Claude Code</button>
+          <button class="kv-segment__item" type="button" role="tab" id="tab-client-cursor" aria-controls="client-cursor" tabindex="-1" aria-selected="false" data-client="cursor">Cursor</button>
+          <button class="kv-segment__item" type="button" role="tab" id="tab-client-codex" aria-controls="client-codex" tabindex="-1" aria-selected="false" data-client="codex">Codex</button>
+          <button class="kv-segment__item" type="button" role="tab" id="tab-client-curl" aria-controls="client-curl" tabindex="-1" aria-selected="false" data-client="curl">cURL</button>
         </div>
 
-        <div class="guide is-active" id="client-claude">
+        <div class="guide is-active" id="client-claude" role="tabpanel" aria-labelledby="tab-client-claude">
           <div class="code-block">
             <pre><code data-mcp-code="claude">claude mcp add --transport http kvault __BASE__/mcp --header "Authorization: Bearer kvault_xxx"</code></pre>
             <button class="ui-copy" type="button" data-copy="mcpCodeClaude" aria-label="复制"><i class="fas fa-copy"></i></button>
           </div>
         </div>
 
-        <div class="guide" id="client-cursor">
+        <div class="guide" id="client-cursor" role="tabpanel" aria-labelledby="tab-client-cursor">
           <p class="ui-note" style="margin-top:0">写入 <code>~/.cursor/mcp.json</code>：</p>
           <div class="code-block">
             <pre><code data-mcp-code="cursor">{
@@ -551,7 +486,7 @@
           </div>
         </div>
 
-        <div class="guide" id="client-codex">
+        <div class="guide" id="client-codex" role="tabpanel" aria-labelledby="tab-client-codex">
           <p class="ui-note" style="margin-top:0">写入 <code>~/.codex/config.toml</code>：</p>
           <div class="code-block">
             <pre><code data-mcp-code="codex">[mcp_servers.kvault]
@@ -561,7 +496,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
           </div>
         </div>
 
-        <div class="guide" id="client-curl">
+        <div class="guide" id="client-curl" role="tabpanel" aria-labelledby="tab-client-curl">
           <div class="code-block">
             <pre><code data-mcp-code="curl">curl -s __BASE__/mcp \
   -H "Authorization: Bearer $KVAULT_API_TOKEN" \
@@ -676,6 +611,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
             var on = tab.getAttribute("data-tab") === target;
             tab.classList.toggle("is-active", on);
             tab.setAttribute("aria-selected", String(on));
+            tab.tabIndex = on ? 0 : -1;
           });
           $("panel-webdav").classList.toggle("is-active", target === "webdav");
           $("panel-mcp").classList.toggle("is-active", target === "mcp");
@@ -699,19 +635,18 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         if (initial) activateTab(initial);
 
         /* ---- 子标签 ---- */
-        document.querySelectorAll(".seg-tab[data-guide]").forEach(function (tab) {
-          tab.addEventListener("click", function () {
-            var key = tab.getAttribute("data-guide");
-            document.querySelectorAll(".seg-tab[data-guide]").forEach(function (t) { t.classList.toggle("is-active", t === tab); });
-            document.querySelectorAll("[id^='guide-']").forEach(function (g) { g.classList.toggle("is-active", g.id === "guide-" + key); });
-          });
-        });
-
-        document.querySelectorAll(".seg-tab[data-client]").forEach(function (tab) {
-          tab.addEventListener("click", function () {
-            var key = tab.getAttribute("data-client");
-            document.querySelectorAll(".seg-tab[data-client]").forEach(function (t) { t.classList.toggle("is-active", t === tab); });
-            document.querySelectorAll("[id^='client-']").forEach(function (g) { g.classList.toggle("is-active", g.id === "client-" + key); });
+        ["guide", "client"].forEach(function (kind) {
+          var tabs = document.querySelectorAll('[role="tab"][data-' + kind + "]");
+          tabs.forEach(function (tab) {
+            tab.addEventListener("click", function () {
+              tabs.forEach(function (t) {
+                var on = t === tab;
+                t.classList.toggle("is-active", on);
+                t.setAttribute("aria-selected", String(on));
+                t.tabIndex = on ? 0 : -1;
+                $(t.getAttribute("aria-controls")).classList.toggle("is-active", on);
+              });
+            });
           });
         });
 

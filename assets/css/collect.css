@@ -1,7 +1,14 @@
-*{box-sizing:border-box}body{margin:0;background:var(--bg-body);color:var(--text-main);font:1rem/1.6 system-ui,sans-serif}main.collect-shell{width:min(100% - 2rem,44rem);margin:3rem auto 5rem}.collect-shell header,.sheet{padding:1.4rem}.sheet{background:var(--glass-surface-flat);border:1px solid var(--glass-border-ice);border-radius:var(--r-md);margin-top:1rem;box-shadow:var(--shadow-soft)}h1,h2,p{margin:.3rem 0 .8rem}h1{font-size:clamp(1.8rem,6vw,2.7rem);line-height:1.2}h2{font-size:1.2rem}.eyebrow{letter-spacing:.1em;color:var(--primary-dark);font-size:.8rem;font-weight:700}.row,.grid{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.grid>label{flex:1 1 10rem}label{display:block;margin:.65rem 0;font-weight:600}input,select{display:block;width:100%;min-width:0;padding:.6rem;border:1px solid var(--text-muted);border-radius:var(--r-xs);background:var(--bg-body);color:var(--text-main);font:inherit}button,.action{cursor:pointer;border:0;border-radius:var(--r-xs);background:var(--action-bg);color:var(--action-text);padding:.55rem .9rem;font:inherit;font-weight:600;min-height:44px;margin:.25rem .25rem .25rem 0}button:disabled{opacity:.55;cursor:default}.subtle{background:var(--primary-surface);color:var(--text-main)}a{color:var(--primary-dark)}li{padding:.7rem 0;border-bottom:1px solid var(--glass-border-ice);overflow-wrap:anywhere}ul{list-style:none;padding:0}li span,li small{display:block}small{color:var(--text-sub)}progress{max-width:100%}.notice:not(:empty){position:sticky;bottom:.5rem;padding:.8rem;background:var(--action-bg);color:var(--action-text);border-radius:var(--r-xs)}:focus-visible{outline:3px solid var(--focus-ring);outline-offset:2px}[hidden]{display:none!important}@media(max-width:32rem){main.collect-shell{margin:1rem auto}.sheet,.collect-shell header{padding:1rem}}
-
-/* Guest transfer layout only; keep the administrative controls unchanged. */
-.collect-shell--guest #pick { margin: var(--sp-4) 0 0; }
-.collect-shell--guest .collect-transfer-list { display: grid; gap: var(--sp-2); margin: var(--sp-3) 0; padding: 0; list-style: none; }
-.collect-shell--guest .collect-transfer-list:empty { display: none; }
-.collect-shell--guest .row > .btn { margin: 0; }
+/* Guest transfer: the page owns layout, not another button/field/progress skin. */
+body { margin: 0; background: var(--bg-body); color: var(--text-main); }
+.collect-shell { width: min(calc(100% - 2rem), 44rem); margin: 3rem auto 5rem; }
+.collect-shell header, .collect-queue { padding: var(--sp-5); }
+.collect-shell h1 { margin: var(--sp-1) 0 var(--sp-3); font-size: clamp(1.8rem,6vw,2.7rem); line-height: 1.2; }
+.collect-shell .eyebrow { letter-spacing: .1em; color: var(--primary-dark); font-size: var(--fs-sm); font-weight: 700; }
+.collect-shell #pick { margin-top: var(--sp-4); }
+.collect-queue { margin-top: var(--sp-4); }
+.collect-queue h2 { font-size: var(--fs-xl); }
+.collect-transfer-list { display: grid; gap: var(--sp-2); margin: var(--sp-3) 0; padding: 0; list-style: none; }
+.collect-transfer-list:empty { display: none; }
+.collect-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.collect-shell [hidden] { display: none !important; }
+@media(max-width:32rem) { .collect-shell { margin: 1rem auto; } }

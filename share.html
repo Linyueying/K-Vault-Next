@@ -353,12 +353,6 @@
     color: var(--text-muted);
   }
   .bitem__acts { display: flex; gap: 4px; flex: none; }
-  .blist-empty {
-    padding: 28px 12px;
-    text-align: center;
-    font-size: var(--fs-sm);
-    color: var(--text-muted);
-  }
   /* ===== 分享说明（分享者自定义的一句话）=====
      没有它，分享者想说一句"原图未压缩"都无处可写，只能靠文件名挤字。
      留白换行（pre-wrap）：有人会写多行，压成一行就白写了。 */
@@ -878,8 +872,8 @@
                 </span>
 
               </li>
-              <li v-if="!filteredFiles.length" class="blist-empty">
-                <i class="fas fa-magnifying-glass" style="opacity: .6;"></i>
+              <li v-if="!filteredFiles.length" class="empty-state empty-state--sm">
+                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
                 没有匹配「{{ bundleQuery }}」的文件
               </li>
             </ul>
@@ -907,8 +901,8 @@
                 <span class="bcell__name" :title="f.fileName" v-text="f.fileName"></span>
                 <span class="bcell__meta" v-text="formatSize(f.fileSize)"></span>
               </li>
-              <li v-if="!filteredFiles.length" class="blist-empty" style="grid-column: 1 / -1;">
-                <i class="fas fa-magnifying-glass" style="opacity: .6;"></i>
+              <li v-if="!filteredFiles.length" class="empty-state empty-state--sm" style="grid-column: 1 / -1;">
+                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
                 没有匹配「{{ bundleQuery }}」的文件
               </li>
             </ul>

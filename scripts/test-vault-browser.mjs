@@ -148,7 +148,11 @@ try {
   await phone.getByText(/已导入 \d+ 条记录/).waitFor();
   await phone.clock.install();
   await openMoreTool(phone, '设置');
-  await phone.getByLabel('自动锁定', { exact: true }).selectOption('1');
+  const picker = phone.getByRole('button', { name: /^自动锁定：/ });
+  await picker.press('Enter');
+  await phone.keyboard.press('Home');
+  await phone.keyboard.press('Enter');
+  assert.equal(await picker.getAttribute('aria-label'), '自动锁定：1 分钟');
   await phone.clock.fastForward(61_000);
   await phone.locator('#unlock-master').waitFor();
   assert.deepEqual(errors, []);

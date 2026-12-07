@@ -189,42 +189,13 @@ a { color: inherit; }
 }
 
 /* ── 标签快速筛选栏（三套样式共用，外观随主题自适应） ── */
+.show-filter:has(> [hidden]) { display: none; }
 .show-filter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: .55rem;
   padding-block: 0 1.8rem;
-}
-.show-filter__btn {
-  display: inline-flex;
-  align-items: center;
-  gap: .4rem;
-  min-height: 36px;
-  padding: .4rem .9rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--control);
-  color: var(--quiet);
-  font: 500 .82rem/1.1 inherit;
-  cursor: pointer;
-  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms var(--ease-print);
-}
-.show-filter__btn:hover {
-  border-color: var(--accent);
-  color: var(--ink);
-  background: var(--paper);
-}
-.show-filter__btn:active { transform: scale(.96); }
-.show-filter__btn.is-active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-.show-filter__count {
-  font: 500 .72rem/1 var(--mono);
-  opacity: .72;
-  font-variant-numeric: tabular-nums;
 }
 
 /* ── 默认样式主体（纸感手记 · 照片叠） ── */
@@ -501,23 +472,6 @@ html[data-show-style="gallery"] .show-filter {
   border-bottom: 1px solid var(--line);
   margin-bottom: 2.2rem;
 }
-html[data-show-style="gallery"] .show-filter__btn {
-  border-radius: 4px;
-  background: transparent;
-  border-color: transparent;
-  padding: .45rem .8rem;
-  letter-spacing: .04em;
-}
-html[data-show-style="gallery"] .show-filter__btn:hover {
-  background: #ffffff0a;
-  border-color: var(--line);
-  color: var(--ink);
-}
-html[data-show-style="gallery"] .show-filter__btn.is-active {
-  background: #c9a66b1a;
-  border-color: #c9a66b66;
-  color: var(--accent);
-}
 html[data-show-style="gallery"] .journal__header {
   display: none;
 }
@@ -744,17 +698,6 @@ html[data-show-style="filmstrip"] .cover__work:empty::before {
 }
 html[data-show-style="filmstrip"] .show-filter {
   padding-block: 0 2rem;
-}
-html[data-show-style="filmstrip"] .show-filter__btn {
-  border-radius: 2px;
-  font-family: var(--mono);
-  font-size: .76rem;
-  letter-spacing: .04em;
-}
-html[data-show-style="filmstrip"] .show-filter__btn.is-active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: #fff;
 }
 html[data-show-style="filmstrip"] .journal__header {
   display: none;
@@ -1094,7 +1037,7 @@ html[data-show-style="filmstrip"] .lightbox__media {
   .stack__count { min-width: 2.25rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pill, .show-header, .stack__arrow, .lightbox__button, .show-filter__btn,
+  .pill, .show-header, .stack__arrow, .lightbox__button,
   .gallery-tile, .film-frame, .film-chapter__btn { transition: none; }
   .cover h1, .stack__pile { transform: none; }
   .cover__tag { opacity: 1; }

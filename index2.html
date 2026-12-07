@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/assets/css/theme.css">
   <link rel="stylesheet" href="/assets/css/transfer-console.css">
   <script src="/assets/js/theme.js?v=20260305"></script>
+  <script src="/assets/js/app-core.js"></script>
   <script src="/assets/js/upload-engine.js?v=1"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
@@ -265,16 +266,6 @@
     .drag-mask__box { width: min(calc(100% - var(--sp-6)), 26rem); pointer-events: none; }
     .drag-mask__box .kv-transfer-drop__hint { display: block; }
 
-    .toast-stack { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
-    .toast {
-      display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: var(--r-pill);
-      background: var(--action-bg); color: var(--action-text); font-size: var(--fs-sm); font-weight: 600;
-      box-shadow: var(--shadow-elevated); animation: toastCapsuleIn 0.3s var(--ease-spring);
-    }
-    .toast.is-out { animation: toastCapsuleOut 0.25s var(--ease-press) forwards; }
-    .toast .fa-circle-check { color: var(--c-success); }
-    .toast .fa-circle-exclamation { color: var(--c-danger-strong); }
-
     .spot-footer { --kv-header-max: 920px; margin-top: auto; }
     [hidden] { display: none !important; }
 
@@ -398,7 +389,6 @@
       <span class="kv-transfer-drop__hint">单文件 ≤ 20MB 立即直传并复制链接 · 大文件或多文件自动前往上传台</span>
     </div>
   </div>
-  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script>
   (function () {
@@ -452,33 +442,8 @@
       return data.src || data.url || '';
     }
 
-    function toast(msg, kind) {
-      var el = document.createElement('div');
-      el.className = 'toast';
-      var icon = kind === 'error' ? 'fa-circle-exclamation' : kind === 'info' ? 'fa-circle-info' : 'fa-circle-check';
-      el.innerHTML = '<i class="fas ' + icon + '"></i><span></span>';
-      el.lastChild.textContent = msg;
-      $('toastStack').appendChild(el);
-      setTimeout(function () {
-        el.classList.add('is-out');
-        setTimeout(function () { el.remove(); }, 260);
-      }, 2400);
-    }
-
-    function copyText(text) {
-      if (!text) return Promise.resolve(false);
-      if (navigator.clipboard && window.isSecureContext) {
-        return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return fallbackCopy(text); });
-      }
-      return Promise.resolve(fallbackCopy(text));
-    }
-    function fallbackCopy(text) {
-      var ta = document.createElement('textarea');
-      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      var ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
-      ta.remove(); return ok;
-    }
+    const toast = (message, tone) => KVault.showToast(message, tone || 'success');
+    const copyText = KVault.copy;
 
     /* ================= 背景与退出 ================= */
     var bgIndex = Math.max(0, BACKGROUNDS.indexOf(read(LS.bg, BACKGROUNDS[0])));

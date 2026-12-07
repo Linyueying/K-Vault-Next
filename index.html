@@ -806,43 +806,6 @@
     }
     .home-dialog__title i { color: var(--primary-text); }
 
-    /* 分段切换（对齐 admin.html .seg--bar，使用页面作用域类避免跨页定义冲突） */
-    .home-seg {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      padding: 3px;
-      gap: 2px;
-      border-radius: var(--r-md);
-      background: var(--seg-bg);
-    }
-    .home-seg__opt {
-      border: 0;
-      background: transparent;
-      color: var(--text-sub);
-      min-height: 36px;
-      padding: 6px 10px;
-      border-radius: calc(var(--r-md) - 3px);
-      font: inherit;
-      font-size: var(--fs-sm);
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
-    }
-    .home-seg__opt:hover { color: var(--text-main); }
-    .home-seg__opt.is-active {
-      background: var(--group-bg-elevated);
-      color: var(--primary-text);
-      font-weight: 700;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px var(--hairline);
-    }
-    html[data-theme="dark"] .home-seg__opt.is-active {
-      background: rgba(255, 255, 255, 0.12);
-    }
-
     .home-airdrop-pane {
       display: none;
       flex-direction: column;
@@ -1055,6 +1018,7 @@
       .home-code-input { letter-spacing: 0.28em; font-size: 1.1rem; }
     }
   </style>
+<link rel="stylesheet" href="/assets/css/product-controls.css">
 </head>
 <body class="home-body">
   <div class="ambient-glow" aria-hidden="true">
@@ -1411,11 +1375,11 @@
         </button>
       </div>
 
-      <div class="home-seg" id="airdropSeg" role="tablist" aria-label="隔空投送模式">
-        <button type="button" role="tab" class="home-seg__opt is-active" id="airdropTabSend" data-mode="send" aria-selected="true" aria-controls="airdropPaneSend">
+      <div class="kv-segment kv-segment--fill" id="airdropSeg" role="tablist" aria-label="隔空投送模式">
+        <button type="button" role="tab" class="kv-segment__item is-active" id="airdropTabSend" data-mode="send" aria-selected="true" aria-controls="airdropPaneSend">
           <i class="fas fa-upload" aria-hidden="true"></i>发送
         </button>
-        <button type="button" role="tab" class="home-seg__opt" id="airdropTabRecv" data-mode="recv" aria-selected="false" aria-controls="airdropPaneRecv">
+        <button type="button" role="tab" class="kv-segment__item" id="airdropTabRecv" data-mode="recv" aria-selected="false" aria-controls="airdropPaneRecv">
           <i class="fas fa-inbox" aria-hidden="true"></i>接收
         </button>
       </div>

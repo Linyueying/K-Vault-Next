@@ -1740,5 +1740,6 @@ setTimeout(function () {
     mounted: function (dialog) { dialog.showModal(); },
     beforeUnmount: function (dialog) { dialog.close(); }
   });
+  window.KVaultControls?.installVue(vaultApp);
   vaultApp.mount("#app");
 })();

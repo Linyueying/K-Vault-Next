@@ -313,6 +313,10 @@ def main():
         defined = set(stylesheet_classes(css_files)) | set(
             STATIC_CLASS_NAME.findall(re.sub(r'/\*.*?\*/', '', inline, flags=re.S)))
 
+        # Give opt-in product components credit only when the page actually loads their stylesheet.
+        if 'href="/assets/css/product-controls.css"' in html:
+            defined.update(stylesheet_classes(['assets/css/product-controls.css']))
+
         # JS 里的动态前缀（本页内联脚本 + 可能的外部脚本）
         js_texts = [html]
         # 注意：字符类必须含 `/`——早年只写 [\w.-]+ 匹配不到带目录的路径

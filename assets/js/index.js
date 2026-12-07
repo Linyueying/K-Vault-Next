@@ -6393,6 +6393,8 @@
       }
     };
   } else {
-    Vue.createApp(uploadConsoleOptions).mount("#app");
+    const app = Vue.createApp(uploadConsoleOptions);
+    window.KVaultControls?.installVue(app);
+    app.mount("#app");
   }
 })();
