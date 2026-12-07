@@ -3389,17 +3389,22 @@ html[data-show-style="gallery"] .kv-site-footer {
 /* Product-only corner profile. Zero radii remain square; individual radii still
    control which corners exist and how far they reach. No new clipping rule,
    stacking context, wrapper, mask, or animation is introduced. */
-@supports (corner-shape: superellipse(2)) {
+/* The CSS argument k is logarithmic: n = 2^k = 3. */
+@supports (corner-shape: superellipse(1.5849625)) {
+  :where(html[data-product-corners]) {
+    --product-corner-curve: superellipse(1.5849625);
+  }
+
   :where(html[data-product-corners], html[data-product-corners] *),
   :where(html[data-product-corners] *)::before,
   :where(html[data-product-corners] *)::after,
   :where(html[data-product-corners] *)::backdrop {
-    corner-shape: superellipse(2);
+    corner-shape: var(--product-corner-curve);
   }
 
   /* Keep the UA pseudo-element selector separate for parsing compatibility. */
   :where(html[data-product-corners] *)::file-selector-button {
-    corner-shape: superellipse(2);
+    corner-shape: var(--product-corner-curve);
   }
 
   /* Round shapes are semantic, not merely components with a large radius.
