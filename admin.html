@@ -413,8 +413,8 @@ html[data-theme="dark"] .kv-usage-warn{color:#fbbf24}
 .mini-icon-btn:disabled{opacity:.35;cursor:not-allowed;transform:none}
 .mini-icon-btn:disabled:hover{background:var(--glass-surface);color:var(--text-muted);border-color:var(--glass-border-ice)}
 .folder-tree-panel{border:1px solid var(--glass-border-ice);border-radius:var(--r-md);background:var(--glass-subtle);padding:6px;overflow-y:auto;overflow-x:hidden;flex:1;min-height:120px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}
-.folder-tree-panel::-webkit-scrollbar,.move-list::-webkit-scrollbar,.token-list::-webkit-scrollbar{width:6px}
-.folder-tree-panel::-webkit-scrollbar-thumb,.move-list::-webkit-scrollbar-thumb,.token-list::-webkit-scrollbar-thumb{background:rgba(148,163,184,.35);border-radius:var(--r-pill)}
+.folder-tree-panel::-webkit-scrollbar,.token-list::-webkit-scrollbar{width:6px}
+.folder-tree-panel::-webkit-scrollbar-thumb,.token-list::-webkit-scrollbar-thumb{background:rgba(148,163,184,.35);border-radius:var(--r-pill)}
 .folder-tree-panel::-webkit-scrollbar-track{background:transparent}
 /* 目录行：按压缩放 + 悬停位移，对齐 index .tree-row */
 .folder-tree-row{display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:var(--r-xs);cursor:pointer;font-size:.84rem;font-weight:500;color:var(--text-sub);transition:background .2s var(--ease-apple),color .2s var(--ease-apple),transform .16s var(--ease-press),box-shadow .28s var(--ease-apple);user-select:none;position:relative;}
@@ -1052,16 +1052,7 @@ html[data-theme="dark"] .share-stat-value.warn{color:#fbbf24}
 html[data-theme="dark"] .badge-env{color:#fbbf24}
 .kv-code{font-family:'JetBrains Mono',monospace;background:var(--glass-subtle);padding:1px 5px;border-radius:var(--r-xs)}
 /* 移动目录 */
-.move-list{max-height:260px;overflow:auto;margin:var(--sp-2) 0 var(--sp-3);border:1px solid var(--glass-border-ice);border-radius:var(--r-md);padding:5px;background:var(--glass-subtle)}
-.move-item{width:100%;border:0;background:transparent;font-family:inherit;text-align:start;padding:9px 11px;cursor:pointer;display:flex;gap:9px;align-items:center;border-radius:9px;font-size:.83rem;font-weight:600;color:var(--text-sub);transition:background .2s var(--ease-apple),color .2s var(--ease-apple),transform .16s var(--ease-press)}
-.move-item:hover{background:rgba(var(--primary-rgb),.08);color:var(--primary)}
-.move-item:active{transform:scale(.985)}
-.move-item.active{background:linear-gradient(135deg,rgba(224,242,254,.95),rgba(186,230,253,.55));color:var(--primary-dark)}
-html[data-theme="dark"] .move-item.active{background:linear-gradient(135deg,rgba(2,132,199,.35),rgba(56,189,248,.15));color:#f0f9ff}
-.move-item i{font-size:.8rem;color:var(--c-warn);width:15px;text-align:center;transition:transform .35s var(--ease-spring)}
-.move-item:hover i{transform:scale(1.15)}
-.move-item .cnt{margin-left:auto;font-size:var(--fs-xs);color:var(--text-muted);font-weight:600}
-.move-item .mi-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 /* =========================================================
 Apple 风格动效 · 应用层（首屏错峰入场）
 ========================================================= */
@@ -1200,7 +1191,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   /* 44px 热区在 gap:2px 下会互相重叠约 2px，撑开间距消除误触 */
   .row-actions,.card-actions{gap:6px}
   .check{width:28px;height:28px}
-  .move-item{padding:12px 11px}
 }
 
 /* =========================================================
@@ -1800,19 +1790,53 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
 .cfg-row__ctrl{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-row__val{color:var(--text-muted);font-size:.9rem;font-weight:450;white-space:nowrap}
 .cfg-row__chevron{width:16px;height:16px;fill:none;stroke:var(--text-muted);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.7;flex:none}
-/* 新建目录：沿用设置卡片的圆角、分组和输入框，和普通警示框区分。 */
+/* 目录操作：复用设置表面的原生弹窗，单名称表单用无内卡的选项行。 */
 .folder-create-dialog{box-sizing:border-box;width:min(420px,calc(100% - 32px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;border:1px solid var(--hairline);border-radius:var(--group-radius);background:var(--group-bg-elevated);color:var(--text-main);box-shadow:var(--shadow-elevated)}
 .folder-create-dialog::backdrop{background:rgba(15,23,42,.36)}
 .folder-create-form{display:grid;gap:var(--sp-4);padding:clamp(16px,5vw,24px)}
 .folder-create-form .cfg-head{margin:0}
 .folder-create-form .cfg-head__sub{overflow-wrap:anywhere}
-.folder-create-form .cfg-group{padding:0;background:var(--fill-secondary);box-shadow:none}
-.folder-create-field{display:grid;gap:var(--sp-2);min-height:0;padding:var(--sp-3)}
-.folder-create-field .cfg-input{box-sizing:border-box;width:100%;min-height:44px;max-width:none;text-align:start;color:var(--text-main)}
-.folder-create-field .cfg-input:focus{background:var(--group-bg-elevated);outline:2px solid var(--focus-ring);outline-offset:-2px}
+/* Settings label/value layout with the file toolbar search field’s single quiet outline. */
+.cfg-row.folder-create-field{min-height:44px;gap:var(--sp-2);padding:0}
+.folder-create-field .cfg-row__meta{min-width:max-content}
+.folder-create-field .cfg-row__ctrl{min-width:0;flex:0 1 auto}
+.folder-create-field .cfg-input{box-sizing:border-box;max-width:100%;min-width:0;min-height:44px;border:1px solid var(--hairline);background:var(--group-bg);color:var(--text-main);text-align:start;transition:background-color .16s ease,border-color .16s ease}
+.folder-create-field .cfg-input:hover{background:var(--group-bg-elevated)}
+.folder-create-field .cfg-input:focus{background:var(--group-bg-elevated);border-color:var(--focus-ring);outline:none}
+@media(forced-colors:active){.folder-create-field .cfg-input:focus{border-color:Highlight}}
+@media(max-width:300px){
+  .folder-create-field{flex-wrap:wrap}
+  .folder-create-field .cfg-row__ctrl{flex:1 1 100%}
+  .folder-create-field .cfg-input{width:100%}
+}
 .folder-create-error{margin:0;color:var(--c-danger-strong);font-size:var(--fs-xs);line-height:1.5}
 .folder-create-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--sp-2)}
 .folder-create-actions .btn{min-height:44px}
+/* Directory operations share the settings-style native dialog above. The destination
+   list is a browser: entering a row changes location, never selection or files. */
+.folder-move-dialog{width:min(480px,calc(100% - 32px))}
+.folder-move-body{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-3);padding:clamp(16px,5vw,24px);min-width:0}
+.folder-move-body .cfg-head{margin:0}
+.folder-move-body .cfg-head__text,.folder-move-body .cfg-head__sub{min-width:0;overflow-wrap:anywhere}
+.folder-move-nav{display:flex;align-items:center;gap:var(--sp-1);min-width:0}
+.folder-move-nav .toolbar-crumbs{flex-wrap:nowrap;overflow:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.folder-move-nav .folder-crumb-segment{flex:none;max-width:100%}
+.folder-move-nav .folder-crumb{min-height:44px}
+.folder-move-nav .folder-crumb-segment:last-child{min-width:0}
+.folder-move-body .tool-btn{min-height:44px}
+.folder-move-up{flex:none;width:44px;padding:0}
+.folder-move-tools{display:flex;min-width:0;align-items:center;gap:var(--sp-2)}
+.folder-move-tools .search-box{height:44px}
+.folder-move-list{min-width:0;min-height:100px;max-height:min(32dvh,292px);overflow:auto;overscroll-behavior:contain;padding:0;scrollbar-width:thin}
+.folder-move-list .cfg-row{min-height:48px;padding:var(--sp-2) var(--sp-3);gap:var(--sp-2)}
+.folder-move-glyph{color:var(--text-muted);flex:none}
+.folder-move-list .cfg-row__meta strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.folder-move-note{margin:0;color:var(--text-muted);font-size:var(--fs-xs);line-height:1.5;overflow-wrap:anywhere}
+.folder-move-empty{display:grid;place-content:center;min-height:98px;padding:var(--sp-3);text-align:center}
+.folder-move-new{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-2)}
+.folder-move-new .folder-create-actions{gap:var(--sp-1)}
+.folder-move-list .tool-btn{width:100%}
+@media(pointer:coarse){.folder-move-tools input,.folder-create-field .cfg-input{font-size:1rem}}
 /* In-place upload: native modal with the admin settings surface and the
    same drop affordance, file rows and progress used on the upload console. */
 .admin-upload-dialog {
@@ -4658,30 +4682,30 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </div>
   </transition>
-  <!-- ===== 当前目录下新建一个子目录 ===== -->
+  <!-- ===== 新建 / 重命名：同一个单名称编辑器，不接受路径 ===== -->
   <dialog ref="folderCreateDialog" class="folder-create-dialog" aria-labelledby="folder-create-title"
-          aria-describedby="folder-create-location" @click.self="closeFolderCreate">
+          aria-describedby="folder-create-location" @click.self="closeFolderCreate" @close="restoreFolderDialogFocus">
     <form class="folder-create-form" @submit.prevent="submitCreateFolder">
       <header class="cfg-head">
         <div class="cfg-head__text">
-          <h2 id="folder-create-title" class="cfg-head__title">新建目录</h2>
+          <h2 id="folder-create-title" class="cfg-head__title">{{ folderCreate.source ? '重命名目录' : '新建目录' }}</h2>
           <p id="folder-create-location" class="cfg-head__sub">位置：{{ folderCreate.parent || '根目录' }}</p>
         </div>
       </header>
-      <div class="cfg-group">
-        <div class="cfg-row folder-create-field">
-          <label class="field-label" for="folder-create-name">目录名称</label>
+      <div class="cfg-row folder-create-field">
+        <label class="cfg-row__meta" for="folder-create-name"><strong>目录名称</strong></label>
+        <div class="cfg-row__ctrl">
           <input id="folder-create-name" ref="folderCreateName" v-model="folderCreate.name" class="cfg-input" type="text"
                  placeholder="例如：学习笔记" autocomplete="off" autofocus
                  :aria-invalid="folderCreate.error ? 'true' : null"
                  :aria-describedby="folderCreate.error ? 'folder-create-error' : null"
                  @input="folderCreate.error = ''">
-          <p v-if="folderCreate.error" id="folder-create-error" class="folder-create-error" role="alert">{{ folderCreate.error }}</p>
         </div>
       </div>
+      <p v-if="folderCreate.error" id="folder-create-error" class="folder-create-error" role="alert">{{ folderCreate.error }}</p>
       <div class="folder-create-actions">
         <button class="btn" type="button" @click="closeFolderCreate">取消</button>
-        <button class="btn btn--primary" type="submit">创建</button>
+        <button class="btn btn--primary" type="submit" :disabled="!!folderCreate.source && folderCreate.name.trim() === folderCreate.source.split('/').pop()">{{ folderCreate.source ? '保存名称' : '创建' }}</button>
       </div>
     </form>
   </dialog>
@@ -4792,57 +4816,85 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       </div>
     </form>
   </dialog>
-  <!-- ===== 移动文件对话框 ===== -->
-  <transition name="dialog">
-  <div class="overlay" v-if="moveVisible" @click.self="closeMovePicker">
-    <div class="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="move-picker-title"
-         :aria-busy="moveBusy" @keydown.tab="keepMovePickerFocus">
-      <h2 id="move-picker-title" ref="movePickerHeading" class="dialog-title" tabindex="-1">
-        <i class="fas fa-folder-tree"></i>
-        <span>{{ moveFolderSources.length && !moveFiles.length ? '移动文件夹' : (moveFolderSources.length ? '移动已选项目' : '移动文件') }}</span>
-      </h2>
-      <div class="dialog-message">
-        <template v-if="moveFolderSources.length && moveFiles.length">已选 <strong>{{ moveFolderSources.length }}</strong> 个文件夹、<strong>{{ moveFiles.length }}</strong> 个文件</template>
-        <template v-else-if="moveFolderSources.length === 1">移动文件夹 <strong>{{ moveFolderSources[0] }}</strong></template>
-        <template v-else-if="moveFolderSources.length > 1">已选 <strong>{{ moveFolderSources.length }}</strong> 个文件夹</template>
-        <template v-else>已选 <strong>{{ moveFiles.length }}</strong> 个文件</template>，目标：<strong>{{ moveTarget || '根目录' }}</strong>
+  <!-- ===== 逐层浏览目标目录；浏览、建目录和移动分别确认 ===== -->
+  <dialog ref="movePickerDialog" class="folder-create-dialog folder-move-dialog"
+          aria-labelledby="move-picker-title" aria-describedby="move-picker-source"
+          @cancel.prevent="closeMovePicker" @click.self="closeMovePicker" @close="restoreFolderDialogFocus">
+    <div v-if="moveVisible" class="folder-move-body" :aria-busy="moveBusy">
+      <header class="cfg-head">
+        <div class="cfg-head__text">
+          <h2 id="move-picker-title" ref="movePickerHeading" class="cfg-head__title" tabindex="-1">{{ moveDialogTitle }}</h2>
+          <p id="move-picker-source" class="cfg-head__sub">{{ moveSourceSummary }}</p>
+        </div>
+      </header>
+      <div class="folder-move-nav">
+        <button v-if="moveTarget" class="tool-btn folder-move-up" type="button" aria-label="返回上一级" title="返回上一级"
+                :disabled="moveBusy" @click="browseMoveTarget(moveParentPath(moveTarget))">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7M5 12h14"/></svg>
+        </button>
+        <nav ref="moveBreadcrumbs" class="toolbar-crumbs" aria-label="移动目标位置">
+          <span v-for="(crumb, index) in moveCrumbs" :key="crumb.path" class="folder-crumb-segment">
+            <svg v-if="index" class="lucide-ico lucide-ico--xs folder-crumb-sep" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            <button v-if="crumb.path !== moveTarget" type="button" class="folder-crumb entry-location" :title="crumb.name"
+                    :disabled="moveBusy" @click="browseMoveTarget(crumb.path)">{{ crumb.name }}</button>
+            <span v-else class="folder-crumb" aria-current="location" tabindex="-1" :title="crumb.path || crumb.name">{{ crumb.name }}</span>
+          </span>
+        </nav>
       </div>
-
-      <div class="search-box mb-sm">
-        <i class="fas fa-magnifying-glass"></i>
-        <input ref="moveSearchInput" type="search" v-model="moveSearch" placeholder="搜索目标文件夹" aria-label="搜索目标文件夹">
-      </div>
-
-      <div class="move-list">
-        <transition-group name="list">
-          <button v-for="f in moveOptions" :key="f.path" type="button" class="move-item"
-                  :class="{active: moveTarget===f.path}" :aria-pressed="moveTarget===f.path"
-                  :disabled="moveBusy" @click="moveTarget=f.path">
-            <i :class="f.path ? 'fas fa-folder' : 'fas fa-house'"></i>
-            <span class="mi-label">{{ f.label }}</span>
-            <span class="cnt">{{ f.count }}</span>
-          </button>
-        </transition-group>
-        <p v-if="!moveOptions.length" class="empty-state" role="status">没有匹配的目标文件夹</p>
-      </div>
-
-      <div class="row-inline mb-md">
-        <input class="dialog-input mb0 grow" v-model="newFolder" aria-label="新文件夹路径" :disabled="moveBusy" placeholder="新目录路径，如 相册/2026">
-        <button class="btn shrink0" type="button" :disabled="moveBusy || !newFolder.trim()" @click="createAndMove">
-          <i class="fas fa-folder-plus"></i> 新建并移动
+      <div class="folder-move-tools">
+        <label class="search-box">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" v-model="moveSearch" :disabled="moveBusy" @input="moveLimit=50"
+                 aria-label="筛选当前目录的文件夹" placeholder="筛选当前目录">
+        </label>
+        <button ref="moveNewToggle" class="tool-btn" type="button" :aria-expanded="moveNewOpen"
+                :disabled="moveBusy || folderLoading || !!folderLoadError" @click="toggleMoveNew">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/><path d="M12 10v6m-3-3h6"/></svg>
+          新建目录
         </button>
       </div>
-
-      <p v-if="moveError" class="dialog-error" role="alert">{{ moveError }}</p>
-      <div class="dialog-actions">
+      <form v-if="moveNewOpen" class="folder-move-new" @submit.prevent="createMoveDestination">
+        <div class="cfg-row folder-create-field">
+          <label class="cfg-row__meta" for="move-new-name"><strong>目录名称</strong></label>
+          <div class="cfg-row__ctrl">
+            <input ref="moveNewName" id="move-new-name" class="cfg-input" v-model="newFolder" type="text" placeholder="输入目录名称"
+                   autocomplete="off" :disabled="moveBusy" :aria-invalid="moveNewError ? 'true' : null"
+                   :aria-describedby="moveNewError ? 'move-new-error' : null" @input="moveNewError=''">
+          </div>
+        </div>
+        <p v-if="moveNewError" class="folder-create-error" id="move-new-error" role="alert">{{ moveNewError }}</p>
+        <div class="folder-create-actions">
+          <button class="tool-btn" type="button" :disabled="moveBusy" @click="toggleMoveNew">收起</button>
+          <button class="btn btn--sm" type="submit" :disabled="moveBusy || !newFolder.trim()">创建并进入</button>
+        </div>
+      </form>
+      <div class="cfg-group folder-move-list" ref="moveFolderList" aria-label="当前目录的子文件夹">
+        <p v-if="folderLoading" class="folder-move-note folder-move-empty" role="status">正在加载目录…</p>
+        <div v-else-if="folderLoadError" class="folder-move-empty">
+          <p class="folder-move-note" role="alert">目录载入失败</p>
+          <button type="button" class="tool-btn" @click="loadFolders">重试</button>
+        </div>
+        <template v-else>
+          <button v-for="f in moveOptions.slice(0,moveLimit)" :key="f.path" type="button" class="cfg-row cfg-row--btn"
+                  :aria-label="'进入 ' + f.name" :title="f.name" :disabled="moveBusy" @click="browseMoveTarget(f.path)">
+            <svg class="lucide-ico folder-move-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg>
+            <span class="cfg-row__meta"><strong>{{ f.name }}</strong></span>
+            <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <button v-if="moveOptions.length > moveLimit" class="tool-btn" type="button" :disabled="moveBusy" @click="moveLimit+=50">显示更多目录</button>
+          <p v-if="!moveOptions.length" class="folder-move-note folder-move-empty" role="status">{{ moveSearch.trim() ? '当前目录没有匹配的文件夹' : '没有可进入的子目录' }}</p>
+        </template>
+      </div>
+      <p v-if="moveError" class="folder-create-error" role="alert">{{ moveError }}</p>
+      <p v-else-if="moveBlockReason" class="folder-move-note" role="status">{{ moveBlockReason }}</p>
+      <div class="folder-create-actions">
         <button class="btn" type="button" :disabled="moveBusy" @click="closeMovePicker">取消</button>
-        <button class="btn btn--primary" type="button" :disabled="moveBusy" @click="confirmMove">
-          {{ moveBusy ? '正在移动…' : '确认移动' }}
+        <button class="btn btn--primary" type="button" :disabled="moveBusy || moveNewOpen || folderLoading || !!folderLoadError || !!moveBlockReason" @click="confirmMove">
+          {{ moveBusy && !moveNewOpen ? '正在移动…' : '移动到此处' }}
         </button>
       </div>
     </div>
-  </div>
-  </transition>
+  </dialog>
 
   <!-- ===== 创建合集分享对话框 =====
        把选中的多个文件聚合成一个 /s/:slug 分享链接。
@@ -5403,8 +5455,8 @@ const __kvApp = Vue.createApp({
     desktopDrag: false,
     drag: { ids: [], folderPath: '', target: null },
 
-    moveVisible: false, moveBusy: false, moveError: '', moveFiles: [], moveFolderSources: [], moveTarget: '', moveSearch: '', newFolder: '',
-    folderCreate: { parent: '', name: '', error: '' },
+    moveVisible: false, moveBusy: false, moveError: '', moveFiles: [], moveFolderSources: [], moveTarget: '', moveSearch: '', moveLimit: 50, newFolder: '', moveNewOpen: false, moveNewError: '',
+    folderCreate: { parent: '', name: '', source: '', error: '' },
 
     /* 合集分享：把选中文件聚合成一个分享链接 */
     bundleVisible: false,
@@ -6313,20 +6365,48 @@ const __kvApp = Vue.createApp({
       const entries = this.pageEntries || [];
       return entries.length > 0 && entries.every(x => x.selected);
     },
+    // The API already returns the complete folder inventory independently of file
+    // pagination. Index it once per snapshot, including implicit parents in old KV.
+    moveFolderIndex() {
+      const children = new Map([['', []]]);
+      for (const folder of this.folders || []) {
+        let path = this.normalizeFolderPath(folder.path || folder.folderPath);
+        while (path && !children.has(path)) {
+          const parent = this.moveParentPath(path);
+          children.set(path, []);
+          path = parent;
+        }
+      }
+      for (const path of children.keys()) {
+        if (path) children.get(this.moveParentPath(path)).push({ path, name: path.split('/').pop() });
+      }
+      return children;
+    },
+    moveDialogTitle() {
+      return this.moveFolderSources.length ? (this.moveFiles.length ? '移动已选项目' : '移动文件夹') : '移动文件';
+    },
+    moveSourceSummary() {
+      const count = this.moveFolderSources.length + this.moveFiles.length;
+      const name = this.moveFolderSources[0]?.split('/').pop() || this.moveFiles[0]?.metadata?.fileName || this.moveFiles[0]?.name;
+      return count === 1 ? '为「' + name + '」选择目标目录' : '为 ' + count + ' 个项目选择目标目录';
+    },
+    moveCrumbs() {
+      const crumbs = [{ name: '根目录', path: '' }];
+      for (const name of this.moveTarget.split('/').filter(Boolean)) {
+        const parent = crumbs.at(-1).path;
+        crumbs.push({ name, path: parent ? parent + '/' + name : name });
+      }
+      return crumbs;
+    },
     moveOptions() {
       const kw = this.moveSearch.trim().toLowerCase();
-      const sources = (this.moveFolderSources || []).map(s => this.normalizeFolderPath(s)).filter(Boolean);
-      const subFolderCounts = this.directSubFolderCounts;
-      const a = [{ path: '', label: '根目录', count: '' }];
-      (this.folders || []).forEach(f => {
-        const p = this.normalizeFolderPath(f.path || f.folderPath || '');
-        if (!p) return;
-        if (sources.some(src => p === src || p.startsWith(src + '/'))) return;
-        a.push({ path: p, label: p, count: this.formatFolderSummary(subFolderCounts[p] || 0, f.fileCount || 0) });
-      });
-      return a
-        .filter(x => !kw || x.label.toLowerCase().includes(kw))
-        .sort((x, y) => !x.path ? -1 : (!y.path ? 1 : x.path.localeCompare(y.path, 'zh-CN')));
+      return (this.moveFolderIndex.get(this.moveTarget) || [])
+        .filter(f => !this.isInsideMoveSource(f.path) && (!kw || f.name.toLowerCase().includes(kw)))
+        .sort((a, b) => this.compareEntryNames(a.name, b.name));
+    },
+    moveBlockReason() {
+      if (!this.moveVisible || this.folderLoading || this.folderLoadError) return '';
+      return this.moveDestinationProblem(this.moveTarget);
     },
 
     /* ---------- 合集分享 ---------- */
@@ -6926,12 +7006,7 @@ const __kvApp = Vue.createApp({
 
     openMoveSelected() {
       if (!this.selectedCount) { this.showToast('请先选择文件或文件夹', 'error'); return; }
-      this.moveFiles = this.selectedFiles.slice();
-      this.moveFolderSources = this.selectedFolders.slice();
-      this.moveTarget = this.folderPath;
-      this.moveSearch = '';
-      this.newFolder = '';
-      this.moveVisible = true;
+      this.showMovePicker(this.selectedFiles, this.selectedFolders, this.folderPath);
     },
 
     async batchDeleteSelected() {
@@ -8128,12 +8203,35 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 目录操作 ================= */
+    folderNameProblem(name) {
+      if (!name) return '请输入目录名称。';
+      if (name === '.' || name === '..' || /[\\/\u0000-\u001f\u007f]/.test(name)) {
+        return '请输入单个目录名称，不能包含斜杠或使用「.」「..」。';
+      }
+      return '';
+    },
     createFolder() {
+      this.openFolderNameEditor(this.normalizeFolderPath(this.folderPath));
+    },
+    restoreFolderDialogFocus() {
+      // A successful move/rename can remove the row that opened this native dialog.
+      // The browser handles normal cancellation; retain a useful stop if that row vanished.
+      this.$nextTick(() => {
+        if (document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+          this.$refs.fileSelectionToggle?.focus({ preventScroll: true });
+        }
+      });
+    },
+    openFolderNameEditor(parent, source = '') {
       const dialog = this.$refs.folderCreateDialog;
       if (!dialog || dialog.open) return;
-      this.folderCreate = { parent: this.normalizeFolderPath(this.folderPath), name: '', error: '' };
+      this.folderCreate = { parent, source, name: source.split('/').pop(), error: '' };
       dialog.showModal();
-      this.$nextTick(() => { if (dialog.open) this.$refs.folderCreateName?.focus(); });
+      this.$nextTick(() => {
+        if (!dialog.open) return;
+        this.$refs.folderCreateName?.focus();
+        if (source) this.$refs.folderCreateName?.select();
+      });
     },
     closeFolderCreate() {
       const dialog = this.$refs.folderCreateDialog;
@@ -8141,15 +8239,23 @@ const __kvApp = Vue.createApp({
     },
     async submitCreateFolder() {
       if (!this.$refs.folderCreateDialog?.open) return;
-      const { parent } = this.folderCreate;
+      const { parent, source } = this.folderCreate;
       const name = String(this.folderCreate.name || '').trim();
-      if (!name || name === '.' || name === '..' || /[\\/\u0000-\u001f\u007f]/.test(name)) {
-        this.folderCreate.error = name ? '请输入单个目录名称，不能包含斜杠或使用「.」「..」。' : '请输入目录名称。';
+      const path = parent ? parent + '/' + name : name;
+      if (source && path === source) return;
+      this.folderCreate.error = this.folderNameProblem(name);
+      if (!this.folderCreate.error && source && (this.folderLoading || this.folderLoadError)) {
+        this.folderCreate.error = '目录列表暂不可用，请稍后重试。';
+      }
+      if (!this.folderCreate.error && source && this.moveFolderIndex.has(path)) {
+        this.folderCreate.error = '同一位置已有这个名称的目录。';
+      }
+      if (this.folderCreate.error) {
         this.$refs.folderCreateName?.focus();
         return;
       }
-      const path = parent ? `${parent}/${name}` : name;
       this.closeFolderCreate();
+      if (source) return this.applyFolderRename(source, path);
 
       // 乐观更新：先本地插入目录，界面即时响应；请求转后台，失败回滚
       const foldersSnapshot = this.folders;
@@ -8203,14 +8309,10 @@ const __kvApp = Vue.createApp({
     async renameFolderAt(path) {
       const source = this.normalizeFolderPath(path || '');
       if (!source) return;
-      const arr = source.split('/');
-      const old = arr.pop();
-      const pre = arr.join('/');
-      const val = await this.askPrompt('重命名目录', old, '输入新的目录名称');
-      if (val === null) return;
-      const target = this.normalizeFolderPath(pre ? pre + '/' + val : val);
-      if (!target || target === source) return;
+      this.openFolderNameEditor(this.moveParentPath(source), source);
+    },
 
+    async applyFolderRename(source, target) {
       const prefix = source + '/';
 
       // 乐观更新：先本地改目录树与当前路径，界面即时响应；请求转后台，失败回滚
@@ -8375,33 +8477,70 @@ const __kvApp = Vue.createApp({
       }
     },
 
+    moveParentPath(path) {
+      const i = path.lastIndexOf('/');
+      return i < 0 ? '' : path.slice(0, i);
+    },
+    moveFileParent(file) {
+      return this.normalizeFolderPath(file.metadata?.folderPath || '');
+    },
+    isInsideMoveSource(path) {
+      return this.moveFolderSources.some(source => path === source || path.startsWith(source + '/'));
+    },
+    moveDestinationProblem(path) {
+      if (this.isInsideMoveSource(path)) return '不能移动到自身或子目录内。';
+      if (!this.moveFolderIndex.has(path)) return '目标目录已不存在，请重新选择。';
+      const names = new Set();
+      let changes = this.moveFiles.some(f => this.moveFileParent(f) !== path);
+      for (const src of this.moveFolderSources) {
+        const name = src.split('/').pop();
+        const target = path ? path + '/' + name : name;
+        if (names.has(name) || (target !== src && this.moveFolderIndex.has(target))) {
+          return '目标位置会有同名文件夹，请选择其他目录。';
+        }
+        names.add(name);
+        changes ||= target !== src;
+      }
+      return changes ? '' : '项目已在此处，请选择其他目录。';
+    },
     openMove(files) {
       if (files && !Array.isArray(files)) files = [files];
       files = files || this.selectedFiles;
       if (!files.length) { this.showToast('请先选择文件', 'error'); return; }
-      this.moveFolderSources = [];
-      this.moveFiles = files.slice();
-      this.moveTarget = this.folderPath;
-      this.moveSearch = '';
-      this.newFolder = this.folderPath ? this.folderPath + '/新目录' : '新目录';
-      this.moveVisible = true;
+      this.showMovePicker(files, [], files.length === 1 ? this.moveFileParent(files[0]) : this.folderPath);
     },
-
     openMoveFolder(path) {
       const source = this.normalizeFolderPath(path || '');
-      if (!source) return;
-      this.openMenu = null;
-      const parts = source.split('/');
-      parts.pop();
-      const parentPath = parts.join('/');
-      this.moveFolderSources = [source];
-      this.moveFiles = [];
-      this.moveTarget = parentPath;
-      this.moveSearch = '';
-      this.newFolder = '';
-      this.moveVisible = true;
+      if (source) this.showMovePicker([], [source], this.moveParentPath(source));
     },
-
+    showMovePicker(files, folders, start) {
+      const dialog = this.$refs.movePickerDialog;
+      if (!dialog || dialog.open || this.moveBusy) return;
+      const all = [...new Set(folders.map(p => this.normalizeFolderPath(p)).filter(Boolean))];
+      this.moveFolderSources = all.filter(p => !all.some(a => p.startsWith(a + '/')));
+      this.moveFiles = files.filter(f => !this.isInsideMoveSource(this.moveFileParent(f)));
+      this.openMenu = null;
+      this.moveVisible = true;
+      this.browseMoveTarget(!this.isInsideMoveSource(start) && this.moveFolderIndex.has(start) ? start : '', false);
+      dialog.showModal();
+      this.$nextTick(() => { if (dialog.open) this.$refs.movePickerHeading?.focus({ preventScroll: true }); });
+    },
+    browseMoveTarget(path, focus = true) {
+      if (this.moveBusy || this.isInsideMoveSource(path) || !this.moveFolderIndex.has(path)) return;
+      this.moveTarget = path;
+      this.moveSearch = '';
+      this.moveLimit = 50;
+      this.moveNewOpen = false;
+      this.newFolder = '';
+      this.moveNewError = '';
+      this.moveError = '';
+      this.$nextTick(() => {
+        const list = this.$refs.moveFolderList, nav = this.$refs.moveBreadcrumbs;
+        if (list) list.scrollTop = 0;
+        if (nav) nav.scrollLeft = nav.scrollWidth;
+        if (focus) nav?.querySelector('[aria-current="location"]')?.focus({ preventScroll: true });
+      });
+    },
     handleMoveFolderNode(node) { if (node && node.path) this.openMoveFolder(node.path); },
 
     async moveFolderInto(sourcePath, targetParentPath, opts = {}) {
@@ -8438,83 +8577,86 @@ const __kvApp = Vue.createApp({
 
     async executeMoveModal(targetParent) {
       const folders = this.moveFolderSources.slice();
-      const files = this.moveFiles.slice();
-      let movedFolders = 0;
-      for (const src of folders) {
-        const ok = await this.moveFolderInto(src, targetParent, { silent: true });
-        if (ok) movedFolders += 1;
-      }
-      if (files.length) {
-        await this.moveTo(files, targetParent);
-      } else if (movedFolders > 0) {
-        this.showToast(`已移动 ${movedFolders} 个文件夹到 ${targetParent || '根目录'}`, 'success');
-        this.clearSelection();
-        await this.refresh();
-      } else if (folders.length) {
-        this.showToast('所选文件夹已在目标目录下，无需移动', 'info');
-      }
-    },
-
-    keepMovePickerFocus(event) {
-      const controls = [...event.currentTarget.querySelectorAll('button:not(:disabled), input:not(:disabled)')];
-      if (!controls.length) {
-        event.preventDefault();
-        return;
-      }
-      const active = document.activeElement;
-      const first = controls[0], last = controls.at(-1);
-      if (event.shiftKey && (active === first || active === this.$refs.movePickerHeading)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
+      const files = this.moveFiles.filter(f => this.moveFileParent(f) !== targetParent);
+      let moved = 0;
+      try {
+        for (const src of folders) {
+          if (this.moveParentPath(src) === targetParent) continue;
+          await this.moveFolderInto(src, targetParent, { silent: true });
+          moved++;
+          // A later failure must not retry a folder that already moved.
+          this.moveFolderSources = this.moveFolderSources.filter(p => p !== src);
+        }
+        if (files.length) {
+          await this.moveTo(files, targetParent);
+        } else if (moved) {
+          this.showToast('已移动 ' + moved + ' 个文件夹到 ' + (targetParent || '根目录'), 'success');
+          this.clearSelection();
+          await this.refresh();
+        }
+      } catch (error) {
+        if (moved) {
+          await this.refresh();
+          throw new Error('已移动 ' + moved + ' 个文件夹；其余未完成：' + (error.message || '移动失败'));
+        }
+        throw error;
       }
     },
     closeMovePicker() {
-      if (!this.moveBusy) this.moveVisible = false;
+      if (this.moveBusy) return;
+      if (this.$refs.movePickerDialog?.open) this.$refs.movePickerDialog.close();
+      this.moveVisible = false;
+      this.moveFiles = [];
+      this.moveFolderSources = [];
     },
     async confirmMove() {
-      if (this.moveBusy) return;
+      if (!this.moveVisible || this.moveBusy || this.moveNewOpen || this.folderLoading || this.folderLoadError) return;
+      this.moveError = this.moveDestinationProblem(this.moveTarget);
+      if (this.moveError) return;
       this.moveBusy = true;
-      this.moveError = '';
       try {
         await this.executeMoveModal(this.moveTarget);
-        this.moveVisible = false;
-        this.moveFolderSources = [];
       } catch (e) {
         this.moveError = e.message || '移动失败';
+        return;
       } finally {
         this.moveBusy = false;
       }
+      this.closeMovePicker();
     },
-
-    async createAndMove() {
+    toggleMoveNew() {
       if (this.moveBusy) return;
-      this.moveError = '';
-      const path = this.normalizeFolderPath(this.newFolder);
-      if (!path) { this.moveError = '请输入目录路径'; return; }
-      if (this.moveFolderSources.some(src => path === src || path.startsWith(src + '/'))) {
-        this.moveError = '不能将文件夹移动到自身或子目录内';
-        return;
-      }
+      this.moveNewOpen = !this.moveNewOpen;
+      this.newFolder = '';
+      this.moveError = this.moveNewError = '';
+      this.$nextTick(() => (this.moveNewOpen ? this.$refs.moveNewName : this.$refs.moveNewToggle)?.focus());
+    },
+    async createMoveDestination() {
+      if (!this.moveVisible || !this.moveNewOpen || this.moveBusy || this.folderLoading || this.folderLoadError) return;
+      const name = String(this.newFolder || '').trim();
+      const parent = this.moveTarget;
+      const path = parent ? parent + '/' + name : name;
+      this.moveNewError = this.folderNameProblem(name);
+      if (!this.moveNewError && (this.isInsideMoveSource(path) || !this.moveFolderIndex.has(parent))) this.moveNewError = '不能在此位置创建目录。';
+      if (!this.moveNewError && this.moveFolderIndex.has(path)) this.moveNewError = '同一位置已有这个名称的目录。';
+      if (this.moveNewError) { this.$refs.moveNewName?.focus(); return; }
       this.moveBusy = true;
       try {
-        const r = await fetch('/api/manage/folders', {
-          method: 'POST', credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
+        const res = await fetch('/api/manage/folders', {
+          method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path })
-        }).then(r => r.json());
-        if (!r.success) throw new Error(KVault.errorMessage(r, '创建失败'));
-        this.moveTarget = path;
-        await this.executeMoveModal(path);
-        this.moveVisible = false;
-        this.moveFolderSources = [];
+        });
+        const r = await res.json();
+        if (!res.ok || !r.success) throw new Error(KVault.errorMessage(r, '创建失败'));
+        if (!this.moveFolderIndex.has(path)) this.folders = [...this.folders, { path, name, fileCount: 0 }];
+        this.rememberFolderOp({ type: 'create', path });
       } catch (e) {
-        this.moveError = e.message || '新建并移动失败';
+        this.moveNewError = e.message || '创建失败';
+        return;
       } finally {
         this.moveBusy = false;
       }
+      this.browseMoveTarget(path);
     },
 
     async moveTo(files, target) {
@@ -11269,19 +11411,6 @@ const __kvApp = Vue.createApp({
   },
 
   watch: {
-    moveVisible(open) {
-      if (open) {
-        this.moveError = '';
-        this._movePickerTrigger = document.activeElement;
-        this.$nextTick(() => {
-          const target = matchMedia('(pointer: coarse)').matches ? this.$refs.movePickerHeading : this.$refs.moveSearchInput;
-          target?.focus({ preventScroll:true });
-        });
-      } else {
-        this._movePickerTrigger?.focus({ preventScroll:true });
-        this._movePickerTrigger = null;
-      }
-    },
     search() { this.resetFileQuerySelection(); },
     searchScope() { this.resetFileQuerySelection(); },
     sort(v)      { try { localStorage.setItem('sort', v); } catch (e) {} },
