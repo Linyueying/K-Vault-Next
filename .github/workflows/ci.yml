@@ -70,9 +70,7 @@ jobs:
           unset CHROME_PATH KVAULT_TEST_ROOT
           log="$RUNNER_TEMP/kvault-npm-test.tap"
           npm test | tee "$log"
-          if ! grep -Eq '^ok [0-9]+ - browser: private 401; valid auth \+ unknown storage; retries; collect, Show and WebDAV      - name: Run static checks
-        run: npm run check
- "$log"; then
+          if ! grep -Eq '^ok [0-9]+ - browser: private 401; valid auth \+ unknown storage; retries; collect, Show and WebDAV$' "$log"; then
             echo '::error::Required Chromium first-paint regression did not pass.'
             exit 1
           fi
