@@ -9,7 +9,7 @@ const SELECTOR = [
   '.search-box', '.input', '.select', '.textarea', '.field-input', '.cfg-input',
   '.dialog-input', '.btn', '.tool-btn',
   // Page-owned surfaces, not arbitrary content and not every rendered node.
-  '.vault-card', '.vault-gateway', '.vault-surface', '.home-work-card', '.home-row',
+  '.vault-card', '.vault-row', '.vault-gateway', '.vault-surface', '.home-work-card', '.home-row',
   '.spotlight', '.dock-item', '.dock-item__ico', '.admin-dock', '.dock__indicator', '.dock__btn',
   '.card-thumb', '.row-thumb', '.state-box', 'body > .box', '#viewer', '.ql-reader-bar',
   '.ql-button', '.stack-card', '.stack-card__media', '.gallery-tile',
