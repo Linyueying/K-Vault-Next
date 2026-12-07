@@ -181,7 +181,7 @@ Workers 运行时不带图像库，服务端转码需付费能力，因此缩略
 | :--- | :--- | :---: |
 | 绑定（KV / R2） | Settings → **Functions** | ✅ 要 |
 | 环境变量 | Settings → **Environment variables** | ✅ 要 |
-| 后台配置（guest / cors / upload） | `/admin/storage` → 设置面板 | ❌ 不要，即时生效 |
+| 后台配置（guest / cors / upload） | `/admin/system#storage-settings` → 设置内的「存储与上传」 | ❌ 不要，即时生效 |
 
 三个最常见的问题：
 

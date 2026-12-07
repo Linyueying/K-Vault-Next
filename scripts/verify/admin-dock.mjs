@@ -19,11 +19,24 @@ const profiles = [[320,650,true], [390,844,true], [1440,900,false]];
 try {
   for (const [width, height, mobile] of profiles) {
     const context = await browser.newContext({ viewport:{width,height}, isMobile:mobile, hasTouch:mobile });
+    const reads = [];
+    let settings = { guest:{ enabled:true }, thumb:{ enabled:true, available:['kv'] } };
     await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       if (url.pathname.startsWith('/api/')) {
-        const json = url.pathname === '/api/manage/list' ? { keys:files } : { keys:[], folders:[], shares:[], bundles:[], tokens:[], items:[] };
+        const method = route.request().method();
+        reads.push([url.pathname, method]);
+        if (method === 'POST' && url.pathname === '/api/manage/settings') {
+          settings = { ...settings, ...route.request().postDataJSON() };
+        }
+        const json = {
+          '/api/manage/list': { keys:files },
+          '/api/admin/d1-upgrade': { phase:'ready' },
+          '/api/admin/tokens': { success:true, tokens:[] },
+          '/api/manage/settings': settings,
+          '/api/manage/usage': { success:true, configured:true },
+        }[url.pathname] ?? { keys:[], folders:[], shares:[], bundles:[], tokens:[], items:[] };
         return route.fulfill({ json });
       }
       const path = /^\/admin(?:\/|$)/.test(url.pathname) ? 'admin.html' : url.pathname.slice(1);
@@ -38,13 +51,13 @@ try {
     const dock = page.getByRole('navigation', { name:'后台板块' });
     const slot = n => dock.locator('[data-dock-slot="' + n + '"]');
     await dock.waitFor();
-    assert.deepEqual(await dock.getByRole('button').allTextContents().then(s => s.map(x => x.trim())), ['文件','分享','存储','设置']);
+    assert.deepEqual(await dock.getByRole('button').allTextContents().then(s => s.map(x => x.trim())), ['文件','分享','设置']);
     assert.equal(await slot(0).getAttribute('aria-current'), 'page');
     const rect = await dock.boundingBox();
     assert.ok(rect.x >= 0 && rect.x + rect.width <= width + 1 && rect.y + rect.height <= height, 'navigation fits the viewport');
     assert.ok(rect.height <= 62, 'navigation stays compact');
-    for (let n = 0; n < 4; n++) assert.ok((await slot(n).boundingBox()).height >= 44, 'tap target is at least 44px');
-    for (const [n, route] of [[1,'shares'],[2,'storage'],[3,'system'],[0,'files']]) {
+    for (let n = 0; n < 3; n++) assert.ok((await slot(n).boundingBox()).height >= 44, 'tap target is at least 44px');
+    for (const [n, route] of [[1,'shares'],[2,'system'],[0,'files']]) {
       if (mobile) await slot(n).tap();
       else { await slot(n).focus(); await page.keyboard.press('Enter'); }
       await page.waitForURL(url => url.pathname === '/admin/' + route);
@@ -52,7 +65,37 @@ try {
       assert.equal(await dock.locator('[aria-current]').count(), 1);
     }
     await page.goBack();
-    assert.equal(await slot(3).getAttribute('aria-current'), 'page');
+    assert.equal(await slot(2).getAttribute('aria-current'), 'page');
+    const storage = page.getByRole('region', {name:'存储与上传'});
+    await storage.getByRole('heading', { name:'存储与上传' }).waitFor();
+    await storage.getByText('图片缩略图', { exact:true }).waitFor();
+    const beforeUsage = reads.filter(([path]) => path === '/api/manage/usage').length;
+    assert.equal(beforeUsage, 0, 'usage is lazy');
+    await Promise.all([
+      page.waitForRequest(r => new URL(r.url()).pathname === '/api/manage/usage'),
+      storage.getByRole('button', { name:'用量监控' }).click(),
+    ]);
+    const settingsReadStart = reads.length;
+    await page.goto(origin + '/admin/storage?from=bookmark');
+    await page.waitForURL(url => url.pathname === '/admin/system' && url.search === '?from=bookmark' && url.hash === '#storage-settings');
+    await storage.getByText('允许访客上传', { exact:true }).waitFor();
+    await storage.getByText('自动生成缩略图', { exact:true }).waitFor();
+    assert.equal(await slot(2).getAttribute('aria-current'), 'page');
+    assert.deepEqual(reads.slice(settingsReadStart).filter(([path]) => path === '/api/manage/settings'), [['/api/manage/settings','GET']]);
+    assert.ok((await storage.boundingBox()).y < height / 2, 'old link scrolls to the moved options');
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path:process.env.SCREENSHOT_DIR + '/admin-storage-settings-' + width + '.png' });
+    for (const [label, group] of [['允许访客上传','guest'], ['自动生成缩略图','thumb']]) {
+      const toggle = storage.getByRole('switch', { name:label });
+      assert.equal(await toggle.isChecked(), true);
+      const save = page.waitForResponse(r => new URL(r.url()).pathname === '/api/manage/settings' && r.request().method() === 'POST');
+      await toggle.focus();
+      await page.keyboard.press('Space');
+      assert.equal((await save).request().postDataJSON()[group].enabled, false);
+    }
+    await page.reload();
+    await storage.getByRole('switch', { name:'允许访客上传' }).waitFor({ state:'attached' });
+    assert.equal(await storage.getByRole('switch', { name:'允许访客上传' }).isChecked(), false);
+    assert.equal(await storage.getByRole('switch', { name:'自动生成缩略图' }).isChecked(), false);
     await page.goto(origin + '/admin/trash');
     assert.equal(await slot(0).getAttribute('aria-current'), 'true');
     await slot(0).click();
@@ -72,13 +115,17 @@ try {
     await page.mouse.down();
     await page.mouse.move(end.x + end.width / 2, y, { steps:10 });
     await page.mouse.up();
-    await page.waitForURL(url => url.pathname === '/admin/storage');
+    await page.waitForURL(url => url.pathname === '/admin/system');
     await page.goto(origin + '/admin/files');
 
     await page.getByRole('button', { name:'选择', exact:true }).click();
     const batch = page.locator('.batch-dock');
     await batch.waitFor();
-    assert.ok((await batch.boundingBox()).y + (await batch.boundingBox()).height + 4 <= (await dock.boundingBox()).y, 'batch actions do not cover navigation');
+    await page.waitForFunction(() => {
+      const batch = document.querySelector('.batch-dock');
+      const dock = document.querySelector('.admin-dock');
+      return batch && dock && batch.getBoundingClientRect().bottom + 4 <= dock.getBoundingClientRect().top;
+    });
     await page.locator('[data-file-entry]').last().waitFor();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const last = await page.locator('[data-file-entry]').last().boundingBox();

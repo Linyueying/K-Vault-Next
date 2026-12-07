@@ -1283,7 +1283,9 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 .section-host{display:block}
 /* 批量栏浮在主导航上方，额外留出双行空间，使文件列表最后一行仍能滚到操作栏上方。 */
 .section-host.has-batch-dock{padding-bottom:96px}
-.section{display:flex;flex-direction:column;gap:var(--sp-4)}
+.section,.storage-settings{display:flex;flex-direction:column;gap:var(--sp-4)}
+.storage-settings{scroll-margin-top:var(--sp-4)}
+.storage-settings > .cfg-group-head{margin-bottom:calc(-1 * var(--sp-3))}
 /* 接入板块：WebDAV 与 MCP 并排，Token 占满整行。
    两块都带表单，宽屏并排可一屏看全；窄屏回落单列。 */
 .console-access-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-4);align-items:start}
@@ -1300,7 +1302,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    ---------------------------------------------------------
    内联面板是「模态剥壳」的产物：去掉浮层外壳时，连同 .dialog-panel 的
    padding（22px 24px）一起丢了，于是标题与说明文字直接贴到卡片圆角边缘，
-   看着像溢出到卡片外。这里把卡片级留白补回来，并统一四板块的节奏 ——
+   看着像溢出到卡片外。这里把卡片级留白补回来，并统一板块的节奏 ——
    以后新增内联卡片直接用 .card-panel，不必再各自调间距。
 
    两档内边距：桌面 20px、窄屏 14px。用变量而非硬编码，
@@ -1338,7 +1340,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* 后台底部导航：与设置卡片共用底色与细边，不使用折射或图标弹跳。 */
 .admin-dock{
   --dock-gap:var(--sp-1);
-  --dock-count:4;
+  --dock-count:3;
   --dock-pos:0;
   --dock-edge-start:max(var(--sp-3),env(safe-area-inset-left,0px));
   --dock-edge-end:max(var(--sp-3),env(safe-area-inset-right,0px));
@@ -2110,8 +2112,8 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 
   <div class="admin-content">
   <!-- ===== 工具栏 ===== -->
-  <!-- ===== 板块容器：dock 切换的四个分页 =====
-       文件浏览 / 分享管理 / 存储与上传 / 系统设置。
+  <!-- ===== 板块容器：dock 切换的三个分区 =====
+       文件浏览 / 分享管理 / 系统设置。
        用 v-show 而非 v-if —— 切板块不重挂载，保留搜索词、列表与滚动位置，
        也不会重播首屏动画。 -->
   <aside v-if="activeSection !== 'system' && d1Upgrade && d1Upgrade.phase !== 'ready'" class="liquid-card d1-upgrade-notice" role="status">
@@ -2679,429 +2681,6 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </div>
       </template>
     </section>
-  </section>
-
-  <!-- ③ 存储与上传：用量监控 / 上传设置 -->
-  <section class="section" data-section="storage" v-show="activeSection==='storage'">
-
-    <!-- ===== KV / R2 / D1 用量监控（按需点击展开） ===== -->
-    <section class="cfg-section">
-      <div class="cfg-group kv-usage-card">
-        <button type="button" class="cfg-row cfg-row--btn kv-usage-trigger"
-                :class="{'is-open': kvUsage.visible}"
-                :aria-expanded="String(kvUsage.visible)"
-                aria-controls="kv-usage-drawer"
-                @click="toggleKvUsage">
-          <span class="cfg-row__meta"><strong>用量监控</strong></span>
-          <span class="cfg-row__ctrl">
-            <svg class="cfg-row__chevron kv-usage-chevron" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m9 18 6-6-6-6"/>
-            </svg>
-          </span>
-        </button>
-
-        <div id="kv-usage-drawer" class="cfg-subrows" :class="{'is-open': kvUsage.visible}" :aria-hidden="String(!kvUsage.visible)">
-          <div class="cfg-subrows__inner">
-            <div class="kv-usage-drawer">
-              <div class="kv-usage-bar" v-if="kvUsage.loaded && !kvUsage.loading">
-                <div class="kv-usage-bar__meta">
-                  <span class="kv-plan-badge" :class="kvUsage.planType || 'free'" v-if="kvUsage.planType" :key="kvUsage.planType">
-                    {{ kvUsage.planType === 'paid' ? '付费计划' : '免费计划' }}
-                  </span>
-                  <span class="kv-usage-date" v-if="kvUsage.date">{{ kvUsage.date }}</span>
-                </div>
-                <button type="button" class="hdr-ghost-btn" @click="loadKvUsage" :disabled="kvUsage.loading" title="刷新用量" aria-label="刷新用量">
-                  <svg class="lucide-ico" :class="{'rec-spin': kvUsage.loading}" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
-                  </svg>
-                </button>
-              </div>
-
-              <transition name="pop">
-              <div class="kv-usage-warn" v-if="kvUsage.loaded && kvUsage.detectionError">
-                <i class="fas fa-triangle-exclamation"></i>
-                <span>计划检测失败（已回退免费计划）：{{ kvUsage.detectionError }}。如需准确显示，请为 API Token 添加 <b>Account Settings:Read</b> 权限。</span>
-              </div>
-              </transition>
-
-              <transition name="fade" mode="out-in">
-              <div v-if="kvUsage.loading" class="kv-usage-empty" key="loading">
-                <div class="spinner-ring" style="width:22px;height:22px;border-width:2px"></div>
-                <span>正在查询用量…</span>
-              </div>
-
-              <div v-else-if="!kvUsage.configured || kvUsage.error" class="kv-usage-empty" key="no-cfg">
-                <i class="fas fa-plug-circle-xmark"></i>
-                <span>{{ kvUsage.error || '未检测到 KV 或 R2 绑定，请检查 Pages 项目设置' }}</span>
-                <button type="button" class="rec-act" @click="loadKvUsage">重试</button>
-              </div>
-
-              <div v-else-if="kvUsage.loaded" class="kv-usage-body" key="body">
-
-        <!-- KV 存储用量 -->
-        <div class="kv-usage-block" v-if="kvUsage.kv">
-          <div class="kv-usage-label">
-            <span><i class="fas fa-database"></i> KV 存储用量</span>
-            <span class="kv-usage-total">
-              {{ formatSize(kvUsage.kv.storage.usedBytes) }}<template v-if="kvUsage.kv.storage.totalBytes"> / {{ formatSize(kvUsage.kv.storage.totalBytes) }}</template>
-            </span>
-          </div>
-
-          <div v-if="kvUsage.kv.error" class="kv-usage-empty pad-sm">
-            <i class="fas fa-triangle-exclamation"></i>
-            <span class="tiny">{{ kvUsage.kv.error }}</span>
-          </div>
-
-          <template v-else>
-            <div class="progress progress--lg" v-if="kvUsage.kv.storage.totalBytes" :key="'kv-'+kvUsage.kv.storage.usagePercent">
-              <div class="progress__val"
-                   :class="{ warn: (kvUsage.kv.storage.usagePercent || 0) > 70 && (kvUsage.kv.storage.usagePercent || 0) <= 90, danger: (kvUsage.kv.storage.usagePercent || 0) > 90 }"
-                   :style="{ transform: 'scaleX(' + Math.min(100, kvUsage.kv.storage.usagePercent || 0) / 100 + ')' }"></div>
-            </div>
-            <div class="kv-usage-meta">
-              <span>键数量 <strong>{{ kvUsage.kv.storage.keyCount }}</strong></span>
-              <span v-if="kvUsage.kv.storage.totalBytes">已用 <strong>{{ (kvUsage.kv.storage.usagePercent || 0).toFixed(1) }}%</strong></span>
-              <span v-else>付费计划 · 存储按量计费</span>
-            </div>
-
-            <!-- 标题在内容之前（原来挂在了操作项下方） -->
-            <div class="kv-usage-label" style="margin-top:12px">
-              <span><i class="fas fa-bolt"></i> {{ kvUsage.planType === 'paid' ? '本月操作次数' : '今日操作次数' }}</span>
-            </div>
-            <div class="kv-ops-grid">
-              <template v-for="op in kvOpDefs" :key="op.key">
-                <div class="kv-op-item" v-if="kvUsage.kv.operations[op.key]">
-                  <div class="kv-op-head">
-                    <i :class="op.icon" :style="{color: op.color}"></i>
-                    <span>{{ op.label }}</span>
-                  </div>
-                  <div class="kv-op-bar">
-                    <div class="kv-op-bar-inner"
-                         :style="{ transform: 'scaleX(' + opPercent(kvUsage.kv.operations[op.key]) / 100 + ')', background: op.color }"></div>
-                  </div>
-                  <div class="kv-op-nums">
-                    <span>{{ (kvUsage.kv.operations[op.key] && kvUsage.kv.operations[op.key].used) || 0 }} / {{ (kvUsage.kv.operations[op.key] && kvUsage.kv.operations[op.key].limit) || 0 }}</span>
-                    <span class="kv-op-remain" :class="{ low: isOpLow(kvUsage.kv.operations[op.key]) }">
-                      剩余 {{ (kvUsage.kv.operations[op.key] && kvUsage.kv.operations[op.key].remaining) || 0 }}
-                    </span>
-                  </div>
-                </div>
-              </template>
-            </div>
-          </template>
-        </div>
-
-        <!-- R2 未绑定 -->
-        <template v-if="!kvUsage.r2Available">
-        <div class="kv-usage-block">
-          <div class="kv-usage-label">
-            <span><i class="fas fa-cloud"></i> R2 对象存储</span>
-            <span class="kv-usage-total muted">未绑定</span>
-          </div>
-          <div class="kv-usage-empty pad-xs">
-            <i class="fas fa-plug-circle-xmark" style="font-size:1.2rem"></i>
-            <span class="tiny-muted">
-              未检测到 R2 桶绑定。如需监控 R2 用量，请在 Pages 项目设置中绑定 R2 桶，
-              或通过环境变量 <code class="kv-code">R2_BUCKET_NAMES</code> 指定桶名。
-            </span>
-          </div>
-        </div>
-        </template>
-
-        <!-- R2 已绑定：v-for + v-else 在 Vue 3 中不可同标签共存，改用 template 包裹 -->
-        <template v-for="r2 in kvUsage.r2Buckets" :key="r2.binding">
-        <div class="kv-usage-block">
-          <div class="kv-usage-label">
-            <span>
-              <i class="fas fa-cloud"></i> R2 · {{ r2.bucketName }}
-              <span v-if="r2.source === 'env'" class="badge-env">环境变量</span>
-            </span>
-            <span class="kv-usage-total">
-              {{ formatSize(r2.storage.usedBytes) }}<template v-if="r2.storage.totalBytes"> / {{ formatSize(r2.storage.totalBytes) }}</template>
-            </span>
-          </div>
-
-          <div v-if="r2.error" class="kv-usage-empty pad-sm">
-            <i class="fas fa-triangle-exclamation"></i>
-            <span class="tiny">{{ r2.error }}</span>
-          </div>
-
-          <template v-else>
-            <div class="progress progress--lg" v-if="r2.storage.totalBytes">
-              <div class="progress__val"
-                   :class="{ warn: (r2.storage.usagePercent || 0) > 70 && (r2.storage.usagePercent || 0) <= 90, danger: (r2.storage.usagePercent || 0) > 90 }"
-                   :style="{ transform: 'scaleX(' + Math.min(100, r2.storage.usagePercent || 0) / 100 + ')' }"></div>
-            </div>
-            <div class="kv-usage-meta">
-              <span>对象数 <strong>{{ r2.storage.objectCount }}</strong></span>
-              <span v-if="r2.storage.uploadCount">分片上传 <strong>{{ r2.storage.uploadCount }}</strong></span>
-              <span v-if="r2.storage.totalBytes">已用 <strong>{{ (r2.storage.usagePercent || 0).toFixed(1) }}%</strong></span>
-              <span v-else>付费计划 · 按量计费</span>
-            </div>
-
-            <div class="kv-ops-grid" style="margin-top:10px">
-              <template v-for="op in r2OpDefs" :key="op.key">
-                <div class="kv-op-item" v-if="r2.operations && r2.operations[op.key]">
-                  <div class="kv-op-head">
-                    <i :class="op.icon" :style="{color: op.color}"></i>
-                    <span>{{ op.label }}</span>
-                  </div>
-                  <div class="kv-op-bar">
-                    <div class="kv-op-bar-inner"
-                         :style="{ transform: 'scaleX(' + opPercent(r2.operations[op.key]) / 100 + ')', background: op.color }"></div>
-                  </div>
-                  <div class="kv-op-nums">
-                    <span>{{ (r2.operations[op.key] && r2.operations[op.key].used) || 0 }} / {{ (r2.operations[op.key] && r2.operations[op.key].limit) || 0 }}</span>
-                    <span class="kv-op-remain"
-                          :class="{ low: isOpLow(r2.operations[op.key]) }"
-                          v-if="r2.operations[op.key].remaining !== null">
-                      剩余 {{ r2.operations[op.key].remaining }}
-                    </span>
-                  </div>
-                </div>
-              </template>
-            </div>
-          </template>
-        </div>
-        </template>
-
-        <!-- D1 未绑定 -->
-        <div class="kv-usage-block" v-if="!kvUsage.d1Available">
-          <div class="kv-usage-label">
-            <span><i class="fas fa-table"></i> D1 数据库</span>
-            <span class="kv-usage-total muted">未绑定</span>
-          </div>
-          <div class="kv-usage-empty pad-xs">
-            <i class="fas fa-database" style="font-size:1.2rem"></i>
-            <span class="tiny-muted">
-              未检测到 D1 绑定，元数据目前完全存放在 KV。
-              如需启用 SQL 分页与原子下载计数，请在 Pages 设置 → Functions → D1 database bindings
-              绑定一个数据库，变量名填 <code class="kv-code">DB</code>。
-            </span>
-          </div>
-        </div>
-
-        <!-- D1 已绑定 -->
-        <div class="kv-usage-block" v-else>
-          <div class="kv-usage-label">
-            <span><i class="fas fa-table"></i> D1 数据库 · 存储</span>
-            <span class="kv-usage-total">
-              <template v-if="kvUsage.d1.storage.sizeEstimated">—</template>
-              <template v-else>{{ formatSize(kvUsage.d1.storage.usedBytes) }}<template v-if="kvUsage.d1.storage.totalBytes"> / {{ formatSize(kvUsage.d1.storage.totalBytes) }}</template></template>
-            </span>
-          </div>
-
-          <div class="progress progress--lg" v-if="kvUsage.d1.storage.totalBytes && !kvUsage.d1.storage.sizeEstimated" :key="'d1-'+kvUsage.d1.storage.usagePercent">
-            <div class="progress__val"
-                 :class="{ warn: (kvUsage.d1.storage.usagePercent || 0) > 70 && (kvUsage.d1.storage.usagePercent || 0) <= 90, danger: (kvUsage.d1.storage.usagePercent || 0) > 90 }"
-                 :style="{ transform: 'scaleX(' + Math.min(100, kvUsage.d1.storage.usagePercent || 0) / 100 + ')' }"></div>
-          </div>
-
-          <div class="kv-usage-meta">
-            <span>表 <strong>{{ kvUsage.d1.storage.tableCount }}/{{ kvUsage.d1.storage.expectedTableCount }}</strong></span>
-            <span v-for="(n, t) in kvUsage.d1.storage.rowsByTable" :key="t">{{ t }} <strong>{{ n == null ? '—' : n }}</strong></span>
-            <span v-if="kvUsage.d1.storage.totalBytes && !kvUsage.d1.storage.sizeEstimated">已用 <strong>{{ (kvUsage.d1.storage.usagePercent || 0).toFixed(1) }}%</strong></span>
-            <span v-else-if="kvUsage.d1.storage.sizeEstimated">大小不可用（未返回 size_after）</span>
-          </div>
-
-          <div v-if="!kvUsage.d1.schema.healthy" class="kv-usage-empty pad-sm">
-            <i class="fas fa-triangle-exclamation"></i>
-            <span class="tiny">{{ kvUsage.d1.schema.error || ('迁移缺失：' + kvUsage.d1.schema.missing.join(', ')) }}</span>
-          </div>
-
-          <template v-if="kvUsage.d1.operations">
-            <div class="kv-usage-label" style="margin-top:12px">
-              <span><i class="fas fa-bolt"></i> {{ kvUsage.planType === 'paid' ? '本周期行数' : '今日行数' }}</span>
-            </div>
-            <div class="kv-ops-grid">
-              <template v-for="op in d1OpDefs" :key="op.key">
-                <div class="kv-op-item" v-if="kvUsage.d1.operations[op.key]">
-                  <div class="kv-op-head">
-                    <i :class="op.icon" :style="{color: op.color}"></i>
-                    <span>{{ op.label }}</span>
-                  </div>
-                  <div class="kv-op-bar">
-                    <div class="kv-op-bar-inner"
-                         :style="{ transform: 'scaleX(' + opPercent(kvUsage.d1.operations[op.key]) / 100 + ')', background: op.color }"></div>
-                  </div>
-                  <div class="kv-op-nums">
-                    <span>{{ (kvUsage.d1.operations[op.key] && kvUsage.d1.operations[op.key].used) || 0 }} / {{ (kvUsage.d1.operations[op.key] && kvUsage.d1.operations[op.key].limit) || 0 }}</span>
-                    <span class="kv-op-remain" :class="{ low: isOpLow(kvUsage.d1.operations[op.key]) }">
-                      剩余 {{ (kvUsage.d1.operations[op.key] && kvUsage.d1.operations[op.key].remaining) || 0 }}
-                    </span>
-                  </div>
-                </div>
-              </template>
-            </div>
-            <div class="kv-usage-meta" v-if="kvUsage.d1.queries">
-              <span>查询次数 读 <strong>{{ kvUsage.d1.queries.read }}</strong> · 写 <strong>{{ kvUsage.d1.queries.write }}</strong></span>
-            </div>
-          </template>
-
-          <div v-if="kvUsage.d1.analyticsError" class="kv-usage-empty pad-xs">
-            <i class="fas fa-circle-info"></i>
-            <span class="tiny-muted">{{ kvUsage.d1.analyticsError }}</span>
-          </div>
-        </div>
-
-        <div class="kv-usage-footer">
-          <i class="fas fa-clock"></i> {{ kvUsage.planType === 'paid' ? '按月计费，超出按量付费' : 'KV 每日 00:00 UTC 重置 · R2 按月重置' }}
-        </div>
-              </div>
-              </transition>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-
-    <!-- ===== 访客上传 ===== -->
-    <section class="cfg-section">
-      <div class="cfg-group-head">
-        <span class="cfg-group-title">访客上传</span>
-        <div class="cfg-group-ops">
-          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('guest')">重试保存</button>
-          <span v-else-if="settingsSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
-          <button v-else-if="settingsSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
-        </div>
-      </div>
-
-      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.settings.loaded && settingsLoading">
-        <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
-      </div>
-
-      <template v-else>
-        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(settingsLoading)">
-          <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta"><strong>允许访客上传</strong></div>
-            <div class="cfg-row__ctrl">
-              <label class="switch">
-                <input type="checkbox" v-model="guestForm.enabled" role="switch"
-                       :aria-checked="String(guestForm.enabled)"
-                       @change="flushAutoSave('guest')" />
-                <span class="switch__track"></span>
-                <span class="switch__thumb"></span>
-              </label>
-            </div>
-          </div>
-
-          <div class="cfg-subrows" :class="{ 'is-open': guestForm.enabled }" :aria-hidden="String(!guestForm.enabled)">
-            <div class="cfg-subrows__inner">
-              <div class="cfg-row">
-                <div class="cfg-row__meta"><strong>单文件上限</strong></div>
-                <div class="cfg-row__ctrl">
-                  <div class="cfg-num-wrap">
-                    <input type="number" min="1" v-model.number="guestForm.maxFileSizeMb"
-                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
-                           aria-label="访客单文件上限">
-                    <span class="cfg-num-unit">MB</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="cfg-row">
-                <div class="cfg-row__meta"><strong>每日上传次数</strong></div>
-                <div class="cfg-row__ctrl">
-                  <div class="cfg-num-wrap">
-                    <input type="number" min="1" step="1" v-model.number="guestForm.dailyLimit"
-                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
-                           aria-label="访客每日上传次数">
-                    <span class="cfg-num-unit">次/天</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </template>
-    </section>
-
-    <!-- ===== 图片缩略图 ===== -->
-    <section class="cfg-section">
-      <div class="cfg-group-head">
-        <span class="cfg-group-title">图片缩略图</span>
-        <div class="cfg-group-ops">
-          <button v-if="cfgSaveFailed.thumb && thumbDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('thumb')">重试保存</button>
-          <span v-else-if="thumbSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
-          <button v-else-if="thumbSource === 'kv'" type="button" class="cfg-reset-link" @click="resetThumbSettings">恢复默认</button>
-        </div>
-      </div>
-
-      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.thumb.loaded && thumbLoading">
-        <span v-if="settingsLoadState.thumb.hintVisible" class="settings-loading__text">正在读取设置…</span>
-      </div>
-
-      <template v-else>
-        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.thumb.entering}" :aria-busy="String(thumbLoading)">
-          <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta"><strong>自动生成缩略图</strong></div>
-            <div class="cfg-row__ctrl">
-              <label class="switch">
-                <input type="checkbox" v-model="thumbForm.enabled" role="switch"
-                       :aria-checked="String(thumbForm.enabled)"
-                       @change="flushAutoSave('thumb')" />
-                <span class="switch__track"></span>
-                <span class="switch__thumb"></span>
-              </label>
-            </div>
-          </div>
-
-          <div class="cfg-row">
-            <div class="cfg-row__meta"><strong>最长边尺寸</strong></div>
-            <div class="cfg-row__ctrl">
-              <div class="cfg-num-wrap">
-                <input type="number" min="64" max="2048" v-model.number="thumbForm.maxEdge"
-                       @input="scheduleAutoSave('thumb')" @change="flushAutoSave('thumb')"
-                       aria-label="缩略图最长边">
-                <span class="cfg-num-unit">px</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="cfg-row">
-            <div class="cfg-row__meta"><strong>WebP 压缩质量</strong></div>
-            <div class="cfg-row__ctrl">
-              <div class="cfg-num-wrap">
-                <input type="number" min="0.1" max="1" step="0.01" v-model.number="thumbForm.quality"
-                       @input="scheduleAutoSave('thumb')" @change="flushAutoSave('thumb')"
-                       aria-label="缩略图质量">
-                <span class="cfg-num-unit">Q</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="cfg-row cfg-row--picker" :class="{'is-picker-open': openMenu==='picker:thumbBackend'}"
-               @click.stop="toggleCfgPicker('picker:thumbBackend', $event.currentTarget)">
-            <div class="cfg-row__meta"><strong>存储位置</strong></div>
-            <div class="cfg-row__ctrl">
-              <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
-                      :aria-expanded="String(openMenu==='picker:thumbBackend')" aria-label="缩略图存储位置">
-                <span>{{ thumbBackendLabel }}</span>
-                <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
-                </svg>
-              </button>
-            </div>
-            <transition name="cfg-pop">
-              <div v-if="openMenu==='picker:thumbBackend'" :class="['cfg-popover', {'is-up': menuUp}]"
-                   role="listbox" aria-label="缩略图存储位置" @click.stop>
-                <button type="button" v-for="b in thumbBackends" :key="b.value"
-                        class="cfg-popover__opt" :class="{'is-selected': thumbForm.backend === b.value}"
-                        role="option" :aria-selected="String(thumbForm.backend === b.value)"
-                        @click="selectThumbBackend(b.value)">
-                  <span>{{ b.label }}</span>
-                  <svg v-if="thumbForm.backend === b.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M20 6 9 17l-5-5"/>
-                  </svg>
-                </button>
-              </div>
-            </transition>
-          </div>
-        </div>
-      </template>
-    </section>
-
   </section>
 
   <!-- ② 分享管理 -->
@@ -3736,7 +3315,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 
   </section>
 
-  <!-- ④ 系统设置 -->
+  <!-- ③ 系统设置 -->
   <section class="section" data-section="system" v-show="activeSection==='system'">
   <section class="cfg-section" aria-labelledby="deployment-version-title">
     <div class="cfg-group-head">
@@ -3858,6 +3437,430 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       <button v-if="d1Upgrade.phase === 'ready'" type="button" class="btn btn--sm" :disabled="d1UpgradeBusy"
         @click="startD1Cleanup">{{ d1Upgrade.cleanup?.phase === 'done' ? '重新检查保留项' : ['running', 'paused'].includes(d1Upgrade.cleanup?.phase) ? '继续清理旧 KV 数据' : '清理旧 KV 数据' }}</button>
     </div>
+  </section>
+
+  <!-- ===== 存储与上传（原独立分区） ===== -->
+  <section id="storage-settings" class="storage-settings" aria-labelledby="storage-settings-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="storage-settings-title">存储与上传</h2>
+    </div>
+    <!-- ===== KV / R2 / D1 用量监控（按需点击展开） ===== -->
+    <section class="cfg-section">
+      <div class="cfg-group kv-usage-card">
+        <button type="button" class="cfg-row cfg-row--btn kv-usage-trigger"
+                :class="{'is-open': kvUsage.visible}"
+                :aria-expanded="String(kvUsage.visible)"
+                aria-controls="kv-usage-drawer"
+                @click="toggleKvUsage">
+          <span class="cfg-row__meta"><strong>用量监控</strong></span>
+          <span class="cfg-row__ctrl">
+            <svg class="cfg-row__chevron kv-usage-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 18 6-6-6-6"/>
+            </svg>
+          </span>
+        </button>
+
+        <div id="kv-usage-drawer" class="cfg-subrows" :class="{'is-open': kvUsage.visible}" :aria-hidden="String(!kvUsage.visible)">
+          <div class="cfg-subrows__inner">
+            <div class="kv-usage-drawer">
+              <div class="kv-usage-bar" v-if="kvUsage.loaded && !kvUsage.loading">
+                <div class="kv-usage-bar__meta">
+                  <span class="kv-plan-badge" :class="kvUsage.planType || 'free'" v-if="kvUsage.planType" :key="kvUsage.planType">
+                    {{ kvUsage.planType === 'paid' ? '付费计划' : '免费计划' }}
+                  </span>
+                  <span class="kv-usage-date" v-if="kvUsage.date">{{ kvUsage.date }}</span>
+                </div>
+                <button type="button" class="hdr-ghost-btn" @click="loadKvUsage" :disabled="kvUsage.loading" title="刷新用量" aria-label="刷新用量">
+                  <svg class="lucide-ico" :class="{'rec-spin': kvUsage.loading}" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+                  </svg>
+                </button>
+              </div>
+
+              <transition name="pop">
+              <div class="kv-usage-warn" v-if="kvUsage.loaded && kvUsage.detectionError">
+                <i class="fas fa-triangle-exclamation"></i>
+                <span>计划检测失败（已回退免费计划）：{{ kvUsage.detectionError }}。如需准确显示，请为 API Token 添加 <b>Account Settings:Read</b> 权限。</span>
+              </div>
+              </transition>
+
+              <transition name="fade" mode="out-in">
+              <div v-if="kvUsage.loading" class="kv-usage-empty" key="loading">
+                <div class="spinner-ring" style="width:22px;height:22px;border-width:2px"></div>
+                <span>正在查询用量…</span>
+              </div>
+
+              <div v-else-if="!kvUsage.configured || kvUsage.error" class="kv-usage-empty" key="no-cfg">
+                <i class="fas fa-plug-circle-xmark"></i>
+                <span>{{ kvUsage.error || '未检测到 KV 或 R2 绑定，请检查 Pages 项目设置' }}</span>
+                <button type="button" class="rec-act" @click="loadKvUsage">重试</button>
+              </div>
+
+              <div v-else-if="kvUsage.loaded" class="kv-usage-body" key="body">
+
+        <!-- KV 存储用量 -->
+        <div class="kv-usage-block" v-if="kvUsage.kv">
+          <div class="kv-usage-label">
+            <span><i class="fas fa-database"></i> KV 存储用量</span>
+            <span class="kv-usage-total">
+              {{ formatSize(kvUsage.kv.storage.usedBytes) }}<template v-if="kvUsage.kv.storage.totalBytes"> / {{ formatSize(kvUsage.kv.storage.totalBytes) }}</template>
+            </span>
+          </div>
+
+          <div v-if="kvUsage.kv.error" class="kv-usage-empty pad-sm">
+            <i class="fas fa-triangle-exclamation"></i>
+            <span class="tiny">{{ kvUsage.kv.error }}</span>
+          </div>
+
+          <template v-else>
+            <div class="progress progress--lg" v-if="kvUsage.kv.storage.totalBytes" :key="'kv-'+kvUsage.kv.storage.usagePercent">
+              <div class="progress__val"
+                   :class="{ warn: (kvUsage.kv.storage.usagePercent || 0) > 70 && (kvUsage.kv.storage.usagePercent || 0) <= 90, danger: (kvUsage.kv.storage.usagePercent || 0) > 90 }"
+                   :style="{ transform: 'scaleX(' + Math.min(100, kvUsage.kv.storage.usagePercent || 0) / 100 + ')' }"></div>
+            </div>
+            <div class="kv-usage-meta">
+              <span>键数量 <strong>{{ kvUsage.kv.storage.keyCount }}</strong></span>
+              <span v-if="kvUsage.kv.storage.totalBytes">已用 <strong>{{ (kvUsage.kv.storage.usagePercent || 0).toFixed(1) }}%</strong></span>
+              <span v-else>付费计划 · 存储按量计费</span>
+            </div>
+
+            <!-- 标题在内容之前（原来挂在了操作项下方） -->
+            <div class="kv-usage-label" style="margin-top:12px">
+              <span><i class="fas fa-bolt"></i> {{ kvUsage.planType === 'paid' ? '本月操作次数' : '今日操作次数' }}</span>
+            </div>
+            <div class="kv-ops-grid">
+              <template v-for="op in kvOpDefs" :key="op.key">
+                <div class="kv-op-item" v-if="kvUsage.kv.operations[op.key]">
+                  <div class="kv-op-head">
+                    <i :class="op.icon" :style="{color: op.color}"></i>
+                    <span>{{ op.label }}</span>
+                  </div>
+                  <div class="kv-op-bar">
+                    <div class="kv-op-bar-inner"
+                         :style="{ transform: 'scaleX(' + opPercent(kvUsage.kv.operations[op.key]) / 100 + ')', background: op.color }"></div>
+                  </div>
+                  <div class="kv-op-nums">
+                    <span>{{ (kvUsage.kv.operations[op.key] && kvUsage.kv.operations[op.key].used) || 0 }} / {{ (kvUsage.kv.operations[op.key] && kvUsage.kv.operations[op.key].limit) || 0 }}</span>
+                    <span class="kv-op-remain" :class="{ low: isOpLow(kvUsage.kv.operations[op.key]) }">
+                      剩余 {{ (kvUsage.kv.operations[op.key] && kvUsage.kv.operations[op.key].remaining) || 0 }}
+                    </span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+
+        <!-- R2 未绑定 -->
+        <template v-if="!kvUsage.r2Available">
+        <div class="kv-usage-block">
+          <div class="kv-usage-label">
+            <span><i class="fas fa-cloud"></i> R2 对象存储</span>
+            <span class="kv-usage-total muted">未绑定</span>
+          </div>
+          <div class="kv-usage-empty pad-xs">
+            <i class="fas fa-plug-circle-xmark" style="font-size:1.2rem"></i>
+            <span class="tiny-muted">
+              未检测到 R2 桶绑定。如需监控 R2 用量，请在 Pages 项目设置中绑定 R2 桶，
+              或通过环境变量 <code class="kv-code">R2_BUCKET_NAMES</code> 指定桶名。
+            </span>
+          </div>
+        </div>
+        </template>
+
+        <!-- R2 已绑定：v-for + v-else 在 Vue 3 中不可同标签共存，改用 template 包裹 -->
+        <template v-for="r2 in kvUsage.r2Buckets" :key="r2.binding">
+        <div class="kv-usage-block">
+          <div class="kv-usage-label">
+            <span>
+              <i class="fas fa-cloud"></i> R2 · {{ r2.bucketName }}
+              <span v-if="r2.source === 'env'" class="badge-env">环境变量</span>
+            </span>
+            <span class="kv-usage-total">
+              {{ formatSize(r2.storage.usedBytes) }}<template v-if="r2.storage.totalBytes"> / {{ formatSize(r2.storage.totalBytes) }}</template>
+            </span>
+          </div>
+
+          <div v-if="r2.error" class="kv-usage-empty pad-sm">
+            <i class="fas fa-triangle-exclamation"></i>
+            <span class="tiny">{{ r2.error }}</span>
+          </div>
+
+          <template v-else>
+            <div class="progress progress--lg" v-if="r2.storage.totalBytes">
+              <div class="progress__val"
+                   :class="{ warn: (r2.storage.usagePercent || 0) > 70 && (r2.storage.usagePercent || 0) <= 90, danger: (r2.storage.usagePercent || 0) > 90 }"
+                   :style="{ transform: 'scaleX(' + Math.min(100, r2.storage.usagePercent || 0) / 100 + ')' }"></div>
+            </div>
+            <div class="kv-usage-meta">
+              <span>对象数 <strong>{{ r2.storage.objectCount }}</strong></span>
+              <span v-if="r2.storage.uploadCount">分片上传 <strong>{{ r2.storage.uploadCount }}</strong></span>
+              <span v-if="r2.storage.totalBytes">已用 <strong>{{ (r2.storage.usagePercent || 0).toFixed(1) }}%</strong></span>
+              <span v-else>付费计划 · 按量计费</span>
+            </div>
+
+            <div class="kv-ops-grid" style="margin-top:10px">
+              <template v-for="op in r2OpDefs" :key="op.key">
+                <div class="kv-op-item" v-if="r2.operations && r2.operations[op.key]">
+                  <div class="kv-op-head">
+                    <i :class="op.icon" :style="{color: op.color}"></i>
+                    <span>{{ op.label }}</span>
+                  </div>
+                  <div class="kv-op-bar">
+                    <div class="kv-op-bar-inner"
+                         :style="{ transform: 'scaleX(' + opPercent(r2.operations[op.key]) / 100 + ')', background: op.color }"></div>
+                  </div>
+                  <div class="kv-op-nums">
+                    <span>{{ (r2.operations[op.key] && r2.operations[op.key].used) || 0 }} / {{ (r2.operations[op.key] && r2.operations[op.key].limit) || 0 }}</span>
+                    <span class="kv-op-remain"
+                          :class="{ low: isOpLow(r2.operations[op.key]) }"
+                          v-if="r2.operations[op.key].remaining !== null">
+                      剩余 {{ r2.operations[op.key].remaining }}
+                    </span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+        </template>
+
+        <!-- D1 未绑定 -->
+        <div class="kv-usage-block" v-if="!kvUsage.d1Available">
+          <div class="kv-usage-label">
+            <span><i class="fas fa-table"></i> D1 数据库</span>
+            <span class="kv-usage-total muted">未绑定</span>
+          </div>
+          <div class="kv-usage-empty pad-xs">
+            <i class="fas fa-database" style="font-size:1.2rem"></i>
+            <span class="tiny-muted">
+              未检测到 D1 绑定，元数据目前完全存放在 KV。
+              如需启用 SQL 分页与原子下载计数，请在 Pages 设置 → Functions → D1 database bindings
+              绑定一个数据库，变量名填 <code class="kv-code">DB</code>。
+            </span>
+          </div>
+        </div>
+
+        <!-- D1 已绑定 -->
+        <div class="kv-usage-block" v-else>
+          <div class="kv-usage-label">
+            <span><i class="fas fa-table"></i> D1 数据库 · 存储</span>
+            <span class="kv-usage-total">
+              <template v-if="kvUsage.d1.storage.sizeEstimated">—</template>
+              <template v-else>{{ formatSize(kvUsage.d1.storage.usedBytes) }}<template v-if="kvUsage.d1.storage.totalBytes"> / {{ formatSize(kvUsage.d1.storage.totalBytes) }}</template></template>
+            </span>
+          </div>
+
+          <div class="progress progress--lg" v-if="kvUsage.d1.storage.totalBytes && !kvUsage.d1.storage.sizeEstimated" :key="'d1-'+kvUsage.d1.storage.usagePercent">
+            <div class="progress__val"
+                 :class="{ warn: (kvUsage.d1.storage.usagePercent || 0) > 70 && (kvUsage.d1.storage.usagePercent || 0) <= 90, danger: (kvUsage.d1.storage.usagePercent || 0) > 90 }"
+                 :style="{ transform: 'scaleX(' + Math.min(100, kvUsage.d1.storage.usagePercent || 0) / 100 + ')' }"></div>
+          </div>
+
+          <div class="kv-usage-meta">
+            <span>表 <strong>{{ kvUsage.d1.storage.tableCount }}/{{ kvUsage.d1.storage.expectedTableCount }}</strong></span>
+            <span v-for="(n, t) in kvUsage.d1.storage.rowsByTable" :key="t">{{ t }} <strong>{{ n == null ? '—' : n }}</strong></span>
+            <span v-if="kvUsage.d1.storage.totalBytes && !kvUsage.d1.storage.sizeEstimated">已用 <strong>{{ (kvUsage.d1.storage.usagePercent || 0).toFixed(1) }}%</strong></span>
+            <span v-else-if="kvUsage.d1.storage.sizeEstimated">大小不可用（未返回 size_after）</span>
+          </div>
+
+          <div v-if="!kvUsage.d1.schema.healthy" class="kv-usage-empty pad-sm">
+            <i class="fas fa-triangle-exclamation"></i>
+            <span class="tiny">{{ kvUsage.d1.schema.error || ('迁移缺失：' + kvUsage.d1.schema.missing.join(', ')) }}</span>
+          </div>
+
+          <template v-if="kvUsage.d1.operations">
+            <div class="kv-usage-label" style="margin-top:12px">
+              <span><i class="fas fa-bolt"></i> {{ kvUsage.planType === 'paid' ? '本周期行数' : '今日行数' }}</span>
+            </div>
+            <div class="kv-ops-grid">
+              <template v-for="op in d1OpDefs" :key="op.key">
+                <div class="kv-op-item" v-if="kvUsage.d1.operations[op.key]">
+                  <div class="kv-op-head">
+                    <i :class="op.icon" :style="{color: op.color}"></i>
+                    <span>{{ op.label }}</span>
+                  </div>
+                  <div class="kv-op-bar">
+                    <div class="kv-op-bar-inner"
+                         :style="{ transform: 'scaleX(' + opPercent(kvUsage.d1.operations[op.key]) / 100 + ')', background: op.color }"></div>
+                  </div>
+                  <div class="kv-op-nums">
+                    <span>{{ (kvUsage.d1.operations[op.key] && kvUsage.d1.operations[op.key].used) || 0 }} / {{ (kvUsage.d1.operations[op.key] && kvUsage.d1.operations[op.key].limit) || 0 }}</span>
+                    <span class="kv-op-remain" :class="{ low: isOpLow(kvUsage.d1.operations[op.key]) }">
+                      剩余 {{ (kvUsage.d1.operations[op.key] && kvUsage.d1.operations[op.key].remaining) || 0 }}
+                    </span>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="kv-usage-meta" v-if="kvUsage.d1.queries">
+              <span>查询次数 读 <strong>{{ kvUsage.d1.queries.read }}</strong> · 写 <strong>{{ kvUsage.d1.queries.write }}</strong></span>
+            </div>
+          </template>
+
+          <div v-if="kvUsage.d1.analyticsError" class="kv-usage-empty pad-xs">
+            <i class="fas fa-circle-info"></i>
+            <span class="tiny-muted">{{ kvUsage.d1.analyticsError }}</span>
+          </div>
+        </div>
+
+        <div class="kv-usage-footer">
+          <i class="fas fa-clock"></i> {{ kvUsage.planType === 'paid' ? '按月计费，超出按量付费' : 'KV 每日 00:00 UTC 重置 · R2 按月重置' }}
+        </div>
+              </div>
+              </transition>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ===== 访客上传 ===== -->
+    <section class="cfg-section">
+      <div class="cfg-group-head">
+        <span class="cfg-group-title">访客上传</span>
+        <div class="cfg-group-ops">
+          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('guest')">重试保存</button>
+          <span v-else-if="settingsSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+          <button v-else-if="settingsSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.settings.loaded && settingsLoading">
+        <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
+      </div>
+
+      <template v-else>
+        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(settingsLoading)">
+          <div class="cfg-row cfg-row--switch">
+            <div class="cfg-row__meta"><strong id="guest-settings-enabled">允许访客上传</strong></div>
+            <div class="cfg-row__ctrl">
+              <label class="switch">
+                <input type="checkbox" v-model="guestForm.enabled" role="switch" aria-labelledby="guest-settings-enabled"
+                       :aria-checked="String(guestForm.enabled)"
+                       @change="flushAutoSave('guest')" />
+                <span class="switch__track"></span>
+                <span class="switch__thumb"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="cfg-subrows" :class="{ 'is-open': guestForm.enabled }" :aria-hidden="String(!guestForm.enabled)">
+            <div class="cfg-subrows__inner">
+              <div class="cfg-row">
+                <div class="cfg-row__meta"><strong>单文件上限</strong></div>
+                <div class="cfg-row__ctrl">
+                  <div class="cfg-num-wrap">
+                    <input type="number" min="1" v-model.number="guestForm.maxFileSizeMb"
+                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
+                           aria-label="访客单文件上限">
+                    <span class="cfg-num-unit">MB</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cfg-row">
+                <div class="cfg-row__meta"><strong>每日上传次数</strong></div>
+                <div class="cfg-row__ctrl">
+                  <div class="cfg-num-wrap">
+                    <input type="number" min="1" step="1" v-model.number="guestForm.dailyLimit"
+                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
+                           aria-label="访客每日上传次数">
+                    <span class="cfg-num-unit">次/天</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- ===== 图片缩略图 ===== -->
+    <section class="cfg-section">
+      <div class="cfg-group-head">
+        <span class="cfg-group-title">图片缩略图</span>
+        <div class="cfg-group-ops">
+          <button v-if="cfgSaveFailed.thumb && thumbDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('thumb')">重试保存</button>
+          <span v-else-if="thumbSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+          <button v-else-if="thumbSource === 'kv'" type="button" class="cfg-reset-link" @click="resetThumbSettings">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.thumb.loaded && thumbLoading">
+        <span v-if="settingsLoadState.thumb.hintVisible" class="settings-loading__text">正在读取设置…</span>
+      </div>
+
+      <template v-else>
+        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.thumb.entering}" :aria-busy="String(thumbLoading)">
+          <div class="cfg-row cfg-row--switch">
+            <div class="cfg-row__meta"><strong id="thumb-settings-enabled">自动生成缩略图</strong></div>
+            <div class="cfg-row__ctrl">
+              <label class="switch">
+                <input type="checkbox" v-model="thumbForm.enabled" role="switch" aria-labelledby="thumb-settings-enabled"
+                       :aria-checked="String(thumbForm.enabled)"
+                       @change="flushAutoSave('thumb')" />
+                <span class="switch__track"></span>
+                <span class="switch__thumb"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="cfg-row">
+            <div class="cfg-row__meta"><strong>最长边尺寸</strong></div>
+            <div class="cfg-row__ctrl">
+              <div class="cfg-num-wrap">
+                <input type="number" min="64" max="2048" v-model.number="thumbForm.maxEdge"
+                       @input="scheduleAutoSave('thumb')" @change="flushAutoSave('thumb')"
+                       aria-label="缩略图最长边">
+                <span class="cfg-num-unit">px</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="cfg-row">
+            <div class="cfg-row__meta"><strong>WebP 压缩质量</strong></div>
+            <div class="cfg-row__ctrl">
+              <div class="cfg-num-wrap">
+                <input type="number" min="0.1" max="1" step="0.01" v-model.number="thumbForm.quality"
+                       @input="scheduleAutoSave('thumb')" @change="flushAutoSave('thumb')"
+                       aria-label="缩略图质量">
+                <span class="cfg-num-unit">Q</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="cfg-row cfg-row--picker" :class="{'is-picker-open': openMenu==='picker:thumbBackend'}"
+               @click.stop="toggleCfgPicker('picker:thumbBackend', $event.currentTarget)">
+            <div class="cfg-row__meta"><strong>存储位置</strong></div>
+            <div class="cfg-row__ctrl">
+              <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
+                      :aria-expanded="String(openMenu==='picker:thumbBackend')" aria-label="缩略图存储位置">
+                <span>{{ thumbBackendLabel }}</span>
+                <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+                </svg>
+              </button>
+            </div>
+            <transition name="cfg-pop">
+              <div v-if="openMenu==='picker:thumbBackend'" :class="['cfg-popover', {'is-up': menuUp}]"
+                   role="listbox" aria-label="缩略图存储位置" @click.stop>
+                <button type="button" v-for="b in thumbBackends" :key="b.value"
+                        class="cfg-popover__opt" :class="{'is-selected': thumbForm.backend === b.value}"
+                        role="option" :aria-selected="String(thumbForm.backend === b.value)"
+                        @click="selectThumbBackend(b.value)">
+                  <span>{{ b.label }}</span>
+                  <svg v-if="thumbForm.backend === b.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                </button>
+              </div>
+            </transition>
+          </div>
+        </div>
+      </template>
+    </section>
   </section>
 
   <!-- ===== 接入与凭据 ===== -->
@@ -5100,14 +5103,9 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
             @click="onDockClick(1, () => goSection('shares'))">
       <i class="fas fa-share-nodes" aria-hidden="true"></i><span>分享</span>
     </button>
-    <button class="dock__btn" type="button" data-dock-slot="2" :class="{active: activeSection==='storage'}"
-            :aria-current="activeSection==='storage' ? 'page' : null"
-            @click="onDockClick(2, () => goSection('storage'))">
-      <i class="fas fa-cloud-arrow-up" aria-hidden="true"></i><span>存储</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="3" :class="{active: activeSection==='system'}"
+    <button class="dock__btn" type="button" data-dock-slot="2" :class="{active: activeSection==='system'}"
             :aria-current="activeSection==='system' ? 'page' : null"
-            @click="onDockClick(3, () => goSection('system'))">
+            @click="onDockClick(2, () => goSection('system'))">
       <!-- fa-gear 不在 FontAwesome 子集内（见 scripts/subset-fontawesome.py
            的裁剪白名单），改用子集内已有的 fa-sliders。 -->
       <i class="fas fa-sliders" aria-hidden="true"></i><span>设置</span>
@@ -5246,7 +5244,8 @@ const folderNodeComponent = {
 };
 
 /* Dock 顺序同时用于后台路径和滑动指示器格位（4 格：文件 / 分享 / 存储 / 设置）。 */
-const SECTION_ORDER = ['files', 'shares', 'storage', 'system'];
+const SECTION_ORDER = ['files', 'shares', 'system'];
+const STORAGE_SETTINGS_HASH = '#storage-settings';
 const FILE_SUB_SECTIONS = ['trash', 'transfers'];
 const DOCK_SLOT_BY_SECTION = Object.fromEntries(SECTION_ORDER.map((section, index) => [section, index]));
 
@@ -5875,8 +5874,6 @@ const __kvApp = Vue.createApp({
     /* 面板可见性由板块派生：这些面板已内联为板块内容，
        「打开 X 面板」等价于「切到 X 所在板块」。
        好处：面板内部那些 `if (this.xxxPanelVisible)` 的刷新守卫语义自动正确。 */
-    settingsPanelVisible()  { return this.activeSection === 'storage'; },
-    airdropPanelVisible()   { return this.activeSection === 'storage'; },
     sharePanelVisible()     { return this.activeSection === 'shares'; },
     tokenPanelVisible()     { return this.activeSection === 'access'; },
     brandingPanelVisible()  { return this.activeSection === 'system'; },
@@ -8027,13 +8024,24 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 板块分页导航（dock） ================= */
-    /* 从真实路径末段取板块名：/admin/storage → 'storage'。
+    /* 从真实路径末段取板块名；旧存储与接入入口保留兼容。
        非 /admin/* 的路径（如直接开 /admin.html）与未知段一律回落 'files'，
        由 mounted 里的 replaceState 一次性规范化成 /admin/<section>。 */
-    sectionFromPath() {
-      const seg = String(location.pathname || '').split('/').filter(Boolean).pop() || '';
-      if (seg === 'access') return 'system';
+    sectionFromPath(path = location.pathname) {
+      const seg = String(path || '').split('/').filter(Boolean).pop() || '';
+      if (seg === 'access' || seg === 'storage') return 'system';
       return FILE_SUB_SECTIONS.includes(seg) || SECTION_ORDER.includes(seg) ? seg : 'files';
+    },
+    isLegacyStorageRoute(path = location.pathname) {
+      return /^\/admin\/storage\/?$/.test(path);
+    },
+    revealStorageSettings() {
+      if (this.activeSection !== 'system' || location.hash !== STORAGE_SETTINGS_HASH) return;
+      this.$nextTick(() => {
+        if (this.activeSection === 'system' && location.hash === STORAGE_SETTINGS_HASH) {
+          document.getElementById('storage-settings')?.scrollIntoView({ block: 'start' });
+        }
+      });
     },
     /* 切板块唯一入口：改状态 + 写路径 + 触发进入钩子。
        同一板块重复点击直接返回，避免在浏览器历史里堆栈。
@@ -8054,7 +8062,7 @@ const __kvApp = Vue.createApp({
       this.onSectionEnter(name);
     },
     /* 进入板块时的按需加载：每个板块只在进入时拉自己的数据，
-       避免首屏把四板块的接口一次性打满。 */
+       避免首屏把各板块的接口一次性打满。 */
     onSectionEnter(name) {
       if (name === 'shares') {
         this.shareFilter = 'all';
@@ -8069,9 +8077,6 @@ const __kvApp = Vue.createApp({
         // 才拉到数据，于是出现"一进来报错、点一下就好"的怪象。
         this.loadAirdropSettings();
         this.loadAirdropStats();
-      } else if (name === 'storage') {
-        this.loadSettings();
-        this.loadThumbSettings();
       } else if (name === 'trash') {
         this.loadTrash();
       } else if (name === 'transfers') {
@@ -8080,7 +8085,9 @@ const __kvApp = Vue.createApp({
         this.loadDeploymentVersion();
         if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade();
         if (this.passkeyAvailable) this.loadPasskeys();
-        this.loadSettings();
+        const settingsRead = this.readSettingsForView();
+        this.loadSettings(settingsRead);
+        this.loadThumbSettings(settingsRead);
         this.loadWebdavMountRoot();
         this.tokenSecret = null;
         this.resetTokenForm();
@@ -8196,12 +8203,6 @@ const __kvApp = Vue.createApp({
     dockActivate(slot) {
       const name = SECTION_ORDER[slot];
       if (name) this.goSection(name);
-    },
-
-    toggleKvUsagePanel() {
-      /* 用量监控已内联进「存储与上传」板块，此方法保留为兼容垫片 */
-      this.goSection('storage');
-      if (!this.kvUsage.visible) this.toggleKvUsage();
     },
 
     opPercent(op) {
@@ -9320,15 +9321,9 @@ const __kvApp = Vue.createApp({
       document.documentElement.classList.remove('ui-sheet-open');
     },
 
-    /* ================= 上传设置（访客上传） =================
-       原模态已内联进「存储与上传」板块，open/close 改为导航垫片，
-       数据加载统一由 onSectionEnter('storage') 负责。 */
-    openSettingsPanel() { this.goSection('storage'); },
-    closeSettingsPanel() { /* no-op：内联后无关闭语义 */ },
-
+    /* ================= 上传设置（访客上传） ================= */
     _isSettingsGroupVisible(key) {
-      if (key === 'settings') return this.activeSection === 'storage' || this.activeSection === 'system';
-      if (key === 'thumb') return this.activeSection === 'storage';
+      if (key === 'settings' || key === 'thumb') return this.activeSection === 'system';
       if (key === 'airdrop' || key === 'airdropStats') return this.activeSection === 'shares';
       return false;
     },
@@ -9407,9 +9402,6 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 隔空投送（Beta） ================= */
-    openAirdropPanel() { this.goSection('storage'); },
-    closeAirdropPanel() { /* no-op：内联后无关闭语义 */ },
-
     async loadAirdropSettings() {
       const loadSeq = this._beginSettingsLoad('airdrop');
       this.airdropLoading = true;
@@ -9577,14 +9569,18 @@ const __kvApp = Vue.createApp({
       return m + 'm' + (s % 60) + 's';
     },
 
-    async loadSettings() {
+    async readSettingsForView() {
+      const res = await fetch('/api/manage/settings', { credentials: 'include' });
+      return { ok: res.ok, data: await res.json() };
+    },
+
+    async loadSettings(read = this.readSettingsForView()) {
       const loadSeq = this._beginSettingsLoad('settings');
       this.settingsLoading = true;
       let loadedOk = false;
       try {
-        const res = await fetch('/api/manage/settings', { credentials: 'include' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '读取设置失败'));
+        const { ok, data } = await read;
+        if (!ok) throw new Error(KVault.errorMessage(data, '读取设置失败'));
         this.applySettingsView(data);
         loadedOk = true;
       } catch (e) {
@@ -10143,14 +10139,13 @@ const __kvApp = Vue.createApp({
     },
 
     /* ================= 图片缩略图 ================= */
-    async loadThumbSettings() {
+    async loadThumbSettings(read = this.readSettingsForView()) {
       const loadSeq = this._beginSettingsLoad('thumb');
       this.thumbLoading = true;
       let loadedOk = false;
       try {
-        const res = await fetch('/api/manage/settings', { credentials: 'include' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '读取缩略图设置失败'));
+        const { ok, data } = await read;
+        if (!ok) throw new Error(KVault.errorMessage(data, '读取缩略图设置失败'));
         this.applyThumbView(data);
         loadedOk = true;
       } catch (e) {
@@ -11386,11 +11381,16 @@ const __kvApp = Vue.createApp({
     this.activeSection = this.sectionFromPath();
     if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
     if (this.activeSection === 'shares') this.readCollectShareRoute();
-    try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search); } catch (e) { /* noop */ }
+    const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
+    try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search + initialHash); } catch (e) { /* noop */ }
     this.onSectionEnter(this.activeSection);
+    this.revealStorageSettings();
     /* pushState 不触发 hashchange，历史回退走 popstate */
     this._popHandler = () => {
       const s = this.sectionFromPath();
+      if (this.isLegacyStorageRoute()) {
+        try { history.replaceState(null, '', '/admin/system' + location.search + STORAGE_SETTINGS_HASH); } catch (e) { /* noop */ }
+      }
       if (s === 'shares') this.readCollectShareRoute();
       else if (this.activeSection === 'shares') this.clearCollectSecret();
       if (s !== this.activeSection) {
@@ -11402,6 +11402,7 @@ const __kvApp = Vue.createApp({
         window.scrollTo(0, 0);
         this.onSectionEnter(s);
       }
+      this.revealStorageSettings();
     };
     window.addEventListener('popstate', this._popHandler);
 

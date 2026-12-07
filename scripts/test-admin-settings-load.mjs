@@ -93,7 +93,7 @@ const SAMPLE_SETTINGS = {
 
 test('slow first load delays status hint by 80ms and animates newly appearing content once', async () => {
   const { app, advance, requests, setFetch } = createHarness();
-  app.activeSection = 'storage';
+  app.activeSection = 'system';
   const req = deferred();
   setFetch(() => req.promise);
 
@@ -123,7 +123,7 @@ test('slow first load delays status hint by 80ms and animates newly appearing co
 
 test('fast load under 80ms never flashes status hint or entry animation', async () => {
   const { app, advance, setFetch } = createHarness();
-  app.activeSection = 'storage';
+  app.activeSection = 'system';
   const req = deferred();
   setFetch(() => req.promise);
 
@@ -145,7 +145,7 @@ test('fast load under 80ms never flashes status hint or entry animation', async 
 
 test('re-entering or refreshing after first load keeps content in place with no hint or replay', async () => {
   const { app, advance, requests, setFetch } = createHarness();
-  app.activeSection = 'storage';
+  app.activeSection = 'system';
   const first = deferred();
   setFetch(() => first.promise);
 
@@ -189,7 +189,7 @@ test('prefers-reduced-motion keeps slow-load status text but skips entry animati
 
 test('switching away during slow load avoids replaying entering class when returning', async () => {
   const { app, advance, setFetch } = createHarness();
-  app.activeSection = 'storage';
+  app.activeSection = 'system';
   const req = deferred();
   setFetch(() => req.promise);
 
