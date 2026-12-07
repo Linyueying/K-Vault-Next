@@ -61,7 +61,15 @@ def check(path):
         problems.append('使用了 FontAwesome 图标（fa/fas/far/fab）但未引入 '
                         '/assets/vendor/fontawesome/css/all.min.css')
 
-    # 6) 引用的 CSS 变量是否在共享层里有定义
+    # 6) 原生圆角增强是产品页配置，宣传页仍保持独立几何。
+    filename = os.path.basename(path)
+    product_corners = bool(re.search(r'<html\b[^>]*\sdata-product-corners(?=[\s=>])', html))
+    if filename == 'promo.html' and product_corners:
+        problems.append('宣传页不得加入 data-product-corners')
+    if filename != 'promo.html' and not product_corners:
+        problems.append('产品页根元素未声明 data-product-corners')
+
+    # 7) 引用的 CSS 变量是否在共享层里有定义
     return problems
 
 

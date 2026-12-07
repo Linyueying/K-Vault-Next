@@ -50,6 +50,13 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 - **让操作有主次。** 一个弹窗或操作区通常只突出一个主动作；取消、更多和低频操作使用次要样式。危险色不作普通主色。文件列表优先用平实底色；浮层、菜单和 Dock 按现有实现使用抬升、阴影或模糊。
 - **适配而非重绘。** 按页面顺序加载，基础层为 `design-system.css` → `theme.css` → 页面专用或局部样式。复用过渡与缓动，优先 `opacity`／`transform`；不在长列表逐行应用毛玻璃或布局动画。尊重 `prefers-reduced-motion` 与项目低性能模式，不让动画成为唯一反馈。
 
+### 连续曲率圆角：曲线参数 k = 2
+
+- **默认几何**：`corner-shape: superellipse(2)`，有效角弧满足归一化超椭圆 `|x|⁴ + |y|⁴ = 1`。保留现有 `border-radius` 尺寸、单角值、逻辑角方向及内外层的半径关系；`0` 保持直角。外壳、卡片、文件缩略图、按钮、输入、菜单、分段、Dock、表单和弹窗统一用此曲线，不为单页另定参数。
+- **语义例外**：状态点、选择圈、圆头像、旋转环和圆形图标按钮保留圆形；开关轨道、进度端帽、计数标签保留胶囊；实际为圆或椭圆的装饰形状也不改。例外可明确标出 `data-corner-profile="round"`（含自身 `::before` / `::after`）；它不是普通控件的样式选项。
+- **应用与回退**：产品 HTML 根元素统一声明 `data-product-corners`，涵盖服务端直链下载页；宣传页不启用。仅在 `@supports (corner-shape: superellipse(2))` 成立时增强，旧浏览器保留原普通圆弧，不以全局 `clip-path`、SVG 裁切或 JavaScript 模拟。浏览器原生媒体控件、滚动条，以及媒体展开动画内部的临时取景裁切不属于组件外壳。
+- **验收**：核对浅/深色、小屏和桌面上组件圆角、按角裁切、圆与胶囊例外、键盘焦点及浮层；同时在不支持的环境验证圆弧退化并确认宣传页不变。仅调整曲线不调整原有布局及控件尺寸。
+
 ### 选项加载微过渡（复用删除过渡节拍）
 
 管理后台设置类区块的按需读取过渡参考现有文件删除离场（[design-system.css](assets/css/design-system.css) 的 `vaultRowOut` / `.is-trashing` / `.is-deleting` 及 [admin.html](admin.html) 的 `TRASH_PENDING_DELAY_MS` / `DELETE_ANIM_MS`）的短促、平滑节拍，仅取其中性载入语义与反向微位移，不借用危险色或删除语义。

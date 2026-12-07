@@ -3385,3 +3385,50 @@ html[data-show-style="gallery"] .kv-site-footer {
     gap: var(--sp-1) var(--sp-3);
   }
 }
+
+/* Product-only corner profile. Zero radii remain square; individual radii still
+   control which corners exist and how far they reach. No new clipping rule,
+   stacking context, wrapper, mask, or animation is introduced. */
+@supports (corner-shape: superellipse(2)) {
+  :where(html[data-product-corners], html[data-product-corners] *),
+  :where(html[data-product-corners] *)::before,
+  :where(html[data-product-corners] *)::after,
+  :where(html[data-product-corners] *)::backdrop {
+    corner-shape: superellipse(2);
+  }
+
+  /* Keep the UA pseudo-element selector separate for parsing compatibility. */
+  :where(html[data-product-corners] *)::file-selector-button {
+    corner-shape: superellipse(2);
+  }
+
+  /* Round shapes are semantic, not merely components with a large radius.
+     Circles: status/selection, native round controls, icon affordances, and
+     circular illustration accents. Capsules: meters, tracks, badges and tags.
+     Other buttons, inputs, menus, docks and dividers follow the product curve. */
+  :where(html[data-product-corners]) :where(
+    [data-corner-profile="round"],
+    input[type="radio"], input[type="range"], progress, meter,
+    .btn--icon, .act, .ui-copy, .ui-sheet__close, .icon-btn,
+    .row-expand-btn, .result-more, .ui-sheet .token-row-actions .mini-icon-btn,
+    #homeHeader .kv-theme, #homeHeader .kv-nav-toggle,
+    .ad-mark, .ad-icon-btn, .ad-flow__bridge, .ad-flow__signal, .ad-orbit__ripple,
+    .ambient-orb, .seal-orbit, .seal-core, .spinner, .spinner-ring,
+    .check, .card-picked, .qtip__dot, .sync-dot, .sync-dot-btn, .vault-filter-dot, .home-dot, .dot,
+    .state-icon, .password-gate-icon, .deferred-gate .gate-icon, .kv-inapp__arrow,
+    .stack-card__play, .stack__arrow, .lightbox__button,
+    .switch__track, .switch__thumb, .ui-switch span,
+    .progress, .progress__val, .kv-transfer-progress, .kv-op-bar, .kv-op-bar-inner,
+    .url-progress__fill, .audio-wave span, .modal__handle,
+    .badge, .badge-count, .card-badge, .badge-beta, .badge-env, .token-badge, .ui-badge,
+    .cfg-pill, .kv-usage-date, .kv-plan-badge, .folder-tree-count, .row-meta .tag, .seg__count,
+    .home-pill, .home-node-pill, .bar__pill, .node-pill, .recent-chip, .mini-chip, .chip, .chip-sm,
+    .download-kicker, .ad-countdown, .show-style-tag, .rec-status, .share-status, .pill, .share-tag,
+    .chunk-launch__badge, .url-btn-badge, .url-mode-count, .url-pill, .url-task__cap,
+    .tree-row__count, .unconfigured, .task__node, .gateway-features span, .sync-trigger
+  ),
+  :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial)::before,
+  :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial, .ui-switch span, .admin-dock .dock__indicator)::after {
+    corner-shape: round;
+  }
+}

@@ -1210,7 +1210,7 @@ export function telegramDownloadPage(fileName, totalSize) {
     ? `${(totalSize / (1024 * 1024)).toFixed(1)} MB`
     : totalSize >= 1024 ? `${(totalSize / 1024).toFixed(1)} KB` : `${totalSize} B`;
   const html = `<!doctype html>
-<html lang="zh-CN" data-own-theme-toggle>
+<html lang="zh-CN" data-product-corners data-own-theme-toggle>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
