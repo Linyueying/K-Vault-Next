@@ -72,13 +72,13 @@ a { color: inherit; }
   white-space: nowrap;
 }
 .show-header.has-title .show-header__title { opacity: 1; }
-.home-link, .show-footer a {
+.home-link {
   font: 600 1.15rem var(--serif);
   letter-spacing: -.035em;
   text-decoration: none;
+  justify-self: start;
 }
-.home-link { justify-self: start; }
-.home-link:hover, .show-footer a:hover { color: var(--accent); }
+.home-link:hover { color: var(--accent); }
 .share-tools { position: relative; justify-self: end; }
 .pill {
   display: inline-flex;
@@ -675,8 +675,7 @@ html[data-show-style="filmstrip"] .show-header__title {
   letter-spacing: -.03em;
   text-transform: uppercase;
 }
-html[data-show-style="filmstrip"] .home-link,
-html[data-show-style="filmstrip"] .show-footer a {
+html[data-show-style="filmstrip"] .home-link {
   font: 600 .88rem/1 var(--mono);
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -1055,26 +1054,10 @@ html[data-show-style="filmstrip"] .lightbox__media {
 .lightbox__text { max-height: 15dvh; overflow: auto; }
 .lightbox__text h2 { margin: 0; font: normal clamp(1.12rem, 3vw, 1.65rem)/1.25 var(--serif); }
 
-/* ── 状态区与页脚 ── */
+/* ── 状态区 ── */
 .show-status { display: grid; justify-items: center; text-align: center; padding: 0 0 3rem; color: var(--quiet); }
 .show-status p { margin: 0 0 .75rem; }
 .show-status p:empty { display: none; }
-.show-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 1rem;
-  min-height: 78px;
-  border-top: 1px solid var(--line);
-  color: var(--quiet);
-  font-size: .82rem;
-}
-.show-footer__style {
-  font: 500 .74rem/1 var(--mono);
-  letter-spacing: .08em;
-  opacity: .72;
-}
-.show-footer__style:empty { display: none; }
 
 @media (max-width: 960px) {
   .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

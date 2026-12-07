@@ -1946,37 +1946,33 @@ return function render(_ctx, _cache) {
                       : (_openBlock(), _createElementBlock("div", _hoisted_265, _cache[117] || (_cache[117] = [_createElementVNode("span", {
                           class: "pane-empty__mark",
                           "aria-hidden": "true"
-                        }, [_createElementVNode("i", { class: "fas fa-lock" })], -1), _createElementVNode("h2", null, "查看记录", -1), _createElementVNode("p", null, "从左侧列表选择一条记录，或点击「新建」添加。", -1)])))])], 8, _hoisted_60)], 64))], 64))]), _cache[118] || (_cache[118] = _createElementVNode("footer", { class: "kv-footer kv-footer--flush" }, [_createElementVNode("div", { class: "kv-footer__meta" }, [_createElementVNode("span", { class: "kv-footer__brand" }, [_createElementVNode("img", {
-        src: "/assets/img/logo-64.png",
-        alt: "K-Vault-Next"
-      }), _createElementVNode("span", { "data-brand-name": "" }, "K-Vault-Next")]), _createElementVNode("span", {
-        class: "kv-footer__dot",
+                        }, [_createElementVNode("i", { class: "fas fa-lock" })], -1), _createElementVNode("h2", null, "查看记录", -1), _createElementVNode("p", null, "从左侧列表选择一条记录，或点击「新建」添加。", -1)])))])], 8, _hoisted_60)], 64))], 64))]), _cache[118] || (_cache[118] = _createElementVNode("footer", { class: "kv-site-footer kv-site-footer--flush" }, [_createElementVNode("div", { class: "kv-site-footer__meta" }, [_createElementVNode("span", {
+        class: "kv-site-footer__brand",
+        "data-brand-name": ""
+      }, "K-Vault-Next"), _createElementVNode("span", {
+        class: "kv-site-footer__dot",
         "aria-hidden": "true"
-      }, "·"), _createElementVNode("a", {
-        class: "kv-footer__license",
+      }, "·"), _createElementVNode("span", { class: "kv-site-footer__copy" }, "© 2026 Linyueying")]), _createElementVNode("nav", {
+        class: "kv-site-footer__links",
+        "aria-label": "项目链接"
+      }, [_createElementVNode("a", {
+        href: "https://github.com/Linyueying/K-Vault-Next",
+        target: "_blank",
+        rel: "noopener noreferrer"
+      }, [_createElementVNode("svg", {
+        class: "kv-site-footer__gh-ico",
+        viewBox: "0 0 24 24",
+        fill: "currentColor",
+        "aria-hidden": "true"
+      }, [_createElementVNode("path", { d: "M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z" })]), _createElementVNode("span", null, "GitHub")]), _createElementVNode("a", {
         href: "https://github.com/Linyueying/K-Vault-Next/blob/HEAD/LICENSE",
         target: "_blank",
         rel: "noopener noreferrer"
-      }, "© 2026 Linyueying · AGPL-3.0 开源协议")]), _createElementVNode("nav", {
-        class: "kv-footer__links",
-        "aria-label": "页脚导航"
-      }, [
-        _createElementVNode("a", {
-          href: "https://github.com/Linyueying/K-Vault-Next",
-          target: "_blank",
-          rel: "noopener noreferrer"
-        }, [_createElementVNode("svg", {
-          class: "kv-footer__gh-ico",
-          viewBox: "0 0 24 24",
-          fill: "currentColor",
-          "aria-hidden": "true"
-        }, [_createElementVNode("path", { d: "M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z" })]), _createElementVNode("span", null, "GitHub")]),
-        _createElementVNode("a", { href: "/promo.html" }, "宣传页"),
-        _createElementVNode("a", { href: "/show" }, "Show"),
-        _createElementVNode("a", { href: "/vault.html" }, "密码库"),
-        _createElementVNode("a", { href: "/webdav.html" }, "WebDAV / MCP"),
-        _createElementVNode("a", { href: "/admin/files" }, "管理后台")
-      ])], -1))]),
+      }, "AGPL-3.0"), _createElementVNode("a", {
+        href: "https://github.com/Linyueying/K-Vault-Next/blob/HEAD/NOTICE",
+        target: "_blank",
+        rel: "noopener noreferrer"
+      }, "署名声明")])], -1))]),
       showGenerator
         ? _withDirectives((_openBlock(), _createElementBlock("dialog", {
             key: 0,

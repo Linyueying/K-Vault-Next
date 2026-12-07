@@ -3116,7 +3116,7 @@ html[data-theme="dark"] #homeHeader .kv-nav__pill {
   #homeHeader .kv-nav a { padding: 7px clamp(4px, 1.6vw, 11px); }
 }
 
-/* ===== Unified Footer (Promo-style) ===== */
+/* ===== Unified Footer (Promo-style, kept intact for promo.html) ===== */
 .kv-footer {
   --kv-foot-ink: #0B172A;
   --kv-foot-sub: #516178;
@@ -3218,4 +3218,139 @@ html[data-show-style="gallery"] .kv-footer {
   .kv-footer--dock { padding-bottom: 100px; }
   .kv-footer__meta { justify-content: center; }
   .kv-footer__links { justify-content: center; gap: 10px 18px; }
+}
+
+/* ===== Unified Project Footer (Admin Porcelain / Mist-Blue Baseline) ===== */
+.kv-site-footer {
+  --kv-foot-ink: var(--text-main);
+  --kv-foot-sub: #475569;
+  --kv-foot-line: rgba(15, 23, 42, 0.10);
+  --kv-foot-accent: var(--primary-dark);
+  --kv-foot-focus: var(--focus-ring);
+  --kv-foot-gutter: max(16px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-5);
+  width: min(var(--kv-header-max, 1220px), calc(100% - 2 * var(--kv-foot-gutter)));
+  margin: var(--sp-6) auto 0;
+  padding: var(--sp-4) 2px calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--kv-foot-line);
+  background: transparent;
+  color: var(--kv-foot-sub);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  position: relative;
+  z-index: 1;
+}
+.kv-site-footer--flush {
+  width: 100%;
+  margin-inline: 0;
+}
+html[data-theme="dark"] .kv-site-footer {
+  --kv-foot-ink: var(--text-main);
+  --kv-foot-sub: var(--text-muted);
+  --kv-foot-line: rgba(148, 163, 184, 0.18);
+  --kv-foot-accent: var(--primary);
+  --kv-foot-focus: var(--focus-ring);
+}
+html[data-show-style="gallery"] .kv-site-footer {
+  --kv-foot-ink: #f1f5f9;
+  --kv-foot-sub: #a8b3c4;
+  --kv-foot-line: rgba(241, 236, 226, 0.14);
+  --kv-foot-accent: #7dd3fc;
+  --kv-foot-focus: #a9d5f4;
+}
+.kv-site-footer__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+}
+.kv-site-footer__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--kv-foot-ink);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.kv-site-footer__dot {
+  color: var(--kv-foot-sub);
+  opacity: 0.55;
+  user-select: none;
+}
+.kv-site-footer__copy {
+  color: var(--kv-foot-sub);
+}
+.kv-site-footer__style {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--kv-foot-sub);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
+}
+.kv-site-footer__style:empty {
+  display: none;
+}
+.kv-site-footer__style::before {
+  content: "·";
+  opacity: 0.55;
+}
+.kv-site-footer__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-4);
+  min-width: 0;
+}
+.kv-site-footer .kv-site-footer__links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  border-radius: 4px;
+  color: var(--kv-foot-sub);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.kv-site-footer .kv-site-footer__links a:hover {
+  color: var(--kv-foot-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kv-site-footer .kv-site-footer__links a:focus-visible {
+  color: var(--kv-foot-ink);
+  outline: 2px solid var(--kv-foot-focus);
+  outline-offset: 3px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kv-site-footer__gh-ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+@media (max-width: 820px) {
+  .kv-site-footer {
+    --kv-foot-gutter: max(12px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  }
+}
+@media (max-width: 640px) {
+  .kv-site-footer {
+    gap: var(--sp-2) var(--sp-4);
+    padding: var(--sp-4) 0 calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  }
+  .kv-site-footer--flush {
+    width: 100%;
+  }
+  .kv-site-footer__links {
+    gap: var(--sp-1) var(--sp-3);
+  }
 }
