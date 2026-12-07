@@ -434,7 +434,61 @@ test('URL mirroring completes cleanly via EOF grace when origin hangs after send
   assert.ok(elapsed < 4000, `expected EOF grace completion well under 4s, got ${elapsed}ms`);
 });
 
-test('URL mirroring to Telegram retries transient non-JSON 502 and offloads upload notice to waitUntil', { timeout: 5000 }, async (t) => {
+function telegramMirrorNoticeEnv() {
+  return {
+    BASIC_USER: 'test',
+    BASIC_PASS: 'test',
+    TG_BOT_TOKEN: '123456:test-token',
+    TG_CHAT_ID: '-1001234567890',
+    TG_UPLOAD_NOTICE: 'true',
+    SIGNED_LINK_SECRET: 'test-signing-secret-for-unit-test',
+  };
+}
+
+test('URL mirroring to Telegram does not retry an unconfirmed non-JSON 502', { timeout: 5000 }, async (t) => {
+  let uploadCalls = 0;
+  let noticeCalls = 0;
+  const background = [];
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const target = String(url);
+    if (target.startsWith('https://origin.example/')) {
+      return new Response('hello-tg', {
+        headers: { 'Content-Length': '8', 'Content-Type': 'application/octet-stream' },
+      });
+    }
+    if (target.includes('/sendDocument')) {
+      uploadCalls += 1;
+      return new Response('<html>502 Bad Gateway</html>', {
+        status: 502,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+    if (target.includes('/sendMessage')) {
+      noticeCalls += 1;
+      return Response.json({ ok: true, result: { message_id: 100 } });
+    }
+    throw new Error(`Unexpected fetch URL: ${target}`);
+  });
+
+  const response = await mirror({
+    request: mirrorRequest('telegram', 'application/json'),
+    env: telegramMirrorNoticeEnv(),
+    waitUntil(job) {
+      background.push(job);
+    },
+  });
+
+  assert.equal(response.status, 409);
+  const data = await response.json();
+  assert.equal(data.code, 'TG_RESULT_UNKNOWN');
+  assert.notEqual(data.retryable, true);
+  assert.equal(uploadCalls, 1);
+  assert.equal(noticeCalls, 0);
+  assert.equal(background.length, 0);
+});
+
+test('URL mirroring to Telegram offloads upload notice to waitUntil after a confirmed upload', { timeout: 5000 }, async (t) => {
   let tgUploadCalls = 0;
   let noticeStarted = false;
   const releaseNotice = Promise.withResolvers();
@@ -449,12 +503,6 @@ test('URL mirroring to Telegram retries transient non-JSON 502 and offloads uplo
     }
     if (target.includes('/sendDocument')) {
       tgUploadCalls += 1;
-      if (tgUploadCalls === 1) {
-        return new Response('<html>502 Bad Gateway</html>', {
-          status: 502,
-          headers: { 'Content-Type': 'text/html' },
-        });
-      }
       return new Response(JSON.stringify({
         ok: true,
         result: {
@@ -476,18 +524,9 @@ test('URL mirroring to Telegram retries transient non-JSON 502 and offloads uplo
 
   t.after(() => releaseNotice.resolve());
 
-  const env = {
-    BASIC_USER: 'test',
-    BASIC_PASS: 'test',
-    TG_BOT_TOKEN: '123456:test-token',
-    TG_CHAT_ID: '-1001234567890',
-    TG_UPLOAD_NOTICE: 'true',
-    SIGNED_LINK_SECRET: 'test-signing-secret-for-unit-test',
-  };
-
   const response = await mirror({
     request: mirrorRequest('telegram', 'application/json'),
-    env,
+    env: telegramMirrorNoticeEnv(),
     waitUntil(job) {
       background.push(job);
     },
@@ -497,7 +536,7 @@ test('URL mirroring to Telegram retries transient non-JSON 502 and offloads uplo
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.equal(data[0].size, 8);
-  assert.equal(tgUploadCalls, 2);
+  assert.equal(tgUploadCalls, 1);
   assert.equal(background.length, 1);
   assert.equal(noticeStarted, true);
 
