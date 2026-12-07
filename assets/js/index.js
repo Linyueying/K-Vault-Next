@@ -2885,7 +2885,7 @@
         task._lastSampleAt = Date.now();
         task.phase = "transferring";
 
-        const telegramPacing = { notBefore: 0, attemptId: crypto.randomUUID() };
+        const telegramPacing = { attemptId: crypto.randomUUID() };
         let fatalError, fallbackSingle = false, pausedByCooldown = false;
         const active = () => !fatalError && !fallbackSingle && !pausedByCooldown && !signal.aborted;
         const holdForCooldown = (seconds, message) => {
@@ -2900,7 +2900,7 @@
           concurrency: task.storage === "r2" ? 2 : 1,
           shouldContinue: active,
           onConfirmed: (range, data, view) => {
-            if (task.telegramChunked) this.noteTelegramPrepareHint(telegramPacing, data);
+            if (task.telegramChunked) this.noteTelegramReceipt(telegramPacing, data);
             partsMap.set(range.index, {partNumber: range.number, etag: data.etag, size: range.size});
             task.cooldownSeconds = 0;
             if (task.phase === "resuming") task.phase = "transferring";
@@ -4256,17 +4256,12 @@
           delete pacing.confirmedAt;
         }
       },
-      noteTelegramPrepareHint(pacing, receipt) {
+      noteTelegramReceipt(pacing, receipt) {
         pacing.confirmedAt = performance.now();
         const next = receipt?.nextPermit;
         if (next?.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
             next.validForMs > 1000 && next.validForMs <= 15000) {
           pacing.permit = { ...next, expiresAt: performance.now() + next.validForMs - 1000 };
-        }
-        const waitMs = receipt?.nextPrepareWaitMs;
-        // Old servers may omit this field. Bad or oversized hints never block prepare.
-        if (Number.isFinite(waitMs) && waitMs > 0 && waitMs <= 5000) {
-          pacing.notBefore = Math.max(pacing.notBefore, performance.now() + waitMs);
         }
       },
       async prepareTelegramSend(part, signal, onWait, task, pacing) {
@@ -4279,11 +4274,8 @@
             return { state: "send", ticket: offered.ticket };
           }
         }
-        const hintedWait = (pacing?.notBefore || 0) - performance.now();
-        if (hintedWait > 0) {
-          await this.measureUpload(task, "permitWaitMs", () =>
-            this.sleepUrlWait(hintedWait, signal, onWait, () => performance.now()));
-        }
+        // Only the prepare response reflects the channel's remaining wait now.
+        // The previous receipt's relative wait aged while that receipt was in transit.
         while (true) {
           signal.throwIfAborted();
           if (document.hidden) {
@@ -4533,7 +4525,7 @@
 
           const plan = UploadEngine.createPlan({size: file.size, partSize: chunkSize, totalParts: totalChunks, confirmed: integrity ? candidates : serverDone});
           const doneSet = plan.done;
-          const telegramPacing = { notBefore: 0, attemptId: crypto.randomUUID() };
+          const telegramPacing = { attemptId: crypto.randomUUID() };
           const prehashNext = index => {
             if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
                 hashes.has(index) || lookahead?.index === index) return;
@@ -4569,7 +4561,7 @@
                   progress: UploadEngine.computeProgressPercent(progress.displayBytes, file.size)});
               },
               onConfirmed: (part, receipt, progress) => {
-                if (isTelegramChunked) this.noteTelegramPrepareHint(telegramPacing, receipt);
+                if (isTelegramChunked) this.noteTelegramReceipt(telegramPacing, receipt);
                 if (receipt.etag) collectedParts.push({partNumber: receipt.partNumber, etag: receipt.etag});
                 uploadedBase = progress.confirmedBytes;
                 if (!receipt.reused) window.KVaultUploadMetrics?.confirmed(item, part.size);

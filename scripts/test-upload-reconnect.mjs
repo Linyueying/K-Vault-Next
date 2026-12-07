@@ -10,7 +10,7 @@ const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), '
 const chunkSize = 5 * 1024 * 1024;
 
 function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse,
-  firstPartPending = false, receiptHint, totalChunks = 2, XMLHttpRequest, onControl } = {}) {
+  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, XMLHttpRequest, onControl } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
     KVaultUploadEngine: XMLHttpRequest ? {
@@ -83,6 +83,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
       request('part');
       if (firstPartPending && index === 0) {
         readyAt = Date.now() + 1200;
+        t.mock.timers.tick(receiptTransitMs);
         return { success: true, partNumber: 1, etag: 'part-1', nextPrepareWaitMs: receiptHint };
       }
       return { success: true, partNumber: 2, etag: 'part-2' };
@@ -222,35 +223,34 @@ test('Telegram retries an interrupted completion response in the existing sessio
   assert.deepEqual(requests, ['init', 'prepare', 'part', 'complete', 'complete']);
 });
 
-for (const [label, receiptHint, expectedPrepareCount] of [
-  ['hinted', 1200, 2], ['old server', undefined, 3], ['invalid hint', 100_000, 3],
-]) {
-  test(`Telegram ${label} upload preserves the channel wait and issues ${expectedPrepareCount} prepares`, async t => {
-    const {app, item, requests} = setup(t, {mode:'telegram', chunked:true, firstPartPending:true, receiptHint});
+for (const [label, receiptHint] of [['stale hint', 1200], ['no hint', undefined], ['invalid hint', 100_000]]) {
+  test(`Telegram local upload with ${label} immediately requests the next permit and obeys the server's remaining wait`, async t => {
+    const {app, item, requests} = setup(t, {mode:'telegram', chunked:true, firstPartPending:true,
+      receiptHint, receiptTransitMs: 800});
     const upload = app.drainUploadScheduler();
     await flush();
-    t.mock.timers.tick(1000);
+    assert.deepEqual(requests, ['init', 'prepare', 'part', 'prepare']);
+    assert.match(item.statusText, /等待频道可用/);
+    t.mock.timers.tick(399);
     await flush();
-    assert.equal(requests.filter(x => x === 'part').length, 1);
-    assert.equal(requests.filter(x => x === 'prepare').length, expectedPrepareCount - 1);
-    t.mock.timers.tick(200);
+    assert.deepEqual(requests, ['init', 'prepare', 'part', 'prepare']);
+    t.mock.timers.tick(1);
     await upload;
     assert.equal(item.status, 'success');
-    assert.equal(requests.filter(x => x === 'part').length, 2);
-    assert.equal(requests.filter(x => x === 'prepare').length, expectedPrepareCount);
+    assert.deepEqual(requests, ['init', 'prepare', 'part', 'prepare', 'prepare', 'part', 'complete']);
   });
 }
 
-test('pausing during a Telegram pacing hint sends no more requests', async t => {
+test('pausing during the server Telegram pace wait sends no more requests', async t => {
   const {app, item, requests} = setup(t, {mode:'telegram', chunked:true, firstPartPending:true, receiptHint:1200});
   const upload = app.drainUploadScheduler();
   await flush();
-  assert.deepEqual(requests, ['init','prepare','part']);
+  assert.deepEqual(requests, ['init','prepare','part','prepare']);
   app.pauseUpload(item);
   await upload;
   t.mock.timers.tick(2000);
   assert.equal(item.status, 'paused');
-  assert.deepEqual(requests, ['init','prepare','part']);
+  assert.deepEqual(requests, ['init','prepare','part','prepare']);
 });
 
 // Only XHR events, the local digest, and the control-plane responses are faked.

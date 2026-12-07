@@ -100,7 +100,7 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
     const probe = { size, chunkSize, totalChunks: 3, storage: telegram ? 'telegram' : 'r2', finalUrl: 'https://source.example/file', validator: '"stable-etag"' };
     const task = { url: probe.finalUrl };
     const chunks = [], prepares = [];
-    let aborts = 0, done = 0, methods;
+    let aborts = 0, done = 0, methods, nextSendAt = 0;
     const ctx = {
       location: { search: '' }, document: { hidden: false }, URLSearchParams,
       Date, crypto, AbortController, DOMException, setTimeout, clearTimeout, performance:{now:()=>Date.now()},
@@ -117,6 +117,9 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
         if (action === 'prepare') {
           assert.equal(telegram,true);
           prepares.push(body.chunkIndex);
+          if (body.chunkIndex === 1 && Date.now() < nextSendAt) {
+            return Response.json({state:'wait', retryAfterMs:nextSendAt - Date.now(), reason:'channel'});
+          }
           return Response.json({state:'send', ticket:'fixture-' + body.chunkIndex, validForMs:15_000});
         }
         if (action === 'url-chunk') {
@@ -125,6 +128,10 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
           if (scenario === 'range fallback') return Response.json({ code: 'RANGE_NOT_SUPPORTED' }, { status: 422 });
           if (scenario === 'wrong receipt') return Response.json({ success: true, etag: 'wrong', partNumber: 999 });
           assert.equal(body.validator, probe.validator);
+          if (telegram && body.chunkIndex === 0) {
+            nextSendAt = Date.now() + 1200;
+            t.mock.timers.tick(800); // receipt transit consumes part of the server's old hint
+          }
           return Response.json({ success: true, partNumber: body.chunkIndex + 1,
             etag: 'part-' + (body.chunkIndex + 1), size: body.chunkIndex === 2 ? 7 : chunkSize,
             ...(telegram && body.chunkIndex === 0 ? {nextPrepareWaitMs:1200} : {}),
@@ -148,14 +155,15 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
     const run = app.runRangeChunkedUrlTask(task, probe, new AbortController());
     if (telegram) {
       await flush();
-      assert.deepEqual(prepares,[0]);
+      assert.deepEqual(prepares,[0,1]);
       assert.deepEqual(chunks,[0]);
-      t.mock.timers.tick(1000);
+      t.mock.timers.tick(399);
       await flush();
-      assert.deepEqual(prepares,[0]);
-      t.mock.timers.tick(200);
+      assert.deepEqual(prepares,[0,1]);
+      assert.deepEqual(chunks,[0]);
+      t.mock.timers.tick(1);
       assert.equal((await run).done,true);
-      assert.deepEqual(prepares,[0,1,2]);
+      assert.deepEqual(prepares,[0,1,1,2]);
       assert.deepEqual(chunks,[0,1,2]);
       assert.equal(done,1);
     } else if (scenario === 'wrong receipt') {
