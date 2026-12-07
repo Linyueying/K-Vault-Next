@@ -137,6 +137,9 @@ html[data-theme="dark"] .brand-logo-wrap{background:linear-gradient(135deg,rgba(
 .top-actions,.token-row-top{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
 /* 管理后台顶栏最大宽度与更多菜单（基础极简样式与移动端毛玻璃导航胶囊统一继承自 design-system.css） */
 .admin-header-wrap{--kv-header-max:1280px}
+/* The static admin header is complete on the first frame. Keep menu and hover interactions. */
+.admin-header-wrap .kv-header{animation:none}
+.admin-header-wrap .kv-nav:not(.is-pill-interacting) .kv-nav__pill{transition:none}
 .hdr-ghost-btn{
   position:relative;display:inline-grid;place-items:center;
   width:34px;height:34px;min-height:34px;padding:0;
@@ -1387,7 +1390,6 @@ html[data-theme="dark"] .admin-dock{box-shadow:0 10px 28px -8px rgba(0,0,0,.48)}
   user-select:none;
   -webkit-tap-highlight-color:transparent;
 }
-.admin-dock .dock__btn i{font-size:.98rem;line-height:1}
 .admin-dock .dock__btn span{font-size:var(--fs-xs);font-weight:600;line-height:1.2;white-space:nowrap}
 .admin-dock .dock__btn.active{color:var(--primary-text)}
 .admin-dock .dock__btn.active span{font-weight:700}
@@ -2044,7 +2046,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
         <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
       </a>
-      <nav class="kv-nav" aria-label="主导航">
+      <nav class="kv-nav" aria-label="主导航" data-kv-nav-no-intro>
         <span class="kv-nav__pill" aria-hidden="true"></span>
         <a href="/">首页</a>
         <a href="/upload.html">上传</a>
@@ -5098,19 +5100,25 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     <button class="dock__btn" type="button" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash' || activeSection==='transfers'}"
             :aria-current="activeSection==='files' ? 'page' : (['trash', 'transfers'].includes(activeSection) ? 'true' : null)"
             @click="onDockClick(0, () => goSection('files'))">
-      <i class="fas fa-folder-open" aria-hidden="true"></i><span>文件</span>
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
+      </svg><span>文件</span>
     </button>
     <button class="dock__btn" type="button" data-dock-slot="1" :class="{active: activeSection==='shares'}"
             :aria-current="activeSection==='shares' ? 'page' : null"
             @click="onDockClick(1, () => goSection('shares'))">
-      <i class="fas fa-share-nodes" aria-hidden="true"></i><span>分享</span>
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+        <path d="m8.6 13.5 6.8 4m0-11-6.8 4"/>
+      </svg><span>分享</span>
     </button>
     <button class="dock__btn" type="button" data-dock-slot="2" :class="{active: activeSection==='system'}"
             :aria-current="activeSection==='system' ? 'page' : null"
             @click="onDockClick(2, () => goSection('system'))">
-      <!-- fa-gear 不在 FontAwesome 子集内（见 scripts/subset-fontawesome.py
-           的裁剪白名单），改用子集内已有的 fa-sliders。 -->
-      <i class="fas fa-sliders" aria-hidden="true"></i><span>设置</span>
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/>
+        <circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>
+      </svg><span>设置</span>
     </button>
   </nav>
   </div>

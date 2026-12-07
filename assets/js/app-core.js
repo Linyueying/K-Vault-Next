@@ -2112,6 +2112,7 @@
     var nav = headerEl.querySelector(".kv-nav");
     if (nav) {
       var links = Array.prototype.slice.call(nav.querySelectorAll("a"));
+      var quietIntro = nav.hasAttribute("data-kv-nav-no-intro");
       var hoveredLink = null;
       var focusedLink = null;
 
@@ -2123,7 +2124,10 @@
         return null;
       }
 
-      function positionPill() {
+      function positionPill(interacting) {
+        // Admin starts at the selected link even if the first font/layout measurement is late.
+        // Layout-only updates on that page must not look like a navigation gesture.
+        if (quietIntro) nav.classList.toggle("is-pill-interacting", interacting === true);
         var current = getCurrentLink();
         var target = hoveredLink || focusedLink || current;
         nav.style.setProperty("--pill-opacity", target ? "1" : "0");
@@ -2139,20 +2143,20 @@
         link.addEventListener("pointerenter", function (event) {
           if (event.pointerType === "touch") return;
           hoveredLink = link;
-          positionPill();
+          positionPill(true);
         });
         link.addEventListener("focus", function () {
           focusedLink = link;
-          positionPill();
+          positionPill(true);
         });
         link.addEventListener("blur", function () {
           focusedLink = null;
-          positionPill();
+          positionPill(true);
         });
       });
       nav.addEventListener("pointerleave", function () {
         hoveredLink = null;
-        positionPill();
+        positionPill(true);
       });
       if ("ResizeObserver" in window) {
         new ResizeObserver(positionPill).observe(nav);
