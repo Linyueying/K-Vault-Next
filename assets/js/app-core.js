@@ -1142,6 +1142,7 @@
    */
   var DL_MAX_CONCURRENCY = 6;
   var DL_DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
+  var TELEGRAM_WRITE_BYTES = 1024 * 1024;
   var DL_MIN_SEGMENT_BYTES = 4 * 1024 * 1024;
 
   function isChunkedTelegramDownload(file, url) {
@@ -1437,7 +1438,8 @@
     var controllers = new Set();
     var wake = null;
     var rateHits = 0;
-    var telegramSerial = false;
+    var startedAt = Date.now();
+    var metrics = { receivedBytes: 0, firstByteMs: null, betweenBodiesMs: 0, writeMs: 0, retries: 0, rateLimits: 0 };
     var origin = new URL(url, window.location.href).origin;
     downloadCooldowns.forEach(function (until, key) {
       if (until <= Date.now()) downloadCooldowns.delete(key);
@@ -1494,6 +1496,8 @@
     }
 
     function received(bytes) {
+      if (metrics.firstByteMs === null) metrics.firstByteMs = Date.now() - startedAt;
+      metrics.receivedBytes += bytes;
       loaded += bytes;
       sampleBytes += bytes;
       var now = Date.now();
@@ -1553,6 +1557,7 @@
       error.status = res.status;
       error.retryAfterMs = parseDownloadRetryAfter(res.headers.get("Retry-After"));
       if (res.status === 429) {
+        metrics.rateLimits++;
         var now = Date.now();
         if (cooldownUntil() <= now) rateHits++;
         var delay = computeDownloadBackoff(rateHits || 1, 1500, 30000, error.retryAfterMs || 3000 * Math.max(1, rateHits));
@@ -1669,6 +1674,7 @@
           if (err.kind && err.kind !== "retry") throw err;
           if (!err.status && offline()) continue;
           if (++failures >= limit) throw err;
+          metrics.retries++;
           after = Date.now() + computeDownloadBackoff(failures, 400, 15000, err.retryAfterMs);
           progress(err.status === 429 ? "cooldown" : "retrying", { attempt: failures });
         }
@@ -1688,6 +1694,7 @@
             supportsRange: (headers.get("Accept-Ranges") || "").toLowerCase() === "bytes",
             contentType: headers.get("Content-Type") || "application/octet-stream",
             storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
+            pathPrefetch: headers.get("X-KVault-Path-Prefetch") === "1",
             lengths: headers.get("X-KVault-Chunk-Lengths"), chunkSize: headers.get("X-KVault-Chunk-Size"),
           };
         });
@@ -1784,7 +1791,12 @@
     async function downloadRanges(meta, telegram, lengths, chunkSize) {
       var count = lengths ? lengths.length : Math.ceil(total / chunkSize);
       var lanes = Math.min(count, maxConcurrency, telegram ? (spool ? 2 : 3) : DL_MAX_CONCURRENCY);
-      var limit = spool || (telegram && telegramSerial) ? 1 : lanes;
+      var limit = spool ? 1 : lanes;
+      var streamToDisk = telegram && Boolean(writable);
+      // A legacy fetch with only arrayBuffer still needs space for the full response.
+      function reservation(length) {
+        return streamToDisk && typeof ReadableStream === "function" ? Math.min(length, TELEGRAM_WRITE_BYTES * 2) : length;
+      }
       var mobile = isIOSDevice() || isAndroidDevice() || (typeof navigator !== "undefined" && navigator.deviceMemory <= 4);
       var budget = (mobile ? 32 : 64) * 1024 * 1024;
       var reserved = 0;
@@ -1796,6 +1808,7 @@
       var fatal = null;
       var epoch = 0, clean = 0, consecutiveErrors = 0;
       var laneSpeed = 0;
+      var receivingBodies = 0, lastBodyEnd = null;
       var overlapWrite = false;
       var windowAt = Date.now(), windowBytes = 0, previousRate = 0;
 
@@ -1810,8 +1823,8 @@
         clean = 0;
         consecutiveErrors = error.status ? 0 : consecutiveErrors + 1;
         seg.networkErrors = error.status ? 0 : seg.networkErrors + 1;
-        if (telegram && (error.status === 503 || Math.max(consecutiveErrors, seg.networkErrors) >= 2)) telegramSerial = true;
-        if ((telegram && telegramSerial) || error.status === 429) limit = 1;
+        metrics.retries++;
+        if (error.status === 429 || (telegram && (error.status === 503 || Math.max(consecutiveErrors, seg.networkErrors) >= 2))) limit = 1;
         else if (generation === epoch) limit = Math.max(1, Math.floor(limit / 2));
         if (generation === epoch) epoch++;
         previousRate = windowBytes = 0;
@@ -1830,17 +1843,27 @@
 
       async function transfer(seg) {
         var generation = epoch;
+        var retained = seg.committed;
+        var start = seg.start + retained;
+        var remaining = seg.length - retained;
         var bytesRead = 0;
+        var diskMs = 0;
         var started = Date.now();
         var end = seg.start + seg.length - 1;
         active++;
-        reserved += seg.length;
+        var reservedBytes = reservation(remaining);
+        reserved += reservedBytes;
         try {
           var blob;
           try {
-            var headers = Object.assign({}, baseHeaders, { Range: "bytes=" + seg.start + "-" + end });
+            var headers = Object.assign({}, baseHeaders, { Range: "bytes=" + start + "-" + end });
             if (meta.etag) headers["If-Range"] = meta.etag;
-            var timeout = Math.max(telegram ? 60000 : 30000, estimateDownloadTimeout(seg.length, laneSpeed));
+            if (meta.pathPrefetch && telegram && limit === 1 && metrics.retries === 0 &&
+                !pauseEpoch && active === 1 && seg.index + 1 === next && next < count &&
+                origin === new URL(window.location.href).origin) {
+              headers["X-KVault-Path-Prefetch"] = "1";
+            }
+            var timeout = Math.max(telegram ? 60000 : 30000, estimateDownloadTimeout(remaining, laneSpeed));
             blob = await request("GET", headers, timeout, async function (res, touch, check, signal) {
               var id = res.headers.get("X-KVault-Download-Id");
               if (/^[0-9a-f-]{36}$/i.test(id)) seg.id = id;
@@ -1850,37 +1873,73 @@
               // lengths still validate framing, but cannot identify a same-size replacement.
               if (telegram && meta.tag !== null && !meta.etag) throw downloadError("无法用弱或无效 ETag 校验 Telegram 分片", "invalid");
               if (res.status === 200 && meta.etag) throw downloadError("服务器未接受分段续传", "version");
-              checkRange(res, seg.start, end, total);
-              checkLength(downloadLength(res.headers), seg.length);
+              checkRange(res, start, end, total);
+              checkLength(downloadLength(res.headers), remaining);
               var chunks = [];
+              var buffered = 0;
+
+              async function flushBatch() {
+                if (!buffered) return;
+                var before = Date.now();
+                await writeAt(seg.start + seg.committed, new Blob(chunks));
+                var elapsed = Date.now() - before;
+                diskMs += elapsed;
+                metrics.writeMs += elapsed;
+                seg.committed += buffered;
+                chunks = [];
+                buffered = 0;
+              }
+              async function bufferForDisk(bytes) {
+                for (var pos = 0; pos < bytes.byteLength;) {
+                  check();
+                  var take = Math.min(TELEGRAM_WRITE_BYTES - buffered, bytes.byteLength - pos);
+                  chunks.push(bytes.subarray(pos, pos + take));
+                  buffered += take;
+                  pos += take;
+                  // Keep the final batch until EOF confirms the response was exactly framed.
+                  if (buffered === TELEGRAM_WRITE_BYTES && seg.committed + buffered < seg.length) await flushBatch();
+                }
+              }
               await readBody(res, touch, check, signal, function (bytes) {
-                if (bytesRead + bytes.byteLength > seg.length) throw downloadError("分段响应超出请求长度", "invalid");
-                chunks.push(bytes);
+                if (bytesRead + bytes.byteLength > remaining) throw downloadError("分段响应超出请求长度", "invalid");
+                if (bytesRead === 0) {
+                  if (receivingBodies++ === 0 && lastBodyEnd !== null) metrics.betweenBodiesMs += Date.now() - lastBodyEnd;
+                }
                 bytesRead += bytes.byteLength;
                 received(bytes.byteLength);
-              }, false, seg.length);
-              if (bytesRead !== seg.length) throw new Error("分段下载提前中断");
+                if (streamToDisk) return bufferForDisk(bytes);
+                chunks.push(bytes);
+              }, streamToDisk, reservedBytes);
+              if (bytesRead !== remaining) throw new Error("分段下载提前中断");
+              if (streamToDisk) {
+                touch(true);
+                await flushBatch();
+                return null;
+              }
               return new Blob(chunks);
             });
-          } finally { active--; }
-          var networkMs = Math.max(1, Date.now() - started);
-          var bps = 1000 * seg.length / networkMs;
+          } finally {
+            active--;
+            if (bytesRead > 0 && --receivingBodies === 0) lastBodyEnd = Date.now();
+          }
+          var networkMs = Math.max(1, Date.now() - started - diskMs);
+          var bps = 1000 * remaining / networkMs;
           laneSpeed = laneSpeed ? 0.75 * laneSpeed + 0.25 * bps : bps;
           if (fatal || cancelled) return;
-          if (writable) {
+          if (writable && !streamToDisk) {
             var writeAtMs = Date.now();
             if (overlapWrite) notify();
             await writeAt(seg.start, blob);
             // Permit one extra pending write only while disk keeps up with the lanes.
             overlapWrite = (Date.now() - writeAtMs) * limit < networkMs;
-          } else {
+          } else if (parts) {
             parts[seg.index] = blob;
             while (parts[prefix]) prefixBytes += parts[prefix++].size;
           }
           completed += seg.length;
           consecutiveErrors = 0;
-          if (!(telegram && telegramSerial) && generation === epoch && limit < lanes) {
-            windowBytes += seg.length;
+          if (generation === epoch && limit < lanes && diskMs * limit <= networkMs) {
+            windowBytes += remaining;
             if (++clean >= Math.max(4, limit)) {
               var now = Date.now();
               var rate = 1000 * windowBytes / Math.max(1, now - windowAt);
@@ -1891,9 +1950,11 @@
             }
           }
         } catch (err) {
-          loaded -= bytesRead;
+          if (!meta.etag) seg.committed = 0;
+          var discarded = bytesRead - (seg.committed - retained);
+          loaded -= discarded;
           if (!fatal && !cancelled) {
-            try { scheduleRetry(seg, err, generation, bytesRead); }
+            try { scheduleRetry(seg, err, generation, discarded); }
             catch (failure) {
               fatal = failure;
               if (telegram && !["version", "no-stream"].includes(fatal.kind)) {
@@ -1905,7 +1966,7 @@
               if (fatal.kind !== "version") abortWriter();
             }
           }
-        } finally { reserved -= seg.length; }
+        } finally { reserved -= reservedBytes; }
       }
 
       function dispatch(seg) {
@@ -1929,14 +1990,14 @@
             for (var i = 0; i < retries.length; i++) {
               var retry = retries[i];
               if (retry.after > now) retryAt = Math.min(retryAt, retry.after);
-              else if (reserved + retry.length <= budget && (selected < 0 || retry.index < retries[selected].index)) selected = i;
+              else if (reserved + reservation(retry.length - retry.committed) <= budget && (selected < 0 || retry.index < retries[selected].index)) selected = i;
             }
             if (selected >= 0) { dispatch(retries.splice(selected, 1)[0]); continue; }
             if (next < count && retries.length < limit) {
               var length = lengthAt(next);
               // A missing leading Blob bounds both speculative bytes and tiny fragments.
-              if (reserved + length <= budget && (!parts || (offset + length - prefixBytes <= budget && next - prefix < lanes * 2))) {
-                dispatch({ index: next++, start: offset, length: length, errors: 0, networkErrors: 0, rateWaits: 0 });
+              if (reserved + reservation(length) <= budget && (!parts || (offset + length - prefixBytes <= budget && next - prefix < lanes * 2))) {
+                dispatch({ index: next++, start: offset, length: length, committed: 0, errors: 0, networkErrors: 0, rateWaits: 0 });
                 offset += length;
                 continue;
               }
@@ -2000,8 +2061,9 @@
           }
         } else if (opts.autoSave !== false) triggerBlobSave(result.blob, opts.fileName || "download");
         loaded = displayed = total;
-        progress("done");
-        return Object.assign({ ok: true, size: total, etag: meta.etag }, result);
+        metrics.elapsedMs = Date.now() - startedAt;
+        progress("done", { metrics: metrics });
+        return Object.assign({ ok: true, size: total, etag: meta.etag, metrics: metrics }, result);
       }
     }
     function fallback(reason, meta) {

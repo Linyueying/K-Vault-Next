@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest } from '../functions/file/[[path]].js';
 
@@ -15,7 +16,7 @@ const spoolWorker = readFileSync(new URL('../assets/telegram-download/stream.js'
 function loadDownloader(fetch, globals = {}) {
   const window = globals.window || { location: { href: 'https://vault.test/' } };
   vm.runInNewContext(appCore, {
-    window, fetch, URL, Blob, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
+    window, fetch, URL, Blob, ReadableStream, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
   });
   return window.KVault.downloadResumable;
 }
@@ -202,6 +203,48 @@ function fileRequest(headers = {}, count = 5) {
     fileSize: count * 4,
     telegramChunks: Array.from({ length: count }, (_, i) => ({ i, fileId: `sample-${i}`, size: 4 })),
   } });
+}
+
+for (const prefetch of [false, true]) {
+  test('sequential download resolves at most the next path while the first body is open, opt-in=' + prefetch, async t => {
+    clearTgFilePathMemoryCache();
+    const paths = [], files = [], backgroundTasks = [];
+    let finishFirst;
+    const env = { TG_BOT_TOKEN: '12345:TEST', TG_DOWNLOAD_PATH_PREFETCH: prefetch ? '1' : '0' };
+    const record = { metadata: { telegramChunked: true, fileSize: 12,
+      telegramChunks: [0, 1, 2].map(i => ({ i, size: 4, fileId: 'warm-' + i })),
+    } };
+    t.mock.method(console, 'info', () => {});
+    t.mock.method(globalThis, 'fetch', async url => {
+      const address = new URL(url);
+      if (address.pathname.endsWith('/getFile')) {
+        const id = address.searchParams.get('file_id');
+        paths.push(id);
+        return Response.json({ ok: true, result: { file_path: id } });
+      }
+      const id = address.pathname.split('/').pop();
+      files.push(id);
+      if (id !== 'warm-0') return new Response(Uint8Array.of(1, 2, 3, 4));
+      return new Response(new ReadableStream({ start(controller) {
+        finishFirst = () => { controller.enqueue(Uint8Array.of(1, 2, 3, 4)); controller.close(); };
+      } }));
+    });
+    const download = loadDownloader((url, init) => handleTelegramFile({
+      env, request: new Request(url, init), waitUntil(task) { backgroundTasks.push(task); },
+    }, 'warm', record));
+    const job = download('https://vault.test/file/warm', { autoSave: false, maxConcurrency: 1 });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(files, ['warm-0']);
+      assert.deepEqual(paths, prefetch ? ['warm-0', 'warm-1'] : ['warm-0']);
+      finishFirst();
+      const result = await job.promise;
+      assert.equal(result.blob.size, 12);
+      await Promise.all(backgroundTasks);
+      assert.deepEqual(files, ['warm-0', 'warm-1', 'warm-2']);
+      assert.deepEqual(paths, files);
+    } finally { job.cancel(); }
+  });
 }
 
 test('wide requests are rejected before Telegram and the suggested range remains downloadable', async t => {
@@ -505,7 +548,7 @@ for (const resumeImmediately of [false, true]) {
       } });
       const [_, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.Range).map(Number);
       ranges.push(start);
-      const body = start === block
+      const body = (start === block || start === block + 12 * MiB)
         ? new ReadableStream({ start(controller) { streams.push(controller); } })
         : new Uint8Array(end - start + 1);
       return new Response(body, { status: 206, headers: {
@@ -525,30 +568,30 @@ for (const resumeImmediately of [false, true]) {
     try {
       await tick();
       now += 1000;
-      streams[0].enqueue(new Uint8Array(12 * MiB));
+      streams[0].enqueue(new Uint8Array(12 * MiB + 128));
       await tick();
-      assert.equal(ui('progress').value, 30 * MiB);
+      assert.equal(ui('progress').value, 30 * MiB + 128);
       ui('pause').click();
       assert.equal(ui('pause-label').textContent, '继续下载');
       if (!resumeImmediately) {
         await tick();
-        assert.equal(ui('progress').value, block, 'only the completed first slice survives pause');
+        assert.equal(ui('progress').value, 30 * MiB, 'completed batches survive pause');
       }
       ui('pause').click();
       await tick();
-      assert.equal(ui('progress').value, block, 'a quick resume must still publish the asynchronous rollback');
+      assert.equal(ui('progress').value, 30 * MiB, 'a quick resume must still publish the asynchronous rollback');
       now += 1000;
       streams[1].enqueue(new Uint8Array(recovered));
       await tick();
-      assert.equal(ui('progress').value, block + recovered, 'first retried bytes move progress below the former high-water mark');
-      assert.equal(ui('fill').style.transform, `scaleX(${(block + recovered) / size})`);
+      assert.equal(ui('progress').value, 30 * MiB + recovered, 'the next range continues from the saved offset');
+      assert.equal(ui('fill').style.transform, `scaleX(${(30 * MiB + recovered) / size})`);
       assert.match(ui('detail').textContent, /KB\/s/);
-      streams[1].enqueue(new Uint8Array(block - recovered));
+      streams[1].enqueue(new Uint8Array(block - 12 * MiB - recovered));
       streams[1].close();
       await transfer;
       assert.equal(ui('percent').textContent, '100%');
-      assert.deepEqual(ranges, [0, block, block, 2 * block]);
-      assert.deepEqual(writes, [[0, block], [block, block], [2 * block, size - 2 * block]]);
+      assert.deepEqual(ranges, [0, block, 30 * MiB, 2 * block]);
+      assert.deepEqual(writes, Array.from({ length: 40 }, (_, i) => [i * MiB, MiB]));
     } finally {
       ui('cancel').click();
       await transfer;
@@ -779,8 +822,9 @@ test('legacy KV shares and D1 bundles remain downloadable after their historical
 const fastRetryTimers = { setInterval: (callback) => setInterval(callback, 1) };
 const diagnosticId = '41e06ffa-487c-42cd-84f5-47fbd6eaffa0';
 
-test('a 503 retries the failed Telegram slice and keeps subsequent requests serial', async () => {
-  const size = 40;
+test('a 503 slows Telegram to one lane and recovers after four clean transfers', async () => {
+  const size = 68;
+  let cleanTransfers = 0;
   const initial = [];
   const calls = [];
   let active = 0;
@@ -802,16 +846,18 @@ test('a 503 retries the failed Telegram slice and keeps subsequent requests seri
       });
     }
     active++;
+    if (cleanTransfers < 4) assert.equal(active, 1);
     peakRetries = Math.max(peakRetries, active);
     await new Promise(resolve => setTimeout(resolve, 15));
     active--;
+    cleanTransfers++;
     return segmentResponse(range, size);
   }, fastRetryTimers);
 
   const result = await download('https://vault.test/file/sample', { autoSave: false }).promise;
   assert.equal(calls.filter(range => range === initial[0].range).length, 2);
-  assert.equal(calls.length, 11);
-  assert.equal(peakRetries, 1, '503 must keep the remainder of the job serial');
+  assert.equal(calls.length, 18);
+  assert.ok(peakRetries >= 2 && peakRetries <= 3);
   assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: size }, (_, i) => i));
 });
 
@@ -851,6 +897,107 @@ test('Telegram retries only the interrupted irregular slice at the original boun
   assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: 10 }, (_, i) => i));
 });
 
+for (const mode of ['resume', 'legacy', 'replace']) {
+  test('Telegram disk recovery after a near-complete slice: ' + mode, async () => {
+    const MiB = 1024 * 1024;
+    const size = 18 * MiB;
+    const first = Buffer.alloc(size, 0x43);
+    const replacement = Buffer.alloc(size - 19, 0x58);
+    const saved = Buffer.alloc(size);
+    const ranges = [];
+    let source = first;
+    let probes = 0;
+    let savedLength;
+    const tag = () => source === first ? '"v1"' : '"v2"';
+    const download = loadDownloader(async (_url, req) => {
+      if (req.method === 'HEAD') {
+        probes++;
+        const res = telegramHead(source.length);
+        res.headers.set('X-KVault-Chunk-Size', String(size));
+        if (mode !== 'legacy') res.headers.set('ETag', tag());
+        return res;
+      }
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.Range).map(Number);
+      ranges.push(start);
+      const responseHeaders = { 'Content-Range': `bytes ${start}-${end}/${source.length}` };
+      if (mode !== 'legacy') responseHeaders.ETag = tag();
+      if (ranges.length === 1) {
+        // A short body can end normally even though its Range promised a full slice.
+        return new Response(first.subarray(0, 17 * MiB + 53), { status: 206, headers: responseHeaders });
+      }
+      if (mode === 'replace' && ranges.length === 2) {
+        source = replacement;
+        return new Response(null, { status: 412, headers: { 'X-KVault-Download-Error': 'version-changed' } });
+      }
+      if (mode !== 'legacy') assert.equal(req.headers['If-Range'], tag());
+      return new Response(source.subarray(start, end + 1), { status: 206, headers: responseHeaders });
+    });
+    const result = await download('https://vault.test/file/large', { maxConcurrency: 1, writable: {
+      async write({ position, data }) {
+        assert.ok(data.size <= MiB);
+        Buffer.from(await data.arrayBuffer()).copy(saved, position);
+      },
+      async truncate(length) { savedLength = length; }, async close() {},
+    } }).promise;
+    assert.equal(probes, mode === 'replace' ? 2 : 1);
+    assert.deepEqual(ranges, mode === 'legacy' ? [0, 0] : mode === 'replace' ? [0, 17 * MiB, 0] : [0, 17 * MiB]);
+    assert.equal(savedLength, source.length);
+    const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+    assert.equal(hash(saved.subarray(0, savedLength)), hash(source));
+    assert.equal(result.metrics.receivedBytes - result.size, mode === 'resume' ? 53 : 17 * MiB + 53);
+    assert.equal(result.metrics.retries, 1);
+  });
+}
+
+test('replacing a same-size later part invalidates the previous If-Range before opening Telegram', async t => {
+  const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
+  const key = 'telegram:changed.bin';
+  const metadata = { fileName: 'changed.bin', storageType: 'telegram', fileSize: 8,
+    telegramChunked: true, telegramFileId: 'first', uploadTime: 12345,
+    telegramChunks: [{ i: 0, fileId: 'first', size: 4 }, { i: 1, fileId: 'second', size: 4 }],
+  };
+  const request = (init) => onRequest({ env, params: { path: key },
+    request: new Request('https://vault.test/file/changed.bin', init), waitUntil() {},
+  });
+  const origin = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected fetch'); });
+  t.mock.method(console, 'warn', () => {});
+  await registerFileRecord(env, key, metadata);
+  const oldTag = (await request({ method: 'HEAD' })).headers.get('ETag');
+  assert.ok(oldTag);
+  metadata.telegramChunks[1].fileId = 'replacement';
+  await registerFileRecord(env, key, metadata);
+  const res = await request({ headers: { Range: 'bytes=6-7', 'If-Range': oldTag } });
+  assert.equal(res.status, 412);
+  assert.equal(res.headers.get('X-KVault-Download-Error'), 'version-changed');
+  assert.equal(origin.mock.callCount(), 0);
+});
+
+test('ordinary Telegram files preserve Retry-After without refetching a valid path', async t => {
+  clearTgFilePathMemoryCache();
+  let fileCalls = 0, pathCalls = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).pathname.endsWith('/getFile')) {
+      pathCalls++;
+      if (pathCalls === 1) return Response.json({ parameters: { retry_after: 1 } }, { status: 429 });
+      return Response.json({ ok: true, result: { file_path: 'documents/test' } });
+    }
+    if (++fileCalls === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '6' } });
+    return new Response('ok');
+  });
+  const get = () => handleTelegramFile({ request: new Request('https://vault.test/file/test'),
+    env: { TG_BOT_TOKEN: '12345:TEST' } }, 'test');
+  const throttledPath = await get();
+  assert.equal(throttledPath.status, 429);
+  assert.equal(throttledPath.headers.get('Retry-After'), '1');
+  assert.equal(fileCalls, 0);
+  const throttledFile = await get();
+  assert.equal(throttledFile.status, 429);
+  assert.equal(throttledFile.headers.get('Retry-After'), '6');
+  assert.equal(await (await get()).text(), 'ok');
+  assert.equal(pathCalls, 2);
+  assert.equal(fileCalls, 2);
+});
+
 test('retry exhaustion identifies the failed slice and latest available download ID', async () => {
   let failures = 0;
   const download = loadDownloader(async (_url, options) => {
@@ -879,7 +1026,7 @@ test('Telegram refuses an unaligned fallback when the HEAD manifest boundaries a
   await assert.rejects(download('https://vault.test/file/sample', { autoSave: false }).promise, /无法确认 Telegram 分片边界/);
 });
 
-test('repeated body errors on one slice keep the job serial after recovery', async () => {
+test('repeated body errors recover within the existing concurrency cap', async () => {
   const size = 64;
   const initial = [];
   let failedReads = 0;
@@ -915,7 +1062,7 @@ test('repeated body errors on one slice keep the job serial after recovery', asy
 
   const result = await download('https://vault.test/file/sample', { autoSave: false }).promise;
   assert.equal(failedReads, 2);
-  assert.equal(peakAfterFailures, 1);
+  assert.ok(peakAfterFailures >= 1 && peakAfterFailures <= 3);
   assert.equal(result.blob.size, size);
 });
 
