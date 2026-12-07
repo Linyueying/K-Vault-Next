@@ -3386,6 +3386,17 @@ html[data-show-style="gallery"] .kv-site-footer {
   }
 }
 
+/* One shared curve; the SVG adapter paints only explicitly opted-in solid fills.
+   Prevent custom-property inheritance from opting in unrelated children. */
+:where(html[data-product-corners] *) { --kv-corner-fill: initial; }
+
+@media screen {
+  html[data-product-corners] [data-kv-corner-renderer="svg"] {
+    background-color: transparent !important;
+    border-image: var(--kv-corner-image) 0 fill / 0 / 0 stretch !important;
+  }
+}
+
 /* Product-only corner profile. Zero radii remain square; individual radii still
    control which corners exist and how far they reach. No new clipping rule,
    stacking context, wrapper, mask, or animation is introduced. */

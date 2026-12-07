@@ -1,4 +1,4 @@
-import { getContinuousSvgPath } from '../vendor/smoothed-corners/path.mjs';
+import { getContinuousSvgPath } from './corner-geometry.mjs';
 
 const ROOT = '[data-product-corners]';
 const SELECTOR = [
@@ -17,141 +17,285 @@ const SELECTOR = [
   '[data-smoothed-surface]',
 ].join(',');
 const PATH_PROBE = 'path("M 0 0 H 20 V 20 H 0 Z")';
-const SMOOTHING = 0.6;
-const CORNERS = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'];
+const RADII = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'];
 const SIDES = ['Top', 'Right', 'Bottom', 'Left'];
+const MARK = 'data-kv-corner-renderer', IMAGE = '--kv-corner-image';
+const ROUND = '[data-corner-profile="round"], .btn--icon, .act, input[type="radio"], input[type="range"], progress, meter';
+const MAX_PER_FRAME = 64;
+const NS = 'http://www.w3.org/2000/svg';
 
-function radiusInPixels(value) {
-  // Leave elliptical and percentage radii to the original CSS profile.
-  const match = /^(\d+(?:\.\d+)?)px$/.exec(value);
-  return match ? Number(match[1]) : NaN;
+const isPixel = value => /^(?:\d+\.?\d*|\.\d+)px$/.test(value);
+function outline(style, el, record) {
+  if (el.matches(ROUND) || ['round', 'superellipse(1)'].includes(style.getPropertyValue('corner-shape').trim())) return null;
+  const radii = RADII.map(c => style['border' + c + 'Radius']);
+  if (!radii.every(isPixel)) return null;
+  const weights = SIDES.map(s => parseFloat(style['border' + s + 'Width']));
+  const b = weights[0];
+  if (!Number.isFinite(b) || weights.some(i => i !== b)) return null;
+  if (b && SIDES.some(s => style['border' + s + 'Style'] !== 'solid' ||
+      style['border' + s + 'Color'] !== style.borderTopColor)) return null;
+  const vertical = /^(vertical|sideways)/.test(style.writingMode);
+  const { inlineSize, blockSize } = record.size;
+  const w = vertical ? blockSize : inlineSize, h = vertical ? inlineSize : blockSize;
+  const key = [w, h, b, ...radii].join('/');
+  if (record.geometryKey !== key) {
+    record.geometryKey = key;
+    const [tl, tr, br, bl] = radii.map(v => Math.max(0, parseFloat(v) - b / 2));
+    const d = getContinuousSvgPath({
+      width: w - b, height: h - b, topLeftCornerRadius: tl, topRightCornerRadius: tr,
+      bottomRightCornerRadius: br, bottomLeftCornerRadius: bl,
+    });
+    record.geometry = d ? { d, w, h, b } : null;
+  }
+  return record.geometry;
 }
 
-function pathValue(style, width, height) {
-  const profile = style.getPropertyValue('corner-shape').trim();
-  if (profile === 'superellipse(1)' || profile === 'round') return '';
-  const radii = CORNERS.map(corner => radiusInPixels(style['border' + corner + 'Radius']));
-  if (!radii.every(Number.isFinite) || !radii.some(radius => radius > 0)) return '';
-
-  // A single path is stroked on the half-border box. Leave custom borders,
-  // e.g. the dashed upload target, and nonuniform borders to the CSS renderer.
-  const [weight, ...others] = SIDES.map(side => parseFloat(style['border' + side + 'Width']));
-  if (!Number.isFinite(weight) || others.some(value => value !== weight)) return '';
-  if (weight && SIDES.some(side => style['border' + side + 'Style'] !== 'solid' ||
-      style['border' + side + 'Color'] !== style.borderTopColor)) return '';
-
-  const w = width - weight;
-  const h = height - weight;
-  if (!(w > 0 && h > 0)) return '';
-  const [tl, tr, br, bl] = radii.map(radius => Math.max(0, radius - weight / 2));
-  const path = getContinuousSvgPath({
-    width: w, height: h,
-    topLeftCornerRadius: tl, topRightCornerRadius: tr,
-    bottomRightCornerRadius: br, bottomLeftCornerRadius: bl,
-    cornerSmoothing: SMOOTHING,
-  });
-  return path ? 'path("' + path + '")' : '';
+// The SVG is an image, not an embedded document. No source URL, markup or CSS
+// from a page is inserted as geometry; colors must be recognized CSS colors.
+const xml = text => text.replace(/[&<>"']/g, c => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+})[c]);
+const imageURL = svg => 'data:image/svg+xml,' + encodeURIComponent(svg);
+export function createSvgBorderImage({ d, w, h, b }, fill, stroke) {
+  // Same centerline as CSS border-shape's half-border-box. Border-image paints
+  // once in border-box coordinates. No wrapper, extra pseudo, clip or stacking.
+  if (typeof d !== 'string' || !d || ![w,h,b].every(Number.isFinite) || w <= 0 || h <= 0 ||
+      b < 0 || typeof fill !== 'string' || typeof stroke !== 'string') return '';
+  const svg = '<svg xmlns="' + NS + '" width="' + w + '" height="' + h +
+    '" viewBox="0 0 ' + w + ' ' + h + '"><path d="' + xml(d) + '" transform="translate(' + b / 2 + ' ' +
+    b / 2 + ')" fill="' + xml(fill) + '" stroke="' + xml(stroke) +
+    '" stroke-width="' + b + '"/></svg>';
+  return 'url("' + imageURL(svg) + '")';
+}
+function bufferedSize(entry) {
+  const modern = entry.borderBoxSize?.[0] || entry.borderBoxSize;
+  if (modern && Number.isFinite(modern.inlineSize)) return modern;
+  const el = entry.target, s = getComputedStyle(el), r = entry.contentRect;
+  const side = name => parseFloat(s['padding' + name]) + parseFloat(s['border' + name + 'Width']);
+  const w = r.width + side('Left') + side('Right'), h = r.height + side('Top') + side('Bottom');
+  return /^(vertical|sideways)/.test(s.writingMode) ? { inlineSize:h, blockSize:w } : { inlineSize:w, blockSize:h };
 }
 
-function install() {
-  const root = document.documentElement;
-  if (!root.matches(ROOT) || !globalThis.CSS?.supports('border-shape', PATH_PROBE) ||
-      !CSS.supports('corner-shape', 'superellipse(2)') ||
-      typeof ResizeObserver !== 'function') return;
-
-  const observed = new Map();
-  const pending = new Set();
-  let frame = 0;
+function install(root) {
+  if (!root.matches(ROOT) || !globalThis.CSS?.supports || typeof ResizeObserver !== 'function') return;
+  const native = CSS.supports('border-shape', PATH_PROBE);
+  const canSVG = CSS.supports('border-image', 'linear-gradient(red, blue) 0 fill / 0 / 0 stretch');
+  if (!native && !canSVG) return;
+  const candidates = new Map(), pending = new Set(), activeTransitions = new Map();
+  const forced = matchMedia('(forced-colors: active)'), print = matchMedia('print');
+  let frame = 0, svgOK = false;
   function enqueue(el) {
+    const r = candidates.get(el);
+    if (!r?.near || !r.size) return;
     pending.add(el);
     if (!frame) frame = requestAnimationFrame(flush);
   }
-  function clearOwnedPath(el, record) {
-    if (record.owned && el.style.getPropertyValue('border-shape') === record.owned) {
-      el.style.removeProperty('border-shape');
+  function children(el, fn) {
+    if (!(el instanceof HTMLElement)) return;
+    fn(el);
+    el.querySelectorAll(SELECTOR).forEach(fn);
+  }
+  function clear(el, r) {
+    if (!r.renderer) return;
+    const prop = r.renderer === 'native' ? 'border-shape' : IMAGE;
+    if (el.style.getPropertyValue(prop) === r.wrote) el.style.removeProperty(prop);
+    if (el.getAttribute(MARK) === r.renderer) el.removeAttribute(MARK);
+    r.renderer = ''; r.wrote = ''; r.paintKey = ''; r.inline = el.getAttribute('style');
+  }
+  function resolve(el, r) {
+    if (forced.matches || print.matches || !r.size || !el.isConnected) return null;
+    // Respect entry-specific shapes and authored inline overrides.
+    const marker = el.getAttribute(MARK);
+    if (marker && marker !== r.renderer) return null;
+    const inlinePath = el.style.getPropertyValue('border-shape');
+    if (inlinePath && (r.renderer !== 'native' || inlinePath !== r.wrote)) return null;
+    if (el.style.getPropertyValue(IMAGE) && (r.renderer !== 'svg' || el.style.getPropertyValue(IMAGE) !== r.wrote)) return null;
+    const s = getComputedStyle(el);
+    const cssPath = s.getPropertyValue('border-shape').trim();
+    if (!inlinePath && cssPath && cssPath !== 'none') return null;
+    if (r.renderer !== 'svg' && s.borderImageSource && s.borderImageSource !== 'none') return null;
+    const g = outline(s, el, r);
+    if (!g) return null;
+    if (native) {
+      return { mode:'native', key:r.geometryKey, value:() => 'path("' + g.d + '")' };
     }
-    record.owned = '';
+    const inlineImage = el.style.getPropertyValue('border-image-source');
+    if (!svgOK || s.backgroundImage !== 'none' || (inlineImage && inlineImage !== 'none')) return null;
+    // A border-image paints the box but cannot clip descendant pixels. Preserve
+    // existing media clip/backdrops/inset shadows rather than masking the host.
+    if ((s.backdropFilter && s.backdropFilter !== 'none') ||
+        (s.webkitBackdropFilter && s.webkitBackdropFilter !== 'none') ||
+        s.boxShadow.includes('inset') ||
+        ((s.overflowX !== 'visible' || s.overflowY !== 'visible') &&
+          el.matches('.row-thumb,.card-thumb,.gallery-tile__media,.stack-card__media,.film-frame__media,[data-corner-media]') &&
+          el.querySelector('img,picture,canvas,video,iframe'))) return null;
+    let fill = s.getPropertyValue('--kv-corner-fill').trim();
+    if (!fill || !CSS.supports('color', fill) || /(?:light-dark|var)\s*\(/i.test(fill)) return null;
+    fill = fill.replace(/\bcurrentColor\b/ig, s.color);
+    const stroke = g.b ? s.borderTopColor : 'none';
+    return { mode:'svg', key:r.geometryKey + '/' + fill + '/' + stroke, value:() => createSvgBorderImage(g, fill, stroke) };
   }
   function flush() {
     frame = 0;
-    const updates = [];
+    const writes = [];
+    let processed = 0;
+    const start = performance.now();
     for (const el of pending) {
-      const record = observed.get(el);
-      if (!el.isConnected || !record?.size) continue;
-      const inline = el.style.getPropertyValue('border-shape');
-      if (inline && inline !== record.owned) continue;
-      const style = getComputedStyle(el);
-      const authored = style.getPropertyValue('border-shape').trim();
-      if (!record.owned && authored && authored !== 'none') continue;
-      const { inlineSize, blockSize } = record.size;
-      const vertical = /^(vertical|sideways)/.test(style.writingMode);
-      const value = pathValue(style, vertical ? blockSize : inlineSize, vertical ? inlineSize : blockSize);
-      if (value !== record.requested || (!inline && value)) updates.push([el, record, value]);
-    }
-    pending.clear();
-    for (const [el, record, value] of updates) {
-      record.requested = value;
-      if (value) {
-        el.style.setProperty('border-shape', value);
-        record.owned = el.style.getPropertyValue('border-shape');
-      } else {
-        clearOwnedPath(el, record);
+      pending.delete(el);
+      const r = candidates.get(el);
+      if (r?.near && el.isConnected) {
+        const next = resolve(el, r);
+        if (!next) {
+          if (r.renderer) writes.push(() => clear(el, r));
+        } else {
+          const prop = next.mode === 'svg' ? IMAGE : 'border-shape';
+          if (r.renderer !== next.mode || r.paintKey !== next.key || !el.style.getPropertyValue(prop)) {
+            const value = next.value();
+            writes.push(() => {
+              if (r.renderer && r.renderer !== next.mode) clear(el, r);
+              el.style.setProperty(prop, value);
+              r.wrote = el.style.getPropertyValue(prop);
+              if (!r.wrote) { clear(el, r); return; }
+              r.paintKey = next.key; r.renderer = next.mode;
+              el.setAttribute(MARK, next.mode);
+              r.inline = el.getAttribute('style');
+            });
+          }
+        }
       }
+      if (++processed >= MAX_PER_FRAME || (processed >= 8 && performance.now() - start > 6)) break;
     }
+    writes.forEach(write => write());
+    // Only animated, visible border colors need paint samples. Abandoned
+    // transitions cannot sustain a frame loop (expiry also covers old WebKit).
+    const now = performance.now();
+    for (const [el, props] of activeTransitions) {
+      for (const [prop, deadline] of props) if (deadline <= now) props.delete(prop);
+      if (!props.size || !candidates.get(el)?.near) activeTransitions.delete(el);
+      else enqueue(el);
+    }
+    if (pending.size && !frame) frame = requestAnimationFrame(flush);
   }
   const sizes = new ResizeObserver(entries => {
-    for (const {target, borderBoxSize} of entries) {
-      const record = observed.get(target), box = borderBoxSize?.[0];
-      if (!record || !box) continue;
-      record.size = box;
-      enqueue(target);
+    for (const entry of entries) {
+      const r = candidates.get(entry.target);
+      if (r?.near) { r.size = bufferedSize(entry); enqueue(entry.target); }
     }
   });
-  function sync(el) {
-    const record = observed.get(el);
-    if (el.matches(SELECTOR) && el.isConnected) {
-      if (record) {
-        enqueue(el);
-      } else {
-        observed.set(el, { size: null, owned: '', requested: '' });
-        sizes.observe(el, { box: 'border-box' });
+  const popoverSelector = CSS.supports('selector(:popover-open)');
+  const inTopLayer = el => (el.tagName === 'DIALOG' && el.open) ||
+    (popoverSelector && el.hasAttribute('popover') && el.matches(':popover-open'));
+  function visibility(el, r) {
+    const eager = inTopLayer(el);
+    const near = !viewport || r.intersects || eager;
+    if (r.near !== near) {
+      r.near = near;
+      if (near) sizes.observe(el, { box:'border-box' });
+      else {
+        sizes.unobserve(el); r.size = null; pending.delete(el); activeTransitions.delete(el);
+        clear(el,r); r.geometry = null; r.geometryKey = '';
       }
-    } else if (record) {
-      observed.delete(el);
-      sizes.unobserve(el);
-      pending.delete(el);
-      clearOwnedPath(el, record);
+    }
+    if (eager && !r.wasTopLayer) {
+      // Opening a top-layer element may precede its first nonzero observer
+      // delivery. Seed only this interactive surface; the observer then supplies
+      // fractional sizes. offsetWidth/Height ignore entry transforms.
+      const w = el.offsetWidth, h = el.offsetHeight;
+      if (w > 0 && h > 0) {
+        const vertical = /^(vertical|sideways)/.test(getComputedStyle(el).writingMode);
+        r.size = { inlineSize:vertical ? h : w, blockSize:vertical ? w : h };
+        enqueue(el);
+      }
+    }
+    r.wasTopLayer = eager;
+  }
+  const viewport = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const r = candidates.get(target);
+      if (!r) continue;
+      r.intersects = isIntersecting; visibility(target,r);
+    }
+  }, { rootMargin:'200px' }) : null;
+  function sync(el) {
+    let r = candidates.get(el);
+    if (el.isConnected && el.matches(SELECTOR)) {
+      if (!r) {
+        r = { near:false, intersects:false, renderer:'', wrote:'', geometry:null };
+        candidates.set(el,r);
+        viewport?.observe(el);
+      }
+      visibility(el,r);
+      enqueue(el);
+    } else if (r) {
+      clear(el,r); candidates.delete(el); pending.delete(el); activeTransitions.delete(el);
+      viewport?.unobserve(el); sizes.unobserve(el);
     }
   }
-  function scan(el) {
-    if (!(el instanceof HTMLElement)) return;
-    sync(el);
-    el.querySelectorAll(SELECTOR).forEach(sync);
+  document.addEventListener('toggle', e => { if (e.target instanceof HTMLElement) sync(e.target); }, true);
+  const invalidate = () => {
+    if (forced.matches || print.matches) {
+      for (const [el,r] of candidates) clear(el,r);
+    }
+    for (const el of candidates.keys()) enqueue(el);
+  };
+  ['(forced-colors: active)', 'print', '(prefers-color-scheme: dark)'].forEach(query => {
+    const mq = matchMedia(query);
+    if (mq.addEventListener) mq.addEventListener('change', invalidate);
+    else mq.addListener(invalidate);
+  });
+  // CSS can still report the old corner profile on the first mutation frame
+  // (including a 0.01ms reduced-motion transition). Resample the actual final
+  // geometry once instead of continuously polling every candidate.
+  for (const type of ['transitionend','transitioncancel']) {
+    document.addEventListener(type, e => {
+      if (!e.pseudoElement && /^(?:corner-(?:(?:top|bottom)-(?:left|right)-)?shape|border-(?:(?:top|bottom)-(?:left|right)-)?radius|border-(?:top|right|bottom|left)-width)$/.test(e.propertyName)) enqueue(e.target);
+    }, { capture:true, passive:true });
   }
-  scan(document.body);
+  if (!native) {
+    // Fail open to ordinary CSS if an embedding policy blocks data: images.
+    const test = new Image();
+    test.onload = () => { svgOK = true; invalidate(); };
+    test.src = imageURL('<svg xmlns="' + NS + '" width="1" height="1"/>');
+    const related = target => {
+      for (let el = target; el instanceof HTMLElement; el = el.parentElement) enqueue(el);
+    };
+    for (const type of ['pointerover', 'pointerout', 'pointerdown', 'pointerup', 'pointercancel', 'focusin', 'focusout']) {
+      document.addEventListener(type, e => { related(e.target); related(e.relatedTarget); }, { capture:true, passive:true });
+    }
+    for (const type of ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel']) {
+      document.addEventListener(type, e => {
+        if (!/^border-(top|right|bottom|left)-color$/.test(e.propertyName) || e.pseudoElement || !candidates.get(e.target)?.near) return;
+        const props = activeTransitions.get(e.target) || new Map();
+        if (type === 'transitionrun' || type === 'transitionstart') props.set(e.propertyName, performance.now() + 2000);
+        else props.delete(e.propertyName);
+        if (props.size) activeTransitions.set(e.target, props); else activeTransitions.delete(e.target);
+        enqueue(e.target);
+      }, { capture:true, passive:true });
+    }
+  }
+  children(document.body, sync);
+  window.addEventListener('resize', invalidate, { passive:true });
   new MutationObserver(records => {
-    let checkRemoved = false;
-    for (const record of records) {
-      if (record.type === 'attributes') {
-        if (record.target === root) {
-          for (const item of observed.keys()) enqueue(item);
-        } else if (record.target instanceof HTMLElement) {
-          sync(record.target);
+    for (const rec of records) {
+      if (!(rec.target instanceof HTMLElement)) continue;
+      if (rec.type === 'attributes') {
+        if (rec.attributeName === 'style' && candidates.get(rec.target)?.inline === rec.target.getAttribute('style')) continue;
+        if (rec.target === root) invalidate();
+        else {
+          sync(rec.target);
+          // Authored state classes on a container may control descendant paint.
+          if (rec.attributeName !== 'style') rec.target.querySelectorAll(SELECTOR).forEach(enqueue);
         }
       } else {
-        record.addedNodes.forEach(scan);
-        checkRemoved ||= [...record.removedNodes].some(node => node instanceof HTMLElement);
-      }
-    }
-    if (checkRemoved) {
-      for (const el of observed.keys()) {
-        if (!el.isConnected) sync(el);
+        rec.addedNodes.forEach(node => children(node, sync));
+        rec.removedNodes.forEach(node => { if (!node.isConnected) children(node, sync); });
+        enqueue(rec.target);
       }
     }
   }).observe(root, {
-    childList: true, subtree: true, attributes: true,
-    attributeFilter: ['class', 'data-theme', 'dir', 'data-corner-profile', 'data-smoothed-surface'],
+    childList:true, subtree:true, attributes:true,
+    attributeFilter:['class','style','data-theme','dir','data-corner-profile','data-smoothed-surface','open','disabled','aria-selected','aria-expanded'],
   });
 }
 
-install();
+if (typeof document !== 'undefined') install(document.documentElement);

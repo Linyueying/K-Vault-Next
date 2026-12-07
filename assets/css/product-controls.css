@@ -35,12 +35,12 @@ html[data-show-style="gallery"] .kv-segment { --text-main: #f1f5f9; --text-muted
 
 /* Only the surface + command row are common: a modal and an anchored menu keep their own geometry, focus and permissions. */
 .kv-command-surface, .cfg-popover {
-  border-radius: 22px; background: #fff; color: var(--text-main);
+  border-radius: 22px; --kv-corner-fill: #fff; background: var(--kv-corner-fill); color: var(--text-main);
   box-shadow: 0 16px 48px -8px rgba(15,23,42,.18), 0 4px 14px -4px rgba(15,23,42,.06);
   --command-hover: rgba(15,23,42,.06); --command-active: rgba(15,23,42,.09); --command-line: rgba(15,23,42,.07);
 }
 html[data-theme="dark"] :is(.kv-command-surface, .cfg-popover) {
-  background: #1e293b; box-shadow: 0 18px 48px -6px rgba(0,0,0,.55), 0 0 0 1px rgba(148,163,184,.16);
+  --kv-corner-fill: #1e293b; background: var(--kv-corner-fill); box-shadow: 0 18px 48px -6px rgba(0,0,0,.55), 0 0 0 1px rgba(148,163,184,.16);
   --command-hover: rgba(255,255,255,.09); --command-active: rgba(255,255,255,.1); --command-line: rgba(148,163,184,.14);
 }
 .kv-command-surface .kv-command-item {

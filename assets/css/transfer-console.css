@@ -8,12 +8,14 @@
   padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--glass-border);
   border-radius: var(--r-md);
-  background: var(--glass-subtle);
+  --kv-corner-fill: var(--glass-subtle);
+  background: var(--kv-corner-fill);
   color: var(--text-main);
 }
 .kv-transfer-card--stack { flex-direction: column; align-items: stretch; }
 .kv-transfer-card--raised {
-  background: var(--glass-elevated);
+  --kv-corner-fill: var(--glass-elevated);
+  background: var(--kv-corner-fill);
   border-color: var(--glass-border-ice);
   box-shadow: var(--shadow-elevated);
 }
