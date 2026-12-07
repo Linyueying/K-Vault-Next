@@ -3630,6 +3630,7 @@
         if (!err) return "传输中断";
         if (this.isRateLimitError(err)) return "触发频控";
         if (err.code === "PREPARE_REQUIRED") return "发送许可已失效";
+        if (err.code === "TG_PART_RECEIPT_UNCONFIRMED") return "Telegram 已接收，存储回执未确认";
         if (err.isTimeout) return "请求超时";
         if (err.networkError) return "网络波动";
         const status = Number(err.status);
@@ -4605,7 +4606,10 @@
                       setQueueView(item, {speed: this.formatSpeedWithEta(loaded * 1000 / Math.max(1, Date.now() - startedAt),
                         Math.max(0, file.size - lane.snapshot().displayBytes))});
                     }, 300000, item, "application/octet-stream", sha256, ticket,
-                      lookahead?.index === index + 1 && lookahead.hash ? {"X-Telegram-Next-Part": lookahead.hash} : undefined);
+                      isTelegramChunked ? {
+                        "X-Telegram-Upload-Attempt": part.attemptId,
+                        "X-Telegram-Next-Part": lookahead?.index === index + 1 ? lookahead.hash : undefined,
+                      } : undefined);
                     try {
                       const result = await sending;
                       if (isTelegramChunked && result?.success) sampleTelegramLink(size, Date.now() - startedAt, false);

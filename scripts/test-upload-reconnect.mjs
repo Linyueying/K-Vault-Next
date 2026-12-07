@@ -315,12 +315,16 @@ test('Telegram uses a carried permit and sizes future uploads from confirmed tra
   assert.equal(r.chooseSize('telegram', 2 ** 31), 18 * MB);
   const upload = r.start();
   await flush();
+  const attempt = r.controls.find(c => c.action === 'prepare').payload.attemptId;
+  assert.ok(attempt);
+  assert.equal(r.writes[0].headers.get('X-Telegram-Upload-Attempt'), attempt);
   assert.equal(r.writes[0].headers.get('X-Telegram-Next-Part'), digest(1));
   t.mock.timers.tick(90000);
   r.writes[0].reply({ nextPermit: { ticket: 'next-ticket', chunkIndex: 1, validForMs: 15000 } });
   await flush();
   assert.deepEqual(r.prepares(), [0]);
   assert.equal(r.writes[1].headers.get('X-Upload-Permit'), 'next-ticket');
+  assert.equal(r.writes[1].headers.get('X-Telegram-Upload-Attempt'), attempt);
   assert.equal(r.item.chunkSize, chunkSize);
   r.writes[1].reply();
   await upload;
