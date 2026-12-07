@@ -50,11 +50,26 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 - **让操作有主次。** 一个弹窗或操作区通常只突出一个主动作；取消、更多和低频操作使用次要样式。危险色不作普通主色。文件列表优先用平实底色；浮层、菜单和 Dock 按现有实现使用抬升、阴影或模糊。
 - **适配而非重绘。** 按页面顺序加载，基础层为 `design-system.css` → `theme.css` → 页面专用或局部样式。复用过渡与缓动，优先 `opacity`／`transform`；不在长列表逐行应用毛玻璃或布局动画。尊重 `prefers-reduced-motion` 与项目低性能模式，不让动画成为唯一反馈。
 
+### 选项加载微过渡（复用删除过渡节拍）
+
+管理后台设置类区块的按需读取过渡参考现有文件删除离场（[design-system.css](assets/css/design-system.css) 的 `vaultRowOut` / `.is-trashing` / `.is-deleting` 及 [admin.html](admin.html) 的 `TRASH_PENDING_DELAY_MS` / `DELETE_ANIM_MS`）的短促、平滑节拍，仅取其中性载入语义与反向微位移，不借用危险色或删除语义。
+
+- **适用范围**：仅限 [admin.html](admin.html) 底部板块中按需读取的设置/统计区块——状态提示 `.settings-loading` / `.settings-loading__text`（`settingsLoading`、`thumbLoading`、`airdropLoading`、`airdropStatsLoading`）及首次慢载入后真正新挂载的内容块（`.cfg-group`、防盗链分组、隔空投送统计区与条件出现的双写行）。不用于常驻 DOM 的静态卡片、整页切换或长列表逐行入场；严禁扩散到 [promo.html](promo.html) 或其共享基类。
+- **参数与令牌**：
+  - 防闪屏门控延迟：`SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS`（`80ms`）。接口在 `80ms` 内返回时，不渲染提示文案、不触发内容入场动画，避免快载入闪屏。
+  - 状态提示入场（`.settings-loading__text`）：关键帧 `settingsLoadIn`（`opacity: 0 → 1`、`transform: translate3d(0, 4px, 0) → translate3d(0, 0, 0)`，与 `vaultRowOut` 的 `-4px` 反向），时长 `var(--dur-fast)`（`0.16s`），缓动 `var(--ease-fluid)`，`backwards` 填充；容器 `.settings-loading` 固定 `min-height: 36px` 与中性色 `--text-muted`。
+  - 新出现选项内容入场（`.is-settings-entering`）：复用 `settingsLoadIn`，时长 `var(--dur-base)`（`0.24s`，与 `SETTINGS_ENTER_ANIM_MS = DELETE_ANIM_MS` 对齐），缓动 `var(--ease-fluid)`，`backwards` 填充（动画结束后回到 `transform: none`，不残留合成层或遮挡 `.cfg-popover`）；仅动 `opacity`／`transform`，不阻断交互。
+- **复用方式**：关键帧与过渡类统一定义在 [assets/css/design-system.css](assets/css/design-system.css)，页面内联不再定义 `@keyframes`。JS 侧统一经 `settingsLoadState` 与 `_beginSettingsLoad` / `_endSettingsLoad` 按组管理，重进标签或后台刷新时保持既有 DOM 在位（仅以 `aria-busy` 标明刷新），不卸载、不跳布局、不重复播放、不增加请求，也不改动保存与删除逻辑。
+- **降级与无障碍规则**：
+  - `prefers-reduced-motion: reduce`：CSS 对 `.settings-loading__text` 与 `.is-settings-entering` 显式设 `animation: none !important`，JS 同步跳过挂入 `.is-settings-entering`；慢载入（`≥ 80ms`）的状态文案照常呈现。
+  - `html[data-perf="low"]`：只涉及一次性合成属性，无毛玻璃或常驻循环动画，按现有低性能策略保持可用。
+  - 键盘焦点与读屏：`.settings-loading` 保留 `role="status" aria-live="polite"` 且在 `80ms` 后才写入文案，避免快载入触发无效播报；重进或刷新不拆卸原控件，不抢夺也不丢失键盘焦点。
+
 ## 3. 常用组件对照表
 
 | 用户意图 | 应找的现有组件与源码 | 不要混用 |
 | --- | --- | --- |
-| 设置页显示状态、改配置 | [admin.html](admin.html)：`.cfg-section`、`.cfg-group-head`、`.cfg-group`、`.cfg-row`、`.cfg-row__meta`、`.cfg-row__ctrl`；文本输入用 `.cfg-input`。 | 不为同组新增一张高对比表单卡或第二套分隔线。 |
+| 设置页显示状态、改配置 | [admin.html](admin.html)：`.cfg-section`、`.cfg-group-head`、`.cfg-group`、`.cfg-row`、`.cfg-row__meta`、`.cfg-row__ctrl`；文本输入用 `.cfg-input`；首次慢载入提示与新出现内容复用 `.settings-loading` / `.settings-loading__text` 与 `.is-settings-entering`。 | 不为同组新增一张高对比表单卡或第二套分隔线；重进或刷新时不以加载占位卸载已有表单。 |
 | 从若干选项中选一个设置值 | [admin.html](admin.html)：**Show 展示样式**与后台上传存储位置，搜 `picker:showStyle`、`picker:adminUploadStorage`、`toggleCfgPicker`。 | 不用原生 `<select>`、纯操作菜单或仅样式相似的自制下拉替换。 |
 | 并列视图、标签或短过滤项 | [admin.html](admin.html) 的分享子标签及 `.seg`、`.seg__opt`；其他页面找对应现有组件。 | 不把视图导航做成持久设置，或用表单下拉替代页签。 |
 | 开或关，且表示持续状态 | [assets/css/design-system.css](assets/css/design-system.css) 的 `.switch`，参考 [admin.html](admin.html) 的 `.cfg-row--switch`。 | 不用开关执行一次性删除、刷新或下载。 |

@@ -692,7 +692,7 @@ API Token 管理面板
 .token-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
 
 /* ===== 上传设置：访客开关 ===== */
-.settings-loading{display:flex;align-items:center;gap:8px;font-size:.82rem;color:var(--text-muted);padding:8px 0}
+.settings-loading{display:flex;align-items:center;gap:8px;min-height:36px;font-size:.82rem;color:var(--text-muted);padding:8px 0}
 /* =========================================================
 .set-group —— iOS inset-grouped 列表
 ---------------------------------------------------------
@@ -2934,10 +2934,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </div>
       </div>
 
-      <div class="settings-loading" v-if="settingsLoading">正在读取设置…</div>
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.settings.loaded && settingsLoading">
+        <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
+      </div>
 
       <template v-else>
-        <div class="cfg-group">
+        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(settingsLoading)">
           <div class="cfg-row cfg-row--switch">
             <div class="cfg-row__meta"><strong>允许访客上传</strong></div>
             <div class="cfg-row__ctrl">
@@ -2993,10 +2995,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </div>
       </div>
 
-      <div class="settings-loading" v-if="thumbLoading">正在读取设置…</div>
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.thumb.loaded && thumbLoading">
+        <span v-if="settingsLoadState.thumb.hintVisible" class="settings-loading__text">正在读取设置…</span>
+      </div>
 
       <template v-else>
-        <div class="cfg-group">
+        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.thumb.entering}" :aria-busy="String(thumbLoading)">
           <div class="cfg-row cfg-row--switch">
             <div class="cfg-row__meta"><strong>自动生成缩略图</strong></div>
             <div class="cfg-row__ctrl">
@@ -3499,10 +3503,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       </div>
     </div>
 
-    <div class="settings-loading" v-if="airdropLoading">正在读取设置…</div>
+    <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.airdrop.loaded && airdropLoading">
+      <span v-if="settingsLoadState.airdrop.hintVisible" class="settings-loading__text">正在读取设置…</span>
+    </div>
 
     <template v-else>
-      <div class="cfg-group">
+      <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" :aria-busy="String(airdropLoading)">
         <div class="cfg-row cfg-row--switch">
           <div class="cfg-row__meta"><strong>启用隔空投送</strong></div>
           <div class="cfg-row__ctrl">
@@ -3543,10 +3549,10 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </div>
       </div>
 
-      <div class="cfg-group-head" style="margin-top:12px">
+      <div class="cfg-group-head" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" style="margin-top:12px">
         <span class="cfg-group-title">配额与有效期</span>
       </div>
-      <div class="cfg-group">
+      <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" :aria-busy="String(airdropLoading)">
         <div class="cfg-row">
           <div class="cfg-row__meta"><strong>单文件上限</strong></div>
           <div class="cfg-row__ctrl">
@@ -3597,7 +3603,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       </div>
 
       <!-- 使用情况 -->
-      <div class="cfg-group-head" style="margin-top:14px">
+      <div class="cfg-group-head" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" style="margin-top:14px">
         <span class="cfg-group-title">使用情况</span>
         <div class="cfg-group-ops">
           <div class="cfg-picker-inline" :class="{'is-picker-open': openMenu==='picker:airdropDays'}">
@@ -3631,10 +3637,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </div>
       </div>
 
-      <div class="settings-loading" v-if="airdropStatsLoading">正在统计…</div>
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.airdropStats.loaded && airdropStatsLoading">
+        <span v-if="settingsLoadState.airdropStats.hintVisible" class="settings-loading__text">正在统计…</span>
+      </div>
 
         <template v-else-if="airdropStats">
-          <div class="share-metrics share-metrics--6">
+          <div class="share-metrics share-metrics--6" :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}" :aria-busy="String(airdropStatsLoading)">
             <div class="share-metric">
               <div class="share-metric__val">{{ airdropStats.total ?? 0 }}</div>
               <div class="share-metric__label">投递次数</div>
@@ -3661,7 +3669,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
             </div>
           </div>
 
-          <div class="airdrop-recent" v-if="airdropStats.recent && airdropStats.recent.length">
+          <div class="airdrop-recent" v-if="airdropStats.recent && airdropStats.recent.length" :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}" :aria-busy="String(airdropStatsLoading)">
             <div class="airdrop-recent__row airdrop-recent__row--head">
               <span>连接码</span><span>状态</span><span>收发 IP</span><span>角色</span><span>时间</span><span>耗时</span>
             </div>
@@ -3681,12 +3689,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
               <span>{{ formatDuration(r.completedAt ? (r.completedAt - r.createdAt) : null) }}</span>
             </div>
           </div>
-          <div class="cfg-empty" v-else>
+          <div class="cfg-empty" v-else :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}">
             <span>暂无投送记录</span>
           </div>
         </template>
 
-        <div class="cfg-alert" v-else-if="airdropStatsError">
+        <div class="cfg-alert" v-else-if="airdropStatsError" role="alert">
           <span>{{ airdropStatsError }}</span>
         </div>
 
@@ -3767,7 +3775,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         <div class="cfg-row__meta"><strong>KV</strong></div>
         <span class="cfg-row__val">{{ d1UpgradeKvLabel }}</span>
       </div>
-      <div v-if="showLegacyWriteSetting" class="cfg-row cfg-row--switch">
+      <div v-if="showLegacyWriteSetting" class="cfg-row cfg-row--switch" :class="{'is-settings-entering': settingsLoadState.settings.entering}">
         <div class="cfg-row__meta"><strong id="legacy-write-title">KV + D1 双写备份</strong></div>
         <div class="cfg-row__ctrl">
           <span v-if="storageSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
@@ -4319,7 +4327,10 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         </button>
       </div>
     </div>
-    <div class="cfg-group" v-if="hotlinkForm" :aria-busy="String(hotlinkSaving || settingsLoading)">
+    <div class="settings-loading" role="status" aria-live="polite" v-if="!hotlinkForm && settingsLoading">
+      <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
+    </div>
+    <div class="cfg-group" v-else-if="hotlinkForm" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(hotlinkSaving || settingsLoading)">
       <div class="cfg-row cfg-row--switch">
         <div class="cfg-row__meta"><strong id="hotlink-enabled-label">启用防盗链</strong></div>
         <div class="cfg-row__ctrl">
@@ -5081,6 +5092,10 @@ const DELETE_ANIM_MS = 240;
 const REFLOW_ANIM_MS = 280;
 const RESTORE_ANIM_MS = 280;
 const TRASH_PENDING_DELAY_MS = 80;
+/* 选项加载过渡时长（毫秒）：复用删除过渡的 80ms 防闪屏延迟与 240ms 短促节奏，
+   与 design-system.css 中 --dur-base 及 .is-settings-entering 保持一致。 */
+const SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS;
+const SETTINGS_ENTER_ANIM_MS = DELETE_ANIM_MS;
 
 /* ===== 目录树递归组件 =====
    与 index 的 folder-node 同构，但沿用 admin 的 .folder-tree-* 类名以复用现有样式；
@@ -5563,6 +5578,12 @@ const __kvApp = Vue.createApp({
 
     /* ---------- 访客上传设置 ---------- */
     settingsLoading: false,
+    settingsLoadState: {
+      settings:     { loaded: false, hintVisible: false, entering: false },
+      thumb:        { loaded: false, hintVisible: false, entering: false },
+      airdrop:      { loaded: false, hintVisible: false, entering: false },
+      airdropStats: { loaded: false, hintVisible: false, entering: false },
+    },
     settingsSaving: false,
     hotlinkForm: null,
     hotlinkSaving: false,
@@ -7942,6 +7963,7 @@ const __kvApp = Vue.createApp({
       KVaultQuickLook.close();
       this.openMenu = null;
       this.closeAccessSheet();
+      this._clearSettingsEntering();
       window.scrollTo(0, 0);
       this.onSectionEnter(name);
     },
@@ -9095,21 +9117,105 @@ const __kvApp = Vue.createApp({
     openSettingsPanel() { this.goSection('storage'); },
     closeSettingsPanel() { /* no-op：内联后无关闭语义 */ },
 
+    _isSettingsGroupVisible(key) {
+      if (key === 'settings') return this.activeSection === 'storage' || this.activeSection === 'system';
+      if (key === 'thumb') return this.activeSection === 'storage';
+      if (key === 'airdrop' || key === 'airdropStats') return this.activeSection === 'shares';
+      return false;
+    },
+    _clearSettingsEntering() {
+      const enterTimers = this._settingsEnterTimers;
+      if (enterTimers) {
+        Object.keys(enterTimers).forEach((k) => {
+          clearTimeout(enterTimers[k]);
+          delete enterTimers[k];
+        });
+      }
+      Object.values(this.settingsLoadState).forEach((st) => { st.entering = false; });
+    },
+    _beginSettingsLoad(key) {
+      const st = this.settingsLoadState[key];
+      if (!st) return 0;
+      const seqs = this._settingsLoadSeq || (this._settingsLoadSeq = Object.create(null));
+      const seq = (seqs[key] || 0) + 1;
+      seqs[key] = seq;
+
+      const hintTimers = this._settingsHintTimers || (this._settingsHintTimers = Object.create(null));
+      if (hintTimers[key]) {
+        clearTimeout(hintTimers[key]);
+        delete hintTimers[key];
+      }
+
+      if (st.loaded) {
+        st.hintVisible = false;
+        return seq;
+      }
+
+      st.hintVisible = false;
+      hintTimers[key] = setTimeout(() => {
+        delete hintTimers[key];
+        if ((this._settingsLoadSeq?.[key] || 0) !== seq || st.loaded) return;
+        st.hintVisible = true;
+      }, SETTINGS_HINT_DELAY_MS);
+      return seq;
+    },
+    _endSettingsLoad(key, seq, succeeded = true) {
+      const st = this.settingsLoadState[key];
+      if (!st) return;
+      const isLatest = (this._settingsLoadSeq?.[key] || 0) === seq;
+      const wasLoaded = st.loaded;
+      if (succeeded) st.loaded = true;
+      if (!isLatest) {
+        if (succeeded) {
+          const hintTimers = this._settingsHintTimers;
+          if (hintTimers && hintTimers[key]) {
+            clearTimeout(hintTimers[key]);
+            delete hintTimers[key];
+          }
+          st.hintVisible = false;
+        }
+        return;
+      }
+
+      const hintTimers = this._settingsHintTimers;
+      if (hintTimers && hintTimers[key]) {
+        clearTimeout(hintTimers[key]);
+        delete hintTimers[key];
+      }
+
+      const showedHint = st.hintVisible;
+      st.hintVisible = false;
+
+      if (!wasLoaded && showedHint && this._isSettingsGroupVisible(key) && !this._prefersReducedMotion()) {
+        const enterTimers = this._settingsEnterTimers || (this._settingsEnterTimers = Object.create(null));
+        if (enterTimers[key]) clearTimeout(enterTimers[key]);
+        st.entering = true;
+        enterTimers[key] = setTimeout(() => {
+          delete enterTimers[key];
+          st.entering = false;
+        }, SETTINGS_ENTER_ANIM_MS + 40);
+      }
+    },
+
     /* ================= 隔空投送（Beta） ================= */
     openAirdropPanel() { this.goSection('storage'); },
     closeAirdropPanel() { /* no-op：内联后无关闭语义 */ },
 
     async loadAirdropSettings() {
+      const loadSeq = this._beginSettingsLoad('airdrop');
       this.airdropLoading = true;
+      let loadedOk = false;
       try {
         const res = await fetch('/api/manage/settings', { credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '读取设置失败'));
         this.applyAirdropView(data);
+        loadedOk = true;
       } catch (e) {
         this.showToast(e.message || '读取隔空投送设置失败', 'error');
       } finally {
-        this.airdropLoading = false;
+        if ((this._settingsLoadSeq?.airdrop || 0) === loadSeq) this.airdropLoading = false;
+        this._endSettingsLoad('airdrop', loadSeq, loadedOk);
       }
     },
 
@@ -9189,8 +9295,10 @@ const __kvApp = Vue.createApp({
     },
 
     async loadAirdropStats() {
+      const loadSeq = this._beginSettingsLoad('airdropStats');
       this.airdropStatsLoading = true;
       this.airdropStatsError = '';
+      let loadedOk = false;
       try {
         const res = await fetch('/api/manage/airdrop-stats?days=' + encodeURIComponent(this.airdropDays), {
           credentials: 'include',
@@ -9207,11 +9315,13 @@ const __kvApp = Vue.createApp({
         this.airdropBackendLoaded = true;
         if (data.config) this.applyAirdropView({ airdrop: data.config });
         if (data.statsError) this.airdropStatsError = data.statsError;
+        loadedOk = Boolean(this.airdropStats);
       } catch (e) {
         this.airdropStats = null;
         this.airdropStatsError = e.message || '读取统计失败';
       } finally {
-        this.airdropStatsLoading = false;
+        if ((this._settingsLoadSeq?.airdropStats || 0) === loadSeq) this.airdropStatsLoading = false;
+        this._endSettingsLoad('airdropStats', loadSeq, loadedOk);
       }
     },
 
@@ -9259,16 +9369,20 @@ const __kvApp = Vue.createApp({
     },
 
     async loadSettings() {
+      const loadSeq = this._beginSettingsLoad('settings');
       this.settingsLoading = true;
+      let loadedOk = false;
       try {
         const res = await fetch('/api/manage/settings', { credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '读取设置失败'));
         this.applySettingsView(data);
+        loadedOk = true;
       } catch (e) {
         this.showToast(e.message || '读取设置失败', 'error');
       } finally {
-        this.settingsLoading = false;
+        if ((this._settingsLoadSeq?.settings || 0) === loadSeq) this.settingsLoading = false;
+        this._endSettingsLoad('settings', loadSeq, loadedOk);
       }
     },
 
@@ -9821,16 +9935,20 @@ const __kvApp = Vue.createApp({
 
     /* ================= 图片缩略图 ================= */
     async loadThumbSettings() {
+      const loadSeq = this._beginSettingsLoad('thumb');
       this.thumbLoading = true;
+      let loadedOk = false;
       try {
         const res = await fetch('/api/manage/settings', { credentials: 'include' });
         const data = await res.json();
         if (!res.ok) throw new Error(KVault.errorMessage(data, '读取缩略图设置失败'));
         this.applyThumbView(data);
+        loadedOk = true;
       } catch (e) {
         this.showToast(e.message || '读取缩略图设置失败', 'error');
       } finally {
-        this.thumbLoading = false;
+        if ((this._settingsLoadSeq?.thumb || 0) === loadSeq) this.thumbLoading = false;
+        this._endSettingsLoad('thumb', loadSeq, loadedOk);
       }
     },
 
@@ -11071,6 +11189,7 @@ const __kvApp = Vue.createApp({
         KVaultQuickLook.close();
         this.openMenu = null;
         this.closeAccessSheet();
+        this._clearSettingsEntering();
         window.scrollTo(0, 0);
         this.onSectionEnter(s);
       }
@@ -11134,6 +11253,11 @@ const __kvApp = Vue.createApp({
     if (this._stageLockTimer) { clearTimeout(this._stageLockTimer); this._stageLockTimer = null; }
     if (this._stageSettleRaf) { cancelAnimationFrame(this._stageSettleRaf); this._stageSettleRaf = 0; }
     if (this._stagePreRaf) { cancelAnimationFrame(this._stagePreRaf); this._stagePreRaf = 0; }
+    if (this._settingsHintTimers) {
+      Object.values(this._settingsHintTimers).forEach(clearTimeout);
+      this._settingsHintTimers = null;
+    }
+    this._clearSettingsEntering();
     this.stageSettling = false;
     try {
       if (this._schemeHandler) {

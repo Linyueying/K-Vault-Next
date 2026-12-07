@@ -1268,6 +1268,26 @@ html[data-theme="dark"] .toast-stack {
   animation-name:vaultRowIn;
 }
 
+/* --------------------------------------------------------------------------
+   选项加载过渡（admin 设置区块）
+   --------------------------------------------------------------------------
+   参考上方文件删除离场的短促节奏（80ms 防闪屏延迟、var(--dur-fast) / var(--dur-base)）
+   与轻量反向位移（vaultRowOut -4px → 此处 +4px 淡入），仅用于中性载入语义，
+   不借用危险色。backwards 填充确保动画结束后恢复 transform:none，不残留合成层，
+   也不影响分组内 .cfg-popover 定位。
+   -------------------------------------------------------------------------- */
+@keyframes settingsLoadIn {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.settings-loading__text {
+  display: inline-block;
+  animation: settingsLoadIn var(--dur-fast) var(--ease-fluid) backwards;
+}
+.is-settings-entering {
+  animation: settingsLoadIn var(--dur-base) var(--ease-fluid) backwards;
+}
+
 /* 入场已纯 transform + opacity，无 filter：低性能档无需再单独撤 blur */
 
 /* --------------------------------------------------------------------------
@@ -1650,6 +1670,8 @@ html[data-theme="dark"][data-perf="low"] {
   }
   /* Dock 滑动指示器：直接跳格，不做弹性滑动（页面内联不重复声明该媒体查询）。 */
   .dock__indicator { transition: none !important; }
+  .settings-loading__text,
+  .is-settings-entering { animation: none !important; }
 }
 
 /* ==========================================================================
