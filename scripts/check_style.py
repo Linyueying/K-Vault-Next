@@ -68,6 +68,11 @@ def check(path):
         problems.append('宣传页不得加入 data-product-corners')
     if filename != 'promo.html' and not product_corners:
         problems.append('产品页根元素未声明 data-product-corners')
+    corner_script = '/assets/js/product-corner-path.js' in html
+    if filename in ('promo.html', 'gallery.html') and corner_script:
+        problems.append('宣传或跳转页不得加载圆角路径增强')
+    if filename not in ('promo.html', 'gallery.html') and not corner_script:
+        problems.append('产品页未加载圆角路径增强')
 
     # 7) 引用的 CSS 变量是否在共享层里有定义
     return problems

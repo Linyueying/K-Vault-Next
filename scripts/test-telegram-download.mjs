@@ -382,6 +382,7 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     assert.match(html, /<span>24 B<\/span>\s*<span>MP4<\/span>/);
     assert.match(html, /\/assets\/css\/direct-download\.css/);
     assert.match(html, /<html\b[^>]*\sdata-product-corners(?=[\s=>])/);
+    assert.match(html, /<script type="module" src="\/assets\/js\/product-corner-path\.js"><\/script>/);
     assert.doesNotMatch(html, /<script>alert/);
   }
   assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE kv_key = ?').get(key).share_download_count, 1);

@@ -1225,6 +1225,7 @@ export function telegramDownloadPage(fileName, totalSize) {
 <script src="/assets/js/theme.js"></script>
 <script defer src="/assets/js/app-core.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
+<script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
 <main class="card download-card" data-direct-download data-file-size="${totalSize}">
