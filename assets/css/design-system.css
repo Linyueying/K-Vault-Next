@@ -1374,6 +1374,15 @@ html[data-theme="dark"] .toast-stack {
 .dialog-enter-from :is(.modal, .dialog-panel, .modal-card) { transform: translateY(12px) scale(0.96); }
 .dialog-leave-to :is(.modal, .dialog-panel, .modal-card) { transform: translateY(8px) scale(0.98); }
 
+/* Native admin file modals use the same offsets; leave may interrupt enter. */
+@keyframes adminFileDialogIn{from{opacity:0;transform:translateY(12px) scale(.96)}}
+@keyframes adminFileDialogOut{
+  from{opacity:var(--file-dialog-exit-opacity,1);transform:var(--file-dialog-exit-transform,none)}
+  to{opacity:0;transform:translateY(8px) scale(.98)}
+}
+@keyframes adminFileBackdropIn{from{opacity:0}}
+@keyframes adminFileBackdropOut{from{opacity:var(--file-dialog-exit-backdrop,1)}to{opacity:0}}
+
 /* ==========================================================================
    13.9 模态面板基类
    ----------------------------------------------------------------------

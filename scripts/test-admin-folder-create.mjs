@@ -237,3 +237,60 @@ test('mixed selection collapses descendants and a partial retry does not replay 
   await app.confirmMove();
   assert.deepEqual(operations, [['a', '目标'], ['c', '目标'], ['c', '目标']]);
 });
+
+function fakeDialogAnimation(dialog) {
+  let finish;
+  const attributes = new Set();
+  const motion = { animationName: 'adminFileDialogOut' };
+  Object.assign(dialog, {
+    firstElementChild: { inert: false },
+    setAttribute(name) { attributes.add(name); },
+    removeAttribute(name) { attributes.delete(name); },
+    getAnimations() { return attributes.has('data-file-dialog-closing') ? [motion] : []; },
+  });
+  return {
+    start() { motion.finished = new Promise(resolve => { finish = resolve; }); },
+    async complete() { finish(); await Promise.resolve(); },
+  };
+}
+
+test('closing retains the modal and locks duplicate submissions until CSS exit completes', async () => {
+  const { app, requests, dialog } = setup();
+  const animation = fakeDialogAnimation(dialog);
+  animation.start();
+  app.createFolder();
+  app.folderCreate.name = '资料';
+  await app.submitCreateFolder();
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.firstElementChild.inert, true);
+  await app.submitCreateFolder();
+  app.closeFolderCreate();
+  assert.equal(requests.length, 1);
+  await animation.complete();
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.firstElementChild.inert, false);
+});
+
+test('an old exit cannot close a modal reopened after an external/native close', async () => {
+  const { app, dialog } = setup();
+  const animation = fakeDialogAnimation(dialog);
+  animation.start();
+  app.createFolder();
+  app.closeFolderCreate();
+  assert.equal(dialog.open, true);
+  dialog.close();
+  app.createFolder();
+  await animation.complete();
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.firstElementChild.inert, false);
+});
+
+test('reduced motion keeps immediate native close and avoids the exit lock', () => {
+  const { app, dialog } = setup();
+  fakeDialogAnimation(dialog);
+  app._prefersReducedMotion = () => true;
+  app.createFolder();
+  app.closeFolderCreate();
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.firstElementChild.inert, false);
+});

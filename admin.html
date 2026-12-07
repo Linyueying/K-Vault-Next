@@ -1854,6 +1854,15 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
   box-shadow: var(--shadow-elevated);
 }
 .admin-upload-dialog::backdrop { background: rgba(15, 23, 42, .36); }
+/* 原生文件弹窗沿用共享 dialog 的短位移、缩放、淡入淡出；遮罩单独过渡。 */
+.admin-file-modal[open]{animation:adminFileDialogIn var(--overlay-enter) var(--ease-apple) both;}
+.admin-file-modal[open]::backdrop{animation:adminFileBackdropIn var(--overlay-enter) var(--ease-apple) both;}
+.admin-file-modal[open][data-file-dialog-closing]{animation:adminFileDialogOut var(--overlay-leave) var(--ease-press) both;pointer-events:none}
+.admin-file-modal[open][data-file-dialog-closing]::backdrop{animation:adminFileBackdropOut var(--overlay-leave) var(--ease-press) both;}
+@media(prefers-reduced-motion:reduce){
+  .admin-file-modal[open],.admin-file-modal[open]::backdrop,
+  .admin-file-modal[open][data-file-dialog-closing],.admin-file-modal[open][data-file-dialog-closing]::backdrop{animation:none}
+}
 .admin-upload-form { display: grid; gap: var(--sp-3); padding: clamp(16px, 5vw, 24px); }
 .admin-upload-form .cfg-head { margin: 0; }
 .admin-upload-form .cfg-head__sub { overflow-wrap: anywhere; }
@@ -4683,8 +4692,8 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   </div>
   </transition>
   <!-- ===== 新建 / 重命名：同一个单名称编辑器，不接受路径 ===== -->
-  <dialog ref="folderCreateDialog" class="folder-create-dialog" aria-labelledby="folder-create-title"
-          aria-describedby="folder-create-location" @click.self="closeFolderCreate" @close="restoreFolderDialogFocus">
+  <dialog ref="folderCreateDialog" class="folder-create-dialog admin-file-modal" aria-labelledby="folder-create-title"
+          aria-describedby="folder-create-location" @cancel.prevent="closeFolderCreate" @click.self="closeFolderCreate" @close="restoreFolderDialogFocus">
     <form class="folder-create-form" @submit.prevent="submitCreateFolder">
       <header class="cfg-head">
         <div class="cfg-head__text">
@@ -4717,7 +4726,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
       <p class="kv-transfer-drop__hint">{{ folderPath || '根目录' }} · 松开后可预览并确认</p>
     </div>
   </div>
-  <dialog ref="adminUploadDialog" class="admin-upload-dialog" aria-labelledby="admin-upload-title"
+  <dialog ref="adminUploadDialog" class="admin-upload-dialog admin-file-modal" aria-labelledby="admin-upload-title"
           aria-describedby="admin-upload-location" @cancel.prevent="cancelAdminUploadDialog" @close="resetAdminUpload"
           @dragenter="onAdminUploadModalDrag" @dragover="onAdminUploadModalDrag"
           @dragleave="onAdminUploadModalDrag" @drop="onAdminUploadModalDrag">
@@ -4817,7 +4826,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </form>
   </dialog>
   <!-- ===== 逐层浏览目标目录；浏览、建目录和移动分别确认 ===== -->
-  <dialog ref="movePickerDialog" class="folder-create-dialog folder-move-dialog"
+  <dialog ref="movePickerDialog" class="folder-create-dialog folder-move-dialog admin-file-modal"
           aria-labelledby="move-picker-title" aria-describedby="move-picker-source"
           @cancel.prevent="closeMovePicker" @click.self="closeMovePicker" @close="restoreFolderDialogFocus">
     <div v-if="moveVisible" class="folder-move-body" :aria-busy="moveBusy">
@@ -5343,6 +5352,8 @@ const qTipComponent = {
 `,
 };
 
+// DOM-only tickets: a cancelled animation from an older open cycle cannot close a reopened dialog.
+const fileDialogExits = new WeakMap();
 const __kvApp = Vue.createApp({
   mixins: [window.KVaultCollectAdmin, window.KVaultAdminUpload],
   components: {
@@ -8213,6 +8224,57 @@ const __kvApp = Vue.createApp({
     createFolder() {
       this.openFolderNameEditor(this.normalizeFolderPath(this.folderPath));
     },
+    showFileOperationDialog(dialog) {
+      // Also reset a close interrupted by dialog removal or an external native close.
+      fileDialogExits.get(dialog)?.reset();
+      dialog.showModal();
+    },
+    fileOperationDialogClosing(dialog) {
+      return !!dialog && fileDialogExits.has(dialog);
+    },
+    closeFileOperationDialog(dialog, afterClose) {
+      if (!dialog?.open || this.fileOperationDialogClosing(dialog)) return;
+      const content = dialog.firstElementChild;
+      // Native close is the fallback (including reduced motion). There is no fake overlay
+      // and no guessed timer: the CSS exit keeps native modality until the animation settles.
+      if (!content || !dialog.getAnimations || this._prefersReducedMotion()) {
+        dialog.close();
+        afterClose?.();
+        return;
+      }
+      // If dismissed mid-entry, start fading from what is on screen, not from full opacity.
+      const interrupted = dialog.getAnimations().some(animation =>
+        animation.animationName === 'adminFileDialogIn' && animation.playState === 'running');
+      if (interrupted) {
+        const panel = getComputedStyle(dialog), backdrop = getComputedStyle(dialog, '::backdrop');
+        dialog.style.setProperty('--file-dialog-exit-opacity', panel.opacity);
+        dialog.style.setProperty('--file-dialog-exit-transform', panel.transform);
+        dialog.style.setProperty('--file-dialog-exit-backdrop', backdrop.opacity);
+      }
+      const wasInert = content.inert;
+      const exit = { reset() {
+        fileDialogExits.delete(dialog);
+        content.inert = wasInert;
+        dialog.removeAttribute('data-file-dialog-closing');
+        if (interrupted) {
+          for (const property of ['opacity', 'transform', 'backdrop']) {
+            dialog.style.removeProperty('--file-dialog-exit-' + property);
+          }
+        }
+      } };
+      fileDialogExits.set(dialog, exit);
+      content.inert = true;
+      dialog.setAttribute('data-file-dialog-closing', '');
+      const finish = () => {
+        if (fileDialogExits.get(dialog) !== exit) return;
+        if (dialog.open) dialog.close();
+        exit.reset();
+        afterClose?.();
+      };
+      const motion = dialog.getAnimations().find(animation => animation.animationName === 'adminFileDialogOut');
+      if (motion?.finished) motion.finished.then(finish, finish);
+      else finish();
+    },
     restoreFolderDialogFocus() {
       // A successful move/rename can remove the row that opened this native dialog.
       // The browser handles normal cancellation; retain a useful stop if that row vanished.
@@ -8226,19 +8288,19 @@ const __kvApp = Vue.createApp({
       const dialog = this.$refs.folderCreateDialog;
       if (!dialog || dialog.open) return;
       this.folderCreate = { parent, source, name: source.split('/').pop(), error: '' };
-      dialog.showModal();
+      this.showFileOperationDialog(dialog);
       this.$nextTick(() => {
-        if (!dialog.open) return;
+        if (!dialog.open || this.fileOperationDialogClosing(dialog)) return;
         this.$refs.folderCreateName?.focus();
         if (source) this.$refs.folderCreateName?.select();
       });
     },
     closeFolderCreate() {
-      const dialog = this.$refs.folderCreateDialog;
-      if (dialog?.open) dialog.close();
+      this.closeFileOperationDialog(this.$refs.folderCreateDialog);
     },
     async submitCreateFolder() {
-      if (!this.$refs.folderCreateDialog?.open) return;
+      const dialog = this.$refs.folderCreateDialog;
+      if (!dialog?.open || this.fileOperationDialogClosing(dialog)) return;
       const { parent, source } = this.folderCreate;
       const name = String(this.folderCreate.name || '').trim();
       const path = parent ? parent + '/' + name : name;
@@ -8522,8 +8584,10 @@ const __kvApp = Vue.createApp({
       this.openMenu = null;
       this.moveVisible = true;
       this.browseMoveTarget(!this.isInsideMoveSource(start) && this.moveFolderIndex.has(start) ? start : '', false);
-      dialog.showModal();
-      this.$nextTick(() => { if (dialog.open) this.$refs.movePickerHeading?.focus({ preventScroll: true }); });
+      this.showFileOperationDialog(dialog);
+      this.$nextTick(() => {
+        if (dialog.open && !this.fileOperationDialogClosing(dialog)) this.$refs.movePickerHeading?.focus({ preventScroll: true });
+      });
     },
     browseMoveTarget(path, focus = true) {
       if (this.moveBusy || this.isInsideMoveSource(path) || !this.moveFolderIndex.has(path)) return;
@@ -8604,13 +8668,15 @@ const __kvApp = Vue.createApp({
     },
     closeMovePicker() {
       if (this.moveBusy) return;
-      if (this.$refs.movePickerDialog?.open) this.$refs.movePickerDialog.close();
-      this.moveVisible = false;
-      this.moveFiles = [];
-      this.moveFolderSources = [];
+      this.closeFileOperationDialog(this.$refs.movePickerDialog, () => {
+        this.moveVisible = false;
+        this.moveFiles = [];
+        this.moveFolderSources = [];
+      });
     },
     async confirmMove() {
-      if (!this.moveVisible || this.moveBusy || this.moveNewOpen || this.folderLoading || this.folderLoadError) return;
+      if (!this.moveVisible || this.fileOperationDialogClosing(this.$refs.movePickerDialog) ||
+          this.moveBusy || this.moveNewOpen || this.folderLoading || this.folderLoadError) return;
       this.moveError = this.moveDestinationProblem(this.moveTarget);
       if (this.moveError) return;
       this.moveBusy = true;
@@ -8632,7 +8698,8 @@ const __kvApp = Vue.createApp({
       this.$nextTick(() => (this.moveNewOpen ? this.$refs.moveNewName : this.$refs.moveNewToggle)?.focus());
     },
     async createMoveDestination() {
-      if (!this.moveVisible || !this.moveNewOpen || this.moveBusy || this.folderLoading || this.folderLoadError) return;
+      if (!this.moveVisible || this.fileOperationDialogClosing(this.$refs.movePickerDialog) ||
+          !this.moveNewOpen || this.moveBusy || this.folderLoading || this.folderLoadError) return;
       const name = String(this.newFolder || '').trim();
       const parent = this.moveTarget;
       const path = parent ? parent + '/' + name : name;

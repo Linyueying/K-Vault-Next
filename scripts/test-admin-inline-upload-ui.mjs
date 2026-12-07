@@ -37,6 +37,9 @@ function setup(opts = {}) {
   const app = {
     ...mixin.data(), ...mixin.methods,
     openMenu: null,
+    showFileOperationDialog(modal) { modal.showModal(); },
+    closeFileOperationDialog(modal) { modal.close(); },
+    fileOperationDialogClosing() { return false; },
     toggleCfgPicker(key) { this.openMenu = this.openMenu === key ? null : key; },
     activeSection: 'files', folderPath: '/学习/物理/', drag: { ids: [], folderPath: '' },
     normalizeFolderPath(path) { return path.split('/').filter(Boolean).join('/'); },

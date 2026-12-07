@@ -75,7 +75,7 @@
         if (!dialog || this.adminUploadBlocked()) return;
         this.adminUpload = blankUpload(this.normalizeFolderPath(this.folderPath));
         this.addAdminUploadFiles(files, skipped);
-        dialog.showModal();
+        this.showFileOperationDialog(dialog);
         this.loadAdminUploadTargets();
       },
 
@@ -132,7 +132,7 @@
 
       closeAdminUpload() {
         if (this.adminUpload.busy) return;
-        this.$refs.adminUploadDialog?.close();
+        this.closeFileOperationDialog(this.$refs.adminUploadDialog);
       },
 
       resetAdminUpload() {
@@ -213,13 +213,15 @@
       },
 
       startAdminUpload() {
-        if (!this.adminUploadCanStart || !this.$refs.adminUploadDialog?.open) return;
+        const dialog = this.$refs.adminUploadDialog;
+        if (!this.adminUploadCanStart || !dialog?.open || this.fileOperationDialogClosing(dialog)) return;
         this.closeAdminUploadStorage();
         return this.runAdminUpload(this.adminUpload.files.slice());
       },
 
       retryAdminUpload(item) {
-        if (this.adminUpload.busy || !this.$refs.adminUploadDialog?.open || !item.retryable ||
+        const dialog = this.$refs.adminUploadDialog;
+        if (this.adminUpload.busy || !dialog?.open || this.fileOperationDialogClosing(dialog) || !item.retryable ||
             !['failed', 'cancelled'].includes(item.state) || !this.adminUpload.files.includes(item)) return;
         return this.runAdminUpload([item]);
       },
@@ -311,6 +313,7 @@
         if (this.adminUploadBlocked() || !isFileDrag(event.dataTransfer)) return;
         event.preventDefault();
         event.stopPropagation();
+        if (this.fileOperationDialogClosing(this.$refs.adminUploadDialog)) return;
         if (event.type === 'drop') {
           upload.pageDrag = 0;
           const { files, skipped } = droppedFiles(event.dataTransfer);
@@ -331,6 +334,7 @@
         if (!isFileDrag(event.dataTransfer)) return;
         event.preventDefault();
         event.stopPropagation();
+        if (this.fileOperationDialogClosing(this.$refs.adminUploadDialog)) return;
         if (event.type === 'drop') {
           upload.modalDrag = 0;
           if (upload.started) return;
