@@ -933,7 +933,7 @@
                   class="btn btn--primary btn--lg"
                   type="button"
                   :disabled="fastDl.active || fastDl.preparing"
-                  @click="startFastDownload"
+                  @click="startFastDownload()"
                 >
                   <i class="fas fa-arrow-down"></i> 下载文件
                 </button>
@@ -950,7 +950,7 @@
                   v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
                   class="btn btn--lg"
                   type="button"
-                  @click="startFastDownload"
+                  @click="startFastDownload()"
                 >
                   <i class="fas fa-bolt"></i> 多路断点加速下载
                 </button>
@@ -1812,67 +1812,74 @@ setTimeout(function () {
         });
       },
 
-      startFastDownload: async function () {
+      startFastDownload: async function (useBrowserStorage = false) {
         if (this.fastDl.active || this.fastDl.preparing || !this.canFastDownload) return;
+        useBrowserStorage = useBrowserStorage === true;
         var self = this;
         var streamUrl = this.fileStreamUrl(this.info);
         if (!streamUrl) return;
+        var fileName = this.info.fileName || 'download';
+        var size = Number(this.info.fileSize) || 0;
+        // The optional acceleration button also serves ordinary storage files.
+        var requireTelegramChunks = Boolean(this.preferResumableDownload);
+        // The in-app guard copies and opens its target. Reopen the share page
+        // with only the public identifier, not the authenticated file URL.
+        var guideUrl = new URL('/share.html', window.location.href);
+        guideUrl.searchParams.set(this.isBundle ? 'b' : 's', this.shareId);
+        if (KVault.guardDownload(guideUrl.href, fileName)) return;
 
-        var download;
+        var writable, job;
+        var preparing = true;
         this.fastDl.preparing = true;
         try {
-          download = await KVault.prepareResumableDownload(streamUrl, this.info.fileName, this.info.fileSize, 'share');
-        } catch (err) {
-          if (err && err.name !== 'AbortError') this.toast('无法准备文件下载', 'error');
-          return;
-        } finally {
+          var download = await KVault.prepareResumableDownload(streamUrl, fileName, size, 'share', { useBrowserStorage });
+          writable = download.writable;
+          preparing = false;
           this.fastDl.preparing = false;
-        }
-        var writable = download.writable;
 
-        this.fastDl.active = true;
-        this.fastDl.paused = false;
-        this.fastDl.percent = 0;
-        this.fastDl.loaded = 0;
-        this.fastDl.total = Number(this.info.fileSize) || 0;
-        this.fastDl.speedBps = 0;
-        this.fastDl.etaSeconds = 0;
-        this.fastDl.cooldownSec = 0;
-        this.fastDl.lanes = 0;
+          this.fastDl.active = true;
+          this.fastDl.paused = false;
+          this.fastDl.percent = 0;
+          this.fastDl.loaded = 0;
+          this.fastDl.total = size;
+          this.fastDl.speedBps = 0;
+          this.fastDl.etaSeconds = 0;
+          this.fastDl.cooldownSec = 0;
+          this.fastDl.lanes = 0;
 
-        var job = KVault.downloadResumable(download.url, {
-          fileName: this.info.fileName || 'download',
-          maxConcurrency: 6,
-          writable: writable,
-          onProgress: function (p) {
-            self.fastDl.loaded = p.loaded || 0;
-            self.fastDl.total = p.total || self.fastDl.total;
-            self.fastDl.percent = p.percent || 0;
-            self.fastDl.speedBps = p.speedBps || 0;
-            self.fastDl.etaSeconds = p.etaSeconds || 0;
-            self.fastDl.cooldownSec = p.status === 'cooldown' ? (p.cooldownSec || 0) : 0;
-            self.fastDl.lanes = p.activeLanes || 0;
-            self.fastDl.paused = p.status === 'paused';
-          }
-        });
-        this.fastDl.controller = typeof Vue !== 'undefined' && typeof Vue.markRaw === 'function' ? Vue.markRaw(job) : job;
+          job = KVault.downloadResumable(download.url, {
+            fileName: fileName,
+            maxConcurrency: 6,
+            writable: writable,
+            requireTelegramChunks: requireTelegramChunks,
+            onProgress: function (p) {
+              self.fastDl.loaded = p.loaded || 0;
+              self.fastDl.total = p.total || self.fastDl.total;
+              self.fastDl.percent = p.percent || 0;
+              self.fastDl.speedBps = p.speedBps || 0;
+              self.fastDl.etaSeconds = p.etaSeconds || 0;
+              self.fastDl.cooldownSec = p.status === 'cooldown' ? (p.cooldownSec || 0) : 0;
+              self.fastDl.lanes = p.activeLanes || 0;
+              self.fastDl.paused = p.status === 'paused';
+            }
+          });
+          this.fastDl.controller = typeof Vue !== 'undefined' && typeof Vue.markRaw === 'function' ? Vue.markRaw(job) : job;
 
-        try {
           var res = await job.promise;
           if (res && res.fallbackNative) {
-            var isLargeTg = res.storageHint === 'telegram-chunked' || Number(this.info.fileSize) > 400 * 1024 * 1024;
-            if (KVault.guardDownload(this.downloadUrl, this.info.fileName)) return;
-            this.toast(
-              isLargeTg
-                ? '已切换浏览器原生下载；超大 Telegram 文件若中途中断，建议用桌面 Chrome/Edge 加速下载或支持 Range 续传的下载器'
-                : '文件较大，已切换为浏览器原生下载',
-              'info'
-            );
+            if (!KVault.canFallbackToNativeDownload(res, requireTelegramChunks)) {
+              throw new Error('当前浏览器无法保存此文件，请换用支持文件写入的浏览器');
+            }
+            var nativeUrl = new URL(download.url, window.location.href);
+            nativeUrl.searchParams.set('dl', '1');
+            if (KVault.guardDownload(guideUrl.href, fileName)) return;
+            this.toast(res.reason === 'storage-moved'
+              ? '文件已不在 Telegram，已切换浏览器原生下载'
+              : '已切换浏览器原生下载，请查看浏览器下载记录', 'info');
             var a = document.createElement('a');
-            var nativeUrl = new URL(this.downloadUrl, window.location.href);
-            nativeUrl.searchParams.set('downloadSource', 'share');
             a.href = nativeUrl.href;
-            a.download = this.info.fileName || '';
+            a.download = fileName;
+            a.rel = 'noopener';
             a.style.display = 'none';
             document.body.appendChild(a);
             a.click();
@@ -1881,17 +1888,25 @@ setTimeout(function () {
             this.toast('下载完成', 'success');
           }
         } catch (err) {
-          if (writable && typeof writable.abort === 'function') {
+          if (!job && writable && typeof writable.abort === 'function') {
             try { await writable.abort(); } catch (e) {}
           }
-          if (!err || err.message !== '__CANCELLED__') {
-            this.toast((err && err.message) || '加速下载失败，请使用普通下载', 'error');
-          }
+          var feedback = KVault.downloadErrorFeedback(err, preparing);
+          var options = feedback.kind === 'save-cancelled' && !useBrowserStorage &&
+            size > KVault.downloadBlobBudget && KVault.canStageTelegramDownload() ? {
+              duration: 12000,
+              actionLabel: '由浏览器保存',
+              action: function () { return self.startFastDownload(true); }
+            } : undefined;
+          this.toast(feedback.message, feedback.type, options);
         } finally {
+          this.fastDl.preparing = false;
           this.fastDl.active = false;
           this.fastDl.paused = false;
+          this.fastDl.speedBps = 0;
           this.fastDl.etaSeconds = 0;
           this.fastDl.cooldownSec = 0;
+          this.fastDl.lanes = 0;
           this.fastDl.controller = null;
         }
       },
@@ -1911,10 +1926,7 @@ setTimeout(function () {
       cancelFastDownload: function () {
         var ctrl = this.fastDl.controller;
         if (ctrl) ctrl.cancel();
-        this.fastDl.active = false;
-        this.fastDl.paused = false;
-        this.fastDl.controller = null;
-        this.toast('已取消下载', 'info');
+        // Keep the task guarded until its promise finishes cleaning up.
       },
 
       /**
@@ -2023,8 +2035,8 @@ setTimeout(function () {
         return Math.floor(months / 12) + ' 年前';
       },
 
-      toast: function (text, type) {
-        KVault.showToast(text, type);
+      toast: function (text, type, options) {
+        KVault.showToast(text, type, options);
       }
     }
   });

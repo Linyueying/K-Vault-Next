@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { clearTgFilePathMemoryCache, onRequest } from '../functions/file/[[path]].js';
+import { registerFileRecord } from '../functions/utils/file-record.js';
+import { buildPasswordFields } from '../functions/utils/share-options.js';
+import { buildBundlePasswordFields, writeBundle } from '../functions/utils/share-bundle.js';
+import { makeMigratedEnv } from './test-utils.mjs';
+
+// These fixtures use local SQLite and mocked Telegram responses only. They do
+// not exercise an Android browser, a live Telegram account, or production data.
+const password = 'local test +/&?=only';
+const bytes = Uint8Array.from({ length: 12 }, (_, index) => index);
+
+async function protectedDownload(t, kind) {
+  clearTgFilePathMemoryCache();
+  const records = new Map();
+  const env = {
+    ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_DOWNLOAD_TEST',
+    img_url: {
+      async get(key) { return records.get(key)?.value ?? null; },
+      async getWithMetadata(key) { return records.get(key) ?? null; },
+      async put(key, value, options = {}) { records.set(key, { value, metadata: options.metadata ?? null }); },
+      async delete(key) { records.delete(key); },
+    },
+  };
+  t.after(() => env._db.close());
+  const key = `telegram:protected-${kind}.bin`;
+  const chunks = [0, 1, 2].map(index => ({
+    i: index, fileId: `protected-${kind}-${index}`, size: 4,
+  }));
+  const originBodies = [];
+  const origin = t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.hostname, 'api.telegram.org');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(url.searchParams.has('password'), false, 'share credentials must not reach Telegram');
+    assert.equal(url.searchParams.has('b'), false);
+    if (url.pathname.endsWith('/getFile')) {
+      const id = url.searchParams.get('file_id');
+      assert.ok(chunks.some(chunk => chunk.fileId === id), 'unexpected upstream file lookup');
+      return Response.json({ ok: true, result: { file_path: `fixture/${id}.bin` } });
+    }
+    const chunk = chunks.find(part => url.pathname.endsWith(`/fixture/${part.fileId}.bin`));
+    assert.ok(chunk, 'unexpected upstream request');
+    const range = new Headers(options.headers).get('Range');
+    originBodies.push({ id: chunk.fileId, range });
+    const part = bytes.slice(chunk.i * 4, chunk.i * 4 + 4);
+    if (range) {
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      assert.ok(match, 'upstream slices must also have finite bounds');
+      const start = Number(match[1]), end = Number(match[2]);
+      assert.ok(start >= 0 && end >= start && end < part.length);
+      return new Response(part.slice(start, end + 1), { status: 206, headers: {
+        'Content-Length': String(end - start + 1),
+        'Content-Range': `bytes ${start}-${end}/${part.length}`,
+      } });
+    }
+    // A whole physical chunk is bounded to four bytes; it is not the complete
+    // virtual file and must never cause the other chunks to be fetched here.
+    return new Response(part, { headers: { 'Content-Length': String(part.length) } });
+  });
+  t.mock.method(console, 'warn', () => {});
+  await registerFileRecord(env, key, {
+    fileName: `protected-${kind}.bin`, storageType: 'telegram', fileSize: bytes.length,
+    telegramChunked: true, telegramChunks: chunks,
+    ...(kind === 'single' ? await buildPasswordFields(password) : {}),
+  });
+  const address = new URL(`https://vault.test/file/${encodeURIComponent(key)}`);
+  address.searchParams.set('dl', '1');
+  address.searchParams.set('downloadSource', 'share');
+  if (kind === 'bundle') {
+    await writeBundle(env, {
+      slug: 'protected-download-bundle', type: 'files', fileIds: [key],
+      ...(await buildBundlePasswordFields(password)),
+    });
+    address.searchParams.set('b', 'protected-download-bundle');
+    const record = env._db.prepare('SELECT share_password_hash FROM files WHERE kv_key = ?').get(key);
+    assert.ok(!record.share_password_hash, 'the bundle gate must protect an otherwise public member');
+  }
+  async function request({ method = 'GET', credential = password, headers = {} } = {}) {
+    const url = new URL(address);
+    if (credential !== null) url.searchParams.set('password', credential);
+    const background = [];
+    const response = await onRequest({
+      env, params: { path: key },
+      request: new Request(url, { method, headers }),
+      waitUntil(promise) { background.push(promise); },
+    });
+    await Promise.all(background);
+    return response;
+  }
+  return { request, origin, originBodies, chunks };
+}
+
+for (const kind of ['single', 'bundle']) {
+  test(`protected ${kind} Telegram download authenticates HEAD and every bounded GET`, async t => {
+    const fixture = await protectedDownload(t, kind);
+    const { request, origin, originBodies, chunks } = fixture;
+    async function assertDenied() {
+      const before = origin.mock.callCount();
+      for (const method of ['HEAD', 'GET']) {
+        for (const [credential, status] of [[null, 401], ['wrong-local-password', 403]]) {
+          const response = await request({ method, credential, headers: { Range: 'bytes=4-7' } });
+          assert.equal(response.status, status, `${method} must require the ${kind} password`);
+          if (method === 'HEAD') assert.equal(response.body, null);
+          else await response.arrayBuffer();
+        }
+      }
+      assert.equal(origin.mock.callCount(), before, 'denied requests must not contact Telegram');
+    }
+    await assertDenied();
+
+    const head = await request({ method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.body, null);
+    assert.equal(head.headers.get('Content-Length'), '12');
+    assert.equal(head.headers.get('X-KVault-Storage'), 'telegram-chunked');
+    assert.equal(head.headers.get('X-KVault-Max-Chunk-Span'), '1');
+    assert.equal(head.headers.get('X-KVault-Chunk-Size'), '4');
+    const etag = head.headers.get('ETag');
+    assert.match(etag, /^"[a-f0-9]+"$/);
+    assert.equal(origin.mock.callCount(), 0, 'authorized HEAD must use local metadata only');
+
+    const downloaded = [];
+    for (let start = 0; start < bytes.length; start += 4) {
+      const response = await request({ headers: { Range: `bytes=${start}-${start + 3}`, 'If-Range': etag } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('Content-Range'), `bytes ${start}-${start + 3}/12`);
+      assert.equal(response.headers.get('Content-Length'), '4');
+      assert.match(response.headers.get('Content-Disposition'), /^attachment;/);
+      downloaded.push(...new Uint8Array(await response.arrayBuffer()));
+    }
+    assert.deepEqual(downloaded, [...bytes]);
+    assert.deepEqual(originBodies.map(part => part.id), chunks.map(part => part.fileId));
+    await assertDenied(); // Cached upstream paths must not bypass the share gates.
+  });
+
+  test(`protected ${kind} Telegram download retains full, invalid and wide Range limits`, async t => {
+    const { request, origin, originBodies, chunks } = await protectedDownload(t, kind);
+    const etag = (await request({ method: 'HEAD' })).headers.get('ETag');
+    const full = await request();
+    assert.equal(full.status, 422);
+    assert.equal(full.headers.get('X-KVault-Download-Error'), 'range-required');
+    assert.equal(full.headers.get('X-KVault-Max-Range-End'), '3');
+    await full.arrayBuffer();
+    for (const range of ['bytes=0-1,4-5', 'bytes=invalid', 'bytes=12-13']) {
+      const response = await request({ headers: { Range: range } });
+      assert.equal(response.status, 416, range);
+      assert.equal(response.headers.get('Content-Range'), 'bytes */12');
+      await response.arrayBuffer();
+    }
+    const stale = await request({ headers: { Range: 'bytes=4-7', 'If-Range': '"stale-version"' } });
+    assert.equal(stale.status, 412);
+    assert.equal(stale.headers.get('X-KVault-Download-Error'), 'version-changed');
+    await stale.arrayBuffer();
+    assert.equal(origin.mock.callCount(), 0, 'rejected ranges must not open any upstream body');
+
+    // Both finite wide ranges and open-ended ranges are clamped to one physical
+    // chunk, preserving the server's existing contract instead of relaxing it.
+    for (const range of ['bytes=0-11', 'bytes=0-']) {
+      const before = originBodies.length;
+      const response = await request({ headers: { Range: range, 'If-Range': etag } });
+      assert.equal(response.status, 206);
+      assert.equal(response.headers.get('Content-Range'), 'bytes 0-3/12');
+      assert.equal(response.headers.get('Content-Length'), '4');
+      assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0, 1, 2, 3]);
+      assert.equal(originBodies.length, before + 1, 'a wide virtual range must fetch only one chunk');
+      assert.equal(originBodies.at(-1).id, chunks[0].fileId);
+    }
+  });
+}

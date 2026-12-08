@@ -1186,6 +1186,31 @@
     return { url: target.href, writable: writable };
   }
 
+  // The picker and the transfer can both reject with AbortError. Callers leave
+  // the preparation phase before constructing the job, including sync failures.
+  function downloadErrorFeedback(error, preparing) {
+    if (error?.message === "__CANCELLED__") {
+      return { kind: "cancelled", message: "已取消下载", type: "info" };
+    }
+    if (error?.name === "AbortError") {
+      return preparing
+        ? { kind: "save-cancelled", message: "未选择保存位置，下载未开始", type: "info" }
+        : { kind: "interrupted", message: "下载已中断，请重试", type: "error" };
+    }
+    return {
+      kind: "failed", type: "error",
+      message: error?.message || (preparing ? "无法准备文件下载" : "分片下载失败，请稍后重试"),
+    };
+  }
+
+  // Only the downloader's successful HEAD probe may authorize native fallback.
+  // Ordinary accelerated downloads also use this engine; keep their fallbacks.
+  function canFallbackToNativeDownload(result, requireTelegramChunks) {
+    return Boolean(result?.fallbackNative && result.storageHint !== "telegram-chunked" &&
+      (result.reason === "storage-moved" || (!requireTelegramChunks &&
+        (result.reason === "exceeds-blob-budget" || result.reason === "stream-unavailable"))));
+  }
+
   async function cleanTelegramDownloadSpools() {
     try {
       var root = await navigator.storage.getDirectory();
@@ -2298,6 +2323,8 @@
     resolveDownloadSegmentSize: resolveDownloadSegmentSize,
     downloadResumable: downloadResumable,
     prepareResumableDownload: prepareResumableDownload,
+    downloadErrorFeedback: downloadErrorFeedback,
+    canFallbackToNativeDownload: canFallbackToNativeDownload,
     canStageTelegramDownload: canStageTelegramDownload,
     downloadBlobBudget: DL_DEFAULT_MAX_BLOB_BYTES,
     isChunkedTelegramDownload: isChunkedTelegramDownload,
