@@ -2192,17 +2192,71 @@ test('a lost D1 batch acknowledgement reuses the exact committed Telegram receip
   assert.equal(telegram.stats.sendDocumentCalls, 1);
 });
 
-test('a receipt write failure after Telegram accepted bytes is not a retryable permit rejection', async t => {
+test('a temporary D1 failure retries the receipt and keeps the carried permit without sending Telegram bytes again', async t => {
   const { env, telegram, begin, prepare, send } = localPermitFixture(t);
   const id = await begin(), attempt = crypto.randomUUID();
   const first = await prepare(id, 0, attempt);
   t.mock.method(env.DB, 'batch', async () => { throw new Error('simulated batch rejection'); }, { times: 1 });
   const result = await send(id, 0, first.body.ticket, attempt);
-  assert.equal(result.status, 409);
-  assert.equal(result.body.code, 'TG_PART_RECEIPT_UNCONFIRMED');
-  assert.equal(result.body.retryable, false);
+  assert.equal(result.status, 200);
+  assert.equal((await prepare(id, 0, attempt)).body.etag, result.body.etag);
+  assert.equal((await prepare(id, 1, attempt)).body.ticket, result.body.nextPermit.ticket);
   assert.equal(telegram.stats.sendDocumentCalls, 1);
 });
+
+test('an ambiguous receipt commit and failed first readback preserve the original next ticket', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const first = await prepare(id, 0, attempt);
+  const batch = env.DB.batch.bind(env.DB);
+  const dbPrepare = env.DB.prepare.bind(env.DB);
+  let originalTicket;
+  let failReadback = true;
+  t.mock.method(env.DB, 'batch', async statements => {
+    await batch(statements);
+    originalTicket = (await dbPrepare('SELECT ticket FROM telegram_channel_permits WHERE chat_id=?')
+      .bind(env.TG_CHAT_ID).first()).ticket;
+    throw new Error('lost batch acknowledgement');
+  }, { times: 1 });
+  t.mock.method(env.DB, 'prepare', sql => {
+    if (failReadback && sql.startsWith('SELECT 1 FROM upload_parts p')) {
+      failReadback = false;
+      throw new Error('readback unavailable');
+    }
+    return dbPrepare(sql);
+  });
+  const result = await send(id, 0, first.body.ticket, attempt);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.nextPermit, undefined);
+  assert.notEqual(originalTicket, first.body.ticket);
+  assert.equal((await prepare(id, 1, attempt)).body.ticket, originalTicket);
+  assert.equal((await prepare(id, 0, attempt)).body.etag, result.body.etag);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
+for (const expired of [false, true]) {
+  test(`a ${expired ? 'lease expiring during' : 'persistent failure of'} D1 receipt recovery stops without resending`, async t => {
+    const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+    const id = await begin(), attempt = crypto.randomUUID();
+    const first = await prepare(id, 0, attempt);
+    const batch = env.DB.batch.bind(env.DB);
+    let writes = 0;
+    t.mock.method(env.DB, 'batch', async statements => {
+      writes++;
+      if (expired && writes === 2) return batch(statements);
+      if (expired) t.mock.timers.tick(270_001);
+      throw new Error('simulated batch rejection');
+    });
+    const result = await send(id, 0, first.body.ticket, attempt);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.code, 'TG_PART_RECEIPT_UNCONFIRMED');
+    assert.equal(result.body.retryable, false);
+    assert.equal(telegram.stats.sendDocumentCalls, 1);
+    assert.equal(writes, 2);
+    const session = await env.DB.prepare('SELECT next_index FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
+    assert.equal(session.next_index, 0);
+  });
+}
 
 test('Telegram streams direct bytes and shares FloodWait with multipart clients', async t => {
   const { env } = makeEnv({ writeTgMeta: false });

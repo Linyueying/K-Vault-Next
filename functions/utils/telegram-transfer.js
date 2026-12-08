@@ -1,5 +1,5 @@
 import {
-  consumePermit, releasePermit, commitReceipt, hasCommittedTelegramReceipt, TELEGRAM_SEND_SPACING_MS,
+  consumePermit, releasePermit, commitReceipt, TELEGRAM_SEND_SPACING_MS,
 } from './telegram-permit.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
 import { buildTelegramBotApiUrl, pickTelegramFileId } from './telegram.js';
@@ -72,13 +72,8 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     timing?.phase('receipt');
     const nextHeader = request.headers.get('X-Telegram-Next-Part');
     const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
-    let committed;
-    try {
-      committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
-    } catch {
-      // The batch may have committed despite the binding error.
-    }
-    saved = committed?.saved || await hasCommittedTelegramReceipt(env.DB, task, index, receipt).catch(() => false);
+    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
+    saved = committed.saved;
     if (!saved) {
       timing.failure = 'receipt_unconfirmed';
       return unconfirmedReceipt();
@@ -86,7 +81,7 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     // Report the remaining part of the pacing window already written.
     // This is not a reservation: the next prepare still enforces live channel state.
     const nextPrepareWaitMs = Math.max(0, Math.min(TELEGRAM_SEND_SPACING_MS, nextStartAt - Date.now()));
-    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed?.nextPermit,
+    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed.nextPermit,
       ...(index + 1 < task.totalChunks ? { nextPrepareWaitMs } : {}),
     });
   } catch (error) {

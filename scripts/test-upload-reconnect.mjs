@@ -43,7 +43,8 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
       const phase = url.split('/').at(-1);
       const payload = JSON.parse(options.body);
       assert.equal(payload.uploadId, 'existing-session');
-      onControl?.(phase, payload);
+      const controlWait = onControl?.(phase, payload);
+      if (controlWait) await controlWait;
       request(phase);
       const firstAttempt = requests.indexOf(phase) === requests.length - 1;
       if (firstAttempt && phase === interruptedResponse) {
@@ -268,7 +269,7 @@ test('pausing during the server Telegram pace wait sends no more requests', asyn
 // Only XHR events, the local digest, and the control-plane responses are faked.
 // The page adapter, hash queue, permit logic and receipt validation are real.
 const digest = index => (index + 1).toString(16).repeat(64);
-function controlledParts(t, { totalChunks = 3, mode = 'telegram', read } = {}) {
+function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onControl } = {}) {
   const writes = [], controls = [], reads = [];
   class PartXHR {
     upload = {}; headers = new Headers();
@@ -291,7 +292,10 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read } = {}) {
     abort() { this.onabort(); }
   }
   const rig = setup(t, { mode, chunked: true, firstPartPending: true, totalChunks,
-    XMLHttpRequest: PartXHR, onControl: (action, payload) => controls.push({ action, payload }) });
+    XMLHttpRequest: PartXHR, onControl(action, payload) {
+      controls.push({ action, payload });
+      return onControl?.(action, payload);
+    } });
   const { app, item } = rig;
   item.fileId = 'sha256-sample-v1-fixture';
   const slice = item.file.slice.bind(item.file);
@@ -306,20 +310,64 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read } = {}) {
     prepares: () => controls.filter(c => c.action === 'prepare').map(c => c.payload.chunkIndex) };
 }
 
-test('Telegram pre-reads only the next digest; no next permit, send or checkpoint before the receipt', async t => {
-  const r = controlledParts(t);
+test('Telegram reads at most two parts ahead and sends only confirmed successors', async t => {
+  const indices = [0, 1, 2, 3, 4];
+  const r = controlledParts(t, { totalChunks: indices.length });
   const upload = r.start();
-  for (let index = 0; index < 3; index++) {
+  for (const index of indices) {
     await flush();
-    assert.deepEqual(r.reads, [0, 1, 2].slice(0, index + 2));
-    assert.deepEqual(r.prepares(), [0, 1, 2].slice(0, index + 1));
+    assert.deepEqual(r.reads, indices.slice(0, index + 3));
+    assert.deepEqual(r.prepares(), indices.slice(0, index + 1));
     assert.deepEqual(r.writes.map(w => w.index), r.prepares());
-    assert.deepEqual(Array.from(r.item.chunkDone), [0, 1, 2].slice(0, index));
+    assert.deepEqual(Array.from(r.item.chunkDone), indices.slice(0, index));
     r.writes[index].reply();
   }
   await upload;
-  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1, 2].map(digest));
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, indices.map(digest));
 });
+
+for (const late of [false, true]) {
+  test(`four Telegram parts with an asynchronously ${late ? 'late' : 'ready'} next digest`, async t => {
+    const firstPermit = Promise.withResolvers();
+    const secondDigestReady = Promise.withResolvers();
+    const thirdDigest = Promise.withResolvers();
+    const fourthDigestReady = Promise.withResolvers();
+    const r = controlledParts(t, {
+      totalChunks: 4,
+      async read(index) {
+        await flush();
+        if (index === 2) await thirdDigest.promise;
+        if (index === 1) secondDigestReady.resolve();
+        if (index === 3) fourthDigestReady.resolve();
+        return digest(index);
+      },
+      onControl(action, part) {
+        if (action === 'prepare' && part.chunkIndex === 0) return firstPermit.promise;
+      },
+    });
+    const upload = r.start();
+    // Hold the first control RTT until digest 1 can accompany the first body.
+    await secondDigestReady.promise;
+    await flush();
+    firstPermit.resolve();
+    for (let i = 0; i < 4; i++) {
+      await flush();
+      const write = r.writes[i];
+      assert.equal(write.index, i);
+      assert.equal(write.headers.get('X-Upload-Permit'), i === 0 || (late && i === 2) ? 'permit' : 'ticket-' + i);
+      const next = write.headers.get('X-Telegram-Next-Part');
+      assert.equal(next, i === 3 || (late && i === 1) ? null : digest(i + 1));
+      if (i === (late ? 1 : 0)) thirdDigest.resolve();
+      if (i === 1) await fourthDigestReady.promise;
+      await flush();
+      write.reply(next ? { nextPermit: { chunkIndex: i + 1, ticket: 'ticket-' + (i + 1), validForMs: 15000 } } : {});
+    }
+    await upload;
+    assert.deepEqual(r.prepares(), late ? [0, 2] : [0]);
+    assert.deepEqual(r.reads, [0, 1, 2, 3]);
+    assert.deepEqual(r.controls.at(-1).payload.partChecksums, r.reads.map(digest));
+  });
+}
 
 test('Telegram uses a carried permit and sizes future uploads from confirmed transfer time', async t => {
   const r = controlledParts(t, { totalChunks: 2 });
@@ -351,7 +399,7 @@ test('Telegram does not send or finalize a pre-read part after an invalid preced
   // Every permitted retry is still for part zero; none may consume the pre-read.
   for (let attempt = 0; attempt < 5; attempt++) {
     await flush();
-    assert.deepEqual(r.reads, [0, 1]);
+    assert.deepEqual(r.reads, [0, 1, 2]);
     assert.equal(r.writes[attempt].index, 0);
     r.writes[attempt].reply({ sha256: 'wrong' });
   }
@@ -387,7 +435,7 @@ test('a speculative digest rejected after the foreground joined is recomputed on
 test('pausing with a digest in flight discards its late result; resume obtains fresh permits in order', async t => {
   const stale = Promise.withResolvers();
   let first = true;
-  const r = controlledParts(t, { totalChunks: 2, read(index) {
+  const r = controlledParts(t, { totalChunks: 3, read(index) {
     if (index === 1 && first) { first = false; return stale.promise; }
   } });
   const stopped = assert.rejects(r.start(), /__ABORTED__/);
@@ -405,10 +453,13 @@ test('pausing with a digest in flight discards its late result; resume obtains f
   r.writes[1].reply();
   await flush();
   assert.deepEqual(r.prepares(), [0, 0, 1]);
-  assert.deepEqual(r.reads, [0, 1, 0, 1]);
+  assert.deepEqual(r.reads, [0, 1, 0, 1, 2]);
   r.writes[2].reply();
+  await flush();
+  assert.deepEqual(r.prepares(), [0, 0, 1, 2]);
+  r.writes[3].reply();
   await resumed;
-  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1].map(digest));
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1, 2].map(digest));
 });
 
 test('R2 still reads only its two active lanes, with no Telegram lookahead', async t => {

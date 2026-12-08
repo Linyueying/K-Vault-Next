@@ -116,7 +116,7 @@ export function releasePermit(db, chat, ticket) {
     .bind(chat, ticket);
 }
 
-export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
+async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt) {
   const { uploadId, telegramChatId: chat } = task;
   // D1 batch is transactional. A fenced INSERT produces zero rows; the cursor can
   // advance only for the exact Telegram message inserted by this operation.
@@ -126,7 +126,7 @@ export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
       JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
       WHERE s.upload_id=? AND s.next_index=? AND ${openSession}
       AND p.chunk_index=? AND p.ticket=? AND p.sending=1 AND p.until_ms>?`)
-      .bind(index, index + 1, receipt.etag, receipt.size, Date.now(), receipt.sha256, uploadId, index, index, ticket, Date.now()),
+      .bind(index, index + 1, receipt.etag, receipt.size, uploadedAt, receipt.sha256, uploadId, index, index, ticket, Date.now()),
     db.prepare(`UPDATE telegram_upload_sessions SET next_index=next_index+1, expires_at=unixepoch()+86400 WHERE upload_id=? AND next_index=?
       AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)`)
       .bind(uploadId, index, uploadId, index, receipt.etag),
@@ -142,13 +142,13 @@ export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
     nextTicket = crypto.randomUUID();
     statements.push(db.prepare(`UPDATE telegram_channel_permits
       SET chunk_index=?,ticket=?,sha256=?,sending=0,until_ms=?
-      WHERE chat_id=? AND ticket=? AND sending=1 AND next_start_ms<=?
+      WHERE chat_id=? AND ticket=? AND sending=1 AND until_ms>? AND next_start_ms<=?
       AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.next_index=? AND ${openSession})
       AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.chat_id=? AND s.upload_id<>?
         AND s.next_index<s.total_chunks AND ${openSession})
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
-      .bind(index + 1, nextTicket, nextSha, expires, chat, ticket, now, uploadId, index + 1,
+      .bind(index + 1, nextTicket, nextSha, expires, chat, ticket, now, now, uploadId, index + 1,
         uploadId, index, receipt.etag, chat, uploadId, chat, now));
   }
   statements.push(releasePermit(db, chat, ticket));
@@ -164,13 +164,26 @@ export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
 // Recovery only, never on a normal successful commit. A lost D1 acknowledgement
 // is not proof that the transaction failed. Match this exact upstream message and
 // the advanced cursor before confirming a part without a batch acknowledgement.
-export async function hasCommittedTelegramReceipt(db, task, index, receipt) {
+async function hasCommittedTelegramReceipt(db, task, index, receipt) {
   return Boolean(await db.prepare(`SELECT 1 FROM upload_parts p
     JOIN telegram_upload_sessions s ON s.upload_id=p.upload_id
     WHERE s.upload_id=? AND s.owner_id=? AND s.chat_id=? AND s.next_index>? AND ${openSession}
     AND p.chunk_index=? AND p.etag=? AND p.size=? AND p.sha256 IS ?`)
     .bind(task.uploadId, task.ownerId, task.telegramChatId, index, index,
       receipt.etag, receipt.size, receipt.sha256).first());
+}
+
+export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
+  const uploadedAt = Date.now();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt).catch(() => null);
+    if (result?.saved) return result;
+    if (await hasCommittedTelegramReceipt(db, task, index, receipt).catch(() => false)) return { saved: true };
+    // A completed batch with zero inserts was fenced. Only an ambiguous D1
+    // failure merits another write, which rechecks the live lease and session.
+    if (result) break;
+  }
+  return { saved: false };
 }
 
 export async function listTelegramReceipts(env, uploadId) {
