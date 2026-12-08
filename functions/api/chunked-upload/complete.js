@@ -1,3 +1,4 @@
+import { finalizeNativeS3, isS3NativeId, isS3NativeTask, nativeS3SharePending, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
 import { readUploadTask, listTelegramReceipts } from '../../utils/telegram-permit.js';
 import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 import { recordStorageNode } from '../../utils/storage-location.js';
@@ -147,6 +148,7 @@ import {
 } from '../../utils/chunk-limits.js';
 import {
   canDiscardUncommittedFile,
+  getRecordWithKey,
   registerFileRecord,
   putKvFileMetadata,
   deriveIndexId,
@@ -263,9 +265,26 @@ async function handleUploadRequest(context) {
     // ============================================
     // 3. 读取并校验任务
     // ============================================
-    taskData = await readUploadTask(env, uploadId);
-    if (taskData && taskData.uploadProtocol !== 2) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
-    if (!taskData || taskData.storageMode === 'r2' || isChunkTaskExpired(taskData)) {
+    const nativeS3Id = isS3NativeId(uploadId);
+    let nativeSnapshot;
+    if (nativeS3Id) {
+      [taskData, nativeSnapshot] = await Promise.all([
+        readUploadTask(env, uploadId),
+        env.img_url.get(`upload-done:${uploadId}`, { type: 'json' }),
+      ]);
+      if (nativeSnapshot && nativeSnapshot.storageMode === 's3' && Date.now() < Number(nativeSnapshot.expiresAt)) {
+        if (nativeSnapshot.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+        const publication = await nativeS3SharePending(env, nativeSnapshot.body?.shareSlug, nativeSnapshot.body?.src?.slice('/file/'.length));
+        return publication || replyToReceipt(nativeSnapshot);
+      }
+    } else {
+      taskData = await readUploadTask(env, uploadId);
+    }
+    const nativeS3 = isS3NativeTask(taskData);
+    if (taskData && (taskData.uploadProtocol !== 2 || (nativeS3Id && !nativeS3))) {
+      return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
+    }
+    if (!nativeS3Id && (!taskData || taskData.storageMode === 'r2' || isChunkTaskExpired(taskData))) {
       const receipt = await readR2Completion(env, uploadId);
       if (receipt) {
         if (receipt.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
@@ -273,6 +292,7 @@ async function handleUploadRequest(context) {
       }
     }
     if (!taskData || isChunkTaskExpired(taskData)) {
+      if (nativeS3Id) return jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
       // 任务已删除 ≠ 一定失败：成功完成后的 10 分钟内留有响应快照。
       // 网络抖动导致客户端没收到首次响应而重发 complete 时，
       // 这里重放同一结果，而不是让用户面对「任务不存在」去全量重传。
@@ -330,7 +350,27 @@ async function handleUploadRequest(context) {
     // ============================================
     // 4. R2 原生 Multipart 分支
     // ============================================
-    if (storageType === 'r2') {
+    if (nativeS3) {
+      const result = await finalizeNativeS3(env, taskData, expectedChecksums);
+      if (result.response) return result.response;
+      responseFileKey = metadataKey = `s3:${result.key}`;
+      extraMetadata.s3Key = result.key;
+      if (result.versionId) extraMetadata.s3VersionId = result.versionId;
+      // No rollback descriptor: a completed native multipart object is the
+      // only copy of the bytes. A transient metadata error retries this task.
+      if (result.recovered) {
+        const found = await getRecordWithKey(env, metadataKey, {
+          fresh: true, includeTrashed: true, strictIndex: true, prefixes: ['s3:'],
+        });
+        if (found.trashedAt) return nativeS3ContentConflictResponse();
+        if (found.record) {
+          if (found.kvKey !== metadataKey || found.record.metadata?.completionSha256 !== completionSha256 ||
+              found.record.metadata?.s3Key !== result.key ||
+              (found.record.metadata?.s3VersionId || null) !== (result.versionId || null)) return nativeS3ContentConflictResponse();
+          storedMetadata = found.record.metadata;
+        }
+      }
+    } else if (storageType === 'r2') {
       if (!env.R2_BUCKET) {
         return jsonResponse({ error: 'R2 未配置，无法完成上传' }, 500);
       }
@@ -1044,9 +1084,9 @@ async function handleUploadRequest(context) {
     const shouldWriteMetadata =
       storageType === 'telegram' ? shouldWriteTelegramMetadata(env) : true;
 
-    if (shouldWriteMetadata && metadataKey) {
+    if (shouldWriteMetadata && metadataKey && !storedMetadata) {
       const fileMetadata = {
-        TimeStamp: Date.now(),
+        TimeStamp: nativeS3 ? taskData.createdAt : Date.now(),
         ListType: 'None',
         Label: 'None',
         liked: false,
@@ -1089,7 +1129,7 @@ async function handleUploadRequest(context) {
         // 这一步续跑；此时删对象等于销毁已合并的数据，重试将永远失败。
         // 非 R2 分支不受影响：分片仍在，回滚目标文件后重试会重新拼装上传。
         const keepObjectForRetry =
-          (storageType === 'r2' && r2Completed) ||
+          nativeS3 || (storageType === 'r2' && r2Completed) ||
           (storageType === 'telegram' && taskData.chunkBackend === 'telegram') ||
           (uploadedFileInfo && !await canDiscardUncommittedFile(env, metadataKey));
         if (uploadedFileInfo && !keepObjectForRetry) {
@@ -1119,6 +1159,10 @@ async function handleUploadRequest(context) {
       }
     }
 
+    if (nativeS3) {
+      const publication = await nativeS3SharePending(env, storedMetadata?.shareSlug, metadataKey);
+      if (publication) return publication;
+    }
     const finalResponse = buildCompletionResponse(taskData, responseFileKey, storedMetadata);
     const isTelegramChunked = isTelegramUpload(taskData);
     if (isTelegramChunked) {
@@ -1172,7 +1216,7 @@ async function handleUploadRequest(context) {
       }
     }
 
-    await env.img_url
+    const doneWrite = env.img_url
       .put(
         `upload-done:${uploadId}`,
         JSON.stringify({
@@ -1185,10 +1229,14 @@ async function handleUploadRequest(context) {
           expiresAt: Date.now() + DONE_SNAPSHOT_TTL_SECONDS * 1000,
         }),
         { expirationTtl: DONE_SNAPSHOT_TTL_SECONDS }
-      )
-      .catch((e) => console.warn('write done snapshot failed:', e));
+      );
+    if (nativeS3) {
+      await doneWrite;
+    } else {
+      await doneWrite.catch((e) => console.warn('write done snapshot failed:', e));
+    }
 
-    await env.img_url.delete(`upload:${uploadId}`).catch(() => {});
+    await env.img_url.delete(nativeS3 ? s3NativeTaskKey(uploadId) : `upload:${uploadId}`).catch(() => {});
 
     // ============================================
     // 10. 并行清理临时状态（有 waitUntil 时放后台，不阻塞响应返回）
@@ -1271,6 +1319,9 @@ async function handleUploadRequest(context) {
       }
     }
 
+    if (isS3NativeId(uploadId)) {
+      return jsonResponse({ error: 'S3 完成状态暂时无法保存，请重试', code: 'S3_COMPLETE_RETRY', retryable: true }, 503);
+    }
     console.error('Complete upload error:', error);
     if (isTelegramUpload(taskData)) {
       return jsonResponse({
@@ -1302,6 +1353,10 @@ function verifyPartReceipts(parts, expectedChecksums) {
     else missing.push(i);
   }
   return missing.length ? { response: integrityRepairResponse(missing) } : { parts: verified };
+}
+
+function nativeS3ContentConflictResponse() {
+  return jsonResponse({ error: '已保存的 S3 对象或记录与当前任务不一致，请检查后重试', code: 'S3_COMPLETE_CONFLICT' }, 409);
 }
 
 function contentChangedResponse() {

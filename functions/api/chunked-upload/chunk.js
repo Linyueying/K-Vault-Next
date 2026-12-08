@@ -1,3 +1,4 @@
+import { isS3NativeId, isS3NativeTask, sendNativeS3Part } from '../../utils/s3-native-upload.js';
 import { readUploadTask } from '../../utils/telegram-permit.js';
 import { chunkSha256, isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
@@ -112,6 +113,7 @@ async function handleUploadRequest(context, timing) {
     const chunkIndex = Number(queryChunkIndex);
     const taskData = await readUploadTask(env, uploadId);
     if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
+    if (isS3NativeId(uploadId) && !isS3NativeTask(taskData)) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
     if (taskData.ownerId !== ownerId) return jsonResponse({ error: 'Forbidden' }, 403);
 
     const totalChunks = Number(taskData.totalChunks || 0);
@@ -171,7 +173,8 @@ async function handleUploadRequest(context, timing) {
     const isTelegramChunked =
       taskData.storageMode === 'telegram' &&
       taskData.chunkBackend === 'telegram';
-    if (timing) timing.backend = isTelegramChunked ? 'telegram' : isR2Native ? 'r2' : resolveChunkBackend(taskData, env);
+    const nativeS3 = isS3NativeTask(taskData);
+    if (timing) timing.backend = nativeS3 ? 's3' : isTelegramChunked ? 'telegram' : isR2Native ? 'r2' : resolveChunkBackend(taskData, env);
     if (isTelegramChunked) {
       if (taskData.remoteSourceId) {
         return jsonResponse({ error: '该任务需要从原 URL 获取分片', code: 'URL_CHUNK_REQUIRED' }, 409);
@@ -228,6 +231,8 @@ async function handleUploadRequest(context, timing) {
         }
         return await transferTelegramPart(context, taskData, chunkIndex, contentLength, sha256, () => request.body, timing);
       }
+
+      if (nativeS3) return sendNativeS3Part(context, taskData, chunkIndex, contentLength, sha256, timing);
 
       // R2 原生分片必须单路流式转发：
       //   request.body -> FixedLengthStream -> multipart uploadPart

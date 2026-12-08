@@ -1,3 +1,4 @@
+import { abortNativeS3, isS3NativeId, isS3NativeTask, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
 import { readUploadTask } from '../../utils/telegram-permit.js';
 /**
  * Abort a chunked upload task and release R2 multipart space.
@@ -109,6 +110,7 @@ async function handleUploadRequest(context) {
   // ============================================
   const [taskData, pending] = await Promise.all([
     readUploadTask(env, uploadId).catch((err) => {
+      if (isS3NativeId(uploadId)) return undefined;
       console.error('read upload task failed:', err);
       return null;
     }),
@@ -120,6 +122,31 @@ async function handleUploadRequest(context) {
   }
 
   if (taskData && taskData.uploadProtocol !== 2) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
+
+  if (isS3NativeId(uploadId)) {
+    try {
+      if (taskData === undefined) throw new Error('S3 task read unavailable');
+      if (!taskData) {
+        const done = await env.img_url.get(`upload-done:${uploadId}`, { type: 'json' });
+        if (done && done.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+        return jsonResponse({ ok: true, alreadyCompleted: Boolean(done), cleanupPending: false });
+      }
+      if (!isS3NativeTask(taskData) || taskData.ownerId !== ownerId) {
+        return jsonResponse({ error: '无权操作该上传任务' }, 403);
+      }
+      const { alreadyCompleted } = await abortNativeS3(env, taskData);
+      if (!alreadyCompleted) {
+        await env.img_url.delete(s3NativeTaskKey(uploadId));
+        await Promise.allSettled([
+          deletePartStates(env, uploadId, taskData.totalChunks),
+          deleteResumeMap(env, ownerId, taskData.fileId, uploadId),
+        ]);
+      }
+      return jsonResponse({ ok: true, alreadyCompleted, cleanupPending: false });
+    } catch {
+      return jsonResponse({ error: '暂时无法确认取消 S3 上传，请重试', code: 'S3_ABORT_RETRY', retryable: true }, 503);
+    }
+  }
 
   if (!taskData || isTelegramUpload(taskData)) {
     try {

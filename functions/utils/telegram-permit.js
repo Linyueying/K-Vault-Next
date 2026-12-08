@@ -1,3 +1,4 @@
+import { isS3NativeId, s3NativeTaskKey } from './s3-native-upload.js';
 import { ensureSchema } from './schema.js';
 import { envValue } from './env-config.js';
 import { isChunkSha256 } from './upload-integrity.js';
@@ -23,6 +24,7 @@ export function isTelegramSessionId(id) {
 }
 
 export async function readUploadTask(env, id) {
+  if (isS3NativeId(id)) return env.img_url.get(s3NativeTaskKey(id), { type: 'json' });
   if (!isTelegramSessionId(id)) return env.img_url.get(`upload:${id}`, { type: 'json' });
   const row = await env.DB.prepare('SELECT contract,expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
   return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at } : null;
