@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 import { installFixedLengthStream } from './test-utils.mjs';
+import './test-telegram-prehash-init.mjs';
 
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestGet as statusGet } from '../functions/api/status.js';
@@ -41,6 +42,7 @@ import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { applyShareOptions } from '../functions/utils/share-options.js';
 import { ensureSchema, resetSchemaCache } from '../functions/utils/schema.js';
 import { deleteTelegramMessagesBatch } from '../functions/utils/telegram.js';
+import { prepareTelegramPart } from '../functions/utils/telegram-permit.js';
 import {
   CHUNK_SIZE_TELEGRAM,
   TELEGRAM_WEB_UPLOAD_LIMIT,
@@ -127,10 +129,13 @@ function createMockD1() {
           bound = args;
           return runner;
         },
-        async run() {
-          const info = prepare().run(...bound);
+        execute() {
+          const stmt = prepare();
+          if (/^\s*SELECT\b/i.test(sql)) return { success: true, results: stmt.all(...bound) };
+          const info = stmt.run(...bound);
           return { success: true, meta: { changes: info.changes } };
         },
+        async run() { return this.execute(); },
         async first(col) {
           const row = prepare().get(...bound);
           if (!row) return null;
@@ -148,9 +153,15 @@ function createMockD1() {
       return { count: 1, duration: 1 };
     },
     async batch(stmts) {
-      const out = [];
-      for (const s of stmts) out.push(await s.run());
-      return out;
+      sqlite.exec('BEGIN');
+      try {
+        const out = stmts.map(stmt => stmt.execute());
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
     },
   };
 }
@@ -1960,14 +1971,14 @@ async function lifecycleRequest(env, path, handler, body) {
   return { status: response.status, body: await response.json() };
 }
 
-async function startLifecycleUpload(env, totalChunks = 2) {
+async function startLifecycleUpload(env, totalChunks = 2, fileId = '0123456789abcdef0123456789abcdef') {
   const result = await lifecycleRequest(env, 'init', initPost, {
     fileName: 'lifecycle.bin',
     fileSize: totalChunks * MB,
     chunkSize: MB,
     totalChunks,
     storageMode: 'telegram',
-    fileId: '0123456789abcdef0123456789abcdef',
+    fileId,
   });
   assert.equal(result.status, 200);
   return result.body.uploadId;
@@ -1986,6 +1997,100 @@ async function uploadLifecyclePart(env, uploadId, chunkIndex) {
   await context.flush();
   return { status: response.status, body: await response.json() };
 }
+
+test('prepare batches admission and live slot read; replay and invalid input need no reservation write', async t => {
+  const { env, db } = makeEnv();
+  t.after(() => db.sqlite.close());
+  const a = await startLifecycleUpload(env);
+  const b = await startLifecycleUpload(env, 2, 'another-prepare-fixture');
+  assert.notEqual(a, b);
+  const payload = new Uint8Array(MB);
+  const digest = sha256(payload);
+  const input = { uploadId: a, chunkIndex: 0, size: MB, sha256: digest, attemptId: crypto.randomUUID() };
+  const competing = { ...input, uploadId: b, attemptId: crypto.randomUUID() };
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const originalPrepare = db.prepare.bind(db);
+  const originalBatch = db.batch.bind(db);
+  const calls = [];
+  t.mock.method(db, 'prepare', (sql) => {
+    const stmt = originalPrepare(sql);
+    const first = stmt.first;
+    stmt.first = (...args) => { calls.push('first'); return first(...args); };
+    return stmt;
+  });
+  t.mock.method(db, 'batch', (statements) => {
+    calls.push(`batch:${statements.length}`);
+    return originalBatch(statements);
+  });
+  const ask = (body) => lifecycleRequest(env, 'prepare', preparePost, body);
+  const owner = db.sqlite.prepare('SELECT owner_id FROM telegram_upload_sessions WHERE upload_id=?').get(a).owner_id;
+
+  assert.equal((await prepareTelegramPart(env, owner + '-wrong', input)).status, 404);
+  assert.equal((await ask({ ...input, size: 1 })).status, 400);
+  assert.equal((await ask({ ...input, chunkIndex: 1 })).body.code, 'TG_OUT_OF_ORDER');
+  assert.deepEqual(calls.splice(0), ['first', 'first', 'first']);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM telegram_channel_permits').get().n, 0);
+
+  const [one, two] = await Promise.all([ask(input), ask(competing)]);
+  assert.deepEqual([one.body.state, two.body.state].sort(), ['send', 'wait']);
+  assert.equal([one, two].find(reply => reply.body.state === 'wait').body.reason, 'channel');
+  assert.deepEqual(calls.splice(0).sort(), ['batch:2', 'batch:2', 'first', 'first']);
+  const [grant, selected] = one.body.state === 'send' ? [one, input] : [two, competing];
+  assert.equal((await ask(selected)).body.ticket, grant.body.ticket, 'retry of lost prepare reuses the same lease');
+  assert.deepEqual(calls.splice(0), ['first', 'batch:2']);
+
+  db.sqlite.prepare('INSERT INTO telegram_upload_cooldowns (chat_id, until_ms) VALUES (?,?)')
+    .run(env.TG_CHAT_ID, now + 27000);
+  const cooled = await ask(selected);
+  assert.equal(cooled.body.state, 'wait');
+  assert.equal(cooled.body.reason, 'cooldown');
+  assert.equal(cooled.body.retryAfterMs, 27000);
+  assert.deepEqual(calls.splice(0), ['first', 'batch:2']);
+  assert.equal(db.sqlite.prepare('SELECT ticket FROM telegram_channel_permits').get().ticket, grant.body.ticket);
+  db.sqlite.exec('DELETE FROM telegram_upload_cooldowns');
+
+  const telegram = createMockTelegramServer();
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+  const sent = await uploadLifecyclePart(env, selected.uploadId, 0);
+  assert.equal(sent.status, 200);
+  calls.length = 0;
+  const replay = await ask(selected);
+  assert.deepEqual(replay.body, {
+    state: 'confirmed', partNumber: 1, etag: sent.body.etag, size: MB,
+    sha256: digest, success: true, reused: true,
+  });
+  assert.equal((await ask({ ...selected, sha256: 'a'.repeat(64) })).body.code, 'UPLOAD_CONTENT_CHANGED');
+  assert.deepEqual(calls, ['first', 'first']);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
+test('a failed permit batch read rolls back its write and the same prepare can safely retry', async t => {
+  const { env, db } = makeEnv();
+  t.after(() => db.sqlite.close());
+  const uploadId = await startLifecycleUpload(env);
+  const input = { uploadId, chunkIndex: 0, size: MB, sha256: 'a'.repeat(64), attemptId: crypto.randomUUID() };
+  const prepare = db.prepare.bind(db);
+  let fail = true;
+  t.mock.method(db, 'prepare', (sql) => {
+    const stmt = prepare(sql);
+    if (/^SELECT p\.\*,COALESCE/.test(sql)) {
+      const execute = stmt.execute.bind(stmt);
+      stmt.execute = () => {
+        if (fail) { fail = false; throw new Error('synthetic D1 failure during batch readback'); }
+        return execute();
+      };
+    }
+    return stmt;
+  });
+  const first = await lifecycleRequest(env, 'prepare', preparePost, input);
+  assert.equal(first.status, 503);
+  assert.equal(first.body.code, 'D1_UNAVAILABLE');
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM telegram_channel_permits').get().n, 0);
+  const next = await lifecycleRequest(env, 'prepare', preparePost, input);
+  assert.equal(next.body.state, 'send');
+  assert.equal(db.sqlite.prepare('SELECT ticket FROM telegram_channel_permits').get().ticket, next.body.ticket);
+});
 
 test('Telegram receipt reports the remaining channel spacing, but the next part still needs a permit', async t => {
   const {env} = makeEnv({d1: true});

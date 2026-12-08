@@ -4394,6 +4394,7 @@
         }
 
         const MAX_SESSION_ATTEMPTS = 3;
+        const integrity = item.fileId.startsWith("sha256-sample-v1-");
         const checksumsBySize = new Map();
         let forceFreshSession = false;
         let repairMissingChunks = null;
@@ -4414,7 +4415,7 @@
 
           /* init 控制面支持最多 3 次瞬态重试（含离线等待与 Retry-After） */
           const maxInitAttempts = 3;
-          const initData = await UploadEngine.retry(async () => {
+          const initRequest = UploadEngine.retry(async () => {
             item.statusText = initStatusText;
             item.statusTone = "info";
             const { response: initRes, data } = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, this.fileUploadEndpoint("init"), {
@@ -4447,6 +4448,13 @@
               return "retry";
             },
           });
+          // Only a fresh Telegram upload can pre-read part zero before init.
+          // The existing digest queue bounds reads; init still owns the contract.
+          const earlyDigest = mode === "telegram" && integrity && !isResume && !repairMissingChunks &&
+            !checksumsBySize.get(plannedChunkSize)?.has(0)
+            ? this.hashUploadPart(file.slice(0, plannedChunkSize), item, token).catch(() => null)
+            : null;
+          const initData = await initRequest;
           this.assertTaskRunning(item, token);
           forceFreshSession = false;
 
@@ -4487,7 +4495,6 @@
           const isFreshTask = !item.uploadId || uploadId !== item.uploadId;
           if (isFreshTask && (item.chunkDone?.length || item.parts?.length)) this.clearResumeState(item.fileId);
 
-          const integrity = item.fileId.startsWith("sha256-sample-v1-");
           const serverDone = Array.isArray(initData.uploadedChunks) ? initData.uploadedChunks.filter(index => Number.isInteger(index) && index >= 0 && index < totalChunks) : [];
           let hashes = checksumsBySize.get(chunkSize);
           if (!hashes) {
@@ -4495,6 +4502,9 @@
             checksumsBySize.set(chunkSize, hashes);
           }
           const lookahead = new Map();
+          if (earlyDigest && isTelegramChunked && chunkSize === plannedChunkSize) {
+            lookahead.set(0, { digest: earlyDigest });
+          }
           const readPartHash = (index, blob) =>
             this.hashUploadPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), item, token);
           const getPartHash = (index, blob) => {

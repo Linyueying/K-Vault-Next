@@ -40,8 +40,13 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ error: '无效的发送申请' }, { status: 400 });
   }
   const db = env.DB;
-  const session = await db.prepare(`SELECT * FROM telegram_upload_sessions s
-    WHERE upload_id=? AND owner_id=? AND ${openSession}`).bind(uploadId, owner).first();
+  // Read only the scheduling fields. A replay can check its exact stored receipt
+  // from the same snapshot without another D1 round trip.
+  const session = await db.prepare(`SELECT s.chat_id,s.file_size,s.chunk_size,s.total_chunks,s.remote,s.next_index,
+      p.part_number AS receipt_number,p.etag AS receipt_etag,p.size AS receipt_size,p.sha256 AS receipt_sha
+    FROM telegram_upload_sessions s
+    LEFT JOIN upload_parts p ON p.upload_id=s.upload_id AND p.chunk_index=? AND p.chunk_index<s.next_index
+    WHERE s.upload_id=? AND s.owner_id=? AND ${openSession}`).bind(chunkIndex, uploadId, owner).first();
   if (!session) return Response.json({ code: 'UPLOAD_EXPIRED' }, { status: 404 });
   const chat = session.chat_id;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
@@ -50,28 +55,33 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ error: '分片大小或摘要错误' }, { status: 400 });
   }
   if (chunkIndex < session.next_index) {
-    const receipt = await db.prepare(`SELECT part_number AS partNumber,etag,size,sha256 FROM upload_parts
-      WHERE upload_id=? AND chunk_index=?`).bind(uploadId, chunkIndex).first();
-    if (receipt?.size === size && (session.remote || receipt.sha256 === sha256)) {
-      return Response.json({ state: 'confirmed', ...receipt, success: true, reused: true });
+    if (session.receipt_size === size && (session.remote || session.receipt_sha === sha256)) {
+      return Response.json({ state: 'confirmed', partNumber: session.receipt_number,
+        etag: session.receipt_etag, size, sha256: session.receipt_sha, success: true, reused: true });
     }
     return Response.json({ code: 'UPLOAD_CONTENT_CHANGED' }, { status: 409 });
   }
   if (chunkIndex !== session.next_index) return Response.json({ code: 'TG_OUT_OF_ORDER' }, { status: 409 });
   const now = Date.now();
-  // One conditional write across the entire channel. Retry of a lost prepare response
-  // reads the same unconsumed ticket; an expired reservation always gets a new token.
-  await db.prepare(`INSERT INTO telegram_channel_permits
-    SELECT chat_id,upload_id,?,?,?,?,0,?,0 FROM telegram_upload_sessions s
-    WHERE upload_id=? AND next_index=? AND ${openSession}
-    AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND until_ms>?)
-    ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=excluded.chunk_index,
-    attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
-    WHERE until_ms<=? AND next_start_ms<=?`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
-      now + RESERVATION_MS, uploadId, chunkIndex, now, now, now).run();
-  const slot = await db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
-    (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
-    LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat).first();
+  // The write and its readback share one D1 round trip and transaction. A retry
+  // reads the same unconsumed ticket; consume still rechecks live channel state.
+  const [reserved, slots] = await db.batch([
+    db.prepare(`INSERT INTO telegram_channel_permits
+      SELECT chat_id,upload_id,?,?,?,?,0,?,0 FROM telegram_upload_sessions s
+      WHERE upload_id=? AND next_index=? AND ${openSession}
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND until_ms>?)
+      ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=excluded.chunk_index,
+      attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
+      WHERE until_ms<=? AND next_start_ms<=?`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
+        now + RESERVATION_MS, uploadId, chunkIndex, now, now, now),
+    db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
+      (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
+      LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat),
+  ]);
+  const slot = slots?.results?.[0];
+  if (reserved?.success === false || slots?.success === false || !slot) {
+    throw new Error('Telegram permit batch unavailable');
+  }
   const at = Date.now();
   if (slot.cooldown <= at && slot.upload_id === uploadId && slot.chunk_index === chunkIndex &&
       slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at) {
