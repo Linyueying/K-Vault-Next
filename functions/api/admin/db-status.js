@@ -7,13 +7,12 @@
  * 用途：部署后打开这一个地址就能确认「D1 绑上了没、表建齐没、有几个迁移没跑」，
  * 不用去翻 Workers 日志，也不用手动执行 SQL。
  *
- * 查询参数：
- *   ?apply=1    强制重跑迁移（忽略 module-level 缓存）。部署后想立刻建表时用
- *   ?counts=0   跳过行数统计（表很大时更快）
+ * GET 只读；?counts=0 跳过行数统计（表很大时更快）。
+ * POST ?apply=1 + application/json 显式重查与修复结构，不触发 KV 接管。
  *
  * 只返回结构与计数，**不返回任何文件元数据**，避免信息泄露。
  */
-import { ensureSchema, resetSchemaCache, schemaStatus, MIGRATIONS } from '../../utils/schema.js';
+import { ensureSchema, schemaStatus, MIGRATIONS } from '../../utils/schema.js';
 import { d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 
@@ -23,20 +22,22 @@ export async function onRequest(context) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204 });
   }
-  if (request.method !== 'GET') {
-    return apiError('METHOD_NOT_ALLOWED', 'Method not allowed.', 405);
-  }
-
   const url = new URL(request.url);
   const apply = url.searchParams.get('apply') === '1';
-  const counts = url.searchParams.get('counts') !== '0';
-
-  let migration = null;
-  if (apply && env?.DB) {
-    // 强制重跑：清缓存 → 触发懒迁移。幂等，重复调用无害。
-    resetSchemaCache();
-    migration = await ensureSchema(env);
+  if ((!apply && request.method !== 'GET') || (apply && request.method !== 'POST')) {
+    return apiError('METHOD_NOT_ALLOWED', apply ? 'Apply migrations with POST and JSON.' : 'Method not allowed.',
+      405, {}, { Allow: apply ? 'POST, OPTIONS' : 'GET, OPTIONS' });
   }
+  if (apply) {
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) return apiError('ORIGIN_MISMATCH', '无效的请求来源。', 403);
+    if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return apiError('UNSUPPORTED_MEDIA_TYPE', '请求须使用 JSON。', 415);
+    }
+  }
+
+  const counts = url.searchParams.get('counts') !== '0';
+  const migration = apply ? await ensureSchema(env, { force: true }) : null;
 
   let status;
   try {
@@ -49,7 +50,8 @@ export async function onRequest(context) {
     );
   }
 
-  const upgrade = await d1UpgradeStatus(env).catch(() => ({ phase: 'unavailable' }));
+  const upgrade = await d1UpgradeStatus(env, { schemaHealthy: status.healthy })
+    .catch(() => ({ phase: 'unavailable' }));
   return apiSuccess({
     d1: status,
     upgrade,
@@ -71,10 +73,10 @@ function verdictFor(status) {
     return `D1 异常：${status.error}`;
   }
   if (status.missing.length > 0) {
-    return `迁移未跑完，缺 ${status.missing.join(', ')} —— 带 ?apply=1 再访问一次可立即补齐。`;
+    return `迁移未跑完，缺 ${status.missing.join(', ')} —— 使用 POST ?apply=1 检查与补齐。`;
   }
   if (!status.healthy) {
-    return '迁移记录齐全但表/列有缺失，请检查 D1。';
+    return '迁移记录齐全但结构缺失、约束不匹配或读取失败，请检查 D1。';
   }
-  return 'D1 已就绪，表与迁移均完整。';
+  return 'D1 已就绪，迁移、表与受检结构均完整。';
 }

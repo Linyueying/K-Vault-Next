@@ -98,121 +98,6 @@ function createMockKv() {
   };
 }
 
-/* ---------- 轻量内存 D1 Mock（支持 vault_records + pastes + schema_migrations） ---------- */
-function createMockD1({ failWrites = false } = {}) {
-  const migrations = new Set();
-  const vaultRows = new Map();
-  const pasteRows = new Map();
-
-  function prepare(sql) {
-    const clean = sql.replace(/\s+/g, ' ').trim();
-    let params = [];
-    const stmt = {
-      bind(...args) { params = args; return stmt; },
-      async first() {
-        if (/SELECT\s+version.*FROM\s+schema_migrations/i.test(clean)) return null;
-        if (/SELECT\s+.*FROM\s+vault_records\s+WHERE\s+vault_key\s*=\s*\?/i.test(clean)) {
-          return vaultRows.get(params[0]) || null;
-        }
-        if (/SELECT\s+1\s+AS\s+x\s+FROM\s+pastes/i.test(clean)) {
-          return pasteRows.has(params[0]) ? { x: 1 } : null;
-        }
-        return null;
-      },
-      async all() {
-        if (/SELECT\s+version.*FROM\s+schema_migrations/i.test(clean)) {
-          return { results: [...migrations].map((v) => ({ version: v })) };
-        }
-        if (/PRAGMA\s+table_info/i.test(clean)) {
-          return { results: [{ name: 'is_folder' }, { name: 'file_type' }, { name: 'share_title' }, { name: 'share_description' }, { name: 'title' }, { name: 'description' }, { name: 'files_json' }, { name: 'sender_ip' }, { name: 'tag' }, { name: 'trashed_at' }] };
-        }
-        if (/SELECT\s+paste_id,\s*content,\s*created_at\s+FROM\s+pastes\s+WHERE\s+language\s*=\s*\?/i.test(clean)) {
-          const [lang, nowTs] = params;
-          const results = [...pasteRows.values()]
-            .filter((r) => r.language === lang && (r.expires_at === 0 || r.expires_at > nowTs))
-            .sort((a, b) => b.created_at - a.created_at);
-          return { results };
-        }
-        return { results: [] };
-      },
-      async run() {
-        if (/CREATE\s+TABLE|CREATE\s+INDEX|CREATE\s+UNIQUE\s+INDEX|ALTER\s+TABLE|DROP\s+INDEX/i.test(clean)) {
-          return { meta: { changes: 0 } };
-        }
-        if (/INSERT\s+OR\s+IGNORE\s+INTO\s+schema_migrations/i.test(clean)) {
-          migrations.add(params[0]);
-          return { meta: { changes: 1 } };
-        }
-        if (failWrites && /INSERT|UPDATE|DELETE/i.test(clean)) {
-          throw new Error('Simulated D1 write outage');
-        }
-        if (/INSERT\s+OR\s+IGNORE\s+INTO\s+vault_records/i.test(clean)) {
-          const hasExplicitRev = /VALUES\s*\(\?,\s*1,/i.test(clean);
-          const key = params[0];
-          if (vaultRows.has(key)) return { meta: { changes: 0 } };
-          if (hasExplicitRev) {
-            vaultRows.set(key, {
-              vault_key: key, revision: 1, envelope: params[1],
-              updated_at: params[2], updated_by: params[3], byte_size: params[4],
-            });
-          } else {
-            vaultRows.set(key, {
-              vault_key: key, revision: params[1], envelope: params[2],
-              updated_at: params[3], updated_by: params[4], byte_size: params[5],
-            });
-          }
-          return { meta: { changes: 1 } };
-        }
-        if (/INSERT\s+INTO\s+vault_records.*ON\s+CONFLICT/i.test(clean)) {
-          const [key, envelope, updated_at, updated_by, byte_size] = params;
-          const prev = vaultRows.get(key);
-          vaultRows.set(key, {
-            vault_key: key,
-            revision: prev ? prev.revision + 1 : 1,
-            envelope, updated_at, updated_by, byte_size,
-          });
-          return { meta: { changes: 1 } };
-        }
-        if (/UPDATE\s+vault_records\s+SET\s+revision\s*=\s*revision\s*\+\s*1/i.test(clean)) {
-          const [envelope, updated_at, updated_by, byte_size, key, expected] = params;
-          const prev = vaultRows.get(key);
-          if (!prev || prev.revision !== expected) return { meta: { changes: 0 } };
-          vaultRows.set(key, {
-            vault_key: key,
-            revision: prev.revision + 1,
-            envelope, updated_at, updated_by, byte_size,
-          });
-          return { meta: { changes: 1 } };
-        }
-        if (/DELETE\s+FROM\s+vault_records/i.test(clean)) {
-          const existed = vaultRows.delete(params[0]);
-          return { meta: { changes: existed ? 1 : 0 } };
-        }
-        if (/INSERT\s+INTO\s+pastes/i.test(clean)) {
-          const [paste_id, content, language, size, password_hash, password_salt, expires_at, created_at] = params;
-          pasteRows.set(paste_id, { paste_id, content, language, size, password_hash, password_salt, expires_at, created_at });
-          return { meta: { changes: 1 } };
-        }
-        return { meta: { changes: 0 } };
-      },
-    };
-    return stmt;
-  }
-
-  return {
-    prepare,
-    // D1 的 batch 语义：顺序执行并返回各语句结果；schema 迁移中的
-    // atomic 迁移依赖它，缺了会让 ensureSchema 整体失败。
-    async batch(statements) {
-      const results = [];
-      for (const stmt of statements) results.push(await stmt.run());
-      return results;
-    },
-    _vaultRows: vaultRows,
-    _pasteRows: pasteRows,
-  };
-}
-
 function createVaultFetch(env) {
   return async (url, init = {}) => {
     const fullUrl = url.startsWith('http') ? url : new URL(url.replace(/^\.\//, '/'), 'https://vault.test').toString();
@@ -287,7 +172,7 @@ async function run() {
   // 2) Device A & Device B 端到端 D1 CAS 同步 + 409 冲突自动合并
   {
     resetSchemaCache();
-    const env = { DB: createMockD1(), img_url: createMockKv() };
+    const env = { ...makeMigratedEnv(), img_url: createMockKv() };
     const fetchImpl = createVaultFetch(env);
     const devA = VaultSync.createClient({ endpoint: './api/manage/vault', storage: createMemoryStorage(), fetchImpl, core: VaultCore, deviceId: 'device-A' });
     const devB = VaultSync.createClient({ endpoint: './api/manage/vault', storage: createMemoryStorage(), fetchImpl, core: VaultCore, deviceId: 'device-B' });
@@ -349,13 +234,14 @@ async function run() {
     assert.ok(recovered);
 
     console.log('[OK] 3. 主密码变更触发另一端安全重新解锁通过');
+    env._db.close();
   }
 
   // 4) 旧版 kvault-vault-v1 粘贴（即使埋在 60 条普通粘贴之后）自动零损迁移
   {
     resetSchemaCache();
     const kv = createMockKv();
-    const env = { DB: createMockD1(), img_url: kv };
+    const env = { ...makeMigratedEnv(), img_url: kv };
     const legacyDoc = makeDoc([{ id: 'legacy-1', type: 'login', name: 'Legacy Bank', createdAt: 50, updatedAt: 50, login: { username: 'old', password: 'pw', totp: '', uris: [] }, passwordHistory: [] }]);
     const sealed = await VaultCore.sealVault(legacyDoc, 'LegacyPass!123', FAST_ITERS);
     // 写入旧版 KV paste + 60 条普通 paste 干扰项
@@ -371,14 +257,26 @@ async function run() {
     assert.equal(migrated.revision, 1);
     const opened = await VaultCore.openVault('LegacyPass!123', migrated.envelope);
     assert.equal(opened.doc.items[0].name, 'Legacy Bank');
-    assert.equal(env.DB._vaultRows.has('default'), true, '应已迁移落入规范表 vault_records');
+    assert.ok(env._db.prepare("SELECT 1 FROM vault_records WHERE vault_key = 'default'").get(), '应已迁移落入规范表 vault_records');
     console.log('[OK] 4. 旧版 Pastebin 密码库自动发现与零损迁移通过');
+    env._db.close();
   }
 
   // 5) D1 写入失败绝不假报成功（vault-store 与 paste-store 均必抛错）
   {
     resetSchemaCache();
-    const failEnv = { DB: createMockD1({ failWrites: true }), img_url: createMockKv() };
+    const failEnv = { ...makeMigratedEnv(), img_url: createMockKv() };
+    // 只让业务写失败，迁移和 PRAGMA 仍通过真实的 SQLite 实现。
+    const prepare = failEnv.DB.prepare;
+    failEnv.DB.prepare = sql => {
+      if (!/^\s*INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+(?:vault_records|pastes)\b/i.test(sql)) {
+        return prepare(sql);
+      }
+      return {
+        bind() { return this; },
+        async run() { throw new Error('Simulated D1 write outage'); },
+      };
+    };
     const fetchImpl = createVaultFetch(failEnv);
     const devA = VaultSync.createClient({ endpoint: './api/manage/vault', storage: createMemoryStorage(), fetchImpl, core: VaultCore });
     const doc = makeDoc([]);
@@ -395,6 +293,7 @@ async function run() {
       'paste-store D1 写失败同样必须抛错'
     );
     console.log('[OK] 5. D1 写入失败诚实报错（杜绝假同步成功）通过');
+    failEnv._db.close();
   }
 
   // 6) 纯 KV 兜底模式（未绑定 D1）保留旧库读取，禁止无原子 CAS 的写入

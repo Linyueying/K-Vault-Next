@@ -40,7 +40,9 @@ export async function onRequest(context) {
   const pathname = new URL(request.url).pathname.replace(/\/+$/, '').toLowerCase();
   const recovery = ['/api/admin/d1-upgrade', '/api/admin/db-status'].includes(pathname);
   if (recovery && verifyBasicAuth(request, env)) return context.next();
-  const authResult = await checkAuthentication(context);
+  // Diagnostic requests must not write schema just to verify a session cookie.
+  // Basic credentials still allow recovery when an old session schema is absent.
+  const authResult = await checkAuthentication(context, { readOnlySession: pathname === '/api/admin/db-status' });
   if (!authResult.authenticated) {
     return apiError('UNAUTHORIZED', 'Admin authentication required.', 401);
   }
