@@ -27,7 +27,7 @@ function setup(opts = {}) {
     },
   };
   const window = { KVaultUploadEngine: { createAdminFilesUploader: () => uploader } };
-  runInNewContext(source, { window, document: doc, AbortController });
+  runInNewContext(opts.source ?? source, { window, document: doc, AbortController });
   const mixin = window.KVaultAdminUpload;
   const dialog = {
     open: false,
@@ -240,6 +240,173 @@ test('ambiguous acknowledgement prompts checking the destination, never offers r
   await h.app.retryAdminUpload(row);
   assert.equal(h.writes.length, 1);
   assert.deepEqual(h.refreshes, [true]);
+});
+
+const KiB = 1024;
+const r2 = { id: 'r2', label: 'R2', maxBytes: 64 * 1024 * KiB, directThreshold: 20 * 1024 * KiB };
+
+function heldR2Batch() {
+  const pending = new Map();
+  const h = setup({
+    getOptions: () => Promise.resolve([r2]),
+    upload(item, args) {
+      return new Promise((resolve, reject) => {
+        pending.set(item.name, { resolve, reject, ...args });
+        args.signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true });
+      });
+    },
+  });
+  return { ...h, pending };
+}
+
+test('small R2 receipts overlap, but larger direct and multipart items run exclusively', async () => {
+  const h = heldR2Batch();
+  h.app.openAdminUpload([
+    file('small-1',256*KiB), file('small-2',256*KiB), file('small-3',256*KiB),
+    file('larger-direct',2*1024*KiB), file('multipart',24*1024*KiB), file('small-4',256*KiB),
+  ]);
+  await wait();
+  const transfer = h.app.startAdminUpload();
+  const writes = () => h.writes.map(([item]) => item.name);
+  assert.deepEqual(writes(), ['small-1']);
+  h.pending.get('small-1').onProgress({ bytes:256*KiB, percent:100, phase:'processing' });
+  assert.equal(h.app.adminUploadStatus(h.app.adminUpload.files[0]),'正在确认…');
+  assert.ok(h.app.adminUpload.files[0].percent < 100);
+  await wait();
+  assert.deepEqual(writes(),['small-1'],'a display-only byte estimate never opens a second body');
+  h.pending.get('small-1').onProgress({ bytes:256*KiB, percent:100, phase:'processing', bodySent:true });
+  await wait();
+  assert.deepEqual(writes(), ['small-1', 'small-2']);
+  h.pending.get('small-2').resolve();
+  await wait();
+  assert.deepEqual(writes(), ['small-1', 'small-2', 'small-3'], 'a free lane need not wait for the older receipt');
+  h.pending.get('small-3').resolve();
+  await wait();
+  assert.equal(h.writes.length,3,'larger work cannot begin while a small receipt is pending');
+  h.pending.get('small-1').resolve();
+  await wait();
+  assert.equal(writes().at(-1),'larger-direct');
+  assert.equal(h.writes.length,4);
+  h.pending.get('larger-direct').resolve();
+  await wait();
+  assert.equal(writes().at(-1),'multipart');
+  assert.equal(h.writes.length,5);
+  h.pending.get('multipart').resolve();
+  await wait();
+  assert.equal(writes().at(-1),'small-4');
+  h.pending.get('small-4').resolve();
+  await transfer;
+  assert.equal(h.app.adminUploadResult, '上传成功 6 / 6 个文件');
+  assert.deepEqual(h.refreshes, [true]);
+  assert.ok(h.writes.every(([,args])=>args.folderPath==='学习/物理' && args.storage==='r2'));
+});
+
+test('cancelling one R2 row spares its sibling; stopping the queue aborts all that remain', async () => {
+  const h = heldR2Batch();
+  h.app.openAdminUpload(['one','two','three','four'].map(name=>file(name,256*KiB)));
+  await wait();
+  const running = h.app.startAdminUpload();
+  h.pending.get('one').onProgress({ phase:'processing', bodySent:true });
+  await wait();
+  h.app.cancelAdminUploadFile(h.app.adminUpload.files[0]);
+  await wait();
+  assert.equal(h.pending.get('one').signal.aborted, true);
+  assert.equal(h.pending.get('two').signal.aborted, false);
+  assert.equal(h.pending.has('three'),false,'finishing a receipt must not start a third body over the second');
+  h.pending.get('two').onProgress({ phase:'processing', bodySent:true });
+  await wait();
+  assert.ok(h.pending.has('three'));
+  h.app.cancelAdminUploadBatch();
+  await running;
+  assert.equal(h.pending.get('two').signal.aborted, true);
+  assert.equal(h.pending.get('three').signal.aborted, true);
+  assert.equal(h.pending.has('four'), false, 'stop prevents the next queued write');
+  assert.ok(h.app.adminUpload.files.every(item=>item.state==='cancelled' && item.retryable));
+});
+
+test('auth loss stops new R2 work without discarding an already issued sibling receipt', async () => {
+  const h = heldR2Batch();
+  h.app.openAdminUpload(['unauthorized','in-flight','queued'].map(name=>file(name,256*KiB)));
+  await wait();
+  const running = h.app.startAdminUpload();
+  h.pending.get('unauthorized').onProgress({ phase:'processing', bodySent:true });
+  await wait();
+  h.pending.get('unauthorized').reject(Object.assign(new Error('401'),{ status:401 }));
+  await wait();
+  assert.equal(h.writes.length,2);
+  assert.equal(h.pending.get('in-flight').signal.aborted,false);
+  h.pending.get('in-flight').resolve();
+  await running;
+  assert.deepEqual(Array.from(h.app.adminUpload.files, row=>row.state),['failed','done','cancelled']);
+  assert.equal(h.app.adminUpload.files[0].retryable,false);
+  assert.equal(h.app.adminUpload.files[2].retryable,false);
+  assert.match(h.app.adminUpload.files[2].note,/登录已失效/);
+});
+
+test('an unknown R2 result is not replayed while another lane continues', async () => {
+  const h = heldR2Batch();
+  h.app.openAdminUpload(['unknown','normal','last'].map(name=>file(name,256*KiB)));
+  await wait();
+  const running = h.app.startAdminUpload();
+  h.pending.get('unknown').onProgress({ phase:'processing', bodySent:true });
+  await wait();
+  h.pending.get('unknown').reject(Object.assign(new Error('uncertain'),{ outcomeUnknown:true, retryable:false }));
+  await wait();
+  h.pending.get('normal').resolve();
+  await wait();
+  h.pending.get('last').resolve();
+  await running;
+  const row = h.app.adminUpload.files[0];
+  assert.equal(row.state,'unknown');
+  assert.equal(row.retryable,false);
+  await h.app.retryAdminUpload(row);
+  assert.equal(h.writes.length,3);
+  assert.deepEqual(h.refreshes,[true]);
+});
+
+test('100 small R2 files: same serial body link, overlapping confirmation saves virtual batch time', async t => {
+  // Run the genuine queue twice; only its admission cap changes. The synthetic
+  // link sends one 256 KiB body at a time and models separate 30 ms receipts.
+  const serialSource = source.replace('const R2_SMALL_FILE_CONCURRENCY = 2;', 'const R2_SMALL_FILE_CONCURRENCY = 1;');
+  assert.notEqual(serialSource,source);
+  async function runBatch(queueSource) {
+    let clock = 0, active = 0, wireBodies = 0, peak = 0;
+    const timers = [];
+    const h = setup({
+      source:queueSource,
+      getOptions:() => Promise.resolve([r2]),
+      upload(item,args) {
+        peak = Math.max(peak,++active);
+        assert.equal(wireBodies++,0,'only one request body may be active');
+        const bodySent = clock+10;
+        timers.push({ time:bodySent, run:() => {
+          wireBodies--;
+          args.onProgress({ bytes:item.size, percent:100, phase:'processing', bodySent:true });
+        } });
+        return new Promise(resolve => timers.push({ time:bodySent+30, run:() => { active--; resolve(); } }));
+      },
+    });
+    h.app.openAdminUpload(Array.from({ length:100 },(_,i)=>file('test-'+i,256*KiB)));
+    await wait();
+    const completion = h.app.startAdminUpload();
+    while (timers.length) {
+      timers.sort((a,b)=>a.time-b.time);
+      const event = timers.shift();
+      clock = event.time;
+      event.run();
+      await wait();
+    }
+    await completion;
+    assert.equal(h.app.adminUploadResult,'上传成功 100 / 100 个文件');
+    assert.equal(new Set(h.writes.map(([item])=>item.name)).size,100);
+    assert.equal(h.writes.length,100);
+    assert.deepEqual(h.refreshes,[true]);
+    return { elapsed:clock, peak };
+  }
+  const serial = await runBatch(serialSource), pipelined = await runBatch(source);
+  assert.deepEqual(serial,{ elapsed:4000, peak:1 });
+  assert.deepEqual(pipelined,{ elapsed:2010, peak:2 });
+  t.diagnostic('virtual 100 × 256 KiB batch: 4,000 ms serial → 2,010 ms pipelined; not real R2 throughput');
 });
 
 test('stale storage reads after cancel cannot enable writes in a reopened dialog', async () => {

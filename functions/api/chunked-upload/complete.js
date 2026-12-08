@@ -350,6 +350,7 @@ async function handleUploadRequest(context) {
       // 校验还是元数据写入失败，重试都不应再次调用 mp.complete()
       // （uploadId 已失效，二次调用必然抛错并误触发 abort）。
       const completionPhase = taskData.completionPhase || 'uploading';
+      let verifiedR2Object = null;
       let verifiedParts;
       if (expectedChecksums) {
         const stored = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
@@ -430,9 +431,14 @@ async function handleUploadRequest(context) {
         );
 
         // ---- 执行 complete ----
-        let verifiedHeadObj = null;
         try {
-          await mp.complete(parts);
+          const object = await mp.complete(parts);
+          // Workers R2 resolves complete() with persisted object metadata.
+          // Older adapters/incomplete metadata and conflicting sizes still
+          // require an authoritative head; an exception always recovers by head.
+          if (object?.key === taskData.r2Multipart.key &&
+              Number.isSafeInteger(object.size) && object.size === fileSizeNum &&
+              typeof object.etag === 'string' && object.etag.trim()) verifiedR2Object = object;
         } catch (err) {
           console.error('R2 multipart complete error:', err);
 
@@ -475,7 +481,7 @@ async function handleUploadRequest(context) {
               `Complete: mp.complete threw but object exists with matching size, ` +
                 `treating as merged (uploadId=${uploadId})`
             );
-            verifiedHeadObj = headObj;
+            verifiedR2Object = headObj;
           } else if (headObj) {
             // 修复原 fall-through 漏洞：存在但大小不符时立即清理并返回错误，绝不落入 object_ready
             try {
@@ -548,16 +554,12 @@ async function handleUploadRequest(context) {
           (e) => console.warn('persistTaskPhase(object_ready) failed:', e)
         );
 
-        // 若已在异常恢复分支完成过 head 校验，后续直接复用，省一次 R2 head 往返
-        if (verifiedHeadObj) {
-          taskData.__verifiedHeadObj = verifiedHeadObj;
-        }
       }
 
       // ============================================================
       // ---- head 校验最终对象大小 ----
       // ============================================================
-      let headObj = taskData.__verifiedHeadObj || null;
+      let headObj = verifiedR2Object;
       let headErr = null;
       if (!headObj) {
         try {

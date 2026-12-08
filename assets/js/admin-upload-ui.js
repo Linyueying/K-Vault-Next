@@ -4,6 +4,8 @@
   'use strict';
 
   const STORAGE_PICKER = 'picker:adminUploadStorage';
+  const R2_SMALL_FILE_BYTES = 1024 * 1024;
+  const R2_SMALL_FILE_CONCURRENCY = 2;
 
   function blankUpload(folderPath = '') {
     return {
@@ -228,63 +230,106 @@
 
       async runAdminUpload(items) {
         const upload = this.adminUpload;
-        if (upload.busy || !this.adminUploadTarget) return;
+        const target = this.adminUploadTarget;
+        if (upload.busy || !target) return;
         const { folderPath, storage } = upload;
+        const { directThreshold } = target;
+        const uploader = this._adminUploader;
+        const isSmallR2 = item => storage === 'r2' &&
+          Number.isSafeInteger(directThreshold) && directThreshold > 0 &&
+          item.file.size > 0 && item.file.size <= Math.min(directThreshold, R2_SMALL_FILE_BYTES);
+        const active = new Map();
+        this._adminUploadActive = active;
         upload.started = upload.busy = true;
         upload.stopRequested = false;
         this.$nextTick(() => this.$refs.adminUploadQueue?.focus({ preventScroll: true }));
         let refreshNeeded = false;
         let credentialLost = false;
-        try {
-          for (const item of items) {
-            if (upload.stopRequested) {
+        let resumeSmallLane;
+        const notifySmallLane = () => {
+          const resume = resumeSmallLane;
+          resumeSmallLane = null;
+          resume?.();
+        };
+        const send = async item => {
+          const controller = new AbortController();
+          const transfer = { item, controller, bodySent: false };
+          active.set(item.id, transfer);
+          Object.assign(item, { state: 'uploading', phase: '', bytes: 0, percent: 0, note: '', cancelling: false });
+          try {
+            await uploader.upload(item.file, {
+              folderPath, storage, signal: controller.signal,
+              onProgress: progress => {
+                if (controller.signal.aborted || this.adminUpload !== upload || item.state !== 'uploading') return;
+                if (!transfer.bodySent && progress.bodySent === true) {
+                  transfer.bodySent = true;
+                  notifySmallLane();
+                }
+                item.phase = progress.phase;
+                if (Number.isFinite(progress.bytes)) {
+                  item.bytes = Math.min(Math.max(0, progress.bytes), item.file.size);
+                }
+                const percent = Number.isFinite(progress.percent) ? progress.percent
+                  : item.bytes * 100 / Math.max(1, item.file.size);
+                item.percent = Math.max(0, Math.min(percent, 99.9));
+              },
+            });
+            item.bytes = item.file.size;
+            item.percent = 100;
+            item.state = 'done';
+            refreshNeeded = true;
+          } catch (error) {
+            item.retryable = error.retryable !== false && !error.outcomeUnknown && error.status !== 401;
+            if (error.outcomeUnknown) {
+              item.state = 'unknown';
+              item.note = '服务器可能已收到文件，请先刷新当前目录核对，避免重复上传。';
+              refreshNeeded = true;
+            } else if (error.name === 'AbortError') {
               item.state = 'cancelled';
-              if (credentialLost) {
-                item.retryable = false;
-                item.note = '登录已失效，请重新登录。';
-              }
+            } else {
+              item.state = 'failed';
+              item.note = error.status === 401 ? '登录已失效，请重新登录。' : (error.message || '上传失败，请重试。');
+            }
+            // Pause admissions on auth loss. Let an already-issued sibling get
+            // its real receipt rather than turning its result into an unknown.
+            if (error.status === 401) upload.stopRequested = credentialLost = true;
+          } finally {
+            active.delete(item.id);
+            item.cancelling = false;
+            notifySmallLane();
+          }
+        };
+        let next = 0;
+        const smallLane = async () => {
+          while (!upload.stopRequested && next < items.length && isSmallR2(items[next])) {
+            // Only a real XHR upload-complete event releases the body lane.
+            // Without that event, the acknowledgement releases it instead.
+            if ([...active.values()].some(transfer => !transfer.bodySent)) {
+              await new Promise(resolve => { resumeSmallLane = resolve; });
               continue;
             }
-            const controller = new AbortController();
-            this._adminUploadActive = { id: item.id, controller };
-            Object.assign(item, { state: 'uploading', phase: '', bytes: 0, percent: 0, note: '', cancelling: false });
-            try {
-              await this._adminUploader.upload(item.file, {
-                folderPath, storage, signal: controller.signal,
-                onProgress: progress => {
-                  if (controller.signal.aborted || this.adminUpload !== upload || item.state !== 'uploading') return;
-                  item.phase = progress.phase;
-                  if (Number.isFinite(progress.bytes)) {
-                    item.bytes = Math.min(Math.max(0, progress.bytes), item.file.size);
-                  }
-                  const percent = Number.isFinite(progress.percent) ? progress.percent
-                    : item.bytes * 100 / Math.max(1, item.file.size);
-                  item.percent = Math.max(0, Math.min(percent, 99.9));
-                },
-              });
-              item.bytes = item.file.size;
-              item.percent = 100;
-              item.state = 'done';
-              refreshNeeded = true;
-            } catch (error) {
-              item.retryable = error.retryable !== false && !error.outcomeUnknown && error.status !== 401;
-              if (error.outcomeUnknown) {
-                item.state = 'unknown';
-                item.note = '服务器可能已收到文件，请先刷新当前目录核对，避免重复上传。';
-                refreshNeeded = true;
-              } else if (error.name === 'AbortError') {
-                item.state = 'cancelled';
-              } else {
-                item.state = 'failed';
-                item.note = error.status === 401 ? '登录已失效，请重新登录。' : (error.message || '上传失败，请重试。');
-              }
-              if (error.status === 401) upload.stopRequested = credentialLost = true;
-            } finally {
-              this._adminUploadActive = null;
-              item.cancelling = false;
+            await send(items[next++]);
+          }
+        };
+        try {
+          while (!upload.stopRequested && next < items.length) {
+            if (isSmallR2(items[next])) {
+              // Keep at most 2 MiB of direct R2 files in flight; their receipt
+              // waits may overlap. Drain both lanes before any other upload,
+              // including an R2 multipart task that has its own request cap.
+              await Promise.all(Array.from({ length: R2_SMALL_FILE_CONCURRENCY }, smallLane));
+            } else await send(items[next++]);
+          }
+          for (; next < items.length; next++) {
+            const item = items[next];
+            item.state = 'cancelled';
+            if (credentialLost) {
+              item.retryable = false;
+              item.note = '登录已失效，请重新登录。';
             }
           }
         } finally {
+          this._adminUploadActive = null;
           upload.busy = false;
           if (!this._adminUploadDisposed && refreshNeeded && this.activeSection === 'files' &&
               this.normalizeFolderPath(this.folderPath) === folderPath) this.loadList({ silent: !this.loadingMore });
@@ -292,16 +337,15 @@
       },
 
       cancelAdminUploadFile(item) {
-        const active = this._adminUploadActive;
-        if (active?.id !== item.id || item.cancelling) return;
+        const active = this._adminUploadActive?.get(item.id);
+        if (active?.item !== item || item.cancelling) return;
         item.cancelling = true;
         active.controller.abort();
       },
 
       cancelAdminUploadBatch() {
         this.adminUpload.stopRequested = true;
-        const item = this.adminUpload.files.find(file => file.state === 'uploading');
-        if (item) this.cancelAdminUploadFile(item);
+        for (const { item } of this._adminUploadActive?.values() || []) this.cancelAdminUploadFile(item);
       },
 
       onAdminUploadPageDrag(event) {

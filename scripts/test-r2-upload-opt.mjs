@@ -15,6 +15,7 @@ import { onRequestPost as abortChunks } from '../functions/api/chunked-upload/ab
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestPost as mirrorUpload } from '../functions/api/upload-from-url.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import './test-r2-adaptive-upload.mjs';
 
 const MB = 1024 * 1024;
 const AUTH_HEADER = 'Basic ' + btoa('admin:secret');
@@ -185,7 +186,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
             totalSize += state.parts.get(p.partNumber) || 0;
           }
           objects.set(key, { size: totalSize, key });
-          return { key, etag: 'final-etag' };
+          return { key, etag: 'final-etag', size: totalSize };
         },
         async abort() {
           const state = multipartParts.get(r2UploadId);
@@ -238,6 +239,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
   const initData = await initRes.json();
   assert.equal(initData.resumed, false);
   assert.equal(initData.chunkSize, chunkSize);
+  assert.equal(initData.r2AdaptiveMultipart, undefined, 'R2 adaptive multipart is disabled by default');
   const uploadId = initData.uploadId;
 
   // 2. Upload chunks 0 and 1
@@ -262,6 +264,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
   assert.deepEqual(d1Rows.map((r) => r.chunk_index), [0, 1]);
 
   // 3. Resume via init POST and GET status
+  env.R2_ADAPTIVE_UPLOAD = 'true';
   const resumeRes = await initChunks({
     request: new Request('https://example.test/api/chunked-upload/init', {
       method: 'POST',
@@ -285,6 +288,8 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
   assert.equal(resumeRes.status, 200);
   const resumeData = await resumeRes.json();
   assert.equal(resumeData.resumed, true);
+  assert.equal(resumeData.r2AdaptiveMultipart, true);
+  assert.equal(resumeData.chunkSize, chunkSize, 'adaptive admission does not alter the established part size');
   assert.deepEqual(resumeData.uploadedChunks, [0, 1]);
   assert.equal(resumeData.parts.length, 2);
 
@@ -321,7 +326,7 @@ test('D1 upload_parts end-to-end: 0 KV part-state writes, resume via D1, complet
   const completeData = await completeRes.json();
   assert.equal(completeData.success, true);
   assert.ok(typeof completeData.src === 'string' && completeData.src.startsWith('/file/'));
-  assert.equal(headCalls, 1);
+  assert.equal(headCalls, 0, 'matching R2 Complete result makes a second size read unnecessary');
 
   await wu.flush();
 
@@ -535,6 +540,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
   // Case A: mp.complete transient error when object does not exist -> 503 R2_COMPLETE_RETRY WITHOUT abort, retry succeeds!
   let abortCallsA = 0;
   let completeAttemptsA = 0;
+  let headCallsA = 0;
   const objectsA = new Map();
   const idA = hexId(301);
   const taskBase = {
@@ -572,7 +578,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
           async abort() { abortCallsA++; },
         };
       },
-      async head(key) { return objectsA.get(key) || null; },
+      async head(key) { headCallsA++; return objectsA.get(key) || null; },
       async delete(key) { objectsA.delete(key); },
     },
   };
@@ -599,6 +605,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
   });
   assert.equal(resA2.status, 200);
   assert.equal(completeAttemptsA, 2);
+  assert.equal(headCallsA, 2, 'ambiguous acknowledgment and missing completion size each require head');
 
   // Case B: mp.complete throws & headObj exists with WRONG size -> delete + abort + 400 R2_SIZE_MISMATCH (no fall-through!)
   let abortCallsB = 0;
@@ -677,6 +684,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
 
   // Case D: object_ready metadata failure -> keeps object + retryable: true; 2nd complete skips mp.complete and succeeds!
   let completeCallsD = 0;
+  let headCallsD = 0;
   let deleteCallsD = 0;
   let failMetaWrite = true;
   const idD = hexId(304);
@@ -704,12 +712,12 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
         return {
           async complete() {
             completeCallsD++;
-            return { key, etag: 'e-meta' };
+            return { key, etag: 'e-meta', size: 1 }; // Inconsistent metadata must be checked against HEAD.
           },
           async abort() {},
         };
       },
-      async head() { return { size: 5 * MB }; },
+      async head() { headCallsD++; return { size: 5 * MB }; },
       async delete() { deleteCallsD++; },
     },
   };
@@ -728,6 +736,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
   assert.equal(bodyD1.retryable, true);
   assert.equal(deleteCallsD, 0);
   assert.equal(completeCallsD, 1);
+  assert.equal(headCallsD, 1);
 
   const resD2 = await completeChunks({
     request: new Request('https://example.test/api/chunked-upload/complete', {
@@ -739,6 +748,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
   });
   assert.equal(resD2.status, 200);
   assert.equal(completeCallsD, 1); // Did NOT re-call mp.complete!
+  assert.equal(headCallsD, 2);
 });
 
 test('abort.js: deduplicates R2 aborts and cleans D1 upload_parts', async (t) => {

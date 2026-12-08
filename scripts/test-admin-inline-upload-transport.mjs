@@ -107,6 +107,11 @@ test('admin direct upload pins folder and storage and confirms only after the se
   for (let tries = 0; !request && tries < 100; tries++) await delay(2);
   assert.ok(request);
   assert.ok(progress.every(event => event.percent < 100 && event.phase !== 'success'));
+  assert.ok(progress.every(event => !event.bodySent), 'display progress alone is not a sent-body signal');
+  request.upload.onload({ lengthComputable:false, loaded:4, total:0 });
+  assert.equal(progress.at(-1).bodySent,true);
+  assert.equal(progress.at(-1).phase,'processing');
+  assert.ok(progress.at(-1).percent < 100);
   request.reply([{ src: '/file/test-direct' }]);
   const completed = await result;
   assert.equal(completed.url, origin + '/file/test-direct');
