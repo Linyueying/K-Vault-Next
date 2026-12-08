@@ -1246,25 +1246,7 @@
           this.showRiskReview();
           return;
         }
-        /* 微信 / QQ 内置浏览器：就算 fetch 把字节全拿到了，也基本没法落盘
-           （iOS 尤其如此，连「文件」App 都进不去）。与其让用户看着进度条
-           走完却什么都没收到，不如直接把他引到系统浏览器里重开本次投送
-           —— shareUrl 带 ?airdrop=CODE，打开即自动进入接收端。 */
-        const kv = (typeof window !== 'undefined') ? window.KVault : null;
-        if (kv && typeof kv.guardDownload === 'function' && kv.guardDownload(this.shareUrl || window.location.href, '')) {
-          /* guardDownload 命中说明：已弹「请用浏览器打开」引导，并已尝试
-             唤端到系统浏览器。此刻**必须停掉轮询**——
-             否则 phase 停在 'waiting-file'，而服务端状态已是 'uploaded'，
-             每一拍都会重新进 beginDownload 又立刻 return，形成每 1.1s
-             一次的空转（一直打到房间过期才由 404 收敛），白烧 D1，
-             而且界面永远停在"等对方发送"，与"对方其实早传完了"不符。 */
-          this.guardBlocked = true;
-          this.stopPolling();
-          this.phase = 'guard';
-          return;
-        }
         this.phase = 'downloading';
-        AdSound.play('recv');
         this.downloadProgress = 0;
         this.receivedBytes = 0;
         this.doneCount = 0;
@@ -1279,115 +1261,132 @@
             if (!active()) return;
             const meta = files[i];
             const url = downloadUrl + '&idx=' + i;
-            const chunks = [];
-            let received = 0;
-            let expectedLength = Number(meta.size) > 0 ? Number(meta.size) : null;
             let receipt = '';
-            let name = meta.name || ('airdrop-file-' + i);
-            const MAX_RECV_ATTEMPTS = 5;
+            const handoff = await window.KVault.scheduleDownload({
+              guideUrl: this.shareUrl, quiet: true,
+              loadBlob: async () => {
+                if (i === 0) AdSound.play('recv');
+                const chunks = [];
+                let received = 0;
+                let expectedLength = Number(meta.size) > 0 ? Number(meta.size) : null;
+                let name = meta.name || ('airdrop-file-' + i);
+                const MAX_RECV_ATTEMPTS = 5;
 
-            for (let attempt = 1; attempt <= MAX_RECV_ATTEMPTS; attempt += 1) {
-              if (!active()) return;
-              const headers = this.riskAccepted ? { 'X-KVault-Accept-Risk': '1' } : {};
-              if (received > 0) headers.Range = 'bytes=' + received + '-';
+                for (let attempt = 1; attempt <= MAX_RECV_ATTEMPTS; attempt += 1) {
+                  if (!active()) return null;
+                  const headers = this.riskAccepted ? { 'X-KVault-Accept-Risk': '1' } : {};
+                  if (received > 0) headers.Range = 'bytes=' + received + '-';
 
-              const controller = typeof AbortController === 'function' ? new AbortController() : null;
-              let stallTimer = null;
-              const resetStall = () => {
-                if (!controller) return;
-                if (stallTimer) clearTimeout(stallTimer);
-                stallTimer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, 45000);
-              };
+                  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                  let stallTimer = null;
+                  const resetStall = () => {
+                    if (!controller) return;
+                    if (stallTimer) clearTimeout(stallTimer);
+                    stallTimer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, 45000);
+                  };
 
-              try {
-                resetStall();
-                const res = await fetch(url, {
-                  credentials: 'same-origin',
-                  headers,
-                  signal: controller ? controller.signal : undefined
-                });
-                if (!res.ok && res.status !== 206) {
-                  let msg = '接收失败。';
-                  try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
-                  const httpErr = new Error(msg);
-                  httpErr.status = res.status;
-                  httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
-                  throw httpErr;
-                }
-                const nextReceipt = res.headers.get('X-KVault-Download-Receipt');
-                if (nextReceipt) receipt = nextReceipt;
-                if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');
-
-                const headerName = fileNameFromHeader(res.headers.get('content-disposition'));
-                if (headerName) name = headerName;
-
-                if (res.status === 200) {
-                  if (received > 0) {
-                    chunks.length = 0;
-                    received = 0;
-                  }
-                  const lenRaw = res.headers.get('Content-Length');
-                  if (lenRaw !== null && /^\d+$/.test(lenRaw)) expectedLength = Number(lenRaw);
-                } else if (res.status === 206) {
-                  const cr = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(res.headers.get('Content-Range') || '');
-                  if (cr) expectedLength = Number(cr[3]);
-                }
-
-                if (res.body && typeof res.body.getReader === 'function') {
-                  const reader = res.body.getReader();
-                  for (;;) {
+                  try {
                     resetStall();
-                    const step = await reader.read();
-                    if (!active()) {
-                      await reader.cancel().catch(() => {});
-                      return;
+                    const res = await fetch(url, {
+                      credentials: 'same-origin',
+                      headers,
+                      signal: controller ? controller.signal : undefined
+                    });
+                    if (!res.ok && res.status !== 206) {
+                      let msg = '接收失败。';
+                      try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
+                      const httpErr = new Error(msg);
+                      httpErr.status = res.status;
+                      httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
+                      throw httpErr;
                     }
-                    if (step.done) break;
-                    chunks.push(step.value);
-                    received += step.value.byteLength;
-                    this.downloadProgress = total ? Math.min(1, (this.receivedBytes + received) / total) : Math.min(0.95, this.downloadProgress + 0.04);
+                    const nextReceipt = res.headers.get('X-KVault-Download-Receipt');
+                    if (nextReceipt) receipt = nextReceipt;
+                    if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');
+
+                    const headerName = fileNameFromHeader(res.headers.get('content-disposition'));
+                    if (headerName) name = headerName;
+
+                    if (res.status === 200) {
+                      if (received > 0) {
+                        chunks.length = 0;
+                        received = 0;
+                      }
+                      const lenRaw = res.headers.get('Content-Length');
+                      if (lenRaw !== null && /^\d+$/.test(lenRaw)) expectedLength = Number(lenRaw);
+                    } else if (res.status === 206) {
+                      const cr = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(res.headers.get('Content-Range') || '');
+                      if (cr) expectedLength = Number(cr[3]);
+                    }
+
+                    if (res.body && typeof res.body.getReader === 'function') {
+                      const reader = res.body.getReader();
+                      for (;;) {
+                        resetStall();
+                        const step = await reader.read();
+                        if (!active()) {
+                          await reader.cancel().catch(() => {});
+                          return null;
+                        }
+                        if (step.done) break;
+                        chunks.push(step.value);
+                        received += step.value.byteLength;
+                        this.downloadProgress = total ? Math.min(1, (this.receivedBytes + received) / total) : Math.min(0.95, this.downloadProgress + 0.04);
+                      }
+                    } else {
+                      const ab = await res.arrayBuffer();
+                      chunks.push(new Uint8Array(ab));
+                      received += ab.byteLength;
+                    }
+
+                    if (expectedLength !== null && received < expectedLength) {
+                      const truncErr = new Error('连接中断，正在尝试断点续传…');
+                      truncErr.transient = true;
+                      throw truncErr;
+                    }
+                    break;
+                  } catch (err) {
+                    if (!active()) return null;
+                    const status = Number(err && err.status);
+                    const retryable = !status || status === 408 || status === 429 || (status >= 500 && status <= 599) || Boolean(err && err.transient);
+                    if (!retryable || attempt >= MAX_RECV_ATTEMPTS) throw err;
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                      await new Promise((resolve) => {
+                        const onOnline = () => resolve();
+                        window.addEventListener('online', onOnline, { once: true });
+                        setTimeout(() => { window.removeEventListener('online', onOnline); resolve(); }, 30000);
+                      });
+                    }
+                    if (!active()) return null;
+                    const exp = Math.min(10000, 400 * Math.pow(2, attempt - 1));
+                    const wait = Math.max(Math.floor(150 + Math.random() * exp), Number(err && err.retryAfterMs) || 0);
+                    await new Promise((resolve) => setTimeout(resolve, wait));
+                  } finally {
+                    if (stallTimer) clearTimeout(stallTimer);
                   }
-                } else {
-                  const ab = await res.arrayBuffer();
-                  chunks.push(new Uint8Array(ab));
-                  received += ab.byteLength;
                 }
 
-                if (expectedLength !== null && received < expectedLength) {
-                  const truncErr = new Error('连接中断，正在尝试断点续传…');
-                  truncErr.transient = true;
-                  throw truncErr;
+                if (!active()) return null;
+                const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
+                if (expectedLength !== null && blob.size !== expectedLength) {
+                  throw new Error('文件未完整接收，请重新开始投送。');
                 }
-                break;
-              } catch (err) {
-                if (!active()) return;
-                const status = Number(err && err.status);
-                const retryable = !status || status === 408 || status === 429 || (status >= 500 && status <= 599) || Boolean(err && err.transient);
-                if (!retryable || attempt >= MAX_RECV_ATTEMPTS) throw err;
-                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-                  await new Promise((resolve) => {
-                    const onOnline = () => resolve();
-                    window.addEventListener('online', onOnline, { once: true });
-                    setTimeout(() => { window.removeEventListener('online', onOnline); resolve(); }, 30000);
-                  });
-                }
-                if (!active()) return;
-                const exp = Math.min(10000, 400 * Math.pow(2, attempt - 1));
-                const wait = Math.max(Math.floor(150 + Math.random() * exp), Number(err && err.retryAfterMs) || 0);
-                await new Promise((resolve) => setTimeout(resolve, wait));
-              } finally {
-                if (stallTimer) clearTimeout(stallTimer);
-              }
-            }
-
+                return { blob, fileName: name };
+              },
+            });
             if (!active()) return;
-            const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
-            if (expectedLength !== null && blob.size !== expectedLength) {
-              throw new Error('文件未完整接收，请重新开始投送。');
+            if (handoff.kind === 'guided') {
+              // Don't keep polling a room whose next step belongs in another browser.
+              this.guardBlocked = true;
+              this.stopPolling();
+              this.phase = 'guard';
+              return;
             }
-            this.saveBlob(blob, name);
+            if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
+              throw handoff.error || new Error('浏览器未能开始保存文件，请检查下载权限。');
+            }
             if (!await this.confirmDelivery(url, { headers: { 'X-KVault-Download-Receipt': receipt } }, active)) return;
-            this.receivedBytes += blob.size;
+            this.receivedBytes += handoff.size;
             this.doneCount += 1;
             this.downloadProgress = total ? Math.min(1, this.receivedBytes / total) : 1;
           }
@@ -1430,22 +1429,6 @@
         }
         if (active()) throw new Error(message);
         return false;
-      },
-
-      saveBlob(blob, name) {
-        try {
-          const href = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = href;
-          a.download = name;
-          a.rel = 'noopener';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(href), 4000);
-        } catch (e) {
-          throw new Error('浏览器未能开始保存文件，请检查下载权限。');
-        }
       },
 
       // ── 取消 / 重来 ───────────────────────────────────

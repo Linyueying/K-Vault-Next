@@ -1004,17 +1004,15 @@
     caption.hidden = !item.caption;
     dialog.querySelector('.lightbox__count').textContent = (viewing.index + 1) + ' / ' + viewing.items.length;
     dialog.querySelector('.lightbox__controls').hidden = viewing.items.length < 2;
-    if (downloadBtn) {
-      if (settings.allowDownload && item.src) {
-        downloadBtn.href = item.src + (item.src.includes('?') ? '&' : '?') + 'dl=1';
-        downloadBtn.setAttribute('download', item.fileName || item.title || '');
-        downloadBtn.hidden = false;
-      } else {
-        downloadBtn.hidden = true;
-        downloadBtn.removeAttribute('href');
-      }
-    }
+    if (downloadBtn) downloadBtn.hidden = !(settings.allowDownload && item.src);
   }
+
+  downloadBtn?.addEventListener('click', () => {
+    const item = viewing?.items[viewing.index];
+    if (closing || downloadBtn.hidden || !settings.allowDownload || !item?.src) return;
+    void closeViewer();
+    window.KVault.scheduleDownload({ url: item.src, fileName: item.fileName || item.title, source: 'show' });
+  });
 
   function openViewer(stack, itemIndex = stack.index, clickedMediaBox = null, fromHero = false) {
     if (dialog.open) return;

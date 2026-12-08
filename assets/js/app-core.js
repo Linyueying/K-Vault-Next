@@ -1110,26 +1110,21 @@
     return false;
   }
 
-  /**
-   * 全局兜底：在捕获阶段拦掉页面上任何「下载型」<a> 的点击。
-   * 这样 share / preview / gallery / admin / webdav 等页面无需各自改代码
-   * —— 它们原本就是 <a download> 或 createElement('a') + click()，
-   * 两种写法都会派发 click 事件并冒泡到 document。
-   */
+  // Adopt legacy download anchors too. Browser-owned context menus are not
+  // click events. Anchors emitted by the scheduler already passed this gate.
   function installDownloadGuard() {
     if (typeof document === "undefined") return;
-    document.addEventListener("click", function (e) {
-      if (!detectInAppBrowser()) return;
-      var a = null;
-      try {
-        a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
-      } catch (err) { a = null; }
-      if (!a) return;
-      var href = a.getAttribute("href") || "";
-      if (!isDownloadLink(a, href)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      guardDownload(href, a.getAttribute("download") || "");
+    document.addEventListener("click", function (event) {
+      var link = event.target?.closest?.("a[href]");
+      if (!link || link.hasAttribute("data-kv-scheduled") || event.defaultPrevented ||
+          event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      var href = link.getAttribute("href") || "";
+      if (!isDownloadLink(link, href)) return;
+      var target = webDownloadUrl(href);
+      if (!target || (target.origin !== window.location.origin && !link.hasAttribute("download"))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      scheduleDownload({ url: href, fileName: link.getAttribute("download") || "" });
     }, true);
   }
 
@@ -1209,6 +1204,246 @@
     return Boolean(result?.fallbackNative && result.storageHint !== "telegram-chunked" &&
       (result.reason === "storage-moved" || (!requireTelegramChunks &&
         (result.reason === "exceeds-blob-budget" || result.reason === "stream-unavailable"))));
+  }
+
+  /* One public web download entry. Call directly from the user action, not
+   * after awaiting a probe. Only page presentation is delegated to adapters.
+   * HTTP clients, native media players and browser menus are not click actions.
+   */
+  var scheduledDownloads = new Set();
+  var nativeDownloadHandoffs = new Map();
+  var downloadBatchActive = false;
+
+  function webDownloadUrl(raw) {
+    if (!raw) return null;
+    try {
+      var url = new URL(raw, window.location.href);
+      if (url.username || url.password) return null;
+      if (url.protocol === "http:" || url.protocol === "https:") return url;
+      if (url.protocol === "blob:" && url.origin === window.location.origin) return url;
+      if (url.protocol === "data:" && /^data:(?:application\/pdf|image\/[a-z0-9.+-]+)[;,]/i.test(url.href)) return url;
+    } catch (err) { /* malformed download URL */ }
+    return null;
+  }
+
+  function downloadGuideUrl(raw, target) {
+    var safe = webDownloadUrl(raw || target);
+    var current = new URL(window.location.href);
+    if (!safe || safe.origin !== current.origin || !/^https?:$/.test(safe.protocol)) {
+      return current.origin + current.pathname;
+    }
+    // Only public share query data may be opened or placed on the clipboard.
+    var guide = new URL(safe.origin);
+    guide.pathname = safe.pathname;
+    if (guide.pathname === "/api/manage/collect" && safe.searchParams.has("download")) guide.pathname = "/admin/shares";
+    if (["/", "/index.html", "/index2.html", "/upload", "/upload.html"].includes(guide.pathname) &&
+        /^\d{6}$/.test(safe.searchParams.get("airdrop") || "")) {
+      guide.searchParams.set("airdrop", safe.searchParams.get("airdrop"));
+    } else if (guide.pathname === "/share.html") {
+      var bundle = safe.searchParams.get("b");
+      var share = safe.searchParams.get("s") || safe.searchParams.get("slug") || safe.searchParams.get("id");
+      if (bundle) guide.searchParams.set("b", bundle);
+      else if (share) guide.searchParams.set("s", share);
+    } else if (guide.pathname.startsWith("/file/") && safe.searchParams.get("b")) {
+      guide.searchParams.set("b", safe.searchParams.get("b"));
+    }
+    return guide.href;
+  }
+
+  function handOffDownload(url, fileName, navigate) {
+    var a = document.createElement("a");
+    a.href = url;
+    a.setAttribute("data-kv-scheduled", "");
+    if (navigate) a.target = "_blank";
+    else a.download = fileName || "";
+    a.rel = navigate ? "noopener noreferrer" : "noopener";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    try { a.click(); } finally { a.remove(); }
+  }
+
+  function downloadStrategy(input, url) {
+    if (url.origin !== window.location.origin || !url.pathname.startsWith("/file/")) return "native";
+    if (input.telegram || isChunkedTelegramDownload(input.file, url.href)) return "telegram";
+    if (input.accelerated) return "probe";
+    var file = input.file || {};
+    var meta = file.metadata || {};
+    var hint = String(meta.storageType || meta.storage || file.storageType || file.storageMode || file.storage || file.targetMode || "").toLowerCase();
+    var explicit = file.telegramChunked ?? meta.telegramChunked;
+    // In particular, old upload history, Show and URL-only preview have no
+    // reliable classification. Unknown is not the same as ordinary storage.
+    if (explicit === false || (hint && hint !== "telegram" && hint !== "telegram-chunked")) return "native";
+    return "probe";
+  }
+
+  function defaultDownloadNotice(message, type, options) {
+    showToast(message, type, options);
+  }
+
+  async function scheduleOneDownload(input, batch, remaining = 0) {
+    var fileName = input.fileName || "download";
+    var notify = input.notify || defaultDownloadNotice;
+    var url, preparing = true, writable = null, job = null, key;
+    function result(kind, detail) {
+      return Object.assign({ kind: kind }, detail);
+    }
+    function note(message, type, options) {
+      if (!input.quiet) {
+        try { notify(message, type, options); } catch (ignored) { /* UI must not prevent cleanup */ }
+      }
+    }
+    try {
+      if (input.blob != null || typeof input.loadBlob === "function") {
+        // Protocol-specific loaders (AirDrop) keep their verified and
+        // authenticated receipt handshake. They never use the generic HEAD.
+        if (input.loadBlob && input.guideUrl && guardDownload(downloadGuideUrl(input.guideUrl), fileName)) {
+          return result("guided");
+        }
+        preparing = false;
+        var local = input.loadBlob ? await input.loadBlob() : { blob: input.blob };
+        if (local == null) return result("cancelled");
+        if (!(local.blob instanceof Blob)) throw new Error("未取得可保存的文件");
+        triggerBlobSave(local.blob, local.fileName || fileName);
+        return result("handed-off", { method: "blob", size: local.blob.size });
+      }
+      url = webDownloadUrl(input.url);
+      if (!url) throw new Error("无效的文件下载地址");
+      var fileRoute = url.origin === window.location.origin && url.pathname.startsWith("/file/");
+      var reviewRoute = url.origin === window.location.origin && url.pathname === "/api/manage/collect" && url.searchParams.has("download");
+      var transport = reviewRoute && input.telegram && input.source === "direct" ? "telegram" : downloadStrategy(input, url);
+      if (fileRoute || reviewRoute) {
+        url.searchParams.delete("preview");
+        url.searchParams.delete("dl");
+      }
+      var guide = downloadGuideUrl(reviewRoute ? "/admin/shares" : input.guideUrl, url.href);
+      if (/^https?:$/.test(url.protocol) && guardDownload(guide, fileName)) return result("guided");
+
+      if (transport === "native") {
+        if (fileRoute) url.searchParams.set("dl", "1");
+        var now = Date.now();
+        var previous = nativeDownloadHandoffs.get(url.href);
+        if (previous > now) {
+          note("下载已开始，请查看浏览器下载栏", "info");
+          return result("duplicate");
+        }
+        handOffDownload(url.href, fileName, reviewRoute);
+        nativeDownloadHandoffs.set(url.href, now + 1500);
+        var recentUrl = url.href;
+        setTimeout(function () { if (nativeDownloadHandoffs.get(recentUrl) <= Date.now()) nativeDownloadHandoffs.delete(recentUrl); }, 1550);
+        if (fileRoute && input.onMissing) {
+          fetch(url.href, { method: "HEAD", credentials: "include", cache: "no-store" }).then(function (response) {
+            if (response.status === 404 || response.status === 410) input.onMissing();
+          }).catch(function () {});
+        }
+        note(reviewRoute ? "已打开下载检查" : "已交给浏览器，请查看下载记录", "info");
+        return result("handed-off", { method: "native" });
+      }
+
+      key = url.href;
+      if (scheduledDownloads.size) {
+        var sameFile = scheduledDownloads.has(key);
+        key = null;
+        note(sameFile ? "此文件正在下载" : "已有文件下载正在进行", "info");
+        return result("duplicate");
+      }
+      scheduledDownloads.add(key);
+      var file = input.file || {};
+      var size = Number(input.size || file.size || file.fileSize || file.metadata?.fileSize || file.metadata?.size) || 0;
+      var pickSize = batch ? 0 : size;
+      input.onPrepare?.(size);
+      var prepared = await prepareResumableDownload(url.href, fileName, pickSize, input.source, {
+        useBrowserStorage: input.useBrowserStorage === true,
+      });
+      writable = prepared.writable;
+      preparing = false;
+      job = downloadResumable(prepared.url, {
+        fileName: fileName, writable: writable, maxConcurrency: input.maxConcurrency,
+        requireTelegramChunks: transport === "telegram", reportSaving: true,
+        onProgress: input.onProgress && function (progress) {
+          try { input.onProgress(progress); } catch (ignored) { /* presentation only */ }
+        }, offerSaveLocation: true,
+      });
+      if (input.onJob) input.onJob(job);
+      else note("正在下载「" + fileName + "」", "info", {
+        duration: 12000, actionLabel: "取消", action: job.cancel,
+      });
+      var answer = await job.promise;
+      if (answer?.requiresSaveLocation) {
+        var retry = function () {
+          return scheduleDownload(Object.assign({}, input, {
+            telegram: true, size: answer.totalBytes, useBrowserStorage: false,
+          }));
+        };
+        var canPick = typeof window.showSaveFilePicker === "function";
+        var locationText = canPick ? "请选择保存位置后继续下载" : "设备无法暂存此 Telegram 大文件，请使用支持文件写入的浏览器";
+        var locationNotice = locationText + (remaining ? "；另有 " + remaining + " 个文件未开始" : "");
+        note(locationNotice, canPick ? "info" : "error", canPick ? {
+          duration: 12000, actionLabel: "选择保存位置", action: retry,
+        } : undefined);
+        return result("needs-location", { retry: canPick ? retry : null, message: locationNotice });
+      }
+      if (answer?.fallbackNative) {
+        if (!canFallbackToNativeDownload(answer, transport === "telegram")) {
+          throw new Error("当前浏览器无法保存此文件，请换用支持文件写入的浏览器");
+        }
+        var nativeUrl = new URL(prepared.url, window.location.href);
+        nativeUrl.searchParams.set("dl", "1");
+        if (guardDownload(guide, fileName)) return result("guided");
+        handOffDownload(nativeUrl.href, fileName, reviewRoute);
+        var explanation = answer.reason === "storage-moved"
+          ? "文件已不在 Telegram，已切换浏览器原生下载"
+          : "已切换浏览器原生下载，请查看浏览器下载记录";
+        note(explanation, "info");
+        return result("handed-off", { method: "native", reason: answer.reason, message: explanation });
+      }
+      note("下载完成", "success");
+      return result("saved", { size: answer.size, details: answer });
+    } catch (error) {
+      if (job) {
+        job.cancel();
+        try { await job.promise; } catch (ignored) { /* preserve the initiating error */ }
+      } else if (writable?.abort) {
+        try { await writable.abort(); } catch (ignored) { /* keep original error */ }
+      }
+      if ((error?.status === 404 || error?.status === 410) && input.onMissing) input.onMissing();
+      var feedback = downloadErrorFeedback(error, preparing);
+      var mayRetry = feedback.kind === "save-cancelled" && !input.useBrowserStorage && !batch && canStageTelegramDownload();
+      var browserRetry = mayRetry ? function () {
+        return scheduleDownload(Object.assign({}, input, { useBrowserStorage: true }));
+      } : null;
+      var message = remaining && (feedback.kind === "cancelled" || feedback.kind === "save-cancelled")
+        ? feedback.message + "；另有 " + remaining + " 个文件未开始" : feedback.message;
+      note(message, feedback.type, browserRetry ? {
+        duration: 12000, actionLabel: "由浏览器保存", action: browserRetry,
+      } : undefined);
+      return result(feedback.kind, { feedback: feedback, error: error, browserRetry: browserRetry });
+    } finally {
+      if (key) {
+        scheduledDownloads.delete(key);
+        try { input.onSettled?.(); } catch (ignored) { /* presentation only */ }
+      }
+    }
+  }
+
+  async function scheduleDownload(input) {
+    if (!Array.isArray(input)) return scheduleOneDownload(input || {}, false);
+    var files = input.filter(Boolean);
+    if (files.length === 1) return scheduleOneDownload(files[0], false);
+    if (downloadBatchActive) return { kind: "duplicate" };
+    downloadBatchActive = true;
+    var outcomes = [];
+    try {
+      for (var i = 0; i < files.length; i++) {
+        var item = await scheduleOneDownload(files[i], true, files.length - i - 1);
+        outcomes.push(item);
+        if (item.kind === "needs-location" || item.kind === "cancelled" ||
+            item.kind === "save-cancelled" || item.kind === "guided") break;
+        if (item.kind === "handed-off" && i < files.length - 1) {
+          await new Promise(function (resolve) { setTimeout(resolve, 500); });
+        }
+      }
+      return { kind: "batch", outcomes: outcomes, notStarted: files.length - outcomes.length };
+    } finally { downloadBatchActive = false; }
   }
 
   async function cleanTelegramDownloadSpools() {
@@ -1777,6 +2012,9 @@
         try {
           await request("GET", headers, estimateDownloadTimeout(size || DL_MIN_SEGMENT_BYTES, speed), async function (res, touch, check, signal) {
             checkStatus(res);
+            if ((res.headers.get("X-KVault-Storage") || "").toLowerCase() === "telegram-chunked") {
+              throw downloadError("下载期间文件存储已改变", "version");
+            }
             checkTag(res, meta);
             var length = downloadLength(res.headers);
             if (resume && res.status === 206) {
@@ -2056,7 +2294,10 @@
         if (!writable && total > maxBlobBytes) {
           if (!telegram) return fallback("exceeds-blob-budget", meta);
           if (opts.autoSave !== false) spool = await openTelegramDownloadSpool(total);
-          if (!spool) throw new Error("设备无法暂存此 Telegram 大文件，请使用支持文件写入的浏览器或分段 Range 下载。");
+          if (!spool) {
+            if (opts.offerSaveLocation) return { requiresSaveLocation: true, totalBytes: total };
+            throw new Error("设备无法暂存此 Telegram 大文件，请使用支持文件写入的浏览器或分段 Range 下载。");
+          }
           writable = spool.writer;
         }
         checkCancelled();
@@ -2320,6 +2561,8 @@
     makeThumbnail: makeThumbnail,
     thumbUrl: thumbUrl,
     // 高速并发断点续传下载引擎
+    scheduleDownload: scheduleDownload,
+    downloadGuideUrl: function (url) { return downloadGuideUrl(url); },
     resolveDownloadSegmentSize: resolveDownloadSegmentSize,
     downloadResumable: downloadResumable,
     prepareResumableDownload: prepareResumableDownload,

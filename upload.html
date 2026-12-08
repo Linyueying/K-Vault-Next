@@ -1208,6 +1208,9 @@
           <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) : null">
             <div class="progress__val" :style="{ transform: 'scaleX(' + (downloadProgress.total > 0 ? (downloadProgress.loaded / downloadProgress.total) : 0) + ')' }"></div>
           </div>
+          <div v-if="downloadProgress.cancel" class="kv-transfer-card__actions">
+            <button class="btn btn--ghost btn--sm" type="button" @click="downloadProgress.cancel()">取消</button>
+          </div>
         </div>
       </div>
       </transition>

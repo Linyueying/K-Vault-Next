@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -79,75 +79,76 @@ function mount(entry, options = {}) {
   };
   const context = {
     window, document, navigator, URL, URLSearchParams, Blob, Response, ReadableStream, AbortController,
-    setTimeout: options.guardTimer || setTimeout, clearTimeout, setInterval, clearInterval,
+    setTimeout: options.guardTimer || ((callback, delay) => {
+      const timer = setTimeout(callback, delay);
+      if (delay === 60000 || delay === 1550) timer.unref();
+      return timer;
+    }), clearTimeout, setInterval, clearInterval,
     fetch: options.fetch || (() => assert.fail('unexpected network request')),
   };
-  vm.runInNewContext(coreSource, context);
-  const kv = window.KVault;
-  if (!options.realGuard) {
-    kv.guardDownload = options.guard || (() => false);
-    kv.detectInAppBrowser = () => null;
-  }
-  kv.showToast = (...args) => notices.push(args);
-  const prepare = kv.prepareResumableDownload;
-  kv.prepareResumableDownload = (...args) => {
+  context.observePrepare = (run, args) => {
     prepared.push(args);
-    return options.prepare ? options.prepare(...args) : prepare(...args);
+    return options.prepare ? options.prepare(...args) : run(...args);
   };
-  const download = kv.downloadResumable;
-  kv.downloadResumable = (url, settings) => {
+  context.observeEngine = (run, url, settings) => {
     jobs.push({ url, settings });
-    if (options.download) return options.download(url, settings);
-    return download(url, { ...settings, autoSave: false, ...options.engine });
+    if (options.download) return { cancel() {}, ...options.download(url, settings) };
+    return run(url, { ...settings, autoSave: false, ...options.engine });
   };
+  context.observeNotice = (...args) => notices.push(args);
+  // Instrument only the core's boundaries, not the scheduling function or
+  // each page's stub. The real web policy and real HEAD/Range logic execute.
+  vm.runInNewContext(coreSource.replace('  window.KVault = {', `
+    var testPrepare = prepareResumableDownload, testEngine = downloadResumable;
+    prepareResumableDownload = (...args) => observePrepare(testPrepare, args);
+    downloadResumable = (url, options) => observeEngine(testEngine, url, options);
+    showToast = observeNotice;
+    window.KVault = {
+  `), context);
+  const kv = window.KVault;
   context.KVault = kv;
   context.Vue = { markRaw: value => value };
   const methods = code => vm.runInNewContext('({' + code + '})', context);
-  const buildDownloadUrl = url => {
-    const result = new URL(url);
-    result.searchParams.set('dl', '1');
-    return result.href;
-  };
+  const file = { fileName: 'sample.bin', name: 'telegram:sample.bin', url: FILE, fileSize: size,
+    telegramChunked: options.telegram !== false };
   let app, start;
   const ui = name => element('download-' + name);
   if (entry === 'home') {
-    app = Object.assign(methods(section(homeSource, '      async startResumableDownload(', '      downloadFile(')), {
-      downloadPreparing: false, downloadProgress: { active: false },
-      buildDownloadUrl, showToast: kv.showToast,
-      _doNativeDownload: url => native.push(url),
+    app = Object.assign(methods(section(homeSource, '      downloadRequest(', '      openPreview(')), {
+      downloadProgress: { active: false },
+      getCleanFileUrl: f => f.url, getDisplayName: f => f.fileName, showToast: kv.showToast,
       markHistoryAsMissing: url => missing.push(url),
       formatCountdownSec: value => String(value), formatSpeedWithEta: () => 'speed',
     });
-    start = browser => app.startResumableDownload(FILE, 'sample.bin', size, browser);
+    start = () => app.downloadFile(file);
   } else if (entry === 'admin') {
-    app = Object.assign(methods(section(adminSource, '    async startTelegramDownload(', '    /* ================= 下载（交给浏览器原生下载栏）')), {
-      telegramDownload: null, buildDownloadUrl, showToast: kv.showToast,
+    app = Object.assign(methods(section(adminSource, '    downloadRequest(', '    /* ================= 通用对话框')), {
+      baseURL: 'https://vault.test', entryName: f => f.fileName, telegramDownload: null, showToast: kv.showToast,
     });
-    start = browser => app.startTelegramDownload(FILE, 'sample.bin', size, browser);
+    start = () => app.downloadEntry(file);
   } else if (entry === 'share') {
     app = Object.assign(methods(
       section(shareSource, '      readShareTarget: function', '      // ---------- 拉取信息 ----------') +
       section(shareSource, '      fileStreamUrl: function', '      /**\n       * 缩略图地址') +
-      section(shareSource, '      fileDownloadUrl: function', '      /**\n       * 是否值得') +
-      section(shareSource, '      startFastDownload: async function', '      /**\n       * 串行下载') +
+      section(shareSource, '      shareDownloadRequest: function', '      downloadAll: function') +
       section(shareSource, '      toast: function', '\n    }\n  });')
     ), {
       fastDl: { active: false, preparing: false, paused: false, controller: null },
-      canFastDownload: true, preferResumableDownload: options.telegram !== false,
-      info: { fileName: 'sample.bin', fileSize: size, fileUrl: FILE.split('&password=')[0], filePasswordRequired: true },
+      canFastDownload: true, fastDlBatch: false,
+      info: { ...file, fileUrl: FILE.split('&password=')[0], filePasswordRequired: true },
       passwordValue: PASSWORD,
     });
     const target = app.readShareTarget();
     app.shareId = target.value;
     app.isBundle = target.isBundle;
-    Object.defineProperty(app, 'downloadUrl', { get: () => app.fileDownloadUrl(app.info) });
-    start = browser => app.startFastDownload(browser);
+    start = () => options.telegram === false ? app.startFastDownload() : app.downloadShareFile(app.info);
   } else {
     vm.runInNewContext(directSource, context);
     start = browser => ui(browser ? 'browser-save' : 'start').click();
   }
   return {
     app, kv, ui, native, notices, prepared, jobs, missing, panel, start, clipboard, inserted, navigator,
+    run(script, variables) { return vm.runInNewContext(script, { ...context, ...variables }); },
     feedback() {
       return entry === 'direct'
         ? [ui('status').textContent, ui('detail').textContent, ui('feedback').hidden ? '' : ui('feedback-message').textContent].join(' ')
@@ -160,7 +161,6 @@ function mount(entry, options = {}) {
     },
     assertIdle() {
       if (entry === 'home') {
-        assert.equal(app.downloadPreparing, false);
         assert.equal(app.downloadProgress.active, false);
       } else if (entry === 'admin') assert.equal(app.telegramDownload, null);
       else if (entry === 'share') {
@@ -178,8 +178,9 @@ function mount(entry, options = {}) {
 
 function assertAuth(url, sourceName, native = false) {
   const parsed = new URL(url);
-  assert.equal(parsed.searchParams.get('password'), PASSWORD);
-  assert.equal(parsed.searchParams.get('b'), 'test-bundle');
+  assert.equal(parsed.searchParams.get('password'), sourceName === 'admin' ? null : PASSWORD);
+  assert.equal(parsed.searchParams.get('b'), sourceName === 'admin' ? null : 'test-bundle');
+  assert.equal(parsed.searchParams.has('preview'), false);
   assert.equal(parsed.searchParams.get('downloadSource'), sourceName);
   if (native) assert.equal(parsed.searchParams.get('dl'), '1');
 }
@@ -389,7 +390,8 @@ test('share native fallback also hands the real guard a credential-free page', a
 });
 
 test('share click binding and MouseEvent cannot accidentally opt into browser storage', async () => {
-  assert.equal((shareSource.match(/@click="startFastDownload\(\)"/g) || []).length, 2);
+  assert.equal((shareSource.match(/@click="startFastDownload\(\)"/g) || []).length, 1);
+  assert.match(shareSource, /@click="downloadShareFile\(info\)"/);
   let picked = 0;
   const h = mount('share', {
     picker: async () => { picked++; throw new DOMException('picker closed', 'AbortError'); },
@@ -478,5 +480,85 @@ test('home continues marking 404/410 files missing instead of falling back', asy
     assert.match(h.feedback(), new RegExp(String(status)));
     assert.deepEqual(h.native, []);
     h.assertIdle();
+  }
+});
+
+
+test('standalone preview button routes its protected URL through HEAD and three finite ranges', async () => {
+  const requests = [];
+  const preview = source('preview.html');
+  assert.match(preview, /els\.downloadBtn\.addEventListener\("click", downloadFile\)/);
+  const h = mount('home', { size: 12, fetch: async (input, options) => {
+    assertAuth(input, 'preview');
+    requests.push(options);
+    if (options.method === 'HEAD') return telegramHead();
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(options.headers.Range).map(Number);
+    return new Response(new Uint8Array(end - start + 1), {
+      status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/12`, ETag: '"test-v1"' },
+    });
+  } });
+  const executeClick = h.run(section(preview, '      function downloadFile()', '    })();') + '\ndownloadFile', {
+    state: { authUrl: FILE, fileUrl: FILE.split('&password=')[0], fileName: 'sample.bin', fileSize: 12 },
+  });
+  assert.equal((await executeClick()).kind, 'saved');
+  assert.equal(requests.length, 4);
+  assert.deepEqual(h.native, []);
+});
+
+test('actual Show button keeps the permission gate and closes with the normal lifecycle', async () => {
+  const show = source('assets/js/show.js');
+  const handler = section(show, "  downloadBtn?.addEventListener('click'", '  function openViewer');
+  const calls = []; let click;
+  const downloadBtn = { hidden: false, addEventListener(_event, cb) { click = cb; } };
+  const settings = { allowDownload: false };
+  const fixture = {
+    downloadBtn, settings, viewing: { index: 0, items: [{ src: '/file/ordinary?id=demo', fileName: 'demo' }] },
+    window: { KVault: { scheduleDownload(value) { calls.push(['schedule', value]); } } },
+    closeViewer() { calls.push(['close']); }, closing: false,
+  };
+  vm.runInNewContext(handler, fixture);
+  click();
+  assert.equal(calls.length, 0);
+  settings.allowDownload = true;
+  click();
+  assert.deepEqual(calls.map(a => a[0]), ['close', 'schedule']);
+  assert.equal(calls[1][1].source, 'show');
+});
+
+for (const page of ['index.html', 'index2.html']) {
+  test(page + ': real delivery callback uses scheduler before GET and posts the receipt only after handoff', async () => {
+    const calls = [];
+    const h = mount('home', { fetch: async (path, options) => {
+      calls.push([options.method || 'GET', path, options.headers]);
+      if (options.method === 'POST') {
+        assert.equal(h.native.length, 1, 'the authenticated delivery POST follows shared browser handoff');
+        return Response.json({ ok: true });
+      }
+      return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
+    } });
+    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const receive = h.run(body + '\n    }\ndownloadAirdropFiles', {
+      airdropRecv: { code: '123456', token: 'synthetic-secret' },
+      $: () => ({ textContent: '', value: '' }), toast() {}, stopAirdropRecv() {},
+      errorMessage: (data, fallback) => data.error || fallback,
+    });
+    await receive([{ idx: 0, name: 'local.bin' }]);
+    assert.equal(h.native.length, 1);
+    assert.deepEqual(calls.map(c => c[0]), ['GET', 'POST', 'POST']);
+    assert.match(calls[0][1], /^\/api\/airdrop\/download\?/);
+    assert.equal(calls[1][2]['X-KVault-Download-Receipt'], 'fixture-receipt');
+    assert.equal(calls[2][1], '/api/airdrop/complete');
+  });
+}
+
+test('review and browser actions do not reintroduce executable download bypasses', () => {
+  const root = new URL('../', import.meta.url);
+  const pages = readdirSync(root).filter(name => name.endsWith('.html'));
+  const javascript = readdirSync(new URL('assets/js/', root))
+    .filter(name => name.endsWith('.js') && name !== 'app-core.js').map(name => 'assets/js/' + name);
+  for (const path of [...pages, ...javascript]) {
+    const code = source(path);
+    assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
+      path + ' must delegate file delivery to the shared web entry');
   }
 });

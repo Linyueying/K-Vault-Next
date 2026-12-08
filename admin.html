@@ -3068,7 +3068,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
               </div>
               <div class="rec-actions collect-manage__actions">
                 <template v-if="entry.state === 'received'">
-                  <a class="rec-act" :href="collectDownloadHref(entry.id)" target="_blank" rel="noopener noreferrer">下载检查</a>
+                  <button class="rec-act" type="button" @click="downloadCollectEntry(entry)">下载检查</button>
                   <button type="button" class="rec-act rec-act--primary" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="collectEntryAction('accept', entry)">接收到目录</button>
                   <button type="button" class="rec-act rec-act--danger" :disabled="!!collectAdmin.busy || collectAdmin.loginRequired" @click="collectEntryAction('reject', entry)">拒收并清理</button>
                 </template>
@@ -5550,7 +5550,6 @@ const __kvApp = Vue.createApp({
     selectedFolders: [],
     filterSheetOpen: false,
 
-    downloadingUrls: {},
     telegramDownload: null,
     showEntries: [], showNext: null, showLoading: false, showBusy: false,
     showError: '', showEditing: null,
@@ -7505,121 +7504,39 @@ const __kvApp = Vue.createApp({
       KVault.showToast(message, 'undo', { duration: UNDO_MS, action: onUndo });
     },
 
-    downloadEntry(item, { fromPreview = false } = {}) {
+    downloadRequest(item) {
       const url = this.baseURL + '/file/' + encodeURIComponent(item.name);
       const fileName = this.entryName(item);
-      const metadata = item.metadata || {};
-      if (KVault.isChunkedTelegramDownload({ ...metadata, storage: metadata.storageType || metadata.storage }, url)) {
-        if (fromPreview) KVaultQuickLook.close();
-        return this.startTelegramDownload(url, fileName, Number(metadata.fileSize) || 0);
-      }
-      this.triggerDownload(url, fileName);
+      return {
+        url, fileName, file: item, source: 'admin',
+        notify: (message, type, options) => this.showToast(message, type, options),
+        onPrepare: (size) => {
+          this.telegramDownload = { fileName, loaded: 0, total: size, status: '准备下载…', cancel: null };
+        },
+        onJob: (job) => { this.telegramDownload.cancel = job.cancel; },
+        onProgress: (update) => {
+          const current = this.telegramDownload;
+          if (!current) return;
+          const total = Number.isSafeInteger(update.total) && update.total > 0 ? update.total : current.total;
+          const loaded = Number.isSafeInteger(update.loaded) ? Math.max(0, update.loaded) : 0;
+          current.total = total;
+          current.loaded = total > 0 ? Math.min(loaded, total) : loaded;
+          const amount = `${KVault.formatBytes(current.loaded)} / ${total > 0 ? KVault.formatBytes(total) : '未知大小'}`;
+          const detail = update.status === 'cooldown' ? `限流等待 ${update.cooldownSec || 1} 秒`
+            : update.status === 'retrying' ? '正在重试'
+            : update.status === 'saving' ? '正在保存到本地'
+            : '';
+          current.status = detail ? `${detail} · ${amount}` : amount;
+        },
+        onSettled: () => { this.telegramDownload = null; },
+      };
     },
-
-    async startTelegramDownload(url, fileName, size, useBrowserStorage = false) {
+    downloadEntry(item) {
       if (this.telegramDownload) {
-        this.showToast('已有分片下载正在进行', 'info');
+        this.showToast('已有文件下载正在进行', 'info');
         return;
       }
-      if (KVault.guardDownload(url, fileName)) return;
-      const listedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
-      this.telegramDownload = { fileName, loaded: 0, total: listedSize, status: '准备下载…', cancel: null };
-      let writable, job;
-      let preparing = true;
-      try {
-        const prepared = await KVault.prepareResumableDownload(url, fileName, listedSize, 'admin', { useBrowserStorage });
-        writable = prepared.writable;
-        preparing = false;
-        job = KVault.downloadResumable(prepared.url, {
-          fileName, writable, requireTelegramChunks: true, reportSaving: true,
-          onProgress: (update) => {
-            const current = this.telegramDownload;
-            if (!current) return;
-            const total = Number.isSafeInteger(update.total) && update.total > 0 ? update.total : current.total;
-            const loaded = Number.isSafeInteger(update.loaded) ? Math.max(0, update.loaded) : 0;
-            current.total = total;
-            current.loaded = total > 0 ? Math.min(loaded, total) : loaded;
-            const amount = `${KVault.formatBytes(current.loaded)} / ${total > 0 ? KVault.formatBytes(total) : '未知大小'}`;
-            const detail = update.status === 'cooldown' ? `限流等待 ${update.cooldownSec || 1} 秒`
-              : update.status === 'retrying' ? '正在重试'
-              : update.status === 'saving' ? '正在保存到本地'
-              : '';
-            current.status = detail ? `${detail} · ${amount}` : amount;
-          },
-        });
-        this.telegramDownload.cancel = job.cancel;
-        this.showToast(`正在分片下载「${fileName}」`, 'info');
-        const result = await job.promise;
-        if (result?.fallbackNative) {
-          if (!KVault.canFallbackToNativeDownload(result, true)) {
-            throw new Error('当前浏览器无法保存此文件，请换用支持文件写入的浏览器');
-          }
-          // Only a confirmed storage migration may switch to a non-Telegram download.
-          const nativeUrl = this.buildDownloadUrl(prepared.url);
-          if (KVault.guardDownload(nativeUrl, fileName)) return;
-          this.showToast('文件已不在 Telegram，已切换浏览器原生下载', 'info');
-          window.location.assign(nativeUrl);
-          return;
-        }
-        this.showToast(`已下载「${fileName}」`, 'success');
-      } catch (error) {
-        if (!job && writable && typeof writable.abort === 'function') {
-          try { await writable.abort(); } catch (_) {}
-        }
-        const feedback = KVault.downloadErrorFeedback(error, preparing);
-        const options = feedback.kind === 'save-cancelled' && !useBrowserStorage &&
-          listedSize > KVault.downloadBlobBudget && KVault.canStageTelegramDownload() ? {
-            duration: 12000,
-            actionLabel: '由浏览器保存',
-            action: () => this.startTelegramDownload(url, fileName, size, true),
-          } : undefined;
-        this.showToast(feedback.message, feedback.type, options);
-      } finally {
-        this.telegramDownload = null;
-      }
-    },
-
-    /* ================= 下载（交给浏览器原生下载栏） ================= */
-    /* 下载地址：在文件 URL 上追加 `dl=1`。
-       file 路由只有在看到 `dl=1` 时才把 Content-Disposition 从 inline
-       改成 attachment（见 functions/file/[[path]].js 的 isExplicitDownload）。
-       不追加时响应头是 inline —— 浏览器会「内联打开」而不是下载，
-       表现为点「下载」却跳进了预览页（docx 尤其明显，会外跳到 Office 预览）。
-       与 index.html / share.html 保持同一约定：按「可能已有 query」拼接。 */
-    buildDownloadUrl(url) {
-      if (!url) return url;
-      try {
-        const u = new URL(url, window.location.origin);
-        if (u.searchParams.get('dl') === '1') return url;
-        u.searchParams.set('dl', '1');
-        return u.toString();
-      } catch (e) {
-        /* 非法 URL 的边角情况：退回手工拼接，不阻断下载 */
-        return url + (url.includes('?') ? '&' : '?') + 'dl=1';
-      }
-    },
-    triggerDownload(rawUrl, fileName) {
-      if (!rawUrl) return;
-      const url = this.buildDownloadUrl(rawUrl);
-      if (this.downloadingUrls[url]) {
-        this.showToast('下载已开始，请查看浏览器下载栏', 'info');
-        return;
-      }
-      this.downloadingUrls[url] = true;
-
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName || '';
-      a.rel = 'noopener';
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        if (a.parentNode) a.parentNode.removeChild(a);
-        delete this.downloadingUrls[url];
-      }, 2000);
-
-      this.showToast(`已开始下载「${fileName || '文件'}」，请查看浏览器下载栏`, 'success');
+      return KVault.scheduleDownload(this.downloadRequest(item));
     },
 
     /* ================= 通用对话框 ================= */
@@ -9409,15 +9326,9 @@ const __kvApp = Vue.createApp({
       this.copyText(this.selectedFiles.map(f => this.baseURL + '/file/' + f.name).join('\n'));
       this.showToast(`已复制 ${this.selectedFiles.length} 条链接`, 'success');
     },
-    async batchDownload() {
-      if (!this.selectedFiles.length) return;
-      const list = this.selectedFiles.slice();
-      for (let i = 0; i < list.length; i++) {
-        const f = list[i];
-        await this.downloadEntry(f);
-        // 逐个触发之间留间隔，否则浏览器会把并发下载判为滥用
-        if (i < list.length - 1) await new Promise(r => setTimeout(r, 500));
-      }
+    batchDownload() {
+      if (!this.selectedFiles.length || this.telegramDownload) return;
+      return KVault.scheduleDownload(this.selectedFiles.map(item => this.downloadRequest(item)));
     },
 
     copyText(t) {
@@ -9439,7 +9350,7 @@ const __kvApp = Vue.createApp({
         return {
           key: file.name, url, name, size: file.metadata.fileSize, nativeImage: true,
           copyUrl: url,
-          download: () => this.downloadEntry(file, { fromPreview: true }),
+          download: () => this.downloadEntry(file),
         };
       });
     },

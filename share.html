@@ -869,14 +869,10 @@
                           title="预览" :aria-label="'预览 ' + f.fileName">
                     <i class="fas fa-eye" aria-hidden="true"></i>
                   </button>
-                  <a class="btn btn--ghost btn--icon btn--sm"
-                     :href="fileDownloadUrl(f)"
-                     :download="f.telegramChunked ? null : f.fileName"
-                     :target="f.telegramChunked ? '_blank' : null" rel="noopener noreferrer"
-
-                     title="下载">
+                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载">
                     <i class="fas fa-arrow-down"></i>
-                  </a>
+                  </button>
                 </span>
 
               </li>
@@ -899,12 +895,10 @@
                           @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览">
                     <i class="fas fa-eye"></i>
                   </button>
-                  <a class="btn btn--ghost btn--icon btn--sm"
-                     :href="fileDownloadUrl(f)" :download="f.telegramChunked ? null : f.fileName"
-                     :target="f.telegramChunked ? '_blank' : null" rel="noopener noreferrer"
-                     title="下载">
+                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载">
                     <i class="fas fa-arrow-down"></i>
-                  </a>
+                  </button>
                 </span>
                 <span class="bcell__name" :title="f.fileName" v-text="f.fileName"></span>
                 <span class="bcell__meta" v-text="formatSize(f.fileSize)"></span>
@@ -929,23 +923,14 @@
                   <i class="fas fa-ban"></i> 无法下载
                 </button>
                 <button
-                  v-else-if="canFastDownload && preferResumableDownload"
+                  v-else
                   class="btn btn--primary btn--lg"
                   type="button"
                   :disabled="fastDl.active || fastDl.preparing"
-                  @click="startFastDownload()"
+                  @click="downloadShareFile(info)"
                 >
                   <i class="fas fa-arrow-down"></i> 下载文件
                 </button>
-                <a
-                  v-else
-                  class="btn btn--primary btn--lg"
-                  :href="downloadUrl"
-                  :download="info.fileName"
-
-                >
-                  <i class="fas fa-arrow-down"></i> 下载文件
-                </a>
                 <button
                   v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
                   class="btn btn--lg"
@@ -954,6 +939,38 @@
                 >
                   <i class="fas fa-bolt"></i> 多路断点加速下载
                 </button>
+                <div class="side__linkrow">
+                  <button class="btn btn--sm" type="button" @click="copyShareLink">
+                    <i class="fas fa-link"></i> 复制链接
+                  </button>
+                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
+                    <i class="fas fa-qrcode"></i> 二维码
+                  </button>
+                </div>
+              </template>
+              <template v-else>
+                <button class="btn btn--primary btn--lg" type="button" @click="downloadPicked" :disabled="!pickedCount || fastDl.active || fastDl.preparing || fastDlBatch">
+                  <i class="fas fa-arrow-down"></i>
+                  <span v-text="pickedCount ? '下载所选（' + pickedCount + '）' : '下载所选'"></span>
+                </button>
+                <button class="btn btn--lg" type="button" @click="downloadAll" :disabled="fastDl.active || fastDl.preparing || fastDlBatch">
+                  <i class="fas fa-layer-group"></i> 下载全部（{{ bundleFiles.length }}）
+                </button>
+                <p class="side__hint" v-if="pickedCount">
+                  已选 {{ pickedCount }} 个 · 共 {{ formatSize(pickedTotalSize) }}
+                </p>
+                <p class="side__hint">
+                  多个文件会依次触发下载，浏览器可能会询问是否允许。
+                </p>
+                <div class="side__linkrow">
+                  <button class="btn btn--sm" type="button" @click="copyShareLink">
+                    <i class="fas fa-link"></i> 复制链接
+                  </button>
+                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
+                    <i class="fas fa-qrcode"></i> 二维码
+                  </button>
+                </div>
+              </template>
                 <div v-if="fastDl.active" class="kv-transfer-card" :class="{ 'share-transfer--paused': fastDl.paused }">
                   <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
                   <div class="kv-transfer-card__body">
@@ -974,38 +991,6 @@
                     </div>
                   </div>
                 </div>
-                <div class="side__linkrow">
-                  <button class="btn btn--sm" type="button" @click="copyShareLink">
-                    <i class="fas fa-link"></i> 复制链接
-                  </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
-                    <i class="fas fa-qrcode"></i> 二维码
-                  </button>
-                </div>
-              </template>
-              <template v-else>
-                <button class="btn btn--primary btn--lg" type="button" @click="downloadPicked" :disabled="!pickedCount">
-                  <i class="fas fa-arrow-down"></i>
-                  <span v-text="pickedCount ? '下载所选（' + pickedCount + '）' : '下载所选'"></span>
-                </button>
-                <button class="btn btn--lg" type="button" @click="downloadAll">
-                  <i class="fas fa-layer-group"></i> 下载全部（{{ bundleFiles.length }}）
-                </button>
-                <p class="side__hint" v-if="pickedCount">
-                  已选 {{ pickedCount }} 个 · 共 {{ formatSize(pickedTotalSize) }}
-                </p>
-                <p class="side__hint">
-                  多个文件会依次触发下载，浏览器可能会询问是否允许。
-                </p>
-                <div class="side__linkrow">
-                  <button class="btn btn--sm" type="button" @click="copyShareLink">
-                    <i class="fas fa-link"></i> 复制链接
-                  </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
-                    <i class="fas fa-qrcode"></i> 二维码
-                  </button>
-                </div>
-              </template>
             </div>
 
             <div class="meta">
@@ -1248,6 +1233,7 @@ setTimeout(function () {
         now: Date.now(),
         tickTimer: null,
         // 多路断点加速下载状态
+        fastDlBatch: false,
         fastDl: {
           preparing: false,
           active: false,
@@ -1403,19 +1389,6 @@ setTimeout(function () {
         return parts.join(' · ');
       },
 
-      /**
-       * 下载地址：在 fileUrl 上追加 dl=1。
-       *
-       * file 路由只有在看到 dl=1 时才把 Content-Disposition 切成 attachment
-       * 。
-       *
-       * fileUrl 是服务端给的 `/file/<kvKey>`，本身不带查询串，但仍按
-       * 「可能已有 query」处理，避免将来拼接出 `?a=1?dl=1`。
-       */
-      downloadUrl: function () {
-        return this.fileDownloadUrl(this.info);
-      },
-
       /** 有效期：绝对时间 + 剩余时长 + 已用比例（用于进度条）。 */
       expiryInfo: function () {
         var exp = Number(this.info.expiresAt) || 0;
@@ -1442,7 +1415,7 @@ setTimeout(function () {
       },
       canFastDownload: function () {
         if (this.isBundle || this.blockReason) return false;
-        if (typeof KVault === 'undefined' || typeof KVault.downloadResumable !== 'function') return false;
+        if (typeof KVault === 'undefined' || typeof KVault.scheduleDownload !== 'function') return false;
         if (this.preferResumableDownload) return true;
         if (typeof KVault.detectInAppBrowser === 'function' && KVault.detectInAppBrowser()) return false;
         return Number(this.info.fileSize) >= 8 * 1024 * 1024;
@@ -1731,7 +1704,7 @@ setTimeout(function () {
           key: item.fileUrl, url: this.fileStreamUrl(item), name: item.fileName, size: item.fileSize,
           nativeImage: !this.isBundle && !this.info.filePasswordRequired,
           useStoredThumbnail: !this.isBundle && !this.info.filePasswordRequired,
-          downloadUrl: this.fileDownloadUrl(item),
+          download: () => this.downloadShareFile(item),
         }));
       },
 
@@ -1772,14 +1745,6 @@ setTimeout(function () {
         }
       },
 
-      /** 单品下载地址：文件流地址 + dl=1（file 路由据此切 attachment ）。 */
-      fileDownloadUrl: function (file) {
-        if (!file || !file.fileUrl) return '#';
-        var url = this.fileStreamUrl(file);
-        var sep = url.indexOf('?') === -1 ? '?' : '&';
-        return url + sep + 'dl=1';
-      },
-
       /**
        * 是否值得为这个文件上缩略图。
        *
@@ -1812,103 +1777,42 @@ setTimeout(function () {
         });
       },
 
-      startFastDownload: async function (useBrowserStorage = false) {
-        if (this.fastDl.active || this.fastDl.preparing || !this.canFastDownload) return;
-        useBrowserStorage = useBrowserStorage === true;
+      shareDownloadRequest: function (file, accelerated) {
+        var guide = new URL('/share.html', window.location.href);
+        guide.searchParams.set(this.isBundle ? 'b' : 's', this.shareId);
         var self = this;
-        var streamUrl = this.fileStreamUrl(this.info);
-        if (!streamUrl) return;
-        var fileName = this.info.fileName || 'download';
-        var size = Number(this.info.fileSize) || 0;
-        // The optional acceleration button also serves ordinary storage files.
-        var requireTelegramChunks = Boolean(this.preferResumableDownload);
-        // The in-app guard copies and opens its target. Reopen the share page
-        // with only the public identifier, not the authenticated file URL.
-        var guideUrl = new URL('/share.html', window.location.href);
-        guideUrl.searchParams.set(this.isBundle ? 'b' : 's', this.shareId);
-        if (KVault.guardDownload(guideUrl.href, fileName)) return;
+        return {
+          url: this.fileStreamUrl(file), fileName: file.fileName, file: file,
+          guideUrl: guide.href, source: 'share', maxConcurrency: 6, accelerated,
+          notify: (message, type, options) => self.toast(message, type, options),
+          onPrepare: function (size) {
+            Object.assign(self.fastDl, { preparing: true, paused: false, percent: 0,
+              loaded: 0, total: size, speedBps: 0, etaSeconds: 0, cooldownSec: 0, lanes: 0 });
+          },
+          onJob: function (job) {
+            self.fastDl.preparing = false;
+            self.fastDl.active = true;
+            self.fastDl.controller = typeof Vue.markRaw === 'function' ? Vue.markRaw(job) : job;
+          },
+          onProgress: function (p) {
+            Object.assign(self.fastDl, { loaded: p.loaded || 0, total: p.total || self.fastDl.total || 0,
+              percent: p.percent || 0, speedBps: p.speedBps || 0, etaSeconds: p.etaSeconds || 0,
+              cooldownSec: p.status === 'cooldown' ? (p.cooldownSec || 0) : 0,
+              lanes: p.activeLanes || 0, paused: p.status === 'paused' });
+          },
+          onSettled: function () {
+            Object.assign(self.fastDl, { preparing: false, active: false, paused: false, controller: null });
+          },
+        };
+      },
 
-        var writable, job;
-        var preparing = true;
-        this.fastDl.preparing = true;
-        try {
-          var download = await KVault.prepareResumableDownload(streamUrl, fileName, size, 'share', { useBrowserStorage });
-          writable = download.writable;
-          preparing = false;
-          this.fastDl.preparing = false;
+      downloadShareFile: function (file, accelerated = false) {
+        if (!file || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
+        return KVault.scheduleDownload(this.shareDownloadRequest(file, accelerated));
+      },
 
-          this.fastDl.active = true;
-          this.fastDl.paused = false;
-          this.fastDl.percent = 0;
-          this.fastDl.loaded = 0;
-          this.fastDl.total = size;
-          this.fastDl.speedBps = 0;
-          this.fastDl.etaSeconds = 0;
-          this.fastDl.cooldownSec = 0;
-          this.fastDl.lanes = 0;
-
-          job = KVault.downloadResumable(download.url, {
-            fileName: fileName,
-            maxConcurrency: 6,
-            writable: writable,
-            requireTelegramChunks: requireTelegramChunks,
-            onProgress: function (p) {
-              self.fastDl.loaded = p.loaded || 0;
-              self.fastDl.total = p.total || self.fastDl.total;
-              self.fastDl.percent = p.percent || 0;
-              self.fastDl.speedBps = p.speedBps || 0;
-              self.fastDl.etaSeconds = p.etaSeconds || 0;
-              self.fastDl.cooldownSec = p.status === 'cooldown' ? (p.cooldownSec || 0) : 0;
-              self.fastDl.lanes = p.activeLanes || 0;
-              self.fastDl.paused = p.status === 'paused';
-            }
-          });
-          this.fastDl.controller = typeof Vue !== 'undefined' && typeof Vue.markRaw === 'function' ? Vue.markRaw(job) : job;
-
-          var res = await job.promise;
-          if (res && res.fallbackNative) {
-            if (!KVault.canFallbackToNativeDownload(res, requireTelegramChunks)) {
-              throw new Error('当前浏览器无法保存此文件，请换用支持文件写入的浏览器');
-            }
-            var nativeUrl = new URL(download.url, window.location.href);
-            nativeUrl.searchParams.set('dl', '1');
-            if (KVault.guardDownload(guideUrl.href, fileName)) return;
-            this.toast(res.reason === 'storage-moved'
-              ? '文件已不在 Telegram，已切换浏览器原生下载'
-              : '已切换浏览器原生下载，请查看浏览器下载记录', 'info');
-            var a = document.createElement('a');
-            a.href = nativeUrl.href;
-            a.download = fileName;
-            a.rel = 'noopener';
-            a.style.display = 'none';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-          } else {
-            this.toast('下载完成', 'success');
-          }
-        } catch (err) {
-          if (!job && writable && typeof writable.abort === 'function') {
-            try { await writable.abort(); } catch (e) {}
-          }
-          var feedback = KVault.downloadErrorFeedback(err, preparing);
-          var options = feedback.kind === 'save-cancelled' && !useBrowserStorage &&
-            size > KVault.downloadBlobBudget && KVault.canStageTelegramDownload() ? {
-              duration: 12000,
-              actionLabel: '由浏览器保存',
-              action: function () { return self.startFastDownload(true); }
-            } : undefined;
-          this.toast(feedback.message, feedback.type, options);
-        } finally {
-          this.fastDl.preparing = false;
-          this.fastDl.active = false;
-          this.fastDl.paused = false;
-          this.fastDl.speedBps = 0;
-          this.fastDl.etaSeconds = 0;
-          this.fastDl.cooldownSec = 0;
-          this.fastDl.lanes = 0;
-          this.fastDl.controller = null;
-        }
+      startFastDownload: function () {
+        if (this.canFastDownload) return this.downloadShareFile(this.info, true);
       },
 
       toggleFastDownloadPause: function () {
@@ -1929,41 +1833,14 @@ setTimeout(function () {
         // Keep the task guarded until its promise finishes cleaning up.
       },
 
-      /**
-       * 串行下载一串文件，每个之间留 500ms。
-       *
-       * 为什么串行带间隔而不是同时点：
-       *   · 浏览器对同一站点的并发下载数有限制，一次性触发会被丢弃一部分；
-       *   · 部分浏览器/扩展会把「多文件瞬时下载」判定为异常行为并弹窗拦截。
-       * 每次间隔 500ms 是实践上较稳的节奏。
-       *
-       *
-       * @param {Array} files - 要下载的文件条目（合集成员）。
-       */
-      downloadFiles: function (files) {
-        var list = (files || []).slice();
-        if (!list.length) return;
-        var self = this;
-        var index = 0;
-
-        var step = function () {
-          if (index >= list.length) {
-            self.toast('已触发 ' + list.length + ' 个文件的下载', 'success');
-            return;
-          }
-          var a = document.createElement('a');
-          a.href = self.fileDownloadUrl(list[index]);
-          a.download = list[index].fileName;
-          a.style.display = 'none';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          index += 1;
-          setTimeout(step, 500);
-        };
-
-        this.toast('开始下载 ' + list.length + ' 个文件…', 'success');
-        step();
+      downloadFiles: async function (files) {
+        if (!files?.length || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
+        this.fastDlBatch = true;
+        try {
+          return await KVault.scheduleDownload(files.map(file => this.shareDownloadRequest(file, false)));
+        } finally {
+          this.fastDlBatch = false;
+        }
       },
 
       downloadAll: function () { this.downloadFiles(this.bundleFiles); },
