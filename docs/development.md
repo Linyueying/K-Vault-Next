@@ -56,15 +56,11 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 
 ---
 
-## 3. 提交前必跑校验
+## 3. 本地定向检查与合并前 CI
 
-```bash
-# 1. 全量静态守卫 + 跨页共享层 + Functions 语法 + 模板编译（必跑）
-npm run check
-
-# 2. 全量回归（改动共享上传引擎、functions/ 或迁移时必跑）
-npm test
-```
+- 本地或 Codex 使用已有的兼容 Node 跑受影响的测试，按需运行 `npm run check`。文档改动优先检查内容和链接。常规任务不要求临时安装或切换到 Node 22，也不用重复执行全量 `npm test`。
+- 合并前确认 [GitHub CI](../.github/workflows/ci.yml) 通过：CI 使用 `.node-version` 指定的版本，运行全量回归、Chromium 检查和 `npm run check`。本地无法运行的检查要注明待 CI 验证。
+- 只有排查 CI 失败、Node 22 专属兼容性或按用户要求时，才在本地复跑相应的检查。
 
 改动涉及前端渲染或动画交互时，可按需运行 `scripts/verify/` 下的 Playwright 浏览器验证脚本（详见 [`../scripts/verify/README.md`](../scripts/verify/README.md)）。
 
