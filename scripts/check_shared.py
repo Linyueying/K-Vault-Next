@@ -56,6 +56,7 @@ EXPECTED_CSS_ORDER = [
 EXPECTED_SCRIPT_ORDER = [
     'theme.js',
     'app-core.js',         # 共享 JS 层必须早于页面主脚本
+    'download-engine.js',  # 下载引擎在 app-core.js 之后加载并自动镜像到 KVault
 ]
 
 

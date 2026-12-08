@@ -90,7 +90,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | 文件命令、确认或模态编辑 | [admin.html](admin.html)：`fileActionDialog`、`.file-action-dialog`、`askConfirm`；后台原地上传用原生 `<dialog>`。 | 命令列表不是设置选项；危险操作不能只靠菜单文字变红来确认。 |
 | 非关键补充说明 | [admin.html](admin.html)：`<q-tip>` / `qTipComponent`，例如版本更新用 `glyph="?"`。 | 不把确认、错误、重试入口藏在悬停提示里。 |
 | 文件、队列、拖放、进度 | [admin.html](admin.html) 的文件页与 `adminUploadDialog`；[assets/css/transfer-console.css](assets/css/transfer-console.css) 的 `.kv-transfer-*`。 | 不为上传、收文件、下载分别发明进度条；视觉复用不意味着放宽鉴权。 |
-| 文件预览、下载与操作反馈 | [assets/js/quick-look.js](assets/js/quick-look.js)、[assets/js/app-core.js](assets/js/app-core.js)：`KVaultQuickLook`、`KVault.prepareResumableDownload`、`KVault.downloadResumable`、`KVault.showToast`。 | 不用自制 iframe、Toast 或伪进度替代现有预览、待办错误与控制流程。 |
+| 文件预览、下载与操作反馈 | [assets/js/quick-look.js](assets/js/quick-look.js)、[assets/js/download-engine.js](assets/js/download-engine.js)、[assets/js/app-core.js](assets/js/app-core.js)：`KVaultQuickLook`、`KVault.scheduleDownload`、`KVault.showToast`。 | 不用自制 iframe、Toast 或伪进度替代现有预览、待办错误与控制流程。 |
 
 这不是禁止原生控件：文件选择继续用 `<input type="file">`，模态可用原生 `<dialog>`；文件页紧凑排序栏的原生 `<select>` 是既有场景。**不能拿这个例外替代后台设置行 picker。**
 

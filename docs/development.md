@@ -50,7 +50,7 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 | **无需编译打包** | 仓库根目录即发布产物，禁止引入 Vite / Webpack / TS 编译产物或 `dist/`。`npm run build` 只生成可选的部署版本信息。 |
 | **零运行时依赖** | 业务代码仅使用 Cloudflare Workers / Web Standard API，禁止添加 `dependencies` |
 | **样式单一真源** | 公共 Design Token、组件与 `@keyframes` 必须写在 `assets/css/design-system.css`；**严禁在任何 `.html` 页面内联 `<style>` 中定义 `@keyframes`** |
-| **共享 JS 层** | 通用页面工具在 `assets/js/app-core.js`（`window.KVault`）；浏览器上传机制在 `assets/js/upload-engine.js`（`window.KVaultUploadEngine`），不在页面里重复实现 |
+| **共享 JS 层** | 通用页面工具在 `assets/js/app-core.js`（`window.KVault`）；浏览器上传机制在 `assets/js/upload-engine.js`（`window.KVaultUploadEngine`）；浏览器下载机制在 `assets/js/download-engine.js`（`window.KVaultDownloadEngine`，自动镜像到 `window.KVault`），不在页面里重复实现 |
 | **静态资源本地化** | 第三方前端库与图标字体放在 `assets/vendor/`，不引入外部 CDN（受严格 CSP 约束） |
 | **D1 迁移真源** | 表结构唯一真源为 `functions/utils/schema.js`，修改后运行 `npm run d1:migrations` 自动生成 `migrations/*.sql`，不要手改 SQL 文件 |
 

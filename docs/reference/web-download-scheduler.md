@@ -1,6 +1,6 @@
 # 网页下载入口总表
 
-站内由 K‑Vault‑Next 提供的文件下载操作都调用 `KVault.scheduleDownload`。这是**一个调度入口**，不是把所有文件强制走同一种网络传输。页面只提供文件、按钮反馈和取消／暂停控件；不要在页面里另建下载锚点、直接调用分片引擎，或遇错自行回退。
+站内由 K‑Vault‑Next 提供的文件下载操作都调用 `KVault.scheduleDownload`（实现收敛在 `assets/js/download-engine.js` / `window.KVaultDownloadEngine`，并自动镜像到 `window.KVault`）。这是**一个调度入口**，不是把所有文件强制走同一种网络传输。页面只提供文件、按钮反馈和取消／暂停控件；不要在页面里另建下载锚点、直接调用分片引擎，或遇错自行回退。
 
 | 页面或组件 | 纳入的可见下载操作 | 操作族数 |
 |---|---|---:|

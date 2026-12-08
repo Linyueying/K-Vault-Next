@@ -7,6 +7,7 @@ import vm from 'node:vm';
 // network and file-system doubles. These are not physical Android device tests.
 const source = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const coreSource = source('assets/js/app-core.js');
+const downloadEngineSource = source('assets/js/download-engine.js');
 const shareSource = source('share.html');
 const homeSource = source('assets/js/index.js');
 const adminSource = source('admin.html');
@@ -96,16 +97,22 @@ function mount(entry, options = {}) {
     return run(url, { ...settings, autoSave: false, ...options.engine });
   };
   context.observeNotice = (...args) => notices.push(args);
-  // Instrument only the core's boundaries, not the scheduling function or
-  // each page's stub. The real web policy and real HEAD/Range logic execute.
-  vm.runInNewContext(coreSource.replace('  window.KVault = {', `
-    var testPrepare = prepareResumableDownload, testEngine = downloadResumable;
-    prepareResumableDownload = (...args) => observePrepare(testPrepare, args);
-    downloadResumable = (url, options) => observeEngine(testEngine, url, options);
-    showToast = observeNotice;
-    window.KVault = {
-  `), context);
+  // Instrument only the download engine's boundaries via createScheduler, not
+  // the scheduling function or each page's stub. Real web policy and HEAD/Range logic execute.
+  const vmContext = vm.createContext(context);
+  vm.runInContext(coreSource, vmContext);
+  vm.runInContext(downloadEngineSource, vmContext);
   const kv = window.KVault;
+  const engine = window.KVaultDownloadEngine;
+  const basePrepare = engine.prepareResumableDownload;
+  const baseDownload = engine.downloadResumable;
+  const instrumented = engine.createScheduler({
+    prepareResumableDownload: (...args) => context.observePrepare(basePrepare, args),
+    downloadResumable: (url, opts) => context.observeEngine(baseDownload, url, opts),
+    notify: context.observeNotice,
+  });
+  kv.showToast = context.observeNotice;
+  kv.scheduleDownload = instrumented.scheduleDownload;
   context.KVault = kv;
   context.Vue = { markRaw: value => value };
   const methods = code => vm.runInNewContext('({' + code + '})', context);
@@ -555,10 +562,20 @@ test('review and browser actions do not reintroduce executable download bypasses
   const root = new URL('../', import.meta.url);
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
   const javascript = readdirSync(new URL('assets/js/', root))
-    .filter(name => name.endsWith('.js') && name !== 'app-core.js').map(name => 'assets/js/' + name);
+    .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
   for (const path of [...pages, ...javascript]) {
     const code = source(path);
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
       path + ' must delegate file delivery to the shared web entry');
+  }
+  const requiredPages = [
+    'index.html', 'index2.html', 'upload.html', 'admin.html',
+    'share.html', 'preview.html', 'show.html', 'vault.html', 'functions/file/[[path]].js',
+  ];
+  for (const pagePath of requiredPages) {
+    const html = source(pagePath);
+    const corePos = html.indexOf('/assets/js/app-core.js');
+    const enginePos = html.indexOf('/assets/js/download-engine.js');
+    assert.ok(corePos >= 0 && enginePos > corePos, pagePath + ' must load download-engine.js after app-core.js');
   }
 });

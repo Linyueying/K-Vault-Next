@@ -1201,6 +1201,7 @@ export function telegramDownloadPage(fileName, totalSize) {
 <link rel="stylesheet" href="/assets/css/direct-download.css">
 <script src="/assets/js/theme.js"></script>
 <script defer src="/assets/js/app-core.js"></script>
+<script defer src="/assets/js/download-engine.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
 <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>

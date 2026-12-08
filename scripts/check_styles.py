@@ -56,7 +56,7 @@ COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css', 'assets/cs
               'assets/vendor/glassfx/glass.css']
 
 # 共享 JS 层。类名可能由 JS 动态拼接（'prefix-' + x），必须一并扫描。
-SHARED_JS = ['assets/js/app-core.js', 'assets/js/theme.js']
+SHARED_JS = ['assets/js/app-core.js', 'assets/js/download-engine.js', 'assets/js/theme.js']
 
 # 这些类名一定来自外部或框架，不要求本仓库提供定义。
 GLOBAL_ALLOW = [

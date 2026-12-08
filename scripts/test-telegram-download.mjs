@@ -11,13 +11,16 @@ import { onRequest as shareInfo } from '../functions/api/share-info.js';
 import { writeBundle } from '../functions/utils/share-bundle.js';
 
 const appCore = readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
+const downloadEngine = readFileSync(new URL('../assets/js/download-engine.js', import.meta.url), 'utf8');
 const spoolWorker = readFileSync(new URL('../assets/telegram-download/stream.js', import.meta.url), 'utf8');
 
 function loadDownloader(fetch, globals = {}) {
   const window = globals.window || { location: { href: 'https://vault.test/' } };
-  vm.runInNewContext(appCore, {
+  const ctx = vm.createContext({
     window, fetch, URL, Blob, ReadableStream, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
   });
+  vm.runInContext(appCore, ctx);
+  vm.runInContext(downloadEngine, ctx);
   return window.KVault.downloadResumable;
 }
 

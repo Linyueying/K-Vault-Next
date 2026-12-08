@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 
 const core = readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
+const downloadEngine = readFileSync(new URL('../assets/js/download-engine.js', import.meta.url), 'utf8');
 const origin = 'https://vault.test';
 const password = 'synthetic + & 密码';
 const totalBytes = 9;
@@ -31,7 +32,7 @@ function testPage({ respond, picker } = {}) {
       };
     },
   };
-  vm.runInNewContext(core, {
+  const ctx = vm.createContext({
     window, document, navigator: {}, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream,
     setTimeout(fn, delay) { return setTimeout(fn, delay).unref(); }, clearTimeout,
     fetch(url, options) {
@@ -39,6 +40,8 @@ function testPage({ respond, picker } = {}) {
       return respond ? respond(calls.at(-1)) : assert.fail('download must not use fetch');
     },
   });
+  vm.runInContext(core, ctx);
+  vm.runInContext(downloadEngine, ctx);
   const quiet = input => ({ quiet: true, ...input });
   return { anchors, calls, objects, run: input => window.KVault.scheduleDownload(Array.isArray(input) ? input.map(quiet) : quiet(input)) };
 }
@@ -222,4 +225,56 @@ test('local blob and a cancelled picker never make a network request', async () 
   assert.equal(cancelled.kind, 'save-cancelled');
   assert.equal(page.calls.length, 0);
   assert.equal(page.anchors.length, 1);
+});
+
+test('download-engine bridges onto KVault regardless of script load order and binds click guard once', () => {
+  let listeners = 0;
+  const document = {
+    readyState: 'complete',
+    body: { appendChild() {} },
+    createElement() { return { style: {}, setAttribute() {}, className: '' }; },
+    addEventListener(type) { if (type === 'click') listeners++; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+  };
+  const window = { location: new URL(origin + '/upload.html') };
+  const ctx = vm.createContext({ window, document, navigator: {}, URL, setTimeout: () => 0, clearTimeout() {} });
+  // Load download-engine.js BEFORE app-core.js to verify reverse load order.
+  vm.runInContext(downloadEngine, ctx);
+  vm.runInContext(core, ctx);
+  assert.equal(typeof window.KVaultDownloadEngine?.createScheduler, 'function');
+  assert.equal(window.KVault.scheduleDownload, window.KVaultDownloadEngine.scheduleDownload);
+  assert.equal(window.KVault.downloadResumable, window.KVaultDownloadEngine.downloadResumable);
+  assert.equal(window.KVault.guardDownload, window.KVaultDownloadEngine.guardDownload);
+  // Repeated installDownloadGuard calls on the same document must be idempotent.
+  window.KVault.installDownloadGuard(document);
+  window.KVaultDownloadEngine.installDownloadGuard(document);
+  assert.equal(listeners, 1, 'installDownloadGuard must bind click listener at most once per document');
+});
+
+test('createScheduler instances isolate active download state and expose clean getState/reset', async () => {
+  const window = { location: new URL(origin + '/admin.html') };
+  const document = { readyState: 'loading', addEventListener() {}, body: { appendChild() {} } };
+  const ctx = vm.createContext({ window, document, navigator: {}, URL, Blob, AbortController, setTimeout, clearTimeout });
+  vm.runInContext(downloadEngine, ctx);
+  let release;
+  const schedulerA = window.KVaultDownloadEngine.createScheduler({
+    prepareResumableDownload: async url => ({ url, writable: null }),
+    downloadResumable: () => ({ promise: new Promise(resolve => { release = resolve; }), cancel() {} }),
+    notify() {},
+  });
+  const schedulerB = window.KVaultDownloadEngine.createScheduler({
+    prepareResumableDownload: async url => ({ url, writable: null }),
+    downloadResumable: () => ({ promise: Promise.resolve({ ok: true, size: 1 }), cancel() {} }),
+    notify() {},
+  });
+  const pending = schedulerA.scheduleDownload({ url: '/file/telegram:a.bin', telegram: true, quiet: true });
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...schedulerA.getState() }, { activeCount: 1, batchActive: false });
+  assert.deepEqual({ ...schedulerB.getState() }, { activeCount: 0, batchActive: false });
+  assert.equal((await schedulerA.scheduleDownload({ url: '/file/telegram:b.bin', telegram: true, quiet: true })).kind, 'duplicate');
+  assert.equal((await schedulerB.scheduleDownload({ url: '/file/telegram:b.bin', telegram: true, quiet: true })).kind, 'saved');
+  release({ ok: true, size: 2 });
+  assert.equal((await pending).kind, 'saved');
+  assert.deepEqual({ ...schedulerA.getState() }, { activeCount: 0, batchActive: false });
 });
