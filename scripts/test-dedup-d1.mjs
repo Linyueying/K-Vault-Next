@@ -62,6 +62,7 @@ function countedEnv(base, extra = {}) {
   const env = { ...base, ...extra };
   env.DB = {
     prepare(sql) { stats.queries += 1; return base.DB.prepare(sql); },
+    batch(statements) { return base.DB.batch(statements); },
   };
   env._d1Stats = stats;
   return env;

@@ -23,6 +23,8 @@
  *
  * 运行：node scripts/test-shortlink-d1.mjs
  */
+import assert from 'node:assert/strict';
+import { ensureSchema } from '../functions/utils/schema.js';
 import { bundleSlugExists, writeBundleRecord, deleteBundleRecord } from '../functions/utils/bundle-store.js';
 import { getFileRecordByShareSlug } from '../functions/utils/metadata-d1.js';
 import { putRecordIndex } from '../functions/utils/file-record.js';
@@ -104,17 +106,14 @@ const dataReads = (env) =>
 function countedEnv(base, extra = {}) {
   const stats = { queries: 0 };
   const env = { ...base, ...extra };
-  env.DB = {
+  const db = env.DB;
+  if (db) env.DB = {
     prepare(sql) {
       stats.queries += 1;
-      return base.DB.prepare(sql);
+      return db.prepare(sql);
     },
-    // 迁移里的 atomic 条目走 batch；缺这一层会让 ensureSchema 静默失败，
-    // 后续断言就全跑在「表还没建」的假象上。
-    batch(statements) {
-      stats.queries += statements.length;
-      return base.DB.batch(statements);
-    },
+    // 事务里的语句已在 prepare 计数；保留原绑定的 batch 能力。
+    batch(statements) { return db.batch(statements); },
   };
   env._d1Stats = stats;
   return env;
@@ -158,9 +157,11 @@ async function seedBundle(env, slug) {
   });
 }
 
-/** 让 ensureSchema 的模块级缓存生效，避免迁移查询污染后续计数。 */
+/** 先预热被测的 D1 绑定，再统计热路径。包装后的绑定与 base.DB 缓存独立。 */
 async function warmSchema(env) {
-  await bundleSlugExists(env, '__warm__');
+  const result = await ensureSchema(env);
+  assert.equal(result.ok, true, result.error || 'D1 schema not ready');
+  env._d1Stats.queries = 0;
 }
 
 /* ============================================================
@@ -230,10 +231,10 @@ console.log('[3] /s/:slug 重定向');
   const base = makeMigratedEnv();
   await seedBundle(base, 'team2024');
   await seedFile(base, 'r2:photo.png', { shareSlug: 'holiday' });
-  await warmSchema(base);
 
   const open = async (slug, kvOptions = {}, kvSeed = {}) => {
     const env = countedEnv(base, { img_url: makeKv(kvSeed, kvOptions) });
+    await warmSchema(env);
     const request = new Request(`https://x.dev/s/${slug}`);
     const res = await shortLinkRequest({ request, params: { slug }, env });
     const location = res.headers.get('location') || '';
@@ -298,10 +299,10 @@ console.log('[4] /api/share-info 短链解析');
   await seedFile(base, 'r2:plain.png', { fileName: 'plain.png', shareExpiresAt: 4102444800000 });
   // 存在但从未开过分享：按 ID 访问也必须是 404
   await seedFile(base, 'r2:noslug.png', {});
-  await warmSchema(base);
 
   const ask = async (query, kvSeed = {}, kvOptions = {}) => {
     const env = countedEnv(base, { img_url: makeKv(kvSeed, kvOptions) });
+    await warmSchema(env);
     const request = new Request(`https://x.dev/api/share-info?${query}`);
     const res = await shareInfoRequest({ request, env });
     let body = null;
@@ -366,8 +367,8 @@ console.log('[4] /api/share-info 短链解析');
     shareSlug: 'oldlink',
     shareExpiresAt: 1000,
   });
-  await warmSchema(expiredBase);
   const expiredEnv = countedEnv(expiredBase, { img_url: makeKv() });
+  await warmSchema(expiredEnv);
   const expiredRes = await shareInfoRequest({
     request: new Request('https://x.dev/api/share-info?s=oldlink'),
     env: expiredEnv,

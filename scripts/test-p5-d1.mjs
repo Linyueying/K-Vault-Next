@@ -128,6 +128,7 @@ function counted(env, base = {}) {
       queries.push(String(sql).replace(/\s+/g, ' ').trim());
       return base.DB.prepare(sql);
     },
+    batch(statements) { return base.DB.batch(statements); },
   };
   return { env: { ...base, ...env, DB }, queries };
 }
