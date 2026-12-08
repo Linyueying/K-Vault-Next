@@ -1226,6 +1226,9 @@ async function handleUploadRequest(context) {
           ...(expectedChecksums ? { completionSha256, chunkSize: taskData.chunkSize } : {}),
           folderPath: taskData.folderPath || '',
           storageMode: storageType,
+          // The original alias stays private to the receipt. A restored form
+          // may still send it after the owner repaired the published alias.
+          ...(nativeS3 && taskData.shareOptions?.slug ? { requestedShareSlug: taskData.shareOptions.slug } : {}),
           expiresAt: Date.now() + DONE_SNAPSHOT_TTL_SECONDS * 1000,
         }),
         { expirationTtl: DONE_SNAPSHOT_TTL_SECONDS }

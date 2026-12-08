@@ -378,9 +378,30 @@ test('a partial KV short-link write is never reported published and the normal o
   assert.equal(settings.status, 200, JSON.stringify(await settings.clone().json()));
   assert.equal(await image.get('share_slug:' + replacement), key);
   assert.equal(await image.get(alias), 's3:unrelated-fixture.pdf');
-  const done = await finish(env, uploadId, parts);
+  // The upload page retries through Init with the original, now-occupied
+  // form alias. It must keep this task and skip all already confirmed parts.
+  const originalForm = payload(parts, { uploadId, shareOptions });
+  const current = await post(init, env, originalForm);
+  assert.equal(current.status, 200, JSON.stringify(await current.clone().json()));
+  const resumed = await current.json();
+  assert.equal(resumed.uploadId, uploadId);
+  assert.equal(resumed.resumed, true);
+  assert.deepEqual(resumed.uploadedChunks, [0, 1]);
+  assert.equal((await post(init, env, payload(parts, { shareOptions }))).status, 409, 'fresh task does not inherit the old alias');
+  assert.equal((await post(init, { ...env, BASIC_USER: 'other' }, originalForm)).status, 409, 'another owner cannot bypass collision');
+  await image.put('share_slug:foreign-fixture', 's3:different-fixture.pdf');
+  assert.equal((await post(init, env, { ...originalForm, shareOptions: { slug: 'foreign-fixture' } })).status, 409);
+  const done = await finish(env, resumed.uploadId, parts);
   assert.equal(done.status, 200, JSON.stringify(await done.clone().json()));
-  assert.equal((await done.json()).sharePath, '/s/' + replacement);
+  const finished = await done.json();
+  assert.equal(finished.sharePath, '/s/' + replacement);
+  const reload = await post(init, env, originalForm);
+  assert.equal(reload.status, 200);
+  const replay = await reload.json();
+  assert.equal(replay.completed, true);
+  assert.deepEqual(replay.result, finished);
+  assert.ok(!Object.hasOwn(replay, 'requestedShareSlug'));
+  assert.equal(remote.calls.filter(call => call.method === 'POST' && call.q.has('uploads')).length, 1);
   assert.equal(image.entries.get(key).metadata.sharePasswordHash, metadata.sharePasswordHash);
   assert.equal(image.entries.get(key).metadata.shareExpiresAt, metadata.shareExpiresAt);
   assert.ok(!remote.calls.some(call => call.method === 'DELETE'));

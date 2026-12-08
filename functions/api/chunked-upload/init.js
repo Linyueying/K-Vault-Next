@@ -385,6 +385,7 @@ async function handleUploadRequest(context) {
       nativeS3Eligible: useNativeS3,
       explicitNativeS3Resume,
       occupiedSlugOwner,
+      requestedSlug: parsedShareOptions.slug,
       remoteSourceId,
       fileName,
       fileSize: normalizedFileSize,
@@ -884,7 +885,8 @@ async function tryResumeTask(env, ownerId, req) {
       }
       if (isChunkSha256(completed.completionSha256) && Number.isInteger(completed.chunkSize) && completed.chunkSize > 0) {
         if (req.explicitNativeS3Resume) {
-          if (req.occupiedSlugOwner && completed.body.src !== `/file/${req.occupiedSlugOwner}`) return null;
+          if (req.occupiedSlugOwner && completed.body.src !== `/file/${req.occupiedSlugOwner}` &&
+              completed.requestedShareSlug !== req.requestedSlug) return null;
           const pending = await nativeS3SharePending(env, completed.body.shareSlug, completed.body.src.slice('/file/'.length));
           if (pending) return pending;
         }
@@ -933,7 +935,13 @@ async function tryResumeTask(env, ownerId, req) {
   if (Number(taskData.fileSize) !== req.fileSize) return null;
   if (taskData.fileName !== req.fileName) return null;
   if (taskData.storageMode !== req.storageMode) return null;
-  if (req.occupiedSlugOwner && (!isS3NativeTask(taskData) || req.occupiedSlugOwner !== `s3:${taskData.s3Multipart?.key}`)) return null;
+  if (req.occupiedSlugOwner && (!req.explicitNativeS3Resume || !isS3NativeTask(taskData) ||
+      (req.occupiedSlugOwner !== `s3:${taskData.s3Multipart?.key}` && taskData.shareOptions?.slug !== req.requestedSlug))) {
+    return null;
+  }
+  // This is the authenticated existing contract, not a new slug reservation.
+  // Complete will use the current persisted share settings, which can already
+  // have been repaired by the owner even if the form still has the old alias.
   if (!isSampledUpload(taskData.fileId)) {
     if (Number(taskData.totalChunks) !== req.totalChunks) return null;
     if (req.chunkSize && Number(taskData.chunkSize || 0) !== req.chunkSize) return null;
