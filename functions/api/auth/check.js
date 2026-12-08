@@ -10,6 +10,26 @@ import {
 import { getGuestConfig } from '../../utils/guest.js';
 import { getAirdropConfig } from '../../utils/runtime-config.js';
 import { availableBackends } from '../../utils/airdrop.js';
+import { getConfiguredUploadBackends, getUploadLimits, publicLimit } from '../../utils/upload-capabilities.js';
+
+const CONSOLE_NODES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'github'];
+
+// Scope this to the upload console's existing authorization and controls. In
+// particular, anonymous private-site visitors never get the owner's nodes.
+function uploadBootstrap(env, guestUpload, authRequired, authenticated) {
+  const limits = getUploadLimits();
+  if (authRequired && !authenticated) {
+    return guestUpload.enabled
+      ? { version: 1, status: 200, storage: { guestUpload, uploadLimits: { telegram: publicLimit(limits.telegram) } } }
+      : { version: 1, status: 401, storage: null };
+  }
+  const configured = getConfiguredUploadBackends(env);
+  const nodes = Object.fromEntries(CONSOLE_NODES.map(mode => [mode, { configured: configured[mode] }]));
+  const uploadLimits = Object.fromEntries(CONSOLE_NODES.map(mode => [
+    mode, authRequired ? limits[mode] : publicLimit(limits[mode]),
+  ]));
+  return { version: 1, status: 200, storage: { ...nodes, guestUpload, uploadLimits } };
+}
 
 /**
  * 隔空投送对前端可见的能力描述。
@@ -41,12 +61,28 @@ async function buildAirdropInfo(env) {
 }
 
 export async function onRequestGet(context) {
-  const { env } = context;
+  const { env, request } = context;
 
   try {
-    const guestConfig = await getGuestConfig(env);
-    const airdrop = await buildAirdropInfo(env);
-    const authRequired = isAuthRequired(env); // 明确转为布尔值使用
+    const includeUpload = new URL(request.url).searchParams.get('upload') === '1';
+    const authRequired = isAuthRequired(env);
+    let guestConfig, airdrop, authResult;
+    if (includeUpload) {
+      // These independent reads can finish together. The result is still
+      // shaped only after checking the request's authenticated identity.
+      [guestConfig, airdrop, authResult] = await Promise.all([
+        getGuestConfig(env),
+        buildAirdropInfo(env),
+        authRequired ? checkAuthentication(context) : null,
+      ]);
+    } else {
+      guestConfig = await getGuestConfig(env);
+      airdrop = await buildAirdropInfo(env);
+      if (authRequired) authResult = await checkAuthentication(context);
+    }
+    const scopedUpload = authenticated => includeUpload
+      ? { uploadBootstrap: uploadBootstrap(env, guestConfig, authRequired, authenticated) }
+      : {};
 
     // 如果没有配置认证
     if (!authRequired) {
@@ -55,11 +91,11 @@ export async function onRequestGet(context) {
         authRequired: false,
         message: '无需登录',
         guestUpload: guestConfig,
-        airdrop
+        airdrop,
+        ...scopedUpload(true),
       });
     }
 
-    const authResult = await checkAuthentication(context);
     if (authResult.reason === 'session-unavailable') {
       return jsonResponse({ authenticated: false, authRequired: true, error: 'Session verification unavailable' }, 503);
     }
@@ -93,6 +129,7 @@ export async function onRequestGet(context) {
           guestReceiveAllowed: airdrop.guestReceiveAllowed,
           nodes: airdrop.nodes,
         },
+        ...scopedUpload(false),
       });
     }
 
@@ -103,7 +140,8 @@ export async function onRequestGet(context) {
       authRequired: true,
       passkeyAvailable: Boolean(passkeySite(context.request, env)),
       guestUpload: guestConfig,
-      airdrop
+      airdrop,
+      ...scopedUpload(true),
     });
 
   } catch (error) {

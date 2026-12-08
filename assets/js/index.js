@@ -717,8 +717,8 @@
         expandedFolders: {},
         storageMode: "telegram",
         storageTarget: STORAGE_META.telegram.label,
-        r2Available: false, s3Available: false, discordAvailable: false,
-        huggingfaceAvailable: false, githubAvailable: false,
+        telegramAvailable: null, r2Available: false, s3Available: false, discordAvailable: false,
+        huggingfaceAvailable: false, githubAvailable: false, uploadNodeMessage: "",
         storageState: "pending", authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false,
         uploadConfig: { maxSize: 10 * 1024 * 1024 * 1024, chunkSize: 50 * 1024 * 1024, smallFileThreshold: 20 * 1024 * 1024 },
         uploadLimits: {},
@@ -967,6 +967,12 @@
         ];
       },
       storageNodeOptions() { return this.largeStorageOptions; },
+      selectableStorageNodeOptions() {
+        if (!this.isGuest) return this.storageNodeOptions;
+        // Private guest responses deliberately hide owner nodes. An open
+        // instance may still explicitly choose its publicly listed R2.
+        return this.authRequired ? [] : this.storageNodeOptions.filter(node => node.value === "r2");
+      },
 
       loginUrl() {
         const back = window.location.pathname + window.location.search;
@@ -2032,7 +2038,7 @@
       /* ===== 存储节点 ===== */
       isStorageAvailable(mode) {
         if (mode === "auto") return true;
-        if (mode === "telegram") return true;
+        if (mode === "telegram") return this.telegramAvailable !== false;
         if (mode === "r2") return !!this.r2Available;
         if (mode === "s3") return !!this.s3Available;
         if (mode === "discord") return !!this.discordAvailable;
@@ -2040,16 +2046,22 @@
         if (mode === "github") return !!this.githubAvailable;
         return false;
       },
-      setStorageMode(mode, silent = false) {
+      setStorageMode(mode, silent = false, persist = true) {
         const labels = STORAGE_META;
         const target = mode === "auto" ? "telegram" : mode;
         if (this.isGuest && !["telegram", "r2"].includes(target)) { this.showToast("访客模式仅支持 Telegram 和 R2 存储", "error"); return; }
-        if (!this.isStorageAvailable(target) && target !== "telegram") { this.showToast(`${labels[target]?.label || target} 未配置或未启用`, "error"); return; }
+        if (!this.isStorageAvailable(target)) { this.showToast(`${labels[target]?.label || target} 未配置或未启用`, "error"); return; }
         if (silent && this.nodeResolving) this.beginNodeSettle();
         const changed = this.storageMode !== target;
         this.storageMode = target;
         this.storageTarget = labels[target]?.label || STORAGE_META.telegram.label;
-        try { localStorage.setItem("storageMode", target); } catch (e) {}
+        if (persist) {
+          try { localStorage.setItem("storageMode", target); } catch (e) {}
+        }
+        if (this.uploadNodeMessage) {
+          this.uploadNodeMessage = "";
+          if (!this.guestBlocked) this.storageState = "ready";
+        }
         this.loadFolderPathForMode(target);
         if (changed && !this.nodeResolving) this.pulseNodeSettle();
         if (!silent) this.showToast(`已切换至：${this.storageTarget}`, "success");
@@ -2422,8 +2434,8 @@
           this.showToast("正在检查上传权限，请稍候", "info");
           return false;
         }
-        if (this.guestBlocked) {
-          this.showToast(this.uploadAccessMessage || "当前无法上传", "error");
+        if (this.guestBlocked || this.uploadNodeMessage) {
+          this.showToast(this.uploadAccessMessage || this.uploadNodeMessage || "当前无法上传", "error");
           return false;
         }
         return true;
@@ -5944,10 +5956,12 @@
       /* ===== Auth ===== */
       async checkAuth() {
         this.authChecking = true;
+        this.uploadNodeMessage = "";
         this.transferRecordsAllowed = false;
         try {
-          const res = await fetch("/api/auth/check", { credentials: "include" });
+          const res = await fetch("/api/auth/check?upload=1", { credentials: "include" });
           const data = await res.json();
+          if (!res.ok || typeof data?.authRequired !== "boolean" || typeof data?.authenticated !== "boolean") throw new Error("上传权限检查失败");
           // 隔空投送能力：无论后面走哪个分支（含访客早退），都要先落到 data 上。
           // 未登录时后端也会下发一份「收端够用」的最小能力（见 auth/check.js），
           // 否则扫码接收会被入口误判成"没有中转节点"。
@@ -5955,7 +5969,6 @@
             this.airdropCapability = data.airdrop;
             this.airdropCapabilityLoaded = true;
           }
-          if (!res.ok || typeof data.authRequired !== "boolean" || typeof data.authenticated !== "boolean") throw new Error("上传权限检查失败");
           this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
           if (this.transferRecordsAllowed && this.transferRetryId) {
             this.transferRetryRecord = transfers.read(this.transferRetryId);
@@ -5967,12 +5980,13 @@
           if (this.authRequired && this.isGuest && this.useUploadFolderHint) {
             this.guestUploadConfig = null;
             this.guestBlocked = true;
+            this.storageState = "unavailable";
             this.uploadAccessMessage = "请登录后上传到指定目录";
             return;
           }
           this.guestBlocked = false;
           this.uploadAccessMessage = "";
-          await this.checkStorageTarget(data.guestUpload);
+          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap);
         } catch (e) {
           this.storageState = "error";
           this.guestBlocked = true;
@@ -6040,21 +6054,52 @@
       pushAirdropToast(message, tone) {
         this.showToast(message, tone || "info");
       },
-      async checkStorageTarget(guestFromAuth) {
+      async checkStorageTarget(guestFromAuth, bootstrap) {
+        const modes = ["telegram", "r2", "s3", "discord", "huggingface", "github"];
+        const hasBootstrap = bootstrap !== undefined;
         this.storageState = "pending";
         this.beginNodeSettle();
         try {
-          const res = await fetch("/api/status", { credentials: "include" });
-          const st = await res.json();
-          if (res.status === 401 && this.isGuest) {
+          let st, status;
+          if (!hasBootstrap) {
+            // Older auth handlers ignore the query and omit this field. A
+            // failed, refused or malformed new response is not a downgrade.
+            const response = await fetch("/api/status", { credentials: "include" });
+            st = await response.json();
+            status = response.status;
+            if (!response.ok && !(status === 401 && this.isGuest)) throw new Error("暂时无法读取存储状态");
+          } else {
+            status = bootstrap?.status;
+            st = bootstrap?.storage;
+            const privateGuest = this.authRequired && this.isGuest;
+            const validLimit = limit => Number.isSafeInteger(limit?.maxBytes) && limit.maxBytes > 0 &&
+              Number.isSafeInteger(limit.directThreshold) && limit.directThreshold > 0 &&
+              limit.directThreshold <= limit.maxBytes && typeof limit.supportsChunkUpload === "boolean" &&
+              (limit.streamDirect === undefined || typeof limit.streamDirect === "boolean");
+            const validStorage = () => {
+              if (!st?.uploadLimits || typeof st.uploadLimits !== "object" || Array.isArray(st.uploadLimits)) return false;
+              if (privateGuest) return st.guestUpload?.enabled === true && modes.every(mode => st[mode] === undefined) &&
+                validLimit(st.uploadLimits.telegram);
+              return typeof st.telegram?.configured === "boolean" && modes.every(mode => st[mode] === undefined ||
+                (typeof st[mode]?.configured === "boolean" && (!st[mode].configured || validLimit(st.uploadLimits[mode]))));
+            };
+            if (bootstrap?.version !== 1 || (status !== 200 && status !== 401) ||
+                (status === 401 && (!privateGuest || st !== null)) || (status === 200 && !validStorage())) {
+              throw new Error("暂时无法读取存储状态");
+            }
+          }
+          if (status === 401 && this.isGuest) {
             this.setGuestUploadAccess(null, 401);
             this.storageState = "unavailable";
             return;
           }
-          if (!res.ok || !st || !(st.r2 || st.telegram || st.guestUpload || st.uploadLimits)) throw new Error("暂时无法读取存储状态");
-          if (this.isGuest) this.setGuestUploadAccess(st.guestUpload || guestFromAuth, res.status);
+          if (!st || !(st.r2 || st.telegram || st.guestUpload || st.uploadLimits)) throw new Error("暂时无法读取存储状态");
+          if (this.isGuest) this.setGuestUploadAccess(st.guestUpload || guestFromAuth, status);
           this.uploadLimits = st.uploadLimits || {};
-          const isEnabled = (backend) => !!(backend && (backend.connected || backend.configured || backend.enabled) && backend.enabled !== false);
+          this.telegramAvailable = hasBootstrap && typeof st.telegram?.configured === "boolean"
+            ? st.telegram.configured : null;
+          const isEnabled = backend => hasBootstrap ? backend?.configured === true :
+            !!(backend && (backend.connected || backend.configured || backend.enabled) && backend.enabled !== false);
           this.r2Available = isEnabled(st.r2);
           this.s3Available = isEnabled(st.s3);
           this.discordAvailable = isEnabled(st.discord);
@@ -6067,8 +6112,38 @@
             else if (savedFallback === "1") this.overflowFallback = true;
           } catch (e) {}
           this.restoreParallelSettings();
-          let saved = "telegram";
-          try { saved = localStorage.getItem("storageMode") || saved; } catch (_) {}
+          let preference;
+          try { preference = localStorage.getItem("storageMode"); } catch (_) {}
+          if (hasBootstrap) {
+            if (this.guestBlocked) {
+              this.storageState = "unavailable";
+              return;
+            }
+            const eligible = modes.filter(mode =>
+              (!this.isGuest || mode === "telegram" || mode === "r2") && this.isStorageAvailable(mode));
+            if (!eligible.length || (preference && preference !== "auto" && !eligible.includes(preference))) {
+              if (preference && Object.hasOwn(STORAGE_META, preference) && preference !== "auto") {
+                this.storageMode = preference;
+                this.storageTarget = STORAGE_META[preference].label;
+              }
+              this.uploadNodeMessage = eligible.length ? "原存储节点未配置，请选择可用节点" : "尚未配置可用的上传存储节点";
+              this.storageState = "unavailable";
+              return;
+            }
+            if (preference === "auto") {
+              this.overflowFallback = true;
+              try { localStorage.setItem("overflowFallback", "1"); } catch (e) {}
+            }
+            // No saved destination: use the first configured node without
+            // making the inferred default a permanent explicit preference.
+            const effective = preference && preference !== "auto" ? preference : eligible[0];
+            this.setStorageMode(effective, true, preference === "auto" && effective === "telegram");
+            this.storageState = "ready";
+            return;
+          }
+
+          // Do not change older servers' node choice on the compatibility path.
+          const saved = preference || "telegram";
           if (saved === "auto") {
             // 兼容旧版「智能节点」：平滑迁移至 Telegram 主节点 + 超限自动回落开启
             this.overflowFallback = true;

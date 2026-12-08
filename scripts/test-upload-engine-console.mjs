@@ -210,7 +210,7 @@ async function uploadDirectoryFixture(href, authenticated) {
     KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
     async fetch(path) {
       calls.push(path);
-      if (path === '/api/auth/check') {
+      if (path === '/api/auth/check?upload=1') {
         return Response.json({ authenticated, authRequired: true, guestUpload: { enabled: true } });
       }
       assert.equal(path, '/api/status');
@@ -233,7 +233,7 @@ for (const folderPath of ['', '项目A/课件 #2 + & 50%?/资料']) {
     assert.deepEqual([...url.searchParams], [['folder', folderPath]]);
     assert.equal(url.hash, '');
     const { app, calls, preferences } = await uploadDirectoryFixture(href, true);
-    assert.deepEqual(calls, ['/api/auth/check', '/api/status']);
+    assert.deepEqual(calls, ['/api/auth/check?upload=1', '/api/status']);
     assert.equal(app.storageMode, 'r2');
     assert.equal(app.folderPath, folderPath);
     assert.equal(app.createUploadTask({ name: 'file.txt', size: 1 }, 'r2').folderPath, folderPath);
@@ -253,7 +253,7 @@ test('a directory link with expired auth preserves its same-site login return an
   const folder = '测试 & 资料/#';
   const href = legacyFolderUploadLink(folder);
   const { app, options, calls } = await uploadDirectoryFixture(href, false);
-  assert.deepEqual(calls, ['/api/auth/check']);
+  assert.deepEqual(calls, ['/api/auth/check?upload=1']);
   assert.equal(app.guestBlocked, true);
   assert.equal(app.guardUploadAllowed(), false);
   assert.equal(app.authChecking, false);
