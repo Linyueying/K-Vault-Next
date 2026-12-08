@@ -51,7 +51,7 @@ function uriEncode(str, encodeSlash = true) {
 
 // --- AWS Signature V4 签名 ---
 
-async function signRequest(method, url, headers, body, credentials) {
+async function signRequest(method, url, headers, body, credentials, knownHash) {
     const { accessKeyId, secretAccessKey, region, service } = credentials;
     const parsedUrl = new URL(url);
 
@@ -61,9 +61,9 @@ async function signRequest(method, url, headers, body, credentials) {
     const amzDate = dateStamp + 'T' + now.toISOString().replace(/[-:.Z]/g, '').substring(9, 15) + 'Z';
 
     // 计算 payload hash
-    const payloadHash = body
+    const payloadHash = knownHash ?? (body
         ? await sha256Hex(body instanceof ArrayBuffer ? new Uint8Array(body) : body)
-        : await sha256Hex('');
+        : await sha256Hex(''));
 
     // 设置必需的头
     headers['x-amz-date'] = amzDate;
@@ -73,13 +73,13 @@ async function signRequest(method, url, headers, body, credentials) {
     // 1. Canonical Request
     const canonicalUri = uriEncode(parsedUrl.pathname, false);
     const canonicalQueryString = [...parsedUrl.searchParams]
-        .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
-        .map(([k, v]) => `${uriEncode(k)}=${uriEncode(v)}`)
-        .join('&');
+        .map(([k, v]) => [uriEncode(k), uriEncode(v)])
+        .sort((a, b) => compare(a[0], b[0]) || compare(a[1], b[1]))
+        .map(([k, v]) => `${k}=${v}`).join('&');
 
     const sortedHeaders = Object.entries(headers)
         .map(([k, v]) => [k.toLowerCase().trim(), v.toString().trim()])
-        .sort((a, b) => a[0].localeCompare(b[0]));
+        .sort((a, b) => compare(a[0], b[0]));
 
     const canonicalHeaders = sortedHeaders.map(([k, v]) => `${k}:${v}\n`).join('');
     const signedHeaders = sortedHeaders.map(([k]) => k).join(';');
@@ -109,6 +109,59 @@ async function signRequest(method, url, headers, body, credentials) {
     headers['Authorization'] = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
     return headers;
+}
+
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const safeXmlToken = value => typeof value === 'string' && value.length > 0 &&
+    value.length <= 1024 && /^[\x21-\x7e]+$/.test(value);
+const xmlEscape = value => value.replace(/[<>&"']/g, ch => (
+    { '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[ch]
+));
+const xmlUnescape = value => value.replace(/&(lt|gt|amp|quot|apos);/g, (_, entity) => (
+    { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[entity]
+));
+function xmlTag(xml, tag) {
+    const value = xml.match(new RegExp(`<${tag}>([^<]*)</${tag}>`))?.[1];
+    return value === undefined ? null : xmlUnescape(value.trim());
+}
+
+async function readXML(response) {
+    const limit = 256 * 1024;
+    const reader = response.body?.getReader();
+    if (!reader) return '';
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let size = 0, xml = '';
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > limit) throw new Error('S3 XML exceeds bounded response size');
+            xml += decoder.decode(value, { stream: true });
+        }
+        return (xml + decoder.decode()).trim().replace(/^<\?xml[^?]*\?>\s*/, '');
+    } finally {
+        void reader.cancel().catch(() => {});
+    }
+}
+
+function checkXMLResult(response, xml, root) {
+    const parsedCode = xmlTag(xml, 'Code');
+    if (!response.ok || /^<Error[\s>]/.test(xml)) {
+        const code = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(parsedCode || '') ? parsedCode : 'S3_REQUEST_FAILED';
+        throw new S3MultipartError(code, response.status);
+    }
+    const result = xml.match(new RegExp(`^<${root}(?:\\s[^>]*)?>([\\s\\S]*)</${root}>$`));
+    if (!result || /<!|<Error[\s>]/.test(result[1])) throw new S3MultipartError('S3_RESPONSE_INVALID', response.status);
+    return result[1];
+}
+
+export class S3MultipartError extends Error {
+    constructor(code, status) {
+        super('S3 multipart request failed');
+        this.code = code;
+        this.status = status;
+    }
 }
 
 // --- S3 Client 类 ---
@@ -250,6 +303,128 @@ export class S3Client {
             etag: response.headers.get('etag'),
             lastModified: response.headers.get('last-modified')
         };
+    }
+
+    async _multipartRequest(method, key, query, options = {}) {
+        // These new operations only use generated object keys in safe folder paths.
+        if (typeof key !== 'string' || key.length > 1024 ||
+            key.split('/').some(part => !/^[A-Za-z0-9._~-]+$/.test(part) || /^\.{1,2}$/.test(part))) {
+            throw new S3MultipartError('S3_KEY_INVALID', 0);
+        }
+        const url = new URL(this._getUrl(key));
+        for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+        const headers = await signRequest(method, url, { ...options.headers }, options.body ?? null,
+            this._getCredentials(), options.sha256);
+        const signal = AbortSignal.timeout(options.timeout ?? 12000);
+        return fetch(url, {
+            method, headers, body: options.body, duplex: 'half', redirect: 'error',
+            signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal,
+        });
+    }
+
+    async createMultipart(key, taskId, contentType) {
+        const response = await this._multipartRequest('POST', key, { uploads: '' }, { headers: {
+            'content-type': contentType, 'x-amz-meta-kvault-upload-id': taskId,
+        } });
+        const xml = checkXMLResult(response, await readXML(response), 'InitiateMultipartUploadResult');
+        const uploadId = xmlTag(xml, 'UploadId');
+        if (!safeXmlToken(uploadId) || xmlTag(xml, 'Key') !== key || xmlTag(xml, 'Bucket') !== this.bucket) {
+            throw new S3MultipartError('S3_RESPONSE_INVALID', response.status);
+        }
+        return uploadId;
+    }
+
+    async uploadMultipartPart(key, uploadId, partNumber, body, size, sha256, signal) {
+        if (!/^[a-f0-9]{64}$/.test(sha256)) throw new S3MultipartError('S3_CHECKSUM_INVALID', 0);
+        // The real SHA-256 of this part is supplied by the current browser
+        // protocol. SigV4 binds it without buffering the incoming stream.
+        const response = await this._multipartRequest('PUT', key, { partNumber, uploadId }, {
+            body, sha256, signal, timeout: 290000, headers: { 'content-length': String(size) },
+        });
+        if (!response.ok) {
+            checkXMLResult(response, await readXML(response), 'UnreachablePartResult');
+        }
+        const etag = response.headers.get('etag');
+        void response.body?.cancel().catch(() => {});
+        if (!safeXmlToken(etag)) throw new S3MultipartError('S3_ETAG_MISSING', response.status);
+        return etag;
+    }
+
+    async listMultipartParts(key, uploadId, maxParts) {
+        let marker = 0;
+        const parts = [];
+        for (let page = 0; page <= maxParts; page++) {
+            const response = await this._multipartRequest('GET', key,
+                { uploadId, 'max-parts': maxParts, ...(marker ? { 'part-number-marker': marker } : {}) });
+            const xml = checkXMLResult(response, await readXML(response), 'ListPartsResult');
+            if (xmlTag(xml, 'UploadId') !== uploadId || xmlTag(xml, 'Key') !== key ||
+                xmlTag(xml, 'Bucket') !== this.bucket) throw new S3MultipartError('S3_RESPONSE_INVALID', response.status);
+            for (const entry of xml.matchAll(/<Part>([\s\S]*?)<\/Part>/g)) {
+                const number = xmlTag(entry[1], 'PartNumber');
+                const length = xmlTag(entry[1], 'Size');
+                const partNumber = Number(number), size = Number(length), etag = xmlTag(entry[1], 'ETag');
+                if (!/^\d+$/.test(number ?? '') || !/^\d+$/.test(length ?? '') ||
+                    partNumber <= (parts.at(-1)?.partNumber || marker) || partNumber > maxParts ||
+                    !Number.isSafeInteger(size) || !safeXmlToken(etag)) {
+                    throw new S3MultipartError('S3_PART_LIST_INVALID', response.status);
+                }
+                parts.push({ partNumber, size, etag });
+            }
+            const truncated = xmlTag(xml, 'IsTruncated');
+            if (truncated === 'false') return parts;
+            const next = Number(xmlTag(xml, 'NextPartNumberMarker'));
+            if (truncated !== 'true' || !Number.isSafeInteger(next) || next <= marker ||
+                next !== parts.at(-1)?.partNumber || next >= maxParts) {
+                throw new S3MultipartError('S3_PART_LIST_INVALID', response.status);
+            }
+            marker = next;
+        }
+        throw new S3MultipartError('S3_PART_LIST_INVALID', 0);
+    }
+
+    async completeMultipart(key, uploadId, parts) {
+        const body = '<CompleteMultipartUpload>' + parts.map(({ partNumber, etag }) =>
+            `<Part><PartNumber>${partNumber}</PartNumber><ETag>${xmlEscape(etag)}</ETag></Part>`
+        ).join('') + '</CompleteMultipartUpload>';
+        const response = await this._multipartRequest('POST', key, { uploadId }, {
+            body, headers: { 'content-type': 'application/xml' }, timeout: 45000,
+        });
+        // AWS can send HTTP 200 before reporting an embedded XML Error.
+        const xml = checkXMLResult(response, await readXML(response), 'CompleteMultipartUploadResult');
+        if (xmlTag(xml, 'Bucket') !== this.bucket || xmlTag(xml, 'Key') !== key ||
+            !safeXmlToken(xmlTag(xml, 'ETag'))) throw new S3MultipartError('S3_RESPONSE_INVALID', response.status);
+        return { versionId: response.headers.get('x-amz-version-id') };
+    }
+
+    async abortMultipart(key, uploadId) {
+        const response = await this._multipartRequest('DELETE', key, { uploadId });
+        if (!response.ok) checkXMLResult(response, await readXML(response), 'UnreachableAbortResult');
+        void response.body?.cancel().catch(() => {});
+    }
+
+    async headMultipartObject(key) {
+        const response = await this._multipartRequest('HEAD', key, {});
+        if (response.status === 404) return null;
+        if (!response.ok) throw new S3MultipartError('S3_HEAD_FAILED', response.status);
+        return {
+            taskId: response.headers.get('x-amz-meta-kvault-upload-id'),
+            length: Number(response.headers.get('content-length')),
+            etag: response.headers.get('etag'),
+            versionId: response.headers.get('x-amz-version-id'),
+        };
+    }
+
+    async getMultipartRange(key, versionId, etag, start, end, total) {
+        const response = await this._multipartRequest('GET', key, versionId ? { versionId } : {}, {
+            headers: { range: `bytes=${start}-${end}`, 'if-match': etag, 'accept-encoding': 'identity' },
+        });
+        if (response.status !== 206 || response.headers.get('content-range') !== `bytes ${start}-${end}/${total}` ||
+            (response.headers.get('content-encoding') || 'identity') !== 'identity' ||
+            Number(response.headers.get('content-length')) !== end - start + 1 || !response.body) {
+            void response.body?.cancel().catch(() => {});
+            throw new S3MultipartError('S3_RECOVERY_RANGE_INVALID', response.status);
+        }
+        return response.body;
     }
 
     /**

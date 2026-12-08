@@ -1,3 +1,7 @@
+import {
+  abortNativeS3, createNativeS3Multipart, eligibleS3NativeTask, isS3NativeTask,
+  isS3NativeId, listNativeS3ResumeParts, nativeS3SharePending, s3NativeTaskKey,
+} from '../../utils/s3-native-upload.js';
 import { readUploadTask, createTelegramSession, listTelegramReceipts } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { readR2Completion } from '../../utils/chunk-state.js';
@@ -295,6 +299,9 @@ async function handleUploadRequest(context) {
     // （functions/upload.js）以及 /api/v1/upload 的口径完全对齐。
     // ============================================
     const parsedShareOptions = parseShareOptions(shareOptions || null);
+    const explicitNativeS3Resume = body?.resume !== false && normalizedStorage === 's3' &&
+      isS3NativeId(normalizedResumeId) && isSampledUpload(normalizedFileId);
+    let occupiedSlugOwner = '';
 
     if (hasShareOptions(parsedShareOptions)) {
       const shareOptionError = validateShareOptions(parsedShareOptions);
@@ -302,10 +309,8 @@ async function handleUploadRequest(context) {
         return jsonResponse({ error: shareOptionError }, 400);
       }
 
-      if (
-        parsedShareOptions.slug &&
-        (await findShareSlugOwner(env, parsedShareOptions.slug))
-      ) {
+      occupiedSlugOwner = parsedShareOptions.slug ? await findShareSlugOwner(env, parsedShareOptions.slug) : '';
+      if (occupiedSlugOwner && !explicitNativeS3Resume) {
         return jsonResponse(
           { error: '自定义短链标识已被占用。', code: 'SLUG_CONFLICT' },
           409
@@ -337,11 +342,14 @@ async function handleUploadRequest(context) {
     //    - 其他    : 5MB ~ 20MB（KV 暂存）
     // ============================================
     const isTelegramChunked = normalizedStorage === 'telegram';
+    const useNativeS3 = normalizedStorage === 's3' && eligibleS3NativeTask(env, {
+      folderPath, fileId: normalizedFileId, rangeSource: body?.rangeSource,
+    });
     const chunkBackend = normalizedStorage === 'r2'
       ? 'r2'
       : isTelegramChunked
         ? 'telegram'
-        : 'kv';
+        : useNativeS3 ? 's3-native' : 'kv';
     let remoteSourceId = null;
     if ((isTelegramChunked || chunkBackend === 'r2') && body?.rangeSource !== undefined) {
       remoteSourceId = await rangeUploadSourceId(body.rangeSource?.url, body.rangeSource?.validator);
@@ -374,6 +382,10 @@ async function handleUploadRequest(context) {
       fileId: normalizedFileId,
       uploadId: normalizedResumeId,
       recoverCompleted: body?.recoverCompleted === true,
+      nativeS3Eligible: useNativeS3,
+      explicitNativeS3Resume,
+      occupiedSlugOwner,
+      requestedSlug: parsedShareOptions.slug,
       remoteSourceId,
       fileName,
       fileSize: normalizedFileSize,
@@ -382,6 +394,9 @@ async function handleUploadRequest(context) {
       storageMode: normalizedStorage,
       folderPath,
     }).catch((error) => {
+      if (normalizedStorage === 's3') {
+        return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
+      }
       if (!isTelegramChunked) throw error;
       console.warn('Telegram upload resume lookup failed:', error?.message || error);
       return Response.json({ error: '暂时无法读取上传断点，请重试', code: 'TG_RESUME_RETRY', retryable: true }, {
@@ -389,6 +404,9 @@ async function handleUploadRequest(context) {
       });
     });
     if (resumedResponse) return resumedResponse;
+    if (occupiedSlugOwner) {
+      return jsonResponse({ error: '自定义短链标识已被占用。', code: 'SLUG_CONFLICT' }, 409);
+    }
     if (isTelegramChunked && (!env.DB?.prepare || (!remoteSourceId && !isSampledUpload(normalizedFileId)))) {
       return jsonResponse({ error: 'Telegram 上传需要 D1 和逐片校验客户端', code: 'TG_PROTOCOL_REQUIRED' }, env.DB?.prepare ? 400 : 503);
     }
@@ -454,7 +472,7 @@ async function handleUploadRequest(context) {
     // 8. 生成 uploadId
     //    （chunkBackend 已在第 6 步提前解析，这里不再重复）
     // ============================================
-    const uploadId = (isTelegramChunked ? '74' : '') + generateUploadId();
+    const uploadId = (isTelegramChunked ? '74' : useNativeS3 ? '53' : '') + generateUploadId();
 
     // ============================================
     // 9. R2 存储模式预创建 Multipart Upload（带瞬态重试）
@@ -531,6 +549,15 @@ async function handleUploadRequest(context) {
     //    - KV 写入失败时：立即 abort 刚创建的 multipart（关键回滚）
     //    - delete upload: 为幂等兜底（正常情况 KV 未写入）
     // ============================================
+    let s3Multipart = null;
+    if (useNativeS3) {
+      try {
+        s3Multipart = await createNativeS3Multipart(env, uploadId, folderPath, getFileExtension(fileName).slice(0, 80), fileType);
+      } catch {
+        // Do not reopen a different upload transport after a provider Create whose result may be unknown.
+        return jsonResponse({ error: '无法初始化 S3 原生分片，请检查兼容性后重试', code: 'S3_INIT_RETRY', retryable: true }, 503);
+      }
+    }
     const uploadTask = {
       uploadProtocol: 2,
       uploadId,
@@ -548,24 +575,26 @@ async function handleUploadRequest(context) {
       uploadedChunks: [],
       chunkSizes: {},
       r2Multipart,
+      ...(s3Multipart ? { s3Multipart } : {}),
       ...(remoteSourceId ? { remoteSourceId } : {}),
       ...(isTelegramChunked ? { telegramChunked: true, telegramChatId: envValue(env, 'TG_CHAT_ID') } : {}),
       shareOptions: hasShareOptions(parsedShareOptions)
         ? parsedShareOptions
         : null,
       createdAt,
-      ...(r2Multipart || isTelegramChunked
+      ...(r2Multipart || s3Multipart || isTelegramChunked
         ? { expiresAt: Math.floor(createdAt / 1000) + R2_MULTIPART_TTL_SECONDS }
         : {}),
       status: 'pending',
     };
 
+    const taskKey = s3Multipart ? s3NativeTaskKey(uploadId) : `upload:${uploadId}`;
     try {
       if (isTelegramChunked) {
         await createTelegramSession(env, uploadTask);
         await trackTelegramUpload(env, uploadId, uploadTask);
       } else {
-        await env.img_url.put(`upload:${uploadId}`, JSON.stringify(uploadTask), chunkTaskExpiration(uploadTask));
+        await env.img_url.put(taskKey, JSON.stringify(uploadTask), chunkTaskExpiration(uploadTask));
       }
     } catch (err) {
       if (mp) {
@@ -581,7 +610,13 @@ async function handleUploadRequest(context) {
           );
         }
       }
-      await env.img_url.delete(`upload:${uploadId}`).catch(() => {});
+      if (s3Multipart) {
+        // Bucket lifecycle remains the fallback if either the creation response or cleanup is lost.
+        await abortNativeS3(env, uploadTask).catch(() => {});
+        await env.img_url.delete(taskKey).catch(() => {});
+        return jsonResponse({ error: 'S3 上传记录保存失败', code: 'S3_INIT_RETRY', retryable: true }, 503);
+      }
+      await env.img_url.delete(taskKey).catch(() => {});
       console.error('KV write failed after multipart creation:', err);
       return jsonResponse(
         { error: `任务记录失败: ${err.message || err}` },
@@ -692,11 +727,15 @@ export async function onRequestGet(context) {
     }
 
     const isPartTracked =
-      (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
+      isS3NativeTask(taskData) || (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
       (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
-    const parts = isPartTracked
-      ? await readResumeParts(env, uploadId, taskData)
-      : [];
+    let parts = [];
+    try {
+      if (isPartTracked) parts = await readResumeParts(env, uploadId, taskData);
+    } catch (error) {
+      if (!isS3NativeId(uploadId)) throw error;
+      return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
+    }
     const uploadedChunks = isPartTracked
       ? parts.map((p) => p.partNumber - 1)
       : await listUploadedChunks(env, uploadId, taskData);
@@ -783,6 +822,7 @@ async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
  *   4. 查询服务端真实进度并返回
  */
 async function readResumeParts(env, uploadId, task) {
+  if (isS3NativeTask(task)) return listNativeS3ResumeParts(env, task);
   const parts = isTelegramUpload(task)
     ? await listTelegramReceipts(env, uploadId)
     : await listUploadedParts(env, uploadId, { mergeKv: isSampledUpload(task.fileId), totalChunks: task.totalChunks });
@@ -821,14 +861,15 @@ async function tryResumeTask(env, ownerId, req) {
       const mapped = await env.img_url.get(resumeMapKey(ownerId, req.fileId));
       candidateId = normalizeUploadId(mapped);
     } catch (err) {
-      if (req.storageMode === 'telegram') throw err;
+      // A failed lookup is not evidence there is no native provider session.
+      if (req.storageMode === 'telegram' || req.nativeS3Eligible) throw err;
       console.error('read resume-map failed:', err);
     }
   }
 
   if (!candidateId) return null;
 
-  if (req.recoverCompleted && req.uploadId && req.fileId) {
+  if ((req.recoverCompleted || req.explicitNativeS3Resume) && req.uploadId && req.fileId) {
     const snapshot = await env.img_url.get(`upload-done:${candidateId}`, { type: 'json' });
     const telegramOutcome = req.storageMode === 'telegram'
       ? await readTelegramUploadOutcome(env, candidateId)
@@ -843,6 +884,12 @@ async function tryResumeTask(env, ownerId, req) {
         return jsonResponse({ success: true, completed: true, result: completed.body });
       }
       if (isChunkSha256(completed.completionSha256) && Number.isInteger(completed.chunkSize) && completed.chunkSize > 0) {
+        if (req.explicitNativeS3Resume) {
+          if (req.occupiedSlugOwner && completed.body.src !== `/file/${req.occupiedSlugOwner}` &&
+              completed.requestedShareSlug !== req.requestedSlug) return null;
+          const pending = await nativeS3SharePending(env, completed.body.shareSlug, completed.body.src.slice('/file/'.length));
+          if (pending) return pending;
+        }
         return jsonResponse({
           success: true, completed: true, result: completed.body,
           completionSha256: completed.completionSha256, chunkSize: completed.chunkSize,
@@ -855,7 +902,7 @@ async function tryResumeTask(env, ownerId, req) {
   try {
     taskData = await readUploadTask(env, candidateId);
   } catch (err) {
-    if (req.storageMode === 'telegram' || req.recoverCompleted) throw err;
+    if (req.storageMode === 'telegram' || req.storageMode === 's3' || req.recoverCompleted) throw err;
     console.error('read upload task for resume failed:', err);
     return null;
   }
@@ -888,6 +935,13 @@ async function tryResumeTask(env, ownerId, req) {
   if (Number(taskData.fileSize) !== req.fileSize) return null;
   if (taskData.fileName !== req.fileName) return null;
   if (taskData.storageMode !== req.storageMode) return null;
+  if (req.occupiedSlugOwner && (!req.explicitNativeS3Resume || !isS3NativeTask(taskData) ||
+      (req.occupiedSlugOwner !== `s3:${taskData.s3Multipart?.key}` && taskData.shareOptions?.slug !== req.requestedSlug))) {
+    return null;
+  }
+  // This is the authenticated existing contract, not a new slug reservation.
+  // Complete will use the current persisted share settings, which can already
+  // have been repaired by the owner even if the form still has the old alias.
   if (!isSampledUpload(taskData.fileId)) {
     if (Number(taskData.totalChunks) !== req.totalChunks) return null;
     if (req.chunkSize && Number(taskData.chunkSize || 0) !== req.chunkSize) return null;
@@ -904,7 +958,8 @@ async function tryResumeTask(env, ownerId, req) {
   if (newFileId) taskData.fileId = req.fileId;
   if (!hasDeadline || newFileId) {
     await env.img_url
-      .put(`upload:${candidateId}`, JSON.stringify(taskData), chunkTaskExpiration(taskData))
+      .put(isS3NativeTask(taskData) ? s3NativeTaskKey(candidateId) : `upload:${candidateId}`,
+        JSON.stringify(taskData), chunkTaskExpiration(taskData))
       .catch((err) => console.error('refresh task record failed:', err));
   }
   if (req.fileId && (!hasDeadline || newFileId || req.uploadId)) {
@@ -915,7 +970,7 @@ async function tryResumeTask(env, ownerId, req) {
 
   // ---- 查询服务端真实进度（R2 原生 / Telegram 虚拟分片一次查出 parts 并派生下标） ----
   const isPartTracked =
-    (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
+    isS3NativeTask(taskData) || (taskData.storageMode === 'r2' && Boolean(taskData.r2Multipart?.uploadId)) ||
     (taskData.storageMode === 'telegram' && taskData.chunkBackend === 'telegram');
   const parts = isPartTracked
     ? await readResumeParts(env, candidateId, taskData)
