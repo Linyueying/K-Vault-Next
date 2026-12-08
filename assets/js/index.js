@@ -4488,7 +4488,7 @@
             hashes = new Map();
             checksumsBySize.set(chunkSize, hashes);
           }
-          let lookahead = null;
+          const lookahead = new Map();
           const readPartHash = (index, blob) =>
             this.hashUploadPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), item, token);
           const getPartHash = (index, blob) => {
@@ -4496,8 +4496,10 @@
               const read = () => readPartHash(index, blob);
               // Join an in-flight pre-read. If it failed, perform the normal required read;
               // a speculative error must never become a checksum or poison the manifest.
-              hashes.set(index, lookahead?.index === index ? lookahead.digest.then(hash => hash ?? read()) : read());
+              const pending = lookahead.get(index);
+              hashes.set(index, pending ? pending.digest.then(hash => hash ?? read()) : read());
             }
+            lookahead.delete(index);
             return hashes.get(index);
           };
           const serverHashes = initData.partChecksums || {};
@@ -4529,11 +4531,17 @@
           const telegramPacing = { attemptId: crypto.randomUUID() };
           const prehashNext = index => {
             if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
-                hashes.has(index) || lookahead?.index === index) return;
-            // One local read only. Neither permits nor bytes for this part are sent here.
-            const entry = { index };
-            entry.digest = Promise.resolve().then(() => readPartHash(index)).then(hash => (entry.hash = hash)).catch(() => null);
-            lookahead = entry;
+                lookahead.has(index)) return;
+            const entry = {};
+            // Wait for the nearer read to finish. Each part recovers its own digest on demand.
+            const previous = lookahead.get(index - 1);
+            const cached = hashes.get(index);
+            entry.digest = (async () => {
+              if (previous) await previous.digest;
+              entry.hash = await (cached ?? readPartHash(index));
+              return entry.hash;
+            })().catch(() => null);
+            lookahead.set(index, entry);
           };
           const collectedParts = (initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
           repairMissingChunks = null;
@@ -4601,8 +4609,9 @@
                     }, 300000, item, "application/octet-stream", sha256, ticket,
                       isTelegramChunked ? {
                         "X-Telegram-Upload-Attempt": part.attemptId,
-                        "X-Telegram-Next-Part": lookahead?.index === index + 1 ? lookahead.hash : undefined,
+                        "X-Telegram-Next-Part": lookahead.get(index + 1)?.hash,
                       } : undefined);
+                    prehashNext(index + 2);
                     try {
                       const result = await sending;
                       if (isTelegramChunked && result?.success) sampleTelegramLink(size, Date.now() - startedAt, false);
