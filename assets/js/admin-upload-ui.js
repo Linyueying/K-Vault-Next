@@ -75,6 +75,7 @@
       openAdminUpload(files = [], skipped = false) {
         const dialog = this.$refs.adminUploadDialog;
         if (!dialog || this.adminUploadBlocked()) return;
+        this._adminUploadOptionsController?.abort();
         this.adminUpload = blankUpload(this.normalizeFolderPath(this.folderPath));
         this.addAdminUploadFiles(files, skipped);
         this.showFileOperationDialog(dialog);
@@ -245,13 +246,15 @@
         this.$nextTick(() => this.$refs.adminUploadQueue?.focus({ preventScroll: true }));
         let refreshNeeded = false;
         let credentialLost = false;
-        let resumeSmallLane;
+        const smallLaneWaiters = [];
         const notifySmallLane = () => {
-          const resume = resumeSmallLane;
-          resumeSmallLane = null;
-          resume?.();
+          while (smallLaneWaiters.length) smallLaneWaiters.shift()();
         };
         const send = async item => {
+          if (upload.stopRequested) {
+            item.state = 'cancelled';
+            return;
+          }
           const controller = new AbortController();
           const transfer = { item, controller, bodySent: false };
           active.set(item.id, transfer);
@@ -305,9 +308,10 @@
             // Only a real XHR upload-complete event releases the body lane.
             // Without that event, the acknowledgement releases it instead.
             if ([...active.values()].some(transfer => !transfer.bodySent)) {
-              await new Promise(resolve => { resumeSmallLane = resolve; });
+              await new Promise(resolve => { smallLaneWaiters.push(resolve); });
               continue;
             }
+            if (upload.stopRequested || next >= items.length || !isSmallR2(items[next])) break;
             await send(items[next++]);
           }
         };
@@ -329,6 +333,7 @@
             }
           }
         } finally {
+          notifySmallLane();
           this._adminUploadActive = null;
           upload.busy = false;
           if (!this._adminUploadDisposed && refreshNeeded && this.activeSection === 'files' &&

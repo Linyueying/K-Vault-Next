@@ -159,7 +159,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 
 ### 上传、下载与拖放
 
-- 新上传入口复用 [assets/js/upload-engine.js](assets/js/upload-engine.js) 的超时、取消、分片、并发与重试机制。后台适配见 [assets/js/admin-upload-ui.js](assets/js/admin-upload-ui.js)，上传台文件协议见 [assets/js/index.js](assets/js/index.js)。不复制 R2、Telegram 协议，不以减弱授权换取复用。后台上传只走 `/api/manage/upload/*`，会话过期停止并引导登录，不降级为访客上传。收文件的独立凭证、审核和隔离见[收文件链接指南](docs/guides/file-requests.md)。
+- 新上传入口复用 [assets/js/upload-engine.js](assets/js/upload-engine.js) 的超时、取消、分片、并发、重试与文件上传协议。后台交互适配见 [assets/js/admin-upload-ui.js](assets/js/admin-upload-ui.js)，上传台页面队列与转存见 [assets/js/index.js](assets/js/index.js)。不复制 R2、Telegram 协议，不以减弱授权换取复用。后台上传只走 `/api/manage/upload/*`，会话过期停止并引导登录，不降级为访客上传。收文件的独立凭证、审核和隔离见[收文件链接指南](docs/guides/file-requests.md)。
 - 目标目录在打开上传或外部文件拖入时确定并清楚展示，开传后不跟随浏览位置和节点操作漂移。拖入先预览，再确认开始；区分系统文件拖放和站内移动，在其他标签页或不相关弹窗不接管拖放。
 - 已发送不等于已确认。拿到服务端回执才到 100%；续传先校验既有分片，统计按实际字节，不能超过总量或重复计算；暂停、继续、取消和重试要与底层实际能力一致。
 - 超时不等于写入失败。直传结果不明时让用户先核对文件列表，不自动再发一次；有回执、幂等或经校验的断点才重试。遵守 Telegram 许可、冷却等规则。下载、暂停和浏览器保存限制参考[上传下载优化说明](docs/reference/upload-download-optimization.md)。

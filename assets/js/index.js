@@ -162,11 +162,6 @@
   const FILE_ICON_CACHE = new Map();
   const FILE_CATEGORY_CACHE = new Map();
 
-  /* 分片数硬上限，必须与后端 init.js / chunk.js 的 MAX_TOTAL_CHUNKS(256) 一致。 */
-  const MAX_TOTAL_CHUNKS = 256;
-  /* R2/S3 multipart 协议下限：除最后一片外每片不得小于 5MB。 */
-  const MIN_CHUNK_SIZE = 5 * 1024 * 1024;
-
   /* 单个任务的自动重试预算（不含首次尝试）。 */
   const AUTO_RETRY_BUDGET = 2;
 
@@ -515,28 +510,24 @@
 
   const transfers = window.KVaultTransferRecords;
   const UploadEngine = window.KVaultUploadEngine;
-  // Admin loads this adapter lazily; its already-loaded engine may be older.
   const r2UploadWindow = UploadEngine.createR2UploadWindow?.();
   const withR2RequestSlot = r2UploadWindow?.withSlot || UploadEngine.createRequestSemaphore(2);
   const withTelegramSlot = UploadEngine.createRequestSemaphore(1);
-  // Recent confirmed uploads on this page. Ignore stale network measurements.
-  const telegramLink = { sampledAt: 0, bytesPerSecond: 0, interruptions: 0 };
-  function sampleTelegramLink(bytes, elapsed, interrupted) {
-    const now = Date.now();
-    if (now - telegramLink.sampledAt > 300000) {
-      telegramLink.bytesPerSecond = 0;
-      telegramLink.interruptions = 0;
-    }
-    telegramLink.sampledAt = now;
-    if (interrupted) {
-      telegramLink.interruptions = Math.min(3, telegramLink.interruptions + 1);
-    } else if (bytes >= 1024 * 1024 && elapsed > 0) {
-      const rate = bytes * 1000 / elapsed;
-      telegramLink.bytesPerSecond = telegramLink.bytesPerSecond ? telegramLink.bytesPerSecond * 0.5 + rate * 0.5 : rate;
-      telegramLink.interruptions = Math.max(0, telegramLink.interruptions - 1);
-    }
-  }
-  let partHashTail = Promise.resolve();
+  const fileUploader = UploadEngine.createFileUploader?.({
+    r2UploadWindow,
+    withR2RequestSlot,
+    withTelegramSlot,
+    perfNow: () => performance.now(),
+    dateNow: () => Date.now(),
+    getMetrics: () => window.KVaultUploadMetrics,
+    fetch: (...args) => fetch(...args),
+    document: typeof document !== "undefined" ? document : undefined,
+    crypto: typeof crypto !== "undefined" ? crypto : undefined,
+    FormData: typeof FormData !== "undefined" ? FormData : undefined,
+    Blob: typeof Blob !== "undefined" ? Blob : undefined,
+    DOMException: typeof DOMException !== "undefined" ? DOMException : undefined,
+    kvault: typeof KVault !== "undefined" ? KVault : undefined,
+  });
   const uploadParams = new URLSearchParams(window.location.search);
   const retryParam = uploadParams.get("retry");
   const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
@@ -1557,9 +1548,7 @@
       },
 
       fileUploadEndpoint(action) {
-        return this.baseURL + (this.adminUploadRouteBase
-          ? this.adminUploadRouteBase + action
-          : action === "direct" ? "/upload" : "/api/chunked-upload/" + action);
+        return this.baseURL + (action === "direct" ? "/upload" : "/api/chunked-upload/" + action);
       },
 
       /* Application adapter: keep active XHRs out of Vue's proxy and keep
@@ -1577,12 +1566,10 @@
           onBytes: bytes => uploadMetrics?.progress(bytes),
           onSent: () => {
             bodySent = true;
-            if (task?.adminDirectStarted) task.adminDirectBodySent = true;
             uploadMetrics?.sent();
           },
           onOpen: xhr => {
             if (!task) return;
-            if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("direct")) task.adminDirectStarted = true;
             const raw = Vue.markRaw(xhr);
             task.xhr = raw;
             if (!task.activeXhrs) task.activeXhrs = Vue.markRaw(new Set());
@@ -1594,7 +1581,7 @@
             if (task && task.xhr === xhr) task.xhr = null;
           },
         });
-        const result = request.then(({ok, status, data, text, retryAfter}) => {
+        const result = request.then(({ ok, status, data, text, retryAfter }) => {
           if (ok) return data || {};
           if (status === 503 && !data?.code && !data?.error?.code) {
             const edgeCode = /\b(?:1102|1019)\b/.exec(text)?.[0];
@@ -1642,13 +1629,8 @@
         try {
           const fetchOpts = Object.assign({ credentials: "include" }, options);
           if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
-          const result = await UploadEngine.fetchJson(url, {request: fetchOpts, fetcher: fetch});
-          if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("complete") &&
-              (result.response.ok || result.response.status === 408 || result.response.status >= 500) &&
-              result.data?.code !== "CHUNKS_INCOMPLETE") item.adminCompletionUncertain = true;
-          return result;
+          return await UploadEngine.fetchJson(url, { request: fetchOpts, fetcher: fetch });
         } catch (err) {
-          if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("complete")) item.adminCompletionUncertain = true;
           if (err && err.name === "AbortError") {
             if (!item || item.runToken !== token || item.want !== "run" || item.cancelRequested || this.schedulerDisposed) {
               throw new Error("__ABORTED__");
@@ -1665,69 +1647,25 @@
           }
         }
       },
-      /* 动态分片超时：有实测 EWMA 速率时按 3× 预期传输时长 + 20s 裕量，
-         无实测速率时按默认基线（30s + 2s/MB），统一收敛在 minTimeoutMs(默认 30s) ~ 300s 之间。
-         Telegram 虚拟分片需二次转发到 Bot API，调用方可传入更高的 minTimeoutMs(90s) 防止误杀。 */
       estimateTimeout(bytes, observedBps, minTimeoutMs = 30000) {
-        const b = Number(bytes) || 0;
-        const bps = Number(observedBps) || 0;
-        const floorMs = Math.min(300000, Math.max(30000, Number(minTimeoutMs) || 30000));
-        if (bps > 16 * 1024 && b > 0) {
-          const expectedMs = (b / bps) * 1000;
-          return Math.min(300000, Math.max(floorMs, Math.round(expectedMs * 3 + 20000)));
-        }
-        const mb = b / (1024 * 1024);
-        return Math.min(300000, Math.max(floorMs, Math.round(30000 + mb * 2000)));
+        return UploadEngine.estimateTimeout(bytes, observedBps, minTimeoutMs);
       },
-      async hashFileBlob(blob) {
-        const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
-        return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+      hashFileBlob(blob) {
+        return UploadEngine.hashFileBlob(blob, crypto);
       },
-      async computeFileId(file) {
-        const sampleSize = 1024 * 1024;
-        const starts = file.size < 3 * sampleSize
-          ? [0]
-          : [0, Math.floor((file.size - sampleSize) / 2), file.size - sampleSize];
-        const samples = [];
-        for (const start of starts) {
-          const end = file.size < 3 * sampleSize ? file.size : start + sampleSize;
-          samples.push(await this.hashFileBlob(file.slice(start, end)));
-        }
-        const metadata = JSON.stringify([file.name, file.size, file.lastModified, samples]);
-        return `sha256-sample-v1-${await this.hashFileBlob(new Blob([metadata]))}`;
+      computeFileId(file) {
+        return UploadEngine.computeFileId(file, b => this.hashFileBlob(b), typeof Blob !== "undefined" ? Blob : undefined);
       },
       hashUploadPart(blob, item, token) {
-        const result = partHashTail.then(() => {
-          this.assertTaskRunning(item, token);
-          return this.hashFileBlob(blob);
-        });
-        partHashTail = result.catch(() => {});
-        return result;
+        return fileUploader.hashPart(blob, () => this.assertTaskRunning(item, token), b => this.hashFileBlob(b));
       },
       resumeKey(fileId) { return (this.fileResumeNamespace || "chunkResume:") + fileId; },
-      readResumeState(fileId) {
-        if (!fileId) return null;
-        try {
-          const raw = localStorage.getItem(this.resumeKey(fileId));
-          if (!raw) return null;
-          const s = JSON.parse(raw);
-          if (!s || !s.uploadId || !s.ts || Date.now() - s.ts > 7 * 864e5) { localStorage.removeItem(this.resumeKey(fileId)); return null; }
-          return s;
-        } catch (_) { return null; }
+      resumeStore() {
+        return UploadEngine.createResumeStore(this.fileResumeNamespace || "chunkResume:", () => localStorage, () => Date.now());
       },
-      writeResumeState(fileId, state) {
-        if (!fileId) return;
-        try { localStorage.setItem(this.resumeKey(fileId), JSON.stringify(Object.assign({ ts: Date.now() }, state))); }
-        catch (e) {
-          try {
-            const keys = Object.keys(localStorage).filter((k) => k.startsWith(this.fileResumeNamespace || "chunkResume:"));
-            keys.sort((a, b) => (JSON.parse(localStorage.getItem(a) || "{}").ts || 0) - (JSON.parse(localStorage.getItem(b) || "{}").ts || 0))
-              .slice(0, Math.ceil(keys.length / 2)).forEach((k) => localStorage.removeItem(k));
-            localStorage.setItem(this.resumeKey(fileId), JSON.stringify(Object.assign({ ts: Date.now() }, state)));
-          } catch (_) {}
-        }
-      },
-      clearResumeState(fileId) { if (!fileId) return; try { localStorage.removeItem(this.resumeKey(fileId)); } catch (_) {} },
+      readResumeState(fileId) { return this.resumeStore().read(fileId); },
+      writeResumeState(fileId, state) { this.resumeStore().write(fileId, state); },
+      clearResumeState(fileId) { this.resumeStore().clear(fileId); },
 
       /* ===== 超限自动回落 ===== */
       resolveStorageForFile(size) {
@@ -1742,47 +1680,8 @@
         }
         return primary;
       },
-      /* 分片大小由前端自适应声明，并经 init.js 放行：
-         init.js 接受前端声明的 chunkSize，只做范围（5MB~后端上限）与
-         片数（≤256）校验，不再自己定死。
-         R2 原生 multipart 后端已切至 FixedLengthStream 流式写入，单路堆内存不再受
-         分片大小掣肘，可按文件体量分档选片：
-           - ≤64MB  → 8MB  （更细粒度并发，显著压低尾片延迟）
-           - ≤512MB → 10MB （均衡并发与请求数）
-           - ≤2GB   → 16MB （减少片数与控制面往返）
-           - ≤5GB   → 24MB （兼顾吞吐与重传粒度）
-           - >5GB   → max(32MB, ceil(size/256))，封顶 50MB
-         非 R2 目的地沿用 10MB 基准、KV 上限 20MB。 */
       resolveChunkSizeForMode(mode, fileSize) {
-        const MB = 1024 * 1024;
-        const CHUNK_SIZE_R2 = 50 * MB;
-        const CHUNK_SIZE_TELEGRAM = 18 * MB;
-        const CHUNK_SIZE_KV = 20 * MB;
-        const size = Number(fileSize) || 0;
-        const byChunkCount = size > 0 ? Math.ceil(size / MAX_TOTAL_CHUNKS) : 0;
-        if (mode === "r2") {
-          let preferred = 10 * MB;
-          if (size > 0 && size <= 64 * MB) preferred = 8 * MB;
-          else if (size <= 512 * MB) preferred = 10 * MB;
-          else if (size <= 2 * 1024 * MB) preferred = 16 * MB;
-          else if (size <= 5 * 1024 * MB) preferred = 24 * MB;
-          else preferred = 32 * MB;
-          const lower = Math.max(preferred, byChunkCount, MIN_CHUNK_SIZE);
-          return Math.min(CHUNK_SIZE_R2, lower);
-        }
-        if (mode === "telegram") {
-          let preferred = CHUNK_SIZE_TELEGRAM;
-          if (Date.now() - telegramLink.sampledAt < 300000) {
-            // Aim for about a minute per part only when 18 MiB would take >90s.
-            const rate = telegramLink.bytesPerSecond;
-            if (rate > 0 && rate * 90 < preferred) preferred = Math.max(MB, Math.floor(rate * 60 / MB) * MB);
-            if (telegramLink.interruptions >= 2) preferred = Math.min(preferred, 6 * MB);
-          }
-          return Math.min(CHUNK_SIZE_TELEGRAM, Math.max(preferred, byChunkCount));
-        }
-        const PREFERRED_CHUNK_SIZE = 10 * MB;
-        const lower = Math.max(PREFERRED_CHUNK_SIZE, byChunkCount, MIN_CHUNK_SIZE);
-        return Math.min(CHUNK_SIZE_KV, lower);
+        return fileUploader.resolveChunkSizeForMode(mode, fileSize);
       },
 
       /* ===== 并行上传 ===== */
@@ -2163,18 +2062,7 @@
         this.applyPerfMode();
       },
       getUploadLimit(storageMode) {
-        const fallback = {
-          auto: { maxBytes: 10 * 1024 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          telegram: { maxBytes: 2 * 1024 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          r2: { maxBytes: 10 * 1024 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          s3: { maxBytes: 40 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          discord: { maxBytes: 25 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          huggingface: { maxBytes: 35 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          github: { maxBytes: 40 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-        };
-        const base = fallback[storageMode] || fallback.telegram;
-        const remote = this.uploadLimits?.[storageMode];
-        return { ...base, ...(remote || {}) };
+        return UploadEngine.getUploadLimit(storageMode, this.uploadLimits);
       },
       effectiveUploadLimit(mode) {
         const limit = this.getUploadLimit(mode).maxBytes || this.uploadConfig.maxSize;
@@ -2759,28 +2647,8 @@
         }
         return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}${String(size).padStart(16, "0").slice(-16)}`;
       },
-      async sleepUrlWait(ms, signal, onTick = null, clock = Date.now) {
-        if (ms <= 0) return;
-        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const deadline = clock() + ms;
-        while (clock() < deadline) {
-          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-          const remainMs = Math.max(0, deadline - clock());
-          if (typeof onTick === "function") onTick(Math.max(1, Math.ceil(remainMs / 1000)));
-          const step = Math.min(remainMs, 1000);
-          await new Promise((resolve, reject) => {
-            const onAbort = () => {
-              clearTimeout(timer);
-              reject(new DOMException("Aborted", "AbortError"));
-            };
-            const timer = setTimeout(() => {
-              if (signal) signal.removeEventListener("abort", onAbort);
-              resolve();
-            }, step);
-            if (signal) signal.addEventListener("abort", onAbort, { once: true });
-          });
-        }
-        if (typeof onTick === "function") onTick(0);
+      sleepUrlWait(ms, signal, onTick = null, clock = () => Date.now()) {
+        return UploadEngine.sleepWithSignal(ms, signal, onTick, clock, typeof DOMException !== "undefined" ? DOMException : undefined);
       },
       async abortUrlChunkSession(uploadId) {
         if (!uploadId) return;
@@ -3612,96 +3480,18 @@
             分片请求；在飞 XHR 一旦被 abort（onabort）或超时（ontimeout），
             必须换新令牌才能重新上传，避免迟到的回调污染新一轮进度。 */
       uploadResponseError(status, data, fallback, retryAfterMs = 0) {
-        const error = new Error(KVault.errorMessage(data, fallback));
-        error.status = status;
-        error.code = data?.code || data?.error?.code;
-        error.requireLogin = data?.requireLogin === true;
-        error.retryable = data?.retryable === true;
-        error.isTimeout = data?.timedOut === true;
-        if (Number.isInteger(data?.upstreamStatus)) error.upstreamStatus = data.upstreamStatus;
-        const bodyRetrySec = Number(data?.retryAfter);
-        const bodyRetryMs = Number.isFinite(bodyRetrySec) && bodyRetrySec > 0
-          ? Math.min(3600000, Math.round(bodyRetrySec * 1000))
-          : 0;
-        const effectiveRetryMs = Math.max(Number(retryAfterMs) || 0, bodyRetryMs);
-        if (Number.isFinite(effectiveRetryMs) && effectiveRetryMs > 0) error.retryAfterMs = effectiveRetryMs;
-        return error;
+        return UploadEngine.uploadResponseError(status, data, fallback, retryAfterMs, typeof KVault !== "undefined" ? KVault : undefined);
       },
       parseRetryAfterMs(headerVal, maxMs = 3600000) {
-        if (!headerVal) return 0;
-        const raw = String(headerVal).trim();
-        if (!raw) return 0;
-        const cap = Math.max(1000, Number(maxMs) || 3600000);
-        const secs = Number(raw);
-        if (Number.isFinite(secs) && secs > 0) return Math.min(cap, Math.round(secs * 1000));
-        const ts = Date.parse(raw);
-        if (Number.isFinite(ts)) return Math.min(cap, Math.max(0, ts - Date.now()));
-        return 0;
+        return UploadEngine.parseRetryAfterMs(headerVal, maxMs, () => Date.now());
       },
-      isRateLimitError(err) {
-        if (!err) return false;
-        return err.code === "TG_RATE_LIMITED" || Number(err.status) === 429;
-      },
-      formatRetryReason(err) {
-        if (!err) return "传输中断";
-        if (this.isRateLimitError(err)) return "触发频控";
-        if (err.code === "PREPARE_REQUIRED") return "发送许可已失效";
-        if (err.code === "TG_PART_RECEIPT_UNCONFIRMED") return "Telegram 已接收，存储回执未确认";
-        if (err.isTimeout) return "请求超时";
-        if (err.networkError) return "网络波动";
-        const status = Number(err.status);
-        if (Number.isFinite(status) && status >= 500) return "服务端繁忙";
-        return "传输中断";
-      },
-      describeChunkFailure(err) {
-        const details = [this.formatRetryReason(err)];
-        if (err?.status) details.push(`HTTP ${err.status}`);
-        if (err?.code) details.push(err.code);
-        if (err?.upstreamStatus) details.push(`上游 HTTP ${err.upstreamStatus}`);
-        return details.join(" · ");
-      },
-      isUploadExpiredError(err) {
-        if (!err) return false;
-        return err.code === "R2_UPLOAD_EXPIRED" || err.code === "UPLOAD_NOT_FOUND" || err.code === "UPLOAD_EXPIRED";
-      },
-      isTransientUploadError(err) {
-        if (!err) return false;
-        const msg = String(err.message || "");
-        if (msg === "__ABORTED__") return false;
-        if (this.isUploadExpiredError(err)) return false;
-        if (err.requireLogin) return false;
-        const code = String(err.code || "");
-        if (code.startsWith("GUEST_")) return false;
-        if (code === "DAILY_LIMIT_EXCEEDED" || code === "CONCURRENT_LIMIT_EXCEEDED" || code === "SLUG_CONFLICT") {
-          return false;
-        }
-        if (err.retryable === true || err.isTimeout === true || err.networkError === true) return true;
-        if (
-          code === "R2_PART_RETRY" ||
-          code === "R2_COMPLETE_RETRY" ||
-          code === "R2_HEAD_RETRY" ||
-          code === "TG_RATE_LIMITED" ||
-          code === "TG_PART_RETRY"
-        ) return true;
-        const status = Number(err.status);
-        if (Number.isFinite(status) && status > 0) {
-          return status === 408 || status === 425 || status === 429
-            || (status >= 500 && status <= 599);
-        }
-        return true;
-      },
+      isRateLimitError(err) { return UploadEngine.isRateLimitError(err); },
+      formatRetryReason(err) { return UploadEngine.formatRetryReason(err); },
+      describeChunkFailure(err) { return UploadEngine.describeChunkFailure(err); },
+      isUploadExpiredError(err) { return UploadEngine.isUploadExpiredError(err); },
+      isTransientUploadError(err) { return UploadEngine.isTransientUploadError(err); },
       computeRetryDelay(attempt, baseMs = 500, maxMs = 15000, retryAfterMs = 0) {
-        const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, (attempt || 1) - 1)));
-        const floor = Math.min(200, exp);
-        const jittered = floor + Math.floor(Math.random() * Math.max(1, exp - floor));
-        const explicitMs = Number(retryAfterMs) || 0;
-        if (explicitMs > 0) {
-          /* 显式 Retry-After（如 Telegram FloodWait 45~300s）不得截断到 30s，
-             并额外附加 0.6~1.5s 正向抖动，避免时钟偏差导致提前 1 秒撞墙。 */
-          const safeAfter = Math.min(300000, explicitMs) + 600 + Math.floor(Math.random() * 900);
-          return Math.min(305000, Math.max(jittered, safeAfter));
-        }
-        return Math.min(30000, jittered);
+        return UploadEngine.computeRetryDelay(attempt, baseMs, maxMs, retryAfterMs);
       },
       async waitForOnlineWhileRunning(item, token, err) {
         if (err.status || !(err.networkError || err.isTimeout) || navigator.onLine !== false) return false;
@@ -4137,109 +3927,92 @@
         const metrics = window.KVaultUploadMetrics;
         return metrics ? metrics.measure(task, field, run) : run();
       },
+      buildFileUploadContext(item, token, onComplete) {
+        const mode = item.targetMode || this.storageMode;
+        const limit = this.getUploadLimit(mode);
+        return {
+          item,
+          mode,
+          folderPath: item.folderPath ?? this.folderPath,
+          shareOptions: this.buildShareOptions(),
+          limit,
+          directThreshold: this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024,
+          strictNoReplay: false,
+          disableResumeLookup: Boolean(this.transferRetryId),
+          recoverCompletedHint: Boolean(this.transferRetryId),
+          endpoint: action => this.fileUploadEndpoint(action),
+          isActive: () => item.runToken === token,
+          assertActive: () => this.assertTaskRunning(item, token),
+          withSlot: (slotMode, send, bytes, adaptiveR2) => this.withFileUploadSlot(slotMode, item, token, send, bytes, adaptiveR2),
+          sendXhr: (url, body, onProgress, timeoutMs, contentType, sha256, ticket, headers) =>
+            this.xhrUpload(url, body, onProgress, timeoutMs, item, contentType, sha256, ticket, headers),
+          fetchControl: (url, options) => this.fetchWithAbort(item, token, url, options),
+          hashBlob: blob => this.hashFileBlob(blob),
+          computeFileId: file => this.computeFileId(file),
+          resolveChunkSize: (m, size) => this.resolveChunkSizeForMode(m, size),
+          readResume: id => this.readResumeState(id),
+          writeResume: (id, state) => this.writeResumeState(id, state),
+          clearResume: id => this.clearResumeState(id),
+          computeDelay: (attempt, baseMs, maxMs, retryAfterMs) => this.computeRetryDelay(attempt, baseMs, maxMs, retryAfterMs),
+          waitForOnline: err => this.waitForOnlineWhileRunning(item, token, err),
+          sleep: ms => this.sleepWhileRunning(item, ms, token),
+          sleepCountdown: (ms, onTick) => this.sleepWithCountdown(item, ms, token, onTick),
+          measure: (field, run) => this.measureUpload(item, field, run),
+          measureRetry: (cooldown, waitFn) => this.measureUploadRetry(item, cooldown, waitFn),
+          onStatus: (text, tone, hint) => {
+            if (text !== undefined) item.statusText = text;
+            if (tone !== undefined) item.statusTone = tone;
+            if (hint !== undefined) item.statusHint = hint;
+          },
+          onProgress: (bytes, speedBps) => {
+            const patch = { uploadedBytes: bytes, progress: UploadEngine.computeProgressPercent(bytes, item.size) };
+            if (speedBps !== undefined) patch.speed = this.formatSpeed(speedBps);
+            setQueueView(item, patch);
+          },
+          onPartProgress: bytes => setQueueView(item, {
+            uploadedBytes: bytes,
+            progress: UploadEngine.computeProgressPercent(bytes, item.file.size),
+          }),
+          onPartSpeed: (bps, remaining) => setQueueView(item, { speed: this.formatSpeedWithEta(bps, remaining) }),
+          onClearSpeed: () => setQueueView(item, { speed: "" }),
+          onResetProgress: () => setQueueView(item, { uploadedBytes: 0, progress: 0, speed: "" }),
+          onFreshSession: () => { item.progress = 0; item.uploadedBytes = 0; },
+          onBeforeParts: () => dropQueueView(item),
+          onCheckpoint: bytes => {
+            item.uploadedBytes = bytes;
+            item.progress = UploadEngine.computeProgressPercent(bytes, item.file.size);
+          },
+          onEnteringComplete: (bytes, statusText, statusHint) => {
+            dropQueueView(item);
+            item.status = "processing";
+            item.statusText = statusText;
+            item.statusTone = "info";
+            item.statusHint = statusHint;
+            item.speed = "";
+            item.uploadedBytes = bytes;
+            item.progress = UploadEngine.computeProgressPercent(bytes, item.file.size);
+          },
+          onComplete,
+        };
+      },
       async uploadOne(item, token) {
         const mode = item.targetMode || this.storageMode;
         const limit = this.getUploadLimit(mode);
         const threshold = this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024;
         if (item.uploadId || (item.file.size > threshold && limit.supportsChunkUpload)) {
           await this.chunkedUpload(item, token);
+        } else {
+          await this.directUpload(item, token);
         }
-        else await this.directUpload(item, token);
       },
       async directUpload(item, token) {
-        const mode = item.targetMode || this.storageMode;
-        const shareOptions = this.buildShareOptions();
-        const buildFormData = () => {
-          const formData = new FormData();
-          formData.append("file", item.file);
-          formData.append("storageMode", mode);
-          formData.append("folderPath", item.folderPath ?? this.folderPath);
-          if (shareOptions) {
-            Object.entries(shareOptions).forEach(([key, value]) => {
-              if (value !== undefined && value !== null && value !== "") formData.append(key, String(value));
-            });
-          }
-          return formData;
-        };
-        // Audio keeps its replayable form so a rejected sendAudio can fall back to sendDocument.
-        let descriptor;
-        if (mode === "telegram" && this.getUploadLimit(mode).streamDirect && item.size > 0 &&
-            !shareOptions?.password && !/^audio\//i.test(item.file.type) && (!item.file.type || /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(item.file.type))) {
-          const encoded = encodeURIComponent(JSON.stringify({ name: item.file.name, size: item.size,
-            type: item.file.type || "application/octet-stream", fields: { ...shareOptions, folderPath: item.folderPath ?? this.folderPath } }));
-          if (encoded.length <= 8192) descriptor = encoded;
-        }
-        let transferStarted;
-        const maxAttempts = 3;
-        const data = await UploadEngine.retry(() => {
-          let lastTime = Date.now();
-          let lastLoaded = 0;
-          item.statusText = "上传中";
-          item.statusTone = "";
-          return this.withFileUploadSlot(mode, item, token, () => {
-            transferStarted = Date.now();
-            return this.xhrUpload(this.fileUploadEndpoint("direct"), descriptor ? item.file : buildFormData(), (loaded, total) => {
-              if (item.runToken !== token) return;
-              const now = Date.now(), elapsed = (now - lastTime) / 1000;
-              const bytes = UploadEngine.scaleProgress(loaded, total, item.size);
-              if (total > 0 && loaded >= total) {
-                item.statusText = "等待存储确认";
-                item.statusTone = "info";
-              }
-              const patch = { uploadedBytes: bytes, progress: UploadEngine.computeProgressPercent(bytes, item.size) };
-              if (elapsed >= 0.4) {
-                patch.speed = this.formatSpeed((bytes - lastLoaded) / elapsed);
-                lastTime = now;
-                lastLoaded = bytes;
-              }
-              setQueueView(item, patch);
-            }, mode === "telegram" ? 300000 : this.estimateTimeout(item.size), item,
-            descriptor ? "application/octet-stream" : undefined, undefined, undefined,
-            descriptor ? { "X-Telegram-File": descriptor } : undefined);
-          });
-        }, {
-          maxAttempts,
-          assertActive: () => this.assertTaskRunning(item, token),
-          onFailure: async (err, {attempt, remaining}) => {
-            if (descriptor && err.code === "USE_MULTIPART") {
-              descriptor = undefined;
-              return "again";
-            }
-            if (mode === "telegram") {
-              if (err.code === "TG_RESULT_UNKNOWN" || (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500))) {
-                err.code = "TG_RESULT_UNKNOWN";
-                err.message = "未能确认 Telegram 是否已保存文件，请先检查频道再决定是否重传。";
-                return;
-              }
-              if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) {
-                err.longCooldown = true;
-                return;
-              }
-            }
-            // The admin surface must never replay a potentially accepted direct write.
-            if (this.adminUploadRouteBase && item.adminDirectStarted) return;
-            if (err?.message === "__ABORTED__" || !this.isTransientUploadError(err)) return;
-            setQueueView(item, { uploadedBytes: 0, progress: 0, speed: "" });
-            if (await this.waitForOnlineWhileRunning(item, token, err)) return "again";
-            if (!remaining) return;
-            const wait = this.computeRetryDelay(attempt, 600, 8000, err.retryAfterMs);
-            item.statusText = "上传重试 (" + attempt + "/" + (maxAttempts - 1) + ")...";
-            await this.measureUploadRetry(item, err.code === "TG_RATE_LIMITED", () => this.sleepWhileRunning(item, wait, token));
-            return "retry";
-          },
-        });
-        if (item.runToken !== token) throw new Error("__ABORTED__");
-        if (Array.isArray(data) && data[0]?.error) throw new Error(KVault.errorMessage(data[0], "上传未成功"));
-        const src = data?.[0]?.src;
-        if (!src) throw Object.assign(new Error("上传未返回文件地址，请检查存储记录。"),
-          mode === "telegram" ? { code: "TG_RESULT_UNKNOWN" } : {});
-        if (mode === "telegram") sampleTelegramLink(item.size, Date.now() - transferStarted, false);
-        window.KVaultUploadMetrics?.confirmed(item, item.size);
-        const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${src}`, size: item.size, selected: false };
-        this.applyShareResult(uploadedObj, data[0]);
-        this.uploadedFiles.unshift(uploadedObj);
-        this.addToHistory(uploadedObj, mode, item.folderPath);
-        this.submitThumbnail(item.file, src);
+        await fileUploader.directUpload(this.buildFileUploadContext(item, token, (entry, task, mode) => {
+          const uploadedObj = { name: task.name, fileName: task.name, url: `${this.baseURL}${entry.src}`, size: task.size, selected: false };
+          this.applyShareResult(uploadedObj, entry);
+          this.uploadedFiles.unshift(uploadedObj);
+          this.addToHistory(uploadedObj, mode, task.folderPath);
+          this.submitThumbnail(task.file, entry.src);
+        }));
       },
       /* ===== 缩略图提交 =====
          上传成功后，用浏览器把原图压成一张小图，再单独 PUT 给后端
@@ -4267,76 +4040,27 @@
         }
       },
       startTelegramPart(task, pacing) {
-        if (pacing.confirmedAt != null) {
-          window.KVaultUploadMetrics?.add?.(task, "interPartMs", performance.now() - pacing.confirmedAt);
-          delete pacing.confirmedAt;
-        }
+        UploadEngine.startTelegramPart(task, pacing, window.KVaultUploadMetrics, () => performance.now());
       },
       noteTelegramReceipt(pacing, receipt) {
-        pacing.confirmedAt = performance.now();
-        const next = receipt?.nextPermit;
-        if (next?.ticket && Number.isInteger(next.chunkIndex) && Number.isFinite(next.validForMs) &&
-            next.validForMs > 1000 && next.validForMs <= 15000) {
-          pacing.permit = { ...next, expiresAt: performance.now() + next.validForMs - 1000 };
-        }
+        UploadEngine.noteTelegramReceipt(pacing, receipt, () => performance.now());
       },
-      async prepareTelegramSend(part, signal, onWait, task, pacing) {
-        signal.throwIfAborted();
-        const offered = pacing?.permit;
-        if (offered) {
-          delete pacing.permit;
-          if (offered.chunkIndex === part.chunkIndex && !document.hidden && performance.now() < offered.expiresAt) {
-            window.KVaultUploadMetrics?.add?.(task, "carriedPermitCount");
-            return { state: "send", ticket: offered.ticket };
-          }
-        }
-        // Only the prepare response reflects the channel's remaining wait now.
-        // The previous receipt's relative wait aged while that receipt was in transit.
-        while (true) {
-          signal.throwIfAborted();
-          if (document.hidden) {
-            await this.sleepUrlWait(1000, signal);
-            continue;
-          }
-          const started = performance.now();
-          let res, data;
-          try {
-            const result = await this.measureUpload(task, "prepareMs", () =>
-              UploadEngine.fetchJson(this.fileUploadEndpoint("prepare"), {
-                fetcher: fetch, timeoutMs: 15000,
-                request: {method: "POST", credentials: "include", signal,
-                  headers: {"Content-Type": "application/json"}, body: JSON.stringify(part)},
-              }));
-            res = result.response; data = result.data;
-          } catch (error) {
-            signal.throwIfAborted();
-            if (error.isTimeout) throw Object.assign(new Error("申请发送超时"), {isTimeout: true});
-            if (error instanceof Error && !error.retryable) error.networkError = true;
-            throw error;
-          }
-          signal.throwIfAborted();
-          if (!res.ok) throw this.uploadResponseError(res.status, data, "申请发送失败",
-            this.parseRetryAfterMs(res.headers.get("Retry-After")));
-          if (data?.state === "confirmed") return data;
-          if (data?.state === "send" && data.ticket) {
-            if (document.hidden) continue;
-            if (performance.now() - started + 250 >= data.validForMs || !Number.isFinite(data.validForMs)) {
-              throw this.uploadResponseError(409, { code: "PREPARE_REQUIRED", retryable: true }, "发送许可即将到期");
-            }
-            return data;
-          }
-          const waitMs = Number.isFinite(data?.retryAfterMs) ? data.retryAfterMs : data?.retryAt - Date.now();
-          if (data?.state !== "wait" || !Number.isFinite(waitMs)) throw new Error("分片许可响应无效");
-          const delay = waitMs > 0 ? waitMs : 250;
-          if (data.reason === "cooldown" && delay > 300000) {
-            const error = this.uploadResponseError(429, { code: "TG_RATE_LIMITED" }, "Telegram 长时间频控", delay);
-            error.longCooldown = true;
-            throw error;
-          }
-          const wait = () => this.sleepUrlWait(delay, signal, onWait);
-          await this.measureUpload(task, "permitWaitMs", () =>
-            data.reason === "cooldown" ? this.measureUpload(task, "cooldownMs", wait) : wait());
-        }
+      prepareTelegramSend(part, signal, onWait, task, pacing) {
+        return UploadEngine.prepareTelegramSend(part, {
+          endpoint: this.fileUploadEndpoint("prepare"),
+          signal,
+          onWait,
+          task,
+          pacing,
+          doc: typeof document !== "undefined" ? document : undefined,
+          fetcher: (...args) => fetch(...args),
+          perfNow: () => performance.now(),
+          dateNow: () => Date.now(),
+          metrics: window.KVaultUploadMetrics,
+          measure: (field, run) => this.measureUpload(task, field, run),
+          sleep: (ms, sig, tick) => this.sleepUrlWait(ms, sig, tick),
+          kvault: typeof KVault !== "undefined" ? KVault : undefined,
+        });
       },
       /* 任务已不该继续跑时立刻中断当前调用栈 */
       assertTaskRunning(item, token) {
@@ -4384,408 +4108,9 @@
         });
       },
       async chunkedUpload(item, token) {
-        const file = item.file;
-        const mode = item.targetMode || this.storageMode;
-        const modeMinChunkSize = mode === "telegram" ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
-        if (!item.fileId) { item.statusText = "计算文件指纹..."; item.statusTone = "info"; item.statusHint = ""; item.fileId = await this.measureUpload(item, "fingerprintMs", () => this.computeFileId(file)); }
-        this.assertTaskRunning(item, token);
-
-        /* 恢复本地持久化断点（刷新页面/重选同一文件时直接带回 uploadId / chunkSize / parts） */
-        let savedChunkSize = 0;
-        if (!item.uploadId && !this.transferRetryId) {
-          const saved = this.readResumeState(item.fileId);
-          if (saved && saved.uploadId && saved.size === file.size && saved.mode === mode && saved.fileName === file.name) {
-            item.uploadId = saved.uploadId;
-            if (Number.isInteger(saved.chunkSize) && saved.chunkSize >= modeMinChunkSize) savedChunkSize = saved.chunkSize;
-          }
-        } else if (Number.isInteger(item.chunkSize) && item.chunkSize >= modeMinChunkSize) {
-          savedChunkSize = item.chunkSize;
-        }
-
-        const MAX_SESSION_ATTEMPTS = 3;
-        const integrity = item.fileId.startsWith("sha256-sample-v1-");
-        const checksumsBySize = new Map();
-        let forceFreshSession = false;
-        let repairMissingChunks = null;
-        for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
-          this.assertTaskRunning(item, token);
-          const defaultChunkSize = this.resolveChunkSizeForMode(mode, file.size);
-          const maxBackendChunk = mode === "r2" ? 50 * 1024 * 1024 : (mode === "telegram" ? 18 * 1024 * 1024 : 20 * 1024 * 1024);
-          const plannedChunkSize = (item.uploadId && savedChunkSize >= modeMinChunkSize && savedChunkSize <= maxBackendChunk && Math.ceil(file.size / savedChunkSize) <= MAX_TOTAL_CHUNKS)
-            ? savedChunkSize
-            : defaultChunkSize;
-          const plannedTotalChunks = Math.ceil(file.size / plannedChunkSize);
-          const isResume = Boolean(item.uploadId) && !forceFreshSession;
-          if (!isResume) { item.progress = 0; item.uploadedBytes = 0; }
-          const initStatusText = repairMissingChunks
-            ? `补传缺失分片 (${repairMissingChunks.length} 片)...`
-            : isResume ? "恢复上传..." : "初始化任务...";
-          item.statusHint = "";
-
-          /* init 控制面支持最多 3 次瞬态重试（含离线等待与 Retry-After） */
-          const maxInitAttempts = 3;
-          const initRequest = UploadEngine.retry(async () => {
-            item.statusText = initStatusText;
-            item.statusTone = "info";
-            const { response: initRes, data } = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, this.fileUploadEndpoint("init"), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  uploadProtocol: 2, fileName: file.name, fileSize: file.size, fileType: file.type,
-                  totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
-                  folderPath: item.folderPath ?? this.folderPath,
-                  shareOptions: this.buildShareOptions(),
-                  fileId: item.fileId, resume: !forceFreshSession, uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
-                  recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
-                }),
-              }));
-            if (initRes.ok && data) return data;
-            const retryAfterMs = this.parseRetryAfterMs(initRes.headers.get("Retry-After"));
-            throw this.uploadResponseError(initRes.status, data, "初始化分片失败", retryAfterMs);
-          }, {
-            maxAttempts: maxInitAttempts,
-            assertActive: () => this.assertTaskRunning(item, token),
-            onFailure: async (err, {attempt, remaining}) => {
-              if (err?.message === "__ABORTED__" || !this.isTransientUploadError(err)) return;
-              if (await this.waitForOnlineWhileRunning(item, token, err)) return "again";
-              if (!remaining) return;
-              const wait = this.computeRetryDelay(attempt, 500, 8000, err.retryAfterMs);
-              await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
-                item.statusText = "初始化重试 (" + attempt + "/" + (maxInitAttempts - 1) + ")，" + sec + "s 后继续";
-                item.statusTone = "warn";
-              }));
-              return "retry";
-            },
-          });
-          // Only a fresh Telegram upload can pre-read part zero before init.
-          // The existing digest queue bounds reads; init still owns the contract.
-          const earlyDigest = mode === "telegram" && integrity && !isResume && !repairMissingChunks &&
-            !checksumsBySize.get(plannedChunkSize)?.has(0)
-            ? this.hashUploadPart(file.slice(0, plannedChunkSize), item, token).catch(() => null)
-            : null;
-          const initData = await initRequest;
-          this.assertTaskRunning(item, token);
-          forceFreshSession = false;
-
-          if (initData.completed === true) {
-            if (initData.completionSha256) {
-              const hashes = [];
-              item.statusText = "正在核对已完成的上传...";
-              for (let start = 0; start < file.size; start += initData.chunkSize) {
-                hashes.push(await this.hashUploadPart(file.slice(start, start + initData.chunkSize), item, token));
-              }
-              const observed = await this.hashFileBlob(new Blob([hashes.join("")]));
-              this.assertTaskRunning(item, token);
-              if (observed !== initData.completionSha256) {
-                forceFreshSession = true;
-                item.uploadId = null;
-                item.chunkSize = 0;
-                item.chunkDone = [];
-                item.parts = null;
-                savedChunkSize = 0;
-                this.clearResumeState(item.fileId);
-                continue;
-              }
-            }
-            this.acceptChunkedUpload(item, initData.result, mode);
-            return;
-          }
-          const uploadId = initData.uploadId || item.uploadId;
-          const effectiveMode = initData.storageMode || mode;
-          const isR2Streaming = effectiveMode === "r2";
-          const isTelegramChunked = effectiveMode === "telegram" || initData.telegramChunked === true;
-          const effectiveMinChunk = isTelegramChunked ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
-          const chunkSize = (Number.isInteger(initData.chunkSize) && initData.chunkSize >= effectiveMinChunk)
-            ? initData.chunkSize
-            : plannedChunkSize;
-          const totalChunks = (Number.isInteger(initData.totalChunks) && initData.totalChunks > 0)
-            ? initData.totalChunks
-            : Math.ceil(file.size / chunkSize);
-          const isFreshTask = !item.uploadId || uploadId !== item.uploadId;
-          if (isFreshTask && (item.chunkDone?.length || item.parts?.length)) this.clearResumeState(item.fileId);
-
-          const serverDone = Array.isArray(initData.uploadedChunks) ? initData.uploadedChunks.filter(index => Number.isInteger(index) && index >= 0 && index < totalChunks) : [];
-          let hashes = checksumsBySize.get(chunkSize);
-          if (!hashes) {
-            hashes = new Map();
-            checksumsBySize.set(chunkSize, hashes);
-          }
-          const lookahead = new Map();
-          if (earlyDigest && isTelegramChunked && chunkSize === plannedChunkSize) {
-            lookahead.set(0, { digest: earlyDigest });
-          }
-          const readPartHash = (index, blob) =>
-            this.hashUploadPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), item, token);
-          const getPartHash = (index, blob) => {
-            if (!hashes.has(index)) {
-              const read = () => readPartHash(index, blob);
-              // Join an in-flight pre-read. If it failed, perform the normal required read;
-              // a speculative error must never become a checksum or poison the manifest.
-              const pending = lookahead.get(index);
-              hashes.set(index, pending ? pending.digest.then(hash => hash ?? read()) : read());
-            }
-            lookahead.delete(index);
-            return hashes.get(index);
-          };
-          const serverHashes = initData.partChecksums || {};
-          const candidates = integrity ? [...new Set(serverDone)].filter(index =>
-            index < totalChunks && !repairMissingChunks?.includes(index)
-          ).sort((a, b) => a - b) : [];
-          // Verify every persisted receipt before entering either network queue.
-          let verified = 0;
-          for (const index of candidates) {
-            this.assertTaskRunning(item, token);
-            item.statusText = `正在校验已传分片 (${verified}/${candidates.length})`;
-            if ((isTelegramChunked && index !== verified) || !serverHashes[index] ||
-                await getPartHash(index) !== serverHashes[index]) break;
-            verified++;
-            item.statusText = `正在校验已传分片 (${verified}/${candidates.length})`;
-          }
-          if (verified !== candidates.length) {
-            forceFreshSession = true;
-            repairMissingChunks = null;
-            item.uploadId = null;
-            savedChunkSize = 0;
-            this.clearResumeState(item.fileId);
-            if (sessionAttempt === MAX_SESSION_ATTEMPTS) throw new Error("续传分片与所选文件不匹配");
-            continue;
-          }
-
-          const plan = UploadEngine.createPlan({size: file.size, partSize: chunkSize, totalParts: totalChunks, confirmed: integrity ? candidates : serverDone});
-          const doneSet = plan.done;
-          const adaptiveR2 = Boolean(r2UploadWindow) && isR2Streaming && initData.r2Multipart === true &&
-            initData.r2AdaptiveMultipart === true && totalChunks - doneSet.size >= 8;
-          const telegramPacing = { attemptId: crypto.randomUUID() };
-          const prehashNext = index => {
-            if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
-                lookahead.has(index)) return;
-            const entry = {};
-            // Wait for the nearer read to finish. Each part recovers its own digest on demand.
-            const previous = lookahead.get(index - 1);
-            const cached = hashes.get(index);
-            entry.digest = (async () => {
-              if (previous) await previous.digest;
-              entry.hash = await (cached ?? readPartHash(index));
-              return entry.hash;
-            })().catch(() => null);
-            lookahead.set(index, entry);
-          };
-          const collectedParts = (initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
-          repairMissingChunks = null;
-          let uploadedBase = UploadEngine.computeUploadedBytes(doneSet, chunkSize, file.size);
-          item.uploadId = uploadId;
-          item.chunkSize = chunkSize;
-          const checkpoint = () => {
-            item.chunkDone = [...doneSet];
-            item.parts = collectedParts.slice();
-            this.writeResumeState(item.fileId, { uploadId, chunkSize, size: file.size, fileName: file.name, mode });
-            item.uploadedBytes = uploadedBase;
-            item.progress = UploadEngine.computeProgressPercent(uploadedBase, file.size);
-          };
-          dropQueueView(item);
-          checkpoint();
-
-          // Each retry returns to prepare before sending any Telegram bytes.
-          // The core marks a part confirmed only after this adapter validates its receipt.
-          try {
-            await UploadEngine.runParts(plan, {
-              concurrency: adaptiveR2 ? 4 : isR2Streaming ? 2 : 1,
-              assertActive: () => this.assertTaskRunning(item, token),
-              onProgress: progress => {
-                if (item.runToken !== token) return;
-                setQueueView(item, {uploadedBytes: progress.displayBytes,
-                  progress: UploadEngine.computeProgressPercent(progress.displayBytes, file.size)});
-              },
-              onConfirmed: (part, receipt, progress) => {
-                if (isTelegramChunked) this.noteTelegramReceipt(telegramPacing, receipt);
-                if (receipt.etag) collectedParts.push({partNumber: receipt.partNumber, etag: receipt.etag});
-                uploadedBase = progress.confirmedBytes;
-                if (!receipt.reused) window.KVaultUploadMetrics?.confirmed(item, part.size);
-                checkpoint();
-              },
-              send: async ({index, number, start, end, size}, lane) => {
-                const blob = file.slice(start, end);
-                const sha256 = integrity ? await getPartHash(index, blob) : undefined;
-                prehashNext(index + 1);
-                const part = {uploadId, chunkIndex: index, size, sha256, attemptId: telegramPacing.attemptId};
-                const url = this.fileUploadEndpoint("chunk") + "?uploadId=" + encodeURIComponent(uploadId) + "&chunkIndex=" + index;
-                const validReceipt = receipt => receipt?.success && (!sha256 || receipt.sha256 === sha256) &&
-                  (!(isTelegramChunked || isR2Streaming) || (receipt.partNumber === number && receipt.etag));
-                return UploadEngine.retry(async () => {
-                  if (!lane.canRetry()) return UploadEngine.SKIP_PART;
-                  const receipt = await this.withFileUploadSlot(effectiveMode, item, token, async (signal, acknowledge) => {
-                    let ticket;
-                    item.statusTone = "";
-                    if (isTelegramChunked) {
-                      item.statusText = "正在申请发送第 " + number + " 片";
-                      const permit = await this.prepareTelegramSend(part, signal, sec => {
-                        item.statusText = "等待频道可用 (" + sec + "s) · 已确认 " + doneSet.size + "/" + totalChunks + " 片";
-                      }, item, telegramPacing);
-                      if (permit.state === "confirmed") return permit;
-                      ticket = permit.ticket;
-                    }
-                    this.assertTaskRunning(item, token);
-                    item.statusText = "正在发送第 " + number + "/" + totalChunks + " 片";
-                    const startedAt = Date.now();
-                    // xhrUpload already measures the byte transfer and receipt wait separately.
-                    if (isTelegramChunked) this.startTelegramPart(item, telegramPacing);
-                    const sending = this.xhrUpload(url, blob, loaded => {
-                      if (item.runToken !== token) return;
-                      lane.report(loaded);
-                      if (loaded === size) item.statusText = "第 " + number + " 片已发送，等待存储确认";
-                      setQueueView(item, {speed: this.formatSpeedWithEta(loaded * 1000 / Math.max(1, Date.now() - startedAt),
-                        Math.max(0, file.size - lane.snapshot().displayBytes))});
-                    }, 300000, item, "application/octet-stream", sha256, ticket,
-                      isTelegramChunked ? {
-                        "X-Telegram-Upload-Attempt": part.attemptId,
-                        "X-Telegram-Next-Part": lookahead.get(index + 1)?.hash,
-                      } : undefined);
-                    prehashNext(index + 2);
-                    try {
-                      const result = await sending;
-                      if (acknowledge && adaptiveR2) {
-                        this.assertTaskRunning(item, token);
-                        if (!validReceipt(result) || result.chunkIndex !== index || result.size !== size ||
-                            typeof result.etag !== "string" || !result.etag.trim()) {
-                          throw Object.assign(new Error("存储回执与发送的分片不匹配"), {retryable: true});
-                        }
-                        if (!result.reused) acknowledge();
-                      }
-                      if (isTelegramChunked && result?.success) sampleTelegramLink(size, Date.now() - startedAt, false);
-                      return result;
-                    } catch (error) {
-                      if (isTelegramChunked && (error.isTimeout || error.networkError)) {
-                        sampleTelegramLink(0, 0, true);
-                      }
-                      throw error;
-                    }
-                  }, size, adaptiveR2);
-                  this.assertTaskRunning(item, token);
-                  if (!validReceipt(receipt)) {
-                    throw new Error("存储回执与发送的分片不匹配");
-                  }
-                  return receipt;
-                }, {
-                  maxAttempts: 5,
-                  assertActive: () => this.assertTaskRunning(item, token),
-                  onFailure: async (err, {attempt, remaining}) => {
-                    err.chunkIndex = index;
-                    lane.reset();
-                    setQueueView(item, {speed: ""});
-                    if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) err.longCooldown = true;
-                    if (err.longCooldown || this.isUploadExpiredError(err) || !this.isTransientUploadError(err)) {
-                      err.chunkRetryExhausted = !this.isUploadExpiredError(err);
-                      return;
-                    }
-                    if (!lane.canRetry()) return;
-                    if (await this.waitForOnlineWhileRunning(item, token, err)) return "again";
-                    if (!remaining) { err.chunkRetryExhausted = true; return; }
-                    const delay = Math.max(err.retryAfterMs || 0, this.computeRetryDelay(attempt, 2000, 30000));
-                    await this.measureUploadRetry(item, err.code === "TG_RATE_LIMITED", () => this.sleepWithCountdown(item, delay, token, sec => {
-                      item.statusText = "第 " + number + " 片 · " + this.formatRetryReason(err) + "，" + sec + "s 后重试";
-                    }));
-                    return "retry";
-                  },
-                });
-              },
-            });
-          } catch (failed) {
-            if (this.isUploadExpiredError(failed) && sessionAttempt < MAX_SESSION_ATTEMPTS) {
-              forceFreshSession = true;
-              item.uploadId = null;
-              continue;
-            }
-            throw failed;
-          }
-
-          this.assertTaskRunning(item, token);
-          dropQueueView(item);
-          item.status = "processing";
-          const completeStatusText = isTelegramChunked ? "正在生成文件清单..." : "校验与合并中...";
-          item.statusText = completeStatusText;
-          item.statusTone = "info";
-          item.statusHint = isTelegramChunked ? `全部分片（${totalChunks}/${totalChunks}）已写入 Telegram` : "";
-          item.speed = "";
-          item.uploadedBytes = uploadedBase;
-          item.progress = UploadEngine.computeProgressPercent(uploadedBase, file.size);
-
-          /* complete 阶段支持最多 5 次重试（覆盖网络抖动、5xx、R2_HEAD_RETRY、
-             R2_COMPLETE_RETRY 及 object_ready 下的可重试 METADATA_WRITE_FAILED） */
-          collectedParts.sort((a, b) => a.partNumber - b.partNumber);
-          const partChecksums = integrity
-            ? await Promise.all(Array.from({ length: totalChunks }, (_, index) => getPartHash(index)))
-            : undefined;
-          let sessionExpiredAtComplete = false;
-          let missingTelegramChunks = null;
-          const maxCompleteAttempts = 5;
-          let completeData;
-          try {
-            completeData = await UploadEngine.retry(async () => {
-              item.statusText = completeStatusText;
-              item.statusTone = "info";
-              const { response: completeRes, data } = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, this.fileUploadEndpoint("complete"), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({uploadId, parts: collectedParts, partChecksums}),
-              }));
-              if ((integrity || isTelegramChunked) && data?.code === "CHUNKS_INCOMPLETE" && sessionAttempt < MAX_SESSION_ATTEMPTS &&
-                  !(this.adminUploadRouteBase && item.adminCompletionUncertain)) {
-                missingTelegramChunks = Array.isArray(data.missingChunks) ? data.missingChunks : [];
-                return data;
-              }
-              if (completeRes.ok && data) return data;
-              throw this.uploadResponseError(completeRes.status, data, "合并分片失败", this.parseRetryAfterMs(completeRes.headers.get("Retry-After")));
-            }, {
-              maxAttempts: maxCompleteAttempts,
-              assertActive: () => this.assertTaskRunning(item, token),
-              onFailure: async (err, {attempt, remaining}) => {
-                if (err?.message === "__ABORTED__") return;
-                if ((this.isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS &&
-                    !(this.adminUploadRouteBase && item.adminCompletionUncertain)) {
-                  sessionExpiredAtComplete = true;
-                  return;
-                }
-                if (!(this.isTransientUploadError(err) || err.code === "R2_HEAD_RETRY" ||
-                    err.code === "R2_COMPLETE_RETRY" || err.retryable === true)) return;
-                if (await this.waitForOnlineWhileRunning(item, token, err)) return "again";
-                if (!remaining) return;
-                const wait = this.computeRetryDelay(attempt, 1000, 12000, err.retryAfterMs);
-                await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
-                  item.statusText = "云端校验合并重试 (" + attempt + "/" + (maxCompleteAttempts - 1) + ")，" + sec + "s 后继续";
-                  item.statusTone = "warn";
-                }));
-                return "retry";
-              },
-            });
-          } catch (error) {
-            if (!sessionExpiredAtComplete) throw error;
-          }
-
-          if (missingTelegramChunks !== null) {
-            repairMissingChunks = missingTelegramChunks;
-            forceFreshSession = false;
-            continue;
-          }
-
-          if (sessionExpiredAtComplete) {
-            forceFreshSession = true;
-            repairMissingChunks = null;
-            item.uploadId = null;
-            item.chunkSize = 0;
-            item.chunkDone = [];
-            item.parts = null;
-            savedChunkSize = 0;
-            this.clearResumeState(item.fileId);
-            item.statusText = "云端上传会话已过期，正在自动重建...";
-            item.statusTone = "warn";
-            item.statusHint = "";
-            continue;
-          }
-
-          this.assertTaskRunning(item, token);
-          this.acceptChunkedUpload(item, completeData, mode);
-          return;
-        }
+        await fileUploader.chunkedUpload(this.buildFileUploadContext(item, token, (result, task, mode) => {
+          this.acceptChunkedUpload(task, result, mode);
+        }));
       },
       acceptChunkedUpload(item, result, mode) {
         if (!result?.src) throw new Error("合并分片未返回文件地址");
@@ -6404,91 +5729,7 @@
     },
   };
 
-  // The admin dialog uses precisely the existing file protocol and retry
-  // machinery, without creating, mounting, or initializing another Vue app.
-  if (window.document?.currentScript?.dataset.kvaultUploadAdapter === "1") {
-    window.KVaultHeadlessFileUpload = async function (file, { folderPath, node, signal, onProgress }) {
-      const methods = uploadConsoleOptions.methods;
-      const resumeNamespace = "adminChunkResume:" + await methods.hashFileBlob(new Blob([JSON.stringify([node.id, folderPath])])) + ":";
-      signal?.throwIfAborted();
-      const adapter = Object.assign({}, methods, {
-        adminUploadRouteBase: "/api/manage/upload/",
-        fileResumeNamespace: resumeNamespace,
-        baseURL: window.location.origin,
-        folderPath, storageMode: node.id,
-        uploadLimits: { [node.id]: node },
-        uploadConfig: { smallFileThreshold: node.directThreshold },
-        uploadedFiles: [],
-        uploadingFiles: [],
-        buildShareOptions: () => null,
-        applyShareResult() {},
-        addToHistory() {},
-        submitThumbnail() {},
-      });
-      let task;
-      const notify = (done = false) => {
-        if (!task || signal?.aborted && !done) return;
-        const bytes = Math.min(file.size, Math.max(0, Number(task.uploadedBytes) || 0));
-        // A progress listener is not part of the upload's commit path.
-        try {
-          onProgress?.({
-            bytes: done ? file.size : bytes, totalBytes: file.size,
-            percent: done ? 100 : UploadEngine.computeProgressPercent(bytes, file.size),
-            bodySent: task.adminDirectBodySent === true,
-            phase: done ? "success" : task.adminDirectBodySent || task.status === "processing" || (file.size > 0 && bytes === file.size) ? "processing" : "uploading",
-            text: done ? "已上传" : task.statusText,
-          });
-        } catch (_) {}
-      };
-      task = new Proxy(Object.assign(adapter.createUploadTask(file, node.id), {
-        uid: null, runToken: 1, status: "uploading", statusText: "准备上传",
-      }), {
-        set(item, key, value) {
-          if (item[key] === value) return true;
-          item[key] = value;
-          if (key === "status" || key === "statusText" || key === "uploadedBytes" || key === "adminDirectBodySent") notify();
-          return true;
-        },
-      });
-      const stop = () => {
-        task.want = "stop";
-        adapter.invalidateTaskRun(task);
-        dropQueueView(task);
-      };
-      signal?.addEventListener("abort", stop, { once: true });
-      try {
-        signal?.throwIfAborted();
-        notify();
-        await adapter.uploadOne(task, 1);
-        const result = adapter.uploadedFiles[0];
-        const filePrefix = adapter.baseURL + "/file/";
-        const key = result?.url?.startsWith(filePrefix) ? result.url.slice(filePrefix.length) : "";
-        if (!key) throw new Error("存储回执无效");
-        // Upload responses return raw object keys, including literal #, ?, and
-        // slashes. Encode that key as one segment just like the admin file list.
-        const url = filePrefix + encodeURIComponent(key);
-        notify(true);
-        return { name: result.name, url, size: result.size };
-      } catch (error) {
-        const status = Number(error?.status);
-        if (error?.code === "TG_RESULT_UNKNOWN" || task.adminCompletionUncertain || task.adminDirectStarted &&
-            (!status || status === 408 || status >= 500)) {
-          throw Object.assign(new Error("无法确认文件是否已保存，请先刷新文件列表核对，再决定是否重传"), {
-            outcomeUnknown: true, retryable: false,
-          });
-        }
-        signal?.throwIfAborted();
-        if (status === 401) throw Object.assign(new Error("登录已失效，请重新登录"), { status, retryable: false });
-        throw error;
-      } finally {
-        signal?.removeEventListener("abort", stop);
-        dropQueueView(task);
-        if (task.preview) try { URL.revokeObjectURL(task.preview); } catch (_) {}
-      }
-    };
-  } else {
-    const app = Vue.createApp(uploadConsoleOptions);
-    window.KVaultControls?.installVue(app);
-    app.mount("#app");
-  }
+  const app = Vue.createApp(uploadConsoleOptions);
+  window.KVaultControls?.installVue(app);
+  app.mount("#app");
 })();

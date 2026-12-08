@@ -6,7 +6,6 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 const engine = await read('assets/js/upload-engine.js');
-const consoleSource = await read('assets/js/index.js');
 const folderPath = '课程/资料 + & #';
 const origin = 'https://vault.example';
 const prefix = '/api/manage/upload/';
@@ -16,28 +15,19 @@ const nodes = [
   { id: 'telegram', label: 'Telegram', maxBytes: 2048 * MiB, directThreshold: 1 * MiB, supportsChunkUpload: true },
 ];
 
-function fixture({ setup, write, optionsStatus = 200 } = {}) {
+function fixture({ setup, write, optionsStatus = 200, optionsReply } = {}) {
   const calls = [], prefs = new Map();
-  let loads = 0, mounts = 0;
+  let loads = 0;
   const document = {
-    hidden: false, currentScript: null,
-    createElement: () => ({ dataset: {}, remove() {} }),
-    head: { append(script) {
-      assert.equal(script.src, '/assets/js/index.js');
-      assert.equal(script.dataset.kvaultUploadAdapter, '1');
-      ++loads;
-      document.currentScript = script;
-      try { runInNewContext(consoleSource, ctx); }
-      finally { document.currentScript = null; }
-      script.onload();
-    } },
+    hidden: false,
+    createElement: () => { ++loads; throw new Error('admin upload must not inject external scripts'); },
+    head: { append() { ++loads; throw new Error('admin upload must not inject external scripts'); } },
   };
   const ctx = {
     document, location: new URL('/admin/files', origin), URL, URLSearchParams, Blob, FormData,
-    setInterval, clearInterval, setTimeout, clearTimeout, AbortController, navigator: { onLine: true },
-    requestAnimationFrame: fn => fn(), performance, crypto,
+    setInterval, clearInterval, setTimeout, clearTimeout, AbortController, DOMException, navigator: { onLine: true },
+    performance, crypto,
     KVault: { errorMessage: (data, fallback) => data?.error || fallback },
-    Vue: { reactive: value => value, markRaw: value => value, createApp() { ++mounts; return { mount() {} }; } },
     localStorage: {
       getItem: key => prefs.get(key), setItem: (key, value) => prefs.set(key, value),
       removeItem: key => prefs.delete(key),
@@ -51,6 +41,7 @@ function fixture({ setup, write, optionsStatus = 200 } = {}) {
       calls.push({ operation, data });
       if (operation === 'options') {
         assert.equal(options.credentials, 'same-origin');
+        if (optionsReply) return optionsReply(options);
         return Response.json(optionsStatus === 200 ? { options: nodes } : { error: 'Unauthorized' }, { status: optionsStatus });
       }
       assert.equal(options.method, 'POST');
@@ -84,10 +75,10 @@ function fixture({ setup, write, optionsStatus = 200 } = {}) {
   ctx.window = ctx;
   runInNewContext(engine, ctx);
   const uploader = ctx.KVaultUploadEngine.createAdminFilesUploader();
-  return { uploader, calls, prefs, get loads() { return loads; }, get mounts() { return mounts; } };
+  return { uploader, calls, prefs, get loads() { return loads; } };
 }
 
-test('admin direct upload pins folder and storage and confirms only after the server receipt', async () => {
+test('admin direct upload runs directly inside upload-engine without injecting index.js or Vue', async () => {
   const progress = [];
   let request;
   const rig = fixture({ write(xhr, action, body) {
@@ -108,17 +99,46 @@ test('admin direct upload pins folder and storage and confirms only after the se
   assert.ok(request);
   assert.ok(progress.every(event => event.percent < 100 && event.phase !== 'success'));
   assert.ok(progress.every(event => !event.bodySent), 'display progress alone is not a sent-body signal');
-  request.upload.onload({ lengthComputable:false, loaded:4, total:0 });
-  assert.equal(progress.at(-1).bodySent,true);
-  assert.equal(progress.at(-1).phase,'processing');
+  request.upload.onload({ lengthComputable: false, loaded: 4, total: 0 });
+  assert.equal(progress.at(-1).bodySent, true);
+  assert.equal(progress.at(-1).phase, 'processing');
   assert.ok(progress.at(-1).percent < 100);
   request.reply([{ src: '/file/test-direct' }]);
   const completed = await result;
   assert.equal(completed.url, origin + '/file/test-direct');
   assert.equal(progress.at(-1).percent, 100);
   assert.equal(progress.at(-1).phase, 'success');
-  assert.equal(rig.loads, 1);
-  assert.equal(rig.mounts, 0);
+  assert.equal(rig.loads, 0);
+  assert.equal(rig.calls.filter(x => x.operation === 'direct').length, 1);
+});
+
+test('concurrent getOptions shares one in-flight request and user abort during direct upload cancels cleanly without replay', async () => {
+  let releaseOptions;
+  let request;
+  const rig = fixture({
+    optionsReply() {
+      return new Promise(resolve => {
+        releaseOptions = () => resolve(Response.json({ options: nodes }));
+      });
+    },
+    write(xhr) { request = xhr; },
+  });
+  const first = rig.uploader.getOptions();
+  const second = rig.uploader.getOptions();
+  assert.equal(rig.calls.filter(x => x.operation === 'options').length, 1);
+  releaseOptions();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a[0].id, 'r2');
+  assert.equal(b[0].id, 'r2');
+
+  const controller = new AbortController();
+  const pending = rig.uploader.upload(new File(['cancel-me'], 'cancel.txt'), {
+    folderPath, storage: 'r2', signal: controller.signal,
+  });
+  for (let tries = 0; !request && tries < 100; tries++) await delay(2);
+  assert.ok(request);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(rig.calls.filter(x => x.operation === 'direct').length, 1);
 });
 
@@ -170,7 +190,7 @@ test('admin R2 uses the real resumable browser protocol, validating receipts bef
   const file = new File([new Uint8Array(size)], 'r2.bin');
   const result = await rig.uploader.upload(file, { folderPath, storage: 'r2', onProgress: event => progress.push(event) });
   assert.equal(result.url, origin + '/file/' + encodeURIComponent(objectKey));
-  assert.equal(rig.mounts, 0);
+  assert.equal(rig.loads, 0);
   assert.deepEqual(rig.calls.map(item => item.operation), ['options', 'init', 'chunk', 'chunk', 'complete']);
   assert.equal(progress.at(-1).percent, 100);
   assert.ok(progress.slice(0, -1).every(event => event.percent < 100));

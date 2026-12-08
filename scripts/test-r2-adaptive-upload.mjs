@@ -124,18 +124,21 @@ test('a remote transfer waits for extra browser lanes to drain and disables prob
   assert.ok(candidate.trace.filter(item => item.remote).every(item => item.cap === 2 && item.active <= 2));
 });
 
-test('new lazy admin adapter initializes with an older engine and retains the two-slot semaphore', () => {
+test('upload console initializes with an older engine and retains the two-slot semaphore', () => {
   const { createR2UploadWindow: _missingOnOldPage, ...legacyEngine } = UploadEngine;
   const requestedSlots = [];
   legacyEngine.createRequestSemaphore = limit => {
     requestedSlots.push(limit);
     return UploadEngine.createRequestSemaphore(limit);
   };
-  const window = { location: new URL('https://vault.test/admin/files'), KVaultUploadEngine: legacyEngine,
-    document: { currentScript: { dataset: { kvaultUploadAdapter: '1' } } } };
+  let mounted = 0;
+  const window = { location: new URL('https://vault.test/upload.html'), KVaultUploadEngine: legacyEngine };
   const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
-  runInNewContext(source, { window, URLSearchParams, Vue: { reactive: value => value } });
-  assert.equal(typeof window.KVaultHeadlessFileUpload, 'function');
+  runInNewContext(source, { window, URLSearchParams, Vue: {
+    reactive: value => value,
+    createApp() { return { mount() { mounted += 1; } }; },
+  } });
+  assert.equal(mounted, 1);
   assert.deepEqual(requestedSlots, [2, 1]);
 });
 
