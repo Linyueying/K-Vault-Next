@@ -112,12 +112,28 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     let auth = [503,{}], status = [503,{}], show = [503,{}], limits = [503,{}], mount = [503,{}];
     const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
     const writes = [];
+    const uploadReads = [], uploadPosts = [], uploadMetrics = [];
+    let uploadAuthReply;
     await page.route('**/*', async route => {
       const u = new URL(route.request().url()); if(u.origin !== origin) return route.abort();
       const name = decodeURIComponent(u.pathname);
-      if (route.request().method() !== 'GET') writes.push(name);
+      const method = route.request().method();
+      if (method !== 'GET') writes.push(name);
+      if (uploadAuthReply && method === 'GET' && name.startsWith('/api/')) uploadReads.push(name + u.search);
+      if (uploadAuthReply && name === '/api/auth/check' && u.searchParams.get('upload') === '1') {
+        return route.fulfill({json:await uploadAuthReply.promise});
+      }
+      if (uploadAuthReply && method === 'POST' && name === '/upload') {
+        uploadPosts.push({type:route.request().headers()['content-type'],body:route.request().postData()});
+        return route.fulfill({json:[{src:'/file/r2:startup-fixture.txt'}]});
+      }
+      if (uploadAuthReply && method === 'POST' && name === '/api/upload-metrics') {
+        uploadMetrics.push(route.request().postDataJSON());
+        return route.fulfill({status:204});
+      }
       let pair = name==='/api/auth/check' ? auth : name==='/api/status' ? status : name==='/api/show' ? show : name==='/api/collect' ? limits
-        : name==='/api/manage/webdav-root' ? mount : name==='/api/manage/settings' ? [200,{webdav:{enabled:true}}] : null;
+        : name==='/api/manage/webdav-root' ? mount : name==='/api/manage/settings' ? [200,{webdav:{enabled:true}}]
+        : uploadAuthReply && name==='/api/manage/folders' ? [200,{folders:[]}] : null;
       if (pair) return route.fulfill({status:pair[0],json:pair[1]});
       if (!name.includes('..') && (/^\/assets\//.test(name)||/^\/\w+\.html$/.test(name))) {
         try { return await route.fulfill({body: readFileSync(path.join(ROOT,name)),contentType:types[path.extname(name)]||'application/octet-stream'}); } catch {}
@@ -151,5 +167,62 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     mount=[200,{status:'library',rootPath:'',folders:[]}];await page.locator('#davRootRetry').click();
     await page.getByText('在管理后台新建备份文件夹后，刷新本页即可选择。').waitFor();
     assert.deepEqual(writes.filter(s=>s!=='/mcp'),[]);
+
+    // The actual upload button must become usable because of the one bootstrap
+    // reply, not because the public homepage shell has painted or status recovered.
+    await page.evaluate(() => {
+      localStorage.setItem('storageMode', 'r2');
+      localStorage.setItem('kvChunkLaunchSeen:v1', '1');
+    });
+    status = [503,{}];
+    uploadAuthReply = later();
+    const uploadAuthBody = {authenticated:true,authRequired:true,uploadBootstrap:{version:1,status:200,storage:{
+      telegram:{configured:true},r2:{configured:true},uploadLimits:{
+        telegram:{maxBytes:2147483648,directThreshold:20971520,supportsChunkUpload:true},
+        r2:{maxBytes:192*1024*1024,directThreshold:20971520,supportsChunkUpload:true},
+      },
+    }}};
+    const chooseFile = page.getByRole('button',{name:'选择文件',exact:true});
+    const uploadFixture = {name:'startup-fixture.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic startup upload')};
+    const fixtureBeforeAuth = {...uploadFixture,name:'before-auth.txt'};
+    try {
+      await Promise.all([
+        page.waitForRequest(origin+'/api/auth/check?upload=1'),
+        page.goto(origin+'/upload.html', {waitUntil:'domcontentloaded'}),
+      ]);
+      await chooseFile.waitFor();
+      assert.equal(await chooseFile.isDisabled(),true,'mounted upload cannot choose files before auth');
+      await page.locator('.upload-zone input[type="file"]').setInputFiles(fixtureBeforeAuth);
+      assert.deepEqual(writes.filter(s=>s!=='/mcp'),[],'pending upload guard must reject a file-input change');
+      assert.equal(await page.getByText('before-auth.txt',{exact:true}).count(),0);
+    } finally {
+      uploadAuthReply.resolve(uploadAuthBody);
+    }
+    const destination = page.locator('.upload-zone .upload-destination');
+    await destination.waitFor();
+    assert.match(await destination.innerText(),/Cloudflare R2/);
+    assert.match(await destination.innerText(),/192 MB/);
+    assert.equal(await chooseFile.isEnabled(),true);
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'),chooseFile.click()]);
+    await chooser.setFiles(uploadFixture);
+    await page.locator(`.row__title[title="${uploadFixture.name}"]`).waitFor();
+    // Completion telemetry is a side effect of the real upload. It may arrive
+    // before or after the result renders, but no other write is expected.
+    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/upload', ...uploadMetrics.map(()=>'/api/upload-metrics')]);
+    assert.ok(uploadMetrics.length <= 1);
+    for (const report of uploadMetrics) {
+      assert.equal(report.source,'file');
+      assert.equal(report.backend,'r2');
+      assert.equal(report.outcome,'complete');
+      assert.equal(report.confirmedBytes,uploadFixture.buffer.length);
+    }
+    assert.equal(uploadPosts.length,1);
+    assert.match(uploadPosts[0].type,/^multipart\/form-data;/);
+    // Chromium may omit Blob-backed bytes in intercepted postDataEntries;
+    // multipart metadata still establishes which file and node were sent.
+    assert.match(uploadPosts[0].body,/name="file"; filename="startup-fixture\.txt"/);
+    assert.match(uploadPosts[0].body,/name="storageMode"\r?\n\r?\nr2\r?\n/);
+    assert.deepEqual(uploadReads.filter(url=>!['/api/version','/api/site-branding','/api/manage/folders'].includes(new URL(url,origin).pathname)),
+      ['/api/auth/check?upload=1'],'no separate status or diagnostic read gates the first upload');
   } finally { await browser.close(); }
 });

@@ -124,10 +124,11 @@
           @dragleave.prevent="onDragLeave" @drop.prevent="onDrop"
           :class="{ dragover: isDragging && !guestBlocked, 'is-settling': nodeResolving, 'is-blocked': guestBlocked }">
           <div class="upload-zone__icon kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up" :class="{ 'is-settling': nodeResolving }"></i></div>
-          <h2 class="upload-zone__title kv-transfer-drop__title">{{ uploadAccessMessage || '上传文件' }}</h2>
+          <h2 class="upload-zone__title kv-transfer-drop__title">{{ uploadAccessMessage || uploadNodeMessage || '上传文件' }}</h2>
           <a v-if="guestBlocked && authRequired && storageState !== 'error'" class="btn btn--primary upload-zone__cta" :href="loginUrl">去登录</a>
           <p v-else-if="guestBlocked && uploadAccessMessage === '访客上传已关闭'" class="upload-zone__sub kv-transfer-drop__hint">请联系站点管理员开启访客上传。</p>
           <button v-else-if="guestBlocked" class="btn upload-zone__cta" type="button" :disabled="authChecking" @click.stop="checkAuth">重新检查</button>
+          <button v-else-if="uploadNodeMessage" class="btn upload-zone__cta" type="button" @click.stop="openDrawer('storage')">查看存储节点</button>
           <template v-else>
             <p class="upload-zone__sub kv-transfer-drop__hint">支持拖拽文件或粘贴剪贴板中的文件。</p>
             <button class="btn btn--primary upload-zone__cta" type="button" :disabled="authChecking" @click.stop="triggerUpload">
@@ -578,17 +579,19 @@
             <div class="settings-group">
               <div class="settings-group__header">存储节点</div>
               <div class="settings-list">
-                <button class="settings-row" :class="{ selected: storageMode === 'telegram' }" @click="setStorageMode('telegram')">
+                <button class="settings-row" :class="{ selected: storageMode === 'telegram', locked: !isStorageAvailable('telegram') }"
+                  :disabled="!isStorageAvailable('telegram')" @click="setStorageMode('telegram')">
                   <span class="settings-row__icon ico--blue"><i class="fab fa-telegram"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">Telegram 频道</span>
-                    <span class="settings-row__sub">≤20MB 直传 · 最大 {{ formatSize(effectiveUploadLimit('telegram')) }}</span>
+                    <span class="settings-row__sub" v-if="isStorageAvailable('telegram')">≤20MB 直传 · 最大 {{ formatSize(effectiveUploadLimit('telegram')) }}</span>
+                    <span class="unconfigured" v-else>未配置</span>
                   </span>
                   <span class="settings-row__check" v-if="storageMode === 'telegram'"><i class="fas fa-check"></i></span>
                 </button>
 
-                <template v-if="!isGuest">
-                  <button class="settings-row" v-for="opt in storageNodeOptions" :key="opt.value"
+                <template v-if="selectableStorageNodeOptions.length">
+                  <button class="settings-row" v-for="opt in selectableStorageNodeOptions" :key="opt.value"
                     :class="{ selected: storageMode === opt.value, locked: !isStorageAvailable(opt.value) }"
                     :disabled="!isStorageAvailable(opt.value)"
                     @click="isStorageAvailable(opt.value) && setStorageMode(opt.value)">

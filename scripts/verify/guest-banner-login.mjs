@@ -16,8 +16,8 @@ try {
   let guestEnabled = true;
   let authenticated = false;
 
-  // Match the API contract: guest upload settings come from status, not auth/check.
-  await page.route('**/api/auth/check', (route) => route.fulfill({
+  // Exercise the old-server fallback: this auth fixture has no upload bootstrap.
+  await page.route(url => url.pathname === '/api/auth/check', (route) => route.fulfill({
     json: { authRequired: true, authenticated },
   }));
   await page.route('**/api/status', (route) => route.fulfill({
