@@ -93,7 +93,7 @@ export async function createSession(user, env, request, { method = 'password', p
   return created.meta.changes === 1 ? token : null;
 }
 
-export async function verifySession(token, env) {
+export async function verifySession(token, env, { readOnly = false } = {}) {
   if (!tokenPattern.test(token) || !env.BASIC_USER || !env.BASIC_PASS) return null;
   const now = Date.now();
   const digest = await tokenDigest(token, env);
@@ -102,7 +102,7 @@ export async function verifySession(token, env) {
     return session?.user === env.BASIC_USER && session.expiresAt > now ? session : null;
   }
 
-  const db = await sessionDatabase(env);
+  const db = readOnly ? env.DB : await sessionDatabase(env);
   // 只读校验：不再周期性 UPDATE last_seen_at，减少 D1 写入额度消耗。
   return await db.prepare(`SELECT id, username AS user, auth_method AS method, passkey_id AS passkeyId,
     created_at AS createdAt, last_seen_at AS lastSeenAt, expires_at AS expiresAt, credential_tag AS credentialTag

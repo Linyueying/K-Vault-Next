@@ -206,16 +206,16 @@ export function previewAccessGuard(request, env) {
 /**
  * 综合认证检查
  */
-export function checkAuthentication({ request, env }) {
+export function checkAuthentication({ request, env }, { readOnlySession = false } = {}) {
   const cached = requestAuthentication.get(request);
-  if (cached?.env === env) return cached.result;
+  if (cached?.env === env && cached.readOnlySession === readOnlySession) return cached.result;
 
-  const result = authenticate(request, env);
-  requestAuthentication.set(request, { env, result });
+  const result = authenticate(request, env, readOnlySession);
+  requestAuthentication.set(request, { env, readOnlySession, result });
   return result;
 }
 
-async function authenticate(request, env) {
+async function authenticate(request, env, readOnlySession) {
   if (!isAuthRequired(env)) {
     return { authenticated: true, reason: 'no-auth-required' };
   }
@@ -223,7 +223,7 @@ async function authenticate(request, env) {
   const token = getSessionFromCookie(request);
   if (token) {
     try {
-      const session = await verifySession(token, env);
+      const session = await verifySession(token, env, { readOnly: readOnlySession });
       if (session) {
         return {
           authenticated: true,
