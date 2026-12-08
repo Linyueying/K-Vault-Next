@@ -4533,12 +4533,11 @@
             if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
                 lookahead.has(index)) return;
             const entry = {};
-            // Queue the farther read only when the nearer digest is ready. Other
-            // tasks can enqueue their required hashes on partHashTail meanwhile.
+            // Wait for the nearer read to finish. Each part recovers its own digest on demand.
             const previous = lookahead.get(index - 1);
             const cached = hashes.get(index);
             entry.digest = (async () => {
-              if (previous && !(await previous.digest)) return null;
+              if (previous) await previous.digest;
               entry.hash = await (cached ?? readPartHash(index));
               return entry.hash;
             })().catch(() => null);

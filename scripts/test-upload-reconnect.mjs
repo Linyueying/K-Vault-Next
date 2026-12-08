@@ -369,6 +369,42 @@ for (const late of [false, true]) {
   });
 }
 
+test('five Telegram parts resume carried permits after one speculative digest fails', async t => {
+  const indices = [0, 1, 2, 3, 4];
+  const thirdDigest = Promise.withResolvers();
+  let failNextRead = true;
+  const r = controlledParts(t, { totalChunks: indices.length, read(index) {
+    if (index === 2 && failNextRead) {
+      failNextRead = false;
+      return thirdDigest.promise;
+    }
+  } });
+  const upload = r.start();
+  for (const index of indices) {
+    await flush();
+    assert.deepEqual(r.writes.map(w => w.index), indices.slice(0, index + 1));
+    const write = r.writes[index];
+    const ticket = index === 0 || index === 2 ? 'permit' : 'ticket-' + index;
+    assert.equal(write.headers.get('X-Upload-Permit'), ticket);
+    const next = write.headers.get('X-Telegram-Next-Part');
+    assert.equal(next, index === 1 || index === 4 ? null : digest(index + 1));
+    if (index === 1) {
+      // Part 1 is already sending. Release the queued read for part 3 while
+      // the required retry for part 2 still waits for part 1's receipt.
+      assert.deepEqual(r.reads, [0, 1, 2]);
+      thirdDigest.reject(new Error('temporary speculative read failure'));
+      await flush();
+      assert.deepEqual(r.reads, [0, 1, 2, 3]);
+    }
+    write.reply(next ? { nextPermit: { chunkIndex: index + 1, ticket: 'ticket-' + (index + 1), validForMs: 15000 } } : {});
+  }
+  await upload;
+  assert.deepEqual(r.prepares(), [0, 2]);
+  assert.deepEqual(r.writes.map(w => w.index), indices);
+  assert.deepEqual(r.reads, [0, 1, 2, 3, 2, 4]);
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, indices.map(digest));
+});
+
 test('Telegram uses a carried permit and sizes future uploads from confirmed transfer time', async t => {
   const r = controlledParts(t, { totalChunks: 2 });
   const MB = 1024 * 1024;
