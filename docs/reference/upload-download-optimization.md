@@ -98,7 +98,7 @@ R2 / S3 / WebDAV / GitHub 直传 **100MB**；随后各分支又执行 `file.arra
 
 ## 四、Telegram 下载
 
-大文件的 Range 和直链兼容性见 [Telegram 下载部署与验证](../telegram-download-verification.md)。
+大文件的 Range 和直链兼容性见 [Telegram 下载部署与验证](../telegram-download-verification.md)。网页操作边界与 25 类入口见 [网页下载调度](./web-download-scheduler.md)。
 
 ---
 

@@ -1490,7 +1490,7 @@ setTimeout(function () {
             var sealed = await READ.sealVault(this.doc, this.backupPassword, READ.KDF_ITERATIONS,
               { purpose: "backup", id: READ.uuid(), generation: 1, revision: 0, parent: "" });
             if (this.unlockEpoch !== epoch || !this.showIo) return;
-            download("kvault-encrypted.json", JSON.stringify({ format: "kvault-encrypted", envelope: sealed.envelope }), "application/json");
+            await download("kvault-encrypted.json", JSON.stringify({ format: "kvault-encrypted", envelope: sealed.envelope }), "application/json");
             this.showToast("加密备份已导出", "success");
           } catch (error) {
             this.showToast("加密备份失败：" + error.message, "error");
@@ -1511,8 +1511,15 @@ setTimeout(function () {
           content = READ.nativeExport(this.doc);
           filename = "kvault-vault.json";
         }
-        download(filename, content, this.exportFormat === "bitwarden_csv" ? "text/csv" : "application/json");
-        this.showToast("导出完成", "success");
+        this.busy = true;
+        try {
+          await download(filename, content, this.exportFormat === "bitwarden_csv" ? "text/csv" : "application/json");
+          this.showToast("导出完成", "success");
+        } catch (error) {
+          this.showToast("导出失败：" + error.message, "error");
+        } finally {
+          this.busy = false;
+        }
       },
       doImport: async function () {
         if (!this.importFile) return;
@@ -1694,13 +1701,12 @@ setTimeout(function () {
     return it;
   }
 
-  function download(filename, content, mime) {
+  async function download(filename, content, mime) {
     var blob = new Blob([content], { type: (mime || "application/octet-stream") + ";charset=utf-8" });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click();
-    setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1000);
+    var handoff = await window.KVault.scheduleDownload({ blob: blob, fileName: filename });
+    if (handoff.kind !== "handed-off" || handoff.method !== "blob") {
+      throw new Error(handoff.feedback?.message || "浏览器未能开始保存文件，请检查下载权限。");
+    }
   }
 
   vaultApp.component("vault-seal", {

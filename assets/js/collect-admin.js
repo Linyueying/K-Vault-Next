@@ -94,8 +94,11 @@
       collectCanLocate(entry) {
         return entry.storage === 'telegram' && ['mp_open', 'mp_cleanup', 'tg_discard'].includes(entry.state);
       },
-      collectDownloadHref(id) {
-        return apiPath + '?download=' + encodeURIComponent(id);
+      downloadCollectEntry(entry) {
+        return window.KVault.scheduleDownload({
+          url: apiPath + '?download=' + encodeURIComponent(entry.id),
+          fileName: entry.name, guideUrl: '/admin/shares',
+        });
       },
       async collectRequest(payload, offset = 0) {
         const c = this.collectAdmin;

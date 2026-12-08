@@ -747,13 +747,7 @@
         nodeResolving: false,
         nodeResolveTimer: null,
 
-        downloadingUrls: {},
-        /* 「下载中」状态的延时清理句柄：与 downloadingUrls 同键。
-           放在这里而不是闭包里，是为了能在重复点击时被 clearTimeout
-           掉，避免上一个定时器把刚点开的下载状态提前清掉。 */
-        downloadStateTimers: {},
-        downloadProgress: { active: false, url: '', fileName: '', loaded: 0, total: 0, speed: '' },
-        downloadPreparing: false,
+        downloadProgress: { active: false, url: '', fileName: '', loaded: 0, total: 0, speed: '', cancel: null },
 
         historyCleanupRunning: false,
         historyCleanupProgress: { checked: 0, total: 0 },
@@ -5576,16 +5570,9 @@
          （形如 <origin>/file/<id>），而管理接口要的文件 ID 可以直接从
          url 反解 —— 与分享弹窗撤销用的是同一套解析（shareTargetIdOf），
          所以后端不必为上传结果额外回传 id。 */
-      async downloadItems(items) {
-        const list = (items || []).filter(Boolean);
-        if (!list.length) return;
-        this.showToast(`开始下载 ${list.length} 个文件，请查看浏览器下载栏`, "info");
-        for (let i = 0; i < list.length; i++) {
-          this.triggerDownload(this.getCleanFileUrl(list[i]), this.getDisplayName(list[i]));
-          /* 逐个触发之间必须留间隔：瞬间并发的多个下载会被浏览器判为
-             滥用而静默拦截，admin 的批量下载同样是这个处理。 */
-          if (i < list.length - 1) await new Promise((r) => setTimeout(r, 500));
-        }
+      downloadItems(items) {
+        if (this.downloadProgress.active) return;
+        return KVault.scheduleDownload((items || []).filter(Boolean).map(item => this.downloadRequest(item)));
       },
       downloadSelected() { this.downloadItems(this.selectedFiles); },
       downloadHistorySelected() { this.downloadItems(this.historySorted.filter((it) => it.selected)); },
@@ -5710,181 +5697,38 @@
 
       /* ===== 下载 ===== */
       isDownloading(item) {
-        if (!item) return false;
-        const raw = item.url ? this.getCleanFileUrl(item) : (typeof item === "string" ? item : "");
-        if (!raw) return false;
-        /* 查表用的 key 必须和 triggerDownload 写入时是同一个 —— 都经过
-           buildDownloadUrl。之前这里查的是**未加** `dl=1` 的 clean url，
-           而写入用的是带参数的下载 URL，两边永远对不上：按钮的
-           spinner 与 disabled 从未生效过，用户点下去界面零反馈，
-           「点了没反应」有一半来自这里。 */
-        return !!this.downloadingUrls[this.buildDownloadUrl(raw)];
+        return this.downloadProgress.active && this.downloadProgress.url === this.getCleanFileUrl(item);
       },
-      /* 下载地址：在文件 URL 上追加 `dl=1`。
-         file 路由只有在看到 `dl=1` 时才把 Content-Disposition 从 inline
-         改成 attachment（见 functions/file/[[path]].js 的 isExplicitDownload）。
-         不追加这个参数时响应头是 inline —— 浏览器会「内联打开」而不是下载，
-         表现为点「下载」却跳进了预览页（docx 尤其明显，会外跳到 Office 预览）。
-         与 share.html 的 downloadUrl 保持同一约定：按「可能已有 query」拼接，
-         避免拼出 `?a=1?dl=1`。 */
-      buildDownloadUrl(url) {
-        if (!url) return url;
-        try {
-          const u = new URL(url, window.location.origin);
-          if (u.searchParams.get("dl") === "1") return url;
-          u.searchParams.set("dl", "1");
-          return u.toString();
-        } catch (e) {
-          /* 非法 URL 或非 http(s) 的边角情况：退回手工拼接，不阻断下载 */
-          return url + (url.includes("?") ? "&" : "?") + "dl=1";
-        }
-      },
-      triggerDownload(rawUrl, fileName) {
-        if (!rawUrl) return;
-        const url = this.buildDownloadUrl(rawUrl);
-        /* 微信 / QQ 内置浏览器会静默吞掉附件下载（点了没反应）。
-           命中时守卫会拦下本次下载、尽力唤起系统浏览器并弹引导层，
-           返回 true 表示已接管 —— 此时不能再往下走原生下载，否则会同时
-           弹一个「已开始下载」的 toast，把用户彻底带偏。 */
-        const kv = (typeof window !== "undefined") ? window.KVault : null;
-        if (kv && typeof kv.guardDownload === "function" && kv.guardDownload(url, fileName)) return;
-        if (this.downloadingUrls[url]) { this.showToast('下载已开始，请查看浏览器下载栏', 'info'); return; }
-        this.downloadingUrls[url] = true;
-        /* 关键：必须在这次点击的同一个同步任务里就把下载交出去。
-           旧实现先 await 一次 HEAD 探测（后端全链路，几百毫秒到数秒）
-           才触发下载 —— 那时用户手势早已耗尽，浏览器会把这次下载
-           静默排队甚至拦截，表现正是「点了没反应，刷新页面后才弹出
-           下载框」。探测的成本也不小：后端当时对 HEAD 同样会去 R2
-           把整个对象读出来。 */
-        this._doNativeDownload(url, fileName);
-        this.showToast(`已开始下载 [${fileName || '文件'}]，请查看浏览器下载栏`, 'success');
-        /* 失效探测挪到下载**之后**、完全不阻塞：它唯一的用处是把已被
-           删除的记录从历史里标出来，用户此刻已经拿到下载，不该再为它
-           等一个来回。后端对 HEAD 已短路（只取元数据），成本很低。 */
-        fetch(url, { method: 'HEAD', credentials: 'include' })
-          .then((res) => {
-            if (res.status === 404 || res.status === 410) this.markHistoryAsMissing(rawUrl);
-          })
-          .catch(() => {});
-      },
-      _doNativeDownload(url, fileName) {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName || '';
-        a.rel = 'noopener';
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
-        /* click() 是同步的：下载此刻已经交给浏览器排队，<a> 继续留在
-           DOM 里没有任何作用，可以立刻移除。旧实现固定挂 2 秒才移除，
-           只是历史遗留 —— 那 2 秒其实一直在客串「下载中」的计时器。 */
-        if (a.parentNode) a.parentNode.removeChild(a);
-        /* 「下载中」状态只服务于按钮反馈：留一小段让 spinner 看得见，
-           期间重复点击会落进上面的「已开始」提示，而不是连开两次。 */
-        clearTimeout(this.downloadStateTimers[url]);
-        this.downloadStateTimers[url] = setTimeout(() => {
-          delete this.downloadingUrls[url];
-          delete this.downloadStateTimers[url];
-        }, 1500);
-      },
-      async startResumableDownload(rawUrl, fileName, expectedSize = 0, useBrowserStorage = false) {
-        if (!rawUrl) return;
-        const kv = window.KVault;
-        const nativeUrl = this.buildDownloadUrl(rawUrl);
-        if (this.downloadProgress.active || this.downloadPreparing) {
-          this.showToast("已有分片下载正在进行", "info");
-          return;
-        }
-
-        if (kv.guardDownload(nativeUrl, fileName)) return;
-        const size = Number(expectedSize) || 0;
-        this.downloadPreparing = true;
-        let download;
-        try {
-          download = await kv.prepareResumableDownload(nativeUrl, fileName, size, "home", { useBrowserStorage });
-        } catch (err) {
-          const feedback = kv.downloadErrorFeedback(err, true);
-          const options = feedback.kind === "save-cancelled" && !useBrowserStorage &&
-            size > kv.downloadBlobBudget && kv.canStageTelegramDownload() ? {
-              duration: 12000,
-              actionLabel: "由浏览器保存",
-              action: () => this.startResumableDownload(rawUrl, fileName, size, true),
-            } : undefined;
-          this.showToast(feedback.message, feedback.type, options);
-          return;
-        } finally {
-          this.downloadPreparing = false;
-        }
-        const { url: dlUrl, writable } = download;
-
-        this.downloadProgress = {
-          active: true,
-          url: dlUrl,
-          fileName: fileName || "下载中",
-          loaded: 0,
-          total: size,
-          speed: "",
-        };
-
-        let job;
-        try {
-          job = kv.downloadResumable(dlUrl, {
-            fileName: fileName || "download",
-            maxConcurrency: 3,
-            writable,
-            requireTelegramChunks: true,
-            onProgress: (p) => {
-              const loaded = p.loaded || 0;
-              const total = p.total || this.downloadProgress.total || 0;
-              let speedText = "";
-              if (p.status === "cooldown" && p.cooldownSec > 0) {
-                speedText = `频控等待 ${this.formatCountdownSec(p.cooldownSec)}`;
-              } else if (p.speedBps > 0) {
-                speedText = this.formatSpeedWithEta(p.speedBps, Math.max(0, total - loaded));
-              }
-              this.downloadProgress.loaded = loaded;
-              this.downloadProgress.total = total;
-              this.downloadProgress.speed = speedText;
-            },
-          });
-          const res = await job.promise;
-          if (res && res.fallbackNative) {
-            if (!kv.canFallbackToNativeDownload(res, true)) {
-              throw new Error("当前浏览器无法保存此文件，请换用支持文件写入的浏览器");
-            }
-            if (kv.guardDownload(dlUrl, fileName)) return;
-            this.showToast("文件已不在 Telegram，已切换浏览器原生下载", "info");
-            this._doNativeDownload(dlUrl, fileName);
-          } else {
-            this.showToast(`已下载 [${fileName || "文件"}]`, "success");
-          }
-        } catch (err) {
-          // Once a job exists, its promise owns writer and spool cleanup.
-          if (!job && writable && typeof writable.abort === "function") {
-            try { await writable.abort(); } catch (_) {}
-          }
-          if (err && (err.status === 404 || err.status === 410)) {
-            this.markHistoryAsMissing(rawUrl);
-          }
-          const feedback = kv.downloadErrorFeedback(err, false);
-          this.showToast(feedback.message, feedback.type);
-        } finally {
-          this.downloadProgress.active = false;
-          this.downloadProgress.speed = "";
-        }
-      },
-      downloadFile(file, { fromPreview = false } = {}) {
-        const rawUrl = this.getCleanFileUrl(file);
+      downloadRequest(file) {
+        const url = this.getCleanFileUrl(file);
         const fileName = this.getDisplayName(file);
-        const kv = (typeof window !== "undefined") ? window.KVault : null;
-        if (kv?.isChunkedTelegramDownload?.(file, rawUrl)) {
-          // Quick Look is a top-layer dialog; close it synchronously so the
-          // transfer card and any save notice are visible without losing the click.
-          if (fromPreview) KVaultQuickLook.close();
-          const size = Number(file?.size || file?.fileSize || file?.metadata?.fileSize || file?.metadata?.size) || 0;
-          return this.startResumableDownload(rawUrl, fileName, size);
-        }
-        this.triggerDownload(rawUrl, fileName);
+        return {
+          url, fileName, file, source: "home", maxConcurrency: 3,
+          notify: (message, type, options) => this.showToast(message, type, options),
+          onMissing: () => this.markHistoryAsMissing(url),
+          onPrepare: (size) => {
+            this.downloadProgress = { active: true, url, fileName, loaded: 0, total: size, speed: "", cancel: null };
+          },
+          onJob: (job) => { this.downloadProgress.cancel = job.cancel; },
+          onProgress: (p) => {
+            const loaded = p.loaded || 0;
+            const total = p.total || this.downloadProgress.total || 0;
+            this.downloadProgress.loaded = loaded;
+            this.downloadProgress.total = total;
+            this.downloadProgress.speed = p.status === "cooldown" && p.cooldownSec > 0
+              ? `频控等待 ${this.formatCountdownSec(p.cooldownSec)}`
+              : p.speedBps > 0 ? this.formatSpeedWithEta(p.speedBps, Math.max(0, total - loaded)) : "";
+          },
+          onSettled: () => {
+            this.downloadProgress.active = false;
+            this.downloadProgress.speed = "";
+            this.downloadProgress.cancel = null;
+          },
+        };
+      },
+      downloadFile(file) {
+        if (!file || this.downloadProgress.active) return;
+        return KVault.scheduleDownload(this.downloadRequest(file));
       },
       openPreview(file, source, siblings = this.uploadedFiles) {
         const files = siblings.includes(file) ? siblings : [file];
@@ -5895,7 +5739,7 @@
             key: url, url, name, size: item.metadata?.fileSize || item.size,
             nativeImage: true,
             copyUrl: url,
-            download: () => this.downloadFile(item, { fromPreview: true }),
+            download: () => this.downloadFile(item),
           };
         });
       },
@@ -6059,7 +5903,7 @@
         return this.copyLinkText(text, `已复制 ${list.length} 条链接`);
       },
       historyPreview(item, source) { this.openPreview(item, source, this.historySorted); },
-      historyDownload(item) { this.triggerDownload(this.getCleanFileUrl(item), this.getDisplayName(item)); },
+      historyDownload(item) { return this.downloadFile(item); },
       addHistorySelectedToResults() {
         const list = this.historySorted.filter((it) => it.selected);
         if (!list.length) return;
@@ -6078,17 +5922,13 @@
         if (added) this.showToast(`已加入 ${added} 条到交付结果`, "success");
         else this.showToast("所选记录已存在于结果列表中");
       },
-      exportHistory() {
+      async exportHistory() {
         const list = this.historySorted;
         if (!list.length) return;
         const lines = list.map((it) => `${this.getDisplayName(it)}\t${this.getCleanFileUrl(it)}\t${this.formatSize(it.size)}\t${this.formatHistoryTime(it.uploadTime)}`);
         const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `upload-history-${new Date().toISOString().slice(0, 10)}.txt`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1200);
-        this.showToast(`已导出 ${list.length} 条记录`, "success");
+        const outcome = await KVault.scheduleDownload({ blob, fileName: `upload-history-${new Date().toISOString().slice(0, 10)}.txt` });
+        if (outcome.kind === "handed-off") this.showToast(`已交给浏览器保存 ${list.length} 条记录`, "success");
       },
       /* 一次降级：缩略图失败先退回原图；原图也失败才隐藏图片、退到文件图标。 */
       handleThumbError(e, item) {
