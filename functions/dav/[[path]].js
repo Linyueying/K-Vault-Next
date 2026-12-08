@@ -53,6 +53,7 @@ import {
   statDavPath,
   WEBDAV_MAX_FILE_SIZE,
 } from '../utils/webdav-server.js';
+import { rollbackUnavailable } from '../utils/rollback-compat.js';
 import { onRequest as fileHandler } from '../file/[[path]].js';
 import { isDavSegment, readWebdavMount } from '../utils/webdav-mount.js';
 
@@ -62,7 +63,7 @@ const MOUNT = '/dav';
 /** 各方法对应的 DAV 能力宣告。 */
 const DAV_HEADER = '1, 2';
 const ALLOW_HEADER =
-  'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, MKCOL, MOVE, COPY';
+  'OPTIONS, GET, HEAD, PROPFIND';
 
 const MAX_XML_BYTES = 64 * 1024;
 
@@ -164,10 +165,7 @@ export async function onRequest(context) {
       );
     }
     // 写方法在只读模式下拦截
-    const writeMethods = new Set(['PUT', 'DELETE', 'MKCOL', 'MOVE', 'COPY']);
-    if (auth.readOnly && writeMethods.has(method)) {
-      return forbidden('WebDAV 服务端当前为只读模式。');
-    }
+    if (!['OPTIONS', 'GET', 'HEAD', 'PROPFIND'].includes(method)) return rollbackUnavailable(method);
 
     const scoped = mount.status === 'ready' ? mount.rootPath : '';
     const url = new URL(request.url);

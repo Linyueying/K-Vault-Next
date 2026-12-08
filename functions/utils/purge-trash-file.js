@@ -1,3 +1,4 @@
+import { intakeIdentityMatches, isRollbackTelegramIntake } from './rollback-compat.js';
 import { canDeleteFromStorageNode } from './storage-location.js';
 import { inferStorageType } from './file-list.js';
 import { createS3Client } from './s3client.js';
@@ -95,6 +96,10 @@ async function purgeTelegram(env, metadata, protectedObjects, verifiedObjects, c
 export async function purgeTrashFile(env, storage, metadata, {
   key = '', protectedObjects = new Set(), verifiedObjects, completedMessages = new Set(),
 } = {}) {
+  if (isTelegramStorage(storage) && isRollbackTelegramIntake(metadata, key)) {
+    return { confirmed: 0, unconfirmed: telegramMessageIds(metadata).length, shared: 0, incomplete: true,
+      reason: intakeIdentityMatches(env, metadata.collectTelegram) ? 'rollback' : 'channel' };
+  }
   if (isTelegramStorage(storage)) return purgeTelegram(env, metadata, protectedObjects, verifiedObjects, completedMessages);
   const location = objectLocator(storage, key, metadata);
   if (!canDeleteFromStorageNode(env, storage, metadata)) {

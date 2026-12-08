@@ -1,3 +1,4 @@
+import { isRollbackTelegramIntake } from './rollback-compat.js';
 import { d1Unavailable, isD1Required } from './d1-authority.js';
 import { changedCount } from './d1-result.js';
 import { DOWNLOAD_COUNT_PREFIX, deriveIndexId, getRecordWithKey, hydrateKvRecord, invalidateFileLookup } from './file-record.js';
@@ -404,6 +405,9 @@ async function protectLegacyReferences(env, key, wanted, protectedObjects) {
 }
 
 async function purgeIndexedFile(env, db, row, origin, direct = false) {
+  if (isRollbackTelegramIntake(rowToRecord(row).metadata, row.kv_key || row.id)) {
+    return { status: 503, error: '只读兼容模式暂停 Telegram 收件永久清理。' };
+  }
   const now = Date.now();
   const lease = now + 120_000;
   const claimed = await db.prepare(

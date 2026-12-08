@@ -1,3 +1,4 @@
+import { isRollbackTelegramIntake, rollbackNoStore, rollbackUnavailable } from '../utils/rollback-compat.js';
 import { getRuntimeConfig } from '../utils/runtime-config.js';
 import { readTelegramManifest } from '../utils/telegram.js';
 import { createS3Client } from '../utils/s3client.js';
@@ -75,6 +76,10 @@ const MIME_TYPES = {
 
 /** Serve file data or its browser download page. */
 export async function onRequest(context) {
+  context.__kvDisableByteCache = true;
+  return rollbackNoStore(await serveRollbackFile(context));
+}
+async function serveRollbackFile(context) {
   const startedAt = Date.now();
 
   const response = await handleRequest(context);
@@ -132,6 +137,8 @@ export async function entityTagFor(metadata, kvKey) {
     String(kvKey || ''),
     String(metadata?.fileSize || ''),
     ...(metadata?.contentVersion ? [metadata.contentVersion] : []),
+    ...(metadata?.telegramChunked && Array.isArray(metadata.telegramChunks)
+      ? [JSON.stringify(metadata.telegramChunks.map(part => [part?.i, part?.fileId, part?.size]))] : []),
     String(metadata?.updatedAt || metadata?.uploadTime || metadata?.uploadedAt || ''),
     String(
       metadata?.telegramFileId ||
@@ -571,7 +578,7 @@ export function markPublicCacheable(context, response) {
     // 不同区间的响应会互相污染。
     if (context.request.headers.get('Range')) return;
     // 合集成员文件受合集密码与配额保护；签名直链自带有效期 —— 都不缓存。
-    if (context.__kvBundleAccess || context.__kvSignedLink) return;
+    if (context.__kvDisableByteCache || context.__kvBundleAccess || context.__kvSignedLink) return;
     if (!isImmutablePublic(context.__kvFileMetadata)) return;
 
     context.__kvPublicCacheable = true;
@@ -590,7 +597,7 @@ export function markPublicCacheable(context, response) {
  */
 function isImmutablePublic(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
-  if (metadata.isFolder === true) return false;
+  if (metadata.isFolder === true || isRollbackTelegramIntake(metadata)) return false;
   if (Number(metadata.shareExpiresAt || 0) > 0) return false;
   if (metadata.sharePasswordHash) return false;
   return true;
@@ -684,6 +691,10 @@ if (!fileId) {
         }
       }
 
+      const signedKey = signedRecord?.kvKey || `${signedTelegramMeta.fileId}.${signedTelegramMeta.fileExtension || 'bin'}`;
+      if (isRollbackTelegramIntake(signedMetadata, signedKey) ||
+          isRollbackTelegramIntake({ fileName: signedTelegramMeta.fileName })) return rollbackUnavailable(request.method);
+
       if (previewDescription) {
         const name = signedMetadata?.fileName || signedTelegramMeta.fileName ||
           `${signedTelegramMeta.fileId}.${signedTelegramMeta.fileExtension || 'bin'}`;
@@ -728,6 +739,8 @@ if (!fileId) {
       }
     }
 
+    if (isRollbackTelegramIntake(record?.metadata, kvKey)) return rollbackUnavailable(request.method);
+
     if (downloadPage) {
       try {
         const { totalSize } = readTelegramManifest(record.metadata);
@@ -756,7 +769,7 @@ if (!fileId) {
     // cached GETs from older versions may omit the chunk boundaries required on HEAD.
     const telegramChunkRequest = record?.metadata?.telegramChunked === true &&
       (request.method === 'HEAD' || request.headers.has('Range'));
-    if (!fullTelegramDownload && !telegramChunkRequest && isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
+    if (!context.__kvDisableByteCache && !fullTelegramDownload && !telegramChunkRequest && isImmutablePublic(record?.metadata) && !context.__kvBundleAccess) {
       const cached = await tryByteCacheMatch(context);
       if (cached) {
         const response = conditionalFromByteCache(context, cached);
@@ -1099,6 +1112,7 @@ export async function handleTelegramFile(context, fileId, record = null) {
   const { request, env } = context;
 
   const metadata = record?.metadata || {};
+  if (isRollbackTelegramIntake(metadata, fileId)) return rollbackUnavailable(request.method);
   const fileName = metadata.fileName || fileId;
   const mimeType = getMimeType(fileName);
 

@@ -95,7 +95,8 @@ function isBlocked(paths) {
   return false;
 }
 
-import { requireOperationalD1 } from './utils/d1-authority.js';
+import { readD1Authority, requireOperationalD1 } from './utils/d1-authority.js';
+import { rollbackRouteAllowed, rollbackUnavailable } from './utils/rollback-compat.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { getClientIp } from './utils/ratelimit.js';
 import { previewAccessGuard } from './utils/auth.js';
@@ -179,13 +180,15 @@ function localRateLimit(bucket, ip) {
   return 0;
 }
 
-function needsD1Authority(request) {
+function needsD1Authority(request, paths) {
   if (request.method === 'OPTIONS') return false;
-  const path = normalizePathname(new URL(request.url).pathname).replace(/\/+$/, '').toLowerCase();
-  if (['/api/status', '/api/admin/db-status', '/api/admin/d1-upgrade', '/api/manage/login'].includes(path) ||
-      path.startsWith('/api/auth/')) return false;
-  return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
-    path === base || path.startsWith(base + '/'));
+  return paths.some(candidate => {
+    const path = candidate.replace(/\/+$/, '');
+    if (['/api/version', '/api/site-branding', '/api/manage/login'].includes(path) ||
+        path.startsWith('/api/auth/')) return false;
+    return ['/file', '/thumb', '/s', '/dav', '/api'].some(base =>
+      path === base || path.startsWith(base + '/'));
+  });
 }
 
 export async function onRequest(context) {
@@ -206,6 +209,12 @@ export async function onRequest(context) {
     });
   }
 
+  // Some main-era GET handlers mutate files. Check the read allowlist, not
+  // only the HTTP verb, before rate limits, DB probes or handlers touch data.
+  if (!rollbackRouteAllowed(paths, context.request.method)) {
+    return harden(rollbackUnavailable(context.request.method), context);
+  }
+
   const bucket = rateBuckets.find(({ matches }) => paths.some(matches));
   const ip = bucket ? (getClientIp(context.request) || 'unknown') : null;
   if (bucket) {
@@ -221,8 +230,11 @@ export async function onRequest(context) {
     return harden(new Response('Forbidden', { status: 403 }), context, true);
   }
 
-  if (needsD1Authority(context.request)) {
+  if (needsD1Authority(context.request, paths)) {
     try {
+      // A rollback deployment must use the same authoritative D1, never
+      // older KV metadata when its binding or authority marker is missing.
+      if (!await readD1Authority(context.env)) return unavailableD1Response(context);
       await requireOperationalD1(context.env);
     } catch {
       return unavailableD1Response(context);

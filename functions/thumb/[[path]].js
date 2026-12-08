@@ -19,6 +19,7 @@
  * 而 `?password=...` 之类的 query 会原样透传，分享页无需特殊处理。
  */
 
+import { isRollbackTelegramIntake, rollbackUnavailable } from '../utils/rollback-compat.js';
 import { getRecordWithKey } from '../utils/file-record.js';
 import { getThumb, parseFileKey } from '../utils/thumb-store.js';
 import { checkAuthentication, isAuthRequired } from '../utils/auth.js';
@@ -76,8 +77,12 @@ async function handle(context, headOnly) {
     if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
-  if (!thumb) return fallbackToFile(request, key);
   const metadata = lookup?.record?.metadata;
+  if (isRollbackTelegramIntake(metadata, key)) {
+    if (thumb?.body?.cancel) thumb.body.cancel().catch(() => {});
+    return rollbackUnavailable(request.method);
+  }
+  if (!thumb) return fallbackToFile(request, key);
   if (!metadata && isThumbnailOnly(request)) {
     thumb.body?.cancel().catch(() => {});
     return thumbnailMissing();

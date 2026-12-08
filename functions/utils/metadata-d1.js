@@ -143,7 +143,7 @@ export function metadataToColumns(metadata = {}, kvKey = '') {
     'discordUploadMode', 'discordWebhookId', 'discordSourceUrl', 'githubMode', 'githubPath', 'githubAssetId', 'githubReleaseId',
     'githubAssetName', 'githubRepo', 'githubSha', 'githubBranch', 'webdavEtag', 'contentVersion', 'storageNode', 's3VersionId',
     'telegramFileId', 'telegramMessageId', 'telegramChatId',
-    'telegramChunked', 'telegramChunkSize', 'telegramChunks', 'movedFromTelegram', 'completionSha256',
+    'telegramChunked', 'telegramChunkSize', 'telegramChunks', 'collectTelegram', 'movedFromTelegram', 'completionSha256',
   ]) {
     if (metadata[k] !== undefined && metadata[k] !== null) extra[k] = metadata[k];
   }
@@ -244,6 +244,22 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
            THEN json_set(COALESCE(excluded.storage_extra, '{}'), '$.storageNode',
                  json_extract(files.storage_extra, '$.storageNode'))
            ELSE excluded.storage_extra END`;
+  // This emergency build cannot replace accepted intake bytes. Keep narrow
+  // metadata updates compatible, and reject a stale/upsert DTO that dropped
+  // the identity or substituted the object. The NOT NULL failure rolls back
+  // a containing batch; a silent no-op could be reported as committed.
+  const previousExtra = "CASE WHEN json_valid(files.storage_extra) THEN files.storage_extra ELSE '{}' END";
+  const protectedIntake = `(json_type(${previousExtra}, '$.collectTelegram') IS NOT NULL
+    OR (files.storage IN ('telegram', 'kv') AND files.id GLOB 'collect-*.bin'))`;
+  const sameIntake = `excluded.storage = files.storage AND excluded.storage_key IS files.storage_key
+    AND excluded.kv_key IS files.kv_key AND excluded.file_size = files.file_size
+    AND json_type(${previousExtra}, '$.collectTelegram') = 'object'
+    AND json_type(excluded.storage_extra, '$.collectTelegram') = 'object'
+    AND ${['collectTelegram', 'telegramFileId', 'telegramMessageId', 'telegramChatId',
+      'telegramChunked', 'telegramChunkSize', 'telegramChunks'].map(field =>
+      `json_extract(excluded.storage_extra, '$.${field}') IS json_extract(${previousExtra}, '$.${field}')`).join(' AND ')}`;
+  const storageAssignment = `storage = CASE WHEN ${protectedIntake}
+    THEN CASE WHEN ${sameIntake} THEN excluded.storage ELSE NULL END ELSE excluded.storage END`;
   const shareAssignments = preserveShare ? '' : [
     'share_slug', 'share_password_salt', 'share_password_hash', 'share_expires_at',
     'share_max_downloads', 'share_title', 'share_description',
@@ -262,7 +278,7 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
        ${insertOnly ? 'ON CONFLICT DO NOTHING' : `ON CONFLICT(id) DO UPDATE SET
          kv_key = excluded.kv_key,
          is_folder = excluded.is_folder,
-         storage = excluded.storage,
+         ${storageAssignment},
          storage_key = excluded.storage_key,
          ${storageExtraAssignment},
          file_type = excluded.file_type,

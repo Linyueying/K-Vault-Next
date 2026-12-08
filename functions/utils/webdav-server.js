@@ -1,3 +1,4 @@
+import { isRollbackTelegramIntake } from './rollback-compat.js';
 import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js';
 /**
  * WebDAV **服务端** 核心逻辑。
@@ -950,6 +951,9 @@ export async function davCopyFile(env, sourcePath, destPath, overwrite = false, 
 async function prepareDavCopy(env, srcStat, dest, scoped) {
   const { folderPath, name } = splitDavPath(dest, scoped);
   const sourceMetadata = srcStat.record.metadata;
+  if (isRollbackTelegramIntake(sourceMetadata, srcStat.kvKey)) {
+    throw Object.assign(new Error('Telegram intake is unavailable in the compatibility worker.'), { code: 'PRECONDITION_FAILED' });
+  }
   const mime = sourceMetadata.mime || 'application/octet-stream';
   let stored, fileSize;
   if (sourceMetadata.telegramChunked && Array.isArray(sourceMetadata.telegramChunks)) {
