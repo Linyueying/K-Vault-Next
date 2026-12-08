@@ -216,6 +216,18 @@ test('Telegram uses the server wait duration even when the browser clock is behi
   assert.equal(item.status, 'success');
 });
 
+test('Telegram requests the next permit as soon as a short pacing wait expires', async t => {
+  const { app, item, requests } = setup(t, {
+    mode: 'telegram', chunked: true, firstPartPending: true, receiptTransitMs: 1100,
+  });
+  const upload = app.drainUploadScheduler();
+  await flush();
+  assert.deepEqual(requests, ['init', 'prepare', 'part', 'prepare']);
+  t.mock.timers.tick(100);
+  await upload;
+  assert.equal(item.status, 'success');
+});
+
 test('Telegram retries an interrupted completion response in the existing session', async t => {
   const { app, item, requests } = setup(t, { mode: 'telegram', chunked: true, interruptedResponse: 'complete' });
   await app.drainUploadScheduler();

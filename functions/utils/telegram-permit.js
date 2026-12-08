@@ -77,7 +77,8 @@ export async function prepareTelegramPart(env, owner, input) {
       slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at) {
     return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
   }
-  const retryAt = Math.max(at + 500, slot.cooldown, slot.next_start_ms, Math.min(slot.until_ms, at + 5000));
+  const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, Math.min(slot.until_ms, at + 5000));
+  const retryAt = blockedUntil > at ? blockedUntil : at + 500;
   return Response.json({ state: 'wait', retryAt, retryAfterMs: retryAt - at, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
 }
 
@@ -90,19 +91,24 @@ export async function consumePermit(db, task, index, ticket, sha256, attemptId) 
   const { uploadId, telegramChatId: chat, ownerId } = task;
   const lateAttempt = !task.remoteSourceId && typeof attemptId === 'string' &&
     /^[a-f0-9-]{36}$/i.test(attemptId) ? attemptId : null;
-  const now = Date.now(), nextStartAt = now + TELEGRAM_SEND_SPACING_MS;
-  const row = await db.prepare(`UPDATE telegram_channel_permits SET
-    ticket=CASE WHEN until_ms<=? THEN ? ELSE ticket END, sending=1, until_ms=?, next_start_ms=?
+  const now = Date.now();
+  // Local ingress starts with the reservation. Recover its issue time from the
+  // old lease before replacing it, including for a ticket carried by a receipt.
+  // Remote range transfers start only when this Worker consumes the permit.
+  return db.prepare(`UPDATE telegram_channel_permits SET
+    ticket=CASE WHEN until_ms<=? THEN ? ELSE ticket END, sending=1, until_ms=?,
+    next_start_ms=(CASE WHEN ? THEN ? ELSE MIN(?, until_ms - ?) END) + ?
     WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND next_start_ms<=?
     AND (until_ms>? OR (attempt=? AND until_ms>0 AND until_ms>?))
     AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.chat_id=?
       AND s.owner_id=? AND s.next_index=? AND ${openSession})
     AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)
-    RETURNING ticket`)
-    .bind(now, crypto.randomUUID(), now + SENDING_LEASE_MS, nextStartAt, chat, uploadId, index, ticket, sha256, now,
+    RETURNING ticket, next_start_ms AS nextStartAt`)
+    .bind(now, crypto.randomUUID(), now + SENDING_LEASE_MS,
+      Number(Boolean(task.remoteSourceId)), now, now, RESERVATION_MS, TELEGRAM_SEND_SPACING_MS,
+      chat, uploadId, index, ticket, sha256, now,
       now, lateAttempt, now - (LOCAL_INGRESS_DEADLINE_MS - RESERVATION_MS),
       uploadId, chat, ownerId, index, chat, now).first();
-  return row ? { ticket: row.ticket, nextStartAt } : null;
 }
 
 export function releasePermit(db, chat, ticket) {

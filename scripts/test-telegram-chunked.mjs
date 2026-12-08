@@ -2081,12 +2081,12 @@ test('Telegram carried permit survives a lost receipt and still checks the chann
 });
 
 // Exercise the public handlers without chunkPost's test-only automatic permit.
-function localPermitFixture(t) {
+function localPermitFixture(t, transferMs = 3500) {
   const { env } = makeEnv();
   const telegram = createMockTelegramServer();
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   t.mock.method(globalThis, 'fetch', (...args) => {
-    t.mock.timers.tick(3500); // enough time to offer the next permit
+    t.mock.timers.tick(transferMs);
     return telegram.mockFetch(...args);
   });
   const payload = new Uint8Array(MB), hash = sha256(payload);
@@ -2107,6 +2107,30 @@ function localPermitFixture(t) {
     return { status: response.status, body: await response.json() };
   }
   return { env, telegram, begin, prepare, send };
+}
+
+// Use one server clock for the reservation, buffered browser ingress and Telegram transfer.
+for (const [ingressMs, remainingMs] of [[1000, 1200], [2100, 100], [2200, 0], [20000, 0]]) {
+  test(`local Telegram pacing counts ${ingressMs}ms of ingress and 1000ms of forwarding`, async t => {
+    const { begin, prepare, send } = localPermitFixture(t, 1000);
+    const id = await begin(), attempt = crypto.randomUUID();
+    const first = await prepare(id, 0, attempt);
+    t.mock.timers.tick(ingressMs);
+    const receipt = await send(id, 0, first.body.ticket, attempt);
+    assert.equal(receipt.status, 200);
+    assert.equal(receipt.body.nextPrepareWaitMs, remainingMs);
+    if (remainingMs) {
+      assert.equal(receipt.body.nextPermit, undefined);
+      const wait = await prepare(id, 1, attempt);
+      assert.equal(wait.body.state, 'wait');
+      assert.equal(wait.body.retryAfterMs, remainingMs);
+      t.mock.timers.tick(remainingMs);
+    }
+    const next = await prepare(id, 1, attempt);
+    assert.equal(next.body.state, 'send');
+    if (!remainingMs) assert.equal(receipt.body.nextPermit.ticket, next.body.ticket);
+    assert.equal((await send(id, 1, next.body.ticket, attempt)).status, 200);
+  });
 }
 
 test('delayed ingress after a valid Telegram prepare completes the first and carried parts without resending bytes', async t => {

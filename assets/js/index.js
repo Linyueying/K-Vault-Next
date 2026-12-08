@@ -4312,7 +4312,7 @@
           }
           const waitMs = Number.isFinite(data?.retryAfterMs) ? data.retryAfterMs : data?.retryAt - Date.now();
           if (data?.state !== "wait" || !Number.isFinite(waitMs)) throw new Error("分片许可响应无效");
-          const delay = Math.max(250, waitMs);
+          const delay = waitMs > 0 ? waitMs : 250;
           if (data.reason === "cooldown" && delay > 300000) {
             const error = this.uploadResponseError(429, { code: "TG_RATE_LIMITED" }, "Telegram 长时间频控", delay);
             error.longCooldown = true;
