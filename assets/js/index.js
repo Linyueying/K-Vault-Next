@@ -5794,15 +5794,14 @@
         try {
           download = await kv.prepareResumableDownload(nativeUrl, fileName, size, "home", { useBrowserStorage });
         } catch (err) {
-          if (err?.name === "AbortError") {
-            if (!useBrowserStorage && size > kv.downloadBlobBudget && kv.canStageTelegramDownload()) {
-              this.showToast("未选择保存位置，下载未开始", "info", {
-                duration: 12000,
-                actionLabel: "由浏览器保存",
-                action: () => this.startResumableDownload(rawUrl, fileName, size, true),
-              });
-            } else this.showToast("未选择保存位置，下载未开始", "info");
-          } else this.showToast("无法准备文件下载", "error");
+          const feedback = kv.downloadErrorFeedback(err, true);
+          const options = feedback.kind === "save-cancelled" && !useBrowserStorage &&
+            size > kv.downloadBlobBudget && kv.canStageTelegramDownload() ? {
+              duration: 12000,
+              actionLabel: "由浏览器保存",
+              action: () => this.startResumableDownload(rawUrl, fileName, size, true),
+            } : undefined;
+          this.showToast(feedback.message, feedback.type, options);
           return;
         } finally {
           this.downloadPreparing = false;
@@ -5818,8 +5817,9 @@
           speed: "",
         };
 
+        let job;
         try {
-          const job = kv.downloadResumable(dlUrl, {
+          job = kv.downloadResumable(dlUrl, {
             fileName: fileName || "download",
             maxConcurrency: 3,
             writable,
@@ -5840,26 +5840,25 @@
           });
           const res = await job.promise;
           if (res && res.fallbackNative) {
-            if (kv.guardDownload(dlUrl, fileName)) return;
-            if (res.reason !== "storage-moved") {
-              this.showToast("当前浏览器无法保存此 Telegram 大文件，请换用支持文件写入的浏览器", "error");
-              return;
+            if (!kv.canFallbackToNativeDownload(res, true)) {
+              throw new Error("当前浏览器无法保存此文件，请换用支持文件写入的浏览器");
             }
+            if (kv.guardDownload(dlUrl, fileName)) return;
             this.showToast("文件已不在 Telegram，已切换浏览器原生下载", "info");
             this._doNativeDownload(dlUrl, fileName);
           } else {
             this.showToast(`已下载 [${fileName || "文件"}]`, "success");
           }
         } catch (err) {
-          if (writable && typeof writable.abort === "function") {
+          // Once a job exists, its promise owns writer and spool cleanup.
+          if (!job && writable && typeof writable.abort === "function") {
             try { await writable.abort(); } catch (_) {}
           }
           if (err && (err.status === 404 || err.status === 410)) {
             this.markHistoryAsMissing(rawUrl);
           }
-          if (!err || err.message !== "__CANCELLED__") {
-            this.showToast((err && err.message) || "分片下载失败，请稍后重试", "error");
-          }
+          const feedback = kv.downloadErrorFeedback(err, false);
+          this.showToast(feedback.message, feedback.type);
         } finally {
           this.downloadProgress.active = false;
           this.downloadProgress.speed = "";

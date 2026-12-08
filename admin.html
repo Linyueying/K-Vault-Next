@@ -7525,9 +7525,11 @@ const __kvApp = Vue.createApp({
       const listedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
       this.telegramDownload = { fileName, loaded: 0, total: listedSize, status: '准备下载…', cancel: null };
       let writable, job;
+      let preparing = true;
       try {
         const prepared = await KVault.prepareResumableDownload(url, fileName, listedSize, 'admin', { useBrowserStorage });
         writable = prepared.writable;
+        preparing = false;
         job = KVault.downloadResumable(prepared.url, {
           fileName, writable, requireTelegramChunks: true, reportSaving: true,
           onProgress: (update) => {
@@ -7549,31 +7551,29 @@ const __kvApp = Vue.createApp({
         this.showToast(`正在分片下载「${fileName}」`, 'info');
         const result = await job.promise;
         if (result?.fallbackNative) {
-          if (result.reason !== 'storage-moved') {
-            this.showToast('当前浏览器无法保存此 Telegram 大文件，请换用支持文件写入的浏览器', 'error');
-            return;
+          if (!KVault.canFallbackToNativeDownload(result, true)) {
+            throw new Error('当前浏览器无法保存此文件，请换用支持文件写入的浏览器');
           }
           // Only a confirmed storage migration may switch to a non-Telegram download.
+          const nativeUrl = this.buildDownloadUrl(prepared.url);
+          if (KVault.guardDownload(nativeUrl, fileName)) return;
           this.showToast('文件已不在 Telegram，已切换浏览器原生下载', 'info');
-          window.location.assign(this.buildDownloadUrl(url));
+          window.location.assign(nativeUrl);
           return;
         }
         this.showToast(`已下载「${fileName}」`, 'success');
       } catch (error) {
-        if (writable) await writable.abort().catch(() => {});
-        if (error?.message === '__CANCELLED__') {
-          this.showToast('已取消下载', 'info');
-        } else if (job && error?.name === 'AbortError') {
-          this.showToast('下载已中断，请重试', 'error');
-        } else if (error?.name === 'AbortError') {
-          if (!useBrowserStorage && listedSize > KVault.downloadBlobBudget && KVault.canStageTelegramDownload()) {
-            this.showToast('未选择保存位置，下载未开始', 'info', {
-              duration: 12000,
-              actionLabel: '由浏览器保存',
-              action: () => this.startTelegramDownload(url, fileName, size, true),
-            });
-          } else this.showToast('未选择保存位置，下载未开始', 'info');
-        } else this.showToast(error?.message || '分片下载失败', 'error');
+        if (!job && writable && typeof writable.abort === 'function') {
+          try { await writable.abort(); } catch (_) {}
+        }
+        const feedback = KVault.downloadErrorFeedback(error, preparing);
+        const options = feedback.kind === 'save-cancelled' && !useBrowserStorage &&
+          listedSize > KVault.downloadBlobBudget && KVault.canStageTelegramDownload() ? {
+            duration: 12000,
+            actionLabel: '由浏览器保存',
+            action: () => this.startTelegramDownload(url, fileName, size, true),
+          } : undefined;
+        this.showToast(feedback.message, feedback.type, options);
       } finally {
         this.telegramDownload = null;
       }

@@ -198,11 +198,13 @@
     url.searchParams.delete("dl");
     url.searchParams.delete("preview");
     let writable;
+    let preparing = true;
     let resultPhase = "idle";
     try {
       // Open the save picker in the click handler to retain user activation.
       const prepared = await KVault.prepareResumableDownload(url.href, fileName, fileSize, "direct", { useBrowserStorage });
       writable = prepared.writable;
+      preparing = false;
       setPhase("active");
       showConnection();
       job = KVault.downloadResumable(prepared.url, {
@@ -212,9 +214,16 @@
 
       const result = await job.promise;
       if (result?.fallbackNative) {
-        resultPhase = "error";
-        showStatus("需要更换浏览器");
-        showFeedback("notice", "当前浏览器无法保存此文件", browserHint, { offerCopy: true });
+        if (!KVault.canFallbackToNativeDownload(result, true)) {
+          throw new Error("当前浏览器无法保存此文件，请换用支持文件写入的浏览器");
+        }
+        const nativeUrl = new URL(prepared.url, window.location.href);
+        nativeUrl.searchParams.set("dl", "1");
+        if (KVault.guardDownload(nativeUrl.href, fileName)) return;
+        showStatus("已交给浏览器下载");
+        showFeedback("notice", "文件已不在 Telegram", "已切换浏览器原生下载，请查看浏览器的下载记录。");
+        setText(startLabel, "重新下载");
+        window.location.assign(nativeUrl.href);
       } else {
         resultPhase = "done";
         showProgress(result?.size || fileSize, result?.size || fileSize, true);
@@ -223,16 +232,20 @@
         setText(startLabel, "重新下载");
       }
     } catch (error) {
-      if (writable && !job) await writable.abort().catch(() => {});
-      if (error?.name === "AbortError" || error?.message === "__CANCELLED__") {
+      if (!job && writable && typeof writable.abort === "function") {
+        try { await writable.abort(); } catch (_) {}
+      }
+      const feedbackState = KVault.downloadErrorFeedback(error, preparing);
+      if (feedbackState.kind === "save-cancelled" || feedbackState.kind === "cancelled") {
         showProgress(0, fileSize);
-        showStatus(job ? "下载已取消" : "未选择保存位置", job ? "再次开始将从头下载。"
-          : offerBrowserSave ? "可重新选择保存位置，或点击「由浏览器保存」。" : "");
-        if (job) resultPhase = "cancelled";
+        const cancelled = feedbackState.kind === "cancelled";
+        showStatus(feedbackState.message, cancelled ? "再次开始将从头下载。"
+          : offerBrowserSave && !useBrowserStorage ? "可重新选择保存位置，或点击「由浏览器保存」。" : "");
+        if (cancelled) resultPhase = "cancelled";
         setText(startLabel, startText);
       } else {
         resultPhase = "error";
-        const message = error?.message || "下载失败，请稍后重试。";
+        const message = feedbackState.message;
         const id = /\s*·\s*下载编号 ([a-f0-9-]{36})$/i.exec(message);
         showStatus("下载失败", "重新下载会从头开始。");
         showFeedback("error", "下载失败", (id ? message.slice(0, id.index) : message) +

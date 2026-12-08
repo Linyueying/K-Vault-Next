@@ -469,7 +469,18 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   assert.equal((await direct.arrayBuffer()).byteLength, 4);
 });
 
+function withDownloadPolicy(KVault) {
+  const window = { location: { href: 'https://vault.test/' } };
+  loadDownloader(() => {}, { window });
+  return {
+    downloadErrorFeedback: window.KVault.downloadErrorFeedback,
+    canFallbackToNativeDownload: window.KVault.canFallbackToNativeDownload,
+    ...KVault,
+  };
+}
+
 function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}) {
+  KVault = withDownloadPolicy(KVault);
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
   const elements = Object.fromEntries([
     'file-name', ...[
@@ -535,7 +546,7 @@ test('the direct page starts on click, retains authentication, and shows progres
   assert.equal(ui('cancel').hidden, true);
 });
 
-test('direct Android-style picker interruption requires a separate browser-save click', async () => {
+test('direct mocked picker interruption requires a separate browser-save click', async () => {
   const size = 500 * 1024 * 1024;
   let pickerCalls = 0, starts = 0;
   const window = {
@@ -559,7 +570,7 @@ test('direct Android-style picker interruption requires a separate browser-save 
   const first = ui('start').click();
   assert.equal(pickerCalls, 1, 'picker opens during the original click');
   await first;
-  assert.equal(ui('status').textContent, '未选择保存位置');
+  assert.equal(ui('status').textContent, '未选择保存位置，下载未开始');
   assert.equal(starts, 0, 'dismissing the picker does not start a download');
   await ui('browser-save').click();
   assert.equal(pickerCalls, 1, 'explicit browser-save does not reopen the picker');
@@ -578,7 +589,7 @@ test('the direct page hides browser-save if staging is unavailable', async () =>
   }, size, { showSaveFilePicker() {} });
   assert.equal(ui('browser-save').hidden, true);
   await ui('start').click();
-  assert.equal(ui('status').textContent, '未选择保存位置');
+  assert.equal(ui('status').textContent, '未选择保存位置，下载未开始');
   assert.equal(ui('browser-save').hidden, true);
 });
 
@@ -666,6 +677,7 @@ for (const resumeImmediately of [false, true]) {
 }
 
 function mountAdminDownload(KVault) {
+  KVault = withDownloadPolicy(KVault);
   const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
   const start = html.indexOf('    async startTelegramDownload(');
   const end = html.indexOf('    /* ================= 下载（交给浏览器原生下载栏）', start);
@@ -720,10 +732,13 @@ test('admin reports interruption after a download starts without offering the pi
   const admin = mountAdminDownload({
     guardDownload: () => false, downloadBlobBudget: 1, canStageTelegramDownload: () => true,
     prepareResumableDownload: async url => ({ url, writable: { async abort() { aborted++; } } }),
-    downloadResumable() { return { promise: Promise.reject(new DOMException('interrupted', 'AbortError')) }; },
+    downloadResumable(_url, options) {
+      return { promise: Promise.reject(new DOMException('interrupted', 'AbortError'))
+        .finally(() => options.writable.abort()) };
+    },
   });
   await admin.startTelegramDownload('https://vault.test/file/demo', 'demo', 10);
-  assert.deepEqual(admin.messages.at(-1), ['下载已中断，请重试', 'error']);
+  assert.deepEqual(admin.messages.at(-1).slice(0, 2), ['下载已中断，请重试', 'error']);
   assert.equal(admin.telegramDownload, null);
   assert.equal(aborted, 1);
 });
@@ -1269,7 +1284,7 @@ test('admin list and preview both use the shared downloader for a large Telegram
     assert.equal(options.requireTelegramChunks, true);
     options.onProgress({ loaded: size / 2, total: size });
     return {
-      promise: failDownload ? Promise.reject(new Error('Telegram HTTP 503'))
+      promise: failDownload ? Promise.reject(new Error('Telegram HTTP 503')).finally(() => options.writable.abort())
         : new Promise(resolve => { finishDownload = resolve; }),
       cancel() {},
     };
@@ -1304,7 +1319,7 @@ test('admin list and preview both use the shared downloader for a large Telegram
   await previewFile.download();
   assert.equal(segmented.length, 2);
   assert.ok(aborted);
-  assert.deepEqual(notices.at(-1), ['Telegram HTTP 503', 'error']);
+  assert.deepEqual(notices.at(-1).slice(0, 2), ['Telegram HTTP 503', 'error']);
   admin.downloadEntry(small);
   assert.deepEqual(native, [['https://vault.test/file/small.flac', 'small.flac']]);
 });
