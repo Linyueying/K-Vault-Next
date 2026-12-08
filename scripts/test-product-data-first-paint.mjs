@@ -112,7 +112,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     let auth = [503,{}], status = [503,{}], show = [503,{}], limits = [503,{}], mount = [503,{}];
     const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
     const writes = [];
-    const uploadReads = [], uploadPosts = [];
+    const uploadReads = [], uploadPosts = [], uploadMetrics = [];
     let uploadAuthReply;
     await page.route('**/*', async route => {
       const u = new URL(route.request().url()); if(u.origin !== origin) return route.abort();
@@ -126,6 +126,10 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
       if (uploadAuthReply && method === 'POST' && name === '/upload') {
         uploadPosts.push({type:route.request().headers()['content-type'],body:route.request().postData()});
         return route.fulfill({json:[{src:'/file/r2:startup-fixture.txt'}]});
+      }
+      if (uploadAuthReply && method === 'POST' && name === '/api/upload-metrics') {
+        uploadMetrics.push(route.request().postDataJSON());
+        return route.fulfill({status:204});
       }
       let pair = name==='/api/auth/check' ? auth : name==='/api/status' ? status : name==='/api/show' ? show : name==='/api/collect' ? limits
         : name==='/api/manage/webdav-root' ? mount : name==='/api/manage/settings' ? [200,{webdav:{enabled:true}}]
@@ -202,7 +206,16 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'),chooseFile.click()]);
     await chooser.setFiles(uploadFixture);
     await page.locator(`.row__title[title="${uploadFixture.name}"]`).waitFor();
-    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/upload']);
+    // Completion telemetry is a side effect of the real upload. It may arrive
+    // before or after the result renders, but no other write is expected.
+    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/upload', ...uploadMetrics.map(()=>'/api/upload-metrics')]);
+    assert.ok(uploadMetrics.length <= 1);
+    for (const report of uploadMetrics) {
+      assert.equal(report.source,'file');
+      assert.equal(report.backend,'r2');
+      assert.equal(report.outcome,'complete');
+      assert.equal(report.confirmedBytes,uploadFixture.buffer.length);
+    }
     assert.equal(uploadPosts.length,1);
     assert.match(uploadPosts[0].type,/^multipart\/form-data;/);
     // Chromium may omit Blob-backed bytes in intercepted postDataEntries;
