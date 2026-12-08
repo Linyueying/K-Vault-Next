@@ -208,6 +208,157 @@
     };
   }
 
+  // One admission window for the whole page, not one per file. Only opted-in
+  // native multipart requests provide evidence for raising the old two-slot cap.
+  function createR2UploadWindow(now = () => scope.performance.now()) {
+    const BASE = 2, MAX = 4, BYTE_LIMIT = 128 * 1024 * 1024;
+    const active = new Set(), waiting = [], remoteDrains = new Set();
+    let bytes = 0, cap = BASE, generation = 0, sample = null, trial = null;
+    let nextProbeAt = 0, penaltyUntil = 0, remoteTransfers = 0;
+
+    function setCap(value) {
+      cap = value;
+      generation++;
+      sample = null;
+    }
+
+    function sampleFullWindow() {
+      const t = now();
+      if (remoteTransfers || active.size !== cap || cap < BASE || t < nextProbeAt ||
+          [...active].some(request => !request.adaptive || request.generation !== generation)) return;
+      if (!sample || (sample.underfilledAt !== null && t - sample.underfilledAt > 250)) {
+        sample = { started: t, acknowledged: 0, bytes: 0, maxPart: 0, underfilledAt: null };
+      }
+      sample.underfilledAt = null;
+      for (const request of active) sample.maxPart = Math.max(sample.maxPart, request.bytes);
+    }
+
+    function noteReceipt(request, acknowledged) {
+      if (!sample || !request.adaptive || request.generation !== generation) return;
+      const t = now();
+      if (!acknowledged || (sample.underfilledAt !== null && t - sample.underfilledAt > 250)) {
+        sample = null;
+        return;
+      }
+      const elapsed = t - sample.started;
+      sample.acknowledged++;
+      sample.bytes += request.bytes;
+      if (sample.acknowledged < 2 * cap || elapsed < 500) return;
+      const rate = sample.bytes / elapsed;
+      if (trial && rate < trial.rate * 1.15) {
+        const previousCap = trial.cap;
+        trial = null;
+        nextProbeAt = now() + 30000;
+        setCap(previousCap);
+        return;
+      }
+      if (cap < MAX && sample.maxPart * (cap + 1) <= BYTE_LIMIT) {
+        trial = { cap, rate };
+        setCap(cap + 1);
+      } else {
+        trial = sample = null;
+      }
+    }
+
+    function noteFailure(request, error) {
+      if (!request.adaptive || request.signal?.aborted) return;
+      const status = Number(error?.status);
+      if (!(status === 429 || status === 408 || status >= 500 || error?.retryable || error?.isTimeout || error?.networkError)) return;
+      const delay = Math.min(300000, Math.max(5000, Number(error?.retryAfterMs) || 0));
+      penaltyUntil = Math.max(penaltyUntil, now() + delay);
+      nextProbeAt = Math.max(nextProbeAt, penaltyUntil);
+      trial = null;
+      setCap(1);
+    }
+
+    function pump() {
+      if (cap < BASE && now() >= penaltyUntil) setCap(BASE);
+      while (waiting.length) {
+        // FIFO: a normal direct/range request keeps its original two-slot
+        // admission and cannot be starved by trying an extra multipart lane.
+        const next = waiting[0];
+        const requestCap = next.adaptive && !remoteTransfers ? cap : Math.min(BASE, cap);
+        if (active.size >= requestCap || bytes + next.bytes > BYTE_LIMIT) break;
+        waiting.shift();
+        next.signal?.removeEventListener("abort", next.cancel);
+        if (next.signal?.aborted) { next.reject(next.signal.reason || transportError("abort")); continue; }
+        next.generation = generation;
+        if (!next.adaptive) sample = null;
+        active.add(next);
+        bytes += next.bytes;
+        sampleFullWindow();
+        next.resolve();
+      }
+    }
+
+    async function withSlot(signal, request, size, adaptive = false) {
+      signal?.throwIfAborted();
+      if (!Number.isSafeInteger(size) || size < 0 || size > BYTE_LIMIT) throw new RangeError("R2 请求超过并发字节预算");
+      const entry = { signal, bytes: size, adaptive: adaptive === true };
+      await new Promise((resolve, reject) => {
+        Object.assign(entry, { resolve, reject, cancel() {
+          const index = waiting.indexOf(entry);
+          if (index !== -1) waiting.splice(index, 1);
+          reject(signal.reason || transportError("abort"));
+          pump();
+        } });
+        signal?.addEventListener("abort", entry.cancel, { once: true });
+        waiting.push(entry);
+        pump();
+      });
+      let acknowledged = false;
+      try {
+        signal?.throwIfAborted();
+        const result = await request(() => { acknowledged = true; });
+        noteReceipt(entry, acknowledged);
+        return result;
+      } catch (error) {
+        noteFailure(entry, error);
+        throw error;
+      } finally {
+        active.delete(entry);
+        bytes -= size;
+        if (active.size <= BASE) for (const drained of remoteDrains) drained();
+        if (sample?.underfilledAt === null && active.size < cap) sample.underfilledAt = now();
+        if (!active.size && !waiting.length) {
+          // Do not inherit an unproven lane count across idle uploads.
+          trial = null;
+          setCap(now() < penaltyUntil ? 1 : BASE);
+        }
+        pump();
+      }
+    }
+
+    // A single-request URL transfer can choose R2 server-side, but its bodies
+    // are not browser parts and their acknowledgments are not visible here.
+    // Keep the original two-browser-slot behavior while it might use R2.
+    async function withRemoteTransfer(signal, request) {
+      signal?.throwIfAborted();
+      remoteTransfers++;
+      trial = null;
+      setCap(Math.min(cap, BASE));
+      try {
+        if (active.size > BASE) await new Promise((resolve, reject) => {
+          const remove = () => {
+            signal?.removeEventListener("abort", abort);
+            remoteDrains.delete(drained);
+          };
+          const drained = () => { remove(); resolve(); };
+          const abort = () => { remove(); reject(signal.reason || transportError("abort")); };
+          signal?.addEventListener("abort", abort, { once: true });
+          remoteDrains.add(drained);
+        });
+        signal?.throwIfAborted();
+        return await request();
+      } finally {
+        remoteTransfers--;
+        pump();
+      }
+    }
+
+    return Object.freeze({ withSlot, withRemoteTransfer, snapshot: () => ({ cap, active: active.size, bytes }) });
+  }
+
   // "again" is reserved for reconnect/transport probes and doesn't consume an
   // online attempt. The adapter decides, and may veto even a nominal 5xx.
   async function retry(operation, { maxAttempts, assertActive, onFailure }) {
@@ -373,7 +524,7 @@
   // Explicit halt for range-fallback/AirDrop adapters, never an ACK.
   const SKIP_PART = Symbol("upload-part-skipped");
   const api = Object.freeze({ xhrJson, fetchJson, readJson, readTransferEvents, retry, createPlan, runParts,
-    computeUploadedBytes, computeProgressPercent, scaleProgress, createRequestSemaphore, createAdminFilesUploader, SKIP_PART });
+    computeUploadedBytes, computeProgressPercent, scaleProgress, createRequestSemaphore, createR2UploadWindow, createAdminFilesUploader, SKIP_PART });
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (scope && typeof scope === "object") scope.KVaultUploadEngine = api;

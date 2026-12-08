@@ -629,6 +629,7 @@ async function handleUploadRequest(context) {
       storageMode: normalizedStorage,
       chunkBackend,
       r2Multipart: !!r2Multipart,
+      ...(r2Multipart && !remoteSourceId && r2AdaptiveUploadEnabled(env) ? { r2AdaptiveMultipart: true } : {}),
       telegramChunked: isTelegramChunked,
       resumed: false,
       uploadedChunks: [],
@@ -940,6 +941,7 @@ async function tryResumeTask(env, ownerId, req) {
     totalChunks: taskData.totalChunks,
     chunkBackend: taskData.chunkBackend,
     r2Multipart: !!taskData.r2Multipart,
+    ...(taskData.r2Multipart && !taskData.remoteSourceId && r2AdaptiveUploadEnabled(env) ? { r2AdaptiveMultipart: true } : {}),
     telegramChunked: taskData.chunkBackend === 'telegram',
     resumed: true,
     uploadedChunks,
@@ -954,6 +956,10 @@ async function tryResumeTask(env, ownerId, req) {
     storageMode: taskData.storageMode,
     folderPath: taskData.folderPath || '',
   });
+}
+
+function r2AdaptiveUploadEnabled(env) {
+  return String(env.R2_ADAPTIVE_UPLOAD ?? '').trim().toLowerCase() === 'true';
 }
 
 function getOwnerId(auth) {

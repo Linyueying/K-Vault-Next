@@ -515,7 +515,9 @@
 
   const transfers = window.KVaultTransferRecords;
   const UploadEngine = window.KVaultUploadEngine;
-  const withR2RequestSlot = UploadEngine.createRequestSemaphore(2);
+  // Admin loads this adapter lazily; its already-loaded engine may be older.
+  const r2UploadWindow = UploadEngine.createR2UploadWindow?.();
+  const withR2RequestSlot = r2UploadWindow?.withSlot || UploadEngine.createRequestSemaphore(2);
   const withTelegramSlot = UploadEngine.createRequestSemaphore(1);
   // Recent confirmed uploads on this page. Ignore stale network measurements.
   const telegramLink = { sampledAt: 0, bytesPerSecond: 0, interruptions: 0 };
@@ -1573,7 +1575,11 @@
             onProgress?.(loaded, total);
           },
           onBytes: bytes => uploadMetrics?.progress(bytes),
-          onSent: () => { bodySent = true; uploadMetrics?.sent(); },
+          onSent: () => {
+            bodySent = true;
+            if (task?.adminDirectStarted) task.adminDirectBodySent = true;
+            uploadMetrics?.sent();
+          },
           onOpen: xhr => {
             if (!task) return;
             if (this.adminUploadRouteBase && url === this.fileUploadEndpoint("direct")) task.adminDirectStarted = true;
@@ -1602,17 +1608,17 @@
         result._xhr = request._xhr;
         return result;
       },
-      async withFileUploadSlot(mode, item, token, send) {
+      async withFileUploadSlot(mode, item, token, send, bytes = item.size, adaptiveR2 = false) {
         const slot = mode === "telegram" ? withTelegramSlot : mode === "r2" ? withR2RequestSlot : null;
         if (!slot) return send();
         const controller = Vue.markRaw(new AbortController());
         if (!item.abortControllers) item.abortControllers = Vue.markRaw(new Set());
         item.abortControllers.add(controller);
         try {
-          return await slot(controller.signal, () => {
+          return await slot(controller.signal, acknowledge => {
             this.assertTaskRunning(item, token);
-            return send(controller.signal);
-          });
+            return send(controller.signal, acknowledge);
+          }, bytes, adaptiveR2);
         } catch (error) {
           if (controller.signal.aborted) throw new Error("__ABORTED__");
           throw error;
@@ -2944,7 +2950,7 @@
                   },
                 }));
                 const result = task.storage === "r2"
-                  ? await withR2RequestSlot(signal, () => active() ? send() : null)
+                  ? await withR2RequestSlot(signal, () => active() ? send() : null, expectedLen)
                   : await withTelegramSlot(signal, async () => {
                     const permit = await this.prepareTelegramSend(part, signal, sec => {
                       task.phase = "resuming";
@@ -3153,7 +3159,7 @@
             if (!rangeOutcome?.fallbackSingle) return;
           }
 
-          const result = await this.measureUpload(task, "transferMs", async () => {
+          const singleTransfer = () => this.measureUpload(task, "transferMs", async () => {
             const {data} = await UploadEngine.fetchJson(`${this.baseURL}/api/upload-from-url`, {fetcher: fetch, request: {
               method: "POST",
               headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
@@ -3173,6 +3179,9 @@
             }, parse: response => this.readUrlTransfer(response, task)});
             return data;
           });
+          const mayUseR2 = task.requestedStorage === "r2" || task.requestedStorage === "auto" || task.overflowFallback;
+          const result = await (mayUseR2 && r2UploadWindow
+            ? r2UploadWindow.withRemoteTransfer(controller.signal, singleTransfer) : singleTransfer());
           if (result.status < 200 || result.status >= 300) {
             throw this.uploadResponseError(result.status, result.data, "转存失败");
           }
@@ -4544,6 +4553,8 @@
 
           const plan = UploadEngine.createPlan({size: file.size, partSize: chunkSize, totalParts: totalChunks, confirmed: integrity ? candidates : serverDone});
           const doneSet = plan.done;
+          const adaptiveR2 = Boolean(r2UploadWindow) && isR2Streaming && initData.r2Multipart === true &&
+            initData.r2AdaptiveMultipart === true && totalChunks - doneSet.size >= 8;
           const telegramPacing = { attemptId: crypto.randomUUID() };
           const prehashNext = index => {
             if (!isTelegramChunked || !integrity || index >= totalChunks || doneSet.has(index) ||
@@ -4578,7 +4589,7 @@
           // The core marks a part confirmed only after this adapter validates its receipt.
           try {
             await UploadEngine.runParts(plan, {
-              concurrency: isR2Streaming ? 2 : 1,
+              concurrency: adaptiveR2 ? 4 : isR2Streaming ? 2 : 1,
               assertActive: () => this.assertTaskRunning(item, token),
               onProgress: progress => {
                 if (item.runToken !== token) return;
@@ -4598,9 +4609,11 @@
                 prehashNext(index + 1);
                 const part = {uploadId, chunkIndex: index, size, sha256, attemptId: telegramPacing.attemptId};
                 const url = this.fileUploadEndpoint("chunk") + "?uploadId=" + encodeURIComponent(uploadId) + "&chunkIndex=" + index;
+                const validReceipt = receipt => receipt?.success && (!sha256 || receipt.sha256 === sha256) &&
+                  (!(isTelegramChunked || isR2Streaming) || (receipt.partNumber === number && receipt.etag));
                 return UploadEngine.retry(async () => {
                   if (!lane.canRetry()) return UploadEngine.SKIP_PART;
-                  const receipt = await this.withFileUploadSlot(effectiveMode, item, token, async signal => {
+                  const receipt = await this.withFileUploadSlot(effectiveMode, item, token, async (signal, acknowledge) => {
                     let ticket;
                     item.statusTone = "";
                     if (isTelegramChunked) {
@@ -4630,6 +4643,14 @@
                     prehashNext(index + 2);
                     try {
                       const result = await sending;
+                      if (acknowledge && adaptiveR2) {
+                        this.assertTaskRunning(item, token);
+                        if (!validReceipt(result) || result.chunkIndex !== index || result.size !== size ||
+                            typeof result.etag !== "string" || !result.etag.trim()) {
+                          throw Object.assign(new Error("存储回执与发送的分片不匹配"), {retryable: true});
+                        }
+                        if (!result.reused) acknowledge();
+                      }
                       if (isTelegramChunked && result?.success) sampleTelegramLink(size, Date.now() - startedAt, false);
                       return result;
                     } catch (error) {
@@ -4638,10 +4659,9 @@
                       }
                       throw error;
                     }
-                  });
+                  }, size, adaptiveR2);
                   this.assertTaskRunning(item, token);
-                  if (!receipt?.success || (sha256 && receipt.sha256 !== sha256) ||
-                      ((isTelegramChunked || isR2Streaming) && (receipt.partNumber !== number || !receipt.etag))) {
+                  if (!validReceipt(receipt)) {
                     throw new Error("存储回执与发送的分片不匹配");
                   }
                   return receipt;
@@ -6414,7 +6434,8 @@
           onProgress?.({
             bytes: done ? file.size : bytes, totalBytes: file.size,
             percent: done ? 100 : UploadEngine.computeProgressPercent(bytes, file.size),
-            phase: done ? "success" : task.status === "processing" || (file.size > 0 && bytes === file.size) ? "processing" : "uploading",
+            bodySent: task.adminDirectBodySent === true,
+            phase: done ? "success" : task.adminDirectBodySent || task.status === "processing" || (file.size > 0 && bytes === file.size) ? "processing" : "uploading",
             text: done ? "已上传" : task.statusText,
           });
         } catch (_) {}
@@ -6425,7 +6446,7 @@
         set(item, key, value) {
           if (item[key] === value) return true;
           item[key] = value;
-          if (key === "status" || key === "statusText" || key === "uploadedBytes") notify();
+          if (key === "status" || key === "statusText" || key === "uploadedBytes" || key === "adminDirectBodySent") notify();
           return true;
         },
       });
