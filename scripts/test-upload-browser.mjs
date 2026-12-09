@@ -39,7 +39,7 @@ function memoryKv() {
   };
 }
 
-async function workbench(t, mobile, names) {
+async function workbench(t, mobile, names, folders = []) {
   const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,
     args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -146,7 +146,8 @@ async function workbench(t, mobile, names) {
       req.resume(); res.writeHead(204).end();
     } else {
       if (req.method !== 'GET') errors.push('Unexpected ' + req.method + ' ' + u.pathname);
-      res.writeHead(u.pathname === '/api/manage/folders' ? 200 : 404, {'Content-Type':'application/json'}).end('{"folders":[]}');
+      res.writeHead(u.pathname === '/api/manage/folders' ? 200 : 404, {'Content-Type':'application/json'})
+        .end(JSON.stringify({folders: u.pathname === '/api/manage/folders' ? folders : []}));
     }
   }
   server = createServer((req,res) => serve(req,res).catch(error => {
@@ -278,3 +279,49 @@ test('upload browser: a second tab finishes the same file and the paused tab rep
   assert.equal(await published(one),expected);
   assert.deepEqual(errors,[]);
 });
+
+for (const mobile of [false, true]) {
+  test('upload folder tree: recursive events reach workbench on ' + (mobile ? 'narrow' : 'desktop'),
+    browserTest, async t => {
+      const path = 'team/files/notes';
+      const {open, errors} = await workbench(t, mobile, [], [{path, fileCount:3}]);
+      const page = await open();
+      const press = target => mobile ? target.tap() : target.click();
+      const row = name => page.locator('.tree-panel .tree-row').filter({has:page.getByText(name,{exact:true})});
+      const destination = page.locator('.upload-destination__folder strong');
+      await press(page.locator('[data-dock-slot="1"]'));
+      await press(page.getByRole('button',{name:'上传目录',exact:true}));
+      await row('team').waitFor();
+      assert.equal(await row('files').count(), 0);
+      await press(row('team').locator('.tree-row__arrow'));
+      await press(row('files').locator('.tree-row__arrow'));
+      const leaf = row('notes');
+      await leaf.waitFor();
+      assert.equal(await leaf.locator('.tree-row__count').innerText(), '3 文件');
+      assert.equal(await destination.textContent(), '根目录', 'expanding never selects a folder');
+
+      if (!mobile) await leaf.hover();
+      await press(leaf.getByTitle('重命名'));
+      const rename = page.getByRole('alertdialog',{name:'重命名目录'});
+      assert.equal(await rename.locator('input').inputValue(), path);
+      await press(rename.getByRole('button',{name:'取消'}));
+      await press(leaf.getByTitle('删除'));
+      const remove = page.getByRole('alertdialog',{name:'删除目录'});
+      assert.ok((await remove.innerText()).includes(path));
+      await press(remove.getByRole('button',{name:'保留'}));
+      await press(leaf.getByTitle('分享此目录'));
+      const share = page.locator('.modal--dialog').filter({has:page.getByText('同时包含子目录中的文件',{exact:true})});
+      assert.ok((await share.locator('.summary').innerText()).includes(path));
+      await press(share.getByTitle('关闭'));
+      assert.equal(await destination.textContent(), '根目录', 'action clicks do not bubble to select');
+
+      await press(leaf.locator('.tree-row__name'));
+      assert.equal(await destination.textContent(), path);
+      assert.equal(await page.locator('.breadcrumb__item--current').textContent(), 'notes');
+      assert.equal(await page.evaluate(() => localStorage.getItem('uploadFolderPath')), path);
+      await press(row('files').locator('.tree-row__arrow'));
+      await leaf.waitFor({state:'detached'});
+      assert.equal(await destination.textContent(), path, 'collapsing preserves the selection');
+      assert.deepEqual(errors, []);
+    });
+}
