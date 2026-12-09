@@ -49,7 +49,9 @@ test('top-level transfer dock has its own route, keyboard target and viewport fe
   assert.equal([...dock.matchAll(/data-dock-slot="/g)].length,4);
   assert.match(dock,/data-dock-slot="3"[\s\S]*?activeSection==='transfers'[\s\S]*?goSection\('transfers'\)/);
   assert.doesNotMatch(dock.split('data-dock-slot="1"')[0],/transfers/);
-  assert.match(html,/\.transfer-notice\{position:fixed/);
+  const sheet = html.match(/<link rel="stylesheet" href="(\/assets\/css\/admin\.css)">/);
+  assert.ok(sheet, 'admin loads its own stylesheet');
+  assert.match(readFileSync(new URL('.' + sheet[1], root), 'utf8'),/\.transfer-notice\{position:fixed/);
   assert.match(html,/aria-live="polite" aria-atomic="true">\{\{ transferAnnouncement \}\}/);
   assert.match(html,/class="transfer-notice[\s\S]+?@click="openTransferNotice">查看传输/);
   assert.ok(html.indexOf('/assets/js/transfer-center.js') < html.indexOf('/assets/js/download-engine.js'));

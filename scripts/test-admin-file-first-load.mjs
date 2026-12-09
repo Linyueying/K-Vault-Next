@@ -5,6 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../assets/css/admin.css', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -225,11 +226,11 @@ test('the dock renders its real starting section before the app mounts', () => {
     assert.equal(app.dockIndicatorIndex, dock);
     assert.equal(app.sectionFromPath(path), section);
   }
-  assert.doesNotMatch(html, /#app:not\(\.is-booted\)\s+\.toolbar-card[^{}]*\{[^}]*animation\s*:/);
+  assert.doesNotMatch(html + css, /#app:not\(\.is-booted\)\s+\.toolbar-card[^{}]*\{[^}]*animation\s*:/);
 });
 
 test('admin navigation is static on entry and bottom icons are inline', () => {
-  assert.match(html, /\.admin-header-wrap\s+\.kv-header\s*\{animation:none\}/);
+  assert.match(css, /\.admin-header-wrap\s+\.kv-header\s*\{animation:none\}/);
   assert.match(html, /<nav class="kv-nav"[^>]+data-kv-nav-no-intro/);
   const dock = html.match(/<nav class="dock admin-dock"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(dock);

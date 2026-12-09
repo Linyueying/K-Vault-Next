@@ -22,6 +22,7 @@ import os
 import re
 import sys
 from collections import defaultdict
+from check_style import with_page_styles
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
@@ -306,6 +307,8 @@ def main():
         expect_js = [x for x in ref_js if x in js_cmp]
         if js_cmp != expect_js:
             probs.append('JS 共享层顺序 %s 与基准 %s 不一致' % (js_cmp, expect_js))
+        if p == 'admin.html' and css[-3:] != ['quick-look.css', 'admin.css', 'product-controls.css']:
+            probs.append('后台样式必须保留在 quick-look.css 与 product-controls.css 之间')
         # 未登记的覆盖层 = 新插了一层，必须显式登记（在下方 used_late 统一处理）
         if probs:
             b_bad += 1
@@ -337,9 +340,8 @@ def main():
 
     # ---------------------------------------------- C. 跨页重复的 CSS 类定义
     print('\n[C] 跨页重复定义的 CSS 类（应上收到 design-system.css）')
-    per_page = {}
-    for p in PAGES:
-        per_page[p] = css_classes(style_blocks(read(p)))
+    page_styles = {p: style_blocks(with_page_styles(p, read(p))) for p in PAGES}
+    per_page = {p: css_classes(css) for p, css in page_styles.items()}
 
     owner = defaultdict(list)
     for p, classes in per_page.items():
@@ -403,7 +405,7 @@ def main():
     for c in redefined:
         shared_props = rule_decls(shared_raw, c)
         for p in redefined[c]:
-            page_props = rule_decls(style_blocks(read(p)), c)
+            page_props = rule_decls(page_styles[p], c)
             overlap = page_props & shared_props
             if overlap:
                 truly_overriding.setdefault(c, []).append(p)
@@ -445,7 +447,7 @@ def main():
                 'modal', 'modal__panel', 'theme-toggle-round']
     d_bad = 0
     for p in PAGES:
-        blocks = top_level_blocks(style_blocks(read(p)))
+        blocks = top_level_blocks(page_styles[p])
         # 只看无条件块（不在 @media 内的）
         unconditional = set()
         for sel, in_at in blocks:
