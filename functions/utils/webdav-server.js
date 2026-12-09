@@ -457,7 +457,7 @@ async function putToTelegram(body, fileName, mime, env) {
   const chatId = envValue(env, 'TG_CHAT_ID');
   if (!chatId) throw new Error('Telegram 未配置（缺少 TG_CHAT_ID）。');
 
-  // PUT 已读成不可变 Blob；仅在 MIME 不同时改标签。COPY 的 ArrayBuffer 仍按原方式封装。
+  // PUT 和虚拟分片 COPY 可复用不可变 Blob；单文件 COPY 的 ArrayBuffer 仍按原方式封装。
   const type = mime || 'application/octet-stream';
   if (body instanceof Blob && body.type !== type) body = body.slice(0, body.size, type);
   const filePart = () => body instanceof Blob ? body : new Blob([body], { type });
@@ -971,8 +971,8 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
     const telegramChunks = [];
     try {
       for (const chunk of manifest.chunks) {
-        const bytes = await readTelegramBytes(sourceEnv, chunk.fileId);
-        if (!bytes || bytes.byteLength !== chunk.size) throw new Error('Telegram 分片长度不匹配。');
+        const bytes = await readTelegramBody(sourceEnv, chunk.fileId, true);
+        if (!bytes || bytes.size !== chunk.size) throw new Error('Telegram 分片长度不匹配。');
         const part = await putToTelegram(bytes, name + '.part', 'application/octet-stream', env);
         telegramChunks.push({ i: chunk.i, size: chunk.size, fileId: part.extra.telegramFileId,
           msgId: part.extra.telegramMessageId });
@@ -1160,13 +1160,13 @@ async function readBackendBytes(env, stat) {
   if (storage === 'telegram') {
     const fileId = metadata.telegramFileId || String(stat.kvKey).split('.')[0];
     const scoped=metadata.collectTelegram?collectTelegramEnv(env,metadata.collectTelegram):env;
-    return scoped?readTelegramBytes(scoped,fileId):null;
+    return scoped?readTelegramBody(scoped,fileId):null;
   }
 
   return null;
 }
 
-async function readTelegramBytes(env, fileId) {
+async function readTelegramBody(env, fileId, asBlob = false) {
   const options=env.COLLECT_TELEGRAM_READ_SCOPE?{redirect:'manual'}:{};
   const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`,options);
   const data = await res.json().catch(() => null);
@@ -1175,7 +1175,8 @@ async function readTelegramBytes(env, fileId) {
   if(env.COLLECT_TELEGRAM_READ_SCOPE && !/^[A-Za-z0-9_/-]+\.[A-Za-z0-9]+$/.test(filePath))return null;
   const origin = envValue(env, 'TG_API_BASE') || 'https://api.telegram.org';
   const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`,options);
-  return binRes.ok ? binRes.arrayBuffer() : null;
+  if (!binRes.ok) return null;
+  return asBlob ? binRes.blob() : binRes.arrayBuffer();
 }
 
 export { MB };
