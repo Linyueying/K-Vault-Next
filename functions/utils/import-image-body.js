@@ -89,6 +89,8 @@ export async function readImportImage(response, maxBytes) {
   }
   return {
     size, head: parts[0].subarray(0, 256), buffer,
+    // File snapshots only the used ranges; a multipart upload needs no contiguous JS copy.
+    toFile: (name, type) => new File(parts, name, { type }),
     // Small uploads keep the normal fixed body. Large binary writes stream
     // verified bytes directly; never refetch an origin to regenerate a body.
     binaryBody: () => size <= STREAM_CHUNK ? buffer() : sizedByteStream(chunks(), size),

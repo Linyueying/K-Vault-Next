@@ -174,3 +174,65 @@ test('GitHub Contents rejects an oversized declared import before consuming it',
   assert.equal((await res.json()).error.code, 'IMPORT_TOO_LARGE');
   assert.deepEqual([cancelled,pulls],[true,0]);
 });
+
+for (const mode of ['incremental', 'fallback']) {
+  test('v1 Telegram import preserves verified multipart bytes and dedup receipts: ' + mode, async t => {
+    if (mode === 'incremental') installDigest(t);
+    const bytes = image(1024 * 1024 + 741), sha = digest(bytes), name = '相册 01.png';
+    const saved = new Map(), uploads = [], notices = [];
+    let sourceReads = 0, joinedBytes = 0, collecting = false;
+    // The source uses 1703-byte chunks; none of the bounded input slabs is this size.
+    const nativeSet = Uint8Array.prototype.set;
+    t.mock.method(Uint8Array.prototype, 'set', function(part, offset) {
+      if (collecting && this.byteLength === bytes.length) joinedBytes += part.byteLength;
+      return nativeSet.call(this, part, offset);
+    });
+    t.mock.method(globalThis, 'fetch', async (target, options) => {
+      const url = new URL(target);
+      if (url.hostname === 'origin.example') {
+        sourceReads++;
+        collecting = true;
+        return source(bytes, { 'Content-Type': 'image/jpeg' });
+      }
+      collecting = false;
+      assert.equal(options.method, 'POST');
+      if (url.pathname.endsWith('/sendMessage')) {
+        notices.push(JSON.parse(options.body));
+        return Response.json({ ok: true });
+      }
+      assert.equal(url.pathname, '/botfixture/sendDocument');
+      assert.deepEqual([...options.body.keys()], ['chat_id', 'document']);
+      assert.equal(options.body.get('chat_id'), 'fixture-chat');
+      const file = options.body.get('document');
+      assert.ok(file instanceof File);
+      uploads.push([file.name, file.type, file.size, digest(new Uint8Array(await file.arrayBuffer()))]);
+      return Response.json({ ok: true, result: { message_id: 7, document: { file_id: 'fixture-image' } } });
+    });
+    const kv = {
+      async put(k, value, { metadata } = {}) { saved.set(k, { value, metadata }); },
+      async get(k, opts) { const v = saved.get(k)?.value ?? null; return opts?.type === 'json' && v ? JSON.parse(v) : v; },
+      async getWithMetadata(k) { return saved.get(k) ?? { value: null, metadata: null }; },
+    };
+    const bindings = { img_url: kv, TG_BOT_TOKEN: 'fixture', TG_CHAT_ID: 'fixture-chat' };
+    const extra = { deduplicate: true, fileName: name, folder: '相册' };
+    const first = await run('telegram', bindings, undefined, extra);
+    const data = (await first.json()).data;
+    assert.equal(first.status, 201);
+    assert.equal(data.deduplicated, false);
+    assert.deepEqual(data.file, { id: 'fixture-image.png', name, size: bytes.length, mime: 'image/png', sha256: sha, storage: 'telegram' });
+    assert.equal(data.links.download, 'https://vault.example/file/fixture-image.png');
+    const replay = await run('telegram', bindings, undefined, extra);
+    const hit = (await replay.json()).data;
+    assert.equal(replay.status, 200);
+    assert.equal(hit.deduplicated, true);
+    assert.deepEqual(hit.file, data.file);
+    assert.deepEqual(hit.links, data.links);
+    assert.equal(sourceReads, 2);
+    assert.deepEqual(uploads, [[name, 'image/png', bytes.length, sha]]);
+    const record = saved.get('fixture-image.png').metadata;
+    assert.deepEqual([record.fileName, record.fileSize, record.folderPath, record.telegramMessageId], [name, bytes.length, '相册', 7]);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].reply_to_message_id, 7);
+    if (mode === 'incremental') assert.equal(joinedBytes, 0, 'no whole-image JS join before File snapshot');
+  });
+}

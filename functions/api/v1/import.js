@@ -131,8 +131,8 @@ function appendCommonMetadata(metadata, folderPath) {
   return folderPath ? { ...metadata, folderPath } : metadata;
 }
 
-async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  const file = new File([bytes], fileName, { type: mime });
+async function uploadToTelegramStorage(env, { image, mime, fileName, extension, fileSize, folderPath }) {
+  const file = image.toFile(fileName, mime);
   const { method: apiEndpoint, field } = getTelegramUploadMethodAndField(mime);
 
   const formData = new FormData();
@@ -223,7 +223,7 @@ async function uploadToR2Storage(env, { bytes, mime, fileName, extension, fileSi
 
 async function storeImage(env, storage, file) {
   if (storage === 'r2') return uploadToR2Storage(env, { ...file, bytes: file.image.binaryBody() });
-  if (storage === 'telegram') return uploadToTelegramStorage(env, { ...file, bytes: file.image.buffer() });
+  if (storage === 'telegram') return uploadToTelegramStorage(env, file);
   if (!isUploadBackendConfigured(storage, env)) {
     throw new ImportError('STORAGE_NOT_CONFIGURED', `${storage} is not configured.`, 400);
   }
