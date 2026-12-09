@@ -81,6 +81,56 @@ test('concurrent 429 responses share the latest cooldown before any lane makes a
   assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: 24 }, (_, i) => i));
 });
 
+test('Telegram memory lanes seal bounded Blob batches and discard sealed bytes on a short replay', async () => {
+  const MiB = 1024 * 1024, span = 5 * MiB, size = span * 2;
+  const rangeAttempts = new Map();
+  const rawSizes = [];
+  const headers = {
+    ETag: '"memory-v1"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+    'X-KVault-Chunk-Size': String(span),
+  };
+
+  class TracedBlob extends Blob {
+    constructor(parts, options) {
+      super(parts, options);
+      const raw = parts.reduce((n, part) => n + (ArrayBuffer.isView(part) ? part.byteLength : 0), 0);
+      if (raw) rawSizes.push(raw);
+    }
+  }
+
+  const download = loadDownloader(async (_url, opts) => {
+    if (opts.method === 'HEAD') {
+      return new Response(null, { headers: { ...headers, 'Content-Length': String(size) } });
+    }
+    const range = opts.headers.Range;
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range).map(Number);
+    assert.equal(end + 1 - start, span);
+    const attempt = 1 + (rangeAttempts.get(range) || 0);
+    rangeAttempts.set(range, attempt);
+    const short = start === 0 && attempt === 1;
+    let i = 0;
+    const data = new ReadableStream({
+      pull(controller) {
+        if (i === (short ? 4 : 5)) return controller.close();
+        controller.enqueue(new Uint8Array(MiB).fill(short ? 255 : i + start / MiB));
+        i++;
+      },
+    });
+    return new Response(data, {
+      status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}` },
+    });
+  }, { Blob: TracedBlob });
+
+  const { blob } = await download('https://vault.test/file/sample', { autoSave: false }).promise;
+  assert.equal(rangeAttempts.get(`bytes=0-${span - 1}`), 2, 'resume the memory lane from its original starting byte');
+  assert.equal(rangeAttempts.get(`bytes=${span}-${size - 1}`), 1);
+  const expected = Buffer.alloc(size);
+  for (let i = 0; i < 10; i++) expected.fill(i, i * MiB, (i + 1) * MiB);
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), expected);
+  assert.ok(rawSizes.includes(4 * MiB));
+  assert.ok(rawSizes.every(n => n <= 4 * MiB), 'do not materialize a complete streamed memory lane all at once');
+});
+
 test('oversize Telegram downloads without disk support do not issue an unbounded GET', async () => {
   const download = loadDownloader(async (_url, options) => {
     assert.equal(options.method, 'HEAD');
