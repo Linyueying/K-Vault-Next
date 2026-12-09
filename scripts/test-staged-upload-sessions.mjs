@@ -246,9 +246,18 @@ test('a password-protected D1 session stores only a salted verifier, stays prote
   assert.equal((await call(env,init,{...plan,uploadId:id,recoverCompleted:true})).code,'UPLOAD_CONTRACT_CHANGED');
 });
 
-test('WebDAV KV chunks prefer exact native reads and store the precise payload', async t => {
+for (const storageMode of ['webdav', 's3']) {
+  test(`${storageMode} staged KV chunks prefer exact native reads and store the precise payload`, t => verifyNativeStagedChunk(t, storageMode));
+}
+
+async function verifyNativeStagedChunk(t, storageMode) {
   const { env, entries } = fixture(t);
-  const { uploadId } = await call(env, init, plan);
+  if (storageMode === 's3') Object.assign(env, {
+    S3_ENDPOINT: 'https://s3.fixture.invalid', S3_BUCKET: 'fixture', S3_REGION: 'us-east-1',
+    S3_ACCESS_KEY_ID: 'fixture-id', S3_SECRET_ACCESS_KEY: 'fixture-local-only', S3_NATIVE_MULTIPART: '0',
+  });
+  const { uploadId, chunkBackend } = await call(env, init, { ...plan, storageMode });
+  assert.equal(chunkBackend, 'kv');
   const checks = [];
   const body = {
     getReader(options) {
@@ -282,7 +291,7 @@ test('WebDAV KV chunks prefer exact native reads and store the precise payload',
   const stored = entries.get('chunk:' + uploadId + ':0');
   assert.deepEqual(new Uint8Array(stored.value), bytes);
   assert.equal(stored.metadata.sha256, digest);
-});
+}
 
 test('exact native upload reads preserve length checks, cancellation and stream failures', async () => {
   for (const mode of ['exact', 'short', 'long', 'errored', 'fallback']) {
