@@ -45,7 +45,10 @@ export async function prepareStagedPublication(context, job) {
   // keep the verified pieces but avoid a second contiguous file allocation.
   const streamParts = typeof FixedLengthStream === 'function' &&
     (storageType === 'webdav' || (storageType === 'github' && getGitHubConfig(env).mode === 'releases'));
-  const assemble = () => assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums, streamParts);
+  const nativeKv = storageType === 's3' && chunkBackend === 'kv' &&
+    typeof ReadableStreamBYOBReader === 'function' &&
+    typeof ReadableStreamBYOBReader.prototype.readAtLeast === 'function';
+  const assemble = () => assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums, streamParts, nativeKv);
 
   if (isBufferedUploadBackend(storageType)) {
     const result = await finalizeStagedWrite(env, { ...taskData, uploadId }, completionSha256, () => {
@@ -148,15 +151,26 @@ function verifiedPartStream(parts, length) {
   return sizedByteStream(consume(), length);
 }
 
-async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums, streamParts) {
+async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums, streamParts, nativeKv) {
   const parts = streamParts ? [] : null;
-  const completeBuffer = streamParts ? null : new Uint8Array(fileSizeNum);
+  let completeBuffer = streamParts ? null : new Uint8Array(fileSizeNum);
   let offset = 0;
 
   for (let i = 0; i < totalChunks; i++) {
-    let chunkData;
+    let chunkData, direct;
     try {
-      chunkData = await readChunkData(uploadId, i, chunkBackend, env);
+      if (nativeKv && offset < fileSizeNum) {
+        const source = await env.img_url.get(chunkDataKey(uploadId, i), { type: 'stream' });
+        if (source?.getReader) {
+          const reader = nativePartReader(source);
+          if (reader) direct = await readPartInto(reader, completeBuffer, offset);
+          else chunkData = await new Response(source).arrayBuffer();
+        } else {
+          chunkData = source;
+        }
+      } else {
+        chunkData = await readChunkData(uploadId, i, chunkBackend, env);
+      }
     } catch (err) {
       console.error(`readChunkData ${i} error:`, err);
       return { response: jsonResponse(
@@ -164,15 +178,17 @@ async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fi
         503
       ) };
     }
-    if (!chunkData) {
+    if (!direct && !chunkData) {
       return { response: jsonResponse(
         { error: `分片 ${i} 数据缺失`, code: 'CHUNK_MISSING' },
         400
       ) };
     }
-    const bytes = ArrayBuffer.isView(chunkData)
-      ? new Uint8Array(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength) : new Uint8Array(chunkData);
-    if (offset + bytes.byteLength > fileSizeNum) {
+    if (direct) completeBuffer = direct.target;
+    const bytes = direct ? completeBuffer.subarray(offset, offset + direct.length)
+      : ArrayBuffer.isView(chunkData)
+        ? new Uint8Array(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength) : new Uint8Array(chunkData);
+    if (direct?.overflow || offset + bytes.byteLength > fileSizeNum) {
       return { response: jsonResponse(
         { error: `分片 ${i} 超出声明文件大小`, code: 'CHUNK_OVERFLOW' },
         400
@@ -182,7 +198,7 @@ async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fi
       return { response: integrityRepairResponse([i]) };
     }
     if (parts) parts.push(bytes);
-    else completeBuffer.set(bytes, offset);
+    else if (!direct) completeBuffer.set(bytes, offset);
     offset += bytes.byteLength;
   }
 
@@ -196,6 +212,48 @@ async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fi
     ) };
   }
   return { buffer: parts || completeBuffer.buffer };
+}
+
+function nativePartReader(stream) {
+  let reader;
+  try { reader = stream.getReader({ mode: 'byob' }); }
+  catch (err) { if (err instanceof TypeError) return null; throw err; }
+  if (typeof reader.readAtLeast === 'function') return reader;
+  reader.releaseLock();
+  return null;
+}
+
+async function readPartInto(reader, target, offset) {
+  let ended = false;
+  try {
+    const capacity = target.byteLength;
+    const remaining = capacity - offset;
+    const { value } = await reader.readAtLeast(remaining, target.subarray(offset));
+    // BYOB transfers the whole backing, including all previously verified parts.
+    if (!value || value.buffer.byteLength !== capacity) throw new TypeError('KV BYOB did not return its backing buffer');
+    const next = new Uint8Array(value.buffer);
+    const length = value.byteLength;
+    let overflow = false;
+    if (length === remaining) {
+      // Keep the assembled buffer out of the EOF probe. Drain an overlong part
+      // so that a subsequent read error still takes precedence over overflow.
+      const tail = await reader.read(new Uint8Array(1));
+      overflow = !tail.done;
+      if (overflow) {
+        let scratch = new Uint8Array(64 * 1024);
+        for (;;) {
+          const step = await reader.read(scratch);
+          if (step.done) break;
+          scratch = new Uint8Array(step.value.buffer);
+        }
+      }
+    }
+    ended = true;
+    return { target: next, length, overflow };
+  } finally {
+    if (!ended) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 async function readChunkData(uploadId, chunkIndex, chunkBackend, env) {
