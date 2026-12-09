@@ -1,4 +1,3 @@
-import { isS3NativeId, s3NativeTaskKey } from './s3-native-upload.js';
 import { ensureSchema } from './schema.js';
 import { envValue } from './env-config.js';
 import { isChunkSha256 } from './upload-integrity.js';
@@ -15,19 +14,6 @@ export async function createTelegramSession(env, task) {
     (upload_id,owner_id,chat_id,file_size,chunk_size,total_chunks,contract,remote,expires_at)
     VALUES (?,?,?,?,?,?,?,?,?)`).bind(task.uploadId, task.ownerId, task.telegramChatId, task.fileSize,
       task.chunkSize, task.totalChunks, JSON.stringify(task), Number(Boolean(task.remoteSourceId)), task.expiresAt).run();
-}
-
-// TG task ids use a dedicated namespace. Reading the immutable contract from
-// the same D1 database as prepare avoids KV propagation delays on a new session.
-export function isTelegramSessionId(id) {
-  return /^74[a-f0-9]{32}$/.test(id);
-}
-
-export async function readUploadTask(env, id) {
-  if (isS3NativeId(id)) return env.img_url.get(s3NativeTaskKey(id), { type: 'json' });
-  if (!isTelegramSessionId(id)) return env.img_url.get(`upload:${id}`, { type: 'json' });
-  const row = await env.DB.prepare('SELECT contract,expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
-  return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at } : null;
 }
 
 // The terminal outcome is written by complete/abort under their existing task guard.

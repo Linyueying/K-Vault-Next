@@ -1,23 +1,20 @@
+import { MAX_UPLOAD_FORM_BYTES, readUploadForm, UploadBodyTooLarge } from './utils/upload-body.js';
 import { sendTelegramFileStreaming } from './utils/telegram-transfer.js';
 import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './utils/telegram-cooldown.js';
 import { observeUploadRequest } from './utils/upload-metrics.js';
-import { recordStorageNode } from './utils/storage-location.js';
 import { envValue } from './utils/env-config.js';
 import { checkAuthentication, isAuthRequired } from "./utils/auth.js";
 import { checkGuestUpload, incrementGuestCount } from "./utils/guest.js";
 import { getClientIp, fixedWindowRateLimit } from "./utils/ratelimit.js";
-import { createS3Client } from "./utils/s3client.js";
-import { uploadToDiscord } from "./utils/discord.js";
-import { hasHuggingFaceConfig, uploadToHuggingFace } from "./utils/huggingface.js";
-import { hasWebDAVConfig, normalizeWebDAVPath, uploadToWebDAV } from "./utils/webdav.js";
-import { hasGitHubConfig, normalizeGitHubStoragePath, uploadToGitHub } from "./utils/github.js";
-import { canDiscardUncommittedFile, getRecordWithKey, putRecordIndex, putKvFileMetadata } from "./utils/file-record.js";
-import { isD1Required } from "./utils/d1-authority.js";
+import { persistUploadMetadata, uploadRecordWriter, UploadShareError } from "./utils/upload-record.js";
+import { isBufferedUploadBackend, saveBufferedUpload } from './utils/buffered-upload.js';
+import { isUploadBackendConfigured } from './utils/upload-capabilities.js';
+import { canDiscardUncommittedFile } from "./utils/file-record.js";
 import { normalizeFolderPath } from "./utils/file-list.js";
 import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
-  createSignedTelegramFileId,
+  buildTelegramDirectId,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -26,17 +23,12 @@ import {
   SIGNED_LINK_SECRET_MISSING_MESSAGE,
 } from "./utils/telegram.js";
 import {
-  applyShareOptions,
-  attachShareSummary,
-  buildShareSummary,
-  extractUploadKey,
   findShareSlugOwner,
   hasShareOptions,
   parseShareOptions,
   validateShareOptions,
 } from "./utils/share-options.js";
-import { MAX_IN_MEMORY_ASSEMBLY } from "./utils/chunk-limits.js";
-import { scheduleWarm } from "./utils/byte-cache.js";
+import { DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT, TELEGRAM_WEB_UPLOAD_LIMIT, MAX_IN_MEMORY_ASSEMBLY } from "./utils/chunk-limits.js";
 import { retryR2Op } from "./utils/r2-retry.js";
 
 const MB = 1024 * 1024;
@@ -46,10 +38,6 @@ const MB = 1024 * 1024;
 // multipart File / arrayBuffer / 后端请求体多种形态驻留内存，逼近
 // 128MB isolate 上限 —— 宁可把大文件推去分片通道，也不冒 OOM 风险。
 const DIRECT_UPLOAD_MAX_BYTES = MAX_IN_MEMORY_ASSEMBLY;
-
-// multipart 边界与表单字段的体积余量：Content-Length 早期门禁用它
-// 区分「可能合法」与「必然超限」。
-const DIRECT_UPLOAD_LENGTH_SLACK = 1 * MB;
 
 async function serveUploadPage(context, headOnly = false) {
   const { request, env } = context;
@@ -108,7 +96,7 @@ async function handleDirectUpload(context, timing, {
     const declaredLength = Number(request.headers.get("Content-Length") || 0);
     if (
       Number.isFinite(declaredLength) &&
-      declaredLength > DIRECT_UPLOAD_MAX_BYTES + DIRECT_UPLOAD_LENGTH_SLACK
+      declaredLength > MAX_UPLOAD_FORM_BYTES
     ) {
       return errorResponse(
         `上传体积超过直传上限 ${DIRECT_UPLOAD_MAX_BYTES / MB}MB，请改用分片上传。`,
@@ -179,11 +167,11 @@ async function handleDirectUpload(context, timing, {
       formData = new URLSearchParams(meta.fields || {});
       formData.set('storageMode', 'telegram');
     } else {
-      formData ??= await request.formData();
+      formData ??= await readUploadForm(request);
     }
     const uploadFile = rawFile ?? formData.get("file");
-    if (!uploadFile) {
-      throw new Error("未选择上传文件");
+    if (!uploadFile || typeof uploadFile === "string") {
+      return errorResponse("未选择上传文件", 400);
     }
 
     const fileName = String(uploadFile.name || "upload.bin");
@@ -211,19 +199,20 @@ async function handleDirectUpload(context, timing, {
     // Optional share settings: expiry / password / download cap / custom short
     // link. Only administrators may set them, so a guest can neither squat a
     // slug nor hand out a protected link. `/api/v1/upload` delegates the actual
-    // upload here and applies the very same fields itself afterwards, so that
-    // path is skipped to avoid writing the metadata twice.
+    // upload here and provides its own metadata writer for token policy and share fields.
     const shareOptions =
       isAdmin && !isApiTokenRequest ? parseShareOptions(formData) : null;
 
-    const storageMode = String(formData.get("storageMode") || "telegram").toLowerCase();
-    if (storageMode === "telegram") timing.backend = storageMode;
+    const requestedMode = String(formData.get("storageMode") || "telegram").toLowerCase();
+    const storageMode = requestedMode === "r2" || isBufferedUploadBackend(requestedMode) ? requestedMode : "telegram";
+    timing.backend = storageMode;
     const uploadValidation = validateDirectUpload(storageMode, uploadFile.size);
     if (!uploadValidation.ok) {
       return errorResponse(uploadValidation.message, uploadValidation.status);
     }
 
     if (hasShareOptions(shareOptions)) {
+      if (!env.img_url) return errorResponse("当前部署缺少 KV 绑定，无法设置分享保护。", 500);
       const shareOptionError = validateShareOptions(shareOptions);
       if (shareOptionError) {
         return errorResponse(shareOptionError, 400);
@@ -243,38 +232,20 @@ async function handleDirectUpload(context, timing, {
       }
     }
 
+    const commit = uploadRecordWriter(shareOptions, writeMetadata);
     let result;
 
     if (storageMode === "r2") {
       if (!env.R2_BUCKET) {
         return errorResponse("R2 未配置。");
       }
-      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, writeMetadata);
-    } else if (storageMode === "s3") {
-      if (!env.S3_ENDPOINT || !env.S3_ACCESS_KEY_ID) {
-        return errorResponse("S3 未配置。");
-      }
-      result = await uploadToS3(uploadFile, fileName, fileExtension, env, folderPath, writeMetadata);
-    } else if (storageMode === "discord") {
-      if (!env.DISCORD_WEBHOOK_URL && !env.DISCORD_BOT_TOKEN) {
-        return errorResponse("Discord 未配置。");
-      }
-      result = await uploadToDiscordStorage(uploadFile, fileName, fileExtension, env, folderPath, writeMetadata);
-    } else if (storageMode === "huggingface") {
-      if (!hasHuggingFaceConfig(env)) {
-        return errorResponse("HuggingFace 未配置。");
-      }
-      result = await uploadToHFStorage(uploadFile, fileName, fileExtension, env, folderPath, writeMetadata);
-    } else if (storageMode === "webdav") {
-      if (!hasWebDAVConfig(env)) {
-        return errorResponse("WebDAV 未配置。");
-      }
-      result = await uploadToWebDAVStorage(uploadFile, fileName, fileExtension, env, folderPath, writeMetadata);
-    } else if (storageMode === "github") {
-      if (!hasGitHubConfig(env)) {
-        return errorResponse("GitHub 未配置。");
-      }
-      result = await uploadToGitHubStorage(uploadFile, fileName, fileExtension, env, folderPath, writeMetadata);
+      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit);
+    } else if (isBufferedUploadBackend(storageMode)) {
+      if (!isUploadBackendConfigured(storageMode, env)) return errorResponse(`${storageMode} 未配置。`);
+      const item = await saveBufferedUpload(env, storageMode, await uploadFile.arrayBuffer(), {
+        fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
+      }, commit);
+      result = Response.json([item]);
     } else {
       result = await uploadToTelegramStorage(
         uploadFile,
@@ -283,55 +254,17 @@ async function handleDirectUpload(context, timing, {
         env,
         new URL(request.url).origin,
         folderPath,
-        writeMetadata,
+        commit,
         context,
         timing
       );
     }
 
-    if (result instanceof Response) {
-      if (!isAdmin) {
-        const status = result.status;
-        if (status >= 200 && status < 300) {
-          await incrementGuestCount(request, env);
-        }
-      }
-      if (result.ok && hasShareOptions(shareOptions)) {
-        return await attachShareOptions(env, result, shareOptions);
-      }
-      return result;
-    }
-
-    // -----------------------------------------------------------------------
-    // 上传成功后预热字节缓存（延迟优化 P1-1）
-    //
-    // 字节缓存是「首次付费、后续白嫖」的模型，而典型场景「上传完立刻把链接
-    // 甩到群里」恰好撞在最慢的那一次上。上传者先自己跑一趟把缓存填上，
-    // 之后谁点都是命中。失败不影响上传结果，所以整段包在 try 里。
-    //
-    // 用 clone() 读 body：result 是要返回给客户端的 Response，直接 json()
-    // 会把它的流消费掉。
-    // -----------------------------------------------------------------------
-    try {
-      const probe = typeof result?.clone === 'function' ? result.clone() : null;
-      if (probe?.ok) {
-        const body = await probe.json().catch(() => null);
-        const uploadedKey = body ? extractUploadKey(body) : null;
-        if (uploadedKey) {
-          // 响应体里没有文件大小，用请求体的 Content-Length 当上界：
-          // multipart 请求体必然 ≥ 文件本身，超上限时跳过预热是安全的方向。
-          const declared = Number(request.headers.get('Content-Length'));
-          await scheduleWarm(env, context, new URL(request.url).origin, uploadedKey, {
-            size: Number.isFinite(declared) && declared > 0 ? declared : undefined,
-          });
-        }
-      }
-    } catch (error) {
-      console.warn('schedule warm failed:', error?.message || error);
-    }
-
+    if (result.ok && !isAdmin) await incrementGuestCount(request, env);
     return result;
   } catch (error) {
+    if (error instanceof UploadBodyTooLarge) return errorResponse("上传体积超过直传上限，请改用分片上传。", 413);
+    if (error instanceof UploadShareError) return errorResponse(error.message, 409);
     console.error("Upload error:", error);
     return errorResponse(error.message);
   }
@@ -355,73 +288,6 @@ function errorResponse(message, status = 500) {
   });
 }
 
-/**
- * Publish the requested share settings on a file that has just been uploaded.
- *
- * The per-backend uploader owns the KV record, so this step only merges the
- * share fields into it; `functions/file/[id].js` enforces them on every read.
- *
- * It additionally appends a canonical share summary (`sharePath` & friends) to
- * the response body. The `src`/`fileName`/`size` fields stay untouched, so
- * existing clients are unaffected, while the browser UI can now recover the
- * short link from the response instead of relying on its own memory — which is
- * what made the link disappear after a refresh or a history restore.
- *
- * @param env - Cloudflare Pages environment (needs the `img_url` KV binding).
- * @param response - Successful uploader response (`[{ "src": "/file/<key>" }]`).
- * @param options - Parsed share options.
- * @returns The original response (with the summary merged in), or an explicit
- *   error when the settings could not be attached — failing loudly beats
- *   handing back a link the user believes is protected when it is not.
- */
-async function attachShareOptions(env, response, options) {
-  if (!env?.img_url) {
-    return errorResponse("当前部署缺少 KV 绑定，无法设置有效期 / 密码 / 短链。", 500);
-  }
-
-  let payload = null;
-  try {
-    payload = await response.clone().json();
-  } catch {
-    payload = null;
-  }
-
-  const key = extractUploadKey(payload);
-  if (!key) {
-    return errorResponse("无法定位刚上传的文件，分享设置未生效。", 502);
-  }
-
-  const record = await isD1Required(env)
-    ? (await getRecordWithKey(env, key, { fresh: true })).record
-    : await env.img_url.getWithMetadata(key);
-  if (!record?.metadata) {
-    return errorResponse(
-      "该存储未写入元数据（可能启用了低 KV 写入模式），无法设置有效期 / 密码 / 短链。",
-      409
-    );
-  }
-
-  let metadata;
-  try {
-    metadata = await applyShareOptions(env, key, record.metadata, options);
-  } catch (error) {
-    return errorResponse(error?.message || "写入分享设置失败。", 409);
-  }
-
-  const summary = buildShareSummary(metadata, key);
-  if (!summary) return response;
-
-  attachShareSummary(payload, summary);
-
-  const headers = new Headers(response.headers);
-  headers.set("Content-Type", "application/json; charset=utf-8");
-  return new Response(JSON.stringify(payload), {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
 function validateDirectUpload(storageMode, fileSize) {
   // r2/s3/webdav/github 原为 100MB，但直传实现是「multipart 解析 →
   // arrayBuffer() → 后端请求体」，100MB 文件在 128MB isolate 里会
@@ -431,17 +297,17 @@ function validateDirectUpload(storageMode, fileSize) {
   // 避免「同一后端直传与分片的上限语义互相矛盾」。
   const limits = {
     telegram: {
-      maxBytes: 20 * MB,
+      maxBytes: TELEGRAM_WEB_UPLOAD_LIMIT,
       status: 413,
       message: "Cloudflare Pages 上的 Telegram 网页上传限制为 20MB。较大的浏览器上传请使用 R2、S3、WebDAV 或 GitHub，或直接把文件发到 Telegram 后使用 Webhook 回链。",
     },
     discord: {
-      maxBytes: 25 * MB,
+      maxBytes: DISCORD_UPLOAD_LIMIT,
       status: 413,
       message: "Discord 上传上限受服务器加成影响，K-Vault 默认按 25MB 保守处理。",
     },
     huggingface: {
-      maxBytes: 35 * MB,
+      maxBytes: HUGGINGFACE_UPLOAD_LIMIT,
       status: 413,
       message: "HuggingFace regular upload is capped at 35MB in K-Vault. Use another storage backend for larger files.",
     },
@@ -482,12 +348,6 @@ function normalizeFileExtension(fileName) {
   return ext || "bin";
 }
 
-function joinStoragePath(folderPath, fileName) {
-  const base = normalizeFolderPath(folderPath);
-  if (!base) return fileName;
-  return `${base}/${fileName}`;
-}
-
 function randomId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 }
@@ -498,16 +358,6 @@ function appendCommonMetadata(metadata, folderPath) {
     ...metadata,
     folderPath,
   };
-}
-
-async function persistUploadMetadata(env, key, metadata) {
-  recordStorageNode(env, metadata);
-  if (metadata.storageType === "telegram") {
-    if (!await isD1Required(env)) await env.img_url.put(key, "", { metadata });
-  } else {
-    await putKvFileMetadata(env, key, metadata);
-  }
-  await putRecordIndex(env, key, { metadata });
 }
 
 async function uploadToTelegramStorage(
@@ -587,6 +437,9 @@ async function uploadToTelegramStorage(
     env
   );
 
+  if (!directId) throw new Error(SIGNED_LINK_SECRET_MISSING_MESSAGE);
+
+  let share;
   if (env.img_url && shouldWriteTelegramMetadata(env)) {
     const telegramKvKey = `${fileId}.${fileExtension}`;
     // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
@@ -606,7 +459,7 @@ async function uploadToTelegramStorage(
       },
       folderPath
     );
-    await writeMetadata(env, telegramKvKey, recordMetadata);
+    share = await writeMetadata(env, telegramKvKey, recordMetadata);
   }
 
   const directLink = buildTelegramDirectLink(env, directId, fallbackOrigin);
@@ -624,7 +477,7 @@ async function uploadToTelegramStorage(
   if (context.waitUntil) context.waitUntil(notice);
   else await notice;
 
-  return new Response(JSON.stringify([{ src: `/file/${directId}` }]), {
+  return new Response(JSON.stringify([{ src: `/file/${directId}`, ...share }]), {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
@@ -660,6 +513,7 @@ async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeM
     );
     objectWritten = true;
 
+    let share;
     if (env.img_url) {
       // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
       const recordMetadata = appendCommonMetadata(
@@ -675,10 +529,10 @@ async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeM
         },
         folderPath
       );
-      await writeMetadata(env, `r2:${objectKey}`, recordMetadata);
+      share = await writeMetadata(env, `r2:${objectKey}`, recordMetadata);
     }
 
-    return new Response(JSON.stringify([{ src: `/file/r2:${objectKey}` }]), {
+    return new Response(JSON.stringify([{ src: `/file/r2:${objectKey}`, ...share }]), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -690,257 +544,8 @@ async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeM
         console.warn(`R2 direct upload rollback delete failed (${objectKey}):`, delErr?.message || delErr);
       });
     }
+    if (error instanceof UploadShareError) throw error;
     console.error("R2 upload error:", error);
     return errorResponse(`R2 upload failed: ${error.message}`);
   }
-}
-
-async function uploadToS3(file, fileName, fileExtension, env, folderPath, writeMetadata) {
-  try {
-    const s3 = createS3Client(env);
-    const fileId = randomId("s3");
-    const objectKey = `${fileId}.${fileExtension}`;
-    const arrayBuffer = await file.arrayBuffer();
-
-    const uploaded = await s3.putObject(objectKey, arrayBuffer, {
-      contentType: file.type || "application/octet-stream",
-      metadata: {
-        "x-amz-meta-filename": fileName,
-        "x-amz-meta-uploadtime": Date.now().toString(),
-      },
-    });
-
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize: file.size,
-          storageType: "s3",
-          s3Key: objectKey,
-          s3VersionId: uploaded.versionId || undefined,
-        },
-        folderPath
-      );
-      await writeMetadata(env, `s3:${objectKey}`, recordMetadata);
-    }
-
-    return new Response(JSON.stringify([{ src: `/file/s3:${objectKey}` }]), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (error) {
-    console.error("S3 upload error:", error);
-    return errorResponse(`S3 upload failed: ${error.message}`);
-  }
-}
-
-async function uploadToDiscordStorage(file, fileName, fileExtension, env, folderPath, writeMetadata) {
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    const result = await uploadToDiscord(arrayBuffer, fileName, file.type, env);
-
-    if (!result.success) {
-      return errorResponse(`Discord upload failed: ${result.error}`);
-    }
-
-    const fileId = randomId("discord");
-    const kvKey = `discord:${fileId}.${fileExtension}`;
-
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize: file.size,
-          storageType: "discord",
-          discordChannelId: result.channelId,
-          discordMessageId: result.messageId,
-          discordAttachmentId: result.attachmentId,
-          discordUploadMode: result.mode,
-          discordWebhookId: result.webhookId || undefined,
-          discordSourceUrl: result.sourceUrl,
-        },
-        folderPath
-      );
-      await writeMetadata(env, kvKey, recordMetadata);
-    }
-
-    return new Response(JSON.stringify([{ src: `/file/${kvKey}` }]), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (error) {
-    console.error("Discord upload error:", error);
-    return errorResponse(`Discord upload failed: ${error.message}`);
-  }
-}
-
-async function uploadToHFStorage(file, fileName, fileExtension, env, folderPath, writeMetadata) {
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    const fileId = randomId("hf");
-    const hfPath = joinStoragePath(folderPath, `${fileId}.${fileExtension}`);
-
-    const result = await uploadToHuggingFace(arrayBuffer, hfPath, fileName, env);
-
-    if (!result.success) {
-      return errorResponse(`HuggingFace upload failed: ${result.error}`);
-    }
-
-    const kvKey = `hf:${fileId}.${fileExtension}`;
-
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize: file.size,
-          storageType: "huggingface",
-          hfPath,
-        },
-        folderPath
-      );
-      await writeMetadata(env, kvKey, recordMetadata);
-    }
-
-    return new Response(JSON.stringify([{ src: `/file/${kvKey}` }]), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (error) {
-    console.error("HuggingFace upload error:", error);
-    return errorResponse(`HuggingFace upload failed: ${error.message}`);
-  }
-}
-
-async function uploadToWebDAVStorage(file, fileName, fileExtension, env, folderPath, writeMetadata) {
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    const fileId = randomId("wd");
-    const publicId = `${fileId}.${fileExtension}`;
-    const webdavPath = joinStoragePath(folderPath, publicId);
-
-    const result = await uploadToWebDAV(arrayBuffer, webdavPath, file.type || "application/octet-stream", env);
-
-    const kvKey = `webdav:${publicId}`;
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize: file.size,
-          storageType: "webdav",
-          webdavPath: normalizeWebDAVPath(result.path || webdavPath),
-          webdavEtag: result.etag || undefined,
-        },
-        folderPath
-      );
-      await writeMetadata(env, kvKey, recordMetadata);
-    }
-
-    return new Response(JSON.stringify([{ src: `/file/${kvKey}` }]), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (error) {
-    console.error("WebDAV upload error:", error);
-    return errorResponse(`WebDAV upload failed: ${error.message}`);
-  }
-}
-
-async function uploadToGitHubStorage(file, fileName, fileExtension, env, folderPath, writeMetadata) {
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    const fileId = randomId("github");
-    const publicId = `${fileId}.${fileExtension}`;
-    const githubStorageKey = joinStoragePath(folderPath, publicId);
-
-    const result = await uploadToGitHub(
-      arrayBuffer,
-      normalizeGitHubStoragePath(githubStorageKey),
-      fileName,
-      file.type || "application/octet-stream",
-      env
-    );
-
-    const kvKey = `github:${publicId}`;
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize: file.size,
-          storageType: "github",
-          githubStorageKey: normalizeGitHubStoragePath(result.storagePath || githubStorageKey),
-          ...(result.metadata || {}),
-        },
-        folderPath
-      );
-      await writeMetadata(env, kvKey, recordMetadata);
-    }
-
-    return new Response(JSON.stringify([{ src: `/file/${kvKey}` }]), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  } catch (error) {
-    console.error("GitHub upload error:", error);
-    return errorResponse(`GitHub upload failed: ${error.message}`);
-  }
-}
-
-async function buildTelegramDirectId(
-  fileId,
-  fileExtension,
-  fileName,
-  mimeType,
-  fileSize,
-  messageId,
-  env
-) {
-  if (!shouldUseSignedTelegramLinks(env)) {
-    return `${fileId}.${fileExtension}`;
-  }
-
-  const signedId = await createSignedTelegramFileId(
-    {
-      fileId,
-      fileExtension,
-      fileName,
-      mimeType,
-      fileSize,
-      messageId,
-    },
-    env
-  );
-
-  // createSignedTelegramFileId 在未配置 FILE_URL_SECRET / TG_BOT_TOKEN 时
-  // 返回 null（fail-closed，不再回退到内置常量密钥）。此时必须中断，
-  // 否则会把 `null` 当成直链 ID 写进 KV 元数据。
-  if (!signedId) {
-    throw new Error(SIGNED_LINK_SECRET_MISSING_MESSAGE);
-  }
-
-  return signedId;
 }

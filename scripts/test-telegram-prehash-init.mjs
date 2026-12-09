@@ -41,7 +41,7 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
     },
   });
   const app = Object.assign({}, methods, {
-    baseURL: 'https://vault.test', folderPath: '', uploadingFiles: [], uploadedFiles: [], uploadConfig: {},
+    baseURL: 'https://vault.test', folderPath: '', uploadingFiles: [], uploadedFiles: [], uploadConfig: {}, getUploadLimit: () => ({ supportsChunkUpload: true, directThreshold: planned }),
     uploadEpoch: 0, concurrencyForPool: () => 1, resolveChunkSizeForMode: () => planned,
     buildShareOptions: () => null, readResumeState: () => null, writeResumeState() {}, clearResumeState() {},
     applyShareResult() {}, addToHistory() {}, submitThumbnail() {},
@@ -62,7 +62,7 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
   if (resume) Object.assign(item, { uploadId: 'fixture-upload', chunkSize: planned });
   app.uploadingFiles.push(item);
   return {
-    init, events, item, start: () => app.chunkedUpload(item, item.runToken),
+    init, events, item, start: () => app.uploadOne(item, item.runToken),
     firstReads: () => events.filter(e => e.phase === 'hash' && e.blob.start === 0).map(e => e.blob.end),
     firstPermit: () => events.find(e => e.phase === 'prepare')?.payload,
   };

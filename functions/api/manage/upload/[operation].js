@@ -4,7 +4,7 @@ import { onRequestPost as prepare } from '../../chunked-upload/prepare.js';
 import { onRequestPost as chunk } from '../../chunked-upload/chunk.js';
 import { onRequestPost as complete } from '../../chunked-upload/complete.js';
 import { onRequestPost as abort } from '../../chunked-upload/abort.js';
-import { getConfiguredUploadBackends, getUploadLimits } from '../../status.js';
+import { getConfiguredUploadBackends, getUploadLimits } from '../../../utils/upload-capabilities.js';
 import { shouldWriteTelegramMetadata } from '../../../utils/telegram.js';
 
 const nodes = [

@@ -1,8 +1,10 @@
+import { normalizeFolderPath } from '../../utils/file-list.js';
+import { getOwnerId, normalizeUploadId, readUploadTask } from '../../utils/upload-task.js';
 import {
   abortNativeS3, createNativeS3Multipart, eligibleS3NativeTask, isS3NativeTask,
   isS3NativeId, listNativeS3ResumeParts, nativeS3SharePending, s3NativeTaskKey,
 } from '../../utils/s3-native-upload.js';
-import { readUploadTask, createTelegramSession, listTelegramReceipts } from '../../utils/telegram-permit.js';
+import { createTelegramSession, listTelegramReceipts } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { readR2Completion } from '../../utils/chunk-state.js';
 /**
@@ -576,6 +578,8 @@ async function handleUploadRequest(context) {
       chunkSizes: {},
       r2Multipart,
       ...(s3Multipart ? { s3Multipart } : {}),
+      ...(!r2Multipart && !s3Multipart && !isTelegramChunked && normalizedStorage !== 'telegram'
+        ? { commitBackend: env.DB?.prepare ? 'd1' : 'kv' } : {}),
       ...(remoteSourceId ? { remoteSourceId } : {}),
       ...(isTelegramChunked ? { telegramChunked: true, telegramChatId: envValue(env, 'TG_CHAT_ID') } : {}),
       shareOptions: hasShareOptions(parsedShareOptions)
@@ -798,12 +802,6 @@ function normalizeFileId(value) {
   return /^[A-Za-z0-9_-]{8,128}$/.test(trimmed) ? trimmed : null;
 }
 
-function normalizeUploadId(value) {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return /^[a-f0-9]{16,64}$/i.test(trimmed) ? trimmed : null;
-}
-
 async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
   if (!env?.img_url || !ownerId || !fileId || !uploadId) return;
   await env.img_url.put(resumeMapKey(ownerId, fileId), uploadId, chunkTaskExpiration(taskData));
@@ -1017,21 +1015,6 @@ function r2AdaptiveUploadEnabled(env) {
   return String(env.R2_ADAPTIVE_UPLOAD ?? '').trim().toLowerCase() === 'true';
 }
 
-function getOwnerId(auth) {
-  const raw =
-    auth?.userId ??
-    auth?.user?.id ??
-    auth?.user?.email ??
-    auth?.email ??
-    (typeof auth?.user === 'string' ? auth.user : null) ??
-    null;
-
-  if (raw === null || raw === undefined) return null;
-
-  const value = String(raw).trim();
-  return value || null;
-}
-
 function generateUploadId() {
   const array = new Uint8Array(16);
   crypto.getRandomValues(array);
@@ -1119,21 +1102,6 @@ function validateChunkUpload(storageMode, fileSize) {
 
   // R2 原生模式允许到 MAX_FILE_SIZE_R2，已在全局检查中覆盖。
   return { ok: true };
-}
-
-function normalizeFolderPath(value) {
-  const raw = String(value || '').replace(/\\/g, '/').trim();
-  const output = [];
-  for (const part of raw.split('/')) {
-    const piece = part.trim();
-    if (!piece || piece === '.') continue;
-    if (piece === '..') {
-      output.pop();
-      continue;
-    }
-    output.push(piece);
-  }
-  return output.join('/');
 }
 
 /**

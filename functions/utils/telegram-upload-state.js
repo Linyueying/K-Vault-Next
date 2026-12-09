@@ -1,4 +1,4 @@
-import { isTelegramSessionId, readUploadTask } from './telegram-permit.js';
+import { isTelegramSessionId, readUploadTask } from './upload-task.js';
 import { envValue } from './env-config.js';
 import { ensureSchema } from './schema.js';
 import { deriveIndexId } from './file-record.js';

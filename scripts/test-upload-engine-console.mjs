@@ -90,7 +90,7 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
   assert.deepEqual(checkpoints,[[0],[0,2],[0,2,1]]);
 });
 
-for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram pacing']) {
+for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wrong receipt', 'Telegram pacing']) {
   test('URL transfer shared planner: ' + scenario, async t => {
     const telegram = scenario === 'Telegram pacing';
     if (telegram) t.mock.timers.enable({apis:['Date','setTimeout']});
@@ -111,6 +111,7 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
         if (action === 'init') {
           assert.equal(body.rangeSource.validator, probe.validator);
           return Response.json({ uploadId: 'range-fixture', chunkSize, totalChunks: 3,
+            ...(scenario === 'index without receipt' ? { uploadedChunks: [0] } : {}),
             ...(scenario === 'resume' ? { uploadedChunks: [0], parts: [{ partNumber: 1, etag: 'part-1' }] } : {}),
           });
         }
@@ -178,7 +179,7 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
         assert.equal(done, 0);
       } else {
         assert.equal(result.done, true);
-        assert.deepEqual(chunks.sort(), [1, 2]);
+        assert.deepEqual(chunks.sort(), scenario === 'index without receipt' ? [0, 1, 2] : [1, 2]);
         assert.equal(aborts, 0);
         assert.equal(done, 1);
       }
@@ -204,7 +205,7 @@ async function uploadDirectoryFixture(href, authenticated) {
     ['uploadFolderPath:r2', 'old-r2'],
   ]);
   const ctx = {
-    location, document: { location }, URL, URLSearchParams, performance,
+    location, document: { location }, URL, URLSearchParams, performance, AbortController,
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
     Vue: { reactive: value => value, createApp(value) { options = value; return { mount() {} }; } },
     KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
@@ -279,4 +280,35 @@ test('normal and retry uploads preserve their original folder behavior; malforme
   assert.equal(retry.useUploadFolderHint, false);
   const { app: guest } = await uploadDirectoryFixture('/upload', false);
   assert.equal(guest.guestBlocked, false);
+});
+
+test('an immediately resumed URL task waits for the aborted request to release its slot', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  const task = { id: 'queued-url', url: 'https://source.example/file', requestedStorage: 'r2',
+    rangeChunked: true, probeMeta: { storage: 'r2', rangeChunked: true }, phase: 'queued' };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const controllers = [];
+  Object.assign(app, {
+    urlTasks: [task], urlMaxConcurrency: 1, ensureUrlTicker() {}, stopUrlTicker() {},
+    async runRangeChunkedUrlTask(row, probe, controller) {
+      controllers.push(controller);
+      if (controllers.length === 1) await gate;
+      controller.signal.throwIfAborted();
+      row.phase = 'done';
+      return { done: true };
+    },
+  });
+  const drain = app.pumpUrlQueue();
+  assert.equal(controllers.length, 1);
+  app.pauseUrlTask(task);
+  app.resumeUrlTask(task);
+  assert.equal(controllers[0].signal.aborted, true);
+  assert.equal(task.phase, 'queued');
+  assert.equal(controllers.length, 1);
+  release();
+  await drain;
+  assert.equal(controllers.length, 2);
+  assert.equal(task.phase, 'done');
+  assert.equal(app._urlAborts.size, 0);
 });

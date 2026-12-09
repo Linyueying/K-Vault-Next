@@ -4,7 +4,7 @@ const DISCORD_API_BASE = 'https://discord.com/api/v10';
 
 /**
  * 上传文件到 Discord。
- * 策略：优先 Bot（与读取链路一致），失败时自动回退 Webhook。
+ * 策略：优先 Bot（与读取链路一致），确认 Bot 拒绝请求后可回退 Webhook。
  */
 export async function uploadToDiscord(fileBuffer, filename, contentType, env) {
     const errors = [];
@@ -18,6 +18,7 @@ export async function uploadToDiscord(fileBuffer, filename, contentType, env) {
             env.DISCORD_CHANNEL_ID
         );
         if (botResult.success) return { ...botResult, mode: 'bot' };
+        if (!botResult.canFallback) return botResult;
         errors.push(`Bot: ${botResult.error}`);
     }
 
@@ -133,7 +134,8 @@ async function uploadViaBot(fileBuffer, filename, contentType, botToken, channel
 
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
-            return { success: false, error: err.message || `HTTP ${response.status}` };
+            return { success: false, error: err.message || `HTTP ${response.status}`,
+                canFallback: [400, 401, 403, 404, 413].includes(response.status) };
         }
 
         const message = await response.json();

@@ -4,7 +4,7 @@ import { hasHuggingFaceConfig } from './huggingface.js';
 import { hasWebDAVConfig } from './webdav.js';
 import { hasGitHubConfig } from './github.js';
 import {
-  MAX_IN_MEMORY_ASSEMBLY,
+  MAX_IN_MEMORY_ASSEMBLY, MAX_FILE_SIZE_R2,
   TELEGRAM_WEB_UPLOAD_LIMIT,
   TELEGRAM_CHUNKED_MAX_FILE_SIZE,
   DISCORD_UPLOAD_LIMIT,
@@ -12,9 +12,7 @@ import {
 } from './chunk-limits.js';
 
 const MB = 1024 * 1024;
-const GB = 1024 * MB;
 const DIRECT_UPLOAD_THRESHOLD = 20 * MB;
-const R2_OBJECT_STORAGE_LIMIT = 10 * GB;   // R2：10GB（原生 multipart）
 // 非 R2 存储（S3 / WebDAV / GitHub）走 KV 中转 + 内存拼装，
 // 上限由 chunk-limits.js 的 MAX_IN_MEMORY_ASSEMBLY 统一约束
 const NON_R2_UPLOAD_LIMIT = MAX_IN_MEMORY_ASSEMBLY;
@@ -29,17 +27,23 @@ export function publicLimit(limit = {}) {
   };
 }
 
+const configured = {
+  telegram: env => Boolean(envValue(env, 'TG_BOT_TOKEN') && envValue(env, 'TG_CHAT_ID')),
+  kv: env => Boolean(env.img_url),
+  r2: env => Boolean(env.R2_BUCKET),
+  s3: env => Boolean(env.S3_ENDPOINT && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY && env.S3_BUCKET),
+  discord: env => Boolean(env.DISCORD_WEBHOOK_URL || env.DISCORD_BOT_TOKEN),
+  huggingface: hasHuggingFaceConfig,
+  webdav: hasWebDAVConfig,
+  github: hasGitHubConfig,
+};
+
+export function isUploadBackendConfigured(mode, env) {
+  return Object.hasOwn(configured, mode) && configured[mode](env);
+}
+
 export function getConfiguredUploadBackends(env) {
-  return {
-    telegram: Boolean(envValue(env, 'TG_BOT_TOKEN') && envValue(env, 'TG_CHAT_ID')),
-    kv: Boolean(env.img_url),
-    r2: Boolean(env.R2_BUCKET),
-    s3: Boolean(env.S3_ENDPOINT && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY && env.S3_BUCKET),
-    discord: Boolean(env.DISCORD_WEBHOOK_URL || env.DISCORD_BOT_TOKEN),
-    huggingface: hasHuggingFaceConfig(env),
-    webdav: hasWebDAVConfig(env),
-    github: hasGitHubConfig(env),
-  };
+  return Object.fromEntries(Object.entries(configured).map(([mode, check]) => [mode, check(env)]));
 }
 
 export function getUploadLimits() {
@@ -52,7 +56,7 @@ export function getUploadLimits() {
       message: 'Telegram 20MB 以内直传，超过 20MB 自动启用 18MB 虚拟分片直传（单文件上限 2GB，流式拼接与断点续传下载）。',
     },
     r2: {
-      maxBytes: R2_OBJECT_STORAGE_LIMIT, // 10GB
+      maxBytes: MAX_FILE_SIZE_R2, // 10GB
       directThreshold: DIRECT_UPLOAD_THRESHOLD,
       supportsChunkUpload: true,
     },

@@ -1069,3 +1069,47 @@ test('KV-only multipart completion indexes the exact selected folder', async () 
   assert.equal(JSON.parse(value).folderPath, folderPath);
   assert.equal(metadata.folderPath, folderPath);
 });
+
+test('a completion journal read failure preserves the multipart session and its task', async () => {
+  const kv = makeKv();
+  const id = hexId(781);
+  const env = { BASIC_USER: 'admin', BASIC_PASS: 'secret', img_url: kv,
+    R2_BUCKET: { async get() { throw new Error('journal unavailable'); },
+      resumeMultipartUpload() { throw new Error('unexpected provider mutation'); } } };
+  const task = { uploadId: id, ownerId: 'admin', uploadProtocol: 2, storageMode: 'r2',
+    r2Multipart: { key: 'fixture', uploadId: 'mp' }, expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+  await kv.put('upload:' + id, JSON.stringify(task));
+  const response = await completeChunks({ env, request: new Request('https://example.test/api/chunked-upload/complete', {
+    method: 'POST', headers: makeAuthHeaders(), body: JSON.stringify({ uploadId: id }),
+  }) });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, 'R2_COMPLETE_RETRY');
+  assert.deepEqual(await kv.get('upload:' + id, { type: 'json' }), task);
+});
+
+test('a live staged task replays its completed result before accessing its provider', async () => {
+  const kv = makeKv();
+  const id = hexId(782);
+  const task = { uploadId: id, ownerId: 'admin', uploadProtocol: 2, storageMode: 'discord',
+    expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+  const body = { src: '/file/discord:fixture' };
+  await kv.put('upload:' + id, JSON.stringify(task));
+  await kv.put('upload-done:' + id, JSON.stringify({ ownerId: 'admin', body, expiresAt: Date.now() + 600000 }));
+  const response = await completeChunks({ env: { BASIC_USER: 'admin', BASIC_PASS: 'secret', img_url: kv },
+    request: new Request('https://example.test/api/chunked-upload/complete', {
+      method: 'POST', headers: makeAuthHeaders(), body: JSON.stringify({ uploadId: id }),
+    }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), body);
+});
+
+test('a source-bound R2 task rejects local bytes before accessing the bucket', async () => {
+  const kv = makeKv();
+  const id = hexId(783);
+  await kv.put('upload:' + id, JSON.stringify({ uploadId: id, ownerId: 'admin', storageMode: 'r2', uploadProtocol: 2,
+    fileSize: 2, chunkSize: 2, totalChunks: 1, remoteSourceId: 'fixture', expiresAt: Math.floor(Date.now() / 1000) + 3600 }));
+  const response = await uploadChunk({ env: { BASIC_USER: 'admin', BASIC_PASS: 'secret', img_url: kv },
+    request: makeChunkRequest(id, 0, 2) });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'URL_CHUNK_REQUIRED');
+});

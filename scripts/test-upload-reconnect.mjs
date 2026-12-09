@@ -306,7 +306,7 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onContro
   };
   // The tests explicitly start each run after changing its pause/resume intent.
   app.restartUploadNow = app.requestUploadScheduling = () => {};
-  return { ...rig, writes, controls, reads, start: () => app.chunkedUpload(item, item.runToken),
+  return { ...rig, writes, controls, reads, start: () => app.uploadOne(item, item.runToken),
     prepares: () => controls.filter(c => c.action === 'prepare').map(c => c.payload.chunkIndex) };
 }
 
