@@ -366,7 +366,7 @@ export async function getFileRecordsByIds(env, ids) {
  * 10 万/天，D1 rows read 是 500 万/天** —— 短链是分享页的热路径，
  * 把它留在 KV 上等于拿最窄的那份额度去扛最高频的流量。
  *
- * 这里直接返回**整行记录**（而不是只返回 kvKey），调用方拿到后无需再
+ * 默认直接返回**整行记录**（而不是只返回 kvKey），调用方拿到后无需再
  * `getRecordWithKey()` 二次查询 —— 一次解析 = 一次 D1 读。
  *
  * ## 与 getFileRecord 的关系
@@ -376,18 +376,34 @@ export async function getFileRecordsByIds(env, ids) {
  *
  * @param {any} env
  * @param {string} slug - 已归一化的短链
+ * @param {{strict?: boolean, omitTelegramManifest?: boolean}} options - 仅展示用的别名读取可省略 Telegram 分片清单。
  * @returns {Promise<{record: {metadata: object}, kvKey: string}|null>}
  *   未命中 / D1 未绑定 / 查询失败均返回 null —— 调用方据此回落 KV。
  */
-export async function getFileRecordByShareSlug(env, slug, { strict = false } = {}) {
+export async function getFileRecordByShareSlug(env, slug, { strict = false, omitTelegramManifest = false } = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return null;
 
   try {
-    const row = await env.DB.prepare(
-      'SELECT * FROM files WHERE share_slug = ? AND trashed_at IS NULL LIMIT 1'
-    ).bind(String(slug)).first();
-
+    const tail = ' FROM files WHERE share_slug = ? AND trashed_at IS NULL LIMIT 1';
+    if (omitTelegramManifest) {
+      try {
+        // Keep every column read by rowToRecord. Only the display-only alias
+        // lookup can omit the storage manifest; file delivery uses the full row.
+        const row = await env.DB.prepare(`SELECT id, kv_key, storage, storage_key, file_name, file_size, mime,
+          folder_path, uploaded_at, list_type, label, liked, share_slug, share_password_salt,
+          share_password_hash, share_expires_at, share_max_downloads, share_title, share_description,
+          CASE WHEN storage = 'telegram' AND length(storage_extra) >= 2048 AND json_valid(storage_extra)
+            THEN CASE WHEN json_type(storage_extra, '$.telegramChunks') = 'array'
+              THEN json_remove(storage_extra, '$.telegramChunks') ELSE storage_extra END
+            ELSE storage_extra END AS storage_extra` + tail).bind(String(slug)).first();
+        return row ? { record: rowToRecord(row), kvKey: row.kv_key || String(row.id || '') } : null;
+      } catch {
+        // Preserve existing metadata reads on databases lacking JSON support or
+        // the selected columns. The normal lookup still owns error handling.
+      }
+    }
+    const row = await env.DB.prepare('SELECT *' + tail).bind(String(slug)).first();
     if (!row) return null;
     return { record: rowToRecord(row), kvKey: row.kv_key || String(row.id || '') };
   } catch (error) {

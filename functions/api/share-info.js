@@ -88,7 +88,9 @@ export async function onRequest(context) {
 
   try {
     // ---------- 1. 定位记录 ----------
-    const { record, kvKey } = await resolveSharedFile(env, rawValue);
+    const { record, kvKey } = await resolveSharedFile(env, rawValue, {
+      omitTelegramManifest: url.searchParams.get('s') === rawValue && sanitizeShareSlug(rawValue) === rawValue,
+    });
     if (!record?.metadata) {
       return jsonResponse({ error: 'SHARE_NOT_FOUND', message: '分享链接不存在。' }, 404);
     }
