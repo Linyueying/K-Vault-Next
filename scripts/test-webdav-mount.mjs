@@ -193,6 +193,7 @@ await putFileRecord(env, 'virtual.bin', 'virtual.bin', {
 const previousFetch = globalThis.fetch;
 let failLastPart = false;
 let shortLastPart = false;
+let shortOrdinary = false;
 let tempId = 0;
 const partReads = [];
 const deletedParts = [];
@@ -216,13 +217,13 @@ try {
     const id = url.pathname.split('/').at(-1);
     if (id === 'last' && failLastPart) return new Response(null, { status: 502 });
     const body = fragments.get(id);
-    const result = new Response(id === 'last' && shortLastPart ? body.slice(0, -1) : body, {
+    const result = new Response((id === 'last' && shortLastPart || id === 'ordinary-source' && shortOrdinary) ? body.slice(0, -1) : body, {
       headers: { 'Content-Type': 'text/plain' },
     });
     for (const method of ['blob', 'arrayBuffer']) {
       const read = result[method].bind(result);
       result[method] = () => {
-        if (id === 'first' || id === 'last') partReads.push([id, method]);
+        if (id === 'first' || id === 'last' || id === 'ordinary-source') partReads.push([id, method]);
         return read();
       };
     }
@@ -248,6 +249,28 @@ try {
   const bytes = JSON.parse(copy.storage_extra).telegramChunks.map(part => fragments.get(part.fileId)).join('');
   const hash = value => crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   assert.deepEqual(await hash(bytes), await hash(fragments.get('first') + fragments.get('last')));
+
+  await mkdir(root + '/ordinary');
+  fragments.set('ordinary-source', 'ordinary Telegram payload');
+  await putFileRecord(env, 'ordinary.bin', 'ordinary.bin', {
+    storageType: 'telegram', telegramFileId: 'ordinary-source',
+    fileSize: fragments.get('ordinary-source').length,
+    mime: 'application/octet-stream', fileName: 'ordinary.bin', folderPath: root + '/ordinary', TimeStamp: Date.now(),
+  });
+  partReads.length = 0;
+  const ordinaryDest = '/dav/ordinary-mirror/ordinary.bin';
+  await expectStatus(call('COPY', '/dav/ordinary', { headers: { Destination: '/dav/ordinary-mirror' } }), 201);
+  assert.deepEqual(partReads, [['ordinary-source', 'blob']]);
+  assert.equal(await (await expectStatus(call('GET', ordinaryDest), 200)).text(), fragments.get('ordinary-source'));
+
+  const ordinaryWrites = tempId;
+  shortOrdinary = true;
+  await expectStatus(call('COPY', '/dav/ordinary/ordinary.bin', { headers: { Destination: ordinaryDest } }), 500);
+  assert.equal(tempId, ordinaryWrites, 'a short ordinary source is never sent');
+  assert.equal(await (await expectStatus(call('GET', ordinaryDest), 200)).text(), fragments.get('ordinary-source'));
+  shortOrdinary = false;
+  await expectStatus(call('COPY', '/dav/ordinary/ordinary.bin', { headers: { Destination: ordinaryDest } }), 204);
+  assert.equal(await (await expectStatus(call('GET', ordinaryDest), 200)).text(), fragments.get('ordinary-source'));
 } finally {
   globalThis.fetch = previousFetch;
 }

@@ -457,7 +457,7 @@ async function putToTelegram(body, fileName, mime, env) {
   const chatId = envValue(env, 'TG_CHAT_ID');
   if (!chatId) throw new Error('Telegram 未配置（缺少 TG_CHAT_ID）。');
 
-  // PUT 和虚拟分片 COPY 可复用不可变 Blob；单文件 COPY 的 ArrayBuffer 仍按原方式封装。
+  // PUT 和 Telegram COPY 可复用不可变 Blob；仅在 MIME 不同时改标签。
   const type = mime || 'application/octet-stream';
   if (body instanceof Blob && body.type !== type) body = body.slice(0, body.size, type);
   const filePart = () => body instanceof Blob ? body : new Blob([body], { type });
@@ -525,7 +525,7 @@ async function putToR2(buffer, fileName, mime, env) {
 /**
  * 统一的后端写入入口。
  *
- * @param {ArrayBuffer|Blob} body - 仅 Telegram PUT 传入 Blob
+ * @param {ArrayBuffer|Blob} body - Telegram 可传入不可变 Blob
  * @param {string} fileName
  * @param {string} mime
  * @param {string} backend - telegram / r2（其他后端暂不支持 WebDAV 写入）
@@ -988,12 +988,14 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
       telegramChatId: envValue(env, 'TG_CHAT_ID'),
     } };
   } else {
-    const buffer = await readBackendBytes(env, srcStat);
-    if (!buffer || (sourceMetadata.fileSize != null && buffer.byteLength !== Number(sourceMetadata.fileSize))) {
+    const backend = sourceMetadata.storageType || 'telegram';
+    const body = await readBackendBytes(env, srcStat, normalizeWebdavBackend(backend) === 'telegram');
+    const length = body instanceof Blob ? body.size : body?.byteLength;
+    if (!body || (sourceMetadata.fileSize != null && length !== Number(sourceMetadata.fileSize))) {
       throw new Error('读取源文件失败或长度不匹配。');
     }
-    fileSize = buffer.byteLength;
-    stored = await putToBackend(buffer, name, mime, sourceMetadata.storageType || 'telegram', env);
+    fileSize = length;
+    stored = await putToBackend(body, name, mime, backend, env);
   }
   return {
     TimeStamp: Date.now(),
@@ -1141,7 +1143,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
  * 读取某文件在后端的字节（用于 COPY）。
  * 仅支持 r2 与 telegram（WebDAV 可写后端）。
  */
-async function readBackendBytes(env, stat) {
+async function readBackendBytes(env, stat, telegramBlob) {
   const metadata = stat.record?.metadata || {};
   const storage = String(metadata.storageType || metadata.storage || '').toLowerCase();
 
@@ -1160,7 +1162,8 @@ async function readBackendBytes(env, stat) {
   if (storage === 'telegram') {
     const fileId = metadata.telegramFileId || String(stat.kvKey).split('.')[0];
     const scoped=metadata.collectTelegram?collectTelegramEnv(env,metadata.collectTelegram):env;
-    return scoped?readTelegramBody(scoped,fileId):null;
+    // The private collect source and transfers to other backends keep their read contract.
+    return scoped ? readTelegramBody(scoped, fileId, telegramBlob && !metadata.collectTelegram) : null;
   }
 
   return null;
