@@ -25,6 +25,10 @@ env.R2_BUCKET = {
     if (beforePut) await beforePut();
     objects.set(key, bytes);
   },
+  async head(key) {
+    const bytes = objects.get(key);
+    return bytes ? { size: bytes.byteLength } : null;
+  },
   async get(key) {
     const bytes = objects.get(key);
     if (!bytes) return null;
@@ -92,6 +96,51 @@ assert.equal(record.folder_path, root + '/phone');
 assert.equal(record.file_name, 'file# %.txt');
 
 const source = '/dav/phone/file%23%20%25.txt';
+// Observe actual D1 result columns: the name lookup is only a locator; /file reads the whole row again.
+const prepare = env.DB.prepare;
+const reads = [];
+let afterLookup;
+env.DB.prepare = sql => {
+  const statement = prepare(sql);
+  if (!/FROM files WHERE /i.test(sql) || !/^\s*SELECT /i.test(sql)) return statement;
+  return { ...statement, bind(...args) {
+    const bound = statement.bind(...args);
+    return { ...bound, async first() {
+      const row = await bound.first();
+      if (row) reads.push(Object.keys(row).sort());
+      if (args[0] === 'folder:' + root + '/phone/file# %.txt') afterLookup?.();
+      return row;
+    } };
+  } };
+};
+try {
+  for (const method of ['GET', 'HEAD']) {
+    reads.length = 0;
+    const response = await expectStatus(call(method, source), 200);
+    assert.equal(await response.text(), method === 'GET' ? 'backup content' : '');
+    assert.equal(response.headers.get('Content-Length'), '14');
+    assert.equal(reads.length, 2);
+    assert.deepEqual(reads[0], ['id', 'is_folder', 'kv_key']);
+    assert.ok(reads[1].includes('storage_extra') && reads[1].includes('share_expires_at'));
+  }
+  reads.length = 0;
+  const props = await expectStatus(call('PROPFIND', source, { headers: { Depth: '0' } }), 207);
+  assert.match(await props.text(), /<d:getcontentlength>14<\/d:getcontentlength>/);
+  assert.ok(reads[0].includes('file_size'));
+  // A share expiring after the locator and before /file's fresh read must reject both this GET and a replay.
+  afterLookup = () => {
+    env._db.prepare('UPDATE files SET share_expires_at = 1 WHERE folder_path = ? AND file_name = ?')
+      .run(root + '/phone', 'file# %.txt');
+    afterLookup = null;
+  };
+  await expectStatus(call('GET', source), 410);
+  await expectStatus(call('HEAD', source), 410);
+  env._db.prepare('UPDATE files SET share_expires_at = NULL WHERE folder_path = ? AND file_name = ?')
+    .run(root + '/phone', 'file# %.txt');
+} finally {
+  env.DB.prepare = prepare;
+}
+
 await expectStatus(call('MOVE', source, { headers: { Destination: '/ordinary' } }), 403);
 await expectStatus(call('COPY', source, { headers: { Destination: 'https://other.example/dav/copy.txt' } }), 403);
 await expectStatus(call('COPY', source, { headers: { Destination: '/dav/copied.txt' } }), 201);

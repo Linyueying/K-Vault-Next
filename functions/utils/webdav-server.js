@@ -377,9 +377,11 @@ export async function listDavChildren(env, folderPath, scoped = false) {
  *
  * @param {object} env
  * @param {string} davPath
+ * @param {boolean|string} scoped
+ * @param {{downloadLocator?: boolean}} options - 仅挂载 GET/HEAD 可省去整行元数据。
  * @returns {Promise<{type:'file'|'folder'|'none', record?:object, kvKey?:string}>}
  */
-export async function statDavPath(env, davPath, scoped = false) {
+export async function statDavPath(env, davPath, scoped = false, { downloadLocator = false } = {}) {
   const normalized = scoped ? davPath : normalizeDavPath(davPath, '');
   if (!normalized) return { type: 'folder' };
 
@@ -392,13 +394,16 @@ export async function statDavPath(env, davPath, scoped = false) {
 
   if (isD1Enabled(env)) {
     const { folderPath, name } = splitDavPath(normalized, scoped);
+    // /file 会重新权威读取整行并校验权限；挂载下载在这里只需要稳定键和类型。
+    const locateOnly = scoped && downloadLocator;
     const row = await env.DB.prepare(`
-      SELECT * FROM files WHERE trashed_at IS NULL AND (
+      SELECT ${locateOnly ? 'id, kv_key, is_folder' : '*'} FROM files WHERE trashed_at IS NULL AND (
         (is_folder = 1 AND id = ? AND folder_path = ?) OR
         (is_folder = 0 AND (folder_path = ? OR (? = '' AND folder_path IS NULL)) AND file_name = ?)
       ) ORDER BY is_folder DESC, uploaded_at DESC, id LIMIT 1
     `).bind('folder:' + normalized, normalized, folderPath, folderPath, name).first();
     if (row?.is_folder) return { type: 'folder' };
+    if (row && locateOnly) return { type: 'file', kvKey: row.kv_key || row.id };
     if (row) return {
       type: 'file', record: rowToRecord(row), kvKey: row.kv_key || row.id, id: row.id,
       location: {
