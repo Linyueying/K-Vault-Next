@@ -1,5 +1,5 @@
 import { abortNativeS3, isS3NativeId, isS3NativeTask, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
-import { readUploadTask } from '../../utils/telegram-permit.js';
+import { readUploadTask, releaseUploadPermit } from '../../utils/telegram-permit.js';
 /**
  * Abort a chunked upload task and release R2 multipart space.
  * POST /api/chunked-upload/abort
@@ -289,6 +289,7 @@ async function abortTelegramTask(env, uploadId, ownerId, task, journal) {
     await Promise.allSettled([
       env.img_url.delete(`upload:${uploadId}`),
       deleteResumeMap(env, ownerId, cleanupJournal.fileId, uploadId),
+      ...(env.DB?.prepare ? [releaseUploadPermit(env.DB, uploadId).run()] : []),
     ]);
 
     let cleanup = { cleanupPending: true, deletedTelegramChunks: 0 };

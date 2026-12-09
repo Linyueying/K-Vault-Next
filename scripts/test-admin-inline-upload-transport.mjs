@@ -201,7 +201,7 @@ test('Telegram cancel before publish retains a scoped resume checkpoint and reus
   const uploadId = '74' + 'a'.repeat(32);
   const controller = new AbortController();
   const partSize = 2 * MiB, size = partSize + 4;
-  const parts = [], uploaded = [];
+  const parts = [], uploaded = [], preparePayloads = [];
   let blockOnce = true;
   const rig = fixture({
     setup(action, data) {
@@ -217,6 +217,7 @@ test('Telegram cancel before publish retains a scoped resume checkpoint and reus
       }
       if (action === 'prepare') {
         assert.equal(data.uploadId, uploadId);
+        preparePayloads.push(data);
         return Response.json({ state: 'send', ticket: 'one-ticket-' + data.chunkIndex, validForMs: 15000 });
       }
       assert.equal(action, 'complete');
@@ -249,6 +250,9 @@ test('Telegram cancel before publish retains a scoped resume checkpoint and reus
   const done = await rig.uploader.upload(file, { folderPath, storage: 'telegram' });
   assert.equal(done.url, origin + '/file/test-telegram');
   assert.deepEqual(parts, [0, 1, 1]);
+  assert.deepEqual(preparePayloads.at(-1).abortedAttempt, {
+    attemptId: preparePayloads[1].attemptId, chunkIndex: 1, allowSending: true,
+  });
   assert.equal(rig.prefs.size, 0);
 });
 

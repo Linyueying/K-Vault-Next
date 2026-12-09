@@ -535,3 +535,47 @@ test('the page counts 1s of multipart XHR sending and 0.5s of receipt wait only 
   assert.deepEqual({ elapsedMs, transferMs, confirmMs, sentBytes },
     { elapsedMs: 1500, transferMs: 1000, confirmMs: 500, sentBytes: 1 });
 });
+
+test('pausing a Telegram virtual chunk mid-body sends abortedAttempt on resume; post-bodySent pause does not force sending release', async t => {
+  const r = controlledParts(t, { totalChunks: 2 });
+  const firstRun = assert.rejects(r.start(), /__ABORTED__/);
+  await flush();
+  assert.equal(r.writes.length, 1);
+  const firstAttempt = r.controls.find(c => c.action === 'prepare').payload.attemptId;
+  // Pause mid-body (loaded < size, bodySent === false).
+  r.app.pauseUpload(r.item);
+  await firstRun;
+  assert.equal(r.item.status, 'paused');
+  assert.equal(r.item.statusText, '已暂停');
+
+  // Resume: prepare must carry abortedAttempt with allowSending=true for the aborted chunk.
+  r.app.resumeUpload(r.item);
+  const secondRun = assert.rejects(r.start(), /__ABORTED__/);
+  await flush();
+  const prepareCalls = r.controls.filter(c => c.action === 'prepare');
+  assert.equal(prepareCalls.length, 2);
+  assert.deepEqual(prepareCalls[1].payload.abortedAttempt, {
+    attemptId: firstAttempt, chunkIndex: 0, allowSending: true,
+  });
+  assert.notEqual(prepareCalls[1].payload.attemptId, firstAttempt);
+
+  // Now simulate all bytes already sent (bodySent === true) before pausing.
+  r.writes[1].sent();
+  r.app.pauseUpload(r.item);
+  await secondRun;
+  assert.equal(r.item.status, 'paused');
+
+  // Resume again: must NOT pass allowSending=true because chunk bytes had already left the browser.
+  r.app.resumeUpload(r.item);
+  const thirdRun = r.start();
+  await flush();
+  const allPrepares = r.controls.filter(c => c.action === 'prepare');
+  assert.equal(allPrepares.length, 3);
+  assert.equal(allPrepares[2].payload.abortedAttempt, undefined);
+  r.writes[2].reply();
+  await flush();
+  r.writes[3].reply();
+  await thirdRun;
+  assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1].map(digest));
+});
+

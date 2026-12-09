@@ -3877,12 +3877,14 @@
            一旦 abort 回调没来（请求已收尾），速率行就会僵在展开态。 */
         item.speed = "";
         if (item.uploadId && item.fileId && Array.isArray(item.chunkDone) && item.chunkDone.length) {
+          const aborted = item._abortedTelegramAttempt?.uploadId === item.uploadId ? item._abortedTelegramAttempt : null;
           this.writeResumeState(item.fileId, {
             uploadId: item.uploadId,
             chunkSize: item.chunkSize || 0,
             fileName: item.name,
             size: item.size,
             mode: item.targetMode || this.storageMode,
+            ...(aborted ? { abortedAttempt: aborted } : {}),
           });
         }
       },
@@ -3960,6 +3962,7 @@
           measure: (field, run) => this.measureUpload(item, field, run),
           measureRetry: (cooldown, waitFn) => this.measureUploadRetry(item, cooldown, waitFn),
           onStatus: (text, tone, hint) => {
+            if (item.runToken !== token) return;
             if (text !== undefined) item.statusText = text;
             if (tone !== undefined) item.statusTone = tone;
             if (hint !== undefined) item.statusHint = hint;
@@ -4122,6 +4125,7 @@
         item.virtualChunk = chunkedPart;
         this.clearResumeState(item.fileId);
         item.uploadId = null;
+        delete item._abortedTelegramAttempt;
         item.chunkSize = 0;
         item.chunkDone = [];
         item.parts = null;
@@ -4157,6 +4161,7 @@
           window.KVaultUploadMetrics?.finish(file, "abort");
           const oldUploadId = file.uploadId;
           file.uploadId = null;
+          delete file._abortedTelegramAttempt;
           file.chunkDone = [];
           file.parts = null;
           file.progress = 0;

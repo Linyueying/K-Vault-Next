@@ -64,9 +64,21 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ code: 'UPLOAD_CONTENT_CHANGED' }, { status: 409 });
   }
   if (chunkIndex !== session.next_index) return Response.json({ code: 'TG_OUT_OF_ORDER' }, { status: 409 });
+  const rawAborted = input?.abortedAttempt;
+  const abortedAttemptId = rawAborted && typeof rawAborted.attemptId === 'string' &&
+    /^[a-f0-9-]{36}$/i.test(rawAborted.attemptId) && rawAborted.attemptId !== attemptId
+    ? rawAborted.attemptId
+    : '';
+  const abortedChunkIndex = abortedAttemptId && Number.isInteger(rawAborted.chunkIndex) && rawAborted.chunkIndex >= 0
+    ? rawAborted.chunkIndex
+    : -1;
+  const allowReleaseSending = Boolean(abortedAttemptId && rawAborted.allowSending === true && !session.remote);
   const now = Date.now();
   // The write and its readback share one D1 round trip and transaction. A retry
   // reads the same unconsumed ticket; consume still rechecks live channel state.
+  // A resumed run of the same upload may supersede its own unconsumed reservation
+  // (sending=0), or reclaim its own orphaned sending lease when the browser aborted
+  // mid-body before all chunk bytes were sent — still obeying channel pacing/cooldown.
   const [reserved, slots] = await db.batch([
     db.prepare(`INSERT INTO telegram_channel_permits
       SELECT chat_id,upload_id,?,?,?,?,0,?,0 FROM telegram_upload_sessions s
@@ -74,8 +86,24 @@ export async function prepareTelegramPart(env, owner, input) {
       AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND until_ms>?)
       ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=excluded.chunk_index,
       attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
-      WHERE until_ms<=? AND next_start_ms<=?`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
-        now + RESERVATION_MS, uploadId, chunkIndex, now, now, now),
+      WHERE telegram_channel_permits.next_start_ms<=?
+      AND (
+        telegram_channel_permits.until_ms<=?
+        OR (
+          telegram_channel_permits.upload_id=excluded.upload_id
+          AND telegram_channel_permits.sending=0
+          AND (telegram_channel_permits.attempt<>excluded.attempt OR telegram_channel_permits.chunk_index<>excluded.chunk_index)
+        )
+        OR (
+          ?=1
+          AND telegram_channel_permits.upload_id=excluded.upload_id
+          AND telegram_channel_permits.chunk_index=?
+          AND telegram_channel_permits.attempt=?
+          AND telegram_channel_permits.sending=1
+        )
+      )`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
+        now + RESERVATION_MS, uploadId, chunkIndex, now, now, now,
+        Number(allowReleaseSending), abortedChunkIndex, abortedAttemptId),
     db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
       (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
       LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat),
@@ -89,7 +117,11 @@ export async function prepareTelegramPart(env, owner, input) {
       slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at) {
     return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
   }
-  const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, Math.min(slot.until_ms, at + 5000));
+  const canReclaim = slot.upload_id === uploadId && (
+    (!slot.sending && (slot.attempt !== attemptId || slot.chunk_index !== chunkIndex)) ||
+    (allowReleaseSending && Boolean(slot.sending) && slot.chunk_index === abortedChunkIndex && slot.attempt === abortedAttemptId)
+  );
+  const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, canReclaim ? 0 : Math.min(slot.until_ms, at + 5000));
   const retryAt = blockedUntil > at ? blockedUntil : at + 500;
   return Response.json({ state: 'wait', retryAt, retryAfterMs: retryAt - at, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
 }
@@ -126,6 +158,11 @@ export async function consumePermit(db, task, index, ticket, sha256, attemptId) 
 export function releasePermit(db, chat, ticket) {
   return db.prepare('UPDATE telegram_channel_permits SET until_ms=0 WHERE chat_id=? AND ticket=? AND until_ms>0')
     .bind(chat, ticket);
+}
+
+export function releaseUploadPermit(db, uploadId) {
+  return db.prepare('UPDATE telegram_channel_permits SET until_ms=0 WHERE upload_id=? AND until_ms>0')
+    .bind(uploadId);
 }
 
 async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt) {

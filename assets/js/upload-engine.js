@@ -1031,6 +1031,9 @@
         if (saved && saved.uploadId && saved.size === file.size && saved.mode === mode && saved.fileName === file.name) {
           item.uploadId = saved.uploadId;
           if (Number.isInteger(saved.chunkSize) && saved.chunkSize >= modeMinChunkSize) savedChunkSize = saved.chunkSize;
+          if (saved.abortedAttempt && saved.abortedAttempt.uploadId === saved.uploadId) {
+            item._abortedTelegramAttempt = saved.abortedAttempt;
+          }
         }
       } else if (Number.isInteger(item.chunkSize) && item.chunkSize >= modeMinChunkSize) {
         savedChunkSize = item.chunkSize;
@@ -1221,10 +1224,20 @@
         item.uploadId = uploadId;
         item.chunkSize = chunkSize;
 
+        let pendingAbortedAttempt = isTelegramChunked && item._abortedTelegramAttempt?.uploadId === uploadId
+          ? item._abortedTelegramAttempt
+          : null;
+        if (isTelegramChunked && !pendingAbortedAttempt && item._abortedTelegramAttempt) {
+          delete item._abortedTelegramAttempt;
+        }
+
         const checkpoint = () => {
           item.chunkDone = [...doneSet];
           item.parts = collectedParts.slice();
-          ctx.writeResume?.(item.fileId, { uploadId, chunkSize, size: file.size, fileName: file.name, mode });
+          ctx.writeResume?.(item.fileId, {
+            uploadId, chunkSize, size: file.size, fileName: file.name, mode,
+            ...(pendingAbortedAttempt ? { abortedAttempt: pendingAbortedAttempt } : {}),
+          });
           ctx.onCheckpoint?.(uploadedBase);
         };
         ctx.onBeforeParts?.();
@@ -1241,6 +1254,10 @@
               ctx.onPartProgress?.(progress.displayBytes);
             },
             onConfirmed: (part, receipt, progress) => {
+              if (pendingAbortedAttempt && pendingAbortedAttempt.chunkIndex === part.index) {
+                pendingAbortedAttempt = null;
+                delete item._abortedTelegramAttempt;
+              }
               if (isTelegramChunked) noteTelegramReceipt(telegramPacing, receipt, perfNow);
               if (receipt.etag) collectedParts.push({ partNumber: receipt.partNumber, etag: receipt.etag });
               uploadedBase = progress.confirmedBytes;
@@ -1251,7 +1268,6 @@
               const blob = file.slice(start, end);
               const sha256 = integrity ? await getPartHash(index, blob) : undefined;
               prehashNext(index + 1);
-              const part = { uploadId, chunkIndex: index, size, sha256, attemptId: telegramPacing.attemptId };
               const url = ctx.endpoint("chunk") + "?uploadId=" + encodeURIComponent(uploadId) + "&chunkIndex=" + index;
               const validReceipt = receipt => receipt?.success && (!sha256 || receipt.sha256 === sha256) &&
                 (!(isTelegramChunked || isR2Streaming) || (receipt.partNumber === number && receipt.etag));
@@ -1259,8 +1275,24 @@
                 if (!lane.canRetry()) return SKIP_PART;
                 const receipt = await ctx.withSlot(effectiveMode, async (signal, acknowledge) => {
                   let ticket;
+                  let sendingStarted = false;
+                  let bodySent = false;
+                  const attemptId = telegramPacing.attemptId;
                   ctx.onStatus?.(undefined, "");
                   if (isTelegramChunked) {
+                    const abortedAttempt = pendingAbortedAttempt &&
+                      pendingAbortedAttempt.uploadId === uploadId &&
+                      pendingAbortedAttempt.chunkIndex === index
+                      ? {
+                        attemptId: pendingAbortedAttempt.attemptId,
+                        chunkIndex: pendingAbortedAttempt.chunkIndex,
+                        allowSending: pendingAbortedAttempt.allowSending === true,
+                      }
+                      : undefined;
+                    const part = {
+                      uploadId, chunkIndex: index, size, sha256, attemptId,
+                      ...(abortedAttempt ? { abortedAttempt } : {}),
+                    };
                     ctx.onStatus?.("正在申请发送第 " + number + " 片");
                     const permit = await prepareTelegramSend(part, {
                       endpoint: ctx.endpoint("prepare"),
@@ -1279,6 +1311,10 @@
                       sleep: (ms, sig, tick) => sleepWithSignal(ms, sig, tick, dateNow, getDomException()),
                       kvault: getKVault(),
                     });
+                    if (abortedAttempt) {
+                      pendingAbortedAttempt = null;
+                      delete item._abortedTelegramAttempt;
+                    }
                     if (permit.state === "confirmed") return permit;
                     ticket = permit.ticket;
                   }
@@ -1286,10 +1322,12 @@
                   ctx.onStatus?.("正在发送第 " + number + "/" + totalChunks + " 片");
                   const startedAt = dateNow();
                   if (isTelegramChunked) startTelegramPart(item, telegramPacing, getMetrics(), perfNow);
+                  sendingStarted = true;
                   const sending = ctx.sendXhr(
                     url,
                     blob,
                     loaded => {
+                      if (loaded >= size) bodySent = true;
                       if (!ctx.isActive()) return;
                       lane.report(loaded);
                       if (loaded === size) ctx.onStatus?.("第 " + number + " 片已发送，等待存储确认");
@@ -1303,7 +1341,7 @@
                     sha256,
                     ticket,
                     isTelegramChunked ? {
-                      "X-Telegram-Upload-Attempt": part.attemptId,
+                      "X-Telegram-Upload-Attempt": attemptId,
                       "X-Telegram-Next-Part": lookahead.get(index + 1)?.hash,
                     } : undefined,
                   );
@@ -1321,6 +1359,21 @@
                     if (isTelegramChunked && result?.success) sampleTelegramLink(size, dateNow() - startedAt, false);
                     return result;
                   } catch (error) {
+                    if (error?.bodySent) bodySent = true;
+                    if (isTelegramChunked && sendingStarted && !bodySent &&
+                        (!ctx.isActive() || signal.aborted || error.networkError || error.isTimeout)) {
+                      const aborted = { uploadId, chunkIndex: index, attemptId, allowSending: true };
+                      pendingAbortedAttempt = aborted;
+                      item._abortedTelegramAttempt = aborted;
+                      delete telegramPacing.permit;
+                      telegramPacing.attemptId = getCrypto().randomUUID();
+                      if (!ctx.isActive() || signal.aborted) {
+                        ctx.writeResume?.(item.fileId, {
+                          uploadId, chunkSize, size: file.size, fileName: file.name, mode,
+                          abortedAttempt: aborted,
+                        });
+                      }
+                    }
                     if (isTelegramChunked && (error.isTimeout || error.networkError)) {
                       sampleTelegramLink(0, 0, true);
                     }

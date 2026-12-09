@@ -23,6 +23,11 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
     request.headers.get('X-Telegram-Upload-Attempt')) : null;
   if (!permit) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
   const { ticket, nextStartAt } = permit;
+  // Pre-register waitUntil before streaming so Cloudflare Workers keeps the
+  // isolate alive to release the D1 permit even when the client aborts mid-chunk.
+  let finishTransfer;
+  const transferLifecycle = new Promise((resolve) => { finishTransfer = resolve; });
+  context.waitUntil?.(transferLifecycle);
 
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
@@ -97,20 +102,24 @@ export async function transferTelegramPart(context, task, index, size, sha256, g
       : ctrl.signal.aborted ? 'transfer_interrupted' : 'transfer_unknown';
     return Response.json({ code: 'TG_PART_RETRY', retryable: true, ...(timedOut ? { timedOut: true } : {}) }, { status: 503 });
   } finally {
-    clearTimeout(timer);
-    request.signal.removeEventListener('abort', abort);
-    abort();
-    if (!saved) {
-      const cleanup = Promise.resolve().then(() => releasePermit(env.DB, chat, ticket).run()).catch(() => {
-        console.warn('Telegram send permit release failed');
-      });
-      context.waitUntil?.(cleanup);
-      await cleanup;
-      if (messageId) {
-        const job = discardUnconfirmedTelegramPart(env, task.uploadId, index, task, chat, messageId);
-        if (context.waitUntil) context.waitUntil(job);
-        else await job;
+    try {
+      clearTimeout(timer);
+      request.signal.removeEventListener('abort', abort);
+      abort();
+      if (!saved) {
+        const cleanup = Promise.resolve().then(() => releasePermit(env.DB, chat, ticket).run()).catch(() => {
+          console.warn('Telegram send permit release failed');
+        });
+        context.waitUntil?.(cleanup);
+        await cleanup;
+        if (messageId) {
+          const job = discardUnconfirmedTelegramPart(env, task.uploadId, index, task, chat, messageId);
+          if (context.waitUntil) context.waitUntil(job);
+          else await job;
+        }
       }
+    } finally {
+      finishTransfer();
     }
   }
 }
@@ -199,9 +208,20 @@ export async function sendTelegramFileStreaming(sendUrl, tgChatId, partName, bod
     }
   })();
   const pipeSettled = ignoreRejection(pipeWork);
+  let headersReceived = false;
+  requestSettled.then(() => { headersReceived = true; }, () => {});
   // 长度不足时 close() 本身不抛错，错误只会出现在 readable（即 fetch）一侧，
   // 因此两边的 rejection 都要留档，优先采信带 CHUNK_BYTES_MISMATCH 的那一侧。
-  pipeWork.catch((error) => { pipeError = error; });
+  // 客户端断开导致入站流异常时，若上游响应头尚未到达则立刻 abort 出站请求，
+  // 避免在 request.signal 未触发的边缘场景下一直挂到 TRANSFER_TIMEOUT_MS。
+  pipeWork.catch((error) => {
+    pipeError = error;
+    queueMicrotask(() => {
+      if (!headersReceived) {
+        try { controller?.abort(); } catch { /* 已 abort */ }
+      }
+    });
+  });
 
   // 任一侧失败、超时或上游提前返回：abort 出站请求，并尝试取消两端流以
   // 解除背压等待。已加锁的一侧 cancel 会 reject，用 allSettled 统一吸收。

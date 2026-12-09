@@ -2958,3 +2958,216 @@ test('Telegram resume recovers all uploaded chunks from D1 receipts', async (t) 
   );
   assert.equal(resumed.body.parts.length, 3);
 });
+
+test('Telegram pause/resume supersedes unconsumed reservations and reclaims orphaned mid-body sending leases without bypassing pacing or cooldown', async (t) => {
+  const { env, db } = makeEnv();
+  t.after(() => db.sqlite.close());
+  const telegram = createMockTelegramServer();
+  t.mock.method(globalThis, 'fetch', telegram.mockFetch);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+
+  const uploadId = await startLifecycleUpload(env, 3, 'pause-resume-fixture');
+  const otherUploadId = await startLifecycleUpload(env, 2, 'other-upload-fixture');
+  const payload = new Uint8Array(MB);
+  const hash = sha256(payload);
+  const ask = (body) => lifecycleRequest(env, 'prepare', preparePost, body);
+
+  // 1) Unconsumed reservation (sending=0) from an earlier attempt is immediately superseded on resume,
+  //    while a competing upload still waits for the channel.
+  const firstAttempt = crypto.randomUUID();
+  const reserved = await ask({ uploadId, chunkIndex: 0, attemptId: firstAttempt, size: MB, sha256: hash });
+  assert.equal(reserved.body.state, 'send');
+  const competing = await ask({ uploadId: otherUploadId, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: hash });
+  assert.equal(competing.body.state, 'wait');
+  assert.equal(competing.body.reason, 'channel');
+
+  const secondAttempt = crypto.randomUUID();
+  const superseded = await ask({ uploadId, chunkIndex: 0, attemptId: secondAttempt, size: MB, sha256: hash });
+  assert.equal(superseded.body.state, 'send');
+  assert.notEqual(superseded.body.ticket, reserved.body.ticket);
+
+  // 2) Simulate an orphaned sending=1 lease (270s) left behind when Cloudflare aborted a mid-body chunk.
+  const orphanedAttempt = secondAttempt;
+  const orphanedTicket = superseded.body.ticket;
+  const paceEnd = Date.now() + 3200;
+  db.sqlite.prepare(
+    `UPDATE telegram_channel_permits SET sending=1, until_ms=?, next_start_ms=? WHERE chat_id=?`
+  ).run(Date.now() + 270_000, paceEnd, String(env.TG_CHAT_ID));
+
+  // Wrong attemptId or competing uploadId must NOT reclaim the sending lease.
+  const resumeAttempt = crypto.randomUUID();
+  const wrongAttempt = await ask({
+    uploadId, chunkIndex: 0, attemptId: resumeAttempt, size: MB, sha256: hash,
+    abortedAttempt: { attemptId: crypto.randomUUID(), chunkIndex: 0, allowSending: true },
+  });
+  assert.equal(wrongAttempt.body.state, 'wait');
+  assert.equal(wrongAttempt.body.retryAfterMs, 5000);
+
+  const otherClaim = await ask({
+    uploadId: otherUploadId, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: hash,
+    abortedAttempt: { attemptId: orphanedAttempt, chunkIndex: 0, allowSending: true },
+  });
+  assert.equal(otherClaim.body.state, 'wait');
+  assert.equal(otherClaim.body.retryAfterMs, 5000);
+
+  // Matching abortedAttempt inside the 3.2s spacing window waits ONLY for remaining pacing (not 5s).
+  t.mock.timers.tick(1000);
+  const paced = await ask({
+    uploadId, chunkIndex: 0, attemptId: resumeAttempt, size: MB, sha256: hash,
+    abortedAttempt: { attemptId: orphanedAttempt, chunkIndex: 0, allowSending: true },
+  });
+  assert.equal(paced.body.state, 'wait');
+  assert.equal(paced.body.reason, 'channel');
+  assert.equal(paced.body.retryAfterMs, 2200);
+
+  // Active 429 cooldown still blocks reclamation.
+  t.mock.timers.tick(2200);
+  db.sqlite.prepare('INSERT INTO telegram_upload_cooldowns (chat_id, until_ms) VALUES (?,?)')
+    .run(String(env.TG_CHAT_ID), Date.now() + 9000);
+  const cooled = await ask({
+    uploadId, chunkIndex: 0, attemptId: resumeAttempt, size: MB, sha256: hash,
+    abortedAttempt: { attemptId: orphanedAttempt, chunkIndex: 0, allowSending: true },
+  });
+  assert.equal(cooled.body.state, 'wait');
+  assert.equal(cooled.body.reason, 'cooldown');
+  assert.equal(cooled.body.retryAfterMs, 9000);
+  db.sqlite.exec('DELETE FROM telegram_upload_cooldowns');
+
+  // Once pacing & cooldown are clear, matching abortedAttempt reclaims the 270s sending lease immediately.
+  const reclaimed = await ask({
+    uploadId, chunkIndex: 0, attemptId: resumeAttempt, size: MB, sha256: hash,
+    abortedAttempt: { attemptId: orphanedAttempt, chunkIndex: 0, allowSending: true },
+  });
+  assert.equal(reclaimed.body.state, 'send');
+  assert.notEqual(reclaimed.body.ticket, orphanedTicket);
+
+  // The superseded orphaned ticket can no longer consume or send.
+  const staleSend = await chunkPostRaw(makeContext(authedRequest(
+    `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
+        'X-Upload-Permit': orphanedTicket, 'X-Chunk-SHA256': hash,
+        'X-Telegram-Upload-Attempt': orphanedAttempt,
+      },
+      body: payload,
+    }), env));
+  assert.equal(staleSend.status, 409);
+  assert.equal((await staleSend.json()).code, 'PREPARE_REQUIRED');
+
+  // Resumed ticket succeeds cleanly.
+  const freshSend = await chunkPostRaw(makeContext(authedRequest(
+    `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
+        'X-Upload-Permit': reclaimed.body.ticket, 'X-Chunk-SHA256': hash,
+        'X-Telegram-Upload-Attempt': resumeAttempt,
+      },
+      body: payload,
+    }), env));
+  assert.equal(freshSend.status, 200);
+  assert.equal((await freshSend.json()).success, true);
+
+  // 3) Remote sessions (remote=1) must NOT reclaim sending=1 via allowSending.
+  db.sqlite.prepare(`UPDATE telegram_upload_sessions SET remote=1 WHERE upload_id=?`).run(uploadId);
+  const remoteOrphanAttempt = crypto.randomUUID();
+  db.sqlite.prepare(
+    `INSERT OR REPLACE INTO telegram_channel_permits
+     (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+     VALUES (?,?,?,?,?,?,1,?,0)`
+  ).run(String(env.TG_CHAT_ID), uploadId, 1, remoteOrphanAttempt, crypto.randomUUID(), '', Date.now() + 270_000);
+  const remoteBlocked = await ask({
+    uploadId, chunkIndex: 1, attemptId: crypto.randomUUID(), size: MB, sha256: '',
+    abortedAttempt: { attemptId: remoteOrphanAttempt, chunkIndex: 1, allowSending: true },
+  });
+  assert.equal(remoteBlocked.body.state, 'wait');
+  assert.equal(remoteBlocked.body.retryAfterMs, 5000);
+});
+
+test('Telegram transfer pre-registers waitUntil and aborts upstream fetch when incoming body errors without request.signal abort', async (t) => {
+  const { env, db } = makeEnv();
+  t.after(() => db.sqlite.close());
+  const uploadId = await startLifecycleUpload(env, 2, 'body-disconnect-fixture');
+  const hash = sha256(new Uint8Array(MB));
+  const ticket = crypto.randomUUID();
+  db.sqlite.prepare(
+    `INSERT OR REPLACE INTO telegram_channel_permits
+     (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+     VALUES (?,?,?,?,?,?,0,?,0)`
+  ).run(String(env.TG_CHAT_ID), uploadId, 0, crypto.randomUUID(), ticket, hash, Date.now() + 15000);
+
+  let upstreamAborted = false;
+  let waitUntilBeforeFetch = 0;
+  let streamController;
+  const incomingBody = new ReadableStream({
+    start(c) {
+      streamController = c;
+      c.enqueue(new Uint8Array(1024));
+    },
+  });
+
+  const waitUntilJobs = [];
+  const ctx = makeContext(authedRequest(
+    `https://vault.test/api/chunked-upload/chunk?uploadId=${uploadId}&chunkIndex=0`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream', 'Content-Length': String(MB),
+        'X-Upload-Permit': ticket, 'X-Chunk-SHA256': hash,
+      },
+      body: incomingBody,
+      duplex: 'half',
+    }), env);
+  const origWaitUntil = ctx.waitUntil;
+  ctx.waitUntil = (p) => { waitUntilJobs.push(p); return origWaitUntil(p); };
+
+  let fetchStarted;
+  const started = new Promise((r) => { fetchStarted = r; });
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    waitUntilBeforeFetch = waitUntilJobs.length;
+    fetchStarted();
+    const reader = init.body.getReader();
+    reader.read().catch(() => {});
+    return await new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => {
+        upstreamAborted = true;
+        reject(new DOMException('Aborted', 'AbortError'));
+      }, { once: true });
+    });
+  });
+
+  const pending = chunkPostRaw(ctx);
+  await started;
+  assert.ok(waitUntilBeforeFetch >= 1, 'transferTelegramPart must register waitUntil before outbound streaming starts');
+  // Error the incoming body WITHOUT aborting request.signal (simulates edge disconnect).
+  streamController.error(new TypeError('Network connection lost'));
+  const res = await pending;
+  await ctx.flush();
+  assert.equal(upstreamAborted, true, 'Upstream Telegram fetch must abort promptly when incoming body errors');
+  assert.equal(res.status, 503);
+  const slot = db.sqlite.prepare('SELECT until_ms FROM telegram_channel_permits WHERE chat_id=?')
+    .get(String(env.TG_CHAT_ID));
+  assert.equal(slot.until_ms, 0, 'D1 permit must be released after body stream disconnect');
+});
+
+test('abort.js releases an orphaned Telegram sending permit so another upload is not blocked', async (t) => {
+  const { env, db } = makeEnv();
+  t.after(() => db.sqlite.close());
+  const canceledId = await startLifecycleUpload(env, 2, 'abort-release-fixture');
+  const nextId = await startLifecycleUpload(env, 2, 'after-abort-fixture');
+  const hash = sha256(new Uint8Array(MB));
+  db.sqlite.prepare(
+    `INSERT OR REPLACE INTO telegram_channel_permits
+     (chat_id,upload_id,chunk_index,attempt,ticket,sha256,sending,until_ms,next_start_ms)
+     VALUES (?,?,?,?,?,?,1,?,0)`
+  ).run(String(env.TG_CHAT_ID), canceledId, 0, crypto.randomUUID(), crypto.randomUUID(), hash, Date.now() + 270_000);
+
+  const aborted = await lifecycleRequest(env, 'abort', abortPost, { uploadId: canceledId });
+  assert.equal(aborted.status, 200);
+  const nextPermit = await lifecycleRequest(env, 'prepare', preparePost, {
+    uploadId: nextId, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: hash,
+  });
+  assert.equal(nextPermit.body.state, 'send');
+});
+
