@@ -257,10 +257,14 @@ async function handleDirectUpload(context, timing, {
       if (!isUploadBackendConfigured(storageMode, env)) return errorResponse(`${storageMode} 未配置。`);
       // Native multipart Files are fixed-length, replayable fetch bodies. For WebDAV
       // hand the provider the File itself instead of allocating another file-sized buffer.
-      const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile : await uploadFile.arrayBuffer();
+      const fingerprint = storageMode === 's3' ? matchingS3Fingerprint(uploadFile, s3Fingerprint) : undefined;
+      const hashedBody = fingerprint?.body;
+      const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile
+        : hashedBody instanceof ArrayBuffer && hashedBody.byteLength === uploadFile.size ? hashedBody
+        : await uploadFile.arrayBuffer();
       const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
-        sha256: storageMode === 's3' ? matchingFileSha256(uploadFile, s3Fingerprint) : undefined,
+        sha256: fingerprint?.sha256,
       }, commit);
       result = Response.json([item]);
     } else {
@@ -288,12 +292,12 @@ async function handleDirectUpload(context, timing, {
 }
 
 // Only v1's server-computed fingerprint for this exact immutable multipart File
-// can stand in for hashing the PUT body. Never obtain this argument from HTTP.
-function matchingFileSha256(file, fingerprint) {
+// can supply its existing digest and hashed bytes. Never obtain this argument from HTTP.
+function matchingS3Fingerprint(file, fingerprint) {
   if (fingerprint?.file !== file || typeof File !== 'function' || !(file instanceof File) ||
       file.arrayBuffer !== File.prototype.arrayBuffer) return undefined;
   const { sha256 } = fingerprint;
-  return typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) ? sha256 : undefined;
+  return typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) ? fingerprint : undefined;
 }
 
 async function isUserAuthenticated(context) {

@@ -390,11 +390,18 @@ export async function onRequestPost(context) {
   // 内存才能算哈希，对大文件做这件事会吃掉 Worker 的内存预算，收益（省一次
   // 上传）也远不如小文件场景明显。
   let contentSha256 = '';
+  let s3Body;
   // The content index is unique. A file with new share settings needs an independent record.
   if (!hasShareSettings && file.size > 0 && file.size <= DEDUP_MAX_INLINE_BYTES && env?.img_url) {
     try {
       const bytes = await file.arrayBuffer();
       contentSha256 = await sha256HexBuffer(bytes);
+      // Reuse the bytes we just hashed only for the same native multipart File.
+      if (storage === 's3' && typeof File === 'function' && file instanceof File &&
+          file.arrayBuffer === File.prototype.arrayBuffer &&
+          bytes instanceof ArrayBuffer && bytes.byteLength === file.size) {
+        s3Body = bytes;
+      }
     } catch {
       contentSha256 = '';
     }
@@ -481,7 +488,7 @@ export async function onRequestPost(context) {
     let metadataError;
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
-      s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256 } : undefined,
+      s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256, body: s3Body } : undefined,
       writeMetadata: hasShareSettings ? async (targetEnv, key, originalMetadata) => {
         try {
           const metadata = await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions);
