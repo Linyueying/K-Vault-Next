@@ -3,8 +3,9 @@ import { BufferedProviderError, isBufferedUploadBackend, saveBufferedUpload } fr
 import { persistMirrorMetadata } from '../../utils/upload-record.js';
 import { isUploadBackendConfigured } from '../../utils/upload-capabilities.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
-import { chunkSha256 } from '../../utils/upload-integrity.js';
-import { bufferRemoteFile } from '../../utils/remote-upload-source.js';
+import { ImportError, readImportImage } from '../../utils/import-image-body.js';
+import { DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT, GITHUB_CONTENTS_UPLOAD_LIMIT, MAX_V1_IMPORT_BYTES } from '../../utils/chunk-limits.js';
+import { getGitHubConfig } from '../../utils/github.js';
 import {
   buildTelegramBotApiUrl,
   buildTelegramDirectLink,
@@ -29,24 +30,15 @@ import { findDuplicate, recordDuplicate } from '../../utils/dedup-index.js';
  * deduplication and storage routing. Requires "upload" scope (middleware).
  */
 
-const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30000;
 const MB = 1024 * 1024;
 const DEDUP_TTL_SECONDS = 90 * 24 * 3600;
 
 const STORAGE_LIMITS = {
-  discord: { maxBytes: 25 * MB, message: 'Discord uploads are capped at 25MB.' },
-  huggingface: { maxBytes: 35 * MB, message: 'HuggingFace uploads are capped at 35MB.' },
+  discord: { maxBytes: DISCORD_UPLOAD_LIMIT, message: 'Discord uploads are capped at 25MB.' },
+  huggingface: { maxBytes: HUGGINGFACE_UPLOAD_LIMIT, message: 'HuggingFace uploads are capped at 35MB.' },
   telegram: { maxBytes: 50 * MB, message: 'Telegram uploads are capped at 50MB.' },
 };
-
-class ImportError extends Error {
-  constructor(code, message, status = 400) {
-    super(message);
-    this.code = code;
-    this.status = status;
-  }
-}
 
 function getExtensionFromMime(mime) {
   const map = {
@@ -100,53 +92,16 @@ async function fetchRemoteStrict(rawUrl, maxBytes) {
       throw new ImportError('IMPORT_UPSTREAM_ERROR', `Upstream returned HTTP ${response.status}.`, 502);
     }
 
-    // Content-Length is a pre-check only; the stream cap below is authoritative.
-    const contentLength = Number(response.headers.get('Content-Length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      void response.body?.cancel().catch(() => {});
-      throw new ImportError('IMPORT_TOO_LARGE', `Remote file exceeds the ${maxBytes} byte limit.`, 413);
-    }
-
-    const reader = response.body?.getReader();
-    if (!reader) throw new ImportError('IMPORT_EMPTY', 'Remote response has no body.', 400);
-
-    // The strict image-import contract needs the full digest before deduplication.
-    // Reserve a known length once and enforce the actual limit on every read.
-    const declaredSize = !response.headers.get('Content-Encoding') && Number.isSafeInteger(contentLength) && contentLength > 0
-      ? contentLength : null;
-    async function* readBody() {
-      let received = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          received += value.byteLength;
-          if (received > maxBytes) throw new ImportError('IMPORT_TOO_LARGE', `Remote file exceeds the ${maxBytes} byte limit.`, 413);
-          yield value;
-        }
-      } finally { reader.releaseLock(); }
-    }
-    let buffer;
-    try {
-      buffer = await bufferRemoteFile(readBody(), maxBytes, declaredSize);
-    } catch (error) {
-      void response.body.cancel().catch(() => {});
-      if (error instanceof ImportError) throw error;
-      throw new ImportError('IMPORT_UPSTREAM_ERROR', 'Remote download interrupted.', 502);
-    }
-    if (buffer.byteLength === 0) {
-      throw new ImportError('IMPORT_EMPTY', 'Remote file is empty.', 400);
-    }
-
-    return { buffer, contentType: response.headers.get('Content-Type') || '', finalUrl: currentUrl };
+    const image = await readImportImage(response, maxBytes);
+    return { image, contentType: response.headers.get('Content-Type') || '', finalUrl: currentUrl };
   }
 
   throw new ImportError('SSRF_BLOCKED', `Too many redirects (max ${MAX_REDIRECTS}).`, 400);
 }
 
 /** Decide the final MIME: sniffed magic bytes win; SVG is rejected by default. */
-function resolveImportMime(buffer, contentTypeHeader, fileName) {
-  const sniffed = sniffImageMime(new Uint8Array(buffer.slice(0, 32)));
+function resolveImportMime(headBytes, contentTypeHeader, fileName) {
+  const sniffed = sniffImageMime(headBytes);
   const header = String(contentTypeHeader || '').split(';')[0].trim().toLowerCase();
   const name = String(fileName || '').toLowerCase();
 
@@ -155,7 +110,7 @@ function resolveImportMime(buffer, contentTypeHeader, fileName) {
   }
   if (!sniffed) {
     // Text-based rejection: XML/SVG payloads sniff as null.
-    const head = new TextDecoder().decode(new Uint8Array(buffer.slice(0, 256))).trim().toLowerCase();
+    const head = new TextDecoder().decode(headBytes).trim().toLowerCase();
     if (head.startsWith('<?xml') || head.startsWith('<svg') || head.includes('<svg')) {
       throw new ImportError('IMPORT_MIME_BLOCKED', 'SVG imports are disabled by default (XSS risk).', 415);
     }
@@ -170,13 +125,6 @@ function resolveImportMime(buffer, contentTypeHeader, fileName) {
   return sniffed;
 }
 
-function checkStorageLimit(storage, sizeBytes) {
-  const limit = STORAGE_LIMITS[storage];
-  if (limit && sizeBytes > limit.maxBytes) {
-    throw new ImportError('IMPORT_TOO_LARGE', limit.message, 413);
-  }
-}
-
 /* ---------- storage dispatch (KV metadata layout matches upload-from-url) ---------- */
 
 function appendCommonMetadata(metadata, folderPath) {
@@ -184,7 +132,7 @@ function appendCommonMetadata(metadata, folderPath) {
 }
 
 async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  const file = new File([new Blob([bytes], { type: mime })], fileName, { type: mime });
+  const file = new File([bytes], fileName, { type: mime });
   const { method: apiEndpoint, field } = getTelegramUploadMethodAndField(mime);
 
   const formData = new FormData();
@@ -274,14 +222,21 @@ async function uploadToR2Storage(env, { bytes, mime, fileName, extension, fileSi
 }
 
 async function storeImage(env, storage, file) {
-  if (storage === 'r2') return uploadToR2Storage(env, file);
-  if (storage === 'telegram') return uploadToTelegramStorage(env, file);
+  if (storage === 'r2') return uploadToR2Storage(env, { ...file, bytes: file.image.binaryBody() });
+  if (storage === 'telegram') return uploadToTelegramStorage(env, { ...file, bytes: file.image.buffer() });
   if (!isUploadBackendConfigured(storage, env)) {
     throw new ImportError('STORAGE_NOT_CONFIGURED', `${storage} is not configured.`, 400);
   }
-  const result = await saveBufferedUpload(env, storage, file.bytes, {
+  const contents = storage === 'github' && getGitHubConfig(env).mode === 'contents';
+  if (contents && file.fileSize > GITHUB_CONTENTS_UPLOAD_LIMIT) {
+    throw new ImportError('IMPORT_TOO_LARGE', 'GitHub Contents uploads are capped at 20 MiB.', 413);
+  }
+  const binary = storage === 'webdav' || storage === 's3' || (storage === 'github' && !contents);
+  const bytes = binary ? file.image.binaryBody() : file.image.buffer();
+  const result = await saveBufferedUpload(env, storage, bytes, {
+    byteLength: file.fileSize, sha256: file.sha256,
     fileName: file.fileName, extension: file.extension, folderPath: file.folderPath,
-    contentType: file.mime, maxBytes: MAX_FILE_SIZE,
+    contentType: file.mime, maxBytes: MAX_V1_IMPORT_BYTES,
   }, persistMirrorMetadata);
   const directId = result.src.slice('/file/'.length);
   return { fileId: deriveIndexId(directId), directId };
@@ -315,7 +270,7 @@ export async function onRequestPost(context) {
   const customFileName = String(body?.fileName || '').trim().slice(0, 200);
 
   // Token size cap (policy) vs global cap.
-  const maxBytes = Math.min(token?.policies?.maxFileSize || MAX_FILE_SIZE, MAX_FILE_SIZE);
+  const maxBytes = Math.min(token?.policies?.maxFileSize || MAX_V1_IMPORT_BYTES, MAX_V1_IMPORT_BYTES);
 
   try {
     // Policy gate (requirement #10) — checked before any network activity.
@@ -350,11 +305,15 @@ export async function onRequestPost(context) {
     }
 
     // Strict remote fetch (SSRF hardening, streaming size cap).
-    const fetched = await fetchRemoteStrict(rawUrl, Math.min(maxBytes, STORAGE_LIMITS[storage]?.maxBytes ?? maxBytes));
-    const sizeBytes = fetched.buffer.byteLength;
+    // A cross-storage dedup hit performs no GitHub write, so retain the API's
+    // historical import limit for those lookups; cap a miss before storing.
+    const contentsWrite = storage === 'github' && !deduplicate && getGitHubConfig(env).mode === 'contents';
+    const storageMax = contentsWrite ? GITHUB_CONTENTS_UPLOAD_LIMIT : STORAGE_LIMITS[storage]?.maxBytes;
+    const fetched = await fetchRemoteStrict(rawUrl, Math.min(maxBytes, storageMax ?? maxBytes));
+    const sizeBytes = fetched.image.size;
 
     // MIME sniff (magic bytes win; SVG rejected by default).
-    const mime = resolveImportMime(fetched.buffer, fetched.contentType, new URL(fetched.finalUrl.href).pathname);
+    const mime = resolveImportMime(fetched.image.head, fetched.contentType, new URL(fetched.finalUrl.href).pathname);
 
     // Exact MIME policy check.
     const exactMimeCheck = checkUploadPolicy(token, { storage, mime, sizeBytes, folderPath, request });
@@ -362,9 +321,7 @@ export async function onRequestPost(context) {
       return apiError(exactMimeCheck.code, exactMimeCheck.message, exactMimeCheck.status);
     }
 
-    checkStorageLimit(storage, sizeBytes);
-
-    const sha256 = await chunkSha256(fetched.buffer);
+    const sha256 = await fetched.image.sha256();
 
     // Content dedup (requirement #11).
     if (deduplicate) {
@@ -422,7 +379,7 @@ export async function onRequestPost(context) {
     }
 
     const uploadResult = await storeImage(env, storage, {
-      bytes: fetched.buffer,
+      image: fetched.image, sha256,
       mime,
       fileName,
       extension: fileName.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin',

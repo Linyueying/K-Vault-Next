@@ -10,7 +10,7 @@ const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), '
 const chunkSize = 5 * 1024 * 1024;
 
 function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse,
-  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, XMLHttpRequest, onControl } = {}) {
+  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, XMLHttpRequest, onControl, firstCompleteReply } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
     KVaultUploadEngine: XMLHttpRequest ? {
@@ -52,6 +52,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
           start(controller) { controller.error(new TypeError('Response stream interrupted')); },
         }));
       }
+      if (phase === 'complete' && firstAttempt && firstCompleteReply) return firstCompleteReply;
       if (phase === 'init') {
         return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks, uploadedChunks: firstPartPending ? [] : [0] });
       }
@@ -579,3 +580,26 @@ test('pausing a Telegram virtual chunk mid-body sends abortedAttempt on resume; 
   assert.deepEqual(r.controls.at(-1).payload.partChecksums, [0, 1].map(digest));
 });
 
+
+test('staged completion retries an unavailable journal only on the same session', async t => {
+  const { app, item, requests } = setup(t, { mode: 'webdav', chunked: true,
+    firstCompleteReply: Response.json({ code: 'STAGED_COMMIT_UNAVAILABLE',
+      retryable: true, error: 'journal unavailable' }, { status: 503 }) });
+  const upload = app.drainUploadScheduler();
+  await flush();
+  t.mock.timers.tick(20_000);
+  await upload;
+  assert.deepEqual(requests, ['init', 'part', 'complete', 'complete']);
+  assert.equal(item.status, 'success');
+});
+
+test('staged completion does not automatically replay a provider result unknown', async t => {
+  const { app, item, requests } = setup(t, { mode: 'webdav', chunked: true,
+    firstCompleteReply: Response.json({ code: 'UPLOAD_RESULT_UNKNOWN',
+      retryable: false, error: 'check provider' }, { status: 409 }) });
+  await app.drainUploadScheduler();
+  assert.deepEqual(requests, ['init', 'part', 'complete']);
+  assert.equal(item.status, 'error');
+  assert.equal(item.outcomeUnknown, true);
+  assert.equal(item.uploadId, 'existing-session');
+});

@@ -419,3 +419,25 @@ test('rollback mode protects objects referenced by KV-only records', async t => 
   assert.equal((await response.json()).payloadOutcome, 'shared');
   assert.equal(backendDeletes, 0);
 });
+
+test('provider delete and native S3 decline redirects without sending a second request', async t => {
+  const { S3Client } = await import('../functions/utils/s3client.js');
+  const { deleteWebDAVFile } = await import('../functions/utils/webdav.js');
+  const { deleteDiscordMessage } = await import('../functions/utils/discord.js');
+  const targets = [];
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    targets.push(new URL(input).hostname);
+    assert.equal(options.redirect, 'manual');
+    return new Response(null, { status: 307, headers: { Location: 'https://redirect.test/' } });
+  });
+  const s3 = new S3Client({
+    endpoint: 'https://s3.example', bucket: 'files', accessKeyId: 'fixture', secretAccessKey: 'fixture',
+  });
+  await assert.rejects(s3.deleteObject('object.bin'), /307/);
+  await assert.rejects(s3.createMultipart('object.bin', 'task-id', 'application/octet-stream'),
+    { code: 'S3_REDIRECT_REJECTED' });
+  const dav = { WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'fixture', WEBDAV_PASSWORD: 'fixture' };
+  await assert.rejects(deleteWebDAVFile('object.bin', dav), /307/);
+  assert.equal(await deleteDiscordMessage('123', '456', { DISCORD_BOT_TOKEN: 'fixture' }), false);
+  assert.deepEqual(targets, ['s3.example', 's3.example', 'dav.example', 'discord.com']);
+});

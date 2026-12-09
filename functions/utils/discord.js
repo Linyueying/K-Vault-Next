@@ -232,7 +232,7 @@ export async function deleteDiscordMessage(channelId, messageId, env, { missingI
     const signal = AbortSignal.timeout(12_000);
     const remove = async (url, headers) => {
         try {
-            const response = await fetch(url, { method: 'DELETE', headers, signal, redirect: 'error' });
+            const response = await fetch(url, { method: 'DELETE', headers, signal, redirect: 'manual' });
             if (response.ok) return true;
             if (missingIsSuccess && response.status === 404) {
                 const error = await response.json().catch(() => null);

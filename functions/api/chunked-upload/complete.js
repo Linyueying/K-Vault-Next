@@ -1,4 +1,4 @@
-import { beginStagedWrite } from '../../utils/idempotency.js';
+import { finalizeStagedWrite, recoverStagedPublication, unresolvedStagedWrite, STAGED_COMMIT_TTL_SECONDS } from '../../utils/staged-upload-commit.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
 import { getOwnerId, readUploadTask } from '../../utils/upload-task.js';
 import { isBufferedUploadBackend, writeBufferedObject, rollbackBufferedObject } from '../../utils/buffered-upload.js';
@@ -292,7 +292,8 @@ async function handleUploadRequest(context) {
       if (outcome?.phase === 'done' && outcome.ownerId === ownerId) {
         return replyToReceipt(outcome);
       }
-      return jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
+      const pending = await unresolvedStagedWrite(env, uploadId, ownerId);
+      return pending || jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
     }
 
     if (!taskData.ownerId || taskData.ownerId !== ownerId) {
@@ -822,96 +823,49 @@ async function handleUploadRequest(context) {
         );
       }
 
-      // ---- 单缓冲组装 ----
-      const completeBuffer = new Uint8Array(fileSizeNum);
-      let offset = 0;
+      const assemble = () => assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums);
+      nonR2CleanupNeeded = true; // only after metadata and the completion snapshot succeed
 
-      for (let i = 0; i < totalChunks; i++) {
-        let chunkData;
-        try {
-          chunkData = await readChunkData(uploadId, i, chunkBackend, env);
-        } catch (err) {
-          console.error(`readChunkData ${i} error:`, err);
-          return jsonResponse(
-            { error: `读取分片 ${i} 暂时失败，请稍后重试`, code: 'CHUNK_READ_RETRY' },
-            503
-          );
-        }
-        if (!chunkData) {
-          return jsonResponse(
-            { error: `分片 ${i} 数据缺失`, code: 'CHUNK_MISSING' },
-            400
-          );
-        }
-        const bytes = ArrayBuffer.isView(chunkData)
-          ? new Uint8Array(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength) : new Uint8Array(chunkData);
-        if (offset + bytes.byteLength > fileSizeNum) {
-          return jsonResponse(
-            { error: `分片 ${i} 超出声明文件大小`, code: 'CHUNK_OVERFLOW' },
-            400
-          );
-        }
-        if (expectedChecksums && await chunkSha256(bytes) !== expectedChecksums[i]) {
-          return integrityRepairResponse([i]);
-        }
-        completeBuffer.set(bytes, offset);
-        offset += bytes.byteLength;
-      }
-
-      if (offset !== fileSizeNum) {
-        return jsonResponse(
-          {
-            error: `分片实际总大小 ${offset} 与声明 ${fileSizeNum} 不一致`,
-            code: 'CHUNK_TOTAL_MISMATCH',
-          },
-          400
-        );
-      }
-
-      // 标记：分发成功后需要清理
-      nonR2CleanupNeeded = true;
-
-      // ============================================
-      // 6. 分发到目标存储
-      //
-      // 分片已全部读入内存，可以安全删除存储后端的分片对象。
-      // 清理将在元数据写入成功后进行。
-      // 每个存储分支成功上传后立即写 uploadedFileInfo，
-      // 供元数据失败时回滚。
-      // ============================================
       if (isBufferedUploadBackend(storageType)) {
-        if (!isUploadBackendConfigured(storageType, env)) {
-          return jsonResponse({ error: `${storageType} 未配置，无法完成上传` }, 500);
-        }
-        const claim = await beginStagedWrite(env, { ...taskData, uploadId }, completionSha256);
-        if (claim.state === 'conflict') return contentChangedResponse();
-        if (claim.state === 'processing') {
-          return jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', error: '目标存储写入仍在进行或回执未确认，请核对文件列表' }, 409);
-        }
-        let receipt = claim.body;
-        if (claim.state === 'acquired') {
-          receipt = await writeBufferedObject(env, storageType, completeBuffer.buffer, {
+        const result = await finalizeStagedWrite(env, { ...taskData, uploadId }, completionSha256, () => {
+          if (!isUploadBackendConfigured(storageType, env)) {
+            return { response: jsonResponse({ error: `${storageType} 未配置，无法完成上传` }, 500) };
+          }
+          return assemble();
+        }, async bytes => {
+          const { key, fields } = await writeBufferedObject(env, storageType, bytes, {
             fileName: taskData.fileName, extension: fileExtension, contentType: taskData.fileType, folderPath, staged: true,
           });
-          // Save the physical locator before publishing metadata. A retry can
-          // finish the record without creating another message, commit or version.
-          const saved = await claim.confirm({ key: receipt.key, fields: receipt.fields });
-          if (!saved.ok) throw new Error('存储回执暂时无法确认');
-        }
-        if (!receipt?.key || !receipt.fields) throw new Error('缺少目标存储回执');
-        responseFileKey = metadataKey = receipt.key;
-        Object.assign(extraMetadata, receipt.fields);
-      } else if (storageType === 'telegram') {
-        const file = new File([completeBuffer], taskData.fileName, {
-          type: taskData.fileType || 'application/octet-stream',
+          return { key, fields };
         });
-        const result = await uploadToTelegram(file, env);
-        if (!result.success) {
-          return jsonResponse({ error: result.error }, 500);
+        if (result.response) return result.response;
+        responseFileKey = metadataKey = result.receipt.key;
+        Object.assign(extraMetadata, result.receipt.fields);
+        if (result.recovered) {
+          const published = await recoverStagedPublication(env, taskData, result.receipt, completionSha256);
+          if (published.response) return published.response;
+          storedMetadata = published.metadata;
         }
-        metadataKey = `${result.fileId}.${fileExtension}`;
-        taskData.telegramMessageId =
-          result.messageId || taskData.telegramMessageId;
+      } else if (storageType === 'telegram') {
+        // Historical v2 tasks stored raw chunks before the virtual manifest
+        // protocol. Their one final Telegram POST needs the same durable fence.
+        const outcome = await finalizeStagedWrite(env, { ...taskData, uploadId }, completionSha256, assemble, async bytes => {
+          const file = new File([bytes], taskData.fileName, { type: taskData.fileType || 'application/octet-stream' });
+          const sent = await uploadToTelegram(file, env);
+          if (!sent.success) throw new Error('unconfirmed Telegram send');
+          return { key: `${sent.fileId}.${fileExtension}`, fields: {
+            telegramFileId: sent.fileId, telegramMessageId: sent.messageId,
+          } };
+        });
+        if (outcome.response) return outcome.response;
+        const result = { fileId: outcome.receipt.fields.telegramFileId, messageId: outcome.receipt.fields.telegramMessageId };
+        metadataKey = outcome.receipt.key;
+        taskData.telegramMessageId = result.messageId || taskData.telegramMessageId;
+        if (outcome.recovered) {
+          const published = await recoverStagedPublication(env, taskData, outcome.receipt, completionSha256);
+          if (published.response) return published.response;
+          storedMetadata = published.metadata;
+        }
         responseFileKey = await buildTelegramDirectId(
           result.fileId,
           fileExtension,
@@ -933,7 +887,7 @@ async function handleUploadRequest(context) {
         }
         extraMetadata.signedLink = shouldUseSignedTelegramLinks(env);
         extraMetadata.telegramFileId = result.fileId;
-        telegramNoticePayload = {
+        if (!outcome.recovered) telegramNoticePayload = {
           replyToMessageId: taskData.telegramMessageId || undefined,
           directLink: buildTelegramDirectLink(
             env,
@@ -944,10 +898,6 @@ async function handleUploadRequest(context) {
           messageId: taskData.telegramMessageId || undefined,
           fileName: taskData.fileName,
           fileSize: taskData.fileSize,
-        };
-        uploadedFileInfo = {
-          type: 'telegram',
-          messageId: result.messageId,
         };
       } else {
         return jsonResponse(
@@ -1000,10 +950,7 @@ async function handleUploadRequest(context) {
         // 元数据已提交，立即清空，避免后续步骤异常误回滚
         uploadedFileInfo = null;
       } catch (metaError) {
-        console.error(
-          'Metadata write failed, rolling back uploaded file:',
-          metaError
-        );
+        console.error('Chunked file publication failed:', metaError?.name || 'Error');
 
         // 回滚已上传目标文件
         // 【状态机】R2 分支在 object_ready 相位下**不回滚对象**：
@@ -1011,7 +958,7 @@ async function handleUploadRequest(context) {
         // 这一步续跑；此时删对象等于销毁已合并的数据，重试将永远失败。
         // 非 R2 分支不受影响：分片仍在，回滚目标文件后重试会重新拼装上传。
         const keepObjectForRetry =
-          nativeS3 || isBufferedUploadBackend(storageType) || (storageType === 'r2' && r2Completed) ||
+          nativeS3 || nonR2CleanupNeeded || (storageType === 'r2' && r2Completed) ||
           (storageType === 'telegram' && taskData.chunkBackend === 'telegram') ||
           (uploadedFileInfo && !await canDiscardUncommittedFile(env, metadataKey));
         if (uploadedFileInfo && !keepObjectForRetry) {
@@ -1098,6 +1045,7 @@ async function handleUploadRequest(context) {
       }
     }
 
+    const snapshotTtl = nonR2CleanupNeeded ? STAGED_COMMIT_TTL_SECONDS : DONE_SNAPSHOT_TTL_SECONDS;
     const doneWrite = env.img_url
       .put(
         `upload-done:${uploadId}`,
@@ -1111,11 +1059,15 @@ async function handleUploadRequest(context) {
           // The original alias stays private to the receipt. A restored form
           // may still send it after the owner repaired the published alias.
           ...(nativeS3 && taskData.shareOptions?.slug ? { requestedShareSlug: taskData.shareOptions.slug } : {}),
-          expiresAt: Date.now() + DONE_SNAPSHOT_TTL_SECONDS * 1000,
+          expiresAt: Date.now() + snapshotTtl * 1000,
         }),
-        { expirationTtl: DONE_SNAPSHOT_TTL_SECONDS }
+        { expirationTtl: snapshotTtl }
       );
-    if (nativeS3 || isBufferedUploadBackend(storageType)) {
+    if (nonR2CleanupNeeded) {
+      try { await doneWrite; } catch {
+        return jsonResponse({ code: 'STAGED_COMMIT_UNAVAILABLE', retryable: true, error: '文件已登记，完成回执暂不可用，请使用同一上传任务重试。' }, 503);
+      }
+    } else if (nativeS3) {
       await doneWrite;
     } else {
       await doneWrite.catch((e) => console.warn('write done snapshot failed:', e));
@@ -1384,6 +1336,55 @@ function mergeParts(authoritative, supplement) {
   return merged.sort((a, b) => a.partNumber - b.partNumber);
 }
 
+async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums) {
+  // ---- 单缓冲组装 ----
+  const completeBuffer = new Uint8Array(fileSizeNum);
+  let offset = 0;
+
+  for (let i = 0; i < totalChunks; i++) {
+    let chunkData;
+    try {
+      chunkData = await readChunkData(uploadId, i, chunkBackend, env);
+    } catch (err) {
+      console.error(`readChunkData ${i} error:`, err);
+      return { response: jsonResponse(
+        { error: `读取分片 ${i} 暂时失败，请稍后重试`, code: 'CHUNK_READ_RETRY' },
+        503
+      ) };
+    }
+    if (!chunkData) {
+      return { response: jsonResponse(
+        { error: `分片 ${i} 数据缺失`, code: 'CHUNK_MISSING' },
+        400
+      ) };
+    }
+    const bytes = ArrayBuffer.isView(chunkData)
+      ? new Uint8Array(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength) : new Uint8Array(chunkData);
+    if (offset + bytes.byteLength > fileSizeNum) {
+      return { response: jsonResponse(
+        { error: `分片 ${i} 超出声明文件大小`, code: 'CHUNK_OVERFLOW' },
+        400
+      ) };
+    }
+    if (expectedChecksums && await chunkSha256(bytes) !== expectedChecksums[i]) {
+      return { response: integrityRepairResponse([i]) };
+    }
+    completeBuffer.set(bytes, offset);
+    offset += bytes.byteLength;
+  }
+
+  if (offset !== fileSizeNum) {
+    return { response: jsonResponse(
+      {
+        error: `分片实际总大小 ${offset} 与声明 ${fileSizeNum} 不一致`,
+        code: 'CHUNK_TOTAL_MISMATCH',
+      },
+      400
+    ) };
+  }
+  return { buffer: completeBuffer.buffer };
+}
+
 async function readChunkData(uploadId, chunkIndex, chunkBackend, env) {
   if (chunkBackend === 'r2') {
     if (!env.R2_BUCKET) return null;
@@ -1636,7 +1637,7 @@ async function uploadToTelegram(file, env) {
     const data = await response.json();
 
     if (!response.ok || !data.ok) {
-      if (apiEndpoint === 'sendAudio') {
+      if (apiEndpoint === 'sendAudio' && response.status === 400 && data?.ok === false) {
         const docFormData = new FormData();
         docFormData.append('chat_id', envValue(env, 'TG_CHAT_ID'));
         docFormData.append('document', file);

@@ -3,8 +3,7 @@
  * Layered structure (zero runtime dependencies, no build step):
  *   1. Transport & stream primitives (xhrJson, fetchJson, readJson, readTransferEvents)
  *   2. Scheduling, retry, progress & concurrency primitives (retry, createPlan, runParts,
- *      createTaskScheduler,
-    createRequestSemaphore, createR2UploadWindow)
+ *      createTaskScheduler, createRequestSemaphore, createR2UploadWindow)
  *   3. Shared file upload protocol (error/retry rules, SHA-256 fingerprinting, resume store,
  *      Telegram permit pacing & prehash lookahead, R2 adaptive multipart, direct + chunked)
  *   4. Admin files uploader (createAdminFilesUploader) built directly on layer 3 —
@@ -221,7 +220,9 @@
       try {
         await run(task);
       } catch (error) {
-        failure = error;
+        failure ??= { error };
+        // Release the slot outside the selecting pump's call stack even when run throws synchronously.
+        await Promise.resolve();
       } finally {
         active.delete(task);
         pump();
@@ -230,13 +231,18 @@
     function pump() {
       if (!idle) idle = new Promise((resolve, reject) => { resolveIdle = resolve; rejectIdle = reject; });
       const drained = idle;
-      let next;
-      while (!failure && (next = pick(active))) {
-        active.add(next);
-        void execute(next);
+      try {
+        let next;
+        while (!failure && (next = pick(active))) {
+          if (active.has(next)) throw new Error("任务已在运行");
+          active.add(next);
+          void execute(next);
+        }
+      } catch (error) {
+        failure ??= { error };
       }
       if (!active.size) {
-        if (failure) rejectIdle(failure);
+        if (failure) rejectIdle(failure.error);
         else resolveIdle();
         idle = failure = null;
       }
@@ -1047,6 +1053,76 @@
       return data[0];
     }
 
+    // The console owns queue intent, display and storage I/O; the file uploader
+    // owns session/receipt fields and the checkpoint format consumed on resume.
+    function chunkCheckpoint(file, mode, uploadId, chunkSize, abortedAttempt) {
+      return {
+        uploadId, chunkSize, size: file.size, fileName: file.name, mode,
+        ...(abortedAttempt && abortedAttempt.uploadId === uploadId ? { abortedAttempt } : {}),
+      };
+    }
+
+    function pausedChunkCheckpoint(item, mode) {
+      // An in-flight send can still record a mid-body abort without any receipt.
+      // A UI pause alone must not overwrite that checkpoint with an empty one.
+      if (!item.uploadId || !item.fileId || !Array.isArray(item.chunkDone) || !item.chunkDone.length) return null;
+      return chunkCheckpoint(item, mode, item.uploadId, item.chunkSize || 0, item._abortedTelegramAttempt);
+    }
+
+    function endChunkSession(item, { forRestart = false } = {}) {
+      const oldUploadId = item.uploadId;
+      item.uploadId = null;
+      delete item._abortedTelegramAttempt;
+      // A manual restart forgets the receipts but retains the previous part size.
+      if (!forRestart) item.chunkSize = 0;
+      item.chunkDone = [];
+      item.parts = null;
+      return oldUploadId;
+    }
+
+    function restoreChunkCheckpoint(ctx, item, file, mode, minChunkSize) {
+      if (item.uploadId || ctx.disableResumeLookup) {
+        return Number.isInteger(item.chunkSize) && item.chunkSize >= minChunkSize ? item.chunkSize : 0;
+      }
+      const saved = ctx.readResume?.(item.fileId);
+      if (!saved?.uploadId || saved.size !== file.size || saved.mode !== mode || saved.fileName !== file.name) {
+        return 0;
+      }
+      item.uploadId = saved.uploadId;
+      if (saved.abortedAttempt && saved.abortedAttempt.uploadId === saved.uploadId) {
+        item._abortedTelegramAttempt = saved.abortedAttempt;
+      }
+      return Number.isInteger(saved.chunkSize) && saved.chunkSize >= minChunkSize ? saved.chunkSize : 0;
+    }
+
+    function requestChunkSession(ctx, initStatusText, createPayload, measure, computeDelay) {
+      const maxInitAttempts = 3;
+      return retry(async () => {
+        ctx.onStatus?.(initStatusText, "info");
+        const { response: initRes, data } = await measure("initMs", () => ctx.fetchControl(ctx.endpoint("init"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(createPayload()),
+        }));
+        if (initRes.ok && data) return data;
+        const retryAfterMs = parseRetryAfterMs(initRes.headers.get("Retry-After"), 3600000, dateNow);
+        throw uploadResponseError(initRes.status, data, "初始化分片失败", retryAfterMs, getKVault());
+      }, {
+        maxAttempts: maxInitAttempts,
+        assertActive: ctx.assertActive,
+        onFailure: async (err, { attempt, remaining }) => {
+          if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
+          if (await ctx.waitForOnline?.(err)) return "again";
+          if (!remaining) return;
+          const wait = computeDelay(attempt, 500, 8000, err.retryAfterMs);
+          await measure("retryWaitMs", () => ctx.sleepCountdown(wait, sec => {
+            ctx.onStatus?.("初始化重试 (" + attempt + "/" + (maxInitAttempts - 1) + ")，" + sec + "s 后继续", "warn");
+          }));
+          return "retry";
+        },
+      });
+    }
+
     async function chunkedUpload(ctx) {
       const { item, mode, folderPath, shareOptions } = ctx;
       const file = item.file;
@@ -1063,21 +1139,7 @@
       }
       ctx.assertActive();
 
-      // Restore persisted local resume checkpoint (when reopening/reselecting the same file).
-      let savedChunkSize = 0;
-      if (!item.uploadId && !ctx.disableResumeLookup) {
-        const saved = ctx.readResume?.(item.fileId);
-        if (saved && saved.uploadId && saved.size === file.size && saved.mode === mode && saved.fileName === file.name) {
-          item.uploadId = saved.uploadId;
-          if (Number.isInteger(saved.chunkSize) && saved.chunkSize >= modeMinChunkSize) savedChunkSize = saved.chunkSize;
-          if (saved.abortedAttempt && saved.abortedAttempt.uploadId === saved.uploadId) {
-            item._abortedTelegramAttempt = saved.abortedAttempt;
-          }
-        }
-      } else if (Number.isInteger(item.chunkSize) && item.chunkSize >= modeMinChunkSize) {
-        savedChunkSize = item.chunkSize;
-      }
-
+      let savedChunkSize = restoreChunkCheckpoint(ctx, item, file, mode, modeMinChunkSize);
       const MAX_SESSION_ATTEMPTS = 3;
       const integrity = item.fileId.startsWith("sha256-sample-v1-");
       const checksumsBySize = new Map();
@@ -1101,40 +1163,16 @@
           : isResume ? "恢复上传..." : "初始化任务...";
         ctx.onStatus?.(initStatusText, "info", "");
 
-        const maxInitAttempts = 3;
-        const initRequest = retry(async () => {
-          ctx.onStatus?.(initStatusText, "info");
-          const { response: initRes, data } = await measure("initMs", () => ctx.fetchControl(ctx.endpoint("init"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              uploadProtocol: 2, fileName: file.name, fileSize: file.size, fileType: file.type,
-              totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
-              folderPath: folderPath ?? "",
-              shareOptions: shareOptions ?? null,
-              fileId: item.fileId,
-              resume: !forceFreshSession,
-              uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
-              recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || ctx.recoverCompletedHint)),
-            }),
-          }));
-          if (initRes.ok && data) return data;
-          const retryAfterMs = parseRetryAfterMs(initRes.headers.get("Retry-After"), 3600000, dateNow);
-          throw uploadResponseError(initRes.status, data, "初始化分片失败", retryAfterMs, getKVault());
-        }, {
-          maxAttempts: maxInitAttempts,
-          assertActive: ctx.assertActive,
-          onFailure: async (err, { attempt, remaining }) => {
-            if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
-            if (await ctx.waitForOnline?.(err)) return "again";
-            if (!remaining) return;
-            const wait = computeDelay(attempt, 500, 8000, err.retryAfterMs);
-            await measure("retryWaitMs", () => ctx.sleepCountdown(wait, sec => {
-              ctx.onStatus?.("初始化重试 (" + attempt + "/" + (maxInitAttempts - 1) + ")，" + sec + "s 后继续", "warn");
-            }));
-            return "retry";
-          },
-        });
+        const initRequest = requestChunkSession(ctx, initStatusText, () => ({
+          uploadProtocol: 2, fileName: file.name, fileSize: file.size, fileType: file.type,
+          totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
+          folderPath: folderPath ?? "",
+          shareOptions: shareOptions ?? null,
+          fileId: item.fileId,
+          resume: !forceFreshSession,
+          uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
+          recoverCompleted: Boolean(!forceFreshSession && item.uploadId),
+        }), measure, computeDelay);
 
         // Only a fresh Telegram upload can pre-read part zero before init.
         // The existing digest queue bounds reads; init still owns the contract.
@@ -1273,10 +1311,7 @@
         const checkpoint = () => {
           item.chunkDone = [...doneSet];
           item.parts = collectedParts.slice();
-          ctx.writeResume?.(item.fileId, {
-            uploadId, chunkSize, size: file.size, fileName: file.name, mode,
-            ...(pendingAbortedAttempt ? { abortedAttempt: pendingAbortedAttempt } : {}),
-          });
+          ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt));
           ctx.onCheckpoint?.(uploadedBase);
         };
         ctx.onBeforeParts?.();
@@ -1408,10 +1443,7 @@
                       delete telegramPacing.permit;
                       telegramPacing.attemptId = getCrypto().randomUUID();
                       if (!ctx.isActive() || signal.aborted) {
-                        ctx.writeResume?.(item.fileId, {
-                          uploadId, chunkSize, size: file.size, fileName: file.name, mode,
-                          abortedAttempt: aborted,
-                        });
+                        ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, aborted));
                       }
                     }
                     if (isTelegramChunked && (error.isTimeout || error.networkError)) {
@@ -1501,8 +1533,9 @@
             onFailure: async (err, { attempt, remaining }) => {
               if (err?.message === "__ABORTED__") return;
               const staged = !isR2Streaming && !isTelegramChunked && initData.chunkBackend !== "s3-native";
-              if (staged && err.code !== "CHUNK_READ_RETRY" && !(err.code === "METADATA_WRITE_FAILED" && err.retryable) &&
-                  isTransientUploadError(err) && err.status !== 429) {
+              const canRetryStaged = err.code === "CHUNK_READ_RETRY" ||
+                (err.retryable && ["METADATA_WRITE_FAILED", "STAGED_COMMIT_UNAVAILABLE"].includes(err.code));
+              if (staged && !canRetryStaged && isTransientUploadError(err) && err.status !== 429) {
                 err.code = "UPLOAD_RESULT_UNKNOWN";
                 err.message = "存储端的合并结果尚未确认，请先核对文件列表";
                 return;
@@ -1568,6 +1601,8 @@
       resolveChunkSizeForMode,
       sampleTelegramLink,
       hashPart,
+      pausedChunkCheckpoint,
+      endChunkSession,
       directUpload,
       chunkedUpload,
       uploadFile,

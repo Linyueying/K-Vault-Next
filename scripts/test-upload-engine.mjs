@@ -274,3 +274,23 @@ test('remote stream parser promptly cancels after final receipt or invalid data'
   await assert.rejects(UploadEngine.readTransferEvents(new Response('{"type":"heartbeat"}\n')),/无法确认/);
   await assert.rejects(UploadEngine.readTransferEvents(new Response('not-json\n')),/异常中断/);
 });
+
+test('task scheduler stops on a synchronous dispatch failure and can be pumped again', async () => {
+  const task = {};
+  const select = active => active.has(task) ? null : task;
+  let first = true;
+  let calls = 0;
+  let finished = false;
+  const pump = UploadEngine.createTaskScheduler(active => finished ? null : select(active), () => {
+    calls++;
+    if (first) {
+      first = false;
+      throw new Error('dispatch failed');
+    }
+    finished = true;
+  });
+  await assert.rejects(pump(), /dispatch failed/);
+  assert.equal(calls, 1);
+  await pump();
+  assert.equal(calls, 2);
+});

@@ -347,35 +347,3 @@ export async function release(env, { tokenId = 'anon', key, requestHash, lease }
   if (await isD1Required(env)) throw d1Unavailable();
   return releaseKv(env, normalizedToken, normalizedKey, normalizedHash, lease);
 }
-
-// Provider writes can create messages or new versions. Never take over an
-// uncertain provider operation just because the ordinary API lease went stale.
-export async function beginStagedWrite(env, task, digest) {
-  const backend = task.commitBackend || (hasD1(env) ? 'd1' : 'kv');
-  const scope = `staged-upload:${task.ownerId}`;
-  const id = task.uploadId;
-  const hash = digest || id;
-  const now = Date.now();
-  if (backend === 'd1') {
-    await ensureSchema(env);
-    await env.DB.prepare('DELETE FROM api_idempotency WHERE token_id = ? AND expires_at <= ?')
-      .bind(scope, now).run();
-    const claim = await beginD1(env, scope, id, hash, now, Infinity);
-    return { ...claim, confirm: receipt => completeD1(env, scope, id, hash, 200, receipt, claim.lease, Date.now()) };
-  }
-  if (await isD1Required(env)) throw d1Unavailable();
-  // Two KV keys avoid a second write to the same key in the same second.
-  // Concurrent cross-isolate claims are best effort without D1.
-  const prefix = `staged-write:${id}`;
-  const read = suffix => env.img_url.get(prefix + suffix, { type: 'json' });
-  const saved = await read(':stored');
-  if (saved) return saved.hash === hash ? { state: 'completed', body: saved.receipt } : { state: 'conflict' };
-  const pending = await read(':pending');
-  if (pending) return { state: pending.hash === hash ? 'processing' : 'conflict' };
-  const expiry = { expirationTtl: IDEMPOTENCY_TTL_SECONDS };
-  await env.img_url.put(prefix + ':pending', JSON.stringify({ hash }), expiry);
-  return { state: 'acquired', confirm: async receipt => {
-    await env.img_url.put(prefix + ':stored', JSON.stringify({ hash, receipt }), expiry);
-    return { ok: true };
-  } };
-}

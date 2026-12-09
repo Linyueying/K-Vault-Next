@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { onRequestGet, onRequestPost } from '../functions/api/manage/upload/[operation].js';
 
+import { installFixedLengthStream } from './test-utils.mjs';
+installFixedLengthStream();
+
 const origin = 'https://fixture.example.invalid';
 function fixture(operation, { auth = true, creds = false, from = origin, method = 'POST', env = {} } = {}) {
   const headers = { Origin: from, ...(creds ? { Authorization: 'Basic ' + btoa('admin:fixture-password') } : {}) };
@@ -16,7 +19,7 @@ function fixture(operation, { auth = true, creds = false, from = origin, method 
 }
 
 test('inline upload options exposes only configured public labels and numeric limits', async () => {
-  const env = { R2_BUCKET: {}, TG_BOT_TOKEN: '12345:fixture-secret', TG_CHAT_ID: '-100000' };
+  const env = { img_url: {}, R2_BUCKET: {}, TG_BOT_TOKEN: '12345:fixture-secret', TG_CHAT_ID: '-100000' };
   const context = fixture('options', { method: 'GET', env });
   const response = onRequestGet(context);
   assert.equal(response.status, 200);
@@ -29,6 +32,10 @@ test('inline upload options exposes only configured public labels and numeric li
   assert.equal(result.options[1].maxBytes, 10 * 1024 ** 3);
   assert.match(result.options[0].label, /Telegram/);
   assert.doesNotMatch(JSON.stringify(result), /fixture-secret|-100000/);
+  const noKv = fixture('options', { method: 'GET', env: { ...env, img_url: undefined, DB: { prepare() {} } } });
+  const directOnly = (await onRequestGet(noKv).json()).options;
+  assert.deepEqual(directOnly.map(node => [node.supportsChunkUpload, node.maxBytes / 1024 ** 2]),
+    [[false, 20], [false, 40]]);
   const withD1 = fixture('options', { method: 'GET', env: { ...env, DB: { prepare() {} } } });
   assert.equal((await onRequestGet(withD1).json()).options[0].supportsChunkUpload, true);
   withD1.env.TELEGRAM_METADATA_MODE = 'off';

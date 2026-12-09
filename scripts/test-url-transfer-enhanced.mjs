@@ -5,6 +5,8 @@ import { onRequestPost as initChunks } from '../functions/api/chunked-upload/ini
 import { onRequestPost as urlChunk } from '../functions/api/chunked-upload/url-chunk.js';
 import { onRequestPost as completeChunks } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as prepareChunk } from '../functions/api/chunked-upload/prepare.js';
+import { onRequestPost as directUpload } from '../functions/upload.js';
+import { withRangeReadTimeout } from '../functions/utils/range-upload-source.js';
 import { clearTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
 import { makeMigratedEnv, installFixedLengthStream } from './test-utils.mjs';
 
@@ -462,6 +464,8 @@ test('URL probe advertises 2GB Telegram and 10GB R2 Range-chunked mode when Acce
     R2_BUCKET: { put: async () => {} },
   };
 
+  env.DB = { prepare() { throw Error('probe must use binding capabilities only'); } };
+
   // 1. 1.5GB file with Accept-Ranges: bytes -> eligible for 2GB Telegram Range-chunked (86 x 18MB)
   const size15G = Math.floor(1.5 * GB);
   t.mock.method(globalThis, 'fetch', async () => new Response(null, {
@@ -493,6 +497,14 @@ test('URL probe advertises 2GB Telegram and 10GB R2 Range-chunked mode when Acce
   assert.equal(tgProbe.validator, '"etag-15g"');
   assert.equal(tgProbe.maxBytes, 2 * GB);
 
+  const kvOnly = await (await mirror({
+    request: postMirror({ action: 'probe', url: 'https://cdn.example/movie-4k.mkv', storageMode: 'telegram' }),
+    env: { ...env, DB: undefined },
+  })).json();
+  assert.equal(kvOnly.rangeChunked, false);
+  assert.equal(kvOnly.exceedsLimit, true);
+  assert.equal(kvOnly.maxBytes, 180 * MB, 'KV can still hold a single-request virtual manifest, not a D1 task');
+
   // 2. 2.5GB file -> exceeds 2GB Telegram limit, but succeeds for R2 Range-chunked (52 x 50MB)
   const size25G = Math.floor(2.5 * GB);
   t.mock.method(globalThis, 'fetch', async () => new Response(null, {
@@ -519,6 +531,61 @@ test('URL probe advertises 2GB Telegram and 10GB R2 Range-chunked mode when Acce
   assert.equal(r2Ok.rangeChunked, true);
   assert.equal(r2Ok.chunkSize, 50 * MB);
   assert.equal(r2Ok.totalChunks, Math.ceil(size25G / (50 * MB)));
+});
+
+test('GitHub Contents rejects >20 MiB at direct, init and URL admission; Releases retains 40 MiB', async t => {
+  const env = { img_url: makeKv(), BASIC_USER: 'test', BASIC_PASS: 'test',
+    GITHUB_TOKEN: 'fixture', GITHUB_REPO: 'fixture/data', GITHUB_MODE: 'contents' };
+  const size = 20 * MB + 1;
+  const fetched = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    fetched.push(init.method);
+    return new Response(null, { headers: { 'Content-Length': String(size) } });
+  });
+  const form = new FormData();
+  form.set('storageMode', 'github');
+  form.set('file', new Blob([new Uint8Array(size)]), 'over.bin');
+  const direct = await directUpload({
+    env, request: new Request('https://example.test/upload', { method: 'POST', headers: AUTH, body: form }),
+  });
+  assert.equal(direct.status, 413);
+  const staged = await initChunks({ env, request: postMirror({
+    fileName: 'over.bin', fileSize: size, totalChunks: 2, storageMode: 'github', uploadProtocol: 2,
+  }) });
+  assert.equal(staged.status, 413);
+  assert.equal((await staged.json()).code, 'GITHUB_FILE_TOO_LARGE');
+  assert.equal(env.img_url.entries.size, 0, 'no task is created for an inadmissible size');
+  const probe = async () => (await mirror({ env, request: postMirror({
+    action: 'probe', url: 'https://cdn.example/over.bin', storageMode: 'github',
+  }) })).json();
+  const contents = await probe();
+  assert.equal(contents.maxBytes, 20 * MB);
+  assert.equal(contents.exceedsLimit, true);
+  env.GITHUB_MODE = 'releases';
+  const releases = await probe();
+  assert.equal(releases.maxBytes, 40 * MB);
+  assert.equal(releases.exceedsLimit, false);
+  assert.deepEqual(fetched, ['HEAD', 'HEAD'], 'no GitHub calls or body reads are needed');
+});
+
+test('R2 streaming Range idle clock pauses under consumer backpressure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  let cancelled = 0;
+  const origin = new ReadableStream({
+    pull(controller) { if (++reads === 1) controller.enqueue(new Uint8Array([7])); else controller.close(); },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 });
+  await withRangeReadTimeout(origin, async body => {
+    t.mock.timers.tick(120_000);
+    assert.equal(reads, 0);
+    const reader = body.getReader();
+    assert.deepEqual((await reader.read()).value, new Uint8Array([7]));
+    t.mock.timers.tick(120_000);
+    assert.equal(reads, 1);
+    assert.ok((await reader.read()).done);
+  });
+  assert.equal(cancelled, 0);
 });
 
 test('Telegram Range-chunked multi-request URL transfer E2E: init -> url-chunk -> idempotent reuse -> shared 429 cooldown -> complete', async (t) => {
@@ -831,6 +898,29 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
   assert.equal(changedRes.status, 409);
   assert.equal((await changedRes.json()).code, 'SOURCE_CHANGED');
 
+  // A valid 206 that stops sending must release the source, return no receipt
+  // and keep the same part retryable. Drive only the source clock; no real delay.
+  let cancelled = 0;
+  let started;
+  const reading = new Promise(resolve => { started = resolve; });
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    pull() { started(); },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 }), { status: 206, headers: {
+    ETag: source.validator, 'Content-Range': `bytes 0-${5 * MB - 1}/${fileSize}`,
+  } }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stalled = urlChunk({ request: postJson('url-chunk', { uploadId, chunkIndex: 0, ...source }), env });
+  await reading;
+  t.mock.timers.tick(40_000);
+  const failure = await stalled;
+  t.mock.timers.reset();
+  assert.equal(failure.status, 408);
+  assert.deepEqual(await failure.json(), { error: '源站分片读取超时', code: 'RANGE_READ_TIMEOUT', retryable: true, timedOut: true });
+  assert.equal(cancelled, 1);
+  assert.equal(uploadedParts.length, 0);
+  assert.ok(await kv.get(`upload:${uploadId}`));
+
   // 3. Valid 206 responses complete both R2 parts and finalize multipart
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     const [, s, e] = init.headers.Range.match(/^bytes=(\d+)-(\d+)$/);
@@ -879,3 +969,27 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
   assert.equal(completedParts.length, 2);
 });
 
+
+test('URL mirror does not replay a buffered provider write without a receipt', async (t) => {
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async (rawUrl, init) => {
+    const { hostname } = new URL(rawUrl);
+    if (hostname === 'source.example') return new Response('synthetic bytes', {
+      headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '15' },
+    });
+    assert.equal(hostname, 'dav.example');
+    if (init.method === 'MKCOL') return new Response(null, { status: 201 });
+    assert.equal(init.method, 'PUT');
+    writes++;
+    throw new Error('provider response lost: private upstream detail');
+  });
+  const env = { BASIC_USER: 'test', BASIC_PASS: 'test', img_url: makeKv(),
+    WEBDAV_BASE_URL: 'https://dav.example/', WEBDAV_USERNAME: 'test', WEBDAV_PASSWORD: 'test' };
+  const reply = await mirror({ request: postMirror({ url: 'https://source.example/file.bin', storageMode: 'webdav' }), env });
+  assert.equal(reply.status, 500);
+  const body = await reply.json();
+  assert.equal(writes, 1);
+  assert.equal(body.code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(body.retryable, undefined);
+  assert.doesNotMatch(body.error, /private upstream detail/);
+});

@@ -16,7 +16,7 @@
 
 1. 内存应当随**分片大小**增长，而不是随**文件大小**增长。
 2. 对象存储与元数据库无法天然同事务，因此上传必须**可重入、可恢复**。
-4. 无效请求的成本必须接近 **O(1)**；缓存应保存**定位信息**，而不是重复搬运字节。
+3. 无效请求的成本必须接近 **O(1)**；缓存应保存**定位信息**，而不是重复搬运字节。
 
 ---
 
@@ -41,7 +41,7 @@ Telegram 或其他存储提供商在线；真正上传仍使用既有鉴权、�
 只要中间任何一步失败，客户端重发 `complete` 就会再调一次 `mp.complete()` ——
 而 `uploadId` 已失效，必然抛错并触发 `abort`，用户被迫全量重传。
 
-**现在**：相位持久化在任务 KV 上（与任务同 TTL 90 分钟）。
+**现在**：原生 R2 任务保存合并相位。新任务使用 24 小时的绝对截止时间；没有截止字段的旧任务沿用 90 分钟 TTL。任务期限、分片回执及完成快照不是同一回事。
 
 ```text
 uploading → object_ready → （写元数据）→ done
@@ -51,62 +51,42 @@ uploading → object_ready → （写元数据）→ done
 | :--- | :--- |
 | `uploading` | 正常校验 parts → `mp.complete()` |
 | `object_ready` | **跳过** `mp.complete()`，直接 head 校验 → 写元数据 |
-| 任务已删除 | 查 `upload-done:<uploadId>`（10 分钟），命中则**重放同一响应** |
+| 任务已删除或过期 | 先核对 R2 完成回执；兼容路径还会查短期 `upload-done:<uploadId>` 快照。仅在归属与适用的摘要等匹配时重放 |
 
 配套的三处判断：
 
 - **`mp.complete()` 抛错不再无条件 abort。**
   「结果未知」≠「确实失败」：先 `head()` 目标对象 ——
-  · 存在且大小相符 → 视为已合并，落 `object_ready` 继续；
+  · 对象与预期相符 → 继续登记；带逐片摘要的任务还要核对对象内容，长度相同本身不是同一个文件的证据；
   · `head` 自身失败（瞬时错误）→ **不 abort**，保留任务返回 `503 R2_COMPLETE_RETRY`；
   · 确认不存在 → 才 abort 清理。
 - **`object_ready` 相位下元数据写入失败不再回滚删除对象。**
   对象与任务都保留，重试从「写元数据」续跑；删掉对象反而让重试永远失败。
-- **成功响应写入 10 分钟快照**（`upload-done:<uploadId>`）。
-  网络抖动导致客户端没收到响应而重发时，重放同一结果，而不是「任务不存在」。
+- 客户端丢失成功响应时，优先携原任务和原校验清单重试完成；完成回执不可读不是重开 multipart 的依据。
 
 ---
 
 ## 二、分片上传：先验任务，再读字节
 
-**问题**：`chunk.js` 无条件 `request.formData()`，无效任务（不存在 / 无权 / 越界 /
-大小不符）也要先付出一次完整的 multipart 解析 —— 对 50MB 分片就是一份白白占用的 isolate 内存。
+`POST /api/chunked-upload/init` 接收 JSON（`uploadProtocol: 2`）；客户端以响应中的 `uploadId`、`chunkSize`、`totalChunks` 为准。网页分片需要可识别的站点用户（会话 Cookie 或站点 Basic），不是 REST v1 的 Bearer Token。管理端走 `/api/manage/upload/{operation}`，写请求还检查同源 `Origin`。
 
-**现在**：
+- **本地片**：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`。索引从 0 开始，正文是该片本身，通常为 `application/octet-stream`；浏览器发送定长 Blob，由运行时生成准确的 `Content-Length`。每个非末片等于计划片宽，末片等于剩余字节数。携带采样指纹的本地任务还要传 `X-Chunk-SHA256`；Telegram 按 `prepare` 返回的许可发送。
+- **不接受 FormData 分片**：坐标只放在表单里会返回 400；坐标、任务、归属校验通过后，若正文是 multipart 则返回 415。缺失/非法长度为 400 `CHUNK_LENGTH_MISSING`，与任务不符为 400 `CHUNK_SIZE_MISMATCH`。不猜测旧任务片宽。兼容既有存储记录不等于兼容旧请求格式。
+- **URL Range 片**：`POST /api/chunked-upload/url-chunk` 接收 JSON；由服务端按绑定的 URL、版本和范围取片。不能用本地正文填入该会话（409 `URL_CHUNK_REQUIRED`）。恢复 R2 时，只有有效片号、ETag 和适用的长度/校验记录才可跳过。
+- **完成**：`POST /api/chunked-upload/complete` 接收 JSON；完整的有序 `partChecksums` 与采样任务对应，R2 还使用有序 `{partNumber, etag}` 回执（片号从 1 开始）。网络进度 100% 不等于文件已发布，以完成响应里的 `src` 为准。遇到带有 `missingChunks` 的 `CHUNKS_INCOMPLETE` 只修复所列缺片，不重建整项。
 
-- 协议：`POST /api/chunked-upload/chunk?uploadId=<id>&chunkIndex=<n>`，
-  body 直接是分片字节（`Content-Type: application/octet-stream`）。
-- 服务端顺序：**鉴权 → 读任务 → 校验归属/范围/精确大小 → 才读 body**。
-- 旧客户端（FormData 携带坐标）仍走兼容路径，校验强度不降低。
+单请求转存和多请求 Range 的超时不是一套：probe 最长约 12 秒；单请求读取源站使用 45 秒空闲超时与 5 分钟源读取期限，目标写入另有处理；Range 源端取响应和逐次读取分别有 40 秒空闲限制。下游未请求下一块的背压，不当成源站无响应。恢复来源也不能自动重发一个结果不明的目标写入。
 
-**大小校验从「估算」改为「精确」**（`computeExpectedChunkSize()`）：
-
-```js
-非末片 = chunkSize
-末片   = fileSize - chunkSize × (totalChunks - 1)
-```
-
-旧的「平均分片大小 × 2」软上限允许约 2 倍偏差通过，错位分片要到 complete 才暴露。
-旧任务没有 `chunkSize` 字段时回落启发式（只放宽、不误拒）；
-任务数据自相矛盾（末片被算成 ≤ 0）时返回 `null` 报错，绝不猜成 0 字节。
-
-**省掉一次拷贝**：multipart 路径是「运行时缓冲 → formData File → arrayBuffer()」两份拷贝，
-原始 body 路径只有一份。
+本地片、最终提交的机器可读契约见 [OpenAPI](./openapi.yaml)；一次从 init 到 complete 的示例见[验收手册](../guides/upload-acceptance.md)。
 
 ---
 
 ## 三、直传上限收口 + 早期门禁
 
-**问题**：`upload.js` 在**解析完整 multipart 之后**才校验大小，却允许
-R2 / S3 / WebDAV / GitHub 直传 **100MB**；随后各分支又执行 `file.arrayBuffer()`。
-100MB 文件会以 multipart File、ArrayBuffer、后端请求体多种形态同时驻留，逼近 128MB isolate 上限。
-前端上限是 40MB、分片路径也是 40MB，绕过前端直接打接口就能踩到这个坑。
+**直传文件与表单不是同一个上限。** `POST /upload`（工作台）与 `POST /api/v1/upload`（Bearer，`upload` scope）的 multipart 文件上限至多 40 MiB。整份请求体上限是 **41 MiB（42,991,616 字节）**，包括文件、所有字段和 multipart 边界。声明已超限可提前拒绝；没有 `Content-Length` 或声明偏小，解析时仍按实际字节计数，越界返回 413。在 v1 中整表超限为 `error.code = FILE_TOO_LARGE`；令牌策略或供应商还可以更严格。两条路由的鉴权和错误 JSON 形状不同。
 
-**现在**：
-
-- 三者统一收口到 `MAX_IN_MEMORY_ASSEMBLY`（40MB），走分片通道可到 10GB。
-- **Content-Length 早期门禁**：超过「上限 + 1MB 表单余量」的请求在解析 body **之前**返回 413。
-- R2 直传不再 `arrayBuffer()`，Blob 直接交给 `R2_BUCKET.put()`（少一份整文件拷贝）。
+- 20 MiB 是许多网页路径选择直传或分片的**阈值**，不是所有后端的直传硬上限。R2 网页分片可达 10 GiB；S3（含当前 native 模式）、WebDAV 等不能据此宣称同样容量。上传页 bootstrap 的 `uploadLimits[mode]` 区分 `urlSingleMaxBytes`（单请求）、`urlMaxBytes`（具备条件时包含 Range）和 `supportsRangeUpload`。Range 仍需要可验证的最终 URL、强 ETag 和精确长度；以 probe/init 实际计划为准。
+- 直传及单请求 URL 转存的目标可能已写成后才断线。即便没有收到链接，也不要自动再做一次第三方发送。单请求 URL 转存的缓冲型目标返回 500 `UPLOAD_RESULT_UNKNOWN` 时，先查文件列表和供应商回执，不点「全部重试」重发该项。R2 直传直接将 File 交给桶，无需先复制成整份 ArrayBuffer。
 
 ---
 
@@ -184,7 +164,22 @@ R2 不走这个预读分支。未拿到服务端许可仍不能发送文件字�
   **不再为算哈希而读完整文件**。
 - `updated_at` 兼任租约：超过 15 分钟未推进的 `processing` 可被条件接管，
   接管后旧持有者无法再 `complete`/`release`。
-- D1 未绑定或故障时回落 KV（best effort），键名改用 SHA-256，不再用 32 位 FNV。
+- 仅 `POST /api/v1/upload` 使用上述操作键；`/api/v1/import` 的内容去重需显式设 `deduplicate: true`，不提供请求键重放。D1 必需模式不允许静默回落；允许 KV 的部署只有尽力排重。
+
+### 暂存分片：第三方写入与文件登记分开恢复
+
+五种缓冲型目标（S3 暂存、Discord、Hugging Face、WebDAV、GitHub）按任务标记的 `commitBackend` 取写入资格，先保存目标定位/版本回执，再登记文件与分享保护。它与 v1 的请求键是**两种契约**：不能把普通请求的 15 分钟接管逻辑用来重发结果不明的供应商写入。
+
+| 观察到的状态 | 如何处理 |
+| --- | --- |
+| 有成功快照、归属和校验相符 | 返回原链接，不重发文件 |
+| 有物理回执、登记暂时失败 | 修复索引或绑定后，同一用户、同一任务、相同校验参数再 `complete`，只补登记 |
+| 写入可能已生效，没有可信回执 | 停止自动化，核对目标与权威索引；无证据时既不重传，也不删除 |
+| 任务过期或绑定变更 | 不能把 404 理解为供应商未收到；保留测试/对账标识，找回原绑定或由管理员核对 |
+
+新暂存任务的写入账本和成功快照按 24 小时保留。原任务仍在时，已保存的回执可用于补登记，即使暂存字节已清除；原任务缺失且只有物理写入证据时，不靠猜测的元数据发布。普通暂存片仍是 90 分钟，不要把账本期限当作文件字节保留期。503 `STAGED_COMMIT_UNAVAILABLE` 要求恢复原状态库并重试**同一任务**；409 `UPLOAD_RESULT_UNKNOWN` 不允许自动重发。
+
+D1 可原子竞争写入资格；只有 KV 时，不同隔离实例可能都先读到「不存在」。即使某次实测只写入一次，也不是跨实例严格去重的承诺。需要此保证请使用 D1；供应商成功但回执丢失时，D1 同样不能推断供应商结果。具体故障和回退步骤见[对账与回退演练](../guides/upload-acceptance.md)。
 
 ---
 
@@ -230,11 +225,8 @@ R2 不走这个预读分支。未拿到服务端许可仍不能发送文件字�
 
 1. **D1 迁移 `0014_api_idempotency.sql`**：由 `schema.js` 的懒迁移自动建表，
    无需手工执行；`.sql` 文件由 `npm run d1:migrations` 从 `schema.js` 生成，不要手改。
-2. **前后端需同版本部署**：分片协议改为「查询参数 + 原始 body」后，
-   新前端依赖服务端支持该形态。服务端保留 FormData 兼容路径，
-   旧前端也能正常工作，反之（新服务端 + 旧前端）同样安全。
-3. **直传上限从 100MB 降到 40MB**：依赖直传大文件的脚本需改用分片上传
-   （`scripts/kvault-upload.mjs` 与网页端均支持）。
+2. **前后端同版本发布。** 旧 FormData 分片不能对接 v2 原始正文端点。先在测试部署演练跨版本恢复；回退前暂停新任务，处理在途的原生 multipart 和第三方最终写入。不要用旧后端接管有未知回执的新任务。
+3. **大文件走支持该容量的后端。** CLI、MCP 文件上传都连接 v1 直传，不会从 413 自动切换到网页分片。要改走分片，使用配置了对应后端的网页和站点凭据，不把 v1 Token 当成站点会话。
 
 ---
 
@@ -246,8 +238,6 @@ R2 不走这个预读分支。未拿到服务端许可仍不能发送文件字�
    符合条件的新任务不再把正文存入 KV。短效预签名浏览器直传仍需用独立存储桶验证签名与 CORS。
 2. **R2 直传流式化**：目前仍是「请求体 → R2」的单次 put，
    进一步可让 `request.body` 直通 `put()`（需先确认 R2 对未知长度流的支持边界）。
-3. **分片状态迁到 D1**：`part-state:*` 现在是每片一个 KV key，
-   恢复时要先 list 再逐键 get；迁移到 `upload_parts` 表后可一次查询取全，
-   并承载任务状态与幂等提交。
+3. **分片状态与供应商对账**：原生 R2 已优先将回执存入 D1 `upload_parts`；保留 KV 兼容路径。缺少可验证的供应商回执时，不能靠迁移或普通租约实现自动补发。
 4. **公共文件预签名直链**：仅对「公共」的 S3 文件可评估 302 到预签名 URL，
    彻底省掉 Worker 中转；受保护文件继续代理。

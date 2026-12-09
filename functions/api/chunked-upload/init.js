@@ -1,5 +1,6 @@
+import { unresolvedStagedWrite } from '../../utils/staged-upload-commit.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
-import { getOwnerId, normalizeUploadId, readUploadTask } from '../../utils/upload-task.js';
+import { getOwnerId, normalizeUploadId, readUploadTask, isTelegramSessionId } from '../../utils/upload-task.js';
 import {
   abortNativeS3, createNativeS3Multipart, eligibleS3NativeTask, isS3NativeTask,
   isS3NativeId, listNativeS3ResumeParts, nativeS3SharePending, s3NativeTaskKey,
@@ -72,6 +73,7 @@ import {
 } from '../../utils/telegram-upload-state.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { envValue } from '../../utils/env-config.js';
+import { getGitHubWebUploadLimit } from '../../utils/upload-capabilities.js';
 import { shouldWriteTelegramMetadata } from '../../utils/telegram.js';
 import {
   findShareSlugOwner,
@@ -89,7 +91,6 @@ import {
   TELEGRAM_CHUNKED_MAX_FILE_SIZE,
   DISCORD_UPLOAD_LIMIT,
   HUGGINGFACE_UPLOAD_LIMIT,
-  GITHUB_UPLOAD_LIMIT,
 } from '../../utils/chunk-limits.js';
 import {
   listUploadedChunkIndices,
@@ -256,7 +257,7 @@ async function handleUploadRequest(context) {
       ? storageMode
       : 'telegram';
 
-    const validation = validateChunkUpload(normalizedStorage, normalizedFileSize);
+    const validation = validateChunkUpload(normalizedStorage, normalizedFileSize, env);
     if (!validation.ok) {
       return jsonResponse(
         { error: validation.message, code: validation.code },
@@ -406,8 +407,18 @@ async function handleUploadRequest(context) {
       });
     });
     if (resumedResponse) return resumedResponse;
+    // An expired task can still have an irreversible provider write outstanding.
+    // An explicit resume is not permission to create a second object.
+    if (body?.resume !== false && normalizedResumeId && normalizedStorage !== 'r2' &&
+        !isS3NativeId(normalizedResumeId) && !isTelegramSessionId(normalizedResumeId)) {
+      const pending = await unresolvedStagedWrite(env, normalizedResumeId, ownerId);
+      if (pending) return pending;
+    }
     if (occupiedSlugOwner) {
       return jsonResponse({ error: '自定义短链标识已被占用。', code: 'SLUG_CONFLICT' }, 409);
+    }
+    if (isTelegramChunked && typeof FixedLengthStream !== 'function') {
+      return jsonResponse({ error: 'Telegram 分片需要运行时定长流支持', code: 'TG_PROTOCOL_REQUIRED' }, 503);
     }
     if (isTelegramChunked && (!env.DB?.prepare || (!remoteSourceId && !isSampledUpload(normalizedFileId)))) {
       return jsonResponse({ error: 'Telegram 上传需要 D1 和逐片校验客户端', code: 'TG_PROTOCOL_REQUIRED' }, env.DB?.prepare ? 400 : 503);
@@ -1027,7 +1038,7 @@ function getFileExtension(fileName) {
   return ext.replace(/[^a-z0-9]/g, '') || 'bin';
 }
 
-function validateChunkUpload(storageMode, fileSize) {
+function validateChunkUpload(storageMode, fileSize, env) {
   // 全局硬上限：R2 原生 multipart 上限
   if (fileSize > MAX_FILE_SIZE_R2) {
     return {
@@ -1069,17 +1080,16 @@ function validateChunkUpload(storageMode, fileSize) {
     };
   }
 
-  // GitHub：原限制 100MB，但当前非 R2 原生分支走内存拼装，
-  // 因此实际取 min(GITHUB_UPLOAD_LIMIT, MAX_IN_MEMORY_ASSEMBLY)
+  // Reject before accepting parts, not after assembly at the final provider write.
   if (storageMode === 'github') {
-    const githubLimit = Math.min(GITHUB_UPLOAD_LIMIT, MAX_IN_MEMORY_ASSEMBLY);
+    const githubLimit = getGitHubWebUploadLimit(env);
     if (fileSize > githubLimit) {
       return {
         ok: false,
         status: 413,
         code: 'GITHUB_FILE_TOO_LARGE',
         message:
-          `GitHub Releases 当前走内存拼装，上限 ${githubLimit / 1024 / 1024}MB，` +
+          `GitHub 当前存储模式上限 ${githubLimit / 1024 / 1024}MB，` +
           `请使用 R2 或其他支持原生分片的存储。`,
       };
     }

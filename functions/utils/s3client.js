@@ -203,6 +203,13 @@ export class S3Client {
             headers['content-length'] = (body instanceof ArrayBuffer ? body.byteLength : body.length).toString();
         }
 
+        const streaming = body instanceof ReadableStream;
+        if (streaming) {
+            if (!Number.isSafeInteger(options.contentLength) || options.contentLength < 0 ||
+                !/^[a-f0-9]{64}$/.test(options.sha256 || '')) throw new TypeError('Streamed S3 PUT requires a verified size and SHA-256.');
+            headers['content-length'] = String(options.contentLength);
+        }
+
         // 自定义元数据
         if (options.metadata) {
             for (const [k, v] of Object.entries(options.metadata)) {
@@ -211,12 +218,13 @@ export class S3Client {
             }
         }
 
-        const signedHeaders = await signRequest('PUT', url, { ...headers }, body, this._getCredentials());
+        const signedHeaders = await signRequest('PUT', url, { ...headers }, body, this._getCredentials(), options.sha256);
 
         const response = await fetch(url, {
             method: 'PUT',
             headers: signedHeaders,
-            body: body
+            body,
+            ...(streaming ? { duplex: 'half', redirect: 'manual' } : {}),
         });
 
         if (!response.ok) {
@@ -268,7 +276,7 @@ export class S3Client {
         const response = await fetch(url, {
             method: 'DELETE',
             headers: signedHeaders,
-            redirect: 'error',
+            redirect: 'manual',
             signal: AbortSignal.timeout(12_000)
         });
 
@@ -316,10 +324,16 @@ export class S3Client {
         const headers = await signRequest(method, url, { ...options.headers }, options.body ?? null,
             this._getCredentials(), options.sha256);
         const signal = AbortSignal.timeout(options.timeout ?? 12000);
-        return fetch(url, {
-            method, headers, body: options.body, duplex: 'half', redirect: 'error',
+        const response = await fetch(url, {
+            method, headers, body: options.body, duplex: 'half', redirect: 'manual',
             signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal,
         });
+        // workerd supports manual/follow; never resend a signed request to Location.
+        if (response.status >= 300 && response.status < 400) {
+            void response.body?.cancel().catch(() => {});
+            throw new S3MultipartError('S3_REDIRECT_REJECTED', response.status);
+        }
+        return response;
     }
 
     async createMultipart(key, taskId, contentType) {

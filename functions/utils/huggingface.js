@@ -1,3 +1,4 @@
+import { base64RequestBody } from './upload-byte-stream.js';
 /**
  * HuggingFace Datasets 存储工具模块
  * 使用 HF Hub API 上传/下载/删除文件
@@ -61,24 +62,8 @@ export function hasHuggingFaceConfig(env = {}) {
     return getHuggingFaceConfig(env).configured;
 }
 
-/**
- * ArrayBuffer 转 Base64（Cloudflare Workers 兼容）
- */
-function arrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    const chunkSize = 0x8000;
-    let binary = '';
-
-    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-        const chunk = bytes.subarray(i, i + chunkSize);
-        binary += String.fromCharCode(...chunk);
-    }
-
-    return btoa(binary);
-}
-
 function createCommitBody(lines) {
-    return lines.map((line) => JSON.stringify(line)).join('\n');
+    return lines.map(line => JSON.stringify(line)).join('\n');
 }
 
 async function readHFError(response) {
@@ -96,7 +81,7 @@ async function readHFError(response) {
 async function detectUploadMode(pathInRepo, fileBuffer, token, repo) {
     const bytes = new Uint8Array(fileBuffer);
     const sampleBytes = bytes.slice(0, Math.min(bytes.byteLength, 512));
-    const sampleBase64 = arrayBufferToBase64(sampleBytes.buffer);
+    const sampleBase64 = btoa(String.fromCharCode(...sampleBytes));
 
     const response = await fetch(
         `${HF_BASE_URL}/api/datasets/${repo}/preupload/main`,
@@ -242,8 +227,8 @@ async function uploadLfsObject(fileBuffer, oid, uploadAction) {
     return { success: true };
 }
 
-async function uploadToLfs(fileBuffer, token, repo) {
-    const oid = await sha256Hex(fileBuffer);
+async function uploadToLfs(fileBuffer, token, repo, knownSha256) {
+    const oid = knownSha256 ?? await sha256Hex(fileBuffer);
     const size = fileBuffer.byteLength;
 
     const response = await fetch(getLfsBatchUrl(repo), {
@@ -301,7 +286,7 @@ async function uploadToLfs(fileBuffer, token, repo) {
  * @param {object} env - 环境变量 (HF_TOKEN, HF_REPO)
  * @returns {{ success, error }}
  */
-export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env) {
+export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env, knownSha256) {
     const { token, repo, configured } = getHuggingFaceConfig(env);
 
     if (!configured) {
@@ -315,14 +300,15 @@ export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env)
             return { success: false, error: preupload.error };
         }
 
-        let operationLine;
+        const commitHeader = JSON.stringify({ key: 'header', value: { summary: `Upload ${fileName || pathInRepo}` } });
+        let body, length;
         if (preupload.uploadMode === 'lfs') {
-            const lfsUpload = await uploadToLfs(fileBuffer, token, repo);
+            const lfsUpload = await uploadToLfs(fileBuffer, token, repo, knownSha256);
             if (!lfsUpload.success) {
                 return { success: false, error: lfsUpload.error };
             }
 
-            operationLine = {
+            body = commitHeader + '\n' + JSON.stringify({
                 key: 'lfsFile',
                 value: {
                     path: pathInRepo,
@@ -330,34 +316,22 @@ export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env)
                     size: lfsUpload.size,
                     oid: lfsUpload.oid
                 }
-            };
+            });
         } else {
-            const base64Content = arrayBufferToBase64(fileBuffer);
-            operationLine = {
-                key: 'file',
-                value: {
-                    content: base64Content,
-                    path: pathInRepo,
-                    encoding: 'base64'
-                }
-            };
+            const prefix = commitHeader + '\n{"key":"file","value":{"content":"';
+            const suffix = '","path":' + JSON.stringify(pathInRepo) + ',"encoding":"base64"}}';
+            ({ body, length } = base64RequestBody(fileBuffer, prefix, suffix));
         }
-
-        const body = createCommitBody([
-            {
-                key: 'header',
-                value: { summary: `Upload ${fileName || pathInRepo}` }
-            },
-            operationLine
-        ]);
 
         const response = await fetch(getCommitUrl(repo), {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/x-ndjson'
+                'Content-Type': 'application/x-ndjson',
+                ...(length !== undefined ? { 'Content-Length': String(length) } : {}),
             },
-            body
+            body,
+            ...(body instanceof ReadableStream ? { duplex: 'half', redirect: 'manual' } : {}),
         });
 
         if (!response.ok) {

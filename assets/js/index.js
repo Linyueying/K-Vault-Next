@@ -431,8 +431,9 @@
     },
     computed: {
       failedCount() { return this.files.filter((f) => f.status === "error").length; },
+      retryableCount() { return this.files.filter((f) => f.status === "error" && f.want !== "stop" && !f.outcomeUnknown).length; },
       /* 队列里还有「想跑但没跑完」的任务（含等待中）→ 可以整体暂停 */
-      activeCount() { return this.files.filter((f) => f.status === "uploading" || f.status === "processing" || f.status === "waiting" || f.status === "error").length; },
+      activeCount() { return this.files.filter((f) => ["uploading", "processing", "waiting"].includes(f.status) || (f.status === "error" && !f.outcomeUnknown)).length; },
       pausedCount() { return this.files.filter((f) => f.status === "paused").length; },
     },
     template: `
@@ -445,7 +446,7 @@
     <div style="display: flex; gap: 6px; flex-wrap: wrap;">
       <button v-if="activeCount > 0" class="btn btn--sm" @click="actions.pauseAll()"><i class="fas fa-pause"></i> 暂停</button>
       <button v-if="pausedCount > 0" class="btn btn--sm btn--primary" @click="actions.resumeAll()"><i class="fas fa-play"></i> 继续</button>
-      <button v-if="failedCount > 0" class="btn btn--sm" @click="actions.retryAllFailed()"><i class="fas fa-rotate-right"></i> 续传失败</button>
+      <button v-if="retryableCount > 0" class="btn btn--sm" @click="actions.retryAllFailed()"><i class="fas fa-rotate-right"></i> 续传失败</button>
       <button class="btn btn--sm" @click="actions.clear()"><i class="fas fa-broom"></i> 清空</button>
     </div>
   </div>
@@ -1010,35 +1011,23 @@
       urlFailedCount() {
         return this.urlTasks.filter((t) => t.phase === "failed" || t.phase === "canceled").length;
       },
+      urlRetryableFailedCount() {
+        return this.urlTasks.filter((t) => t.phase === "canceled" || (t.phase === "failed" && !t.outcomeUnknown)).length;
+      },
       urlBatchParsed() {
         return this.extractValidUrls(this.urlBatchText);
       },
       urlTransferLimitHint() {
         const mode = this.storageMode;
-        const GB = 1024 * 1024 * 1024;
-        const MB = 1024 * 1024;
-        const capMap = {
-          r2: { bytes: 10 * GB, tag: "Range 分片 · 并发流式" },
-          telegram: { bytes: 2 * GB, tag: "Range 虚拟分片" },
-          s3: { bytes: 40 * MB, tag: "" },
-          webdav: { bytes: 40 * MB, tag: "" },
-          github: { bytes: 40 * MB, tag: "" },
-          huggingface: { bytes: 35 * MB, tag: "" },
-          discord: { bytes: 25 * MB, tag: "" },
-        };
-        if (mode === "auto") {
-          const guestCap = this.guestUploadConfig?.maxFileSize;
-          return guestCap
-            ? `${this.storageLabel(mode)}（访客限 ${this.formatSize(guestCap)}）`
-            : `${this.storageLabel(mode)}（支持 Range 最高 2~10 GB）`;
-        }
-        const meta = capMap[mode] || { bytes: 40 * MB, tag: "" };
-        const effective = this.guestUploadConfig?.maxFileSize
-          ? Math.min(meta.bytes, this.guestUploadConfig.maxFileSize)
-          : meta.bytes;
-        const sizeLabel = this.formatSize(effective);
-        const extra = meta.tag && !this.guestUploadConfig ? ` · ${meta.tag}` : "";
-        return `${this.storageLabel(mode)}（最高 ${sizeLabel}${extra}）`;
+        const label = this.storageLabel(mode);
+        const guestCap = this.guestUploadConfig?.maxFileSize;
+        const limit = this.uploadLimits?.[mode];
+        const candidate = Number(limit?.urlMaxBytes);
+        const hasLimit = Number.isFinite(candidate) && candidate > 0;
+        if (!hasLimit && !guestCap) return `${label}（以源站预检为准）`;
+        const effective = guestCap ? Math.min(hasLimit ? candidate : guestCap, guestCap) : candidate;
+        const extra = !guestCap && limit?.supportsRangeUpload ? " · 较大文件需源站支持 Range" : "";
+        return `${label}（${guestCap ? "访客限" : "最高"} ${this.formatSize(effective)}${extra}）`;
       },
       urlTransferLabel() {
         return this.urlTaskPhaseLabel(this.urlTransfer);
@@ -2604,6 +2593,7 @@
             resultItem: null,
             message: "",
             retryable: false,
+            outcomeUnknown: false,
             _lastSampleBytes: 0,
             _lastSampleAt: 0,
           };
@@ -3050,7 +3040,11 @@
                 shareOptions: task.shareOptions,
               }),
               credentials: "include",
-            }, parse: response => this.readUrlTransfer(response, task, controller.signal)});
+            }, parse: response => this.readUrlTransfer(response, task, controller.signal)}).catch(error => {
+              if (controller.signal.aborted) controller.signal.throwIfAborted();
+              throw Object.assign(new Error("转存连接已断开，无法确认文件是否已保存。", { cause: error }),
+                { code: "UPLOAD_RESULT_UNKNOWN" });
+            });
             return data;
           });
           const mayUseR2 = task.requestedStorage === "r2" || task.requestedStorage === "auto" || task.overflowFallback;
@@ -3061,7 +3055,8 @@
             throw this.uploadResponseError(result.status, result.data, "转存失败");
           }
           const item = Array.isArray(result.data) ? result.data[0] : null;
-          if (!item?.src) throw new Error("服务器没有返回文件链接，无法确认转存结果。");
+          if (!item?.src) throw Object.assign(new Error("服务器没有返回文件链接，无法确认转存结果。"),
+            { code: "UPLOAD_RESULT_UNKNOWN" });
           this.applyUrlTaskSuccess(task, item, result.storage || task.storage || task.requestedStorage);
         } catch (error) {
           if (this.schedulerDisposed || ["queued", "paused", "canceled"].includes(task.phase)) {
@@ -3075,7 +3070,8 @@
             const message = this.recordUploadAccessError(error) || error.message || "URL 转存失败";
             task.phase = "failed";
             task.message = message;
-            task.retryable = Boolean(error?.retryable || [408, 429, 502, 503, 504].includes(error?.status));
+            task.outcomeUnknown = ["TG_RESULT_UNKNOWN", "UPLOAD_RESULT_UNKNOWN"].includes(error?.code);
+            task.retryable = !task.outcomeUnknown && Boolean(error?.retryable || [408, 429, 502, 503, 504].includes(error?.status));
             task.finishedAt = Date.now();
             this.showToast(`${task.fileName || "URL"}：${message}`, "error");
           }
@@ -3188,6 +3184,7 @@
         task.phase = "queued";
         task.message = "";
         task.error = "";
+        task.outcomeUnknown = false;
         task.cooldownSeconds = 0;
         if (!keepChunkResume) {
           task.receivedBytes = 0;
@@ -3210,7 +3207,7 @@
         if (!this.guardUploadAllowed()) return;
         let count = 0;
         for (const task of this.urlTasks) {
-          if (task.phase === "failed" || task.phase === "canceled" || task.phase === "paused") {
+          if (!task.outcomeUnknown && ["failed", "canceled", "paused"].includes(task.phase)) {
             this.requeueUrlTask(task);
             count += 1;
           }
@@ -3598,7 +3595,7 @@
           preview: inlinePreview ? URL.createObjectURL(file) : null,
           /* 「是图但还没给 URL」的任务，由 scanDeferredThumbs 在滚进视口时补上 */
           previewDeferred: canThumb && !inlinePreview,
-          progress: 0, error: null,
+          progress: 0, error: null, outcomeUnknown: false,
           uploadId: null, chunkDone: [], fileId: null,
           /* 业务意图：用户想暂停 -> want !== "run"；想继续/重试 -> want === "run" */
           want: "run",
@@ -3765,15 +3762,16 @@
           this.showToast(item.error, "error");
           return;
         }
-        /* 超长频控（> 5 分钟，如 Telegram FloodWait 600s）：不再挂起页面空等或自动重派，
-           保留已完成分片断点并置 autoRetryExhausted，让用户稍后点击续传。 */
+        // A bulk action must not resend a potentially committed upload.
         if (["TG_RESULT_UNKNOWN", "UPLOAD_RESULT_UNKNOWN"].includes(err?.code)) {
+          item.outcomeUnknown = true;
           item.autoRetryExhausted = true;
           item.status = "error";
           item.statusText = "上传结果待确认";
           item.error = msg;
           return;
         }
+        /* 超长频控（> 5 分钟）不在页面空等，保留断点供后续续传。 */
         if (err?.longCooldown) {
           item.autoRetryExhausted = true;
           item.status = "error";
@@ -3817,17 +3815,8 @@
            之前只依赖 abort 回调里的 handleUploadError 去清，
            一旦 abort 回调没来（请求已收尾），速率行就会僵在展开态。 */
         item.speed = "";
-        if (item.uploadId && item.fileId && Array.isArray(item.chunkDone) && item.chunkDone.length) {
-          const aborted = item._abortedTelegramAttempt?.uploadId === item.uploadId ? item._abortedTelegramAttempt : null;
-          this.writeResumeState(item.fileId, {
-            uploadId: item.uploadId,
-            chunkSize: item.chunkSize || 0,
-            fileName: item.name,
-            size: item.size,
-            mode: item.targetMode || this.storageMode,
-            ...(aborted ? { abortedAttempt: aborted } : {}),
-          });
-        }
+        const checkpoint = fileUploader.pausedChunkCheckpoint(item, item.targetMode || this.storageMode);
+        if (checkpoint) this.writeResumeState(item.fileId, checkpoint);
       },
       scheduleQueueCleanup() {
         if (this.queueCleanupTimer) return;
@@ -3882,7 +3871,6 @@
           directThreshold: this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024,
           strictNoReplay: false,
           disableResumeLookup: Boolean(this.transferRetryId),
-          recoverCompletedHint: Boolean(this.transferRetryId),
           endpoint: action => this.fileUploadEndpoint(action),
           isActive: () => item.runToken === token,
           assertActive: () => this.assertTaskRunning(item, token),
@@ -4045,11 +4033,7 @@
           }
           item.virtualChunk = chunkedPart || null;
           this.clearResumeState(item.fileId);
-          item.uploadId = null;
-          delete item._abortedTelegramAttempt;
-          item.chunkSize = 0;
-          item.chunkDone = [];
-          item.parts = null;
+          fileUploader.endChunkSession(item);
           item.uploadedBytes = item.size;
         }
         const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${result.src}`, size: item.size, selected: false };
@@ -4067,6 +4051,7 @@
       retryUpload(file, fromScratch = false) {
         if (!file || file.status === "blocked") return;
         if (!this.guardUploadAllowed()) return;
+        file.outcomeUnknown = false;
         file.targetMode = file.targetMode || this.resolveStorageForFile(file.size);
         file.status = "waiting";
         file.statusText = fromScratch ? "重新上传" : "等待续传";
@@ -4081,11 +4066,7 @@
         this.invalidateTaskRun(file);
         if (fromScratch) {
           window.KVaultUploadMetrics?.finish(file, "abort");
-          const oldUploadId = file.uploadId;
-          file.uploadId = null;
-          delete file._abortedTelegramAttempt;
-          file.chunkDone = [];
-          file.parts = null;
+          const oldUploadId = fileUploader.endChunkSession(file, { forRestart: true });
           file.progress = 0;
           file.uploadedBytes = 0;
           this.clearResumeState(file.fileId);
@@ -4097,7 +4078,7 @@
       },
       async retryAllFailed() {
         /* blocked 任务（访客被拒 / 登录失效）不参与批量续传，否则又会形成循环 */
-        const failed = this.uploadingFiles.filter((f) => f.status === "error" && f.want !== "stop");
+        const failed = this.uploadingFiles.filter((f) => f.status === "error" && f.want !== "stop" && !f.outcomeUnknown);
         if (!failed.length) return;
         if (!this.guardUploadAllowed()) return;
         const endBatch = beginBatchOp(failed.length);
@@ -4140,7 +4121,7 @@
         this.restartUploadNow();
       },
       async pauseAllUploads() {
-        const targets = this.uploadingFiles.filter((f) => f.status === "uploading" || f.status === "processing" || f.status === "waiting" || f.status === "error");
+        const targets = this.uploadingFiles.filter((f) => ["uploading", "processing", "waiting"].includes(f.status) || (f.status === "error" && !f.outcomeUnknown));
         if (!targets.length) return;
         /* 每个目标都要作废令牌并 abort 在飞 XHR，几十个同步做会占住主线程
            （实测 50+ 任务单块 1.8s）。分帧让出，期间主线程仍能响应输入。 */

@@ -15,8 +15,10 @@ export function isBufferedUploadBackend(mode) {
 
 // The caller has already admitted the body and normalized the folder. Return the
 // provider's locator before committing metadata so multipart can recover/rollback.
-export async function writeBufferedObject(env, storage, bytes, { fileName, extension, contentType, folderPath, staged = false, maxBytes = MAX_IN_MEMORY_ASSEMBLY }) {
-  if (bytes.byteLength > maxBytes) throw new RangeError('文件超过内存拼装上限');
+export async function writeBufferedObject(env, storage, bytes, { fileName, extension, contentType, folderPath, staged = false, byteLength = bytes.byteLength, sha256, maxBytes = MAX_IN_MEMORY_ASSEMBLY }) {
+  if (bytes instanceof ReadableStream && !['s3', 'webdav', 'github'].includes(storage)) throw new TypeError('Unsupported streamed destination');
+  const size = bytes instanceof ReadableStream ? byteLength : bytes.byteLength;
+  if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes) throw new RangeError('文件超过内存拼装上限');
   const prefix = { huggingface: 'hf', webdav: 'wd' }[storage] || storage;
   const publicId = `${prefix}_${Date.now()}_${crypto.randomUUID().slice(0, 12)}.${extension}`;
   const path = folderPath ? `${folderPath}/${publicId}` : publicId;
@@ -28,7 +30,7 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
       // Older staged clients receive folder-qualified S3 keys. Direct & URL keys are flat.
       const s3Key = staged ? path : publicId;
       const { versionId } = await createS3Client(env).putObject(s3Key, bytes, {
-        contentType: type,
+        contentType: type, contentLength: size, sha256,
         metadata: { filename: encodeURIComponent(fileName), uploadtime: String(Date.now()) },
       });
       key = `s3:${s3Key}`;
@@ -45,7 +47,7 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
       break;
     }
     case 'huggingface': {
-      const r = await uploadToHuggingFace(bytes, path, fileName, env);
+      const r = await uploadToHuggingFace(bytes, path, fileName, env, sha256);
       if (!r.success) throw new BufferedProviderError(r.error || 'HuggingFace 上传失败');
       key = `hf:${publicId}`;
       fields = { hfPath: path };
@@ -53,13 +55,13 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
       break;
     }
     case 'webdav': {
-      const r = await uploadToWebDAV(bytes, path, type, env);
+      const r = await uploadToWebDAV(bytes, path, type, env, size);
       fields = { webdavPath: normalizeWebDAVPath(r.path || path), webdavEtag: r.etag || undefined };
       rollback = { type: storage, path: fields.webdavPath, etag: r.etag };
       break;
     }
     case 'github': {
-      const r = await uploadToGitHub(bytes, normalizeGitHubStoragePath(path), fileName, type, env);
+      const r = await uploadToGitHub(bytes, normalizeGitHubStoragePath(path), fileName, type, env, size);
       fields = { ...r.metadata, githubStorageKey: normalizeGitHubStoragePath(r.storagePath || path) };
       rollback = { type: storage, storageKey: fields.githubStorageKey, metadata: r.metadata };
       break;
@@ -76,7 +78,7 @@ export async function saveBufferedUpload(env, storage, bytes, file, writeMetadat
     try {
       share = await writeMetadata(env, key, {
         TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-        fileName: file.fileName, fileSize: bytes.byteLength, storageType: storage,
+        fileName: file.fileName, fileSize: bytes.byteLength ?? file.byteLength, storageType: storage,
         ...(file.folderPath ? { folderPath: file.folderPath } : {}), ...fields,
       });
     } catch (error) {

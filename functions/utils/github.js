@@ -1,4 +1,7 @@
-﻿function normalizeToken(value) {
+﻿import { base64RequestBody } from './upload-byte-stream.js';
+import { GITHUB_CONTENTS_UPLOAD_LIMIT } from './chunk-limits.js';
+
+function normalizeToken(value) {
   if (!value) return '';
   return String(value).replace(/^Bearer\s+/i, '').trim();
 }
@@ -47,17 +50,6 @@ function encodePath(path) {
   const normalized = normalizePath(path);
   if (!normalized) return '';
   return normalized.split('/').map((segment) => encodeURIComponent(segment)).join('/');
-}
-
-function arrayBufferToBase64(arrayBuffer) {
-  const bytes = new Uint8Array(arrayBuffer);
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
 }
 
 async function parseErrorBody(response) {
@@ -109,8 +101,7 @@ async function getContentsMetadata(config, pathInRepo) {
 }
 
 async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) {
-  const maxSize = 20 * 1024 * 1024;
-  if (arrayBuffer.byteLength > maxSize) {
+  if (arrayBuffer.byteLength > GITHUB_CONTENTS_UPLOAD_LIMIT) {
     throw new Error('GitHub Contents mode is limited to 20MB.');
   }
 
@@ -122,16 +113,15 @@ async function uploadViaContents(config, { arrayBuffer, storageKey, fileName }) 
   if (await getContentsMetadata(config, pathInRepo)) {
     throw new Error('GitHub storage path already exists.');
   }
-  const payload = {
-    message: `k-vault upload: ${pathInRepo}`,
-    content: arrayBufferToBase64(arrayBuffer),
-  };
-  if (config.branch) payload.branch = config.branch;
-
+  // JSON metadata is escaped normally; only base64 ASCII is streamed between quotes.
+  const prefix = '{"message":' + JSON.stringify(`k-vault upload: ${pathInRepo}`) + ',"content":"';
+  const suffix = '"' + (config.branch ? ',"branch":' + JSON.stringify(config.branch) : '') + '}';
+  const { body, length } = base64RequestBody(arrayBuffer, prefix, suffix);
   const response = await fetch(repoApi(config, `/contents/${encodePath(pathInRepo)}`), {
     method: 'PUT',
-    headers: authHeaders(config, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload),
+    headers: authHeaders(config, { 'Content-Type': 'application/json', 'Content-Length': String(length) }),
+    body,
+    ...(body instanceof ReadableStream ? { duplex: 'half', redirect: 'manual' } : {}),
   });
 
   const json = await response.json().catch(() => ({}));
@@ -250,7 +240,7 @@ async function deleteReleaseAssetById(config, assetId) {
   throw new Error(`GitHub release asset delete failed (${response.status}): ${detail}`);
 }
 
-async function uploadViaReleases(config, { arrayBuffer, storageKey, fileName, contentType }) {
+async function uploadViaReleases(config, { arrayBuffer, byteLength, storageKey, fileName, contentType }) {
   const release = await ensureRelease(config);
   const assetName = releaseAssetName(config, storageKey, fileName);
 
@@ -265,10 +255,11 @@ async function uploadViaReleases(config, { arrayBuffer, storageKey, fileName, co
     headers: {
       ...authHeaders(config, {
         'Content-Type': contentType || 'application/octet-stream',
-        'Content-Length': String(arrayBuffer.byteLength),
+        'Content-Length': String(byteLength),
       }),
     },
     body: arrayBuffer,
+    ...(arrayBuffer instanceof ReadableStream ? { duplex: 'half', redirect: 'manual' } : {}),
   });
 
   const json = await response.json().catch(() => ({}));
@@ -419,7 +410,7 @@ export function hasGitHubConfig(env = {}) {
   return Boolean(config.repo && config.token);
 }
 
-export async function uploadToGitHub(arrayBuffer, storageKey, fileName, contentType, env = {}) {
+export async function uploadToGitHub(arrayBuffer, storageKey, fileName, contentType, env = {}, byteLength = arrayBuffer.byteLength) {
   const config = getGitHubConfig(env);
   if (!config.repo || !config.token) {
     throw new Error('GitHub storage is not configured.');
@@ -438,7 +429,7 @@ export async function uploadToGitHub(arrayBuffer, storageKey, fileName, contentT
     }
     return uploadViaContents(config, { arrayBuffer, storageKey, fileName, contentType });
   }
-  return uploadViaReleases(config, { arrayBuffer, storageKey, fileName, contentType });
+  return uploadViaReleases(config, { arrayBuffer, byteLength, storageKey, fileName, contentType });
 }
 
 export async function getGitHubFile(storageKey, metadata = {}, env = {}, options = {}) {

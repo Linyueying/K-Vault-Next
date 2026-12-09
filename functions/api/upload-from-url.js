@@ -9,9 +9,8 @@ import { normalizeRangeValidator, parseContentRange, sanitizeReferer, RangeFetch
 import { envValue } from '../utils/env-config.js';
 import { persistMirrorMetadata, uploadRecordWriter, UploadShareError } from "../utils/upload-record.js";
 import { saveBufferedUpload } from '../utils/buffered-upload.js';
-import { isUploadBackendConfigured } from '../utils/upload-capabilities.js';
+import { canUseTelegramUrlChunking, getRangeChunkedConfig, getRemoteUploadLimit, isUploadBackendConfigured } from '../utils/upload-capabilities.js';
 import { normalizeFolderPath } from '../utils/file-list.js';
-import { getGitHubConfig } from '../utils/github.js';
 import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
@@ -34,14 +33,8 @@ import {
   validateShareOptions,
 } from "../utils/share-options.js";
 import {
-  CHUNK_SIZE_R2,
   CHUNK_SIZE_TELEGRAM,
-  DISCORD_UPLOAD_LIMIT,
-  HUGGINGFACE_UPLOAD_LIMIT,
-  MAX_FILE_SIZE_R2,
-  MAX_IN_MEMORY_ASSEMBLY,
   MAX_TOTAL_CHUNKS,
-  TELEGRAM_CHUNKED_MAX_FILE_SIZE,
   TELEGRAM_WEB_UPLOAD_LIMIT,
 } from "../utils/chunk-limits.js";
 import { parseByteLength } from "../utils/download-length.js";
@@ -49,10 +42,8 @@ import { parseByteLength } from "../utils/download-length.js";
 import { retryR2Op } from "../utils/r2-retry.js";
 
 const MB = 1024 * 1024;
-const R2_URL_UPLOAD_LIMIT = 250 * MB;
 const R2_URL_PART_SIZE = 8 * MB;
 const R2_URL_UPLOAD_CONCURRENCY = 2;
-const TELEGRAM_URL_CHUNKED_LIMIT = 180 * MB;
 const SOURCE_IDLE_TIMEOUT = 45_000;
 const SOURCE_MAX_DURATION = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 12_000;
@@ -94,7 +85,7 @@ export async function onRequestPost(context) {
     return probeRemoteUrl(context, body, {
       signal: request.signal,
       guestLimit,
-      isAuthenticated: Boolean(auth?.authenticated),
+      isAuthenticated: isAdmin,
     });
   }
 
@@ -213,30 +204,6 @@ function readShareOptionsFromRequest(body) {
 
   const options = parseShareOptions(source);
   return hasShareOptions(options) ? options : null;
-}
-
-function canUseTelegramUrlChunking(env) {
-  const hasMetadataStore = Boolean(env?.img_url || (env?.DB && typeof env.DB.prepare === "function"));
-  return hasMetadataStore && shouldWriteTelegramMetadata(env);
-}
-
-function getRangeChunkedConfig(storageMode, env) {
-  if (!env?.img_url) return null;
-  if (storageMode === "telegram" && canUseTelegramUrlChunking(env)) {
-    return {
-      chunkSize: CHUNK_SIZE_TELEGRAM,
-      minBytes: TELEGRAM_WEB_UPLOAD_LIMIT + 1,
-      maxBytes: TELEGRAM_CHUNKED_MAX_FILE_SIZE,
-    };
-  }
-  if (storageMode === "r2" && env.R2_BUCKET) {
-    return {
-      chunkSize: CHUNK_SIZE_R2,
-      minBytes: CHUNK_SIZE_R2 + 1,
-      maxBytes: Math.min(MAX_FILE_SIZE_R2, MAX_TOTAL_CHUNKS * CHUNK_SIZE_R2),
-    };
-  }
-  return null;
 }
 
 async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticated = false }) {
@@ -397,7 +364,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
       } else if (totalBytes !== null && totalBytes > maxBytes) {
         exceedsLimit = true;
         limitReason = remoteSizeError(maxBytes).message;
-      } else if (storage !== "telegram" && !isUploadBackendConfigured(storage, env)) {
+      } else if (!isUploadBackendConfigured(storage, env)) {
         exceedsLimit = true;
         limitReason = `${storage} 未配置`;
       }
@@ -511,7 +478,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       if (storage === 'telegram' && shareOptions && !shouldWriteTelegramMetadata(env)) {
         throw new RemoteUploadError(409, '当前 Telegram 元数据写入已关闭，无法设置分享保护。');
       }
-      if (storage !== "telegram" && !isUploadBackendConfigured(storage, env)) {
+      if (!isUploadBackendConfigured(storage, env)) {
         throw new RemoteUploadError(400, `${storage} 未配置`);
       }
     } catch (error) {
@@ -616,7 +583,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
           response = jsonResponse([{ ...item, fileName, name: fileName, size: content.byteLength }]);
         } catch (error) {
           if (error instanceof UploadShareError) throw error;
-          response = jsonResponse({ error: `${storage} upload failed: ${error.message}`, retryable: true }, 500);
+          response = jsonResponse({ code: "UPLOAD_RESULT_UNKNOWN", error: "未能确认存储是否已保存文件，请先核对文件列表和目标。"}, 500);
         }
       }
     }
@@ -700,20 +667,6 @@ function selectRemoteStorage(
   const target = ordered.find(mode => size <= getRemoteUploadLimit(mode, env));
   if (target) return target;
   throw remoteSizeError(Math.max(...available.map(mode => getRemoteUploadLimit(mode, env))));
-}
-
-function getRemoteUploadLimit(storageMode, env) {
-  switch (storageMode) {
-    case "r2": return R2_URL_UPLOAD_LIMIT;
-    case "telegram":
-      return canUseTelegramUrlChunking(env) ? TELEGRAM_URL_CHUNKED_LIMIT : TELEGRAM_WEB_UPLOAD_LIMIT;
-    case "discord": return DISCORD_UPLOAD_LIMIT;
-    case "huggingface": return HUGGINGFACE_UPLOAD_LIMIT;
-    case "github":
-      // Contents API also holds a Base64 copy and an encoded JSON request.
-      return getGitHubConfig(env).mode === "contents" ? 25 * MB : MAX_IN_MEMORY_ASSEMBLY;
-    default: return MAX_IN_MEMORY_ASSEMBLY;
-  }
 }
 
 function jsonResponse(data, status = 200) {

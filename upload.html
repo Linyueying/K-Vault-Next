@@ -286,7 +286,7 @@
                   <span v-if="urlFailedCount > 0" class="url-pill url-pill--danger">未完成 {{ urlFailedCount }}</span>
                 </div>
                 <div class="url-queue__actions">
-                  <button v-if="urlFailedCount > 0" type="button" class="url-mini-btn" @click="retryAllFailedUrlTasks">
+                  <button v-if="urlRetryableFailedCount > 0" type="button" class="url-mini-btn" @click="retryAllFailedUrlTasks">
                     <i class="fas fa-rotate-right" aria-hidden="true"></i><span>重试失败</span>
                   </button>
                   <button v-if="urlActiveCount > 0" type="button" class="url-mini-btn url-mini-btn--danger" @click="cancelAllUrlTasks">
@@ -1279,11 +1279,11 @@
     <script defer src="/assets/vendor/qrcode.js"></script>
     <!-- 隔空投送组件。必须在 index.js 之前加载：index.js 创建 app 时就要
          把它注册进 components，晚于它加载会拿到 undefined。 -->
-    <script defer src="/assets/js/upload-engine.js?v=2"></script>
+    <script defer src="/assets/js/upload-engine.js?v=3"></script>
     <script defer src="/assets/js/airdrop.js"></script>
     <script defer src="/assets/js/transfer-records.js"></script>
     <script defer src="/assets/js/upload-metrics.js"></script>
-    <script defer src="/assets/js/index.js?v=upload-engine-3"></script>
+    <script defer src="/assets/js/index.js?v=upload-engine-4"></script>
     <script defer src="/assets/js/branding.js?v=20260927"></script>
   </body>
 </html>

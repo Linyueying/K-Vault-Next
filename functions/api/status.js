@@ -56,7 +56,7 @@ export async function onRequestGet(context) {
           auth: { enabled: true },
           authenticated: false,
           guestUpload: guest,
-          uploadLimits: { telegram: publicLimit(getUploadLimits().telegram) },
+          uploadLimits: { telegram: publicLimit(getUploadLimits(env, { allowChunked: false }).telegram) },
         }
       : {
           error: 'LOGIN_REQUIRED',
@@ -90,7 +90,7 @@ export async function onRequestGet(context) {
     github: configuredItem('github'),
     auth: { enabled: Boolean(env.BASIC_USER && env.BASIC_PASS) },
     guestUpload: await getGuestConfig(env),
-    uploadLimits: getUploadLimits(),
+    uploadLimits: getUploadLimits(env, { allowChunked: authConfigured && auth?.authenticated }),
   };
 
   // WebDAV **服务端**状态（与本项目作为 WebDAV「客户端」的 webdav 字段无关）。
@@ -258,7 +258,7 @@ export async function onRequestGet(context) {
     );
   }
 
-  if (env.DISCORD_WEBHOOK_URL || env.DISCORD_BOT_TOKEN) {
+  if (configuredMap.discord) {
     status.discord.configured = true;
     checks.push(
       checkDiscordConnection(env)

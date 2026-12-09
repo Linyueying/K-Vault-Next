@@ -233,6 +233,50 @@ export async function fetchRemoteRange(initialUrl, { start, end, totalSize, refe
   throw new RangeFetchError(400, `重定向次数过多（最多 ${MAX_REDIRECTS} 次）`, 'TOO_MANY_REDIRECTS', false);
 }
 
+// FixedLengthStream enforces the byte count but does not time out a stalled
+// HTTP response body. Run a timer only while the sink is actually asking the
+// source for bytes: a slow R2 writer must not be mistaken for an idle origin.
+export async function withRangeReadTimeout(body, consume) {
+  const reader = body.getReader();
+  let stopped = false;
+  let timer = null;
+  let readFailure = null;
+  function release(cancel, reason) {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    if (cancel) void reader.cancel(reason).catch(() => {});
+    reader.releaseLock();
+  }
+  const stream = new ReadableStream({
+    async pull(controller) {
+      timer = setTimeout(() => {
+        readFailure = new RangeFetchError(408, '源站分片读取超时', 'RANGE_READ_TIMEOUT', true);
+        controller.error(readFailure);
+        release(true, readFailure);
+      }, RANGE_IDLE_TIMEOUT_MS);
+      try {
+        const { done, value } = await reader.read();
+        if (stopped) return;
+        if (done) { controller.close(); release(false); }
+        else controller.enqueue(value);
+      } catch {
+        if (stopped) return;
+        readFailure = new RangeFetchError(502, '源站分片读取中断', 'RANGE_READ_ERROR', true);
+        controller.error(readFailure);
+        release(true, readFailure);
+      } finally { clearTimeout(timer); }
+    },
+    cancel(reason) { release(true, reason); },
+  }, { highWaterMark: 0 });
+  try {
+    const result = await consume(stream);
+    // A storage binding may wrap the originating error in its own exception.
+    if (readFailure) throw readFailure;
+    return result;
+  } finally { release(true); }
+}
+
 export async function readExactChunkBytes(body, expectedSize, signal) {
   const reader = body?.getReader();
   if (!reader) {

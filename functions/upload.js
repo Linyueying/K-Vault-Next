@@ -8,7 +8,7 @@ import { checkGuestUpload, incrementGuestCount } from "./utils/guest.js";
 import { getClientIp, fixedWindowRateLimit } from "./utils/ratelimit.js";
 import { persistUploadMetadata, uploadRecordWriter, UploadShareError } from "./utils/upload-record.js";
 import { isBufferedUploadBackend, saveBufferedUpload } from './utils/buffered-upload.js';
-import { isUploadBackendConfigured } from './utils/upload-capabilities.js';
+import { getGitHubWebUploadLimit, isUploadBackendConfigured } from './utils/upload-capabilities.js';
 import { canDiscardUncommittedFile } from "./utils/file-record.js";
 import { normalizeFolderPath } from "./utils/file-list.js";
 import {
@@ -206,7 +206,7 @@ async function handleDirectUpload(context, timing, {
     const requestedMode = String(formData.get("storageMode") || "telegram").toLowerCase();
     const storageMode = requestedMode === "r2" || isBufferedUploadBackend(requestedMode) ? requestedMode : "telegram";
     timing.backend = storageMode;
-    const uploadValidation = validateDirectUpload(storageMode, uploadFile.size);
+    const uploadValidation = validateDirectUpload(storageMode, uploadFile.size, env);
     if (!uploadValidation.ok) {
       return errorResponse(uploadValidation.message, uploadValidation.status);
     }
@@ -288,13 +288,14 @@ function errorResponse(message, status = 500) {
   });
 }
 
-function validateDirectUpload(storageMode, fileSize) {
+function validateDirectUpload(storageMode, fileSize, env) {
   // r2/s3/webdav/github 原为 100MB，但直传实现是「multipart 解析 →
   // arrayBuffer() → 后端请求体」，100MB 文件在 128MB isolate 里会
   // 同时存在多份拷贝，直接逼近 OOM。统一收口到 MAX_IN_MEMORY_ASSEMBLY
   // （40MB）：更大的文件应走分片通道（R2 原生 multipart 可到 10GB）。
   // R2 分支本身不再经 arrayBuffer（Blob 直传 put），但上限保持一致，
   // 避免「同一后端直传与分片的上限语义互相矛盾」。
+  const githubLimit = storageMode === "github" ? getGitHubWebUploadLimit(env) : DIRECT_UPLOAD_MAX_BYTES;
   const limits = {
     telegram: {
       maxBytes: TELEGRAM_WEB_UPLOAD_LIMIT,
@@ -327,9 +328,9 @@ function validateDirectUpload(storageMode, fileSize) {
       message: `WebDAV 网页直传上限为 ${DIRECT_UPLOAD_MAX_BYTES / MB}MB，更大文件请使用分片上传。`,
     },
     github: {
-      maxBytes: DIRECT_UPLOAD_MAX_BYTES,
+      maxBytes: githubLimit,
       status: 413,
-      message: `GitHub 网页直传上限为 ${DIRECT_UPLOAD_MAX_BYTES / MB}MB，更大文件请使用分片上传。`,
+      message: `GitHub 当前模式上限为 ${githubLimit / MB} MiB，更大文件请使用其他节点。`,
     },
   };
   const limit = limits[storageMode] || limits.telegram;

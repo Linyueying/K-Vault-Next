@@ -79,7 +79,7 @@ function emulateS3(t) {
     const { method, headers, body } = opts;
     calls.push({ method, key, q, headers });
     if (q.size || method === 'HEAD') {
-      assert.equal(opts.redirect, 'error');
+      assert.equal(opts.redirect, 'manual');
       verifySignature(url, opts);
     }
     const sessionId = q.get('uploadId'), task = sessions.get(sessionId), object = objects.get(key);

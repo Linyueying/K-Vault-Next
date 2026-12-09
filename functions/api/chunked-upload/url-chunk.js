@@ -11,7 +11,7 @@ import { getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../util
  * 避免源站忽略 Range 或中途文件变更导致数据错位。
  */
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
-import { normalizeRangeValidator, rangeUploadSourceId, sanitizeReferer, RangeFetchError, fetchRemoteRange, readExactChunkBytes } from '../../utils/range-upload-source.js';
+import { normalizeRangeValidator, rangeUploadSourceId, sanitizeReferer, RangeFetchError, fetchRemoteRange, readExactChunkBytes, withRangeReadTimeout } from '../../utils/range-upload-source.js';
 import { transferTelegramPart } from '../../utils/telegram-transfer.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import {
@@ -167,12 +167,13 @@ async function handleUploadRequest(context, timing) {
       return jsonResponse({ error: 'R2 multipart 任务信息不完整' }, 500);
     }
     const remote = await fetchSource(request.signal);
-    const partBody = typeof FixedLengthStream === 'function' && remote.body
-      ? remote.body : await readExactChunkBytes(remote.body, expectedSize, request.signal);
-    return await uploadR2Part(env, taskData, { uploadId, chunkIndex, size: expectedSize, body: partBody, signal: request.signal, timing });
+    const writePart = body => uploadR2Part(env, taskData, { uploadId, chunkIndex, size: expectedSize, body, signal: request.signal, timing });
+    return typeof FixedLengthStream === 'function' && remote.body
+      ? await withRangeReadTimeout(remote.body, writePart)
+      : await writePart(await readExactChunkBytes(remote.body, expectedSize, request.signal));
   } catch (error) {
     if (error instanceof RangeFetchError) {
-      const timedOut = error.code === 'RANGE_TIMEOUT';
+      const timedOut = error.code === 'RANGE_TIMEOUT' || error.code === 'RANGE_READ_TIMEOUT';
       if (timing && timedOut) timing.failure = 'transfer_timeout';
       return jsonResponse(
         { error: error.message, code: error.code, retryable: error.retryable, ...(timedOut ? { timedOut } : {}) },

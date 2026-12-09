@@ -57,9 +57,9 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
 - 常见错误码：
   - 401 `TOKEN_MISSING` / `TOKEN_INVALID` / `TOKEN_EXPIRED` / `TOKEN_DISABLED`
   - 403 `SCOPE_REQUIRED` / `POLICY_DENIED`
-  - 413 `FILE_TOO_LARGE` / `POLICY_FILE_TOO_LARGE`
+  - 413 `FILE_TOO_LARGE`（文件或整份 multipart 表单）、`POLICY_FILE_TOO_LARGE`（令牌）、`IMPORT_TOO_LARGE`（图片导入）
   - 触发令牌级限流返回 429
-- 幂等：请求头 `Idempotency-Key`（≤200 字符）。同一 Token + 同一 Key 在 24 小时内重放首次成功响应，响应头带 `Idempotency-Replayed: true`。上传与导入均支持。
+- 仅 `POST /api/v1/upload` 实现 `Idempotency-Key`（≤200 字符）：同一 Token、Key 和请求在 24 小时内可重放已记录的结果，响应头带 `Idempotency-Replayed: true`。这不保证超时的第三方写入一定没有发生。`/api/v1/import` 不提供此类请求键重放；它的 `deduplicate: true` 是按已发布图片的内容查重，不能排除并发写入。
 
 ## 3. MCP 端点（原生，推荐 Agent 使用）
 
@@ -260,8 +260,8 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 | 场景 | 走哪条路 |
 | :--- | :--- |
 | 远程 URL | `kvault_import_url` —— 服务端抓取，内容不经过模型上下文 |
-| **本地文件**（≤100MB） | 命令行 `node scripts/kvault-upload.mjs upload <路径>`（见 §3.13） |
-| 超大文件（>100MB） | 网页端**分片上传**（R2 原生 multipart，最高 10GB）—— 需 Cookie/Basic 会话，不接受 API Token |
+| **本地文件**（不超过 v1 直传上限，至多 40 MiB） | 命令行 `node scripts/kvault-upload.mjs upload <路径>`（见 §3.13） |
+| 超过当前目标直传上限 | 网页端**分片上传**（R2 原生 multipart，最高 10 GiB）—— 需 Cookie/Basic 会话，不接受 API Token |
 
 > 为什么本地文件不该硬塞进 `kvault_upload_file`：base64 会使体积膨胀约 33%，而 `/mcp` 请求体上限 1MiB，实际只能传约 750KB 的原文件。超过后模型只能反复重试同一个必然失败的工具。
 
@@ -295,7 +295,7 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 
 ### 3.13 命令行上传客户端（本地文件推荐）
 
-上面 §3.8 的表格里，**本地文件**这条路上 MCP 工具会吃亏：内容得先编码成 base64 塞进 JSON，而 `/mcp` 请求体上限 1MiB，实际只能传约 750KB。当你要传的是本机上的文件时，用 CLI 更直接——**它连的是 v1 REST 端点，不是 MCP**，因此没有 1MiB 约束（上限 100MB）。
+上面 §3.8 的表格里，**本地文件**这条路上 MCP 工具会吃亏：内容得先编码成 base64 塞进 JSON，而 `/mcp` 请求体上限 1MiB，实际只能传约 750KB。当你要传的是本机上的文件时，用 CLI 更直接——**它连的是 v1 REST 端点，不是 MCP**，因此没有 1MiB 约束（文件至多 40 MiB，令牌/后端可更低）。
 
 ```bash
 export KVAULT_ENDPOINT="https://your-kvault-domain"
@@ -335,7 +335,7 @@ cat report.pdf | node scripts/kvault-upload.mjs upload -  # 标准输入
 | :--- | :--- |
 | `0` | 全部成功 |
 | `1` | 有文件上传失败（批量模式下只要有一个失败就是 1） |
-| `2` | 用法 / 配置错误（参数非法、缺 Token、路径不存在、单文件超过 100MB） |
+| `2` | 用法 / 配置错误（参数非法、缺 Token、路径不存在、单文件超过 40 MiB） |
 
 - `--quiet` 只输出直链（每行一个），可直接用于 `LINK=$(...)`
 - `--json` 每文件输出一个 JSON 对象，含 `directLink` / `links` / `file` / `sha256`
@@ -343,8 +343,8 @@ cat report.pdf | node scripts/kvault-upload.mjs upload -  # 标准输入
 
 **边界**：
 
-- 单文件 ≤100MB。更大的文件走网页端**分片上传**——那条链路需要 Cookie/Basic 会话，不接受 API Token，本 CLI 刻意不覆盖。
-- 不做流式上传：Node 原生 `FormData`/`Blob` 要求内容全量驻留内存。手写 multipart 流式编码器会引入 boundary 生成 / 分块拼接 / 背压处理一整套复杂度，对「零依赖小工具」不值得；代价被显式圈在 100MB。
+- 单文件至多 40 MiB（另受服务端令牌和后端约束）。更大的文件走网页端**分片上传**——那条链路需要 Cookie/Basic 会话，不接受 API Token，本 CLI 刻意不覆盖。
+- 不做流式上传：Node 原生 `FormData`/`Blob` 要求内容全量驻留内存。手写 multipart 流式编码器会引入 boundary 生成 / 分块拼接 / 背压处理一整套复杂度，对「零依赖小工具」不值得；CLI 按直传文件上限进行本地预检。
 - CLI 是**服务端到服务端**调用（无 `Origin` 头），因此不受 CORS 约束。
 
 #### `share` 子命令（管理已有文件的分享）
@@ -411,7 +411,7 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 
 - **不提供 SSE**（`GET /mcp` 返回 405）：Serverless 环境不适合长连接。因此也无法推送 `tools/list_changed` 通知（`capabilities.tools.listChanged` 声明为 `false`）。
 - **不支持取消**：`notifications/cancelled` 在无状态模式下一旦请求分发就无法中断。
-- **请求体上限 1MiB**：主要约束 base64 上传（原文件实际约 750KB）。远程大文件请用 `kvault_import_url`，**本地大文件请用 CLI**（§3.13，上限 100MB）。
+- **请求体上限 1MiB**：主要约束 base64 上传（原文件实际约 750KB）。远程大文件请用 `kvault_import_url`，**本地文件**在直传上限内才可用 CLI，超限改用支持所需容量的网页分片（§3.13）。
 - **`kvault_upload_file` 依赖上游 multipart 处理**：该工具会合成 `multipart/form-data` 请求转发给 `/api/v1/upload`，因此继承上游的一切行为与限制（含请求体上限与存储后端配置）。若上游 multipart 链路异常，本工具会一并失败——这与 `DELETE /file/<id>`、`GET /file/<id>` 等工具的失败表现一致。
 
 ### 3.12 测试与验证
@@ -450,10 +450,10 @@ curl "https://your-kvault-domain/api/v1/capabilities"
 ```
 
 ```json
-{"success":true,"data":{"apiVersion":"v1","upload":true,"importFromUrl":true,"maxUploadSize":104857600,"storages":["telegram","r2"],"imageTypes":["image/jpeg","image/png","image/webp","image/avif","image/gif","image/bmp"]}}
+{"success":true,"data":{"apiVersion":"v1","upload":true,"importFromUrl":true,"maxUploadSize":41943040,"maxUploadFormBytes":42991616,"maxImportSize":104857600,"storages":["telegram","r2"],"imageTypes":["image/jpeg","image/png","image/webp","image/avif","image/gif","image/bmp","image/x-icon"]}}
 ```
 
-`storages` 仅列出已配置可用的后端。
+`storages` 仅表示已配置，不证明提供商在线。`maxUploadSize` 是直传文件上限，`maxUploadFormBytes` 是整份 multipart 上限，`maxImportSize` 是远程图片上限（均为字节）。实际目标、令牌和账户限制可更低。
 
 ### 4.2 kvault_token_info
 
@@ -467,8 +467,9 @@ curl -H "Authorization: Bearer $KVAULT_API_TOKEN" "https://your-kvault-domain/ap
 
 | 参数 | 位置 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `file` | form-data | 是 | 文件本体 |
-| `storage` | form-data | 否 | telegram / r2 / s3 / discord / huggingface / webdav / github，缺省用默认存储 |
+| `file` | form-data | 是 | 文件本体；最多 40 MiB。文件、字段与边界的总字节不超过 41 MiB；无 Content-Length 仍按实读字节检查 |
+| `deduplicate` | form-data | 否 | 显式传 `true` 才按内容查重 |
+| `storage` | form-data | 否 | telegram / r2 / s3 / discord / huggingface / webdav / github，缺省为 telegram |
 | `folderPath` | form-data | 否 | 目录前缀 |
 | `slug` | form-data | 否 | 自定义分享 slug（冲突返回 409 `SLUG_CONFLICT`） |
 | `expires_in` | form-data | 否 | 分享链接有效秒数 |
@@ -481,7 +482,7 @@ curl -X POST "https://your-kvault-domain/api/v1/upload" \
   -F "file=@./cover.png" -F "storage=r2" -F "folderPath=blog/2026"
 ```
 
-成功：`{"success":true,"file":{"id":"...","name":"cover.png",...},"links":{"download":"...","share":"...","delete":"..."}}`。≤25MB 的重复内容上传会命中 SHA-256 去重索引，响应附加 `"deduplicated": true` 并返回已有文件。
+成功：`{"success":true,"file":{"id":"...","name":"cover.png",...},"links":{"download":"...","share":"...","delete":"..."}}`。启用内容去重且符合匹配条件（包括文件 ≤25 MiB）时，命中索引会附加 `"deduplicated": true` 并返回已有文件。
 
 ### 4.4 kvault_import_url
 
@@ -490,17 +491,16 @@ curl -X POST "https://your-kvault-domain/api/v1/upload" \
 | `url` | JSON | 是 | 远程地址 |
 | `storage` | JSON | 否 | 同上传 |
 | `folder` | JSON | 否 | 目录前缀 |
-| `deduplicate` | JSON | 否 | 默认 `true`，设为 `false` 跳过去重 |
+| `deduplicate` | JSON | 否 | 默认关闭；显式传 JSON 布尔值 `true` 启用内容查重 |
 
 ```bash
 curl -X POST "https://your-kvault-domain/api/v1/import" \
   -H "Authorization: Bearer $KVAULT_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -H "Idempotency-Key: agent-run-20260903-1" \
   -d '{"url":"https://cdn.example.com/cover.jpg","storage":"r2","folder":"agent"}'
 ```
 
-返回 `data.file`（含 `sha256`）、`data.links.download / share`、`data.source.url`、`data.deduplicated`。
+返回 `data.file`（含 `sha256`）、`data.links.download / share`、`data.source.url`、`data.deduplicated`。导入全局上限仍是 100 MiB。GitHub Contents 实际写入最多 20 MiB：不查重的超限请求直接返回 413 `IMPORT_TOO_LARGE`；显式查重可在有效导入上限内查找已有文件，未命中仍不能写超大对象。未编码来源若实读长度与声明不一致，返回 502 `IMPORT_UPSTREAM_ERROR`，而非登记部分文件；编码后的传输长度不拿来和解码后的文件字节硬比。
 
 SSRF 防护：仅允许 http/https；端口白名单 80 / 443 / 8080 / 8443；内网、环回、链路本地、CGNAT、云厂商 metadata 主机与字面 IP 一律拒绝（Docker 侧对每个 DNS 解析结果复检）；每一跳重定向都重新校验。
 

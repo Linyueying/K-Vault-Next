@@ -195,7 +195,7 @@ function legacyFolderUploadLink(folderPath) {
   return '/upload?' + new URLSearchParams({ folder: folderPath });
 }
 
-async function uploadDirectoryFixture(href, authenticated) {
+async function uploadDirectoryFixture(href, authenticated, handlers = {}) {
   let options;
   const calls = [];
   const location = new URL(href, 'https://vault.example');
@@ -205,12 +205,13 @@ async function uploadDirectoryFixture(href, authenticated) {
     ['uploadFolderPath:r2', 'old-r2'],
   ]);
   const ctx = {
-    location, document: { location }, URL, URLSearchParams, performance, AbortController,
+    location, document: { location }, URL, URLSearchParams, performance, AbortController, TextDecoder, setTimeout, clearTimeout,
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
     Vue: { reactive: value => value, createApp(value) { options = value; return { mount() {} }; } },
     KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
-    async fetch(path) {
+    async fetch(path, init) {
       calls.push(path);
+      if (Object.hasOwn(handlers, path)) return handlers[path](init);
       if (path === '/api/auth/check?upload=1') {
         return Response.json({ authenticated, authRequired: true, guestUpload: { enabled: true } });
       }
@@ -225,6 +226,59 @@ async function uploadDirectoryFixture(href, authenticated) {
   await app.checkAuth();
   return { app, calls, options, preferences };
 }
+
+test('file queue preserves paused checkpoints and distinguishes restart from completion', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  const saved = new Map(), aborted = [], cleared = [];
+  Object.assign(app, {
+    writeResumeState(id, state) { saved.set(id, structuredClone(state)); },
+    clearResumeState(id) { cleared.push(id); saved.delete(id); },
+    abortServerUpload(id) { aborted.push(id); },
+    restartUploadNow() {}, requestUploadScheduling() {}, addToHistory() {}, submitThumbnail() {},
+  });
+  const item = app.createUploadTask({ name: 'parts.bin', size: 13 }, 'telegram');
+  const hint = { uploadId: 'original', chunkIndex: 1, attemptId: 'attempt', allowSending: true };
+  Object.assign(item, { fileId: 'fingerprint', uploadId: 'original', chunkSize: 5, _abortedTelegramAttempt: hint });
+  saved.set(item.fileId, 'from in-flight send');
+  app.pauseUpload(item);
+  assert.equal(saved.get(item.fileId), 'from in-flight send', 'a pause without receipts must not overwrite a mid-send checkpoint');
+
+  app.retryUpload(item);
+  item.chunkDone = [0];
+  item.parts = [{ partNumber: 1, etag: 'part-1' }];
+  app.pauseUpload(item);
+  const checkpoint = { uploadId: 'original', chunkSize: 5, size: 13, fileName: 'parts.bin', mode: 'telegram' };
+  assert.deepEqual(saved.get(item.fileId), { ...checkpoint, abortedAttempt: hint });
+  app.retryUpload(item);
+  assert.equal(item.uploadId, 'original');
+  assert.deepEqual(item.chunkDone, [0]);
+  assert.deepEqual(item.parts, [{ partNumber: 1, etag: 'part-1' }]);
+  item._abortedTelegramAttempt = { ...hint, uploadId: 'stale' };
+  app.pauseUpload(item);
+  assert.deepEqual(saved.get(item.fileId), checkpoint, 'an attempt from a different session must not be resumed');
+
+  app.retryUpload(item, true);
+  assert.deepEqual(aborted, ['original']);
+  assert.deepEqual(cleared, ['fingerprint']);
+  assert.equal(item.uploadId, null);
+  assert.equal(item.chunkSize, 5, 'restart retains the previous chunk size');
+  assert.deepEqual(Array.from(item.chunkDone), []);
+  assert.equal(item.parts, null);
+  assert.ok(!('_abortedTelegramAttempt' in item));
+
+  Object.assign(item, { uploadId: 'new', chunkDone: [0, 1, 2] });
+  assert.throws(() => app.acceptFileUpload(item, {}, 'telegram', 'chunked'), /未返回文件地址/);
+  assert.equal(item.uploadId, 'new', 'a missing completion receipt does not discard the session');
+  assert.deepEqual(cleared, ['fingerprint']);
+  app.acceptFileUpload(item, { src: '/file/accepted' }, 'telegram', 'chunked');
+  assert.deepEqual(structuredClone(item.virtualChunk), { chunkSize: 5, totalChunks: 3 });
+  assert.equal(item.uploadId, null);
+  assert.equal(item.chunkSize, 0, 'completion clears the size only after the page has retained its display value');
+  assert.deepEqual(Array.from(item.chunkDone), []);
+  assert.equal(item.uploadedBytes, 13);
+  assert.deepEqual(cleared, ['fingerprint', 'fingerprint']);
+  assert.deepEqual(aborted, ['original'], 'an accepted session is never aborted');
+});
 
 for (const folderPath of ['', '项目A/课件 #2 + & 50%?/资料']) {
   test('legacy upload folder link selects its directory, including ' + (folderPath || 'explicit root'), async () => {
@@ -311,4 +365,53 @@ test('an immediately resumed URL task waits for the aborted request to release i
   assert.equal(controllers.length, 2);
   assert.equal(task.phase, 'done');
   assert.equal(app._urlAborts.size, 0);
+});
+
+test('bulk file actions leave an ambiguous provider write for individual review', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  app.restartUploadNow = () => {};
+  app.requestUploadScheduling = () => {};
+  const item = app.createUploadTask({ name: 'ambiguous.bin', size: 20 }, 'telegram');
+  app.uploadingFiles.push(item);
+  app.handleUploadError(item, Object.assign(new Error('check storage'), { code: 'UPLOAD_RESULT_UNKNOWN' }), item.runToken);
+  await app.pauseAllUploads();
+  await app.retryAllFailed();
+  assert.equal(item.status, 'error');
+  assert.equal(item.statusText, '上传结果待确认');
+  assert.equal(item.outcomeUnknown, true);
+  assert.equal(app.pickNextUploadTask(new Set()), undefined);
+});
+
+test('a URL transfer stream with no final receipt cannot be bulk replayed', async () => {
+  const { app, calls } = await uploadDirectoryFixture('/upload', true, {
+    'https://vault.example/api/upload-from-url': () => new Response('{"type":"phase","phase":"saving"}\n',
+      { headers: { 'Content-Type': 'application/x-ndjson' } }),
+  });
+  const task = { id: 'unconfirmed-url', url: 'https://source.example/check', requestedStorage: 'webdav',
+    phase: 'queued' };
+  Object.assign(app, { urlTasks: [task], urlMaxConcurrency: 1, ensureUrlTicker() {}, stopUrlTicker() {} });
+  await app.pumpUrlQueue();
+  assert.equal(task.phase, 'failed');
+  assert.equal(task.outcomeUnknown, true, JSON.stringify({ message: task.message, calls }));
+  app.retryAllFailedUrlTasks();
+  assert.equal(task.phase, 'failed');
+  assert.equal(task.retryable, false);
+  assert.equal(calls.filter(url => url === 'https://vault.example/api/upload-from-url').length, 1);
+});
+
+test('URL hint uses the reported limit and does not invent Range eligibility', async () => {
+  const { app, options } = await uploadDirectoryFixture('/upload', true);
+  app.storageLabel = mode => mode;
+  app.formatSize = bytes => bytes + ' B';
+  const hint = () => options.computed.urlTransferLimitHint.call(app);
+  app.storageMode = 'telegram';
+  assert.match(hint(), /以源站预检为准/);
+  app.uploadLimits = { telegram: { urlMaxBytes: 180 * 1024 * 1024, supportsRangeUpload: false } };
+  assert.match(hint(), /188743680 B/);
+  assert.doesNotMatch(hint(), /Range/);
+  app.uploadLimits.telegram = { urlMaxBytes: 2147483648, supportsRangeUpload: true };
+  assert.match(hint(), /2147483648 B.*Range/);
+  app.guestUploadConfig = { maxFileSize: 1024 };
+  assert.match(hint(), /访客限 1024 B/);
+  assert.doesNotMatch(hint(), /Range/);
 });
