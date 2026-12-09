@@ -4,6 +4,8 @@ import { normalizeRangeValidator, parseContentRange } from './range-upload-sourc
 const EOF_GRACE_TIMEOUT_MS = 1_500;
 const FETCH_MAX_RETRIES = 2;
 const MAX_RESUME_ATTEMPTS = 2;
+// Native growth reserves virtual address space up to the configured ceiling.
+const MAX_BUFFER_RESERVATION_RATIO = 16;
 
 export class RemoteUploadError extends Error {
   constructor(status, message, extra = null) {
@@ -335,19 +337,41 @@ export async function* readRemoteChunks(response, options) {
   }
 }
 
-export async function bufferRemoteFile(chunks, maxBytes, totalBytes) {
+export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPlace = false } = {}) {
+  let canResize = growInPlace && typeof ArrayBuffer.prototype.resize === "function" &&
+    typeof ArrayBuffer.prototype.transferToFixedLength === "function";
   let file = new Uint8Array(totalBytes ?? 0);
   let size = 0;
   for await (const chunk of chunks) {
     const required = size + chunk.byteLength;
     if (required > file.byteLength) {
-      const next = new Uint8Array(Math.min(maxBytes, Math.max(required, file.byteLength * 2)));
-      next.set(file.subarray(0, size));
-      file = next;
+      const capacity = Math.min(maxBytes, Math.max(required, file.byteLength * 2));
+      let next;
+      // Don't reserve the whole ceiling for many concurrent small, fragmented reads.
+      if (canResize && size > 0 && size >= maxBytes / MAX_BUFFER_RESERVATION_RATIO) {
+        try {
+          if (file.buffer.resizable) {
+            file.buffer.resize(capacity);
+            next = file;
+          } else {
+            next = new Uint8Array(new ArrayBuffer(capacity, { maxByteLength: maxBytes }));
+          }
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          canResize = false; // A refused reservation must not reject a file the old buffer could hold.
+        }
+      }
+      next ??= new Uint8Array(capacity);
+      if (next !== file) {
+        next.set(file.subarray(0, size));
+        file = next;
+      }
     }
     file.set(chunk, size);
     size = required;
   }
+  // Signing and PUT still receive an exact, fixed-length, replayable ArrayBuffer.
+  if (canResize && file.buffer.resizable) return file.buffer.transferToFixedLength(size);
   return size === file.byteLength ? file.buffer : file.buffer.slice(0, size);
 }
 
