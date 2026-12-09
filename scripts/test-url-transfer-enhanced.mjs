@@ -1208,3 +1208,65 @@ test('S3 buffer stays fixed for small fragmented files and tolerates refused nat
     assert.equal(refusals, cap === 8 && growable ? 1 : 0);
   }
 });
+
+test('WebDAV URL mirror grows only unknown-length input, then PUTs exact fixed bytes and publishes its receipt', async t => {
+  const env = {
+    BASIC_USER: 'test', BASIC_PASS: 'test', img_url: makeKv(),
+    WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'test', WEBDAV_PASSWORD: 'test',
+  };
+  const bytes = Buffer.alloc(5 * MB + 1);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 17 ^ (i >>> 13)) & 255;
+  const digest = input => createHash('sha256').update(input).digest('hex');
+  const expected = digest(bytes);
+  const transfers = [];
+  const transfer = ArrayBuffer.prototype.transferToFixedLength;
+  const nativeGrowth = typeof ArrayBuffer.prototype.resize === 'function' && typeof transfer === 'function';
+  if (nativeGrowth) t.mock.method(ArrayBuffer.prototype, 'transferToFixedLength', function (length) {
+    if (this.resizable) transfers.push(length);
+    return transfer.call(this, length);
+  });
+  let declared, puts = 0;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    if (url.hostname === 'source.example') {
+      let offset = 0;
+      const headers = { 'Content-Type': 'application/x-webdav-fixture' };
+      if (declared) headers['Content-Length'] = String(bytes.length);
+      return new Response(new ReadableStream({ pull(controller) {
+        if (offset === bytes.length) return controller.close();
+        const end = Math.min(bytes.length, offset + 64 * 1024);
+        controller.enqueue(bytes.subarray(offset, end)); offset = end;
+      } }), { headers });
+    }
+    assert.equal(url.hostname, 'dav.example');
+    assert.equal(init.headers.Authorization, AUTH.Authorization);
+    if (init.method === 'MKCOL') {
+      assert.equal(url.pathname, '/folder');
+      return new Response(null, { status: 201 });
+    }
+    assert.equal(init.method, 'PUT'); puts++;
+    assert.match(url.pathname, /^\/folder\/wd_[^/]+\.bin$/);
+    assert.ok(init.body instanceof ArrayBuffer);
+    assert.notEqual(init.body.resizable, true);
+    assert.equal(init.body.byteLength, bytes.length);
+    assert.equal(init.headers['Content-Length'], String(bytes.length));
+    assert.equal(init.headers['Content-Type'], 'application/x-webdav-fixture');
+    assert.equal(digest(new Uint8Array(init.body)), expected);
+    return new Response(null, { status: 201, headers: { ETag: '"dav-receipt"' } });
+  });
+  for (declared of [true, false]) {
+    const response = await mirror({ env, request: postMirror({
+      url: 'https://source.example/file.bin', storageMode: 'webdav', folderPath: 'folder',
+    }) });
+    assert.equal(response.status, 200);
+    const [item] = await response.json();
+    assert.equal(item.size, bytes.length);
+    const key = item.src.slice('/file/'.length);
+    const { metadata } = env.img_url.entries.get(key);
+    assert.equal(metadata.fileSize, bytes.length);
+    assert.equal(metadata.webdavPath, 'folder/' + key.slice('webdav:'.length));
+    assert.equal(metadata.webdavEtag, '"dav-receipt"');
+    assert.deepEqual(transfers, !declared && nativeGrowth ? [bytes.length] : []);
+  }
+  assert.equal(puts, 2);
+});
