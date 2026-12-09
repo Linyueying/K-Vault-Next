@@ -5,7 +5,7 @@
 
 ## 项目定位
 
-K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图床：文件存进你选的存储后端，元数据写进 Cloudflare KV，对外提供直链、预览、目录管理、分享控制、文本粘贴与机器可调用的 API。
+K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图床：文件存进你选的存储后端，元数据写进 Cloudflare KV，对外提供直链、预览、目录管理、分享控制、密码库与机器可调用的 API。
 
 本仓库派生自 [katelya77/K-Vault](https://github.com/katelya77/K-Vault)。**定位上的关键取舍是：只保留 Cloudflare Pages 一种部署形态。** 上游的 Docker 自托管路线被完整移除，省下来的复杂度换成了 Pages 这条路本身的深度——前端统一、鉴权加固、分片上传升级、分享体系重构。
 
@@ -22,7 +22,7 @@ K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图
 | 部署形态 | Cloudflare Pages + Docker 单镜像 | **仅 Cloudflare Pages** |
 | 运行时依赖 | Sentry 等 | **零运行时依赖** |
 | 遥测 | 内置 Sentry，`disable_telemetry` 关闭 | **无任何遥测代码** |
-| 页面数量 | 6 | **11**（新增独立宣传首页 `/`、`/upload.html`、`/show.html`、`/vault.html`、`/paste.html`、`/share.html`） |
+| 页面数量 | 6 | **15** 个根目录 HTML 文件，含兼容跳转与备用页 |
 | 前端样式 | 各页面各写一份 | **`design-system.css` 单一事实来源** |
 | 配置生效 | 改环境变量 → 重新部署 | 高频配置**后台可改，即时生效** |
 | 环境变量写法 | 大小写两套名字，需「两个都写上」 | **统一读取层，任意写法都识别** |
@@ -46,7 +46,7 @@ K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图
 | 分片上传与转存 | R2 原生 multipart 最高 **10GB**；Telegram 虚拟分片流式聚合最高 **2GB**；支持 Range 多请求 URL 断点转存 |
 | 路由 | `functions/file/[[path]].js` 支持任意层级路径与按需流式聚合 |
 | 分享与展廊 | `/s/:slug` → `/share.html` 落地页（单文件 / 合集 / 隔空投送）；新增公开精选画廊 `/show.html` |
-| 零知识密码库 | 新增端到端加密密码库 `/vault.html`（AES-256-GCM / TOTP / 生成器）与文本粘贴 `/paste.html` |
+| 零知识密码库 | 新增端到端加密密码库 `/vault.html`（AES-256-GCM / TOTP / 生成器）；旧粘贴入口 `/paste.html` 跳转至密码库 |
 | 管理后台 | 目录树、文件回收站（软删除与恢复）、收藏、重命名、批量移动、KV/R2 用量监控、Token 策略 |
 | 上传调度 | 智能节点选择 + 并行上传双池调度 + 传输断点恢复 |
 | 安全 | 管理面 fail-closed、统一限流、登录暴力破解防护、堆栈脱敏、URL 导入 SSRF 防护、依赖本地化 |
@@ -71,12 +71,12 @@ K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图
 
 ### 1. 前端
 
-- **形态**：12 个页面入口（根目录 HTML）+ `assets/` 共享层，**无构建步骤**。公共 CSS / JS 外置到 `assets/css/` 与 `assets/js/`，页面本身只保留本页增量样式与脚本
+- **形态**：15 个根目录 HTML 文件（含兼容页）与 `assets/` 共享层，无构建步骤。共享 CSS / JS 放在 `assets/css/` 与 `assets/js/`；各入口保留本页装配和增量，部分仍有内联脚本。
 - **设计系统**：`assets/css/design-system.css` 是全站唯一的设计令牌、通用组件与 `@keyframes` 事实来源
 - **共享 JS**：`assets/js/app-core.js`（挂载在 `window.KVault`）—— `formatBytes` / `toast` / `copy` / `fetchJSON` / `formatTime` 等全局唯一实现；传输引擎独立拆分为 `assets/js/upload-engine.js`（`window.KVaultUploadEngine`）与 `assets/js/download-engine.js`（`window.KVaultDownloadEngine`，并自动镜像到 `window.KVault`）
 - **页面级样式只允许写本页增量**，禁止在页面内联 `<style>` 定义 `@keyframes` 或覆盖共享实现
 - **守卫脚本**：`npm run check` 一键串联 `check_style.py`、`check_tokens.py`、`check_styles.py`、`check_shared.py`、`check_functions.py` 与 `verify-templates.mjs`
-- **页面清单**：`/`（登录鉴权总控台与仪表盘）、`/promo.html`（公开产品宣传页）、`/upload.html`（上传工作台）、`/admin.html`（管理后台，分区 `/admin/files|shares|storage|system`）、`/gallery.html`（图库）、`/show.html`（公开精选画廊）、`/vault.html`（零知识密码库）、`/paste.html`（文本粘贴）、`/share.html`（分享落地页）、`/preview.html`（预览页）、`/webdav.html`（WebDAV 指南）、`/login.html`（登录页）
+- **页面清单及边界**：见[架构设计规范 §2](../../架构设计规范.md#2-前端页面管组合共享层管机制)，其中明确区分业务入口、兼容跳转和备用页。
 
 ### 2. 后端
 
