@@ -38,10 +38,35 @@ export async function readUploadForm(request) {
   }
 }
 
+function nativeExactReader(body) {
+  let reader;
+  try { reader = body.getReader({ mode: 'byob' }); }
+  catch (error) { if (!(error instanceof TypeError)) throw error; return null; }
+  if (typeof reader.readAtLeast === 'function') return reader;
+  reader.releaseLock(); // No reads yet; the portable reader can take over.
+  return null;
+}
+
+async function readNativeExactBytes(reader, size) {
+  try {
+    const { value } = await reader.readAtLeast(size, new Uint8Array(size));
+    if (value?.byteLength !== size) return null;
+    // A separate byte checks EOF without transferring the payload again.
+    if (!(await reader.read(new Uint8Array(1))).done) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
+    return value.byteOffset === 0 && value.buffer.byteLength === size
+      ? value.buffer : value.buffer.slice(value.byteOffset, value.byteOffset + size);
+  } finally { reader.releaseLock(); }
+}
+
 // For bounded staging and non-Workers test runtimes. Never buffer beyond the
 // negotiated part width, even if the transport supplied a misleading length.
-export async function readExactUploadBytes(body, size) {
+export async function readExactUploadBytes(body, size, { preferNativeExact = false } = {}) {
   if (!body) return null;
+  const native = preferNativeExact && size > 0 && nativeExactReader(body);
+  if (native) return readNativeExactBytes(native, size);
   const reader = body.getReader();
   const bytes = new Uint8Array(size);
   let offset = 0;
