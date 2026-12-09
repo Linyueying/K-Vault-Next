@@ -9,6 +9,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 | 配置 7 大存储后端 / 排查 R2 绑定 | [`guides/storage-backends.md`](guides/storage-backends.md) |
 | 迁移或上线 Cloudflare D1 数据库 | [`guides/d1-migration-checklist.md`](guides/d1-migration-checklist.md) |
 | 了解系统整体架构与目录说明 | [`reference/architecture.md`](reference/architecture.md) |
+| 确认模块边界、开发约束和验收标准 | [架构设计规范](../架构设计规范.md) |
 | 接入 REST API v1 / MCP Agent / CLI | [`reference/agent-integration.md`](reference/agent-integration.md) + [`reference/openapi.yaml`](reference/openapi.yaml) |
 | 验收上传、核对未知回执或演练版本回退 | [上传验收与回退手册](guides/upload-acceptance.md) |
 | 了解大文件分片、配额与缓存机制 | [`reference/upload-download-optimization.md`](reference/upload-download-optimization.md) |
