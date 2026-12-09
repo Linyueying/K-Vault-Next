@@ -1,4 +1,3 @@
-
     (() => {
       "use strict";
 
@@ -828,7 +827,9 @@
       async function renderText() {
         showStatus("正在读取文本", "请稍候");
         const text = await fetchText("文本");
-        showTextView(text);
+        clearViewer();
+        els.viewer.appendChild(KVaultPreviewText.createPlainView(text));
+        appendTextBudgetNotice();
       }
 
       async function fetchText(label) {
@@ -847,15 +848,6 @@
           updateHeader();
         }
         return result.text;
-      }
-
-      function showTextView(text, className = "") {
-        clearViewer();
-        const pre = document.createElement("pre");
-        pre.className = `text-view ${className}`.trim();
-        pre.textContent = text;
-        els.viewer.appendChild(pre);
-        appendTextBudgetNotice();
       }
 
       function appendTextBudgetNotice() {
@@ -888,283 +880,44 @@
         showStatus("正在渲染 Markdown", "以只读阅读面展示，不执行文档中的脚本。");
         const text = await fetchText("Markdown");
         clearViewer();
-
-        const wrapper = document.createElement("div");
-        wrapper.className = "markdown-view";
-        const page = document.createElement("article");
-        page.className = "markdown-page";
-        appendMarkdown(page, text);
-        wrapper.appendChild(page);
-        els.viewer.appendChild(wrapper);
+        els.viewer.appendChild(KVaultPreviewText.createMarkdownView(text));
         appendTextBudgetNotice();
-      }
-
-      function appendMarkdown(page, source) {
-        const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
-        let paragraph = [];
-        let list = null;
-        let codeLines = null;
-
-        const flushParagraph = () => {
-          if (!paragraph.length) return;
-          const p = document.createElement("p");
-          appendInlineText(p, paragraph.join(" "));
-          page.appendChild(p);
-          paragraph = [];
-        };
-
-        const closeList = () => {
-          if (list) {
-            page.appendChild(list);
-            list = null;
-          }
-        };
-
-        for (const line of lines) {
-          const fence = line.match(/^```/);
-          if (fence && codeLines) {
-            const pre = document.createElement("pre");
-            const code = document.createElement("code");
-            code.textContent = codeLines.join("\n");
-            pre.appendChild(code);
-            page.appendChild(pre);
-            codeLines = null;
-            continue;
-          }
-          if (codeLines) {
-            codeLines.push(line);
-            continue;
-          }
-          if (fence) {
-            flushParagraph();
-            closeList();
-            codeLines = [];
-            continue;
-          }
-
-          if (!line.trim()) {
-            flushParagraph();
-            closeList();
-            continue;
-          }
-
-          const heading = line.match(/^(#{1,3})\s+(.+)$/);
-          if (heading) {
-            flushParagraph();
-            closeList();
-            const level = Math.min(3, heading[1].length);
-            const h = document.createElement(`h${level}`);
-            appendInlineText(h, heading[2].trim());
-            page.appendChild(h);
-            continue;
-          }
-
-          const quote = line.match(/^>\s?(.+)$/);
-          if (quote) {
-            flushParagraph();
-            closeList();
-            const block = document.createElement("blockquote");
-            appendInlineText(block, quote[1].trim());
-            page.appendChild(block);
-            continue;
-          }
-
-          const bullet = line.match(/^\s*(?:[-*+]|\d+\.)\s+(.+)$/);
-          if (bullet) {
-            flushParagraph();
-            if (!list) list = /^\s*\d+\./.test(line) ? document.createElement("ol") : document.createElement("ul");
-            const item = document.createElement("li");
-            appendInlineText(item, bullet[1].trim());
-            list.appendChild(item);
-            continue;
-          }
-
-          paragraph.push(line.trim());
-        }
-
-        if (codeLines) {
-          const pre = document.createElement("pre");
-          const code = document.createElement("code");
-          code.textContent = codeLines.join("\n");
-          pre.appendChild(code);
-          page.appendChild(pre);
-        }
-        flushParagraph();
-        closeList();
-
-        if (!page.childElementCount) {
-          const empty = document.createElement("p");
-          empty.textContent = "Markdown 文件没有可展示的内容。";
-          page.appendChild(empty);
-        }
-      }
-
-      function appendInlineText(parent, text) {
-        const parts = String(text || "").split(/(`[^`]+`)/g);
-        for (const part of parts) {
-          if (part.startsWith("`") && part.endsWith("`") && part.length > 1) {
-            const code = document.createElement("code");
-            code.className = "inline-code";
-            code.textContent = part.slice(1, -1);
-            parent.appendChild(code);
-          } else if (part) {
-            parent.appendChild(document.createTextNode(part));
-          }
-        }
       }
 
       async function renderJson() {
         showStatus("正在解析 JSON", "会先在浏览器本地格式化，解析失败时回退为源码预览。");
         const text = await fetchText("JSON");
-        let formatted = text;
-        let summary = "源码";
-        let valid = false;
-
-        try {
-          if (state.textTruncated) throw new Error("仅显示文件开头");
-          const parsed = JSON.parse(stripJsonComments(text));
-          formatted = JSON.stringify(parsed, null, 2);
-          summary = summarizeJsonValue(parsed);
-          valid = true;
-        } catch (error) {
-          summary = error.message || "解析失败";
-        }
-
-        const wrapper = createPagedView("data-view", "data-page");
-        const page = wrapper.firstElementChild;
-        appendPageHeading(page, valid ? "JSON 结构预览" : "JSON 源码预览", valid ? "已格式化为只读结构，适合快速检查 API 响应、配置和元数据。" : "以只读源码展示。");
-        page.appendChild(createDataSummary([
-          ["状态", valid ? "解析成功" : "回退源码"],
-          ["结构", summary],
-          ["大小", state.fileSize > 0 ? formatSize(state.fileSize) : "未知"],
-          ["行数", String(formatted.split("\n").length)]
-        ]));
-
-        const pre = document.createElement("pre");
-        pre.className = "data-code";
-        pre.textContent = formatted;
-        page.appendChild(pre);
-
+        const view = KVaultPreviewText.createJsonView(text, textDataOptions());
         clearViewer();
-        els.viewer.appendChild(wrapper);
+        els.viewer.appendChild(view);
         appendTextBudgetNotice();
-      }
-
-      function stripJsonComments(text) {
-        return String(text || "")
-          .replace(/^\uFEFF/, "")
-          .replace(/\/\*[\s\S]*?\*\//g, "")
-          .replace(/(^|[^:])\/\/.*$/gm, "$1")
-          .replace(/,\s*([}\]])/g, "$1");
-      }
-
-      function summarizeJsonValue(value) {
-        if (Array.isArray(value)) return `数组 · ${value.length} 项`;
-        if (value && typeof value === "object") return `对象 · ${Object.keys(value).length} 个键`;
-        if (value === null) return "null";
-        return typeof value;
       }
 
       async function renderTableData() {
         showStatus("正在读取表格数据", "CSV/TSV 会转换成可横向滚动的只读表格。");
         const text = await fetchText("表格");
-        const delimiter = state.extension === "tsv" ? "\t" : ",";
-        const rows = parseDelimited(text, delimiter, state.textTruncated).filter((row) => row.some((cell) => cell !== ""));
-
-        if (!rows.length) {
+        const view = KVaultPreviewText.createTableView(text, state.extension, textDataOptions());
+        if (view) {
+          clearViewer();
+          els.viewer.appendChild(view);
+        } else {
           showStatus("暂无完整表格行", "当前读取范围内没有完整数据行。", "info");
-          appendTextBudgetNotice();
-          return;
         }
-
-        const maxCols = Math.min(40, Math.max(...rows.map((row) => row.length)));
-        const previewRows = rows.slice(0, 260);
-        const wrapper = createPagedView("data-view", "data-page");
-        const page = wrapper.firstElementChild;
-        appendPageHeading(page, `${state.extension.toUpperCase()} 表格预览`, "只渲染前 260 行和前 40 列，避免大文件阻塞浏览器。");
-        page.appendChild(createDataSummary([
-          [state.textTruncated ? "已读取行数" : "总行数", String(rows.length)],
-          ["预览行", String(previewRows.length)],
-          ["列数", String(maxCols)],
-          ["大小", state.fileSize > 0 ? formatSize(state.fileSize) : "未知"]
-        ]));
-
-        const scroll = document.createElement("div");
-        scroll.className = "table-scroll";
-        const table = document.createElement("table");
-        table.className = "table-preview";
-
-        const thead = document.createElement("thead");
-        const headerRow = document.createElement("tr");
-        const header = previewRows[0] || [];
-        for (let col = 0; col < maxCols; col += 1) {
-          const th = document.createElement("th");
-          th.textContent = header[col] || `列 ${col + 1}`;
-          headerRow.appendChild(th);
-        }
-        thead.appendChild(headerRow);
-        table.appendChild(thead);
-
-        const tbody = document.createElement("tbody");
-        for (const row of previewRows.slice(1)) {
-          const tr = document.createElement("tr");
-          for (let col = 0; col < maxCols; col += 1) {
-            const td = document.createElement("td");
-            td.textContent = row[col] || "";
-            tr.appendChild(td);
-          }
-          tbody.appendChild(tr);
-        }
-        table.appendChild(tbody);
-        scroll.appendChild(table);
-        page.appendChild(scroll);
-
-        clearViewer();
-        els.viewer.appendChild(wrapper);
         appendTextBudgetNotice();
       }
 
-      function parseDelimited(text, delimiter, truncated) {
-        const rows = [];
-        let row = [];
-        let cell = "";
-        let quoted = false;
-        const input = String(text || "");
-
-        for (let index = 0; index < input.length; index += 1) {
-          const char = input[index];
-          const next = input[index + 1];
-
-          if (char === '"' && quoted && next === '"') {
-            cell += '"';
-            index += 1;
-            continue;
+      function textDataOptions() {
+        return {
+          truncated: state.textTruncated,
+          sizeLabel: state.fileSize > 0 ? formatSize(state.fileSize) : "未知",
+          createPage(title, detail, fields) {
+            const view = createPagedView("data-view", "data-page");
+            const page = view.firstElementChild;
+            appendPageHeading(page, title, detail);
+            page.appendChild(createDataSummary(fields));
+            return view;
           }
-          if (char === '"') {
-            quoted = !quoted;
-            continue;
-          }
-          if (!quoted && char === delimiter) {
-            row.push(cell);
-            cell = "";
-            continue;
-          }
-          if (!quoted && (char === "\n" || char === "\r")) {
-            if (char === "\r" && next === "\n") index += 1;
-            row.push(cell);
-            rows.push(row);
-            row = [];
-            cell = "";
-            continue;
-          }
-          cell += char;
-        }
-
-        if (!truncated) {
-          row.push(cell);
-          rows.push(row);
-        }
-        return rows;
+        };
       }
 
       async function renderArchive() {
@@ -1292,20 +1045,12 @@
 
           const text = new TextDecoder("utf-8").decode(data);
           const pre = document.createElement("pre");
-          pre.textContent = JSON_EXTS.has(ext) ? tryFormatJson(text) : text;
+          pre.textContent = JSON_EXTS.has(ext) ? KVaultPreviewText.tryFormatJson(text) : text;
           previewBox.appendChild(pre);
         } catch (error) {
           const pre = document.createElement("pre");
           pre.textContent = error.message || "内部文件预览失败。";
           previewBox.appendChild(pre);
-        }
-      }
-
-      function tryFormatJson(text) {
-        try {
-          return JSON.stringify(JSON.parse(stripJsonComments(text)), null, 2);
-        } catch {
-          return text;
         }
       }
 
@@ -2190,4 +1935,3 @@
       }
 
     })();
-  
