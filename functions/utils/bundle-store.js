@@ -282,6 +282,26 @@ export async function bundleSlugExists(env, slug) {
   }
 }
 
+// Only the shortlink redirect needs a kind, not the alias metadata. A
+// canonical alias row with a nonempty share_slug always has configured sharing.
+export async function readCanonicalShortlinkKind(env, slug) {
+  if (!isD1Enabled(env)) return null;
+  try {
+    if (!(await ensureSchema(env))?.ok) return null;
+    const row = await env.DB.prepare(
+      `SELECT CASE
+         WHEN EXISTS (SELECT 1 FROM bundles WHERE slug = ?1) THEN 'bundle'
+         WHEN EXISTS (SELECT 1 FROM files WHERE share_slug = ?1 AND trashed_at IS NULL) THEN 'file'
+         ELSE 'unknown'
+       END AS kind`
+    ).bind(slug).first();
+    // A failed/unrecognized response must take the old lookup path.
+    return ['bundle', 'file', 'unknown'].includes(row?.kind) ? row.kind : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function isSlugTaken(env, slug) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return { taken: false, disabled: true };

@@ -251,6 +251,42 @@ console.log('[3] /s/:slug 重定向');
   check('文件短链 → ?s=', file.location.includes('?s=holiday'), file.location);
   check('★ D1 判为「非合集」时不读 KV（文件数据）', dataReads(file.env) === 0,
     `实际读 ${dataReads(file.env)} 次`);
+  check('规范文件短链 → 只用一次窄 D1 查询', file.env._d1Stats.queries === 1);
+  check('规范文件短链 → 保持缓存期限',
+    file.res.headers.get('cache-control') === 'public, max-age=0, s-maxage=60');
+
+  // Existing alias authority read failure must not make a redirect cacheable.
+  const authorityDown = await open('holiday', { failPrefixes: ['config:d1-authority'] });
+  check('规范文件短链的权威来源不可读 → 仍跳转，不缓存',
+    authorityDown.location.includes('?s=holiday') &&
+    authorityDown.res.headers.get('cache-control') === 'no-store');
+
+  await seedFile(base, 'r2:bareid', { shareExpiresAt: 4102444800000 });
+  const directId = await open('bareid');
+  check('规范短链无别名时仍支持裸 ID',
+    directId.location.includes('?s=bareid') &&
+    directId.res.headers.get('cache-control') === 'public, max-age=0, s-maxage=60');
+
+  const unknownCanonical = await open('just-missing');
+  check('规范未知短链不缓存', unknownCanonical.res.headers.get('cache-control') === 'no-store');
+
+  await seedBundle(base, 'holiday');
+  check('重复旧记录仍由合集优先', (await open('holiday')).location.includes('?b=holiday'));
+  await deleteBundleRecord(base, 'holiday');
+
+  const combinedDown = countedEnv(base);
+  const originalPrepare = combinedDown.DB.prepare;
+  combinedDown.DB.prepare = (sql) => {
+    if (sql.startsWith('SELECT CASE')) throw new Error('fixture combined lookup unavailable');
+    return originalPrepare(sql);
+  };
+  await warmSchema(combinedDown);
+  const combinedDownResponse = await shortLinkRequest({
+    request: new Request('https://x.dev/s/holiday'), params: { slug: 'holiday' }, env: combinedDown,
+  });
+  check('合并查询失败 → 使用原查找并保持跳转和缓存',
+    combinedDownResponse.headers.get('location')?.includes('?s=holiday') &&
+    combinedDownResponse.headers.get('cache-control') === 'public, max-age=0, s-maxage=60');
 
   const unknown = await open('ghost');
   check('未知 slug → ?s=', unknown.location.includes('?s=ghost'), unknown.location);
