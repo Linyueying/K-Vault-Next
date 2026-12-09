@@ -33,6 +33,7 @@ import {
   listAllBundles,
 } from '../functions/utils/share-bundle.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequest as readShareInfo } from '../functions/api/share-info.js';
 
 let pass = 0;
 let fail = 0;
@@ -291,6 +292,79 @@ async function main() {
 
     // 门面层：D1 未绑定时 readBundle 必须回落到 KV（此处 KV 为空 → null）
     check('readBundle 回落 KV 后返回 null', (await readBundle(kvOnly, 'nothing')) === null);
+  }
+
+  console.log('[K] 分享页批量读取已确认由 D1 管理的文件快照');
+  {
+    const env = makeEnv();
+    env.KVAULT_REQUIRE_D1 = '1';
+    for (const id of ['first', 'second', 'trashed', 'broken']) seedFile(env, { id, name: id });
+    env._db.prepare('UPDATE files SET trashed_at = 1000 WHERE id = ?').run('trashed');
+    env._db.prepare('UPDATE files SET storage_extra = ? WHERE id = ?')
+      .run(JSON.stringify({ fileName: 'restored', fileType: 'audio', telegramChunked: true }), 'first');
+    await writeBundle(env, {
+      slug: 'batch-members',
+      type: 'files',
+      fileIds: ['doc:second', 'r2:first', 'missing', 'trashed', 'first', 'broken'],
+    });
+    const db = env.DB;
+    let batched = [], singles = [];
+    let failBatch = false;
+    env.DB = {
+      ...db,
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        if (sql.startsWith('SELECT * FROM files WHERE id IN (')) {
+          return { bind(...args) {
+            batched.push(args);
+            if (failBatch) return { async all() { throw new Error('fixture batch fault'); } };
+            return stmt.bind(...args);
+          } };
+        }
+        if (sql === 'SELECT * FROM files WHERE id = ? LIMIT 1') {
+          return { bind(id) {
+            singles.push(id);
+            if (failBatch && id === 'broken') return { async first() { throw new Error('fixture single fault'); } };
+            return stmt.bind(id);
+          } };
+        }
+        return stmt;
+      },
+    };
+    const read = async (slug = 'batch-members') => {
+      const response = await readShareInfo({ env, request: new Request('https://local.test/api/share-info?b=' + slug) });
+      return { response, body: await response.json() };
+    };
+    const normal = await read();
+    check('快照成员查询仅执行一次，重复别名只绑定一个 ID',
+      batched.length === 1 && batched[0].join(',') === 'second,first,missing,trashed,broken' && singles.length === 0);
+    check('保持原顺序和别名；跳过缺失及回收站记录',
+      normal.response.status === 200 && normal.body.expectedCount === 6 &&
+      normal.body.files.map(f => f.fileName).join(',') === 'second,restored,restored,broken');
+    check('沿用文件行的元数据和实际下载 URL 转换',
+      normal.body.files[1]?.fileType === 'audio' && normal.body.files[1]?.telegramChunked === true &&
+      normal.body.files[1]?.fileUrl === '/file/r2%3Afirst');
+    env._db.prepare('UPDATE files SET storage_extra = NULL, file_name = ? WHERE id = ?').run('updated', 'first');
+    check('下次打开立即读取新名称，不复用旧结果', (await read()).body.files[1]?.fileName === 'updated');
+    failBatch = true;
+    singles = [];
+    const fallback = await read();
+    check('批量失败后逐个读取，单条失败不丢失其他成员',
+      fallback.response.status === 200 && fallback.body.files.map(f => f.fileName).join(',') === 'second,updated,updated' &&
+      singles.join(',') === 'second,first,missing,trashed,first,broken');
+    await writeBundle(env, { slug: 'batch-expired', type: 'files', fileIds: ['first', 'second'], expiresAt: 1 });
+    await writeBundle(env, { slug: 'batch-locked', type: 'files', fileIds: ['first', 'second'], passwordHash: 'fixture' });
+    const queryCount = batched.length + singles.length;
+    check('过期或需要密码时仍不查询任何成员',
+      (await read('batch-expired')).response.status === 410 && (await read('batch-locked')).response.status === 401 &&
+      batched.length + singles.length === queryCount);
+    delete env.KVAULT_REQUIRE_D1;
+    failBatch = false;
+    batched = [];
+    await env.img_url.put('doc:missing', '', { metadata: { fileName: 'legacy' } });
+    check('D1 非权威时仍允许逐条查询及旧 KV 回退',
+      (await read()).body.files.map(f => f.fileName).join(',') === 'second,updated,legacy,updated,broken' &&
+      batched.length === 0);
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

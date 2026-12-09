@@ -38,6 +38,7 @@ import { d1Unavailable, isD1Required } from './d1-authority.js';
 import {
   isD1Enabled,
   getFileRecord,
+  getFileRecordsByIds,
   putFileRecord,
   deleteFileRecord,
   listFileRecords,
@@ -543,6 +544,25 @@ export async function canDiscardUncommittedFile(env, key) {
     return !result.record && !result.trashedAt;
   } catch {
     return false;
+  }
+}
+
+// Snapshot bundle members do not use the compatibility KV fallback once D1
+// is authoritative. Read fresh rows together and replay the original order.
+export async function tryReadAuthoritativeBundleMembers(env, fileIds) {
+  if (!isD1Enabled(env) || fileIds.length < 2 || fileIds.length > 100) return null;
+  try {
+    if (!(await isD1Required(env))) return null;
+    const ids = fileIds.map(fileId => deriveIndexId(fileId));
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    const hits = uniqueIds.length ? await getFileRecordsByIds(env, uniqueIds) : new Map();
+    return ids.map(id => {
+      const hit = hits.get(id);
+      return hit && !hit.trashedAt ? hit : { record: null };
+    });
+  } catch {
+    // Preserve the sequential lookup's individual failure and fallback behavior.
+    return null;
   }
 }
 

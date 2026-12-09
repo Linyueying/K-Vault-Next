@@ -326,16 +326,34 @@ export async function getFileRecord(env, id, { strict = false } = {}) {
     ).bind(String(id)).first();
 
     if (!row) return null;
-    return {
-      record: rowToRecord(row),
-      kvKey: row.kv_key || String(id),
-      ...(row.trashed_at ? { trashedAt: Number(row.trashed_at) } : {}),
-    };
+    return fileLookupResult(row, id);
   } catch (error) {
     if (strict) throw error;
     console.warn('D1 getFileRecord failed:', error?.message || error);
     return null;
   }
+}
+
+function fileLookupResult(row, id) {
+  return {
+    record: rowToRecord(row),
+    kvKey: row.kv_key || String(id),
+    ...(row.trashed_at ? { trashedAt: Number(row.trashed_at) } : {}),
+  };
+}
+
+// D1 allows 100 bound parameters per statement. The caller owns fallback.
+export async function getFileRecordsByIds(env, ids) {
+  if (!isD1Enabled(env) || !ids.length || ids.length > 100 || !(await ensureSchema(env))?.ok) {
+    throw new Error('File metadata batch unavailable');
+  }
+  const result = await env.DB.prepare(
+    `SELECT * FROM files WHERE id IN (${ids.map(() => '?').join(',')})`
+  ).bind(...ids).all();
+  if (result?.success === false || !Array.isArray(result?.results)) {
+    throw new Error('File metadata batch failed');
+  }
+  return new Map(result.results.map(row => [row.id, fileLookupResult(row, row.id)]));
 }
 
 /**
