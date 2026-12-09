@@ -327,7 +327,7 @@ async function handleGet(context, davPath, scoped) {
   const { env, request } = context;
   if (!davPath) return notFound('根目录不可下载。');
 
-  const stat = await statDavPath(env, davPath, scoped);
+  const stat = await statDavPath(env, davPath, scoped, { downloadLocator: true });
   if (stat.type === 'none') return notFound('文件不存在。');
   if (stat.type === 'folder') return notFound('目标是目录。');
 
