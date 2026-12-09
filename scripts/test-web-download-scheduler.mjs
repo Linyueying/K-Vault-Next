@@ -88,6 +88,102 @@ function oversizedTelegramProbe({ method }) {
   } });
 }
 
+function liveScheduler({ supported = true, job, path = '/file/sample.bin', center } = {}) {
+  const page = testPage({ path, center, picker: () => assert.fail('live mode must not open a picker') });
+  page.window.KVaultTelegramLiveSession = { supported: () => supported };
+  let prepared = 0;
+  const launches = [];
+  const scheduler = page.window.KVaultDownloadEngine.createScheduler({
+    prepareResumableDownload(url) { prepared++; return { url, writable: null }; },
+    downloadResumable(url, options) {
+      launches.push({ url, options });
+      return job?.(options) || { promise: Promise.resolve(options.liveTelegram
+        ? { liveStream: true, size: 9 } : { size: 9 }), cancel() {}, pause() {}, resume() {} };
+    },
+  });
+  const input = { url: fileUrl(), fileName: 'safe.bin', source: 'direct', telegram: true,
+    liveTelegram: true, quiet: true, size: largeFile, headers: { 'X-Test-Scope': 'local-only' }, credentials: 'same-origin' };
+  return { ...page, scheduler, input, launches, prepared: () => prepared };
+}
+
+test('explicit live single-file handoff skips legacy prepare/OPFS, deduplicates and waits for the job’s EOF', async () => {
+  let finish;
+  const center = downloadHistory();
+  const page = liveScheduler({ center, job: () => ({
+    cancel() {}, pause() {}, resume() {}, promise: new Promise(resolve => { finish = resolve; }),
+  }) });
+  const schedule = page.scheduler.scheduleDownload;
+  let settled = false;
+  const result = schedule({ ...page.input, trackTransfer: true }).then(outcome => { settled = true; return outcome; });
+  assert.equal(page.prepared(), 0);
+  assert.equal(page.launches.length, 1);
+  const { url, options } = page.launches[0];
+  assert.equal(assertAuth(url).searchParams.get('downloadMode'), 'tg-live');
+  assert.equal(new URL(url).searchParams.get('downloadSource'), 'direct');
+  assert.equal(options.writable, null);
+  assert.equal(options.liveTelegram, true);
+  assert.equal(options.headers, page.input.headers);
+  assert.equal(options.credentials, 'same-origin');
+  assert.equal((await schedule(page.input)).kind, 'duplicate');
+  assert.equal(settled, false);
+  finish({ liveStream: true, size: 9 });
+  const outcome = await result;
+  assert.deepEqual([outcome.kind, outcome.method, outcome.size], ['handed-off', 'telegram-live', 9]);
+  assert.deepEqual(center.events, [], 'even an authenticated share must not publish to admin history');
+  assert.deepEqual(page.anchors, [], 'the scheduler never hands off the authorized source URL');
+  assert.equal(page.launches.length, 1);
+  assert.equal(page.scheduler.getState().activeCount, 0);
+});
+
+test('live unsupported, aborted and uncertain attempts never automatically choose another method', async () => {
+  const id = '12345678-1234-1234-1234-123456789abc';
+  for (const [error, kind, attempted] of [
+    [{ code: 'LIVE_STREAM_UNAVAILABLE', attachmentAttempted: false, reason: 'disabled' }, 'live-unavailable', false],
+    [{ code: 'LIVE_STREAM_UNAVAILABLE', attachmentAttempted: true }, 'interrupted', true],
+    [{ name: 'AbortError', attachmentAttempted: true }, 'cancelled', true],
+    [{ kind: 'version', attachmentAttempted: true }, 'interrupted', true],
+    [{ status: 403, attachmentAttempted: false }, 'failed', false],
+  ]) {
+    const page = liveScheduler({ job: options => ({ cancel() {}, promise: options.liveTelegram
+      ? Promise.reject(Object.assign(new Error(fileUrl() + ' · 下载编号 ' + id), error))
+      : Promise.resolve({ size: 9 }) }) });
+    const result = await page.scheduler.scheduleDownload(page.input);
+    assert.equal(result.kind, kind);
+    assert.equal(result.attachmentAttempted, attempted);
+    assert.equal(result.feedback.id, id);
+    assert.doesNotMatch(result.feedback.message, /password|https?:|synthetic/i);
+    assert.deepEqual([page.prepared(), page.launches.length, page.anchors.length], [0, 1, 0]);
+    assert.equal(page.scheduler.getState().activeCount, 0);
+    // A separate click can use an old mode; a stale URL marker can't poison its HEAD.
+    const plain = await page.scheduler.scheduleDownload({ ...page.input, liveTelegram: false, url: fileUrl() + '&downloadMode=tg-live' });
+    assert.equal(plain.kind, 'saved');
+    assert.equal(page.prepared(), 1);
+    assert.equal(new URL(page.launches[1].url).searchParams.has('downloadMode'), false);
+  }
+  const noStream = liveScheduler({ supported: false });
+  assert.equal((await noStream.scheduler.scheduleDownload(noStream.input)).kind, 'live-unavailable');
+  assert.deepEqual([noStream.prepared(), noStream.launches.length], [0, 0]);
+  const invalidSuccess = liveScheduler({ job: () => ({ cancel() {}, promise: Promise.resolve({ fallbackNative: true }) }) });
+  assert.equal((await invalidSuccess.scheduler.scheduleDownload(invalidSuccess.input)).kind, 'interrupted');
+  assert.equal(invalidSuccess.anchors.length, 0);
+});
+
+test('ordinary buttons, review, non-landing pages and selections including one-element batches stay on legacy paths', async () => {
+  for (const [path, type] of [
+    ['/file/sample.bin', 'no-option'], ['/file/sample.bin', 'one-in-array'], ['/file/sample.bin', 'two-in-array'],
+    ['/share.html', 'not-landing'], ['/api/manage/collect', 'review'],
+  ]) {
+    const page = liveScheduler({ path });
+    const input = { ...page.input };
+    if (type === 'review') input.url = origin + '/api/manage/collect?download=fixture';
+    if (type === 'no-option') delete input.liveTelegram;
+    const selection = type === 'one-in-array' ? [input] : type === 'two-in-array' ? [input, input] : input;
+    await page.scheduler.scheduleDownload(selection);
+    assert.equal(page.prepared(), type === 'two-in-array' ? 2 : 1);
+    assert.ok(page.launches.every(entry => !entry.options.liveTelegram && !new URL(entry.url).searchParams.has('downloadMode')));
+  }
+});
+
 test('known ordinary storage is handed directly to the browser with authorization intact', async () => {
   const page = testPage();
   const result = await page.run({ url: fileUrl(), file: { metadata: { storageType: 'r2' } }, fileName: 'saved.bin' });

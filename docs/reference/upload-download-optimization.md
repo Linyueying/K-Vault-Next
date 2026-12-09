@@ -129,7 +129,7 @@ R2 不走这个预读分支。未拿到服务端许可仍不能发送文件字�
 
 ## 四、Telegram 下载
 
-大文件的 Range 和直链兼容性见 [Telegram 下载部署与验证](../telegram-download-verification.md)。网页操作边界与 25 类入口见 [网页下载调度](./web-download-scheduler.md)。
+大文件的 Range 和直链兼容性见 [Telegram 下载部署与验证](../telegram-download-verification.md)。网页操作边界、入口总表及可选的 Telegram 流式交付实验见 [网页下载调度](./web-download-scheduler.md)。
 
 ---
 

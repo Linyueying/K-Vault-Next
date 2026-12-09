@@ -11,6 +11,7 @@
  *   - cors     API CORS 来源白名单（替代环境变量 API_CORS_ORIGINS）
  *   - hotlink  文件和缩略图的 Referer 防盗链
  *   - upload   分片上传暂存后端（替代环境变量 CHUNK_BACKEND）
+ *   - download Telegram 分片实时下载实验入口（无环境变量，默认关闭）
  *   - storage  存储回滚模式（writeKvLegacy，替代环境变量 KV_LEGACY_WRITE）
  *   - branding 站点品牌（siteName / siteTitle，替代环境变量 SITE_NAME / SITE_TITLE）
  *   - mcp      MCP 端点开关 + 工具级禁用清单（替代环境变量 MCP_ENABLED）
@@ -61,12 +62,13 @@ function json(data, status = 200) {
 }
 
 /** 组装给前端的完整视图 */
-async function buildView(env) {
-    const [guest, cors, hotlink, upload, storage, branding, airdrop, webdav, mcp, thumb, show, office, session] = await Promise.all([
+async function buildView(env, savedDownload) {
+    const [guest, cors, hotlink, upload, download, storage, branding, airdrop, webdav, mcp, thumb, show, office, session] = await Promise.all([
         getRuntimeConfig(env, 'guest'),
         getRuntimeConfig(env, 'cors'),
         getRuntimeConfig(env, 'hotlink'),
         getRuntimeConfig(env, 'upload'),
+        savedDownload ?? getRuntimeConfig(env, 'download'),
         getRuntimeConfig(env, 'storage'),
         getRuntimeConfig(env, 'branding'),
         getRuntimeConfig(env, 'airdrop'),
@@ -94,6 +96,7 @@ async function buildView(env) {
             chunkBackend: upload.chunkBackend,
             source: upload.source
         },
+        download,
         storage: {
             writeKvLegacy: storage.writeKvLegacy !== false,
             source: storage.source
@@ -640,6 +643,7 @@ export async function onRequestPost(context) {
     const corsInput = body?.cors;
     const hotlinkInput = body?.hotlink;
     const uploadInput = body?.upload;
+    const downloadInput = body?.download;
     const storageInput = body?.storage;
     const brandingInput = body?.branding;
     const airdropInput = body?.airdrop;
@@ -649,11 +653,14 @@ export async function onRequestPost(context) {
     const showInput = body?.show;
     const officeInput = body?.office;
     const sessionInput = body?.session;
+    if (downloadInput !== undefined && typeof downloadInput?.telegramLiveEnabled !== 'boolean') {
+        return json({ error: 'download.telegramLiveEnabled 必须是布尔值（true / false）。' }, 400);
+    }
     if (officeInput !== undefined && typeof officeInput?.enabled !== 'boolean') {
         return json({ error: 'office.enabled 必须是布尔值。' }, 400);
     }
 
-    if (!guestInput && !corsInput && hotlinkInput === undefined && !uploadInput && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput && !sessionInput) {
+    if (!guestInput && !corsInput && hotlinkInput === undefined && !uploadInput && downloadInput === undefined && !storageInput && !brandingInput && !airdropInput && !webdavInput && !mcpInput && !thumbInput && !showInput && !officeInput && !sessionInput) {
         return json({ error: `缺少要保存的配置分组（${CONFIG_GROUPS.join(' / ')}）。` }, 400);
     }
 
@@ -663,6 +670,7 @@ export async function onRequestPost(context) {
     if (corsInput) checks.push(['cors', validateCors(corsInput), corsInput]);
     if (hotlinkInput !== undefined) checks.push(['hotlink', validateHotlink(hotlinkInput), hotlinkInput]);
     if (uploadInput) checks.push(['upload', validateUpload(uploadInput), uploadInput]);
+    if (downloadInput) checks.push(['download', { value: { telegramLiveEnabled: downloadInput.telegramLiveEnabled } }, downloadInput]);
     if (storageInput) checks.push(['storage', validateStorage(storageInput), storageInput]);
     if (brandingInput) checks.push(['branding', validateBranding(brandingInput), brandingInput]);
     if (airdropInput) checks.push(['airdrop', validateAirdrop(airdropInput), airdropInput]);
@@ -682,10 +690,13 @@ export async function onRequestPost(context) {
     }
 
     try {
+        let savedDownload;
         for (const [group, result, input] of checks) {
-            await saveRuntimeConfig(env, group, result.value || input);
+            const saved = await saveRuntimeConfig(env, group, result.value || input);
+            // 用已确认的写入回执渲染开关，而不是立刻从最终一致的 KV 重读。
+            if (group === 'download') savedDownload = { ...saved, source: 'kv' };
         }
-        return json({ success: true, ...(await buildView(env)) });
+        return json({ success: true, ...(await buildView(env, savedDownload)) });
     } catch (error) {
         console.error('Settings save error:', error);
         return json({ error: error.message || '保存设置失败' }, 500);
@@ -702,8 +713,9 @@ export async function onRequestDelete(context) {
     }
 
     try {
-        await resetRuntimeConfig(env, group);
-        return json({ success: true, ...(await buildView(env)) });
+        const baseline = await resetRuntimeConfig(env, group);
+        const savedDownload = group === 'download' ? { ...baseline, source: 'env' } : undefined;
+        return json({ success: true, ...(await buildView(env, savedDownload)) });
     } catch (error) {
         console.error('Settings reset error:', error);
         return json({ error: error.message || '重置设置失败' }, 500);

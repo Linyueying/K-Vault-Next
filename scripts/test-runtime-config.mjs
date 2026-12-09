@@ -39,6 +39,8 @@ import {
   CONFIG_GROUPS,
   invalidateRuntimeConfigCache,
 } from '../functions/utils/runtime-config.js';
+import { onRequest as manageMiddleware } from '../functions/api/manage/_middleware.js';
+import { onRequestGet, onRequestPost, onRequestDelete } from '../functions/api/manage/settings.js';
 
 let pass = 0;
 let fail = 0;
@@ -291,6 +293,59 @@ console.log('[9] 未绑定 KV 时的整体可用性');
   let resetThrew = false;
   try { await resetRuntimeConfig(env, 'guest'); } catch { resetThrew = true; }
   check('[9] 无 KV 时重置不报错（本就无 KV 可删）', resetThrew === false);
+}
+
+console.log('[10] Telegram 分片实时下载实验只接受管理员显式开启');
+{
+  primeCache();
+  const kv = makeKv();
+  const env = { img_url: kv, BASIC_USER: 'test-admin', BASIC_PASS: 'synthetic-only', DISABLE_RATE_LIMIT: 'true' };
+  const key = 'config:download';
+  const gate = (e = env) => getRuntimeConfig(e, 'download');
+  const settings = async (method, body, authenticated = true, query = '') => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (authenticated) headers.Authorization = 'Basic ' + btoa(env.BASIC_USER + ':' + env.BASIC_PASS);
+    const request = new Request('https://vault.test/api/manage/settings' + query, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const handler = { GET: onRequestGet, POST: onRequestPost, DELETE: onRequestDelete }[method];
+    const ctx = { request, env, data: {}, next: () => handler(ctx) };
+    return manageMiddleware[1](ctx);
+  };
+  const save = (enabled) => settings('POST', { download: { telegramLiveEnabled: enabled } });
+  check('[10] 新旧部署均默认关闭且不主动写设置',
+    CONFIG_GROUPS.includes('download') && (await gate({})).telegramLiveEnabled === false
+    && (await gate()).telegramLiveEnabled === false && !kv._store.has(key));
+  check('[10] 管理设置需要登录', (await settings('GET', undefined, false)).status === 401
+    && (await settings('POST', { download: { telegramLiveEnabled: true } }, false)).status === 401
+    && !kv._store.has(key));
+  const saved = await save(true);
+  const receipt = await saved.json();
+  check('[10] 保存真实布尔值返回确认、仅持久化实验标志',
+    saved.ok && receipt.success && receipt.download.telegramLiveEnabled === true
+    && JSON.stringify(kv._store.get(key)) === '{"telegramLiveEnabled":true}');
+  check('[10] 已开启的部署不影响其他绑定',
+    (await gate()).telegramLiveEnabled === true && (await gate({ img_url: makeKv() })).telegramLiveEnabled === false);
+  const view = await settings('GET');
+  check('[10] 管理视图不应被 HTTP 缓存',
+    view.headers.get('Cache-Control') === 'no-store' && (await view.json()).download.telegramLiveEnabled === true);
+  for (const malformed of [null, [], {}, { telegramLiveEnabled: null }, { telegramLiveEnabled: 'true' },
+    { telegramLiveEnabled: 'false' }, { telegramLiveEnabled: 1 }]) {
+    const bad = await settings('POST', { download: malformed, upload: { chunkBackend: 'r2' } });
+    check('[10] 非布尔或缺字段整次拒绝: ' + JSON.stringify(malformed),
+      bad.status === 400 && (await gate()).telegramLiveEnabled === true && !kv._store.has('config:upload'));
+  }
+  kv._store.set(key, { telegramLiveEnabled: 'true' });
+  check('[10] 不沿用进程内的旧开关；存储数据异常时关闭', (await gate()).telegramLiveEnabled === false);
+  await save(true);
+  const failedRead = { img_url: makeKv({}, { failGet: true }) };
+  check('[10] 读取失败时不会沿用上次开启的值', (await gate(failedRead)).telegramLiveEnabled === false);
+  check('[10] 显式关闭对后续任务可见', (await save(false)).ok && (await gate()).telegramLiveEnabled === false);
+  await save(true);
+  const reset = await settings('DELETE', undefined, true, '?group=download');
+  check('[10] 恢复默认移除 KV 覆盖并关闭入口',
+    reset.ok && (await reset.json()).download.telegramLiveEnabled === false && !kv._store.has(key)
+    && (await gate()).telegramLiveEnabled === false);
 }
 
 console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
