@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { verifySharePassword } from '../functions/utils/share-options.js';
+import { prepareStagedPublication } from '../functions/utils/upload-completion/staged.js';
 import { readExactUploadBytes } from '../functions/utils/upload-body.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequestGet as get, onRequestPost as init } from '../functions/api/chunked-upload/init.js';
@@ -323,5 +324,85 @@ test('exact native upload reads preserve length checks, cancellation and stream 
       assert.deepEqual(new Uint8Array(await promise), bytes);
       assert.deepEqual(events, mode === 'exact' ? ['payload', 'probe', 'release'] : ['release']);
     }
+  }
+});
+
+
+test('S3 staged assembly validates variable-width KV streams and publishes one replayable buffer', async t => {
+  const native = ReadableStreamBYOBReader.prototype;
+  const previous = Object.getOwnPropertyDescriptor(native, 'readAtLeast');
+  // Model workerd's retained backing on short and empty reads with Node's
+  // public BYOB reader (Node's min semantics differ when close is pending).
+  Object.defineProperty(native, 'readAtLeast', { configurable:true, async value(min, view) {
+    const start = view.byteOffset, capacity = view.byteLength;
+    let backing = view.buffer, length = 0;
+    while (length < min) {
+      const { done, value } = await this.read(new Uint8Array(backing, start + length, capacity - length));
+      backing = value.buffer;
+      if (done) break;
+      length += value.byteLength;
+    }
+    return { done:length===0, value:new Uint8Array(backing, start, length) };
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(native, 'readAtLeast', previous);
+    else delete native.readAtLeast;
+  });
+  function source(parts, { fail = false, portable = false } = {}) {
+    const list = parts.map(x => Uint8Array.from(x));
+    return new ReadableStream({
+      ...(portable ? {} : { type:'bytes' }),
+      start(controller) {
+        for (const part of list) controller.enqueue(part);
+        if (!fail) controller.close();
+      },
+      pull(controller) {
+        if (fail) controller.error(new Error('fixture late body read failure'));
+      },
+    });
+  }
+  const hashes = chunks => chunks.map(x => createHash('sha256').update(Uint8Array.from(x)).digest('hex'));
+  for (const scenario of [
+    { parts:[[[1,2]], [], [[3],[4,5]]], size:5, portableAt:2, verifiedParts:[[1,2],[],[3,4,5]] },
+    { parts:[[[1,2,3,4,5]], []], size:5, verifiedParts:[[1,2,3,4,5],[]], atCapacity:true },
+    { parts:[[[1,2]], null], size:5, code:'CHUNK_MISSING' },
+    { parts:[[[1,2]], [[3]]], size:5, code:'CHUNK_TOTAL_MISMATCH' },
+    { parts:[[[1,2]], [[3,4,5],[6]]], size:5, code:'CHUNK_OVERFLOW' },
+    { parts:[[[1,2]], [[3,4,5],[6]]], size:5, failAt:1, code:'CHUNK_READ_RETRY' },
+    { parts:[[[1,2]], [[5,4,3]]], size:5, verifiedParts:[[1,2],[3,4,5]], code:'CHUNKS_INCOMPLETE' },
+  ]) {
+    const { env } = fixture(t);
+    Object.assign(env,{ S3_ENDPOINT:'https://s3.invalid', S3_BUCKET:'fixture', S3_REGION:'us-east-1',
+      S3_ACCESS_KEY_ID:'fixture-id', S3_SECRET_ACCESS_KEY:'fixture-local-only' });
+    const id = '9'.repeat(32), reads = [], puts = [], getEntry = env.img_url.get;
+    t.mock.method(env.img_url, 'get', async (key, opts) => {
+      if (!key.startsWith('chunk:'+id+':')) return getEntry(key, opts);
+      reads.push(opts.type);
+      const index = Number(key.split(':').at(-1));
+      const part = scenario.parts[index];
+      if (!part) return null;
+      const stream = source(part,{portable:scenario.portableAt===index, fail:scenario.failAt===index});
+      return opts.type === 'stream' ? stream : new Response(stream).arrayBuffer();
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', async (_, opts) => {
+      puts.push({ isArrayBuffer:opts.body instanceof ArrayBuffer, replay:opts.redirect ?? 'follow', bytes:[...new Uint8Array(opts.body)] });
+      return new Response(null,{status:200,headers:{ ETag:'"fixture"' }});
+    });
+    try {
+      const result = await prepareStagedPublication({ env, request:new Request('https://fixture.invalid') }, {
+        uploadId:id, taskData:{ fileName:'payload.bin', storageMode:'s3', chunkBackend:'kv', ownerId:'admin' },
+        storageType:'s3', totalChunks:scenario.parts.length, fileSizeNum:scenario.size,
+        expectedChecksums:scenario.verifiedParts ? hashes(scenario.verifiedParts) : null,
+        fileExtension:'bin', folderPath:'',
+      });
+      assert.deepEqual(reads, scenario.atCapacity ? ['stream','arrayBuffer'] : scenario.parts.map(()=>'stream'));
+      if (scenario.code) {
+        assert.equal((await result.json()).code,scenario.code);
+        assert.deepEqual(puts,[]);
+      } else {
+        assert.equal(result.staging.chunkBackend,'kv');
+        assert.deepEqual(puts,[{ isArrayBuffer:true,replay:'follow',bytes:[1,2,3,4,5] }]);
+      }
+    } finally { fetch.mock.restore(); }
   }
 });
