@@ -1267,6 +1267,21 @@
               loadBlob: async () => {
                 if (i === 0) AdSound.play('recv');
                 const chunks = [];
+                // Only R2 accepts files larger than Telegram's 20 MiB limit.
+                // Sealed Blob parts let the browser compose the final file
+                // without keeping all network buffers until the last read.
+                const sealed = Number(meta.size) > 20 * 1024 * 1024 ? [] : null;
+                let pendingBytes = 0;
+                const append = (bytes) => {
+                  chunks.push(bytes);
+                  if (!sealed) return;
+                  pendingBytes += bytes.byteLength;
+                  if (pendingBytes >= 4 * 1024 * 1024) {
+                    sealed.push(new Blob(chunks));
+                    chunks.length = 0;
+                    pendingBytes = 0;
+                  }
+                };
                 let received = 0;
                 let expectedLength = Number(meta.size) > 0 ? Number(meta.size) : null;
                 let name = meta.name || ('airdrop-file-' + i);
@@ -1310,6 +1325,8 @@
                     if (res.status === 200) {
                       if (received > 0) {
                         chunks.length = 0;
+                        if (sealed) sealed.length = 0;
+                        pendingBytes = 0;
                         received = 0;
                       }
                       const lenRaw = res.headers.get('Content-Length');
@@ -1329,13 +1346,13 @@
                           return null;
                         }
                         if (step.done) break;
-                        chunks.push(step.value);
+                        append(step.value);
                         received += step.value.byteLength;
                         this.downloadProgress = total ? Math.min(1, (this.receivedBytes + received) / total) : Math.min(0.95, this.downloadProgress + 0.04);
                       }
                     } else {
                       const ab = await res.arrayBuffer();
-                      chunks.push(new Uint8Array(ab));
+                      append(new Uint8Array(ab));
                       received += ab.byteLength;
                     }
 
@@ -1367,7 +1384,7 @@
                 }
 
                 if (!active()) return null;
-                const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
+                const blob = new Blob(sealed ? sealed.concat(chunks) : chunks, { type: meta.type || 'application/octet-stream' });
                 if (expectedLength !== null && blob.size !== expectedLength) {
                   throw new Error('文件未完整接收，请重新开始投送。');
                 }
