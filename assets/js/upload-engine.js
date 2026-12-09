@@ -1008,6 +1008,33 @@
       return data[0];
     }
 
+    // The console owns queue intent, display and storage I/O; the file uploader
+    // owns session/receipt fields and the checkpoint format consumed on resume.
+    function chunkCheckpoint(file, mode, uploadId, chunkSize, abortedAttempt) {
+      return {
+        uploadId, chunkSize, size: file.size, fileName: file.name, mode,
+        ...(abortedAttempt && abortedAttempt.uploadId === uploadId ? { abortedAttempt } : {}),
+      };
+    }
+
+    function pausedChunkCheckpoint(item, mode) {
+      // An in-flight send can still record a mid-body abort without any receipt.
+      // A UI pause alone must not overwrite that checkpoint with an empty one.
+      if (!item.uploadId || !item.fileId || !Array.isArray(item.chunkDone) || !item.chunkDone.length) return null;
+      return chunkCheckpoint(item, mode, item.uploadId, item.chunkSize || 0, item._abortedTelegramAttempt);
+    }
+
+    function endChunkSession(item, { forRestart = false } = {}) {
+      const oldUploadId = item.uploadId;
+      item.uploadId = null;
+      delete item._abortedTelegramAttempt;
+      // A manual restart forgets the receipts but retains the previous part size.
+      if (!forRestart) item.chunkSize = 0;
+      item.chunkDone = [];
+      item.parts = null;
+      return oldUploadId;
+    }
+
     function restoreChunkCheckpoint(ctx, item, file, mode, minChunkSize) {
       if (item.uploadId || ctx.disableResumeLookup) {
         return Number.isInteger(item.chunkSize) && item.chunkSize >= minChunkSize ? item.chunkSize : 0;
@@ -1239,10 +1266,7 @@
         const checkpoint = () => {
           item.chunkDone = [...doneSet];
           item.parts = collectedParts.slice();
-          ctx.writeResume?.(item.fileId, {
-            uploadId, chunkSize, size: file.size, fileName: file.name, mode,
-            ...(pendingAbortedAttempt ? { abortedAttempt: pendingAbortedAttempt } : {}),
-          });
+          ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt));
           ctx.onCheckpoint?.(uploadedBase);
         };
         ctx.onBeforeParts?.();
@@ -1373,10 +1397,7 @@
                       delete telegramPacing.permit;
                       telegramPacing.attemptId = getCrypto().randomUUID();
                       if (!ctx.isActive() || signal.aborted) {
-                        ctx.writeResume?.(item.fileId, {
-                          uploadId, chunkSize, size: file.size, fileName: file.name, mode,
-                          abortedAttempt: aborted,
-                        });
+                        ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, aborted));
                       }
                     }
                     if (isTelegramChunked && (error.isTimeout || error.networkError)) {
@@ -1526,6 +1547,8 @@
       resolveChunkSizeForMode,
       sampleTelegramLink,
       hashPart,
+      pausedChunkCheckpoint,
+      endChunkSession,
       directUpload,
       chunkedUpload,
       uploadFile,

@@ -3875,17 +3875,8 @@
            之前只依赖 abort 回调里的 handleUploadError 去清，
            一旦 abort 回调没来（请求已收尾），速率行就会僵在展开态。 */
         item.speed = "";
-        if (item.uploadId && item.fileId && Array.isArray(item.chunkDone) && item.chunkDone.length) {
-          const aborted = item._abortedTelegramAttempt?.uploadId === item.uploadId ? item._abortedTelegramAttempt : null;
-          this.writeResumeState(item.fileId, {
-            uploadId: item.uploadId,
-            chunkSize: item.chunkSize || 0,
-            fileName: item.name,
-            size: item.size,
-            mode: item.targetMode || this.storageMode,
-            ...(aborted ? { abortedAttempt: aborted } : {}),
-          });
-        }
+        const checkpoint = fileUploader.pausedChunkCheckpoint(item, item.targetMode || this.storageMode);
+        if (checkpoint) this.writeResumeState(item.fileId, checkpoint);
       },
       scheduleQueueCleanup() {
         if (this.queueCleanupTimer) return;
@@ -4123,11 +4114,7 @@
           : null;
         item.virtualChunk = chunkedPart;
         this.clearResumeState(item.fileId);
-        item.uploadId = null;
-        delete item._abortedTelegramAttempt;
-        item.chunkSize = 0;
-        item.chunkDone = [];
-        item.parts = null;
+        fileUploader.endChunkSession(item);
         item.uploadedBytes = item.size;
         const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${result.src}`, size: item.size, selected: false };
         if (chunkedPart) {
@@ -4158,11 +4145,7 @@
         this.invalidateTaskRun(file);
         if (fromScratch) {
           window.KVaultUploadMetrics?.finish(file, "abort");
-          const oldUploadId = file.uploadId;
-          file.uploadId = null;
-          delete file._abortedTelegramAttempt;
-          file.chunkDone = [];
-          file.parts = null;
+          const oldUploadId = fileUploader.endChunkSession(file, { forRestart: true });
           file.progress = 0;
           file.uploadedBytes = 0;
           this.clearResumeState(file.fileId);

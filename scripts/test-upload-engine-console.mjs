@@ -225,6 +225,59 @@ async function uploadDirectoryFixture(href, authenticated) {
   return { app, calls, options, preferences };
 }
 
+test('file queue preserves paused checkpoints and distinguishes restart from completion', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  const saved = new Map(), aborted = [], cleared = [];
+  Object.assign(app, {
+    writeResumeState(id, state) { saved.set(id, structuredClone(state)); },
+    clearResumeState(id) { cleared.push(id); saved.delete(id); },
+    abortServerUpload(id) { aborted.push(id); },
+    restartUploadNow() {}, requestUploadScheduling() {}, addToHistory() {}, submitThumbnail() {},
+  });
+  const item = app.createUploadTask({ name: 'parts.bin', size: 13 }, 'telegram');
+  const hint = { uploadId: 'original', chunkIndex: 1, attemptId: 'attempt', allowSending: true };
+  Object.assign(item, { fileId: 'fingerprint', uploadId: 'original', chunkSize: 5, _abortedTelegramAttempt: hint });
+  saved.set(item.fileId, 'from in-flight send');
+  app.pauseUpload(item);
+  assert.equal(saved.get(item.fileId), 'from in-flight send', 'a pause without receipts must not overwrite a mid-send checkpoint');
+
+  app.retryUpload(item);
+  item.chunkDone = [0];
+  item.parts = [{ partNumber: 1, etag: 'part-1' }];
+  app.pauseUpload(item);
+  const checkpoint = { uploadId: 'original', chunkSize: 5, size: 13, fileName: 'parts.bin', mode: 'telegram' };
+  assert.deepEqual(saved.get(item.fileId), { ...checkpoint, abortedAttempt: hint });
+  app.retryUpload(item);
+  assert.equal(item.uploadId, 'original');
+  assert.deepEqual(item.chunkDone, [0]);
+  assert.deepEqual(item.parts, [{ partNumber: 1, etag: 'part-1' }]);
+  item._abortedTelegramAttempt = { ...hint, uploadId: 'stale' };
+  app.pauseUpload(item);
+  assert.deepEqual(saved.get(item.fileId), checkpoint, 'an attempt from a different session must not be resumed');
+
+  app.retryUpload(item, true);
+  assert.deepEqual(aborted, ['original']);
+  assert.deepEqual(cleared, ['fingerprint']);
+  assert.equal(item.uploadId, null);
+  assert.equal(item.chunkSize, 5, 'restart retains the previous chunk size');
+  assert.deepEqual(Array.from(item.chunkDone), []);
+  assert.equal(item.parts, null);
+  assert.ok(!('_abortedTelegramAttempt' in item));
+
+  Object.assign(item, { uploadId: 'new', chunkDone: [0, 1, 2] });
+  assert.throws(() => app.acceptChunkedUpload(item, {}, 'telegram'), /未返回文件地址/);
+  assert.equal(item.uploadId, 'new', 'a missing completion receipt does not discard the session');
+  assert.deepEqual(cleared, ['fingerprint']);
+  app.acceptChunkedUpload(item, { src: '/file/accepted' }, 'telegram');
+  assert.deepEqual(structuredClone(item.virtualChunk), { chunkSize: 5, totalChunks: 3 });
+  assert.equal(item.uploadId, null);
+  assert.equal(item.chunkSize, 0, 'completion clears the size only after the page has retained its display value');
+  assert.deepEqual(Array.from(item.chunkDone), []);
+  assert.equal(item.uploadedBytes, 13);
+  assert.deepEqual(cleared, ['fingerprint', 'fingerprint']);
+  assert.deepEqual(aborted, ['original'], 'an accepted session is never aborted');
+});
+
 for (const folderPath of ['', '项目A/课件 #2 + & 50%?/资料']) {
   test('legacy upload folder link selects its directory, including ' + (folderPath || 'explicit root'), async () => {
     const href = legacyFolderUploadLink(folderPath);
