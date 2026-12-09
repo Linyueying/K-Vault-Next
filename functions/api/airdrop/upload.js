@@ -105,9 +105,10 @@ export async function onRequestPost(context) {
   }
 
   const contentType = String(request.headers.get('content-type') || '');
+  const cloudSource = contentType.includes('application/json');
   let payload;
   try {
-    payload = contentType.includes('application/json')
+    payload = cloudSource
       ? await readCloudSource(request, env, info.maxBytes)
       : await readLocalSource(request, info.maxBytes);
   } catch (e) {
@@ -118,7 +119,7 @@ export async function onRequestPost(context) {
   const seq = parseManifest(session.files_json).length;
   let written;
   try {
-    written = await writeTempFile(env, code, node, payload.fileName, payload.body, payload.fileSize, seq);
+    written = await writeTempFile(env, code, node, payload.fileName, payload.body, payload.fileSize, seq, { cloudSource });
   } catch (error) {
     const failed = await markFailed(env, session, error?.message).catch(dbError => {
       console.error('Airdrop upload state error:', dbError);

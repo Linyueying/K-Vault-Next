@@ -175,5 +175,36 @@ console.log('✅ 6 位连接码直接配对、单收端、配对限流、交付�
     Response.prototype.arrayBuffer = nativeRead;
     globalThis.fetch = nativeFetch;
   }
+  // Only the cloud selection route opts into the MIME-typed native Blob.
+  {
+    const source = new Response('selected bytes', { headers: { 'Content-Type': 'text/plain' } });
+    const responses = [];
+    const realBlob = Response.prototype.blob;
+    const realBuffer = Response.prototype.arrayBuffer;
+    try {
+      Response.prototype.blob = function () {
+        responses.push(this.headers.get('content-type'));
+        return realBlob.call(this);
+      };
+      Response.prototype.arrayBuffer = function () {
+        throw new Error('cloud selection must not create an application ArrayBuffer');
+      };
+      globalThis.fetch = async (url, { body }) => {
+        assert.match(String(url), /\/sendVideo$/);
+        const video = body.get('video');
+        assert.equal(video.name, 'from-cloud.mp4');
+        assert.equal(video.type, 'video/mp4');
+        assert.equal(await video.text(), 'selected bytes');
+        return Response.json({ ok: true, result: { video: { file_id: 'cloud-receipt' }, message_id: 43 } });
+      };
+      const result = await writeTempFile(tg, code, 'telegram', 'from-cloud.mp4', source.body, 0, 0, { cloudSource: true });
+      assert.deepEqual(responses, ['video/mp4']);
+      assert.deepEqual(result, { key: 'cloud-receipt', meta: { messageId: 43, chatId: 'test-chat' } });
+    } finally {
+      Response.prototype.blob = realBlob;
+      Response.prototype.arrayBuffer = realBuffer;
+      globalThis.fetch = nativeFetch;
+    }
+  }
   console.log('✅ Telegram 本地投送不重读整文件，保持音视频路由、类型、空文件、实际大小上限及消息回执');
 }
