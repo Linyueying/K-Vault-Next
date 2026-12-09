@@ -223,21 +223,31 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
 
   // 回填 L2：单片虚拟分片写免费 Edge Cache（45min，0 KV 写）；普通单文件回填 KV
   if (edgeCache && edgeKey) {
-    background(
-      context,
-      edgeCache
-        .put(
-          edgeKey,
-          new Response(res.path, {
-            status: 200,
-            headers: {
-              'Content-Type': 'text/plain; charset=utf-8',
-              'Cache-Control': `public, max-age=${TG_PATH_EDGE_TTL_SECONDS}`,
-            },
-          })
-        )
-        .catch(() => console.warn('Failed to persist Telegram path cache'))
-    );
+    if (!flight.edgeWriters?.get(edgeCache)?.has(edgeKey.url)) {
+      background(
+        context,
+        edgeCache
+          .put(
+            edgeKey,
+            new Response(res.path, {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': `public, max-age=${TG_PATH_EDGE_TTL_SECONDS}`,
+              },
+            })
+          )
+          .catch(() => console.warn('Failed to persist Telegram path cache'))
+      );
+      // Only suppress duplicate fills of this exact URL in the same Cache.
+      // The writer owns the I/O; other waiters never use its Cache promise.
+      if (typeof context?.waitUntil === 'function') {
+        const cachesWritten = flight.edgeWriters ??= new WeakMap();
+        let urls = cachesWritten.get(edgeCache);
+        if (!urls) cachesWritten.set(edgeCache, urls = new Set());
+        urls.add(edgeKey.url);
+      }
+    }
   } else if (persistKv && !flight.kvWriters?.has(env.img_url)) {
     // The flight fixes the scoped key and resolved path. Only its first waitUntil-backed
     // writer per namespace does I/O; other requests never borrow its promise or binding.

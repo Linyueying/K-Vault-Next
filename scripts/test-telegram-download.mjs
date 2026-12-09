@@ -1352,6 +1352,56 @@ test('concurrent Telegram path fills belong to one flight, scope, binding and wr
   assert.equal(getFile.mock.callCount(),3,'a later cold lookup has independent fill state');
 });
 
+test('Telegram Range path fills are scoped to one cache key, writer request and cold flight', async t => {
+  clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  const writes = [];
+  let rejectNext = true;
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    async match() { return null; },
+    async put(key, entry) {
+      const fail = rejectNext;
+      rejectNext = false;
+      writes.push({ url: key.url, body: await entry.text(), ttl: entry.headers.get('Cache-Control') });
+      if (fail) throw new Error('local cache unavailable');
+    },
+  } } });
+  t.after(() => {
+    if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
+    else delete globalThis.caches;
+  });
+  t.mock.method(console, 'warn', () => {});
+  const getFile = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok: true, result: { file_path: 'docs/chunk.bin' } }));
+  const resolve = (origin, scope, jobs, prefetch = false) => getTelegramFilePathCached(
+    { COLLECT_TELEGRAM_READ_SCOPE: scope }, 'chunk-a',
+    { request: new Request(origin + '/file/example.bin'), ...(jobs && { waitUntil: p => jobs.push(p) }) },
+    { useKv: false, useEdgeCache: true, prefetch });
+  const a = 'https://vault-a.test', b = 'https://vault-b.test';
+  const jobs = Array.from({ length: 6 }, () => []);
+  assert.deepEqual(await Promise.all([
+    resolve(a, 'scope-a', jobs[0], true), resolve(a, 'scope-a', jobs[1]),
+    resolve(b, 'scope-a', jobs[2]), resolve(b, 'scope-a', jobs[3]),
+    resolve(a, 'scope-b', jobs[4]), resolve(a, 'scope-b', jobs[5]),
+  ]), Array(6).fill('docs/chunk.bin'));
+  assert.equal(getFile.mock.callCount(), 2);
+  assert.deepEqual(jobs.map(set => set.length), [1, 0, 1, 0, 1, 0]);
+  await Promise.all(jobs.flat());
+  const entry = (origin, scope) => ({
+    url: `${origin}/__kvault-tgpath/v1/${scope}%3Achunk-a`,
+    body: 'docs/chunk.bin', ttl: 'public, max-age=2700',
+  });
+  assert.deepEqual(writes, [entry(a, 'scope-a'), entry(b, 'scope-a'), entry(a, 'scope-b')]);
+
+  clearTgFilePathMemoryCache();
+  const tracked = [];
+  await Promise.all([resolve(a, 'scope-a'), resolve(a, 'scope-a'), resolve(a, 'scope-a', tracked)]);
+  await Promise.all(tracked);
+  assert.equal(tracked.length, 1, 'an untracked write cannot suppress a waitUntil-backed fill');
+  assert.deepEqual(writes.slice(3), Array(3).fill(entry(a, 'scope-a')));
+  assert.equal(getFile.mock.callCount(), 3, 'a subsequent cold flight can refill a failed write');
+});
+
 test('failed Telegram path persistence is best effort and is not remembered by a later flight', async t => {
   clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
   const getFile = t.mock.method(globalThis,'fetch',async () =>
