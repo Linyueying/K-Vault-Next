@@ -1366,6 +1366,11 @@
             validateExpectedLength(downloadLength(res.headers), remaining);
             var chunks = [];
             var buffered = 0;
+            // Keep Telegram's in-memory lanes from holding all raw network
+            // buffers through EOF. These private batches are only published
+            // after the existing segment-length validation succeeds.
+            var sealed = telegram && !ctx.writable ? [] : null;
+            var batchBytes = 0;
 
             async function writeBatch(data, length, before) {
               await ctx.writeAt(seg.start + seg.committed, data);
@@ -1419,6 +1424,14 @@
               record(bytes.byteLength);
               if (streamToDisk) return bufferForDisk(bytes);
               chunks.push(bytes);
+              if (sealed) {
+                batchBytes += bytes.byteLength;
+                if (batchBytes >= 4 * TELEGRAM_WRITE_BYTES && bytesRead < remaining) {
+                  sealed.push(new Blob(chunks));
+                  chunks = [];
+                  batchBytes = 0;
+                }
+              }
             }, streamToDisk, reservedBytes);
             if (bytesRead !== remaining) throw new Error("分段下载提前中断");
             if (streamToDisk) {
@@ -1426,7 +1439,7 @@
               await flushBatch();
               return null;
             }
-            return new Blob(chunks);
+            return new Blob(sealed?.length ? sealed.concat(chunks) : chunks);
           });
         } finally {
           ctx.active--;
