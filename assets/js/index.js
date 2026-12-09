@@ -311,20 +311,19 @@
     template: `
     <component :is="actionWrap" class="taskAct" :name="animated ? 'taskAct' : undefined" :tag="animated ? 'div' : undefined">
       <button v-if="status === 'uploading' || status === 'processing' || status === 'waiting'"
-        key="pause" class="btn btn--ghost btn--icon" @click="actions.pause(file)" title="暂停"><i class="fas fa-pause"></i></button>
+        key="pause" type="button" class="btn btn--ghost btn--icon" @click="actions.pause(file)" title="暂停" aria-label="暂停"><i class="fas fa-pause" aria-hidden="true"></i></button>
       <template v-if="status === 'paused'">
-        <button key="resume" class="btn btn--ghost btn--icon" @click="actions.resume(file)" title="继续上传"><i class="fas fa-play"></i></button>
-        <button key="paused-retry" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传"><i class="fas fa-rotate-left"></i></button>
-        <button key="paused-cancel" class="btn btn--ghost btn--icon" @click="actions.cancel(file)" title="取消上传"><i class="fas fa-xmark"></i></button>
+        <button key="resume" type="button" class="btn btn--primary btn--icon" @click="actions.resume(file)" title="继续上传" aria-label="继续上传"><i class="fas fa-play" aria-hidden="true"></i></button>
+        <button key="paused-cancel" type="button" class="btn btn--danger btn--icon" @click="actions.cancel(file)" title="取消上传" aria-label="取消上传"><i class="fas fa-xmark" aria-hidden="true"></i></button>
       </template>
       <template v-if="status === 'error'">
-        <button key="err-resume" class="btn btn--ghost btn--icon" @click="actions.retry(file)" title="从断点续传"><i class="fas fa-rotate-right"></i></button>
-        <button key="err-retry" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传"><i class="fas fa-rotate-left"></i></button>
-        <button key="err-cancel" class="btn btn--ghost btn--icon" @click="actions.cancel(file)" title="取消上传"><i class="fas fa-xmark"></i></button>
+        <button key="err-resume" type="button" class="btn btn--primary btn--icon" @click="actions.retry(file)" title="从断点续传" aria-label="从断点续传"><i class="fas fa-rotate-right" aria-hidden="true"></i></button>
+        <button key="err-retry" type="button" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传" aria-label="从头重传"><i class="fas fa-rotate-left" aria-hidden="true"></i></button>
+        <button key="err-cancel" type="button" class="btn btn--danger btn--icon" @click="actions.cancel(file)" title="取消上传" aria-label="取消上传"><i class="fas fa-xmark" aria-hidden="true"></i></button>
       </template>
       <template v-if="status === 'blocked'">
         <a v-if="file.requiresLogin" key="blocked-login" class="btn btn--ghost btn--icon" :href="actions.loginUrl" aria-label="去登录" title="去登录"><i class="fas fa-right-to-bracket" aria-hidden="true"></i></a>
-        <button key="blocked-cancel" class="btn btn--ghost btn--icon" @click="actions.cancel(file)" title="移除"><i class="fas fa-xmark"></i></button>
+        <button key="blocked-cancel" type="button" class="btn btn--danger btn--icon" @click="actions.cancel(file)" title="移除" aria-label="移除"><i class="fas fa-xmark" aria-hidden="true"></i></button>
       </template>
     </component>
     `,

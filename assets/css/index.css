@@ -1201,18 +1201,18 @@ html[data-theme="dark"] .task__status--info { color: var(--primary-light); }
 .task__actions {
   display: flex; flex-direction: column;
   align-items: flex-end; justify-content: center; gap: var(--sp-1);
-  flex-shrink: 0; min-width: 94px;
+  flex-shrink: 0; min-width: 98px;
 }
 /* 上传队列行内的图标按钮采用紧凑尺寸（对齐设计体系 --h-ctrl-sm）。 */
 .task .btn--icon { width: var(--h-ctrl-sm); height: var(--h-ctrl-sm); }
 .task .btn--icon i { font-size: var(--fs-xs); }
 /* 操作按钮在「暂停 / 已暂停 / 出错」三组之间整体切换。
    关键：离场元素必须脱离文档流。
-   否则在出入场交叉的那 160ms 里，容器里会短暂同时存在「1 暂停 + 3 续传」
-   共 4 个按钮，把后面的任务行横向挤开、又缩回去 —— 就是那股弹动。
+   否则在出入场交叉的那 160ms 里，容器里会短暂同时存在「1 暂停 + 2/3 操作」
+   把后面的任务行横向挤开、又缩回去 —— 就是那股弹动。
    绝对定位让离场按钮不再参与布局，容器宽度恒定。
-   按钮间距收到 2px：3 个按钮合计 30×3 + 2×2 = 94px，恰好等于槽宽。 */
-.taskAct { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: 2px; min-width: 94px; }
+   按钮间距用 --sp-1（4px）：出错态 3 个按钮合计 30×3 + 4×2 = 98px，恰好等于槽宽。 */
+.taskAct { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-width: 98px; }
 /* 离场按钮绝对定位：切换瞬间「1 暂停 + 3 续传」不会同时占位，
    容器宽度恒定，左侧文件名不再被推来推去。容器高度恰等于按钮高，
    故 top:0 即垂直居中。 */
