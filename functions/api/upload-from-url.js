@@ -572,7 +572,9 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
         commit, { report, details }
       );
     } else {
-      const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes);
+      const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes, {
+        growInPlace: storage === "s3" && totalBytes === null,
+      });
       signal.throwIfAborted();
       if (storage === 'telegram') {
         response = await uploadToTelegram(content, fileName, extension, contentType, content.byteLength,

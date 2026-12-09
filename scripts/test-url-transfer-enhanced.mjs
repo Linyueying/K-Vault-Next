@@ -7,6 +7,7 @@ import { onRequestPost as urlChunk } from '../functions/api/chunked-upload/url-c
 import { onRequestPost as completeChunks } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as prepareChunk } from '../functions/api/chunked-upload/prepare.js';
 import { onRequestPost as directUpload } from '../functions/upload.js';
+import { bufferRemoteFile } from '../functions/utils/remote-upload-source.js';
 import { withRangeReadTimeout } from '../functions/utils/range-upload-source.js';
 import { clearTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
 import { makeMigratedEnv, installFixedLengthStream } from './test-utils.mjs';
@@ -1130,4 +1131,80 @@ test('URL mirror does not replay a buffered provider write without a receipt', a
   assert.equal(body.code, 'UPLOAD_RESULT_UNKNOWN');
   assert.equal(body.retryable, undefined);
   assert.doesNotMatch(body.error, /private upstream detail/);
+});
+
+test('S3 mirror preserves fragmented unknown-length bytes and submits one fixed, signed PUT', async t => {
+  const env = { BASIC_USER: 'test', BASIC_PASS: 'test', img_url: makeKv(),
+    S3_ENDPOINT: 'https://s3.example', S3_BUCKET: 'fixture', S3_ACCESS_KEY_ID: 'fixture-id', S3_SECRET_ACCESS_KEY: 'fixture-secret' };
+  const expected = Uint8Array.from({length:131073}, (_, i) => (i * 17 ^ (i >>> 10)) & 255);
+  const sha = createHash('sha256').update(expected).digest('hex');
+  const shape = [511, 8192, 1, 32000]; let puts;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (new URL(url).hostname === 'origin.example') {
+      let off = 0, i = 0;
+      return new Response(new ReadableStream({pull(c) {
+        if (off === expected.byteLength) return c.close();
+        const next = Math.min(expected.byteLength, off + shape[i++ % shape.length]);
+        c.enqueue(expected.subarray(off, next)); off = next;
+      }}));
+    }
+    assert.equal(new URL(url).hostname, 's3.example');
+    assert.equal(init.method, 'PUT');
+    assert.ok(init.body instanceof ArrayBuffer);
+    assert.notEqual(init.body.resizable, true);
+    assert.deepEqual(new Uint8Array(init.body), expected);
+    assert.equal(init.headers['content-length'], String(expected.byteLength));
+    assert.equal(init.headers['x-amz-content-sha256'], sha);
+    assert.match(init.headers.Authorization, /^AWS4-HMAC-SHA256 /);
+    ++puts;
+    return new Response(null, {status:puts === 1 ? 503 : 200, headers:{'x-amz-version-id':'fixture-v1'}});
+  });
+  puts = 0;
+  const result = () => mirror({request:postMirror({url:'https://origin.example/file.bin', storageMode:'s3'}),env});
+  const unknown = await result();
+  assert.equal(unknown.status, 500); assert.equal((await unknown.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(puts, 1); assert.equal([...env.img_url.entries.keys()].filter(k=>k.startsWith('s3:')).length, 0);
+  const success = await result(); assert.equal(success.status, 200);
+  const [file] = await success.json();
+  assert.equal(puts, 2); assert.equal(file.size, expected.length);
+  const metadata = env.img_url.entries.get(decodeURIComponent(file.src.slice('/file/'.length))).metadata;
+  assert.equal(metadata.fileSize, expected.length); assert.equal(metadata.s3VersionId, 'fixture-v1');
+});
+
+test('S3 unknown-length buffer bounds explicit prefix copies and never keeps a mutable source view', async t => {
+  // The same view is changed before each yield, so retaining source chunks until EOF would corrupt the result.
+  const chunk = new Uint8Array(4096), count = 16, cap = count * chunk.length;
+  const expected = Uint8Array.from({length: cap}, (_, i) => Math.floor(i / chunk.length));
+  async function* chunks() {
+    for (let i = 0; i < count; i++) { chunk.fill(i); yield chunk; }
+  }
+  const set = Uint8Array.prototype.set;
+  let prefix = 0;
+  t.mock.method(Uint8Array.prototype, 'set', function (value, offset) {
+    if (value !== chunk) prefix += value.byteLength;
+    return set.call(this, value, offset);
+  });
+  const growable = typeof ArrayBuffer.prototype.resize === 'function' && typeof ArrayBuffer.prototype.transferToFixedLength === 'function';
+  for (const growInPlace of [false, true]) {
+    prefix = 0;
+    const result = await bufferRemoteFile(chunks(), cap, null, { growInPlace });
+    assert.ok(result instanceof ArrayBuffer);
+    assert.notEqual(result.resizable, true);
+    assert.equal(result.byteLength, cap);
+    assert.deepEqual(new Uint8Array(result), expected);
+    if (growInPlace && growable) assert.ok(prefix <= chunk.byteLength, 'no repeated copies of the accumulated prefix');
+  }
+});
+
+test('S3 buffer stays fixed for small fragmented files and tolerates refused native growth', async t => {
+  const chunks = [Uint8Array.of(7), Uint8Array.of(11, 13), Uint8Array.of(17), Uint8Array.of(19, 23, 29, 31)];
+  const growable = typeof ArrayBuffer.prototype.resize === 'function' && typeof ArrayBuffer.prototype.transferToFixedLength === 'function';
+  let refusals = 0;
+  if (growable) t.mock.method(ArrayBuffer.prototype, 'resize', () => { refusals++; throw new RangeError('fixture'); });
+  for (const cap of [MB, 8]) {
+    const result = await bufferRemoteFile(chunks, cap, null, { growInPlace: true });
+    assert.notEqual(result.resizable, true);
+    assert.deepEqual([...new Uint8Array(result)], [7, 11, 13, 17, 19, 23, 29, 31]);
+    assert.equal(refusals, cap === 8 && growable ? 1 : 0);
+  }
 });
