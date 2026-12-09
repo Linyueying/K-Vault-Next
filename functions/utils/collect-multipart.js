@@ -202,7 +202,8 @@ async function part(env,storage,entry,request,url) {
     }
     const attempt=row.attempt,physical=(number-1)*ATTEMPTS+attempt;
     try {
-      const bytes=await boundedBody(request,length,true,120000),sha256=await digest(bytes);
+      const bytes=await boundedBody(request,length,true,120000,{preferNativeExact:entry.backend==='r2'});
+      const sha256=await digest(bytes);
       // Before any R2 write, pin the digest; a retry must carry the same bytes.
       const pinned=await statement(env,"UPDATE collect_multipart_parts SET sha256=? WHERE entry_id=? AND number=? AND attempt=? AND etag IS NULL AND (sha256 IS NULL OR sha256=?) AND EXISTS(SELECT 1 FROM collect_entries e WHERE e.id=entry_id AND e.state='mp_open' AND "+LIVE_ENTRY+")",sha256,entry.id,number,attempt,sha256).run();
       if (!changedCount(pinned)) paused();

@@ -504,3 +504,88 @@ test('normal Telegram webhook skips quarantined part marker, not ordinary existi
   const normal=await send('notes.txt');assert.equal(normal.status,200);assert.match((await normal.json()).directLink,/\/file\//);
   assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n,1);
 });
+
+// A single queued chunk gives a native BYOB read the same exact/short result
+// as workerd's readAtLeast. Node has no such extension, but really transfers
+// the supplied view; verify the endpoint hashes the returned bytes after EOF.
+test('R2 collect reads one owned exact view; short, excess or invalid lengths never reach uploadPart',async t=>{
+  const {env,create,visit}=fixture(t),{token}=await create({maxFiles:4});
+  function bytes(text) {
+    const data=new TextEncoder().encode(text),observed={reads:[],default:0,cancels:0,releases:0};
+    const stream=new ReadableStream({type:'bytes',start(c){c.enqueue(data);c.close();}});
+    const get=stream.getReader.bind(stream);
+    stream.getReader=options=>{
+      if(options?.mode!=='byob'){observed.default++;return get(options);}
+      const reader=get(options);
+      return {
+        async readAtLeast(n,view){
+          const r=await reader.read(view);
+          observed.reads.push([n,view.byteLength,r.value?.byteLength]);
+          return r;
+        },
+        read(view){observed.reads.push(['eof',view.byteLength]);return reader.read(view);},
+        cancel(){observed.cancels++;return reader.cancel();},releaseLock(){observed.releases++;reader.releaseLock();},
+      };
+    };
+    return {stream,observed};
+  }
+  for(const [text,declared,status] of [['yes',null,200],['no',null,400],['long',null,413],['yes','4',400]]) {
+    const f=multipartClient(visit,token);assert.equal((await f.start(3)).status,200);
+    const {stream,observed}=bytes(text);
+    const before=Array.from(env.R2_BUCKET.uploads.values()).reduce((n,u)=>n+u.parts.size,0);
+    const reply=await f.part(1,stream,declared?{'Content-Length':declared}:{});
+    assert.equal(reply.status,status,await reply.clone().text());
+    const after=Array.from(env.R2_BUCKET.uploads.values()).reduce((n,u)=>n+u.parts.size,0);
+    assert.equal(after-before,status===200?1:0);
+    const native=declared?[]:[[3,0,Math.min(3,text.length)],...(text.length>=3?[['eof',1]]:[])];
+    assert.deepEqual(observed,{reads:native,default:0,cancels:[400,413].includes(status)&&!declared?1:0,releases:declared?0:1});
+    if(status===200){assert.equal((await f.finish()).status,201);assert.equal(env.R2_BUCKET.completed.at(-1).data.toString(),'yes');}
+  }
+});
+
+test('R2 native exact body uses one absolute deadline, cancels and releases without retrying a consumed stream',async t=>{
+  const {boundedBody}=await import('../functions/utils/collect-shared.js');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const calls=[];let finishPayload,enteredEof;
+  const waitingForEof=new Promise(resolve=>{enteredEof=resolve;});
+  const body={getReader(options){calls.push(options?.mode);return {
+    readAtLeast(){return new Promise(resolve=>{finishPayload=resolve;});},
+    read(view){calls.push(view.byteLength);enteredEof();return new Promise(()=>{});},
+    cancel(){calls.push('cancel');return Promise.resolve();},releaseLock(){calls.push('release');}
+  };}};
+  const pending=boundedBody({body},3,true,120000,{preferNativeExact:true});
+  assert.deepEqual(calls,['byob']);
+  t.mock.timers.tick(110000);
+  finishPayload({done:false,value:new Uint8Array([1,2,3])});
+  await waitingForEof;
+  assert.deepEqual(calls,['byob',1]);
+  const rejected=assert.rejects(pending,e=>e.status===408);
+  t.mock.timers.tick(10000);await rejected;
+  assert.deepEqual(calls,['byob',1,'cancel','release']);
+});
+
+test('R2 exact read fallback is allowed only before native consumption',async()=>{
+  const {boundedBody}=await import('../functions/utils/collect-shared.js');
+  for(const mode of ['not-byte','no-extension','native-failure']){
+    const calls=[];let done=false;
+    const body={getReader(opts){
+      if(opts?.mode==='byob'){
+        calls.push('byob');
+        if(mode==='not-byte')throw new TypeError('not a byte stream');
+        if(mode==='no-extension')return {releaseLock(){calls.push('unused release');}};
+        return {async readAtLeast(){calls.push('native read');throw Error('disconnected');},
+          async cancel(){calls.push('cancel');},releaseLock(){calls.push('release');}};
+      }
+      calls.push('default');return {async read(){if(done)return {done:true};done=true;return {value:Uint8Array.of(42)};},
+        releaseLock(){calls.push('release');}};
+    }};
+    const result=boundedBody({body},1,true,120000,{preferNativeExact:true});
+    if(mode==='native-failure'){
+      await assert.rejects(result,/disconnected/);
+      assert.deepEqual(calls,['byob','native read','cancel','release']);
+    }else{
+      assert.deepEqual(await result,Uint8Array.of(42));
+      assert.deepEqual(calls,['byob',...(mode==='no-extension'?['unused release']:[]),'default','release']);
+    }
+  }
+});
