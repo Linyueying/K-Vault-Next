@@ -269,6 +269,87 @@ test('readRemoteChunks auto-resumes mid-stream drop via Range + If-Range without
   assert.deepEqual([...savedPayload], [...fullPayload]);
 });
 
+test('R2 URL mirrors bound each part buffer by the remaining validated identity length', async t => {
+  const width = 8 * MB;
+  for (const [size, length] of [
+    [64 * 1024, 'identity'], [width, 'identity'], [width + 1, 'identity'], [20 * MB, 'identity'],
+    [17, 'missing'], [17, 'encoded'], [17, 'invalid'],
+  ]) {
+    await t.test(size + ' / ' + length, async t => {
+      const source = Buffer.alloc(size);
+      for (let i = 0; i < size; i += 65537) source[i] = 1 + (i % 241);
+      const headers = length === 'missing' ? {} : length === 'encoded'
+        ? { 'Content-Encoding': 'gzip', 'Content-Length': '3' }
+        : { 'Content-Length': length === 'invalid' ? 'not-a-length' : String(size) };
+      // The second read can cross two part boundaries in the same source chunk.
+      t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+        start(c) { c.enqueue(source.subarray(0, 3)); c.enqueue(source.subarray(3)); c.close(); },
+      }), { headers }));
+      const writes = [], receipts = [];
+      const capture = (part, bytes) => {
+        const start = (part - 1) * width;
+        writes.push([part, bytes.byteLength, bytes.buffer.byteLength,
+          Buffer.compare(bytes, source.subarray(start, start + width))]);
+        return { partNumber: part, etag: String(part) };
+      };
+      const env = { BASIC_USER: 'test', BASIC_PASS: 'test', R2_BUCKET: {
+        async put(_key, bytes) { assert.ok(size <= width); capture(1, bytes); },
+        async createMultipartUpload() {
+          assert.ok(size > width);
+          return {
+            async uploadPart(part, bytes) { return capture(part, bytes); },
+            async complete(parts) { receipts.push(...parts.map(p => p.partNumber)); },
+            async abort() { assert.fail('unexpected abort'); },
+          };
+        },
+      } };
+      const response = await mirror({ request: postMirror({ url: 'https://origin.example/file.bin', storageMode: 'r2' }), env });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json())[0].size, size);
+      const expected = [];
+      for (let start = 0; start < size; start += width) {
+        const n = Math.min(width, size - start);
+        expected.push([expected.length + 1, n, length === 'identity' ? n : width, 0]);
+      }
+      assert.deepEqual(writes, expected);
+      assert.deepEqual(receipts, size > width ? expected.map(([part]) => part) : []);
+    });
+  }
+});
+
+test('R2 URL mirrors abort an unpublished multipart on a length mismatch or cancellation', async t => {
+  for (const mode of ['short', 'long', 'cancel']) await t.test(mode, async t => {
+    const ctrl = new AbortController(), first = 8 * MB + 1;
+    let upstreamCancelled = false;
+    t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array(first));
+        if (mode === 'long') c.enqueue(new Uint8Array(3));
+        if (mode !== 'cancel') c.close();
+      },
+      cancel() { upstreamCancelled = true; },
+    }), { headers: { 'Content-Length': String(first + 2) } }));
+    const calls = [], kv = makeKv();
+    const env = { BASIC_USER: 'test', BASIC_PASS: 'test', img_url: kv, R2_BUCKET: {
+      async createMultipartUpload() { return {
+        async uploadPart(part) {
+          calls.push(part);
+          if (mode === 'cancel') ctrl.abort();
+          return { partNumber: part, etag: String(part) };
+        },
+        async abort() { calls.push('abort'); },
+        async complete() { assert.fail('incomplete bytes must not be published'); },
+      }; },
+    } };
+    const req = postMirror({ url: 'https://origin.example/file.bin', storageMode: 'r2' });
+    const res = await mirror({ request: new Request(req, { signal: ctrl.signal }), env });
+    assert.equal(res.status, mode === 'cancel' ? 408 : 502);
+    assert.deepEqual(calls, [1, 'abort']);
+    assert.equal([...kv.entries.keys()].some(k => k.startsWith('r2:')), false);
+    if (mode === 'cancel') assert.equal(upstreamCancelled, true);
+  });
+});
+
 test('R2 URL mirroring pipelines 8MB parts concurrently (concurrency=2) and completes in sorted part order', async (t) => {
   let remaining = 20; // 20MB -> 8MB + 8MB + 4MB (3 parts)
   t.mock.method(globalThis, 'fetch', async () => new Response(
