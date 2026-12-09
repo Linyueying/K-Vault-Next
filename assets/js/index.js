@@ -583,6 +583,7 @@
     (requestedFolder === "" || requestedFolder.split("/").every(part =>
       part && part === part.trim() && part !== "." && part !== ".."))
     ? requestedFolder : null;
+  const { getThumbUrl, submitThumbnail, handleThumbError, ...thumbnailPreviewMethods } = window.KVaultUploadThumb;
   const shareDomain = window.KVaultUploadShare;
   const { formatShareDuration, ...shareMethods } = shareDomain.methods;
   const historyDomain = window.KVaultUploadHistory({ transfers, STORAGE_META });
@@ -1042,11 +1043,7 @@
         if (raw.startsWith("http")) return raw;
         return `${this.baseURL}${raw}`;
       },
-      /* 缩略图地址：在直链基础上换成 /thumb（走共享层，跨页唯一实现）。
-         缩略图缺失或文件受保护时服务端会 302 回原图，故这里无需回退分支。 */
-      getThumbUrl(item) {
-        return KVault.thumbUrl(this.getCleanFileUrl(item));
-      },
+      getThumbUrl,
       isImageFile(filename) { return /\.(jpe?g|png|webp|gif|svg|bmp|avif|ico)$/i.test(filename || ""); },
       /* 图标 / 分类按扩展名查表。队列里每张卡片每渲染一次就要走一遍这几个
          includes —— 100 个任务 × 每帧一次的话是每秒上千次数组扫描，故按扩展名
@@ -3236,53 +3233,7 @@
         const msg = String((err && err.message) || "");
         return msg === "__ABORTED__" || msg === "网络请求超时" || err?.isTimeout === true;
       },
-      /* ===== 缩略图按需补建 =====
-         见 createUploadTask：大批量入队时预览图不再即时创建，而是先留占位。
-         这里用 IntersectionObserver 盯着所有占位节点，卡片滚到视口附近时才真正
-         生成 objectURL。挂着的 blob 数与 <img> 解码量因此收敛到「屏幕上看得见的
-         那十几个」，而不是队列长度（拖 100 张图时差别是两个数量级）。
-         扫描只在列表变化后跑一次（见 processFiles），不做轮询；某节点一旦有了预览
-         就会被 Vue 换成 <img> 分支，旧节点连同它的观察关系一并消失。 */
-      ensureThumbObserver() {
-        if (this._thumbIO !== undefined) return this._thumbIO;
-        if (typeof IntersectionObserver === "undefined") { this._thumbIO = null; return null; }
-        this._thumbIO = new IntersectionObserver((entries) => {
-          const hits = [];
-          for (const en of entries) {
-            if (!en.isIntersecting) continue;
-            this._thumbIO.unobserve(en.target);
-            const uid = en.target.getAttribute("data-task-uid");
-            if (uid) hits.push(uid);
-          }
-          if (hits.length) this.hydrateThumbs(hits);
-        }, { rootMargin: "260px 0px", threshold: 0 });
-        return this._thumbIO;
-      },
-      scanDeferredThumbs() {
-        const io = this.ensureThumbObserver();
-        if (!io) return;
-        const nodes = document.querySelectorAll(".task__thumb[data-task-uid]");
-        for (const el of nodes) {
-          if (el.dataset.thumbBound === "1") continue;
-          el.dataset.thumbBound = "1";
-          io.observe(el);
-        }
-      },
-      hydrateThumbs(uids) {
-        if (!uids || !uids.length) return;
-        /* 一次建索引，避免对每个命中都 find 一遍整个队列 */
-        const index = new Map();
-        for (const item of this.uploadingFiles) index.set(item.uid, item);
-        for (const uid of uids) {
-          const item = index.get(uid);
-          if (!item || item.preview || !item.previewDeferred || !item.file) continue;
-          item.previewDeferred = false;
-          item.preview = URL.createObjectURL(item.file);
-        }
-      },
-      releaseTaskThumb(item) {
-        if (item && item.preview) { try { URL.revokeObjectURL(item.preview); } catch (_) {} }
-      },
+      ...thumbnailPreviewMethods,
       createUploadTask(file, targetMode) {
         /* 缩略图不再「入队即建」。
            每个 objectURL 都强引用着 File，同时 <img> 还要解码一遍位图：
@@ -3640,31 +3591,7 @@
         return fileUploader.uploadFile(this.buildFileUploadContext(item, token,
           (result, task, mode, protocol) => this.acceptFileUpload(task, result, mode, protocol)));
       },
-      /* ===== 缩略图提交 =====
-         上传成功后，用浏览器把原图压成一张小图，再单独 PUT 给后端
-         （为什么不是随上传表单一起提交：直传与分片是两条独立落库路径，
-         只有「拿到 fileKey 后再传一次」能让它们共用同一段代码）。
-         纯增强：刻意不 await、不把异常抛给调用方 —— 失败只是这次没有缩略图，
-         列表里会 302 回原图，绝不能因此影响上传本身的成败。 */
-      async submitThumbnail(file, src) {
-        try {
-          const KV = window.KVault;
-          if (!KV || typeof KV.makeThumbnail !== "function") return;
-          const key = String(src || "").replace(/^\/?file\//, "");
-          if (!file || !key) return;
-          const thumb = await KV.makeThumbnail(file);
-          if (!thumb || !thumb.blob) return;
-          const res = await fetch(`${this.baseURL}/api/thumb/${encodeURIComponent(key)}`, {
-            method: "PUT",
-            headers: { "Content-Type": thumb.type || "image/webp" },
-            body: thumb.blob,
-            credentials: "include",
-          });
-          if (!res.ok) console.warn("thumbnail upload skipped:", res.status);
-        } catch (error) {
-          console.warn("thumbnail upload failed:", error && error.message);
-        }
-      },
+      submitThumbnail,
       startTelegramPart(task, pacing) {
         UploadEngine.startTelegramPart(task, pacing, window.KVaultUploadMetrics, () => performance.now());
       },
@@ -3997,17 +3924,7 @@
 
       /* ===== 历史管理 ===== */
       ...historyMethods,
-      /* 一次降级：缩略图失败先退回原图；原图也失败才隐藏图片、退到文件图标。 */
-      handleThumbError(e, item) {
-        if (item && !item._thumbFallback) {
-          item._thumbFallback = true;
-          e.target.src = this.getCleanFileUrl(item);
-          return;
-        }
-        if (item) item._imgError = true;
-        this.$forceUpdate();
-      },
-
+      handleThumbError,
       /* ===== Auth ===== */
       checkAuth,
       /* ── 隔空投送（Beta）─────────────────────────────────
