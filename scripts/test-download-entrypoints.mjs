@@ -1,4 +1,4 @@
-import { readAdminAppSource } from './test-utils.mjs';
+import { readAdminOptions } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -11,7 +11,6 @@ const coreSource = source('assets/js/app-core.js');
 const downloadEngineSource = source('assets/js/download-engine.js');
 const shareSource = source('share.html');
 const homeSource = source('assets/js/index.js');
-const adminSource = readAdminAppSource();
 const directSource = source('assets/js/direct-download.js');
 const BIG = 500 * 1024 * 1024;
 const PASSWORD = 'test-only + & 密码';
@@ -130,7 +129,7 @@ function mount(entry, options = {}) {
     });
     start = () => app.downloadFile(file);
   } else if (entry === 'admin') {
-    app = Object.assign(methods(section(adminSource, '    downloadRequest(', '    /* ================= 通用对话框')), {
+    app = Object.assign(readAdminOptions({ KVault: kv }).methods, {
       baseURL: 'https://vault.test', entryName: f => f.fileName, telegramDownload: null, showToast: kv.showToast,
     });
     start = () => app.downloadEntry(file);

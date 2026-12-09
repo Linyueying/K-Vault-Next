@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(__dirname, '..');
@@ -28,6 +29,15 @@ export function readAdminAppSource(html = readFileSync(join(ROOT, 'admin.html'),
     throw new Error('Expected synchronous admin scripts followed by one admin.js after QRCode');
   }
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
+}
+
+// Capture the Vue options from the shipped entrypoint, not text between two adjacent methods.
+export function readAdminOptions(globals = {}) {
+  let options;
+  runInNewContext(readAdminAppSource(), { window: {}, ...globals,
+    Vue: { createApp(app) { options = app; return { mount() {} }; } },
+  });
+  return options;
 }
 
 /** 迁移目录（按文件名升序 = 执行顺序）。 */
