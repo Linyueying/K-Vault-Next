@@ -4,6 +4,7 @@ import { onRequestGet, onRequestPut } from '../functions/api/manage/webdav-root.
 import { onRequestDelete as deleteFolder } from '../functions/api/manage/folders.js';
 import { upsertFolderMarker, moveFolderTree, putFileRecord } from '../functions/utils/metadata-d1.js';
 import { makeMigratedEnv } from './test-utils.mjs';
+import { davPutFile } from '../functions/utils/webdav-server.js';
 
 const origin = 'https://vault.example';
 const auth = 'Basic ' + btoa('backup:example-password');
@@ -22,6 +23,7 @@ env.img_url = {
 };
 env.R2_BUCKET = {
   async put(key, bytes) {
+    assert.ok(bytes instanceof ArrayBuffer, 'R2 keeps its existing byte-buffer input');
     if (beforePut) await beforePut();
     objects.set(key, bytes);
   },
@@ -218,6 +220,71 @@ try {
   assert.deepEqual(await hash(bytes), await hash(fragments.get('first') + fragments.get('last')));
 } finally {
   globalThis.fetch = previousFetch;
+}
+
+// A Telegram PUT reads exactly one Blob. A successful audio receipt without a file ID is
+// the only case that tries the same bytes as a document; reject all other missing receipts.
+{
+  const payload = new Uint8Array([0, 255, 2, 13, 10]);
+  const name = '测试 clip.mp3';
+  const storedPath = root + '/' + name;
+  const send = async (type, backend, replies) => {
+    const req = request('PUT', '/dav/' + encodeURIComponent(name), {
+      body: payload, headers: type ? { 'Content-Type': type } : {},
+    });
+    const reads = [];
+    for (const method of ['blob', 'arrayBuffer']) {
+      const original = req[method].bind(req);
+      req[method] = () => { reads.push(method); return original(); };
+    }
+    const sent = [];
+    globalThis.fetch = async (url, { method, body }) => {
+      const field = [...body.keys()].find(k => k !== 'chat_id');
+      const file = body.get(field);
+      assert.equal(method, 'POST');
+      assert.equal(body.get('chat_id'), '1');
+      assert.equal(file.name, name);
+      assert.equal(file.type, (type || 'application/octet-stream').toLowerCase());
+      assert.deepEqual(new Uint8Array(await file.arrayBuffer()), payload);
+      sent.push([new URL(url).pathname.split('/').pop(), field]);
+      return Response.json(replies[sent.length - 1]);
+    };
+    try {
+      const result = await davPutFile(env, storedPath, req, backend, root);
+      return { result, reads, sent };
+    } catch (error) {
+      return { error, reads, sent };
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  };
+  const receipt = { ok: true, result: { message_id: 81, document: { file_id: 'test-upload' } } };
+  const noId = { ok: true, result: { message_id: 80 } };
+  const audio = await send('Audio/MPEG; Tag=Mixed', ' TELEGRAM ', [noId, receipt]);
+  assert.ifError(audio.error);
+  assert.equal(audio.result.created, true);
+  assert.deepEqual(audio.sent, [['sendAudio', 'audio'], ['sendDocument', 'document']]);
+  assert.deepEqual(audio.reads, ['blob']);
+  const unchangedKey = audio.result.kvKey;
+  const binary = await send(null, 'telegram', [receipt]);
+  assert.ifError(binary.error);
+  assert.deepEqual(binary.result, { created: false, kvKey: unchangedKey });
+  assert.deepEqual(binary.sent, [['sendDocument', 'document']]);
+  assert.deepEqual(binary.reads, ['blob']);
+  const row = env._db.prepare('SELECT file_size, mime, storage_extra FROM files WHERE kv_key = ?').get(unchangedKey);
+  assert.equal(row.file_size, payload.length);
+  assert.equal(row.mime, 'application/octet-stream');
+  assert.equal(JSON.parse(row.storage_extra).telegramFileId, 'test-upload');
+  const rejected = await send('audio/mpeg', 'telegram', [{ ok: false, description: 'rejected' }]);
+  assert.match(rejected.error.message, /rejected/);
+  assert.deepEqual(rejected.sent, [['sendAudio', 'audio']]);
+  const missing = await send('video/mp4', 'telegram', [noId]);
+  assert.match(missing.error.message, /文件 ID/);
+  assert.deepEqual(missing.sent, [['sendVideo', 'video']]);
+  const unsupported = await send('audio/mpeg', 's3', []);
+  assert.match(unsupported.error.message, /当前仅支持 telegram \/ r2/);
+  assert.deepEqual(unsupported.reads, ['arrayBuffer']);
+  assert.deepEqual(unsupported.sent, []);
 }
 
 await expectStatus(call('MKCOL', '/dav/from-folder'), 201);

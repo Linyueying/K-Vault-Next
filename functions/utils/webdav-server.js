@@ -447,20 +447,24 @@ function normalizeExtension(fileName) {
 /**
  * 把文件写进 Telegram（sendDocument 支持流式上传）。
  *
- * @param {ArrayBuffer} buffer
+ * @param {ArrayBuffer|Blob} body
  * @param {string} fileName
  * @param {string} mime
  * @param {object} env
  * @returns {Promise<{storageKey:string, extra:object}>}
  */
-async function putToTelegram(buffer, fileName, mime, env) {
+async function putToTelegram(body, fileName, mime, env) {
   const chatId = envValue(env, 'TG_CHAT_ID');
   if (!chatId) throw new Error('Telegram 未配置（缺少 TG_CHAT_ID）。');
 
+  // PUT 已读成不可变 Blob；仅在 MIME 不同时改标签。COPY 的 ArrayBuffer 仍按原方式封装。
+  const type = mime || 'application/octet-stream';
+  if (body instanceof Blob && body.type !== type) body = body.slice(0, body.size, type);
+  const filePart = () => body instanceof Blob ? body : new Blob([body], { type });
   const form = new FormData();
   form.append('chat_id', chatId);
   const { method, field } = getTelegramUploadMethodAndField(mime);
-  form.append(field, new Blob([buffer], { type: mime || 'application/octet-stream' }), fileName);
+  form.append(field, filePart(), fileName);
 
   const response = await fetch(buildTelegramBotApiUrl(env, method), {
     method: 'POST',
@@ -475,7 +479,7 @@ async function putToTelegram(buffer, fileName, mime, env) {
   if (method === 'sendAudio' && !pickTelegramFileId(data)) {
     const retry = new FormData();
     retry.append('chat_id', chatId);
-    retry.append('document', new Blob([buffer], { type: mime || 'application/octet-stream' }), fileName);
+    retry.append('document', filePart(), fileName);
     const retryRes = await fetch(buildTelegramBotApiUrl(env, 'sendDocument'), {
       method: 'POST',
       body: retry,
@@ -521,21 +525,21 @@ async function putToR2(buffer, fileName, mime, env) {
 /**
  * 统一的后端写入入口。
  *
- * @param {ArrayBuffer} buffer
+ * @param {ArrayBuffer|Blob} body - 仅 Telegram PUT 传入 Blob
  * @param {string} fileName
  * @param {string} mime
  * @param {string} backend - telegram / r2（其他后端暂不支持 WebDAV 写入）
  * @param {object} env
  */
-async function putToBackend(buffer, fileName, mime, backend, env) {
+async function putToBackend(body, fileName, mime, backend, env) {
   const mode = normalizeWebdavBackend(backend);
-  if (mode === 'r2') return { ...(await putToR2(buffer, fileName, mime, env)), backend: 'r2' };
+  if (mode === 'r2') return { ...(await putToR2(body, fileName, mime, env)), backend: 'r2' };
   if (mode !== 'telegram') {
     throw new Error(
       `WebDAV 服务端当前仅支持 telegram / r2 作为写入后端（当前为 ${mode}）。请在后台存储设置中切换。`
     );
   }
-  return { ...(await putToTelegram(buffer, fileName, mime, env)), backend: 'telegram' };
+  return { ...(await putToTelegram(body, fileName, mime, env)), backend: 'telegram' };
 }
 
 /**
@@ -579,12 +583,13 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
   const { folderPath, name } = splitDavPath(normalized, scoped);
   if (!name) throw new Error('缺少文件名。');
 
-  const buffer = await request.arrayBuffer();
-  if (!buffer || buffer.byteLength === 0) {
+  const body = normalizeWebdavBackend(backend) === 'telegram' ? await request.blob() : await request.arrayBuffer();
+  const fileSize = body instanceof Blob ? body.size : body.byteLength;
+  if (fileSize === 0) {
     // 允许 0 字节文件（有些客户端会用它占位），但要在日志里留痕
     console.warn('WebDAV PUT: 收到 0 字节文件', normalized);
   }
-  if (buffer.byteLength > WEBDAV_MAX_FILE_SIZE) {
+  if (fileSize > WEBDAV_MAX_FILE_SIZE) {
     const limitMb = Math.round(WEBDAV_MAX_FILE_SIZE / MB);
     const err = new Error(`文件超过 WebDAV 单文件上限（${limitMb}MB）。`);
     err.code = 'PAYLOAD_TOO_LARGE';
@@ -602,7 +607,7 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
   }
   const existed = existing.type === 'file';
 
-  const stored = await putToBackend(buffer, name, mime, backend, env);
+  const stored = await putToBackend(body, name, mime, backend, env);
 
   const metadata = {
     TimeStamp: Date.now(),
@@ -610,7 +615,7 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
     Label: 'None',
     liked: false,
     fileName: name,
-    fileSize: buffer.byteLength,
+    fileSize,
     storageType: stored.backend,
     mime,
     ...(folderPath ? { folderPath } : {}),
