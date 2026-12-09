@@ -70,6 +70,7 @@ export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
 
 async function handleDirectUpload(context, timing, {
   parsedForm,
+  s3Fingerprint,
   adminOnly = false,
   writeMetadata = persistUploadMetadata,
 } = {}) {
@@ -259,6 +260,7 @@ async function handleDirectUpload(context, timing, {
       const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile : await uploadFile.arrayBuffer();
       const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
+        sha256: storageMode === 's3' ? matchingFileSha256(uploadFile, s3Fingerprint) : undefined,
       }, commit);
       result = Response.json([item]);
     } else {
@@ -283,6 +285,15 @@ async function handleDirectUpload(context, timing, {
     console.error("Upload error:", error);
     return errorResponse(error.message);
   }
+}
+
+// Only v1's server-computed fingerprint for this exact immutable multipart File
+// can stand in for hashing the PUT body. Never obtain this argument from HTTP.
+function matchingFileSha256(file, fingerprint) {
+  if (fingerprint?.file !== file || typeof File !== 'function' || !(file instanceof File) ||
+      file.arrayBuffer !== File.prototype.arrayBuffer) return undefined;
+  const { sha256 } = fingerprint;
+  return typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256) ? sha256 : undefined;
 }
 
 async function isUserAuthenticated(context) {

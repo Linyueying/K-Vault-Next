@@ -371,7 +371,7 @@ export async function onRequestPost(context) {
     : '';
 
   // ==========================================================================
-  // 内容指纹：算一次，两处用
+  // 内容指纹：用于去重和元数据；S3 也可用它为同一个 File 的正文签名
   // ==========================================================================
   //
   // 此前 SHA-256 只在「需要去重预检」时才计算，且算完即弃。这带来两个后果：
@@ -481,6 +481,7 @@ export async function onRequestPost(context) {
     let metadataError;
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
+      s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256 } : undefined,
       writeMetadata: hasShareSettings ? async (targetEnv, key, originalMetadata) => {
         try {
           const metadata = await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions);
