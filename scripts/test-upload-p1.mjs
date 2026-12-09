@@ -131,7 +131,7 @@ test('URL mirroring cancels a response that crosses the backend limit while read
   }, { highWaterMark: 0 })));
   const response = await mirror({
     request: mirrorRequest('telegram'),
-    env: { BASIC_USER: 'test', BASIC_PASS: 'test' },
+    env: { BASIC_USER: 'test', BASIC_PASS: 'test', TG_BOT_TOKEN: 'fixture', TG_CHAT_ID: 'fixture' },
   });
 
   assert.equal(response.status, 413);
@@ -544,3 +544,358 @@ test('URL mirroring to Telegram offloads upload notice to waitUntil after a conf
   await Promise.all(background);
 });
 
+
+for (const entrypoint of ['direct', 'mirror']) {
+  test(entrypoint + ' registers a password on the first file write', async t => {
+    const { onRequestPost: direct } = await import('../functions/upload.js');
+    const kv = makeKv();
+    const fileWrites = [];
+    const put = kv.put.bind(kv);
+    kv.put = async (key, value, options) => {
+      if (key.startsWith('r2:')) fileWrites.push(options.metadata);
+      await put(key, value, options);
+    };
+    const env = { img_url: kv, BASIC_USER: 'test', BASIC_PASS: 'test', R2_BUCKET: { async put() {} } };
+    const body = new FormData();
+    body.set('file', new File(['abc'], 'fixture.txt'));
+    body.set('storageMode', 'r2');
+    body.set('password', 'fixture-password');
+    t.mock.method(globalThis, 'fetch', async () => new Response('abc', { headers: { 'Content-Length': '3' } }));
+    const directPath = entrypoint === 'direct';
+    const request = new Request('https://example.test/' + (directPath ? 'upload' : 'api/upload-from-url'), {
+      method: 'POST', headers: { Authorization: 'Basic ' + btoa('test:test') },
+      body: directPath ? body : JSON.stringify({ url: 'https://origin.example/file', storageMode: 'r2', password: 'fixture-password' }),
+    });
+    const response = await (directPath ? direct : mirror)({ env, request });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(fileWrites.length, 1);
+    assert.ok(fileWrites[0].sharePasswordHash);
+    assert.equal(result[0].sharePasswordProtected, true);
+  });
+}
+
+test('v1 rejects oversized multipart framing even without a declared length and cancels the source', async () => {
+  const block = new Uint8Array(MB);
+  let pulls = 0, canceled = false;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (++pulls === 1) controller.enqueue(new TextEncoder().encode('--boundary\r\nContent-Disposition: form-data; name="file"; filename="file"\r\n\r\n'));
+      else if (pulls <= 44) controller.enqueue(block);
+      else controller.close();
+    },
+    cancel() { canceled = true; },
+  }, { highWaterMark: 0 });
+  const response = await upload({ env: { img_url: makeKv() }, data: { apiToken: { id: 'fixture' } },
+    request: new Request('https://example.test/api/v1/upload', { method: 'POST', body, duplex: 'half',
+      headers: { 'Content-Type': 'multipart/form-data; boundary=boundary' } }) });
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error.code, 'FILE_TOO_LARGE');
+  assert.equal(canceled, true);
+  assert.ok(pulls < 44);
+});
+
+for (const storage of ['s3', 'discord', 'huggingface', 'webdav', 'github']) {
+  test('v1 image import publishes the ' + storage + ' provider locator', async t => {
+    const { onRequestPost: importImage } = await import('../functions/api/v1/import.js');
+    const png = Uint8Array.of(137,80,78,71,13,10,26,10,0,0,0,0);
+    const kv = makeKv();
+    const env = { img_url: kv, S3_ENDPOINT: 'https://s3.example', S3_ACCESS_KEY_ID: 'fixture', S3_SECRET_ACCESS_KEY: 'fixture',
+      S3_BUCKET: 'fixture', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/fixture', HF_REPO: 'demo/data', HF_TOKEN: 'fixture',
+      WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'demo', WEBDAV_PASSWORD: 'fixture',
+      GITHUB_REPO: 'demo/data', GITHUB_TOKEN: 'fixture', GITHUB_MODE: 'contents', GITHUB_BRANCH: 'main' };
+    t.mock.method(globalThis, 'fetch', async (target, options) => {
+      if (new URL(target).hostname === 'origin.example') return new Response(png, { headers: { 'Content-Type': 'image/png' } });
+      if (storage === 'discord') {
+        assert.equal(options.body.get('files[0]').name, 'test.png');
+        return Response.json({ id: 'msg', channel_id: 'channel', attachments: [{ id: 'attachment', url: 'https://cdn.example/fixture' }] });
+      }
+      if (storage === 'huggingface') return Response.json(String(target).includes('preupload') ? { files: [] } : { commitOid: 'fixture' });
+      if (storage === 'github') return options.method === 'PUT' ? Response.json({ content: { sha: 'fixture' } }) : new Response(null, { status: 404 });
+      return new Response(null, { status: 201, headers: { ETag: '"fixture"', 'x-amz-version-id': 'version' } });
+    });
+    const response = await importImage({ request: new Request('https://vault.example/api/v1/import', {
+      method: 'POST', body: JSON.stringify({ url: 'https://origin.example/test.png', storage, folder: 'photos' }),
+    }), env, data: { apiToken: { id: 'fixture' } } });
+    const data = await response.json();
+    assert.equal(response.status, 201, JSON.stringify(data));
+    const key = decodeURIComponent(new URL(data.data.links.download).pathname.slice('/file/'.length));
+    const { metadata } = await kv.getWithMetadata(key);
+    assert.equal(metadata.fileName, 'test.png');
+    assert.equal(metadata.storageType, storage);
+    assert.equal(metadata.fileSize, png.length);
+    assert.equal(metadata.folderPath, 'photos');
+    assert.equal(data.data.file.id, key.slice(key.indexOf(':') + 1));
+    const field = { s3:'s3VersionId', discord:'discordAttachmentId', huggingface:'hfPath', webdav:'webdavEtag', github:'githubSha' }[storage];
+    assert.ok(metadata[field]);
+  });
+}
+
+test('an unconfirmed Discord bot send never resends through the webhook', async t => {
+  const { uploadToDiscord } = await import('../functions/utils/discord.js');
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(null, { status: 502 }); });
+  const result = await uploadToDiscord(new Uint8Array(3), 'test.bin', 'application/octet-stream', {
+    DISCORD_BOT_TOKEN: 'fixture', DISCORD_CHANNEL_ID: '123', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/fixture',
+  });
+  assert.equal(result.success, false);
+  assert.equal(calls, 1);
+});
+
+test('staged commits serialize simultaneous D1 writers and recover metadata without a second WebDAV PUT', async t => {
+  const migrated = makeMigratedEnv();
+  t.after(() => migrated._db.close());
+  const kv = makeKv();
+  const env = { ...migrated, KVAULT_REQUIRE_D1: 'true', img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'fixture',
+    WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'demo', WEBDAV_PASSWORD: 'fixture' };
+  const id = 'aaaabbbbccccdddd';
+  await kv.put('upload:' + id, JSON.stringify({ uploadId: id, ownerId: 'admin', fileSize: 3, fileName: 'test.bin',
+    chunkSize: 3, totalChunks: 1, storageMode: 'webdav', chunkBackend: 'kv', commitBackend: 'd1', uploadProtocol: 2 }));
+  await kv.put('chunk:' + id + ':0', new Uint8Array(3).buffer);
+  let finishPut, onPut, puts = 0;
+  const sending = new Promise(resolve => { onPut = resolve; });
+  const gate = new Promise(resolve => { finishPut = resolve; });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.method, 'PUT');
+    puts++;
+    onPut();
+    await gate;
+    return new Response(null, { status: 201, headers: { ETag: '"fixture"' } });
+  });
+  const complete = () => completeChunks({ env, request: new Request('https://vault.example/api/chunked-upload/complete', {
+    method: 'POST', headers: { Authorization: 'Basic ' + btoa('admin:fixture') }, body: JSON.stringify({ uploadId: id }),
+  }) });
+  const first = complete();
+  await Promise.race([sending, first.then(async r => { throw new Error(await r.text()); })]);
+  const second = await complete();
+  assert.equal(second.status, 409);
+  migrated._db.exec("CREATE TRIGGER fail_staged_record BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'fixture metadata failure'); END");
+  finishPut();
+  assert.equal((await first).status, 500);
+  migrated._db.exec('DROP TRIGGER fail_staged_record');
+  const resumed = await complete();
+  assert.equal(resumed.status, 200, await resumed.clone().text());
+  assert.match((await resumed.json()).src, /^\/file\/webdav:/);
+  assert.equal(puts, 1);
+});
+
+const stagedId = 'abcdabcdabcdabcd';
+async function stagedRig(t, backend) {
+  const kv = makeKv();
+  const migrated = backend === 'd1' ? makeMigratedEnv() : null;
+  if (migrated) t.after(() => migrated._db.close());
+  const env = { ...migrated, img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'fixture',
+    WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'demo', WEBDAV_PASSWORD: 'fixture' };
+  const task = { uploadId: stagedId, ownerId: 'admin', fileSize: 3, fileName: 'test.bin', folderPath: '',
+    chunkSize: 3, totalChunks: 1, storageMode: 'webdav', chunkBackend: 'kv', commitBackend: backend,
+    uploadProtocol: 2, createdAt: Date.now() };
+  await kv.put('upload:' + stagedId, JSON.stringify(task));
+  await kv.put('chunk:' + stagedId + ':0', new Uint8Array(3).buffer);
+  const complete = (bindings = env) => completeChunks({ env: bindings, request: new Request('https://vault.example/api/chunked-upload/complete', {
+    method: 'POST', headers: { Authorization: 'Basic ' + btoa(bindings.BASIC_USER + ':fixture') }, body: JSON.stringify({ uploadId: stagedId }),
+  }) });
+  return { kv, env, task, complete, db: migrated?._db };
+}
+
+for (const backend of ['kv', 'd1']) {
+  test(backend + ': lost provider response stays unknown across pause, task loss, and retention', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const { kv, env, task, complete, db } = await stagedRig(t, backend);
+    let puts = 0;
+    t.mock.method(globalThis, 'fetch', async (_, opt) => {
+      assert.equal(opt.method, 'PUT'); puts++;
+      throw new Error('fake: accepted remotely, response lost');
+    });
+    async function expectUnknown() {
+      const res = await complete();
+      assert.equal(res.status, 409);
+      const body = await res.json();
+      assert.equal(body.code, 'UPLOAD_RESULT_UNKNOWN');
+      assert.equal(body.retryable, false);
+      assert.doesNotMatch(body.error, /accepted remotely/);
+    }
+    await expectUnknown();
+    t.mock.timers.tick(16 * 60_000); // no takeover at the normal API lease's stale threshold
+    await expectUnknown();
+    await kv.delete('upload:' + stagedId);
+    await expectUnknown();
+    assert.equal((await complete({ ...env, BASIC_USER: 'other' })).status, 404);
+    // Simulate real retention/sweep followed by restoration of a stale KV task.
+    t.mock.timers.tick(25 * 3600_000);
+    for (const key of kv.entries.keys()) if (key.startsWith('staged-write:')) await kv.delete(key);
+    db?.exec("DELETE FROM api_idempotency WHERE token_id='staged-upload:admin'");
+    assert.equal((await complete()).status, 404);
+    await kv.put('upload:' + stagedId, JSON.stringify(task));
+    await expectUnknown();
+    assert.equal(puts, 1);
+  });
+}
+
+for (const saved of [false, true]) {
+  test('KV receipt persistence fails ' + (saved ? 'after' : 'before') + ' the write; the provider is not replayed', async t => {
+    const { kv, complete } = await stagedRig(t, 'kv');
+    let puts = 0;
+    t.mock.method(globalThis, 'fetch', async () => { puts++; return new Response(null, { status: 201 }); });
+    const put = kv.put.bind(kv);
+    t.mock.method(kv, 'put', async (k, ...args) => {
+      if (!k.endsWith(':stored')) return put(k, ...args);
+      if (saved) await put(k, ...args);
+      throw new Error('injected receipt persistence failure');
+    });
+    const first = await complete();
+    assert.equal(first.status, 409); assert.equal((await first.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+    await kv.delete('chunk:' + stagedId + ':0');
+    const retry = await complete();
+    assert.equal(retry.status, saved ? 200 : 409, await retry.clone().text());
+    assert.equal(puts, 1);
+    if (saved) assert.equal(kv.entries.get('upload-done:' + stagedId).expirationTtl, 86400);
+  });
+}
+
+test('a missing/replaced D1 or different WebDAV namespace cannot publish the previous physical write', async t => {
+  const { kv, env, db, complete } = await stagedRig(t, 'd1');
+  let puts = 0;
+  t.mock.method(globalThis, 'fetch', async () => { puts++; return new Response(null, { status: 201 }); });
+  db.exec("CREATE TRIGGER fail_index BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'metadata failure'); END");
+  assert.equal((await complete()).status, 500);
+  await kv.delete('chunk:' + stagedId + ':0'); // recovery after a saved receipt must not depend on staged bytes
+  assert.equal((await complete()).status, 500);
+  const wrong = makeMigratedEnv(); t.after(() => wrong._db.close());
+  for (const DB of [null, wrong.DB]) {
+    const res = await complete({ ...env, DB });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).code, 'STAGED_COMMIT_UNAVAILABLE');
+  }
+  assert.equal((await complete({ ...env, WEBDAV_BASE_URL: 'https://another.example' })).status, 409);
+  db.exec('DROP TRIGGER fail_index');
+  assert.equal((await complete()).status, 200);
+  assert.equal(puts, 1);
+});
+
+test('a lost completion snapshot does not replace a published, edited file or reset its share password', async t => {
+  const { kv, db, task, complete } = await stagedRig(t, 'd1');
+  await kv.put('upload:' + stagedId, JSON.stringify({ ...task, shareOptions: { password: 'private' } }));
+  let puts = 0, failSnapshot = true;
+  t.mock.method(globalThis, 'fetch', async () => { puts++; return new Response(null, { status: 201 }); });
+  const put = kv.put.bind(kv);
+  t.mock.method(kv, 'put', async (k, ...args) => {
+    if (k === 'upload-done:' + stagedId && failSnapshot) { failSnapshot = false; throw new Error('snapshot failure'); }
+    return put(k, ...args);
+  });
+  const missed = await complete();
+  assert.equal(missed.status, 503); assert.equal((await missed.json()).code, 'STAGED_COMMIT_UNAVAILABLE');
+  const row = () => db.prepare('SELECT file_name, share_password_salt, share_password_hash FROM files').get();
+  const original = row();
+  assert.ok(original.share_password_hash);
+  db.exec("UPDATE files SET file_name='edited.bin'");
+  assert.equal((await complete()).status, 200);
+  assert.deepEqual({ ...row() }, { ...original, file_name: 'edited.bin' });
+  assert.equal(puts, 1);
+});
+
+test('isolated KV readers can produce two provider objects; metadata-only recovery cannot repair the orphan', async t => {
+  const { kv, env, complete } = await stagedRig(t, 'kv');
+  let visible = false, failIndex = true;
+  const isolated = () => ({ ...env, img_url: { ...kv, async get(k, opt) {
+    if (!visible && k.endsWith(':pending')) return null; // common KV backing store, independently stale reads
+    return kv.get(k, opt);
+  }, async put(k, ...args) {
+    if (failIndex && k.startsWith('webdav:')) throw new Error('index unavailable');
+    return kv.put(k, ...args);
+  } } });
+  const a = isolated(), b = isolated(), both = Promise.withResolvers(), objects = new Set();
+  t.mock.method(globalThis, 'fetch', async (url, opt) => {
+    assert.equal(opt.method, 'PUT'); objects.add(String(url));
+    if (objects.size === 2) both.resolve();
+    await both.promise;
+    return new Response(null, { status: 201 });
+  });
+  assert.deepEqual((await Promise.all([complete(a), complete(b)])).map(r => r.status), [500, 500]);
+  visible = true; failIndex = false;
+  assert.equal((await complete(a)).status, 200);
+  assert.equal((await complete(b)).status, 200);
+  assert.equal(objects.size, 2);
+  assert.equal([...kv.entries.keys()].filter(k => k.startsWith('webdav:')).length, 1);
+});
+
+test('D1 receipt persistence failure leaves an untakeable processing claim', async t => {
+  const { db, complete } = await stagedRig(t, 'd1');
+  let puts = 0;
+  t.mock.method(globalThis, 'fetch', async () => { puts++; return new Response(null, { status: 201 }); });
+  db.exec("CREATE TRIGGER fail_ack BEFORE UPDATE ON api_idempotency WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT, 'receipt loss'); END");
+  assert.equal((await complete()).status, 409);
+  db.exec('DROP TRIGGER fail_ack');
+  assert.equal((await complete()).status, 409);
+  assert.equal(db.prepare('SELECT state FROM api_idempotency WHERE idem_key=?').get(stagedId).state, 'processing');
+  assert.equal(puts, 1);
+});
+
+for (const rejected of [false, true]) {
+  test('legacy staged Telegram audio falls back only after definite rejection: ' + rejected, async t => {
+    const { kv, env, task, complete } = await stagedRig(t, 'kv');
+    await kv.put('upload:' + stagedId, JSON.stringify({ ...task, storageMode: 'telegram', fileType: 'audio/mpeg', fileName: 'test.mp3' }));
+    const bindings = { ...env, TG_CHAT_ID: 'test-chat', TG_BOT_TOKEN: '123:fixture', TG_UPLOAD_NOTIFY: 'false' };
+    const sends = [];
+    t.mock.method(globalThis, 'fetch', async url => {
+      const method = new URL(url).pathname.split('/').at(-1); sends.push(method);
+      if (method === 'sendAudio') return Response.json({ ok: false, description: 'fixture' }, { status: rejected ? 400 : 500 });
+      assert.equal(method, 'sendDocument');
+      return Response.json({ ok: true, result: { message_id: 23, document: { file_id: 'fixture_file_id' } } });
+    });
+    const first = await complete(bindings);
+    assert.equal(first.status, rejected ? 200 : 409, await first.clone().text());
+    assert.equal((await complete(bindings)).status, first.status);
+    assert.deepEqual(sends, rejected ? ['sendAudio', 'sendDocument'] : ['sendAudio']);
+  });
+}
+
+test('explicit staged resume replays a saved result or stops on missing tasks with unresolved writes', async t => {
+  const { kv, env, task, complete } = await stagedRig(t, 'kv');
+  const fileId = '0123456789abcdef';
+  await kv.put('upload:' + stagedId, JSON.stringify({ ...task, fileId }));
+  let puts = 0;
+  t.mock.method(globalThis, 'fetch', async () => { puts++; return new Response(null, { status: 201 }); });
+  const saved = await complete();
+  assert.equal(saved.status, 200);
+  const reopen = () => initChunks({ env, request: new Request('https://vault.example/api/chunked-upload/init', {
+    method: 'POST', headers: { Authorization: 'Basic ' + btoa('admin:fixture') }, body: JSON.stringify({
+      uploadProtocol: 2, uploadId: stagedId, fileId, resume: true, recoverCompleted: true,
+      fileName: task.fileName, fileSize: task.fileSize, fileType: 'application/octet-stream', totalChunks: 1,
+      chunkSize: 5 * MB, storageMode: task.storageMode,
+    }),
+  }) });
+  const replay = await reopen();
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual((await replay.json()).result, await saved.json());
+  await kv.delete('upload-done:' + stagedId);
+  const unresolved = await reopen();
+  assert.equal(unresolved.status, 409, await unresolved.clone().text());
+  assert.equal((await unresolved.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal([...kv.entries.keys()].filter(k => k.startsWith('upload:')).length, 0);
+  assert.equal(puts, 1);
+});
+
+for (const mode of ['github', 'discord']) {
+  test(mode + ' staged recovery is pinned to the original target but not its credentials', async t => {
+    const { db, env, task, kv, complete } = await stagedRig(t, 'd1');
+    await kv.put('upload:' + stagedId, JSON.stringify({ ...task, storageMode: mode }));
+    const bindings = { ...env, GITHUB_REPO: 'demo/files', GITHUB_TOKEN: 'token-one', GITHUB_MODE: 'contents', GITHUB_BRANCH: 'main',
+      DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/token-one' };
+    let writes = 0;
+    t.mock.method(globalThis, 'fetch', async (_, options) => {
+      if (mode === 'github' && (!options.method || options.method === 'GET')) return new Response(null, { status: 404 });
+      assert.ok(['POST', 'PUT'].includes(options.method)); writes++;
+      return Response.json(mode === 'github' ? { content: { sha: 'fixture-sha' } }
+        : { id: 'msg', channel_id: 'channel', attachments: [{ id: 'attachment', url: 'https://cdn.example/fixture' }] });
+    });
+    db.exec("CREATE TRIGGER fail_target_index BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT, 'index unavailable'); END");
+    assert.equal((await complete(bindings)).status, 500);
+    db.exec('DROP TRIGGER fail_target_index');
+    const journal = db.prepare('SELECT response_json FROM api_idempotency WHERE idem_key=?').get(stagedId).response_json;
+    assert.doesNotMatch(journal, /token-one/);
+    const moved = mode === 'github' ? { GITHUB_MODE: 'releases' } : { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/456/token-two' };
+    assert.equal((await complete({ ...bindings, ...moved })).status, 409);
+    assert.equal((await complete({ ...bindings, GITHUB_TOKEN: 'token-two', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/token-two' })).status, 200);
+    assert.equal(writes, 1);
+  });
+}

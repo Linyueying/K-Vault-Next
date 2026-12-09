@@ -3,11 +3,14 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { onRequestGet as authCheck } from '../functions/api/auth/check.js';
+import { onRequestGet as v1Capabilities } from '../functions/api/v1/capabilities.js';
 import { onRequestGet as diagnostics } from '../functions/api/status.js';
 import { getConfiguredUploadBackends, getUploadLimits, publicLimit } from '../functions/utils/upload-capabilities.js';
 
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { installFixedLengthStream } from './test-utils.mjs';
 
+installFixedLengthStream();
 test.beforeEach(() => invalidateRuntimeConfigCache());
 
 const origin = 'https://upload-startup-fixture.invalid';
@@ -53,7 +56,7 @@ test('owner upload snapshot supplies the supported configured nodes and unchange
   assert.equal(body.authRequired, true);
   const { version, status, storage } = body.uploadBootstrap;
   assert.deepEqual([version, status], [1, 200]);
-  const configured = getConfiguredUploadBackends(fx.env), limits = getUploadLimits();
+  const configured = getConfiguredUploadBackends(fx.env), limits = getUploadLimits(fx.env);
   for (const key of ['telegram', 'r2', 's3', 'discord', 'huggingface', 'github']) {
     assert.deepEqual(storage[key], { configured: configured[key] });
     assert.deepEqual(storage.uploadLimits[key], limits[key]);
@@ -65,6 +68,63 @@ test('owner upload snapshot supplies the supported configured nodes and unchange
   assert.deepEqual(fx.providerAttempts, []);
   assert.ok(!fx.reads.includes('config:webdav'));
   assert.equal(waitUntil, 0);
+});
+
+test('file capabilities match task admission for the current deployment and role', async () => {
+  const MiB = 1024 ** 2;
+  const fx = fixture({ GITHUB_REPO: 'fixture/files', GITHUB_TOKEN: 'fixture', GITHUB_MODE: 'contents',
+    DB: { prepare() { throw Error('capability lookup must not probe D1'); } }, DISCORD_BOT_TOKEN: 'fixture' });
+  const take = async (headers = owner) => (await (await authCheck({ request: request(bootPath, headers), env: fx.env })).json())
+    .uploadBootstrap.storage;
+  const ready = await take();
+  assert.equal(ready.uploadLimits.github.maxBytes, 20 * MiB);
+  assert.equal(ready.uploadLimits.telegram.maxBytes, 2 * 1024 * MiB);
+  assert.equal(ready.uploadLimits.telegram.supportsChunkUpload, true);
+  assert.equal(ready.uploadLimits.telegram.urlMaxBytes, 2 * 1024 * MiB);
+  assert.equal(ready.uploadLimits.telegram.urlSingleMaxBytes, 180 * MiB);
+  assert.equal(ready.uploadLimits.telegram.supportsRangeUpload, true);
+  assert.equal(ready.uploadLimits.github.urlMaxBytes, 20 * MiB);
+  const fixed = globalThis.FixedLengthStream;
+  try {
+    delete globalThis.FixedLengthStream;
+    const unsupported = (await take()).uploadLimits.telegram;
+    assert.equal(unsupported.supportsChunkUpload, false);
+    assert.equal(unsupported.supportsRangeUpload, false);
+    assert.equal(unsupported.urlSingleMaxBytes, 180 * MiB, 'single-request Telegram uses a different writer');
+  } finally { globalThis.FixedLengthStream = fixed; }
+  assert.equal(ready.discord.configured, false, 'a Discord bot upload also needs a target channel');
+  fx.env.DISCORD_CHANNEL_ID = 'test';
+  fx.env.GITHUB_MODE = 'releases';
+  fx.env.TELEGRAM_METADATA_MODE = 'off';
+  const off = await take();
+  assert.equal(off.uploadLimits.github.maxBytes, 40 * MiB);
+  assert.equal(off.uploadLimits.telegram.maxBytes, 20 * MiB);
+  assert.equal(off.uploadLimits.telegram.supportsChunkUpload, false);
+  assert.equal(off.uploadLimits.telegram.supportsRangeUpload, false);
+  assert.equal(off.uploadLimits.telegram.urlMaxBytes, 20 * MiB);
+  assert.equal(off.discord.configured, true);
+  delete fx.env.TELEGRAM_METADATA_MODE;
+  const signedOut = await take({});
+  assert.equal(signedOut.uploadLimits.telegram.supportsChunkUpload, false);
+  const open = fixture({ BASIC_PASS: undefined, BASIC_USER: undefined, DB: fx.env.DB });
+  const openCaps = (await (await authCheck({ request: request(), env: open.env })).json()).uploadBootstrap.storage.uploadLimits;
+  assert.equal(openCaps.r2.maxBytes, 40 * MiB, 'an anonymous visitor cannot own an init session');
+  assert.equal(openCaps.r2.directThreshold, 40 * MiB);
+  assert.equal(openCaps.r2.supportsChunkUpload, false);
+  assert.equal(openCaps.r2.supportsRangeUpload, false);
+  assert.equal(openCaps.r2.urlMaxBytes, 250 * MiB);
+  assert.equal(openCaps.telegram.urlMaxBytes, 180 * MiB);
+});
+
+test('public v1 size ceilings distinguish direct files, multipart envelopes and remote imports', async () => {
+  const { data } = await (await v1Capabilities({ env: { R2_BUCKET: {}, S3_ENDPOINT: 'https://example.invalid',
+    S3_BUCKET: 'x', S3_ACCESS_KEY_ID: 'x', WEBDAV_BASE_URL: 'https://example.invalid',
+    WEBDAV_USERNAME: 'fixture', DISCORD_BOT_TOKEN: 'fixture', TG_Bot_Token: 'fixture', TG_Chat_ID: 'fixture' } })).json();
+  assert.deepEqual(data.storages, ['telegram', 'r2']);
+  assert.equal(data.maxUploadSize, 40 * 1024 ** 2);
+  assert.equal(data.maxUploadFormBytes, 41 * 1024 ** 2);
+  assert.equal(data.maxImportSize, 100 * 1024 ** 2);
+  assert.ok(data.imageTypes.includes('image/bmp') && data.imageTypes.includes('image/x-icon'));
 });
 
 test('plain auth remains legacy-shaped and explicit diagnostics still contact providers', async t => {
@@ -94,7 +154,7 @@ test('a signed-out private response exposes no owner storage or diagnostic view;
   assert.equal(guest.authenticated, false);
   assert.equal(Object.hasOwn(guest, 'guestUpload'), false);
   assert.deepEqual(guest.uploadBootstrap, {
-    version: 1, status: 200, storage: { guestUpload: enabled, uploadLimits: { telegram: publicLimit(getUploadLimits().telegram) } },
+    version: 1, status: 200, storage: { guestUpload: enabled, uploadLimits: { telegram: publicLimit(getUploadLimits(fx.env, { allowChunked: false }).telegram) } },
   });
   invalidateRuntimeConfigCache(); // A second deployment fixture shares this test process.
   const denied = await (await authCheck({ request: request(), env: blocked.env })).json();
@@ -109,7 +169,7 @@ test('open instances receive public limit fields only, even with public diagnost
   t.mock.method(globalThis, 'fetch', async () => assert.fail('startup must not probe on an open instance'));
   const body = await (await authCheck({ request: request(), env: fx.env })).json();
   assert.deepEqual([body.authRequired, body.authenticated], [false, true]);
-  assert.deepEqual(body.uploadBootstrap.storage.uploadLimits.telegram, publicLimit(getUploadLimits().telegram));
+  assert.deepEqual(body.uploadBootstrap.storage.uploadLimits.telegram, publicLimit(getUploadLimits(fx.env, { allowChunked: false }).telegram));
   assert.equal(body.uploadBootstrap.storage.r2.configured, true);
   assert.deepEqual(fx.providerAttempts, []);
 });

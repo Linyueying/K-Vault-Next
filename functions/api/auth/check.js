@@ -17,7 +17,7 @@ const CONSOLE_NODES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'github
 // Scope this to the upload console's existing authorization and controls. In
 // particular, anonymous private-site visitors never get the owner's nodes.
 function uploadBootstrap(env, guestUpload, authRequired, authenticated) {
-  const limits = getUploadLimits();
+  const limits = getUploadLimits(env, { allowChunked: authRequired && authenticated });
   if (authRequired && !authenticated) {
     return guestUpload.enabled
       ? { version: 1, status: 200, storage: { guestUpload, uploadLimits: { telegram: publicLimit(limits.telegram) } } }

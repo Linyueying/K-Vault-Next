@@ -1,3 +1,4 @@
+import { readUploadForm, UploadBodyTooLarge } from '../../utils/upload-body.js';
 import { onRequestPost as uploadInternal } from '../../upload.js';
 import { parseSignedTelegramFileId, shouldWriteTelegramMetadata } from '../../utils/telegram.js';
 import { checkUploadPolicy } from '../../utils/policy-enforce.js';
@@ -311,8 +312,9 @@ export async function onRequestPost(context) {
 
   let formData;
   try {
-    formData = await request.formData();
-  } catch {
+    formData = await readUploadForm(request);
+  } catch (error) {
+    if (error instanceof UploadBodyTooLarge) return apiError('FILE_TOO_LARGE', '上传体积超过直传上限。', 413);
     return apiError('BAD_REQUEST', '请求必须使用 multipart/form-data 格式。', 400);
   }
 

@@ -28,7 +28,7 @@
  *   [4] validateOptions —— 缺配置 / 互斥开关 / 非法数值
  *   [5] pickInt / formatBytes / guessMime —— 基础转换
  *   [6] expandInputs —— 文件 / 目录递归 / glob / stdin / 去重 / 缺失
- *   [7] checkSizeLimit —— 100MB 边界
+ *   [7] checkSizeLimit —— 40 MiB 边界
  *   [8] buildUploadForm —— multipart 字段名与"空值不发送"
  *   [9] describeFailure —— 错误码优先于 HTTP 状态
  *   [10] renderResult —— human / json / quiet 三种形态
@@ -49,7 +49,7 @@ import {
   EXIT_OK,
   EXIT_UPLOAD_FAILED,
   EXIT_USAGE,
-  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_BYTES, readStdin,
   STDIN_FILE_NAME,
   buildHeaders,
   buildShareBody,
@@ -415,6 +415,13 @@ console.log('\n[6] expandInputs');
  * ========================================================================== */
 console.log('\n[7] checkSizeLimit');
 {
+  eq('CLI 直传上限为 40 MiB', MAX_UPLOAD_BYTES, 40 * 1024 * 1024);
+  let pulls = 0;
+  const chunks = (async function* () {
+    for (let i = 0; i < 4; i++) { pulls++; yield Buffer.alloc(2); }
+  })();
+  const overflow = await readStdin(chunks, 4).then(() => '', err => err.message);
+  check('未知长度输入一越界就停止读取', pulls === 3 && overflow.includes('分片上传'));
   check('小于上限通过', checkSizeLimit(1024).ok === true);
   check('正好等于上限通过', checkSizeLimit(MAX_UPLOAD_BYTES).ok === true);
   check('超过上限被拒', checkSizeLimit(MAX_UPLOAD_BYTES + 1).ok === false);
@@ -673,6 +680,10 @@ console.log('\n[11] uploadOnce / runUpload');
     },
   );
   eq('正常大小文件不被判超限', oversize.oversized, 0);
+  const neverFetch = makeFetch(jsonResponse(200, okPayload()));
+  const rejected = await runUpload([{ kind: 'file', path: path.join(dir, 'not-read'),
+    name: 'large', size: MAX_UPLOAD_BYTES + 1 }], options, { fetchImpl: neverFetch });
+  check('已知超限在读文件前即拒绝', rejected.oversized === 1 && rejected.failed === 0 && neverFetch.calls.length === 0);
 
   // ---- onResult 回调 ----
   const seen = [];

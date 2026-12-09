@@ -1,7 +1,7 @@
+import { getOwnerId } from '../../utils/upload-task.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { prepareTelegramPart } from '../../utils/telegram-permit.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
-import { getOwnerId } from './chunk.js';
 
 export const onRequestPost = observeUploadRequest('prepare', async (context, timing) => {
   const auth = await checkAuthentication(context);

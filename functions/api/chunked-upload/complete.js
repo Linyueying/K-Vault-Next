@@ -1,5 +1,10 @@
+import { finalizeStagedWrite, recoverStagedPublication, unresolvedStagedWrite, STAGED_COMMIT_TTL_SECONDS } from '../../utils/staged-upload-commit.js';
+import { normalizeFolderPath } from '../../utils/file-list.js';
+import { getOwnerId, readUploadTask } from '../../utils/upload-task.js';
+import { isBufferedUploadBackend, writeBufferedObject, rollbackBufferedObject } from '../../utils/buffered-upload.js';
+import { isUploadBackendConfigured } from '../../utils/upload-capabilities.js';
 import { finalizeNativeS3, isS3NativeId, isS3NativeTask, nativeS3SharePending, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
-import { readUploadTask, listTelegramReceipts } from '../../utils/telegram-permit.js';
+import { listTelegramReceipts } from '../../utils/telegram-permit.js';
 import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 import { recordStorageNode } from '../../utils/storage-location.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
@@ -98,29 +103,10 @@ import {
 } from '../../utils/telegram-upload-state.js';
 import { envValue } from '../../utils/env-config.js';
 import { checkAuthentication } from '../../utils/auth.js';
-import { createS3Client } from '../../utils/s3client.js';
-import { deleteDiscordMessage, uploadToDiscord } from '../../utils/discord.js';
-import {
-  hasHuggingFaceConfig,
-  uploadToHuggingFace,
-  deleteFromHuggingFace,
-} from '../../utils/huggingface.js';
-import {
-  hasWebDAVConfig,
-  normalizeWebDAVPath,
-  uploadToWebDAV,
-  deleteFromWebDAV,
-} from '../../utils/webdav.js';
-import {
-  hasGitHubConfig,
-  normalizeGitHubStoragePath,
-  uploadToGitHub,
-  deleteFromGitHub,
-} from '../../utils/github.js';
 import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
-  createSignedTelegramFileId,
+  buildTelegramDirectId,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -135,11 +121,12 @@ import {
   deletePartStates,
   deleteResumeMap,
   chunkTaskExpiration,
+  chunkDataKey, chunkObjectKey, resolveChunkBackend,
   isChunkTaskExpired,
 } from '../../utils/chunk-state.js';
 import { classifyR2Error, retryR2Op } from '../../utils/r2-retry.js';
 import {
-  MAX_IN_MEMORY_ASSEMBLY,
+  MAX_IN_MEMORY_ASSEMBLY, DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT,
   MAX_FILE_SIZE_R2,
   CHUNK_SIZE_TELEGRAM,
   TELEGRAM_WEB_UPLOAD_LIMIT,
@@ -155,10 +142,6 @@ import {
   STORAGE_PREFIXES,
 } from '../../utils/file-record.js';
 import { scheduleWarm } from '../../utils/byte-cache.js';
-
-const TEMP_CHUNK_PREFIX = 'chunk-upload';
-const MB = 1024 * 1024;
-const GB = 1024 * MB;
 
 /** D1 是否可用（绑定名 DB）。 */
 function isD1Enabled(env) {
@@ -192,7 +175,6 @@ async function handleUploadRequest(context) {
   // ============================================================
   let uploadId = null;
   let taskData = null;
-  let r2Aborted = false;
   let r2Completed = false;          // R2 multipart 是否已完成
   let ownerId = null;
   let uploadedFileInfo = null;      // 已上传目标文件的最小标识
@@ -301,7 +283,7 @@ async function handleUploadRequest(context) {
       });
       if (doneSnapshot && Number.isFinite(Number(doneSnapshot.expiresAt)) &&
           Date.now() < Number(doneSnapshot.expiresAt)) {
-        if (doneSnapshot.ownerId && doneSnapshot.ownerId !== ownerId) {
+        if (doneSnapshot.ownerId !== ownerId) {
           return jsonResponse({ error: '无权操作该上传任务' }, 403);
         }
         return replyToReceipt(doneSnapshot);
@@ -310,15 +292,22 @@ async function handleUploadRequest(context) {
       if (outcome?.phase === 'done' && outcome.ownerId === ownerId) {
         return replyToReceipt(outcome);
       }
-      return jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
+      const pending = await unresolvedStagedWrite(env, uploadId, ownerId);
+      return pending || jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
     }
 
     if (!taskData.ownerId || taskData.ownerId !== ownerId) {
       return jsonResponse({ error: '无权操作该上传任务' }, 403);
     }
 
+    // KV can still expose the live staged task after a successful final write.
+    // Replay the published link before invoking a non-idempotent provider again.
+    if (!nativeS3 && taskData.storageMode !== 'r2' && !isTelegramUpload(taskData)) {
+      const done = await env.img_url.get(`upload-done:${uploadId}`, { type: 'json' });
+      if (done?.ownerId === ownerId && Date.now() < Number(done.expiresAt)) return replyToReceipt(done);
+    }
     totalChunks = Number(taskData.totalChunks || 0);
-    if (!Number.isInteger(totalChunks) || totalChunks <= 0) {
+    if (!Number.isInteger(totalChunks) || totalChunks <= 0 || totalChunks > MAX_TOTAL_CHUNKS) {
       return jsonResponse({ error: 'Invalid totalChunks in upload task.' }, 400);
     }
 
@@ -531,7 +520,6 @@ async function handleUploadRequest(context) {
             }
             try {
               await mp.abort();
-              r2Aborted = true;
             } catch (abortErr) {
               console.error('R2 multipart abort after size mismatch error:', abortErr);
             }
@@ -565,7 +553,6 @@ async function handleUploadRequest(context) {
             // 永久失败（如 upload 已失效 / part 不合法）：abort 并清理，避免存储泄漏
             try {
               await mp.abort();
-              r2Aborted = true;
               await Promise.allSettled([
                 removePendingMultipart(env, ownerId, uploadId),
                 deletePartStates(env, uploadId, totalChunks),
@@ -836,200 +823,49 @@ async function handleUploadRequest(context) {
         );
       }
 
-      // ---- 单缓冲组装 ----
-      const completeBuffer = new Uint8Array(fileSizeNum);
-      let offset = 0;
+      const assemble = () => assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums);
+      nonR2CleanupNeeded = true; // only after metadata and the completion snapshot succeed
 
-      for (let i = 0; i < totalChunks; i++) {
-        let chunkData;
-        try {
-          chunkData = await readChunkData(uploadId, i, chunkBackend, env);
-        } catch (err) {
-          console.error(`readChunkData ${i} error:`, err);
-          return jsonResponse(
-            { error: `读取分片 ${i} 暂时失败，请稍后重试`, code: 'CHUNK_READ_RETRY' },
-            503
-          );
-        }
-        if (!chunkData) {
-          return jsonResponse(
-            { error: `分片 ${i} 数据缺失`, code: 'CHUNK_MISSING' },
-            400
-          );
-        }
-        const bytes =
-          chunkData instanceof ArrayBuffer
-            ? new Uint8Array(chunkData)
-            : new Uint8Array(chunkData.buffer || chunkData);
-        if (offset + bytes.byteLength > fileSizeNum) {
-          return jsonResponse(
-            { error: `分片 ${i} 超出声明文件大小`, code: 'CHUNK_OVERFLOW' },
-            400
-          );
-        }
-        if (expectedChecksums && await chunkSha256(bytes) !== expectedChecksums[i]) {
-          return integrityRepairResponse([i]);
-        }
-        completeBuffer.set(bytes, offset);
-        offset += bytes.byteLength;
-      }
-
-      if (offset !== fileSizeNum) {
-        return jsonResponse(
-          {
-            error: `分片实际总大小 ${offset} 与声明 ${fileSizeNum} 不一致`,
-            code: 'CHUNK_TOTAL_MISMATCH',
-          },
-          400
-        );
-      }
-
-      // 标记：分发成功后需要清理
-      nonR2CleanupNeeded = true;
-
-      // ============================================
-      // 6. 分发到目标存储
-      //
-      // 分片已全部读入内存，可以安全删除存储后端的分片对象。
-      // 清理将在元数据写入成功后进行。
-      // 每个存储分支成功上传后立即写 uploadedFileInfo，
-      // 供元数据失败时回滚。
-      // ============================================
-      if (storageType === 's3') {
-        if (!env.S3_ENDPOINT || !env.S3_ACCESS_KEY_ID) {
-          return jsonResponse({ error: 'S3 未配置，无法完成上传' }, 500);
-        }
-        const s3 = createS3Client(env);
-        const s3Id = `s3_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-        const s3FileName = `${s3Id}.${fileExtension}`;
-        const s3Key = joinStoragePath(folderPath, s3FileName);
-
-        const uploaded = await s3.putObject(s3Key, completeBuffer.buffer, {
-          contentType: taskData.fileType || 'application/octet-stream',
-          metadata: { filename: encodeURIComponent(taskData.fileName) },
+      if (isBufferedUploadBackend(storageType)) {
+        const result = await finalizeStagedWrite(env, { ...taskData, uploadId }, completionSha256, () => {
+          if (!isUploadBackendConfigured(storageType, env)) {
+            return { response: jsonResponse({ error: `${storageType} 未配置，无法完成上传` }, 500) };
+          }
+          return assemble();
+        }, async bytes => {
+          const { key, fields } = await writeBufferedObject(env, storageType, bytes, {
+            fileName: taskData.fileName, extension: fileExtension, contentType: taskData.fileType, folderPath, staged: true,
+          });
+          return { key, fields };
         });
-        responseFileKey = `s3:${s3Key}`;
-        metadataKey = responseFileKey;
-        extraMetadata.s3Key = s3Key;
-        if (uploaded.versionId) extraMetadata.s3VersionId = uploaded.versionId;
-        uploadedFileInfo = { type: 's3', key: s3Key, versionId: uploaded.versionId };
-      } else if (storageType === 'discord') {
-        if (!env.DISCORD_WEBHOOK_URL && !env.DISCORD_BOT_TOKEN) {
-          return jsonResponse({ error: 'Discord 未配置，无法完成上传' }, 500);
+        if (result.response) return result.response;
+        responseFileKey = metadataKey = result.receipt.key;
+        Object.assign(extraMetadata, result.receipt.fields);
+        if (result.recovered) {
+          const published = await recoverStagedPublication(env, taskData, result.receipt, completionSha256);
+          if (published.response) return published.response;
+          storedMetadata = published.metadata;
         }
-        const discordResult = await uploadToDiscord(
-          completeBuffer.buffer,
-          taskData.fileName,
-          taskData.fileType,
-          env
-        );
-        if (!discordResult.success) {
-          return jsonResponse(
-            { error: 'Discord 上传失败: ' + discordResult.error },
-            500
-          );
-        }
-        const discordId = `discord_${Date.now()}_${Math.random()
-          .toString(36)
-          .substring(2, 8)}`;
-        responseFileKey = `discord:${discordId}.${fileExtension}`;
-        metadataKey = responseFileKey;
-        extraMetadata.discordChannelId = discordResult.channelId;
-        extraMetadata.discordMessageId = discordResult.messageId;
-        extraMetadata.discordAttachmentId = discordResult.attachmentId;
-        extraMetadata.discordUploadMode = discordResult.mode;
-        extraMetadata.discordWebhookId = discordResult.webhookId || undefined;
-        uploadedFileInfo = {
-          type: 'discord',
-          channelId: discordResult.channelId,
-          messageId: discordResult.messageId,
-          mode: discordResult.mode,
-          webhookId: discordResult.webhookId,
-        };
-      } else if (storageType === 'huggingface') {
-        if (!hasHuggingFaceConfig(env)) {
-          return jsonResponse({ error: 'HuggingFace 未配置，无法完成上传' }, 500);
-        }
-        const hfId = `hf_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-        const hfPath = joinStoragePath(folderPath, `${hfId}.${fileExtension}`);
-        const hfResult = await uploadToHuggingFace(
-          completeBuffer.buffer,
-          hfPath,
-          taskData.fileName,
-          env
-        );
-        if (!hfResult.success) {
-          return jsonResponse(
-            { error: 'HuggingFace 上传失败: ' + hfResult.error },
-            500
-          );
-        }
-        responseFileKey = `hf:${hfId}.${fileExtension}`;
-        metadataKey = responseFileKey;
-        extraMetadata.hfPath = hfPath;
-        uploadedFileInfo = { type: 'huggingface', path: hfPath };
-      } else if (storageType === 'webdav') {
-        if (!hasWebDAVConfig(env)) {
-          return jsonResponse({ error: 'WebDAV 未配置，无法完成上传' }, 500);
-        }
-        const wdId = `wd_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-        const publicId = `${wdId}.${fileExtension}`;
-        const webdavPath = joinStoragePath(folderPath, publicId);
-        const webdavResult = await uploadToWebDAV(
-          completeBuffer.buffer,
-          webdavPath,
-          taskData.fileType || 'application/octet-stream',
-          env
-        );
-        responseFileKey = `webdav:${publicId}`;
-        metadataKey = responseFileKey;
-        extraMetadata.webdavPath = normalizeWebDAVPath(
-          webdavResult.path || webdavPath
-        );
-        extraMetadata.webdavEtag = webdavResult.etag || undefined;
-        uploadedFileInfo = {
-          type: 'webdav',
-          etag: webdavResult.etag,
-          path: extraMetadata.webdavPath,
-        };
-      } else if (storageType === 'github') {
-        if (!hasGitHubConfig(env)) {
-          return jsonResponse({ error: 'GitHub 未配置，无法完成上传' }, 500);
-        }
-        const ghId = `github_${Date.now()}_${Math.random()
-          .toString(36)
-          .substring(2, 8)}`;
-        const publicId = `${ghId}.${fileExtension}`;
-        const githubStorageKey = joinStoragePath(folderPath, publicId);
-        const githubResult = await uploadToGitHub(
-          completeBuffer.buffer,
-          normalizeGitHubStoragePath(githubStorageKey),
-          taskData.fileName,
-          taskData.fileType || 'application/octet-stream',
-          env
-        );
-        responseFileKey = `github:${publicId}`;
-        metadataKey = responseFileKey;
-        extraMetadata.githubStorageKey = normalizeGitHubStoragePath(
-          githubResult.storagePath || githubStorageKey
-        );
-        Object.assign(extraMetadata, githubResult.metadata);
-        uploadedFileInfo = {
-          type: 'github',
-          metadata: githubResult.metadata,
-          storageKey: extraMetadata.githubStorageKey,
-        };
       } else if (storageType === 'telegram') {
-        const file = new File([completeBuffer], taskData.fileName, {
-          type: taskData.fileType || 'application/octet-stream',
+        // Historical v2 tasks stored raw chunks before the virtual manifest
+        // protocol. Their one final Telegram POST needs the same durable fence.
+        const outcome = await finalizeStagedWrite(env, { ...taskData, uploadId }, completionSha256, assemble, async bytes => {
+          const file = new File([bytes], taskData.fileName, { type: taskData.fileType || 'application/octet-stream' });
+          const sent = await uploadToTelegram(file, env);
+          if (!sent.success) throw new Error('unconfirmed Telegram send');
+          return { key: `${sent.fileId}.${fileExtension}`, fields: {
+            telegramFileId: sent.fileId, telegramMessageId: sent.messageId,
+          } };
         });
-        const result = await uploadToTelegram(file, env);
-        if (!result.success) {
-          return jsonResponse({ error: result.error }, 500);
+        if (outcome.response) return outcome.response;
+        const result = { fileId: outcome.receipt.fields.telegramFileId, messageId: outcome.receipt.fields.telegramMessageId };
+        metadataKey = outcome.receipt.key;
+        taskData.telegramMessageId = result.messageId || taskData.telegramMessageId;
+        if (outcome.recovered) {
+          const published = await recoverStagedPublication(env, taskData, outcome.receipt, completionSha256);
+          if (published.response) return published.response;
+          storedMetadata = published.metadata;
         }
-        metadataKey = `${result.fileId}.${fileExtension}`;
-        taskData.telegramMessageId =
-          result.messageId || taskData.telegramMessageId;
         responseFileKey = await buildTelegramDirectId(
           result.fileId,
           fileExtension,
@@ -1051,7 +887,7 @@ async function handleUploadRequest(context) {
         }
         extraMetadata.signedLink = shouldUseSignedTelegramLinks(env);
         extraMetadata.telegramFileId = result.fileId;
-        telegramNoticePayload = {
+        if (!outcome.recovered) telegramNoticePayload = {
           replyToMessageId: taskData.telegramMessageId || undefined,
           directLink: buildTelegramDirectLink(
             env,
@@ -1062,10 +898,6 @@ async function handleUploadRequest(context) {
           messageId: taskData.telegramMessageId || undefined,
           fileName: taskData.fileName,
           fileSize: taskData.fileSize,
-        };
-        uploadedFileInfo = {
-          type: 'telegram',
-          messageId: result.messageId,
         };
       } else {
         return jsonResponse(
@@ -1118,10 +950,7 @@ async function handleUploadRequest(context) {
         // 元数据已提交，立即清空，避免后续步骤异常误回滚
         uploadedFileInfo = null;
       } catch (metaError) {
-        console.error(
-          'Metadata write failed, rolling back uploaded file:',
-          metaError
-        );
+        console.error('Chunked file publication failed:', metaError?.name || 'Error');
 
         // 回滚已上传目标文件
         // 【状态机】R2 分支在 object_ready 相位下**不回滚对象**：
@@ -1129,7 +958,7 @@ async function handleUploadRequest(context) {
         // 这一步续跑；此时删对象等于销毁已合并的数据，重试将永远失败。
         // 非 R2 分支不受影响：分片仍在，回滚目标文件后重试会重新拼装上传。
         const keepObjectForRetry =
-          nativeS3 || (storageType === 'r2' && r2Completed) ||
+          nativeS3 || nonR2CleanupNeeded || (storageType === 'r2' && r2Completed) ||
           (storageType === 'telegram' && taskData.chunkBackend === 'telegram') ||
           (uploadedFileInfo && !await canDiscardUncommittedFile(env, metadataKey));
         if (uploadedFileInfo && !keepObjectForRetry) {
@@ -1216,6 +1045,7 @@ async function handleUploadRequest(context) {
       }
     }
 
+    const snapshotTtl = nonR2CleanupNeeded ? STAGED_COMMIT_TTL_SECONDS : DONE_SNAPSHOT_TTL_SECONDS;
     const doneWrite = env.img_url
       .put(
         `upload-done:${uploadId}`,
@@ -1229,11 +1059,15 @@ async function handleUploadRequest(context) {
           // The original alias stays private to the receipt. A restored form
           // may still send it after the owner repaired the published alias.
           ...(nativeS3 && taskData.shareOptions?.slug ? { requestedShareSlug: taskData.shareOptions.slug } : {}),
-          expiresAt: Date.now() + DONE_SNAPSHOT_TTL_SECONDS * 1000,
+          expiresAt: Date.now() + snapshotTtl * 1000,
         }),
-        { expirationTtl: DONE_SNAPSHOT_TTL_SECONDS }
+        { expirationTtl: snapshotTtl }
       );
-    if (nativeS3) {
+    if (nonR2CleanupNeeded) {
+      try { await doneWrite; } catch {
+        return jsonResponse({ code: 'STAGED_COMMIT_UNAVAILABLE', retryable: true, error: '文件已登记，完成回执暂不可用，请使用同一上传任务重试。' }, 503);
+      }
+    } else if (nativeS3) {
       await doneWrite;
     } else {
       await doneWrite.catch((e) => console.warn('write done snapshot failed:', e));
@@ -1290,36 +1124,13 @@ async function handleUploadRequest(context) {
     // 异常兜底
     // ============================================
 
-    // 仅在 R2 multipart 未完成时尝试 abort
-    if (
-      taskData?.r2Multipart &&
-      env.R2_BUCKET &&
-      !r2Aborted &&
-      !r2Completed &&
-      taskData.storageMode === 'r2'
-    ) {
-      try {
-        const mp = env.R2_BUCKET.resumeMultipartUpload(
-          taskData.r2Multipart.key,
-          taskData.r2Multipart.uploadId
-        );
-        await mp.abort();
-        r2Aborted = true;
-        if (ownerId && uploadId) {
-          await removePendingMultipart(env, ownerId, uploadId).catch(() => {});
-        }
-      } catch (abortErr) {
-        console.error('R2 abort on error:', abortErr);
-      }
+    // A receipt/index read can fail before we have even checked ownership.
+    // Only the explicit, verified provider failures above can abandon an R2 session.
+    if (taskData?.storageMode === 'r2') {
+      return jsonResponse({ error: 'R2 完成状态暂时无法确认，请重试', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
     }
-
-    // 兜底回滚：若文件已上传但流程意外失败，主动删除
-    if (uploadedFileInfo) {
+    if (uploadedFileInfo && await canDiscardUncommittedFile(env, metadataKey)) {
       await rollbackUploadedFile(uploadedFileInfo, env);
-      uploadedFileInfo = null;
-      if (uploadId) {
-        await env.img_url.delete(`upload:${uploadId}`).catch(() => {});
-      }
     }
 
     if (isS3NativeId(uploadId)) {
@@ -1436,21 +1247,6 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function getOwnerId(auth) {
-  const raw =
-    auth?.userId ??
-    auth?.user?.id ??
-    auth?.user?.email ??
-    auth?.email ??
-    (typeof auth?.user === 'string' ? auth.user : null) ??
-    null;
-
-  if (raw === null || raw === undefined) return null;
-
-  const value = String(raw).trim();
-  return value || null;
-}
-
 function validateCompletionTarget(storageMode, fileSize, taskData = null) {
   if (storageMode === 'r2' && fileSize > MAX_FILE_SIZE_R2) {
     return {
@@ -1487,7 +1283,7 @@ function validateCompletionTarget(storageMode, fileSize, taskData = null) {
       };
     }
   }
-  if (storageMode === 'discord' && fileSize > 25 * MB) {
+  if (storageMode === 'discord' && fileSize > DISCORD_UPLOAD_LIMIT) {
     return {
       ok: false,
       status: 413,
@@ -1495,7 +1291,7 @@ function validateCompletionTarget(storageMode, fileSize, taskData = null) {
       message: 'Discord 默认上传上限按 25MB 处理。',
     };
   }
-  if (storageMode === 'huggingface' && fileSize > 35 * MB) {
+  if (storageMode === 'huggingface' && fileSize > HUGGINGFACE_UPLOAD_LIMIT) {
     return {
       ok: false,
       status: 413,
@@ -1504,12 +1300,6 @@ function validateCompletionTarget(storageMode, fileSize, taskData = null) {
     };
   }
   return { ok: true };
-}
-
-function resolveChunkBackend(taskData, env) {
-  if (taskData?.chunkBackend === 'r2' && env.R2_BUCKET) return 'r2';
-  if (taskData?.chunkBackend === 'kv') return 'kv';
-  return env.R2_BUCKET ? 'r2' : 'kv';
 }
 
 /**
@@ -1546,18 +1336,63 @@ function mergeParts(authoritative, supplement) {
   return merged.sort((a, b) => a.partNumber - b.partNumber);
 }
 
-function getChunkObjectKey(uploadId, chunkIndex) {
-  return `${TEMP_CHUNK_PREFIX}/${uploadId}/${chunkIndex}`;
+async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums) {
+  // ---- 单缓冲组装 ----
+  const completeBuffer = new Uint8Array(fileSizeNum);
+  let offset = 0;
+
+  for (let i = 0; i < totalChunks; i++) {
+    let chunkData;
+    try {
+      chunkData = await readChunkData(uploadId, i, chunkBackend, env);
+    } catch (err) {
+      console.error(`readChunkData ${i} error:`, err);
+      return { response: jsonResponse(
+        { error: `读取分片 ${i} 暂时失败，请稍后重试`, code: 'CHUNK_READ_RETRY' },
+        503
+      ) };
+    }
+    if (!chunkData) {
+      return { response: jsonResponse(
+        { error: `分片 ${i} 数据缺失`, code: 'CHUNK_MISSING' },
+        400
+      ) };
+    }
+    const bytes = ArrayBuffer.isView(chunkData)
+      ? new Uint8Array(chunkData.buffer, chunkData.byteOffset, chunkData.byteLength) : new Uint8Array(chunkData);
+    if (offset + bytes.byteLength > fileSizeNum) {
+      return { response: jsonResponse(
+        { error: `分片 ${i} 超出声明文件大小`, code: 'CHUNK_OVERFLOW' },
+        400
+      ) };
+    }
+    if (expectedChecksums && await chunkSha256(bytes) !== expectedChecksums[i]) {
+      return { response: integrityRepairResponse([i]) };
+    }
+    completeBuffer.set(bytes, offset);
+    offset += bytes.byteLength;
+  }
+
+  if (offset !== fileSizeNum) {
+    return { response: jsonResponse(
+      {
+        error: `分片实际总大小 ${offset} 与声明 ${fileSizeNum} 不一致`,
+        code: 'CHUNK_TOTAL_MISMATCH',
+      },
+      400
+    ) };
+  }
+  return { buffer: completeBuffer.buffer };
 }
 
 async function readChunkData(uploadId, chunkIndex, chunkBackend, env) {
   if (chunkBackend === 'r2') {
     if (!env.R2_BUCKET) return null;
-    const object = await env.R2_BUCKET.get(getChunkObjectKey(uploadId, chunkIndex));
+    const object = await env.R2_BUCKET.get(chunkObjectKey(uploadId, chunkIndex));
     if (!object) return null;
     return await object.arrayBuffer();
   }
-  return await env.img_url.get(`chunk:${uploadId}:${chunkIndex}`, {
+  return await env.img_url.get(chunkDataKey(uploadId, chunkIndex), {
     type: 'arrayBuffer',
   });
 }
@@ -1567,7 +1402,7 @@ async function cleanupUploadTask(uploadId, totalChunks, chunkBackend, env) {
     if (chunkBackend === 'r2' && env.R2_BUCKET) {
       const toDelete = [];
       for (let i = 0; i < totalChunks; i++) {
-        toDelete.push(env.R2_BUCKET.delete(getChunkObjectKey(uploadId, i)));
+        toDelete.push(env.R2_BUCKET.delete(chunkObjectKey(uploadId, i)));
       }
       await Promise.allSettled(toDelete);
       return;
@@ -1576,7 +1411,7 @@ async function cleanupUploadTask(uploadId, totalChunks, chunkBackend, env) {
     if (chunkBackend === 'kv') {
       const toDelete = [];
       for (let i = 0; i < totalChunks; i++) {
-        toDelete.push(env.img_url.delete(`chunk:${uploadId}:${i}`));
+        toDelete.push(env.img_url.delete(chunkDataKey(uploadId, i)));
       }
       await Promise.allSettled(toDelete);
     }
@@ -1748,24 +1583,6 @@ async function rollbackUploadedFile(uploadedFileInfo, env) {
         }
         break;
 
-      case 's3':
-        if (
-          uploadedFileInfo.key &&
-          env.S3_ENDPOINT &&
-          env.S3_ACCESS_KEY_ID
-        ) {
-          const s3 = createS3Client(env);
-          await s3.deleteObject(uploadedFileInfo.key, { versionId: uploadedFileInfo.versionId });
-          console.log(`Rolled back S3 object: ${uploadedFileInfo.key}`);
-        }
-        break;
-
-      case 'discord':
-        if (!await deleteDiscordMessage(uploadedFileInfo.channelId, uploadedFileInfo.messageId, env, {
-          missingIsSuccess: true, mode: uploadedFileInfo.mode, webhookId: uploadedFileInfo.webhookId,
-        })) console.warn('Discord rollback could not confirm message deletion.');
-        break;
-
       case 'telegram':
         if (uploadedFileInfo.messageId && envValue(env, 'TG_CHAT_ID')) {
           const url = buildTelegramBotApiUrl(env, 'deleteMessage');
@@ -1795,74 +1612,8 @@ async function rollbackUploadedFile(uploadedFileInfo, env) {
         }
         break;
 
-      case 'huggingface': {
-        if (!uploadedFileInfo.path) {
-          console.warn(
-            'HuggingFace rollback skipped: missing path',
-            uploadedFileInfo
-          );
-          break;
-        }
-        if (!hasHuggingFaceConfig(env)) {
-          console.warn(
-            `HuggingFace rollback skipped: HuggingFace 未配置。` +
-              ` Orphan file: ${uploadedFileInfo.path}`
-          );
-          break;
-        }
-        await deleteFromHuggingFace(uploadedFileInfo.path, env);
-        console.log(
-          `Rolled back HuggingFace file: ${uploadedFileInfo.path}`
-        );
-        break;
-      }
-
-      case 'webdav': {
-        if (!uploadedFileInfo.path) {
-          console.warn(
-            'WebDAV rollback skipped: missing path',
-            uploadedFileInfo
-          );
-          break;
-        }
-        if (!hasWebDAVConfig(env)) {
-          console.warn(
-            `WebDAV rollback skipped: WebDAV 未配置。` +
-              ` Orphan file: ${uploadedFileInfo.path}`
-          );
-          break;
-        }
-        await deleteFromWebDAV(uploadedFileInfo.path, env, { etag: uploadedFileInfo.etag });
-        console.log(`Rolled back WebDAV file: ${uploadedFileInfo.path}`);
-        break;
-      }
-
-      case 'github': {
-        if (!uploadedFileInfo.storageKey) {
-          console.warn(
-            'GitHub rollback skipped: missing storageKey',
-            uploadedFileInfo
-          );
-          break;
-        }
-        if (!hasGitHubConfig(env)) {
-          console.warn(
-            `GitHub rollback skipped: GitHub 未配置。` +
-              ` Orphan file: ${uploadedFileInfo.storageKey}`
-          );
-          break;
-        }
-        if (!await deleteFromGitHub(uploadedFileInfo.storageKey, uploadedFileInfo.metadata, env)) {
-          console.warn('GitHub rollback could not confirm asset deletion.');
-        }
-        break;
-      }
-
       default:
-        console.warn(
-          'Unknown uploaded file type for rollback:',
-          uploadedFileInfo.type
-        );
+        await rollbackBufferedObject(env, uploadedFileInfo);
     }
   } catch (rollbackErr) {
     console.error('rollbackUploadedFile error:', rollbackErr);
@@ -1886,7 +1637,7 @@ async function uploadToTelegram(file, env) {
     const data = await response.json();
 
     if (!response.ok || !data.ok) {
-      if (apiEndpoint === 'sendAudio') {
+      if (apiEndpoint === 'sendAudio' && response.status === 400 && data?.ok === false) {
         const docFormData = new FormData();
         docFormData.append('chat_id', envValue(env, 'TG_CHAT_ID'));
         docFormData.append('document', file);
@@ -1938,56 +1689,10 @@ function getFileExtension(fileName) {
   return ext.replace(/[^a-z0-9]/g, '') || 'bin';
 }
 
-function normalizeFolderPath(value) {
-  const raw = String(value || '').replace(/\\/g, '/').trim();
-  const output = [];
-  for (const part of raw.split('/')) {
-    const piece = part.trim();
-    if (!piece || piece === '.') continue;
-    if (piece === '..') {
-      output.pop();
-      continue;
-    }
-    output.push(piece);
-  }
-  return output.join('/');
-}
-
-function joinStoragePath(folderPath, fileName) {
-  const normalizedFolder = normalizeFolderPath(folderPath);
-  if (!normalizedFolder) return fileName;
-  return `${normalizedFolder}/${fileName}`;
-}
-
 function formatBytes(bytes) {
   if (!bytes) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return (bytes / Math.pow(k, i)).toFixed(1) + ' ' + sizes[i];
-}
-
-async function buildTelegramDirectId(
-  fileId,
-  fileExtension,
-  fileName,
-  mimeType,
-  fileSize,
-  messageId,
-  env
-) {
-  if (!shouldUseSignedTelegramLinks(env)) {
-    return `${fileId}.${fileExtension}`;
-  }
-  return await createSignedTelegramFileId(
-    {
-      fileId,
-      fileExtension,
-      fileName,
-      mimeType,
-      fileSize,
-      messageId,
-    },
-    env
-  );
 }

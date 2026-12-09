@@ -114,6 +114,7 @@ async function fetchDav(config, method, storagePath = '', { headers = {}, body =
     method,
     headers: buildAuthHeaders(config, headers),
     body,
+    ...(body instanceof ReadableStream ? { duplex: 'half', redirect: 'manual' } : {}),
   });
 }
 
@@ -193,7 +194,7 @@ async function ensureCollectionPath(config, storagePath) {
   }
 }
 
-export async function uploadToWebDAV(arrayBuffer, storagePath, contentType, env = {}) {
+export async function uploadToWebDAV(arrayBuffer, storagePath, contentType, env = {}, byteLength = arrayBuffer.byteLength) {
   const config = getWebDAVConfig(env);
   if (!config.baseUrl) {
     throw new Error('WebDAV base URL is not configured.');
@@ -207,7 +208,7 @@ export async function uploadToWebDAV(arrayBuffer, storagePath, contentType, env 
   const response = await fetchDav(config, 'PUT', storagePath, {
     headers: {
       'Content-Type': contentType || 'application/octet-stream',
-      'Content-Length': String(arrayBuffer.byteLength || 0),
+      'Content-Length': String(byteLength),
     },
     body: arrayBuffer,
   });
@@ -313,7 +314,7 @@ export async function deleteWebDAVFile(storagePath, env = {}, { etag } = {}) {
   const response = await fetch(buildUrl(config, storagePath), {
     method: 'DELETE',
     headers: buildAuthHeaders(config, etag ? { 'If-Match': etag } : {}),
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(12_000),
   });
   if ([200, 204, 404].includes(response.status)) return true;

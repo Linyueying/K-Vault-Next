@@ -11,7 +11,7 @@
  * 运行：node scripts/test-chunk-upload-size.mjs
  */
 
-import { computeExpectedChunkSize } from '../functions/api/chunked-upload/chunk.js';
+import { computeExpectedChunkSize } from '../functions/utils/upload-task.js';
 
 let pass = 0;
 let fail = 0;

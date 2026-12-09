@@ -154,6 +154,11 @@ export async function cleanupExpiredUploadParts(env) {
   }
 }
 
+// A persisted selection survives a binding change. Only older tasks infer it.
+export function resolveChunkBackend(task, env) {
+  return task?.chunkBackend || (env.R2_BUCKET ? 'r2' : 'kv');
+}
+
 // 分片数据（KV 暂存后端）
 export function chunkDataKey(uploadId, chunkIndex) {
   return `chunk:${uploadId}:${chunkIndex}`;
@@ -478,10 +483,10 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
     }
   }
 
-  const chunkBackend =
-    taskData?.chunkBackend || (env.R2_BUCKET ? "r2" : "kv");
+  const chunkBackend = resolveChunkBackend(taskData, env);
 
-  if (chunkBackend === "r2" && env.R2_BUCKET) {
+  if (chunkBackend === "r2") {
+    if (!env.R2_BUCKET) return [];
     try {
       const listed = await env.R2_BUCKET.list({
         prefix: `chunk-upload/${uploadId}/`,
@@ -521,8 +526,7 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
  * 清理完 part 状态后直接返回。
  */
 export async function cleanupTaskState(env, uploadId, totalChunks, taskData) {
-  const chunkBackend =
-    taskData?.chunkBackend || (env.R2_BUCKET ? "r2" : "kv");
+  const chunkBackend = resolveChunkBackend(taskData, env);
   const isPartOnly =
     (taskData?.storageMode === "r2" && Boolean(taskData?.r2Multipart?.uploadId)) ||
     chunkBackend === "telegram";

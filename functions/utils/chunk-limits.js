@@ -54,3 +54,5 @@ export const TELEGRAM_CHUNKED_MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
 export const DISCORD_UPLOAD_LIMIT = 25 * 1024 * 1024;         // 25MB
 export const HUGGINGFACE_UPLOAD_LIMIT = 35 * 1024 * 1024;     // 35MB
 export const GITHUB_UPLOAD_LIMIT = 100 * 1024 * 1024;         // 100MB
+export const GITHUB_CONTENTS_UPLOAD_LIMIT = 20 * 1024 * 1024; // K-Vault Contents adapter budget
+export const MAX_V1_IMPORT_BYTES = 100 * 1024 * 1024; // v1 remote image import, not multipart

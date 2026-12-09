@@ -90,7 +90,7 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
   assert.deepEqual(checkpoints,[[0],[0,2],[0,2,1]]);
 });
 
-for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram pacing']) {
+for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wrong receipt', 'Telegram pacing']) {
   test('URL transfer shared planner: ' + scenario, async t => {
     const telegram = scenario === 'Telegram pacing';
     if (telegram) t.mock.timers.enable({apis:['Date','setTimeout']});
@@ -111,6 +111,7 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
         if (action === 'init') {
           assert.equal(body.rangeSource.validator, probe.validator);
           return Response.json({ uploadId: 'range-fixture', chunkSize, totalChunks: 3,
+            ...(scenario === 'index without receipt' ? { uploadedChunks: [0] } : {}),
             ...(scenario === 'resume' ? { uploadedChunks: [0], parts: [{ partNumber: 1, etag: 'part-1' }] } : {}),
           });
         }
@@ -178,7 +179,7 @@ for (const scenario of ['resume', 'range fallback', 'wrong receipt', 'Telegram p
         assert.equal(done, 0);
       } else {
         assert.equal(result.done, true);
-        assert.deepEqual(chunks.sort(), [1, 2]);
+        assert.deepEqual(chunks.sort(), scenario === 'index without receipt' ? [0, 1, 2] : [1, 2]);
         assert.equal(aborts, 0);
         assert.equal(done, 1);
       }
@@ -194,7 +195,7 @@ function legacyFolderUploadLink(folderPath) {
   return '/upload?' + new URLSearchParams({ folder: folderPath });
 }
 
-async function uploadDirectoryFixture(href, authenticated) {
+async function uploadDirectoryFixture(href, authenticated, handlers = {}) {
   let options;
   const calls = [];
   const location = new URL(href, 'https://vault.example');
@@ -204,12 +205,13 @@ async function uploadDirectoryFixture(href, authenticated) {
     ['uploadFolderPath:r2', 'old-r2'],
   ]);
   const ctx = {
-    location, document: { location }, URL, URLSearchParams, performance,
+    location, document: { location }, URL, URLSearchParams, performance, AbortController, TextDecoder, setTimeout, clearTimeout,
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
     Vue: { reactive: value => value, createApp(value) { options = value; return { mount() {} }; } },
     KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
-    async fetch(path) {
+    async fetch(path, init) {
       calls.push(path);
+      if (Object.hasOwn(handlers, path)) return handlers[path](init);
       if (path === '/api/auth/check?upload=1') {
         return Response.json({ authenticated, authRequired: true, guestUpload: { enabled: true } });
       }
@@ -265,10 +267,10 @@ test('file queue preserves paused checkpoints and distinguishes restart from com
   assert.ok(!('_abortedTelegramAttempt' in item));
 
   Object.assign(item, { uploadId: 'new', chunkDone: [0, 1, 2] });
-  assert.throws(() => app.acceptChunkedUpload(item, {}, 'telegram'), /未返回文件地址/);
+  assert.throws(() => app.acceptFileUpload(item, {}, 'telegram', 'chunked'), /未返回文件地址/);
   assert.equal(item.uploadId, 'new', 'a missing completion receipt does not discard the session');
   assert.deepEqual(cleared, ['fingerprint']);
-  app.acceptChunkedUpload(item, { src: '/file/accepted' }, 'telegram');
+  app.acceptFileUpload(item, { src: '/file/accepted' }, 'telegram', 'chunked');
   assert.deepEqual(structuredClone(item.virtualChunk), { chunkSize: 5, totalChunks: 3 });
   assert.equal(item.uploadId, null);
   assert.equal(item.chunkSize, 0, 'completion clears the size only after the page has retained its display value');
@@ -332,4 +334,84 @@ test('normal and retry uploads preserve their original folder behavior; malforme
   assert.equal(retry.useUploadFolderHint, false);
   const { app: guest } = await uploadDirectoryFixture('/upload', false);
   assert.equal(guest.guestBlocked, false);
+});
+
+test('an immediately resumed URL task waits for the aborted request to release its slot', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  const task = { id: 'queued-url', url: 'https://source.example/file', requestedStorage: 'r2',
+    rangeChunked: true, probeMeta: { storage: 'r2', rangeChunked: true }, phase: 'queued' };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const controllers = [];
+  Object.assign(app, {
+    urlTasks: [task], urlMaxConcurrency: 1, ensureUrlTicker() {}, stopUrlTicker() {},
+    async runRangeChunkedUrlTask(row, probe, controller) {
+      controllers.push(controller);
+      if (controllers.length === 1) await gate;
+      controller.signal.throwIfAborted();
+      row.phase = 'done';
+      return { done: true };
+    },
+  });
+  const drain = app.pumpUrlQueue();
+  assert.equal(controllers.length, 1);
+  app.pauseUrlTask(task);
+  app.resumeUrlTask(task);
+  assert.equal(controllers[0].signal.aborted, true);
+  assert.equal(task.phase, 'queued');
+  assert.equal(controllers.length, 1);
+  release();
+  await drain;
+  assert.equal(controllers.length, 2);
+  assert.equal(task.phase, 'done');
+  assert.equal(app._urlAborts.size, 0);
+});
+
+test('bulk file actions leave an ambiguous provider write for individual review', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  app.restartUploadNow = () => {};
+  app.requestUploadScheduling = () => {};
+  const item = app.createUploadTask({ name: 'ambiguous.bin', size: 20 }, 'telegram');
+  app.uploadingFiles.push(item);
+  app.handleUploadError(item, Object.assign(new Error('check storage'), { code: 'UPLOAD_RESULT_UNKNOWN' }), item.runToken);
+  await app.pauseAllUploads();
+  await app.retryAllFailed();
+  assert.equal(item.status, 'error');
+  assert.equal(item.statusText, '上传结果待确认');
+  assert.equal(item.outcomeUnknown, true);
+  assert.equal(app.pickNextUploadTask(new Set()), undefined);
+});
+
+test('a URL transfer stream with no final receipt cannot be bulk replayed', async () => {
+  const { app, calls } = await uploadDirectoryFixture('/upload', true, {
+    'https://vault.example/api/upload-from-url': () => new Response('{"type":"phase","phase":"saving"}\n',
+      { headers: { 'Content-Type': 'application/x-ndjson' } }),
+  });
+  const task = { id: 'unconfirmed-url', url: 'https://source.example/check', requestedStorage: 'webdav',
+    phase: 'queued' };
+  Object.assign(app, { urlTasks: [task], urlMaxConcurrency: 1, ensureUrlTicker() {}, stopUrlTicker() {} });
+  await app.pumpUrlQueue();
+  assert.equal(task.phase, 'failed');
+  assert.equal(task.outcomeUnknown, true, JSON.stringify({ message: task.message, calls }));
+  app.retryAllFailedUrlTasks();
+  assert.equal(task.phase, 'failed');
+  assert.equal(task.retryable, false);
+  assert.equal(calls.filter(url => url === 'https://vault.example/api/upload-from-url').length, 1);
+});
+
+test('URL hint uses the reported limit and does not invent Range eligibility', async () => {
+  const { app, options } = await uploadDirectoryFixture('/upload', true);
+  app.storageLabel = mode => mode;
+  app.formatSize = bytes => bytes + ' B';
+  const hint = () => options.computed.urlTransferLimitHint.call(app);
+  app.storageMode = 'telegram';
+  assert.match(hint(), /以源站预检为准/);
+  app.uploadLimits = { telegram: { urlMaxBytes: 180 * 1024 * 1024, supportsRangeUpload: false } };
+  assert.match(hint(), /188743680 B/);
+  assert.doesNotMatch(hint(), /Range/);
+  app.uploadLimits.telegram = { urlMaxBytes: 2147483648, supportsRangeUpload: true };
+  assert.match(hint(), /2147483648 B.*Range/);
+  app.guestUploadConfig = { maxFileSize: 1024 };
+  assert.match(hint(), /访客限 1024 B/);
+  assert.doesNotMatch(hint(), /Range/);
 });

@@ -1,5 +1,6 @@
+import { getOwnerId, normalizeUploadId, readUploadTask } from '../../utils/upload-task.js';
 import { abortNativeS3, isS3NativeId, isS3NativeTask, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
-import { readUploadTask, releaseUploadPermit } from '../../utils/telegram-permit.js';
+import { releaseUploadPermit } from '../../utils/telegram-permit.js';
 /**
  * Abort a chunked upload task and release R2 multipart space.
  * POST /api/chunked-upload/abort
@@ -50,26 +51,6 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function normalizeUploadId(value) {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return /^[a-f0-9]{16,64}$/i.test(trimmed) ? trimmed : null;
-}
-
-function getOwnerId(auth) {
-  const raw =
-    auth?.userId ??
-    auth?.user?.id ??
-    auth?.user?.email ??
-    auth?.email ??
-    (typeof auth?.user === 'string' ? auth.user : null) ??
-    null;
-
-  if (raw === null || raw === undefined) return null;
-  const value = String(raw).trim();
-  return value || null;
-}
-
 // user-multiparts 列表 TTL，与 init.js 的 USER_STATE_TTL 对齐（2 天）
 const USER_STATE_TTL = 86400 * 2;
 
@@ -110,14 +91,14 @@ async function handleUploadRequest(context) {
   // ============================================
   const [taskData, pending] = await Promise.all([
     readUploadTask(env, uploadId).catch((err) => {
-      if (isS3NativeId(uploadId)) return undefined;
       console.error('read upload task failed:', err);
-      return null;
+      return undefined;
     }),
     env.img_url.get(`user-multiparts:${ownerId}`, { type: 'json' }).catch(() => null),
   ]);
 
-  if (taskData && taskData.ownerId && taskData.ownerId !== ownerId) {
+  if (taskData === undefined) return jsonResponse({ error: '无法确认任务状态，请重试取消', retryable: true }, 503);
+  if (taskData && taskData.ownerId !== ownerId) {
     return jsonResponse({ error: '无权操作该上传任务' }, 403);
   }
 
@@ -125,7 +106,6 @@ async function handleUploadRequest(context) {
 
   if (isS3NativeId(uploadId)) {
     try {
-      if (taskData === undefined) throw new Error('S3 task read unavailable');
       if (!taskData) {
         const done = await env.img_url.get(`upload-done:${uploadId}`, { type: 'json' });
         if (done && done.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);

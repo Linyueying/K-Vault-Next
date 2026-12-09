@@ -3,7 +3,7 @@
  * Layered structure (zero runtime dependencies, no build step):
  *   1. Transport & stream primitives (xhrJson, fetchJson, readJson, readTransferEvents)
  *   2. Scheduling, retry, progress & concurrency primitives (retry, createPlan, runParts,
- *      createRequestSemaphore, createR2UploadWindow)
+ *      createTaskScheduler, createRequestSemaphore, createR2UploadWindow)
  *   3. Shared file upload protocol (error/retry rules, SHA-256 fingerprinting, resume store,
  *      Telegram permit pacing & prehash lookahead, R2 adaptive multipart, direct + chunked)
  *   4. Admin files uploader (createAdminFilesUploader) built directly on layer 3 —
@@ -209,6 +209,46 @@
     if (!fileSize || fileSize <= 0) return 0;
     const clamped = Math.max(0, Math.min(fileSize, Number(displayBytes) || 0));
     return Math.min(99, Math.round((clamped / fileSize) * 99));
+  }
+
+  // A task owns its slot through all async cleanup. The page selects eligible
+  // tasks and pool limits; changing a visible phase cannot release a slot.
+  function createTaskScheduler(pick, run) {
+    const active = new Set();
+    let idle, resolveIdle, rejectIdle, failure;
+    async function execute(task) {
+      try {
+        await run(task);
+      } catch (error) {
+        failure ??= { error };
+        // Release the slot outside the selecting pump's call stack even when run throws synchronously.
+        await Promise.resolve();
+      } finally {
+        active.delete(task);
+        pump();
+      }
+    }
+    function pump() {
+      if (!idle) idle = new Promise((resolve, reject) => { resolveIdle = resolve; rejectIdle = reject; });
+      const drained = idle;
+      try {
+        let next;
+        while (!failure && (next = pick(active))) {
+          if (active.has(next)) throw new Error("任务已在运行");
+          active.add(next);
+          void execute(next);
+        }
+      } catch (error) {
+        failure ??= { error };
+      }
+      if (!active.size) {
+        if (failure) rejectIdle(failure.error);
+        else resolveIdle();
+        idle = failure = null;
+      }
+      return drained;
+    }
+    return pump;
   }
 
   function createRequestSemaphore(limit) {
@@ -978,6 +1018,11 @@
               return;
             }
           }
+          if (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500)) {
+            err.code = "UPLOAD_RESULT_UNKNOWN";
+            err.message = "未能确认存储是否已保存文件，请先检查上传记录再决定是否重传。";
+            return;
+          }
           // Admin surface must never replay a potentially accepted direct write.
           if (ctx.strictNoReplay && item.directStarted) return;
           if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
@@ -999,12 +1044,12 @@
       if (!src) {
         throw Object.assign(
           new Error("上传未返回文件地址，请检查存储记录。"),
-          mode === "telegram" ? { code: "TG_RESULT_UNKNOWN" } : {},
+          { code: mode === "telegram" ? "TG_RESULT_UNKNOWN" : "UPLOAD_RESULT_UNKNOWN" },
         );
       }
       if (mode === "telegram") sampleTelegramLink(item.size, dateNow() - transferStarted, false);
       getMetrics()?.confirmed(item, item.size);
-      ctx.onComplete?.(data[0], item, mode);
+      ctx.onComplete?.(data[0], item, mode, "direct");
       return data[0];
     }
 
@@ -1126,7 +1171,7 @@
           fileId: item.fileId,
           resume: !forceFreshSession,
           uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
-          recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || ctx.recoverCompletedHint)),
+          recoverCompleted: Boolean(!forceFreshSession && item.uploadId),
         }), measure, computeDelay);
 
         // Only a fresh Telegram upload can pre-read part zero before init.
@@ -1159,7 +1204,7 @@
               continue;
             }
           }
-          ctx.onComplete?.(initData.result, item, mode);
+          ctx.onComplete?.(initData.result, item, mode, "chunked");
           return initData.result;
         }
 
@@ -1299,7 +1344,8 @@
               prehashNext(index + 1);
               const url = ctx.endpoint("chunk") + "?uploadId=" + encodeURIComponent(uploadId) + "&chunkIndex=" + index;
               const validReceipt = receipt => receipt?.success && (!sha256 || receipt.sha256 === sha256) &&
-                (!(isTelegramChunked || isR2Streaming) || (receipt.partNumber === number && receipt.etag));
+                (receipt.chunkIndex == null || receipt.chunkIndex === index) && (receipt.size == null || receipt.size === size) &&
+                (!(isTelegramChunked || isR2Streaming || initData.chunkBackend === "s3-native") || (receipt.partNumber === number && receipt.etag));
               return retry(async () => {
                 if (!lane.canRetry()) return SKIP_PART;
                 const receipt = await ctx.withSlot(effectiveMode, async (signal, acknowledge) => {
@@ -1486,6 +1532,14 @@
             assertActive: ctx.assertActive,
             onFailure: async (err, { attempt, remaining }) => {
               if (err?.message === "__ABORTED__") return;
+              const staged = !isR2Streaming && !isTelegramChunked && initData.chunkBackend !== "s3-native";
+              const canRetryStaged = err.code === "CHUNK_READ_RETRY" ||
+                (err.retryable && ["METADATA_WRITE_FAILED", "STAGED_COMMIT_UNAVAILABLE"].includes(err.code));
+              if (staged && !canRetryStaged && isTransientUploadError(err) && err.status !== 429) {
+                err.code = "UPLOAD_RESULT_UNKNOWN";
+                err.message = "存储端的合并结果尚未确认，请先核对文件列表";
+                return;
+              }
               if ((isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS &&
                   !(ctx.strictNoReplay && item.completionUncertain)) {
                 sessionExpiredAtComplete = true;
@@ -1526,7 +1580,7 @@
         }
 
         ctx.assertActive();
-        ctx.onComplete?.(completeData, item, mode);
+        ctx.onComplete?.(completeData, item, mode, "chunked");
         return completeData;
       }
     }
@@ -1928,7 +1982,7 @@
         // being misclassified as an ambiguous network failure.
         if (signal?.aborted) signal.throwIfAborted();
         const status = Number(error?.status);
-        if (error?.code === "TG_RESULT_UNKNOWN" || task.completionUncertain ||
+        if (["TG_RESULT_UNKNOWN", "UPLOAD_RESULT_UNKNOWN"].includes(error?.code) || task.completionUncertain ||
             (task.directStarted && (!status || status === 408 || status >= 500))) {
           throw Object.assign(new Error("无法确认文件是否已保存，请先刷新文件列表核对，再决定是否重传"), {
             outcomeUnknown: true, retryable: false,
@@ -1957,6 +2011,7 @@
     computeUploadedBytes,
     computeProgressPercent,
     scaleProgress,
+    createTaskScheduler,
     createRequestSemaphore,
     createR2UploadWindow,
     retry,

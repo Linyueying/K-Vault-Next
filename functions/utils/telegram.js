@@ -726,3 +726,8 @@ export function readTelegramManifest(metadata) {
   }
   return { chunks, totalSize };
 }
+
+export async function buildTelegramDirectId(fileId, fileExtension, fileName, mimeType, fileSize, messageId, env) {
+  if (!shouldUseSignedTelegramLinks(env)) return `${fileId}.${fileExtension}`;
+  return createSignedTelegramFileId({ fileId, fileExtension, fileName, mimeType, fileSize, messageId }, env);
+}
