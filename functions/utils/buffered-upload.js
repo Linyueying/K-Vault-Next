@@ -13,11 +13,15 @@ export function isBufferedUploadBackend(mode) {
   return ['s3', 'discord', 'huggingface', 'webdav', 'github'].includes(mode);
 }
 
+function bufferedByteLength(storage, bytes) {
+  return storage === 'webdav' && bytes instanceof Blob ? bytes.size : bytes.byteLength;
+}
+
 // The caller has already admitted the body and normalized the folder. Return the
 // provider's locator before committing metadata so multipart can recover/rollback.
 export async function writeBufferedObject(env, storage, bytes, { fileName, extension, contentType, folderPath, staged = false, byteLength = bytes.byteLength, sha256, maxBytes = MAX_IN_MEMORY_ASSEMBLY }) {
   if (bytes instanceof ReadableStream && !['s3', 'webdav', 'github'].includes(storage)) throw new TypeError('Unsupported streamed destination');
-  const size = bytes instanceof ReadableStream ? byteLength : bytes.byteLength;
+  const size = bytes instanceof ReadableStream ? byteLength : bufferedByteLength(storage, bytes);
   if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes) throw new RangeError('文件超过内存拼装上限');
   const prefix = { huggingface: 'hf', webdav: 'wd' }[storage] || storage;
   const publicId = `${prefix}_${Date.now()}_${crypto.randomUUID().slice(0, 12)}.${extension}`;
@@ -78,7 +82,7 @@ export async function saveBufferedUpload(env, storage, bytes, file, writeMetadat
     try {
       share = await writeMetadata(env, key, {
         TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-        fileName: file.fileName, fileSize: bytes.byteLength ?? file.byteLength, storageType: storage,
+        fileName: file.fileName, fileSize: bufferedByteLength(storage, bytes) ?? file.byteLength, storageType: storage,
         ...(file.folderPath ? { folderPath: file.folderPath } : {}), ...fields,
       });
     } catch (error) {

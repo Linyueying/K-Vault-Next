@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestPost as upload } from '../functions/api/v1/upload.js';
 import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
 import { onRequestPost as initChunks } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
 import { onRequestPost as completeChunks } from '../functions/api/chunked-upload/complete.js';
+import { writeBufferedObject } from '../functions/utils/buffered-upload.js';
 import { checkUploadPolicy } from '../functions/utils/policy-enforce.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
@@ -102,6 +104,84 @@ test('protected Telegram uploads report unavailable metadata before uploading', 
   });
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error.code, 'SHARE_METADATA_UNAVAILABLE');
+});
+
+test('direct WebDAV upload reuses the native multipart File and commits its exact size and ETag', async t => {
+  const env = { img_url: makeKv(), WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'fixture', WEBDAV_PASSWORD: 'fixture' };
+  const data = new Uint8Array([0, 127, 255, 13, 10, 42]);
+  const form = new FormData();
+  form.set('file', new File([data], 'exact.bin', { type: 'application/x-test-bytes' }));
+  form.set('storageMode', 'webdav');
+  form.set('folderPath', 'docs');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push(init.method);
+    if (init.method === 'MKCOL') return new Response(null, { status: 201 });
+    assert.equal(init.method, 'PUT');
+    assert.ok(init.body instanceof File, 'the already-parsed File must reach fetch without another arrayBuffer()');
+    assert.equal(init.body.name, 'exact.bin');
+    assert.equal(init.redirect, undefined, 'a replayable body keeps the usual redirect policy');
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('content-type'), 'application/x-test-bytes');
+    assert.equal(headers.get('content-length'), String(data.length));
+    assert.deepEqual(new Uint8Array(await new Response(init.body).arrayBuffer()), data);
+    return new Response(null, { status: 201, headers: { ETag: '"fixture-etag"' } });
+  });
+  const request = new Request('https://app.example/upload', { method: 'POST', body: form });
+  const response = await directUpload({ request, env, data: { apiToken: { id: 'fixture' } } });
+  assert.equal(response.status, 200);
+  const [receipt] = await response.json();
+  assert.match(receipt.src, /^\/file\/webdav:wd_/);
+  const key = receipt.src.slice('/file/'.length);
+  const { metadata } = await env.img_url.getWithMetadata(key);
+  assert.equal(metadata.fileSize, data.byteLength);
+  assert.equal(metadata.fileName, 'exact.bin');
+  assert.equal(metadata.folderPath, 'docs');
+  assert.equal(metadata.webdavPath, 'docs/' + key.slice('webdav:'.length));
+  assert.equal(metadata.webdavEtag, '"fixture-etag"');
+  assert.deepEqual(calls, ['MKCOL', 'PUT']);
+});
+
+test('the WebDAV native Blob fast path cannot override the actual size or the existing cap', async () => {
+  const blob = new Blob([new Uint8Array(4)]);
+  // A declared byteLength is for streams; it must not understate a fixed body.
+  const limits = { fileName: 'file.bin', extension: 'bin', byteLength: 1, maxBytes: 2 };
+  await assert.rejects(writeBufferedObject({}, 'webdav', blob, limits), RangeError);
+  // Other buffered adapters still reject Blob, even when its size would fit.
+  await assert.rejects(writeBufferedObject({}, 's3', blob, { ...limits, maxBytes: 4 }), RangeError);
+});
+
+test('direct WebDAV keeps the non-Blob fallback, default MIME and conditional rollback', async t => {
+  const env = { img_url: makeKv(), WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'fixture', WEBDAV_PASSWORD: 'fixture' };
+  const data = new Uint8Array([23, 4, 0]);
+  let reads = 0;
+  const parsedForm = new Map([['storageMode', 'webdav'], ['file', {
+    name: 'compat.bin', size: data.byteLength, type: '', async arrayBuffer() { reads++; return data.buffer; },
+  }]]);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const headers = new Headers(init.headers);
+    calls.push({ method: init.method, path: new URL(url).pathname, ifMatch: headers.get('if-match') });
+    if (init.method === 'PUT') {
+      assert.equal(init.body, data.buffer);
+      assert.equal(headers.get('content-type'), 'application/octet-stream');
+      assert.equal(headers.get('content-length'), String(data.byteLength));
+      return new Response(null, { status: 201, headers: { ETag: '"specific"' } });
+    }
+    assert.equal(init.method, 'DELETE');
+    return new Response(null, { status: 204 });
+  });
+  const request = new Request('https://app.example/upload', { method: 'POST' });
+  const response = await directUpload({ request, env, data: { apiToken: { id: 'fixture' } } }, {
+    parsedForm, writeMetadata: async () => { throw new Error('fixture metadata write failed'); },
+  });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /fixture metadata write failed/);
+  assert.equal(reads, 1);
+  assert.deepEqual(calls.map(c => c.method), ['PUT', 'DELETE']);
+  assert.equal(calls[0].path, calls[1].path);
+  assert.equal(calls[1].ifMatch, '"specific"');
+  assert.equal(env.img_url.entries.size, 0);
 });
 
 test('URL mirroring rejects a declared size before consuming the response', async (t) => {
