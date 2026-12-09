@@ -1526,18 +1526,29 @@
             validateExpectedLength(downloadLength(res.headers), slot.length);
             // An arrayBuffer() fallback could consume an arbitrarily overlong body.
             if (!res.body?.getReader) throw downloadError("浏览器无法流式读取分片", "no-stream");
-            var buffer = new Uint8Array(slot.length), filled = 0;
+            // Keep the receive buffers in the exact shape needed by the sequential
+            // writer. Each attempt owns fresh blocks; none are visible before EOF.
+            var blocks = [], block, filled = 0;
             await readResponseBody(res, touch, check, signal, function (bytes) {
               ctx.tracker.recordReceived(bytes.byteLength);
               if (bytes.byteLength > slot.length - filled) throw downloadError("分段响应超出请求长度", "invalid");
-              buffer.set(bytes, filled);
-              filled += bytes.byteLength;
+              for (var pos = 0; pos < bytes.byteLength;) {
+                var at = filled % TELEGRAM_WRITE_BYTES;
+                if (!at) {
+                  block = new Uint8Array(Math.min(TELEGRAM_WRITE_BYTES, slot.length - filled));
+                  blocks.push(block);
+                }
+                var take = Math.min(block.length - at, bytes.byteLength - pos);
+                block.set(pos === 0 && take === bytes.byteLength ? bytes : bytes.subarray(pos, pos + take), at);
+                pos += take;
+                filled += take;
+              }
             }, false, slot.length);
             if (filled !== slot.length) throw downloadError("分片接收不完整，正在重试", "retry");
-            return buffer;
+            return blocks;
           });
         ctx.checkCancelled();
-        slot.bytes = data;
+        slot.blocks = data;
         slot.state = "ready";
         metrics.verifiedBytes += slot.length;
         if (++clean >= 4) { limit = lanes; clean = 0; }
@@ -1561,22 +1572,21 @@
     // across the transferable stream once per slice.
     async function emit(slot) {
       slot.state = "writing";
-      for (var pos = 0; pos < slot.length;) {
+      for (var i = 0; i < slot.blocks.length;) {
         ctx.checkCancelled();
         if (ctx.paused || ctx.offline()) { await ctx.wait(ctx.paused ? Infinity : 30000); continue; }
-        var end = Math.min(pos + TELEGRAM_WRITE_BYTES, slot.length);
+        var size = slot.blocks[i].byteLength; // The writer may detach the backing buffer.
         var started = Date.now();
-        await untilDownloadAbort(session.writer.write(slot.bytes.slice(pos, end)), lifecycle.signal,
+        await untilDownloadAbort(session.writer.write(slot.blocks[i]), lifecycle.signal,
           function () { return ctx.liveError; });
         ctx.checkCancelled();
         metrics.writeMs += Date.now() - started;
         if (metrics.firstEmittedMs === null) metrics.firstEmittedMs = Date.now() - ctx.startedAt;
-        metrics.emittedBytes += end - pos;
+        metrics.emittedBytes += size;
         ctx.loaded = metrics.emittedBytes;
-        pos = end;
+        slot.blocks[i++] = null;
         ctx.tracker.report(ctx.cooldownUntil() > Date.now() ? "cooldown" : "downloading");
       }
-      slot.bytes = null;
       slots.delete(slot.index);
       metrics.reservedBytes -= slot.length;
       metrics.nextIndex = ++nextIndex;

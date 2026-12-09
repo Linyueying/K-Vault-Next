@@ -106,7 +106,7 @@ function fixture(options = {}) {
     return options.get ? options.get(request, response) : response();
   };
   vm.runInNewContext(engine, {
-    window, navigator: nav, fetch, URL, Headers, Blob, Uint8Array, AbortController, ReadableStream,
+    window, navigator: nav, fetch, URL, Headers, Blob, Uint8Array: options.Bytes || Uint8Array, AbortController, ReadableStream,
     Date: timer.Date, setTimeout: timer.setTimeout, clearTimeout: timer.clearTimeout,
   });
   return {
@@ -184,6 +184,38 @@ test('short EOF re-requests the entire head; later verified data and the head re
   assert.equal(metrics.verifiedBytes, f.total); assert.equal(metrics.emittedBytes, f.total);
   assert.deepEqual(f.output, [...sequence(0, f.total)]);
   f.clean();
+});
+
+test('verified receive blocks can be transferred directly, even after a truncated multi-block attempt', async () => {
+  const data = sequence(0, 2 * MiB + 17), assembled = new WeakSet();
+  class ReceiveBlock extends Uint8Array {
+    set(source, offset) { super.set(source, offset); assembled.add(this); }
+  }
+  let emitted = 0;
+  const f = fixture({ sizes: [data.length], retain: false, Bytes: ReceiveBlock,
+    get(r, response) {
+      const chunks = r.attempt === 1 ? [new Uint8Array(MiB + 4).fill(255)] :
+        [data.subarray(0, 3), data.subarray(3, 2 * MiB + 11), data.subarray(2 * MiB + 11)];
+      return response({ body: new ReadableStream({ start(c) { for (const chunk of chunks) c.enqueue(chunk); c.close(); } }) });
+    },
+    write(bytes) {
+      assert.ok(assembled.has(bytes), 'writer receives the filled block, not a second copy');
+      assert.equal(bytes.byteOffset, 0); assert.equal(bytes.buffer.byteLength, bytes.byteLength);
+      const moved = new Uint8Array(structuredClone(bytes.buffer, { transfer: [bytes.buffer] }));
+      assert.deepEqual(moved, data.subarray(emitted, emitted + moved.length));
+      emitted += moved.length;
+    },
+  });
+  const job = f.start(); await drain();
+  assert.deepEqual(f.writes, [], 'a full block before a short EOF is not verified');
+  assert.equal(f.progress.at(-1).reservedBytes, data.length);
+  await f.timer.advance(900);
+  const { metrics } = await job.promise;
+  assert.deepEqual(f.writes, [MiB, MiB, 17]); assert.equal(emitted, data.length);
+  assert.deepEqual(f.gets.map(r => r.index), [0, 0]); assert.equal(metrics.retries, 1);
+  assert.equal(metrics.receivedBytes, data.length + MiB + 4); assert.equal(metrics.verifiedBytes, data.length);
+  assert.equal(metrics.emittedBytes, data.length); assert.equal(metrics.peakReservedBytes, data.length);
+  assert.equal(metrics.reservedBytes, 0); f.clean();
 });
 
 test('head 429 honours shared origin Retry-After even for a second job; B remains reserved, C is not admitted', async () => {
