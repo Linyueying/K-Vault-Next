@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
-import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
+import { clearTgFilePathMemoryCache, getTelegramFilePathCached, handleTelegramFile, onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
 
 import { registerFileRecord } from '../functions/utils/file-record.js';
 import { makeMigratedEnv, readAdminOptions } from './test-utils.mjs';
@@ -1314,6 +1314,62 @@ test('replacing a same-size later part invalidates the previous If-Range before 
   assert.equal(res.status, 412);
   assert.equal(res.headers.get('X-KVault-Download-Error'), 'version-changed');
   assert.equal(origin.mock.callCount(), 0);
+});
+
+test('concurrent Telegram path fills belong to one flight, scope, binding and writer request', async t => {
+  clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
+  const getFile = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok:true, result:{ file_path:'docs/test.txt' } }));
+  const store = () => {
+    const puts = [];
+    return { puts, async get() { return null; }, async put(key, path, options) {
+      puts.push([key,path,options.expirationTtl]);
+    } };
+  };
+  const one = store(), two = store();
+  const resolve = (kv, scope, jobs) => getTelegramFilePathCached(
+    { img_url:kv, COLLECT_TELEGRAM_READ_SCOPE:scope }, 'cold-id',
+    jobs ? { waitUntil(job) { jobs.push(job); } } : null);
+  const jobs = Array.from({ length:5 }, () => []);
+  const results = await Promise.all([
+    resolve(one,'a',jobs[0]), resolve(two,'a',jobs[1]), resolve(one,'a',jobs[2]),
+    resolve(one,'b',jobs[3]), resolve(one,'b',jobs[4]),
+  ]);
+  assert.deepEqual(results,Array(5).fill('docs/test.txt'));
+  assert.equal(getFile.mock.callCount(),2,'each scope keeps its own getFile flight');
+  const entry = scope => ['tgpath:' + scope + ':cold-id','docs/test.txt',7*24*3600];
+  assert.deepEqual(one.puts,[entry('a'),entry('b')]);
+  assert.deepEqual(two.puts,[entry('a')]);
+  assert.deepEqual(jobs.map(j=>j.length),[1,1,0,1,0],'only writers own waitUntil jobs');
+  await Promise.all(jobs.flat());
+
+  clearTgFilePathMemoryCache();
+  const writes = [];
+  await Promise.all([resolve(one,'a',null), resolve(one,'a',writes)]);
+  await Promise.all(writes);
+  assert.equal(writes.length,1,'an untracked write cannot suppress a waitUntil-backed one');
+  assert.deepEqual(one.puts,[entry('a'),entry('b'),entry('a'),entry('a')]);
+  assert.equal(getFile.mock.callCount(),3,'a later cold lookup has independent fill state');
+});
+
+test('failed Telegram path persistence is best effort and is not remembered by a later flight', async t => {
+  clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
+  const getFile = t.mock.method(globalThis,'fetch',async () =>
+    Response.json({ok:true,result:{file_path:'docs/test.txt'}}));
+  const jobs = [];
+  let puts = 0;
+  const env = {img_url:{async get(){ return null; }, async put() {
+    if (++puts === 1) throw new Error('fixture: path write unavailable');
+  }}};
+  const resolve = () => getTelegramFilePathCached(env,'retry-id',{waitUntil:p=>jobs.push(p)});
+  assert.deepEqual(await Promise.all([resolve(),resolve()]),['docs/test.txt','docs/test.txt']);
+  await Promise.all(jobs);
+  assert.equal(puts,1);
+  clearTgFilePathMemoryCache();
+  assert.equal(await resolve(),'docs/test.txt');
+  await Promise.all(jobs);
+  assert.equal(puts,2);
+  assert.equal(getFile.mock.callCount(),2);
 });
 
 test('ordinary Telegram files preserve Retry-After without refetching a valid path', async t => {

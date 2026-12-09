@@ -34,7 +34,7 @@ export function parseTelegramDownloadRetryAfter(value) {
 const TG_FILE_PATH_TTL_MS = 10 * 60 * 1000;
 const TG_FILE_PATH_MAX_ENTRIES = 256;
 const tgFilePathCache = new Map();      // fileId -> { path, expiresAt }
-const tgFilePathInFlight = new Map();   // fileId -> Promise（single-flight）
+const tgFilePathInFlight = new Map();   // scoped fileId -> active path lookup
 
 // ============================================================================
 // Telegram file_path 的 KV 持久化（延迟优化 P0-1）
@@ -204,15 +204,15 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
   }
 
   // ---- L3：Bot API（唯一可能跨洋的一跳） ----
-  let pending = tgFilePathInFlight.get(cacheId);
-  if (!pending) {
-    pending = getTelegramFilePathDetailed(env, fileId, options?.budget, options?.prefetch ? 1 : 3).finally(() => {
-      tgFilePathInFlight.delete(cacheId);
-    });
-    tgFilePathInFlight.set(cacheId, pending);
+  let flight = tgFilePathInFlight.get(cacheId);
+  if (!flight) {
+    const lookup = getTelegramFilePathDetailed(env, fileId, options?.budget, options?.prefetch ? 1 : 3)
+      .finally(() => tgFilePathInFlight.delete(cacheId));
+    flight = { lookup };
+    tgFilePathInFlight.set(cacheId, flight);
   }
 
-  const res = await pending;
+  const res = await flight.lookup;
   if (!res?.ok || !res.path) {
     if (options?.prefetch && res?.status === 429) rememberTgFilePath(cacheId, null, res.retryAfter);
     return res || { ok: false, path: null, status: 503, retryAfter: 2, error: 'Telegram getFile failed' };
@@ -238,13 +238,18 @@ export async function resolveTelegramFilePathDetailed(env, fileId, context = nul
         )
         .catch(() => console.warn('Failed to persist Telegram path cache'))
     );
-  } else if (persistKv) {
+  } else if (persistKv && !flight.kvWriters?.has(env.img_url)) {
+    // The flight fixes the scoped key and resolved path. Only its first waitUntil-backed
+    // writer per namespace does I/O; other requests never borrow its promise or binding.
     background(
       context,
       env.img_url
         .put(kvCacheKey, res.path, { expirationTtl: TG_PATH_KV_TTL_SECONDS })
         .catch((error) => console.warn('Failed to persist tgpath:', error?.message || error))
     );
+    if (typeof context?.waitUntil === 'function') {
+      (flight.kvWriters ??= new WeakSet()).add(env.img_url);
+    }
   }
 
   return { ok: true, path: res.path };
