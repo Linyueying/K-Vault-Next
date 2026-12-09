@@ -26,19 +26,38 @@ export function statement(env,sql,...args) { return env.DB.prepare(sql).bind(...
 export function matchesOwner(object,row) {
   return object?.customMetadata?.entry===row.id && Number(object.size)===row.bytes && (!row.r2_etag || object.etag===row.r2_etag);
 }
-export async function boundedBody(request,limit,exact=false,timeoutMs=45000) {
-  const reader=request.body?.getReader();
-  if (!reader) fail(400,'缺少请求内容。');
+function nativeExactReader(body) {
+  let reader;
+  try { reader=body.getReader({mode:'byob'}); }
+  catch (error) { if (!(error instanceof TypeError)) throw error; return null; }
+  if (typeof reader.readAtLeast==='function') return reader;
+  reader.releaseLock(); // Fallback is only safe before any read.
+  return null;
+}
+const WRONG_LENGTH='实际字节数与声明不一致。', TOO_LARGE='请求超出大小限制。';
+export async function boundedBody(request,limit,exact=false,timeoutMs=45000,{preferNativeExact=false}={}) {
+  const body=request.body;
+  if (!body) fail(400,'缺少请求内容。');
+  const native=preferNativeExact && exact && limit>0 && nativeExactReader(body);
+  const reader=native || body.getReader();
   const dst=new Uint8Array(limit); let received=0, timer;
   const stopped=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new CollectError(408,'上传超时，请重试。')),timeoutMs);});
   try {
+    if (native) {
+      // workerd fills and transfers dst. Keep its returned view; use a separate
+      // byte for EOF so a second read cannot detach the payload before hashing.
+      const {value}=await Promise.race([native.readAtLeast(limit,dst),stopped]);
+      if (value?.byteLength!==limit) fail(400,WRONG_LENGTH);
+      if (!(await Promise.race([native.read(new Uint8Array(1)),stopped])).done) fail(413,TOO_LARGE);
+      return value;
+    }
     for (;;) {
       const {done,value}=await Promise.race([reader.read(),stopped]);
       if (done) break;
-      if (value.byteLength>limit-received) fail(413,'请求超出大小限制。');
+      if (value.byteLength>limit-received) fail(413,TOO_LARGE);
       dst.set(value,received); received+=value.byteLength;
     }
-    if (exact && received!==limit) fail(400,'实际字节数与声明不一致。');
+    if (exact && received!==limit) fail(400,WRONG_LENGTH);
     return dst.subarray(0,received);
   } catch (error) { reader.cancel().catch(()=>{}); throw error; }
   finally { clearTimeout(timer); reader.releaseLock(); }
