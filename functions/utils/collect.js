@@ -227,7 +227,9 @@ async function downloadEntry(context,entry) {
   if(!row)fail(404,'收件不可用。');
   if(row.backend==='telegram'){
     const metadata=await collectTelegramManifest(env,row);
-    if(request.method==='GET'&&!request.headers.has('Range')&&metadata.telegramChunks.length>1)return telegramDownloadPage(row.name,row.bytes);
+    // Only this admin-authenticated review may report a subsequent download to
+    // the admin transfer tab. Ordinary/shared Telegram landing pages never opt in.
+    if(request.method==='GET'&&!request.headers.has('Range')&&metadata.telegramChunks.length>1)return telegramDownloadPage(row.name,row.bytes,{adminReview:true});
     const response=await handleTelegramFile(context,row.id,{metadata});
     if(![200,206].includes(response.status))return response;
     return attachment(response,row.name);

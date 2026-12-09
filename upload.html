@@ -93,7 +93,7 @@
           <section class="card panel" aria-labelledby="transfer-retry-title">
             <div class="panel__head">
               <h1 class="panel__title" id="transfer-retry-title">重试传输</h1>
-              <a class="btn btn--sm" href="/admin/transfers">返回传输记录</a>
+              <a class="btn btn--sm" href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看传输</a>
             </div>
             <p v-if="authChecking" role="status">正在检查上传权限…</p>
             <p v-else-if="!transferRecordsAllowed" role="status">
@@ -105,6 +105,7 @@
               <p class="transfer-retry__name">{{ transferRetryRecord.name }}</p>
               <p>{{ formatSize(transferRetryRecord.size) }} · {{ storageLabel(transferRetryRecord.mode) }} · {{ transferRetryRecord.folderPath || '根目录' }}</p>
               <p v-if="transferRetryRecord.status === 'success'" role="status">文件已上传成功。</p>
+              <p v-else-if="transferRetryRecord.outcomeUnknown" role="status">保存结果待确认。请先核对目标目录，不要重复上传。</p>
               <template v-else-if="!uploadingFiles.length">
                 <p>请选择原文件。仍有效的分片会话会跳过已确认的分片。</p>
                 <button type="button" class="btn btn--primary" :disabled="transferRetryChecking || guestBlocked" @click="$refs.transferRetryInput.click()">
@@ -400,6 +401,10 @@
             </div>
           </section>
         </transition>
+
+        <p v-if="transferRecordsAllowed && (uploadingFiles.length || urlTasks.length)" class="kv-transfer-card__detail">
+          <a href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看全部传输</a>。上传期间请保留本页，暂停和继续仍在本页操作。
+        </p>
 
 <!-- 上传队列 —— 独立组件（见 index.js 的 uploadQueueComponent）。
      队列是整页里变化最频繁的部分（进度每秒都在动），单独成组件之后它的更新
@@ -1282,8 +1287,9 @@
     <script defer src="/assets/js/upload-engine.js?v=4"></script>
     <script defer src="/assets/js/airdrop.js"></script>
     <script defer src="/assets/js/transfer-records.js"></script>
+    <script defer src="/assets/js/transfer-center.js"></script>
     <script defer src="/assets/js/upload-metrics.js"></script>
-    <script defer src="/assets/js/index.js?v=upload-engine-5"></script>
+    <script defer src="/assets/js/index.js?v=transfer-center-1"></script>
     <script defer src="/assets/js/branding.js?v=20260927"></script>
   </body>
 </html>

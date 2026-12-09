@@ -17,6 +17,7 @@
 <script src="/assets/js/theme.js?v=20260305"></script>
 <link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
+<script src="/assets/js/transfer-center.js"></script>
 <script src="/assets/js/download-engine.js"></script>
   <link rel="stylesheet" href="/assets/css/quick-look.css">
   <script defer src="/assets/js/preview-gestures.js"></script>
@@ -1281,7 +1282,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* =========================================================
    板块分页容器
    ---------------------------------------------------------
-   五个板块（文件 / 分享 / 接入 / 存储 / 设置）同处一页，
+   四个主板块（文件 / 分享 / 设置 / 传输）同处一页，
    由 v-show 控制显隐 —— 切板块不重挂载，保留搜索词、列表与滚动位置，
    也不会重播首屏动画（与「切目录不抽搐」的既有理念一致）。
    ========================================================= */
@@ -1345,7 +1346,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* 后台底部导航：与设置卡片共用底色与细边，不使用折射或图标弹跳。 */
 .admin-dock{
   --dock-gap:var(--sp-1);
-  --dock-count:3;
+  --dock-count:4;
   --dock-pos:0;
   --dock-edge-start:max(var(--sp-3),env(safe-area-inset-left,0px));
   --dock-edge-end:max(var(--sp-3),env(safe-area-inset-right,0px));
@@ -1663,6 +1664,19 @@ html[data-perf="low"] .admin-dock .dock__indicator{transition:none}
 .rec-toolbar__right{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}
 .rec-count{font-size:.8rem;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .admin-transfer-card { margin-bottom: var(--sp-2); }
+.transfer-hint{margin:0;color:var(--text-sub);font-size:var(--fs-sm)}
+.transfer-sr-only{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.transfer-notice{position:fixed;z-index:101;left:max(var(--sp-3),env(safe-area-inset-left,0px));right:max(var(--sp-3),env(safe-area-inset-right,0px));
+  bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + var(--sp-2));max-width:440px;margin-inline:auto}
+.transfer-notice--above-selection{bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + 78px)}
+.transfer-notice .kv-transfer-card__name{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.transfer-dock-badge{position:absolute;inset-block-start:0;inset-inline-end:3px;min-width:1.3em;padding:0 3px;border-radius:var(--r-pill);
+  background:var(--action-bg);color:var(--action-text);font-size:var(--fs-xs);font-weight:700;text-align:center;line-height:1.3;font-variant-numeric:tabular-nums}
+@media(max-width:540px){
+  .transfer-notice--above-selection{bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + 108px)}
+  .transfer-hub .kv-transfer-card{flex-wrap:wrap}
+  .transfer-task-actions:not(:empty){flex-basis:100%;justify-content:flex-end}
+}
 .admin-transfer-records { display: grid; gap: var(--sp-2); list-style: none; padding: 0; margin: 0; }
 .rec-group{list-style:none;margin:0;padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
 html[data-theme="dark"] .rec-group{border:1px solid rgba(148,163,184,.12);box-shadow:none}
@@ -2074,12 +2088,6 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
               </svg>
               <span>回收站</span>
             </button>
-            <button type="button" class="dropdown-item" role="menuitem" @click="openMenu=null; goSection('transfers')">
-              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>
-              </svg>
-              <span>传输记录</span>
-            </button>
             <button type="button" class="dropdown-item" role="menuitem" @click="openMenu=null; openShowManager()">
               <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
                 <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
@@ -2118,8 +2126,8 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 
   <div class="admin-content">
   <!-- ===== 工具栏 ===== -->
-  <!-- ===== 板块容器：dock 切换的三个分区 =====
-       文件浏览 / 分享管理 / 系统设置。
+  <!-- ===== 板块容器：Dock 的四个独立分区 =====
+       文件浏览 / 分享管理 / 系统设置 / 传输。
        用 v-show 而非 v-if —— 切板块不重挂载，保留搜索词、列表与滚动位置，
        也不会重播首屏动画。 -->
   <aside v-if="activeSection !== 'system' && d1Upgrade && d1Upgrade.phase !== 'ready'" class="liquid-card d1-upgrade-notice" role="status">
@@ -2139,7 +2147,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
 
-  <div v-if="telegramDownload" class="kv-transfer-card admin-transfer-card">
+  <div v-if="telegramDownload && !transferCenterAvailable" class="kv-transfer-card admin-transfer-card">
     <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-download"></i></span>
     <div class="kv-transfer-card__body">
       <strong class="kv-transfer-card__name" :title="telegramDownload.fileName">{{ telegramDownload.fileName }}</strong>
@@ -2155,7 +2163,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </div>
 
-  <div v-if="r2Move" class="kv-transfer-card admin-transfer-card">
+  <div v-if="r2Move && !transferCenterAvailable" class="kv-transfer-card admin-transfer-card">
     <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
     <div class="kv-transfer-card__body">
       <strong class="kv-transfer-card__name" :title="r2Move.name">{{ r2Move.name }}</strong>
@@ -2610,82 +2618,66 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </section>
   </section>
 
-  <section class="section" data-section="transfers" v-show="activeSection==='transfers'">
+  <section class="section transfer-hub" data-section="transfers" v-show="activeSection==='transfers'">
     <section class="rec-page" aria-labelledby="transfers-title">
       <header class="rec-bar">
-        <div class="rec-bar__left">
-          <button type="button" class="hdr-ghost-btn" @click="goSection('files')" title="返回文件" aria-label="返回文件">
-            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
-          </button>
-          <h2 id="transfers-title" class="rec-bar__title">传输记录</h2>
-        </div>
-        <div class="rec-bar__right">
-          <button type="button" class="hdr-ghost-btn" @click="loadTransferRecords()" title="刷新" aria-label="刷新传输记录">
-            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
-            </svg>
-          </button>
-        </div>
+        <h2 id="transfers-title" ref="transferHeading" tabindex="-1" class="rec-bar__title">传输</h2>
+        <span class="rec-count">{{ visibleTransferRecords.length }} 项任务</span>
       </header>
-
-      <div v-if="transferRecordsError" class="rec-empty">
-        <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
-        <span role="alert">无法读取传输记录</span>
-        <button type="button" class="rec-act rec-act--primary" @click="loadTransferRecords()">重试</button>
+      <p class="transfer-hint">在这里查看上传、下载和移动任务。交给浏览器的下载，请在浏览器下载列表中查看是否完成。</p>
+      <div class="rec-toolbar">
+        <div class="kv-segment share-seg-scroll" role="group" aria-label="按传输类型筛选">
+          <button v-for="kind in transferKinds" :key="kind.value" class="kv-segment__item" type="button"
+                  :aria-pressed="transferKind === kind.value" @click="transferKind = kind.value">{{ kind.label }}</button>
+        </div>
+        <div class="kv-segment share-seg-scroll" role="group" aria-label="按传输状态筛选">
+          <button v-for="filter in transferFilters" :key="filter.value" class="kv-segment__item" type="button"
+                  :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">{{ filter.label }}</button>
+        </div>
       </div>
-      <template v-else>
-        <div class="rec-toolbar">
-          <div class="kv-segment" role="group" aria-label="按传输状态筛选">
-            <button v-for="filter in transferFilters" :key="filter.value" type="button" class="kv-segment__item"
-                    :class="{ 'is-active': transferFilter === filter.value }"
-                    :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">
-              <span>{{ filter.label }}</span>
-              <span class="kv-segment__count">{{ filter.count }}</span>
-            </button>
+      <div v-if="transferRecordsError" class="rec-toolbar">
+        <span role="alert">未能读取本浏览器的上传历史，当前任务不受影响。</span>
+        <button type="button" class="rec-act" @click="loadTransferRecords()">重试读取</button>
+      </div>
+      <ul v-if="visibleTransferRecords.length" class="admin-transfer-records" aria-label="传输任务">
+        <li v-for="record in visibleTransferRecords" :key="record.id" class="kv-transfer-card">
+          <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="transferIcon(record.kind)"></i></span>
+          <div class="kv-transfer-card__body">
+            <strong class="kv-transfer-card__name" :title="record.name">{{ record.name }}</strong>
+            <div class="kv-transfer-card__meta">
+              <span>{{ transferKindLabel(record.kind) }}</span>
+              <span class="kv-transfer-card__status" :class="transferStatusClass(record.status)">{{ transferStatusLabel(record.status) }}</span>
+              <span v-if="record.bytes != null">{{ formatSize(record.bytes) }}<template v-if="record.total != null"> / {{ formatSize(record.total) }}</template></span>
+              <span v-else-if="record.total != null">{{ formatSize(record.total) }}</span>
+              <span v-if="record.progress != null">{{ Math.floor(record.progress) }}%</span>
+              <span v-if="record.updatedAt">{{ formatDateTime(record.updatedAt) }}</span>
+            </div>
+            <progress v-if="record.progress != null" class="kv-transfer-progress" :value="record.progress" max="100" :aria-label="transferKindLabel(record.kind) + '进度'"></progress>
+            <p v-if="record.detail" class="kv-transfer-card__detail">{{ record.detail }}</p>
+            <p v-else-if="record.stale" class="kv-transfer-card__detail">发起页面已关闭或暂未更新，无法确认最新结果。</p>
+            <p v-else-if="record.local === false && ['queued','running','paused'].includes(record.status)" class="kv-transfer-card__detail">此任务在其他页面进行，请回到发起页面操作。</p>
+            <p v-if="record.legacyInfo" class="kv-transfer-card__detail">{{ record.legacyInfo }}</p>
           </div>
-          <span class="rec-count" aria-live="polite">{{ visibleTransferRecords.length }} 条</span>
-        </div>
-
-        <ul v-if="visibleTransferRecords.length" class="admin-transfer-records" aria-label="上传记录">
-          <li v-for="record in visibleTransferRecords" :key="record.id" class="kv-transfer-card">
-            <div class="rec-row__main">
-              <div class="kv-transfer-card__icon" aria-hidden="true">
-                <svg class="lucide-ico" viewBox="0 0 24 24">
-                  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
-                </svg>
-              </div>
-              <div class="kv-transfer-card__body">
-                <div class="kv-transfer-card__name" :title="record.name">{{ record.name }}</div>
-                <div class="kv-transfer-card__meta">
-                  <span :title="record.folderPath || '根目录'">{{ record.folderPath || '根目录' }}</span>
-                  <span class="rec-meta__dot" aria-hidden="true">·</span>
-                  <span>{{ formatSize(record.size) }}</span>
-                  <span class="rec-meta__dot" aria-hidden="true">·</span>
-                  <span>{{ record.mode ? String(record.mode).toUpperCase() : '未知' }}</span>
-                  <span class="rec-meta__dot" aria-hidden="true">·</span>
-                  <span>{{ formatDateTime(record.updatedAt) }}</span>
-                </div>
-                <p v-if="record.error" class="kv-transfer-card__detail kv-transfer-card__status--error">{{ record.error }}</p>
-              </div>
-            </div>
-            <div class="kv-transfer-card__actions">
-              <span class="kv-transfer-card__status" :class="record.status === 'success' ? 'kv-transfer-card__status--success' : 'kv-transfer-card__status--error'">
-                {{ record.status === 'success' ? '成功' : '失败' }}
-              </span>
-              <a v-if="record.status === 'failed'" class="btn btn--sm"
-                 :aria-label="'重试上传 ' + record.name"
-                 :href="'/upload?retry=' + encodeURIComponent(record.id)">重试</a>
-            </div>
-          </li>
-        </ul>
-        <div v-else class="rec-empty">
-          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>
-          </svg>
-          <strong>{{ transferFilter === 'failed' ? '没有失败的传输' : transferFilter === 'success' ? '没有成功的传输' : '暂无传输记录' }}</strong>
-          <button v-if="transferFilter !== 'all'" type="button" class="rec-act" @click="transferFilter = 'all'">查看全部</button>
-        </div>
-      </template>
+          <div v-if="record.canPause || record.canResume || record.canCancel || record.canRetry || record.retryLegacy" class="kv-transfer-card__actions transfer-task-actions">
+            <button v-if="record.canPause" type="button" class="btn btn--sm" :aria-label="'暂停 ' + record.name" @click="runTransferAction('pause',record.id)">暂停</button>
+            <button v-if="record.canResume" type="button" class="btn btn--sm" :aria-label="'继续 ' + record.name" @click="runTransferAction('resume',record.id)">继续</button>
+            <button v-if="record.canCancel" type="button" class="btn btn--ghost btn--sm" :aria-label="'取消 ' + record.name" @click="runTransferAction('cancel',record.id)">取消</button>
+            <button v-if="record.canRetry" type="button" class="btn btn--sm" :aria-label="'重试 ' + record.name" @click="runTransferAction('retry',record.id)">重试</button>
+            <a v-else-if="record.retryLegacy" class="btn btn--sm" :aria-label="'重新选择并上传 ' + record.name"
+               :href="'/upload?retry=' + encodeURIComponent(record.id)">重新选择文件</a>
+          </div>
+        </li>
+      </ul>
+      <div v-else-if="fileWorkspaceAuth === 'checking' || fileWorkspaceAuth === 'pending'" class="rec-empty">正在读取任务…</div>
+      <div v-else-if="fileWorkspaceAuth === 'failed'" class="rec-empty">
+        <strong>未能验证后台登录状态</strong>
+        <button type="button" class="rec-act" @click="initializeFileWorkspace()">重试</button>
+      </div>
+      <div v-else class="rec-empty">
+        <strong>{{ transferFilter === 'all' && transferKind === 'all' ? '暂无传输任务' : '没有符合条件的任务' }}</strong>
+        <span v-if="transferFilter === 'all' && transferKind === 'all'">从文件列表开始下载、上传或移动后，可在这里查看进度。</span>
+        <button v-else type="button" class="rec-act" @click="transferFilter = transferKind = 'all'">查看全部</button>
+      </div>
     </section>
   </section>
 
@@ -4843,6 +4835,7 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         <button v-if="adminUpload.busy" class="btn" type="button"
                 :disabled="adminUpload.stopRequested" @click="cancelAdminUploadBatch">停止队列</button>
         <button v-else class="btn" type="button" @click="closeAdminUpload">{{ adminUpload.started ? '关闭' : '取消' }}</button>
+        <button v-if="adminUpload.started" type="button" class="btn" @click="viewAdminUploadTransfers">在传输中查看</button>
         <button v-if="!adminUpload.started" class="btn btn--primary" type="submit" :disabled="!adminUploadCanStart">开始上传</button>
       </div>
     </form>
@@ -5101,19 +5094,36 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   </div>
   </transition>
 
+  <!-- A stable live region announces lifecycle changes, never each progress tick. -->
+  <p class="transfer-sr-only" role="status" aria-live="polite" aria-atomic="true">{{ transferAnnouncement }}</p>
+  <aside v-if="transferNotice && activeSection !== 'transfers'" class="transfer-notice kv-transfer-card kv-transfer-card--raised"
+         @focusin="holdTransferNotice" @focusout="releaseTransferNotice"
+         :class="{'transfer-notice--above-selection': activeSection==='files' && (longPressActive || selectedCount)}" aria-label="传输提醒">
+    <div class="kv-transfer-card__body">
+      <strong class="kv-transfer-card__name">{{ transferNotice }}</strong>
+    </div>
+    <div class="kv-transfer-card__actions">
+      <button type="button" class="btn btn--sm" @click="openTransferNotice">查看传输</button>
+      <button type="button" class="hdr-ghost-btn" aria-label="关闭传输提醒" @click="dismissTransferNotice">
+        <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg>
+      </button>
+    </div>
+  </aside>
+
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
   <nav class="dock admin-dock" aria-label="后台板块"
        ref="dockEl"
        :class="{ 'is-dragging': dockDragActive }"
        :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
+       @keydown="onDockNavKey"
        @pointerdown="onDockPointerDown"
        @pointermove="onDockPointerMove"
        @pointerup="onDockPointerUp"
        @pointercancel="onDockPointerCancel">
     <span class="dock__indicator" aria-hidden="true"></span>
 
-    <button class="dock__btn" type="button" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash' || activeSection==='transfers'}"
-            :aria-current="activeSection==='files' ? 'page' : (['trash', 'transfers'].includes(activeSection) ? 'true' : null)"
+    <button class="dock__btn" type="button" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash'}"
+            :aria-current="activeSection==='files' ? 'page' : (activeSection==='trash' ? 'true' : null)"
             @click="onDockClick(0, () => goSection('files'))">
       <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
@@ -5134,6 +5144,14 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
         <path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/>
         <circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>
       </svg><span>设置</span>
+    </button>
+    <button class="dock__btn" type="button" data-dock-slot="3" :class="{active: activeSection==='transfers'}"
+            :aria-current="activeSection==='transfers' ? 'page' : null" :aria-label="transferDockLabel"
+            @click="onDockClick(3, () => goSection('transfers'))">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4"/>
+      </svg><span>传输</span>
+      <small v-if="transferActiveCount || transferUnseen" class="transfer-dock-badge" aria-hidden="true">{{ transferActiveCount ? (transferActiveCount > 99 ? '99+' : transferActiveCount) : '•' }}</small>
     </button>
   </nav>
   </div>
@@ -5268,8 +5286,8 @@ const folderNodeComponent = {
   `,
 };
 
-/* Dock 顺序同时用于后台路径和滑动指示器格位（4 格：文件 / 分享 / 存储 / 设置）。 */
-const SECTION_ORDER = ['files', 'shares', 'system'];
+/* Dock 顺序同时用于后台路径和滑动指示器格位。 */
+const SECTION_ORDER = ['files', 'shares', 'system', 'transfers'];
 const STORAGE_SETTINGS_HASH = '#storage-settings';
 const ADMIN_VIEW_MODE_KEY = 'adminViewMode';
 
@@ -5279,7 +5297,18 @@ function initialAdminViewMode() {
   catch { return 'grid'; }
 }
 
-const FILE_SUB_SECTIONS = ['trash', 'transfers'];
+const TRANSFER_KINDS = { upload: '上传', download: '下载', move: '移动', airdrop: '隔空投送' };
+const TRANSFER_STATES = {
+  queued: ['排队中', 'info'], running: ['进行中', 'info'], paused: ['已暂停', 'warn'],
+  done: ['已完成', 'success'], failed: ['失败', 'error'], cancelled: ['已取消', 'warn'],
+  'handed-off': ['已交给浏览器', 'info'], unknown: ['待确认', 'warn'],
+};
+function transferGroup(status) {
+  if (['queued', 'running', 'paused'].includes(status)) return 'active';
+  return ['done', 'handed-off', 'cancelled'].includes(status) ? 'ended' : 'attention';
+}
+
+const FILE_SUB_SECTIONS = ['trash'];
 const DOCK_SLOT_BY_SECTION = Object.fromEntries(SECTION_ORDER.map((section, index) => [section, index]));
 
 function adminSectionFromPath(path) {
@@ -5455,7 +5484,9 @@ const __kvApp = Vue.createApp({
     trashBusy: false,
     transferRecords: [],
     transferRecordsError: false,
-    transferFilter: 'all',
+    transferFilter: 'all', transferKind: 'all', transferLiveRows: [], transferUnseen: false,
+    transferNotice: '', transferAnnouncement: '', transferHistoryEnabled: false,
+    transferCenterAvailable: Boolean(window.KVaultTransferCenter?.subscribe),
     dockDrag: { active:false, lock:'', x0:0, y0:0, pos0:0, pos:0, from:-1, to:-1, moved:false, pointerId:-1, el:null },
 
     /* ===== 动效状态 ===== */
@@ -5900,17 +5931,37 @@ const __kvApp = Vue.createApp({
       return hours + ' 小时';
     },
     /* ---------- 板块分页 / Dock ---------- */
+    transferKinds() {
+      return [{ value: 'all', label: '全部类型' }, ...Object.entries(TRANSFER_KINDS).map(([value, label]) => ({ value, label }))];
+    },
     transferFilters() {
-      const failures = this.transferRecords.filter(record => record.status === 'failed').length;
-      return [
-        { value: 'all', label: '全部', count: this.transferRecords.length },
-        { value: 'failed', label: '失败', count: failures },
-        { value: 'success', label: '成功', count: this.transferRecords.length - failures },
-      ];
+      return [{value:'all',label:'全部状态'}, {value:'active',label:'进行中'}, {value:'attention',label:'需查看'}, {value:'ended',label:'已结束'}];
+    },
+    transferRows() {
+      const history = new Map(this.transferRecords.map(record => [record.id, record]));
+      const rows = this.transferLiveRows.map(row => {
+        const record = row.kind === 'upload' ? history.get(row.id) : null;
+        if (!record) return row;
+        history.delete(row.id);
+        return { ...row, retryLegacy: row.status === 'failed' && record.status === 'failed' && !record.outcomeUnknown };
+      });
+      for (const record of history.values()) {
+        rows.push({ id: record.id, kind: 'upload', name: record.name, total: record.size,
+          status: record.status === 'success' ? 'done' : record.outcomeUnknown ? 'unknown' : 'failed',
+          detail: record.error, legacyInfo: [record.folderPath || '根目录', String(record.mode || '').toUpperCase()].filter(Boolean).join(' · '),
+          updatedAt: record.updatedAt, retryLegacy: record.status === 'failed' && !record.outcomeUnknown });
+      }
+      // Keep running tasks visible and stable while parallel progress updates arrive.
+      return rows.sort((a, b) => Number(transferGroup(b.status) === 'active') - Number(transferGroup(a.status) === 'active')
+        || (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
     },
     visibleTransferRecords() {
-      if (this.transferFilter === 'all') return this.transferRecords;
-      return this.transferRecords.filter(record => record.status === this.transferFilter);
+      return this.transferRows.filter(row => (this.transferKind === 'all' || row.kind === this.transferKind)
+        && (this.transferFilter === 'all' || transferGroup(row.status) === this.transferFilter));
+    },
+    transferActiveCount() { return this.transferLiveRows.filter(row => transferGroup(row.status) === 'active').length; },
+    transferDockLabel() {
+      return '传输' + (this.transferActiveCount ? '，' + this.transferActiveCount + ' 项进行中' : '') + (this.transferUnseen ? '，有新结果' : '');
     },
     /* 面板可见性由板块派生：这些面板已内联为板块内容，
        「打开 X 面板」等价于「切到 X 所在板块」。
@@ -7836,6 +7887,9 @@ const __kvApp = Vue.createApp({
       if (this.passkeyAvailable && this.activeSection === 'system') this.loadPasskeys();
       this.collectAdmin.authReady = true;
       this.deploymentVersionReady = a.authenticated === true && a.authRequired === true;
+      this.transferHistoryEnabled = a.authenticated === true && a.authRequired === true;
+      window.KVaultTransferCenter?.setHistoryEnabled(this.transferHistoryEnabled);
+      this.loadTransferRecords();
       if (this.activeSection === 'system') this.loadDeploymentVersion();
       if (this.activeSection === 'shares' && this.shareTab === 'collect') this.activateCollectPanel();
 
@@ -8050,14 +8104,72 @@ const __kvApp = Vue.createApp({
       }
     },
 
+    transferKindLabel(kind) { return TRANSFER_KINDS[kind] || '传输'; },
+    transferStatusLabel(status) { return TRANSFER_STATES[status]?.[0] || '待确认'; },
+    transferStatusClass(status) { return 'kv-transfer-card__status--' + (TRANSFER_STATES[status]?.[1] || 'warn'); },
+    transferIcon(kind) { return 'fas ' + ({upload:'fa-arrow-up', download:'fa-arrow-down', move:'fa-arrow-right-arrow-left', airdrop:'fa-paper-plane'}[kind] || 'fa-file'); },
+    async runTransferAction(action, id) {
+      const applied = await window.KVaultTransferCenter?.[action]?.(id);
+      if (applied === false) this.showToast('操作未执行，请查看任务的最新状态。', 'info');
+    },
+    subscribeTransfers() {
+      const center = window.KVaultTransferCenter;
+      if (!center?.subscribe) return;
+      this._unsubscribeTransfers = center.subscribe((rows, change) => {
+        this.transferLiveRows = rows;
+        if (!change?.local || !['begin','finish'].includes(change.type) || !change.row) return;
+        if (change.type === 'finish' && this.activeSection !== 'transfers') this.transferUnseen = true;
+        // One short notice for a synchronous batch (including immediate browser handoff).
+        // Never steal scroll/focus, and never announce progress, replay or another tab's storage events.
+        if (!this._pendingTransferNotes) this._pendingTransferNotes = new Map();
+        this._pendingTransferNotes.set(change.row.id, { type:change.type, row:change.row });
+        if (!this._transferNoteDelay) this._transferNoteDelay = setTimeout(() => this.flushTransferNotes(), 120);
+      });
+    },
+    flushTransferNotes() {
+      this._transferNoteDelay = null;
+      const notes = [...(this._pendingTransferNotes?.values() || [])];
+      this._pendingTransferNotes?.clear();
+      if (!notes.length) return;
+      const counts = new Map();
+      for (const {type, row} of notes) {
+        const label = type === 'begin' ? (row.status === 'queued' ? '已加入队列' : '已开始') : this.transferStatusLabel(row.status);
+        counts.set(label, (counts.get(label) || 0) + 1);
+      }
+      const {row} = notes[0];
+      const text = notes.length === 1
+        ? this.transferKindLabel(row.kind) + [...counts.keys()][0] + '：' + row.name
+        : [...counts].map(([label,n]) => n + ' 项' + label).join('，');
+      this.transferAnnouncement = text;
+      if (this.activeSection !== 'transfers') {
+        this.transferNotice = text;
+        this.releaseTransferNotice();
+      }
+    },
+    holdTransferNotice() { clearTimeout(this._transferNoticeEnd); this._noticeFocused = true; },
+    releaseTransferNotice(event) {
+      if (event?.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
+      if (event) this._noticeFocused = false;
+      clearTimeout(this._transferNoticeEnd);
+      if (!this._noticeFocused) this._transferNoticeEnd = setTimeout(() => this.dismissTransferNotice(), 7000);
+    },
+    openTransferNotice() {
+      this.goSection('transfers');
+      this.$nextTick(() => this.$refs.transferHeading?.focus({ preventScroll:true }));
+    },
+    dismissTransferNotice() {
+      this._noticeFocused = false;
+      clearTimeout(this._transferNoticeEnd);
+      this.transferNotice = '';
+    },
     loadTransferRecords(event) {
-      if (this.activeSection !== 'transfers') return;
+      if (this.activeSection !== 'transfers' || !this.transferHistoryEnabled) return;
       const store = window.KVaultTransferRecords;
       if (event?.type === 'storage' && event.key && !event.key.startsWith(store?.prefix || 'kvault:transfer:')) return;
       try {
         this.transferRecords = store.list();
         this.transferRecordsError = false;
-      } catch (e) {
+      } catch {
         this.transferRecordsError = true;
       }
     },
@@ -8140,6 +8252,8 @@ const __kvApp = Vue.createApp({
       } else if (name === 'trash') {
         this.loadTrash();
       } else if (name === 'transfers') {
+        this.transferUnseen = false;
+        this.dismissTransferNotice();
         this.loadTransferRecords();
       } else if (name === 'system') {
         this.loadDeploymentVersion();
@@ -8253,6 +8367,15 @@ const __kvApp = Vue.createApp({
       const d = this.dockDrag;
       d.active = false; d.lock = '';
       this.clearDockPos();
+    },
+    onDockNavKey(event) {
+      const slots = [...this.$refs.dockEl.querySelectorAll('[data-dock-slot]')];
+      const index = slots.indexOf(event.target);
+      if (index < 0 || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? slots.length - 1
+        : (index + (event.key === 'ArrowRight' ? 1 : -1) + slots.length) % slots.length;
+      slots[next].focus();
     },
     /* 统一入口：拖拽后的合成 click 直接吞掉 */
     onDockClick(slot, fn) {
@@ -8668,6 +8791,23 @@ const __kvApp = Vue.createApp({
     },
     handleMoveFolderNode(node) { if (node && node.path) this.openMoveFolder(node.path); },
 
+    async requestMoveStep(task, url, options) {
+      let response, result;
+      try {
+        response = await fetch(url, options);
+        result = await response.json();
+      } catch (error) {
+        task?.finish({status:'unknown', detail:'未取得服务端回执，请刷新文件列表核对结果。'});
+        throw error;
+      }
+      if (response.ok === false || result?.success !== true) {
+        const unknown = response.status >= 500 || typeof result?.success !== 'boolean';
+        const detail = KVault.errorMessage(result, '未能确认移动结果');
+        task?.finish({status: unknown ? 'unknown' : 'failed', detail});
+        throw new Error(detail);
+      }
+      return result;
+    },
     async moveFolderInto(sourcePath, targetParentPath, opts = {}) {
       const source = this.normalizeFolderPath(sourcePath || '');
       const parent = this.normalizeFolderPath(targetParentPath || '');
@@ -8681,12 +8821,13 @@ const __kvApp = Vue.createApp({
       if (targetPath === source || targetPath.startsWith(source + '/')) {
         throw new Error('不能将文件夹移动到自身或子目录内');
       }
-      const r = await fetch('/api/manage/folders', {
+      const task = window.KVaultTransferCenter?.begin({kind:'move', name:folderName, status:'running', detail:'正在移动文件夹'});
+      await this.requestMoveStep(task, '/api/manage/folders', {
         method: 'PUT', credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sourcePath: source, targetPath })
-      }).then(res => res.json());
-      if (!r.success) throw new Error(KVault.errorMessage(r, '移动文件夹失败'));
+      });
+      task?.finish({status:'done', detail:'文件夹已移动到 ' + (parent || '根目录')});
 
       if (this.folderPath === source || this.folderPath.startsWith(source + '/')) {
         const suffix = this.folderPath === source ? '' : this.folderPath.slice(source.length);
@@ -8694,7 +8835,7 @@ const __kvApp = Vue.createApp({
         try { localStorage.setItem('adminFolderPath', this.folderPath); } catch (e) {}
       }
       if (!opts.silent) {
-        this.showToast(`已将文件夹移动到 ${parent || '根目录'}`, 'success');
+        if (!task) this.showToast(`已将文件夹移动到 ${parent || '根目录'}`, 'success');
         await this.refresh();
       }
       return true;
@@ -8715,7 +8856,7 @@ const __kvApp = Vue.createApp({
         if (files.length) {
           await this.moveTo(files, targetParent);
         } else if (moved) {
-          this.showToast('已移动 ' + moved + ' 个文件夹到 ' + (targetParent || '根目录'), 'success');
+          if (!window.KVaultTransferCenter) this.showToast('已移动 ' + moved + ' 个文件夹到 ' + (targetParent || '根目录'), 'success');
           this.clearSelection();
           await this.refresh();
         }
@@ -8801,16 +8942,23 @@ const __kvApp = Vue.createApp({
         }
       }));
 
-      const r = await fetch('/api/manage/files/move-folder', {
+      if (!ids.length) return;
+      const name = ids.length === 1 ? (files[0].metadata?.fileName || files[0].name) : ids.length + ' 个文件';
+      const task = window.KVaultTransferCenter?.begin({kind:'move', name, status:'running', detail:'正在移动到 ' + (target || '根目录')});
+      const r = await this.requestMoveStep(task, '/api/manage/files/move-folder', {
         method: 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids, files: payload, targetFolderPath: target })
-      }).then(r => r.json());
-
-      if (!r.success) throw new Error(KVault.errorMessage(r, '移动失败'));
+      });
+      const requested = Number.isSafeInteger(r.requested) ? r.requested : ids.length;
+      if (requested <= 0 || !Number.isSafeInteger(r.moved) || r.moved < 0 || r.moved > requested) {
+        task?.finish({status:'unknown', detail:'未取得有效移动数量，请刷新文件列表核对。'});
+        throw new Error('服务端未确认移动数量');
+      }
+      const detail = `已移动 ${r.moved}/${requested} 个文件到 ${target || '根目录'}`;
+      task?.finish({status:r.moved === requested ? 'done' : 'failed', detail});
       if (!r.moved) throw new Error('没有移动任何文件');
-
-      this.showToast(`已移动 ${r.moved} 个文件到 ${target || '根目录'}`, 'success');
+      if (!task) this.showToast(detail, r.moved === requested ? 'success' : 'info');
       this.clearSelection();
       await this.refresh();
     },
@@ -9278,26 +9426,34 @@ const __kvApp = Vue.createApp({
         '移动到 R2', false, '开始移动'
       );
       if (!ok || this.r2Move) return;
-      this.r2Move = { name, bytes: 0, total: Number(item.metadata.fileSize) || 0 };
+      const total = Number(item.metadata.fileSize) || null;
+      const task = window.KVaultTransferCenter?.begin({kind:'move', name, status:'running', total, detail:'正在移动到 R2'});
+      this.r2Move = { name, bytes: 0, total };
       try {
         let start = true;
         while (true) {
-          const response = await fetch('/api/manage/files/move-r2', {
+          const result = await this.requestMoveStep(task, '/api/manage/files/move-r2', {
             method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: item.name, start }),
           });
-          const result = await response.json();
-          if (!response.ok || !result.success) throw new Error(KVault.errorMessage(result, '移动失败'));
-          if (result.done) {
-            this.showToast(result.warning || '已移动到 R2，Telegram 源副本已进入回收站', result.warning ? 'info' : 'success');
+          if (result.done === true) {
+            const detail = result.warning || '已移动到 R2，Telegram 源副本已进入回收站';
+            task?.finish({status:'done', detail, bytes:result.bytes, total:result.total});
+            if (!task) this.showToast(detail, result.warning ? 'info' : 'success');
             await this.refresh();
             break;
           }
+          if (result.done !== false || !Number.isSafeInteger(result.bytes) || !Number.isSafeInteger(result.total)
+              || result.bytes < 0 || result.bytes > result.total) {
+            task?.finish({status:'unknown', detail:'服务端未确认本步进度，请再次点击移动到 R2 核对。'});
+            throw new Error('迁移进度未确认');
+          }
           this.r2Move = { name, bytes: result.bytes, total: result.total };
+          task?.update({bytes:result.bytes, total:result.total, detail:result.bytes === result.total ? '已传完，正在校验' : '正在移动到 R2'});
           start = false;
         }
       } catch (error) {
-        this.showToast(error.message || '传输中断，可再次点击移动到 R2 以继续', 'error');
+        if (!task) this.showToast(error.message || '传输中断，可再次点击移动到 R2 以继续', 'error');
       } finally {
         this.r2Move = null;
       }
@@ -11364,6 +11520,11 @@ const __kvApp = Vue.createApp({
       try {
         const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
         if (!response.ok) throw new Error('退出失败');
+        this.transferHistoryEnabled = false;
+        window.KVaultTransferCenter?.setHistoryEnabled(false);
+        this.transferRecords = [];
+        this.transferLiveRows = [];
+        this.dismissTransferNotice();
         sessionStorage.clear();
         this.showToast('已退出登录', 'success');
         setTimeout(() => location.replace('/login.html'), 300);
@@ -11450,6 +11611,7 @@ const __kvApp = Vue.createApp({
        /admin/<section> 是「可刷新 / 可分享 / 可前进后退」的唯一入口。
        初始以路径为准；/admin（裸路径）与 /admin.html（旧入口）都会被
        replaceState 规范化到 /admin/<section>，且不留额外历史记录。 */
+    this.subscribeTransfers();
     window.addEventListener('storage', this.loadTransferRecords);
     window.addEventListener('pageshow', this.loadTransferRecords);
     window.addEventListener('pagehide', this.clearCollectSecret);
@@ -11491,6 +11653,9 @@ const __kvApp = Vue.createApp({
     document.removeEventListener('click', this._closeMenusHandler);
     document.removeEventListener('keydown', this._escHandler);
     window.removeEventListener('popstate', this._popHandler);
+    this._unsubscribeTransfers?.();
+    clearTimeout(this._transferNoteDelay);
+    this.dismissTransferNotice();
     window.removeEventListener('storage', this.loadTransferRecords);
     window.removeEventListener('pageshow', this.loadTransferRecords);
     window.removeEventListener('pagehide', this.clearCollectSecret);

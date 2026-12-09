@@ -1166,7 +1166,7 @@ function isBrowserFileNavigation(request) {
   return /\b(?:Via|Mozilla|AppleWebKit|Gecko|CriOS|FxiOS|Chrome|Chromium|Safari|Firefox|EdgA?|SamsungBrowser)\b/i.test(agent);
 }
 
-export function telegramDownloadPage(fileName, totalSize) {
+export function telegramDownloadPage(fileName, totalSize, { adminReview = false } = {}) {
   const name = String(fileName).replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
@@ -1201,12 +1201,13 @@ export function telegramDownloadPage(fileName, totalSize) {
 <link rel="stylesheet" href="/assets/css/direct-download.css">
 <script src="/assets/js/theme.js"></script>
 <script defer src="/assets/js/app-core.js"></script>
+${adminReview ? '<script defer src="/assets/js/transfer-center.js"></script>' : ''}
 <script defer src="/assets/js/download-engine.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
 <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
-<main class="card download-card" data-direct-download data-file-size="${totalSize}">
+<main class="card download-card" data-direct-download data-file-size="${totalSize}"${adminReview ? ' data-admin-review="authenticated"' : ''}>
   <div class="download-topline">
     <p class="download-brand"><span aria-hidden="true">K</span> K-Vault</p>
     <span class="download-kicker">文件下载</span>

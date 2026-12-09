@@ -218,7 +218,7 @@ test('unknown, missing and inaccessible view preferences default to grid', () =>
 test('the dock renders its real starting section before the app mounts', () => {
   for (const [path, section, dock] of [
     ['/admin/files', 'files', 0], ['/admin/shares', 'shares', 1], ['/admin/system', 'system', 2],
-    ['/admin/trash', 'trash', 0], ['/admin/transfers', 'transfers', 0], ['/admin/storage', 'system', 2],
+    ['/admin/trash', 'trash', 0], ['/admin/transfers', 'transfers', 3], ['/admin/storage', 'system', 2],
     ['/admin.html', 'files', 0],
   ]) {
     const { app } = setup(undefined, path);
@@ -235,5 +235,5 @@ test('admin navigation is static on entry and bottom icons are inline', () => {
   const dock = html.match(/<nav class="dock admin-dock"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(dock);
   assert.doesNotMatch(dock, /<i\b|\bfa-/);
-  assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 3);
+  assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 4);
 });

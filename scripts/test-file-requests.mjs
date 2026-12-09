@@ -414,6 +414,9 @@ test('Telegram multi-part file stays private until explicit acceptance and retai
   const entry=state(db);
   const download=(auth,options={})=>admin({env,data:auth?{manageAuth:{authenticated:true}}:{},request:new Request(origin+'/api/manage/collect?download='+entry.id,options)});
   assert.equal((await download(false)).status,401);
+  const landing=await download(true), html=await landing.text();
+  assert.match(html,/data-admin-review="authenticated"/);assert.match(html,/src="\/assets\/js\/transfer-center\.js"/);
+  assert.match(landing.headers.get('Cache-Control'),/no-store/);
   const head=await download(true,{method:'HEAD'});assert.equal(head.status,200);assert.equal(Number(head.headers.get('X-KVault-Chunk-Size')),telegramBytes);
   const tail=await download(true,{headers:{Range:'bytes='+telegramBytes+'-'+(telegramBytes+4)}});
   assert.equal(tail.status,206);assert.equal(await tail.text(),'hello');assert.match(tail.headers.get('Content-Disposition'),/^attachment/);

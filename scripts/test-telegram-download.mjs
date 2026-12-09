@@ -430,6 +430,7 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     assert.match(html, /<html\b[^>]*\sdata-product-corners(?=[\s=>])/);
     assert.match(html, /<script type="module" src="\/assets\/js\/product-corner-path\.js"><\/script>/);
     assert.doesNotMatch(html, /<script>alert/);
+    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review/, 'a share landing does not open admin history');
   }
   assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE kv_key = ?').get(key).share_download_count, 1);
 
@@ -495,7 +496,7 @@ function schedulerPage(fetch, { href = directUrl, picker, navigator = {}, global
   return window.KVault;
 }
 
-function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}) {
+function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}, panelData = {}) {
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
   const document = { body: {} };
   const elements = Object.fromEntries([
@@ -508,13 +509,27 @@ function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}) {
     addEventListener(_event, handler) { this.click = () => { this.focus(); return handler(); }; },
   }]));
   elements['file-name'].textContent = 'video.mp4';
-  document.querySelector = () => ({ dataset: { fileSize: String(fileSize) } });
+  document.querySelector = () => ({ dataset: { fileSize: String(fileSize), ...panelData } });
   document.getElementById = id => elements[id];
   vm.runInNewContext(script, {
     URL, window: { KVault, location: { href: directUrl }, ...windowOptions }, document,
   });
   return Object.assign((name) => elements['download-' + name], { document });
 }
+
+test('only a marked admin review enables shared transfer history, on an explicit download click', async () => {
+  for (const review of [false, true]) {
+    let enabled = 0, clicked = 0;
+    const ui = mountDirectDownload({
+      detectInAppBrowser: () => null, downloadBlobBudget: 10240, canStageTelegramDownload: () => false,
+      async scheduleDownload(input) { clicked++; assert.equal(input.trackTransfer, review); return { kind: 'guided' }; },
+    }, 10, { KVaultTransferCenter: { setHistoryEnabled(value) { assert.equal(value, true); enabled++; } } },
+    review ? { adminReview: 'authenticated' } : {});
+    assert.deepEqual([clicked, enabled], [0, 0]);
+    await ui('start').click();
+    assert.deepEqual([clicked, enabled], [1, review ? 1 : 0]);
+  }
+});
 
 test('the direct page starts on click, retains authentication, and shows progress and completion', async () => {
   let onProgress;

@@ -187,9 +187,15 @@
     focusControls = document.activeElement === trigger;
     let resultPhase = "idle";
     try {
+      // This marker is emitted by the authenticated collection manager, never
+      // inferred from a URL or set on public file/share landing pages.
+      const adminReview = panel.dataset.adminReview === "authenticated";
+      if (adminReview) {
+        try { window.KVaultTransferCenter?.setHistoryEnabled(true); } catch (_) { /* recording is optional */ }
+      }
       const outcome = await KVault.scheduleDownload({
         url: window.location.href, guideUrl: window.location.href, fileName, size: fileSize,
-        source: "direct", telegram: true, quiet: true, useBrowserStorage,
+        source: "direct", telegram: true, quiet: true, useBrowserStorage, trackTransfer: adminReview,
         onPrepare: () => {
           setPhase("preparing");
           feedback.hidden = true;

@@ -195,7 +195,7 @@ function legacyFolderUploadLink(folderPath) {
   return '/upload?' + new URLSearchParams({ folder: folderPath });
 }
 
-async function uploadDirectoryFixture(href, authenticated, handlers = {}) {
+async function uploadDirectoryFixture(href, authenticated, handlers = {}, center = null) {
   let options;
   const calls = [];
   const location = new URL(href, 'https://vault.example');
@@ -219,10 +219,18 @@ async function uploadDirectoryFixture(href, authenticated, handlers = {}) {
       return Response.json({ r2: { connected: true }, guestUpload: { enabled: true } });
     },
   };
+  if (center) {
+    // Real Vue dependency tracking and microtask batching, without a browser or network.
+    const vendor = {};
+    runInNewContext(await readSource('assets/vendor/vue.runtime.global.prod.js'), vendor);
+    Object.assign(ctx.Vue, { reactive: vendor.Vue.reactive, watch: vendor.Vue.watch });
+    ctx.KVaultTransferCenter = center;
+    ctx.KVaultTransferRecords = center.legacy;
+  }
   ctx.window = ctx;
   runInNewContext(await readSource('assets/js/upload-engine.js'), ctx);
   runInNewContext(await readSource('assets/js/index.js'), ctx);
-  const app = Object.assign(options.data(), options.methods, { showToast() {}, pulseNodeSettle() {} });
+  const app = ctx.Vue.reactive(Object.assign(options.data(), options.methods, { showToast() {}, pulseNodeSettle() {} }));
   await app.checkAuth();
   return { app, calls, options, preferences };
 }
@@ -538,4 +546,123 @@ test('stopping an already dispatched single URL write is not permission for indi
   app.retryUrlTask(task);
   app.clearFinishedUrlTasks();
   assert.deepEqual([requeues,app.urlTasks.length],[0,1]);
+});
+
+function workbenchCenter() {
+  const modes = [], attempts = [], legacy = new Map();
+  return { modes, attempts, legacy: {
+    read: id => legacy.get(id), save: row => { legacy.set(row.id,row); return true; },
+    idPattern: /^[a-z0-9-]{12,64}$/, withLock: (_id, run) => run(true),
+  }, setHistoryEnabled(value) { modes.push(value); }, begin(options) {
+    assert.equal(modes.at(-1), true, 'no guest jobs or unverified history');
+    const id = options.id || 'url-transfer-' + attempts.length;
+    const state = { ...options, id }, events = [{...state}];
+    attempts.push({state, events});
+    const patch = change => { Object.assign(state,change); events.push({...state}); };
+    return {id, update:patch, finish:patch};
+  } };
+}
+
+test('authenticated workbench file admission, progress, pause and receipt share the legacy ID', async () => {
+  const center = workbenchCenter();
+  const { app } = await uploadDirectoryFixture('/upload',true,{},center);
+  assert.deepEqual(center.modes, [false,true]);
+  assert.equal(app.downloadRequest({name:'a',url:'https://fixture.invalid/file/a'}).trackTransfer,true);
+  Object.assign(app, {
+    guardUploadAllowed:()=>true, resolveStorageForFile:()=> 'r2', effectiveUploadLimit:()=>1000,
+    requestUploadScheduling(){}, restartUploadNow(){}, scheduleQueueCleanup(){}, scanDeferredThumbs(){},
+  });
+  await app.processFiles([{name:'工作台.txt',size:50,lastModified:6}]);
+  const [file] = app.uploadingFiles;
+  const [{state}] = center.attempts;
+  assert.equal(state.id,file.transferId);
+  assert.equal(state.status,'queued');
+  app.pauseUpload(file);
+  await flush();
+  assert.equal(state.status,'paused');
+  app.resumeUpload(file);
+  await flush();
+  assert.equal(state.status,'queued');
+  let ack;
+  app.uploadOne = async (item,token) => {
+    const context = app.buildFileUploadContext(item,token,()=>{});
+    context.onCheckpoint(20);
+    await new Promise(resolve => { ack = resolve; });
+    context.onEnteringComplete(50, '正在确认','');
+    await flush();
+    assert.equal(state.status,'running');
+    assert.ok(state.progress < 100);
+  };
+  const sending = app.runFileTask(file);
+  await flush();
+  assert.equal(state.status,'running');
+  assert.equal(state.bytes,20);
+  assert.equal(state.progress,40);
+  ack();
+  await sending;
+  await flush();
+  assert.equal(state.status,'done');
+  assert.equal(state.progress,100);
+  assert.equal(center.legacy.read(file.transferId).status,'success');
+  assert.equal(center.attempts.length,1);
+});
+
+test('workbench records an uncertain file result without allowing blind legacy replay', async () => {
+  const center = workbenchCenter();
+  const { app } = await uploadDirectoryFixture('/upload',true,{},center);
+  Object.assign(app, {
+    guardUploadAllowed:()=>true, resolveStorageForFile:()=> 'r2', effectiveUploadLimit:()=>1000,
+    requestUploadScheduling(){}, scanDeferredThumbs(){},
+    uploadOne(){ throw Object.assign(new Error('private provider error SECRET'),{code:'UPLOAD_RESULT_UNKNOWN'}); },
+  });
+  const original = {name:'回执.txt',size:20,lastModified:11};
+  await app.processFiles([original]);
+  const [file] = app.uploadingFiles;
+  await app.runFileTask(file);
+  await flush();
+  const [{state}] = center.attempts;
+  assert.equal(state.status,'unknown');
+  assert.doesNotMatch(JSON.stringify(state),/SECRET/);
+  assert.equal(center.legacy.read(file.transferId).outcomeUnknown,true);
+  app.uploadingFiles = [];
+  app.transferRetryId = file.transferId;
+  await app.selectTransferRetryFile({target:{files:[original], value:'x'}});
+  assert.equal(app.uploadingFiles.length,0);
+});
+
+test('workbench URL stream reports bytes and proven completion without sharing signed URLs or private file keys', async () => {
+  const center = workbenchCenter();
+  const { app } = await uploadDirectoryFixture('/upload',true,{},center);
+  Object.assign(app, {ensureUrlTicker(){},pumpUrlQueue(){},buildShareOptions:()=>({password:'SECRET'}),addToHistory(){},applyShareResult(){}});
+  app.enqueueUrlItems([{url:'https://private.invalid/object/secret-key?signature=SECRET',referer:'https://ref.invalid/SECRET'}]);
+  const task = app.urlTasks[0];
+  const [{state,events}] = center.attempts;
+  assert.equal(state.status,'queued');
+  assert.equal(state.name,'URL 转存');
+  const event = {type:'progress', phase:'transferring', fileName:'https://private.invalid/blob?token=SECRET',
+    receivedBytes:5, totalBytes:20 };
+  await app.readUrlTransfer(new Response(JSON.stringify(event)+'\n'+JSON.stringify({type:'result',status:200,data:[]})+'\n',
+    {headers:{'Content-Type':'application/x-ndjson'}}),task);
+  await flush();
+  assert.equal(state.status,'running');
+  assert.equal(state.bytes,5);
+  assert.equal(state.progress,25);
+  app.applyUrlTaskSuccess(task,{src:'/file/secret-key',size:20},'r2');
+  await flush();
+  assert.equal(state.status,'done');
+  assert.doesNotMatch(JSON.stringify(events),/private\.invalid|secret-key|SECRET|signed/i);
+});
+
+test('guest uploads and guest URL tasks never get published to the admin center', async () => {
+  const center = workbenchCenter();
+  const { app } = await uploadDirectoryFixture('/upload',false,{},center);
+  assert.equal(center.modes.includes(true),false);
+  Object.assign(app,{guardUploadAllowed:()=>true,resolveStorageForFile:()=> 'r2',effectiveUploadLimit:()=>1000,
+    requestUploadScheduling(){},scanDeferredThumbs(){},ensureUrlTicker(){},pumpUrlQueue(){},buildShareOptions:()=>null});
+  await app.processFiles([{name:'guest-private.txt',size:5}]);
+  app.enqueueUrlItems([{url:'https://private.invalid/guest'}]);
+  assert.equal(app.uploadingFiles.length,1);
+  assert.equal(app.urlTasks.length,1);
+  assert.equal(center.attempts.length,0);
+  assert.equal(app.downloadRequest({name:'a',url:'https://fixture.invalid/file/a'}).trackTransfer,false);
 });
