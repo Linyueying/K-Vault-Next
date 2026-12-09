@@ -43,9 +43,10 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
       const phase = url.split('/').at(-1);
       const payload = JSON.parse(options.body);
       assert.equal(payload.uploadId, 'existing-session');
-      const controlWait = onControl?.(phase, payload);
-      if (controlWait) await controlWait;
+      const control = onControl?.(phase, payload);
+      const override = control && await control;
       request(phase);
+      if (override) return override;
       const firstAttempt = requests.indexOf(phase) === requests.length - 1;
       if (firstAttempt && phase === interruptedResponse) {
         return new Response(new ReadableStream({
@@ -236,6 +237,28 @@ test('Telegram retries an interrupted completion response in the existing sessio
   assert.deepEqual(requests, ['init', 'prepare', 'part', 'complete', 'complete']);
 });
 
+test('pausing after an expired completion is received preserves the checkpoint', async t => {
+  let expired = false, clears = 0;
+  const { app, item, requests } = setup(t, { mode: 'r2', chunked: true, onControl(action) {
+    if (action !== 'complete') return;
+    expired = true;
+    return Response.json({ code: 'UPLOAD_EXPIRED' }, { status: 410 });
+  } });
+  const assertRunning = app.assertTaskRunning.bind(app);
+  app.assertTaskRunning = (...args) => {
+    assertRunning(...args);
+    // Pause just after the current run was checked, before it applies the rebuild.
+    if (expired) { expired = false; queueMicrotask(() => app.pauseUpload(item)); }
+  };
+  app.requestUploadScheduling = () => {};
+  app.clearResumeState = () => { clears++; };
+  await assert.rejects(app.chunkedUpload(item, item.runToken), /__ABORTED__/);
+  assert.equal(item.status, 'paused');
+  assert.equal(item.uploadId, 'existing-session');
+  assert.equal(clears, 0);
+  assert.deepEqual(requests, ['init', 'part', 'complete']);
+});
+
 for (const [label, receiptHint] of [['stale hint', 1200], ['no hint', undefined], ['invalid hint', 100_000]]) {
   test(`Telegram local upload with ${label} immediately requests the next permit and obeys the server's remaining wait`, async t => {
     const {app, item, requests} = setup(t, {mode:'telegram', chunked:true, firstPartPending:true,
@@ -309,6 +332,33 @@ function controlledParts(t, { totalChunks = 3, mode = 'telegram', read, onContro
   return { ...rig, writes, controls, reads, start: () => app.chunkedUpload(item, item.runToken),
     prepares: () => controls.filter(c => c.action === 'prepare').map(c => c.payload.chunkIndex) };
 }
+
+test('Telegram completion repairs only the reported missing part in the same session', async t => {
+  let completes = 0;
+  const r = controlledParts(t, { totalChunks: 2, onControl(action, payload) {
+    if (action === 'init' && completes) {
+      assert.equal(payload.resume, true);
+      return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks: 2, uploadedChunks: [0, 1],
+        partChecksums: [digest(0), digest(1)], parts: [{ partNumber: 1, etag: 'part-0' }, { partNumber: 2, etag: 'stale' }] });
+    }
+    if (action !== 'complete') return;
+    if (++completes === 1) return Response.json({ code: 'CHUNKS_INCOMPLETE', missingChunks: [1] }, { status: 409 });
+    assert.deepEqual(payload.partChecksums, [digest(0), digest(1)]);
+    assert.deepEqual(payload.parts, [{ partNumber: 1, etag: 'part-0' }, { partNumber: 2, etag: 'replacement' }]);
+  } });
+  const upload = r.start();
+  for (const [i, index] of [0, 1, 1].entries()) {
+    await flush();
+    assert.equal(r.app.uploadedFiles.length, 0);
+    assert.equal(r.writes[i]?.index, index);
+    r.writes[i].reply(i === 2 ? { etag: 'replacement' } : {});
+  }
+  await upload;
+  assert.deepEqual(r.prepares(), [0, 1, 1]);
+  assert.deepEqual(r.controls.filter(c => c.action === 'init').map(c => c.payload.uploadId), ['existing-session', 'existing-session']);
+  assert.equal(completes, 2);
+  assert.equal(r.app.uploadedFiles.length, 1);
+});
 
 test('Telegram reads at most two parts ahead and sends only confirmed successors', async t => {
   const indices = [0, 1, 2, 3, 4];

@@ -1078,6 +1078,67 @@
       });
     }
 
+    async function completeChunkSession(ctx, {
+      uploadId, collectedParts, totalChunks, uploadedBase, isTelegramChunked,
+      integrity, getPartHash, canRecoverSession, measure, computeDelay,
+    }) {
+      ctx.assertActive();
+      const completeStatusText = isTelegramChunked ? "正在生成文件清单..." : "校验与合并中...";
+      ctx.onEnteringComplete?.(
+        uploadedBase,
+        completeStatusText,
+        isTelegramChunked ? `全部分片（${totalChunks}/${totalChunks}）已写入 Telegram` : "",
+      );
+
+      collectedParts.sort((a, b) => a.partNumber - b.partNumber);
+      const partChecksums = integrity
+        ? await Promise.all(Array.from({ length: totalChunks }, (_, index) => getPartHash(index)))
+        : undefined;
+      let rebuildSession = false;
+      const maxCompleteAttempts = 5;
+      try {
+        return await retry(async () => {
+          ctx.onStatus?.(completeStatusText, "info");
+          const { response: completeRes, data } = await measure("completeMs", () => ctx.fetchControl(ctx.endpoint("complete"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ uploadId, parts: collectedParts, partChecksums }),
+          }));
+          if ((integrity || isTelegramChunked) && data?.code === "CHUNKS_INCOMPLETE" && canRecoverSession()) {
+            return { action: "repair", missingChunks: Array.isArray(data.missingChunks) ? data.missingChunks : [] };
+          }
+          if (completeRes.ok && data) return { action: "completed", data };
+          throw uploadResponseError(
+            completeRes.status, data, "合并分片失败",
+            parseRetryAfterMs(completeRes.headers.get("Retry-After"), 3600000, dateNow),
+            getKVault(),
+          );
+        }, {
+          maxAttempts: maxCompleteAttempts,
+          assertActive: ctx.assertActive,
+          onFailure: async (err, { attempt, remaining }) => {
+            if (err?.message === "__ABORTED__") return;
+            if ((isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && canRecoverSession()) {
+              rebuildSession = true;
+              return;
+            }
+            if (!(isTransientUploadError(err) || err.code === "R2_HEAD_RETRY" ||
+                err.code === "R2_COMPLETE_RETRY" || err.retryable === true)) return;
+            if (await ctx.waitForOnline?.(err)) return "again";
+            if (!remaining) return;
+            const wait = computeDelay(attempt, 1000, 12000, err.retryAfterMs);
+            await measure("retryWaitMs", () => ctx.sleepCountdown(wait, sec => {
+              ctx.onStatus?.("云端校验合并重试 (" + attempt + "/" + (maxCompleteAttempts - 1) + ")，" + sec + "s 后继续", "warn");
+            }));
+            return "retry";
+          },
+        });
+      } catch (error) {
+        if (!rebuildSession) throw error;
+        return { action: "rebuild" };
+      }
+    }
+
     async function chunkedUpload(ctx) {
       const { item, mode, folderPath, shareOptions } = ctx;
       const file = item.file;
@@ -1444,75 +1505,22 @@
           throw failed;
         }
 
+        const completion = await completeChunkSession(ctx, {
+          uploadId, collectedParts, totalChunks, uploadedBase, isTelegramChunked,
+          integrity, getPartHash, measure, computeDelay,
+          // Completion can become uncertain while the control request is in flight.
+          canRecoverSession: () => sessionAttempt < MAX_SESSION_ATTEMPTS && !(ctx.strictNoReplay && item.completionUncertain),
+        });
+        // A paused or superseded run must not clear the current task's checkpoint.
         ctx.assertActive();
-        const completeStatusText = isTelegramChunked ? "正在生成文件清单..." : "校验与合并中...";
-        ctx.onEnteringComplete?.(
-          uploadedBase,
-          completeStatusText,
-          isTelegramChunked ? `全部分片（${totalChunks}/${totalChunks}）已写入 Telegram` : "",
-        );
 
-        // Complete stage supports up to 5 retries (jitter, 5xx, R2_HEAD_RETRY,
-        // R2_COMPLETE_RETRY, retryable METADATA_WRITE_FAILED in object_ready).
-        collectedParts.sort((a, b) => a.partNumber - b.partNumber);
-        const partChecksums = integrity
-          ? await Promise.all(Array.from({ length: totalChunks }, (_, index) => getPartHash(index)))
-          : undefined;
-        let sessionExpiredAtComplete = false;
-        let missingTelegramChunks = null;
-        const maxCompleteAttempts = 5;
-        let completeData;
-        try {
-          completeData = await retry(async () => {
-            ctx.onStatus?.(completeStatusText, "info");
-            const { response: completeRes, data } = await measure("completeMs", () => ctx.fetchControl(ctx.endpoint("complete"), {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ uploadId, parts: collectedParts, partChecksums }),
-            }));
-            if ((integrity || isTelegramChunked) && data?.code === "CHUNKS_INCOMPLETE" && sessionAttempt < MAX_SESSION_ATTEMPTS &&
-                !(ctx.strictNoReplay && item.completionUncertain)) {
-              missingTelegramChunks = Array.isArray(data.missingChunks) ? data.missingChunks : [];
-              return data;
-            }
-            if (completeRes.ok && data) return data;
-            throw uploadResponseError(
-              completeRes.status, data, "合并分片失败",
-              parseRetryAfterMs(completeRes.headers.get("Retry-After"), 3600000, dateNow),
-              getKVault(),
-            );
-          }, {
-            maxAttempts: maxCompleteAttempts,
-            assertActive: ctx.assertActive,
-            onFailure: async (err, { attempt, remaining }) => {
-              if (err?.message === "__ABORTED__") return;
-              if ((isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS &&
-                  !(ctx.strictNoReplay && item.completionUncertain)) {
-                sessionExpiredAtComplete = true;
-                return;
-              }
-              if (!(isTransientUploadError(err) || err.code === "R2_HEAD_RETRY" ||
-                  err.code === "R2_COMPLETE_RETRY" || err.retryable === true)) return;
-              if (await ctx.waitForOnline?.(err)) return "again";
-              if (!remaining) return;
-              const wait = computeDelay(attempt, 1000, 12000, err.retryAfterMs);
-              await measure("retryWaitMs", () => ctx.sleepCountdown(wait, sec => {
-                ctx.onStatus?.("云端校验合并重试 (" + attempt + "/" + (maxCompleteAttempts - 1) + ")，" + sec + "s 后继续", "warn");
-              }));
-              return "retry";
-            },
-          });
-        } catch (error) {
-          if (!sessionExpiredAtComplete) throw error;
-        }
-
-        if (missingTelegramChunks !== null) {
-          repairMissingChunks = missingTelegramChunks;
+        if (completion.action === "repair") {
+          repairMissingChunks = completion.missingChunks;
           forceFreshSession = false;
           continue;
         }
 
-        if (sessionExpiredAtComplete) {
+        if (completion.action === "rebuild") {
           forceFreshSession = true;
           repairMissingChunks = null;
           item.uploadId = null;
@@ -1525,9 +1533,8 @@
           continue;
         }
 
-        ctx.assertActive();
-        ctx.onComplete?.(completeData, item, mode);
-        return completeData;
+        ctx.onComplete?.(completion.data, item, mode);
+        return completion.data;
       }
     }
 
