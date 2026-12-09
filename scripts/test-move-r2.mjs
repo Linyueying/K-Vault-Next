@@ -187,3 +187,62 @@ test('concurrent requests share one transfer and a rename survives the storage s
   assert.equal(row(id).file_name, 'renamed.txt');
   assert.equal(_db.prepare('SELECT count(*) AS n FROM files').get().n, 2);
 });
+
+test('ordinary Telegram move reuses an exact PUT receipt but retains HEAD recovery', async t => {
+  const { env, source, row, _db } = fixture(t);
+  const bucket = env.R2_BUCKET;
+  const originalHead = bucket.head;
+  const originalPut = bucket.put;
+  let heads = 0;
+  let puts = 0;
+  let receipt = object => object;
+  bucket.head = function (...args) { heads++; return originalHead.call(this, ...args); };
+  bucket.put = async function (key, body) {
+    puts++;
+    await originalPut.call(this, key, body);
+    return receipt({ key, size: 4, etag: 'etag', version: 'version' });
+  };
+  async function seed(name, storageType = 'telegram') {
+    const id = name + '.bin';
+    source.set(name, Uint8Array.of(4, 3, 2, 1));
+    await registerFileRecord(env, id, { storageType, fileName: id, fileSize: 4, telegramMessageId: 23 });
+    return id;
+  }
+  const normal = await seed('receipt-ok');
+  assert.equal((await (await request(env, normal)).json()).done, true);
+  assert.equal(row(normal).storage, 'r2');
+  assert.equal(heads, 1, 'the initial recovery HEAD is the only HEAD after a matching native PUT receipt');
+  assert.equal(puts, 1);
+
+  for (const degrade of [
+    () => null,
+    object => ({ ...object, key: 'different' }),
+    object => ({ ...object, size: 3 }),
+    object => ({ ...object, etag: ' ' }),
+  ]) {
+    receipt = degrade;
+    heads = puts = 0;
+    const id = await seed('receipt-degrade-' + crypto.randomUUID());
+    assert.equal((await (await request(env, id)).json()).done, true);
+    assert.equal(row(id).storage, 'r2');
+    assert.deepEqual([heads, puts], [2, 1]);
+  }
+
+  // A committed PUT whose response was lost is found by the next step's
+  // original preflight HEAD before another GET or PUT can be attempted.
+  receipt = () => { throw new TypeError('synthetic lost acknowledgement'); };
+  heads = puts = 0;
+  const retry = await seed('receipt-retry');
+  assert.equal((await request(env, retry)).status, 502);
+  assert.equal(row(retry).storage, 'telegram');
+  assert.deepEqual([heads, puts], [1, 1]);
+  assert.equal((await (await request(env, retry)).json()).done, true);
+  assert.deepEqual([heads, puts], [2, 1]);
+  assert.equal(_db.prepare('SELECT COUNT(*) AS n FROM files WHERE trashed_at IS NOT NULL').get().n, 6);
+
+  receipt = object => object;
+  heads = puts = 0;
+  const legacy = await seed('receipt-legacy', 'kv');
+  assert.equal((await (await request(env, legacy)).json()).done, true);
+  assert.deepEqual([heads, puts], [2, 1]);
+});

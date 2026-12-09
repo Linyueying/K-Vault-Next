@@ -109,8 +109,14 @@ async function copyStep(context, row, job, record, total, chunked) {
       await source.body?.cancel();
       throw new Error('Unexpected Telegram response');
     }
-    await writeStream(source, size, stream => bucket.put(job.object_key, stream, options));
-    return null;
+    const receipt = await writeStream(source, size, stream => bucket.put(job.object_key, stream, options));
+    // The fixed-length pipe has finished and this private key is only used
+    // by this job. A successful native PUT already confirms its object size.
+    const object = row.storage === 'telegram' && !record.metadata.collectTelegram &&
+      total === size && size > 0 && receipt?.key === job.object_key && receipt.size === size &&
+      typeof receipt.etag === 'string' && receipt.etag.trim() &&
+      typeof receipt.version === 'string' && receipt.version.trim() ? receipt : null;
+    return { object };
   }
 
   if (!job.upload_id) {
@@ -211,9 +217,9 @@ async function step(context, id, start) {
     // A previous request may have committed the object and lost its response.
     let object = await env.R2_BUCKET.head(job.object_key);
     if (!object) {
-      const progress = await copyStep(context, row, job, record, total, chunked);
-      if (progress) return progress;
-      object = await env.R2_BUCKET.head(job.object_key);
+      const result = await copyStep(context, row, job, record, total, chunked);
+      if (result instanceof Response) return result;
+      object = result?.object ?? await env.R2_BUCKET.head(job.object_key);
     }
     if (!object) throw new Error('R2 object unavailable');
     if (total && object.size !== total) {
