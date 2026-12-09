@@ -1,6 +1,6 @@
+import { readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { setImmediate as flush } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import UploadEngine from '../assets/js/upload-engine.js';
@@ -133,7 +133,7 @@ test('upload console initializes with an older engine and retains the two-slot s
   };
   let mounted = 0;
   const window = { location: new URL('https://vault.test/upload.html'), KVaultUploadEngine: legacyEngine };
-  const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
+  const source = readUploadAppSource();
   runInNewContext(source, { window, URLSearchParams, Vue: {
     reactive: value => value,
     createApp() { return { mount() { mounted += 1; } }; },

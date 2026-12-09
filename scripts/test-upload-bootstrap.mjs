@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { onRequestGet as authCheck } from '../functions/api/auth/check.js';
 import { onRequestGet as v1Capabilities } from '../functions/api/v1/capabilities.js';
@@ -8,7 +7,7 @@ import { onRequestGet as diagnostics } from '../functions/api/status.js';
 import { getConfiguredUploadBackends, getUploadLimits, publicLimit } from '../functions/utils/upload-capabilities.js';
 
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
-import { installFixedLengthStream } from './test-utils.mjs';
+import { installFixedLengthStream, readUploadAppSource } from './test-utils.mjs';
 
 installFixedLengthStream();
 test.beforeEach(() => invalidateRuntimeConfigCache());
@@ -188,7 +187,6 @@ test('an unavailable session does not return upload capabilities or accept a syn
   assert.equal(Object.hasOwn(await response.json(), 'uploadBootstrap'), false);
 });
 
-const read = filename => readFileSync(new URL('../' + filename, import.meta.url), 'utf8');
 function mount({ fetch, location = '/upload.html', preference } = {}) {
   const preferences = new Map(preference ? [['storageMode', preference]] : []);
   const records = [], calls = [];
@@ -205,8 +203,7 @@ function mount({ fetch, location = '/upload.html', preference } = {}) {
     },
   };
   context.window = context;
-  runInNewContext(read('assets/js/upload-engine.js'), context);
-  runInNewContext(read('assets/js/index.js'), context);
+  runInNewContext(readUploadAppSource({ engine: true }), context);
   const app = Object.assign(component.data(), component.methods, {
     showToast(...notice) { records.push(notice); }, pulseNodeSettle() {}, $nextTick(fn) { fn(); },
   });
