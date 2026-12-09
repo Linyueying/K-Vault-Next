@@ -121,6 +121,17 @@ Cloudflare Pages Functions（`functions/`），无 Node 服务器、无 Docker�
 - **`utils/env-config.js`** —— 环境变量统一读取层。为 `TG_BOT_TOKEN`、`TG_CHAT_ID`、`TG_UPLOAD_NOTIFY`、`TELEGRAM_WEBHOOK_SECRET`、`FILE_URL_SECRET`、`WEBDAV_BEARER_TOKEN` 声明可接受的写法列表，取第一个非空值，于是大小写与历史别名都能识别，部署时填一次即可。
 - **`utils/runtime-config.js`** —— 「KV 覆盖 > 环境变量」的运行时配置。guest / cors / upload 三组存为 `config:<group>`，后台保存后即时生效，环境变量退化为基线值；后台可重置回基线。
 
+#### 2.2 文件直链：准入、协议与存储分开
+
+`functions/file/[[path]].js` 保留公共入口和既有导出。读代码先看 `handleRequest`：合集检查、读取最新记录和文件分享检查先于普通文件的字节缓存、条件响应及存储读取。签名链接、预览 HEAD 和 Telegram 下载页的分支也留在这个入口。最外层的 `onRequest` 先处理 HEAD 和实体标签，再决定字节缓存写入，最后按本次请求设置下载响应头。
+
+实现位于 `functions/utils/file-delivery/`：
+
+- `access.js` 读取文件与检查分享；`responses.js`、`conditions.js` 和 `context.js` 处理响应头、条件/范围请求和请求内后台任务。
+- `byte-cache.js` 管理公开字节缓存的读写和并发缓冲预算；缓存键与上传预热继续共用上一级的 `utils/byte-cache.js`。
+- `r2.js` 处理 R2 原生 Range；`http-providers.js` 保留 S3、Discord、HuggingFace、WebDAV、GitHub 各自的读取逻辑。
+- `telegram.js` 区分普通文件、签名文件和分片；`telegram-chunks.js` 负责有界分片流，`telegram-origin.js` 负责路径解析与缓存，`telegram-page.js` 负责浏览器下载页。
+
 ### 3. 数据层
 
 | 绑定 | 名称 | 用途 | 必需 |

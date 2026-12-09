@@ -1,0 +1,358 @@
+// Resolve Telegram file IDs to upstream paths, with per-isolate, edge and KV cache lifetimes.
+import { buildTelegramBotApiUrl } from '../telegram.js';
+import { background } from './context.js';
+
+export function isTelegramSubrequestLimit(error) {
+  return /too many subrequests/i.test(String(error?.message || error || ''));
+}
+
+export function telegramDownloadBudgetError(subrequestLimit = false) {
+  return {
+    ok: false, status: 503, retryAfter: 2, subrequestLimit, phase: 'budget',
+    error: subrequestLimit ? 'Cloudflare Worker subrequest limit reached; use Range download'
+      : 'Telegram chunk request budget exhausted',
+  };
+}
+
+export function parseTelegramDownloadRetryAfter(value) {
+  const seconds = Number(value);
+  if (seconds > 0 && Number.isFinite(seconds)) return Math.ceil(seconds);
+  const date = typeof value === 'string' && /[a-z]/i.test(value) ? Date.parse(value) : NaN;
+  return Number.isFinite(date) ? Math.max(1, Math.ceil((date - Date.now()) / 1000)) : 3;
+}
+
+// ============================================================================
+// Telegram file_path 短期缓存 + single-flight
+// ============================================================================
+// 每次 GET / HEAD / Range 都要先调一次 Bot API 的 getFile 才能拿到真实
+// 下载路径：一个正在拖动进度条的视频预览会把它放大成几十次同样的调用，
+// 既拖慢响应（每次多一跳伦敦/新加坡往返），又白白吃掉 Bot 的配额。
+//
+// file_path 在 Telegram 侧有稳定的有效期（远超这里的 10 分钟），且它只是
+// 一个**指针**，不含任何权限信息 —— 缓存它不会绕过任何访问控制，
+// 公开请求的权限检查由 /file 入口负责。
+const TG_FILE_PATH_TTL_MS = 10 * 60 * 1000;
+const TG_FILE_PATH_MAX_ENTRIES = 256;
+const tgFilePathCache = new Map();      // fileId -> { path, expiresAt }
+const tgFilePathInFlight = new Map();   // fileId -> Promise（single-flight）
+
+// ============================================================================
+// Telegram file_path 的 KV 持久化（延迟优化 P0-1）
+// ============================================================================
+//
+// 为什么必须落到 KV 而不是只留 isolate 内存：
+//   isolate 缓存的命中率远低于直觉 —— 请求会被分配到不同 PoP，同一 PoP 内
+//   也有多个 isolate，且 isolate 会被回收。对「国内用户 + Telegram 后端」
+//   这种每次 getFile 都要跨洋往返的场景，命中率不够就等于没优化，
+//   用户感受到的依然是「点了之后很久才开始下」。
+//
+// 为什么用独立 KV 键而不是写回文件元数据：
+//   getRecordWithKey 是 **D1 优先**，记录一旦从 D1 返回，写进 KV metadata
+//   的字段根本不会被读到 —— 持久化等于白做。独立键与记录来源解耦，
+//   无论记录从 D1 还是 KV 来都能命中。
+//
+// file_path 只是一个指针，不含任何权限信息：缓存它不会绕过任何访问控制，
+// 公开请求的权限检查由 /file 入口负责。
+const TG_PATH_KV_PREFIX = 'tgpath:';
+const TG_PATH_KV_TTL_SECONDS = 7 * 24 * 3600;
+const TG_PATH_EDGE_VERSION = 'v1';
+const TG_PATH_EDGE_TTL_SECONDS = 45 * 60; // 45 分钟，匹配 Telegram file_path ~1 小时有效期，自然过期不留脏缓存
+export const TG_CHUNK_PATH_CACHE_OPTS = Object.freeze({ useKv: false, useEdgeCache: true });
+export const TG_CHUNK_STREAM_PATH_OPTS = Object.freeze({ useKv: false, useEdgeCache: false });
+
+/**
+ * 构造 Telegram 分片 file_path 的 Cloudflare Edge Cache API 缓存键。
+ *
+ * 为什么虚拟分片改用 caches.default 而不是 KV：
+ *   2GB 虚拟分片文件含 114 个 chunk file_id。写 KV 每次冷下载就会吃掉 114 次 KV 写，
+ *   1 小时后路径轮换还会额外触发 114 次 KV 删 + 114 次 KV 写（直接逼近免费版 1,000 次/天上限）。
+ *   单片 Range 请求（plan.length === 1）使用 caches.default 免费共享（0 KV 写/删）；
+ *   多片连续流（plan.length > 1）走 TG_CHUNK_STREAM_PATH_OPTS 跳过 caches.default，
+ *   避免 Cache API 计入免费版 50 子请求上限导致大文件单连接中途断流。
+ */
+/** @internal 供测试使用 */
+export function buildTgPathEdgeCacheKey(requestUrl, fileId) {
+  if (!requestUrl || !fileId) return null;
+  try {
+    const url = new URL(requestUrl);
+    url.search = '';
+    url.pathname = `/__kvault-tgpath/${TG_PATH_EDGE_VERSION}/${encodeURIComponent(String(fileId))}`;
+    return new Request(url.toString(), { method: 'GET' });
+  } catch {
+    return null;
+  }
+}
+
+/** 写入 isolate 内存缓存（含 LRU 淘汰）。 */
+function rememberTgFilePath(fileId, path, retryAfter = 0) {
+  if (tgFilePathCache.size >= TG_FILE_PATH_MAX_ENTRIES) {
+    // Map 保持插入顺序，第一个就是最旧的 —— 淘汰它以维持上限，
+    // 避免长期运行的 isolate 被冷门文件 ID 撑爆。
+    const oldest = tgFilePathCache.keys().next().value;
+    if (oldest !== undefined) tgFilePathCache.delete(oldest);
+  }
+  tgFilePathCache.set(fileId, { path, expiresAt: Date.now() + (retryAfter ? retryAfter * 1000 : TG_FILE_PATH_TTL_MS) });
+}
+
+/** @internal 供测试模拟跨 isolate（清 L1 内存，保留 Edge Cache） */
+export function clearTgFilePathMemoryCache() {
+  tgFilePathCache.clear();
+}
+
+/**
+ * 丢弃某个 fileId 的缓存解析结果（isolate 内存 + 边缘缓存 / KV）。
+ *
+ * 触发时机：用该路径去取文件却失败了。此时多半是 Telegram 侧的路径轮换，
+ * 而不是文件真的没了 —— 清掉后下一次访问会重新走一次 getFile。
+ */
+function scopedTelegramId(env,fileId) {
+  return env?.COLLECT_TELEGRAM_READ_SCOPE?env.COLLECT_TELEGRAM_READ_SCOPE+':'+fileId:fileId;
+}
+export async function invalidateTelegramFilePath(env, fileId, context = null, options = null) {
+  if (!fileId) return;
+  tgFilePathCache.delete(scopedTelegramId(env,fileId));
+  const useKv = options?.useKv !== false;
+  const useEdgeCache = options?.useEdgeCache !== false;
+
+  if (useEdgeCache && typeof caches !== 'undefined' && caches?.default) {
+    const edgeKey = buildTgPathEdgeCacheKey(context?.request?.url, scopedTelegramId(env,fileId));
+    if (edgeKey) {
+      await caches.default.delete(edgeKey).catch(() => {});
+    }
+  }
+
+  if (!useKv || !env?.img_url) return;
+  try {
+    await env.img_url.delete(`${TG_PATH_KV_PREFIX}${scopedTelegramId(env,fileId)}`);
+  } catch (error) {
+    console.warn('Failed to invalidate tgpath cache:', error?.message || error);
+  }
+}
+
+/**
+ * 带结构化错误诊断的三级 file_path 解析：
+ *   - 正常命中返回 `{ ok: true, path }`
+ *   - 失败保留真实 HTTP 状态（429 + retryAfter / 503 subrequestLimit / Telegram 错误描述），
+ *     避免把 429 频控或 50 子请求熔断全部吞成黑盒 502。
+ */
+export async function resolveTelegramFilePathDetailed(env, fileId, context = null, options = null) {
+  if (!fileId) {
+    return { ok: false, path: null, status: 400, retryAfter: 0, error: 'Missing Telegram file_id' };
+  }
+
+  // ---- L1：isolate 内存（零往返） ----
+  const cacheId=scopedTelegramId(env,fileId);
+  const cached = tgFilePathCache.get(cacheId);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      // A speculative getFile can receive a rate limit before the foreground asks for that part.
+      if (!cached.path) return { ok: false, status: 429, upstreamStatus: 429,
+        retryAfter: Math.max(1, Math.ceil((cached.expiresAt - Date.now()) / 1000)), error: 'Telegram getFile rate limited' };
+      if (context) context.__kvTgPathSource = 'memory';
+      return { ok: true, path: cached.path };
+    }
+    tgFilePathCache.delete(cacheId);
+  }
+
+  const useKv = options?.useKv !== false;
+  const useEdgeCache = !useKv && options?.useEdgeCache !== false;
+  const edgeCache = useEdgeCache && typeof caches !== 'undefined' && caches?.default ? caches.default : null;
+  const edgeKey = edgeCache ? buildTgPathEdgeCacheKey(context?.request?.url, scopedTelegramId(env,fileId)) : null;
+
+  // ---- L2a：Cloudflare Edge Cache API（单片虚拟分片专用：免费、不占 KV 额度、同 PoP 跨 isolate 共享） ----
+  if (edgeCache && edgeKey) {
+    try {
+      const edgeResp = await edgeCache.match(edgeKey);
+      if (edgeResp && edgeResp.ok) {
+        const stored = (await edgeResp.text()).trim();
+        if (stored) {
+          rememberTgFilePath(cacheId, stored);
+          if (context) context.__kvTgPathSource = 'edge-cache';
+          return { ok: true, path: stored };
+        }
+      }
+    } catch (error) {
+      const msg = String(error?.message || error || '');
+      if (/too many subrequests/i.test(msg)) {
+        return {
+          ok: false,
+          path: null,
+          status: 503,
+          retryAfter: 2,
+          subrequestLimit: true,
+          error: 'Cloudflare Worker subrequest limit reached; use Range/chunked download',
+        };
+      }
+      console.warn('Failed to read Telegram path cache');
+    }
+  }
+
+  // ---- L2b：KV（普通单文件：跨 isolate / 跨 PoP 共享，边缘读 ~5-20ms） ----
+  const persistKv = useKv && Boolean(env?.img_url);
+  const kvCacheKey = `${TG_PATH_KV_PREFIX}${scopedTelegramId(env,fileId)}`;
+  if (persistKv) {
+    try {
+      const stored = await env.img_url.get(kvCacheKey);
+      if (stored) {
+        rememberTgFilePath(cacheId, stored);
+        if (context) context.__kvTgPathSource = 'kv';
+        return { ok: true, path: stored };
+      }
+    } catch (error) {
+      console.warn('Failed to read tgpath cache:', error?.message || error);
+    }
+  }
+
+  // ---- L3：Bot API（唯一可能跨洋的一跳） ----
+  let pending = tgFilePathInFlight.get(cacheId);
+  if (!pending) {
+    pending = getTelegramFilePathDetailed(env, fileId, options?.budget, options?.prefetch ? 1 : 3).finally(() => {
+      tgFilePathInFlight.delete(cacheId);
+    });
+    tgFilePathInFlight.set(cacheId, pending);
+  }
+
+  const res = await pending;
+  if (!res?.ok || !res.path) {
+    if (options?.prefetch && res?.status === 429) rememberTgFilePath(cacheId, null, res.retryAfter);
+    return res || { ok: false, path: null, status: 503, retryAfter: 2, error: 'Telegram getFile failed' };
+  }
+
+  rememberTgFilePath(cacheId, res.path);
+  if (context) context.__kvTgPathSource = 'api';
+
+  // 回填 L2：单片虚拟分片写免费 Edge Cache（45min，0 KV 写）；普通单文件回填 KV
+  if (edgeCache && edgeKey) {
+    background(
+      context,
+      edgeCache
+        .put(
+          edgeKey,
+          new Response(res.path, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': `public, max-age=${TG_PATH_EDGE_TTL_SECONDS}`,
+            },
+          })
+        )
+        .catch(() => console.warn('Failed to persist Telegram path cache'))
+    );
+  } else if (persistKv) {
+    background(
+      context,
+      env.img_url
+        .put(kvCacheKey, res.path, { expirationTtl: TG_PATH_KV_TTL_SECONDS })
+        .catch((error) => console.warn('Failed to persist tgpath:', error?.message || error))
+    );
+  }
+
+  return { ok: true, path: res.path };
+}
+
+/**
+ * 三级解析 file_id → file_path：
+ *   - 普通单文件（默认 useKv: true）：isolate 内存 → KV → Bot API
+ *   - 单片虚拟分片（useKv: false, useEdgeCache: true）：isolate 内存 → Edge Cache (45min) → Bot API
+ *   - 多片连续流（useKv: false, useEdgeCache: false）：isolate 内存 → Bot API（最低子请求消耗）
+ */
+/** @internal 供测试使用 */
+export async function getTelegramFilePathCached(env, fileId, context = null, options = null) {
+  const res = await resolveTelegramFilePathDetailed(env, fileId, context, options);
+  return res?.ok ? res.path : null;
+}
+
+async function getTelegramFilePathDetailed(env, fileId, budget, maxAttempts) {
+  const url = `${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`;
+  const GET_FILE_TIMEOUT_MS = 15 * 1000;
+  let lastStatus = 503;
+  let lastRetryAfter = 0;
+  let lastError = 'Telegram getFile failed';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (budget && !budget.take()) return telegramDownloadBudgetError();
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer = null;
+    if (ctrl) {
+      timer = setTimeout(() => {
+        try { ctrl.abort(); } catch {}
+      }, GET_FILE_TIMEOUT_MS);
+    }
+
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        ...((budget || env.COLLECT_TELEGRAM_READ_SCOPE) ? { redirect: 'manual' } : {}),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.ok && data?.result?.file_path &&
+          (!env.COLLECT_TELEGRAM_READ_SCOPE || /^[A-Za-z0-9_/-]+\.[A-Za-z0-9]+$/.test(data.result.file_path))) {
+        return { ok: true, path: data.result.file_path };
+      }
+
+      const status = Number(response?.status || 0);
+      lastStatus = status || 503;
+      lastError = `Telegram getFile failed (HTTP ${lastStatus})`;
+
+      if (status === 429) {
+        const retrySec = parseTelegramDownloadRetryAfter(data?.parameters?.retry_after ?? response.headers.get('Retry-After'));
+        lastRetryAfter = retrySec;
+        return {
+          ok: false,
+          path: null,
+          status: 429,
+          upstreamStatus: 429,
+          retryAfter: retrySec,
+          error: `Telegram getFile rate limited (retry after ${retrySec}s)`,
+        };
+      }
+
+      const isTransient = status === 408 || status >= 500;
+      if (isTransient && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, Math.min(800, 150 * attempt)));
+        continue;
+      }
+
+      return {
+        ok: false,
+        path: null,
+        status: status >= 400 && status < 500 ? status : 503,
+        upstreamStatus: status,
+        retryAfter: status === 408 || status >= 500 ? 2 : 0,
+        error: lastError,
+      };
+    } catch (error) {
+      const msg = String(error?.message || error || '');
+      if (/too many subrequests/i.test(msg)) {
+        return {
+          ok: false,
+          path: null,
+          status: 503,
+          retryAfter: 2,
+          subrequestLimit: true,
+          error: 'Cloudflare Worker subrequest limit reached; use Range/chunked download',
+        };
+      }
+      lastStatus = 503;
+      lastError = error?.name === 'AbortError'
+        ? 'Telegram getFile timed out'
+        : 'Telegram getFile network error';
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, Math.min(800, 150 * attempt)));
+        continue;
+      }
+      return { ok: false, path: null, status: 503, retryAfter: 2, error: lastError };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  return {
+    ok: false,
+    path: null,
+    status: lastStatus === 429 ? 429 : 503,
+    retryAfter: lastStatus === 429 ? (lastRetryAfter || 5) : 2,
+    error: lastError,
+  };
+}
