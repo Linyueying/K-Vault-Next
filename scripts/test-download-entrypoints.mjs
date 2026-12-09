@@ -493,7 +493,9 @@ test('home continues marking 404/410 files missing instead of falling back', asy
 
 test('standalone preview button routes its protected URL through HEAD and three finite ranges', async () => {
   const requests = [];
-  const preview = source('preview.html');
+  const entry = 'assets/js/preview-page.js';
+  assert.ok(source('preview.html').includes(`<script src="/${entry}"></script>`));
+  const preview = source(entry);
   assert.match(preview, /els\.downloadBtn\.addEventListener\("click", downloadFile\)/);
   const h = mount('home', { size: 12, fetch: async (input, options) => {
     assertAuth(input, 'preview');
