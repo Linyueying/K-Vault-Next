@@ -254,7 +254,10 @@ async function handleDirectUpload(context, timing, {
       result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal);
     } else if (isBufferedUploadBackend(storageMode)) {
       if (!isUploadBackendConfigured(storageMode, env)) return errorResponse(`${storageMode} 未配置。`);
-      const item = await saveBufferedUpload(env, storageMode, await uploadFile.arrayBuffer(), {
+      // Native multipart Files are fixed-length, replayable fetch bodies. For WebDAV
+      // hand the provider the File itself instead of allocating another file-sized buffer.
+      const body = storageMode === 'webdav' && uploadFile instanceof Blob ? uploadFile : await uploadFile.arrayBuffer();
+      const item = await saveBufferedUpload(env, storageMode, body, {
         fileName, extension: fileExtension, contentType: uploadFile.type, folderPath,
       }, commit);
       result = Response.json([item]);
@@ -305,7 +308,7 @@ function validateDirectUpload(storageMode, fileSize, env) {
   // arrayBuffer() → 后端请求体」，100MB 文件在 128MB isolate 里会
   // 同时存在多份拷贝，直接逼近 OOM。统一收口到 MAX_IN_MEMORY_ASSEMBLY
   // （40MB）：更大的文件应走分片通道（R2 原生 multipart 可到 10GB）。
-  // R2 分支本身不再经 arrayBuffer（Blob 直传 put），但上限保持一致，
+  // R2 与 WebDAV 的原生 File 直传不再额外调用 arrayBuffer，但上限保持一致，
   // 避免「同一后端直传与分片的上限语义互相矛盾」。
   const githubLimit = storageMode === "github" ? getGitHubWebUploadLimit(env) : DIRECT_UPLOAD_MAX_BYTES;
   const limits = {
