@@ -69,6 +69,9 @@ import {
 } from './telegram.js';
 
 const MB = 1024 * 1024;
+// Only optimize the measured COPY window; other sizes keep the original path.
+const MIN_STREAMED_R2_COPY_BYTES = 24 * MB;
+const MAX_STREAMED_R2_COPY_BYTES = 40 * MB;
 
 /**
  * WebDAV PUT 的单文件上限。
@@ -509,17 +512,78 @@ async function putToTelegram(body, fileName, mime, env) {
  *
  * @returns {Promise<{storageKey:string, extra:object}>}
  */
-async function putToR2(buffer, fileName, mime, env) {
+async function putToR2(buffer, fileName, mime, env, copySize) {
   if (!env?.R2_BUCKET) throw new Error('R2 未配置（缺少 R2_BUCKET 绑定）。');
   const objectKey = `${randomId('r2')}.${normalizeExtension(fileName)}`;
-  await env.R2_BUCKET.put(objectKey, buffer, {
+  const options = {
     httpMetadata: { contentType: mime || 'application/octet-stream' },
     customMetadata: { fileName, uploadTime: String(Date.now()) },
-  });
+  };
+  if (copySize === undefined) await env.R2_BUCKET.put(objectKey, buffer, options);
+  else await putFixedR2Copy(buffer, copySize, stream => env.R2_BUCKET.put(objectKey, stream, options));
   return {
     storageKey: objectKey,
     extra: { r2Key: objectKey },
   };
+}
+
+const davCopySizeError = () => new Error('读取源文件失败或长度不匹配。');
+
+async function putFixedR2Copy(reader, size, write) {
+  const fixed = new FixedLengthStream(size);
+  const writer = fixed.writable.getWriter();
+  let sourceError, stopping = false;
+  async function readStep(read) {
+    try { return await read(); }
+    catch (error) { if (!stopping) sourceError = error; throw error; }
+  }
+  function mismatch() {
+    const error = davCopySizeError();
+    if (!stopping) sourceError = error;
+    throw error;
+  }
+  const pump = (async () => {
+    for (let received = 0; received < size;) {
+      const count = Math.min(1024 * 1024, size - received);
+      const { value } = await readStep(() => reader.readAtLeast(count, new Uint8Array(count)));
+      if (value?.byteLength !== count) mismatch();
+      received += count;
+      if (received === size) {
+        // Keep the final bytes out of R2 until the source has really ended.
+        const tail = await readStep(() => reader.read(new Uint8Array(1)));
+        if (!tail.done) mismatch();
+      }
+      await writer.write(value);
+    }
+    await writer.close();
+  })();
+  const put = Promise.resolve().then(() => write(fixed.readable));
+  try {
+    await Promise.all([pump, put]);
+  } catch (error) {
+    stopping = true;
+    void reader.cancel(error).catch(() => {});
+    void writer.abort(error).catch(() => {});
+    await Promise.allSettled([pump, put]);
+    throw sourceError || error;
+  } finally {
+    reader.releaseLock();
+    writer.releaseLock();
+  }
+}
+
+function tryDavR2CopyReader(body) {
+  if (typeof ReadableStreamBYOBReader !== 'function' ||
+      typeof ReadableStreamBYOBReader.prototype.readAtLeast !== 'function') return null;
+  try {
+    const reader = body.getReader({ mode: 'byob' });
+    if (typeof reader.readAtLeast === 'function') return reader;
+    reader.releaseLock();
+    return null;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return null;
+  }
 }
 
 /**
@@ -989,13 +1053,19 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
     } };
   } else {
     const backend = sourceMetadata.storageType || 'telegram';
-    const body = await readBackendBytes(env, srcStat, normalizeWebdavBackend(backend) === 'telegram');
-    const length = body instanceof Blob ? body.size : body?.byteLength;
-    if (!body || (sourceMetadata.fileSize != null && length !== Number(sourceMetadata.fileSize))) {
-      throw new Error('读取源文件失败或长度不匹配。');
+    const mode = normalizeWebdavBackend(backend);
+    const body = await readBackendBytes(env, srcStat, mode === 'telegram', scoped && mode === 'r2');
+    if (body?.r2CopyReader) {
+      fileSize = body.size;
+      stored = { ...(await putToR2(body.r2CopyReader, name, mime, env, fileSize)), backend: 'r2' };
+    } else {
+      const length = body instanceof Blob ? body.size : body?.byteLength;
+      if (!body || (sourceMetadata.fileSize != null && length !== Number(sourceMetadata.fileSize))) {
+        throw davCopySizeError();
+      }
+      fileSize = length;
+      stored = await putToBackend(body, name, mime, backend, env);
     }
-    fileSize = length;
-    stored = await putToBackend(body, name, mime, backend, env);
   }
   return {
     TimeStamp: Date.now(),
@@ -1143,7 +1213,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
  * 读取某文件在后端的字节（用于 COPY）。
  * 仅支持 r2 与 telegram（WebDAV 可写后端）。
  */
-async function readBackendBytes(env, stat, telegramBlob) {
+async function readBackendBytes(env, stat, telegramBlob, streamR2Copy) {
   const metadata = stat.record?.metadata || {};
   const storage = String(metadata.storageType || metadata.storage || '').toLowerCase();
 
@@ -1156,6 +1226,14 @@ async function readBackendBytes(env, stat, telegramBlob) {
       maxDelayMs: 800,
     });
     if (!obj) return null;
+    if (streamR2Copy && typeof FixedLengthStream === 'function' &&
+        obj.key === key && Number.isSafeInteger(obj.size) &&
+        obj.size >= MIN_STREAMED_R2_COPY_BYTES && obj.size <= MAX_STREAMED_R2_COPY_BYTES &&
+        metadata.fileSize != null && obj.size === Number(metadata.fileSize) &&
+        obj.bodyUsed === false && obj.body instanceof ReadableStream && !obj.body.locked) {
+      const reader = tryDavR2CopyReader(obj.body);
+      if (reader) return { r2CopyReader: reader, size: obj.size };
+    }
     return await obj.arrayBuffer();
   }
 

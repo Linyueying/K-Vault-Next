@@ -3,7 +3,7 @@ import { onRequest as dav } from '../functions/dav/[[path]].js';
 import { onRequestGet, onRequestPut } from '../functions/api/manage/webdav-root.js';
 import { onRequestDelete as deleteFolder } from '../functions/api/manage/folders.js';
 import { upsertFolderMarker, moveFolderTree, putFileRecord } from '../functions/utils/metadata-d1.js';
-import { makeMigratedEnv } from './test-utils.mjs';
+import { installFixedLengthStream, makeMigratedEnv } from './test-utils.mjs';
 import { davPutFile } from '../functions/utils/webdav-server.js';
 
 const origin = 'https://vault.example';
@@ -338,6 +338,101 @@ try {
   assert.match(unsupported.error.message, /当前仅支持 telegram \/ r2/);
   assert.deepEqual(unsupported.reads, ['arrayBuffer']);
   assert.deepEqual(unsupported.sent, []);
+}
+
+// Mounted R2 COPY can stream the complete body while a short source or a
+// final read failure leaves the pre-existing target untouched.
+{
+  const bytes = new Uint8Array(24 * 1024 * 1024).fill(61);
+  const body = bytes.buffer;
+  const original = env.R2_BUCKET;
+  const previousFixed = globalThis.FixedLengthStream;
+  const byob = ReadableStreamBYOBReader.prototype;
+  const previousRead = Object.getOwnPropertyDescriptor(byob, 'readAtLeast');
+  await expectStatus(call('PUT', '/dav/fixed-source.txt', { body }), 201);
+  await expectStatus(call('PUT', '/dav/fixed-old.txt', { body: 'older' }), 201);
+  const sourceKey = env._db.prepare("SELECT storage_key FROM files WHERE file_name = 'fixed-source.txt'").get().storage_key;
+  const reads = [], writes = [];
+  let mode = 'exact';
+  installFixedLengthStream();
+  // Every fixture pull supplies the requested width on successful reads.
+  Object.defineProperty(byob, 'readAtLeast', { configurable: true, value(_size, view) { return this.read(view); } });
+  env.R2_BUCKET = {
+    ...original,
+    async get(key, options) {
+      if (key !== sourceKey || options?.range) return original.get(key, options);
+      let at = 0;
+      const length = bytes.byteLength - (mode === 'short' ? 1 : 0);
+      const stream = new ReadableStream({
+        type: 'bytes',
+        pull(controller) {
+          if (at < length) {
+            const end = Math.min(at + 1024 * 1024, length);
+            controller.enqueue(bytes.slice(at, end));
+            at = end;
+          } else if (mode === 'error-at-eof') {
+            throw new Error('source read interrupted');
+          } else {
+            const pending = controller.byobRequest;
+            controller.close();
+            pending?.respond(0);
+          }
+        },
+      }, { highWaterMark: 0 });
+      return {
+        key, size: bytes.byteLength, bodyUsed: false,
+        ...(mode === 'legacy' ? {} : { body: stream }),
+        async arrayBuffer() {
+          reads.push('buffer');
+          return new Response(stream).arrayBuffer();
+        },
+      };
+    },
+    async put(key, value, options) {
+      const streaming = value instanceof ReadableStream;
+      writes.push(streaming ? 'stream' : 'buffer');
+      if (!streaming) return original.put(key, value, options);
+      // Simulate a length-aware sink: it can commit when exactly enough
+      // bytes arrive, rather than waiting for the wrapper's own EOF.
+      const reader = value.getReader();
+      const output = new Uint8Array(bytes.byteLength);
+      try {
+        let offset = 0;
+        while (offset < output.byteLength) {
+          const part = await reader.read();
+          assert.equal(part.done, false);
+          output.set(part.value, offset);
+          offset += part.value.byteLength;
+        }
+        return original.put(key, output.buffer, options);
+      } finally { reader.releaseLock(); }
+    },
+  };
+  try {
+    const send = name => call('COPY', '/dav/fixed-source.txt', { headers: { Destination: '/dav/' + name } });
+    await expectStatus(send('fixed-new.txt'), 201);
+    assert.deepEqual(writes, ['stream']);
+    assert.deepEqual(reads, []);
+    const copied = await (await expectStatus(call('GET', '/dav/fixed-new.txt'), 200)).arrayBuffer();
+    assert.ok(Buffer.from(copied).equals(Buffer.from(body)));
+    const committed = [...objects.keys()];
+    for (const [fault, expected] of [['short', '读取源文件失败或长度不匹配。'], ['error-at-eof', 'source read interrupted']]) {
+      mode = fault;
+      assert.equal(await (await expectStatus(send('fixed-old.txt'), 500)).text(), expected);
+      assert.deepEqual([...objects.keys()], committed);
+      assert.equal(await (await expectStatus(call('GET', '/dav/fixed-old.txt'), 200)).text(), 'older');
+    }
+    mode = 'legacy';
+    await expectStatus(send('fixed-fallback.txt'), 201);
+    assert.equal(writes.at(-1), 'buffer');
+    assert.deepEqual(reads, ['buffer']);
+  } finally {
+    env.R2_BUCKET = original;
+    if (previousRead) Object.defineProperty(byob, 'readAtLeast', previousRead);
+    else delete byob.readAtLeast;
+    if (previousFixed === undefined) delete globalThis.FixedLengthStream;
+    else globalThis.FixedLengthStream = previousFixed;
+  }
 }
 
 await expectStatus(call('MKCOL', '/dav/from-folder'), 201);
