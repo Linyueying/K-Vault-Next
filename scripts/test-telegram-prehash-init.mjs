@@ -1,12 +1,12 @@
+import { readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { setImmediate as flush } from 'node:timers/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import uploadEngine from '../assets/js/upload-engine.js';
 
-const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
+const source = readUploadAppSource();
 const MiB = 1024 ** 2;
 const planned = 8 * MiB;
 const sha = ({ start, end }) => createHash('sha256').update(`${start}:${end}`).digest('hex');

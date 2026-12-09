@@ -1,5 +1,5 @@
 // All data is synthetic. The optional Chromium run fulfills requests in-process and never contacts a service.
-import { readAdminAppSource } from './test-utils.mjs';
+import { readAdminAppSource, readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -24,7 +24,7 @@ function fixture(file, env = {}) {
   if (file === 'share.html') {
     code = [...code.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[1].includes('var shareApp = Vue.createApp'))[1];
   }
-  if (file === 'assets/js/index.js') runInNewContext(read('assets/js/upload-engine.js'), ctx);
+  if (file === 'assets/js/index.js') code = readUploadAppSource({ root: ROOT, engine: true });
   runInNewContext(code, ctx);
   return {component, ctx};
 }

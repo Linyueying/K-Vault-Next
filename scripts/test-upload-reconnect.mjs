@@ -1,3 +1,4 @@
+import { readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import uploadEngine from '../assets/js/upload-engine.js';
 
-const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
+const source = readUploadAppSource();
 const chunkSize = 5 * 1024 * 1024;
 
 function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse,

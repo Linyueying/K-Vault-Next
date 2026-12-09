@@ -1,3 +1,4 @@
+import { readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
@@ -5,7 +6,6 @@ import { setTimeout as delay, setImmediate as flush } from 'node:timers/promises
 import test from 'node:test';
 
 test('upload console uses shared XHR and only finalizes after out-of-order R2 receipts', async () => {
-  const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
   const partSize=5*1024*1024;
   const size=partSize*2+7;
   const sent=new Map();
@@ -55,8 +55,7 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
     },
   });
   ctx.window=ctx;
-  runInNewContext(await read('assets/js/upload-engine.js'),ctx);
-  runInNewContext(await read('assets/js/index.js'),ctx);
+  runInNewContext(readUploadAppSource({ engine: true }),ctx);
   const app=Object.assign({},methods,{
     baseURL:'https://vault.example',folderPath:'',uploadingFiles:[],uploadedFiles:[],uploadConfig:{},uploadEpoch:0,
     concurrencyForPool:()=>1,getUploadLimit:()=>({supportsChunkUpload:true,directThreshold:partSize}),
@@ -94,7 +93,6 @@ for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wr
   test('URL transfer shared planner: ' + scenario, async t => {
     const telegram = scenario === 'Telegram pacing';
     if (telegram) t.mock.timers.enable({apis:['Date','setTimeout']});
-    const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
     const chunkSize = 5 * 1024 * 1024;
     const size = 2 * chunkSize + 7;
     const probe = { size, chunkSize, totalChunks: 3, storage: telegram ? 'telegram' : 'r2', finalUrl: 'https://source.example/file', validator: '"stable-etag"' };
@@ -145,8 +143,7 @@ for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wr
       },
     };
     ctx.window = ctx;
-    runInNewContext(await read('assets/js/upload-engine.js'), ctx);
-    runInNewContext(await read('assets/js/index.js'), ctx);
+    runInNewContext(readUploadAppSource({ engine: true }), ctx);
     const app = Object.assign({}, methods, {
       baseURL: 'https://vault.example',
       computeUrlRangeFileId: async () => 'source-fixture',
@@ -228,12 +225,25 @@ async function uploadDirectoryFixture(href, authenticated, handlers = {}, center
     ctx.KVaultTransferRecords = center.legacy;
   }
   ctx.window = ctx;
-  runInNewContext(await readSource('assets/js/upload-engine.js'), ctx);
-  runInNewContext(await readSource('assets/js/index.js'), ctx);
+  runInNewContext(readUploadAppSource({ engine: true }), ctx);
   const app = ctx.Vue.reactive(Object.assign(options.data(), options.methods, { showToast() {}, pulseNodeSettle() {} }));
   await app.checkAuth();
   return { app, calls, options, preferences };
 }
+
+test('upload dialogs retain independent queues, FIFO results, and selection-aware Markdown links', async () => {
+  const { app, options } = await uploadDirectoryFixture('/upload', true);
+  assert.notEqual(app.dlgQueue, options.data().dlgQueue);
+  Object.assign(app, { $nextTick: fn => fn(), $refs: {} });
+  const first = app.promptDialog('rename'), second = app.confirmDanger('delete');
+  assert.equal(app.dlg.mode, 'prompt');
+  app.dlg.value = ' draft '; app.dlgConfirm();
+  assert.equal(await first, 'draft'); assert.equal(app.dlg.tone, 'danger');
+  app.dlgDismiss(); assert.equal(await second, false); assert.equal(app.dlg.visible, false);
+  Object.assign(app, { linkFormat: 'markdown', getDisplayName: f => f.name, getCleanFileUrl: f => f.url,
+    uploadedFiles: [{ name: 'draft [1]', url: '/file/(a)', selected: true }, { name: 'other', url: '/file/b' }] });
+  assert.equal(app.getBatchLinks(), String.raw`![draft \[1\]](/file/%28a%29)`);
+});
 
 test('file queue preserves paused checkpoints and distinguishes restart from completion', async () => {
   const { app } = await uploadDirectoryFixture('/upload', true);
@@ -448,7 +458,6 @@ test('a cancellation pending finalization preserves file, original ID and comple
 });
 
 test('URL completing task rechecks original init with resumeOnly and never refetches any part', async () => {
-  const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
   const uploadId = 'old-id', url = 'https://origin.example/file', fileId = 'stable-url-id';
   const parts = [{partNumber: 1, etag: 'stored-etag', size: 9}];
   const probe = {size: 9, chunkSize: 9, totalChunks: 1, storage:'r2', finalUrl:url};
@@ -469,8 +478,7 @@ test('URL completing task rechecks original init with resumeOnly and never refet
     },
   };
   ctx.window = ctx;
-  runInNewContext(await read('assets/js/upload-engine.js'), ctx);
-  runInNewContext(await read('assets/js/index.js'),ctx);
+  runInNewContext(readUploadAppSource({ engine: true }),ctx);
   const app=Object.assign({}, methods, {baseURL:'https://vault.example',computeUrlRangeFileId:async()=>fileId, applyUrlTaskSuccess(){}});
   const task={url,uploadId,pendingUrlComplete:{uploadId,fileId,chunkSize:9,parts}};
   await app.runRangeChunkedUrlTask(task,probe,new AbortController());

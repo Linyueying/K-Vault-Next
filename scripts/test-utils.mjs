@@ -136,3 +136,17 @@ export function installFixedLengthStream() {
     }
   };
 }
+
+// The upload workbench's page modules are deferred classic scripts. Read their actual order.
+export function readUploadAppSource({ root = ROOT, engine = false } = {}) {
+  const html = readFileSync(join(root, 'upload.html'), 'utf8');
+  const tags = [...html.matchAll(/<script\b([^>]*?)\bsrc=["']\/(assets\/js\/index(?:-[\w-]+)?\.js)(?:\?[^"']*)?["']([^>]*)><\/script>/gi)];
+  const files = tags.map(([, before, file, after]) => {
+    const attrs = before + ' ' + after;
+    if (!/\bdefer\b/i.test(attrs) || /\basync\b|\btype\s*=\s*["']module["']/i.test(attrs)) throw new Error('Expected a deferred classic upload script: ' + file);
+    return file;
+  });
+  if (files.at(-1) !== 'assets/js/index.js' || new Set(files).size !== files.length) throw new Error('Expected upload modules followed by one index.js');
+  if (engine) files.unshift('assets/js/upload-engine.js');
+  return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
+}
