@@ -661,6 +661,26 @@ test('workbench URL stream reports bytes and proven completion without sharing s
   assert.doesNotMatch(JSON.stringify(events),/private\.invalid|secret-key|SECRET|signed/i);
 });
 
+test('removing a URL row settles its original transfer-center record before detaching its watcher', async () => {
+  const center = workbenchCenter();
+  const { app } = await uploadDirectoryFixture('/upload', true, {}, center);
+  Object.assign(app, {ensureUrlTicker(){}, pumpUrlQueue(){}, buildShareOptions:()=>null});
+  for (const dispatched of [false, true]) {
+    app.enqueueUrlItems([{url:'https://source.invalid/file.txt'}]);
+    const task = app.urlTasks[0], {state, events} = center.attempts.at(-1);
+    task.singleDispatched = dispatched;
+    await app.removeUrlTask(task);
+    assert.equal(state.id, task.transferId);
+    assert.equal(state.status, dispatched ? 'unknown' : 'cancelled');
+    assert.equal(app.urlTasks.length, 0);
+    assert.equal(app.urlTransfer, null);
+    const count = events.length;
+    task.phase = 'done'; // a late update must not overwrite the terminal record
+    await flush();
+    assert.equal(events.length, count);
+  }
+});
+
 test('guest uploads and guest URL tasks never get published to the admin center', async () => {
   const center = workbenchCenter();
   const { app } = await uploadDirectoryFixture('/upload',false,{},center);
