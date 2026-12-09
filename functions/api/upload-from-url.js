@@ -573,7 +573,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       );
     } else {
       const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes, {
-        growInPlace: storage === "s3" && totalBytes === null,
+        growInPlace: totalBytes === null && (storage === "s3" || storage === "webdav"),
       });
       signal.throwIfAborted();
       if (storage === 'telegram') {
