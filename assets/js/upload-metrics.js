@@ -60,6 +60,7 @@
       sent() {
         this.progress(expectedBytes);
         sentAt ??= clock();
+        metrics.lastSentAt = sentAt;
       },
       finish() {
         const now = clock();
@@ -69,6 +70,11 @@
         }
       },
     };
+  }
+
+  function markResumed(task) {
+    const metrics = attempts.get(task);
+    if (metrics) metrics.resumed = true;
   }
 
   function confirmed(task, bytes) {
@@ -82,16 +88,19 @@
     attempts.delete(task);
     task.metricsQueuedAt = undefined;
     const sizeBytes = task.size ?? task.totalBytes;
+    const now = clock();
     const body = JSON.stringify({
+      resumed: metrics.resumed === true,
+      ...(outcome === "complete" && metrics.lastSentAt !== undefined ? { lastByteToLinkMs: now - metrics.lastSentAt } : {}),
       source: metrics.source,
       backend: task.targetMode || task.storage || task.requestedStorage,
       outcome,
       sizeBytes,
-      elapsedMs: clock() - metrics.started,
+      elapsedMs: now - metrics.started,
       ...metrics.phases,
       confirmedBytes: outcome === "complete" ? sizeBytes : metrics.confirmedBytes,
       newlyConfirmedBytes: metrics.confirmedBytes,
-      ...(metrics.source === "file" ? {
+      ...(metrics.source !== "url" ? {
         sentBytes: metrics.sentBytes, retriedBytes: metrics.retriedBytes,
       } : {}),
     });
@@ -103,5 +112,5 @@
     }).catch(() => {});
   }
 
-  window.KVaultUploadMetrics = { start, add, measure, request, confirmed, finish };
+  window.KVaultUploadMetrics = { start, add, measure, request, confirmed, markResumed, finish };
 })();

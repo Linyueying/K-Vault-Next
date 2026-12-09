@@ -10,7 +10,7 @@ const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), '
 const chunkSize = 5 * 1024 * 1024;
 
 function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpError, prepareWait, interruptedResponse,
-  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, XMLHttpRequest, onControl, firstCompleteReply } = {}) {
+  firstPartPending = false, receiptHint, receiptTransitMs = 0, totalChunks = 2, XMLHttpRequest, onControl, firstCompleteReply, laterCompleteReply } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   const browser = Object.assign(new EventTarget(), {
     KVaultUploadEngine: XMLHttpRequest ? {
@@ -53,6 +53,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
         }));
       }
       if (phase === 'complete' && firstAttempt && firstCompleteReply) return firstCompleteReply;
+      if (phase === 'complete' && !firstAttempt && laterCompleteReply) return laterCompleteReply;
       if (phase === 'init') {
         return Response.json({ uploadId: 'existing-session', chunkSize, totalChunks, uploadedChunks: firstPartPending ? [] : [0] });
       }
@@ -432,17 +433,16 @@ test('Telegram uses a carried permit and sizes future uploads from confirmed tra
 
 test('Telegram does not send or finalize a pre-read part after an invalid preceding receipt', async t => {
   const r = controlledParts(t);
-  const rejected = assert.rejects(r.start(), /存储回执与发送的分片不匹配/);
-  // Every permitted retry is still for part zero; none may consume the pre-read.
-  for (let attempt = 0; attempt < 5; attempt++) {
-    await flush();
-    assert.deepEqual(r.reads, [0, 1, 2]);
-    assert.equal(r.writes[attempt].index, 0);
-    r.writes[attempt].reply({ sha256: 'wrong' });
-  }
+  const rejected = assert.rejects(r.start(), {code:'TG_RESULT_UNKNOWN', retryable:false});
+  await flush();
+  assert.deepEqual(r.reads, [0, 1, 2]);
+  assert.equal(r.writes[0].index, 0);
+  r.writes[0].reply({sha256:'wrong'});
   await rejected;
-  assert.deepEqual(r.prepares(), [0, 0, 0, 0, 0]);
-  assert.equal(r.writes.length, 5);
+  // A bad success receipt does not authorize another provider write.
+  assert.deepEqual(r.prepares(), [0]);
+  assert.equal(r.writes.length, 1);
+  assert.equal(r.item.reconcileOnly, true);
   assert.deepEqual(Array.from(r.item.chunkDone), []);
   assert.equal(r.controls.some(c => c.action === 'complete'), false);
 });
@@ -602,4 +602,26 @@ test('staged completion does not automatically replay a provider result unknown'
   assert.equal(item.status, 'error');
   assert.equal(item.outcomeUnknown, true);
   assert.equal(item.uploadId, 'existing-session');
+});
+
+test('workbench complete body stalls; missing original on same-ID replay stops instead of retransmitting', async t => {
+  const manifests = [];
+  const {app,item,requests} = setup(t, {mode:'r2',chunked:true,
+    onControl(phase, payload) { if (phase === 'complete') manifests.push(structuredClone(payload)); },
+    firstCompleteReply: {ok:true,json:()=>new Promise(()=>{})},
+    laterCompleteReply: Response.json({code:'UPLOAD_EXPIRED'}, {status:404}),
+  });
+  const upload=app.drainUploadScheduler();
+  await flush();
+  assert.deepEqual(requests,['init','part','complete']);
+  assert.equal(item.pendingComplete.uploadId, 'existing-session');
+  t.mock.timers.tick(120000);
+  await flush();
+  await upload;
+  assert.deepEqual(requests,['init','part','complete','complete']);
+  assert.deepEqual(manifests[0],manifests[1]);
+  assert.equal(item.outcomeUnknown,true);
+  assert.equal(item.uploadId,'existing-session');
+  assert.equal(item.abortControllers.size,0);
+  assert.equal(item.inFlight,false);
 });

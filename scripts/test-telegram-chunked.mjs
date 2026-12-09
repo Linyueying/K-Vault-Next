@@ -26,8 +26,9 @@ import './test-telegram-prehash-init.mjs';
 
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestGet as statusGet } from '../functions/api/status.js';
-import { onRequestPost as initPost } from '../functions/api/chunked-upload/init.js';
+import { onRequestPost as initPost, onRequestGet as initGet } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as preparePost } from '../functions/api/chunked-upload/prepare.js';
+import { onRequestPost as urlChunkPost } from '../functions/api/chunked-upload/url-chunk.js';
 import { onRequestPost as chunkPostRaw } from '../functions/api/chunked-upload/chunk.js';
 import { onRequestPost as completePostRaw } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as abortPost } from '../functions/api/chunked-upload/abort.js';
@@ -48,6 +49,12 @@ import {
   TELEGRAM_WEB_UPLOAD_LIMIT,
   TELEGRAM_CHUNKED_MAX_FILE_SIZE,
 } from '../functions/utils/chunk-limits.js';
+
+// This route suite is offline. Unmocked diagnostics must never reach a bot,
+// even if a new route implementation starts a background fetch.
+const originalFetch = globalThis.fetch;
+test.before(() => { globalThis.fetch = async () => { throw new Error('Offline Telegram test: no provider fetch'); }; });
+test.after(() => { globalThis.fetch = originalFetch; });
 
 const MB = 1024 * 1024;
 
@@ -448,6 +455,7 @@ function makeEnv({ d1 = true, writeTgMeta = true } = {}) {
     ...(db ? { DB: db } : {}),
     BASIC_USER: 'admin',
     BASIC_PASS: 'pass123',
+    CUSTOM_BOT_API_URL: 'https://telegram-fixture.invalid',
     TG_BOT_TOKEN: '123456:MOCK_BOT_TOKEN',
     TG_CHAT_ID: '-100999888777',
     TELEGRAM_METADATA_MODE: writeTgMeta ? 'on' : 'off',
@@ -2029,7 +2037,7 @@ test('prepare batches admission and live slot read; replay and invalid input nee
   assert.equal((await prepareTelegramPart(env, owner + '-wrong', input)).status, 404);
   assert.equal((await ask({ ...input, size: 1 })).status, 400);
   assert.equal((await ask({ ...input, chunkIndex: 1 })).body.code, 'TG_OUT_OF_ORDER');
-  assert.deepEqual(calls.splice(0), ['first', 'first', 'first']);
+  assert.deepEqual(calls.splice(0), ['first', 'first', 'first', 'first']); // includes owner-scoped retained-witness lookup on miss
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM telegram_channel_permits').get().n, 0);
 
   const [one, two] = await Promise.all([ask(input), ask(competing)]);
@@ -2354,7 +2362,7 @@ for (const expired of [false, true]) {
     });
     const result = await send(id, 0, first.body.ticket, attempt);
     assert.equal(result.status, 409);
-    assert.equal(result.body.code, 'TG_PART_RECEIPT_UNCONFIRMED');
+    assert.equal(result.body.code, 'TG_RESULT_UNKNOWN');
     assert.equal(result.body.retryable, false);
     assert.equal(telegram.stats.sendDocumentCalls, 1);
     assert.equal(writes, 2);
@@ -2475,12 +2483,17 @@ test('Telegram keeps a mismatched upstream size out of the upload receipts', asy
   });
 
   const failed = await uploadLifecyclePart(env, uploadId, 0);
-  assert.equal(failed.status, 503);
+  assert.equal(failed.status, 409);
+  assert.equal(failed.body.code, 'TG_RESULT_UNKNOWN');
   const session = await env.DB.prepare('SELECT next_index FROM telegram_upload_sessions WHERE upload_id=?').bind(uploadId).first();
   assert.equal(session.next_index, 0);
 
   wrongSize = false;
-  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).body.success, true);
+  const probe = await lifecycleRequest(env, 'prepare', preparePost, { uploadId, chunkIndex: 0,
+    attemptId: crypto.randomUUID(), size: MB, sha256: sha256(new Uint8Array(MB)) });
+  assert.equal(probe.body.code, 'TG_RESULT_UNKNOWN');
+  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 409, 'a stale/forced ticket cannot send again');
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
 });
 
 test('Telegram requires a stored receipt before confirming a part', async (t) => {
@@ -2552,7 +2565,7 @@ test('Telegram completion is single-writer and replays the committed result', as
   assert.equal(telegram.deletedMsgIds.length, 0);
 });
 
-test('Telegram cancellation keeps failed deletions recoverable and removes a late part', async (t) => {
+test('Telegram cancellation waits for a dispatched part and keeps failed deletions recoverable', async (t) => {
   const { env, kv } = makeEnv();
   const telegram = createMockTelegramServer();
   let entered;
@@ -2580,20 +2593,21 @@ test('Telegram cancellation keeps failed deletions recoverable and removes a lat
   await sending;
   try {
     const canceled = await lifecycleRequest(env, 'abort', abortPost, { uploadId });
-    assert.equal(canceled.status, 200);
-    assert.equal(canceled.body.cleanupPending, true);
-    assert.equal(await kv.get(`upload:${uploadId}`), null);
-    assert.ok(await kv.get(`tg-upload-cleanup:task:${uploadId}`));
-    rejectDeletion = false;
+    assert.equal(canceled.status, 503);
+    assert.equal(canceled.body.code, 'TG_TASK_BUSY');
   } finally {
     unblock();
   }
 
-  // 会话已被取消：迟到的分片既可能 404（会话不存在），也可能 409（需要重新申请许可）
-  assert.ok([404, 409].includes((await late).status));
+  assert.equal((await late).status, 200);
+  const canceled = await lifecycleRequest(env, 'abort', abortPost, { uploadId });
+  assert.equal(canceled.status, 200);
+  assert.equal(canceled.body.cleanupPending, true);
+  assert.ok(await kv.get(`tg-upload-cleanup:task:${uploadId}`));
+  rejectDeletion = false;
   const retry = await lifecycleRequest(env, 'abort', abortPost, { uploadId });
   assert.equal(retry.body.cleanupPending, false);
-  assert.equal(telegram.deletedMsgIds.length, 1);
+  assert.equal(telegram.deletedMsgIds.length, 2);
 });
 
 test('Telegram expiration sweeps fragments after the D1 session expires', async (t) => {
@@ -2725,7 +2739,7 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
     assert.ok(capturedContentType.startsWith('multipart/form-data; boundary='));
     assert.equal(sha256(capturedPayload), sha256(payload), 'Streamed multipart payload must match input bytes exactly');
 
-    // Truncated stream must be rejected with 400 CHUNK_BYTES_MISMATCH
+    // A truncated stream after dispatch cannot prove that the remote side discarded it.
     const init2 = await lifecycleRequest(env, 'init', initPost, {
       fileName: 'truncated.bin',
       fileSize: chunkSize,
@@ -2760,9 +2774,10 @@ test('chunk.js streams Telegram multipart body via FixedLengthStream with O(1) m
         env
       )
     );
-    assert.equal(badRes.status, 400);
+    assert.equal(badRes.status, 409);
     const badBody = await badRes.json();
-    assert.equal(badBody.code, 'CHUNK_BYTES_MISMATCH');
+    assert.equal(badBody.code, 'TG_RESULT_UNKNOWN');
+    assert.equal(badBody.causeCode, 'CHUNK_BYTES_MISMATCH');
 
     // Each read takes 35s, so the stream is still making progress after two minutes.
     const slowEnv = makeEnv({ d1: true }).env;
@@ -2847,7 +2862,7 @@ test('prepare serializes the channel, and a client disconnect aborts the upstrea
   // 2) 先确认 chunk 0，让会话推进到 chunk 1
   assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 200);
 
-  // 3) 客户端断开：上游 fetch 必须被 abort，请求返回 408
+  // 3) 客户端断开：上游 fetch 被 abort，但不等于 Telegram 未收到。
   holdSend = true;
   const clientCtrl = new AbortController();
   const inFlight = uploadChunkWithSignal(env, uploadId, 1, clientCtrl.signal);
@@ -2855,15 +2870,15 @@ test('prepare serializes the channel, and a client disconnect aborts the upstrea
   clientCtrl.abort();
   const abortedRes = await inFlight;
   assert.equal(upstreamAborted, true, 'Upstream Telegram fetch must be aborted when the client disconnects');
-  // 中断统一映射为可重试的 503（客户端按 Retry-After 重发同一分片）
-  assert.equal(abortedRes.status, 503);
-  assert.equal((await abortedRes.json()).code, 'TG_PART_RETRY');
+  assert.equal(abortedRes.status, 409);
+  assert.equal((await abortedRes.json()).code, 'TG_RESULT_UNKNOWN');
 
-  // 4) 恢复后同一分片可以重新发送
+  // 4) 结果未知时保留分片证据，即使伪造了一张新测试票也不重复发送。
   holdSend = false;
   const resumed = await uploadLifecyclePart(env, uploadId, 1);
-  assert.equal(resumed.status, 200);
-  assert.equal(resumed.body.success, true);
+  assert.equal(resumed.status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 1); // only the original first part
+
 });
 
 async function uploadChunkWithSignal(env, uploadId, chunkIndex, signal, bytes = new Uint8Array(MB), body = bytes) {
@@ -2892,7 +2907,7 @@ async function uploadChunkWithSignal(env, uploadId, chunkIndex, signal, bytes = 
   return chunkPostRaw(ctx);
 }
 
-test('Telegram retries a part when the upload is sent but Telegram stalls before returning a receipt', async (t) => {
+test('Telegram fences a sent part when the upstream stalls before returning a receipt', async (t) => {
   const { env } = makeEnv();
   const uploadId = await startLifecycleUpload(env);
   const telegram = createMockTelegramServer();
@@ -2914,11 +2929,13 @@ test('Telegram retries a part when the upload is sent but Telegram stalls before
   await new Promise(setImmediate);
   t.mock.timers.tick(45_000);
   const response = await uploading;
-  assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { code: 'TG_PART_RETRY', retryable: true, timedOut: true });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'TG_RESULT_UNKNOWN');
 
   acknowledged = true;
-  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).body.success, true);
+  assert.equal((await uploadLifecyclePart(env, uploadId, 0)).status, 409);
+  assert.equal(telegram.stats.sendDocumentCalls, 0); // not sent again via the fallback mock
+
 });
 
 test('Telegram resume recovers all uploaded chunks from D1 receipts', async (t) => {
@@ -3145,7 +3162,8 @@ test('Telegram transfer pre-registers waitUntil and aborts upstream fetch when i
   const res = await pending;
   await ctx.flush();
   assert.equal(upstreamAborted, true, 'Upstream Telegram fetch must abort promptly when incoming body errors');
-  assert.equal(res.status, 503);
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).code, 'TG_RESULT_UNKNOWN');
   const slot = db.sqlite.prepare('SELECT until_ms FROM telegram_channel_permits WHERE chat_id=?')
     .get(String(env.TG_CHAT_ID));
   assert.equal(slot.until_ms, 0, 'D1 permit must be released after body stream disconnect');
@@ -3171,3 +3189,203 @@ test('abort.js releases an orphaned Telegram sending permit so another upload is
   assert.equal(nextPermit.body.state, 'send');
 });
 
+
+for (const incident of ['lost reply', 'gateway 502', '307 redirect', '2xx without locator']) {
+  test(`Telegram ${incident}: do not dispatch that part twice, even after another upload takes the channel`, async t => {
+    const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+    const id = await begin(), attempt = crypto.randomUUID();
+    const nextId = await startLifecycleUpload(env, 2, 'unrelated-' + incident);
+    const { body: lease } = await prepare(id, 0, attempt);
+    const localUpstream = globalThis.fetch;
+    const stored = t.mock.method(globalThis, 'fetch', async (...args) => {
+      const affirmative = await localUpstream(...args);
+      assert.equal(affirmative.status, 200); // physical fixture write already happened
+      assert.equal(args[1].redirect, 'manual');
+      if (incident === '307 redirect') return Response.redirect('https://unused.invalid', 307);
+      if (incident === 'lost reply') throw new TypeError('mock transport lost');
+      return incident === 'gateway 502' ? new Response('mock gateway', { status: 502 }) : Response.json({ ok: true, result: {} });
+    }, { times: 1 });
+    const outcome = await send(id, 0, lease.ticket, attempt);
+    assert.equal(outcome.status, 409);
+    assert.equal(outcome.body.code, 'TG_RESULT_UNKNOWN');
+    assert.equal(outcome.body.retryable, false);
+    assert.equal(outcome.body.uploadId, id);
+    assert.equal(stored.mock.callCount(), 1);
+    assert.equal(telegram.files.size, 1);
+
+    const other = crypto.randomUUID();
+    const grant = await prepare(nextId, 0, other);
+    assert.equal(grant.body.state, 'send');
+    assert.equal((await send(nextId, 0, grant.body.ticket, other)).status, 200);
+    t.mock.timers.tick(300_001); // channel lease expiry must not expire the part witness
+    const again = await prepare(id, 0, crypto.randomUUID());
+    assert.equal(again.status, 409);
+    assert.equal(again.body.code, 'TG_RESULT_UNKNOWN');
+    assert.equal((await send(id, 0, lease.ticket, attempt)).body.code, 'TG_RESULT_UNKNOWN');
+    const status = async () => (await initGet(makeContext(authedRequest(
+      'https://vault.test/api/chunked-upload/init?uploadId=' + id), env))).json();
+    assert.equal((await status()).code, 'TG_RESULT_UNKNOWN');
+    const localHash = sha256(new Uint8Array(MB));
+    const complete = () => lifecycleRequest(env, 'complete', completePost, { uploadId: id, partChecksums: [localHash, localHash] });
+    assert.equal((await complete()).body.code, 'TG_RESULT_UNKNOWN');
+    // The wrong owner learns neither the part number nor the remote message name.
+    const otherOwner = await prepareTelegramPart(env, 'not-the-owner', { uploadId: id, chunkIndex: 0,
+      size: MB, sha256: localHash, attemptId: crypto.randomUUID() });
+    assert.equal(otherOwner.status, 404);
+    assert.equal((await otherOwner.json()).code, 'UPLOAD_EXPIRED');
+    const cancel = await lifecycleRequest(env, 'abort', abortPost, { uploadId: id });
+    assert.equal(cancel.body.code, 'TG_RESULT_UNKNOWN');
+    assert.equal(telegram.stats.sendDocumentCalls, 2); // one real write per distinct upload
+
+    for (const oldId of [id, undefined]) {
+      const fresh = await lifecycleRequest(env, 'init', initPost, { uploadId: oldId, resume: false, fileName: 'lifecycle.bin',
+        fileSize: 2 * MB, chunkSize: MB, totalChunks: 2, storageMode: 'telegram', fileId: '0123456789abcdef0123456789abcdef' });
+      assert.equal(fresh.body.code, 'TG_RESULT_UNKNOWN', 'fresh-plan requests cannot bypass known pending writes');
+      assert.equal(fresh.body.uploadId, id);
+    }
+
+    // Even loss/expiry of the contract must not let an old checkpoint re-init.
+    await env.DB.prepare('DELETE FROM telegram_upload_sessions WHERE upload_id=?').bind(id).run();
+    for (const reply of [
+      await status(),
+      (await prepare(id, 0, crypto.randomUUID())).body,
+      (await send(id, 0, lease.ticket, attempt)).body,
+      (await lifecycleRequest(env, 'url-chunk', urlChunkPost, { uploadId: id, chunkIndex: 0,
+        url: 'https://range-fixture.invalid/file', validator: '"v1"' })).body,
+      (await complete()).body,
+      (await lifecycleRequest(env, 'abort', abortPost, { uploadId: id })).body,
+    ]) assert.equal(reply.code, 'TG_RESULT_UNKNOWN');
+    const resume = await lifecycleRequest(env, 'init', initPost, {
+      uploadId: id, fileName: 'lifecycle.bin', fileSize: 2 * MB, chunkSize: MB, totalChunks: 2,
+      storageMode: 'telegram', fileId: '0123456789abcdef0123456789abcdef',
+    });
+    assert.equal(resume.body.code, 'TG_RESULT_UNKNOWN');
+    assert.equal(telegram.stats.sendDocumentCalls, 2);
+    assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM telegram_upload_sessions').first('n'), 1);
+  });
+}
+
+test('Telegram fence unavailable before dispatch: source can retry with no Telegram write', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const lease = await prepare(id, 0, attempt);
+  const normal = env.DB.prepare.bind(env.DB);
+  let rejectFence = true;
+  t.mock.method(env.DB, 'prepare', sql => {
+    if (rejectFence && sql.includes('INSERT INTO telegram_upload_guards(guard_key,lease_token,outcome,retain_until)')) {
+      rejectFence = false;
+      throw new Error('fixture D1 refused to arm');
+    }
+    return normal(sql);
+  });
+  const first = await send(id, 0, lease.body.ticket, attempt);
+  assert.equal(first.status, 503);
+  assert.equal(first.body.code, 'TG_PART_RETRY');
+  assert.equal(telegram.stats.sendDocumentCalls, 0);
+  t.mock.timers.tick(3201);
+  const next = await prepare(id, 0, attempt);
+  assert.equal(next.body.state, 'send');
+  assert.equal((await send(id, 0, next.body.ticket, attempt)).status, 200);
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
+test('Telegram active send fence cannot be reclaimed via browser pause or elapsed channel lease', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const grant = await prepare(id, 0, attempt);
+  let release, started;
+  const hold = new Promise(resolve => { release = resolve; });
+  const sending = new Promise(resolve => { started = resolve; });
+  const localUpstream = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    const affirmative = await localUpstream(...args);
+    started(); await hold; return affirmative;
+  }, { times: 1 });
+  const upload = send(id, 0, grant.body.ticket, attempt);
+  await sending;
+  try {
+    const retry = () => lifecycleRequest(env, 'prepare', preparePost, {
+      uploadId: id, chunkIndex: 0, attemptId: crypto.randomUUID(), size: MB, sha256: sha256(new Uint8Array(MB)),
+      abortedAttempt: { attemptId: attempt, chunkIndex: 0, allowSending: true },
+    });
+    assert.equal((await retry()).body.state, 'wait');
+    t.mock.timers.tick(270_001);
+    assert.equal((await retry()).body.code, 'TG_RESULT_UNKNOWN');
+  } finally { release(); }
+  // Fenced receipt can't commit after lease expiry, and can't unlock the witness.
+  assert.equal((await upload).body.code, 'TG_RESULT_UNKNOWN');
+  assert.equal((await prepare(id, 0, crypto.randomUUID())).body.code, 'TG_RESULT_UNKNOWN');
+  assert.equal(telegram.stats.sendDocumentCalls, 1);
+});
+
+
+test('Telegram verified 4xx rejection may retry after correction, not after contradictory upstream responses', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const grant = await prepare(id, 0, attempt);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: false, error_code: 400, description: 'invalid argument' }, { status: 400 }), { times: 1 });
+  const response = await send(id, 0, grant.body.ticket, attempt);
+  assert.equal(response.status, 422);
+  assert.equal(response.body.code, 'TG_PART_FAILED');
+  assert.equal(telegram.stats.sendDocumentCalls, 0);
+  t.mock.timers.tick(3201);
+  const second = await prepare(id, 0, attempt);
+  assert.equal(second.body.state, 'send');
+  assert.equal((await send(id, 0, second.body.ticket, attempt)).status, 200);
+
+  const next = await prepare(id, 1, attempt);
+  assert.equal(next.body.state, 'send');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    ok: false, error_code: 400, result: { message_id: 999 },
+  }, { status: 400 }), { times: 1 });
+  assert.equal((await send(id, 1, next.body.ticket, attempt)).body.code, 'TG_RESULT_UNKNOWN');
+  assert.equal((await prepare(id, 1, crypto.randomUUID())).body.code, 'TG_RESULT_UNKNOWN');
+  const { keys } = await env.img_url.list({ prefix: 'tg-upload-cleanup:message:' });
+  assert.equal(keys.length, 0, 'contradictory reply must not authorize deleting a message');
+  assert.equal((await prepare(id, 0, crypto.randomUUID())).body.reused, true, 'prior trusted receipt remains replayable');
+});
+
+test('Telegram orphan cleanup only unlocks the matching send after exact message deletion is confirmed', async t => {
+  const { env, telegram, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const lease = await prepare(id, 0, attempt);
+  const localUpstream = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    const ok = await localUpstream(...args);
+    const malformed = await ok.json();
+    malformed.result.document.file_size += 1;
+    return Response.json(malformed);
+  }, { times: 1 });
+  assert.equal((await send(id, 0, lease.body.ticket, attempt)).body.code, 'TG_RESULT_UNKNOWN');
+  assert.equal((await prepare(id, 0, attempt)).body.code, 'TG_RESULT_UNKNOWN');
+  const { sweepTelegramUploads } = await import('../functions/utils/telegram-upload-state.js');
+  t.mock.timers.tick(121_000);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ok: false, description: 'no permission'}, { status: 403 }), { times: 1 });
+  await sweepTelegramUploads(env);
+  assert.equal((await prepare(id, 0, attempt)).body.code, 'TG_RESULT_UNKNOWN');
+  t.mock.timers.tick(61_000);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, result: false }), { times: 1 });
+  await sweepTelegramUploads(env);
+  assert.equal((await prepare(id, 0, attempt)).body.code, 'TG_RESULT_UNKNOWN', 'malformed delete receipt is not proof of absence');
+  t.mock.timers.tick(61_000);
+  await sweepTelegramUploads(env);
+  assert.equal(telegram.deletedMsgIds.length, 1);
+  const next = await prepare(id, 0, attempt);
+  assert.equal(next.body.state, 'send');
+  assert.equal((await send(id, 0, next.body.ticket, attempt)).status, 200);
+});
+
+test('Telegram expiry sweeper retains unknown send evidence; expiry does not imply a successful cancel', async t => {
+  const { env, begin, prepare, send } = localPermitFixture(t);
+  const id = await begin(), attempt = crypto.randomUUID();
+  const lease = await prepare(id, 0, attempt);
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('mock reply lost'); }, { times: 1 });
+  assert.equal((await send(id, 0, lease.body.ticket, attempt)).body.code, 'TG_RESULT_UNKNOWN');
+  const expires = await env.DB.prepare('SELECT expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first('expires_at');
+  t.mock.timers.tick(Math.max(0, expires * 1000 - Date.now()) + 61_000);
+  const { readTelegramUploadOutcome, sweepTelegramUploads } = await import('../functions/utils/telegram-upload-state.js');
+  await sweepTelegramUploads(env);
+  assert.equal(await readTelegramUploadOutcome(env, id), null);
+  assert.ok(await env.DB.prepare('SELECT 1 FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first());
+  assert.equal((await lifecycleRequest(env, 'abort', abortPost, { uploadId: id })).body.code, 'TG_RESULT_UNKNOWN');
+});

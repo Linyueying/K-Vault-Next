@@ -1,3 +1,5 @@
+import { safeNativeS3Path } from './s3-native-plan.js';
+
 /**
  * S3 兼容存储客户端
  * 使用 AWS Signature V4 签名，纯 Web API 实现
@@ -35,18 +37,13 @@ function arrayBufferToHex(buffer) {
 }
 
 // URI 编码 (RFC 3986)
-function uriEncode(str, encodeSlash = true) {
-    let encoded = encodeURIComponent(str);
+function uriEncode(str) {
     // AWS 要求的额外字符编码
-    encoded = encoded.replace(/!/g, '%21')
+    return encodeURIComponent(str).replace(/!/g, '%21')
         .replace(/'/g, '%27')
         .replace(/\(/g, '%28')
         .replace(/\)/g, '%29')
         .replace(/\*/g, '%2A');
-    if (!encodeSlash) {
-        encoded = encoded.replace(/%2F/g, '/');
-    }
-    return encoded;
 }
 
 // --- AWS Signature V4 签名 ---
@@ -71,7 +68,12 @@ async function signRequest(method, url, headers, body, credentials, knownHash) {
     headers['host'] = parsedUrl.host;
 
     // 1. Canonical Request
-    const canonicalUri = uriEncode(parsedUrl.pathname, false);
+    // pathname contains the URL's wire escapes. Encode the raw UTF-8
+    // segments once, not the percent characters in their representation.
+    const canonicalUri = parsedUrl.pathname.split('/').map(segment => {
+        try { return uriEncode(decodeURIComponent(segment)); }
+        catch { return uriEncode(segment); } // old keys with a literal percent
+    }).join('/');
     const canonicalQueryString = [...parsedUrl.searchParams]
         .map(([k, v]) => [uriEncode(k), uriEncode(v)])
         .sort((a, b) => compare(a[0], b[0]) || compare(a[1], b[1]))
@@ -315,8 +317,7 @@ export class S3Client {
 
     async _multipartRequest(method, key, query, options = {}) {
         // These new operations only use generated object keys in safe folder paths.
-        if (typeof key !== 'string' || key.length > 1024 ||
-            key.split('/').some(part => !/^[A-Za-z0-9._~-]+$/.test(part) || /^\.{1,2}$/.test(part))) {
+        if (!safeNativeS3Path(key)) {
             throw new S3MultipartError('S3_KEY_INVALID', 0);
         }
         const url = new URL(this._getUrl(key));

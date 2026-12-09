@@ -1,3 +1,4 @@
+import { matchesStagedShare, confirmedStagedChecksums, pendingStagedResponse, createStagedSession, findStagedSession, isStagedSessionId, sessionError, stagedDone, stagedSessionCohort } from '../../utils/staged-upload-session.js';
 import { unresolvedStagedWrite } from '../../utils/staged-upload-commit.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
 import { getOwnerId, normalizeUploadId, readUploadTask, isTelegramSessionId } from '../../utils/upload-task.js';
@@ -5,7 +6,7 @@ import {
   abortNativeS3, createNativeS3Multipart, eligibleS3NativeTask, isS3NativeTask,
   isS3NativeId, listNativeS3ResumeParts, nativeS3SharePending, s3NativeTaskKey,
 } from '../../utils/s3-native-upload.js';
-import { createTelegramSession, listTelegramReceipts } from '../../utils/telegram-permit.js';
+import { createTelegramSession, listTelegramReceipts, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { readR2Completion } from '../../utils/chunk-state.js';
 /**
@@ -40,7 +41,7 @@ import { readR2Completion } from '../../utils/chunk-state.js';
  *
  * 本次 AI-3 修复：
  * 16. 统一从 utils/chunk-limits.js 导入大小限制常量
- * 17. S3 / WebDAV / GitHub 等非 R2 原生分支限制到 MAX_IN_MEMORY_ASSEMBLY
+ * 17. 暂存 S3 / WebDAV / GitHub 等拼装路径限制到 MAX_IN_MEMORY_ASSEMBLY
  * 18. GET 断点续传改为从 chunk-state:${uploadId}:${chunkIndex}
  *     或 R2 chunk-upload/${uploadId}/ 动态列出已上传分片
  *
@@ -84,6 +85,7 @@ import {
 import {
   resolveChunkSizeForBackend,
   CHUNK_SIZE_TELEGRAM,
+  MAX_FILE_SIZE_S3_NATIVE, MIN_PART_SIZE_S3_NATIVE, MAX_PART_SIZE_S3_NATIVE, MAX_PARTS_S3_NATIVE,
   MAX_IN_MEMORY_ASSEMBLY,
   MAX_FILE_SIZE_R2,
   MAX_TOTAL_CHUNKS,
@@ -105,6 +107,7 @@ import {
   cleanupLegacyR2Chunks,
   cleanupExpiredUploadParts,
 } from '../../utils/chunk-state.js';
+import { abortUnmergedR2, acquireR2FinalizationGuard, isFencedR2Id, isR2PublicationClaim, reconcileR2Publication, unavailableR2Publication } from '../../utils/r2-publication.js';
 import { retryR2Op } from '../../utils/r2-retry.js';
 
 // ============================================
@@ -301,9 +304,14 @@ async function handleUploadRequest(context) {
     // 这里在创建任何后端资源之前就把错误挡掉，与 `POST /upload`
     // （functions/upload.js）以及 /api/v1/upload 的口径完全对齐。
     // ============================================
-    const parsedShareOptions = parseShareOptions(shareOptions || null);
+    // R2 resumeOnly can only look up the owned, immutable original contract.
+    // Do not reserve its alias again as if creating a new upload; publication
+    // may already own it (or the owner may have renamed/reprotected the file).
+    const reconcilingR2 = body?.resumeOnly === true && normalizedStorage === 'r2' && Boolean(normalizedResumeId);
+    const parsedShareOptions = parseShareOptions(reconcilingR2 ? null : shareOptions || null);
     const explicitNativeS3Resume = body?.resume !== false && normalizedStorage === 's3' &&
       isS3NativeId(normalizedResumeId) && isSampledUpload(normalizedFileId);
+    const explicitStagedResume = body?.resume !== false && isStagedSessionId(normalizedResumeId) && isSampledUpload(normalizedFileId);
     let occupiedSlugOwner = '';
 
     if (hasShareOptions(parsedShareOptions)) {
@@ -313,7 +321,7 @@ async function handleUploadRequest(context) {
       }
 
       occupiedSlugOwner = parsedShareOptions.slug ? await findShareSlugOwner(env, parsedShareOptions.slug) : '';
-      if (occupiedSlugOwner && !explicitNativeS3Resume) {
+      if (occupiedSlugOwner && !explicitNativeS3Resume && !explicitStagedResume) {
         return jsonResponse(
           { error: '自定义短链标识已被占用。', code: 'SLUG_CONFLICT' },
           409
@@ -362,8 +370,8 @@ async function handleUploadRequest(context) {
     }
     const backendChunkCap = isTelegramChunked
       ? CHUNK_SIZE_TELEGRAM
-      : resolveChunkSizeForBackend(chunkBackend === 'r2');
-    const MIN_CHUNK_SIZE = isTelegramChunked ? 1 * 1024 * 1024 : 5 * 1024 * 1024;
+      : useNativeS3 ? MAX_PART_SIZE_S3_NATIVE : resolveChunkSizeForBackend(chunkBackend === 'r2');
+    const MIN_CHUNK_SIZE = isTelegramChunked ? 1 * 1024 * 1024 : useNativeS3 ? MIN_PART_SIZE_S3_NATIVE : 5 * 1024 * 1024;
 
     const requestedChunkSize = Number(body?.chunkSize) || 0;
 
@@ -381,12 +389,21 @@ async function handleUploadRequest(context) {
         console.warn('Expired upload_parts cleanup failed:', err);
       }));
     }
-    const resumedResponse = body?.resume === false ? null : await tryResumeTask(env, ownerId, {
+    // A client reconciling a possibly committed operation permits only this
+    // original session: never fall back to a fileId mapping or open another one.
+    const resumeOnlyMiss = () => jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false,
+      error: '原上传任务结果待确认，请先核对文件列表。' }, 409);
+    if (body?.resumeOnly === true && (!normalizedResumeId || body.resume === false)) return resumeOnlyMiss();
+    const inspectFreshKvR2 = normalizedStorage === 'r2' && !env.DB?.prepare && (normalizedResumeId || normalizedFileId);
+    const resumedResponse = body?.resume === false && !isTelegramChunked && !inspectFreshKvR2 ? null : await tryResumeTask(env, ownerId, {
+      startFresh: body?.resume === false,
       fileId: normalizedFileId,
       uploadId: normalizedResumeId,
       recoverCompleted: body?.recoverCompleted === true,
-      nativeS3Eligible: useNativeS3,
+      resumeOnly: body?.resumeOnly === true,
       explicitNativeS3Resume,
+      explicitStagedResume,
+      requestedShareOptions: hasShareOptions(parsedShareOptions) ? parsedShareOptions : null,
       occupiedSlugOwner,
       requestedSlug: parsedShareOptions.slug,
       remoteSourceId,
@@ -397,6 +414,7 @@ async function handleUploadRequest(context) {
       storageMode: normalizedStorage,
       folderPath,
     }).catch((error) => {
+      if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
       if (normalizedStorage === 's3') {
         return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
       }
@@ -407,12 +425,29 @@ async function handleUploadRequest(context) {
       });
     });
     if (resumedResponse) return resumedResponse;
+    if (body?.resume !== false && isStagedSessionId(normalizedResumeId)) {
+      return jsonResponse({ error: '原上传会话已结束或与当前请求不符；请核对后再手动开始。', code: 'UPLOAD_RESULT_UNKNOWN', retryable: false }, 409);
+    }
+    if (body?.resumeOnly === true) return resumeOnlyMiss();
     // An expired task can still have an irreversible provider write outstanding.
     // An explicit resume is not permission to create a second object.
     if (body?.resume !== false && normalizedResumeId && normalizedStorage !== 'r2' &&
         !isS3NativeId(normalizedResumeId) && !isTelegramSessionId(normalizedResumeId)) {
       const pending = await unresolvedStagedWrite(env, normalizedResumeId, ownerId);
       if (pending) return pending;
+    }
+    // Disabling native affects new tasks, not an existing pinned multipart.
+    // Never replace an explicit unconfirmed native session with a staged write.
+    if (normalizedStorage === 's3') {
+      if (body?.resume !== false && isS3NativeId(normalizedResumeId)) {
+        return unconfirmedS3Resume();
+      }
+      if (!useNativeS3 && normalizedFileSize > MAX_IN_MEMORY_ASSEMBLY) {
+        return jsonResponse({ code: 'IN_MEMORY_ASSEMBLY_LIMIT_EXCEEDED', error: '此文件不能使用 S3 原生分片，暂存上限为 40 MiB。' }, 413);
+      }
+      if (useNativeS3 && normalizedTotalChunks > MAX_PARTS_S3_NATIVE) {
+        return jsonResponse({ code: 'CHUNK_COUNT_OVER_LIMIT', error: `S3 原生分片最多 ${MAX_PARTS_S3_NATIVE} 片，请增大片宽。` }, 400);
+      }
     }
     if (occupiedSlugOwner) {
       return jsonResponse({ error: '自定义短链标识已被占用。', code: 'SLUG_CONFLICT' }, 409);
@@ -426,7 +461,7 @@ async function handleUploadRequest(context) {
 
     let chunkSize;
     if (requestedChunkSize > 0) {
-      if (requestedChunkSize < MIN_CHUNK_SIZE || requestedChunkSize > backendChunkCap) {
+      if (!Number.isSafeInteger(requestedChunkSize) || requestedChunkSize < MIN_CHUNK_SIZE || requestedChunkSize > backendChunkCap) {
         return jsonResponse(
           {
             error:
@@ -485,7 +520,9 @@ async function handleUploadRequest(context) {
     // 8. 生成 uploadId
     //    （chunkBackend 已在第 6 步提前解析，这里不再重复）
     // ============================================
-    const uploadId = (isTelegramChunked ? '74' : useNativeS3 ? '53' : '') + generateUploadId();
+    const useStagedD1 = !useNativeS3 && stagedSessionCohort(env, normalizedStorage, normalizedFileId);
+    const uploadId = (isTelegramChunked ? '74' : useNativeS3 ? '53' : useStagedD1 ? 'd1' :
+      normalizedStorage === 'r2' && !env.DB?.prepare ? '52' : '') + generateUploadId();
 
     // ============================================
     // 9. R2 存储模式预创建 Multipart Upload（带瞬态重试）
@@ -600,6 +637,7 @@ async function handleUploadRequest(context) {
       ...(r2Multipart || s3Multipart || isTelegramChunked
         ? { expiresAt: Math.floor(createdAt / 1000) + R2_MULTIPART_TTL_SECONDS }
         : {}),
+      ...(useStagedD1 ? { expiresAt: Math.floor(createdAt / 1000) + LEGACY_CHUNK_TTL_SECONDS } : {}),
       status: 'pending',
     };
 
@@ -608,10 +646,13 @@ async function handleUploadRequest(context) {
       if (isTelegramChunked) {
         await createTelegramSession(env, uploadTask);
         await trackTelegramUpload(env, uploadId, uploadTask);
+      } else if (useStagedD1) {
+        await createStagedSession(env, uploadTask, body.resume !== false);
       } else {
         await env.img_url.put(taskKey, JSON.stringify(uploadTask), chunkTaskExpiration(uploadTask));
       }
     } catch (err) {
+      if (useStagedD1) return sessionError(err);
       if (mp) {
         try {
           await mp.abort();
@@ -686,6 +727,7 @@ async function handleUploadRequest(context) {
       parts: [],
     });
   } catch (error) {
+    if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
     console.error('Init upload error:', error);
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
   }
@@ -727,8 +769,24 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: 'uploadId 格式错误' }, 400);
     }
 
+    if (isTelegramSessionId(uploadId)) {
+      const pending = await pendingTelegramSendResponse(env.DB, uploadId, ownerId);
+      if (pending) return pending;
+    }
     const taskData = await readUploadTask(env, uploadId);
     if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) {
+      if (isFencedR2Id(uploadId)) {
+        if (!env.R2_BUCKET?.get) return unavailableR2Publication();
+        let state;
+        try { state = await readR2Completion(env, uploadId); } catch { return unavailableR2Publication(); }
+        if (state) {
+          if (state.ownerId !== ownerId) return jsonResponse({ error: '无权访问该上传任务' }, 403);
+          const result = isR2PublicationClaim(state) ? await reconcileR2Publication(env, uploadId, state) : { receipt: state };
+          if (result.response) return result.response;
+          return jsonResponse({ completed: true, result: result.receipt.body, completionSha256: result.receipt.completionSha256,
+            chunkSize: result.receipt.chunkSize });
+        }
+      }
       return jsonResponse({ error: '上传任务不存在或已过期' }, 404);
     }
 
@@ -736,6 +794,8 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: '无权访问该上传任务' }, 403);
     }
 
+    if (taskData.stagedPhase === 'writing') return pendingStagedResponse();
+    const confirmedHashes = confirmedStagedChecksums(taskData);
     const outcome = isTelegramUpload(taskData) && await readTelegramUploadOutcome(env, uploadId);
     if (outcome && outcome.phase !== 'finalizing') {
       return jsonResponse({ error: '上传任务已结束', code: 'UPLOAD_EXPIRED' }, 404);
@@ -751,7 +811,7 @@ export async function onRequestGet(context) {
       if (!isS3NativeId(uploadId)) throw error;
       return jsonResponse({ error: '暂时无法读取 S3 上传断点，请重试', code: 'S3_RESUME_RETRY', retryable: true }, 503);
     }
-    const uploadedChunks = isPartTracked
+    const uploadedChunks = confirmedHashes ? Object.keys(confirmedHashes).map(Number) : isPartTracked
       ? parts.map((p) => p.partNumber - 1)
       : await listUploadedChunks(env, uploadId, taskData);
 
@@ -766,6 +826,7 @@ export async function onRequestGet(context) {
       folderPath: taskData.folderPath,
       chunkBackend: taskData.chunkBackend,
       uploadedChunks,
+      ...(confirmedHashes ? { partChecksums: confirmedHashes } : {}),
       // R2 原生 multipart 的 etag 清单：前端拿到就能直接 complete，
       // 不必为了凑齐 parts 重传已经进 R2 的分片。
       parts,
@@ -780,6 +841,7 @@ export async function onRequestGet(context) {
       ...safeTask,
     });
   } catch (error) {
+    if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
     console.error('Get upload task error:', error);
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
   }
@@ -814,7 +876,7 @@ function normalizeFileId(value) {
 }
 
 async function writeResumeMap(env, ownerId, fileId, uploadId, taskData) {
-  if (!env?.img_url || !ownerId || !fileId || !uploadId) return;
+  if (!env?.img_url || !ownerId || !fileId || !uploadId || isStagedSessionId(uploadId)) return;
   await env.img_url.put(resumeMapKey(ownerId, fileId), uploadId, chunkTaskExpiration(taskData));
 }
 
@@ -860,10 +922,15 @@ async function readResumePartChecksums(env, uploadId, isPartTracked, parts) {
   return checksums;
 }
 
+function unconfirmedS3Resume() {
+  return jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false,
+    error: '原 S3 会话无法确认，请核对任务，不要重新上传。' }, 409);
+}
+
 async function tryResumeTask(env, ownerId, req) {
   if (!env?.img_url) return null;
 
-  let candidateId = req.uploadId;
+  let candidateId = req.uploadId || await findStagedSession(env, ownerId, req);
 
   if (!candidateId && req.fileId) {
     try {
@@ -871,31 +938,61 @@ async function tryResumeTask(env, ownerId, req) {
       candidateId = normalizeUploadId(mapped);
     } catch (err) {
       // A failed lookup is not evidence there is no native provider session.
-      if (req.storageMode === 'telegram' || req.nativeS3Eligible) throw err;
+      if (req.storageMode === 'telegram' || req.storageMode === 's3') throw err;
       console.error('read resume-map failed:', err);
     }
   }
 
   if (!candidateId) return null;
-
+  if (req.storageMode === 'telegram' && isTelegramSessionId(candidateId)) {
+    const pending = await pendingTelegramSendResponse(env.DB, candidateId, ownerId);
+    if (pending) return pending;
+  }
+  // Older clients may ask for a fresh plan after a failure. That is not
+  // proof that a dispatched part of the same identified upload was rejected.
+  // A KV-only registration claim outlives the ordinary task. Never silently
+  // open another multipart while the original SQL-free index write is unknown.
+  const fenced = isFencedR2Id(candidateId);
+  if (fenced && (req.storageMode !== 'r2' || !env.R2_BUCKET?.get)) return unavailableR2Publication();
+  let r2State = null;
+  if (fenced) {
+    try { r2State = await readR2Completion(env, candidateId); } catch { return unavailableR2Publication(); }
+  }
+  if (isR2PublicationClaim(r2State) || (fenced && !req.startFresh && r2State?.phase === 'done')) {
+    if (r2State.ownerId !== ownerId) return jsonResponse({ error: '无权访问该上传任务' }, 403);
+    if ((r2State.remoteSourceId || null) !== (req.remoteSourceId || null) || (r2State.fileId || null) !== (req.fileId || null) || (r2State.fileSize ?? r2State.body?.fileSize) !== req.fileSize ||
+        r2State.requestedFileName !== req.fileName || r2State.folderPath !== (req.folderPath || '')) {
+      return jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false, error: '文件与待核对的原任务不一致。' }, 409);
+    }
+    const result = isR2PublicationClaim(r2State) ? await reconcileR2Publication(env, candidateId, r2State) : { receipt: r2State };
+    if (result.response) return result.response;
+    return jsonResponse({ success: true, completed: true, result: result.receipt.body,
+      ...(result.receipt.completionSha256 ? { completionSha256: result.receipt.completionSha256, chunkSize: result.receipt.chunkSize } : {}) });
+  }
+  if (req.startFresh) return null;
   if ((req.recoverCompleted || req.explicitNativeS3Resume) && req.uploadId && req.fileId) {
-    const snapshot = await env.img_url.get(`upload-done:${candidateId}`, { type: 'json' });
+    const snapshot = isStagedSessionId(candidateId) ? await stagedDone(env, candidateId) :
+      await env.img_url.get(`upload-done:${candidateId}`, { type: 'json' });
     const telegramOutcome = req.storageMode === 'telegram'
       ? await readTelegramUploadOutcome(env, candidateId)
       : null;
-    const r2Outcome = req.storageMode === 'r2' ? await readR2Completion(env, candidateId) : null;
+    const r2Outcome = req.storageMode === 'r2' && !fenced ? await readR2Completion(env, candidateId) : r2State;
     const completed = r2Outcome || snapshot || (telegramOutcome?.phase === 'done' ? telegramOutcome : null);
     if (completed?.ownerId === ownerId && completed.fileId === req.fileId &&
         completed.storageMode === req.storageMode && completed.folderPath === (req.folderPath || '') &&
-        completed.body?.fileName === req.fileName && Number(completed.body.fileSize) === req.fileSize &&
+        (completed.requestedFileName ?? completed.body?.fileName) === req.fileName && Number(completed.body.fileSize) === req.fileSize &&
         completed.body.src && (completed.phase === 'done' || Date.now() < Number(completed.expiresAt))) {
       if (!isSampledUpload(req.fileId)) {
         return jsonResponse({ success: true, completed: true, result: completed.body });
       }
       if (isChunkSha256(completed.completionSha256) && Number.isInteger(completed.chunkSize) && completed.chunkSize > 0) {
+        if (isStagedSessionId(candidateId) && completed.originalShare &&
+            !await matchesStagedShare(completed.originalShare, req.requestedShareOptions)) {
+          return jsonResponse({ error: '分享设置与原上传任务不一致。', code: 'UPLOAD_CONTRACT_CHANGED', retryable: false }, 409);
+        }
+        if (req.occupiedSlugOwner && completed.body.src !== `/file/${req.occupiedSlugOwner}` &&
+            completed.requestedShareSlug !== req.requestedSlug) return null;
         if (req.explicitNativeS3Resume) {
-          if (req.occupiedSlugOwner && completed.body.src !== `/file/${req.occupiedSlugOwner}` &&
-              completed.requestedShareSlug !== req.requestedSlug) return null;
           const pending = await nativeS3SharePending(env, completed.body.shareSlug, completed.body.src.slice('/file/'.length));
           if (pending) return pending;
         }
@@ -911,14 +1008,15 @@ async function tryResumeTask(env, ownerId, req) {
   try {
     taskData = await readUploadTask(env, candidateId);
   } catch (err) {
-    if (req.storageMode === 'telegram' || req.storageMode === 's3' || req.recoverCompleted) throw err;
+    if (isStagedSessionId(candidateId) || req.storageMode === 'telegram' || req.storageMode === 's3' || req.recoverCompleted) throw err;
     console.error('read upload task for resume failed:', err);
     return null;
   }
 
   if (taskData?.uploadProtocol !== 2 || taskData.status === 'completed') {
+    if (req.storageMode === 's3' && isS3NativeId(candidateId)) return unconfirmedS3Resume();
     // 映射指向的任务已不存在/已完成：顺手清掉，避免下次再查一次空
-    if (req.fileId) {
+    if (req.fileId && !req.resumeOnly) {
       await deleteResumeMap(env, ownerId, req.fileId, candidateId);
     }
     return null;
@@ -944,7 +1042,12 @@ async function tryResumeTask(env, ownerId, req) {
   if (Number(taskData.fileSize) !== req.fileSize) return null;
   if (taskData.fileName !== req.fileName) return null;
   if (taskData.storageMode !== req.storageMode) return null;
-  if (req.occupiedSlugOwner && (!req.explicitNativeS3Resume || !isS3NativeTask(taskData) ||
+  if (isStagedSessionId(candidateId) && !await matchesStagedShare(taskData, req.requestedShareOptions)) {
+    // Never silently resume a public task in response to a newly protected upload.
+    return jsonResponse({ error: '分享设置与原上传任务不一致。请恢复原设置，或明确开始一个新任务。', code: 'UPLOAD_CONTRACT_CHANGED', retryable: false }, 409);
+  }
+  const matchingStagedAlias = req.explicitStagedResume && taskData.shareOptions?.slug === req.requestedSlug;
+  if (req.occupiedSlugOwner && !matchingStagedAlias && (!req.explicitNativeS3Resume || !isS3NativeTask(taskData) ||
       (req.occupiedSlugOwner !== `s3:${taskData.s3Multipart?.key}` && taskData.shareOptions?.slug !== req.requestedSlug))) {
     return null;
   }
@@ -963,6 +1066,7 @@ async function tryResumeTask(env, ownerId, req) {
     return null;
   }
 
+  if (taskData.stagedPhase === 'writing') return pendingStagedResponse();
   const newFileId = req.fileId && taskData.fileId !== req.fileId;
   if (newFileId) taskData.fileId = req.fileId;
   if (!hasDeadline || newFileId) {
@@ -985,7 +1089,7 @@ async function tryResumeTask(env, ownerId, req) {
     ? await readResumeParts(env, candidateId, taskData)
     : [];
   const partChecksums = isSampledUpload(taskData.fileId)
-    ? await readResumePartChecksums(env, candidateId, isPartTracked, parts)
+    ? (confirmedStagedChecksums(taskData) || await readResumePartChecksums(env, candidateId, isPartTracked, parts))
     : undefined;
   const uploadedChunks = isPartTracked
     ? parts.map((p) => p.partNumber - 1)
@@ -1095,10 +1199,14 @@ function validateChunkUpload(storageMode, fileSize, env) {
     }
   }
 
-  // S3 / WebDAV：非 R2 原生分支，必须在 complete 阶段内存拼装，
-  // 因此强制限制到 MAX_IN_MEMORY_ASSEMBLY。
+  // Absolute S3 envelope before looking up a resume task. New ineligible
+  // tasks get the smaller staging budget after existing-task recovery.
+  if (storageMode === 's3' && fileSize > MAX_FILE_SIZE_S3_NATIVE) {
+    return { ok: false, status: 413, code: 'S3_FILE_TOO_LARGE',
+      message: `S3 原生分片上限为 ${MAX_FILE_SIZE_S3_NATIVE / (1024 * 1024)} MiB。` };
+  }
   if (
-    (storageMode === 's3' || storageMode === 'webdav') &&
+    storageMode === 'webdav' &&
     fileSize > MAX_IN_MEMORY_ASSEMBLY
   ) {
     return {
@@ -1172,8 +1280,19 @@ async function cleanupStaleMultiparts(env, ownerId) {
   // Do not rewrite the owner index from a background snapshot: another init
   // may have just added an upload. Normal init/cancel/complete bound this list.
   await Promise.all(expiredEntries.map(async (entry) => {
+    let release;
     try {
-      await env.R2_BUCKET.resumeMultipartUpload(entry.key, entry.r2UploadId).abort();
+      let task;
+      if (entry.uploadId) {
+        release = await acquireR2FinalizationGuard(env, entry.uploadId);
+        if (!release) return;
+        task = await readUploadTask(env, entry.uploadId);
+      }
+      if (task && (task.ownerId !== ownerId || task.r2Multipart?.key !== entry.key ||
+          task.r2Multipart.uploadId !== entry.r2UploadId || Number(task.expiresAt) * 1000 > now)) return;
+      const { retained } = await abortUnmergedR2(env.R2_BUCKET, entry.key, entry.r2UploadId,
+        task?.completionPhase === 'object_ready');
+      if (retained) return;
       if (entry.uploadId) {
         await Promise.allSettled([
           env.img_url.delete(`upload:${entry.uploadId}`),
@@ -1181,7 +1300,9 @@ async function cleanupStaleMultiparts(env, ownerId) {
         ]);
       }
     } catch (err) {
-      console.warn('Could not abort an expired R2 multipart:', err?.message || err);
+      console.warn('Could not confirm cleanup of an expired R2 multipart:', err?.message || err);
+    } finally {
+      if (release) await release();
     }
   }));
 }

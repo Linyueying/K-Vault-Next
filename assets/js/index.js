@@ -317,8 +317,8 @@
         <button key="paused-cancel" type="button" class="btn btn--danger btn--icon" @click="actions.cancel(file)" title="取消上传" aria-label="取消上传"><i class="fas fa-xmark" aria-hidden="true"></i></button>
       </template>
       <template v-if="status === 'error'">
-        <button key="err-resume" type="button" class="btn btn--primary btn--icon" @click="actions.retry(file)" title="从断点续传" aria-label="从断点续传"><i class="fas fa-rotate-right" aria-hidden="true"></i></button>
-        <button key="err-retry" type="button" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传" aria-label="从头重传"><i class="fas fa-rotate-left" aria-hidden="true"></i></button>
+        <button v-if="!file.outcomeUnknown || file.uploadId" key="err-resume" type="button" class="btn btn--primary btn--icon" @click="actions.retry(file)" :title="file.outcomeUnknown ? '核对原任务' : '从断点续传'" :aria-label="file.outcomeUnknown ? '核对原任务' : '从断点续传'"><i class="fas fa-rotate-right" aria-hidden="true"></i></button>
+        <button v-if="!file.outcomeUnknown && !file.pendingComplete && !file.reconcileOnly" key="err-retry" type="button" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传" aria-label="从头重传"><i class="fas fa-rotate-left" aria-hidden="true"></i></button>
         <button key="err-cancel" type="button" class="btn btn--danger btn--icon" @click="actions.cancel(file)" title="取消上传" aria-label="取消上传"><i class="fas fa-xmark" aria-hidden="true"></i></button>
       </template>
       <template v-if="status === 'blocked'">
@@ -951,7 +951,7 @@
       largeStorageOptions() {
         return [
           { value: "r2", label: "Cloudflare R2", desc: "最高 10GB 零流费 CDN 存储", icon: "fas fa-cloud", color: "#f6821f" },
-          { value: "s3", label: "Amazon S3", desc: "40MB 工业级对象存储", icon: "fas fa-database", color: "#10b981" },
+          { value: "s3", label: "Amazon S3", desc: "S3 兼容对象存储", icon: "fas fa-database", color: "#10b981" },
           { value: "discord", label: "Discord 频道", desc: "25MB 媒体托管节点", icon: "fab fa-discord", color: "#6366f1" },
           { value: "huggingface", label: "HuggingFace", desc: "35MB 开放模型与数据集", icon: "fas fa-robot", color: "#ec4899" },
           { value: "github", label: "GitHub Releases", desc: "40MB 仓库文件资产", icon: "fab fa-github", color: "#334155" },
@@ -1012,7 +1012,7 @@
         return this.urlTasks.filter((t) => t.phase === "failed" || t.phase === "canceled").length;
       },
       urlRetryableFailedCount() {
-        return this.urlTasks.filter((t) => t.phase === "canceled" || (t.phase === "failed" && !t.outcomeUnknown)).length;
+        return this.urlTasks.filter((t) => !t.cancelPending && !t.outcomeUnknown && (t.phase === "canceled" || t.phase === "failed")).length;
       },
       urlBatchParsed() {
         return this.extractValidUrls(this.urlBatchText);
@@ -1600,7 +1600,7 @@
         }
       },
       /* 可随任务暂停/取消即时中断的 fetch 封装（用于 init / complete 等控制面请求） */
-      async fetchWithAbort(item, token, url, options = {}) {
+      async fetchWithAbort(item, token, url, options = {}, timeoutMs) {
         const rawCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         const controller = rawCtrl && typeof Vue !== "undefined" && typeof Vue.markRaw === "function"
           ? Vue.markRaw(rawCtrl)
@@ -1615,7 +1615,7 @@
         try {
           const fetchOpts = Object.assign({ credentials: "include" }, options);
           if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
-          return await UploadEngine.fetchJson(url, { request: fetchOpts, fetcher: fetch });
+          return await UploadEngine.fetchJson(url, { request: fetchOpts, fetcher: fetch, timeoutMs });
         } catch (err) {
           if (err && err.name === "AbortError") {
             if (!item || item.runToken !== token || item.want !== "run" || item.cancelRequested || this.schedulerDisposed) {
@@ -2640,17 +2640,21 @@
         return UploadEngine.sleepWithSignal(ms, signal, onTick, clock, typeof DOMException !== "undefined" ? DOMException : undefined);
       },
       async abortUrlChunkSession(uploadId) {
-        if (!uploadId) return;
+        if (!uploadId) return "canceled";
         for (const wait of [0, 400, 1000]) {
           if (wait) await this.sleepUrlWait(wait);
-          const response = await fetch(`${this.baseURL}/api/chunked-upload/abort`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
-            body: JSON.stringify({ uploadId }),
-          }).catch(() => null);
-          if (response && response.status < 500) return;
+          try {
+            const {response, data} = await UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/abort", {
+              fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs("abort"), request: {
+                method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
+                body: JSON.stringify({ uploadId }),
+              },
+            });
+            if (response.ok && data?.ok === true) return data.alreadyCompleted ? "published" : "canceled";
+            if (response.status < 500) break;
+          } catch { /* A lost abort response does not prove the operation was canceled. */ }
         }
+        return "unknown";
       },
       applyUrlTaskSuccess(task, item, targetStorage) {
         const srcName = item.src.split("/").pop().split("?")[0];
@@ -2674,6 +2678,8 @@
         task.resultUrl = fileUrl;
         task.resultItem = file;
         task.uploadId = "";
+        delete task.pendingUrlComplete;
+        delete task.reconcileOnly;
         if (item.telegramChunked) task.telegramChunked = true;
         if (item.totalChunks) {
           task.chunkIndex = item.totalChunks;
@@ -2700,7 +2706,12 @@
         task.phase = "connecting";
 
         const fileId = await this.computeUrlRangeFileId(probe.finalUrl || task.url, probe.size, probe.validator || "");
-        const {response: initRes, data: initData} = await this.measureUpload(task, "initMs", () => UploadEngine.fetchJson(`${this.baseURL}/api/chunked-upload/init`, {fetcher: fetch, request: {
+        const oldId = task.uploadId;
+        const pending = task.pendingUrlComplete;
+        const locked = Boolean(pending || task.reconcileOnly);
+        if (locked && (!oldId || (pending && (pending.uploadId !== oldId || pending.fileId !== fileId)))) throw UploadEngine.unknownCompletion();
+        if (oldId) window.KVaultUploadMetrics?.markResumed?.(task);
+        const {response: initRes, data: initData} = await this.measureUpload(task, "initMs", () => UploadEngine.fetchJson(`${this.baseURL}/api/chunked-upload/init`, {fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs(oldId ? "resume" : "init"), request: {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -2715,23 +2726,28 @@
             folderPath: task.folderPath,
             shareOptions: task.shareOptions,
             fileId,
-            uploadId: task.uploadId || undefined,
+            uploadId: oldId || undefined,
+            ...(locked ? {resumeOnly: true} : {}),
             rangeSource: { url: probe.finalUrl || task.url, validator: probe.validator || "" },
             recoverCompleted: Boolean(task.uploadId),
           }),
-        }, parse: response => response.json().catch(() => null)}));
+        }}));
         signal.throwIfAborted();
         if (initRes.ok && initData?.completed && initData.result?.src) {
           this.applyUrlTaskSuccess(task, initData.result, probe.storage);
           return { done: true };
         }
         if (!initRes.ok || !initData?.uploadId) {
+          if (locked && [404, 409, 410].includes(initRes.status)) throw UploadEngine.unknownCompletion();
           throw this.uploadResponseError(initRes.status, initData, "初始化分片转存任务失败");
         }
 
         const uploadId = initData.uploadId;
         const chunkSize = Number(initData.chunkSize) || probe.chunkSize;
         const totalChunks = Number(initData.totalChunks) || probe.totalChunks;
+        if (locked && (uploadId !== oldId || (pending && (pending.chunkSize !== chunkSize || pending.parts.length !== totalChunks)))) {
+          throw UploadEngine.unknownCompletion();
+        }
         task.uploadId = uploadId;
         task.chunkSize = chunkSize;
         task.totalChunks = totalChunks;
@@ -2740,13 +2756,15 @@
 
         const partsMap = new Map();
         const uploadedSet = new Set();
-        for (const part of (Array.isArray(initData.parts) ? initData.parts : [])) {
+        for (const part of (pending?.parts || (Array.isArray(initData.parts) ? initData.parts : []))) {
           if (part && Number.isInteger(part.partNumber) && part.partNumber >= 1 && part.partNumber <= totalChunks && part.etag &&
               (part.size == null || part.size === Math.min(chunkSize, probe.size - (part.partNumber - 1) * chunkSize))) {
             partsMap.set(part.partNumber - 1, {partNumber: part.partNumber, etag: part.etag, size: part.size});
             uploadedSet.add(part.partNumber - 1);
           }
         }
+        if (pending && uploadedSet.size !== totalChunks) throw UploadEngine.unknownCompletion();
+        if (uploadedSet.size) window.KVaultUploadMetrics?.markResumed?.(task);
         const plan = UploadEngine.createPlan({size: probe.size, partSize: chunkSize, totalParts: totalChunks, confirmed: uploadedSet});
         const doneBytes = UploadEngine.computeUploadedBytes(plan.done, chunkSize, probe.size);
         task.resumedChunks = plan.done.size;
@@ -2839,19 +2857,25 @@
                   throw Object.assign(new Error("存储限流"), {rangeCooldown: seconds});
                 }
                 if (data?.code === "SOURCE_CHANGED") {
+                  if (locked || await this.abortUrlChunkSession(uploadId) !== "canceled") throw UploadEngine.unknownCompletion();
                   task.uploadId = "";
                   task.probeMeta = null;
-                  void this.abortUrlChunkSession(uploadId);
                   throw this.uploadResponseError(res.status, {...data, retryable: true}, "源文件已更新，点击重试以重新探测");
                 }
                 if (res.status === 422 && data?.code === "RANGE_NOT_SUPPORTED" && plan.done.size === 0) {
+                  if (locked) throw UploadEngine.unknownCompletion();
+                  // Other in-flight lanes must stop before the abort check.
                   fallbackSingle = true;
-                  await this.abortUrlChunkSession(uploadId);
+                  if (await this.abortUrlChunkSession(uploadId) !== "canceled") {
+                    fallbackSingle = false;
+                    throw UploadEngine.unknownCompletion();
+                  }
                   task.uploadId = "";
                   task.rangeChunked = false;
                   return UploadEngine.SKIP_PART;
                 }
                 if (res.status === 404 && (data?.code === "UPLOAD_EXPIRED" || data?.code === "R2_UPLOAD_EXPIRED")) {
+                  if (locked || task.reconcileOnly) throw UploadEngine.unknownCompletion();
                   task.uploadId = "";
                   throw this.uploadResponseError(res.status, data, "分片会话已过期，请点击重试");
                 }
@@ -2864,6 +2888,9 @@
                 maxAttempts,
                 onFailure: async (error, {attempt, remaining}) => {
                   if (!active() || error?.name === "AbortError") return;
+                  if (error.rangeCooldown || UploadEngine.isRateLimitError(error)) window.KVaultUploadMetrics?.add?.(task, "rateLimitCount");
+                  if (UploadEngine.isUnknownResult(error)) { task.reconcileOnly = true; return; }
+                  if (task.telegramChunked && !error.status && !error.rangeCooldown) task.reconcileOnly = true;
                   if (error.longCooldown) {
                     holdForCooldown(Math.ceil(error.retryAfterMs / 1000), "Telegram 长时间频控，已保存进度");
                     return;
@@ -2914,33 +2941,40 @@
         task.cooldownSeconds = 0;
         const sortedParts = Array.from(partsMap.values()).sort((a, b) => a.partNumber - b.partNumber);
 
+        let ambiguousComplete = Boolean(pending);
+        task.pendingUrlComplete = {uploadId, chunkSize, fileId, parts: sortedParts};
         const maxCompleteAttempts = task.storage === "telegram" ? 3 : 2;
         const completeData = await UploadEngine.retry(async () => {
           const {response, data} = await this.measureUpload(task, "completeMs", () => UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/complete", {
-            fetcher: fetch, request: {
+            fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs("complete", task.storage), request: {
               method: "POST", headers: {"Content-Type": "application/json"}, credentials: "include", signal,
               body: JSON.stringify({uploadId, parts: sortedParts, shareOptions: task.shareOptions}),
             },
           }));
+          if (ambiguousComplete && data?.code === "CHUNKS_INCOMPLETE") throw UploadEngine.unknownCompletion();
           if ((response.ok && data) || (task.storage === "telegram" && allowRepair && data?.code === "CHUNKS_INCOMPLETE")) return data;
           throw this.uploadResponseError(response.status, data, "合并分片失败");
         }, {
           maxAttempts: maxCompleteAttempts,
           onFailure: async (error, {attempt, remaining}) => {
-            const transient = task.storage === "telegram" ? (!error.status || error.status >= 500) : [503, 504].includes(error.status);
-            if (signal.aborted || !remaining || !transient) return;
+            if (signal.aborted || UploadEngine.isUnknownResult(error)) return;
+            const transient = UploadEngine.isTransientUploadError(error);
+            if (transient) ambiguousComplete = true;
+            if (ambiguousComplete && (!remaining || !transient)) throw UploadEngine.unknownCompletion();
+            if (!remaining || !transient) return;
             await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(1000 * attempt, signal));
             return "retry";
           },
         });
         signal.throwIfAborted();
         if (task.storage === "telegram" && allowRepair && completeData?.code === "CHUNKS_INCOMPLETE") {
+          delete task.pendingUrlComplete;
           return this.runRangeChunkedUrlTask(task, probe, controller, false);
         }
 
         const item = Array.isArray(completeData) ? completeData[0] : (completeData?.file || completeData);
         if (!item?.src) {
-          throw new Error("服务器未返回文件直链，无法确认合并结果。");
+          throw UploadEngine.unknownCompletion();
         }
         this.applyUrlTaskSuccess(task, item, task.storage);
         return { done: true };
@@ -2982,6 +3016,7 @@
             !this.guestUploadConfig &&
             ["telegram", "r2", "auto"].includes(task.requestedStorage);
 
+          if ((task.pendingUrlComplete || task.reconcileOnly) && (!canTryRange || !probe?.rangeChunked)) throw UploadEngine.unknownCompletion();
           if (canTryRange && !probe) {
             try {
               const probeRes = await this.measureUpload(task, "probeMs", () => fetch(`${this.baseURL}/api/upload-from-url`, {
@@ -3024,6 +3059,7 @@
           }
 
           const singleTransfer = () => this.measureUpload(task, "transferMs", async () => {
+            task.singleDispatched = true;
             const {data} = await UploadEngine.fetchJson(`${this.baseURL}/api/upload-from-url`, {fetcher: fetch, request: {
               method: "POST",
               headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
@@ -3070,14 +3106,15 @@
             const message = this.recordUploadAccessError(error) || error.message || "URL 转存失败";
             task.phase = "failed";
             task.message = message;
-            task.outcomeUnknown = ["TG_RESULT_UNKNOWN", "UPLOAD_RESULT_UNKNOWN"].includes(error?.code);
+            task.outcomeUnknown = UploadEngine.isUnknownResult(error);
             task.retryable = !task.outcomeUnknown && Boolean(error?.retryable || [408, 429, 502, 503, 504].includes(error?.status));
             task.finishedAt = Date.now();
             this.showToast(`${task.fileName || "URL"}：${message}`, "error");
           }
         } finally {
+          delete task.singleDispatched;
           const outcome = { done: "complete", canceled: "abort", failed: "failed" }[task.phase];
-          if (outcome) window.KVaultUploadMetrics?.finish(task, outcome);
+          if (outcome) window.KVaultUploadMetrics?.finish(task, task.outcomeUnknown ? "unknown" : outcome);
           this._urlAborts.delete(task.id);
           if (this.urlActiveCount === 0) this.stopUrlTicker();
         }
@@ -3145,7 +3182,7 @@
         if (this.urlActiveCount === 0) this.stopUrlTicker();
       },
       resumeUrlTask(task) {
-        if (!task || !this.guardUploadAllowed()) return;
+        if (!task || task.cancelPending || !this.guardUploadAllowed()) return;
         task.phase = "queued";
         task.message = "";
         task.cooldownSeconds = 0;
@@ -3153,22 +3190,35 @@
         this.ensureUrlTicker();
         this.pumpUrlQueue();
       },
-      cancelUrlTask(task) {
-        if (!task) return;
+      async cancelUrlTask(task) {
+        if (!task || task.cancelPending) return;
         const controller = this._urlAborts?.get(task.id);
         const pendingUploadId = task.uploadId;
         task.phase = "canceled";
-        task.message = "已手动取消转存";
-        task.retryable = true;
+        task.outcomeUnknown = !pendingUploadId && task.singleDispatched === true;
+        task.message = task.outcomeUnknown ? "已停止等待；存储端可能已写入，请先核对文件列表。" : "已手动取消转存";
+        task.retryable = !pendingUploadId && !task.outcomeUnknown;
+        task.cancelPending = Boolean(pendingUploadId);
         task.cooldownSeconds = 0;
-        task.uploadId = "";
         task.finishedAt = Date.now();
         if (!controller) window.KVaultUploadMetrics?.finish(task, "abort");
         if (controller) {
           try { controller.abort(); } catch (_) {}
         }
         if (pendingUploadId) {
-          void this.abortUrlChunkSession(pendingUploadId);
+          const result = await this.abortUrlChunkSession(pendingUploadId);
+          task.cancelPending = false;
+          if (task.uploadId !== pendingUploadId) return;
+          if (result === "canceled") {
+            task.uploadId = "";
+            delete task.pendingUrlComplete;
+            delete task.reconcileOnly;
+            task.retryable = true;
+          } else {
+            task.phase = "failed";
+            task.outcomeUnknown = task.reconcileOnly = true;
+            task.message = result === "published" ? "文件已发布，请查看文件列表；已保留原任务。" : "未确认取消，已保留原任务，请核对文件列表。";
+          }
         }
         this.pumpUrlQueue();
         if (this.urlActiveCount === 0) this.stopUrlTicker();
@@ -3198,7 +3248,7 @@
         task.finishedAt = 0;
       },
       retryUrlTask(task) {
-        if (!task || !this.guardUploadAllowed()) return;
+        if (!task || task.cancelPending || (task.outcomeUnknown && !task.uploadId) || !this.guardUploadAllowed()) return;
         this.requeueUrlTask(task);
         this.ensureUrlTicker();
         this.pumpUrlQueue();
@@ -3207,7 +3257,7 @@
         if (!this.guardUploadAllowed()) return;
         let count = 0;
         for (const task of this.urlTasks) {
-          if (!task.outcomeUnknown && ["failed", "canceled", "paused"].includes(task.phase)) {
+          if (!task.cancelPending && !task.outcomeUnknown && ["failed", "canceled", "paused"].includes(task.phase)) {
             this.requeueUrlTask(task);
             count += 1;
           }
@@ -3218,15 +3268,16 @@
           this.showToast(`已重新加入 ${count} 个任务`, "success");
         }
       },
-      removeUrlTask(task) {
-        if (!task) return;
+      async removeUrlTask(task) {
+        if (!task || task.cancelPending) return;
         const controller = this._urlAborts?.get(task.id);
         const pendingUploadId = task.uploadId;
         if (controller) {
           try { controller.abort(); } catch (_) {}
         }
         if (pendingUploadId) {
-          void this.abortUrlChunkSession(pendingUploadId);
+          await this.cancelUrlTask(task);
+          if (task.uploadId) return;
         }
         this.urlTasks = this.urlTasks.filter((t) => t.id !== task.id);
         this.urlTransfer = this.urlTasks[0] || null;
@@ -3234,7 +3285,7 @@
         if (this.urlActiveCount === 0) this.stopUrlTicker();
       },
       clearFinishedUrlTasks() {
-        this.urlTasks = this.urlTasks.filter((t) => t.phase !== "done" && t.phase !== "canceled");
+        this.urlTasks = this.urlTasks.filter((t) => t.cancelPending || t.outcomeUnknown || (t.phase !== "done" && t.phase !== "canceled"));
         this.urlTransfer = this.urlTasks[0] || null;
       },
       copyUrlTaskResult(task) {
@@ -3261,6 +3312,7 @@
       },
       urlTaskPhaseLabel(task) {
         if (!task) return "";
+        if (task.outcomeUnknown) return "转存结果待确认";
         if (task.phase === "paused") {
           return task.totalChunks
             ? `已暂停 (${task.chunkIndex}/${task.totalChunks} 片)`
@@ -3401,7 +3453,10 @@
             return;
           }
           const maxBytes = this.effectiveUploadLimit(record.mode);
-          if (maxBytes && file.size > maxBytes) {
+          const oversize = maxBytes && file.size > maxBytes;
+          if (oversize && !(this.isAuthenticated && UploadEngine.matchesNativeS3Resume({
+            uploadId: record.uploadId, mode: record.mode, fileName: record.name, size: record.size,
+          }, file, fileId))) {
             this.transferRetryError = "文件大小超过原存储节点的当前上限。";
             return;
           }
@@ -3413,6 +3468,7 @@
             fileId,
             uploadId: sampledRecord ? record.uploadId : null,
             chunkSize: record.chunkSize,
+            ...(oversize ? { reconcileOnly: true } : {}),
           });
           this.uploadingFiles.push(item);
           this.requestUploadScheduling();
@@ -3436,6 +3492,14 @@
           const targetMode = this.resolveStorageForFile(file.size);
           const maxBytes = this.effectiveUploadLimit(targetMode);
           if (maxBytes && file.size > maxBytes) {
+            if (this.isAuthenticated && targetMode === "s3") {
+              const fileId = await this.computeFileId(file);
+              const saved = this.readResumeState(fileId);
+              if (UploadEngine.matchesNativeS3Resume(saved, file, fileId)) {
+                accepted.push({ file, targetMode, original: { fileId, uploadId: saved.uploadId, chunkSize: saved.chunkSize, reconcileOnly: true } });
+                continue;
+              }
+            }
             rejected.push({ name: file.name, size: file.size, targetMode, maxBytes });
             continue;
           }
@@ -3451,7 +3515,7 @@
            远远补不回来。真正该做的是把「每次插入的边际成本」降下来，
            以及别让 100 个元素各自跑一遍 CSS 过渡检测（见模板里的 :css）。 */
         for (const entry of accepted) {
-          this.uploadingFiles.push(this.createUploadTask(entry.file, entry.targetMode));
+          this.uploadingFiles.push(Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original));
         }
         this.requestUploadScheduling();
         if (this.$nextTick) this.$nextTick(() => this.scanDeferredThumbs());
@@ -3709,7 +3773,7 @@
               this.handleUploadError(item, err, token);
               if (item.runToken === token && (item.status === "blocked" ||
                   (item.status === "error" && item.autoRetryExhausted))) {
-                window.KVaultUploadMetrics?.finish(item, "failed");
+                window.KVaultUploadMetrics?.finish(item, item.outcomeUnknown ? "unknown" : "failed");
                 this.recordTransfer(item, "failed", item.error);
               }
             }
@@ -3763,7 +3827,7 @@
           return;
         }
         // A bulk action must not resend a potentially committed upload.
-        if (["TG_RESULT_UNKNOWN", "UPLOAD_RESULT_UNKNOWN"].includes(err?.code)) {
+        if (UploadEngine.isUnknownResult(err)) {
           item.outcomeUnknown = true;
           item.autoRetryExhausted = true;
           item.status = "error";
@@ -3877,7 +3941,7 @@
           withSlot: (slotMode, send, bytes, adaptiveR2) => this.withFileUploadSlot(slotMode, item, token, send, bytes, adaptiveR2),
           sendXhr: (url, body, onProgress, timeoutMs, contentType, sha256, ticket, headers) =>
             this.xhrUpload(url, body, onProgress, timeoutMs, item, contentType, sha256, ticket, headers),
-          fetchControl: (url, options) => this.fetchWithAbort(item, token, url, options),
+          fetchControl: (url, options, timeoutMs) => this.fetchWithAbort(item, token, url, options, timeoutMs),
           hashBlob: blob => this.hashFileBlob(blob),
           computeFileId: file => this.computeFileId(file),
           resolveChunkSize: (m, size) => this.resolveChunkSizeForMode(m, size),
@@ -4048,9 +4112,15 @@
         this.submitThumbnail(item.file, result.src);
       },
       /* ===== 暂停 / 继续 / 重试（统一走意图 + 令牌 + 重调度） ===== */
-      retryUpload(file, fromScratch = false) {
-        if (!file || file.status === "blocked") return;
+      async retryUpload(file, fromScratch = false) {
+        if (!file || file.status === "blocked" || file.cancelPending || (file.outcomeUnknown && !file.uploadId)) return;
         if (!this.guardUploadAllowed()) return;
+        if (file.pendingComplete || file.reconcileOnly) fromScratch = false;
+        if (fromScratch && file.uploadId) {
+          file.want = "pause";
+          this.invalidateTaskRun(file);
+          if (!await this.confirmFileCancel(file)) return;
+        }
         file.outcomeUnknown = false;
         file.targetMode = file.targetMode || this.resolveStorageForFile(file.size);
         file.status = "waiting";
@@ -4066,11 +4136,10 @@
         this.invalidateTaskRun(file);
         if (fromScratch) {
           window.KVaultUploadMetrics?.finish(file, "abort");
-          const oldUploadId = fileUploader.endChunkSession(file, { forRestart: true });
+          fileUploader.endChunkSession(file, { forRestart: true });
           file.progress = 0;
           file.uploadedBytes = 0;
           this.clearResumeState(file.fileId);
-          if (oldUploadId) this.abortServerUpload(oldUploadId);
         } else if (file.chunkDone && file.chunkDone.length) {
           file.statusText = `续传（已完成 ${file.chunkDone.length} 个分片）`;
         }
@@ -4151,7 +4220,30 @@
         } finally { endBatch(); }
       },
       abortServerUpload(uploadId) {
-        void this.abortUrlChunkSession(uploadId);
+        return this.abortUrlChunkSession(uploadId);
+      },
+      async confirmFileCancel(file) {
+        if (!file.uploadId) return true;
+        if (file.cancelPending) return false;
+        file.cancelPending = true;
+        const original = file.uploadId;
+        let result;
+        try { result = await this.abortServerUpload(original); }
+        catch { result = "unknown"; }
+        finally { file.cancelPending = false; }
+        if (file.uploadId !== original) return false;
+        if (result === "canceled") return true;
+        file.cancelRequested = false;
+        file.want = "pause";
+        file.reconcileOnly = file.outcomeUnknown = file.autoRetryExhausted = true;
+        file.status = "error";
+        file.statusText = result === "published" ? "文件已发布，请核对文件列表" : "取消结果待确认";
+        file.error = "已保留原上传断点，请先核对文件列表。";
+        // Preserve even a zero-receipt task if cancellation was inconclusive.
+        this.writeResumeState(file.fileId, { ...(this.readResumeState(file.fileId) || {}),
+          uploadId: original, chunkSize: file.chunkSize, size: file.size, fileName: file.name, mode: file.targetMode || this.storageMode,
+          reconcileOnly: true, ...(file.pendingComplete ? { pendingComplete: file.pendingComplete } : {}) });
+        return false;
       },
       async clearUploadQueue() {
         const all = this.uploadingFiles.slice();
@@ -4162,19 +4254,32 @@
         try {
           /* abort 在飞 XHR 是这里最贵的一步，分帧执行避免一次性占满主线程。
              同时通知服务端终止未完成的分片会话并清理本地断点，防止 R2 孤儿分片泄漏。 */
+          const outstanding = [];
+          const removable = new Set();
           await forEachChunked(all, (f) => {
             this.invalidateTaskRun(f);
             if (f.status !== "success") {
               window.KVaultUploadMetrics?.finish(f, "abort");
-              if (f.uploadId) this.abortServerUpload(f.uploadId);
+              if (f.uploadId) { outstanding.push(f); return; }
               if (f.fileId) this.clearResumeState(f.fileId);
             }
+            removable.add(f);
             this.releaseTaskThumb(f);
             dropQueueView(f);
           });
+          const pending = outstanding.values();
+          const drain = async () => {
+            for (const f of pending) if (await this.confirmFileCancel(f)) {
+              this.clearResumeState(f.fileId);
+              this.releaseTaskThumb(f);
+              dropQueueView(f);
+              removable.add(f);
+            }
+          };
+          await Promise.all([drain(), drain()]);
           if (this.queueCleanupTimer) { clearTimeout(this.queueCleanupTimer); this.queueCleanupTimer = null; }
           /* 分批摘除而不是直接赋空数组：一帧内清空几十行会在单帧里做几十次 DOM 卸载。 */
-          await this.removeUploadingFilesWhere(() => true);
+          await this.removeUploadingFilesWhere(f => removable.has(f));
           this.requestUploadScheduling();
         } finally { endBatch(); }
       },
@@ -4183,7 +4288,7 @@
         file.want = "pause";
         this.invalidateTaskRun(file);
         window.KVaultUploadMetrics?.finish(file, "abort");
-        if (file.uploadId) this.abortServerUpload(file.uploadId);
+        if (!await this.confirmFileCancel(file)) return;
         if (file.fileId) this.clearResumeState(file.fileId);
         this.releaseTaskThumb(file);
         dropQueueView(file);

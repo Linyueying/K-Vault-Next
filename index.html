@@ -19,7 +19,7 @@
   <script src="/assets/js/theme.js?v=20260305"></script>
   <script src="/assets/js/app-core.js"></script>
   <script src="/assets/js/download-engine.js"></script>
-  <script src="/assets/js/upload-engine.js?v=3"></script>
+  <script src="/assets/js/upload-engine.js?v=4"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
   <script type="module" src="/assets/js/product-corner-path.js"></script>
@@ -30,7 +30,7 @@
          1. 承袭全站瓷白、雾蓝与深墨色材质基线，兼容 G² 连续曲率圆角引擎；
          2. 摒弃同质化列表堆叠，以精密仪器化 Bento 舱位承载「直传/粘贴 · 文件管理 ·
             6 位码隔空投送 · 零知识密码库 · WebDAV/MCP 挂载 · 最近直链工作架」；
-         3. 零运行时依赖、零内联 @keyframes、亮暗双主题高对比度、320px 起零横向溢出。
+         3. 零运行时依赖、零内联关键帧、亮暗双主题高对比度、320px 起零横向溢出。
        ========================================================================= */
     :root {
       --home-max: 1120px;
@@ -3716,13 +3716,16 @@
       } catch (err) {
         var msg = (err && err.message) || '未知错误';
         iconEl.innerHTML = '<i class="fas fa-triangle-exclamation" aria-hidden="true"></i>';
-        titleEl.textContent = '直传失败：' + file.name;
-        detailEl.textContent = msg;
+        var code = data && (data.code || (data.error && data.error.code) || (data[0] && data[0].code));
+        var unknown = !res || (res.ok && !src) || res.status === 408 || res.status >= 500 ||
+          KVaultUploadEngine.isUnknownResult({code: code});
+        titleEl.textContent = (unknown ? '直传结果待确认：' : '直传失败：') + file.name;
+        detailEl.textContent = unknown ? '尚未取得可靠回执，请先核对文件列表，不要直接重传。' : msg;
         detailEl.className = 'kv-transfer-card__detail kv-transfer-card__detail--error';
         progEl.max = 100;
         progEl.value = 100;
         progEl.className = 'kv-transfer-progress is-err';
-        toast('快传失败：' + msg, 'error');
+        toast(unknown ? detailEl.textContent : '快传失败：' + msg, unknown ? 'warn' : 'error');
       } finally {
         state.quickUploading = false;
         renderWorkspace();

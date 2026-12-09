@@ -108,7 +108,8 @@ npm run pages:deploy
 | :--- | :---: | :--- |
 | **Cloudflare R2** | **10GB** | Native multipart upload; best for large files |
 | **Telegram** | **2GB** | Direct upload ≤20MB; automatic 18MB virtual chunked upload >20MB (free; requires metadata persistence) |
-| **S3-Compatible / WebDAV** | 40MB | AWS S3, MinIO, Backblaze B2, OSS, OpenList, NAS, etc. |
+| **S3-Compatible** | 40 MiB by default; 256 MiB with opt-in multipart | Higher limit applies only to eligible local files; see [native multipart](docs/reference/s3-native-multipart.md). |
+| **WebDAV** | 40 MiB | OpenList, NAS, Nutstore, etc. |
 | **GitHub** | 40MB | 40MB via Releases mode; 20MB via Contents mode |
 | **HuggingFace** | 35MB | Dataset repository |
 | **Discord** | 25MB | Bot token or Webhook URL |

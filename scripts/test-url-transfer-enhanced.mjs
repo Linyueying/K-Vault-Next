@@ -822,9 +822,12 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
     BASIC_PASS: 'test',
     img_url: kv,
     R2_BUCKET: {
-      async put(key, value) {
-        if (failReceipt) throw new Error('Simulated durable receipt failure');
+      async put(key, value, opts) {
+        if (opts?.onlyIf?.etagDoesNotMatch === '*') {
+          if (receipt.has(key)) return null;
+        } else if (failReceipt) throw new Error('Simulated durable receipt failure');
         receipt.set(key, value);
+        return { key, etag: 'receipt-etag' };
       },
       async get(key) { return receipt.has(key) ? { json: () => JSON.parse(receipt.get(key)) } : null; },
       async createMultipartUpload(key) {
@@ -848,8 +851,8 @@ test('R2 Range-chunked url-chunk streams parts and rejects ignored Range (200) o
           async abort() {},
         };
       },
-      async head() {
-        return { size: 7 * MB };
+      async head(key) {
+        return completedCount ? { key, size: 7 * MB, etag: 'complete-etag' } : null;
       },
     },
   };

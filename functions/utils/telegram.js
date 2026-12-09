@@ -606,8 +606,9 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
 
   const pending = new Set(ids);
   const pendingResult = () => options.includePending ? { pendingMessageIds: [...pending] } : {};
-  const deletedOrMissing = (res) => res.ok || (
+  const deletedOrMissing = (res) => (res.ok && (!options.verifyDeletion || (res.data?.ok === true && res.data.result === true))) || (
     options.missingIsSuccess && res.status === 400 &&
+    (!options.verifyDeletion || (res.data?.ok === false && res.data.error_code === 400)) &&
     /message to delete not found/i.test(res.data?.description || '')
   );
   const singleUrl = buildTelegramBotApiUrl(env, "deleteMessage");
@@ -615,7 +616,7 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(singleUrl, {
       chat_id: chatId,
       message_id: ids[0],
-    }, options.signal,Boolean(env.COLLECT_TELEGRAM_READ_SCOPE));
+    }, options.signal, Boolean(env.COLLECT_TELEGRAM_READ_SCOPE || options.verifyDeletion));
     if (deletedOrMissing(res)) pending.delete(ids[0]);
     else options.onSingleFailure?.(res.status, res.data?.description);
     return { deleted: 1 - pending.size, total: 1, method: "single", truncated: false, ...pendingResult() };

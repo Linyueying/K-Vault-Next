@@ -1,10 +1,13 @@
+import { finishStagedSession, isStagedSessionId, stagedDone, sessionError } from '../../utils/staged-upload-session.js';
 import { finalizeStagedWrite, recoverStagedPublication, unresolvedStagedWrite, STAGED_COMMIT_TTL_SECONDS } from '../../utils/staged-upload-commit.js';
 import { normalizeFolderPath } from '../../utils/file-list.js';
-import { getOwnerId, readUploadTask } from '../../utils/upload-task.js';
+import { getOwnerId, readUploadTask, isTelegramSessionId } from '../../utils/upload-task.js';
+import { getGitHubConfig } from '../../utils/github.js';
+import { sizedByteStream } from '../../utils/upload-byte-stream.js';
 import { isBufferedUploadBackend, writeBufferedObject, rollbackBufferedObject } from '../../utils/buffered-upload.js';
 import { isUploadBackendConfigured } from '../../utils/upload-capabilities.js';
 import { finalizeNativeS3, isS3NativeId, isS3NativeTask, nativeS3SharePending, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
-import { listTelegramReceipts } from '../../utils/telegram-permit.js';
+import { listTelegramReceipts, pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { chunkSha256, isChunkSha256, isSampledUpload, verifyChunkStream } from '../../utils/upload-integrity.js';
 import { recordStorageNode } from '../../utils/storage-location.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
@@ -124,9 +127,11 @@ import {
   chunkDataKey, chunkObjectKey, resolveChunkBackend,
   isChunkTaskExpired,
 } from '../../utils/chunk-state.js';
+import { abortUnmergedR2, acquireR2FinalizationGuard, claimR2Publication, findR2Publication, isFencedR2Id, isR2PublicationClaim,
+  matchesR2TaskObject, pendingR2Publication, reconcileR2Publication, unavailableR2Publication } from '../../utils/r2-publication.js';
 import { classifyR2Error, retryR2Op } from '../../utils/r2-retry.js';
 import {
-  MAX_IN_MEMORY_ASSEMBLY, DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT,
+  MAX_FILE_SIZE_S3_NATIVE, MAX_IN_MEMORY_ASSEMBLY, DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT,
   MAX_FILE_SIZE_R2,
   CHUNK_SIZE_TELEGRAM,
   TELEGRAM_WEB_UPLOAD_LIMIT,
@@ -189,6 +194,7 @@ async function handleUploadRequest(context) {
   let nonR2ChunkBackend = null;
   let nonR2CleanupNeeded = false;
   let releaseTelegramTask;
+  let releaseR2Task;
   let storedMetadata = null;        // 落库后的元数据，用于构造分享摘要
 
   try {
@@ -247,6 +253,7 @@ async function handleUploadRequest(context) {
     // ============================================
     // 3. 读取并校验任务
     // ============================================
+    if (isFencedR2Id(uploadId) && !env.R2_BUCKET?.get) return unavailableR2Publication();
     const nativeS3Id = isS3NativeId(uploadId);
     let nativeSnapshot;
     if (nativeS3Id) {
@@ -262,14 +269,41 @@ async function handleUploadRequest(context) {
     } else {
       taskData = await readUploadTask(env, uploadId);
     }
+    if (isStagedSessionId(uploadId) && !taskData) {
+      const done = await stagedDone(env, uploadId);
+      if (!done) return jsonResponse({ error: '上传会话已结束，请核对原任务。', code: 'UPLOAD_RESULT_UNKNOWN', retryable: false }, 409);
+      if (done.ownerId !== ownerId) return jsonResponse({ error: '无权访问该记录' }, 403);
+      return replyToReceipt(done);
+    }
     const nativeS3 = isS3NativeTask(taskData);
     if (taskData && (taskData.uploadProtocol !== 2 || (nativeS3Id && !nativeS3))) {
       return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
     }
-    if (!nativeS3Id && (!taskData || taskData.storageMode === 'r2' || isChunkTaskExpired(taskData))) {
+    if (taskData?.storageMode === 'r2' && !nativeS3Id) {
+      if (taskData.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+      releaseR2Task = await acquireR2FinalizationGuard(env, uploadId);
+      if (!releaseR2Task) return jsonResponse({ error: '任务正在确认中，请使用同一任务重试', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
+      // The first read only selected the guard. Recheck the state and receipt
+      // under it: an intervening abort/complete may already have finished.
+      taskData = await readUploadTask(env, uploadId);
+    }
+    if (!nativeS3Id && !isTelegramSessionId(uploadId) && (!taskData || taskData.storageMode === 'r2' || isChunkTaskExpired(taskData))) {
       const receipt = await readR2Completion(env, uploadId);
       if (receipt) {
         if (receipt.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+        if (isR2PublicationClaim(receipt)) {
+          if (isSampledUpload(receipt.fileId) && (!completionSha256 || receipt.completionSha256 !== completionSha256)) return contentChangedResponse();
+          const result = await reconcileR2Publication(env, uploadId, receipt);
+          if (result.response) return result.response;
+          // After the durable done receipt, the ordinary KV task/parts can expire
+          // even if the client disconnected before cleanup.
+          const cleanup = Promise.allSettled([
+            env.img_url.delete('upload:' + uploadId), deletePartStates(env, uploadId, taskData?.totalChunks),
+            deleteResumeMap(env, ownerId, receipt.fileId, uploadId), removePendingMultipart(env, ownerId, uploadId),
+          ]);
+          if (context.waitUntil) context.waitUntil(cleanup); else await cleanup;
+          return replyToReceipt(result.receipt);
+        }
         return replyToReceipt(receipt);
       }
     }
@@ -292,6 +326,8 @@ async function handleUploadRequest(context) {
       if (outcome?.phase === 'done' && outcome.ownerId === ownerId) {
         return replyToReceipt(outcome);
       }
+      const pendingSend = await pendingTelegramSendResponse(env.DB, uploadId, ownerId);
+      if (pendingSend) return pendingSend;
       const pending = await unresolvedStagedWrite(env, uploadId, ownerId);
       return pending || jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
     }
@@ -302,7 +338,7 @@ async function handleUploadRequest(context) {
 
     // KV can still expose the live staged task after a successful final write.
     // Replay the published link before invoking a non-idempotent provider again.
-    if (!nativeS3 && taskData.storageMode !== 'r2' && !isTelegramUpload(taskData)) {
+    if (!isStagedSessionId(uploadId) && !nativeS3 && taskData.storageMode !== 'r2' && !isTelegramUpload(taskData)) {
       const done = await env.img_url.get(`upload-done:${uploadId}`, { type: 'json' });
       if (done?.ownerId === ownerId && Date.now() < Number(done.expiresAt)) return replyToReceipt(done);
     }
@@ -333,6 +369,7 @@ async function handleUploadRequest(context) {
     if (isSampledUpload(taskData.fileId) && (!completionSha256 || expectedChecksums.length !== totalChunks)) {
       return jsonResponse({ error: '缺少完整的分片 SHA-256 清单', code: 'CHUNK_SHA256_REQUIRED' }, 400);
     }
+    if (isStagedSessionId(uploadId)) taskData.confirmedPartChecksums = expectedChecksums;
     folderPath = normalizeFolderPath(taskData.folderPath || '');
     fileExtension = getFileExtension(taskData.fileName);
 
@@ -360,6 +397,7 @@ async function handleUploadRequest(context) {
         }
       }
     } else if (storageType === 'r2') {
+      if (isFencedR2Id(uploadId) && isD1Enabled(env)) return unavailableR2Publication();
       if (!env.R2_BUCKET) {
         return jsonResponse({ error: 'R2 未配置，无法完成上传' }, 500);
       }
@@ -379,9 +417,10 @@ async function handleUploadRequest(context) {
       // 校验还是元数据写入失败，重试都不应再次调用 mp.complete()
       // （uploadId 已失效，二次调用必然抛错并误触发 abort）。
       const completionPhase = taskData.completionPhase || 'uploading';
+      let recoveringPublication = completionPhase === 'object_ready';
       let verifiedR2Object = null;
       let verifiedParts;
-      if (expectedChecksums) {
+      if (expectedChecksums && completionPhase !== 'object_ready') {
         const stored = await listUploadedParts(env, uploadId, { mergeKv: true, strict: true, totalChunks });
         const verification = verifyPartReceipts(stored, expectedChecksums);
         if (verification.response) return verification.response;
@@ -496,7 +535,7 @@ async function handleUploadRequest(context) {
             );
           }
 
-          if (headObj && Number(headObj.size) === fileSizeNum) {
+          if (matchesR2TaskObject(headObj, taskData)) {
             if (expectedChecksums) {
               try {
                 if (!await verifyRecoveredR2Object(env.R2_BUCKET, taskData, expectedChecksums, headObj.etag)) {
@@ -511,30 +550,11 @@ async function handleUploadRequest(context) {
                 `treating as merged (uploadId=${uploadId})`
             );
             verifiedR2Object = headObj;
+            recoveringPublication = true;
           } else if (headObj) {
-            // 修复原 fall-through 漏洞：存在但大小不符时立即清理并返回错误，绝不落入 object_ready
-            try {
-              await env.R2_BUCKET.delete(taskData.r2Multipart.key);
-            } catch (delErr) {
-              console.error('R2 delete mismatched object error:', delErr);
-            }
-            try {
-              await mp.abort();
-            } catch (abortErr) {
-              console.error('R2 multipart abort after size mismatch error:', abortErr);
-            }
-            await Promise.allSettled([
-              env.img_url.delete(`upload:${uploadId}`),
-              removePendingMultipart(env, ownerId, uploadId),
-              deletePartStates(env, uploadId, totalChunks),
-            ]);
-            return jsonResponse(
-              {
-                error: `R2 合并后对象大小 ${headObj.size} 与声明 ${fileSizeNum} 不一致`,
-                code: 'R2_SIZE_MISMATCH',
-              },
-              400
-            );
+            // This may be a replacement under the same key. Never delete,
+            // abort or publish something that cannot be tied to this session.
+            return r2ConflictResponse();
           } else {
             const errKind = classifyR2Error(err);
             // 瞬态 R2 合并失败且对象尚不存在：不贸然 abort（保留已传好的全部分片，客户端重试 complete 即可）
@@ -550,15 +570,18 @@ async function handleUploadRequest(context) {
                 503
               );
             }
-            // 永久失败（如 upload 已失效 / part 不合法）：abort 并清理，避免存储泄漏
+            // Even after a definitive multipart error, another isolate may
+            // have completed between the HEAD and our cleanup. Reconcile again.
             try {
-              await mp.abort();
+              const { retained } = await abortUnmergedR2(env.R2_BUCKET, taskData.r2Multipart.key, taskData.r2Multipart.uploadId);
+              if (retained) return r2ConflictResponse();
               await Promise.allSettled([
                 removePendingMultipart(env, ownerId, uploadId),
                 deletePartStates(env, uploadId, totalChunks),
               ]);
             } catch (abortErr) {
-              console.error('R2 multipart abort error:', abortErr);
+              console.warn('R2 multipart cleanup unconfirmed:', abortErr?.message);
+              if (errKind !== 'expired' || classifyR2Error(abortErr) !== 'expired') return r2ConflictResponse();
             }
             return jsonResponse(
               {
@@ -577,6 +600,7 @@ async function handleUploadRequest(context) {
           key: taskData.r2Multipart.key,
         };
         if (expectedChecksums) taskData.completionSha256 = completionSha256;
+        if (verifiedR2Object?.etag) taskData.r2ObjectEtag = verifiedR2Object.etag;
         await persistTaskPhase(env, uploadId, taskData, 'object_ready').catch(
           (e) => console.warn('persistTaskPhase(object_ready) failed:', e)
         );
@@ -623,43 +647,25 @@ async function handleUploadRequest(context) {
         );
       }
 
-      if (!headObj) {
-        await Promise.allSettled([
-          env.img_url.delete(`upload:${uploadId}`),
-          removePendingMultipart(env, ownerId, uploadId),
-          deletePartStates(env, uploadId, totalChunks),
-        ]);
-        uploadedFileInfo = null;
-        return jsonResponse(
-          { error: 'R2 对象不存在（合并后无法 head）', code: 'R2_OBJECT_MISSING' },
-          500
-        );
+      if (!headObj || !matchesR2TaskObject(headObj, taskData)) return r2ConflictResponse();
+      // An old object_ready task may predate storing ETag. Check its actual
+      // bytes on this legacy recovery path, not on the ordinary success path.
+      if (completionPhase === 'object_ready' && expectedChecksums && !taskData.r2ObjectEtag &&
+          !await verifyRecoveredR2Object(env.R2_BUCKET, taskData, expectedChecksums, headObj.etag)) {
+        return r2ConflictResponse();
       }
 
-      if (Number(headObj.size) !== fileSizeNum) {
-        try {
-          await env.R2_BUCKET.delete(taskData.r2Multipart.key);
-        } catch (delErr) {
-          console.error('R2 delete mismatched object error:', delErr);
-        }
-        await Promise.allSettled([
-          env.img_url.delete(`upload:${uploadId}`),
-          removePendingMultipart(env, ownerId, uploadId),
-          deletePartStates(env, uploadId, totalChunks),
-        ]);
-        uploadedFileInfo = null;
-        return jsonResponse(
-          {
-            error: `R2 对象实际大小 ${headObj.size} 与声明 ${fileSizeNum} 不一致`,
-            code: 'R2_SIZE_MISMATCH',
-          },
-          400
-        );
-      }
-
+      if (headObj.etag) taskData.r2ObjectEtag = headObj.etag;
       responseFileKey = `r2:${taskData.r2Multipart.key}`;
       metadataKey = responseFileKey;
       extraMetadata.r2Key = taskData.r2Multipart.key;
+      if (recoveringPublication) {
+        const published = await findR2Publication(env, taskData, completionSha256);
+        if (published.conflict) {
+          return r2ConflictResponse();
+        }
+        storedMetadata = published.metadata;
+      }
     }
     // ============================================
     // 4.5 Telegram 虚拟分片清单合并分支（零字节回拉 / O(1) 内存）
@@ -687,6 +693,9 @@ async function handleUploadRequest(context) {
         await cleanupCommittedTelegramTask(context, uploadId, taskData);
         return jsonResponse(result);
       }
+
+      const pendingSend = await pendingTelegramSendResponse(env.DB, uploadId, ownerId);
+      if (pendingSend) return pendingSend;
 
       if (!shouldWriteTelegramMetadata(env)) {
         return jsonResponse(
@@ -823,7 +832,12 @@ async function handleUploadRequest(context) {
         );
       }
 
-      const assemble = () => assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums);
+      // These adapters accept a bounded, known-length request stream. Validate
+      // every part BEFORE claiming or starting the irreversible provider write;
+      // keep the verified pieces but avoid a second contiguous file allocation.
+      const streamParts = typeof FixedLengthStream === 'function' &&
+        (storageType === 'webdav' || (storageType === 'github' && getGitHubConfig(env).mode === 'releases'));
+      const assemble = () => assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums, streamParts);
       nonR2CleanupNeeded = true; // only after metadata and the completion snapshot succeed
 
       if (isBufferedUploadBackend(storageType)) {
@@ -833,10 +847,17 @@ async function handleUploadRequest(context) {
           }
           return assemble();
         }, async bytes => {
-          const { key, fields } = await writeBufferedObject(env, storageType, bytes, {
-            fileName: taskData.fileName, extension: fileExtension, contentType: taskData.fileType, folderPath, staged: true,
-          });
-          return { key, fields };
+          const body = streamParts ? verifiedPartStream(bytes, fileSizeNum) : bytes;
+          try {
+            const { key, fields } = await writeBufferedObject(env, storageType, body, {
+              fileName: taskData.fileName, extension: fileExtension, contentType: taskData.fileType,
+              folderPath, staged: true, byteLength: fileSizeNum,
+            });
+            return { key, fields };
+          } finally {
+            // Provider setup (e.g. MKCOL) may fail before consuming the stream.
+            if (streamParts && !body.locked) void body.cancel().catch(() => {});
+          }
         });
         if (result.response) return result.response;
         responseFileKey = metadataKey = result.receipt.key;
@@ -937,19 +958,31 @@ async function handleUploadRequest(context) {
         telegramChatId:
           storageType === 'telegram' ? taskData.telegramChatId || envValue(env, 'TG_CHAT_ID') : undefined,
         ...(expectedChecksums ? { completionSha256 } : {}),
+        ...(isStagedSessionId(uploadId) && taskData.stagedShareProtection ? {
+          sharePasswordSalt: taskData.stagedShareProtection.sharePasswordSalt,
+          sharePasswordHash: taskData.stagedShareProtection.sharePasswordHash,
+        } : {}),
         ...extraMetadata,
       };
 
+      let fenceAttempted = false, indexDispatched = false;
+      const beforeKvPut = storageType === 'r2' && isFencedR2Id(uploadId) ? async () => {
+        fenceAttempted = true;
+        await claimR2Publication(env, taskData, completionSha256);
+        indexDispatched = true;
+      } : null;
       try {
         storedMetadata = await writeFileMetadata(
           env,
           metadataKey,
           fileMetadata,
-          taskData.shareOptions
+          taskData.shareOptions, beforeKvPut
         );
         // 元数据已提交，立即清空，避免后续步骤异常误回滚
         uploadedFileInfo = null;
       } catch (metaError) {
+        if (indexDispatched) return pendingR2Publication();
+        if (fenceAttempted) return unavailableR2Publication();
         console.error('Chunked file publication failed:', metaError?.name || 'Error');
 
         // 回滚已上传目标文件
@@ -993,6 +1026,7 @@ async function handleUploadRequest(context) {
       if (publication) return publication;
     }
     const finalResponse = buildCompletionResponse(taskData, responseFileKey, storedMetadata);
+    if (storageType === 'r2' && storedMetadata?.fileName) finalResponse.fileName = storedMetadata.fileName;
     const isTelegramChunked = isTelegramUpload(taskData);
     if (isTelegramChunked) {
       await writeTelegramUploadOutcome(env, uploadId, telegramDoneOutcome(taskData, finalResponse, completionSha256));
@@ -1035,7 +1069,8 @@ async function handleUploadRequest(context) {
     if (storageType === 'r2') {
       try {
         await env.R2_BUCKET.put(r2CompletionKey(uploadId), JSON.stringify({
-          phase: 'done', body: finalResponse, ownerId, fileId: taskData.fileId,
+          phase: 'done', body: finalResponse, ownerId, fileId: taskData.fileId, requestedFileName: taskData.fileName,
+          ...(isFencedR2Id(uploadId) && taskData.remoteSourceId ? { remoteSourceId: taskData.remoteSourceId } : {}),
           ...(expectedChecksums ? { completionSha256, chunkSize: taskData.chunkSize } : {}),
           folderPath: taskData.folderPath || '', storageMode: storageType,
         }), { httpMetadata: { contentType: 'application/json' } });
@@ -1046,23 +1081,24 @@ async function handleUploadRequest(context) {
     }
 
     const snapshotTtl = nonR2CleanupNeeded ? STAGED_COMMIT_TTL_SECONDS : DONE_SNAPSHOT_TTL_SECONDS;
-    const doneWrite = env.img_url
-      .put(
-        `upload-done:${uploadId}`,
-        JSON.stringify({
-          body: finalResponse,
-          ownerId,
-          fileId: taskData.fileId,
-          ...(expectedChecksums ? { completionSha256, chunkSize: taskData.chunkSize } : {}),
-          folderPath: taskData.folderPath || '',
-          storageMode: storageType,
-          // The original alias stays private to the receipt. A restored form
-          // may still send it after the owner repaired the published alias.
-          ...(nativeS3 && taskData.shareOptions?.slug ? { requestedShareSlug: taskData.shareOptions.slug } : {}),
-          expiresAt: Date.now() + snapshotTtl * 1000,
-        }),
-        { expirationTtl: snapshotTtl }
-      );
+    const snapshot = {
+      body: finalResponse,
+      ownerId,
+      fileId: taskData.fileId,
+      ...(expectedChecksums ? { completionSha256, chunkSize: taskData.chunkSize } : {}),
+      ...(isStagedSessionId(uploadId) && !taskData.shareOptions?.password ? { originalShare: {
+        shareOptions: taskData.shareOptions, stagedShareProtection: taskData.stagedShareProtection,
+      } } : {}),
+      folderPath: taskData.folderPath || '',
+      storageMode: storageType,
+      ...(storageType === 'r2' ? { requestedFileName: taskData.fileName } : {}),
+      // The original alias stays private to the receipt. A restored form
+      // may still send it after the owner repaired the published alias.
+      ...((nativeS3 || isStagedSessionId(uploadId)) && taskData.shareOptions?.slug ? { requestedShareSlug: taskData.shareOptions.slug } : {}),
+      expiresAt: Date.now() + snapshotTtl * 1000,
+    };
+    const doneWrite = isStagedSessionId(uploadId) ? finishStagedSession(env, uploadId, snapshot) :
+      env.img_url.put(`upload-done:${uploadId}`, JSON.stringify(snapshot), { expirationTtl: snapshotTtl });
     if (nonR2CleanupNeeded) {
       try { await doneWrite; } catch {
         return jsonResponse({ code: 'STAGED_COMMIT_UNAVAILABLE', retryable: true, error: '文件已登记，完成回执暂不可用，请使用同一上传任务重试。' }, 503);
@@ -1124,9 +1160,10 @@ async function handleUploadRequest(context) {
     // 异常兜底
     // ============================================
 
+    if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
     // A receipt/index read can fail before we have even checked ownership.
     // Only the explicit, verified provider failures above can abandon an R2 session.
-    if (taskData?.storageMode === 'r2') {
+    if (releaseR2Task || isFencedR2Id(uploadId) || taskData?.storageMode === 'r2') {
       return jsonResponse({ error: 'R2 完成状态暂时无法确认，请重试', code: 'R2_COMPLETE_RETRY', retryable: true }, 503);
     }
     if (uploadedFileInfo && await canDiscardUncommittedFile(env, metadataKey)) {
@@ -1145,6 +1182,7 @@ async function handleUploadRequest(context) {
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
   } finally {
     if (releaseTelegramTask) await releaseTelegramTask();
+    if (releaseR2Task) await releaseR2Task();
   }
 }
 
@@ -1167,6 +1205,10 @@ function verifyPartReceipts(parts, expectedChecksums) {
     else missing.push(i);
   }
   return missing.length ? { response: integrityRepairResponse(missing) } : { parts: verified };
+}
+
+function r2ConflictResponse() {
+  return jsonResponse({ error: '目标对象或文件登记与当前任务不一致；已保留恢复凭据，请先核对原文件。', code: 'UPLOAD_RESULT_UNKNOWN', retryable: false }, 409);
 }
 
 function nativeS3ContentConflictResponse() {
@@ -1256,6 +1298,11 @@ function validateCompletionTarget(storageMode, fileSize, taskData = null) {
       message: `文件大小超过 ${formatBytes(MAX_FILE_SIZE_R2)} 上限`,
     };
   }
+  if (storageMode === 's3' && isS3NativeTask(taskData)) {
+    return fileSize <= MAX_FILE_SIZE_S3_NATIVE ? { ok: true } : {
+      ok: false, status: 413, code: 'S3_FILE_TOO_LARGE', message: 'S3 原生分片文件超过上限',
+    };
+  }
   if (['s3', 'webdav', 'github'].includes(storageMode) && fileSize > MAX_IN_MEMORY_ASSEMBLY) {
     return {
       ok: false,
@@ -1336,9 +1383,21 @@ function mergeParts(authoritative, supplement) {
   return merged.sort((a, b) => a.partNumber - b.partNumber);
 }
 
-async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums) {
-  // ---- 单缓冲组装 ----
-  const completeBuffer = new Uint8Array(fileSizeNum);
+function verifiedPartStream(parts, length) {
+  function* consume() {
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      parts[i] = null;
+      // Do not enqueue a whole 20 MiB part into a stream adapter at once.
+      for (let at = 0; at < part.length; at += 256 * 1024) yield part.subarray(at, at + 256 * 1024);
+    }
+  }
+  return sizedByteStream(consume(), length);
+}
+
+async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fileSizeNum, expectedChecksums, streamParts) {
+  const parts = streamParts ? [] : null;
+  const completeBuffer = streamParts ? null : new Uint8Array(fileSizeNum);
   let offset = 0;
 
   for (let i = 0; i < totalChunks; i++) {
@@ -1369,7 +1428,8 @@ async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fi
     if (expectedChecksums && await chunkSha256(bytes) !== expectedChecksums[i]) {
       return { response: integrityRepairResponse([i]) };
     }
-    completeBuffer.set(bytes, offset);
+    if (parts) parts.push(bytes);
+    else completeBuffer.set(bytes, offset);
     offset += bytes.byteLength;
   }
 
@@ -1382,7 +1442,7 @@ async function assembleStagedChunks(env, uploadId, totalChunks, chunkBackend, fi
       400
     ) };
   }
-  return { buffer: completeBuffer.buffer };
+  return { buffer: parts || completeBuffer.buffer };
 }
 
 async function readChunkData(uploadId, chunkIndex, chunkBackend, env) {
@@ -1477,13 +1537,13 @@ async function removePendingMultipart(env, ownerId, uploadId) {
  * 这里绝不能把 `false` 当成失败 —— 那会让「关闭回滚模式」直接导致
  * 所有分片上传被回滚。开关关闭时 KV 只是不再被写，不是写挂了。
  */
-async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions) {
+async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions, beforeKvPut) {
   recordStorageNode(env, fileMetadata);
-  if (hasShareOptions(shareOptions)) {
+  if (hasShareOptions(shareOptions) || (shareOptions && fileMetadata.sharePasswordHash)) {
     // ⚠️ shareOptions 分支的 metadata 大小校验由
     //    utils/share-options.js 负责。
     // 返回落库后的 metadata，供调用方构造回传给前端的分享摘要。
-    return await applyShareOptions(env, metadataKey, fileMetadata, shareOptions, { registerFile: true });
+    return await applyShareOptions(env, metadataKey, fileMetadata, shareOptions, { registerFile: true, beforeKvPut });
   }
 
   const value = JSON.stringify(fileMetadata);
@@ -1517,6 +1577,7 @@ async function writeFileMetadata(env, metadataKey, fileMetadata, shareOptions) {
     ? { ...minimalMetadata, folderPath: fileMetadata.folderPath }
     : minimalMetadata;
   assertMetadataSizeSafe(kvListMetadata);
+  if (beforeKvPut) await beforeKvPut();
   await env.img_url.put(metadataKey, value, { metadata: kvListMetadata });
 
   return fileMetadata;

@@ -144,17 +144,23 @@ async function handleDirectUpload(context, timing, {
       }
     }
 
-    const descriptor = !parsedForm && request.headers.get('X-Telegram-File');
+    const rawR2 = !parsedForm && request.headers.has('X-R2-File');
+    if (rawR2 && (!isAdmin || isApiTokenRequest)) return errorResponse('原始 R2 直传仅限已登录用户', 403);
+    if (rawR2 && request.headers.get('Content-Type')?.toLowerCase() !== 'application/octet-stream') {
+      return errorResponse('R2 原始正文需使用 application/octet-stream', 415);
+    }
+    if (rawR2 && request.headers.has('X-Telegram-File')) return errorResponse('直传文件描述冲突', 400);
+    const descriptor = !parsedForm && request.headers.get(rawR2 ? 'X-R2-File' : 'X-Telegram-File');
     let rawFile;
     let formData = parsedForm;
-    if (descriptor) {
+    if (rawR2 || descriptor) {
       if (!request.body || declaredLength <= 0 || !Number.isSafeInteger(declaredLength) ||
           typeof FixedLengthStream !== 'function') {
         return Response.json({ code: 'USE_MULTIPART' }, { status: 415 });
       }
       let meta;
       try {
-        if (descriptor.length > 8192) throw new Error();
+        if (!descriptor || descriptor.length > 8192) throw new Error();
         meta = JSON.parse(decodeURIComponent(descriptor));
         if (!meta || typeof meta.fields !== 'object' || Array.isArray(meta.fields) ||
             typeof meta.name !== 'string' || !meta.name || meta.name.length > 1024 ||
@@ -163,9 +169,15 @@ async function handleDirectUpload(context, timing, {
       } catch {
         return errorResponse('直传文件描述无效', 400);
       }
+      // Credentials or share passwords must not be carried in the R2 descriptor.
+      // The browser uses the existing multipart path for protected uploads.
+      if (rawR2 && (!meta.fields || !Object.keys(meta.fields).every(key =>
+        ['folderPath', 'expiresIn', 'expires_in', 'slug', 'shareSlug'].includes(key)))) {
+        return errorResponse('请使用表单传递其他直传选项', 400);
+      }
       rawFile = { name: meta.name, size: declaredLength, type: meta.type, body: request.body };
       formData = new URLSearchParams(meta.fields || {});
-      formData.set('storageMode', 'telegram');
+      formData.set('storageMode', rawR2 ? 'r2' : 'telegram');
     } else {
       formData ??= await readUploadForm(request);
     }
@@ -239,7 +251,7 @@ async function handleDirectUpload(context, timing, {
       if (!env.R2_BUCKET) {
         return errorResponse("R2 未配置。");
       }
-      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit);
+      result = await uploadToR2(uploadFile, fileName, fileExtension, env, folderPath, commit, request.signal);
     } else if (isBufferedUploadBackend(storageMode)) {
       if (!isUploadBackendConfigured(storageMode, env)) return errorResponse(`${storageMode} 未配置。`);
       const item = await saveBufferedUpload(env, storageMode, await uploadFile.arrayBuffer(), {
@@ -489,29 +501,66 @@ function unknownTelegramOutcome(timing) {
   return Response.json({ code: 'TG_RESULT_UNKNOWN', error: '未收到 Telegram 的有效确认，请先检查频道再决定是否重传。' }, { status: 409 });
 }
 
-async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata) {
+// A stream is not a replayable Blob. Pass bytes through workerd's exact-length
+// gate, attempt one PUT, and only recover a lost response if BOTH the complete
+// body and this write's unique object can be confirmed. Never reopen a stream.
+async function putRawR2(bucket, key, file, options, signal) {
+  const fixed = new FixedLengthStream(file.size);
+  const ctrl = new AbortController();
+  const cancel = () => ctrl.abort();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const writeId = crypto.randomUUID();
+  options.customMetadata.uploadWriteId = writeId;
+  let bodyComplete = false;
+  try {
+    signal?.throwIfAborted();
+    const pump = file.body.pipeTo(fixed.writable, { signal: ctrl.signal })
+      .then(() => { bodyComplete = true; });
+    // Wrap the binding call too: a synchronous binding error must not leave an
+    // unobserved pipe or a locked upstream.
+    const [stored] = await Promise.all([
+      Promise.resolve().then(() => bucket.put(key, fixed.readable, options)),
+      pump,
+    ]);
+    if (stored?.key === key && stored.size === file.size && stored.etag) return true;
+  } catch { /* verify once below, without re-sending or deleting anything */ }
+  finally {
+    cancel();
+    if (!fixed.readable.locked) void fixed.readable.cancel().catch(() => {});
+    signal?.removeEventListener('abort', cancel);
+  }
+  if (!bodyComplete || signal?.aborted) return false;
+  try {
+    const head = await bucket.head(key);
+    return head?.key === key && head.size === file.size && !!head.etag && head.customMetadata?.uploadWriteId === writeId;
+  } catch { return false; }
+}
+
+async function uploadToR2(file, fileName, fileExtension, env, folderPath, writeMetadata, signal) {
   let objectKey = null;
   let objectWritten = false;
   try {
     const fileId = randomId("r2");
     objectKey = `${fileId}.${fileExtension}`;
 
-    // File 本身就是合法的 put 入参：直接传 Blob，省掉 arrayBuffer()
-    // 这一次整文件拷贝；加上有界瞬态重试抵御边缘抖动。
-    await retryR2Op(
-      () => env.R2_BUCKET.put(objectKey, file, {
-        httpMetadata: { contentType: file.type },
-        customMetadata: { fileName, uploadTime: Date.now().toString() },
-      }),
-      {
-        maxAttempts: 3,
-        baseDelayMs: 200,
-        maxDelayMs: 1200,
+    const options = {
+      httpMetadata: { contentType: file.type },
+      customMetadata: { fileName, uploadTime: Date.now().toString() },
+    };
+    if (file.body) {
+      if (!await putRawR2(env.R2_BUCKET, objectKey, file, options, signal)) {
+        return Response.json({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false,
+          error: '未能确认 R2 写入结果，请核对后再决定是否重新上传。' }, { status: 409 });
+      }
+    } else {
+      // A multipart File is replayable; retain the existing bounded retry.
+      await retryR2Op(() => env.R2_BUCKET.put(objectKey, file, options), {
+        maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1200,
         onRetry: (err, attempt, delayMs) => {
           console.warn(`R2 direct put retry ${attempt} (wait=${delayMs}ms):`, err?.message || err);
         },
-      }
-    );
+      });
+    }
     objectWritten = true;
 
     let share;

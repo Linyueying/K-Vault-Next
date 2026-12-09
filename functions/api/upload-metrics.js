@@ -2,8 +2,8 @@ const MAX_REPORT_BYTES = 2048;
 const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BYTES = 1024 ** 4;
 const BACKENDS = new Set(['telegram', 'r2', 'kv', 's3', 'discord', 'huggingface', 'webdav', 'github', 'auto']);
-const OUTCOMES = new Set(['complete', 'abort', 'failed']);
-const DURATIONS = ['interPartMs', 'cooldownMs', 'elapsedMs', 'queueMs', 'fingerprintMs', 'probeMs', 'initMs', 'prepareMs', 'permitWaitMs', 'firstSendMs', 'transferMs', 'confirmMs', 'retryWaitMs', 'completeMs'];
+const OUTCOMES = new Set(['complete', 'abort', 'failed', 'unknown']);
+const DURATIONS = ['interPartMs', 'cooldownMs', 'elapsedMs', 'queueMs', 'fingerprintMs', 'hashMs', 'hashQueueMs', 'resumeVerifyMs', 'lastByteToLinkMs', 'probeMs', 'initMs', 'prepareMs', 'permitWaitMs', 'firstSendMs', 'transferMs', 'confirmMs', 'retryWaitMs', 'completeMs'];
 
 export async function onRequestPost({ request }) {
   // Includes guest uploads. Accept only same-origin browser reports and log
@@ -39,7 +39,7 @@ export async function onRequestPost({ request }) {
   } finally {
     reader.releaseLock();
   }
-  if (!OUTCOMES.has(report?.outcome) || !['file', 'url'].includes(report?.source)) {
+  if (!OUTCOMES.has(report?.outcome) || !['file', 'url', 'admin'].includes(report?.source)) {
     return new Response(null, { status: 400 });
   }
 
@@ -47,7 +47,8 @@ export async function onRequestPost({ request }) {
     event: 'upload_client', outcome: report.outcome, source: report.source,
     backend: BACKENDS.has(report.backend) ? report.backend : 'other',
   };
-  for (const name of [...DURATIONS, 'prepareCount', 'carriedPermitCount', 'sizeBytes', 'confirmedBytes', 'newlyConfirmedBytes', 'sentBytes', 'retriedBytes']) {
+  if (typeof report.resumed === 'boolean') event.resumed = report.resumed;
+  for (const name of [...DURATIONS, 'prepareCount', 'carriedPermitCount', 'rateLimitCount', 'sizeBytes', 'confirmedBytes', 'newlyConfirmedBytes', 'sentBytes', 'retriedBytes']) {
     const value = report[name];
     const limit = name.endsWith('Ms') ? MAX_DURATION_MS : MAX_BYTES;
     if (Number.isFinite(value) && value >= 0 && value <= limit) event[name] = Math.round(value);

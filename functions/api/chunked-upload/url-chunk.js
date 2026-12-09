@@ -12,6 +12,7 @@ import { getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../util
  */
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { normalizeRangeValidator, rangeUploadSourceId, sanitizeReferer, RangeFetchError, fetchRemoteRange, readExactChunkBytes, withRangeReadTimeout } from '../../utils/range-upload-source.js';
+import { pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { transferTelegramPart } from '../../utils/telegram-transfer.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import {
@@ -95,7 +96,8 @@ async function handleUploadRequest(context, timing) {
     // 校验任务归属与契约
     const taskData = await readUploadTask(env, uploadId);
     if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) {
-      return jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
+      return await pendingTelegramSendResponse(env.DB, uploadId, ownerId) ||
+        jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
     }
     if (!taskData.ownerId || taskData.ownerId !== ownerId) {
       return jsonResponse({ error: '无权操作该上传任务' }, 403);

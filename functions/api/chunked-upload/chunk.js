@@ -1,8 +1,10 @@
 import { readExactUploadBytes } from '../../utils/upload-body.js';
+import { sessionError } from '../../utils/staged-upload-session.js';
 import { getOwnerId, readUploadTask, computeExpectedChunkSize } from '../../utils/upload-task.js';
 import { isS3NativeId, isS3NativeTask, sendNativeS3Part } from '../../utils/s3-native-upload.js';
 import { chunkSha256, isChunkSha256, isSampledUpload } from '../../utils/upload-integrity.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
+import { pendingTelegramSendResponse } from '../../utils/telegram-permit.js';
 import { transferTelegramPart } from '../../utils/telegram-transfer.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import {
@@ -77,9 +79,15 @@ async function handleUploadRequest(context, timing) {
     const uploadId = queryUploadId;
     const chunkIndex = Number(queryChunkIndex);
     const taskData = await readUploadTask(env, uploadId);
-    if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
+    if (taskData?.uploadProtocol !== 2 || isChunkTaskExpired(taskData)) {
+      return await pendingTelegramSendResponse(env.DB, uploadId, ownerId) || jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
+    }
     if (isS3NativeId(uploadId) && !isS3NativeTask(taskData)) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
     if (taskData.ownerId !== ownerId) return jsonResponse({ error: 'Forbidden' }, 403);
+
+    if (taskData.stagedPhase && taskData.stagedPhase !== 'uploading') {
+      return jsonResponse({ code: 'UPLOAD_RESULT_UNKNOWN', retryable: false, error: '目标提交已开始；请核对原任务，不要再写入分片。' }, 409);
+    }
 
     const totalChunks = Number(taskData.totalChunks || 0);
     const declaredFileSize = Number(taskData.fileSize || 0);
@@ -211,6 +219,7 @@ async function handleUploadRequest(context, timing) {
       ...(sha256 ? { sha256 } : {}),
     });
   } catch (error) {
+    if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
     console.error('Chunk upload error:', error);
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
 

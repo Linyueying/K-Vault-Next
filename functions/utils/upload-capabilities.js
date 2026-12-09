@@ -1,10 +1,12 @@
 // Declarative configuration only; no provider checks or maintenance jobs.
+import { supportsNativeS3 } from './s3-native-plan.js';
 import { envValue } from './env-config.js';
 import { hasHuggingFaceConfig } from './huggingface.js';
 import { hasWebDAVConfig } from './webdav.js';
 import { shouldWriteTelegramMetadata } from './telegram.js';
 import { getGitHubConfig, hasGitHubConfig } from './github.js';
 import {
+  MAX_FILE_SIZE_S3_NATIVE, MIN_PART_SIZE_S3_NATIVE, MAX_PART_SIZE_S3_NATIVE, MAX_PARTS_S3_NATIVE,
   MAX_IN_MEMORY_ASSEMBLY, MAX_FILE_SIZE_R2, MAX_TOTAL_CHUNKS, CHUNK_SIZE_R2, CHUNK_SIZE_TELEGRAM,
   TELEGRAM_WEB_UPLOAD_LIMIT,
   TELEGRAM_CHUNKED_MAX_FILE_SIZE,
@@ -71,6 +73,8 @@ export function publicLimit(limit = {}) {
     urlMaxBytes: limit.urlMaxBytes,
     urlSingleMaxBytes: limit.urlSingleMaxBytes,
     supportsRangeUpload: Boolean(limit.supportsRangeUpload),
+    ...(limit.stagedMaxBytes && { stagedMaxBytes: limit.stagedMaxBytes }),
+    ...(limit.nativeMultipart && { nativeMultipart: limit.nativeMultipart }),
     ...(limit.streamDirect ? { streamDirect: true } : {}),
   };
 }
@@ -100,6 +104,7 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
   // A direct-only client can still send up to its actual direct file ceiling.
   const canChunk = Boolean(allowChunked && env.img_url);
   const canChunkTelegram = canChunk && supportsTelegramMultipart(env);
+  const nativeS3 = canChunk && supportsNativeS3(env);
   const gitHubLimit = getGitHubWebUploadLimit(env);
   const filePlan = (maxBytes, message) => ({
     maxBytes: canChunk ? maxBytes : Math.min(maxBytes, MAX_IN_MEMORY_ASSEMBLY),
@@ -116,8 +121,16 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
       message: canChunkTelegram ? 'Telegram 20 MiB 以内直传，更大的文件使用 18 MiB 虚拟分片，上限 2 GiB。'
         : '当前上传方式仅支持 Telegram 单消息直传，上限 20 MiB。',
     },
-    r2: filePlan(MAX_FILE_SIZE_R2),
-    s3: filePlan(MAX_IN_MEMORY_ASSEMBLY, 'S3 单文件上限 40 MiB，符合条件的已启用节点可使用原生分片。'),
+    r2: { ...filePlan(MAX_FILE_SIZE_R2),
+      ...(allowChunked && env.R2_BUCKET && typeof FixedLengthStream === 'function' ? { streamDirect: true } : {}) },
+    s3: {
+      ...filePlan(nativeS3 ? MAX_FILE_SIZE_S3_NATIVE : MAX_IN_MEMORY_ASSEMBLY, nativeS3
+        ? `S3 暂存上传上限 40 MiB；支持逐片摘要的本地文件在符合条件的目录可原生分片，最高 ${MAX_FILE_SIZE_S3_NATIVE / MB} MiB。`
+        : 'S3 暂存上传上限 40 MiB。'),
+      stagedMaxBytes: MAX_IN_MEMORY_ASSEMBLY,
+      ...(nativeS3 && { nativeMultipart: { maxBytes: MAX_FILE_SIZE_S3_NATIVE, minPartBytes: MIN_PART_SIZE_S3_NATIVE,
+        maxPartBytes: MAX_PART_SIZE_S3_NATIVE, maxParts: MAX_PARTS_S3_NATIVE } }),
+    },
     discord: filePlan(DISCORD_UPLOAD_LIMIT, 'Discord 项目上限为 25 MiB，实际还受频道和供应商限制。'),
     huggingface: filePlan(HUGGINGFACE_UPLOAD_LIMIT),
     webdav: filePlan(MAX_IN_MEMORY_ASSEMBLY, 'WebDAV 单文件上限为 40 MiB。'),
