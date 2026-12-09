@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
 import { onRequestPost as initChunks } from '../functions/api/chunked-upload/init.js';
@@ -318,6 +319,59 @@ test('R2 URL mirroring pipelines 8MB parts concurrently (concurrency=2) and comp
   assert.equal(data[0].size, 20 * MB);
   assert.equal(maxConcurrentParts, 2);
   assert.deepEqual(completedOrder, [1, 2, 3]);
+});
+
+test('Telegram URL mirroring without Content-Length sends exactly the populated bytes at the single-message boundary', async t => {
+  const partSize = 18 * MB;
+  const block = Uint8Array.from({ length: 64 * 1024 }, (_, i) => i % 251);
+  for (const size of [73, partSize, partSize + 1]) {
+    await t.test(String(size), async t => {
+      const expected = createHash('sha256'), received = createHash('sha256');
+      const uploads = [], notices = [], background = [], kv = makeKv();
+      let remaining = size;
+      t.mock.method(globalThis, 'fetch', async (url, init) => {
+        if (String(url) === 'https://origin.example/payload.bin') {
+          return new Response(new ReadableStream({
+            pull(controller) {
+              if (!remaining) return controller.close();
+              const part = block.subarray(0, Math.min(remaining, block.length));
+              remaining -= part.length;
+              expected.update(part);
+              controller.enqueue(part);
+            },
+          }), { headers: { 'Content-Type': 'application/octet-stream' } });
+        }
+        if (String(url).endsWith('/sendMessage')) {
+          notices.push(JSON.parse(init.body));
+          return Response.json({ ok: true, result: { message_id: 100 } });
+        }
+        assert.ok(String(url).endsWith('/sendDocument'));
+        assert.equal(init.method, 'POST');
+        assert.equal(init.body.get('chat_id'), '-10012345');
+        const file = init.body.get('document');
+        received.update(new Uint8Array(await file.arrayBuffer()));
+        uploads.push([file.name, file.size, file.type]);
+        const i = uploads.length;
+        return Response.json({ ok: true, result: { message_id: i, document: { file_id: 'fixture-id-' + i } } });
+      });
+      const res = await mirror({
+        request: postMirror({ url: 'https://origin.example/payload.bin', storageMode: 'telegram' }),
+        env: { BASIC_USER: 'test', BASIC_PASS: 'test', img_url: kv, TG_BOT_TOKEN: '123456:token',
+          TG_CHAT_ID: '-10012345', TG_UPLOAD_NOTIFY: 'true' },
+        waitUntil(promise) { background.push(promise); },
+      });
+      await Promise.all(background);
+      assert.deepEqual(notices.map(n => [n.chat_id, n.reply_to_message_id]), [['-10012345', 1]]);
+      assert.equal(res.status, 200);
+      const [item] = await res.json();
+      assert.equal(item.fileName, 'payload.bin');
+      assert.equal(item.size, size);
+      assert.equal(Boolean(item.telegramChunked), size > partSize);
+      assert.deepEqual(uploads, (size > partSize ? [['payload.part001', partSize], ['payload.part002', 1]]
+        : [['payload.bin', size]]).map(([name, n]) => [name, n, 'application/octet-stream']));
+      assert.equal(received.digest('hex'), expected.digest('hex'));
+    });
+  }
 });
 
 test('Telegram virtual chunked URL mirroring streams >20MB in 18MB chunks, writes compact KV + full manifest, and rolls back on failure', async (t) => {
