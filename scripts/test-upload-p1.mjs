@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { onRequestPost as upload } from '../functions/api/v1/upload.js';
 import { onRequestPost as mirror } from '../functions/api/upload-from-url.js';
@@ -104,6 +105,101 @@ test('protected Telegram uploads report unavailable metadata before uploading', 
   });
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error.code, 'SHARE_METADATA_UNAVAILABLE');
+});
+
+// Independent body hash at the S3 boundary; count only digest calls over these
+// exact bytes, not the SigV4 canonical request, token or idempotency hashes.
+function observeS3Upload(t, bytes, { rejectFirstHash = false } = {}) {
+  const counters = { fileHashes: 0, puts: 0 };
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, 'digest', (alg, input) => {
+    if (alg === 'SHA-256' && input.byteLength === bytes.length && Buffer.from(input).equals(bytes)) {
+      counters.fileHashes++;
+      if (rejectFirstHash && counters.fileHashes === 1) return Promise.reject(new Error('fixture digest unavailable'));
+    }
+    return digest(alg, input);
+  });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.method, 'PUT');
+    assert.ok(init.body instanceof ArrayBuffer);
+    assert.deepEqual(Buffer.from(init.body), bytes);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('x-amz-content-sha256'), sha256);
+    assert.equal(headers.get('content-length'), String(bytes.length));
+    assert.equal(init.redirect, undefined);
+    counters.puts++;
+    return new Response(null, { headers: { 'x-amz-version-id': 'fixture-version' } });
+  });
+  const env = { S3_ENDPOINT: 'https://s3.example', S3_BUCKET: 'fixture', S3_REGION: 'us-east-1',
+    S3_ACCESS_KEY_ID: 'fixture-id', S3_SECRET_ACCESS_KEY: 'fixture-secret', img_url: makeKv() };
+  return { env, counters, sha256 };
+}
+
+test('v1 S3 signs the original bytes once and never uses a request-supplied fingerprint', async t => {
+  const { env, counters, sha256 } = observeS3Upload(t, Buffer.from('test data'));
+  const data = { apiToken: { id: 'fixture' } };
+  const wrong = '0'.repeat(64);
+  const req = fields => {
+    const request = uploadRequest({ storage: 's3', sha256: wrong, contentSha256: wrong, ...fields });
+    request.headers.set('x-amz-content-sha256', wrong);
+    return request;
+  };
+  const request = req({});
+  request.headers.set('Idempotency-Key', 'once');
+  const response = await upload({ request, env, data });
+  assert.equal(response.status, 200);
+  const { file } = await response.json();
+  assert.deepEqual(counters, { fileHashes: 1, puts: 1 });
+  const { metadata } = await env.img_url.getWithMetadata(file.id);
+  assert.equal(metadata.contentSha, sha256);
+  assert.equal(metadata.s3VersionId, 'fixture-version');
+  const replayRequest = req({});
+  replayRequest.headers.set('Idempotency-Key', 'once');
+  const replay = await upload({ request: replayRequest, env, data });
+  assert.equal(replay.headers.get('Idempotency-Replayed'), 'true');
+  assert.deepEqual((await replay.json()).file, file);
+  assert.deepEqual(counters, { fileHashes: 2, puts: 1 });
+  const dedup = await upload({ request: req({ deduplicate: 'true' }), env, data });
+  assert.equal(dedup.status, 200);
+  assert.equal((await dedup.json()).deduplicated, true);
+  assert.deepEqual(counters, { fileHashes: 3, puts: 1 });
+  for (const [target, fields] of [[env, { expires_in: '60' }], [{ ...env, img_url: undefined }, {}]]) {
+    // Both bypass the v1 fingerprint; S3 must still compute its own body hash.
+    const before = { ...counters };
+    assert.equal((await upload({ request: req(fields), env: target, data })).status, 200);
+    assert.deepEqual(counters, { fileHashes: before.fileHashes + 1, puts: before.puts + 1 });
+  }
+});
+
+test('failed v1 fingerprint falls back to hashing the S3 PUT body', async t => {
+  const { env, counters } = observeS3Upload(t, Buffer.from('test data'), { rejectFirstHash: true });
+  const response = await upload({ request: uploadRequest({ storage: 's3' }), env, data: { apiToken: { id: 'fixture' } } });
+  assert.equal(response.status, 200);
+  const { file } = await response.json();
+  assert.equal((await env.img_url.getWithMetadata(file.id)).metadata.contentSha, undefined);
+  assert.deepEqual(counters, { fileHashes: 2, puts: 1 });
+});
+
+test('direct S3 rehashes for a different File, mutable file-like or malformed internal fingerprint', async t => {
+  const bytes = Buffer.from('new bytes');
+  const { env, counters } = observeS3Upload(t, bytes);
+  const file = new File([bytes], 'same.txt');
+  const other = new File(['old bytes'], file.name);
+  const mutable = { name: file.name, size: file.size, type: file.type, arrayBuffer: () => file.arrayBuffer() };
+  const customFile = new File(['old bytes'], file.name);
+  customFile.arrayBuffer = () => file.arrayBuffer();
+  const wrong = createHash('sha256').update('old bytes').digest('hex');
+  for (const [body, fingerprint] of [[file, { file: other, sha256: wrong }], [mutable, { file: mutable, sha256: wrong }],
+    [customFile, { file: customFile, sha256: wrong }], [file, { file, sha256: 'invalid' }], [file, { file, sha256: [wrong] }]]) {
+    const before = { ...counters };
+    const request = new Request('https://example.test/upload', { method: 'POST' });
+    const response = await directUpload({ request, env, data: { apiToken: { id: 'fixture' } } }, {
+      parsedForm: new Map([['file', body], ['storageMode', 's3']]), s3Fingerprint: fingerprint,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(counters, { fileHashes: before.fileHashes + 1, puts: before.puts + 1 });
+  }
 });
 
 test('direct WebDAV upload reuses the native multipart File and commits its exact size and ETag', async t => {
