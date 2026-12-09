@@ -160,7 +160,8 @@ async function handleUploadRequest(context, timing) {
       return jsonResponse({ error: '分片超过 KV 暂存上限，请配置 R2 或减小分片', code: 'KV_CHUNK_TOO_LARGE' }, 413);
     }
     const chunkArrayBuffer = await readExactUploadBytes(request.body, chunkSize, {
-      preferNativeExact: taskData.storageMode === 'webdav' && chunkBackend === 'kv',
+      preferNativeExact: chunkBackend === 'kv' &&
+        (taskData.storageMode === 'webdav' || taskData.storageMode === 's3'),
     });
     if (!chunkArrayBuffer) return jsonResponse({ error: '分片实际字节数与声明不一致', code: 'CHUNK_BYTES_MISMATCH' }, 400);
     if (sha256 && await chunkSha256(chunkArrayBuffer) !== sha256) {
