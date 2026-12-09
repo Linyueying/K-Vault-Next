@@ -885,6 +885,65 @@
     }
   }
 
+  // Only browser storage takes this path. A BYOB reader gives each read back
+  // the backing buffer it detached, including the prefix filled by earlier reads.
+  function tryByteReader(body) {
+    if (!body?.getReader) return null;
+    try { return body.getReader({ mode: "byob" }); }
+    catch (err) {
+      if (err?.name !== "TypeError") throw err;
+      return null;
+    }
+  }
+
+  async function readSpoolBatches(reader, remaining, touch, check, signal, record, write) {
+    var finished = false;
+    function stop() { reader.cancel().catch(function () {}); }
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      var received = 0;
+      while (received < remaining) {
+        var size = Math.min(TELEGRAM_WRITE_BYTES, remaining - received);
+        var buffer = new ArrayBuffer(size);
+        var filled = 0;
+        while (filled < size) {
+          var step = await reader.read(new Uint8Array(buffer, filled, size - filled));
+          check();
+          if (step.done) {
+            finished = true;
+            throw new Error("分段下载提前中断");
+          }
+          buffer = step.value.buffer;
+          var count = step.value.byteLength;
+          if (!count) continue;
+          filled += count;
+          received += count;
+          touch(true);
+          record(count);
+          if (filled < size) touch(false);
+        }
+        if (received === remaining) {
+          // Never transfer the final batch's backing to the EOF probe.
+          touch(false);
+          var tail = await reader.read(new Uint8Array(1));
+          check();
+          if (!tail.done) throw downloadError("分段响应超出请求长度", "invalid");
+          finished = true;
+          touch(true);
+        }
+        await write(new Uint8Array(buffer, 0, size));
+        if (!finished) {
+          check();
+          touch(false);
+        }
+      }
+    } finally {
+      signal.removeEventListener("abort", stop);
+      if (!finished && !signal.aborted) stop();
+      reader.releaseLock();
+    }
+  }
+
   // =========================================================================
   // Layer 5: Resumable Segmented Range Engine (downloadResumable)
   // =========================================================================
@@ -1308,16 +1367,37 @@
             var chunks = [];
             var buffered = 0;
 
-            async function flushBatch() {
-              if (!buffered) return;
-              var before = Date.now();
-              await ctx.writeAt(seg.start + seg.committed, new Blob(chunks));
+            async function writeBatch(data, length, before) {
+              await ctx.writeAt(seg.start + seg.committed, data);
               var elapsed = Date.now() - before;
               diskMs += elapsed;
               ctx.metrics.writeMs += elapsed;
-              seg.committed += buffered;
+              seg.committed += length;
+            }
+
+            async function flushBatch() {
+              if (!buffered) return;
+              var before = Date.now();
+              await writeBatch(new Blob(chunks), buffered, before);
               chunks = [];
               buffered = 0;
+            }
+
+            function record(bytes) {
+              if (bytesRead === 0) {
+                if (receivingBodies++ === 0 && lastBodyEnd !== null) {
+                  ctx.metrics.betweenBodiesMs += Date.now() - lastBodyEnd;
+                }
+              }
+              bytesRead += bytes;
+              ctx.tracker.recordReceived(bytes);
+            }
+
+            var reader = streamToDisk && ctx.spool ? tryByteReader(res.body) : null;
+            if (reader) {
+              await readSpoolBatches(reader, remaining, touch, check, signal, record,
+                function (bytes) { return writeBatch(bytes, bytes.byteLength, Date.now()); });
+              return null;
             }
 
             async function bufferForDisk(bytes) {
@@ -1336,13 +1416,7 @@
 
             await readResponseBody(res, touch, check, signal, function (bytes) {
               if (bytesRead + bytes.byteLength > remaining) throw downloadError("分段响应超出请求长度", "invalid");
-              if (bytesRead === 0) {
-                if (receivingBodies++ === 0 && lastBodyEnd !== null) {
-                  ctx.metrics.betweenBodiesMs += Date.now() - lastBodyEnd;
-                }
-              }
-              bytesRead += bytes.byteLength;
-              ctx.tracker.recordReceived(bytes.byteLength);
+              record(bytes.byteLength);
               if (streamToDisk) return bufferForDisk(bytes);
               chunks.push(bytes);
             }, streamToDisk, reservedBytes);
