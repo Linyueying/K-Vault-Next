@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { classifyR2Error, computeBackoffDelay, retryR2Op } from '../functions/utils/r2-retry.js';
 import {
@@ -1140,6 +1141,103 @@ async function putR2Task(env, uploadId, patch = {}) {
   };
   await env.img_url.put('upload:' + uploadId, JSON.stringify(task));
   return task;
+}
+
+// The final object exists even though complete() lost its acknowledgement.
+// Use one short tail so a second read cannot accidentally hash the first range.
+for (const mode of ['match', 'fallback', 'wrong', 'short', 'changed-etag', 'source-error', 'sink-error', 'ack']) {
+  test('R2 sampled multipart recovery: ' + mode, async t => {
+    const kv = makeKv(), uploadId = hexId(9010), key = 'fixture.bin', etag = 'object-etag';
+    const parts = [Buffer.from('abcd'), Buffer.from('efg')];
+    const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+    const partChecksums = parts.map(hash), ranges = [], object = { key, size: 7, etag };
+    let completes = 0, heads = 0, aborts = 0, cancels = 0, sinkAborts = 0;
+    let receipt = null, directPipes = 0, bufferReads = 0;
+    const original = Object.getOwnPropertyDescriptor(crypto, 'DigestStream');
+    class TestDigest extends WritableStream {
+      constructor(algorithm) {
+        assert.equal(algorithm, 'SHA-256');
+        const h = createHash('sha256');
+        let finish, fail;
+        const digest = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+        super({
+          write(bytes) {
+            if (mode === 'sink-error') {
+              const error = new Error('fixture: digest sink unavailable');
+              fail(error);
+              throw error;
+            }
+            h.update(bytes);
+          },
+          close() { finish(Uint8Array.from(h.digest()).buffer); },
+          abort(error) { sinkAborts++; fail(error); },
+        });
+        this.digest = digest;
+      }
+    }
+    Object.defineProperty(crypto, 'DigestStream', { value: mode === 'fallback' ? undefined : TestDigest, configurable: true });
+    t.after(() => { if (original) Object.defineProperty(crypto, 'DigestStream', original); else delete crypto.DigestStream; });
+    const env = { img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret', R2_BUCKET: {
+      resumeMultipartUpload(k, id) {
+        assert.equal(k, key); assert.equal(id, 'mp-fixture');
+        return { async complete(list) {
+          completes++;
+          assert.deepEqual(list, parts.map((_, i) => ({ partNumber: i + 1, etag: 'p' + i })));
+          if (mode === 'ack') return object;
+          throw new Error('fixture: persisted but reply lost');
+        }, async abort() { aborts++; } };
+      },
+      async head(k) { assert.equal(k, key); heads++; return object; },
+      async get(k, options) {
+        if (k !== key) return receipt && { json: async () => receipt };
+        const i = ranges.length;
+        ranges.push(options);
+        if (i === 1 && mode === 'changed-etag') return { key, size: 7, etag: 'new-etag' }; // failed precondition: no body
+        let bytes = parts[i];
+        if (i === 1 && mode === 'wrong') bytes = Buffer.from('Efg');
+        if (i === 1 && mode === 'short') bytes = bytes.subarray(0, 2);
+        let n = 0;
+        const body = new ReadableStream({
+          pull(c) {
+            if (mode === 'source-error' && n === 1) { c.error(new Error('fixture: range lost')); return; }
+            if (n === bytes.length) c.close(); else c.enqueue(bytes.subarray(n, ++n));
+          },
+          cancel() { cancels++; },
+        }, { highWaterMark: 0 });
+        const pipeTo = body.pipeTo.bind(body);
+        body.pipeTo = (sink, options) => { if (sink instanceof TestDigest) directPipes++; return pipeTo(sink, options); };
+        return { body, async arrayBuffer() { bufferReads++; return new Response(body).arrayBuffer(); } };
+      },
+      async put(_k, raw) { receipt = JSON.parse(raw); return { etag: 'receipt-etag' }; },
+    } };
+    const task = await putR2Task(env, uploadId, { totalChunks: 2, chunkSize: 4, fileId: 'sha256-sample-v1-' + 'f'.repeat(64) });
+    for (const i of [1, 0]) {
+      await recordUploadedPart(env, uploadId, i, { partNumber: i + 1, etag: 'p' + i, size: parts[i].length, sha256: partChecksums[i] }, task);
+    }
+    const complete = () => finalizationPost('complete', env, { uploadId, partChecksums });
+    const response = await complete(), reply = await response.json();
+    const ok = ['match', 'ack', 'fallback'].includes(mode), failedStream = mode.endsWith('-error');
+    assert.equal(response.status, ok ? 200 : failedStream ? 503 : 409);
+    if (ok) {
+      assert.equal(reply.src, '/file/r2:' + key);
+      assert.deepEqual(receipt.body, reply); assert.equal(receipt.completionSha256, hash(partChecksums.join('')));
+      assert.deepEqual(await (await complete()).json(), reply);
+    } else {
+      assert.equal(reply.code, failedStream ? 'R2_COMPLETE_RETRY' : 'UPLOAD_CONTENT_CHANGED');
+      assert.equal(receipt, null);
+      assert.deepEqual(await kv.get('upload:' + uploadId, { type: 'json' }), task);
+    }
+    assert.equal(kv.stats.putKeys.filter(k => k === 'r2:' + key).length, ok ? 1 : 0);
+    assert.equal(completes, 1); assert.equal(aborts, 0); assert.equal(heads, mode === 'ack' ? 0 : 1);
+    const count = mode === 'ack' ? 0 : failedStream ? 1 : 2;
+    assert.deepEqual(ranges, parts.slice(0, count).map((p, i) => ({
+      range: { offset: 4 * i, length: p.length }, onlyIf: { etagMatches: etag },
+    })));
+    assert.equal(bufferReads, mode === 'fallback' ? 2 : 0);
+    assert.equal(cancels, mode === 'sink-error' ? 1 : 0);
+    assert.equal(sinkAborts, mode === 'source-error' ? 1 : 0);
+    if (mode === 'match') assert.equal(directPipes, 2, 'hash the original ranges without relaying the bytes through JS');
+  });
 }
 
 for (const useD1 of [false, true]) test('R2 completion receipt retry preserves edits and never republishes (' + (useD1 ? 'D1' : 'KV') + ')', async t => {
