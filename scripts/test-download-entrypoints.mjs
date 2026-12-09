@@ -560,7 +560,7 @@ for (const page of ['index.html', 'index2.html']) {
   });
 }
 
-test('review and browser actions do not reintroduce executable download bypasses', () => {
+test('review and browser actions do not reintroduce executable download bypasses', async () => {
   const root = new URL('../', import.meta.url);
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
   const javascript = readdirSync(new URL('assets/js/', root))
@@ -572,10 +572,12 @@ test('review and browser actions do not reintroduce executable download bypasses
   }
   const requiredPages = [
     'index.html', 'index2.html', 'upload.html', 'admin.html',
-    'share.html', 'preview.html', 'show.html', 'vault.html', 'functions/file/[[path]].js',
+    'share.html', 'preview.html', 'show.html', 'vault.html',
   ];
-  for (const pagePath of requiredPages) {
-    const html = source(pagePath);
+  // Check what the browser receives instead of assuming the template lives in the route source.
+  const { telegramDownloadPage } = await import('../functions/file/[[path]].js');
+  const generated = await telegramDownloadPage('sample.bin', 42).text();
+  for (const [pagePath, html] of [...requiredPages.map(path => [path, source(path)]), ['/file (Telegram page)', generated]]) {
     const corePos = html.indexOf('/assets/js/app-core.js');
     const enginePos = html.indexOf('/assets/js/download-engine.js');
     assert.ok(corePos >= 0 && enginePos > corePos, pagePath + ' must load download-engine.js after app-core.js');
