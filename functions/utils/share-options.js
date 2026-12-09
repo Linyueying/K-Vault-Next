@@ -147,12 +147,12 @@ export async function findShareSlugOwner(env, slug) {
 }
 
 /** 自定义短链优先，其次按文件 ID 查找。每次校验读取当前分享记录。 */
-export async function resolveSharedFile(env, identifier) {
+export async function resolveSharedFile(env, identifier, { omitTelegramManifest = false } = {}) {
   let fileId = identifier;
   const slug = sanitizeShareSlug(identifier);
   if (slug) {
     const required = await isD1Required(env);
-    const hit = await getFileRecordByShareSlug(env, slug, { strict: required }).catch(error => {
+    const hit = await getFileRecordByShareSlug(env, slug, { strict: required, omitTelegramManifest }).catch(error => {
       if (required) throw d1Unavailable();
       throw error;
     });

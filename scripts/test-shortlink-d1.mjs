@@ -376,5 +376,67 @@ console.log('[4] /api/share-info 短链解析');
   check('过期短链 → 410（不是 404）', expiredRes.status === 410, `实际 ${expiredRes.status}`);
 }
 
+console.log('[5] Telegram 分享信息只读取展示所需数据');
+{
+  const base = makeMigratedEnv();
+  const parts = Array.from({ length: 32 }, (_, i) => ({
+    i, size: 1024 * 1024, fileId: 'BAACAgQAAyEFAASGZ8-DsZV-lYtKj7CDxWpM7X9uQ96Gkp5T0hiRxgGAgH0A6yRgDq5N' + i,
+  }));
+  const extras = { telegramChunked: true, telegramChunks: parts, fileType: 'archive', shareTitle: 'Share preview' };
+  await putRecordIndex(base, 'telegram-bundle.bin', {
+    metadata: { fileName: 'telegram-bundle.bin', fileSize: parts.length * parts[0].size,
+      storage: 'telegram', TimeStamp: 1700000000000, shareSlug: 'telegram-bundle' },
+  });
+  const update = base.DB.prepare("UPDATE files SET storage_extra = ? WHERE share_slug = 'telegram-bundle'");
+  await update.bind(JSON.stringify(extras)).run();
+  const tracked = [];
+  let projectionUnavailable = false;
+  const env = { ...base, img_url: makeKv(), DB: {
+    batch: statements => base.DB.batch(statements),
+    prepare(sql) {
+      const st = base.DB.prepare(sql);
+      if (!sql.includes('FROM files WHERE share_slug = ?')) return st;
+      if (projectionUnavailable && sql.includes('json_remove(')) throw new Error('fixture projection failure');
+      return { bind(...args) {
+        const bound = st.bind(...args);
+        return { async first() {
+          const row = await bound.first();
+          tracked.push(row?.storage_extra);
+          return row;
+        } };
+      } };
+    },
+  } };
+  await ensureSchema(env);
+  const info = async query => shareInfoRequest({ env, request: new Request(`https://x.dev/api/share-info?${query}`) });
+  const canonical = await info('s=telegram-bundle');
+  const slim = JSON.parse(tracked.at(-1));
+  check('展示型别名读取只省去 Telegram 分片数组', !Object.hasOwn(slim, 'telegramChunks') &&
+    slim.telegramChunked === true && slim.fileType === extras.fileType && slim.shareTitle === extras.shareTitle);
+  const legacyParameter = await info('slug=telegram-bundle');
+  check('展示响应与既有入口逐字节相同', canonical.status === 200 && legacyParameter.status === 200 &&
+    await canonical.text() === await legacyParameter.text());
+  check('旧入口仍读取完整分片清单', JSON.parse(tracked.at(-1)).telegramChunks.length === parts.length);
+  const full = await getFileRecordByShareSlug(env, 'telegram-bundle');
+  check('默认别名读取仍返回完整分片清单', full?.record.metadata.telegramChunks.length === parts.length);
+
+  projectionUnavailable = true;
+  const fallback = await info('s=telegram-bundle');
+  check('投影读取失败时回退原查询', fallback.status === 200 && (await fallback.json()).telegramChunked &&
+    JSON.parse(tracked.at(-1)).telegramChunks.length === parts.length);
+  projectionUnavailable = false;
+
+  const broken = JSON.stringify(extras).slice(0, -1);
+  await update.bind(broken).run();
+  const damaged = await info('s=telegram-bundle');
+  check('无效 JSON 保留原有处理', damaged.status === 200 && !(await damaged.json()).telegramChunked &&
+    tracked.at(-1) === broken);
+
+  await base.DB.prepare("UPDATE files SET storage = 'r2', storage_extra = ? WHERE share_slug = 'telegram-bundle'")
+    .bind(JSON.stringify(extras)).run();
+  await info('s=telegram-bundle');
+  check('非 Telegram 存储不裁剪附加字段', JSON.parse(tracked.at(-1)).telegramChunks.length === parts.length);
+}
+
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);
 process.exit(fail === 0 ? 0 : 1);
