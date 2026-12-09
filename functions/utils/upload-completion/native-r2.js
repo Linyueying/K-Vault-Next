@@ -1,7 +1,7 @@
 import { abortUnmergedR2, findR2Publication, isFencedR2Id, matchesR2TaskObject, unavailableR2Publication } from '../r2-publication.js';
 import { chunkTaskExpiration, deletePartStates, listUploadedParts } from '../chunk-state.js';
 import { classifyR2Error, retryR2Op } from '../r2-retry.js';
-import { chunkSha256, verifyChunkStream } from '../upload-integrity.js';
+import { chunkSha256, chunkStreamSha256 } from '../upload-integrity.js';
 import { isD1Enabled } from '../metadata-d1.js';
 import { contentChangedResponse, jsonResponse, verifyPartReceipts } from './contract.js';
 import { removePendingMultipart } from './cleanup.js';
@@ -302,17 +302,10 @@ async function verifyRecoveredR2Object(bucket, task, expected, etag) {
       ...(etag ? { onlyIf: { etagMatches: etag } } : {}),
     });
     if (!part?.body) return false;
-    if (typeof crypto.DigestStream === 'function') {
-      const verification = verifyChunkStream(part.body, expected[i]);
-      try {
-        await verification.body.pipeTo(new WritableStream());
-      } catch (error) {
-        if (verification.invalid) return false;
-        throw error;
-      }
-    } else if (await chunkSha256(await part.arrayBuffer()) !== expected[i]) {
-      return false;
-    }
+    const actual = typeof crypto.DigestStream === 'function'
+      ? await chunkStreamSha256(part.body)
+      : await chunkSha256(await part.arrayBuffer());
+    if (actual !== expected[i]) return false;
   }
   return true;
 }
