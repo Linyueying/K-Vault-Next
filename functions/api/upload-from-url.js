@@ -553,7 +553,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     const commit = uploadRecordWriter(shareOptions, persistMirrorMetadata);
     let response;
     if (storage === "r2") {
-      response = await uploadToR2(chunks, fileName, extension, contentType, env, folderPath, signal, commit, {
+      response = await uploadToR2(chunks, fileName, extension, contentType, totalBytes, env, folderPath, signal, commit, {
         report,
         details,
       });
@@ -1254,7 +1254,12 @@ async function uploadToTelegramChunked(
   }
 }
 
-async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, progressCtx = null) {
+async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalBytes, signal, progressCtx = null) {
+  // readRemoteChunks rejects excess identity bytes before yielding them. Other
+  // sources have no trustworthy remaining length, so keep the full part buffer.
+  const allocatePart = (start) => new Uint8Array(
+    totalBytes === null ? R2_URL_PART_SIZE : Math.min(R2_URL_PART_SIZE, totalBytes - start)
+  );
   let buffer;
   let buffered = 0;
   let size = 0;
@@ -1284,8 +1289,8 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
           receivedBytes: size,
           uploadedBytes,
           chunkIndex: parts.length,
-          totalChunks: progressCtx.details?.totalBytes
-            ? Math.ceil(progressCtx.details.totalBytes / R2_URL_PART_SIZE)
+          totalChunks: totalBytes
+            ? Math.ceil(totalBytes / R2_URL_PART_SIZE)
             : null,
         });
       }
@@ -1297,7 +1302,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
   try {
     for await (const chunk of chunks) {
       // R2 requires all non-final parts to have the same size.
-      buffer ??= new Uint8Array(R2_URL_PART_SIZE);
+      buffer ??= allocatePart(size);
       let offset = 0;
       while (offset < chunk.byteLength) {
         if (buffered === buffer.byteLength) {
@@ -1308,7 +1313,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
           );
           const partNumber = nextPartNumber++;
           await enqueuePartUpload(partNumber, buffer);
-          buffer = new Uint8Array(R2_URL_PART_SIZE);
+          buffer = allocatePart(size + offset);
           buffered = 0;
         }
         const length = Math.min(buffer.byteLength - buffered, chunk.byteLength - offset);
@@ -1359,7 +1364,7 @@ function unknownR2Mirror(key, reference) {
   });
 }
 
-async function uploadToR2(chunks, fileName, fileExtension, contentType, env, folderPath, signal, commit, progressCtx = null) {
+async function uploadToR2(chunks, fileName, fileExtension, contentType, totalBytes, env, folderPath, signal, commit, progressCtx = null) {
   let objectKey = null;
   let objectWritten = false;
   let fileSize;
@@ -1375,6 +1380,7 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, env, fol
         httpMetadata: { contentType },
         customMetadata: { fileName: encodeURIComponent(fileName), uploadTime: Date.now().toString(), transferId: reference },
       },
+      totalBytes,
       signal,
       progressCtx
     );
