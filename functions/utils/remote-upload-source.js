@@ -168,6 +168,17 @@ export async function fetchRemote(initialUrl, signal, options = {}) {
   throw new RemoteUploadError(400, `重定向次数过多（最多 ${MAX_REDIRECTS} 次）`);
 }
 
+function tryRemoteByteReader(body) {
+  if (!body || typeof ReadableStreamBYOBReader !== "function" ||
+      typeof ReadableStreamBYOBReader.prototype.readAtLeast !== "function") return null;
+  try {
+    return body.getReader({ mode: "byob" });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return null;
+  }
+}
+
 export async function* readRemoteChunks(response, options) {
   const maxBytes = options.maxBytes;
   const guestLimit = options.guestLimit;
@@ -181,7 +192,9 @@ export async function* readRemoteChunks(response, options) {
   const resumeReferer = options.resumeReferer || "";
   const validator = options.validator || "";
   const resumeCallback = options.onResume || null;
-  let reader = response.body?.getReader();
+  const wholeBody = options.wholeBody;
+  const directReader = wholeBody && !acceptRanges && totalBytes > 0 ? tryRemoteByteReader(response.body) : null;
+  let reader = directReader || response.body?.getReader();
   if (!reader) throw new RemoteUploadError(400, "源文件为空");
 
   const onAbort = () => { void reader?.cancel().catch(() => {}); };
@@ -189,6 +202,12 @@ export async function* readRemoteChunks(response, options) {
   let received = 0;
   let finished = false;
   let resumeAttempts = 0;
+  let target;
+  const finish = () => {
+    finished = true;
+    finishCallback(received);
+    if (directReader) wholeBody.bytes = new Uint8Array(target);
+  };
 
   const tryAutoResume = async () => {
     if (
@@ -255,7 +274,7 @@ export async function* readRemoteChunks(response, options) {
         let graceTimer = null;
         try {
           signal.throwIfAborted();
-          const readPromise = reader.read();
+          const readPromise = directReader ? reader.read(new Uint8Array(1)) : reader.read();
           // 防止宽限期胜出后 reader.cancel() 触发的 readPromise rejection 成为未捕获异常
           readPromise.catch(() => {});
           const graceResult = await Promise.race([
@@ -272,7 +291,7 @@ export async function* readRemoteChunks(response, options) {
               reader.cancel().catch(() => {}),
               new Promise((resolve) => setTimeout(resolve, 100)),
             ]);
-            finishCallback(received);
+            finish();
             return;
           }
           chunk = graceResult;
@@ -280,14 +299,17 @@ export async function* readRemoteChunks(response, options) {
           if (graceTimer !== null) clearTimeout(graceTimer);
           if (signal.aborted) throw new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true });
           // 已拿到 100% 声明字节且仅在等待 EOF 时源站断连：视为完整接收
-          finished = true;
-          finishCallback(received);
+          finish();
           return;
         }
       } else {
         try {
           signal.throwIfAborted();
-          chunk = await withinIdleLimit(() => reader.read());
+          chunk = await withinIdleLimit(() => {
+            if (!directReader) return reader.read();
+            target ??= new ArrayBuffer(totalBytes);
+            return reader.read(new Uint8Array(target, received));
+          });
           signal.throwIfAborted();
         } catch {
           if (signal.aborted) throw new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true });
@@ -310,11 +332,14 @@ export async function* readRemoteChunks(response, options) {
           finished = true;
           throw new RemoteUploadError(502, "源文件实际大小与响应头不一致");
         }
-        finished = true;
-        finishCallback(received);
+        finish();
         return;
       }
 
+      if (directReader && received < totalBytes) {
+        // BYOB transfers the entire destination backing, including the prefix.
+        target = chunk.value.buffer;
+      }
       received += chunk.value.byteLength;
       if (received > guestLimit) throw guestSizeError(guestLimit);
       if (received > maxBytes) throw remoteSizeError(maxBytes);
@@ -323,7 +348,7 @@ export async function* readRemoteChunks(response, options) {
       }
       if (chunk.value.byteLength) {
         progressCallback(received);
-        yield chunk.value;
+        if (!directReader) yield chunk.value;
       }
     }
   } finally {

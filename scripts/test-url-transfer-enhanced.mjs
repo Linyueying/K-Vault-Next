@@ -7,7 +7,7 @@ import { onRequestPost as urlChunk } from '../functions/api/chunked-upload/url-c
 import { onRequestPost as completeChunks } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as prepareChunk } from '../functions/api/chunked-upload/prepare.js';
 import { onRequestPost as directUpload } from '../functions/upload.js';
-import { bufferRemoteFile } from '../functions/utils/remote-upload-source.js';
+import { bufferRemoteFile, readRemoteChunks } from '../functions/utils/remote-upload-source.js';
 import { withRangeReadTimeout } from '../functions/utils/range-upload-source.js';
 import { clearTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
 import { makeMigratedEnv, installFixedLengthStream } from './test-utils.mjs';
@@ -1269,4 +1269,54 @@ test('WebDAV URL mirror grows only unknown-length input, then PUTs exact fixed b
     assert.deepEqual(transfers, !declared && nativeGrowth ? [bytes.length] : []);
   }
   assert.equal(puts, 2);
+});
+
+test('known R2 URL source can fill one backing and only hands it off after EOF', async t => {
+  // The stock workerd capability gate is absent from Node. Native Node BYOB
+  // still exercises the transferable-buffer semantics and end-to-end wiring.
+  const proto = globalThis.ReadableStreamBYOBReader.prototype;
+  const existing = Object.getOwnPropertyDescriptor(proto, 'readAtLeast');
+  Object.defineProperty(proto, 'readAtLeast', { configurable: true, value: function () {} });
+  t.after(() => {
+    if (existing) Object.defineProperty(proto, 'readAtLeast', existing);
+    else delete proto.readAtLeast;
+  });
+  const attempts = [
+    { name: 'exact', reads: [[10, 11], [12], [13]], expected: [10, 11, 12, 13] },
+    { name: 'short', reads: [[10, 11], [12]], error: /实际大小/ },
+    { name: 'over', reads: [[10, 11], [12, 13], [14]], error: /实际大小/ },
+  ];
+  for (const { name, reads, expected, error } of attempts) {
+    const phases = [], wholeBody = {};
+    let at = 0;
+    const stream = new ReadableStream({ type: "bytes", pull(c) {
+      if (at < reads.length) c.enqueue(Uint8Array.from(reads[at++]));
+      if (at < reads.length) return;
+      c.close();
+    } });
+    const chunks = readRemoteChunks({ body: stream }, { totalBytes: 4, maxBytes: 8, guestLimit: 8,
+      signal: AbortSignal.timeout(500), withinIdleLimit: op => op(), wholeBody,
+      onProgress: n => phases.push(['progress', n]),
+      onEnd: n => { assert.equal(wholeBody.bytes, undefined, name); phases.push(['end', n]); },
+    });
+    const collect = async () => { const yielded = []; for await (const part of chunks) yielded.push(part); return yielded; };
+    if (error) {
+      await assert.rejects(collect(), error, name);
+      assert.equal(wholeBody.bytes, undefined, name);
+      assert.ok(!phases.some(([phase]) => phase === 'end'), name);
+    } else {
+      assert.deepEqual(await collect(), []);
+      assert.deepEqual([...wholeBody.bytes], expected);
+      assert.deepEqual(phases, [['progress', 2], ['progress', 3], ['progress', 4], ['end', 4]]);
+    }
+  }
+  const wholeBody = {};
+  const body = new ReadableStream({ start(c) { c.enqueue(Uint8Array.of(1, 2)); c.close(); } });
+  const chunks = readRemoteChunks({ body }, { totalBytes: 2, maxBytes: 4, guestLimit: 4, wholeBody,
+    signal: new AbortController().signal, withinIdleLimit: op => op(), onProgress() {}, onEnd() {},
+  });
+  const original = [];
+  for await (const part of chunks) original.push(...part);
+  assert.deepEqual(original, [1, 2]);
+  assert.equal(wholeBody.bytes, undefined);
 });
