@@ -362,12 +362,15 @@ export async function* readRemoteChunks(response, options) {
   }
 }
 
-export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPlace = false } = {}) {
+export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPlace = false, wholeBody = null } = {}) {
   let canResize = growInPlace && typeof ArrayBuffer.prototype.resize === "function" &&
     typeof ArrayBuffer.prototype.transferToFixedLength === "function";
-  let file = new Uint8Array(totalBytes ?? 0);
+  // A native reader supplies its existing exact backing only after EOF.
+  // Allocate the portable buffer on demand if that reader is unavailable.
+  let file = wholeBody ? null : new Uint8Array(totalBytes ?? 0);
   let size = 0;
   for await (const chunk of chunks) {
+    file ??= new Uint8Array(totalBytes ?? 0);
     const required = size + chunk.byteLength;
     if (required > file.byteLength) {
       const capacity = Math.min(maxBytes, Math.max(required, file.byteLength * 2));
@@ -396,6 +399,8 @@ export async function bufferRemoteFile(chunks, maxBytes, totalBytes, { growInPla
     size = required;
   }
   // Signing and PUT still receive an exact, fixed-length, replayable ArrayBuffer.
+  if (wholeBody?.bytes) return wholeBody.bytes.buffer;
+  file ??= new Uint8Array(totalBytes ?? 0);
   if (canResize && file.buffer.resizable) return file.buffer.transferToFixedLength(size);
   return size === file.byteLength ? file.buffer : file.buffer.slice(0, size);
 }

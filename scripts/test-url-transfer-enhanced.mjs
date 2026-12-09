@@ -1320,3 +1320,54 @@ test('known R2 URL source can fill one backing and only hands it off after EOF',
   assert.deepEqual(original, [1, 2]);
   assert.equal(wholeBody.bytes, undefined);
 });
+
+test('known sequential WebDAV URL mirror passes direct native bytes to the replayable PUT', async t => {
+  const proto = globalThis.ReadableStreamBYOBReader.prototype;
+  const capability = Object.getOwnPropertyDescriptor(proto, 'readAtLeast');
+  Object.defineProperty(proto, 'readAtLeast', { configurable: true, value() {} });
+  t.after(() => {
+    if (capability) Object.defineProperty(proto, 'readAtLeast', capability);
+    else delete proto.readAtLeast;
+  });
+  const env = {
+    BASIC_USER: 'test', BASIC_PASS: 'test', img_url: makeKv(),
+    WEBDAV_BASE_URL: 'https://dav.example', WEBDAV_USERNAME: 'test', WEBDAV_PASSWORD: 'test',
+  };
+  let scenario, readers = [], bodies = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    if (url.hostname === 'source.example') {
+      const values = [[10, 11], [12], ...(scenario === 'short' ? [] : [[13]])];
+      const source = new ReadableStream({ type: 'bytes', pull(controller) {
+        controller.enqueue(Uint8Array.from(values.shift()));
+        if (!values.length) controller.close();
+      } });
+      const getReader = source.getReader.bind(source);
+      source.getReader = options => { readers.push(options?.mode || 'default'); return getReader(options); };
+      const headers = { 'Content-Type': 'application/x-webdav-fixture' };
+      if (scenario !== 'unknown') headers['Content-Length'] = '4';
+      if (scenario === 'range') headers['Accept-Ranges'] = 'bytes';
+      return new Response(source, { headers });
+    }
+    assert.equal(url.hostname, 'dav.example');
+    if (init.method === 'MKCOL') return new Response(null, { status: 201 });
+    assert.equal(init.method, 'PUT');
+    assert.equal(init.headers['Content-Type'], 'application/x-webdav-fixture');
+    assert.equal(init.headers['Content-Length'], '4');
+    assert.ok(init.body instanceof ArrayBuffer);
+    assert.notEqual(init.body.resizable, true);
+    assert.deepEqual([...new Uint8Array(init.body)], [10, 11, 12, 13]);
+    bodies.push(init.body);
+    return new Response(null, { status: 201 });
+  });
+  for (scenario of ['known', 'short', 'range', 'unknown']) {
+    readers = [];
+    bodies = [];
+    const response = await mirror({ env, request: postMirror({
+      url: 'https://source.example/file.bin', storageMode: 'webdav', folderPath: 'folder',
+    }) });
+    assert.equal(response.status, scenario === 'short' ? 502 : 200);
+    assert.deepEqual(readers, [scenario === 'known' || scenario === 'short' ? 'byob' : 'default']);
+    assert.equal(bodies.length, scenario === 'short' ? 0 : 1);
+  }
+});
