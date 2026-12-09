@@ -518,8 +518,8 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     };
     report({ type: "phase", phase: "transferring", receivedBytes: 0, ...details });
     let lastUpdate = 0;
-    const wholeBody = storage === "r2" && totalBytes !== null &&
-      totalBytes <= R2_URL_PART_SIZE && !acceptRanges ? {} : null;
+    const wholeBody = totalBytes !== null && !acceptRanges &&
+      (storage === "webdav" || (storage === "r2" && totalBytes <= R2_URL_PART_SIZE)) ? {} : null;
     const chunks = readRemoteChunks(remote, {
       wholeBody,
       maxBytes,
@@ -577,6 +577,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     } else {
       const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes, {
         growInPlace: totalBytes === null && (storage === "s3" || storage === "webdav"),
+        wholeBody,
       });
       signal.throwIfAborted();
       if (storage === 'telegram') {
