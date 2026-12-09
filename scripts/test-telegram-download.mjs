@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
 
 import { registerFileRecord } from '../functions/utils/file-record.js';
-import { makeMigratedEnv, readAdminAppSource } from './test-utils.mjs';
+import { makeMigratedEnv, readAdminOptions } from './test-utils.mjs';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
 import { writeBundle } from '../functions/utils/share-bundle.js';
 import { buildPasswordFields } from '../functions/utils/share-options.js';
@@ -883,11 +883,7 @@ for (const resumeImmediately of [false, true]) {
 }
 
 function mountAdminDownload(KVault) {
-  const appSource = readAdminAppSource();
-  const start = appSource.indexOf('    downloadRequest(item) {');
-  const end = appSource.indexOf('    /* ================= 通用对话框', start);
-  assert.ok(start >= 0 && end > start);
-  const methods = vm.runInNewContext('({' + appSource.slice(start, end) + '})', { KVault });
+  const { methods } = readAdminOptions({ KVault });
   const messages = [];
   return Object.assign(methods, {
     baseURL: 'https://vault.test', telegramDownload: null, messages,
@@ -1468,13 +1464,6 @@ test('a full 18 MiB Telegram slice passes the original body through the public r
 });
 
 test('admin list and preview both use the shared downloader for a large Telegram file', async () => {
-  const appSource = readAdminAppSource();
-  function extract(begin, end) {
-    const start = appSource.indexOf(begin), stop = appSource.indexOf(end, start);
-    assert.ok(start >= 0 && stop > start, begin);
-    return appSource.slice(start, stop);
-  }
-
   const size = 324 * 1024 * 1024;
   const large = { name: 'telegram:large.flac', metadata: {
     fileName: 'large.flac', fileSize: size, storageType: 'telegram', telegramChunked: true,
@@ -1503,15 +1492,13 @@ test('admin list and preview both use the shared downloader for a large Telegram
   });
   const schedule = KVault.scheduleDownload;
   KVault.scheduleDownload = input => schedule({ ...input, maxConcurrency: 1 });
-  const preview = vm.runInNewContext('({' + extract('    openPreview(item, source) {', '    onSearchEscape(') + '})', {
-      KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); }, close() {} },
+  const { methods: { openPreview }, computed: menu } = readAdminOptions({
+    KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); }, close() {} },
   });
-  const admin = Object.assign(mountAdminDownload(KVault), preview, {
+  const admin = Object.assign(mountAdminDownload(KVault), { openPreview,
     fileActionItem: large, pageEntries: [large, small],
     showToast: (...args) => notices.push(args), isShowMedia: () => false,
   });
-  const menu = vm.runInNewContext('({' + extract('    fileActionGroups() {', '    allPageSelected() {') + '})');
-
   const click = menu.fileActionGroups.call(admin).flat().find(action => action.id === 'download').run;
   const job = click();
   try {
