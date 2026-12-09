@@ -172,6 +172,40 @@ test('v1 S3 signs the original bytes once and never uses a request-supplied fing
   }
 });
 
+test('v1 S3 passes its original fingerprint buffer to the signed PUT body', async t => {
+  const bytes = Buffer.from('test data');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const env = { S3_ENDPOINT: 'https://s3.example', S3_BUCKET: 'fixture', S3_REGION: 'us-east-1',
+    S3_ACCESS_KEY_ID: 'fixture-id', S3_SECRET_ACCESS_KEY: 'fixture-secret', img_url: makeKv() };
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  let fingerprintBuffer;
+  let fileReads = 0;
+  const read = File.prototype.arrayBuffer;
+  t.mock.method(File.prototype, 'arrayBuffer', function () {
+    fileReads++;
+    return read.call(this);
+  });
+  t.mock.method(crypto.subtle, 'digest', (alg, input) => {
+    if (alg === 'SHA-256' && input.byteLength === bytes.length && Buffer.from(input).equals(bytes)) {
+      fingerprintBuffer = input;
+    }
+    return digest(alg, input);
+  });
+  const forwarded = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.method, 'PUT');
+    assert.deepEqual(Buffer.from(init.body), bytes);
+    assert.equal(new Headers(init.headers).get('x-amz-content-sha256'), sha256);
+    forwarded.push(init.body);
+    return new Response(null, { headers: { 'x-amz-version-id': 'fixture-version' } });
+  });
+  const response = await upload({ request: uploadRequest({ storage: 's3' }), env, data: { apiToken: { id: 'fixture' } } });
+  assert.equal(response.status, 200);
+  assert.equal(forwarded.length, 1);
+  assert.equal(fileReads, 1);
+  assert.equal(forwarded[0], fingerprintBuffer);
+});
+
 test('failed v1 fingerprint falls back to hashing the S3 PUT body', async t => {
   const { env, counters } = observeS3Upload(t, Buffer.from('test data'), { rejectFirstHash: true });
   const response = await upload({ request: uploadRequest({ storage: 's3' }), env, data: { apiToken: { id: 'fixture' } } });
@@ -195,7 +229,8 @@ test('direct S3 rehashes for a different File, mutable file-like or malformed in
     const before = { ...counters };
     const request = new Request('https://example.test/upload', { method: 'POST' });
     const response = await directUpload({ request, env, data: { apiToken: { id: 'fixture' } } }, {
-      parsedForm: new Map([['file', body], ['storageMode', 's3']]), s3Fingerprint: fingerprint,
+      parsedForm: new Map([['file', body], ['storageMode', 's3']]),
+      s3Fingerprint: { ...fingerprint, body: new TextEncoder().encode('old bytes').buffer },
     });
     assert.equal(response.status, 200);
     assert.deepEqual(counters, { fileHashes: before.fileHashes + 1, puts: before.puts + 1 });
