@@ -89,8 +89,9 @@ test('oversize Telegram downloads without disk support do not issue an unbounded
   await assert.rejects(download('https://vault.test/file/sample', { maxBlobBytes: 4 }).promise, /无法暂存/);
 });
 
-function testSpool() {
-  const data = new Uint8Array(24);
+function testSpool(size = 24) {
+  const data = new Uint8Array(size);
+  const writes = [];
   const files = new Map();
   const removed = [];
   const listeners = new Map();
@@ -102,7 +103,13 @@ function testSpool() {
       return {
         async createWritable() {
           return {
-            async write({ position, data: part }) { data.set(new Uint8Array(await part.arrayBuffer()), position); },
+            async write({ position, data: part }) {
+              const isView = ArrayBuffer.isView(part);
+              const bytes = isView ? part : new Uint8Array(await part.arrayBuffer());
+              writes.push({ position, size: bytes.byteLength, isView });
+              await Promise.resolve(); // The caller must retain the backing through the write.
+              data.set(bytes, position);
+            },
             async truncate(size) { assert.equal(size, data.length); },
             async close() {},
             async abort() {},
@@ -144,7 +151,7 @@ function testSpool() {
       createElement() { return { remove() {} }; },
     },
   };
-  return { files, removed, globals, getSaved: () => saved };
+  return { files, removed, writes, globals, getSaved: () => saved };
 }
 
 test('OPFS stages bounded ranges, streams the attachment, and removes the spool on completion', async () => {
@@ -158,6 +165,76 @@ test('OPFS stages bounded ranges, streams the attachment, and removes the spool 
   assert.deepEqual([...new Uint8Array(await spool.getSaved())], Array.from({ length: 24 }, (_, i) => i));
   assert.equal(spool.files.size, 0);
   assert.ok(spool.removed.length > 0);
+});
+
+function spoolTestStream(bytes, byteMode) {
+  return new ReadableStream({
+    ...(byteMode ? { type: 'bytes' } : {}),
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 317810) {
+        controller.enqueue(bytes.slice(i, i + 317810));
+      }
+      controller.close();
+    },
+  });
+}
+
+test('OPFS uses exact BYOB batches with byte streams, retaining fallback and rejecting extra bytes before the final write', async () => {
+  const batch = 1024 * 1024, size = batch + 173;
+  const expected = Uint8Array.from({ length: size }, (_, i) => (i * 31) ^ (i >>> 8));
+  for (const [byteMode, extra] of [[true, 0], [false, 0], [true, 1]]) {
+    const spool = testSpool(size);
+    const download = loadDownloader(async (_url, options) => {
+      const headers = { ETag: '"v1"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+      if (options.method === 'HEAD') return new Response(null, { headers: {
+        ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(size),
+      } });
+      assert.equal(options.headers.Range, `bytes=0-${size - 1}`);
+      const output = new Uint8Array(size + extra);
+      output.set(expected);
+      return new Response(spoolTestStream(output, byteMode), { status: 206, headers: {
+        ...headers, 'Content-Range': `bytes 0-${size - 1}/${size}`,
+      } });
+    }, spool.globals);
+    const job = download('https://vault.test/file/sample', { maxBlobBytes: 4 });
+    if (extra) {
+      await assert.rejects(job.promise, /分段响应超出请求长度/);
+      assert.equal(spool.getSaved(), undefined);
+      assert.ok(spool.writes.every(write => write.position < batch));
+    } else {
+      await job.promise;
+      assert.deepEqual(new Uint8Array(await spool.getSaved()), expected);
+      assert.deepEqual(spool.writes, [
+        { position: 0, size: batch, isView: byteMode },
+        { position: batch, size: 173, isView: byteMode },
+      ]);
+    }
+    assert.equal(spool.files.size, 0);
+  }
+});
+
+test('cancelling an OPFS transfer releases its pending byte reader and removes the spool', async () => {
+  const spool = testSpool();
+  let startRead;
+  const reading = new Promise(resolve => { startRead = resolve; });
+  let cancelled = false;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(24);
+    return new Response(new ReadableStream({
+      type: 'bytes',
+      pull() { startRead(); },
+      cancel() { cancelled = true; },
+    }), { status: 206, headers: { 'Content-Range': 'bytes 0-3/24' } });
+  }, spool.globals);
+  const job = download('https://vault.test/file/sample', { maxBlobBytes: 4 });
+  await reading;
+  job.cancel();
+  await assert.rejects(job.promise, /__CANCELLED__/);
+  assert.equal(cancelled, true);
+  assert.equal(spool.getSaved(), undefined);
+  assert.deepEqual(spool.writes, []);
+  assert.equal(spool.files.size, 0);
+  assert.equal(spool.removed.length, 1);
 });
 
 test('failure and cancellation discard partial OPFS files', async () => {
