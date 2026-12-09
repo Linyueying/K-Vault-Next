@@ -1,3 +1,4 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -83,7 +84,7 @@ test('admin toolbar opens a native settings modal with explicit storage/file UI,
   assert.match(modal, /class="cfg-popover__opt"[\s\S]*?role="option"[\s\S]*?class="cfg-popover__check"/);
   assert.match(html, /<progress v-if="item.state === 'uploading'" class="kv-transfer-progress"/);
   assert.match(html, /<script src="\/assets\/js\/upload-engine\.js"><\/script>[\s\S]*?admin-upload-ui\.js/);
-  assert.match(html, /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
+  assert.match(readAdminAppSource(html), /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
 });
 
 test('opening/picking never writes, validates node limits and keeps the original destination', async () => {

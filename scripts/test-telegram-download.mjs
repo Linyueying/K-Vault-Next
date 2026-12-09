@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
 
 import { registerFileRecord } from '../functions/utils/file-record.js';
-import { makeMigratedEnv } from './test-utils.mjs';
+import { makeMigratedEnv, readAdminAppSource } from './test-utils.mjs';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
 import { writeBundle } from '../functions/utils/share-bundle.js';
 import { buildPasswordFields } from '../functions/utils/share-options.js';
@@ -883,11 +883,11 @@ for (const resumeImmediately of [false, true]) {
 }
 
 function mountAdminDownload(KVault) {
-  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-  const start = html.indexOf('    downloadRequest(item) {');
-  const end = html.indexOf('    /* ================= 通用对话框', start);
+  const appSource = readAdminAppSource();
+  const start = appSource.indexOf('    downloadRequest(item) {');
+  const end = appSource.indexOf('    /* ================= 通用对话框', start);
   assert.ok(start >= 0 && end > start);
-  const methods = vm.runInNewContext('({' + html.slice(start, end) + '})', { KVault });
+  const methods = vm.runInNewContext('({' + appSource.slice(start, end) + '})', { KVault });
   const messages = [];
   return Object.assign(methods, {
     baseURL: 'https://vault.test', telegramDownload: null, messages,
@@ -1468,11 +1468,11 @@ test('a full 18 MiB Telegram slice passes the original body through the public r
 });
 
 test('admin list and preview both use the shared downloader for a large Telegram file', async () => {
-  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+  const appSource = readAdminAppSource();
   function extract(begin, end) {
-    const start = html.indexOf(begin), stop = html.indexOf(end, start);
+    const start = appSource.indexOf(begin), stop = appSource.indexOf(end, start);
     assert.ok(start >= 0 && stop > start, begin);
-    return html.slice(start, stop);
+    return appSource.slice(start, stop);
   }
 
   const size = 324 * 1024 * 1024;

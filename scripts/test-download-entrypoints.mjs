@@ -1,3 +1,4 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -10,7 +11,7 @@ const coreSource = source('assets/js/app-core.js');
 const downloadEngineSource = source('assets/js/download-engine.js');
 const shareSource = source('share.html');
 const homeSource = source('assets/js/index.js');
-const adminSource = source('admin.html');
+const adminSource = readAdminAppSource();
 const directSource = source('assets/js/direct-download.js');
 const BIG = 500 * 1024 * 1024;
 const PASSWORD = 'test-only + & 密码';

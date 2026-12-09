@@ -1,12 +1,11 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-  .find(([, body]) => body.includes('const __kvApp = Vue.createApp'))?.[1];
-assert.ok(script, 'exercise the actual admin app');
+const script = readAdminAppSource(html);
 
 function setup(folderPath = '', fail = false) {
   const requests = [];

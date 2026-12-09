@@ -246,11 +246,22 @@ def main():
             print('   - %s' % p)
         return 1
 
+    admin = read('admin.html')
+    # Vue 与 QRCode 之后的同步页面脚本原先内联；拆出后仍需受 A 和 F 规则约束。
+    footer = admin.partition('<script src="/assets/vendor/qrcode.js"></script>')[2]
+    modules = re.findall(r'<script src="/(assets/js/[\w-]+\.js)"></script>', footer)
+    if not modules or modules[-1] != 'assets/js/admin.js' or len(set(modules)) != len(modules):
+        print('  [检查] 后台页面脚本必须同步顺序加载，且以唯一的 admin.js 结尾')
+        return 1
+    admin_code = '\n'.join(read(path) for path in modules)
+
     # ---------------------------------------------------------- A. 禁改名单
     print('\n[A] 页面禁用：已收敛到 app-core.js 的能力')
     a_bad = 0
     for p in PAGES:
         html = read(p)
+        if p == 'admin.html':
+            html += '\n' + admin_code
         # 排除注释行，避免把「说明文字」当成违规代码
         code = '\n'.join(l for l in html.splitlines()
                          if not l.strip().startswith(('/*', '*', '//')))
@@ -546,7 +557,6 @@ def main():
     # 只表现为"一进页面提示未配置，手动点一下才好"，极难在测试里发现。
     # 这里用「卡片所在的 data-section」与「onSectionEnter 里的分支块」做静态对齐。
     f_bad = 0
-    admin = read('admin.html')
     print('  [检查] 分区内卡片的数据加载函数是否挂在对应分区分支')
 
     # 每个条目：卡片标题文本 → 期望所在 data-section → 必须出现在该分支块里的加载函数
@@ -556,9 +566,10 @@ def main():
 
     # 切出 onSectionEnter 的函数体，再按 `name === 'xxx'` 切成各分支块
     enter = re.search(r'onSectionEnter\s*\([^)]*\)\s*\{(.*?)\n    \},',
-                      admin, flags=re.S)
+                      admin_code, flags=re.S)
     if not enter:
-        print('  [跳过] 未找到 onSectionEnter（结构可能有变，人工确认）')
+        f_bad += 1
+        print('  [检查] 未找到 onSectionEnter，无法检查分区加载归属')
     else:
         body = enter.group(1)
         # 以 `} else if (name === 'x') {` / `if (name === 'x') {` 为界切块

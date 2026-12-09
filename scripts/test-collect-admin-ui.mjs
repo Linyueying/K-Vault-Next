@@ -1,3 +1,4 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -7,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const code = read('assets/js/collect-admin.js');
 const markup = read('admin.html');
+const appSource = readAdminAppSource(markup);
 
 function fixture(response, target = 'https://vault.test/admin/shares?tab=collect') {
   const u = new URL(target), calls = [], messages = [];
@@ -42,9 +44,9 @@ test('embedded Vue tab uses the shared admin component styles, without an iframe
   assert.ok(outerIndex !== -1 && panelIndex > outerIndex);
   assert.match(markup, /role="tab" data-share-tab="collect" aria-controls="share-panel-collect"/);
   assert.match(markup, /id="share-panel-collect"[^>]+role="tabpanel"[^>]+aria-labelledby="share-tab-collect"/);
-  assert.match(markup, /mixins:\s*\[[^\]]*\bwindow\.KVaultCollectAdmin\b/);
-  assert.match(markup, /action\('collect', '收文件链接'[^]*?this\.openCollectFolder\(item\.path\)/);
-  assert.match(markup, /addEventListener\('pagehide', this\.clearCollectSecret\)/);
+  assert.match(appSource, /mixins:\s*\[[^\]]*\bwindow\.KVaultCollectAdmin\b/);
+  assert.match(appSource, /action\('collect', '收文件链接'[^]*?this\.openCollectFolder\(item\.path\)/);
+  assert.match(appSource, /addEventListener\('pagehide', this\.clearCollectSecret\)/);
   assert.doesNotMatch(markup.slice(outerIndex, markup.indexOf('<!-- ===== 隔空投送 ===== -->', outerIndex)), /<iframe\b/);
   assert.doesNotMatch(code, /\binnerHTML\b|localStorage|sessionStorage/);
 });
