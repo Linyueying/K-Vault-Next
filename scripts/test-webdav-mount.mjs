@@ -192,7 +192,10 @@ await putFileRecord(env, 'virtual.bin', 'virtual.bin', {
 });
 const previousFetch = globalThis.fetch;
 let failLastPart = false;
+let shortLastPart = false;
 let tempId = 0;
+const partReads = [];
+const deletedParts = [];
 try {
   globalThis.fetch = async (input, options) => {
     const url = new URL(input);
@@ -201,19 +204,46 @@ try {
     }
     if (url.pathname.endsWith('/sendDocument')) {
       const resultId = 'part-' + ++tempId;
-      fragments.set(resultId, await options.body.get('document').text());
+      const file = options.body.get('document');
+      if (file.name.endsWith('.part')) assert.equal(file.type, 'application/octet-stream');
+      fragments.set(resultId, await file.text());
       return Response.json({ ok: true, result: { document: { file_id: resultId }, message_id: tempId } });
+    }
+    if (url.pathname.endsWith('/deleteMessage')) {
+      deletedParts.push(JSON.parse(options.body).message_id);
+      return Response.json({ ok: true, result: true });
     }
     const id = url.pathname.split('/').at(-1);
     if (id === 'last' && failLastPart) return new Response(null, { status: 502 });
-    return new Response(fragments.get(id));
+    const body = fragments.get(id);
+    const result = new Response(id === 'last' && shortLastPart ? body.slice(0, -1) : body, {
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    for (const method of ['blob', 'arrayBuffer']) {
+      const read = result[method].bind(result);
+      result[method] = () => {
+        if (id === 'first' || id === 'last') partReads.push([id, method]);
+        return read();
+      };
+    }
+    return result;
   };
   await expectStatus(call('PUT', '/dav/old.bin', { body: 'precious' }), 201);
   failLastPart = true;
   await expectStatus(call('COPY', '/dav/telegram/virtual.bin', { headers: { Destination: '/dav/old.bin' } }), 500);
   assert.equal(await (await expectStatus(call('GET', '/dav/old.bin'), 200)).text(), 'precious');
   failLastPart = false;
+  shortLastPart = true;
+  const acknowledged = tempId;
+  await expectStatus(call('COPY', '/dav/telegram/virtual.bin', { headers: { Destination: '/dav/old.bin' } }), 500);
+  assert.equal(tempId, acknowledged + 1, 'a short part is not sent');
+  assert.equal(deletedParts.at(-1), acknowledged + 1, 'an earlier acknowledged part is deleted');
+  assert.equal(await (await expectStatus(call('GET', '/dav/old.bin'), 200)).text(), 'precious');
+  shortLastPart = false;
+  partReads.length = 0;
   await expectStatus(call('COPY', '/dav/telegram', { headers: { Destination: '/dav/telegram-copy' } }), 201);
+  assert.deepEqual(partReads, [['first', 'blob'], ['last', 'blob']]);
+
   const copy = env._db.prepare("SELECT storage_extra FROM files WHERE folder_path = ? AND is_folder = 0").get(root + '/telegram-copy');
   const bytes = JSON.parse(copy.storage_extra).telegramChunks.map(part => fragments.get(part.fileId)).join('');
   const hash = value => crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
