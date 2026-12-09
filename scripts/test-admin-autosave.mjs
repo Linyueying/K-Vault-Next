@@ -5,11 +5,9 @@ import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const admin = readAdminAppSource(html);
-const start = admin.indexOf('    applySettingsView(data, group) {');
-const end = admin.indexOf('    async saveOfficeOnline(', start);
-assert.ok(start >= 0 && end > start, 'settings methods must be present in the real admin page');
-let saveExperimental;
-const settings = runInNewContext('({' + admin.slice(start, end) + '})', {
+let saveExperimental, settings;
+runInNewContext(admin, {
+  window: {}, Vue: { createApp(options) { settings = { ...options.methods }; return { mount() {} }; } },
   setTimeout, clearTimeout, KVault: { fetchJSON: (...args) => saveExperimental(...args) },
 });
 Object.assign(settings, { cfgSnapshots: {}, cfgSaveFailed: {} });
