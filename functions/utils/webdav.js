@@ -289,14 +289,21 @@ export async function getWebDAVFile(storagePath, env = {}, options = {}) {
       return null;
     }
 
+    if (![400, 401, 403].includes(response.status)) {
+      // A terminal status on the first attempt has always reported a generic
+      // error. Only a failure after auth fallback contributes an upstream detail.
+      let detail = '';
+      if (firstFailure) {
+        detail = await decodeErrorTextSafe(response);
+      } else {
+        await response.body?.cancel().catch(() => {});
+      }
+      throw new Error(`WebDAV download failed (${response.status}): ${detail || 'Unknown error'}`);
+    }
+
     if (!firstFailure) {
       const detail = await decodeErrorTextSafe(response);
       firstFailure = { status: response.status, detail };
-    }
-
-    if (![400, 401, 403].includes(response.status)) {
-      const detail = await decodeErrorTextSafe(response);
-      throw new Error(`WebDAV download failed (${response.status}): ${detail || 'Unknown error'}`);
     }
   }
 

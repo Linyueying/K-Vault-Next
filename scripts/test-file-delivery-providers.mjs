@@ -98,3 +98,54 @@ for (const c of cases) {
     assert.equal(fetchMock.mock.callCount(), before, '304 makes no provider request');
   });
 }
+
+test('WebDAV GET: a first terminal error is cancelled, but a failure after auth fallback still supplies the diagnostic', async t => {
+  const c = cases.find(row => row.store === 'webdav');
+  const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };
+  const env = { ...c.env, WEBDAV_USERNAME: 'fixture', WEBDAV_PASSWORD: 'fixture', img_url: {
+    async getWithMetadata(key) { return key === c.key ? { value: '', metadata } : { value: null, metadata: null }; },
+  } };
+  const serve = () => onRequest({
+    request: new Request('https://vault.test/file/' + c.key), params: { path: c.key }, env,
+  });
+  const auth = [];
+  let serveError;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const req = new Request(input, init);
+    assert.equal(req.url, c.objectUrl);
+    assert.equal(req.method, 'GET');
+    auth.push(req.headers.get('Authorization')?.split(' ')[0] || 'none');
+    return serveError();
+  });
+  for (const status of [429, 500, 502]) {
+    auth.length = 0;
+    let pulls = 0, cancels = 0;
+    serveError = () => new Response(new ReadableStream({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(new TextEncoder().encode('Too many subrequests'));
+        controller.close();
+      },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 }), { status });
+    const response = await serve();
+    assert.equal(response.status, 502);
+    assert.equal(await response.text(), 'File proxy error');
+    assert.equal(response.headers.get('Retry-After'), null);
+    assert.match(response.headers.get('Cache-Control'), /no-store/);
+    assert.deepEqual(auth, ['Bearer']);
+    assert.equal(pulls, 0, 'do not drain an unused terminal error body');
+    assert.equal(cancels, 1);
+  }
+
+  auth.length = 0;
+  serveError = () => auth.length === 1
+    ? new Response('not authorized', { status: 401 })
+    : new Response('Too many subrequests', { status: 500 });
+  const budget = await serve();
+  assert.equal(budget.status, 503);
+  assert.equal(await budget.text(), 'Worker request budget exhausted');
+  assert.equal(budget.headers.get('Retry-After'), '2');
+  assert.match(budget.headers.get('Cache-Control'), /no-store/);
+  assert.deepEqual(auth, ['Bearer', 'Basic']);
+});
