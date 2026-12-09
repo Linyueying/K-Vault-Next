@@ -244,12 +244,8 @@ export async function storeByteCache(context, response) {
 /**
  * 判定「这个文件能不能被当作不可变的公开资源缓存」，并把结论挂到 context。
  *
- * 这是整个下载链路里**唯一**决定「能不能缓存」的地方：字节缓存的
- * 存取两侧都读这个标记，所以同一份事实不会被判两遍而漂移。
- *
- * 两条排除规则（见 isImmutablePublic）：带密码 / 有有效期 / 有次数上限；
- * 另外合集成员与签名直链也在调用点被排除 —— 它们受各自的闸门保护，
- * 一旦进边缘缓存，闸门就绕过去了。
+ * 读取与写入都用 isImmutablePublic 判定元数据是否允许公开缓存，并排除
+ * 合集与签名直链。写入还要求完整 GET 和成功的 200 响应。
  *
  * 只做判定、**不改写响应**：给不给浏览器缓存由字节缓存命中时自带的
  * Cache-Control 决定，这里不再额外加一层短时缓存头（那会引入第二个
@@ -276,10 +272,7 @@ export function markPublicCacheable(context, response) {
 /**
  * 该文件是否可以安全地当作不可变公共资源缓存。
  *
- * 两条排除规则，任一命中就禁缓存：
- *   · 有有效期（shareExpiresAt）
- *   · 有密码（sharePasswordHash）
- * 这三者都是「闸门」，而闸门一旦被边缘缓存跳过就形同虚设。
+ * 目录、收集用 Telegram 文件、设有有效期或密码的记录都不进字节缓存。
  */
 export function isImmutablePublic(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;

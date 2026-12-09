@@ -47,7 +47,7 @@ for (const c of cases) {
     });
 
     const reads = [];
-    t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+    const fetchMock = t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
       const req = new Request(input, init);
       if (c.metadataUrl && req.url === c.metadataUrl) {
         return Response.json({ attachments: [{ url: c.objectUrl, filename: file, size: bytes.length }] });
@@ -90,11 +90,11 @@ for (const c of cases) {
     // GitHub Contents provides a GET body; the outer route still strips it for HEAD.
     if (c.store !== 'github') assert.deepEqual(reads.at(-1), ['HEAD', null]);
 
-    const before = reads.length;
+    const before = fetchMock.mock.callCount();
     const unchanged = await serve('GET', { 'If-None-Match': tag });
     assert.equal(unchanged.status, 304);
     assert.equal(unchanged.body, null);
     assert.equal(unchanged.headers.get('ETag'), tag);
-    assert.equal(reads.length, before, '304 does not reopen the provider');
+    assert.equal(fetchMock.mock.callCount(), before, '304 makes no provider request');
   });
 }
