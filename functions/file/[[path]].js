@@ -1,78 +1,69 @@
 import { collectTelegramEnv } from '../utils/collect-telegram-storage.js';
-import { getRuntimeConfig } from '../utils/runtime-config.js';
-import { readTelegramManifest } from '../utils/telegram.js';
-import { createS3Client } from '../utils/s3client.js';
-import { parseByteLength, upstreamByteLength, withDownloadLength } from '../utils/download-length.js';
-import { buildByteCacheKey, BYTE_CACHE_TTL_SECONDS, BYTE_CACHE_MAX_BYTES } from '../utils/byte-cache.js';
-import { classifyR2Error, retryR2Op } from '../utils/r2-retry.js';
 import { getDiscordFileUrl } from '../utils/discord.js';
-import { getHuggingFaceFile } from '../utils/huggingface.js';
-import { getWebDAVFile, headWebDAVFile } from '../utils/webdav.js';
-import { getGitHubFile } from '../utils/github.js';
+import { parseByteLength, upstreamByteLength, withDownloadLength } from '../utils/download-length.js';
 import {
   getRecordWithKey as findRecordWithKey,
-  putRecordIndex,
   putKvFileMetadata,
+  putRecordIndex,
 } from '../utils/file-record.js';
+import { getGitHubFile } from '../utils/github.js';
+import { getHuggingFaceFile } from '../utils/huggingface.js';
+import { checkBundlePassword, checkFilePassword } from '../utils/public-share-password.js';
+import { classifyR2Error, retryR2Op } from '../utils/r2-retry.js';
+import { getRuntimeConfig } from '../utils/runtime-config.js';
+import { createS3Client } from '../utils/s3client.js';
+import { isBundleExpired, readBundle } from '../utils/share-bundle.js';
 import {
   buildTelegramBotApiUrl,
   buildTelegramFileUrl,
   parseSignedTelegramFileId,
+  readTelegramManifest,
   shouldWriteTelegramMetadata,
 } from '../utils/telegram.js';
+import { getWebDAVFile, headWebDAVFile } from '../utils/webdav.js';
 import {
-  isBundleExpired,
-  readBundle,
-} from '../utils/share-bundle.js';
-import { checkBundlePassword, checkFilePassword } from '../utils/public-share-password.js';
+  conditionalFromByteCache,
+  isImmutablePublic,
+  markPublicCacheable,
+  storeByteCache,
+  tryByteCacheMatch,
+} from '../utils/file-delivery/byte-cache.js';
+import {
+  applyEntityTag,
+  deriveLastModifiedMs,
+  entityTagFor,
+  isNotModifiedSince,
+  matchesIfRange,
+  notModifiedResponse,
+  parseETagList,
+  parseSimpleRange,
+  rangeNotSatisfiableResponse,
+} from '../utils/file-delivery/conditions.js';
+import {
+  background,
+  ensureBackground,
+  flushBackground,
+  readDownloadRay,
+  requestFileId,
+  withTiming,
+} from '../utils/file-delivery/context.js';
+import {
+  addResponseHeaders,
+  applyDownloadDisposition,
+  errorResponse,
+  getMimeType,
+  handleOptions,
+  headOnlyResponse,
+  isExplicitDownload,
+  isHeadRequest,
+  isolateDownload,
+  preventDownloadPageCaching,
+  stripBodyForHead,
+} from '../utils/file-delivery/responses.js';
 
-const MIME_TYPES = {
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  ogg: 'video/ogg',
-  mov: 'video/quicktime',
-  avi: 'video/x-msvideo',
-  mkv: 'video/x-matroska',
-  m4v: 'video/x-m4v',
-  wmv: 'video/x-ms-wmv',
-  flv: 'video/x-flv',
-  '3gp': 'video/3gpp',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  flac: 'audio/flac',
-  aac: 'audio/aac',
-  m4a: 'audio/mp4',
-  wma: 'audio/x-ms-wma',
-  opus: 'audio/opus',
-  oga: 'audio/ogg',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  bmp: 'image/bmp',
-  svg: 'image/svg+xml',
-  ico: 'image/x-icon',
-  pdf: 'application/pdf',
-  doc: 'application/msword',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  xls: 'application/vnd.ms-excel',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  ppt: 'application/vnd.ms-powerpoint',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  txt: 'text/plain',
-  html: 'text/html',
-  css: 'text/css',
-  js: 'text/javascript',
-  json: 'application/json',
-  xml: 'application/xml',
-  md: 'text/markdown',
-  zip: 'application/zip',
-  rar: 'application/x-rar-compressed',
-  '7z': 'application/x-7z-compressed',
-  tar: 'application/x-tar',
-  gz: 'application/gzip',
-};
+// Keep the existing named imports used by DAV, collection review, move-to-R2 and tests.
+export { entityTagFor, parseETagList, matchesIfRange, markPublicCacheable };
+
 
 /** Serve file data or its browser download page. */
 export async function onRequest(context) {
@@ -102,529 +93,6 @@ export async function onRequest(context) {
 
   return withDownloadLength(withTiming(context, isolateDownload(final), startedAt), {
     preserveBody: context.__kvTelegramPassthrough,
-  });
-}
-
-const ACTIVE_DOWNLOAD_TYPE = /^(?:text\/(?:html|css|javascript|ecmascript|xml|xsl)|application\/(?:xhtml\+xml|javascript|ecmascript|xml|xslt\+xml)|image\/svg\+xml|multipart\/related)$/i;
-
-function isolateDownload(response) {
-  if (response.status !== 200 && response.status !== 206) return response;
-  const headers = new Headers(response.headers);
-  headers.set('X-Content-Type-Options', 'nosniff');
-  const mime = (headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
-  if (mime === 'application/octet-stream' || ACTIVE_DOWNLOAD_TYPE.test(mime) || mime.endsWith('+xml')) {
-    const disposition = headers.get('Content-Disposition');
-    headers.set('Content-Type', 'application/octet-stream');
-    headers.set('Content-Disposition', disposition?.includes(';') ? 'attachment' + disposition.slice(disposition.indexOf(';')) : 'attachment');
-    headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
-  }
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-/**
- * 生成稳定的实体标签（延迟优化 P1-2）。
- *
- * 输入刻意只用「标识字节内容」的字段，不含当前时间这类每次都变的量 ——
- * 否则 ETag 永远无法命中，304 形同虚设。
- */
-/** @internal 供测试使用 */
-export async function entityTagFor(metadata, kvKey) {
-  const seed = [
-    String(kvKey || ''),
-    String(metadata?.fileSize || ''),
-    ...(metadata?.contentVersion ? [metadata.contentVersion] : []),
-    // Legacy manifests can replace a later part without changing size, timestamps or the first file ID.
-    ...(metadata?.telegramChunked && Array.isArray(metadata.telegramChunks)
-      ? [JSON.stringify(metadata.telegramChunks.map(part => [part?.i, part?.fileId, part?.size]))] : []),
-    String(metadata?.updatedAt || metadata?.uploadTime || metadata?.uploadedAt || ''),
-    String(
-      metadata?.telegramFileId ||
-        metadata?.r2Key ||
-        metadata?.s3Key ||
-        metadata?.webdavPath ||
-        metadata?.hfPath ||
-        metadata?.githubPath ||
-        ''
-    ),
-  ].join('|');
-  return `"${(await sha256Hex(seed)).slice(0, 16)}"`;
-}
-
-/** 解析 If-None-Match：支持 `*`、多值与 `W/` 前缀。 */
-/** @internal 供测试使用 */
-export function parseETagList(raw) {
-  const set = new Set();
-  const value = String(raw || '').trim();
-  if (!value) return set;
-  for (const part of value.split(',')) {
-    const token = part.trim();
-    if (!token) continue;
-    set.add(token);
-    if (token.startsWith('W/')) set.add(token.slice(2));
-  }
-  return set;
-}
-
-/**
- * 推导文件的 Last-Modified 时间戳（毫秒）。
- * 优先取元数据更新时间/上传时间，其次取 R2 对象 uploaded 字段。
- */
-function deriveLastModifiedMs(metadata = null, r2Object = null) {
-  const raw =
-    metadata?.updatedAt ??
-    metadata?.uploadTime ??
-    metadata?.uploadedAt ??
-    metadata?.TimeStamp ??
-    null;
-  if (raw !== null && raw !== undefined && raw !== '') {
-    const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) return n > 1e11 ? n : n * 1000;
-    const parsed = Date.parse(String(raw));
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  const uploaded = r2Object?.uploaded;
-  if (uploaded instanceof Date && Number.isFinite(uploaded.getTime())) {
-    return uploaded.getTime();
-  }
-  if (uploaded) {
-    const parsed = Date.parse(String(uploaded));
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return 0;
-}
-
-/**
- * RFC 9110 §13.1.5 If-Range 校验：
- * - 无 If-Range 头 → 允许 Range（返回 true）
- * - ETag 形态（以 `"` 开头）→ 强比较（弱 ETag `W/` 永不匹配 If-Range）
- * - HTTP-date 形态 → 比较秒级 Last-Modified
- */
-/** @internal 供测试使用 */
-export function matchesIfRange(ifRangeHeader, entityTag, lastModifiedMs = 0) {
-  const raw = String(ifRangeHeader || '').trim();
-  if (!raw) return true;
-  if (raw.startsWith('W/')) return false;
-  if (raw.startsWith('"')) {
-    return Boolean(entityTag) && raw === String(entityTag).trim();
-  }
-  const parsed = Date.parse(raw);
-  if (!Number.isFinite(parsed) || !Number.isFinite(lastModifiedMs) || lastModifiedMs <= 0) {
-    return false;
-  }
-  return Math.floor(lastModifiedMs / 1000) <= Math.floor(parsed / 1000);
-}
-
-/** RFC 9110 §13.1.3 If-Modified-Since 校验（秒级精度）。 */
-function isNotModifiedSince(ifModifiedSinceHeader, lastModifiedMs) {
-  const raw = String(ifModifiedSinceHeader || '').trim();
-  if (!raw || !Number.isFinite(lastModifiedMs) || lastModifiedMs <= 0) return false;
-  const sinceMs = Date.parse(raw);
-  if (!Number.isFinite(sinceMs)) return false;
-  return Math.floor(lastModifiedMs / 1000) <= Math.floor(sinceMs / 1000);
-}
-
-/** 304 响应：只有标签与缓存语义，不带 body。 */
-function notModifiedResponse(entityTag, lastModifiedMs = 0) {
-  const headers = new Headers();
-  addCorsHeaders(headers);
-  if (entityTag) headers.set('ETag', entityTag);
-  if (lastModifiedMs > 0) headers.set('Last-Modified', new Date(lastModifiedMs).toUTCString());
-  headers.set('Cache-Control', 'no-cache');
-  headers.set('Server-Timing', 'app;dur=0');
-  return new Response(null, { status: 304, headers });
-}
-
-/** 给 200 / 206 响应补上 ETag 与 Last-Modified，让下一次请求可走 304 且 Range 续传可用 If-Range 校验一致性。 */
-async function applyEntityTag(context, response) {
-  const tag = context?.__kvEntityTag;
-  const lastModMs = Number(context?.__kvLastModifiedMs || 0);
-  if (!response) return response;
-  const status = Number(response.status);
-  if (status !== 200 && status !== 206) return response;
-
-  const needEtag = Boolean(tag) && !response.headers.get('ETag');
-  const needLastMod = lastModMs > 0 && !response.headers.get('Last-Modified');
-  if (!needEtag && !needLastMod) return response;
-
-  try {
-    const headers = new Headers(response.headers);
-    if (needEtag) headers.set('ETag', tag);
-    if (needLastMod) headers.set('Last-Modified', new Date(lastModMs).toUTCString());
-    return new Response(response.body, {
-      status,
-      statusText: response.statusText,
-      headers,
-    });
-  } catch (error) {
-    console.warn('Failed to attach ETag:', error?.message || error);
-    return response;
-  }
-}
-
-/**
- * 附加耗时与缓存命中观测头。
- *
- * `Server-Timing` 是标准头，浏览器 DevTools 直接可读；两个 X- 头用于
- * 判断这一次到底省下了哪一跳 —— 没有它们，线上就只能靠感觉判断优化是否生效。
- */
-function withTiming(context, response, startedAt) {
-  try {
-    if (!response?.headers) return response;
-    const headers = new Headers(response.headers);
-    const timings = [`app;dur=${Date.now() - startedAt}`];
-    if (context.__kvMetadataMs != null) timings.push(`metadata;dur=${context.__kvMetadataMs}`);
-    if (context.__kvStorageMs != null) timings.push(`storage;dur=${context.__kvStorageMs}`);
-    if (context.__kvTgPathMs != null) timings.push(`tgPath;dur=${context.__kvTgPathMs}`);
-    if (context.__kvTgOpenMs != null) timings.push(`tgOpen;dur=${context.__kvTgOpenMs}`);
-    headers.set('Server-Timing', timings.join(', '));
-    if (context.__kvByteCache) headers.set('X-KVault-Byte-Cache', context.__kvByteCache);
-    if (context.__kvTgPathSource) headers.set('X-KVault-TgPath', context.__kvTgPathSource);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  } catch (error) {
-    console.warn('Failed to attach timing headers:', error?.message || error);
-    return response;
-  }
-}
-
-/** 取请求的文件 ID（params.path 可能是数组）。 */
-function requestFileId(context) {
-  let fileId = context?.params?.path;
-  if (Array.isArray(fileId)) fileId = fileId.join('/');
-  return String(fileId || '');
-}
-
-/**
- * 后台任务收集器。
- *
- * Worker 在被回收前会等 waitUntil 的任务跑完 —— 记录缓存回填、字节缓存
- * 写入这类「丢了只是下次 miss、不影响正确性」的活挂在这里最合适：
- * 既不阻塞首字节，又不会因为 Worker 被提前回收而白白丢掉。
- */
-function ensureBackground(context) {
-  if (!Array.isArray(context.__kvBackground)) context.__kvBackground = [];
-  return context.__kvBackground;
-}
-
-function flushBackground(context) {
-  const jobs = context.__kvBackground;
-  if (Array.isArray(jobs) && jobs.length && typeof context.waitUntil === 'function') {
-    context.waitUntil(Promise.allSettled(jobs));
-  }
-}
-
-// ============================================================================
-// 字节缓存（延迟优化 P0-3 + 并发内存安全 + HEAD / Range 边缘命中）
-// ============================================================================
-// isolate 级旁路缓存缓冲预算（16MB）与单飞去重表：
-//   - 同一文件并发回源时只有 1 路做缓冲写入，避免 N 份副本同时把 128MB isolate 打爆；
-//   - 单文件上限 8MB，预算只允许最多两路并发缓冲（落盘时 Blob 再复制一次，
-//     峰值约 32MB），其余请求自动退化为纯透传。
-const BYTE_CACHE_INFLIGHT_BUDGET = 16 * 1024 * 1024;
-const inFlightByteCacheKeys = new Set();
-let inflightByteCacheBytes = 0;
-
-/**
- * 文件状态与访问权限确认后，从边缘缓存读取字节，避免再次回源。
- *
- * 支持：
- *   - 完整 GET 命中（<5ms PoP 本地吐字节）
- *   - HEAD 命中（复用 GET 缓存键，外层 stripBodyForHead 脱体，<5ms 0 回源）
- *   - Range 命中（当运行时的 Cache API 原生从 200 缓存切片返回 206 时直接命中；
- *     若携带 If-Range 且不匹配则直接返回完整 200；否则透传回源 Range）
- *
- * @returns {Promise<Response|null>} 命中返回可直接交付的响应，否则 null
- */
-async function tryByteCacheMatch(context) {
-  const { request } = context;
-  context.__kvByteCache = 'BYPASS';
-
-  // 运行环境没有 Cache API（本地 node 测试、非 Worker 运行时）时静默跳过：
-  // 打到这里的每一次都记一条 warn 只会把真正的异常淹掉。
-  if (typeof caches === 'undefined' || !caches?.default) return null;
-  const method = String(request.method || '').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') return null;
-  if (context.__kvBundleAccess || context.__kvSignedLink) return null;
-
-  const baseKey = buildByteCacheKey(request.url, requestFileId(context), context.__kvFileMetadata?.contentVersion);
-  const rangeHeader = method === 'GET' ? request.headers.get('Range') : null;
-
-  try {
-    if (rangeHeader) {
-      const rangedReq = new Request(baseKey.url, {
-        method: 'GET',
-        headers: { Range: rangeHeader },
-      });
-      const cached = await caches.default.match(rangedReq);
-      if (!cached) return null;
-
-      const ifRange = request.headers.get('If-Range');
-      const cachedEtag = cached.headers.get('ETag');
-      const cachedLastMod = Date.parse(cached.headers.get('Last-Modified') || '') || 0;
-      const ifRangeOk = matchesIfRange(ifRange, cachedEtag, cachedLastMod);
-
-      if (cached.status === 206 && ifRangeOk) {
-        context.__kvByteCache = 'HIT';
-        return cached;
-      }
-      if (cached.status === 200 && !ifRangeOk) {
-        context.__kvByteCache = 'HIT';
-        return cached;
-      }
-      // Cache API 未原生切片（返回 200 但客户端要 206）→ 释放流并走回源 Range
-      if (cached.body && typeof cached.body.cancel === 'function') {
-        cached.body.cancel().catch(() => {});
-      }
-      return null;
-    }
-
-    const cached = await caches.default.match(baseKey);
-    if (!cached) {
-      context.__kvByteCache = method === 'GET' ? 'MISS' : 'BYPASS';
-      return null;
-    }
-    context.__kvByteCache = 'HIT';
-    return cached;
-  } catch (error) {
-    console.warn('byte cache match failed:', error?.message || error);
-    return null;
-  }
-}
-
-/**
- * 命中字节缓存后仍然支持条件请求（If-None-Match 与 If-Modified-Since）。
- *
- * @param {object} context
- * @param {Response} cached
- * @returns {Response} 命中条件请求时返回 304，否则原样返回
- */
-function conditionalFromByteCache(context, cached) {
-  try {
-    if (!cached || Number(cached.status) !== 200) return cached;
-    const tag = cached.headers?.get('ETag');
-    const lastModHeader = cached.headers?.get('Last-Modified');
-    const lastModMs = lastModHeader ? Date.parse(lastModHeader) || 0 : 0;
-
-    const rawIfNoneMatch = context?.request?.headers?.get('If-None-Match');
-    if (rawIfNoneMatch) {
-      if (tag) {
-        const noneMatch = parseETagList(rawIfNoneMatch);
-        if (noneMatch.has('*') || noneMatch.has(tag)) {
-          if (cached.body && typeof cached.body.cancel === 'function') {
-            cached.body.cancel().catch(() => {});
-          }
-          return notModifiedResponse(tag, lastModMs);
-        }
-      }
-      return cached;
-    }
-
-    const rawIfModSince = context?.request?.headers?.get('If-Modified-Since');
-    if (rawIfModSince && isNotModifiedSince(rawIfModSince, lastModMs)) {
-      if (cached.body && typeof cached.body.cancel === 'function') {
-        cached.body.cancel().catch(() => {});
-      }
-      return notModifiedResponse(tag, lastModMs);
-    }
-    return cached;
-  } catch (error) {
-    console.warn('conditional byte cache check failed:', error?.message || error);
-    return cached;
-  }
-}
-
-/**
- * 把响应接进边缘缓存，并返回**供客户端消费**的响应。
- *
- * 结合单流截获 + isolate 级单飞去重 + 并发字节预算 + cancel 及时释放，
- * 保证高并发大文件回源既不断流，也不会打爆 128MB Worker 内存上限。
- *
- * @param {object} context
- * @param {Response} response
- * @returns {Promise<Response>} 可能与入参相同，也可能是包了截获流的响应
- */
-async function storeByteCache(context, response) {
-  const { request } = context;
-
-  if (typeof caches === 'undefined' || !caches?.default) return response;
-  if (context.__kvByteCache !== 'MISS') return response;   // 只有这次真的回源了才需要写
-  if (!context.__kvPublicCacheable) return response;       // 闸门判定：必须公开不可变
-  if (Number(response?.status) !== 200) return response;
-  if (!response.body) return response;
-
-  const declared = Number(response.headers.get('Content-Length'));
-  if (Number.isFinite(declared) && declared > BYTE_CACHE_MAX_BYTES) return response;
-
-  const cacheKey = buildByteCacheKey(request.url, requestFileId(context), context.__kvFileMetadata?.contentVersion);
-  const cacheUrl = cacheKey.url;
-
-  // 单飞去重：同 isolate 上已有同键在缓冲写缓存，后续并发请求直接透传不再重复占内存
-  if (inFlightByteCacheKeys.has(cacheUrl)) return response;
-  // 若已有其他大文件占用较多缓冲且当前声明体积会突破并发预算，直接透传保稳定
-  if (
-    inflightByteCacheBytes > 0 &&
-    Number.isFinite(declared) &&
-    declared > 0 &&
-    inflightByteCacheBytes + declared > BYTE_CACHE_INFLIGHT_BUDGET
-  ) {
-    return response;
-  }
-
-  inFlightByteCacheKeys.add(cacheUrl);
-
-  // 单流截获：变换里先 enqueue 再累积，客户端永远不等缓存。
-  const chunks = [];
-  let total = 0;
-  let overflow = false;
-  let released = false;
-
-  const releaseAccounting = () => {
-    if (released) return;
-    released = true;
-    inFlightByteCacheKeys.delete(cacheUrl);
-    if (total > 0) {
-      inflightByteCacheBytes = Math.max(0, inflightByteCacheBytes - total);
-      total = 0;
-    }
-    chunks.length = 0;
-  };
-
-  const tap = new TransformStream({
-    transform(chunk, controller) {
-      controller.enqueue(chunk);
-      if (overflow) return;
-      const len = chunk.byteLength;
-      const nextTotal = total + len;
-      const otherInflight = inflightByteCacheBytes - total;
-      const exceedsSoloCap = nextTotal > BYTE_CACHE_MAX_BYTES;
-      const exceedsConcurrentCap = otherInflight > 0 && otherInflight + nextTotal > BYTE_CACHE_INFLIGHT_BUDGET;
-      if (exceedsSoloCap || exceedsConcurrentCap) {
-        overflow = true;
-        releaseAccounting();
-        return;
-      }
-      total = nextTotal;
-      inflightByteCacheBytes += len;
-      chunks.push(chunk);
-    },
-    flush() {
-      if (overflow || total <= 0) {
-        releaseAccounting();
-        return;
-      }
-      const finalSize = total;
-      let blob;
-      try {
-        blob = new Blob(chunks);
-      } catch (error) {
-        console.warn('byte cache blob build failed:', error?.message || error);
-        releaseAccounting();
-        return;
-      }
-      // 构造 Blob 后立即清空 chunks 引用并归还并发预算
-      releaseAccounting();
-      try {
-        const headers = new Headers(response.headers);
-        headers.delete('X-KVault-Download-Id');
-        headers.set('Cache-Control', `public, max-age=${BYTE_CACHE_TTL_SECONDS}`);
-        headers.set('Content-Length', String(finalSize));
-        const job = caches.default
-          .put(cacheKey, new Response(blob, { status: 200, headers }))
-          .catch((error) => console.warn('byte cache put failed:', error?.message || error));
-        if (typeof context.waitUntil === 'function') context.waitUntil(job);
-        else ensureBackground(context).push(job);
-      } catch (error) {
-        console.warn('byte cache put failed:', error?.message || error);
-      }
-    },
-    cancel() {
-      // 客户端中途断开下载时立刻释放已累积的缓冲区
-      overflow = true;
-      releaseAccounting();
-    },
-  });
-
-  return new Response(response.body.pipeThrough(tap), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-}
-
-/**
- * 判定「这个文件能不能被当作不可变的公开资源缓存」，并把结论挂到 context。
- *
- * 这是整个下载链路里**唯一**决定「能不能缓存」的地方：字节缓存的
- * 存取两侧都读这个标记，所以同一份事实不会被判两遍而漂移。
- *
- * 两条排除规则（见 isImmutablePublic）：带密码 / 有有效期 / 有次数上限；
- * 另外合集成员与签名直链也在调用点被排除 —— 它们受各自的闸门保护，
- * 一旦进边缘缓存，闸门就绕过去了。
- *
- * 只做判定、**不改写响应**：给不给浏览器缓存由字节缓存命中时自带的
- * Cache-Control 决定，这里不再额外加一层短时缓存头（那会引入第二个
- * 残留窗口，却没有对应的清理路径）。
- */
-/** @internal 供测试使用 */
-export function markPublicCacheable(context, response) {
-  try {
-    if (!response || Number(response.status) !== 200) return;
-    if (String(context?.request?.method || '').toUpperCase() !== 'GET') return;
-    // 分段响应（206/Range）与带 Range 的请求不进：缓存键里没有 Range，
-    // 不同区间的响应会互相污染。
-    if (context.request.headers.get('Range')) return;
-    // 合集成员文件受合集密码与配额保护；签名直链自带有效期 —— 都不缓存。
-    if (context.__kvBundleAccess || context.__kvSignedLink) return;
-    if (!isImmutablePublic(context.__kvFileMetadata)) return;
-
-    context.__kvPublicCacheable = true;
-  } catch (error) {
-    console.warn('Failed to mark public cacheable:', error?.message || error);
-  }
-}
-
-/**
- * 该文件是否可以安全地当作不可变公共资源缓存。
- *
- * 两条排除规则，任一命中就禁缓存：
- *   · 有有效期（shareExpiresAt）
- *   · 有密码（sharePasswordHash）
- * 这三者都是「闸门」，而闸门一旦被边缘缓存跳过就形同虚设。
- */
-function isImmutablePublic(metadata) {
-  if (!metadata || typeof metadata !== 'object') return false;
-  if (metadata.isFolder === true || metadata.collectTelegram) return false;
-  if (Number(metadata.shareExpiresAt || 0) > 0) return false;
-  if (metadata.sharePasswordHash) return false;
-  return true;
-}
-
-/**
- * HEAD 响应收敛：只保留状态行与响应头，不带 body。
- *
- * 每个存储分支都是照着 GET 写的（拉对象 / 拉上游），对 HEAD 也原样跑一遍。
- * 与其让分支各自判断 method，不如在最外层统一脱 body —— 顺带保证 workerd
- * 不再去 pull 那条流。
- *
- * 注意这只能省掉「边缘 → 客户端」这一段的开销；真正省掉上游读取的，是
- * R2 分支里改用 `head()` 的短路（见 handleR2File）。
- *
- * @param request - 原始请求。
- * @param response - 待收敛的响应。
- * @returns 无 body 的响应（非 HEAD 或本来就没 body 时原样返回）。
- */
-function stripBodyForHead(request, response) {
-  if (!response) return response;
-  if (String(request?.method || '').toUpperCase() !== 'HEAD') return response;
-  if (!response.body) return response;
-
-  return new Response(null, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
   });
 }
 
@@ -857,88 +325,6 @@ function inferStorageType(name, metadata = {}) {
   return 'telegram';
 }
 
-function getMimeType(fileName = '') {
-  const ext = String(fileName).split('.').pop()?.toLowerCase() || '';
-  return MIME_TYPES[ext] || 'application/octet-stream';
-}
-
-function addCorsHeaders(headers) {
-  headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-  headers.set('Access-Control-Allow-Headers', 'Range, Content-Type, Accept, Origin, If-None-Match, If-Modified-Since, If-Range');
-  headers.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition, ETag, Last-Modified, X-KVault-Byte-Cache, X-KVault-Storage, X-KVault-Chunk-Size, X-KVault-Chunk-Lengths, X-KVault-Download-Id, X-KVault-Max-Chunk-Span, X-KVault-Max-Range-End, X-KVault-Download-Error, Retry-After');
-  headers.set('CDN-Cache-Control', 'no-store');
-  return headers;
-}
-
-function addResponseHeaders(headers, fileName, mimeType, upstream = null, fullSize = null) {
-  addCorsHeaders(headers);
-  headers.set('Content-Type', mimeType || 'application/octet-stream');
-  headers.set('Cache-Control', 'no-store, max-age=0');
-  headers.set('Accept-Ranges', 'bytes');
-
-  if (fileName) {
-    const encoded = encodeURIComponent(fileName);
-    headers.set('Content-Disposition', `inline; filename="${encoded}"; filename*=UTF-8''${encoded}`);
-  }
-
-  if (upstream) {
-    const length = upstreamByteLength(upstream, fullSize);
-    const contentRange = upstream.headers.get('Content-Range');
-    if (length !== null) headers.set('Content-Length', String(length));
-    if (contentRange) headers.set('Content-Range', contentRange);
-  }
-}
-
-function handleOptions() {
-  const headers = new Headers();
-  addCorsHeaders(headers);
-  headers.set('Access-Control-Max-Age', '86400');
-  return new Response(null, { status: 204, headers });
-}
-
-const DOWNLOAD_NAVIGATION_VARY = 'Accept, Sec-Fetch-Dest, User-Agent, Sec-Fetch-Mode, X-Requested-With, Origin';
-
-function preventDownloadPageCaching(headers) {
-  headers.set('Cache-Control', 'no-store');
-  headers.set('CDN-Cache-Control', 'no-store');
-  headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
-  headers.set('Vary', DOWNLOAD_NAVIGATION_VARY);
-}
-
-function errorResponse(message, status = 500, extraHeaders = null) {
-  const headers = new Headers();
-  addCorsHeaders(headers);
-  headers.set('Cache-Control', 'no-store, max-age=0');
-  if (extraHeaders && typeof extraHeaders === 'object') {
-    for (const [k, v] of Object.entries(extraHeaders)) {
-      if (v !== undefined && v !== null) headers.set(k, String(v));
-    }
-  }
-  if (status === 422) preventDownloadPageCaching(headers);
-  return new Response(message, { status, headers });
-}
-
-/** 请求是否为 HEAD（只问元数据、不要字节）。 */
-function isHeadRequest(request) {
-  return String(request?.method || '').toUpperCase() === 'HEAD';
-}
-
-/**
- * 构造只有响应头、没有 body 的 HEAD 响应。
- *
- * 外层 stripBodyForHead 已经能脱掉 body，但那是**下载之后**再丢掉：
- * 上游的字节已经跨网络走了一趟。真正的省法是在存储分支里就不要发起
- * 下载 —— 本函数是那些分支的统一收口。
- */
-function headOnlyResponse(fileName, mimeType, contentLength) {
-  const headers = new Headers();
-  addResponseHeaders(headers, fileName, mimeType);
-  const length = parseByteLength(contentLength);
-  if (length !== null) headers.set('Content-Length', String(length));
-  return new Response(null, { status: 200, headers });
-}
-
 async function previewHeadResponse(context, name, size, metadata, key) {
   const response = headOnlyResponse(name, getMimeType(name), size);
   response.headers.set('Cache-Control', 'private, no-store');
@@ -964,14 +350,6 @@ function getSharePassword(request) {
     || request.headers.get('X-Share-Password')
     || ''
   );
-}
-
-async function sha256Hex(input) {
-  const bytes = new TextEncoder().encode(String(input || ''));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
 }
 
 function passwordCooldownResponse(retryAfter) {
@@ -1024,95 +402,6 @@ async function verifyBundleAccess(context) {
   }
 
   return { response: null, slug };
-}
-
-/** 请求是否显式要求下载（`?dl=1`）。 */
-function isExplicitDownload(request) {
-  try {
-    return new URL(request.url).searchParams.get('dl') === '1';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 显式下载时把 `Content-Disposition` 从 `inline` 改成 `attachment`。
- *
- * `addResponseHeaders()` 里恒定写 `inline`（那是 7 个存储分支共用的），
- * 分享页的下载按钮需要浏览器直接保存文件而不是内联打开，因此在最外层
- * 统一改写响应头，避免动 7 处调用点。
- *
- * 两个必须小心的点：
- *   1. **只在 `!response.bodyUsed` 时重建响应**。body 已被消费时再构造
- *      `new Response(oldResponse.body)` 会抛错。
- *   2. **跳过重定向响应**。302 的 `Content-Disposition` 没有意义，
- *      而且 `Response.redirect()` 的响应是 immutable 的，改头会抛
- *      `TypeError: immutable`。
- *
- * @param context - Pages 请求上下文。
- * @param response - 内层处理函数返回的响应。
- * @returns 改写后的响应（无需改写时原样返回）。
- */
-function applyDownloadDisposition(context, response) {
-  try {
-    if (!response || !isExplicitDownload(context?.request)) return response;
-
-    // 重定向 / 无内容 / 错误响应无需（也不能）改写
-    if (response.status < 200 || response.status >= 300) return response;
-    if (response.status === 204 || response.status === 304) return response;
-    // 空 body（如 204/HEAD）无需改写
-    if (!response.body || response.bodyUsed) return response;
-
-    const headers = new Headers(response.headers);
-    const fileName = extractFileNameFromDisposition(headers.get('Content-Disposition'));
-    if (fileName) {
-      const encoded = encodeURIComponent(fileName);
-      // 同时给 `filename` 与 `filename*`：前者兼容老浏览器，后者保证
-      // 中文文件名在各浏览器下不乱码。与 addResponseHeaders 的写法一致。
-      headers.set('Content-Disposition', `attachment; filename="${encoded}"; filename*=UTF-8''${encoded}`);
-    }
-
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  } catch (error) {
-    // 头改写属于锦上添花：失败时退回原响应，不要让下载整个挂掉
-    console.warn('Failed to apply download disposition:', error?.message || error);
-    return response;
-  }
-}
-
-/**
- * 从已有的 `Content-Disposition` 里抠出文件名。
- * 优先读 RFC 5987 的 `filename*`（UTF-8 编码），退回 `filename`。
- * @param header - 原响应头值。
- * @returns 解码后的文件名，取不到时为空串。
- */
-function extractFileNameFromDisposition(header) {
-  const value = String(header || '');
-  if (!value) return '';
-
-  const starMatch = value.match(/filename\*=UTF-8''([^;]+)/i);
-  if (starMatch) {
-    try {
-      return decodeURIComponent(starMatch[1].trim());
-    } catch {
-      /* 落到下面的 filename */
-    }
-  }
-
-  const plainMatch = value.match(/filename="([^"]*)"/i) || value.match(/filename=([^;]+)/i);
-  if (plainMatch) {
-    const raw = plainMatch[1].trim();
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  }
-  return '';
 }
 
 export async function handleTelegramFile(context, fileId, record = null) {
@@ -1312,11 +601,6 @@ ${offerLive ? '<script defer src="/assets/js/telegram-live-session.js"></script>
   });
   preventDownloadPageCaching(headers);
   return new Response(html, { headers });
-}
-
-function readDownloadRay(request) {
-  const ray = request.headers.get('CF-Ray') || '';
-  return /^[0-9a-f]{16}-[A-Z]{3}$/.test(ray) ? ray : null;
 }
 
 function isTelegramSubrequestLimit(error) {
@@ -1948,14 +1232,6 @@ async function backfillSignedTelegramMetadata(env, signedMeta) {
 
 const R2_READ_RETRY_OPTS = { maxAttempts: 3, baseDelayMs: 120, maxDelayMs: 800 };
 
-function rangeNotSatisfiableResponse(totalSize) {
-  const headers = new Headers();
-  addCorsHeaders(headers);
-  headers.set('Accept-Ranges', 'bytes');
-  headers.set('Content-Range', `bytes */${totalSize}`);
-  return new Response('Range Not Satisfiable', { status: 416, headers });
-}
-
 function isR2RangeError(error) {
   const status = Number(error?.status ?? error?.statusCode ?? 0);
   if (status === 416) return true;
@@ -2141,41 +1417,6 @@ async function getR2RecordFromKV(env, r2Key) {
     candidateKeys.map((key) => env.img_url.getWithMetadata(key).catch(() => null))
   );
   return probed.find((record) => record?.metadata) || null;
-}
-
-function parseSimpleRange(rangeHeader, size = null) {
-  const match = String(rangeHeader || '').match(/^bytes=(\d*)-(\d*)$/);
-  if (!match) return null;
-
-  const hasStart = match[1] !== '';
-  const hasEnd = match[2] !== '';
-  if (!hasStart && !hasEnd) return null;
-
-  let start;
-  let end;
-
-  if (!hasStart) {
-    const suffixLength = parseInt(match[2], 10);
-    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return null;
-    if (size == null) return { start: null, end: suffixLength };
-    if (size === 0) return { unsatisfiable: true };
-    start = Math.max(size - suffixLength, 0);
-    end = size - 1;
-  } else {
-    start = parseInt(match[1], 10);
-    end = hasEnd ? parseInt(match[2], 10) : (size == null ? null : size - 1);
-  }
-
-  if (!Number.isFinite(start) || (end != null && !Number.isFinite(end))) return null;
-
-  if (size != null) {
-    if (start >= size || (end != null && start > end)) {
-      return { unsatisfiable: true };
-    }
-    end = Math.min(end ?? size - 1, size - 1);
-  }
-
-  return { start, end };
 }
 
 async function handleS3File(context, fileId, record = null) {
@@ -2464,14 +1705,6 @@ export function buildTgPathEdgeCacheKey(requestUrl, fileId) {
  * 普通单文件（≤20MB）的 file_path KV 持久化仍默认开启；
  * 虚拟分片通过 `TG_CHUNK_PATH_CACHE_OPTS` / `TG_CHUNK_STREAM_PATH_OPTS` 实现 0 KV 写/删。
  */
-
-/** 把任务挂到 waitUntil；没有 context 时火后不管（写失败只会让下次 miss）。 */
-function background(context, promise) {
-  const settled = Promise.resolve(promise).catch(() => {});
-  if (context && typeof context.waitUntil === 'function') {
-    context.waitUntil(settled);
-  }
-}
 
 /** 写入 isolate 内存缓存（含 LRU 淘汰）。 */
 function rememberTgFilePath(fileId, path, retryAfter = 0) {
