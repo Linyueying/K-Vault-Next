@@ -401,39 +401,7 @@ const __kvApp = Vue.createApp({
       if (hours >= 24 && hours % 24 === 0) return (hours / 24) + ' 天';
       return hours + ' 小时';
     },
-    /* ---------- 板块分页 / Dock ---------- */
-    transferKinds() {
-      return [{ value: 'all', label: '全部类型' }, ...Object.entries(TRANSFER_KINDS).map(([value, label]) => ({ value, label }))];
-    },
-    transferFilters() {
-      return [{value:'all',label:'全部状态'}, {value:'active',label:'进行中'}, {value:'attention',label:'需查看'}, {value:'ended',label:'已结束'}];
-    },
-    transferRows() {
-      const history = new Map(this.transferRecords.map(record => [record.id, record]));
-      const rows = this.transferLiveRows.map(row => {
-        const record = row.kind === 'upload' ? history.get(row.id) : null;
-        if (!record) return row;
-        history.delete(row.id);
-        return { ...row, retryLegacy: row.status === 'failed' && record.status === 'failed' && !record.outcomeUnknown };
-      });
-      for (const record of history.values()) {
-        rows.push({ id: record.id, kind: 'upload', name: record.name, total: record.size,
-          status: record.status === 'success' ? 'done' : record.outcomeUnknown ? 'unknown' : 'failed',
-          detail: record.error, legacyInfo: [record.folderPath || '根目录', String(record.mode || '').toUpperCase()].filter(Boolean).join(' · '),
-          updatedAt: record.updatedAt, retryLegacy: record.status === 'failed' && !record.outcomeUnknown });
-      }
-      // Keep running tasks visible and stable while parallel progress updates arrive.
-      return rows.sort((a, b) => Number(transferGroup(b.status) === 'active') - Number(transferGroup(a.status) === 'active')
-        || (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
-    },
-    visibleTransferRecords() {
-      return this.transferRows.filter(row => (this.transferKind === 'all' || row.kind === this.transferKind)
-        && (this.transferFilter === 'all' || transferGroup(row.status) === this.transferFilter));
-    },
-    transferActiveCount() { return this.transferLiveRows.filter(row => transferGroup(row.status) === 'active').length; },
-    transferDockLabel() {
-      return '传输' + (this.transferActiveCount ? '，' + this.transferActiveCount + ' 项进行中' : '') + (this.transferUnseen ? '，有新结果' : '');
-    },
+    ...window.KVaultAdminFormat.transferComputed,
     /* 面板可见性由板块派生：这些面板已内联为板块内容，
        「打开 X 面板」等价于「切到 X 所在板块」。
        好处：面板内部那些 `if (this.xxxPanelVisible)` 的刷新守卫语义自动正确。 */
