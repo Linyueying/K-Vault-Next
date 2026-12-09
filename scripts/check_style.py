@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
-"""校验页面内联 <style> 的合法性：花括号配平、CSS 变量引用完整性。
+"""校验页面自有样式的合法性：花括号配平、CSS 变量引用完整性。
 
 用法： python3 check_style.py [file ...]
 """
 import re, sys, io, os, glob
 
 
+def with_page_styles(path, html):
+    """在原位置展开后台专用样式，使原有逐页规则同样检查外置内容。"""
+    if os.path.basename(path) != 'admin.html':
+        return html
+    tag = '<link rel="stylesheet" href="/assets/css/admin.css">'
+    if html.partition('</head>')[0].count(tag) != 1:
+        raise SystemExit('[检查] admin.html 的 head 必须同步加载唯一的 admin.css')
+    css_path = os.path.join(os.path.dirname(path), 'assets/css/admin.css')
+    with io.open(css_path, encoding='utf-8') as f:
+        return html.replace(tag, '<style>' + f.read() + '</style>', 1)
+
+
 def check(path):
     with io.open(path, encoding='utf-8') as f:
-        html = f.read()
+        html = with_page_styles(path, f.read())
 
     problems = []
 
