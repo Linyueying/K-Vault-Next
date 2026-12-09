@@ -170,8 +170,22 @@ paths:
         The normal direct transport is multipart, not the raw v2 chunk route.
         Site administrators can request share protection. An unauthenticated
         guest requires the site's guest upload policy and quota. The official
-        frontend may negotiate a separate raw Telegram direct transport.
+        frontend may negotiate raw Telegram or authenticated R2 direct transport.
+        For R2 require uploadLimits.r2.streamDirect, a known positive file
+        length (at most 40 MiB), and the X-R2-File descriptor. This still
+        proxies the bytes through the Worker. Passwords and unsupported share
+        options stay in multipart; multipart remains the public default.
       security: [{siteSession: []}, {siteBasic: []}, {}]
+      parameters:
+        - name: X-R2-File
+          in: header
+          required: false
+          description: >-
+            R2 only. URI-encoded JSON {name,size,type,fields}; size is the
+            exact Content-Length. Fields may contain folderPath, expiresIn
+            (or expires_in) and slug (or shareSlug). Never put credentials or
+            passwords here. Do not combine with X-Telegram-File.
+          schema: {type: string, maxLength: 8192}
       requestBody:
         required: true
         content:
@@ -183,10 +197,14 @@ paths:
                 file: {type: string, format: binary}
                 storageMode: {$ref: '#/components/schemas/UploadStorage'}
                 folderPath: {type: string}
+          application/octet-stream:
+            schema: {type: string, format: binary}
       responses:
         '200': {description: 'An array containing the published item and its src.'}
         '403': {description: 'Guest upload disabled or restricted.'}
+        '409': {description: 'Share conflict, or UPLOAD_RESULT_UNKNOWN after an unconfirmed write. Do not replay or switch to multipart on an unknown result.'}
         '413': {description: 'File exceeds the selected limit or multipart body exceeds 41 MiB including framing.'}
+        '415': {description: 'Unsupported representation. Only a pre-write USE_MULTIPART code authorizes resending as multipart.'}
         '429': {description: 'Rate or guest quota limit.'}
   /api/chunked-upload/init:
     get:
@@ -200,6 +218,8 @@ paths:
         '401': {description: A site identity is required.}
         '403': {description: Owner mismatch.}
         '404': {description: Task missing or expired.}
+        '409': {description: Telegram TG_RESULT_UNKNOWN; retain the uploadId and reconcile the part before retrying.}
+        '503': {description: Telegram TG_TASK_BUSY; only recheck the original task.}
     post:
       tags: [Workbench uploads]
       summary: Create or recover a v2 upload plan
@@ -231,7 +251,7 @@ paths:
         '200': {description: 'New/resumed plan or a previously verified completion. Follow the server''s plan.'}
         '400': {description: 'Invalid size, number of chunks or fingerprint contract.'}
         '401': {description: 'A site identity is required.'}
-        '409': {description: 'Outdated protocol, share conflict or incompatible selection.'}
+        '409': {description: 'Outdated protocol, share conflict, incompatible selection, or TG_RESULT_UNKNOWN on a Telegram resume. Do not create a replacement upload for an unknown send.'}
         '413': {description: 'File exceeds the selected route''s budget.'}
   /api/chunked-upload/chunk:
     post:
@@ -256,7 +276,7 @@ paths:
         '401': {description: 'A site identity is required.'}
         '403': {description: 'Owner mismatch.'}
         '404': {description: 'Unknown or expired upload.'}
-        '409': {description: 'Source-bound session requires url-chunk, or Telegram send permission required.'}
+        '409': {description: 'Source-bound session requires url-chunk, or Telegram permission required. TG_RESULT_UNKNOWN means a part may already be at Telegram; stop automatic sends.'}
         '413': {description: 'Part exceeds the route or staging limit.'}
         '415': {description: 'multipart/form-data is not a v2 part encoding.'}
         '503': {description: 'A required provider part receipt could not be confirmed.'}
@@ -302,7 +322,7 @@ paths:
         '409':
           description: |
             CHUNKS_INCOMPLETE may list missingChunks to repair in this session.
-            UPLOAD_RESULT_UNKNOWN requires reconciliation, not an automatic
+            UPLOAD_RESULT_UNKNOWN and Telegram TG_RESULT_UNKNOWN require reconciliation, not an automatic
             resend; a different file/checksum or share slug may also conflict.
         '500': {description: 'METADATA_WRITE_FAILED can mean that the object exists but is not yet published; inspect retryable.'}
         '503': {description: 'STAGED_COMMIT_UNAVAILABLE: restore the original binding and retry only this uploadId. Native providers also have retryable verification states.'}
@@ -356,7 +376,7 @@ paths:
         '403': {description: Owner mismatch.}
         '404': {description: Unknown or expired upload.}
         '408': {description: Range source timed out during fetch/read; distinguish source retries from target writes.}
-        '409': {description: Source version or range no longer matches the plan; do not splice revisions.}
+        '409': {description: 'Source version or range mismatch, or TG_RESULT_UNKNOWN after Telegram dispatch. Do not splice revisions or resend an unconfirmed part.'}
   /api/chunked-upload/prepare:
     post:
       tags: [Workbench uploads]
@@ -380,7 +400,7 @@ paths:
         '400': {description: Invalid attempt or part contract.}
         '401': {description: A site identity is required.}
         '404': {description: Session not found for this owner.}
-        '409': {description: Order/content/channel conflict.}
+        '409': {description: 'Order/content/channel conflict, or TG_RESULT_UNKNOWN. Keep the original uploadId; never send a replacement part solely because the channel lease expired.'}
         '503': {description: State unavailable; observe Retry-After.}
   /api/chunked-upload/abort:
     post:
@@ -400,7 +420,7 @@ paths:
         '200': {description: Cancellation/cleanup status or an already completed task.}
         '401': {description: A site identity is required.}
         '403': {description: Owner mismatch.}
-        '409': {description: Finalization/cleanup state prevents cancellation.}
+        '409': {description: 'Finalization/cleanup prevents cancellation, or Telegram TG_RESULT_UNKNOWN: the physical message may exist and is not reported as canceled.'}
         '503': {description: Task or provider state cannot be safely confirmed.}
   /api/v1/files:
     get:

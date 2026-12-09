@@ -79,6 +79,8 @@ printf '文件比对通过。请按本轮测试名 %s.bin 完成清理并核对�
 
 可选本地演练：安装好仓库现有开发依赖后，在仓库根目录执行 `node scripts/verify/upload-pages-local.mjs --samples 5`（[脚本](../../scripts/verify/upload-pages-local.mjs)）。它只运行本地编译的 Pages Functions、Miniflare 和测试目标，不能填入真实供应商矩阵，也不能测得托管 Pages 的内存峰值。
 
+要只比较此次传输路径，可将同一份脚本分别指向基线与候选工作树：`node scripts/verify/upload-pages-local.mjs --root <工作树> --wrangler <同一份本地 wrangler.js> --scenario r2-negotiated-below-20MiB,webdav-fixture-40MiB-assembly --samples 8`。每场景先预热一次，再统计从准备请求到获得文件链接的 P50、P95 和中位吞吐；另列 R2 请求正文的准备时间。登录探测仅决定模拟客户端用 form 还是 raw，不计入请求耗时。脚本另行下载比对 SHA-256 并清理；它不运行真实浏览器，也不衡量公网提速。
+
 ## 4. 回执、对账与故障验收
 
 | 状态/注入点 | 判据与处理 |

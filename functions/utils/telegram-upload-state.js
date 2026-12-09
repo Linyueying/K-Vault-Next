@@ -1,4 +1,5 @@
 import { isTelegramSessionId, readUploadTask } from './upload-task.js';
+import { clearTelegramSend, readPendingTelegramSend } from './telegram-permit.js';
 import { envValue } from './env-config.js';
 import { ensureSchema } from './schema.js';
 import { deriveIndexId } from './file-record.js';
@@ -139,16 +140,16 @@ export async function forgetTelegramUploadParts(env, uploadId, totalChunks) {
   await env.img_url.delete(taskJournalKey(uploadId));
 }
 
-async function deleteMessages(env, chatId, ids, { maxFallbackMessages } = {}) {
+async function deleteMessages(env, chatId, ids, { maxFallbackMessages, verifyDeletion = false } = {}) {
   if (!ids.length || !chatId || chatId !== envValue(env, 'TG_CHAT_ID') || !envValue(env, 'TG_BOT_TOKEN')) {
     return { deleted: 0, total: ids.length, pendingMessageIds: ids };
   }
   return deleteTelegramMessagesBatch(env, ids, {
-    missingIsSuccess: true, includePending: true, maxFallbackMessages,
+    missingIsSuccess: true, includePending: true, maxFallbackMessages, verifyDeletion,
   });
 }
 
-export async function discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, task, chatId, messageId, { knownUntracked = false } = {}) {
+export async function discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, task, chatId, messageId, { knownUntracked = false, sendTicket } = {}) {
   if (!messageId) return;
   try {
     if (knownUntracked) {
@@ -157,7 +158,7 @@ export async function discardUnconfirmedTelegramPart(env, uploadId, chunkIndex, 
     }
     await env.img_url.put(
       `${CLEANUP_PREFIX}message:${uploadId}:${messageId}`,
-      JSON.stringify({ uploadId, chunkIndex, fileName: task.fileName, chatId, messageId }),
+      JSON.stringify({ uploadId, chunkIndex, fileName: task.fileName, chatId, messageId, ...(sendTicket ? { sendTicket } : {}) }),
       { expirationTtl: 2 * 24 * HOUR, metadata: { dueAt: nowSeconds() + 120 } },
     );
   } catch (err) {
@@ -175,8 +176,15 @@ async function cleanupUnconfirmedMessage(env, entry) {
     }
     const part = await getUploadedPart(env, entry.uploadId, entry.chunkIndex, { strict: true });
     if (String(decodeTelegramPartRef(part?.etag)?.msgId) === String(entry.messageId)) return true;
-    const result = await deleteMessages(env, entry.chatId, [entry.messageId]);
-    return result.deleted === result.total;
+    const result = await deleteMessages(env, entry.chatId, [entry.messageId], { verifyDeletion: Boolean(entry.sendTicket) });
+    if (result.deleted !== 1 || result.total !== 1) return false;
+    // We have checked the manifest + part table and Telegram acknowledged
+    // deletion/absence of this exact orphan. Only now may the same part retry.
+    // Older cleanup jobs with no ticket can never unlock a newer dispatch.
+    if (entry.sendTicket && env.DB) {
+      await clearTelegramSend(env.DB, entry.uploadId, entry.sendTicket).run();
+    }
+    return true;
   } finally {
     await release();
   }
@@ -255,6 +263,15 @@ export async function sweepTelegramUploads(env) {
             const live = await readUploadTask(env, uploadId);
             if (live?.expiresAt > now) {
               await trackTelegramUpload(env, uploadId, live);
+              continue;
+            }
+            const fenced = await readPendingTelegramSend(env.DB, uploadId, entry.ownerId);
+            if (fenced) {
+              // An expired session does not prove its dispatched message was absent.
+              // Keep evidence for the recovery window rather than declaring a cancel.
+              await env.img_url.put(key.name, JSON.stringify(entry), {
+                expiration: fenced.retainUntil + RETENTION_SECONDS, metadata: { dueAt: fenced.retainUntil + 1 },
+              });
               continue;
             }
           }

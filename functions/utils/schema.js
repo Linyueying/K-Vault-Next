@@ -886,6 +886,18 @@ const M0037_FILE_REQUEST_TELEGRAM = [
   `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_cleanup_after INTEGER NOT NULL DEFAULT 0`,
 ];
 
+// One row owns a newly opted-in staged upload. The phase transition and physical
+// receipt share a database so a cancel cannot erase an ambiguous write.
+const M0038_STAGED_UPLOAD_SESSIONS = [
+  `CREATE TABLE IF NOT EXISTS staged_upload_sessions (
+    upload_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, resume_key TEXT NOT NULL,
+    contract TEXT, phase TEXT NOT NULL CHECK(phase IN ('uploading','writing','stored','done','canceled')),
+    digest TEXT, receipt TEXT, outcome TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_staged_session_resume ON staged_upload_sessions(owner_id,resume_key,created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_staged_session_expiry ON staged_upload_sessions(expires_at)`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -980,6 +992,7 @@ export const MIGRATIONS = [
   { id: '0035_file_requests', atomic: true, statements: M0035_FILE_REQUESTS },
   { id: '0036_file_request_multipart', atomic: true, statements: M0036_FILE_REQUEST_MULTIPART },
   { id: '0037_file_request_telegram', atomic: true, statements: M0037_FILE_REQUEST_TELEGRAM },
+  { id: '0038_staged_upload_sessions', atomic: true, statements: M0038_STAGED_UPLOAD_SESSIONS },
 ];
 
 // ============================================================================

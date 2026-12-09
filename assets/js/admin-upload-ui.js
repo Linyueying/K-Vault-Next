@@ -119,6 +119,7 @@
       pickAdminUploadStorage(value) {
         if (!this.adminUploadCanPickStorage || !this.adminUpload.targets.some(node => node.id === value)) return;
         this.adminUpload.storage = value;
+        this.checkAdminS3Resumes();
         this.closeAdminUploadStorage(true);
       },
 
@@ -159,6 +160,7 @@
           if (!Array.isArray(targets)) throw new Error('无效的存储节点列表');
           upload.targets = targets;
           upload.storage = upload.targets[0]?.id || '';
+          this.checkAdminS3Resumes();
         } catch (error) {
           if (controller.signal.aborted || this.adminUpload !== upload) return;
           upload.optionsError = error.status === 401 ? '登录已失效，请重新登录。' : '无法读取存储位置，请重试。';
@@ -184,9 +186,23 @@
         upload.fileNotice = skipped ? '不能直接上传文件夹，请展开后选择文件。' : '';
         for (const file of files) {
           upload.files.push({
-            id: ++upload.nextId, file, state: 'queued', phase: '', bytes: 0, percent: 0,
+            id: ++upload.nextId, file, metricsQueuedAt: scope.performance?.now(), state: 'queued', phase: '', bytes: 0, percent: 0,
             note: '', retryable: true, cancelling: false,
           });
+        }
+        this.checkAdminS3Resumes();
+      },
+
+      checkAdminS3Resumes() {
+        const target = this.adminUploadTarget;
+        if (target?.id !== 's3' || !this._adminUploader?.findNativeResume) return;
+        const upload = this.adminUpload;
+        for (const item of upload.files) {
+          if (item.file.size <= target.maxBytes || item.s3ResumeChecked) continue;
+          item.s3ResumeChecked = true;
+          this._adminUploader.findNativeResume(item.file, upload.folderPath).then(found => {
+            if (this.adminUpload === upload) item.s3ResumeAvailable = Boolean(found);
+          }).catch(() => {});
         }
       },
 
@@ -197,6 +213,7 @@
 
       adminUploadFileProblem(item) {
         if (!item.file.size) return '空文件无法上传';
+        if (this.adminUploadTarget?.id === 's3' && item.s3ResumeAvailable) return '';
         const maxBytes = this.adminUploadTarget?.maxBytes;
         return Number.isFinite(maxBytes) && maxBytes > 0 && item.file.size > maxBytes ? '超出单文件上限' : '';
       },
@@ -226,6 +243,7 @@
         const dialog = this.$refs.adminUploadDialog;
         if (this.adminUpload.busy || !dialog?.open || this.fileOperationDialogClosing(dialog) || !item.retryable ||
             !['failed', 'cancelled'].includes(item.state) || !this.adminUpload.files.includes(item)) return;
+        item.metricsQueuedAt = scope.performance?.now();
         return this.runAdminUpload([item]);
       },
 
@@ -261,7 +279,7 @@
           Object.assign(item, { state: 'uploading', phase: '', bytes: 0, percent: 0, note: '', cancelling: false });
           try {
             await uploader.upload(item.file, {
-              folderPath, storage, signal: controller.signal,
+              folderPath, storage, signal: controller.signal, metricsQueuedAt: item.metricsQueuedAt,
               onProgress: progress => {
                 if (controller.signal.aborted || this.adminUpload !== upload || item.state !== 'uploading') return;
                 if (!transfer.bodySent && progress.bodySent === true) {

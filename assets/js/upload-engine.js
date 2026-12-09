@@ -113,30 +113,51 @@
     }
   }
 
-  // The caller chooses fetch credentials and its parser; a deadline covers
-  // both response headers and JSON body. Never assign retryability to a write.
+  // A slow finalization is not a failed provider write. Bound headers AND
+  // body parsing, and distinguish an explicit cancellation from the deadline.
+  function controlTimeoutMs(operation, backend) {
+    if (operation === "complete") {
+      if (backend === "telegram") return 90000;
+      if (backend === "r2" || backend === "s3-native") return 120000;
+      return 240000; // staged backends may still have to stream to the provider
+    }
+    return operation === "resume" ? 45000 : 30000;
+  }
+
+  function isUnknownResult(error) {
+    return ["UPLOAD_RESULT_UNKNOWN", "TG_RESULT_UNKNOWN", "R2_FINALIZATION_PENDING"].includes(error?.code);
+  }
+
+  function unknownCompletion() {
+    return Object.assign(new Error("无法确认上传结果，已保留原任务，请先核对文件列表。"), {
+      code: "UPLOAD_RESULT_UNKNOWN", retryable: false,
+    });
+  }
+
   async function fetchJson(url, options = {}) {
     const { request = {}, timeoutMs, parse = readJson, fetcher = scope.fetch } = options;
     const signal = request.signal;
     if (signal?.aborted) throw signal.reason || transportError("abort");
-    const controller = timeoutMs > 0 ? new AbortController() : null;
-    let timer, timedOut = false;
-    const onAbort = () => controller.abort(signal.reason);
-    if (controller) {
-      signal?.addEventListener("abort", onAbort, { once: true });
-      timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-    }
-    try {
-      const response = await fetcher(url, controller ? { ...request, signal: controller.signal } : request);
+    const read = async req => {
+      const response = await fetcher(url, req);
       return { response, data: await parse(response) };
-    } catch (error) {
-      if (timedOut) throw transportError("timeout");
-      throw error;
+    };
+    if (!(timeoutMs > 0)) return read(request);
+    const controller = new AbortController();
+    let timer, rejectWait;
+    const interrupted = new Promise((_, reject) => { rejectWait = reject; });
+    const cancel = reason => {
+      rejectWait(reason);
+      controller.abort(reason);
+    };
+    const onAbort = () => cancel(signal.reason || transportError("abort"));
+    try {
+      signal?.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => cancel(transportError("timeout")), timeoutMs);
+      return await Promise.race([interrupted, read({ ...request, signal: controller.signal })]);
     } finally {
-      if (controller) {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-      }
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -606,7 +627,7 @@
     if (!err) return false;
     const msg = String(err.message || "");
     if (msg === "__ABORTED__") return false;
-    if (isUploadExpiredError(err)) return false;
+    if (isUploadExpiredError(err) || isUnknownResult(err)) return false;
     if (err.requireLogin) return false;
     const code = String(err.code || "");
     if (code.startsWith("GUEST_")) return false;
@@ -731,6 +752,15 @@
         try { getStorage()?.removeItem(keyOf(fileId)); } catch {}
       },
     };
+  }
+
+  // Only a sampled, original native S3 session can be looked up after an
+  // operator lowers the capability. The server still validates the owner,
+  // folder, digest and contract; this is not a permit for a fresh upload.
+  function matchesNativeS3Resume(saved, file, fileId) {
+    return Boolean(saved?.mode === "s3" && /^53[a-f0-9]{32}$/.test(saved.uploadId) &&
+      /^sha256-sample-v1-[a-f0-9]{64}$/.test(fileId) &&
+      saved.fileName === file.name && saved.size === file.size);
   }
 
   async function sleepWithSignal(ms, signal, onTick = null, clock = () => Date.now(), DOMExceptionCtor = scope.DOMException) {
@@ -933,8 +963,15 @@
       telegramLink.sample(bytes, elapsed, interrupted);
     }
 
-    function hashPart(blob, assertActive, hashBlob) {
-      return queuePartHash(blob, assertActive, hashBlob || (b => hashFileBlob(b, getCrypto())));
+    function hashPart(blob, assertActive, hashBlob, item) {
+      const hash = hashBlob || (b => hashFileBlob(b, getCrypto()));
+      const metrics = item && getMetrics();
+      if (!metrics?.measure) return queuePartHash(blob, assertActive, hash);
+      const queuedAt = perfNow();
+      return queuePartHash(blob, assertActive, b => {
+        metrics.add?.(item, "hashQueueMs", perfNow() - queuedAt);
+        return metrics.measure(item, "hashMs", () => hash(b));
+      });
     }
 
     async function directUpload(ctx) {
@@ -955,18 +992,23 @@
 
       // Audio keeps its replayable form so a rejected sendAudio can fall back to sendDocument.
       let descriptor;
-      if (mode === "telegram" && limit?.streamDirect && item.size > 0 &&
-          !shareOptions?.password && !/^audio\//i.test(item.file.type) &&
+      if ((mode === "telegram" || mode === "r2") && limit?.streamDirect && item.size > 0 &&
+          !shareOptions?.password && (mode !== "telegram" || !/^audio\//i.test(item.file.type)) &&
           (!item.file.type || /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(item.file.type))) {
-        const encoded = encodeURIComponent(JSON.stringify({
-          name: item.file.name, size: item.size,
-          type: item.file.type || "application/octet-stream",
-          fields: { ...shareOptions, folderPath: folderPath ?? "" },
-        }));
-        if (encoded.length <= 8192) descriptor = encoded;
+        const fields = Object.fromEntries(Object.entries(shareOptions || {}).filter(([, v]) => v != null && v !== ""));
+        // Unknown form options (and passwords above) stay in the multipart body,
+        // never in a header. An old server advertises no raw capability.
+        if (mode !== "r2" || Object.keys(fields).every(key => ["expiresIn", "expires_in", "slug", "shareSlug"].includes(key))) {
+          const encoded = encodeURIComponent(JSON.stringify({
+            name: item.file.name, size: item.size,
+            type: item.file.type || "application/octet-stream",
+            fields: { ...fields, folderPath: folderPath ?? "" },
+          }));
+          if (encoded.length <= 8192) descriptor = encoded;
+        }
       }
 
-      let transferStarted;
+      let transferStarted, rawR2Dispatched = false;
       const maxAttempts = 3;
       const data = await retry(() => {
         let lastTime = dateNow();
@@ -974,6 +1016,7 @@
         ctx.onStatus?.("上传中", "");
         return ctx.withSlot(mode, () => {
           transferStarted = dateNow();
+          rawR2Dispatched = mode === "r2" && !!descriptor;
           return ctx.sendXhr(
             ctx.endpoint("direct"),
             descriptor ? item.file : buildFormData(),
@@ -996,16 +1039,22 @@
             descriptor ? "application/octet-stream" : undefined,
             undefined,
             undefined,
-            descriptor ? { "X-Telegram-File": descriptor } : undefined,
+            descriptor ? { [mode === "r2" ? "X-R2-File" : "X-Telegram-File"]: descriptor } : undefined,
           );
         }, item.size, false);
       }, {
         maxAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
-          if (descriptor && err.code === "USE_MULTIPART") {
+          if (descriptor && err.code === "USE_MULTIPART" && (mode !== "r2" || err.status === 415)) {
             descriptor = undefined;
             return "again";
+          }
+          // A missing XHR progress event is not proof the origin missed the PUT.
+          if (rawR2Dispatched && (err.networkError || err.isTimeout || err.status >= 500)) {
+            err.code = "UPLOAD_RESULT_UNKNOWN";
+            err.message = "未能确认 R2 是否已保存文件，请先检查上传记录再决定是否重传。";
+            return;
           }
           if (mode === "telegram") {
             if (err.code === "TG_RESULT_UNKNOWN" || (err.bodySent && (err.networkError || err.isTimeout || err.status >= 500))) {
@@ -1023,6 +1072,7 @@
             err.message = "未能确认存储是否已保存文件，请先检查上传记录再决定是否重传。";
             return;
           }
+          if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
           // Admin surface must never replay a potentially accepted direct write.
           if (ctx.strictNoReplay && item.directStarted) return;
           if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
@@ -1055,9 +1105,11 @@
 
     // The console owns queue intent, display and storage I/O; the file uploader
     // owns session/receipt fields and the checkpoint format consumed on resume.
-    function chunkCheckpoint(file, mode, uploadId, chunkSize, abortedAttempt) {
+    function chunkCheckpoint(file, mode, uploadId, chunkSize, abortedAttempt, item) {
       return {
         uploadId, chunkSize, size: file.size, fileName: file.name, mode,
+        ...(item?.pendingComplete?.uploadId === uploadId ? { pendingComplete: item.pendingComplete } : {}),
+        ...(item?.reconcileOnly ? { reconcileOnly: true } : {}),
         ...(abortedAttempt && abortedAttempt.uploadId === uploadId ? { abortedAttempt } : {}),
       };
     }
@@ -1066,13 +1118,15 @@
       // An in-flight send can still record a mid-body abort without any receipt.
       // A UI pause alone must not overwrite that checkpoint with an empty one.
       if (!item.uploadId || !item.fileId || !Array.isArray(item.chunkDone) || !item.chunkDone.length) return null;
-      return chunkCheckpoint(item, mode, item.uploadId, item.chunkSize || 0, item._abortedTelegramAttempt);
+      return chunkCheckpoint(item, mode, item.uploadId, item.chunkSize || 0, item._abortedTelegramAttempt, item);
     }
 
     function endChunkSession(item, { forRestart = false } = {}) {
       const oldUploadId = item.uploadId;
       item.uploadId = null;
       delete item._abortedTelegramAttempt;
+      delete item.pendingComplete;
+      delete item.reconcileOnly;
       // A manual restart forgets the receipts but retains the previous part size.
       if (!forRestart) item.chunkSize = 0;
       item.chunkDone = [];
@@ -1081,14 +1135,16 @@
     }
 
     function restoreChunkCheckpoint(ctx, item, file, mode, minChunkSize) {
-      if (item.uploadId || ctx.disableResumeLookup) {
-        return Number.isInteger(item.chunkSize) && item.chunkSize >= minChunkSize ? item.chunkSize : 0;
-      }
+      const existingSize = Number.isInteger(item.chunkSize) && item.chunkSize >= minChunkSize ? item.chunkSize : 0;
+      if (!item.uploadId && ctx.disableResumeLookup) return existingSize;
       const saved = ctx.readResume?.(item.fileId);
+      if (item.uploadId && saved?.uploadId !== item.uploadId) return existingSize;
       if (!saved?.uploadId || saved.size !== file.size || saved.mode !== mode || saved.fileName !== file.name) {
         return 0;
       }
       item.uploadId = saved.uploadId;
+      if (saved.pendingComplete?.uploadId === saved.uploadId) item.pendingComplete = saved.pendingComplete;
+      if (saved.reconcileOnly) item.reconcileOnly = true;
       if (saved.abortedAttempt && saved.abortedAttempt.uploadId === saved.uploadId) {
         item._abortedTelegramAttempt = saved.abortedAttempt;
       }
@@ -1103,7 +1159,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(createPayload()),
-        }));
+        }, controlTimeoutMs(ctx.item.uploadId ? "resume" : "init", ctx.mode)));
         if (initRes.ok && data) return data;
         const retryAfterMs = parseRetryAfterMs(initRes.headers.get("Retry-After"), 3600000, dateNow);
         throw uploadResponseError(initRes.status, data, "初始化分片失败", retryAfterMs, getKVault());
@@ -1111,6 +1167,7 @@
         maxAttempts: maxInitAttempts,
         assertActive: ctx.assertActive,
         onFailure: async (err, { attempt, remaining }) => {
+          if (isRateLimitError(err)) getMetrics()?.add?.(ctx.item, "rateLimitCount");
           if (err?.message === "__ABORTED__" || !isTransientUploadError(err)) return;
           if (await ctx.waitForOnline?.(err)) return "again";
           if (!remaining) return;
@@ -1140,10 +1197,12 @@
       ctx.assertActive();
 
       let savedChunkSize = restoreChunkCheckpoint(ctx, item, file, mode, modeMinChunkSize);
+      if (item.uploadId) getMetrics()?.markResumed?.(item);
       const MAX_SESSION_ATTEMPTS = 3;
       const integrity = item.fileId.startsWith("sha256-sample-v1-");
       const checksumsBySize = new Map();
       let forceFreshSession = false;
+      const protectOriginal = () => Boolean(item.pendingComplete || item.reconcileOnly);
       let repairMissingChunks = null;
 
       for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
@@ -1170,6 +1229,7 @@
           shareOptions: shareOptions ?? null,
           fileId: item.fileId,
           resume: !forceFreshSession,
+          ...(protectOriginal() ? { resumeOnly: true } : {}),
           uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
           recoverCompleted: Boolean(!forceFreshSession && item.uploadId),
         }), measure, computeDelay);
@@ -1178,22 +1238,33 @@
         // The existing digest queue bounds reads; init still owns the contract.
         const earlyDigest = mode === "telegram" && integrity && !isResume && !repairMissingChunks &&
           !checksumsBySize.get(plannedChunkSize)?.has(0)
-          ? hashPart(file.slice(0, plannedChunkSize), ctx.assertActive, hashBlob).catch(() => null)
+          ? hashPart(file.slice(0, plannedChunkSize), ctx.assertActive, hashBlob, item).catch(() => null)
           : null;
-        const initData = await initRequest;
+        const initData = await initRequest.catch(error => {
+          if (protectOriginal() && (isUploadExpiredError(error) || isTransientUploadError(error))) throw unknownCompletion();
+          throw error;
+        });
+        if (protectOriginal() && !initData.completed && (!item.uploadId || initData.uploadId !== item.uploadId)) {
+          throw unknownCompletion();
+        }
         ctx.assertActive();
         forceFreshSession = false;
 
         if (initData.completed === true) {
+          if (!initData.result?.src) throw unknownCompletion();
           if (initData.completionSha256) {
-            const hashes = [];
-            ctx.onStatus?.("正在核对已完成的上传...");
-            for (let start = 0; start < file.size; start += initData.chunkSize) {
-              hashes.push(await hashPart(file.slice(start, start + initData.chunkSize), ctx.assertActive, hashBlob));
-            }
-            const observed = await hashBlob(new (getBlob())([hashes.join("")]));
+            getMetrics()?.markResumed?.(item);
+            const observed = await measure("resumeVerifyMs", async () => {
+              const hashes = [];
+              ctx.onStatus?.("正在核对已完成的上传...");
+              for (let start = 0; start < file.size; start += initData.chunkSize) {
+                hashes.push(await hashPart(file.slice(start, start + initData.chunkSize), ctx.assertActive, hashBlob, item));
+              }
+              return hashBlob(new (getBlob())([hashes.join("")]));
+            });
             ctx.assertActive();
             if (observed !== initData.completionSha256) {
+              if (protectOriginal()) throw unknownCompletion();
               forceFreshSession = true;
               item.uploadId = null;
               item.chunkSize = 0;
@@ -1222,7 +1293,13 @@
         const isFreshTask = !item.uploadId || uploadId !== item.uploadId;
         if (isFreshTask && (item.chunkDone?.length || item.parts?.length)) ctx.clearResume?.(item.fileId);
 
-        const serverDone = Array.isArray(initData.uploadedChunks)
+        // Once complete has gone out, provider-side part listings can vanish.
+        // Verify the original manifest and replay only that exact complete POST.
+        const pending = item.pendingComplete;
+        if (pending && (pending.chunkSize !== chunkSize || pending.totalChunks !== totalChunks ||
+            !Array.isArray(pending.parts) || (integrity && (!Array.isArray(pending.partChecksums) ||
+            pending.partChecksums.length !== totalChunks)))) throw unknownCompletion();
+        const serverDone = pending ? Array.from({ length: totalChunks }, (_, i) => i) : Array.isArray(initData.uploadedChunks)
           ? initData.uploadedChunks.filter(index => Number.isInteger(index) && index >= 0 && index < totalChunks)
           : [];
         let hashes = checksumsBySize.get(chunkSize);
@@ -1235,7 +1312,7 @@
           lookahead.set(0, { digest: earlyDigest });
         }
         const readPartHash = (index, blob) =>
-          hashPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), ctx.assertActive, hashBlob);
+          hashPart(blob ?? file.slice(index * chunkSize, (index + 1) * chunkSize), ctx.assertActive, hashBlob, item);
         const getPartHash = (index, blob) => {
           if (!hashes.has(index)) {
             const read = () => readPartHash(index, blob);
@@ -1248,22 +1325,26 @@
           return hashes.get(index);
         };
 
-        const serverHashes = initData.partChecksums || {};
+        const serverHashes = pending?.partChecksums || initData.partChecksums || {};
         const candidates = integrity ? [...new Set(serverDone)].filter(index =>
           index < totalChunks && !repairMissingChunks?.includes(index)
         ).sort((a, b) => a - b) : [];
 
         // Verify every persisted receipt before entering either network queue.
         let verified = 0;
-        for (const index of candidates) {
-          ctx.assertActive();
-          ctx.onStatus?.(`正在校验已传分片 (${verified}/${candidates.length})`);
-          if ((isTelegramChunked && index !== verified) || !serverHashes[index] ||
-              await getPartHash(index) !== serverHashes[index]) break;
-          verified++;
-          ctx.onStatus?.(`正在校验已传分片 (${verified}/${candidates.length})`);
-        }
+        if (serverDone.length) getMetrics()?.markResumed?.(item);
+        if (candidates.length) await measure("resumeVerifyMs", async () => {
+          for (const index of candidates) {
+            ctx.assertActive();
+            ctx.onStatus?.(`正在校验已传分片 (${verified}/${candidates.length})`);
+            if ((isTelegramChunked && index !== verified) || !serverHashes[index] ||
+                await getPartHash(index) !== serverHashes[index]) break;
+            verified++;
+            ctx.onStatus?.(`正在校验已传分片 (${verified}/${candidates.length})`);
+          }
+        });
         if (verified !== candidates.length) {
+          if (protectOriginal()) throw unknownCompletion();
           forceFreshSession = true;
           repairMissingChunks = null;
           item.uploadId = null;
@@ -1295,7 +1376,7 @@
           })().catch(() => null);
           lookahead.set(index, entry);
         };
-        const collectedParts = (initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
+        const collectedParts = (pending?.parts || initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
         repairMissingChunks = null;
         let uploadedBase = computeUploadedBytes(doneSet, chunkSize, file.size);
         item.uploadId = uploadId;
@@ -1311,7 +1392,7 @@
         const checkpoint = () => {
           item.chunkDone = [...doneSet];
           item.parts = collectedParts.slice();
-          ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt));
+          ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt, item));
           ctx.onCheckpoint?.(uploadedBase);
         };
         ctx.onBeforeParts?.();
@@ -1435,6 +1516,10 @@
                     return result;
                   } catch (error) {
                     if (error?.bodySent) bodySent = true;
+                    if (isTelegramChunked && ctx.isActive() && item.uploadId === uploadId && (isUnknownResult(error) || error.networkError || error.isTimeout)) {
+                      item.reconcileOnly = true;
+                      checkpoint();
+                    }
                     if (isTelegramChunked && sendingStarted && !bodySent &&
                         (!ctx.isActive() || signal.aborted || error.networkError || error.isTimeout)) {
                       const aborted = { uploadId, chunkIndex: index, attemptId, allowSending: true };
@@ -1443,7 +1528,7 @@
                       delete telegramPacing.permit;
                       telegramPacing.attemptId = getCrypto().randomUUID();
                       if (!ctx.isActive() || signal.aborted) {
-                        ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, aborted));
+                        ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, aborted, item));
                       }
                     }
                     if (isTelegramChunked && (error.isTimeout || error.networkError)) {
@@ -1454,6 +1539,9 @@
                 }, size, adaptiveR2);
                 ctx.assertActive();
                 if (!validReceipt(receipt)) {
+                  if (isTelegramChunked) throw Object.assign(new Error("Telegram 分片回执无法核对，已保留原任务。"), {
+                    code: "TG_RESULT_UNKNOWN", retryable: false,
+                  });
                   throw new Error("存储回执与发送的分片不匹配");
                 }
                 return receipt;
@@ -1462,6 +1550,7 @@
                 assertActive: ctx.assertActive,
                 onFailure: async (err, { attempt, remaining }) => {
                   err.chunkIndex = index;
+                  if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
                   lane.reset();
                   ctx.onClearSpeed?.();
                   if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) err.longCooldown = true;
@@ -1482,6 +1571,11 @@
             },
           });
         } catch (failed) {
+          if (isUnknownResult(failed)) {
+            item.reconcileOnly = true;
+            checkpoint();
+          }
+          if (isUploadExpiredError(failed) && protectOriginal()) throw unknownCompletion();
           if (isUploadExpiredError(failed) && sessionAttempt < MAX_SESSION_ATTEMPTS) {
             forceFreshSession = true;
             item.uploadId = null;
@@ -1504,6 +1598,11 @@
         const partChecksums = integrity
           ? await Promise.all(Array.from({ length: totalChunks }, (_, index) => getPartHash(index)))
           : undefined;
+        ctx.assertActive();
+        let ambiguousComplete = Boolean(pending);
+        item.pendingComplete = { uploadId, chunkSize, totalChunks, parts: collectedParts.slice(), partChecksums };
+        // Persist BEFORE the irreversible request, including across a tab close.
+        ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt, item));
         let sessionExpiredAtComplete = false;
         let missingTelegramChunks = null;
         const maxCompleteAttempts = 5;
@@ -1515,13 +1614,18 @@
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ uploadId, parts: collectedParts, partChecksums }),
-            }));
+            }, controlTimeoutMs("complete", initData.chunkBackend || effectiveMode)));
+            ctx.assertActive();
+            if ((ambiguousComplete || item.reconcileOnly) && data?.code === "CHUNKS_INCOMPLETE") throw unknownCompletion();
             if ((integrity || isTelegramChunked) && data?.code === "CHUNKS_INCOMPLETE" && sessionAttempt < MAX_SESSION_ATTEMPTS &&
                 !(ctx.strictNoReplay && item.completionUncertain)) {
               missingTelegramChunks = Array.isArray(data.missingChunks) ? data.missingChunks : [];
               return data;
             }
-            if (completeRes.ok && data) return data;
+            if (completeRes.ok) {
+              if (!data?.src) throw unknownCompletion();
+              return data;
+            }
             throw uploadResponseError(
               completeRes.status, data, "合并分片失败",
               parseRetryAfterMs(completeRes.headers.get("Retry-After"), 3600000, dateNow),
@@ -1532,6 +1636,14 @@
             assertActive: ctx.assertActive,
             onFailure: async (err, { attempt, remaining }) => {
               if (err?.message === "__ABORTED__") return;
+              if (isUnknownResult(err)) return;
+              if (isRateLimitError(err)) getMetrics()?.add?.(item, "rateLimitCount");
+              if (isTransientUploadError(err) && err.status !== 429) ambiguousComplete = true;
+              if ((ambiguousComplete || item.reconcileOnly) &&
+                  (isUploadExpiredError(err) || err.code === "UPLOAD_CONTENT_CHANGED")) {
+                Object.assign(err, { code: "UPLOAD_RESULT_UNKNOWN", retryable: false, message: unknownCompletion().message });
+                return;
+              }
               const staged = !isR2Streaming && !isTelegramChunked && initData.chunkBackend !== "s3-native";
               const canRetryStaged = err.code === "CHUNK_READ_RETRY" ||
                 (err.retryable && ["METADATA_WRITE_FAILED", "STAGED_COMMIT_UNAVAILABLE"].includes(err.code));
@@ -1548,7 +1660,10 @@
               if (!(isTransientUploadError(err) || err.code === "R2_HEAD_RETRY" ||
                   err.code === "R2_COMPLETE_RETRY" || err.retryable === true)) return;
               if (await ctx.waitForOnline?.(err)) return "again";
-              if (!remaining) return;
+              if (!remaining) {
+                if (ambiguousComplete) Object.assign(err, { code: "UPLOAD_RESULT_UNKNOWN", retryable: false, message: unknownCompletion().message });
+                return;
+              }
               const wait = computeDelay(attempt, 1000, 12000, err.retryAfterMs);
               await measure("retryWaitMs", () => ctx.sleepCountdown(wait, sec => {
                 ctx.onStatus?.("云端校验合并重试 (" + attempt + "/" + (maxCompleteAttempts - 1) + ")，" + sec + "s 后继续", "warn");
@@ -1560,6 +1675,10 @@
           if (!sessionExpiredAtComplete) throw error;
         }
 
+        if (missingTelegramChunks !== null || sessionExpiredAtComplete) {
+          delete item.pendingComplete;
+          ctx.writeResume?.(item.fileId, chunkCheckpoint(file, mode, uploadId, chunkSize, pendingAbortedAttempt, item));
+        }
         if (missingTelegramChunks !== null) {
           repairMissingChunks = missingTelegramChunks;
           forceFreshSession = false;
@@ -1638,7 +1757,7 @@
           nodes.set(node.id, {
             id: node.id, label: node.label, maxBytes: node.maxBytes, directThreshold: node.directThreshold,
             supportsChunkUpload: node.supportsChunkUpload === true,
-            ...(node.id === "telegram" && node.streamDirect === true ? { streamDirect: true } : {}),
+            ...((node.id === "telegram" || node.id === "r2") && node.streamDirect === true ? { streamDirect: true } : {}),
           });
         }
         configured = nodes;
@@ -1688,13 +1807,24 @@
       });
     }
 
-    async function upload(file, { folderPath, storage, signal, onProgress } = {}) {
+    async function adminResumeStore(storage, folderPath) {
+      const hash = await hashFileBlob(new (scope.Blob)([JSON.stringify([storage, folderPath])]), scope.crypto);
+      return createResumeStore("adminChunkResume:" + hash + ":");
+    }
+    async function findNativeResume(file, folderPath) {
+      const store = await adminResumeStore("s3", folderPath);
+      const fileId = await computeFileId(file);
+      const saved = store.read(fileId);
+      return matchesNativeS3Resume(saved, file, fileId) ? { ...saved, fileId } : null;
+    }
+
+    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt } = {}) {
       signal?.throwIfAborted();
       if (!configured) await getOptions({ signal });
       const node = configured.get(storage);
       if (!node) throw new Error("请选择可用的存储节点");
       if (!file || typeof file.slice !== "function" || !Number.isSafeInteger(file.size) ||
-          file.size < 0 || file.size > node.maxBytes) {
+          file.size < 0 || (file.size > node.maxBytes && node.id !== "s3")) {
         throw new Error("文件大小超出此存储节点的允许范围");
       }
       if (typeof folderPath !== "string" || /[\x00-\x1f\x7f\\]/.test(folderPath) ||
@@ -1704,9 +1834,11 @@
 
       const origin = scope.location.origin;
       const endpoint = action => origin + ADMIN_UPLOAD_PATH + action;
-      const resumeHash = await hashFileBlob(new (scope.Blob)([JSON.stringify([node.id, folderPath])]), scope.crypto);
+      const resumeStore = await adminResumeStore(node.id, folderPath);
+      const oversize = file.size > node.maxBytes;
+      const known = oversize ? await findNativeResume(file, folderPath) : null;
       signal?.throwIfAborted();
-      const resumeStore = createResumeStore("adminChunkResume:" + resumeHash + ":");
+      if (oversize && !known) throw new Error("文件大小超出此存储节点的允许范围");
 
       const activeXhrs = new Set();
       const abortControllers = new Set();
@@ -1716,6 +1848,7 @@
         size: file.size,
         file,
         targetMode: node.id,
+        metricsQueuedAt,
         folderPath,
         status: "uploading",
         statusText: "准备上传",
@@ -1728,7 +1861,13 @@
         directStarted: false,
         directBodySent: false,
         completionUncertain: false,
+        ...(known ? { fileId: known.fileId, uploadId: known.uploadId, reconcileOnly: true, chunkSize: known.chunkSize } : {}),
       };
+
+      const metrics = scope.KVaultUploadMetrics;
+      const measure = (field, run) => metrics ? metrics.measure(task, field, run) : run();
+      let outcome = "failed";
+      metrics?.start(task, "admin");
 
       const isActive = () => !aborted && !signal?.aborted;
       const assertActive = () => {
@@ -1785,7 +1924,9 @@
 
       const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers) => {
         let bodySent = false;
+        const sample = metrics?.request(task, url, body?.size ?? file.size);
         const request = xhrJson(url, {
+          onBytes: bytes => sample?.progress(bytes),
           body,
           timeoutMs,
           withCredentials: true,
@@ -1795,6 +1936,7 @@
             onXhrProgress?.(loaded, total);
           },
           onSent: () => {
+            sample?.sent();
             bodySent = true;
             if (task.directStarted && !task.directBodySent) {
               task.directBodySent = true;
@@ -1806,6 +1948,7 @@
             activeXhrs.add(xhr);
           },
           onSettled: xhr => {
+            sample?.finish();
             activeXhrs.delete(xhr);
           },
         });
@@ -1822,13 +1965,13 @@
         });
       };
 
-      const fetchControl = async (url, fetchOptions = {}) => {
+      const fetchControl = async (url, fetchOptions = {}, timeoutMs) => {
         const ctrl = new AbortController();
         abortControllers.add(ctrl);
         try {
           const req = Object.assign({ credentials: "include" }, fetchOptions);
           if (!req.signal) req.signal = ctrl.signal;
-          const result = await fetchJson(url, { request: req, fetcher: scope.fetch });
+          const result = await fetchJson(url, { request: req, fetcher: scope.fetch, timeoutMs });
           if (url === endpoint("complete") &&
               (result.response.ok || result.response.status === 408 || result.response.status >= 500) &&
               result.data?.code !== "CHUNKS_INCOMPLETE") {
@@ -1918,7 +2061,8 @@
           waitForOnline,
           sleep: ms => sleepForTask(ms),
           sleepCountdown: (ms, onTick) => sleepForTask(ms, onTick),
-          measureRetry: (_cooldown, waitFn) => waitFn(),
+          measure,
+          measureRetry: (cooldown, waitFn) => measure(cooldown ? "cooldownMs" : "retryWaitMs", waitFn),
           onStatus: text => {
             if (text !== undefined && text !== task.statusText) {
               task.statusText = text;
@@ -1975,15 +2119,17 @@
         // Upload responses return raw object keys, including literal #, ?, and
         // slashes. Encode that key as one segment just like the admin file list.
         const url = origin + filePrefix + encodeURIComponent(key);
+        outcome = "complete";
         notify(true);
         return { name: file.name, url, size: file.size };
       } catch (error) {
         // Explicit user cancellation must always surface as AbortError rather than
         // being misclassified as an ambiguous network failure.
-        if (signal?.aborted) signal.throwIfAborted();
+        if (signal?.aborted) { outcome = "abort"; signal.throwIfAborted(); }
         const status = Number(error?.status);
-        if (["TG_RESULT_UNKNOWN", "UPLOAD_RESULT_UNKNOWN"].includes(error?.code) || task.completionUncertain ||
+        if (isUnknownResult(error) || task.completionUncertain ||
             (task.directStarted && (!status || status === 408 || status >= 500))) {
+          outcome = "unknown";
           throw Object.assign(new Error("无法确认文件是否已保存，请先刷新文件列表核对，再决定是否重传"), {
             outcomeUnknown: true, retryable: false,
           });
@@ -1995,16 +2141,20 @@
       } finally {
         signal?.removeEventListener("abort", stop);
         stop();
+        metrics?.finish(task, outcome);
       }
     }
 
-    return Object.freeze({ getOptions, upload });
+    return Object.freeze({ getOptions, upload, findNativeResume });
   }
 
   const api = Object.freeze({
     // Layer 1: Transport & stream primitives
     xhrJson,
     fetchJson,
+    controlTimeoutMs,
+    isUnknownResult,
+    unknownCompletion,
     readJson,
     readTransferEvents,
     // Layer 2: Progress, scheduling, retry & concurrency primitives
@@ -2036,6 +2186,7 @@
     computeFileId,
     createPartHasher,
     createResumeStore,
+    matchesNativeS3Resume,
     createTelegramLinkTracker,
     sleepWithSignal,
     startTelegramPart,

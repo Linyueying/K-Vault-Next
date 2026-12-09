@@ -27,6 +27,7 @@ import { checkAuthentication, isAuthRequired } from "../utils/auth.js";
 import { checkGuestUpload, incrementGuestCount } from "../utils/guest.js";
 import { canDiscardUncommittedFile } from "../utils/file-record.js";
 import {
+  buildShareSummary,
   findShareSlugOwner,
   hasShareOptions,
   parseShareOptions,
@@ -39,6 +40,7 @@ import {
 } from "../utils/chunk-limits.js";
 import { parseByteLength } from "../utils/download-length.js";
 
+import { findR2Publication, matchesMirrorAttempt } from "../utils/r2-publication.js";
 import { retryR2Op } from "../utils/r2-retry.js";
 
 const MB = 1024 * 1024;
@@ -604,7 +606,8 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
           error: error.message,
           ...(error.timedOut ? { timedOut: true } : {}),
           ...(error.code ? { code: error.code } : {}),
-          ...(error.retryable ? { retryable: true } : {}),
+          ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
+          ...(error.reference ? { reference: error.reference } : {}),
         },
         error.status
       );
@@ -1257,6 +1260,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
   let size = 0;
   let uploadedBytes = 0;
   let multipart;
+  let completionDispatched = false;
   let nextPartNumber = 1;
   const parts = [];
   const inFlight = new Set();
@@ -1323,37 +1327,53 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
       if (partError) throw partError;
       parts.sort((a, b) => a.partNumber - b.partNumber);
       signal.throwIfAborted();
-      await retryR2Op(
-        () => multipart.complete(parts),
-        { maxAttempts: 2, baseDelayMs: 250, maxDelayMs: 1000, signal }
-      );
+      completionDispatched = true;
+      await confirmR2MirrorWrite(bucket, objectKey, size, options.customMetadata.transferId, () => multipart.complete(parts));
     } else {
-      await retryR2Op(
-        () => bucket.put(objectKey, lastPart, options),
-        { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1200, signal }
-      );
+      await confirmR2MirrorWrite(bucket, objectKey, size, options.customMetadata.transferId, () => bucket.put(objectKey, lastPart, options));
     }
     return size;
   } catch (error) {
     await Promise.allSettled(inFlight);
-    if (multipart) await multipart.abort().catch((err) => console.warn("R2 URL upload abort failed:", err));
+    if (multipart && !completionDispatched) await multipart.abort().catch((err) => console.warn("R2 URL upload abort failed:", err));
     throw error;
   }
+}
+
+// A timeout can follow a successful write. The URL entry has no client-side
+// resumable session, so never imply that replaying the source POST is safe.
+async function confirmR2MirrorWrite(bucket, key, size, attempt, write) {
+  try { await write(); }
+  catch {
+    let object;
+    try { object = await retryR2Op(() => bucket.head(key), { maxAttempts: 2, baseDelayMs: 150 }); } catch { /* unresolved */ }
+    if (!matchesMirrorAttempt(object, key, size, attempt)) throw unknownR2Mirror(key, attempt);
+  }
+}
+
+function unknownR2Mirror(key, reference) {
+  // Key is kept in operator logs only, never returned as an unpublished link.
+  console.warn('R2 mirror requires reconciliation:', JSON.stringify({ reference, key }));
+  return new RemoteUploadError(409, `无法确认 R2 转存结果；请保留核对编号 ${reference}，不要重新发起转存。`, {
+    code: 'UPLOAD_RESULT_UNKNOWN', retryable: false, reference,
+  });
 }
 
 async function uploadToR2(chunks, fileName, fileExtension, contentType, env, folderPath, signal, commit, progressCtx = null) {
   let objectKey = null;
   let objectWritten = false;
+  let fileSize;
+  const reference = crypto.randomUUID();
   try {
     const fileId = randomId("r2");
     objectKey = `${fileId}.${fileExtension}`;
-    const fileSize = await writeRemoteR2Object(
+    fileSize = await writeRemoteR2Object(
       env.R2_BUCKET,
       objectKey,
       chunks,
       {
         httpMetadata: { contentType },
-        customMetadata: { fileName: encodeURIComponent(fileName), uploadTime: Date.now().toString() },
+        customMetadata: { fileName: encodeURIComponent(fileName), uploadTime: Date.now().toString(), transferId: reference },
       },
       signal,
       progressCtx
@@ -1386,11 +1406,22 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, env, fol
       size: fileSize,
     }]);
   } catch (error) {
-    if (objectWritten && objectKey && typeof env.R2_BUCKET?.delete === "function" &&
-        await canDiscardUncommittedFile(env, `r2:${objectKey}`)) {
-      await env.R2_BUCKET.delete(objectKey).catch((delErr) => {
-        console.warn(`R2 URL upload rollback delete failed (${objectKey}):`, delErr?.message || delErr);
-      });
+    if (objectWritten && objectKey) {
+      // The index write can also succeed and lose its response. Reuse the
+      // current record (including protection) instead of deleting or rewriting it.
+      let published;
+      try {
+        published = await findR2Publication(env, { storageMode: 'r2', fileSize, r2Multipart: { key: objectKey } });
+      } catch { throw unknownR2Mirror(objectKey, reference); }
+      if (published.metadata) {
+        const meta = published.metadata, key = `r2:${objectKey}`;
+        return jsonResponse([{ src: '/file/' + key, ...buildShareSummary(meta, key),
+          fileName: meta.fileName, name: meta.fileName, size: fileSize }]);
+      }
+      // Registration was dispatched. An absent record (notably a cached
+      // KV negative) or a conflicting record is not proof that it failed.
+      // Keep the only copy of the object and return a private audit reference.
+      throw unknownR2Mirror(objectKey, reference);
     }
     if (error instanceof RemoteUploadError) throw error;
     if (error instanceof UploadShareError) throw error;

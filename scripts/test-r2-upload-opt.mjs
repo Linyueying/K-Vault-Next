@@ -607,7 +607,7 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
   assert.equal(completeAttemptsA, 2);
   assert.equal(headCallsA, 2, 'ambiguous acknowledgment and missing completion size each require head');
 
-  // Case B: mp.complete throws & headObj exists with WRONG size -> delete + abort + 400 R2_SIZE_MISMATCH (no fall-through!)
+  // Case B: a mismatched object might belong to a different attempt. Preserve it and the task.
   let abortCallsB = 0;
   let deleteCallsB = 0;
   const idB = hexId(302);
@@ -639,10 +639,11 @@ test('complete.js: transient complete preserves parts, mismatch size fails clean
       },
     },
   });
-  assert.equal(resB.status, 400);
-  assert.equal((await resB.json()).code, 'R2_SIZE_MISMATCH');
-  assert.equal(deleteCallsB, 1);
-  assert.equal(abortCallsB, 1);
+  assert.equal(resB.status, 409);
+  assert.equal((await resB.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(deleteCallsB, 0);
+  assert.equal(abortCallsB, 0);
+  assert.ok(await kv.get('upload:' + idB));
 
   // Case C: mp.complete throws & headObj exists with MATCHING size -> head called ONLY ONCE, succeeds!
   let headCallsC = 0;
@@ -765,6 +766,7 @@ test('abort.js: deduplicates R2 aborts and cleans D1 upload_parts', async (t) =>
     BASIC_USER: 'admin',
     BASIC_PASS: 'secret',
     R2_BUCKET: {
+      async head() { return null; },
       resumeMultipartUpload(key, r2UploadId) {
         return {
           async abort() {
@@ -863,7 +865,7 @@ test('upload.js direct R2 upload: retries transient put and rolls back orphan R2
   assert.equal(deletedKeys.length, 1);
 });
 
-test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls back on metadata failure', async (t) => {
+test('upload-from-url.js R2 mirroring: retries transient uploadPart, retains object after unconfirmed registration', async (t) => {
   // 1. Transient uploadPart failure recovers on 2nd attempt (9MB > 8MB R2_STREAM_PART_SIZE -> multipart)
   let partAttempts = 0;
   let firstPartFinished = false;
@@ -908,7 +910,7 @@ test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls ba
   assert.ok(finalPartOverlapped, "last part can finish while the first is retrying");
   assert.ok(partAttempts >= 3); // 1 failed + 1 succeeded for part 1 + 1 for part 2
 
-  // 2. Metadata write fails after multipart complete -> deletes orphan R2 object
+  // 2. An index write exception is not proof that publication failed.
   const deletedKeys = [];
   let remaining2 = 9;
   t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
@@ -946,8 +948,9 @@ test('upload-from-url.js R2 mirroring: retries transient uploadPart and rolls ba
       },
     },
   });
-  assert.equal(res2.status, 500);
-  assert.equal(deletedKeys.length, 1);
+  assert.equal(res2.status, 409);
+  assert.equal((await res2.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(deletedKeys.length, 0);
 });
 
 test('init returns while expired multipart cleanup is blocked and retains the new index entry', { timeout: 3000 }, async () => {
@@ -959,7 +962,8 @@ test('init returns while expired multipart cleanup is blocked and retains the ne
     uploadId: oldId, key: 'old-key', r2UploadId: 'old-multipart',
     expiresAt: Math.floor(Date.now() / 1000) - 60,
   }]));
-  await kv.put(`upload:${oldId}`, '{}');
+  await kv.put(`upload:${oldId}`, JSON.stringify({ ownerId: 'admin',
+    r2Multipart: { key: 'old-key', uploadId: 'old-multipart' } }));
 
   let startAbort;
   const abortStarted = new Promise(resolve => { startAbort = resolve; });
@@ -972,6 +976,7 @@ test('init returns while expired multipart cleanup is blocked and retains the ne
     R2_BUCKET: {
       async list() { return { objects: [], truncated: false }; },
       async createMultipartUpload() { return { uploadId: 'new-multipart' }; },
+      async head() { return null; },
       resumeMultipartUpload(key, id) {
         assert.equal(id, 'old-multipart');
         return { async abort() { startAbort(); await abortGate; } };
@@ -1020,11 +1025,15 @@ test('KV-only multipart completion indexes the exact selected folder', async () 
   const kv = makeKv(), partSize = 5 * MB, fileSize = partSize + 17;
   const folderPath = '课程/数学 #2 & 资料';
   const pieces = new Map();
-  let object;
+  let object; const receipts = new Map();
   const env = {
     img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret',
     R2_BUCKET: {
-      async put() {},
+      async get(key) { const saved = receipts.get(key); return saved && { json: async () => saved }; },
+      async put(key, text, opts) {
+        if (opts?.onlyIf?.etagDoesNotMatch === '*' && receipts.has(key)) return null;
+        receipts.set(key, JSON.parse(text)); return { key, etag: 'receipt' };
+      },
       async list() { return { objects: [], truncated: false }; },
       async createMultipartUpload() { return { uploadId: 'folder-multipart' }; },
       resumeMultipartUpload(key) {
@@ -1034,7 +1043,7 @@ test('KV-only multipart completion indexes the exact selected folder', async () 
             return { partNumber, etag: 'part-' + partNumber };
           },
           async complete(parts) {
-            object = { key, size: parts.reduce((sum, part) => sum + pieces.get(part.partNumber), 0) };
+            object = { key, etag: 'done', size: parts.reduce((sum, part) => sum + pieces.get(part.partNumber), 0) };
             return { ...object, etag: 'done' };
           },
           async abort() {},
@@ -1055,6 +1064,7 @@ test('KV-only multipart completion indexes the exact selected folder', async () 
   }), env });
   assert.equal(initRes.status, 200);
   const { uploadId } = await initRes.json();
+  assert.match(uploadId, /^52[a-f0-9]{32}$/);
   const parts = [];
   for (let i = 0; i < 2; i++) {
     const res = await uploadChunk({ request: makeChunkRequest(uploadId, i, i ? 17 : partSize), env });
@@ -1113,3 +1123,330 @@ test('a source-bound R2 task rejects local bytes before accessing the bucket', a
   assert.equal(response.status, 409);
   assert.equal((await response.json()).code, 'URL_CHUNK_REQUIRED');
 });
+
+function finalizationPost(endpoint, env, body) {
+  const route = { complete: completeChunks, abort: abortChunks }[endpoint];
+  return route({ env, request: new Request('https://example.test/api/chunked-upload/' + endpoint, {
+    method: 'POST', headers: makeAuthHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body),
+  }) });
+}
+
+async function putR2Task(env, uploadId, patch = {}) {
+  const task = {
+    uploadId, ownerId: 'admin', fileName: 'original.bin', fileSize: 7, totalChunks: 1, chunkSize: 7,
+    storageMode: 'r2', chunkBackend: 'r2', uploadProtocol: 2, createdAt: Date.now(),
+    expiresAt: Math.floor(Date.now() / 1000) + 3600, r2Multipart: { key: 'fixture.bin', uploadId: 'mp-fixture' },
+    ...patch,
+  };
+  await env.img_url.put('upload:' + uploadId, JSON.stringify(task));
+  return task;
+}
+
+for (const useD1 of [false, true]) test('R2 completion receipt retry preserves edits and never republishes (' + (useD1 ? 'D1' : 'KV') + ')', async t => {
+  const migrated = useD1 ? makeMigratedEnv() : {};
+  if (useD1) t.after(() => migrated._db.close());
+  const kv = makeKv();
+  let stored = null, receipt = null, completes = 0, aborts = 0, putReceipts = 0;
+  const env = { ...migrated, BASIC_USER: 'admin', BASIC_PASS: 'secret', img_url: kv, R2_BUCKET: {
+    async get() { return receipt && { json: async () => receipt }; },
+    async put(_key, text) {
+      if (++putReceipts === 1) throw new Error('fixture: receipt unavailable');
+      receipt = JSON.parse(text);
+    },
+    resumeMultipartUpload(key) { return {
+      async complete() { completes++; return stored = { key, size: 7, etag: 'fixture-etag' }; },
+      async abort() { aborts++; }, }; },
+    async head() { return stored; },
+  } };
+  const uploadId = hexId(9001), key = 'r2:fixture.bin';
+  await putR2Task(env, uploadId);
+  const complete = () => finalizationPost('complete', env, { uploadId, parts: [{ partNumber: 1, etag: 'p1' }] });
+  assert.equal((await complete()).status, 503);
+  const edited = { fileName: 'renamed.bin', liked: true, sharePasswordHash: 'hash-fixture', sharePasswordSalt: 'salt-fixture' };
+  if (useD1) {
+    const { getRecordWithKey, registerFileRecord } = await import('../functions/utils/file-record.js');
+    const old = (await getRecordWithKey(env, key, { fresh: true })).record.metadata;
+    assert.ok((await registerFileRecord(env, key, { ...old, ...edited })).ok);
+  } else {
+    const meta = { ...(await kv.get(key, { type: 'json' })), ...edited };
+    await kv.put(key, JSON.stringify(meta), { metadata: { ...meta } });
+  }
+  const before = kv.stats.putKeys.filter(k => k === key).length;
+  assert.equal((await (await finalizationPost('abort', env, { uploadId })).json()).alreadyCompleted, true);
+  const retry = await complete();
+  assert.equal(retry.status, 200);
+  const body = await retry.json();
+  assert.equal(body.fileName, edited.fileName);
+  assert.equal(body.sharePasswordProtected, true);
+  const { getRecordWithKey } = await import('../functions/utils/file-record.js');
+  const saved = (await getRecordWithKey(env, key, { fresh: true })).record.metadata;
+  for (const [field, value] of Object.entries(edited)) assert.equal(saved[field], value, field);
+  assert.equal(kv.stats.putKeys.filter(k => k === key).length, before);
+  assert.equal(completes, 1); assert.equal(aborts, 0);
+  assert.equal((await (await finalizationPost('abort', env, { uploadId })).json()).alreadyCompleted, true);
+});
+
+test('R2 abort keeps pending state on unknown abort, on ambiguous HEAD, or when object is already ready', async () => {
+  const kv = makeKv(), uploadId = hexId(9002);
+  let headMode = 'absent', abortMode = 'reject', aborts = 0;
+  const env = { img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret', R2_BUCKET: {
+    async head() {
+      if (headMode === 'error') throw new Error('injected HEAD failure');
+      return headMode === 'merged' ? { key: 'fixture.bin', size: 7 } : null;
+    },
+    resumeMultipartUpload() { return { async abort() {
+      aborts++;
+      if (abortMode === 'reject') throw new Error('injected unknown abort');
+      headMode = 'merged'; // another isolate completed before the abort response
+    } }; },
+  } };
+  const task = await putR2Task(env, uploadId);
+  await kv.put('user-multiparts:admin', JSON.stringify([{ key: task.r2Multipart.key, r2UploadId: task.r2Multipart.uploadId, uploadId }]));
+  const cancel = () => finalizationPost('abort', env, { uploadId });
+  assert.equal((await cancel()).status, 503);
+  headMode = 'error';
+  assert.equal((await cancel()).status, 503);
+  headMode = 'absent'; abortMode = 'race';
+  const raced = await cancel();
+  assert.equal(raced.status, 409);
+  assert.equal((await raced.json()).code, 'R2_FINALIZATION_PENDING');
+  await putR2Task(env, uploadId, { completionPhase: 'object_ready' });
+  headMode = 'absent';
+  assert.equal((await cancel()).status, 409);
+  assert.equal(aborts, 2);
+  assert.ok(await kv.get('upload:' + uploadId));
+  assert.ok((await kv.get('user-multiparts:admin', { type: 'json' })).length);
+});
+
+test('D1 task guard: overlapping R2 complete and abort cannot destroy a finalizing task', async t => {
+  const migrated = makeMigratedEnv(); t.after(() => migrated._db.close());
+  const kv = makeKv(), uploadId = hexId(9003);
+  let entered, finish; const started = new Promise(r => entered = r), gate = new Promise(r => finish = r);
+  const env = { ...migrated, img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret', R2_BUCKET: {
+    resumeMultipartUpload(key) { return { async complete() { entered(); await gate; return { key, size: 7, etag: 'e' }; },
+      async abort() { assert.fail('must not abort'); } }; }, async put() {}, async head() { return null; },
+  } };
+  await putR2Task(env, uploadId);
+  const pending = finalizationPost('complete', env, { uploadId, parts: [{ partNumber: 1, etag: 'e' }] });
+  await started;
+  try {
+    assert.equal((await finalizationPost('abort', env, { uploadId })).status, 503);
+    assert.ok(await kv.get('upload:' + uploadId));
+  } finally { finish(); }
+  assert.equal((await pending).status, 200);
+});
+
+for (const mode of ['confirmed', 'foreign', 'unavailable']) test('R2 URL lost Complete reply: ' + mode, async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(9 * MB), { headers: { 'Content-Length': String(9 * MB) } }));
+  const kv = makeKv();
+  let stored, completes = 0, aborts = 0;
+  const bucket = {
+    async createMultipartUpload(key, opts) { return {
+      async uploadPart(partNumber) { return { partNumber, etag: 'fixture-' + partNumber }; },
+      async complete() {
+        completes++; stored = { key, size: 9 * MB, customMetadata: opts.customMetadata };
+        throw new Error('fixture: completed, reply lost');
+      }, async abort() { aborts++; },
+    }; },
+    async head() {
+      if (mode === 'unavailable') throw new Error('fixture: temporarily unavailable');
+      return mode === 'foreign' ? { ...stored, customMetadata: { transferId: 'another-attempt' } } : stored;
+    },
+  };
+  const env = { img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret', R2_BUCKET: bucket };
+  const res = await mirrorUpload({ env, request: new Request('https://example.test/api/upload-from-url', {
+    method: 'POST', headers: makeAuthHeaders({ Accept: 'application/json' }),
+    body: JSON.stringify({ url: 'https://origin.example/fixture.bin', storageMode: 'r2' }),
+  }) });
+  const data = await res.json();
+  if (mode === 'confirmed') {
+    assert.equal(res.status, 200);
+    assert.equal(data[0].size, 9 * MB);
+    assert.equal(kv.stats.putKeys.filter(k => k.startsWith('r2:')).length, 1);
+  } else {
+    assert.equal(res.status, 409);
+    assert.equal(data.code, 'UPLOAD_RESULT_UNKNOWN');
+    assert.equal(data.retryable, false);
+    assert.equal(kv.stats.putKeys.filter(k => k.startsWith('r2:')).length, 0);
+  }
+  assert.equal(completes, 1); assert.equal(aborts, 0);
+});
+
+for (const mode of ['same', 'digest', 'replaced', 'wrong-session', 'trashed']) {
+  test('R2 sampled object_ready replay with expired part receipts: ' + mode, async () => {
+    const { chunkSha256 } = await import('../functions/utils/upload-integrity.js');
+    const kv = makeKv(), uploadId = hexId(9004), fileId = 'sha256-sample-v1-' + 'b'.repeat(64);
+    const partHash = 'a'.repeat(64), digest = await chunkSha256(new TextEncoder().encode(partHash));
+    let receipt, providerCalls = 0;
+    const env = { img_url: kv, BASIC_USER: 'admin', BASIC_PASS: 'secret', R2_BUCKET: {
+      async head(key) { return { key, size: 7, etag: mode === 'replaced' ? 'other-etag' : 'saved-etag',
+        customMetadata: { uploadId: mode === 'wrong-session' ? 'foreign' : uploadId } }; },
+      async get() { return receipt && { json: async () => receipt }; },
+      async put(key, body) { receipt = JSON.parse(body); },
+      async delete() { providerCalls++; },
+      resumeMultipartUpload() { providerCalls++; throw new Error('must not reopen upload'); },
+    } };
+    await putR2Task(env, uploadId, { fileId, completionPhase: 'object_ready', completionSha256: digest, r2ObjectEtag: 'saved-etag' });
+    const meta = { fileName: 'edited.bin', fileSize: 7, storageType: 'r2', r2Key: 'fixture.bin',
+      completionSha256: mode === 'digest' ? '0'.repeat(64) : digest, ...(mode === 'trashed' ? { trashedAt: 123 } : {}) };
+    await kv.put('r2:fixture.bin', '', { metadata: meta });
+    const res = await finalizationPost('complete', env, { uploadId, partChecksums: [partHash] });
+    const data = await res.json();
+    if (mode === 'same') {
+      assert.equal(res.status, 200);
+      assert.equal(data.fileName, 'edited.bin');
+      assert.equal(receipt.requestedFileName, 'original.bin');
+      assert.equal(receipt.completionSha256, digest);
+    } else {
+      assert.equal(res.status, 409); assert.equal(data.code, 'UPLOAD_RESULT_UNKNOWN'); assert.equal(data.retryable, false);
+      assert.ok(await kv.get('upload:' + uploadId)); assert.equal(receipt, undefined);
+    }
+    assert.equal(kv.stats.putKeys.filter(k => k === 'r2:fixture.bin').length, 1);
+    assert.equal(providerCalls, 0);
+  });
+}
+
+test('init expiry sweep retains merged/unknown/renewed state and rechecks physical writes after abort', async () => {
+  const kv = makeKv(), wu = makeWaitUntil(), now = Math.floor(Date.now() / 1000);
+  const modes = ['merged', 'unavailable', 'raced', 'renewed'];
+  const entries = modes.map((mode, i) => ({ key: mode, uploadId: hexId(9100 + i), r2UploadId: 'mp-' + mode, expiresAt: now - 60 }));
+  let raceHeads = 0;
+  const aborted = [];
+  let env = { BASIC_USER: 'admin', BASIC_PASS: 'secret', img_url: kv, R2_BUCKET: {
+    async head(key) {
+      if (key === 'unavailable') throw new Error('HEAD deliberately unavailable');
+      if (key === 'merged' || (key === 'raced' && ++raceHeads > 1)) return { key, size: 7 };
+      return null;
+    },
+    async list() { return { objects: [], truncated: false }; },
+    async createMultipartUpload() { return { uploadId: 'new-mp' }; },
+    resumeMultipartUpload(key) { return { async abort() { aborted.push(key); } }; },
+  } };
+  for (const e of entries) await putR2Task(env, e.uploadId, { r2Multipart: { key: e.key, uploadId: e.r2UploadId },
+    expiresAt: e.expiresAt + (e.key === 'renewed' ? 3600 : 0) });
+  await kv.put('user-multiparts:admin', JSON.stringify(entries));
+  const res = await initChunks({ env, waitUntil: wu.waitUntil, request: new Request('https://example.test/api/chunked-upload/init', {
+    method: 'POST', headers: makeAuthHeaders({ 'Content-Type':'application/json' }),
+    body: JSON.stringify({ fileName:'new.bin', fileSize:16*MB, chunkSize:8*MB, totalChunks:2, storageMode:'r2', uploadProtocol:2 }),
+  }) });
+  assert.equal(res.status, 200);
+  await wu.flush();
+  for (const e of entries) assert.ok(await kv.get('upload:' + e.uploadId), e.key);
+  assert.deepEqual(aborted, ['raced']);
+});
+
+for (const mode of ['put-reply-lost', 'index-reply-lost', 'index-unavailable', 'index-written-stale-negative']) {
+  test('R2 single-PUT URL transfer reconciles writes: ' + mode, async t => {
+    t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(7)));
+    const kv = makeKv(), origPut = kv.put.bind(kv);
+    kv.put = async (key, value, options) => {
+      if (mode === 'index-unavailable' && key.startsWith('r2:')) throw new Error('index unavailable');
+      await origPut(key, value, options);
+      if (['index-reply-lost', 'index-written-stale-negative'].includes(mode) && key.startsWith('r2:')) throw new Error('index written, response lost');
+    };
+    const get = kv.getWithMetadata.bind(kv);
+    kv.getWithMetadata = async (key) => mode === 'index-written-stale-negative' && key.startsWith('r2:')
+      ? { value: null, metadata: null } : get(key);
+    let object, puts = 0, deletes = 0;
+    const env = { BASIC_USER:'admin', BASIC_PASS:'secret', img_url:kv, R2_BUCKET: {
+      async put(key, content, options) {
+        puts++; object = { key, size: content.byteLength, customMetadata: options.customMetadata };
+        if (mode === 'put-reply-lost') throw new Error('R2 written, response lost');
+      },
+      async head() { return object; },
+      async delete() { deletes++; throw new Error('delete response lost'); },
+    } };
+    const res = await mirrorUpload({ env, request:new Request('https://example.test/api/upload-from-url', {
+      method:'POST', headers:makeAuthHeaders({ Accept:'application/json' }),
+      body:JSON.stringify({ url:'https://origin.example/note.txt', storageMode:'r2' }),
+    }) });
+    const data = await res.json();
+    assert.equal(puts, 1);
+    if (['index-unavailable', 'index-written-stale-negative'].includes(mode)) {
+      assert.equal(res.status, 409); assert.equal(data.code, 'UPLOAD_RESULT_UNKNOWN'); assert.equal(data.retryable, false);
+      assert.equal(data.reference, object.customMetadata.transferId);
+      assert.ok(!JSON.stringify(data).includes(object.key)); assert.equal(deletes, 0);
+      if (mode === 'index-written-stale-negative') assert.ok(kv.entries.has('r2:' + object.key));
+    } else {
+      assert.equal(res.status, 200); assert.equal(deletes, 0); assert.equal(data[0].size, 7);
+      assert.equal(kv.stats.putKeys.filter(k => k.startsWith('r2:')).length, 1);
+    }
+  });
+}
+
+for (const mode of ['normal', 'claim-not-written', 'claim-ack-lost', 'index-ack-lost', 'index-not-visible', 'done-not-written']) {
+  test('KV-only R2 publication fence: ' + mode, async () => {
+    const uploadId = '52' + hexId(9019), kv = makeKv(), dataKey = 'r2:fixture.bin';
+    const bucketRecords = new Map(); let object, merges = 0, claimed = 0, attempts = 0, indexWrites = 0, doneWrites = 0;
+    let missRecord = false;
+    const origPut = kv.put.bind(kv), origGet = kv.getWithMetadata.bind(kv);
+    kv.put = async (key, text, opts) => {
+      await origPut(key, text, opts);
+      if (key === dataKey && ++indexWrites === 1 && ['index-ack-lost', 'index-not-visible'].includes(mode)) {
+        missRecord = mode === 'index-not-visible';
+        throw new Error('KV acknowledged write lost');
+      }
+    };
+    kv.getWithMetadata = (key) => key === dataKey && missRecord
+      ? { value:null, metadata:null } : origGet(key);
+    const env = { BASIC_USER:'admin', BASIC_PASS:'secret', img_url:kv, R2_BUCKET:{
+      async get(key) { const saved = bucketRecords.get(key); return saved && { json:async () => saved }; },
+      async put(key, text, opts) {
+        const item = JSON.parse(text);
+        if (opts?.onlyIf?.etagDoesNotMatch === '*') {
+          attempts++;
+          if (attempts === 1 && mode === 'claim-not-written') throw new Error('unavailable before write');
+          if (bucketRecords.has(key)) return null;
+          assert.equal(item.phase, 'kv_publishing_v1');
+          assert.equal(item.ownerId, 'admin'); assert.ok(!text.includes('private-password'));
+          bucketRecords.set(key, item); claimed++;
+          if (attempts === 1 && mode === 'claim-ack-lost') throw new Error('R2 claimed; acknowledgement lost');
+        } else {
+          if (++doneWrites === 1 && mode === 'done-not-written') throw new Error('receipt unavailable');
+          assert.equal(item.phase, 'done');
+          bucketRecords.set(key, item);
+        }
+        return { key, etag:'stored' };
+      },
+      resumeMultipartUpload(key) { return { async complete() { merges++; return object = { key, etag:'fixed-etag', size:7 }; } }; },
+      async head() { return object; },
+    } };
+    await putR2Task(env, uploadId, { fileId:'legacy-fingerprint', shareOptions:{ password:'private-password' } });
+    const complete = () => finalizationPost('complete', env, { uploadId, parts:[{ partNumber:1, etag:'e' }] });
+    let res = await complete();
+    if (mode === 'claim-not-written') {
+      assert.equal(res.status, 503); assert.equal(indexWrites, 0); assert.equal(claimed, 0);
+      res = await complete();
+    } else if (['index-ack-lost', 'index-not-visible', 'done-not-written'].includes(mode)) {
+      assert.equal(res.status, mode === 'done-not-written' ? 503 : 409);
+      const old = (await origGet(dataKey)).metadata;
+      const edited = { ...old, fileName:'edited.bin', liked:true, sharePasswordHash:'updated-hash' };
+      await origPut(dataKey, '', { metadata:edited });
+      await kv.delete('upload:' + uploadId); // simulate KV task expiry or negative edge cache
+      missRecord = true;
+      res = await complete();
+      assert.equal(res.status, 409); assert.equal((await res.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+      const cancel = await finalizationPost('abort', env, { uploadId });
+      assert.equal(cancel.status, 409);
+      const status = await getChunkStatus({ env, request:new Request('https://example.test/api/chunked-upload/init?uploadId=' + uploadId,
+        { headers:makeAuthHeaders() }) });
+      assert.equal(status.status, 409);
+      const reinit = await initChunks({ env, request:new Request('https://example.test/api/chunked-upload/init', {
+        method:'POST', headers:makeAuthHeaders({ 'Content-Type':'application/json' }), body:JSON.stringify({
+          uploadProtocol:2, uploadId, resume:false, fileId:'legacy-fingerprint', fileName:'original.bin', storageMode:'r2',
+          fileSize:7, totalChunks:1, chunkSize:5*MB,
+        }),
+      }) });
+      assert.equal(reinit.status, 409);
+      assert.equal((await reinit.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+      assert.equal(indexWrites, 1);
+      missRecord = false;
+      res = await complete();
+      const now = (await origGet(dataKey)).metadata;
+      assert.deepEqual(now, edited);
+    }
+    assert.equal(res.status, 200); assert.equal((await res.json()).sharePasswordProtected, true);
+    assert.equal(merges, 1); assert.equal(claimed, 1); assert.equal(indexWrites, 1);
+    assert.equal([...bucketRecords.values()][0].phase, 'done');
+  });
+}

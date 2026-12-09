@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 const engine = await read('assets/js/upload-engine.js');
+const metricSource = await read('assets/js/upload-metrics.js');
 const folderPath = '课程/资料 + & #';
 const origin = 'https://vault.example';
 const prefix = '/api/manage/upload/';
@@ -15,8 +16,8 @@ const nodes = [
   { id: 'telegram', label: 'Telegram', maxBytes: 2048 * MiB, directThreshold: 1 * MiB, supportsChunkUpload: true },
 ];
 
-function fixture({ setup, write, optionsStatus = 200, optionsReply } = {}) {
-  const calls = [], prefs = new Map();
+function fixture({ setup, write, optionsStatus = 200, optionsReply, metrics = false, timer = setTimeout } = {}) {
+  const calls = [], reports = [], prefs = new Map();
   let loads = 0;
   const document = {
     hidden: false,
@@ -25,7 +26,7 @@ function fixture({ setup, write, optionsStatus = 200, optionsReply } = {}) {
   };
   const ctx = {
     document, location: new URL('/admin/files', origin), URL, URLSearchParams, Blob, FormData,
-    setInterval, clearInterval, setTimeout, clearTimeout, AbortController, DOMException, navigator: { onLine: true },
+    setInterval, clearInterval, setTimeout: timer, clearTimeout, AbortController, DOMException, navigator: { onLine: true },
     performance, crypto,
     KVault: { errorMessage: (data, fallback) => data?.error || fallback },
     localStorage: {
@@ -35,6 +36,10 @@ function fixture({ setup, write, optionsStatus = 200, optionsReply } = {}) {
     async fetch(rawUrl, options) {
       const url = new URL(rawUrl, origin);
       assert.equal(url.origin, origin);
+      if (metrics && url.pathname === '/api/upload-metrics') {
+        reports.push(JSON.parse(options.body));
+        return new Response(null, {status: 204});
+      }
       assert.ok(url.pathname.startsWith(prefix));
       const operation = url.pathname.slice(prefix.length);
       const data = options.body ? JSON.parse(options.body) : null;
@@ -73,9 +78,10 @@ function fixture({ setup, write, optionsStatus = 200, optionsReply } = {}) {
     },
   };
   ctx.window = ctx;
+  if (metrics) runInNewContext(metricSource, ctx);
   runInNewContext(engine, ctx);
   const uploader = ctx.KVaultUploadEngine.createAdminFilesUploader();
-  return { uploader, calls, prefs, get loads() { return loads; } };
+  return { uploader, calls, prefs, reports, get loads() { return loads; } };
 }
 
 test('admin direct upload runs directly inside upload-engine without injecting index.js or Vue', async () => {
@@ -279,4 +285,47 @@ test('ambiguous multipart completion never implicitly creates a second upload se
   assert.equal(rig.calls.filter(item => item.operation === 'init').length, 1);
   assert.equal(completeRequests, 2);
   assert.equal(rig.prefs.size, 1);
+});
+
+test('admin body deadline, expired original, then reload: only the saved complete body is retried', async () => {
+  const uploadId = 'a'.repeat(32), deadlines = [], manifests = [];
+  let initialized = 0;
+  // Shorten only the complete deadline; do not require an online provider or wait minutes.
+  const rig = fixture({metrics: true, timer(fn, ms) {
+    deadlines.push(ms);
+    return setTimeout(fn, ms === 120000 ? 8 : ms);
+  }, setup(op, data) {
+    if (op === 'init') {
+      if (++initialized > 1) {
+        assert.equal(data.resumeOnly, true);
+        assert.equal(data.uploadId, uploadId);
+      }
+      // The provider has discarded its multipart list after publishing.
+      return Response.json({uploadId, chunkSize: 5 * MiB, totalChunks: 1, storageMode: 'r2'});
+    }
+    assert.equal(op, 'complete');
+    manifests.push(data);
+    if (manifests.length === 1) return {ok: true, json: () => new Promise(() => {})};
+    if (manifests.length === 2) return Response.json({code: 'UPLOAD_EXPIRED'}, {status: 404});
+    return Response.json({src: '/file/reconciled'});
+  }, write(xhr, op, body) {
+    assert.equal(op, 'chunk');
+    xhr.upload.onload({lengthComputable: true, loaded: body.size, total: body.size});
+    xhr.reply({success: true, partNumber: 1, etag: 'original', sha256: xhr.headers.get('X-Chunk-SHA256')});
+  }});
+  const file = new File([new Uint8Array(MiB + 7)], 'private-name.bin');
+  await assert.rejects(rig.uploader.upload(file, {folderPath, storage: 'r2'}), {outcomeUnknown: true, retryable: false});
+  assert.equal(JSON.parse([...rig.prefs.values()][0]).pendingComplete.parts[0].etag, 'original');
+  const receipt = await rig.uploader.upload(file, {folderPath, storage: 'r2'});
+  assert.ok(receipt.url.endsWith('/file/reconciled'));
+  assert.equal(rig.calls.filter(x => x.operation === 'chunk').length, 1);
+  assert.deepEqual(manifests, [manifests[0], manifests[0], manifests[0]]);
+  assert.deepEqual(new Set(deadlines.filter(ms => ms >= 30000)), new Set([30000, 45000, 120000]));
+  assert.deepEqual(rig.reports.map(r => [r.source, r.outcome, r.resumed, r.newlyConfirmedBytes]),
+    [['admin','unknown',false,file.size], ['admin','complete',true,0]]);
+  assert.equal(rig.reports[1].confirmedBytes, file.size);
+  assert.ok(rig.reports[1].resumeVerifyMs >= 0 && rig.reports[1].hashMs >= 0 && rig.reports[1].hashQueueMs >= 0);
+  assert.equal(rig.reports[1].sentBytes, 0);
+  assert.ok(!JSON.stringify(rig.reports).includes(file.name));
+  assert.equal(rig.prefs.size, 0);
 });

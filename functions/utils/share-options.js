@@ -188,7 +188,7 @@ function randomSalt() {
  * @returns The metadata that was written.
  * @throws When the requested slug is already taken by another file.
  */
-export async function applyShareOptions(env, key, originalMetadata, options, { registerFile = false } = {}) {
+export async function applyShareOptions(env, key, originalMetadata, options, { registerFile = false, beforeKvPut } = {}) {
   const nextMetadata = { ...(originalMetadata || {}) };
   const oldSlug = sanitizeShareSlug(originalMetadata?.shareSlug || '');
 
@@ -251,6 +251,7 @@ export async function applyShareOptions(env, key, originalMetadata, options, { r
     }
   }
 
+  if (beforeKvPut) await beforeKvPut();
   await env.img_url.put(key, kvValue, { metadata: kvMeta });
 
   // 登记记录索引，使后续按裸 ID 的查找走快路径。与

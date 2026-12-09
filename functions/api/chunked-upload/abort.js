@@ -1,6 +1,7 @@
-import { getOwnerId, normalizeUploadId, readUploadTask } from '../../utils/upload-task.js';
+import { cancelStagedSession, isStagedSessionId, sessionError } from '../../utils/staged-upload-session.js';
+import { getOwnerId, normalizeUploadId, readUploadTask, isTelegramSessionId } from '../../utils/upload-task.js';
 import { abortNativeS3, isS3NativeId, isS3NativeTask, s3NativeTaskKey } from '../../utils/s3-native-upload.js';
-import { releaseUploadPermit } from '../../utils/telegram-permit.js';
+import { pendingTelegramSendResponse, releaseUploadPermit } from '../../utils/telegram-permit.js';
 /**
  * Abort a chunked upload task and release R2 multipart space.
  * POST /api/chunked-upload/abort
@@ -20,16 +21,18 @@ import { releaseUploadPermit } from '../../utils/telegram-permit.js';
  *   4) 清掉 resume-map:<ownerId>:<fileId>，避免孤儿任务被断点续传误命中
  *
  * 归属校验：只允许 abort 自己 ownerId 下的任务，禁止越权。
- * 幂等：uploadId 不存在 / R2 已 complete 或已 abort 都安全返回 ok。
+ * 幂等：已登记则返回 alreadyCompleted；存储结果不明时不可清理恢复凭据。
  * ================================================================
  */
 
+import { abortUnmergedR2, acquireR2FinalizationGuard, findR2Publication, isFencedR2Id, isR2PublicationClaim,
+  matchesR2TaskObject, reconcileR2Publication } from '../../utils/r2-publication.js';
 import { observeUploadRequest } from '../../utils/upload-metrics.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import {
   deletePartStates,
+  readR2Completion,
   deleteResumeMap,
-  resumeMapKey,
 } from '../../utils/chunk-state.js';
 
 import {
@@ -82,6 +85,7 @@ async function handleUploadRequest(context) {
   }
 
   const uploadId = normalizeUploadId(body?.uploadId);
+  if (isFencedR2Id(uploadId) && !env.R2_BUCKET?.get) return unknownR2Abort();
   if (!uploadId) {
     return jsonResponse({ error: 'uploadId 缺失或格式错误' }, 400);
   }
@@ -103,6 +107,22 @@ async function handleUploadRequest(context) {
   }
 
   if (taskData && taskData.uploadProtocol !== 2) return jsonResponse({ code: 'UPLOAD_EXPIRED' }, 404);
+
+  if (isStagedSessionId(uploadId)) {
+    // A single UPDATE decides whether cancellation can win against a physical write.
+    let phase;
+    try { phase = await cancelStagedSession(env, uploadId, ownerId); }
+    catch (error) { return sessionError(error); }
+    if (phase === 'forbidden') return jsonResponse({ error: '无权操作该上传任务' }, 403);
+    if (phase === 'writing' || phase === 'stored') return jsonResponse({
+      error: '目标写入已开始，请保留原任务并核对。', code: 'UPLOAD_RESULT_UNKNOWN', retryable: false,
+    }, 409);
+    if (phase === 'done') return jsonResponse({ ok: true, alreadyCompleted: true });
+    if (phase === 'missing') return jsonResponse({ error: '会话已过期，无法确认取消结果。', code: 'UPLOAD_RESULT_UNKNOWN', retryable: false }, 409);
+    // This cohort stages raw parts under bounded KV TTLs. No published object
+    // is deleted here; a late in-flight chunk, if any, expires naturally.
+    return jsonResponse({ ok: true, canceled: true, alreadyCompleted: false });
+  }
 
   if (isS3NativeId(uploadId)) {
     try {
@@ -128,8 +148,25 @@ async function handleUploadRequest(context) {
     }
   }
 
+  if (!taskData && env.R2_BUCKET && !isTelegramSessionId(uploadId)) {
+    try {
+      const receipt = await readR2Completion(env, uploadId);
+      if (receipt && receipt.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+      if (receipt?.phase === 'done') return jsonResponse({ ok: true, alreadyCompleted: true, cleanupPending: false });
+      if (isR2PublicationClaim(receipt)) {
+        const result = await reconcileR2Publication(env, uploadId, receipt);
+        return result.response || jsonResponse({ ok: true, alreadyCompleted: true, cleanupPending: false });
+      }
+    } catch {
+      return unknownR2Abort();
+    }
+  }
   if (!taskData || isTelegramUpload(taskData)) {
     try {
+      if (!taskData && isTelegramSessionId(uploadId)) {
+        const pendingSend = await pendingTelegramSendResponse(env.DB, uploadId, ownerId);
+        if (pendingSend) return pendingSend;
+      }
       const journal = await readTelegramUploadJournal(env, uploadId);
       if (journal && journal.ownerId !== ownerId) {
         return jsonResponse({ error: '无权操作该上传任务' }, 403);
@@ -154,62 +191,59 @@ async function handleUploadRequest(context) {
     }
   }
 
-  // ============================================
-  // 4. abort R2 multipart —— 按 key+r2UploadId 去重，避免重复调用
-  // ============================================
-  const seenCandidates = new Set();
-  const r2Candidates = [];
-  const pushCandidate = (key, r2UploadId) => {
-    if (!key || !r2UploadId || !env.R2_BUCKET) return;
-    const sig = `${key}::${r2UploadId}`;
-    if (seenCandidates.has(sig)) return;
-    seenCandidates.add(sig);
-    r2Candidates.push({ key, r2UploadId });
-  };
-
-  if (taskData?.r2Multipart?.key && taskData?.r2Multipart?.uploadId) {
-    pushCandidate(taskData.r2Multipart.key, taskData.r2Multipart.uploadId);
-  }
-  let matchedPendingTotalChunks = 0;
-  if (Array.isArray(pending)) {
-    for (const entry of pending) {
-      if (entry?.uploadId === uploadId) {
-        pushCandidate(entry.key, entry.r2UploadId);
-        if (Number(entry.totalChunks) > matchedPendingTotalChunks) {
-          matchedPendingTotalChunks = Number(entry.totalChunks);
-        }
+  const listed = Array.isArray(pending) ? pending.filter(e => e?.uploadId === uploadId) : [];
+  if (taskData?.storageMode === 'r2' || taskData?.r2Multipart || listed.some(e => e.r2UploadId)) {
+    let release;
+    try {
+      release = await acquireR2FinalizationGuard(env, uploadId);
+      if (!release) return unknownR2Abort();
+      const receipt = await readR2Completion(env, uploadId);
+      if (receipt && receipt.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+      if (receipt?.phase === 'done') return jsonResponse({ ok: true, alreadyCompleted: true, cleanupPending: false });
+      if (isR2PublicationClaim(receipt)) {
+        const result = await reconcileR2Publication(env, uploadId, receipt);
+        return result.response || jsonResponse({ ok: true, alreadyCompleted: true, cleanupPending: false });
       }
+      const current = await readUploadTask(env, uploadId);
+      if (current && current.ownerId !== ownerId) return jsonResponse({ error: '无权操作该上传任务' }, 403);
+      const task = current || taskData;
+      const candidates = new Map();
+      for (const entry of listed) {
+        if (entry.key && entry.r2UploadId) candidates.set(entry.key + ':' + entry.r2UploadId, [entry.key, entry.r2UploadId]);
+      }
+      if (task?.r2Multipart?.key && task.r2Multipart.uploadId) {
+        const { key, uploadId: id } = task.r2Multipart;
+        candidates.set(key + ':' + id, [key, id]);
+      }
+      // Conflicting locators are not permission to delete multiple uploads.
+      if (candidates.size !== 1 || !env.R2_BUCKET) return unknownR2Abort();
+      const [[key, id]] = candidates.values();
+      const result = await abortUnmergedR2(env.R2_BUCKET, key, id, task?.completionPhase === 'object_ready');
+      if (result.retained) {
+        if (task?.r2Multipart?.key === key && matchesR2TaskObject(result.object, task)) {
+          const found = await findR2Publication(env, task, task.completionSha256);
+          if (found.metadata) return jsonResponse({ ok: true, alreadyCompleted: true, cleanupPending: false });
+        }
+        return jsonResponse({ error: '对象可能已合并；请保留当前任务并重试完成，不要从头上传。', code: 'R2_FINALIZATION_PENDING', retryable: false }, 409);
+      }
+      await cleanAbortedTask(env, ownerId, uploadId, task, pending, Math.max(0, ...listed.map(e => Number(e.totalChunks) || 0)));
+      return jsonResponse({ ok: true, abortedR2: true, cleanupPending: false, deletedTelegramChunks: 0 });
+    } catch {
+      return unknownR2Abort();
+    } finally {
+      if (release) await release();
     }
   }
+  if (taskData) await cleanAbortedTask(env, ownerId, uploadId, taskData, pending);
+  return jsonResponse({ ok: true, abortedR2: false, deletedTelegramChunks: 0 });
+}
 
-  let abortedR2 = false;
-  if (r2Candidates.length > 0) {
-    const abortResults = await Promise.allSettled(
-      r2Candidates.map(async (c) => {
-        const mp = env.R2_BUCKET.resumeMultipartUpload(c.key, c.r2UploadId);
-        await mp.abort();
-        console.log(`Aborted R2 multipart: key=${c.key}, r2UploadId=${c.r2UploadId}`);
-        return true;
-      })
-    );
-    abortedR2 = abortResults.some((r) => r.status === 'fulfilled' && r.value === true);
-    abortResults.forEach((r, idx) => {
-      if (r.status === 'rejected') {
-        console.warn(
-          `abort R2 multipart failed (${r2Candidates[idx].r2UploadId}):`,
-          r.reason?.message || r.reason
-        );
-      }
-    });
-  }
+function unknownR2Abort() {
+  return jsonResponse({ error: '暂时无法确认 R2 取消结果，已保留恢复状态', code: 'R2_ABORT_RETRY', retryable: true }, 503);
+}
 
-  // ============================================
-  // 5. 并行清理 KV / D1 痕迹（含 upload_parts / part-state，防止孤儿状态泄漏）
-  // ============================================
-  if (!taskData && !r2Candidates.length) {
-    return jsonResponse({ ok: true, abortedR2: false, deletedTelegramChunks: 0, message: '任务已结束或不存在' });
-  }
-  const totalChunks = Number(taskData?.totalChunks || matchedPendingTotalChunks || 0);
+async function cleanAbortedTask(env, ownerId, uploadId, taskData, pending, listedTotal = 0) {
+  const totalChunks = Number(taskData?.totalChunks || listedTotal);
   const cleanupJobs = [
     env.img_url.delete(`upload:${uploadId}`).catch(() => {}),
     deletePartStates(env, uploadId, totalChunks).catch((err) => {
@@ -229,21 +263,11 @@ async function handleUploadRequest(context) {
   }
 
   if (taskData?.fileId) {
-    cleanupJobs.push(env.img_url.delete(resumeMapKey(ownerId, taskData.fileId)).catch(() => {}));
+    cleanupJobs.push(deleteResumeMap(env, ownerId, taskData.fileId, uploadId));
   }
 
   await Promise.allSettled(cleanupJobs);
-
-  return jsonResponse({
-    ok: true,
-    abortedR2,
-    deletedTelegramChunks: 0,
-    message: abortedR2
-      ? '已取消上传并释放 R2 空间'
-      : '任务已清理（R2 分片可能已不存在或已过期）',
-  });
 }
-
 
 async function abortTelegramTask(env, uploadId, ownerId, task, journal) {
   const release = await acquireTelegramUploadGuard(env, uploadId);
@@ -257,6 +281,11 @@ async function abortTelegramTask(env, uploadId, ownerId, task, journal) {
         ok: true, alreadyCompleted: true, cleanupPending: false, deletedTelegramChunks: 0,
         message: '上传已经完成',
       });
+    }
+
+    if (isTelegramSessionId(uploadId)) {
+      const pendingSend = await pendingTelegramSendResponse(env.DB, uploadId, ownerId);
+      if (pendingSend) return pendingSend; // Do not evict our only evidence or claim an unknown message was deleted.
     }
 
     if (outcome?.phase === 'finalizing') {

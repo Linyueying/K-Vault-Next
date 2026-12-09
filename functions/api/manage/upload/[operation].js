@@ -35,7 +35,9 @@ export function onRequestGet(context) {
   const options = nodes.filter(([id]) => configured[id]).map(([id, label]) => {
     const { directThreshold, maxBytes, supportsChunkUpload } = limits[id];
     const capability = limits[id].streamDirect ? { streamDirect: true } : {};
-    return { id, label, ...capability, directThreshold, maxBytes, supportsChunkUpload };
+    return { id, label, ...capability, directThreshold, maxBytes, supportsChunkUpload,
+      ...(id === 's3' && { stagedMaxBytes: limits.s3.stagedMaxBytes }),
+      ...(limits[id].nativeMultipart && { nativeMultipart: limits[id].nativeMultipart }) };
   });
   return json({ options });
 }

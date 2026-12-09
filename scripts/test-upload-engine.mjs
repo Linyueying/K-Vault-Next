@@ -294,3 +294,54 @@ test('task scheduler stops on a synchronous dispatch failure and can be pumped a
   await pump();
   assert.equal(calls, 2);
 });
+
+test('R2 direct uses the negotiated raw body only; credentials and uncertain writes never leak or replay', async () => {
+  const uploader = UploadEngine.createFileUploader();
+  const file = new File(['abc'], '路径.txt', { type: 'text/plain' });
+  async function send(streamDirect, shareOptions, failure) {
+    const writes = [];
+    const start = uploader.directUpload({
+      mode: 'r2', item: { size: file.size, file }, folderPath: '资料', limit: { streamDirect }, shareOptions,
+      endpoint: () => '/upload', withSlot: (_, fn) => fn(), isActive: () => true, assertActive: () => {},
+      sendXhr: async (_url, body, _progress, _timeout, _contentType, _sha, _ticket, headers) => {
+        writes.push({ body, headers });
+        if (writes.length === 1 && failure) throw Object.assign(new Error(failure.code), failure);
+        return [{ src: '/file/r2:ok' }];
+      },
+    });
+    return { writes, start };
+  }
+  const raw = await send(true, { expires_in: 30, password: undefined });
+  await raw.start;
+  assert.equal(raw.writes[0].body, file);
+  assert.deepEqual(JSON.parse(decodeURIComponent(raw.writes[0].headers['X-R2-File'])).fields, { expires_in: 30, folderPath: '资料' });
+  for (const [enabled, options] of [[false, null], [true, { password: 'secret' }], [true, { custom: 'future' }]]) {
+    const legacy = await send(enabled, options);
+    await legacy.start;
+    assert.ok(legacy.writes[0].body instanceof FormData);
+    assert.equal(legacy.writes[0].headers, undefined);
+  }
+  const fallback = await send(true, null, { code: 'USE_MULTIPART', status: 415 });
+  await fallback.start;
+  assert.equal(fallback.writes.length, 2);
+  assert.ok(fallback.writes[1].body instanceof FormData);
+  for (const failure of [{ code: 'UPLOAD_RESULT_UNKNOWN', status: 409 }, { code: 'lost', status: 0, bodySent: true, networkError: true },
+    { status: 0, networkError: true }, { status: 0, isTimeout: true }, { status: 502 }]) {
+    const unknown = await send(true, null, failure);
+    await assert.rejects(unknown.start, { code: 'UPLOAD_RESULT_UNKNOWN' });
+    assert.equal(unknown.writes.length, 1);
+  }
+});
+
+test('a control deadline interrupts even an uncooperative reader; external abort remains a cancellation', async () => {
+  const neverReads = async () => ({ok: true, json: () => new Promise(() => {})});
+  await assert.rejects(UploadEngine.fetchJson('/init', {fetcher: neverReads, timeoutMs: 5}), {isTimeout: true});
+  const controller = new AbortController();
+  const wait = UploadEngine.fetchJson('/complete', {fetcher: neverReads, timeoutMs: 10_000, request: {signal: controller.signal}});
+  const reason = new DOMException('User canceled', 'AbortError');
+  controller.abort(reason);
+  await assert.rejects(wait, error => error === reason && !error.isTimeout);
+  assert.ok(UploadEngine.controlTimeoutMs('resume') > UploadEngine.controlTimeoutMs('init'));
+  assert.ok(UploadEngine.controlTimeoutMs('complete', 'kv') > UploadEngine.controlTimeoutMs('complete', 'r2'));
+  assert.equal(UploadEngine.isTransientUploadError({status: 503, code: 'TG_RESULT_UNKNOWN', retryable: true}), false);
+});

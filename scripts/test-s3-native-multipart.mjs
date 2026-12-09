@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, createHmac } from 'node:crypto';
 import { installFixedLengthStream, makeMigratedEnv } from './test-utils.mjs';
+import { getUploadLimits } from '../functions/utils/upload-capabilities.js';
+import { onRequest as download } from '../functions/file/[[path]].js';
 import { getRecordWithKey } from '../functions/utils/file-record.js';
 import { onRequestPost as init, onRequestGet as status } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as chunk } from '../functions/api/chunked-upload/chunk.js';
 import { onRequestPost as complete } from '../functions/api/chunked-upload/complete.js';
 import { onRequestPost as abort } from '../functions/api/chunked-upload/abort.js';
 import { onRequest as manageGate } from '../functions/api/manage/_middleware.js';
+import { onRequestGet as adminUploadOptions } from '../functions/api/manage/upload/[operation].js';
+import { onRequestGet as authCheck } from '../functions/api/auth/check.js';
 import { onRequest as saveShare } from '../functions/api/manage/share/[id].js';
 
 installFixedLengthStream();
@@ -74,10 +78,11 @@ function emulateS3(t) {
   t.mock.method(globalThis, 'fetch', async (uri, opts) => {
     const url = new URL(uri);
     assert.equal(url.origin, provider, 'fixture forbids outbound network');
-    const key = url.pathname.match(/^\/(?:storage-api\/)?fixture-bucket\/(.+)$/)?.[1], q = url.searchParams;
+    const wireKey = url.pathname.match(/^\/(?:storage-api\/)?fixture-bucket\/(.+)$/)?.[1], q = url.searchParams;
+    const key = wireKey && decodeURIComponent(wireKey);
     assert.ok(key, 'fixture expects canonical-path provider namespace');
     const { method, headers, body } = opts;
-    calls.push({ method, key, q, headers });
+    calls.push({ method, key, wireKey, q, headers });
     if (q.size || method === 'HEAD') {
       assert.equal(opts.redirect, 'manual');
       verifySignature(url, opts);
@@ -102,6 +107,11 @@ function emulateS3(t) {
       return new Response(object.bytes.subarray(start, end + 1), { status: 206, headers: {
         'content-range': `bytes ${start}-${end}/${object.bytes.length}`, 'content-length': String(end - start + 1),
       } });
+    }
+    if (method === 'GET' && !q.size) {
+      verifySignature(url, opts);
+      return object ? new Response(object.bytes, { headers: { 'content-length': String(object.bytes.length) } })
+        : new Response(null, { status: 404 });
     }
     if (method === 'PUT' && !q.size) {
       state.firstBodyAt ??= performance.now();
@@ -469,8 +479,9 @@ test('native resume-map outage does not create another provider session and retr
   assert.equal(resumed.uploadId, original.uploadId);
   assert.equal(countCreates(), 1);
   failMapOnce();
-  const legacy = await begin({ ...env, S3_NATIVE_MULTIPART: 'false' }, parts);
-  assert.equal(legacy.chunkBackend, 'kv');
+  const disabled = await post(init, { ...env, S3_NATIVE_MULTIPART: 'false' }, payload(parts));
+  assert.equal(disabled.status, 503, 'temporarily unreadable resume map must not switch to staging');
+  assert.equal((await disabled.json()).code, 'S3_RESUME_RETRY');
   assert.equal(countCreates(), 1);
 });
 
@@ -525,4 +536,84 @@ test('controlled S3 route A/B: early provider bytes, no KV staging, same final b
     }
   }
   console.log(JSON.stringify({ lab: 'mock-S3/Node; 6ms per 1MiB ingress block; ABBA', digest: normalized, samples }));
+});
+
+test('S3 publishes separate direct/staged and optional native limits; task-specific rejection precedes any provider data', async t => {
+  const { env, remote, image } = setup(t);
+  const cap = getUploadLimits(env).s3;
+  assert.equal(cap.stagedMaxBytes, 40 * MB);
+  assert.equal(cap.maxBytes, 256 * MB);
+  assert.deepEqual(cap.nativeMultipart, { maxBytes: 256 * MB, minPartBytes: 5 * MB, maxPartBytes: 20 * MB, maxParts: 32 });
+  assert.equal(cap.urlMaxBytes, 40 * MB);
+  const auth = await authCheck({ env, request:new Request(origin + '/api/auth/check?upload=1',
+    { headers:{ authorization:basic(env.BASIC_USER) } }) });
+  assert.equal(auth.status, 200);
+  assert.deepEqual((await auth.json()).uploadBootstrap.storage.uploadLimits.s3.nativeMultipart, cap.nativeMultipart);
+  const admin = await adminUploadOptions({ env, params:{ operation:'options' }, data:{ manageAuth:{ authenticated:true } } });
+  assert.equal(admin.status, 200);
+  const option = (await admin.json()).options.find(node => node.id === 's3');
+  assert.equal(option.stagedMaxBytes, cap.stagedMaxBytes);
+  assert.deepEqual(option.nativeMultipart, cap.nativeMultipart);
+  for (const plan of [getUploadLimits(env, { allowChunked: false }).s3,
+    getUploadLimits({ ...env, S3_NATIVE_MULTIPART: 'false' }).s3,
+    getUploadLimits({ ...env, S3_ENDPOINT: '' }).s3, getUploadLimits({ ...env, img_url: undefined }).s3]) {
+    assert.equal(plan.maxBytes, 40 * MB);
+    assert.equal(plan.nativeMultipart, undefined);
+  }
+  const input = { fileSize: 40 * MB + 1, totalChunks: 3, chunkSize: 20 * MB, resume: false };
+  for (const extra of [{ fileId:'old-fingerprint' }, { rangeSource: {} }, { folderPath:'图'.repeat(150) },
+    { storageMode:'webdav' }, { fileSize: 256 * MB + 1 }]) {
+    assert.equal((await post(init, env, payload([], { ...input, ...extra }))).status, 413);
+  }
+  for (const extra of [{ totalChunks:33 }, { chunkSize:4 * MB }, { chunkSize:21 * MB }]) {
+    assert.equal((await post(init, env, payload([], { ...input, ...extra }))).status, 400);
+  }
+  assert.equal(remote.calls.length, 0);
+  const maximum = await begin(env, [], { fileSize: cap.maxBytes, chunkSize: 8 * MB, totalChunks: 32 });
+  assert.equal(maximum.chunkBackend, 's3-native');
+  assert.equal((await sending(env, maximum.uploadId, 0, Buffer.alloc(8 * MB, 13))).status, 200);
+  assert.equal((await post(abort, env, { uploadId: maximum.uploadId })).status, 200);
+  assert.equal(remote.sessions.size, 0);
+  assert.equal(remote.objects.size, 0);
+  assert.equal(remote.providerBytes, 8 * MB);
+  assert.equal(image.entries.has('s3-native-upload:' + maximum.uploadId), false);
+  assert.ok(!image.puts.some(entry => entry.bytes > 0), 'aborted native parts were not staged in KV');
+});
+
+test('large S3 upload in a Chinese directory resumes, reconciles lost completion, downloads same bytes and never switches to staging', async t => {
+  const { env, remote, image } = setup(t);
+  const parts = [Buffer.alloc(20 * MB, 3), Buffer.alloc(20 * MB, 7), Buffer.from([11])];
+  const opts = { folderPath:'归档/十二 月', chunkSize:20 * MB };
+  const task = await begin(env, parts, opts);
+  assert.equal(task.chunkBackend, 's3-native');
+  assert.equal((await sending(env, task.uploadId, 0, parts[0])).status, 200);
+  const disabled = { ...env, S3_NATIVE_MULTIPART:'false' };
+  const resumed = await begin(disabled, parts, { ...opts, uploadId: task.uploadId });
+  assert.equal(resumed.uploadId, task.uploadId);
+  assert.deepEqual(resumed.uploadedChunks, [0]);
+  for (const i of [1,2]) assert.equal((await sending(disabled, task.uploadId, i, parts[i])).status, 200);
+  remote.completeFault = 'lost';
+  const finished = await finish(disabled, task.uploadId, parts);
+  assert.equal(finished.status, 200, await finished.clone().text());
+  const { src } = await finished.json();
+  assert.ok(src.includes(opts.folderPath));
+  const url = new URL(src, origin);
+  const out = await download({ env:disabled, request:new Request(url, { headers:{ Authorization:basic(env.BASIC_USER) } }),
+    params:{ path:url.pathname.slice('/file/'.length).split('/') } });
+  assert.equal(out.status, 200);
+  assert.equal(hash(new Uint8Array(await out.arrayBuffer())), hash(Buffer.concat(parts)));
+  assert.ok(remote.calls.every(c => c.wireKey.startsWith(encode('归档') + '/' + encode('十二 月') + '/')));
+  assert.equal(remote.calls.filter(c => c.method === 'PUT').length, 3);
+  assert.equal(remote.calls.filter(c => c.headers.range).length, 3, 'verify every part after a lost Complete');
+  assert.equal(remote.objects.size, 1);
+  assert.ok(!image.puts.some(entry => entry.key.startsWith('chunk:')));
+  assert.equal((await post(abort, disabled, { uploadId:task.uploadId })).status, 200);
+  assert.equal(remote.objects.size, 1);
+  // Do not replace an explicit original task with a second session if both
+  // the task and its completion receipt are unavailable after publication.
+  image.entries.delete('upload-done:' + task.uploadId);
+  const unknown = await post(init, disabled, payload(parts, { ...opts, uploadId:task.uploadId }));
+  assert.equal(unknown.status, 409);
+  assert.equal((await unknown.json()).code, 'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(remote.calls.filter(c => c.q.has('uploads')).length, 1);
 });

@@ -186,6 +186,7 @@ async function run() {
     return;
   }
   const scenarios = [
+    ['r2-negotiated-below-20MiB', 20 * mib - 1, 'negotiated', 'r2'],
     ['r2-direct-below-20MiB', 20 * mib - 1, 'direct', 'r2'],
     ['r2-chunked-above-20MiB', 20 * mib + 1, 'chunked', 'r2', 50 * mib],
     ['r2-50MiB-part-plus-tail', 50 * mib + 37, 'chunked', 'r2', 50 * mib],
@@ -201,19 +202,29 @@ async function run() {
     const payload = Buffer.allocUnsafe(bytes);
     for (let at = 0; at < bytes; at += mib) payload.fill((0xa7 + 103 * at / mib) & 255, at, Math.min(at + mib, bytes));
     const digest = createHash('sha256').update(payload).digest('hex');
-    const ms = [];
+    // Probe outside the timer, just as the console loads its capabilities once.
+    const raw = mode === 'negotiated' && (await json('/api/auth/check?upload=1')).uploadBootstrap?.storage?.uploadLimits?.r2?.streamDirect === true;
+    const ms = [], prepareMs = [];
     let countedRequests = 0, countedPuts = 0, countedMessages = 0;
     for (let i = 0; i <= n; i++) { // one warm-up is omitted from every set
       const start = performance.now(), beforeRequests = requests, beforePuts = puts, beforeMessages = messageId;
       let src;
-      if (mode === 'direct' || mode === 'stream') {
+      if (raw) {
+        const file = new File([payload], 'capacity.bin', { type: fileType });
+        const headers = { 'Content-Type': 'application/octet-stream', 'Content-Length': String(file.size),
+          'X-R2-File': encodeURIComponent(JSON.stringify({ name: file.name, size: file.size, type: file.type, fields: { folderPath: '' } })) };
+        if (i) prepareMs.push(performance.now() - start);
+        const [item] = await json('/upload', { method: 'POST', headers, body: file, duplex: 'half' });
+        src = item.src;
+      } else if (mode === 'direct' || mode === 'stream' || mode === 'negotiated') {
         const form = new FormData();
         form.set('storageMode', backend);
         form.set('file', new File([payload], 'capacity.bin', { type: fileType }));
         const encoded = new Response(form);
         const headers = { 'Content-Type': encoded.headers.get('Content-Type') };
         const body = mode === 'stream' ? encoded.body : await encoded.arrayBuffer();
-        if (mode === 'direct') headers['Content-Length'] = String(body.byteLength);
+        if (mode !== 'stream') headers['Content-Length'] = String(body.byteLength);
+        if (i) prepareMs.push(performance.now() - start);
         const [item] = await json('/upload', { method: 'POST', headers, body, duplex: 'half' });
         src = item.src;
       } else {
@@ -273,6 +284,7 @@ async function run() {
     ms.sort((a, b) => a - b);
     const median = quantile(ms, 0.5);
     results.push({ name, bytes, samples: n, p50Ms: Math.round(median), p95Ms: Math.round(quantile(ms, 0.95)),
+      ...(prepareMs.length ? { requestBody: raw ? 'raw' : 'multipart', p50PrepareMs: Math.round(quantile(prepareMs.sort((a, b) => a - b), 0.5)) } : {}),
       medianMBps: +(bytes / 1000 / median).toFixed(2), uploadRequests: countedRequests, fixtureDavPuts: countedPuts, fixtureTelegramSends: countedMessages });
   }
   // Abandon an initialized native multipart after uploading a real part, without publishing a file.

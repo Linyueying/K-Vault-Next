@@ -36,7 +36,7 @@ test('client aggregates retries and storage confirmation, reporting only once at
   assert.equal(requests[0].url, '/api/upload-metrics');
   assert.equal(requests[0].keepalive, true);
   assert.deepEqual(JSON.parse(requests[0].body), {
-    source: 'file', backend: 'r2', outcome: 'complete', sizeBytes: 100,
+    source: 'file', backend: 'r2', outcome: 'complete', sizeBytes: 100, resumed: false, lastByteToLinkMs: 15,
     elapsedMs: 45, queueMs: 10, initMs: 5, firstSendMs: 15, transferMs: 15,
     confirmMs: 15, confirmedBytes: 100, newlyConfirmedBytes: 100, sentBytes: 140, retriedBytes: 100,
   });
@@ -78,4 +78,21 @@ test('request observations separate storage and receipt without consuming the re
   assert.equal(data.status, 503);
   assert.equal(data.failure, 'receipt_write');
   assert.deepEqual(Object.keys(data.phases), ['setup', 'storage', 'receipt']);
+});
+
+test('admin resume groups only sanitized phase durations; logical file size is not new throughput', async t => {
+  const parse = t.mock.method(console, 'log', () => {});
+  const url = 'https://vault.test/api/upload-metrics';
+  const report = {source: 'admin', backend: 'r2', outcome: 'complete', resumed: true,
+    sizeBytes: 512000000, confirmedBytes: 512000000, newlyConfirmedBytes: 12,
+    elapsedMs: 1000, hashMs: 1.6, hashQueueMs: 2.6, resumeVerifyMs: 8, lastByteToLinkMs: 4,
+    fileName: 'secret', uploadId: 'hidden', keys: ['not logged'], sharePassword: 'no'};
+  const response = await onRequestPost({request: new Request(url, {method: 'POST', headers: {
+    Origin: 'https://vault.test', 'Content-Type':'application/json'}, body: JSON.stringify(report)})});
+  assert.equal(response.status, 204);
+  const logged = JSON.parse(parse.mock.calls[0].arguments[0]);
+  assert.equal(logged.newlyConfirmedBytes * 1000 / logged.elapsedMs, 12);
+  assert.deepEqual([logged.source, logged.resumed, logged.hashMs, logged.hashQueueMs, logged.resumeVerifyMs, logged.lastByteToLinkMs],
+    ['admin',true,2,3,8,4]);
+  for (const secret of ['fileName','uploadId','keys','sharePassword']) assert.equal(Object.hasOwn(logged, secret), false);
 });

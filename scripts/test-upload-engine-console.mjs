@@ -87,7 +87,7 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
   assert.equal(item.activeXhrs.size,0);
   assert.equal(initializations,1);
   assert.equal(finalized,1);
-  assert.deepEqual(checkpoints,[[0],[0,2],[0,2,1]]);
+  assert.deepEqual(checkpoints,[[0],[0,2],[0,2,1],[0,2,1]], 'last checkpoint is persisted before calling complete');
 });
 
 for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wrong receipt', 'Telegram pacing']) {
@@ -150,7 +150,7 @@ for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wr
     const app = Object.assign({}, methods, {
       baseURL: 'https://vault.example',
       computeUrlRangeFileId: async () => 'source-fixture',
-      abortUrlChunkSession: async id => { assert.equal(id, 'range-fixture'); aborts++; },
+      abortUrlChunkSession: async id => { assert.equal(id, 'range-fixture'); aborts++; return 'canceled'; },
       applyUrlTaskSuccess: () => { done++; },
     });
     const run = app.runRangeChunkedUrlTask(task, probe, new AbortController());
@@ -233,7 +233,7 @@ test('file queue preserves paused checkpoints and distinguishes restart from com
   Object.assign(app, {
     writeResumeState(id, state) { saved.set(id, structuredClone(state)); },
     clearResumeState(id) { cleared.push(id); saved.delete(id); },
-    abortServerUpload(id) { aborted.push(id); },
+    abortServerUpload(id) { aborted.push(id); return 'canceled'; },
     restartUploadNow() {}, requestUploadScheduling() {}, addToHistory() {}, submitThumbnail() {},
   });
   const item = app.createUploadTask({ name: 'parts.bin', size: 13 }, 'telegram');
@@ -257,7 +257,7 @@ test('file queue preserves paused checkpoints and distinguishes restart from com
   app.pauseUpload(item);
   assert.deepEqual(saved.get(item.fileId), checkpoint, 'an attempt from a different session must not be resumed');
 
-  app.retryUpload(item, true);
+  await app.retryUpload(item, true);
   assert.deepEqual(aborted, ['original']);
   assert.deepEqual(cleared, ['fingerprint']);
   assert.equal(item.uploadId, null);
@@ -414,4 +414,128 @@ test('URL hint uses the reported limit and does not invent Range eligibility', a
   app.guestUploadConfig = { maxFileSize: 1024 };
   assert.match(hint(), /访客限 1024 B/);
   assert.doesNotMatch(hint(), /Range/);
+});
+
+test('a cancellation pending finalization preserves file, original ID and complete manifest', async () => {
+  const { app } = await uploadDirectoryFixture('/upload', true);
+  const saved = new Map(), cleared = [];
+  const pending = {uploadId: 'original', parts: [{partNumber: 1, etag: 'write-receipt'}]};
+  const item = app.createUploadTask({name: 'parts.bin', size: 13}, 'r2');
+  Object.assign(item, {fileId: 'fingerprint', uploadId: 'original', chunkSize: 5, pendingComplete: pending});
+  app.uploadingFiles = [item];
+  Object.assign(app, {
+    readResumeState(id) { return saved.get(id); },
+    writeResumeState(id, state) { saved.set(id, structuredClone(state)); },
+    clearResumeState(id) { cleared.push(id); },
+    abortServerUpload: async () => 'unknown', restartUploadNow() {}, requestUploadScheduling() {},
+  });
+  await app.cancelUpload(item);
+  assert.equal(app.uploadingFiles[0], item);
+  assert.equal(item.outcomeUnknown, true);
+  assert.equal(item.uploadId, 'original');
+  assert.deepEqual(saved.get('fingerprint').pendingComplete, pending);
+  await app.retryUpload(item, true);
+  assert.equal(item.uploadId, 'original', 'restart button reconciles original instead of uploading again');
+  assert.deepEqual(cleared, []);
+});
+
+test('URL completing task rechecks original init with resumeOnly and never refetches any part', async () => {
+  const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
+  const uploadId = 'old-id', url = 'https://origin.example/file', fileId = 'stable-url-id';
+  const parts = [{partNumber: 1, etag: 'stored-etag', size: 9}];
+  const probe = {size: 9, chunkSize: 9, totalChunks: 1, storage:'r2', finalUrl:url};
+  const calls = []; let methods;
+  const ctx = {
+    location:{search:''}, document:{hidden:false}, URLSearchParams, Date, crypto, AbortController, DOMException, setTimeout, clearTimeout, performance,
+    Vue:{reactive:v=>v,markRaw:v=>v,createApp(opts){methods=opts.methods;return {mount(){}};}},
+    async fetch(path, opts) {
+      const action = path.split('/').at(-1), body = JSON.parse(opts.body);
+      calls.push(action); assert.equal(body.uploadId, uploadId);
+      if (action === 'init') {
+        assert.equal(body.resumeOnly, true);
+        return Response.json({uploadId, chunkSize:9,totalChunks:1,parts:[]});
+      }
+      assert.equal(action, 'complete');
+      assert.deepEqual(body.parts, parts);
+      return Response.json({src:'/file/result'});
+    },
+  };
+  ctx.window = ctx;
+  runInNewContext(await read('assets/js/upload-engine.js'), ctx);
+  runInNewContext(await read('assets/js/index.js'),ctx);
+  const app=Object.assign({}, methods, {baseURL:'https://vault.example',computeUrlRangeFileId:async()=>fileId, applyUrlTaskSuccess(){}});
+  const task={url,uploadId,pendingUrlComplete:{uploadId,fileId,chunkSize:9,parts}};
+  await app.runRangeChunkedUrlTask(task,probe,new AbortController());
+  assert.deepEqual(calls,['init','complete']);
+});
+
+test('init resumeOnly never allocates a new R2 multipart session for a missing, invalid or foreign original', async () => {
+  const {onRequestPost} = await import('../functions/api/chunked-upload/init.js');
+  const {r2CompletionKey} = await import('../functions/utils/chunk-state.js');
+  const values = new Map(), receipts = new Map();
+  const kv = {
+    async get(k, opts) { const v=values.get(k); return opts?.type==='json' && v ? JSON.parse(v) : v ?? null; },
+    async put(k,v) { values.set(k,v); }, async delete(k) { values.delete(k); },
+    async getWithMetadata() { return {value:null,metadata:null}; }, async list() { return {keys:[]}; },
+  };
+  let created=0;
+  const env={BASIC_USER:'owner-one',BASIC_PASS:'fixture',img_url:kv,
+    R2_BUCKET:{async createMultipartUpload(){created++;return {uploadId:'provider-id'};},
+      async get(key){return receipts.has(key) ? {json:async()=>receipts.get(key)} : null;}}};
+  const base={uploadProtocol:2,fileName:'fixture.bin',fileSize:10,totalChunks:1,chunkSize:5*1024*1024,storageMode:'r2',fileId:'resume-only-fixture'};
+  const post=(data, auth=env) => onRequestPost({env:auth,request:new Request('https://vault.test/api/chunked-upload/init',{
+    method:'POST',headers:{Authorization:'Basic '+btoa(auth.BASIC_USER+':fixture')},body:JSON.stringify({...base,...data}),
+  })});
+  const fresh=await post({});
+  assert.equal(fresh.status,200);
+  const {uploadId}=await fresh.json();
+  for(const [body, bindings] of [
+    [{resumeOnly:true},env], [{resumeOnly:true,uploadId:'z'},env],
+    [{resumeOnly:true,uploadId:'a'.repeat(32)},env],
+    [{resumeOnly:true,resume:false,uploadId},env],
+    [{resumeOnly:true,uploadId},{...env,BASIC_USER:'different-owner'}],
+  ]) {
+    const r=await post(body,bindings);
+    assert.equal(r.status,409);
+    assert.equal((await r.json()).code,'UPLOAD_RESULT_UNKNOWN');
+  }
+  // Unavailable is not the same as an authoritative miss. Never allocate a
+  // replacement or treat a read outage as a completed/cancelled session.
+  for (const get of [undefined, async () => { throw new Error('receipt read unavailable'); }]) {
+    const res = await post({resumeOnly:true,uploadId}, {...env,R2_BUCKET:{...env.R2_BUCKET,get}});
+    assert.equal(res.status,503);
+    assert.equal((await res.json()).code,'R2_COMPLETE_RETRY');
+    assert.equal(created,1);
+  }
+  const recorded = JSON.parse(values.get('upload:'+uploadId));
+  values.set('share_slug:owned-alias', 'r2:original-key');
+  const done={phase:'done',ownerId:recorded.ownerId,fileId:base.fileId,
+    storageMode:'r2',folderPath:'',requestedFileName:base.fileName,expiresAt:Date.now()+100000,
+    body:{src:'/file/r2:original-key',fileName:'renamed.bin',fileSize:base.fileSize}};
+  receipts.set(r2CompletionKey(uploadId),done);
+  values.set('upload-done:'+uploadId,JSON.stringify(done));
+  const original = await post({resumeOnly:true, uploadId, recoverCompleted:true, shareOptions:{slug:'owned-alias'}});
+  assert.equal(original.status,200);
+  assert.equal((await original.json()).result.fileName,'renamed.bin');
+  const unrelated = await post({resume:false, shareOptions:{slug:'owned-alias'}});
+  assert.equal(unrelated.status,409,'fresh creation still enforces the alias');
+  assert.equal((await unrelated.json()).code,'SLUG_CONFLICT');
+  assert.equal(created,1);
+});
+
+test('stopping an already dispatched single URL write is not permission for individual or bulk replay', async () => {
+  const {app}=await uploadDirectoryFixture('/upload',true);
+  const task={id:'mirror', phase:'saving', singleDispatched:true};
+  const controller=new AbortController();
+  let requeues=0;
+  Object.assign(app,{urlTasks:[task],_urlAborts:new Map([[task.id,controller]]),guardUploadAllowed:()=>true,
+    requeueUrlTask(){requeues++;},pumpUrlQueue(){},stopUrlTicker(){},ensureUrlTicker(){}});
+  await app.cancelUrlTask(task);
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(task.outcomeUnknown, true);
+  assert.equal(task.retryable,false);
+  app.retryAllFailedUrlTasks();
+  app.retryUrlTask(task);
+  app.clearFinishedUrlTasks();
+  assert.deepEqual([requeues,app.urlTasks.length],[0,1]);
 });

@@ -108,7 +108,8 @@ npm run pages:deploy
 | :--- | :---: | :--- |
 | **Cloudflare R2** | **10GB** | 原生 Multipart 分片，大文件首选 |
 | **Telegram** | **2GB** | ≤20MB 直传，>20MB 自动走 18MB 虚拟分片直传（免费，需开启元数据持久化） |
-| **S3 兼容 / WebDAV** | 40MB | 支持 AWS S3 / MinIO / B2 / OSS 及 OpenList / NAS / 坚果云 |
+| **S3 兼容** | 默认 40 MiB；可选原生分片 256 MiB | 扩展上限仅适用于满足条件的本地文件，见[原生分片配置](docs/reference/s3-native-multipart.md) |
+| **WebDAV** | 40 MiB | OpenList / NAS / 坚果云等 |
 | **GitHub** | 40MB | Releases 模式 40MB，Contents 模式 20MB |
 | **HuggingFace** | 35MB | Dataset 仓库 |
 | **Discord** | 25MB | Bot Token 或 Webhook |

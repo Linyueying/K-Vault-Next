@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { verifySharePassword } from '../functions/utils/share-options.js';
+import { makeMigratedEnv } from './test-utils.mjs';
+import { onRequestGet as get, onRequestPost as init } from '../functions/api/chunked-upload/init.js';
+import { onRequestPost as chunk } from '../functions/api/chunked-upload/chunk.js';
+import { onRequestPost as complete } from '../functions/api/chunked-upload/complete.js';
+import { onRequestPost as abort } from '../functions/api/chunked-upload/abort.js';
+
+const bytes = new Uint8Array([19, 37, 51]);
+const digest = createHash('sha256').update(bytes).digest('hex');
+const fileId = 'sha256-sample-v1-' + digest;
+const plan = { uploadProtocol: 2, storageMode: 'webdav', fileSize: 3, fileName: 'demo.dat', totalChunks: 1, fileId };
+function fixture(t) {
+  const db = makeMigratedEnv(); t.after(() => db._db.close());
+  db._db.exec("INSERT INTO deployment_d1_upgrade(singleton,database_id,ready_at) VALUES (1,'fixture-id',1)");
+  const entries = new Map([['config:d1-authority', { value: JSON.stringify({ databaseId: 'fixture-id' }) }]]);
+  const img_url = {
+    async get(k, o) { const v = entries.get(k)?.value ?? null; return v && (o === 'json' || o?.type === 'json') ? JSON.parse(v) : v; },
+    async put(k, value, opts) { entries.set(k, { value, metadata: opts?.metadata }); },
+    async getWithMetadata(k) { return entries.get(k) || { value: null, metadata: null }; },
+    async delete(k) { entries.delete(k); },
+    async list({ prefix }) { return { list_complete: true, keys: [...entries].filter(([k]) => k.startsWith(prefix)).map(([name,v]) => ({ name, metadata:v.metadata })) }; },
+  };
+  const env = { ...db, img_url, KVAULT_REQUIRE_D1: '1', UPLOAD_STAGED_SESSIONS_D1:'1', BASIC_USER: 'admin',
+    BASIC_PASS: 'fixture', WEBDAV_BASE_URL: 'https://dav.invalid', WEBDAV_USERNAME:'u', WEBDAV_PASSWORD:'pwd' };
+  return { env, db: db._db, entries };
+}
+async function call(env, handler, body, qs = '', opts = {}) {
+  const method = handler === get ? 'GET' : 'POST';
+  const headers = { Authorization: 'Basic ' + btoa(env.BASIC_USER + ':fixture'), ...opts };
+  const res = await handler({ env, request:new Request('https://fixture.invalid/api/chunked-upload/test' + qs, {
+    method, headers, ...(body !== null && {body: handler === chunk ? body : JSON.stringify(body)}),
+  }) });
+  const data = await res.json();
+  return { ...data, status:res.status };
+}
+const send = (env,id) => call(env,chunk,bytes,'?uploadId='+id+'&chunkIndex=0', {
+  'Content-Length':String(bytes.length), 'X-Chunk-SHA256':digest, 'Content-Type':'application/octet-stream',
+});
+const finish = (env,id) => call(env,complete,{uploadId:id,partChecksums:[digest]});
+
+test('opt-in staged init, primary resume, authenticated upload and terminal replay do not need a KV task/receipt', async t => {
+  const {env, db, entries}=fixture(t);
+  let puts=0;
+  t.mock.method(globalThis,'fetch', async (_,o) => { assert.equal(o.method,'PUT');puts++;return new Response('',{status:201,headers:{ETag:'"one"'}}); });
+  const first=await call(env,init,plan), id=first.uploadId;
+  assert.equal(first.status,200,JSON.stringify(first)); assert.match(id,/^d1[0-9a-f]{32}$/);
+  assert.ok(!entries.has('upload:'+id)); assert.ok(!entries.has('resume-map:admin:'+fileId));
+  // Disabling enrollment drains this cohort; the old id and fingerprint still find the D1 contract.
+  env.UPLOAD_STAGED_SESSIONS_D1='0';
+  assert.equal((await call(env,init,plan)).uploadId,id);
+  assert.equal((await call({...env,BASIC_USER:'other'},get,null,'?uploadId='+id)).status,403);
+  assert.equal((await send(env,id)).status,200);
+  const resumed=await call(env,init,{...plan,uploadId:id}); assert.deepEqual(resumed.uploadedChunks,[0]);
+  assert.equal(resumed.partChecksums[0],digest);
+  const done=await finish(env,id); assert.equal(done.status,200,JSON.stringify(done));
+  assert.equal(puts,1); assert.ok(!entries.has('upload-done:'+id));
+  assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase,'done');
+  assert.equal(db.prepare('SELECT contract FROM staged_upload_sessions').get().contract,null);
+  assert.equal((await finish(env,id)).src,done.src);
+  assert.equal((await call(env,init,{...plan,uploadId:id,recoverCompleted:true})).result.src,done.src);
+  assert.equal((await call(env,complete,{uploadId:id,partChecksums:['0'.repeat(64)]})).status,409);
+  assert.equal((await call({...env,BASIC_USER:'other'},complete,{uploadId:id,partChecksums:[digest]})).status,403);
+  assert.equal((await call(env,abort,{uploadId:id})).alreadyCompleted,true);
+  assert.equal(puts,1);
+  assert.doesNotMatch((await call(env,init,{...plan,resume:false})).uploadId,/^d1[0-9a-f]{32}$/);
+});
+
+test('D1 cancel and provider write compete atomically; ambiguous physical write cannot be resent',async t=>{
+  const {env,db}=fixture(t);
+  let puts=0, entered, finishPut;
+  const begun=new Promise(r=>{entered=r;});
+  const gate=new Promise(r=>{finishPut=r;});
+  t.mock.method(globalThis,'fetch',async()=>{puts++; entered();await gate;throw Error('fixture: response lost');});
+  const id=(await call(env,init,plan)).uploadId; assert.equal((await send(env,id)).status,200);
+  const pending=finish(env,id);
+  await begun;
+  const cancelled=await call(env,abort,{uploadId:id});
+  assert.equal(cancelled.code,'UPLOAD_RESULT_UNKNOWN'); assert.equal((await finish(env,id)).status,409);
+  finishPut();assert.equal((await pending).code,'UPLOAD_RESULT_UNKNOWN');
+  assert.equal((await finish(env,id)).code,'UPLOAD_RESULT_UNKNOWN');
+  assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase,'writing');
+  assert.equal(puts,1);
+  assert.equal((await call(env,init,{...plan,uploadId:id,recoverCompleted:true})).code,'UPLOAD_RESULT_UNKNOWN');
+  assert.equal((await call(env,get,null,'?uploadId='+id)).code,'UPLOAD_RESULT_UNKNOWN');
+  const id2=(await call(env,init,{...plan,resume:false})).uploadId;
+  assert.equal((await call(env,abort,{uploadId:id2})).canceled,true);
+  assert.equal((await send(env,id2)).status,404);
+  assert.equal((await finish(env,id2)).status,409);
+  assert.equal(puts,1);
+});
+
+test('lost original D1 or swapped DB fails closed; old IDs still use KV; expired contracts never fall back to shadow KV',async t=>{
+  const {env,db,entries}=fixture(t); const other=makeMigratedEnv();t.after(()=>other._db.close());
+  const id=(await call(env,init,plan)).uploadId;
+  entries.set('upload:'+id,{value:db.prepare('SELECT contract FROM staged_upload_sessions').get().contract});
+  for(const DB of [null,other.DB]) {
+    const wrong={...env,DB};
+    assert.equal((await call(wrong,init,plan)).code,'STAGED_COMMIT_UNAVAILABLE');
+    assert.equal((await call(wrong,get,null,'?uploadId='+id)).status,503);
+    assert.equal((await finish(wrong,id)).status,503);
+    assert.equal((await call(wrong,abort,{uploadId:id})).status,503);
+  }
+  assert.equal((await call(env,get,null,'?uploadId='+id)).status,200);
+  db.prepare('UPDATE staged_upload_sessions SET expires_at=0 WHERE upload_id=?').run(id);
+  assert.equal((await call(env,get,null,'?uploadId='+id)).status,404);
+  assert.equal((await call(env,init,{...plan,uploadId:id})).code,'UPLOAD_RESULT_UNKNOWN');
+  const legacy=(await call({...env,UPLOAD_STAGED_SESSIONS_D1:'0'},init,{...plan,resume:false})).uploadId;
+  assert.match(legacy,/^[a-f0-9]{32}$/);
+  assert.equal((await call(env,get,null,'?uploadId='+legacy)).uploadId,legacy);
+});
+
+test('a lost init response or concurrent init cannot create two active contracts; a privacy change needs an explicit restart', async t => {
+  const {env,db}=fixture(t);
+  const [a,b]=await Promise.all([call(env,init,plan),call(env,init,plan)]);
+  const ids=[a,b].filter(r=>r.status===200).map(r=>r.uploadId);
+  assert.ok(ids.length);
+  assert.equal(new Set(ids).size,1);
+  assert.equal((await call(env,init,plan)).uploadId,ids[0]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM staged_upload_sessions').get().n,1);
+  const protectedPlan={...plan,shareOptions:{password:'sample-password'}};
+  assert.equal((await call(env,init,protectedPlan)).code,'UPLOAD_CONTRACT_CHANGED');
+  const fresh=await call(env,init,{...protectedPlan,resume:false});
+  assert.equal(fresh.status,200); assert.notEqual(fresh.uploadId,ids[0]);
+});
+
+test('D1 stored receipt survives missing staged bytes, publication failure, post-publication edits and lost final response',async t=>{
+  const {env,db,entries}=fixture(t);
+  let puts=0;
+  t.mock.method(globalThis,'fetch',async(_,o)=>{assert.equal(o.method,'PUT');puts++;return new Response('',{status:201,headers:{ETag:'"one"'}});});
+  const id=(await call(env,init,plan)).uploadId;
+  assert.equal((await send(env,id)).status,200);
+  db.exec("CREATE TRIGGER block_file BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+  assert.equal((await finish(env,id)).code,'METADATA_WRITE_FAILED');
+  assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase,'stored');
+  const bodyKey='chunk:'+id+':0'; assert.equal(entries.delete(bodyKey),true);
+  for (const req of [await call(env,init,{...plan,uploadId:id,recoverCompleted:true}),await call(env,get,null,'?uploadId='+id)]) {
+    assert.equal(req.status,200); assert.deepEqual(req.uploadedChunks,[0]); assert.equal(req.partChecksums[0],digest);
+  }
+  assert.equal((await call(env,abort,{uploadId:id})).code,'UPLOAD_RESULT_UNKNOWN');
+  db.exec("DROP TRIGGER block_file; CREATE TRIGGER block_outcome BEFORE UPDATE OF phase ON staged_upload_sessions WHEN NEW.phase='done' BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+  assert.equal((await finish(env,id)).code,'STAGED_COMMIT_UNAVAILABLE');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n,1);
+  db.exec("UPDATE files SET file_name='renamed-by-owner',liked=1; DROP TRIGGER block_outcome");
+  const result=await finish(env,id); assert.equal(result.status,200,JSON.stringify(result));
+  assert.equal(db.prepare('SELECT file_name FROM files').get().file_name,'renamed-by-owner');
+  assert.equal(db.prepare('SELECT liked FROM files').get().liked,1);
+  assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase,'done');
+  assert.equal(puts,1);
+});
+
+
+test('an occupied alias only permits authenticated recovery of the same staged contract',async t=>{
+  const {env}=fixture(t);
+  t.mock.method(globalThis,'fetch',async()=>new Response('',{status:201,headers:{ETag:'"one"'}}));
+  const aliasPlan={...plan,shareOptions:{slug:'staged-demo-alias'}};
+  const started=await call(env,init,aliasPlan); assert.equal(started.status,200,JSON.stringify(started));
+  const id=started.uploadId;
+  assert.equal((await send(env,id)).status,200);
+  const done=await finish(env,id); assert.equal(done.status,200,JSON.stringify(done));
+  const resumed=await call(env,init,{...aliasPlan,uploadId:id,recoverCompleted:true});
+  assert.equal(resumed.result?.src,done.src,JSON.stringify(resumed));
+  assert.equal((await call(env,init,{...aliasPlan,resume:false})).code,'SLUG_CONFLICT');
+});
+
+
+test('a password-protected D1 session stores only a salted verifier, stays protected on publication, and cannot change protection via replay',async t=>{
+  const {env,db}=fixture(t);
+  const valid='private-fixture-phrase';
+  const protectedPlan={...plan,shareOptions:{password:valid}};
+  t.mock.method(globalThis,'fetch',async()=>new Response('',{status:201,headers:{ETag:'"one"'}}));
+  const {uploadId:id}=await call(env,init,protectedPlan); assert.ok(id);
+  const row=db.prepare('SELECT contract FROM staged_upload_sessions WHERE upload_id=?').get(id);
+  assert.ok(!row.contract.includes(valid));
+  const before=JSON.parse(row.contract).stagedShareProtection;
+  assert.equal(await verifySharePassword(before,valid),'ok'); assert.equal(await verifySharePassword(before,'wrong'),'invalid');
+  assert.equal((await call(env,init,{...protectedPlan,uploadId:id})).uploadId,id);
+  assert.equal((await call(env,init,{...plan,uploadId:id})).code,'UPLOAD_CONTRACT_CHANGED');
+  assert.equal((await send(env,id)).status,200);
+  const done=await finish(env,id); assert.equal(done.status,200,JSON.stringify(done));
+  const published=db.prepare('SELECT share_password_salt AS sharePasswordSalt,share_password_hash AS sharePasswordHash FROM files').get();
+  assert.equal(published.sharePasswordHash,before.sharePasswordHash);
+  assert.equal(await verifySharePassword(published,valid),'ok'); assert.equal(await verifySharePassword(published,''),'missing');
+  assert.ok(!db.prepare('SELECT outcome FROM staged_upload_sessions WHERE upload_id=?').get(id).outcome.includes(valid));
+  const recovered=await call(env,init,{...protectedPlan,uploadId:id,recoverCompleted:true});
+  assert.equal(recovered.result.src,done.src); assert.ok(!JSON.stringify(recovered).includes(before.sharePasswordHash));
+  assert.equal((await call(env,init,{...plan,uploadId:id,recoverCompleted:true})).code,'UPLOAD_CONTRACT_CHANGED');
+});

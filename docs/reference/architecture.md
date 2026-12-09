@@ -58,7 +58,7 @@ K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图
 | :--- | :--- | :--- | :--- |
 | Telegram（Pages） | 20MB | **2GB** | 单片直传 20MB，大文件自动走虚拟分片流式聚合 |
 | Cloudflare R2 | 100MB | **10GB** | R2 原生 multipart 分片上传 |
-| S3 兼容 | 100MB | 40MB | Worker 内存拼装安全上限 |
+| S3 兼容 | 依供应商 | 暂存 40 MiB；可选原生 256 MiB | 原生仅限符合条件的本地文件；见 [S3 原生分片](s3-native-multipart.md) |
 | WebDAV / GitHub | 未标注 | 40MB | Worker 内存拼装安全上限 |
 | HuggingFace | 35MB / 50GB（LFS） | 35MB | 未接入 LFS 路径 |
 | Discord | 25MB / 50–100MB（L2+） | 25MB | 取保守值 |

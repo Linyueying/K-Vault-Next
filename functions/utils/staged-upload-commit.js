@@ -1,5 +1,6 @@
 // Journal for the one irreversible provider write of a staged upload. A normal
 // API idempotency lease can be taken over; a lost provider response cannot.
+import { isStagedSessionId, stagedSessionJournal } from './staged-upload-session.js';
 import { ensureSchema, IDEMPOTENCY_TTL_SECONDS } from './idempotency.js';
 import { changedCount } from './d1-result.js';
 import { hasD1Binding, isD1Required } from './d1-authority.js';
@@ -141,23 +142,29 @@ export async function finalizeStagedWrite(env, task, digest, prepare, write) {
     return { receipt: row.receipt, recovered: true };
   }
   try {
-    journal = kvJournal(env, id, ownerId);
-    // Before this deployment legacy tasks could have acquired a KV claim.
-    if (!task.commitBackend || backend === 'kv') {
+    if (isStagedSessionId(id)) {
+      journal = stagedSessionJournal(env, id, ownerId, task.confirmedPartChecksums);
       const existing = await journal.read();
       if (existing) return await replay(existing);
+    } else {
+      journal = kvJournal(env, id, ownerId);
+      // Before this deployment legacy tasks could have acquired a KV claim.
+      if (!task.commitBackend || backend === 'kv') {
+        const existing = await journal.read();
+        if (existing) return await replay(existing);
+      }
+      if (backend === 'd1') {
+        await ensureSchema(env);
+        journal = d1Journal(env, id, ownerId);
+        const existing = await journal.read();
+        if (existing) return await replay(existing);
+      } else if (await isD1Required(env)) {
+        return { response: unavailable() }; // Never acquire in a different journal.
+      }
+      // A D1 type pin alone cannot distinguish the original DB from a newly
+      // bound empty one. This secondary fence is not a substitute for D1 CAS.
+      if (await env.img_url.get(witnessKey(id), { type: 'json' })) return { response: unavailable() };
     }
-    if (backend === 'd1') {
-      await ensureSchema(env);
-      journal = d1Journal(env, id, ownerId);
-      const existing = await journal.read();
-      if (existing) return await replay(existing);
-    } else if (await isD1Required(env)) {
-      return { response: unavailable() }; // Never acquire in a different journal.
-    }
-    // A D1 type pin alone cannot distinguish the original DB from a newly
-    // bound empty one. This secondary fence is not a substitute for D1 CAS.
-    if (await env.img_url.get(witnessKey(id), { type: 'json' })) return { response: unavailable() };
     // The old id can outlive both its ordinary KV task TTL and this journal
     // (e.g. restored snapshots). Absence after retention is not proof of no write.
     if (Number.isFinite(task.createdAt) && Date.now() - task.createdAt >= TTL_MS) return { response: unknown() };
@@ -168,7 +175,7 @@ export async function finalizeStagedWrite(env, task, digest, prepare, write) {
   try {
     const contender = await journal.claim(hash);
     if (contender) return await replay(contender);
-    if (backend === 'd1') await env.img_url.put(witnessKey(id), JSON.stringify({ ownerId }), kvExpiry);
+    if (backend === 'd1' && !isStagedSessionId(id)) await env.img_url.put(witnessKey(id), JSON.stringify({ ownerId }), kvExpiry);
   } catch { return { response: unavailable() }; }
   try {
     const receipt = await write(prepared.buffer);

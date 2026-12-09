@@ -242,13 +242,15 @@ test('R2 multipart preserves a common deadline across slow uploads and resume', 
   const kv = makeKv();
   let aborts = 0;
   let created = 0;
+  const merged = new Map();
   const env = {
     BASIC_USER: 'test',
     BASIC_PASS: 'test',
     img_url: kv,
     R2_BUCKET: {
+      async get() { return null; }, // no publication claim for an incomplete upload
       async createMultipartUpload() { return { uploadId: `multipart-${++created}` }; },
-      resumeMultipartUpload() {
+      resumeMultipartUpload(key) {
         return {
           async abort() { aborts++; },
           async uploadPart(partNumber, data) {
@@ -257,10 +259,13 @@ test('R2 multipart preserves a common deadline across slow uploads and resume', 
           },
           async complete(parts) {
             assert.deepEqual(parts, [{ partNumber: 1, etag: 'part-etag' }]);
+            merged.set(key, { size: 1 });
           },
         };
       },
-      async head() { return { size: 1 }; },
+      // Uncompleted multipart uploads are invisible to HEAD. A visible object
+      // is a different recovery case; it must not be aborted by the sweeper.
+      async head(key) { return merged.get(key) || null; },
     },
   };
   const headers = { Authorization: 'Basic ' + btoa('test:test') };
@@ -896,6 +901,159 @@ for (const mode of ['github', 'discord']) {
     const moved = mode === 'github' ? { GITHUB_MODE: 'releases' } : { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/456/token-two' };
     assert.equal((await complete({ ...bindings, ...moved })).status, 409);
     assert.equal((await complete({ ...bindings, GITHUB_TOKEN: 'token-two', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/token-two' })).status, 200);
+    assert.equal(writes, 1);
+  });
+}
+
+import './test-staged-upload-sessions.mjs';
+
+// Native R2 direct is a negotiated browser optimisation. The REST/multipart
+// routes, including password-protected files, keep their original contracts.
+test('R2 raw direct: actual exact bytes, one put, current owner, directory and share expiry', async t => {
+  const { onRequestPost: direct } = await import('../functions/upload.js');
+  const { installFixedLengthStream } = await import('./test-utils.mjs');
+  const original = globalThis.FixedLengthStream;
+  installFixedLengthStream();
+  t.after(() => { if (original) globalThis.FixedLengthStream = original; else delete globalThis.FixedLengthStream; });
+  const body = new TextEncoder().encode('raw fixture');
+  const headers = (len, fields) => ({ Authorization: 'Basic ' + btoa('test:test'),
+    'Content-Type': 'application/octet-stream', 'Content-Length': String(len),
+    'X-R2-File': encodeURIComponent(JSON.stringify({ name: '记录.bin', size: len, type: 'application/octet-stream', fields })) });
+  const make = async (bytes, declared, fault, extraHeaders, fields = { folderPath: '测试', expires_in: '120' }, envOverrides = {}) => {
+    const kv = makeKv();
+    let puts = 0, headCalls = 0, committed;
+    const bucket = {
+      async put(key, stream, options) {
+        puts++;
+        assert.ok(stream instanceof ReadableStream);
+        const saved = new Uint8Array(await new Response(stream).arrayBuffer());
+        assert.deepEqual(saved, bytes);
+        committed = { key, etag: 'receipt', size: saved.length, customMetadata: options.customMetadata };
+        if (fault) throw new Error('fixture lost response');
+        return committed;
+      },
+      async head() {
+        headCalls++;
+        if (fault === 'unconfirmed') return null;
+        if (fault === 'wrong') return { ...committed, customMetadata: { uploadWriteId: 'other' } };
+        return committed;
+      },
+    };
+    const response = await direct({ env: { img_url: kv, R2_BUCKET: bucket, BASIC_USER: 'test', BASIC_PASS: 'test', ...envOverrides },
+      request: new Request('https://example.test/upload', { method: 'POST', body: bytes,
+        headers: { ...headers(declared, fields), ...extraHeaders } }) });
+    return { response, result: await response.json(), kv, puts, headCalls };
+  };
+  for (const fault of [null, 'lost']) {
+    const { response, result, kv, puts, headCalls } = await make(body, body.length, fault);
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(puts, 1);
+    assert.equal(headCalls, fault ? 1 : 0);
+    const key = result[0].src.slice('/file/'.length);
+    const record = kv.entries.get(key).metadata;
+    assert.equal(record.fileName, '记录.bin');
+    assert.equal(record.folderPath, '测试');
+    assert.equal(record.fileSize, body.length);
+    assert.ok(record.shareExpiresAt > Date.now());
+  }
+  for (const [size, fault] of [[body.length+1, null], [body.length-1, null], [body.length, 'unconfirmed'], [body.length, 'wrong']]) {
+    const { response, result, kv, puts } = await make(body, size, fault);
+    assert.equal(response.status, 409);
+    assert.equal(result.code, 'UPLOAD_RESULT_UNKNOWN');
+    assert.equal(result.retryable, false);
+    assert.equal(puts, 1);
+    assert.ok(![...kv.entries.keys()].some(k => k.startsWith('r2:')));
+  }
+  for (const [size, hdr, fields, expected] of [
+    [41 * MB + 1, {}, {}, 413],
+    [40 * MB + 1, {}, {}, 413],
+    [body.length, {}, { password: 'not-in-a-header' }, 400],
+    [body.length, { 'X-Telegram-File': 'x' }, {}, 400],
+    [body.length, { Authorization: '' }, {}, 401],
+    [body.length, { 'Content-Length': '' }, {}, 415],
+  ]) {
+    const { response, puts } = await make(body, size, null, hdr, fields);
+    assert.equal(response.status, expected);
+    assert.equal(puts, 0);
+  }
+  const { invalidateRuntimeConfigCache } = await import('../functions/utils/runtime-config.js');
+  invalidateRuntimeConfigCache('guest');
+  t.after(() => invalidateRuntimeConfigCache('guest'));
+  const guest = await make(body, body.length, null, { Authorization: '' }, {}, { GUEST_UPLOAD: 'true' });
+  assert.equal(guest.response.status, 403);
+  assert.equal(guest.puts, 0);
+});
+
+test('R2 raw direct: abort while reading leaves no published record and stops the origin', async t => {
+  const { onRequestPost: direct } = await import('../functions/upload.js');
+  const { installFixedLengthStream } = await import('./test-utils.mjs');
+  const original = globalThis.FixedLengthStream;
+  installFixedLengthStream();
+  t.after(() => { if (original) globalThis.FixedLengthStream = original; else delete globalThis.FixedLengthStream; });
+  const canceled = Promise.withResolvers(), received = Promise.withResolvers(), ctrl = new AbortController();
+  const body = new ReadableStream({ start(c) { c.enqueue(Uint8Array.of(1)); }, cancel() { canceled.resolve(); } });
+  let puts = 0;
+  const kv = makeKv();
+  const response = direct({ env: { BASIC_USER: 'test', BASIC_PASS: 'test', img_url: kv, R2_BUCKET: {
+    async put(k, stream) {
+      puts++;
+      for await (const bytes of stream) { assert.equal(bytes[0], 1); received.resolve(); }
+      throw new Error('a truncated stream cannot be stored');
+    },
+  } }, request: new Request('https://example.test/upload', { method: 'POST', body, duplex: 'half', signal: ctrl.signal,
+    headers: { Authorization: 'Basic ' + btoa('test:test'), 'Content-Type': 'application/octet-stream', 'Content-Length': '3',
+      'X-R2-File': encodeURIComponent(JSON.stringify({ name: 'a.bin', type: 'application/octet-stream', size: 3, fields: {} })) } }) });
+  await received.promise;
+  ctrl.abort();
+  assert.equal((await response).status, 409);
+  await canceled.promise;
+  assert.equal(puts, 1);
+  assert.ok(![...kv.entries.keys()].some(k => k.startsWith('r2:')));
+});
+
+for (const target of ['webdav', 'github']) {
+  test(target + ' staged stream verifies the last part before opening the provider body', async t => {
+    const { installFixedLengthStream } = await import('./test-utils.mjs');
+    const original = globalThis.FixedLengthStream;
+    installFixedLengthStream();
+    t.after(() => { if (original) globalThis.FixedLengthStream = original; else delete globalThis.FixedLengthStream; });
+    const { env, task, kv } = await stagedRig(t, 'kv');
+    Object.assign(env, { GITHUB_MODE: 'releases', GITHUB_REPO: 'test/repo', GITHUB_TOKEN: 'fixture' });
+    const id = task.uploadId;
+    await kv.put('upload:' + id, JSON.stringify({ ...task, storageMode: target, fileSize: 6,
+      totalChunks: 2, fileId: 'sha256-sample-v1-' + 'a'.repeat(64) }));
+    const sha = async bytes => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+    const sums = [await sha(Uint8Array.of(0, 0, 0)), await sha(Uint8Array.of(4, 5, 6))];
+    const finalize = () => completeChunks({ env, request: new Request('https://example.test/api/chunked-upload/complete', {
+      method: 'POST', headers: { Authorization: 'Basic ' + btoa('admin:fixture') },
+      body: JSON.stringify({ uploadId: id, partChecksums: sums }),
+    }) });
+    let calls = 0, writes = 0;
+    t.mock.method(globalThis, 'fetch', async (url, opts) => {
+      calls++;
+      if (target === 'github' && !opts.method) {
+        if (String(url).includes('/assets?')) return Response.json([]);
+        return Response.json({ id: 1, upload_url: 'https://assets.example/upload{?name,label}' });
+      }
+      assert.equal(opts.method, target === 'github' ? 'POST' : 'PUT');
+      writes++;
+      assert.equal(opts.headers['Content-Length'], '6');
+      assert.ok(opts.body instanceof ReadableStream);
+      assert.deepEqual(new Uint8Array(await new Response(opts.body).arrayBuffer()), Uint8Array.of(0,0,0,4,5,6));
+      return target === 'github' ? Response.json({ id: 4, name: 'stored' }, { status: 201 })
+        : new Response(null, { status: 201, headers: { ETag: '"fixture OK"' } });
+    });
+    await kv.put('chunk:' + id + ':1', Uint8Array.of(0,0,0).buffer);
+    let response = await finalize();
+    assert.deepEqual((await response.json()).missingChunks, [1]);
+    assert.equal(calls, 0);
+    await kv.put('chunk:' + id + ':1', Uint8Array.of(4,5,6).buffer);
+    response = await finalize();
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.ok(result.src.includes(target + ':'));
+    assert.equal(writes, 1);
+    assert.equal((await finalize()).status, 200);
     assert.equal(writes, 1);
   });
 }

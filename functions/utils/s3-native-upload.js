@@ -1,7 +1,8 @@
 import { createS3Client } from './s3client.js';
 import { listUploadedParts, recordUploadedPart } from './chunk-state.js';
 import { chunkSha256, isChunkSha256, isSampledUpload } from './upload-integrity.js';
-import { CHUNK_SIZE_KV } from './chunk-limits.js';
+import { MAX_PART_SIZE_S3_NATIVE } from './chunk-limits.js';
+import { safeNativeS3Path, supportsNativeS3, s3ProviderScope } from './s3-native-plan.js';
 import { resolveSharedFile } from './share-options.js';
 
 export const isS3NativeId = id => /^53[a-f0-9]{32}$/.test(id || '');
@@ -9,30 +10,16 @@ export const s3NativeTaskKey = id => `s3-native-upload:${id}`;
 export const isS3NativeTask = task => task?.storageMode === 's3' && task.chunkBackend === 's3-native' &&
   isS3NativeId(task.uploadId);
 
-const folderSafe = folder => !folder || (folder.length <= 900 &&
-  folder.split('/').every(segment => /^[A-Za-z0-9._~-]+$/.test(segment) && !/^\.{1,2}$/.test(segment)));
+const folderSafe = folder => !folder || safeNativeS3Path(folder, 900);
 const protocolError = (code, status, message) => Response.json({ code, retryable: status === 503, error: message }, {
   status, ...(status === 503 ? { headers: { 'Retry-After': '1' } } : {}),
 });
 
-function providerScope(env) {
-  try {
-    const endpoint = new URL(env.S3_ENDPOINT);
-    // The existing SigV4 path encoder expects already-unreserved segments.
-    // Encoded custom prefixes can be signed differently from the target URL.
-    const canonicalPath = /^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/;
-    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
-        !canonicalPath.test(endpoint.pathname) || !env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY || !/^[A-Za-z0-9._~-]+$/.test(env.S3_BUCKET || '') ||
-        /^\.{1,2}$/.test(env.S3_BUCKET)) return null;
-    return JSON.stringify([endpoint.href.replace(/\/$/, ''), env.S3_BUCKET, env.S3_REGION || 'us-east-1']);
-  } catch {
-    return null;
-  }
-}
-
 export function eligibleS3NativeTask(env, { folderPath, fileId, rangeSource }) {
-  return env.S3_NATIVE_MULTIPART === 'true' && typeof FixedLengthStream === 'function' &&
-    isSampledUpload(fileId) && rangeSource === undefined && folderSafe(folderPath) && Boolean(providerScope(env));
+  return supportsNativeS3(env) && isSampledUpload(fileId) && rangeSource === undefined &&
+    // Leave space for the generated name, extension and s3: metadata key even
+    // on KV-only deployments (512-byte KV key). In-flight older keys stay readable.
+    (!folderPath || safeNativeS3Path(folderPath, 384));
 }
 
 function taskObjectKey(taskId, folderPath, extension) {
@@ -40,7 +27,7 @@ function taskObjectKey(taskId, folderPath, extension) {
 }
 
 export async function createNativeS3Multipart(env, taskId, folderPath, extension, fileType) {
-  const scope = providerScope(env);
+  const scope = s3ProviderScope(env);
   if (!scope || !isS3NativeId(taskId) || !folderSafe(folderPath) || !/^[a-z0-9]{1,80}$/.test(extension)) {
     throw new Error('S3 multipart task configuration unavailable');
   }
@@ -55,7 +42,7 @@ export async function createNativeS3Multipart(env, taskId, folderPath, extension
 
 async function openNativeMultipart(env, task) {
   const { s3Multipart: scope, uploadId, folderPath } = task || {};
-  const target = providerScope(env);
+  const target = s3ProviderScope(env);
   if (!target || !isS3NativeTask(task) || !scope?.uploadId || !folderSafe(folderPath) ||
       !/^[a-z0-9]{1,80}$/.test(scope.extension) || scope.key !== taskObjectKey(uploadId, folderPath, scope.extension) ||
       scope.target !== await chunkSha256(new TextEncoder().encode(target))) {
@@ -70,7 +57,7 @@ function expectedPartSize(task, number) {
 
 export async function sendNativeS3Part(context, task, index, size, sha256, timing) {
   const { request, env } = context;
-  if (!isChunkSha256(sha256) || !request.body || size <= 0 || size > CHUNK_SIZE_KV ||
+  if (!isChunkSha256(sha256) || !request.body || size <= 0 || size > MAX_PART_SIZE_S3_NATIVE ||
       size !== expectedPartSize(task, index + 1) || typeof FixedLengthStream !== 'function') {
     return protocolError('S3_PART_INVALID', 400, 'S3 分片大小或校验值无效');
   }
@@ -162,7 +149,7 @@ async function recoverNativeS3Object(client, key, task, checksums) {
   }
   for (let i = 0; i < checksums.length; i++) {
     const start = i * task.chunkSize, size = expectedPartSize(task, i + 1);
-    if (size <= 0 || size > CHUNK_SIZE_KV) throw new Error('S3 range verification length invalid');
+    if (size <= 0 || size > MAX_PART_SIZE_S3_NATIVE) throw new Error('S3 range verification length invalid');
     const body = await client.getMultipartRange(key, head.versionId, head.etag, start, start + size - 1, task.fileSize);
     if (!await verifyRecoveredRange(body, size, checksums[i])) {
       return { response: protocolError('S3_COMPLETE_CONFLICT', 409, '候选上传已完成，但文件内容不同') };
