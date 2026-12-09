@@ -26,7 +26,8 @@ function setup(opts = {}) {
       return opts.upload?.(item, args) ?? Promise.resolve({ name: item.name, size: item.size });
     },
   };
-  const window = { KVaultUploadEngine: { createAdminFilesUploader: () => uploader } };
+  const window = { KVaultUploadEngine: { createAdminFilesUploader: () => uploader },
+    KVaultTransferCenter: opts.center };
   runInNewContext(opts.source ?? source, { window, document: doc, AbortController });
   const mixin = window.KVaultAdminUpload;
   const dialog = {
@@ -40,6 +41,7 @@ function setup(opts = {}) {
     showFileOperationDialog(modal) { modal.showModal(); },
     closeFileOperationDialog(modal) { modal.close(); },
     fileOperationDialogClosing() { return false; },
+    goSection(section) { this.activeSection = section; mixin.watch.activeSection.call(this, section); },
     toggleCfgPicker(key) { this.openMenu = this.openMenu === key ? null : key; },
     activeSection: 'files', folderPath: '/学习/物理/', drag: { ids: [], folderPath: '' },
     normalizeFolderPath(path) { return path.split('/').filter(Boolean).join('/'); },
@@ -193,7 +195,9 @@ test('while bytes are sent, bar cannot claim completion without the stored recei
   assert.ok(row.percent < 100);
   assert.equal(h.app.adminUploadStatus(row), '正在确认…');
   h.app.closeAdminUpload();
-  assert.equal(h.dialog.open, true, 'closing a running batch is not silent cancellation');
+  assert.equal(h.dialog.open, false, 'the dialog can close while the operation continues');
+  assert.equal(h.app.adminUpload.files[0], row);
+  assert.equal(h.writes[0][1].signal.aborted, false);
   ack({ name: '进度.txt' });
   await task;
   assert.equal(row.state, 'done');
@@ -446,4 +450,101 @@ test('storage picker guards invalid/locked selections and dismisses before the u
   assert.equal(h.app.adminUpload.storage, 'telegram');
   h.app.cancelAdminUploadDialog();
   assert.equal(h.dialog.open, false);
+});
+
+function transferCenter() {
+  const rows = new Map(), begins = [];
+  return { rows, begins, begin(options) {
+    const id = options.id || 'local-id-' + (rows.size + 1);
+    const state = { ...options, id }, events = [state.status];
+    const patch = next => { Object.assign(state, next); if (next.status) events.push(next.status); };
+    rows.set(id, { state, events });
+    begins.push(id);
+    return { id, update: patch, finish: patch };
+  } };
+}
+
+test('picked and dropped files share the live center, background controls, original folder and one row per retry', async () => {
+  const center = transferCenter();
+  const pending = [];
+  const h = setup({ center, upload: (file, args) => new Promise((resolve, reject) => {
+    pending.push({ args, resolve, reject });
+    args.signal.addEventListener('abort', () => reject(new DOMException('aborted','AbortError')));
+  }) });
+  const drag = dragEvent('drop', { types: ['Files'], files: [file('拖入.txt')] });
+  h.app.onAdminUploadPageDrag(drag);
+  h.app.onAdminUploadPicked({ currentTarget: { files: [file('选中.txt')] } });
+  await wait();
+  assert.equal(center.rows.size, 0, 'selection drafts are not dispatched work');
+  const batch = h.app.startAdminUpload();
+  const [first, second] = [...center.rows.values()];
+  h.app.viewAdminUploadTransfers();
+  assert.equal(h.dialog.open, false);
+  assert.equal(h.app.activeSection, 'transfers');
+  pending[0].args.onProgress({ bytes: 25, percent: 50, phase: 'uploading' });
+  assert.equal(first.state.status, 'running');
+  assert.equal(first.state.bytes, 25);
+  assert.equal(first.state.progress, 50);
+  assert.equal(second.state.status, 'queued');
+  second.state.onCancel();
+  assert.equal(second.state.status, 'cancelled');
+  first.state.onCancel();
+  await batch;
+  assert.equal(h.writes.length, 1, 'cancelled queued sibling never starts');
+  assert.equal(first.state.status, 'cancelled');
+  assert.equal(typeof first.state.onRetry, 'function');
+  h.app.folderPath = '别处';
+  const retry = first.state.onRetry();
+  assert.equal(center.begins[2], center.begins[0], 'retry must not create a duplicate history row');
+  assert.equal(h.writes[1][1].folderPath, '学习/物理');
+  assert.equal(h.dialog.open, false);
+  h.app.goSection('files');
+  h.app.openAdminUpload([file('新拖入.txt')]);
+  assert.equal(h.app.adminUpload.files[0].file.name,'拖入.txt','opening the dialog cannot replace a running queue');
+  assert.equal(h.app.adminUpload.files.length, 2);
+  assert.match(h.app.adminUpload.fileNotice, /队列/);
+  h.app.closeAdminUpload();
+  pending[1].resolve();
+  await retry;
+  assert.equal(center.rows.get(first.state.id).state.status, 'done');
+  assert.equal(center.rows.get(first.state.id).state.progress, 100);
+  assert.equal(center.rows.size, 2);
+});
+
+test('unknown storage outcome is not success, does not expose credentials and never gains a retry action', async () => {
+  const center = transferCenter();
+  let fail;
+  const h = setup({ center, upload: (file, args) => {
+    args.onProgress({bytes: file.size, percent: 100, phase: 'processing'});
+    return new Promise((_resolve,reject) => { fail = reject; });
+  } });
+  h.app.openAdminUpload([file('对账.txt')]);
+  await wait();
+  const batch = h.app.startAdminUpload();
+  const [row] = center.rows.values();
+  assert.equal(row.state.status, 'running');
+  assert.match(row.state.detail, /确认/);
+  assert.ok(row.state.progress < 100);
+  fail(Object.assign(new Error('https://provider.invalid/private?token=SECRET'), { outcomeUnknown: true }));
+  await batch;
+  assert.equal(row.state.status, 'unknown');
+  assert.equal(row.state.onRetry, null);
+  assert.equal(row.state.onCancel, null);
+  assert.doesNotMatch(JSON.stringify(row.state), /provider|SECRET|学习|物理/);
+});
+
+test('background publication refreshes its destination when returning from the transfer tab', async () => {
+  let ack;
+  const h = setup({ upload: () => new Promise(resolve => { ack = resolve; }) });
+  h.app.openAdminUpload([file('后台.txt')]);
+  await wait();
+  const running = h.app.startAdminUpload();
+  h.app.viewAdminUploadTransfers();
+  ack(); await running;
+  assert.deepEqual(h.refreshes, [], 'a hidden directory need not load on completion');
+  assert.equal(h.app.adminUpload.files.length, 0, 'closed successful batches need not retain File objects');
+  h.app.goSection('files');
+  assert.deepEqual(h.refreshes, [true]);
+  h.app.goSection('transfers'); h.app.goSection('files');
+  assert.deepEqual(h.refreshes, [true]);
 });

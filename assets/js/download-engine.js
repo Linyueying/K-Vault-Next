@@ -774,7 +774,8 @@
       var transferring = status === "downloading";
       onProgress(Object.assign({
         loaded: state.displayed,
-        total: state.total || state.displayed,
+        // Received bytes are not a Content-Length. Leave an unknown total indeterminate.
+        total: state.total || 0,
         percent: status === "done" ? 100 : state.total ? Math.min(99, Math.round(100 * state.displayed / state.total)) : 0,
         speedBps: transferring ? state.speed : 0,
         etaSeconds: transferring && state.total && state.speed > 0 ? Math.ceil((state.total - state.displayed) / state.speed) : 0,
@@ -1533,6 +1534,7 @@
         ctx.paused = false;
         ctx.tracker.resetSample();
         ctx.notify();
+        ctx.tracker.report("downloading", null, true);
       },
       cancel: function () {
         if (ctx.settled || ctx.cancelled || (ctx.committing && !ctx.spool)) return;
@@ -1554,6 +1556,114 @@
   // after awaiting a probe. Only page presentation is delegated to adapters.
   // HTTP clients, native media players and browser menus are not click actions.
 
+  // Presentation only: observing an existing click must never start a request,
+  // consume its user gesture or change any of the download protocol's decisions.
+  function listedDownloadSize(input) {
+    var file = input.file || {};
+    var size = Number(input.size || file.size || file.fileSize || file.metadata?.fileSize || file.metadata?.size || input.blob?.size);
+    return Number.isSafeInteger(size) && size >= 0 ? size : 0;
+  }
+
+  function downloadObservation(input) {
+    var path = scope.location?.pathname || "";
+    var admin = /^\/admin(?:\/|\.html$|$)/.test(path);
+    var workbench = /^\/upload(?:\.html|\/)?$/.test(path) && input.trackTransfer === true;
+    var review = path === "/api/manage/collect" && input.source === "direct" && input.trackTransfer === true;
+    var center = (admin || workbench || review) && scope.KVaultTransferCenter;
+    if (typeof center?.begin !== "function") return null;
+    var handle;
+    var queued = false, removed = false;
+    // Some callers have a URL but no filename. Do not infer a display name
+    // from a signed URL, review id, credential, directory or server error text.
+    var fileName = input.fileName;
+    var name = typeof fileName === "string" && fileName !== "download" &&
+      !/[/\\]|^(?:data|blob):|[?#&](?:password|token|key|sig(?:nature)?)=/i.test(fileName)
+      ? fileName : "下载文件";
+    function publish(method, patch) {
+      try {
+        if (method === "begin") handle = center.begin(patch);
+        else handle?.[method](patch);
+      } catch (_) { /* an unavailable history/UI must not interrupt the transfer */ }
+    }
+    function discard(detail) {
+      if (!queued) return;
+      queued = false;
+      removed = true;
+      publish("finish", { status: "cancelled", detail: detail });
+    }
+    return {
+      get replacesNotice() { return admin && Boolean(handle); },
+      get removed() { return removed; },
+      queue: function () {
+        queued = true;
+        publish("begin", { kind: "download", name: name, status: "queued", total: listedDownloadSize(input) || null,
+          detail: "等待前面的文件", onCancel: function () { discard("已从队列移除，未开始下载"); } });
+      },
+      discard: discard,
+      begin: function (detail) {
+        if (queued && handle) {
+          queued = false;
+          publish("update", { status: "running", detail: detail, onCancel: null });
+        } else {
+          queued = false;
+          publish("begin", { kind: "download", name: name, status: "running", total: listedDownloadSize(input) || null, detail: detail });
+        }
+      },
+      started: function (job) {
+        publish("update", { status: "running", detail: "正在下载", onPause: job.pause, onResume: job.resume, onCancel: job.cancel });
+      },
+      progress: function (p) {
+        var patch = {
+          bytes: p.loaded, total: p.total || null,
+          progress: p.total > 0 ? Math.min(99, p.percent) : null,
+          status: p.status === "paused" ? "paused" : "running",
+          detail: p.status === "paused" ? "已暂停，已完成的分片会保留"
+            : p.status === "retrying" ? "正在重试"
+            : p.status === "cooldown" ? "限流等待 " + (p.cooldownSec || 1) + " 秒"
+            : p.status === "saving" || p.status === "done" ? "正在确认保存结果" : "正在下载",
+        };
+        if (p.status === "saving" || p.status === "done") {
+          patch.onPause = patch.onResume = null;
+          if (!p.canCancel) patch.onCancel = null;
+        } else if (p.status === "downloading" && p.speedBps > 0) {
+          try {
+            var rate = scope.KVault?.formatBytes?.(p.speedBps);
+            if (rate) patch.detail += " · " + rate + "/s";
+          } catch (_) { /* formatting is optional */ }
+        }
+        publish("update", patch);
+      },
+      finish: function (outcome, writable, reviewRoute, retry) {
+        if (outcome.kind === "duplicate") { discard("已有下载任务，未重复启动"); return; }
+        queued = false;
+        if (!handle) return;
+        var kind = outcome.kind;
+        var patch;
+        if (kind === "saved") {
+          patch = { status: "done", bytes: outcome.size, total: outcome.size, progress: 100,
+            detail: writable ? "已写入所选文件" : "已接收完整文件，保存位置请查看浏览器下载记录" };
+        } else if (kind === "handed-off" || kind === "guided") {
+          patch = { status: "handed-off", progress: null,
+            detail: kind === "guided" ? "请在系统浏览器继续下载，当前页面无法获取进度"
+              : outcome.method === "blob" ? "文件已交给浏览器保存，请查看下载记录"
+              : reviewRoute ? "已打开下载检查，请在新标签页查看" : "请在浏览器下载记录中查看进度和结果" };
+        } else if (kind === "save-cancelled" || kind === "cancelled") {
+          patch = { status: "cancelled", onRetry: retry,
+            detail: kind === "save-cancelled" ? "未选择保存位置，下载未开始" : "已取消下载；重试将从头开始" };
+        } else if (kind === "needs-location") {
+          patch = { status: "failed", detail: outcome.message, onRetry: outcome.retry };
+        } else {
+          var status = outcome.error?.status;
+          patch = { status: "failed", onRetry: status === 404 || status === 410 ? null : retry,
+            detail: status === 401 || status === 403 ? "没有下载权限，请检查登录状态或访问权限"
+              : status === 404 || status === 410 ? "文件不存在或已删除"
+              : kind === "interrupted" ? "传输已中断，可手动重试" : "未能下载文件，请检查网络和保存位置后重试" };
+        }
+        publish("finish", patch);
+      },
+    };
+  }
+
   function createScheduler(deps) {
     var config = deps || {};
     var prepare = config.prepareResumableDownload || prepareResumableDownload;
@@ -1564,9 +1674,10 @@
     var nativeDownloadHandoffs = new Map();
     var downloadBatchActive = false;
 
-    async function scheduleOne(input, batch, remaining) {
+    async function scheduleOne(input, batch, remaining, observation = downloadObservation(input)) {
       var left = remaining || 0;
       var fileName = input.fileName || "download";
+      var size = listedDownloadSize(input);
       var notify = input.notify || defaultNotice;
       var url;
       var preparing = true;
@@ -1575,11 +1686,13 @@
       var key = null;
 
       function result(kind, detail) {
-        return Object.assign({ kind: kind }, detail);
+        var outcome = Object.assign({ kind: kind }, detail);
+        observation?.finish(outcome, writable, reviewRoute, !url || input.loadBlob || input.blob != null ? null : function () { return schedule(input); });
+        return outcome;
       }
 
-      function note(message, type, options) {
-        if (!input.quiet) {
+      function note(message, type, options, coveredByCenter) {
+        if (!input.quiet && !(coveredByCenter && observation?.replacesNotice)) {
           try { notify(message, type, options); } catch (ignored) { /* UI must not prevent cleanup */ }
         }
       }
@@ -1591,6 +1704,7 @@
           if (input.loadBlob && input.guideUrl && guardDownload(downloadGuideUrl(input.guideUrl), fileName)) {
             return result("guided");
           }
+          observation?.begin("正在准备文件");
           preparing = false;
           var local = input.loadBlob ? await input.loadBlob() : { blob: input.blob };
           if (local == null) return result("cancelled");
@@ -1600,7 +1714,10 @@
         }
 
         url = webDownloadUrl(input.url);
-        if (!url) throw new Error("无效的文件下载地址");
+        if (!url) {
+          observation?.begin("正在检查下载地址");
+          throw new Error("无效的文件下载地址");
+        }
         var fileRoute = url.origin === window.location.origin && url.pathname.startsWith("/file/");
         var reviewRoute = url.origin === window.location.origin &&
           url.pathname === "/api/manage/collect" && url.searchParams.has("download");
@@ -1622,6 +1739,7 @@
             note("下载已开始，请查看浏览器下载栏", "info");
             return result("duplicate");
           }
+          observation?.begin(reviewRoute ? "正在打开下载检查" : "正在交给浏览器");
           handOffDownload(url.href, fileName, reviewRoute);
           nativeDownloadHandoffs.set(url.href, now + 1500);
           var recentUrl = url.href;
@@ -1633,7 +1751,7 @@
               if (response.status === 404 || response.status === 410) input.onMissing();
             }).catch(function () {});
           }
-          note(reviewRoute ? "已打开下载检查" : "已交给浏览器，请查看下载记录", "info");
+          note(reviewRoute ? "已打开下载检查" : "已交给浏览器，请查看下载记录", "info", undefined, true);
           return result("handed-off", { method: "native" });
         }
 
@@ -1646,9 +1764,8 @@
         }
         scheduledDownloads.add(key);
 
-        var file = input.file || {};
-        var size = Number(input.size || file.size || file.fileSize || file.metadata?.fileSize || file.metadata?.size) || 0;
         var pickSize = batch ? 0 : size;
+        observation?.begin("正在准备下载");
         input.onPrepare?.(size);
         var prepared = await prepare(url.href, fileName, pickSize, input.source, {
           useBrowserStorage: input.useBrowserStorage === true,
@@ -1661,11 +1778,13 @@
           maxConcurrency: input.maxConcurrency,
           requireTelegramChunks: transport === "telegram",
           reportSaving: true,
-          onProgress: input.onProgress && function (progress) {
-            try { input.onProgress(progress); } catch (ignored) { /* presentation only */ }
-          },
+          onProgress: input.onProgress || observation ? function (progress) {
+            observation?.progress(progress);
+            try { input.onProgress?.(progress); } catch (ignored) { /* presentation only */ }
+          } : undefined,
           offerSaveLocation: true,
         });
+        observation?.started(job);
         if (input.onJob) {
           input.onJob(job);
         } else {
@@ -1673,7 +1792,7 @@
             duration: 12000,
             actionLabel: "取消",
             action: job.cancel,
-          });
+          }, true);
         }
 
         var answer = await job.promise;
@@ -1708,10 +1827,10 @@
           var explanation = answer.reason === "storage-moved"
             ? "文件已不在 Telegram，已切换浏览器原生下载"
             : "已切换浏览器原生下载，请查看浏览器下载记录";
-          note(explanation, "info");
+          note(explanation, "info", undefined, true);
           return result("handed-off", { method: "native", reason: answer.reason, message: explanation });
         }
-        note("下载完成", "success");
+        note("下载完成", "success", undefined, true);
         return result("saved", { size: answer.size, details: answer });
       } catch (error) {
         if (job) {
@@ -1720,7 +1839,9 @@
         } else if (writable?.abort) {
           try { await writable.abort(); } catch (ignored) { /* keep original error */ }
         }
-        if ((error?.status === 404 || error?.status === 410) && input.onMissing) input.onMissing();
+        if ((error?.status === 404 || error?.status === 410) && input.onMissing) {
+          try { input.onMissing(); } catch (_) { /* preserve the original download outcome */ }
+        }
         var feedback = downloadErrorFeedback(error, preparing);
         var mayRetry = feedback.kind === "save-cancelled" &&
           !input.useBrowserStorage && !batch && canStageTelegramDownload();
@@ -1734,7 +1855,7 @@
           duration: 12000,
           actionLabel: "由浏览器保存",
           action: browserRetry,
-        } : undefined);
+        } : undefined, !browserRetry && !left);
         return result(feedback.kind, { feedback: feedback, error: error, browserRetry: browserRetry });
       } finally {
         if (key) {
@@ -1747,13 +1868,23 @@
     async function schedule(input) {
       if (!Array.isArray(input)) return scheduleOne(input || {}, false, 0);
       var files = input.filter(Boolean);
+      if (!files.length) return { kind: "batch", outcomes: [], notStarted: 0 };
       if (files.length === 1) return scheduleOne(files[0], false, 0);
       if (downloadBatchActive) return { kind: "duplicate" };
       downloadBatchActive = true;
       var outcomes = [];
+      var queue = [];
       try {
+        // Keep the first handoff inside the original click, even for a large
+        // selection. Queued cards are passive until the serial scheduler reaches them.
+        var first = scheduleOne(files[0], true, files.length - 1);
+        for (var q = 1; q < files.length; q++) {
+          queue[q] = downloadObservation(files[q]);
+          queue[q]?.queue();
+        }
         for (var i = 0; i < files.length; i++) {
-          var item = await scheduleOne(files[i], true, files.length - i - 1);
+          if (queue[i]?.removed) { outcomes.push({ kind: "cancelled" }); continue; }
+          var item = await (i === 0 ? first : scheduleOne(files[i], true, files.length - i - 1, queue[i]));
           outcomes.push(item);
           if (item.kind === "needs-location" || item.kind === "cancelled" ||
               item.kind === "save-cancelled" || item.kind === "guided") break;
@@ -1763,6 +1894,7 @@
         }
         return { kind: "batch", outcomes: outcomes, notStarted: files.length - outcomes.length };
       } finally {
+        queue.forEach(function (item) { item?.discard("本批已停止，此文件未开始下载"); });
         downloadBatchActive = false;
       }
     }

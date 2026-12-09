@@ -508,6 +508,71 @@
     `,
   };
 
+  // Observe only the display fields of each admitted task, not the whole queue.
+  // The workbench still owns requests and user actions; never persist Files,
+  // private source/return URLs, destinations, raw errors or resume credentials here.
+  const workbenchRows = new WeakMap();
+  const settledUpload = new Set(["done", "failed", "cancelled", "unknown"]);
+  function workbenchSnapshot(task, url) {
+    const phase = url ? task.phase : task.status;
+    let status = "running", detail = url ? "URL 转存中" : "上传中";
+    if (task.cancelPending) detail = "正在确认取消结果";
+    else if (task.outcomeUnknown) { status = "unknown"; detail = "请先核对目标目录，避免重复上传。"; }
+    else if (phase === "success" || phase === "done") { status = "done"; detail = "文件已保存"; }
+    else if (phase === "canceled") { status = "cancelled"; detail = "已取消转存"; }
+    else if (phase === "failed" || phase === "blocked" || (phase === "error" && task.autoRetryExhausted)) {
+      status = "failed"; detail = phase === "blocked" ? "上传受限，请在上传台查看" : "请在上传台查看失败原因";
+    } else if (phase === "paused") { status = "paused"; detail = "已暂停，可在原上传台继续"; }
+    else if (phase === "waiting" || phase === "queued" || phase === "error") {
+      status = "queued"; detail = phase === "error" ? "等待自动重试" : "等待上传";
+    } else if (phase === "processing" || phase === "finalizing") detail = "正在确认保存结果";
+    else if (phase === "saving") detail = "正在写入存储";
+    else if (phase === "connecting") detail = "正在连接源站";
+    const total = (url ? task.totalBytes : task.size) || null;
+    const bytes = status === "done" && total ? total : (url ? task.receivedBytes : task.uploadedBytes) || 0;
+    const progress = status === "done" ? 100 : total ? Math.min(99.9, 100 * bytes / total) : null;
+    return { status, detail, total, bytes, progress };
+  }
+  function trackWorkbenchUpload(app, task, url = false) {
+    const center = window.KVaultTransferCenter;
+    if (!app.transferRecordsAllowed || !center) return;
+    const row = Vue.reactive(task);
+    if (workbenchRows.has(row)) return;
+    const initial = workbenchSnapshot(row, url);
+    // Server/probe "fileName" can be the private URL itself or an opaque object key.
+    // Only an explicit, simple user-entered URL filename may cross to the admin tab.
+    const candidate = url ? row.customFileName : row.name;
+    const name = typeof candidate === "string" && !/[\\/:?#&=]/.test(candidate) ? candidate : "";
+    const handle = center.begin({ id: row.transferId || undefined, kind: "upload",
+      name: name || (url ? "URL 转存" : "上传文件"), ...initial });
+    if (url) row.transferId = handle.id;
+    const entry = { handle, stop: null };
+    workbenchRows.set(row, entry);
+    entry.stop = Vue.watch(() => workbenchSnapshot(row, url), patch => {
+      if (!app.transferRecordsAllowed) { entry.stop(); workbenchRows.delete(row); return; }
+      if (settledUpload.has(patch.status)) finishWorkbenchUpload(row, patch);
+      else handle.update(patch);
+    });
+  }
+  function finishWorkbenchUpload(task, patch) {
+    const row = Vue.reactive(task), entry = workbenchRows.get(row);
+    if (!entry) return;
+    entry.stop?.();
+    workbenchRows.delete(row);
+    entry.handle.finish(patch);
+  }
+  function removedWorkbenchFile(task) {
+    const snapshot = workbenchSnapshot(task, false);
+    if (!settledUpload.has(snapshot.status)) {
+      // Stopping an in-flight direct write does not prove the provider rolled it back.
+      const unknown = !task.uploadId && (["uploading", "processing"].includes(task.status) ||
+        (task.status === "paused" && task.uploadedBytes > 0));
+      Object.assign(snapshot, unknown ? { status: "unknown", detail: "已停止等待，请核对目标目录。" }
+        : { status: "cancelled", detail: "已取消上传" });
+    }
+    finishWorkbenchUpload(task, snapshot);
+  }
+
   const transfers = window.KVaultTransferRecords;
   const UploadEngine = window.KVaultUploadEngine;
   const r2UploadWindow = UploadEngine.createR2UploadWindow?.();
@@ -2598,6 +2663,7 @@
             _lastSampleAt: 0,
           };
           created.push(task);
+          trackWorkbenchUpload(this, task, true);
         }
         // Limit retained history. Queued and paused tasks must stay reachable.
         this.urlTasks = [...created.reverse(), ...this.urlTasks].filter((task, index) =>
@@ -3246,6 +3312,7 @@
         task.etaSeconds = null;
         task.resumeAttempt = 0;
         task.finishedAt = 0;
+        trackWorkbenchUpload(this, task, true);
       },
       retryUrlTask(task) {
         if (!task || task.cancelPending || (task.outcomeUnknown && !task.uploadId) || !this.guardUploadAllowed()) return;
@@ -3279,6 +3346,11 @@
           await this.cancelUrlTask(task);
           if (task.uploadId) return;
         }
+        const snapshot = workbenchSnapshot(task, true);
+        if (!settledUpload.has(snapshot.status)) Object.assign(snapshot, task.singleDispatched
+          ? { status: "unknown", detail: "已停止等待，请核对目标目录。" }
+          : { status: "cancelled", detail: "已取消转存" });
+        finishWorkbenchUpload(task, snapshot);
         this.urlTasks = this.urlTasks.filter((t) => t.id !== task.id);
         this.urlTransfer = this.urlTasks[0] || null;
         this.pumpUrlQueue();
@@ -3408,8 +3480,8 @@
         return `${min}m${String(rem).padStart(2, "0")}s`;
       },
 
-      recordTransfer(item, status, error = "") {
-        if (!item.transferId) return;
+      recordTransfer(item, status, error = "", outcomeUnknown = item.outcomeUnknown) {
+        if (!this.transferRecordsAllowed || !item.transferId) return;
         const record = {
           id: item.transferId,
           name: item.name,
@@ -3418,6 +3490,7 @@
           mode: item.targetMode,
           folderPath: item.folderPath,
           status,
+          outcomeUnknown: status === "failed" && Boolean(outcomeUnknown),
           error: String(error).slice(0, 500),
           updatedAt: Date.now(),
           uploadId: status === "failed" ? item.uploadId : null,
@@ -3438,7 +3511,7 @@
         const record = transfers.read(this.transferRetryId);
         this.transferRetryRecord = record;
         this.transferRetryError = "";
-        if (record?.status !== "failed") return;
+        if (record?.status !== "failed" || record.outcomeUnknown) return;
 
         this.transferRetryChecking = true;
         try {
@@ -3471,6 +3544,7 @@
             ...(oversize ? { reconcileOnly: true } : {}),
           });
           this.uploadingFiles.push(item);
+          trackWorkbenchUpload(this, item);
           this.requestUploadScheduling();
         } finally {
           this.transferRetryChecking = false;
@@ -3515,7 +3589,9 @@
            远远补不回来。真正该做的是把「每次插入的边际成本」降下来，
            以及别让 100 个元素各自跑一遍 CSS 过渡检测（见模板里的 :css）。 */
         for (const entry of accepted) {
-          this.uploadingFiles.push(Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original));
+          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original);
+          this.uploadingFiles.push(item);
+          trackWorkbenchUpload(this, item);
         }
         this.requestUploadScheduling();
         if (this.$nextTick) this.$nextTick(() => this.scanDeferredThumbs());
@@ -3582,7 +3658,8 @@
         const guestDisabled = ["GUEST_UPLOAD_DISABLED", "GUEST_UPLOAD_FORBIDDEN"].includes(err?.code);
         if (err?.status !== 401 && !guestDisabled) return "";
         const sessionExpired = this.authRequired && (this.isAuthenticated || this.uploadAccessMessage.startsWith("登录已失效"));
-        this.isAuthenticated = false;
+        this.isAuthenticated = this.transferRecordsAllowed = false;
+        window.KVaultTransferCenter?.setHistoryEnabled(false);
         this.guestBlocked = true;
         this.uploadAccessMessage = sessionExpired ? "登录已失效，请重新登录后上传"
           : this.authRequired ? "访客上传已关闭，请登录后上传" : "访客上传已关闭";
@@ -3908,6 +3985,7 @@
             const f = this.uploadingFiles[i];
             if (!predicate(f)) continue;
             if (beforeRemove) beforeRemove(f);
+            removedWorkbenchFile(f);
             this.uploadingFiles.splice(i, 1);
             removed++;
           }
@@ -4143,6 +4221,7 @@
         } else if (file.chunkDone && file.chunkDone.length) {
           file.statusText = `续传（已完成 ${file.chunkDone.length} 个分片）`;
         }
+        trackWorkbenchUpload(this, file);
         this.restartUploadNow();
       },
       async retryAllFailed() {
@@ -4163,6 +4242,7 @@
             f.autoRetries = 0;
             f.autoRetryExhausted = false;
             this.invalidateTaskRun(f);
+            trackWorkbenchUpload(this, f);
           });
           this.restartUploadNow();
         } finally { endBatch(); }
@@ -4292,6 +4372,7 @@
         if (file.fileId) this.clearResumeState(file.fileId);
         this.releaseTaskThumb(file);
         dropQueueView(file);
+        removedWorkbenchFile(file);
         this.uploadingFiles = this.uploadingFiles.filter((f) => f !== file);
         this.requestUploadScheduling();
       },
@@ -5083,7 +5164,7 @@
         const url = this.getCleanFileUrl(file);
         const fileName = this.getDisplayName(file);
         return {
-          url, fileName, file, source: "home", maxConcurrency: 3,
+          url, fileName, file, source: "home", maxConcurrency: 3, trackTransfer: this.isAuthenticated === true,
           notify: (message, type, options) => this.showToast(message, type, options),
           onMissing: () => this.markHistoryAsMissing(url),
           onPrepare: (size) => {
@@ -5307,7 +5388,7 @@
         if (!list.length) return;
         const lines = list.map((it) => `${this.getDisplayName(it)}\t${this.getCleanFileUrl(it)}\t${this.formatSize(it.size)}\t${this.formatHistoryTime(it.uploadTime)}`);
         const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
-        const outcome = await KVault.scheduleDownload({ blob, fileName: `upload-history-${new Date().toISOString().slice(0, 10)}.txt` });
+        const outcome = await KVault.scheduleDownload({ blob, trackTransfer: this.isAuthenticated === true, fileName: `upload-history-${new Date().toISOString().slice(0, 10)}.txt` });
         if (outcome.kind === "handed-off") this.showToast(`已交给浏览器保存 ${list.length} 条记录`, "success");
       },
       /* 一次降级：缩略图失败先退回原图；原图也失败才隐藏图片、退到文件图标。 */
@@ -5326,6 +5407,7 @@
         this.authChecking = true;
         this.uploadNodeMessage = "";
         this.transferRecordsAllowed = false;
+        window.KVaultTransferCenter?.setHistoryEnabled(false);
         try {
           const res = await fetch("/api/auth/check?upload=1", { credentials: "include" });
           const data = await res.json();
@@ -5338,6 +5420,7 @@
             this.airdropCapabilityLoaded = true;
           }
           this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
+          window.KVaultTransferCenter?.setHistoryEnabled(this.transferRecordsAllowed);
           if (this.transferRecordsAllowed && this.transferRetryId) {
             this.transferRetryRecord = transfers.read(this.transferRetryId);
           }
@@ -5557,6 +5640,8 @@
       async handleLogout() {
         try {
           await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+          this.isAuthenticated = this.transferRecordsAllowed = false;
+          window.KVaultTransferCenter?.setHistoryEnabled(false);
           window.location.href = "/login.html";
         } catch (e) {}
       },
@@ -5644,7 +5729,7 @@
         for (const item of this.uploadingFiles) {
           if (item.cancelRequested || item.want !== "run") continue;
           if (["waiting", "uploading", "processing"].includes(item.status)) {
-            this.recordTransfer(item, "failed", "页面关闭前传输尚未完成。");
+            this.recordTransfer(item, "failed", "页面关闭前传输尚未完成。", item.status !== "waiting");
           }
         }
       };
