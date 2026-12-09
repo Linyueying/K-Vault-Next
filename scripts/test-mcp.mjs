@@ -310,6 +310,62 @@ console.log('\n[14] 上游响应归一化');
     TOOL_DEFINITIONS.every((t) => typeof _h[t.handler] === 'function'));
 }
 
+console.log('\n[14b] get_file：按实际字节判定预览，仍读到 EOF');
+{
+  // 只替换 KV / R2 绑定；经过实际 get_file → v1 → /file 和 MCP 信封。
+  const whole = Response.prototype.arrayBuffer;
+  let wholeFileReads = 0;
+  Response.prototype.arrayBuffer = function () {
+    if (this.headers.get('Content-Type') === 'text/plain') wholeFileReads++;
+    return whole.call(this);
+  };
+  try {
+    const text = (s) => new TextEncoder().encode(s);
+    const sample = new Uint8Array(4097).fill(65);
+    const cases = [
+      { label: '空体', chunks: [], expected: undefined },
+      { label: '4095 字节，无声明', chunks: [sample.subarray(0, 4095)], expected: 'A'.repeat(4095) },
+      { label: '4096 字节，声明过大', size: 9000, chunks: [sample.subarray(0, 2047), sample.subarray(0, 2049)], expected: 'A'.repeat(4096) },
+      { label: '4097 字节，声明过小', size: 1, chunks: [sample.subarray(0, 4096), sample.subarray(0, 1)], expected: undefined },
+      { label: '首块过大后继续读', chunks: [sample, sample, sample], expected: undefined },
+      { label: 'UTF-8 跨块、BOM、替换字符', chunks: [Uint8Array.of(239), Uint8Array.of(187, 191, 228), Uint8Array.of(184, 173, 255)], expected: '中�' },
+      { label: '小流读错不返回半截', chunks: [text('partial')], error: true, expected: undefined },
+      { label: '超阈值后读错', chunks: [sample, sample], error: true, expected: undefined },
+    ];
+    for (const [index, c] of cases.entries()) {
+      const name = `preview-${index}.txt`, id = 'r2:' + name;
+      let consumed = 0, terminal = false, cancelled = false;
+      const ctx = makeOctx({ token: READ_TOKEN });
+      ctx.env = {
+        img_url: { async getWithMetadata(key) { return key === id
+          ? { value: '', metadata: { storageType: 'r2', r2Key: name, fileName: name } }
+          : { value: null, metadata: null }; } },
+        R2_BUCKET: { async get() { return { size: c.size, body: new ReadableStream({
+          pull(controller) {
+            if (consumed < c.chunks.length) return controller.enqueue(c.chunks[consumed++]);
+            terminal = true;
+            if (c.error) controller.error(new Error('fixture read failed'));
+            else controller.close();
+          },
+          cancel() { cancelled = true; },
+        }, { highWaterMark: 0 }) }; } },
+      };
+      const result = await TOOL_HANDLERS.get_file(ctx, { id });
+      const payload = JSON.parse(result.content[0].text);
+      check(c.label + '：完整链接、状态及预览',
+        !result.isError && payload.success && payload.status === 200 && payload.fileId === id &&
+        payload.contentType === 'text/plain' &&
+        payload.download === 'https://kv.example.com/file/' + encodeURIComponent(id) &&
+        payload.preview === c.expected && Object.hasOwn(payload, 'preview') === (c.expected !== undefined));
+      check(c.label + '：读至结束（或上游错误），不提前取消',
+        consumed === c.chunks.length && terminal && !cancelled);
+    }
+    check('get_file 不对文件响应调用整包 arrayBuffer()', wholeFileReads === 0, String(wholeFileReads));
+  } finally {
+    Response.prototype.arrayBuffer = whole;
+  }
+}
+
 console.log('\n[15] 工具描述包含关键引导（防模型踩坑）');
 {
   const upload = findTool('kvault_upload_file');

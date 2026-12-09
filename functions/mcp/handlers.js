@@ -136,6 +136,33 @@ function withDirectLink(payload) {
   };
 }
 
+const PREVIEW_BYTES = 4096;
+
+/** 只为 get_file 保留可返回的预览；大文件仍消费到 EOF，不改变下游完成/缓存时机。 */
+async function readFilePreviewBytes(response) {
+  if (!response.body || response.bodyUsed) return null;
+  const reader = response.body.getReader();
+  let bytes = null;
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > PREVIEW_BYTES) {
+        bytes = null;
+      } else if (value.byteLength) {
+        // 复制到有界缓冲，不持有可能来自大底层 ArrayBuffer 的视图。
+        bytes ??= new Uint8Array(PREVIEW_BYTES);
+        bytes.set(value, size - value.byteLength);
+      }
+    }
+    return bytes ? bytes.subarray(0, size) : null;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * 把下游 handler 的 Response 归一化成 MCP content。
  *
@@ -149,9 +176,9 @@ function withDirectLink(payload) {
  * `emphasizeDirectLink`：把 `links.download` 提升为顶层 `directLink` 并附一句
  * `note`。**只对上传类工具开启**，原因见下方注释。
  *
- * @param {{emphasizeDirectLink?: boolean}} [options]
+ * @param {{emphasizeDirectLink?: boolean, boundedFilePreview?: boolean}} [options]
  */
-async function normalizeResult(response, octx, id, { emphasizeDirectLink = false } = {}) {
+async function normalizeResult(response, octx, id, { emphasizeDirectLink = false, boundedFilePreview = false } = {}) {
   const contentType = String(response.headers.get('Content-Type') || '');
   const ok = response.ok;
 
@@ -172,8 +199,8 @@ async function normalizeResult(response, octx, id, { emphasizeDirectLink = false
   // 顺带把内容读掉，否则 Worker 可能因为未消费的流而无法正常结束请求。
   let preview = '';
   try {
-    const buf = await response.arrayBuffer();
-    if (buf.byteLength <= 4096) {
+    const buf = boundedFilePreview ? await readFilePreviewBytes(response) : await response.arrayBuffer();
+    if (buf && buf.byteLength <= PREVIEW_BYTES) {
       preview = new TextDecoder().decode(buf);
     }
   } catch {
@@ -346,7 +373,7 @@ async function runGetFile(octx, args) {
   const suffix = password ? `?password=${encodeURIComponent(password)}` : '';
   const path = `/api/v1/file/${encodeURIComponent(id)}${suffix}`;
   const response = await v1File(fileRouteContext(octx, id, path, { method: 'GET' }));
-  return normalizeResult(response, octx, id);
+  return normalizeResult(response, octx, id, { boundedFilePreview: true });
 }
 
 async function runDeleteFile(octx, args) {
