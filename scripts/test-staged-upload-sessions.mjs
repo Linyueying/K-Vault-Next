@@ -27,10 +27,10 @@ function fixture(t) {
     BASIC_PASS: 'fixture', WEBDAV_BASE_URL: 'https://dav.invalid', WEBDAV_USERNAME:'u', WEBDAV_PASSWORD:'pwd' };
   return { env, db: db._db, entries };
 }
-async function call(env, handler, body, qs = '', opts = {}) {
+async function call(env, handler, body, qs = '', opts = {}, waitUntil) {
   const method = handler === get ? 'GET' : 'POST';
   const headers = { Authorization: 'Basic ' + btoa(env.BASIC_USER + ':fixture'), ...opts };
-  const res = await handler({ env, request:new Request('https://fixture.invalid/api/chunked-upload/test' + qs, {
+  const res = await handler({ env, waitUntil, request:new Request('https://fixture.invalid/api/chunked-upload/test' + qs, {
     method, headers, ...(body !== null && {body: handler === chunk ? body : JSON.stringify(body)}),
   }) });
   const data = await res.json();
@@ -66,6 +66,61 @@ test('opt-in staged init, primary resume, authenticated upload and terminal repl
   assert.equal((await call(env,abort,{uploadId:id})).alreadyCompleted,true);
   assert.equal(puts,1);
   assert.doesNotMatch((await call(env,init,{...plan,resume:false})).uploadId,/^d1[0-9a-f]{32}$/);
+});
+
+test('durable D1 completion cleans only its staged bytes, even after disabling enrollment', async t => {
+  const {env, db, entries} = fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 201, headers: { ETag: '"one"' } }));
+  const { uploadId: id } = await call(env, init, plan);
+  assert.equal((await send(env,id)).status, 200);
+  env.UPLOAD_STAGED_SESSIONS_D1 = '0';
+  const chunkKey = 'chunk:' + id + ':0';
+  const ownerKey = 'user-multiparts:admin';
+  const sentinel = { value: JSON.stringify([{ uploadId: 'active-r2-fixture' }]), expirationTtl: 7200 };
+  entries.set(ownerKey, sentinel);
+
+  const operations = [];
+  const deletionPhases = [];
+  const d1Queries = [];
+  const prepare = env.DB.prepare;
+  t.mock.method(env.DB, 'prepare', query => {
+    d1Queries.push(query);
+    return prepare(query);
+  });
+  for (const op of ['get', 'list', 'delete', 'put']) {
+    const run = env.img_url[op];
+    t.mock.method(env.img_url, op, async (key, ...args) => {
+      if (op === 'delete' && key === chunkKey) {
+        deletionPhases.push(db.prepare('SELECT phase FROM staged_upload_sessions WHERE upload_id=?').get(id).phase);
+      }
+      operations.push([op, typeof key === 'string' ? key : key.prefix]);
+      return run(key, ...args);
+    });
+  }
+
+  // If the receipt write fails, retain the staged bytes and do not schedule cleanup.
+  const jobs = [];
+  const completeWithWait = () => call(env, complete, { uploadId:id, partChecksums:[digest] }, '', {}, promise => jobs.push(promise));
+  db.exec("CREATE TRIGGER block_done BEFORE UPDATE OF phase ON staged_upload_sessions WHEN NEW.phase='done' BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+  assert.equal((await completeWithWait()).code, 'STAGED_COMMIT_UNAVAILABLE');
+  assert.equal(jobs.length, 0);
+  assert.ok(entries.has(chunkKey));
+  assert.ok(!operations.some(([op]) => op === 'delete'));
+  db.exec('DROP TRIGGER block_done');
+  operations.length = 0;
+  const done = await completeWithWait();
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.ok(jobs.length > 0);
+  await Promise.all(jobs);
+  assert.ok(!entries.has(chunkKey));
+  assert.deepEqual(deletionPhases, ['done']);
+  assert.deepEqual(entries.get(ownerKey), sentinel);
+  assert.deepEqual(operations.filter(([, key]) =>
+    key === chunkKey || key === 'upload:' + id || key === ownerKey ||
+    key?.startsWith('part-state:' + id + ':') || key === 'resume-map:admin:' + fileId
+  ), [['delete', chunkKey]]);
+  assert.ok(!d1Queries.some(query => /^DELETE FROM upload_parts WHERE upload_id =/.test(query)));
+  assert.equal((await finish(env,id)).src, done.src);
 });
 
 test('D1 cancel and provider write compete atomically; ambiguous physical write cannot be resent',async t=>{
