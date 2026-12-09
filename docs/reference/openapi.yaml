@@ -694,6 +694,54 @@ paths:
         '200': { description: New secret + updated record }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
+  /api/manage/settings:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Read grouped site settings
+      responses:
+        '200':
+          description: Includes download.telegramLiveEnabled (boolean, default false) and download.source (kv or env).
+        '401': { description: Admin authentication required }
+        '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
+    post:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Save one or more site settings groups
+      description: Enabling the download experiment offers an explicit choice for new Telegram chunked single-file downloads. It does not change the default strategy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                download:
+                  type: object
+                  required: [telegramLiveEnabled]
+                  properties:
+                    telegramLiveEnabled: { type: boolean, default: false }
+            example: { download: { telegramLiveEnabled: true } }
+      responses:
+        '200': { description: Saved settings view }
+        '400': { description: Missing group or invalid setting value }
+        '401': { description: Admin authentication required }
+        '503': { description: Admin credentials or the KV binding are not configured }
+    delete:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Remove one settings override
+      parameters:
+        - in: query
+          name: group
+          schema: { type: string, default: guest }
+          description: Set to download to restore the experiment to off. Omitting the group resets guest instead.
+      responses:
+        '200': { description: Reset settings view }
+        '400': { description: Unknown group }
+        '401': { description: Admin authentication required }
+        '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
   /api/admin/audit-logs:
     get:
       tags: [Admin]

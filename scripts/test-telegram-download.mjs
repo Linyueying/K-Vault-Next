@@ -3,12 +3,14 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
-import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest } from '../functions/file/[[path]].js';
+import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
 
 import { registerFileRecord } from '../functions/utils/file-record.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
 import { writeBundle } from '../functions/utils/share-bundle.js';
+import { buildPasswordFields } from '../functions/utils/share-options.js';
+import { saveRuntimeConfig } from '../functions/utils/runtime-config.js';
 
 const appCore = readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
 const downloadEngine = readFileSync(new URL('../assets/js/download-engine.js', import.meta.url), 'utf8');
@@ -370,6 +372,77 @@ function assertDownloadNavigationCache(response) {
   for (const header of ['accept', 'sec-fetch-dest', 'user-agent']) assert.ok(vary.includes(header), header);
 }
 
+test('only enabled Telegram landing pages advertise live downloads; a stale page cannot start after rollback', async t => {
+  const records = new Map();
+  const env = {
+    ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_TEST',
+    img_url: {
+      async get(k, options) {
+        const value = records.get(k)?.value;
+        return value && options?.type === 'json' ? JSON.parse(value) : (value ?? null);
+      },
+      async getWithMetadata(k) { return records.get(k) || { value: null, metadata: null }; },
+      async put(k, value, options) { records.set(k, { value, metadata: options?.metadata || null }); },
+    },
+  };
+  t.after(() => env._db.close());
+  const origin = t.mock.method(globalThis, 'fetch', async url => new URL(url).pathname.endsWith('/getFile')
+    ? Response.json({ ok: true, result: { file_path: 'fixture.bin' } })
+    : new Response(Uint8Array.of(0, 1, 2, 3)));
+  const key = 'telegram:live-gate.bin', credential = 'local-share-only';
+  const chunks = [0, 1].map(i => ({ i, fileId: 'fixture-live-' + i, size: 4 }));
+  await registerFileRecord(env, key, { fileName: '本地文件.bin', storageType: 'telegram', fileSize: 8,
+    telegramChunked: true, telegramChunks: chunks, ...await buildPasswordFields(credential) });
+  async function request(method, { authorized = true, live = false, range = false } = {}) {
+    const url = new URL('https://vault.test/file/' + encodeURIComponent(key));
+    if (authorized) url.searchParams.set('password', credential);
+    if (live) url.searchParams.set('downloadMode', 'tg-live');
+    const headers = range ? { Range: 'bytes=0-3' } : {
+      'User-Agent': 'Mozilla/5.0 (local fixture)', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
+    };
+    const background = [];
+    const response = await onRequest({ env, params: { path: key }, request: new Request(url, { method, headers }),
+      waitUntil(p) { background.push(p); } });
+    await Promise.all(background);
+    return response;
+  }
+  const liveControl = /id="download-live"/;
+  for (const enabled of [false, true]) {
+    await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: enabled });
+    const page = await request('GET');
+    assert.equal(page.status, 200);
+    assertDownloadNavigationCache(page);
+    const html = await page.text();
+    assert.equal(liveControl.test(html), enabled);
+    assert.equal(html.includes('/assets/js/telegram-live-session.js'), enabled);
+    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review|local-share-only/);
+    const head = await request('HEAD', { live: true });
+    assert.equal(head.status, enabled ? 200 : 409);
+    if (enabled) {
+      assert.match(head.headers.get('ETag'), /^"[^"]+"$/);
+      assert.equal(head.headers.get('X-KVault-Storage'), 'telegram-chunked');
+    }
+    const denied = await request('HEAD', { authorized: false, live: true });
+    assert.equal(denied.status, 401);
+    for (const k of ['X-KVault-Download-Error', 'ETag', 'X-KVault-Chunk-Lengths', 'X-KVault-Storage']) {
+      assert.equal(denied.headers.get(k), null, 'no setting or file metadata before authentication');
+    }
+  }
+  await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: false });
+  const stale = await request('HEAD', { live: true });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.headers.get('X-KVault-Download-Error'), 'live-disabled');
+  assert.equal(stale.body, null);
+  assert.equal((await request('HEAD')).status, 200, 'an ordinary download remains available');
+  assert.equal(origin.mock.callCount(), 0, 'neither a landing nor a HEAD contacts the byte provider');
+  const range = await request('GET', { live: true, range: true });
+  assert.equal(range.status, 206, 'rollback does not break an in-flight session');
+  assert.equal((await range.arrayBuffer()).byteLength, 4);
+  const review = await telegramDownloadPage('review.bin', 8, { telegramLiveEnabled: true, adminReview: true }).text();
+  assert.doesNotMatch(review, liveControl);
+  assert.match(review, /data-admin-review="authenticated"/);
+});
+
 test('wide Telegram links serve HTML only for browser navigation and retain the binary paths', async t => {
   const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
   const key = 'telegram:direct-test.mp4';
@@ -496,13 +569,14 @@ function schedulerPage(fetch, { href = directUrl, picker, navigator = {}, global
   return window.KVault;
 }
 
-function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}, panelData = {}) {
+function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}, panelData = {}, advertiseLive = false) {
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
   const document = { body: {} };
   const elements = Object.fromEntries([
     'file-name', ...[
       'progress', 'fill', 'percent', 'bytes', 'detail', 'status', 'start', 'start-label', 'browser-save', 'pause', 'pause-label', 'cancel',
       'feedback', 'feedback-title', 'feedback-message', 'reference', 'reference-id', 'copy', 'copy-status',
+      ...(advertiseLive ? ['live', 'live-note', 'live-counts'] : []),
     ].map(name => 'download-' + name),
   ].map(id => [id, {
     style: {}, dataset: {}, focus() { document.activeElement = this; },
@@ -516,6 +590,89 @@ function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}, panelD
   });
   return Object.assign((name) => elements['download-' + name], { document });
 }
+
+test('direct live control is a separate explicit choice, with delivered/verified/received counts and honest handoff text', async () => {
+  let options, finish; let starts = 0, pauses = 0, resumes = 0;
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 8, detectInAppBrowser: () => null, canStageTelegramDownload: () => false,
+    canOfferTelegramLive: () => true,
+    scheduleDownload(input) {
+      options = input;
+      starts++;
+      input.onPrepare();
+      input.onJob({ cancel() {}, pause() { pauses++; input.onProgress({ ...counts, status: 'paused' }); },
+        resume() { resumes++; input.onProgress({ ...counts, status: 'downloading' }); } });
+      return new Promise(resolve => { finish = resolve; });
+    },
+  }, 12, {}, {}, true);
+  assert.equal(starts, 0);
+  assert.equal(ui('start').disabled, true, 'large legacy download requires a picker or staging');
+  assert.equal(ui('live').hidden, false, 'the experiment works independently of both');
+  assert.equal(ui('live-note').hidden, false);
+  const counts = { loaded: 9, total: 12, emittedBytes: 0, verifiedBytes: 4, receivedBytes: 9 };
+  const download = ui('live').click();
+  assert.equal(options.liveTelegram, true);
+  assert.equal(options.trackTransfer, false);
+  assert.equal(ui('status').textContent, '正在准备流式下载…');
+  assert.equal(ui('pause').hidden, true);
+  assert.equal(ui('cancel').disabled, false);
+  options.onProgress({ ...counts, status: 'downloading' });
+  assert.match(ui('status').textContent, /校验第 1 片/);
+  assert.equal(ui('percent').textContent, '0%', 'a later verified part cannot advance primary progress');
+  assert.equal(ui('bytes').textContent, '已交付 0 B / 12 B');
+  assert.equal(ui('live-counts').textContent, '已验证 4 B · 网络已接收 9 B（含重试）');
+  ui('pause').click();
+  assert.equal(ui('status').textContent, '已暂停');
+  ui('pause').click();
+  assert.deepEqual([pauses, resumes, starts], [1, 1, 1], 'resume reuses the same job');
+  options.onProgress({ ...counts, status: 'cooldown', cooldownSec: 7 });
+  assert.match(ui('detail').textContent, /7 秒/);
+  options.onProgress({ ...counts, status: 'offline' });
+  assert.match(ui('status').textContent, /等待网络恢复/);
+  options.onProgress({ status: 'saving', total: 12, emittedBytes: 12, verifiedBytes: 12, receivedBytes: 21, canCancel: true });
+  assert.equal(ui('status').textContent, '正在完成浏览器交付…');
+  assert.equal(ui('percent').textContent, '99%');
+  assert.equal(ui('cancel').disabled, false, 'waiting for worker EOF is still cancellable');
+  finish({ kind: 'handed-off', method: 'telegram-live', size: 12 });
+  await download;
+  assert.equal(ui('percent').textContent, '100%');
+  assert.match(ui('status').textContent, /已交付浏览器.*下载列表.*保存结果/);
+  assert.match(ui('feedback-message').textContent, /无法确认.*写入磁盘/);
+  assert.equal(starts, 1);
+});
+
+test('the live landing offers manual actions only after cancellation, rollback, or uncertain startup', async () => {
+  for (const [kind, attempted] of [['interrupted', true], ['cancelled', true], ['live-unavailable', false]]) {
+    let attempts = 0;
+    const ui = mountDirectDownload({
+      downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => false,
+      canOfferTelegramLive: () => true,
+      async scheduleDownload(input) {
+        attempts++;
+        input.onPrepare();
+        return { method: 'telegram-live', kind, attachmentAttempted: attempted, error: { reason: 'disabled' },
+          feedback: { message: kind === 'live-unavailable' ? '管理员已关闭流式下载实验' : undefined } };
+      },
+    }, 10, {}, {}, true);
+    await ui('live').click();
+    assert.equal(attempts, 1);
+    assert.equal(ui('start').disabled, false, 'old mode requires a fresh click');
+    if (attempted) {
+      assert.match(ui('feedback-title').textContent, /下载列表/);
+      assert.equal(ui('live').hidden, false, 'user may choose a fresh live session');
+    } else {
+      assert.equal(ui('live').hidden, true);
+      assert.match(ui('status').textContent, /管理员已关闭/);
+    }
+  }
+  for (const [supported, inApp] of [[false, null], [true, { name: '微信' }]]) {
+    const ui = mountDirectDownload({ downloadBlobBudget: 100, detectInAppBrowser: () => inApp,
+      canStageTelegramDownload: () => false, canOfferTelegramLive: () => supported,
+      scheduleDownload() { assert.fail('no automatic download'); } }, 10, {}, {}, true);
+    assert.equal(ui('live').hidden, true);
+    assert.equal(ui('live').disabled, true);
+  }
+});
 
 test('only a marked admin review enables shared transfer history, on an explicit download click', async () => {
   for (const review of [false, true]) {

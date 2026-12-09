@@ -21,6 +21,8 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
 
 > 未配置 `BASIC_USER` / `BASIC_PASS` 时 admin API 整体 fail-closed，返回 503 `ADMIN_AUTH_NOT_CONFIGURED`。
 
+Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 的权限。管理员通过 `GET /api/manage/settings` 查看 `download.telegramLiveEnabled`；向同一路径 POST `{"download":{"telegramLiveEnabled":true}}` 开放可选入口，传 `false` 关闭。只接受 JSON 布尔值，`DELETE /api/manage/settings?group=download` 恢复默认关闭。客户端的普通文件下载不需要读管理设置。
+
 ### Scopes
 
 同一套 scope 同时约束 REST 与 MCP：REST 按请求路径推导所需 scope，MCP 按被调用的**工具**推导。

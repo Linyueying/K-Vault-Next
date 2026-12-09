@@ -16,6 +16,7 @@
  *   - cors     API CORS 允许的来源白名单
  *   - hotlink  公开文件和缩略图的 Referer 防盗链
  *   - upload   分片上传暂存后端（auto / r2 / kv）
+ *   - download Telegram 分片实时下载实验入口（仅后台显式开启，默认关闭）
  *   - storage  存储回滚模式（是否继续把文件元数据写进 KV）
  *   - branding 站点品牌（网站显示名 siteName / 浏览器标题 siteTitle）
  *   - airdrop  / webdav / mcp / thumb  各自的主题配置
@@ -139,7 +140,7 @@ export const MAX_SESSION_REMEMBER_HOURS = 8760;
  * 那是分钟级操作；而把开关留给用户，等于把「默认该不该开」这个决策
  * 推给了绝大多数并不想配置它的人。
  */
-export const CONFIG_GROUPS = ['guest', 'cors', 'hotlink', 'upload', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office', 'session'];
+export const CONFIG_GROUPS = ['guest', 'cors', 'hotlink', 'upload', 'download', 'storage', 'branding', 'airdrop', 'webdav', 'mcp', 'thumb', 'show', 'office', 'session'];
 
 const DEFAULT_GUEST_MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const DEFAULT_GUEST_DAILY_LIMIT = 10;
@@ -438,6 +439,13 @@ const GROUPS = {
     normalize: (raw, base) => ({
       chunkBackend: normalizeChunkBackend(raw?.chunkBackend ?? base?.chunkBackend)
     })
+  },
+  download: {
+    key: 'config:download',
+    // 仅在决定是否提供/启动新实验任务时读取；不要用进程内旧值放行新任务。
+    cache: false,
+    fromEnv: () => ({ telegramLiveEnabled: false }),
+    normalize: (raw) => ({ telegramLiveEnabled: raw?.telegramLiveEnabled === true })
   },
   storage: {
     key: STORAGE_CONFIG_KEY,
@@ -972,18 +980,19 @@ export async function getRuntimeConfig(env, group) {
     return { ...fromEnv, source: 'env' };
   }
 
-  const cached = configCache.get(group);
+  const cacheable = def.cache !== false;
+  const cached = cacheable && configCache.get(group);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
     return { ...cached.value, source: cached.source };
   }
 
+  let value = fromEnv;
+  let source = 'env';
   try {
     const stored = await env.img_url.get(def.key, { type: 'json' });
     if (stored && typeof stored === 'object') {
-      const value = def.normalize(stored, fromEnv);
-      configCache.set(group, { ts: Date.now(), value, source: 'kv' });
-      mirrorGroupConfig(group, value, 'kv', env);
-      return { ...value, source: 'kv' };
+      value = def.normalize(stored, fromEnv);
+      source = 'kv';
     }
   } catch (e) {
     // KV 读取异常时回退环境变量：配置读取失败不该让整个站点不可用，
@@ -991,9 +1000,11 @@ export async function getRuntimeConfig(env, group) {
     console.error('Runtime config read error:', e);
   }
 
-  configCache.set(group, { ts: Date.now(), value: fromEnv, source: 'env' });
-  mirrorGroupConfig(group, fromEnv, 'env', env);
-  return { ...fromEnv, source: 'env' };
+  if (cacheable) {
+    configCache.set(group, { ts: Date.now(), value, source });
+    mirrorGroupConfig(group, value, source, env);
+  }
+  return { ...value, source };
 }
 
 /**
@@ -1014,7 +1025,7 @@ export async function saveRuntimeConfig(env, group, patch) {
   await env.img_url.put(def.key, JSON.stringify(next));
   configCache.delete(group);
   // 保存后立刻刷新镜像，避免同 isolate 内后续写路径仍按旧值判定。
-  mirrorGroupConfig(group, next, 'kv', env);
+  if (def.cache !== false) mirrorGroupConfig(group, next, 'kv', env);
   return next;
 }
 
@@ -1027,7 +1038,7 @@ export async function resetRuntimeConfig(env, group) {
   }
   configCache.delete(group);
   const baseline = def.fromEnv(env);
-  mirrorGroupConfig(group, baseline, 'env', env);
+  if (def.cache !== false) mirrorGroupConfig(group, baseline, 'env', env);
   return baseline;
 }
 

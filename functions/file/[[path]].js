@@ -736,10 +736,22 @@ if (!fileId) {
       }
     }
 
+    // An already-open page may predate an operator rollback. Check only the
+    // live session's authenticated HEAD, never the GETs of a running download.
+    if (request.method === 'HEAD' && record?.metadata?.telegramChunked === true &&
+        new URL(request.url).searchParams.get('downloadMode') === 'tg-live' &&
+        !(await telegramLiveEnabled(env))) {
+      return errorResponse('Experimental streaming download is disabled', 409, {
+        'X-KVault-Download-Error': 'live-disabled',
+      });
+    }
+
     if (downloadPage) {
       try {
         const { totalSize } = readTelegramManifest(record.metadata);
-        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize);
+        const response = telegramDownloadPage(record.metadata.fileName || 'download', totalSize, {
+          telegramLiveEnabled: await telegramLiveEnabled(env),
+        });
         context.__kvDownloadPage = true;
         return response;
       } catch {
@@ -1166,7 +1178,14 @@ function isBrowserFileNavigation(request) {
   return /\b(?:Via|Mozilla|AppleWebKit|Gecko|CriOS|FxiOS|Chrome|Chromium|Safari|Firefox|EdgA?|SamsungBrowser)\b/i.test(agent);
 }
 
-export function telegramDownloadPage(fileName, totalSize, { adminReview = false } = {}) {
+async function telegramLiveEnabled(env) {
+  try { return (await getRuntimeConfig(env, 'download')).telegramLiveEnabled === true; }
+  catch { return false; } // A settings outage must leave the existing download available.
+}
+
+export function telegramDownloadPage(fileName, totalSize, { adminReview = false, telegramLiveEnabled = false } = {}) {
+  // The collect review handler does not supply the /file route's strong validators.
+  const offerLive = telegramLiveEnabled === true && !adminReview;
   const name = String(fileName).replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
@@ -1202,6 +1221,7 @@ export function telegramDownloadPage(fileName, totalSize, { adminReview = false 
 <script src="/assets/js/theme.js"></script>
 <script defer src="/assets/js/app-core.js"></script>
 ${adminReview ? '<script defer src="/assets/js/transfer-center.js"></script>' : ''}
+${offerLive ? '<script defer src="/assets/js/telegram-live-session.js"></script>' : ''}
 <script defer src="/assets/js/download-engine.js"></script>
 <script defer src="/assets/js/direct-download.js"></script>
 <script type="module" src="/assets/js/product-corner-path.js"></script>
@@ -1239,6 +1259,7 @@ ${adminReview ? '<script defer src="/assets/js/transfer-center.js"></script>' : 
       <p id="download-bytes">0 B / ${size}</p>
       <p id="download-detail"></p>
     </div>
+    ${offerLive ? '<p class="kv-transfer-card__meta" id="download-live-counts" hidden></p>' : ''}
   </div>
 
   <div class="download-feedback" id="download-feedback" hidden>
@@ -1264,6 +1285,7 @@ ${adminReview ? '<script defer src="/assets/js/transfer-center.js"></script>' : 
       <span id="download-start-label">开始下载</span>
     </button>
     <button class="btn" id="download-browser-save" type="button" hidden disabled>由浏览器保存</button>
+    ${offerLive ? '<button class="btn" id="download-live" type="button" aria-describedby="download-live-note" hidden disabled>流式下载（实验）</button>' : ''}
     <button class="btn btn--primary" id="download-pause" type="button"
       aria-describedby="download-session-note" hidden disabled>
       <svg class="download-pause-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -1277,6 +1299,7 @@ ${adminReview ? '<script defer src="/assets/js/transfer-center.js"></script>' : 
     <button class="btn" id="download-cancel" aria-describedby="download-session-note"
       type="button" hidden disabled>取消下载</button>
   </div>
+  ${offerLive ? '<p class="download-session-note" id="download-live-note" hidden>流式下载不需要暂存整份文件。下载期间请保持此页面打开，最终保存结果以浏览器下载列表为准。</p>' : ''}
   <p class="download-session-note" id="download-session-note">可在本页暂停、继续。取消、刷新或关闭此页后，需重新下载。</p>
   <noscript><p class="download-session-note">请启用 JavaScript 以分段下载此文件。</p></noscript>
 </main>

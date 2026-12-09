@@ -736,6 +736,24 @@
     };
   }
 
+  // Do not wait for a stalled consumer to acknowledge cancellation. Observe the
+  // eventual result as well, so a late rejection or response cannot reopen a job.
+  function untilDownloadAbort(promise, signal, onAbort, discard) {
+    return new Promise(function (resolve, reject) {
+      function stop() { reject(onAbort()); }
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+      Promise.resolve(promise).then(function (value) {
+        signal.removeEventListener("abort", stop);
+        if (signal.aborted) { try { discard?.(value); } catch (_) { /* stale result */ } }
+        else resolve(value);
+      }, function (err) {
+        signal.removeEventListener("abort", stop);
+        reject(err);
+      });
+    });
+  }
+
   function createProgressTracker(onProgress, state) {
     var sampleAt = Date.now();
     var sampleBytes = 0;
@@ -749,7 +767,7 @@
     }
 
     function report(status, extra, flush) {
-      if (!onProgress || state.cancelled) return;
+      if (!onProgress || state.cancelled || state.liveError) return;
       if (state.paused) status = "paused";
       var now = Date.now();
       // Speed counts network traffic; progress counts only bytes still retained by this job.
@@ -782,13 +800,18 @@
         cooldownSec: status === "cooldown" ? Math.max(1, Math.ceil((state.cooldownUntil() - now) / 1000)) : 0,
         activeLanes: state.paused ? 0 : state.active,
         status: status,
-      }, extra));
+      }, state.liveMode ? {
+        liveStream: true, receivedBytes: state.metrics.receivedBytes, verifiedBytes: state.metrics.verifiedBytes,
+        emittedBytes: state.metrics.emittedBytes, reservedBytes: state.metrics.reservedBytes,
+        peakReservedBytes: state.metrics.peakReservedBytes, peakSlots: state.metrics.peakSlots, nextIndex: state.metrics.nextIndex,
+      } : null, extra));
     }
 
     function recordReceived(bytes) {
       if (state.metrics.firstByteMs === null) state.metrics.firstByteMs = Date.now() - state.startedAt;
       state.metrics.receivedBytes += bytes;
-      state.loaded += bytes;
+      // Live progress counts only successful sequential writes, never speculative network traffic.
+      if (!state.liveMode) state.loaded += bytes;
       sampleBytes += bytes;
       var now = Date.now();
       if (now - sampleAt >= 350) {
@@ -886,6 +909,7 @@
       url: url,
       opts: opts,
       origin: origin,
+      liveMode: opts.liveTelegram === true && !opts.writable && opts.autoSave !== false,
       maxConcurrency: maxConcurrency,
       maxBlobBytes: maxBlobBytes,
       baseHeaders: baseHeaders,
@@ -913,6 +937,7 @@
       cooldownUntil: function () { return downloadCooldowns.get(origin) || 0; },
       offline: function () { return typeof navigator !== "undefined" && navigator.onLine === false; },
       checkCancelled: function () {
+        if (ctx.liveError) throw ctx.liveError;
         if (ctx.cancelled) throw new Error("__CANCELLED__");
       },
       abortRequests: function () {
@@ -927,11 +952,19 @@
       },
     };
 
+    if (ctx.liveMode) Object.assign(ctx.metrics, {
+      verifiedBytes: 0, emittedBytes: 0, nextIndex: 0, reservedBytes: 0, peakReservedBytes: 0,
+      peakSlots: 0, firstEmittedMs: null,
+    });
+
     ctx.tracker = createProgressTracker(onProgress, ctx);
 
     ctx.blockedFor = function (now) {
       if (ctx.paused) return Infinity;
-      if (ctx.offline()) return 30000; // Also recheck if a browser missed the online event.
+      if (ctx.offline()) {
+        if (ctx.liveMode) ctx.tracker.report("offline");
+        return 30000; // Also recheck if a browser missed the online event.
+      }
       var remaining = ctx.cooldownUntil() - now;
       if (remaining > 0) {
         ctx.tracker.report("cooldown");
@@ -1001,7 +1034,10 @@
           signal: ctrl.signal,
         };
         if (method === "HEAD") init.cache = "no-store";
-        res = await fetch(url, init);
+        var fetching = fetch(url, init);
+        res = ctx.liveMode ? await untilDownloadAbort(fetching, ctrl.signal, function () {
+          return new Error(timedOut ? "下载请求超时" : "下载已中止");
+        }, function (late) { late?.body?.cancel?.().catch(function () {}); }) : await fetching;
         check();
         clearTimeout(timer);
         timer = null;
@@ -1064,6 +1100,9 @@
   function probeDownloadTarget(ctx) {
     return ctx.retrySerial(function () {
       return ctx.request("HEAD", ctx.baseHeaders, 20000, function (res) {
+        if (ctx.liveMode && res.status === 409 && res.headers.get("X-KVault-Download-Error") === "live-disabled") {
+          throw liveUnavailable("站点已关闭实验性流式下载。", "disabled");
+        }
         ctx.checkStatus(res);
         var headers = res.headers;
         if (res.status !== 200 || headers.has("Content-Range")) {
@@ -1156,6 +1195,27 @@
     return { blob: ctx.writable ? null : new Blob(chunks, { type: meta.contentType }), lanes: 1 };
   }
 
+  // Both positional and sequential sinks use the same per-part retry limits,
+  // Retry-After policy and same-origin cooldown. The sink owns the reservation.
+  function planSegmentRetry(ctx, seg, error, telegram) {
+    if (error.kind === "pause" || (!error.kind && ctx.offline())) {
+      seg.after = 0;
+      return false;
+    }
+    if (error.kind && error.kind !== "retry") throw error;
+    ctx.metrics.retries++;
+    if (error.status === 429) {
+      if (++seg.rateWaits > (telegram ? 10 : 6)) throw error;
+      seg.after = ctx.cooldownUntil();
+      ctx.tracker.report("cooldown");
+    } else {
+      if (++seg.errors >= (telegram ? 7 : 5)) throw error;
+      seg.after = Date.now() + computeDownloadBackoff(seg.errors, 450, 15000, error.retryAfterMs);
+      ctx.tracker.report("retrying", { segment: seg.index + 1, attempt: seg.errors });
+    }
+    return true;
+  }
+
   async function runSegmentedRangeTransfer(ctx, meta, telegram, lengths, chunkSize) {
     var count = lengths ? lengths.length : Math.ceil(ctx.total / chunkSize);
     var lanes = Math.min(count, ctx.maxConcurrency, telegram ? (ctx.spool ? 2 : 3) : DL_MAX_CONCURRENCY);
@@ -1188,19 +1248,16 @@
     var previousRate = 0;
 
     function scheduleRetry(seg, error, generation, discardedBytes) {
-      if (error.kind === "pause" || (!error.kind && ctx.offline())) {
-        seg.after = 0;
+      if (!planSegmentRetry(ctx, seg, error, telegram)) {
         retries.push(seg);
         if (discardedBytes) {
           ctx.tracker.report(error.kind === "pause" ? "downloading" : "retrying", { segment: seg.index + 1 });
         }
         return;
       }
-      if (error.kind && error.kind !== "retry") throw error;
       clean = 0;
       consecutiveErrors = error.status ? 0 : consecutiveErrors + 1;
       seg.networkErrors = error.status ? 0 : seg.networkErrors + 1;
-      ctx.metrics.retries++;
       if (error.status === 429 || (telegram && (error.status === 503 || Math.max(consecutiveErrors, seg.networkErrors) >= 2))) {
         limit = 1;
       } else if (generation === epoch) {
@@ -1209,15 +1266,6 @@
       if (generation === epoch) epoch++;
       previousRate = windowBytes = 0;
       windowAt = Date.now();
-      if (error.status === 429) {
-        if (++seg.rateWaits > (telegram ? 10 : 6)) throw error;
-        seg.after = ctx.cooldownUntil();
-        ctx.tracker.report("cooldown");
-      } else {
-        if (++seg.errors >= (telegram ? 7 : 5)) throw error;
-        seg.after = Date.now() + computeDownloadBackoff(seg.errors, 450, 15000, error.retryAfterMs);
-        ctx.tracker.report("retrying", { segment: seg.index + 1, attempt: seg.errors });
-      }
       retries.push(seg);
     }
 
@@ -1434,6 +1482,243 @@
     };
   }
 
+  function liveUnavailable(message, reason) {
+    var error = downloadError(message, "unavailable");
+    error.code = "LIVE_STREAM_UNAVAILABLE";
+    error.attachmentAttempted = false;
+    error.reason = reason;
+    return error;
+  }
+
+  // Each slot owns one *whole* physical part, from admission through retries,
+  // verification and its last successful write. No Blob, OPFS or seek command.
+  async function runOrderedTelegramRanges(ctx, meta, layout, budget, session, lifecycle, stop) {
+    var slots = new Map(), pending = new Set();
+    var nextIndex = 0, nextAdmission = 0, offset = 0;
+    var count = layout.lengths ? layout.lengths.length : Math.ceil(ctx.total / layout.chunkSize);
+    var lanes = Math.min(count, ctx.maxConcurrency, 2), limit = lanes, clean = 0;
+    var metrics = ctx.metrics;
+
+    function watch(task) {
+      pending.add(task);
+      task.catch(stop).finally(function () { pending.delete(task); ctx.notify(); });
+    }
+
+    // Network tasks only mark buffers as verified; they never touch the writer.
+    async function receive(slot) {
+      slot.state = "fetching";
+      ctx.active++;
+      try {
+        var end = slot.start + slot.length - 1;
+        var headers = Object.assign({}, ctx.baseHeaders, { Range: "bytes=" + slot.start + "-" + end, "If-Range": meta.etag });
+        var data = await ctx.request("GET", headers, Math.max(60000, estimateDownloadTimeout(slot.length, ctx.speed)),
+          async function (res, touch, check, signal) {
+            var id = res.headers.get("X-KVault-Download-Id");
+            if (/^[0-9a-f-]{36}$/i.test(id)) slot.id = id;
+            if (res.status === 200 || res.status === 412) {
+              var changed = downloadError("文件已变化或服务器未接受分片验证", "version");
+              changed.status = res.status;
+              throw changed;
+            }
+            ctx.checkStatus(res);
+            validateResponseTag(res, meta);
+            validateContentRange(res, slot.start, end, ctx.total);
+            validateExpectedLength(downloadLength(res.headers), slot.length);
+            // An arrayBuffer() fallback could consume an arbitrarily overlong body.
+            if (!res.body?.getReader) throw downloadError("浏览器无法流式读取分片", "no-stream");
+            var buffer = new Uint8Array(slot.length), filled = 0;
+            await readResponseBody(res, touch, check, signal, function (bytes) {
+              ctx.tracker.recordReceived(bytes.byteLength);
+              if (bytes.byteLength > slot.length - filled) throw downloadError("分段响应超出请求长度", "invalid");
+              buffer.set(bytes, filled);
+              filled += bytes.byteLength;
+            }, false, slot.length);
+            if (filled !== slot.length) throw downloadError("分片接收不完整，正在重试", "retry");
+            return buffer;
+          });
+        ctx.checkCancelled();
+        slot.bytes = data;
+        slot.state = "ready";
+        metrics.verifiedBytes += slot.length;
+        if (++clean >= 4) { limit = lanes; clean = 0; }
+        ctx.tracker.report(ctx.cooldownUntil() > Date.now() ? "cooldown" : "downloading", null, true);
+      } catch (err) {
+        ctx.checkCancelled();
+        try {
+          if (planSegmentRetry(ctx, slot, err, true)) { limit = 1; clean = 0; }
+          slot.state = "retry"; // Keep this slot's full reservation; discard the partial buffer.
+        } catch (failure) {
+          var detail = " · 第 " + (slot.index + 1) + " 片" + (slot.id ? " · 下载编号 " + slot.id : "");
+          var terminal = downloadError((failure.kind ? failure.message : "分片网络传输中断") + detail, failure.kind);
+          terminal.status = failure.status;
+          throw terminal;
+        }
+      } finally { ctx.active--; }
+    }
+
+    // Only the window head can enter this loop. Keep at most one pending write,
+    // including while paused, and do not pass the whole part's backing store
+    // across the transferable stream once per slice.
+    async function emit(slot) {
+      slot.state = "writing";
+      for (var pos = 0; pos < slot.length;) {
+        ctx.checkCancelled();
+        if (ctx.paused || ctx.offline()) { await ctx.wait(ctx.paused ? Infinity : 30000); continue; }
+        var end = Math.min(pos + TELEGRAM_WRITE_BYTES, slot.length);
+        var started = Date.now();
+        await untilDownloadAbort(session.writer.write(slot.bytes.slice(pos, end)), lifecycle.signal,
+          function () { return ctx.liveError; });
+        ctx.checkCancelled();
+        metrics.writeMs += Date.now() - started;
+        if (metrics.firstEmittedMs === null) metrics.firstEmittedMs = Date.now() - ctx.startedAt;
+        metrics.emittedBytes += end - pos;
+        ctx.loaded = metrics.emittedBytes;
+        pos = end;
+        ctx.tracker.report(ctx.cooldownUntil() > Date.now() ? "cooldown" : "downloading");
+      }
+      slot.bytes = null;
+      slots.delete(slot.index);
+      metrics.reservedBytes -= slot.length;
+      metrics.nextIndex = ++nextIndex;
+    }
+
+    try {
+      while (nextIndex < count) {
+        ctx.checkCancelled();
+        var now = Date.now();
+        var head = slots.get(nextIndex);
+        if (!ctx.paused && !ctx.offline() && head?.state === "ready") watch(emit(head));
+        ctx.checkCancelled();
+        var wait = ctx.blockedFor(now);
+        if (!wait) {
+          wait = Infinity;
+          // Oldest waiting slot first. At reduced concurrency a retry owns the
+          // only lane, even through backoff; never steal the head's capacity.
+          var waiting = false;
+          for (var index = nextIndex; ctx.active < limit && index < nextAdmission; index++) {
+            var slot = slots.get(index);
+            if (slot?.state !== "retry") continue;
+            if (slot.after <= now) watch(receive(slot));
+            else { waiting = true; wait = Math.min(wait, slot.after - now); }
+          }
+          while (ctx.active < limit && !(waiting && limit === 1) && nextAdmission < count &&
+                 nextAdmission < nextIndex + 2) {
+            var length = layout.lengths ? layout.lengths[nextAdmission] : Math.min(layout.chunkSize, ctx.total - offset);
+            if (metrics.reservedBytes + length > budget) break;
+            var entry = { index: nextAdmission++, start: offset, length: length, errors: 0, rateWaits: 0 };
+            slots.set(entry.index, entry);
+            offset += length;
+            metrics.reservedBytes += length;
+            metrics.peakReservedBytes = Math.max(metrics.peakReservedBytes, metrics.reservedBytes);
+            metrics.peakSlots = Math.max(metrics.peakSlots, slots.size);
+            watch(receive(entry));
+          }
+        }
+        ctx.checkCancelled();
+        await ctx.wait(wait);
+      }
+      if (metrics.emittedBytes !== ctx.total || metrics.verifiedBytes !== ctx.total) {
+        throw downloadError("文件交付字节数不符", "invalid");
+      }
+      return lanes;
+    } catch (err) {
+      stop(err); // Cancel the downstream *before* awaiting a backpressured writer.
+      throw err;
+    } finally {
+      await Promise.allSettled(pending);
+      slots.clear();
+      metrics.reservedBytes = 0;
+    }
+  }
+
+  async function runLiveTelegramDownload(ctx) {
+    var session, attempted = false, closing = false, abortedSession = false;
+    var lifecycle = new AbortController();
+    function abortSession(value) {
+      if (!value || abortedSession) return;
+      abortedSession = true;
+      Promise.resolve(value.done).catch(function () {});
+      try { value.abort(ctx.liveError); } catch (_) { /* session teardown is best effort */ }
+    }
+    function stop(err) {
+      if (ctx.liveError) return;
+      var fault = err && typeof err === "object" ? err : downloadError("流式下载已中断", "live");
+      fault.attachmentAttempted = attempted || fault.attachmentAttempted === true;
+      ctx.liveError = fault;
+      ctx.tracker.clearTimer();
+      ctx.abortRequests();
+      lifecycle.abort();
+      // The control port must interrupt the consumer even if writer.write/close is stuck.
+      abortSession(session);
+      ctx.notify();
+    }
+    ctx.stopLive = stop;
+    try {
+      ctx.checkCancelled();
+      var api = scope.KVaultTelegramLiveSession;
+      var target = new URL(ctx.url, window.location.href);
+      if (target.origin !== new URL(window.location.href).origin ||
+          !(target.pathname.startsWith("/file/") || (target.pathname === "/api/manage/collect" && target.searchParams.has("download"))) ||
+          !api?.open || (api.supported && !api.supported())) {
+        throw liveUnavailable("此浏览器或下载入口不支持实时流式交付。", "capability");
+      }
+      ctx.tracker.report("preparing", null, true);
+      var meta = await probeDownloadTarget(ctx);
+      ctx.checkCancelled();
+      if (meta.storageHint !== "telegram-chunked" || !meta.etag || !meta.supportsRange || !meta.length) {
+        throw liveUnavailable("此文件缺少实时流式交付所需的分片或版本信息。", "metadata");
+      }
+      ctx.total = meta.length;
+      var layout = telegramDownloadLayout(meta);
+      var budget = (isConstrainedMemoryDevice() ? 32 : 64) * 1024 * 1024;
+      // Callers may lower, but never raise, the physical device budget.
+      if (Number.isSafeInteger(ctx.opts.liveBudgetBytes) && ctx.opts.liveBudgetBytes >= 0) {
+        budget = Math.min(budget, ctx.opts.liveBudgetBytes);
+      }
+      if (layout.lengths ? layout.lengths.some(function (size) { return size > budget; })
+        : Math.min(layout.chunkSize, ctx.total) > budget) {
+        throw liveUnavailable("当前设备的分片缓冲额度不足。", "budget");
+      }
+      while (ctx.paused || ctx.offline()) {
+        ctx.checkCancelled();
+        await ctx.wait(ctx.paused ? Infinity : 30000);
+      }
+      ctx.checkCancelled();
+      var opening = api.open({ size: ctx.total, fileName: ctx.opts.fileName || "download", signal: lifecycle.signal,
+        onAttachmentAttempt: function () { attempted = true; } });
+      session = await untilDownloadAbort(opening, lifecycle.signal, function () { return ctx.liveError; }, abortSession);
+      attempted = ctx.liveStarted = true; // open resolves only after a matching session 'started'.
+      if (ctx.liveError) abortSession(session);
+      var eof = Promise.resolve(session.done);
+      eof.then(function () {
+        if (!closing) stop(downloadError("浏览器过早结束了文件交付", "invalid"));
+      }, stop);
+      ctx.checkCancelled();
+      ctx.tracker.report("downloading", null, true);
+      var lanes = await runOrderedTelegramRanges(ctx, meta, layout, budget, session, lifecycle, stop);
+      while (ctx.paused) { ctx.checkCancelled(); await ctx.wait(); }
+      ctx.checkCancelled();
+      ctx.committing = closing = true;
+      ctx.tracker.report("saving", { canCancel: true });
+      ctx.checkCancelled();
+      await untilDownloadAbort(session.writer.close(), lifecycle.signal, function () { return ctx.liveError; });
+      await untilDownloadAbort(eof, lifecycle.signal, function () { return ctx.liveError; });
+      ctx.checkCancelled();
+      ctx.metrics.elapsedMs = Date.now() - ctx.startedAt;
+      ctx.settled = true;
+      ctx.tracker.report("done", { metrics: ctx.metrics });
+      return { ok: true, liveStream: true, size: ctx.total, etag: meta.etag, lanes: lanes, metrics: ctx.metrics };
+    } catch (err) {
+      stop(err);
+      // open() can learn that navigation was attempted before its rejection settles.
+      if (err?.attachmentAttempted) ctx.liveError.attachmentAttempted = true;
+      ctx.liveError.metrics = Object.assign({}, ctx.metrics);
+      throw ctx.liveError;
+    } finally {
+      ctx.stopLive = null;
+    }
+  }
+
   async function commitDownloadResult(ctx, meta, result) {
     if (ctx.writable) {
       if (typeof ctx.writable.truncate === "function") await ctx.writable.truncate(ctx.total);
@@ -1469,6 +1754,9 @@
     }
 
     async function run() {
+      // This one-shot attachment can never rebuild a changed version or switch
+      // to a different sink after navigation, even before the first output byte.
+      if (ctx.liveMode) return runLiveTelegramDownload(ctx);
       for (var version = 0; version < 2; version++) {
         ctx.tracker.resetForAttempt();
         var meta = await probeDownloadTarget(ctx);
@@ -1506,14 +1794,27 @@
       }
     }
 
-    if (window.addEventListener) window.addEventListener("online", ctx.notify);
+    function liveOffline() {
+      if (ctx.settled || ctx.cancelled || ctx.committing) return;
+      ctx.pauseEpoch++;
+      ctx.abortRequests();
+      ctx.tracker.report("offline", null, true);
+      ctx.notify();
+    }
+    if (window.addEventListener) {
+      window.addEventListener("online", ctx.notify);
+      if (ctx.liveMode) window.addEventListener("offline", liveOffline);
+    }
     var promise = Promise.resolve().then(run).catch(function (err) {
       ctx.checkCancelled();
       throw err;
     }).finally(async function () {
       ctx.settled = true;
       ctx.tracker.clearTimer();
-      if (window.removeEventListener) window.removeEventListener("online", ctx.notify);
+      if (window.removeEventListener) {
+        window.removeEventListener("online", ctx.notify);
+        if (ctx.liveMode) window.removeEventListener("offline", liveOffline);
+      }
       await ctx.abortWriter();
       if (ctx.spool) await ctx.spool.remove();
       ctx.writable = ctx.spool = ctx.delivery = null;
@@ -1534,12 +1835,14 @@
         ctx.paused = false;
         ctx.tracker.resetSample();
         ctx.notify();
-        ctx.tracker.report("downloading", null, true);
+        ctx.tracker.report(ctx.liveMode && ctx.offline() ? "offline" :
+          ctx.liveMode && !ctx.liveStarted ? "preparing" : "downloading", null, true);
       },
       cancel: function () {
-        if (ctx.settled || ctx.cancelled || (ctx.committing && !ctx.spool)) return;
+        if (ctx.settled || ctx.cancelled || (ctx.committing && !ctx.spool && !ctx.liveMode)) return;
         ctx.cancelled = true;
         ctx.paused = false;
+        if (ctx.stopLive) ctx.stopLive(new Error("__CANCELLED__"));
         ctx.tracker.clearTimer();
         ctx.abortRequests();
         if (!ctx.committing) ctx.abortWriter();
@@ -1562,6 +1865,37 @@
     var file = input.file || {};
     var size = Number(input.size || file.size || file.fileSize || file.metadata?.fileSize || file.metadata?.size || input.blob?.size);
     return Number.isSafeInteger(size) && size >= 0 ? size : 0;
+  }
+
+  // A cheap eligibility check for showing the optional control, not proof of
+  // support. Only the real transferable-stream handshake can establish that.
+  function canOfferTelegramLive() {
+    try {
+      return !detectInAppBrowser() && !(scope.top && scope.self && scope.top !== scope.self) &&
+        !(typeof navigator !== "undefined" && /;\s*wv\)/i.test(navigator.userAgent || "")) &&
+        scope.KVaultTelegramLiveSession?.supported() === true;
+    } catch (_) { return false; }
+  }
+
+  function liveDownloadFeedback(error) {
+    // Only expose known diagnostics; a browser error can include the source
+    // URL (and a share credential) in its message.
+    var id = /^[a-f0-9-]{36}$/i.test(error?.downloadId || "") ? error.downloadId
+      : /·\s*下载编号 ([a-f0-9-]{36})$/i.exec(error?.message || "")?.[1];
+    var attempted = error?.attachmentAttempted === true;
+    var afterStart = "本次下载已中断，请检查浏览器下载列表";
+    if (error?.code === "LIVE_STREAM_UNAVAILABLE" && error.attachmentAttempted === false) {
+      return { kind: "live-unavailable", type: "info", id: id,
+        message: error.reason === "disabled" ? "管理员已关闭流式下载实验" : "此文件或当前浏览器不支持流式下载" };
+    }
+    if (error?.message === "__CANCELLED__" || error?.name === "AbortError") {
+      return { kind: "cancelled", type: "info", id: id, message: "已取消流式下载" };
+    }
+    var message = error?.status === 401 || error?.status === 403 ? "没有下载权限，请检查登录状态或分享凭据"
+      : error?.status === 404 || error?.status === 410 ? "文件不存在或已不可用"
+      : error?.kind === "version" || error?.status === 412 ? "文件版本已变化或无法继续验证"
+      : attempted ? afterStart : "未能启动流式下载，请检查网络后重试";
+    return { kind: attempted ? "interrupted" : "failed", type: "error", message: message, id: id };
   }
 
   function downloadObservation(input) {
@@ -1645,6 +1979,7 @@
         } else if (kind === "handed-off" || kind === "guided") {
           patch = { status: "handed-off", progress: null,
             detail: kind === "guided" ? "请在系统浏览器继续下载，当前页面无法获取进度"
+              : outcome.method === "telegram-live" ? "已交付浏览器，请在下载列表查看保存结果"
               : outcome.method === "blob" ? "文件已交给浏览器保存，请查看下载记录"
               : reviewRoute ? "已打开下载检查，请在新标签页查看" : "请在浏览器下载记录中查看进度和结果" };
         } else if (kind === "save-cancelled" || kind === "cancelled") {
@@ -1684,6 +2019,7 @@
       var writable = null;
       var job = null;
       var key = null;
+      var live = false;
 
       function result(kind, detail) {
         var outcome = Object.assign({ kind: kind }, detail);
@@ -1727,6 +2063,7 @@
         if (fileRoute || reviewRoute) {
           url.searchParams.delete("preview");
           url.searchParams.delete("dl");
+          if (url.searchParams.get("downloadMode") === "tg-live") url.searchParams.delete("downloadMode");
         }
         var guide = downloadGuideUrl(reviewRoute ? "/admin/shares" : input.guideUrl, url.href);
         if (/^https?:$/.test(url.protocol) && guardDownload(guide, fileName)) return result("guided");
@@ -1764,10 +2101,24 @@
         }
         scheduledDownloads.add(key);
 
-        var pickSize = batch ? 0 : size;
+        // Only the explicit button on the single-file landing opts in. Blank,
+        // batch, review and ordinary storage entry points keep their strategy.
+        live = !batch && input.liveTelegram === true && input.source === "direct" &&
+          fileRoute && new URL(window.location.href).pathname === url.pathname && transport === "telegram" &&
+          !input.useBrowserStorage && !input.writable && input.autoSave !== false;
         observation?.begin("正在准备下载");
         input.onPrepare?.(size);
-        var prepared = await prepare(url.href, fileName, pickSize, input.source, {
+        if (live && !canOfferTelegramLive()) {
+          var unsupported = new Error("实时流不可用");
+          unsupported.code = "LIVE_STREAM_UNAVAILABLE";
+          unsupported.attachmentAttempted = false;
+          throw unsupported;
+        }
+        if (live) {
+          url.searchParams.set("downloadSource", "direct");
+          url.searchParams.set("downloadMode", "tg-live");
+        }
+        var prepared = live ? { url: url.href, writable: null } : await prepare(url.href, fileName, batch ? 0 : size, input.source, {
           useBrowserStorage: input.useBrowserStorage === true,
         });
         writable = prepared.writable;
@@ -1775,6 +2126,7 @@
         job = engine(prepared.url, {
           fileName: fileName,
           writable: writable,
+          ...(live ? { liveTelegram: true, headers: input.headers, credentials: input.credentials } : {}),
           maxConcurrency: input.maxConcurrency,
           requireTelegramChunks: transport === "telegram",
           reportSaving: true,
@@ -1796,6 +2148,17 @@
         }
 
         var answer = await job.promise;
+        if (live) {
+          // Never hand off the source URL, reopen the picker or silently start
+          // a second attachment, including when a navigation's result is unknown.
+          if (answer?.liveStream !== true) {
+            var unknownDelivery = new Error("未确认浏览器交付结果");
+            unknownDelivery.attachmentAttempted = true; // conservatively advise checking the downloads list
+            throw unknownDelivery;
+          }
+          note("已交付浏览器，请在下载列表查看保存结果", "info", undefined, true);
+          return result("handed-off", { method: "telegram-live", size: answer.size, details: answer });
+        }
         if (answer?.requiresSaveLocation) {
           var retry = function () {
             return schedule(Object.assign({}, input, {
@@ -1842,6 +2205,12 @@
         if ((error?.status === 404 || error?.status === 410) && input.onMissing) {
           try { input.onMissing(); } catch (_) { /* preserve the original download outcome */ }
         }
+        if (live) {
+          var liveFeedback = liveDownloadFeedback(error);
+          note(liveFeedback.message, liveFeedback.type, undefined, true);
+          return result(liveFeedback.kind, { method: "telegram-live", feedback: liveFeedback,
+            error: error, attachmentAttempted: error?.attachmentAttempted === true });
+        }
         var feedback = downloadErrorFeedback(error, preparing);
         var mayRetry = feedback.kind === "save-cancelled" &&
           !input.useBrowserStorage && !batch && canStageTelegramDownload();
@@ -1869,7 +2238,8 @@
       if (!Array.isArray(input)) return scheduleOne(input || {}, false, 0);
       var files = input.filter(Boolean);
       if (!files.length) return { kind: "batch", outcomes: [], notStarted: 0 };
-      if (files.length === 1) return scheduleOne(files[0], false, 0);
+      if (files.length === 1) return scheduleOne(files[0].liveTelegram
+        ? Object.assign({}, files[0], { liveTelegram: false }) : files[0], false, 0);
       if (downloadBatchActive) return { kind: "duplicate" };
       downloadBatchActive = true;
       var outcomes = [];
@@ -1924,6 +2294,7 @@
 
   var KVAULT_EXPORTS = {
     scheduleDownload: scheduleDownload,
+    canOfferTelegramLive: canOfferTelegramLive,
     downloadGuideUrl: function (url) { return downloadGuideUrl(url); },
     resolveDownloadSegmentSize: resolveDownloadSegmentSize,
     downloadResumable: downloadResumable,

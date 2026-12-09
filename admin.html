@@ -4340,6 +4340,30 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
     </div>
   </section>
 
+  <section class="cfg-section" aria-labelledby="download-settings-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="download-settings-title">下载</h2>
+      <span v-if="telegramLiveSaving" class="cfg-pill cfg-pill--custom" role="status">保存中…</span>
+    </div>
+    <div class="cfg-group">
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta">
+          <strong id="telegram-live-label">Telegram 分片流式下载（实验）</strong>
+          <span id="telegram-live-help">默认关闭。开启后，用户可在单文件下载页自行选择流式下载；默认下载方式不变。关闭不会中断已开始的下载。</span>
+        </div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" role="switch" aria-labelledby="telegram-live-label" aria-describedby="telegram-live-help"
+                   :checked="telegramLiveEnabled === true" :disabled="telegramLiveEnabled === null || settingsLoading || telegramLiveSaving"
+                   @change="saveTelegramLive($event.target.checked)">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ===== 系统设置：在线预览 ===== -->
   <section class="cfg-section" aria-labelledby="office-online-title">
     <div class="cfg-group-head">
@@ -5818,6 +5842,9 @@ const __kvApp = Vue.createApp({
 
     officeOnlineEnabled: false,
     officeOnlineSaving: false,
+    // null：尚未读到当前部署支持的开关（包括旧后端），不允许提交。
+    telegramLiveEnabled: null,
+    telegramLiveSaving: false,
 
     /* ---------- Show 公开影像展设置 ---------- */
     showConfigSaving: false,
@@ -9803,6 +9830,9 @@ const __kvApp = Vue.createApp({
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
     applySettingsView(data, group) {
+      if ((!group || group === 'download') && !this.telegramLiveSaving) {
+        this.telegramLiveEnabled = typeof data.download?.telegramLiveEnabled === 'boolean' ? data.download.telegramLiveEnabled : null;
+      }
       if (!group && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
       if (!group || group === 'guest') {
         const guest = data.guest || {};
@@ -10579,6 +10609,25 @@ const __kvApp = Vue.createApp({
         this.showToast(e.message || '恢复失败', 'error');
       } finally {
         this.sessionSaving = false;
+      }
+    },
+
+    async saveTelegramLive(enabled) {
+      const previous = this.telegramLiveEnabled;
+      if (previous === null || this.telegramLiveSaving || this.settingsLoading || previous === enabled) return;
+      this.telegramLiveEnabled = enabled;
+      this.telegramLiveSaving = true;
+      try {
+        const data = await KVault.fetchJSON('/api/manage/settings', {
+          method: 'POST', body: { download: { telegramLiveEnabled: enabled } },
+        });
+        if (data?.success !== true || data.download?.telegramLiveEnabled !== enabled) throw new Error();
+        this.showToast(enabled ? '已开放实验下载选项' : '已关闭实验下载选项', 'success');
+      } catch (error) {
+        this.telegramLiveEnabled = previous;
+        this.showToast(error.message || '未确认保存，请刷新设置后核对', 'error');
+      } finally {
+        this.telegramLiveSaving = false;
       }
     },
 

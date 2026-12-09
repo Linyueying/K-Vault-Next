@@ -122,6 +122,8 @@ In the admin file list, open a Telegram file’s action menu and choose **Move t
 
 Telegram chunk downloads read one chunk per request and pass the upstream body straight through; the download page continues with per-chunk Range requests. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
 
+**Try live streaming:** In the admin panel, open **Settings → Downloads → Telegram chunked streaming download (experimental)**. It is off by default. Enabling it offers a single-file download option that avoids staging a second full copy; it does not change the default, batch downloads, or other backends. Keep the download page open and check the browser’s download list for the final save result. Turning it off withdraws the option for new downloads without interrupting attachments already started. This uses the existing KV binding; changes can take time to reach every edge location. No migration or redeploy is needed to change the setting.
+
 ---
 
 ## Integrations
