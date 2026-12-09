@@ -906,8 +906,8 @@ function formatTelegramUploadFailure(result) {
   return jsonResponse({ error: description }, status >= 500 ? 502 : 500);
 }
 
-async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin = "", folderPath, context, signal, commit) {
-  const blob = new Blob([arrayBuffer], { type: contentType });
+async function uploadToTelegram(bytes, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin = "", folderPath, context, signal, commit) {
+  const blob = new Blob([bytes], { type: contentType });
   const file = new File([blob], fileName, { type: contentType });
   const chatId = envValue(env, 'TG_CHAT_ID');
 
@@ -1157,9 +1157,9 @@ async function uploadToTelegramChunked(
 
     // 未知总长度且实际体积 <= 18MB：退回普通单消息上传，保持签名直链与单跳下载体验
     if (telegramChunks.length === 0) {
-      const singleBuf = buffer.slice(0, buffered).buffer;
+      // Blob snapshots only the view; passing buffer.buffer would include unused capacity.
       return await uploadToTelegram(
-        singleBuf,
+        buffer.subarray(0, buffered),
         fileName,
         fileExtension,
         contentType,
