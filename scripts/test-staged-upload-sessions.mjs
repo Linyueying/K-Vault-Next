@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { verifySharePassword } from '../functions/utils/share-options.js';
+import { readExactUploadBytes } from '../functions/utils/upload-body.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 import { onRequestGet as get, onRequestPost as init } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as chunk } from '../functions/api/chunked-upload/chunk.js';
@@ -242,4 +243,85 @@ test('a password-protected D1 session stores only a salted verifier, stays prote
   const recovered=await call(env,init,{...protectedPlan,uploadId:id,recoverCompleted:true});
   assert.equal(recovered.result.src,done.src); assert.ok(!JSON.stringify(recovered).includes(before.sharePasswordHash));
   assert.equal((await call(env,init,{...plan,uploadId:id,recoverCompleted:true})).code,'UPLOAD_CONTRACT_CHANGED');
+});
+
+test('WebDAV KV chunks prefer exact native reads and store the precise payload', async t => {
+  const { env, entries } = fixture(t);
+  const { uploadId } = await call(env, init, plan);
+  const checks = [];
+  const body = {
+    getReader(options) {
+      assert.deepEqual(options, { mode: 'byob' });
+      return {
+        async readAtLeast(min, view) {
+          checks.push('payload');
+          assert.equal(min, bytes.length);
+          assert.equal(view.byteLength, bytes.length);
+          // A result backed by a wider buffer still writes only the payload.
+          return { done: false, value: Uint8Array.of(0, ...bytes, 0).subarray(1, 1 + bytes.length) };
+        },
+        async read(view) {
+          checks.push('eof');
+          assert.equal(view.byteLength, 1);
+          return { done: true };
+        },
+        releaseLock() { checks.push('released'); },
+      };
+    },
+  };
+  const request = new Request('https://fixture.invalid/api/chunked-upload/chunk?uploadId=' + uploadId + '&chunkIndex=0', {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + btoa('admin:fixture'), 'Content-Length': String(bytes.length),
+      'X-Chunk-SHA256': digest, 'Content-Type': 'application/octet-stream' },
+  });
+  Object.defineProperty(request, 'body', { value: body });
+  const res = await chunk({ env, request });
+  assert.equal(res.status, 200);
+  assert.deepEqual(checks, ['payload', 'eof', 'released']);
+  const stored = entries.get('chunk:' + uploadId + ':0');
+  assert.deepEqual(new Uint8Array(stored.value), bytes);
+  assert.equal(stored.metadata.sha256, digest);
+});
+
+test('exact native upload reads preserve length checks, cancellation and stream failures', async () => {
+  for (const mode of ['exact', 'short', 'long', 'errored', 'fallback']) {
+    const events = [];
+    const failure = new Error('fixture read interrupted');
+    const body = {
+      getReader(options) {
+        if (!options) {
+          assert.equal(mode, 'fallback');
+          const fallback = new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } });
+          return fallback.getReader();
+        }
+        const reader = {
+          async read() {
+            assert.notEqual(mode, 'fallback');
+            events.push('probe');
+            return { done: mode !== 'long' };
+          },
+          async cancel() { events.push('cancel'); },
+          releaseLock() { events.push('release'); },
+        };
+        if (mode !== 'fallback') reader.readAtLeast = async (_, view) => {
+          events.push('payload');
+          if (mode === 'errored') throw failure;
+          view.set(bytes);
+          return { done: mode === 'short', value: mode === 'short' ? view.subarray(0, 1) : view };
+        };
+        return reader;
+      },
+    };
+    const promise = readExactUploadBytes(body, bytes.length, { preferNativeExact: true });
+    if (mode === 'errored') {
+      await assert.rejects(promise, e => e === failure);
+      assert.deepEqual(events, ['payload', 'release']);
+    } else if (mode === 'short' || mode === 'long') {
+      assert.equal(await promise, null);
+      assert.deepEqual(events, mode === 'short' ? ['payload', 'release'] : ['payload', 'probe', 'cancel', 'release']);
+    } else {
+      assert.deepEqual(new Uint8Array(await promise), bytes);
+      assert.deepEqual(events, mode === 'exact' ? ['payload', 'probe', 'release'] : ['release']);
+    }
+  }
 });
