@@ -398,6 +398,49 @@ test('Telegram default reuses configured aliases; optional R2 can initialize aft
   assert.equal(db.prepare('SELECT backend FROM collect_links WHERE id=?').get(second.id).backend,'r2');
   assert.equal(db.prepare('SELECT backend FROM collect_links WHERE id=?').get(first.id).backend,'telegram');
 });
+test('Telegram multipart opts into native exact body reads without reading duplicate parts',async t=>{
+  const {env,create,visit,db}=fixture(t), provider=fakeTelegram(t,env);
+  const {token}=await create({storage:'telegram'}), file=multipartClient(visit,token);
+  assert.equal((await file.start(3)).status,200);
+  function body(input) {
+    const events=[];
+    const stream=new ReadableStream({type:'bytes',start(c){
+      c.enqueue(Uint8Array.from(input)); c.close();
+    }});
+    const nativeGetReader=stream.getReader.bind(stream);
+    stream.getReader=options=>{
+      const reader=nativeGetReader(options);
+      events.push(options?.mode||'default');
+      if(options?.mode==='byob'){
+        // A single queued chunk supplies exact/short reads in the Node shim.
+        reader.readAtLeast=(size,view)=>{
+          events.push(size);
+          return reader.read(view);
+        };
+      }
+      return reader;
+    };
+    return {stream,events};
+  }
+  const short=body([1,2]);
+  assert.equal((await file.part(1,short.stream)).status,400);
+  assert.deepEqual(short.events,['byob',3]);
+  const long=body([1,2,3,4]);
+  assert.equal((await file.part(1,long.stream)).status,413);
+  assert.deepEqual(long.events,['byob',3]);
+  assert.equal(provider.writes,0);
+  const exact=body([1,2,3]);
+  assert.equal((await file.part(1,exact.stream)).status,200);
+  assert.deepEqual(exact.events,['byob',3]);
+  assert.deepEqual([...provider.objects.values()][0].bytes,Uint8Array.of(1,2,3));
+  assert.equal(db.prepare('SELECT sha256 FROM collect_multipart_parts').get().sha256,
+    Buffer.from(await crypto.subtle.digest('SHA-256',Uint8Array.of(1,2,3))).toString('hex'));
+  const duplicate=body([1,2,3]);
+  assert.deepEqual(await (await file.part(1,duplicate.stream)).json(),{uploaded:true});
+  assert.deepEqual(duplicate.events,[]);
+  assert.equal(provider.writes,1);
+  assert.equal((await file.finish()).status,201);
+});
 test('Telegram multi-part file stays private until explicit acceptance and retains original bot/chat in file storage metadata',async t=>{
   const {env,db,manage,create,visit}=fixture(t); const p=fakeTelegram(t,env);delete env.R2_BUCKET;
   const target=await create({storage:'telegram',maxFileBytes:telegramBytes+5,maxTotalBytes:telegramBytes+5}),
