@@ -6,10 +6,10 @@ import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
-let methods;
+let methods, components;
 runInNewContext(script, {
   window: {},
-  Vue: { createApp(options) { methods = options.methods; return { mount() {} }; } },
+  Vue: { createApp(options) { ({ methods, components } = options); return { mount() {} }; } },
 });
 
 function setup() {
@@ -84,4 +84,24 @@ test('Space still selects and Enter opens, without relying on a mouse pointer', 
   assert.equal(file.selected, true);
   app.onEntryKey(folder, 1, { key: 'Enter', preventDefault() {} });
   assert.deepEqual(opened, [['folder', 'Books']]);
+});
+
+test('admin registers its recursive folder-node with its original action and drag payloads', () => {
+  const component = components['folder-node'];
+  assert.equal(component.name, 'folder-node');
+  assert.deepEqual(Object.keys(component.props), ['node', 'depth', 'currentPath', 'expanded', 'dragTarget']);
+  const node = { path: 'docs/nested' };
+  const events = [];
+  const vm = { node, hasChildren: true, $emit: (...args) => events.push(args) };
+  const event = { stopPropagation() {}, preventDefault() {} };
+  for (const action of ['Select', 'Toggle', 'Rename', 'Move', 'Delete', 'Share', 'DragOver', 'DragLeave', 'Drop']) {
+    component.methods['on' + action].call(vm, event);
+  }
+  // A leaf must not emit toggle. All actions retain the path, node or DOM event as appropriate.
+  component.methods.onToggle.call({ ...vm, hasChildren: false }, event);
+  assert.deepEqual(events, [
+    ['select', node.path], ['toggle', node.path], ['rename', node], ['move', node],
+    ['delete', node], ['share', node], ['dragover-node', node.path], ['dragleave-node'],
+    ['drop-node', node.path, event],
+  ]);
 });
