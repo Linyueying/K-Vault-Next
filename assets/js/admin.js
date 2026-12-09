@@ -347,9 +347,7 @@ const __kvApp = Vue.createApp({
     filterSheetOpen: false,
 
     telegramDownload: null,
-    showEntries: [], showNext: null, showLoading: false, showBusy: false,
-    showError: '', showEditing: null,
-    showPublishFiles: [], showPublishTag: '', showPublishError: '',
+    ...window.KVaultAdminStorage.showLibraryData(),
 
     dialog: {
       visible: false, title: '', message: '', html: '',
@@ -394,59 +392,7 @@ const __kvApp = Vue.createApp({
       { value:'nameAsc',  label:'按名称升序', icon:'fas fa-arrow-down-a-z' },
       { value:'sizeDesc', label:'按大小倒序', icon:'fas fa-arrow-down-wide-short' }
     ],
-
-    /* ================= KV / R2 用量监控（手动触发） ================= */
-    kvUsage: {
-      visible: false,
-      loaded: false,
-      loading: false,
-      configured: true,
-      planType: '',
-      detectionError: '',
-      kv: {
-        storage: { usedBytes: 0, totalBytes: null, keyCount: 0, usagePercent: null },
-        operations: {
-          read:   { used: 0, limit: 0, remaining: 0 },
-          write:  { used: 0, limit: 0, remaining: 0 },
-          delete: { used: 0, limit: 0, remaining: 0 },
-          list:   { used: 0, limit: 0, remaining: 0 }
-        },
-        error: ''
-      },
-      r2Buckets: [],
-      r2Available: true,
-      r2Source: null,
-      d1: {
-        error: '',
-        storage: { usedBytes: 0, totalBytes: null, usagePercent: null, sizeEstimated: false, rowsByTable: {}, tableCount: 0, expectedTableCount: 0 },
-        operations: {
-          rowsRead:    { used: 0, limit: 0, remaining: 0 },
-          rowsWritten: { used: 0, limit: 0, remaining: 0 }
-        },
-        queries: null,
-        rowsSource: null,
-        analyticsError: '',
-        schema: { healthy: false, missing: [], error: '' }
-      },
-      d1Available: true,
-      date: '',
-      resetAt: '',
-      error: ''
-    },
-    kvOpDefs: [
-      { key:'read',   label:'读取', icon:'fas fa-eye',   color:'#22c55e' },
-      { key:'write',  label:'写入', icon:'fas fa-pen',   color:'#f59e0b' },
-      { key:'delete', label:'移入回收站', icon:'fas fa-trash', color:'#ef4444' },
-      { key:'list',   label:'列表', icon:'fas fa-list',  color:'#8b5cf6' }
-    ],
-    r2OpDefs: [
-      { key:'classA', label:'Class A', icon:'fas fa-upload',   color:'#f59e0b' },
-      { key:'classB', label:'Class B', icon:'fas fa-download', color:'#22c55e' }
-    ],
-    d1OpDefs: [
-      { key:'rowsRead',    label:'读取行数', icon:'fas fa-eye',       color:'#22c55e' },
-      { key:'rowsWritten', label:'写入行数', icon:'fas fa-pen',       color:'#f59e0b' }
-    ],
+    ...window.KVaultAdminStorage.usageData(),
 
     ...window.KVaultAdminAccess.tokenData(),
     /* ---------- 访客上传设置 ---------- */
@@ -457,29 +403,10 @@ const __kvApp = Vue.createApp({
       airdrop:      { loaded: false, hintVisible: false, entering: false },
       airdropStats: { loaded: false, hintVisible: false, entering: false },
     },
-    settingsSaving: false,
-    hotlinkForm: null,
-    hotlinkSaving: false,
-    /* 配置来源：kv = 已在后台保存过；env = 取自环境变量 */
-    settingsSource: 'env',
-    settingsEnvBaseline: { enabled: false, maxFileSize: 5 * 1024 * 1024, dailyLimit: 10 },
-    guestForm: { enabled: false, maxFileSizeMb: 5, dailyLimit: 10 },
-
-    /* 存储回滚模式：true = 继续把文件元数据写进 KV（默认，行为与迁移前一致） */
-    storageForm: { writeKvLegacy: true },
-    storageSource: 'env',
-    storageSaving: false,
+    ...window.KVaultAdminStorage.uploadData(),
 
     ...window.KVaultAdminAccess.serviceData(),
-    /* ---------- 图片缩略图 ---------- */
-    thumbLoading: false,
-    thumbSaving: false,
-    /* 配置来源：kv = 已在后台保存过；env = 取自环境变量 */
-    thumbSource: 'env',
-    thumbEnvBaseline: { enabled: true, maxEdge: 400, quality: 0.72, backend: 'kv' },
-    thumbForm: { enabled: true, maxEdge: 400, quality: 0.72, backend: 'kv' },
-    /* 可选后端：由接口按**实际绑定**下发（未绑定的不进这个列表，也就选不到） */
-    thumbBackends: [{ value: 'kv', label: 'KV 存储（默认）' }],
+    ...window.KVaultAdminStorage.thumbData(),
 
     /* ---------- 隔空投送（Beta）：访客使用权限 + 使用情况 ---------- */
     airdropLoading: false,
@@ -517,59 +444,7 @@ const __kvApp = Vue.createApp({
     brandingEnvBaseline: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
     brandingForm: { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' },
 
-    officeOnlineEnabled: false,
-    officeOnlineSaving: false,
-    // null：尚未读到当前部署支持的开关（包括旧后端），不允许提交。
-    telegramLiveEnabled: null,
-    telegramLiveSaving: false,
-
-    /* ---------- Show 公开影像展设置 ---------- */
-    showConfigSaving: false,
-    showConfigSource: 'env',
-    showConfigEnvBaseline: {
-      enabled: true,
-      style: 'journal',
-      title: 'Show',
-      eyebrow: '影像手记',
-      intro: '用照片和视频记录值得分享的片刻。',
-      pageSize: 12,
-      showShareButton: true,
-      showTagFilter: true,
-      showCaptions: true,
-      allowDownload: false
-    },
-    showStyleOptions: [
-      {
-        value: 'journal',
-        label: '纸感手记',
-        badge: '默认',
-        desc: '暖米纸面与斜放拍立得照片叠，支持拖拽翻页与两列错落排版。'
-      },
-      {
-        value: 'gallery',
-        label: '暗房画廊',
-        badge: '深色展墙',
-        desc: '暖炭美术馆暗房质感，作品平铺装裱展示，高对比沉浸观影。'
-      },
-      {
-        value: 'filmstrip',
-        label: '极简印样',
-        badge: '横向胶片',
-        desc: '瑞士画册索引排版，按标签分章节横向胶片条滑览，锐利克制。'
-      }
-    ],
-    showForm: {
-      enabled: true,
-      style: 'journal',
-      title: 'Show',
-      eyebrow: '影像手记',
-      intro: '用照片和视频记录值得分享的片刻。',
-      pageSize: 12,
-      showShareButton: true,
-      showTagFilter: true,
-      showCaptions: true,
-      allowDownload: false
-    },
+    ...window.KVaultAdminStorage.downloadAndShowData(),
 
     /* ---------- 分享管理 ---------- */
     sharesLoading: false, sharesLoaded: false, sharesReadSeq: 0, sharesReadError: '',
@@ -606,24 +481,14 @@ const __kvApp = Vue.createApp({
   } },
 
   computed: {
-    guestDirty() {
-      return Boolean(this.cfgSnapshots.guest) && this.settingsDraft('guest') !== this.cfgSnapshots.guest;
-    },
-    storageDirty() {
-      return Boolean(this.cfgSnapshots.storage) && this.settingsDraft('storage') !== this.cfgSnapshots.storage;
-    },
-    thumbDirty() {
-      return Boolean(this.cfgSnapshots.thumb) && JSON.stringify(this.thumbForm) !== this.cfgSnapshots.thumb;
-    },
+    ...window.KVaultAdminStorage.drafts,
     airdropDirty() {
       return Boolean(this.cfgSnapshots.airdrop) && JSON.stringify(this.airdropForm) !== this.cfgSnapshots.airdrop;
     },
     brandingDirty() {
       return Boolean(this.cfgSnapshots.branding) && JSON.stringify(this.brandingForm) !== this.cfgSnapshots.branding;
     },
-    showDirty() {
-      return Boolean(this.cfgSnapshots.show) && JSON.stringify(this.showForm) !== this.cfgSnapshots.show;
-    },
+    showDirty: window.KVaultAdminStorage.display.showDirty,
     sessionDirty() {
       return Boolean(this.cfgSnapshots.session) && JSON.stringify(this.sessionForm) !== this.cfgSnapshots.session;
     },
@@ -892,9 +757,7 @@ const __kvApp = Vue.createApp({
     pageEntries() {
       return this.currentEntries.slice((this.currentPage - 1) * this.pageSize, this.currentPage * this.pageSize);
     },
-    showLegacyWriteSetting() {
-      return !this.settingsLoading && Boolean(this.cfgSnapshots.storage) && this.d1Upgrade?.canConfigureLegacyWrite === true;
-    },
+    showLegacyWriteSetting: window.KVaultAdminStorage.display.showLegacyWriteSetting,
     d1UpgradeLocatorRows() {
       const status = this.d1Upgrade;
       if (status?.phase === 'review') return status.locators || [];
@@ -1268,14 +1131,7 @@ const __kvApp = Vue.createApp({
       }
       return hasConnected ? '#22c55e' : '#94a3b8';
     },
-    thumbBackendLabel() {
-      const hit = (this.thumbBackends || []).find(b => b.value === this.thumbForm.backend);
-      return hit ? hit.label : (this.thumbForm.backend || '');
-    },
-    showStyleLabel() {
-      const hit = (this.showStyleOptions || []).find(o => o.value === this.showForm.style);
-      return hit ? hit.label : (this.showForm.style || '');
-    },
+    ...window.KVaultAdminStorage.labels,
     airdropDaysLabel() {
       const hit = (this.airdropDayOptions || []).find(d => d.value === this.airdropDays);
       return hit ? hit.label : (this.airdropDays + ' 天');
@@ -1399,22 +1255,14 @@ const __kvApp = Vue.createApp({
         this.menuUp = panel.offsetHeight > below && above > below;
       });
     },
-    selectThumbBackend(value) {
-      this.openMenu = null;
-      if (this.thumbForm.backend === value) return;
-      this.thumbForm.backend = value;
-      this.flushAutoSave('thumb');
-    },
+    selectThumbBackend: window.KVaultAdminStorage.pickers.selectThumbBackend,
     selectSessionTtl(hours) {
       this.openMenu = null;
       if (this.sessionForm.rememberHours === hours) return;
       this.sessionForm.rememberHours = hours;
       this.flushAutoSave('session');
     },
-    pickShowStyle(style) {
-      this.openMenu = null;
-      this.selectShowStyle(style);
-    },
+    pickShowStyle: window.KVaultAdminStorage.pickers.pickShowStyle,
     selectAirdropDays(days) {
       this.openMenu = null;
       if (this.airdropDays === days) return;
@@ -1752,117 +1600,7 @@ const __kvApp = Vue.createApp({
       this.longPressActive = false;
       this.clearSelection();
     },
-    isShowMedia(item) {
-      const kind = item.metadata?.fileType || this.type(item.name);
-      return (kind === 'image' || kind === 'video') &&
-        !/\.svgz?$/i.test(item.metadata?.fileName || '') && !/\.svgz?$/i.test(item.name);
-    },
-    async showRequest(body, before) {
-      const response = await fetch('/api/manage/show' + (before ? '?before=' + before : ''), {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
-      });
-      const data = await response.json().catch(() => null);
-      if (!response.ok || !data) throw new Error(KVault.errorMessage(data, 'Show 操作失败，请稍后再试。'));
-      return data;
-    },
-    publishShow(files = this.selectedFiles) {
-      if (this.showBusy || this.$refs.showPublishDialog.open) return;
-      const media = new Map(files.filter(file => this.isShowMedia(file)).map(file => [file.name, file]));
-      if (!media.size) return;
-      this.showPublishFiles = Array.from(media, ([key, file]) => ({
-        key, name: file.metadata?.fileName || key, title: '',
-      }));
-      this.showPublishTag = '';
-      this.showPublishError = '';
-      this.$refs.showPublishDialog.showModal();
-    },
-    async submitShowPublication() {
-      if (this.showBusy || !this.showPublishFiles.length) return;
-      this.showBusy = true;
-      this.showPublishError = '';
-      let added = 0;
-      let existing = 0;
-      let rejected = 0;
-      try {
-        while (this.showPublishFiles.length) {
-          const entries = this.showPublishFiles.slice(0, 24).map(({ key, title }) => ({ key, title }));
-          const result = await this.showRequest({ action: 'publish', entries, tag: this.showPublishTag });
-          added += result.added;
-          existing += result.existing;
-          rejected += result.rejected;
-          this.showPublishFiles.splice(0, entries.length);
-        }
-        this.$refs.showPublishDialog.close();
-        const summary = [`已发布 ${added} 项`];
-        if (existing) summary.push(`${existing} 项已在 Show`);
-        if (rejected) summary.push(`${rejected} 项因分享限制、格式或文件状态无法发布`);
-        this.showToast(summary.join(' · '), rejected ? 'info' : 'success');
-      } catch (error) {
-        this.showPublishError = (added ? `已发布 ${added} 项。可继续提交余下作品。 ` : '') + error.message;
-      } finally {
-        this.showBusy = false;
-      }
-    },
-    openShowManager() {
-      const dialog = this.$refs.showDialog;
-      if (!dialog.open) dialog.showModal();
-      this.showEditing = null;
-      void this.loadShowEntries();
-    },
-    async loadShowEntries(before = null) {
-      if (this.showLoading) return;
-      this.showLoading = true;
-      this.showError = '';
-      if (!before) {
-        this.showEntries = [];
-        this.showNext = null;
-      }
-      try {
-        const data = await this.showRequest(null, before);
-        this.showEntries = before ? this.showEntries.concat(data.items) : data.items;
-        this.showNext = data.next;
-      } catch (error) {
-        this.showError = error.message;
-      } finally {
-        this.showLoading = false;
-      }
-    },
-    editShowEntry(entry) {
-      this.showEditing = { id: entry.id, title: entry.customTitle, caption: entry.caption, tag: entry.tag };
-    },
-    async saveShowEntry(entry) {
-      if (this.showBusy || this.showEditing?.id !== entry.id) return;
-      this.showBusy = true;
-      this.showError = '';
-      try {
-        const data = await this.showRequest({ action: 'edit', ...this.showEditing });
-        entry.customTitle = data.title;
-        entry.title = data.title || entry.fileName.replace(/\.[^.]+$/, '');
-        entry.caption = data.caption;
-        entry.tag = data.tag;
-        this.showEditing = null;
-      } catch (error) {
-        this.showError = error.message;
-      } finally {
-        this.showBusy = false;
-      }
-    },
-    async removeShowEntry(entry) {
-      if (this.showBusy) return;
-      this.showBusy = true;
-      this.showError = '';
-      try {
-        await this.showRequest({ action: 'remove', id: entry.id });
-        this.showEntries = this.showEntries.filter(item => item.id !== entry.id);
-        if (this.showEditing?.id === entry.id) this.showEditing = null;
-      } catch (error) {
-        this.showError = error.message;
-      } finally {
-        this.showBusy = false;
-      }
-    },
+    ...window.KVaultAdminStorage.showLibrary,
 
     /* ================= 筛选 ================= */
     resetFileQuerySelection() {
@@ -2569,123 +2307,7 @@ const __kvApp = Vue.createApp({
       /* 选中即展开祖先链，保证该节点在树里可见（对齐 index 的 selectUploadFolder） */
       if (next) this.autoExpandAncestors(next);
     },
-
-
-
-    /* ================= 用量监控（KV + R2） ================= */
-    toggleKvUsage() {
-      this.kvUsage.visible = !this.kvUsage.visible;
-      if (this.kvUsage.visible && !this.kvUsage.loaded && !this.kvUsage.loading) {
-        this.loadKvUsage();
-      }
-    },
-
-    async loadKvUsage() {
-      this.kvUsage.loading = true;
-      this.kvUsage.error = '';
-      try {
-        const r = await fetch('/api/manage/usage?_t=' + Date.now(), { credentials: 'include' }).then(r => r.json());
-        if (!r.success) {
-          this.kvUsage.configured = r.configured === false ? false : true;
-          this.kvUsage.error = r.error || '查询失败';
-          return;
-        }
-        this.kvUsage.configured = true;
-
-        const plan = r.plan || {};
-        this.kvUsage.planType = plan.type || '';
-        this.kvUsage.detectionError = plan.detectionError || '';
-
-        if (r.kv) {
-          const st = r.kv.storage || {};
-          const ops = r.kv.operations || {};
-          this.kvUsage.kv = {
-            error: r.kv.error || '',
-            storage: {
-              usedBytes: Number(st.usedBytes || 0),
-              totalBytes: st.totalBytes != null ? Number(st.totalBytes) : null,
-              keyCount: Number(st.keyCount || 0),
-              usagePercent: st.usagePercent != null ? Number(st.usagePercent) : null
-            },
-            operations: {
-              read:   { used: Number(ops.read?.used || 0),   limit: Number(ops.read?.limit || 0),   remaining: Number(ops.read?.remaining || 0) },
-              write:  { used: Number(ops.write?.used || 0),  limit: Number(ops.write?.limit || 0),  remaining: Number(ops.write?.remaining || 0) },
-              delete: { used: Number(ops.delete?.used || 0), limit: Number(ops.delete?.limit || 0), remaining: Number(ops.delete?.remaining || 0) },
-              list:   { used: Number(ops.list?.used || 0),   limit: Number(ops.list?.limit || 0),   remaining: Number(ops.list?.remaining || 0) }
-            }
-          };
-        }
-
-        this.kvUsage.r2Available = r.r2Available !== false;
-        this.kvUsage.r2Source = r.r2Source || null;
-        this.kvUsage.r2Buckets = (r.r2 || []).map(bucket => ({
-          binding: bucket.binding || '',
-          bucketName: bucket.bucketName || '',
-          source: bucket.source || 'binding',
-          error: bucket.error || '',
-          storage: {
-            usedBytes: Number(bucket.storage?.usedBytes || 0),
-            payloadSize: Number(bucket.storage?.payloadSize || 0),
-            metadataSize: Number(bucket.storage?.metadataSize || 0),
-            objectCount: Number(bucket.storage?.objectCount || 0),
-            uploadCount: Number(bucket.storage?.uploadCount || 0),
-            totalBytes: bucket.storage?.totalBytes != null ? Number(bucket.storage.totalBytes) : null,
-            usagePercent: bucket.storage?.usagePercent != null ? Number(bucket.storage.usagePercent) : null
-          },
-          operations: {
-            classA: {
-              used: Number(bucket.operations?.classA?.used || 0),
-              limit: Number(bucket.operations?.classA?.limit || 0),
-              remaining: bucket.operations?.classA?.remaining != null ? Number(bucket.operations.classA.remaining) : null
-            },
-            classB: {
-              used: Number(bucket.operations?.classB?.used || 0),
-              limit: Number(bucket.operations?.classB?.limit || 0),
-              remaining: bucket.operations?.classB?.remaining != null ? Number(bucket.operations.classB.remaining) : null
-            }
-          }
-        }));
-
-        this.kvUsage.date = r.date || '';
-        this.kvUsage.resetAt = r.resetAt || '';
-
-        /* D1 用量 */
-        this.kvUsage.d1Available = r.d1Available !== false;
-        if (r.d1) {
-          const st = r.d1.storage || {};
-          const ops = r.d1.operations || {};
-          this.kvUsage.d1 = {
-            error: '',
-            storage: {
-              usedBytes: Number(st.usedBytes || 0),
-              totalBytes: st.totalBytes != null ? Number(st.totalBytes) : null,
-              usagePercent: st.usagePercent != null ? Number(st.usagePercent) : null,
-              sizeEstimated: st.sizeEstimated === true,
-              rowsByTable: st.rowsByTable || {},
-              tableCount: Number(st.tableCount || 0),
-              expectedTableCount: Number(st.expectedTableCount || 0)
-            },
-            operations: {
-              rowsRead:    { used: Number(ops.rowsRead?.used || 0),    limit: Number(ops.rowsRead?.limit || 0),    remaining: Number(ops.rowsRead?.remaining || 0) },
-              rowsWritten: { used: Number(ops.rowsWritten?.used || 0), limit: Number(ops.rowsWritten?.limit || 0), remaining: Number(ops.rowsWritten?.remaining || 0) }
-            },
-            queries: r.d1.queries ? { read: Number(r.d1.queries.read || 0), write: Number(r.d1.queries.write || 0) } : null,
-            rowsSource: r.d1.rowsSource || null,
-            analyticsError: r.d1.analyticsError || '',
-            schema: {
-              healthy: r.d1.schema?.healthy === true,
-              missing: r.d1.schema?.missing || [],
-              error: r.d1.schema?.error || ''
-            }
-          };
-        }
-      } catch (e) {
-        this.kvUsage.error = '网络异常，无法获取用量数据';
-      } finally {
-        this.kvUsage.loaded = true;
-        this.kvUsage.loading = false;
-      }
-    },
+    ...window.KVaultAdminStorage.usage,
 
     async runTransferAction(action, id) {
       const applied = await window.KVaultTransferCenter?.[action]?.(id);
@@ -4338,31 +3960,7 @@ const __kvApp = Vue.createApp({
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
     applySettingsView(data, group) {
-      if ((!group || group === 'download') && !this.telegramLiveSaving) {
-        this.telegramLiveEnabled = typeof data.download?.telegramLiveEnabled === 'boolean' ? data.download.telegramLiveEnabled : null;
-      }
-      if (!group && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
-      if (!group || group === 'guest') {
-        const guest = data.guest || {};
-        this.settingsSource = guest.source === 'kv' ? 'kv' : 'env';
-        this.settingsEnvBaseline = {
-          enabled: Boolean(data.envBaseline && data.envBaseline.enabled),
-          maxFileSize: (data.envBaseline && data.envBaseline.maxFileSize) || 5 * 1024 * 1024,
-          dailyLimit: (data.envBaseline && data.envBaseline.dailyLimit) || 10
-        };
-        this.guestForm = {
-          enabled: Boolean(guest.enabled),
-          maxFileSizeMb: Math.max(1, Math.round((guest.maxFileSize || 5 * 1024 * 1024) / 1024 / 1024)),
-          dailyLimit: Number(guest.dailyLimit) || 10
-        };
-        this.cfgSnapshots.guest = this.settingsDraft('guest');
-      }
-      if ((!group || group === 'storage') && data.storage) {
-        const storage = data.storage;
-        this.storageSource = storage.source === 'kv' ? 'kv' : 'env';
-        this.storageForm = { writeKvLegacy: storage.writeKvLegacy !== false };
-        this.cfgSnapshots.storage = this.settingsDraft('storage');
-      }
+      window.KVaultAdminStorage.applyUploadView.call(this, data, group);
       if (!group || group === 'webdav') window.KVaultAdminAccess.applyWebdavView.call(this, data);
       if (!group || group === 'branding') {
         // 站点品牌：站点显示名与浏览器标题，缺省回落 K-Vault-NEXT
@@ -4378,37 +3976,7 @@ const __kvApp = Vue.createApp({
         this.cfgSnapshots.branding = this.settingsDraft("branding");
       }
       if (!group || group === 'mcp') window.KVaultAdminAccess.applyMcpView.call(this, data);
-      if (!group || group === 'show') {
-        // Show 公开影像展设置
-        const show = data.show || {};
-        const showBase = data.showEnvBaseline || {};
-        this.showConfigSource = show.source === 'kv' ? 'kv' : 'env';
-        this.showConfigEnvBaseline = {
-          enabled: showBase.enabled !== false,
-          style: showBase.style || 'journal',
-          title: showBase.title || 'Show',
-          eyebrow: showBase.eyebrow || '影像手记',
-          intro: showBase.intro || '用照片和视频记录值得分享的片刻。',
-          pageSize: Number(showBase.pageSize) || 12,
-          showShareButton: showBase.showShareButton !== false,
-          showTagFilter: showBase.showTagFilter !== false,
-          showCaptions: showBase.showCaptions !== false,
-          allowDownload: showBase.allowDownload === true
-        };
-        this.showForm = {
-          enabled: show.enabled !== false,
-          style: show.style || this.showConfigEnvBaseline.style,
-          title: show.title || this.showConfigEnvBaseline.title,
-          eyebrow: show.eyebrow || this.showConfigEnvBaseline.eyebrow,
-          intro: show.intro || this.showConfigEnvBaseline.intro,
-          pageSize: Number(show.pageSize) || this.showConfigEnvBaseline.pageSize,
-          showShareButton: show.showShareButton !== false,
-          showTagFilter: show.showTagFilter !== false,
-          showCaptions: show.showCaptions !== false,
-          allowDownload: show.allowDownload === true
-        };
-        this.cfgSnapshots.show = this.settingsDraft("show");
-      }
+      window.KVaultAdminStorage.applyShowView.call(this, data, group);
       if (!group || group === 'session') {
         const session = data.session || {};
         const sessionBase = data.sessionEnvBaseline || {};
@@ -4421,13 +3989,7 @@ const __kvApp = Vue.createApp({
         };
         this.cfgSnapshots.session = this.settingsDraft('session');
       }
-      if (!group || group === 'hotlink') {
-        const hotlink = data.hotlink || {};
-        this.hotlinkForm = {
-          enabled: hotlink.enabled === true,
-          origins: Array.isArray(hotlink.allowedOrigins) ? hotlink.allowedOrigins.join('\n') : ''
-        };
-      }
+      window.KVaultAdminStorage.applyHotlinkView.call(this, data, group);
     },
 
     /* ================= 设置项即点即生效（自动保存） ================= */
@@ -4482,238 +4044,10 @@ const __kvApp = Vue.createApp({
       }
     },
 
-    selectShowStyle(style) {
-      if (this.showForm.style === style) return;
-      this.showForm.style = style;
-      this.flushAutoSave('show');
-    },
-
-    async saveGuestSettings(submitted) {
-      const guest = JSON.parse(submitted);
-      const mb = Number(guest.maxFileSizeMb);
-      const limit = Number(guest.dailyLimit);
-      if (!Number.isFinite(mb) || mb <= 0) { this.showToast('单文件上限需为正数（MB）', 'error'); return; }
-      if (!Number.isInteger(limit) || limit <= 0) { this.showToast('每日次数需为正整数', 'error'); return; }
-
-      this.settingsSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            guest: {
-              enabled: guest.enabled,
-              maxFileSize: Math.round(mb * 1024 * 1024),
-              dailyLimit: limit
-            }
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        const saved = this.applyAutoSaveResult('guest', submitted, data);
-        this.showToast('设置已保存，立即生效', 'success');
-        return saved;
-      } catch (e) {
-        this.showToast(e.message || '保存失败', 'error');
-      } finally {
-        this.settingsSaving = false;
-      }
-    },
-
-    async resetGuestSettings() {
-      const ok = await this.askConfirm(
-        '将清除后台保存的访客上传设置，改为使用 Cloudflare Pages 上配置的环境变量。确定继续吗？',
-        '恢复默认访客上传设置'
-      );
-      if (!ok) return;
-
-      this.settingsSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings?group=guest', { method: 'DELETE', credentials: 'include' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '重置失败'));
-        this.applySettingsView(data, 'guest');
-
-        this.showToast('已恢复为环境变量配置', 'success');
-      } catch (e) {
-        this.showToast(e.message || '重置失败', 'error');
-      } finally {
-        this.settingsSaving = false;
-      }
-    },
-
-    async saveStorageSettings(submitted) {
-      if (!this.showLegacyWriteSetting || this.d1UpgradeBusy) return false;
-      const storage = JSON.parse(submitted);
-      this.storageSaving = true;
-      try {
-        if (!storage.writeKvLegacy) {
-          const ok = await this.askConfirm(
-            '关闭后，新的文件元数据将不再同步到 KV。确定关闭吗？',
-            '关闭 KV 双写'
-          );
-          if (!ok || !this.showLegacyWriteSetting || this.d1UpgradeBusy) {
-            if (this.settingsDraft('storage') === submitted) {
-              this.storageForm = JSON.parse(this.cfgSnapshots.storage);
-            }
-            return true;
-          }
-        }
-        const data = await KVault.fetchJSON('/api/manage/settings', { method: 'POST', body: { storage } });
-        const saved = this.applyAutoSaveResult('storage', submitted, data);
-        this.showToast(storage.writeKvLegacy ? 'KV 双写已开启' : 'KV 双写已关闭', 'success');
-        return saved;
-      } catch (e) {
-        this.showToast(e.message || '保存失败', 'error');
-      } finally {
-        this.storageSaving = false;
-      }
-    },
-
-    async resetStorageSettings() {
-      const ok = await this.askConfirm(
-        '将清除后台保存的双写设置，恢复为环境变量配置。确定继续吗？',
-        '恢复默认双写设置'
-      );
-      if (!ok || !this.showLegacyWriteSetting || this.d1UpgradeBusy) return;
-
-      this.storageSaving = true;
-      try {
-        const data = await KVault.fetchJSON('/api/manage/settings?group=storage', { method: 'DELETE' });
-        this.applySettingsView(data, 'storage');
-        this.showToast('双写已恢复为环境变量配置', 'success');
-      } catch (e) {
-        this.showToast(e.message || '重置失败', 'error');
-      } finally {
-        this.storageSaving = false;
-      }
-    },
+    ...window.KVaultAdminStorage.uploadAndShowSettings,
 
     ...window.KVaultAdminAccess.serviceMethods,
-    /* ================= 图片缩略图 ================= */
-    async loadThumbSettings(read = this.readSettingsForView()) {
-      const loadSeq = this._beginSettingsLoad('thumb');
-      this.thumbLoading = true;
-      let loadedOk = false;
-      try {
-        const { ok, data } = await read;
-        if (!ok) throw new Error(KVault.errorMessage(data, '读取缩略图设置失败'));
-        this.applyThumbView(data);
-        loadedOk = true;
-      } catch (e) {
-        this.showToast(e.message || '读取缩略图设置失败', 'error');
-      } finally {
-        if ((this._settingsLoadSeq?.thumb || 0) === loadSeq) this.thumbLoading = false;
-        this._endSettingsLoad('thumb', loadSeq, loadedOk);
-      }
-    },
-
-    applyThumbView(data) {
-      const t = (data && data.thumb) || {};
-      this.thumbSource = t.source || this.thumbSource;
-      this.thumbForm = {
-        /* 缺省 true，判据用 !== false —— 老配置里没有该字段时也应显示为"开" */
-        enabled: t.enabled !== false,
-        maxEdge: Number(t.maxEdge) || 400,
-        quality: Number(t.quality) || 0.72,
-        backend: t.backend || 'kv'
-      };
-
-      /* 下拉项按接口下发的「实际可用后端」渲染。
-         若当前配置的后端已不可用（比如 R2 被解绑），仍把它列出来并标注，
-         否则 select 会因为没有对应 option 而显示空白，用户看不出问题在哪。 */
-      const labels = { kv: 'KV 存储（默认）', d1: 'D1 数据库', r2: 'R2 对象存储' };
-      const available = Array.isArray(t.available) && t.available.length ? t.available : ['kv'];
-      const options = available.map((value) => ({ value, label: labels[value] || value }));
-      if (this.thumbForm.backend && !available.includes(this.thumbForm.backend)) {
-        options.unshift({
-          value: this.thumbForm.backend,
-          label: `${labels[this.thumbForm.backend] || this.thumbForm.backend}（未配置，不可用）`
-        });
-      }
-      this.thumbBackends = options;
-
-      if (data && data.thumbEnvBaseline) this.thumbEnvBaseline = data.thumbEnvBaseline;
-      this.cfgSnapshots.thumb = JSON.stringify(this.thumbForm);
-    },
-
-    async saveThumbSettings(submitted) {
-      const edge = Number(this.thumbForm.maxEdge);
-      const quality = Number(this.thumbForm.quality);
-      if (!Number.isInteger(edge) || edge < 64 || edge > 2048) {
-        this.showToast('最长边需为 64 ~ 2048 之间的整数', 'error'); return;
-      }
-      if (!Number.isFinite(quality) || quality < 0.1 || quality > 1) {
-        this.showToast('质量需为 0.1 ~ 1 之间的数值', 'error'); return;
-      }
-
-      this.thumbSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            thumb: {
-              enabled: this.thumbForm.enabled,
-              maxEdge: edge,
-              quality,
-              backend: this.thumbForm.backend
-            }
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        const saved = this.applyAutoSaveResult('thumb', submitted, data);
-        this.showToast('缩略图设置已保存', 'success');
-        return saved;
-      } catch (e) {
-        this.showToast(e.message || '保存失败', 'error');
-      } finally {
-        this.thumbSaving = false;
-      }
-    },
-
-    async resetThumbSettings() {
-      this.thumbSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings?group=thumb', { method: 'DELETE', credentials: 'include' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '恢复默认失败'));
-        this.applyThumbView(data);
-        this.showToast('已恢复为环境变量基线', 'success');
-      } catch (e) {
-        this.showToast(e.message || '恢复默认失败', 'error');
-      } finally {
-        this.thumbSaving = false;
-      }
-    },
-
-    async saveHotlinkSettings() {
-      this.hotlinkSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            hotlink: {
-              enabled: this.hotlinkForm.enabled,
-              allowedOrigins: this.hotlinkForm.origins.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean)
-            }
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '保存防盗链设置失败'));
-        this.hotlinkForm.origins = data.hotlink.allowedOrigins.join('\n');
-        this.showToast('防盗链设置已保存', 'success');
-      } catch (e) {
-        this.showToast(e.message || '保存防盗链设置失败', 'error');
-      } finally {
-        this.hotlinkSaving = false;
-      }
-    },
+    ...window.KVaultAdminStorage.thumbAndHotlink,
 
     /* ================= 站点品牌（自定义网站名 / 标题） ================= */
     openBrandingPanel() { this.goSection('system'); },    closeBrandingPanel() { /* no-op：内联后无关闭语义 */ },
@@ -4825,118 +4159,7 @@ const __kvApp = Vue.createApp({
       }
     },
 
-    async saveTelegramLive(enabled) {
-      const previous = this.telegramLiveEnabled;
-      if (previous === null || this.telegramLiveSaving || this.settingsLoading || previous === enabled) return;
-      this.telegramLiveEnabled = enabled;
-      this.telegramLiveSaving = true;
-      try {
-        const data = await KVault.fetchJSON('/api/manage/settings', {
-          method: 'POST', body: { download: { telegramLiveEnabled: enabled } },
-        });
-        if (data?.success !== true || data.download?.telegramLiveEnabled !== enabled) throw new Error();
-        this.showToast(enabled ? '已开放实验下载选项' : '已关闭实验下载选项', 'success');
-      } catch (error) {
-        this.telegramLiveEnabled = previous;
-        this.showToast(error.message || '未确认保存，请刷新设置后核对', 'error');
-      } finally {
-        this.telegramLiveSaving = false;
-      }
-    },
-
-    async saveOfficeOnline(enabled) {
-      const previous = this.officeOnlineEnabled;
-      this.officeOnlineEnabled = enabled;
-      this.officeOnlineSaving = true;
-      try {
-        const data = await KVault.fetchJSON('/api/manage/settings', {
-          method: 'POST', body: { office: { enabled } },
-        });
-        this.officeOnlineEnabled = data.office?.enabled === true;
-        this.showToast('Office 在线预览设置已保存', 'success');
-      } catch (error) {
-        this.officeOnlineEnabled = previous;
-        this.showToast(error.message || '保存 Office 在线预览设置失败', 'error');
-      } finally {
-        this.officeOnlineSaving = false;
-      }
-    },
-
-    /* ================= Show 公开影像展设置 ================= */
-    async saveShowSettings(submitted) {
-      const pageSize = Number(this.showForm.pageSize);
-      if (!Number.isInteger(pageSize) || pageSize < 6 || pageSize > 36) {
-        this.showToast('每页加载作品数需为 6 ~ 36 之间的整数', 'error');
-        return;
-      }
-      const title = String(this.showForm.title || '').trim();
-      const eyebrow = String(this.showForm.eyebrow || '').trim();
-      const intro = String(this.showForm.intro || '').trim();
-      if (title.length > 40 || eyebrow.length > 40) {
-        this.showToast('主标题与眉标不能超过 40 个字符', 'error');
-        return;
-      }
-      if (intro.length > 160) {
-        this.showToast('封面简介不能超过 160 个字符', 'error');
-        return;
-      }
-
-      this.showConfigSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            show: {
-              enabled: this.showForm.enabled === true,
-              style: this.showForm.style,
-              title,
-              eyebrow,
-              intro,
-              pageSize,
-              showShareButton: this.showForm.showShareButton === true,
-              showTagFilter: this.showForm.showTagFilter === true,
-              showCaptions: this.showForm.showCaptions === true,
-              allowDownload: this.showForm.allowDownload === true
-            }
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '保存失败'));
-        const saved = this.applyAutoSaveResult('show', submitted, data);
-        this.showToast('Show 设置已保存，立即生效', 'success');
-        return saved;
-      } catch (e) {
-        this.showToast(e.message || '保存失败', 'error');
-      } finally {
-        this.showConfigSaving = false;
-      }
-    },
-
-    async resetShowSettings() {
-      const ok = await this.askConfirm(
-        '将清除后台保存的 Show 样式与展示设置，恢复为默认配置（纸感手记）。确定继续吗？',
-        '恢复默认 Show 设置'
-      );
-      if (!ok) return;
-
-      this.showConfigSaving = true;
-      try {
-        const res = await fetch('/api/manage/settings?group=show', {
-          method: 'DELETE',
-          credentials: 'include'
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(KVault.errorMessage(data, '恢复失败'));
-        this.applySettingsView(data, 'show');
-        this.showToast('已恢复为默认 Show 设置', 'success');
-      } catch (e) {
-        this.showToast(e.message || '恢复失败', 'error');
-      } finally {
-        this.showConfigSaving = false;
-      }
-    },
+    ...window.KVaultAdminStorage.downloadAndShow,
 
     ...window.KVaultAdminAccess.tokenMethods,
     /* ================= 分享管理 =================
