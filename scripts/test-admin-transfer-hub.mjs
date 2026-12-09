@@ -1,5 +1,6 @@
 // Admin-only view tests. Browser cases use the real admin page, registry and scheduler;
 // all requests are intercepted, and no storage provider or real file is involved.
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { runInNewContext } from 'node:vm';
 
 const root = new URL('../', import.meta.url);
 const html = readFileSync(new URL('admin.html', root), 'utf8');
-const src = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(([, s]) => s.includes('const __kvApp = Vue.createApp'))[1];
+const src = readAdminAppSource(html);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function harness(options = {}) {

@@ -1,3 +1,4 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -391,8 +392,8 @@ test('admin file and collection actions reuse the scheduler; native handoffs sta
   const center = downloadHistory();
   const { window, calls, anchors } = testPage({ path: '/admin/files', center });
   const notices = [];
-  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-  const methods = html.slice(html.indexOf('    downloadRequest(item) {'), html.indexOf('    /* ================= 通用对话框', html.indexOf('    downloadRequest(item) {')));
+  const appSource = readAdminAppSource();
+  const methods = appSource.slice(appSource.indexOf('    downloadRequest(item) {'), appSource.indexOf('    /* ================= 通用对话框', appSource.indexOf('    downloadRequest(item) {')));
   const admin = Object.assign(vm.runInNewContext('({' + methods + '})', { KVault: window.KVault }), {
     baseURL: origin, telegramDownload: null, entryName: f => f.metadata.fileName, showToast: msg => notices.push(msg),
   });

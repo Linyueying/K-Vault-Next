@@ -20,6 +20,16 @@ import { dirname, join } from 'node:path';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(__dirname, '..');
 
+// Execute the synchronous page-specific scripts in the same order as the real admin entry.
+export function readAdminAppSource(html = readFileSync(join(ROOT, 'admin.html'), 'utf8'), root = ROOT) {
+  const footer = html.split('<script src="/assets/vendor/qrcode.js"></script>')[1] || '';
+  const files = [...footer.matchAll(/<script src="\/(assets\/js\/[\w-]+\.js)"><\/script>/g)].map(m => m[1]);
+  if (files.at(-1) !== 'assets/js/admin.js' || new Set(files).size !== files.length) {
+    throw new Error('Expected synchronous admin scripts followed by one admin.js after QRCode');
+  }
+  return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
+}
+
 /** 迁移目录（按文件名升序 = 执行顺序）。 */
 export function migrationFiles() {
   const dir = join(ROOT, 'migrations');

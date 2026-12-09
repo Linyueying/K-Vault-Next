@@ -1,3 +1,4 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -5,9 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const designCss = readFileSync(new URL('../assets/css/design-system.css', import.meta.url), 'utf8');
-const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-  .find(([, body]) => body.includes('const __kvApp = Vue.createApp'))?.[1];
-assert.ok(script, 'must extract actual admin app options');
+const script = readAdminAppSource(html);
 
 function createHarness({ reducedMotion = false } = {}) {
   let now = 0;
@@ -211,7 +210,7 @@ test('CSS reuses shared motion tokens, defines reduced-motion fallback, and stay
   assert.match(designCss, /\.settings-loading__text\s*\{[\s\S]*animation:\s*settingsLoadIn var\(--dur-fast\) var\(--ease-fluid\) backwards/);
   assert.match(designCss, /\.is-settings-entering\s*\{[\s\S]*animation:\s*settingsLoadIn var\(--dur-base\) var\(--ease-fluid\) backwards/);
   assert.match(designCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.settings-loading__text,\s*\.is-settings-entering\s*\{\s*animation:\s*none\s*!important;\s*\}/);
-  assert.match(html, /const SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS;/);
-  assert.match(html, /const SETTINGS_ENTER_ANIM_MS = DELETE_ANIM_MS;/);
+  assert.match(script, /const SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS;/);
+  assert.match(script, /const SETTINGS_ENTER_ANIM_MS = DELETE_ANIM_MS;/);
   assert.match(html, /class="settings-loading" role="status" aria-live="polite"/);
 });

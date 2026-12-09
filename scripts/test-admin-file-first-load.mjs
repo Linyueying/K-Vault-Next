@@ -1,12 +1,11 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-  .find(([, body]) => body.includes('const __kvApp = Vue.createApp'))?.[1];
-assert.ok(script);
+const script = readAdminAppSource(html);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(localStorage = { getItem() { return null; } }, path = '/admin/files') {
