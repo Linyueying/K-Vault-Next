@@ -784,17 +784,22 @@ async function sendToTelegramTemp(env, fileName, body, size) {
   if (size && size > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
   }
-  const buf = await new Response(body).arrayBuffer();
-  if (buf.byteLength > TG_MAX_FILE_SIZE) {
+  // 本地 multipart 已提供不可变的 Blob；只有云端流需要读完才知道实际长度。
+  const local = body instanceof Blob;
+  const contents = local ? body : await new Response(body).arrayBuffer();
+  if ((local ? contents.size : contents.byteLength) > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
   }
+  const name = String(fileName || 'airdrop-file');
   const contentType = guessContentType(fileName);
-  const file = new File([buf], String(fileName || 'airdrop-file'), { type: contentType });
+  const file = local && contents.type === contentType
+    ? contents
+    : new File([contents], name, { type: contentType });
   const { method, field } = getTelegramUploadMethodAndField(contentType);
   const form = new FormData();
   const chatId = envValue(env, 'TG_CHAT_ID');
   form.append('chat_id', chatId);
-  form.append(field, file, file.name);
+  form.append(field, file, name);
 
   const apiUrl = buildTelegramBotApiUrl(env, method);
   let response;

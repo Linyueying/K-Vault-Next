@@ -205,7 +205,7 @@ async function readLocalSource(request, maxBytes) {
     fileName: String(file.name || 'airdrop-file'),
     fileSize: size,
     fileType: file.type || null,
-    // File 是 Blob 子类，R2 能直接吃；Telegram 路径在 writeTempFile 里转 ArrayBuffer
+    // 保留原生 File：R2 直接写，Telegram 按文件名确定 MIME 后组装表单。
     body: file
   };
 }
