@@ -518,7 +518,10 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     };
     report({ type: "phase", phase: "transferring", receivedBytes: 0, ...details });
     let lastUpdate = 0;
+    const wholeBody = storage === "r2" && totalBytes !== null &&
+      totalBytes <= R2_URL_PART_SIZE && !acceptRanges ? {} : null;
     const chunks = readRemoteChunks(remote, {
+      wholeBody,
       maxBytes,
       guestLimit,
       totalBytes,
@@ -556,7 +559,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       response = await uploadToR2(chunks, fileName, extension, contentType, totalBytes, env, folderPath, signal, commit, {
         report,
         details,
-      });
+      }, wholeBody);
     } else if (useTelegramChunked) {
       response = await uploadToTelegramChunked(
         chunks,
@@ -1256,7 +1259,7 @@ async function uploadToTelegramChunked(
   }
 }
 
-async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalBytes, signal, progressCtx = null) {
+async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalBytes, signal, progressCtx, wholeBody) {
   // readRemoteChunks rejects excess identity bytes before yielding them. Other
   // sources have no trustworthy remaining length, so keep the full part buffer.
   const allocatePart = (start) => new Uint8Array(
@@ -1327,6 +1330,12 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalByte
     }
 
     signal.throwIfAborted();
+    // A native reader provided the already assembled body only after the
+    // same size/EOF checks. The default and multipart readers still yield chunks.
+    if (wholeBody?.bytes) {
+      buffer = wholeBody.bytes;
+      size = buffered = buffer.byteLength;
+    }
     const lastPart = buffer.subarray(0, buffered);
     if (multipart) {
       if (buffered > 0) await enqueuePartUpload(nextPartNumber++, lastPart);
@@ -1366,7 +1375,7 @@ function unknownR2Mirror(key, reference) {
   });
 }
 
-async function uploadToR2(chunks, fileName, fileExtension, contentType, totalBytes, env, folderPath, signal, commit, progressCtx = null) {
+async function uploadToR2(chunks, fileName, fileExtension, contentType, totalBytes, env, folderPath, signal, commit, progressCtx, wholeBody) {
   let objectKey = null;
   let objectWritten = false;
   let fileSize;
@@ -1384,7 +1393,8 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, totalByt
       },
       totalBytes,
       signal,
-      progressCtx
+      progressCtx,
+      wholeBody
     );
     objectWritten = true;
 
