@@ -57,9 +57,11 @@ export async function removePendingMultipart(env, ownerId, uploadId) {
   }
 }
 
-export async function cleanupPublishedTask(context, { uploadId, ownerId, taskData, totalChunks }, staging) {
+export async function cleanupPublishedTask(context, { uploadId, ownerId, taskData, totalChunks }, staging, { d1Staged = false } = {}) {
   const { env } = context;
-  const cleanupJobs = [
+  // D1 staged parts live in the session contract, not the legacy part table,
+  // resume map or the native R2 owner list.
+  const cleanupJobs = d1Staged ? [] : [
     deletePartStates(env, uploadId, totalChunks).catch((e) =>
       console.error('deletePartStates failed:', e)
     ),

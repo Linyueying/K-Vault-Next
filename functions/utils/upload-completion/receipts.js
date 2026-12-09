@@ -42,8 +42,13 @@ export async function finishPublishedCompletion(context, job, prepared, storedMe
 
   const receiptError = await saveCompletionReceipt(env, job, finalResponse, staging);
   if (receiptError) return receiptError;
-  await env.img_url.delete(nativeS3 ? s3NativeTaskKey(uploadId) : `upload:${uploadId}`).catch(() => {});
-  await cleanupPublishedTask(context, job, staging);
+  // A validated D1 staged contract has its own namespace. After the durable
+  // D1 receipt, only its staged bytes remain; it never owned a KV task.
+  const d1Staged = Boolean(staging && isStagedSessionId(uploadId));
+  if (!d1Staged) {
+    await env.img_url.delete(nativeS3 ? s3NativeTaskKey(uploadId) : `upload:${uploadId}`).catch(() => {});
+  }
+  await cleanupPublishedTask(context, job, staging, { d1Staged });
 
   // No cleanup or prewarm failure may roll back a published object.
   rollback.file = null;
