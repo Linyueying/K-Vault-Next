@@ -26,7 +26,6 @@ function initialAdminViewMode() {
   try { return localStorage.getItem(ADMIN_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'; }
   catch { return 'grid'; }
 }
-
 const TRANSFER_KINDS = { upload: '上传', download: '下载', move: '移动', airdrop: '隔空投送' };
 const TRANSFER_STATES = {
   queued: ['排队中', 'info'], running: ['进行中', 'info'], paused: ['已暂停', 'warn'],
@@ -37,7 +36,6 @@ function transferGroup(status) {
   if (['queued', 'running', 'paused'].includes(status)) return 'active';
   return ['done', 'handed-off', 'cancelled'].includes(status) ? 'ended' : 'attention';
 }
-
 const FILE_SUB_SECTIONS = ['trash'];
 const DOCK_SLOT_BY_SECTION = Object.fromEntries(SECTION_ORDER.map((section, index) => [section, index]));
 
@@ -50,8 +48,42 @@ function adminSectionFromPath(path) {
 /* 长按判定阈值（毫秒）。450~500ms 是移动端长按的常见区间：
    短于 400ms 会与「点按」混淆，长于 600ms 用户会以为没反应。 */
 const LONG_PRESS_MS = 380;
-/* 后台展示与路径格式化：不访问 Vue 实例，不发起请求，不修改传入对象。 */
+/* 后台展示与路径格式化。传输视图只投影已获准读取的行，不读取存储或控制传输。 */
 window.KVaultAdminFormat = {
+  transferComputed: {
+    transferKinds() {
+      return [{ value: 'all', label: '全部类型' }, ...Object.entries(TRANSFER_KINDS).map(([value, label]) => ({ value, label }))];
+    },
+    transferFilters() {
+      return [{value:'all',label:'全部状态'}, {value:'active',label:'进行中'}, {value:'attention',label:'需查看'}, {value:'ended',label:'已结束'}];
+    },
+    transferRows() {
+      const history = new Map(this.transferRecords.map(record => [record.id, record]));
+      const rows = this.transferLiveRows.map(row => {
+        const record = row.kind === 'upload' ? history.get(row.id) : null;
+        if (!record) return row;
+        history.delete(row.id);
+        return { ...row, retryLegacy: row.status === 'failed' && record.status === 'failed' && !record.outcomeUnknown };
+      });
+      for (const record of history.values()) {
+        rows.push({ id: record.id, kind: 'upload', name: record.name, total: record.size,
+          status: record.status === 'success' ? 'done' : record.outcomeUnknown ? 'unknown' : 'failed',
+          detail: record.error, legacyInfo: [record.folderPath || '根目录', String(record.mode || '').toUpperCase()].filter(Boolean).join(' · '),
+          updatedAt: record.updatedAt, retryLegacy: record.status === 'failed' && !record.outcomeUnknown });
+      }
+      // Keep running tasks visible and stable while parallel progress updates arrive.
+      return rows.sort((a, b) => Number(transferGroup(b.status) === 'active') - Number(transferGroup(a.status) === 'active')
+        || (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+    },
+    visibleTransferRecords() {
+      return this.transferRows.filter(row => (this.transferKind === 'all' || row.kind === this.transferKind)
+        && (this.transferFilter === 'all' || transferGroup(row.status) === this.transferFilter));
+    },
+    transferActiveCount() { return this.transferLiveRows.filter(row => transferGroup(row.status) === 'active').length; },
+    transferDockLabel() {
+      return '传输' + (this.transferActiveCount ? '，' + this.transferActiveCount + ' 项进行中' : '') + (this.transferUnseen ? '，有新结果' : '');
+    },
+  },
   methods: {
     normalizeFolderPath(v) {
       const a = [];
