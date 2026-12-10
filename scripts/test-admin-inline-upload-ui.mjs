@@ -82,7 +82,7 @@ test('admin toolbar opens a native settings modal with explicit storage/file UI,
   assert.doesNotMatch(modal, /<select\b/);
   assert.match(modal, /id="admin-upload-node" type="button" class="cfg-picker-val"/);
   assert.match(modal, /class="cfg-popover__opt"[\s\S]*?role="option"[\s\S]*?class="cfg-popover__check"/);
-  assert.match(html, /<progress v-if="item.state === 'uploading'" class="kv-transfer-progress"/);
+  assert.match(modal, /<div v-if="item.state === 'uploading'" class="admin-transfer-meter"[\s\S]*?<progress class="kv-transfer-progress admin-transfer-meter__value" :value="item.percent" max="100"/);
   assert.match(html, /<script src="\/assets\/js\/upload-engine\.js"><\/script>[\s\S]*?admin-upload-ui\.js/);
   assert.match(readAdminAppSource(html), /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
 });
@@ -549,3 +549,200 @@ test('background publication refreshes its destination when returning from the t
   h.app.goSection('transfers'); h.app.goSection('files');
   assert.deepEqual(h.refreshes, [true]);
 });
+
+for (const width of [1100, 360]) {
+  test(`browser: admin transfer motion preserves task state and native controls at ${width}px`, {
+    skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 60_000,
+  }, async t => {
+    const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width < 400,
+      colorScheme: width < 400 ? 'dark' : 'light', reducedMotion: 'no-preference' });
+    const origin = 'http://127.0.0.1:49222', errors = [];
+    let acknowledgeUpload;
+    const uploadReceipt = new Promise(resolve => { acknowledgeUpload = resolve; });
+    t.after(acknowledgeUpload);
+    await page.addInitScript(dark => localStorage.setItem('theme', dark ? 'dark' : 'light'), width < 400);
+    const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      const path = url.pathname;
+      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: html });
+      if (path === '/api/auth/check') return route.fulfill({ json: { authenticated: true, authRequired: true } });
+      if (path === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
+      if (path === '/api/manage/folders') return route.fulfill({ json: { folders: [] } });
+      if (path === '/api/manage/upload/options') return route.fulfill({ json: {
+        options: [{ id: 'r2', label: 'R2', maxBytes: 1024, directThreshold: 1024 }],
+      } });
+      if (path === '/api/manage/upload/direct') {
+        await uploadReceipt;
+        return route.fulfill({ json: [{ src: '/file/admin-motion-fixture' }] });
+      }
+      if (path.startsWith('/api/')) return route.fulfill({ json: { success: true, phase: 'ready' } });
+      if (path.startsWith('/assets/')) {
+        try {
+          return await route.fulfill({ contentType: mime[path.split('.').pop()] || 'application/octet-stream',
+            body: readFileSync(new URL('..' + path, import.meta.url)) });
+        } catch { return route.fulfill({ status: 404 }); }
+      }
+      return route.fulfill({ status: 404 });
+    });
+    const animation = locator => locator.evaluate(el => getComputedStyle(el).animationName);
+    const transition = locator => locator.evaluate(el => getComputedStyle(el).transitionProperty);
+    await page.goto(origin + '/admin/files');
+    await page.locator('.file-upload-trigger').click();
+    const dialog = page.getByRole('dialog', { name: '上传文件' });
+    await dialog.waitFor();
+    assert.equal(await animation(dialog), 'adminFileDialogIn');
+    await dialog.locator('input[type=file]').setInputFiles({
+      name: '上传队列.txt', mimeType: 'text/plain', buffer: Buffer.from('fixture'),
+    });
+    const queued = dialog.getByRole('listitem').filter({ hasText: '上传队列.txt' });
+    await queued.getByText('上传队列.txt').waitFor();
+    assert.equal(await queued.locator('.kv-transfer-card__meta').getAttribute('data-transfer-state'), 'queued');
+    assert.equal(await animation(queued), 'settingsLoadIn');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.locator('[data-dock-slot="3"]').click();
+    const hub = page.locator('[data-section="transfers"]');
+    await hub.getByText('暂无传输任务').waitFor();
+    assert.equal(await animation(hub.locator('.rec-empty')), 'settingsLoadIn');
+    // Use the real registry and mounted admin component, with only the provider lifecycle controlled.
+    await page.evaluate(() => {
+      const center = window.KVaultTransferCenter;
+      function begin() {
+        const item = center.begin({ id: 'motion-fixture-id', kind: 'download', status: 'queued', name: 'motion.txt',
+          onPause: () => item.update({ status: 'paused' }),
+          onResume: () => item.update({ status: 'running' }),
+          onCancel: () => item.finish({ status: 'cancelled', onRetry: begin }),
+          onRetry: begin });
+        window.motionFixture = item;
+      }
+      begin();
+    });
+    const row = hub.getByRole('listitem').filter({ hasText: 'motion.txt' });
+    const fill = row.locator('.admin-transfer-meter__fill');
+    const progress = row.getByRole('progressbar', { name: '下载进度' });
+    await row.getByText('排队中').waitFor();
+    assert.equal(await row.locator('.kv-transfer-card__meta').getAttribute('data-transfer-state'), 'queued');
+    assert.equal(await progress.count(), 0);
+    assert.equal(await animation(hub.locator('.admin-transfer-records')), 'settingsLoadIn');
+
+    await page.evaluate(() => window.motionFixture.update({ status: 'running' }));
+    await progress.waitFor();
+    assert.equal(await progress.getAttribute('value'), null, 'unknown length stays truly indeterminate');
+    assert.equal(await animation(fill), 'adminTransferPending');
+    await row.getByRole('button', { name: '暂停 motion.txt' }).click();
+    await row.getByText('已暂停').waitFor();
+    assert.equal(await row.locator('.kv-transfer-card__meta').getAttribute('data-transfer-state'), 'paused');
+    assert.equal(await progress.count(), 0, 'pausing unknown work stops the pending effect');
+    await row.getByRole('button', { name: '继续 motion.txt' }).click();
+    await progress.waitFor();
+    assert.equal(await animation(fill), 'adminTransferPending');
+
+    await page.evaluate(() => window.motionFixture.update({ bytes: 20, total: 100 }));
+    await page.waitForFunction(() => document.querySelector('.admin-transfer-meter progress')?.value === 20);
+    assert.equal(await progress.getAttribute('value'), '20');
+    assert.equal(await animation(fill), 'none');
+    assert.match(await transition(fill), /transform/);
+    await fill.evaluate(el => {
+      el.addEventListener('transitionrun', e => {
+        if (e.propertyName === 'transform') el.dataset.testTransformRan = 'true';
+      });
+      window.motionFixture.update({ bytes: 60, total: 100 });
+    });
+    await page.waitForFunction(() => document.querySelector('.admin-transfer-meter progress')?.value === 60);
+    await page.locator('.admin-transfer-meter__fill[data-test-transform-ran="true"]').waitFor();
+    assert.equal(await progress.getAttribute('value'), '60', 'native semantics report the new value while the fill interpolates');
+    assert.equal(await row.locator('.kv-transfer-card__meta').getAttribute('data-transfer-state'), 'running');
+
+    await row.getByRole('button', { name: '取消 motion.txt' }).click();
+    await row.getByText('已取消').waitFor();
+    assert.equal(await row.locator('.kv-transfer-card__meta').getAttribute('data-transfer-state'), 'cancelled');
+    assert.equal(await animation(fill), 'none');
+    await row.getByRole('button', { name: '重试 motion.txt' }).click();
+    await row.getByText('排队中').waitFor();
+    assert.equal(await row.count(), 1);
+    await page.evaluate(() => {
+      window.motionFixture.update({ status: 'running', bytes: 25, total: 100 });
+      window.motionFixture.finish({ status: 'failed' });
+    });
+    await row.getByText('失败', { exact: true }).waitFor();
+    assert.equal(await row.locator('.kv-transfer-card__meta').getAttribute('data-transfer-state'), 'failed');
+    assert.equal(await progress.getAttribute('value'), '25');
+    await row.getByRole('button', { name: '重试 motion.txt' }).click();
+    await row.getByText('排队中').waitFor();
+    await page.evaluate(() => {
+      window.motionFixture.update({ status: 'running', bytes: 25, total: 100 });
+      window.motionFixture.finish({ status: 'done' });
+    });
+    await row.getByText('已完成').waitFor();
+    assert.equal(await progress.getAttribute('value'), '100');
+    assert.equal(await animation(fill), 'none');
+    const filter = hub.getByRole('button', { name: '需查看' });
+    await filter.click();
+    await hub.getByText('没有符合条件的任务').waitFor();
+    assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+    await hub.getByRole('button', { name: '查看全部' }).click();
+    await row.waitFor();
+
+    await page.locator('[data-dock-slot="0"]').click();
+    await page.evaluate(() => { window.KVaultTransferCenter.begin({ kind: 'move', name: 'pending.txt' }); });
+    const notice = page.locator('.transfer-notice');
+    await notice.getByText(/pending\.txt/).waitFor();
+    assert.equal(await animation(notice), 'settingsLoadIn');
+    await notice.getByRole('button', { name: '查看传输' }).click();
+    const pending = hub.getByRole('listitem').filter({ hasText: 'pending.txt' });
+    await pending.waitFor();
+    await page.evaluate(() => {
+      const now = Date.now(), id = 'remote-motion-fixture';
+      const key = 'kvault:transfer-center:v1:' + id;
+      const newValue = JSON.stringify({ id, attempt: id, kind: 'move', status: 'running', name: '另一个页面.txt',
+        createdAt: now, updatedAt: now, seenAt: now, stale: false });
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue, storageArea: localStorage }));
+    });
+    const remote = hub.getByRole('listitem').filter({ hasText: '另一个页面.txt' });
+    await remote.getByText('此任务在其他页面进行，请回到发起页面操作。').waitFor();
+    assert.equal(await remote.getByRole('progressbar').count(), 0, 'peer activity does not imply live local progress');
+    const pendingFill = pending.locator('.admin-transfer-meter__fill');
+    assert.equal(await animation(pendingFill), 'adminTransferPending');
+
+    await page.evaluate(() => { document.documentElement.dataset.perf = 'low'; });
+    assert.equal(await animation(pendingFill), 'none', 'no continuously running effects on low performance');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => { delete document.documentElement.dataset.perf; });
+    assert.equal(await animation(pendingFill), 'none');
+    assert.equal(await transition(fill), 'none');
+    assert.equal(await animation(hub.locator('.admin-transfer-records')), 'none');
+    assert.equal(await pending.getByRole('progressbar').getAttribute('value'), null);
+    await page.locator('[data-dock-slot="0"]').click();
+    await page.locator('.file-upload-trigger').click();
+    await dialog.waitFor();
+    assert.equal(await animation(dialog), 'none');
+    await dialog.locator('input[type=file]').setInputFiles({
+      name: '发送样本.txt', mimeType: 'text/plain', buffer: Buffer.from('mock-upload'),
+    });
+    const started = page.waitForRequest(url => url.url() === origin + '/api/manage/upload/direct');
+    await dialog.getByRole('button', { name: '开始上传' }).click();
+    await started;
+    const uploadProgress = dialog.getByRole('progressbar', { name: '发送样本.txt的上传进度' });
+    await uploadProgress.waitFor();
+    assert.ok(Number(await uploadProgress.getAttribute('value')) < 100);
+    assert.equal(await transition(dialog.locator('.admin-transfer-meter__fill')), 'none');
+    await page.emulateMedia({ forcedColors: 'active' });
+    assert.equal(await uploadProgress.evaluate(el => getComputedStyle(el).clipPath), 'none');
+    assert.equal(await uploadProgress.evaluate(el => getComputedStyle(el.nextElementSibling).display), 'none');
+    acknowledgeUpload();
+    await dialog.getByText('已上传', { exact: true }).waitFor();
+    assert.equal(await uploadProgress.count(), 0);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(errors, []);
+  });
+}

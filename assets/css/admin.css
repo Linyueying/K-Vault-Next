@@ -1650,6 +1650,90 @@ html[data-perf="low"] .admin-dock .dock__indicator{transition:none}
   .transfer-task-actions:not(:empty){flex-basis:100%;justify-content:flex-end}
 }
 .admin-transfer-records { display: grid; gap: var(--sp-2); list-style: none; padding: 0; margin: 0; }
+/* Keep keyed task rows and focus in place. Animate the group entrance, not every history row. */
+.transfer-hub :is(.admin-transfer-records,.rec-empty),
+.transfer-notice,
+.transfer-dock-badge,
+.admin-upload-page-drag,
+.admin-upload-queue > :nth-child(-n+6) {
+  animation: settingsLoadIn var(--dur-fast) var(--ease-fluid);
+}
+.admin-upload-drop .kv-transfer-drop__icon {
+  transition: transform var(--dur-fast) var(--ease-fluid);
+}
+.admin-upload-drop.dragover .kv-transfer-drop__icon { transform: translateY(-4px); }
+
+/* Real progress stays native for assistive technology; the visual fill scales without layout changes. */
+.admin-transfer-meter { position: relative; }
+.admin-transfer-meter__value {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+}
+.admin-transfer-meter__fill { transform: scaleX(var(--admin-transfer-progress, 0)); }
+[data-transfer-state="done"] + .admin-transfer-meter .admin-transfer-meter__fill { background: var(--c-success); }
+[data-transfer-state="failed"] + .admin-transfer-meter .admin-transfer-meter__fill { background: var(--c-danger); }
+:is([data-transfer-state="paused"],[data-transfer-state="cancelled"],[data-transfer-state="unknown"]) + .admin-transfer-meter .admin-transfer-meter__fill {
+  background: var(--c-warn);
+}
+/* The static, full-width striped track means “length unknown”, not a percentage. */
+.admin-transfer-meter__value:indeterminate + .kv-transfer-progress .admin-transfer-meter__fill {
+  transform: none;
+  background: repeating-linear-gradient(135deg, var(--primary) 0 4px, transparent 4px 8px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf="low"]) .admin-transfer-meter__value:indeterminate + .kv-transfer-progress .admin-transfer-meter__fill {
+    width: 34%;
+    background: linear-gradient(90deg, var(--primary-light), var(--primary));
+    animation: adminTransferPending 1.35s var(--ease-apple) infinite;
+  }
+}
+[data-transfer-state] .kv-transfer-card__status {
+  transition: color var(--dur-fast) var(--ease-fluid);
+}
+[data-transfer-state] .kv-transfer-card__status::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: var(--sp-1);
+  vertical-align: .12em;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  opacity: .55;
+  transform: scale(.76);
+  transition: opacity var(--dur-fast) var(--ease-fluid), transform var(--dur-fast) var(--ease-fluid);
+}
+:is([data-transfer-state="running"],[data-transfer-state="uploading"],[data-transfer-state="done"],
+    [data-transfer-state="failed"],[data-transfer-state="paused"]) .kv-transfer-card__status::before {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transfer-hub :is(.admin-transfer-records,.rec-empty),
+  .transfer-notice,
+  .transfer-dock-badge,
+  .admin-upload-page-drag,
+  .admin-upload-queue > :nth-child(-n+6) { animation: none; }
+  .admin-upload-drop .kv-transfer-drop__icon,
+  .admin-transfer-meter__fill,
+  [data-transfer-state] .kv-transfer-card__status,
+  [data-transfer-state] .kv-transfer-card__status::before { transition: none; }
+  .admin-upload-drop.dragover .kv-transfer-drop__icon { transform: none; }
+}
+@media (forced-colors: active) {
+  progress.admin-transfer-meter__value {
+    appearance: auto;
+    position: static;
+    width: 100%;
+    height: revert;
+    clip-path: none;
+  }
+  .admin-transfer-meter__value + .kv-transfer-progress { display: none; }
+}
 .rec-group{list-style:none;margin:0;padding:4px 0;border-radius:var(--group-radius);background:var(--group-bg);border:0;box-shadow:0 2px 12px -4px rgba(15,23,42,.05);overflow:hidden}
 html[data-theme="dark"] .rec-group{border:1px solid rgba(148,163,184,.12);box-shadow:none}
 .rec-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;min-height:64px;transition:background-color .15s ease}

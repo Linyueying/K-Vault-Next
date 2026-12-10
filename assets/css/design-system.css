@@ -962,6 +962,12 @@ html[data-theme="dark"] .toast-stack {
 @keyframes taskIn  { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
 @keyframes taskOut { from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } to { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.98); } }
 
+/* Indeterminate transfer meter: 34% segment traveling across a clipped track. */
+@keyframes adminTransferPending {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(295%); }
+}
+
 /* 页签内容错峰 */
 @keyframes dropIn {
   from { opacity: 0; transform: translate3d(0, -12px, 0) scale(0.97); }
