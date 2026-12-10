@@ -18,7 +18,7 @@
 
 </div>
 
-> No build step, no server, and no Docker. Cloudflare Pages runs the site straight from your GitHub repository.
+> No compilation or bundling, no server, and no Docker. Cloudflare Pages runs the site straight from your GitHub repository.
 
 ---
 
@@ -42,8 +42,8 @@
 
 First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a server or a Telegram bot. The button opens the Cloudflare dashboard; it won't deploy anything for you.
 
-1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. After forking, check that your repository has a `main` branch.
-2. **Create your Pages site.** [Open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and choose **Create application → Pages → Import an existing Git repository**. Pick your fork, set the production branch to `main` and the framework to `None`, **leave the build command and output directory blank**, then deploy.
+1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. After forking, check that your fork includes upstream’s `main` release branch. The default branch displayed on GitHub is not necessarily the production branch.
+2. **Create your Pages site.** [Open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and choose **Create application → Pages → Import an existing Git repository**. Pick your fork, set the production branch to `main` and the framework to `None`, **leave the build command blank and publish the repository root** (enter `.` if an output directory is required), then deploy. For optional version metadata, see the [deployment and recovery guide](docs/guides/pages-deployment.md).
 3. **Connect storage and set your admin password.** Create the resources below in Cloudflare, then connect them under your Pages project's **Settings → Bindings**. Copy the binding names exactly; the resource names can be different.
 
    | Create | Binding name | What it does |
@@ -57,19 +57,11 @@ First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a
 
 ## Stable release and upgrades
 
-Current stable release: [v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0). If you already have a site, you don't need to create another Pages project.
+Deploy `main` to production. Use `dev` for development and previews with isolated resources. See [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases) for tagged releases and release notes. An existing site can upgrade in place without a new Pages project.
 
-### Check for updates in the admin panel
+On deployments that include this feature, **System Settings → Version updates** checks the same branch upstream: `main` against `main`, and `dev` against `dev`. If you want the card to identify a Git-integrated deployment that shows an unknown version, enable the optional stamp: **Build command** `npm run build`, **Build output directory** `.`. This does not compile the front end. Checking for updates does not merge, deploy, or migrate data.
 
-After deploying code that includes this feature, open **System Settings → Version updates**. The card shows the deployed branch and commit. It compares `main` only with upstream `main`, and `dev` only with upstream `dev`. If an update is available, sync that branch in your fork and check the new commit under **Deployments** in Cloudflare. Checking for updates does not merge, deploy, or migrate anything for you.
-
-If the card cannot identify the deployment, set the Pages **Build command** to `npm run build` and the **Build output directory** to `.`, then redeploy. This only records the branch and commit Cloudflare supplied. No new bindings or GitHub token are needed.
-
-- **Already using only KV?** Keep your original `img_url` and continue running in compatibility mode. To move to D1, add a `DB` binding and follow the migration guide.
-- **Already using D1 and KV?** Keep both original bindings and back up both stores. Wait for uploads to finish and start the one-time migration during a quiet period. If the dashboard asks you to review differences, don't force the import.
-- **After migration:** Your files stay where they were. Test existing links, folders, and trash recovery first. **Keep KV bound and don't rush to clear old copies.** If the wrong D1 is attached, restore the original binding. Rolling back code won't restore your data.
-
-[Migration and recovery guide](docs/guides/d1-migration-checklist.md) · [Release notes](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+Before upgrading, back up the data and record the current deployment and bindings. After upgrading, check existing links, folders, and trash. Rolling back code does not undo a D1 migration or restore data. See the [deployment, upgrade, and recovery guide (Chinese)](docs/guides/pages-deployment.md) and the [D1 migration checklist (Chinese)](docs/guides/d1-migration-checklist.md).
 
 ### Devices and sessions
 
@@ -94,7 +86,7 @@ read -rs -p 'Set a local development password: ' BASIC_PASS; echo
 npm run check      # Runs static guards and template verification
 ```
 
-Open `http://localhost:8080` and sign in as `admin` with the password you just entered. Do not reuse your production password. See the [local development guide](docs/development.md) for details. To deploy via CLI:
+Open `http://localhost:8080` and sign in as `admin` with the password you just entered. Do not reuse your production password. See the [local development guide](docs/development.md) for details. To deploy via CLI, first verify the target project and environment. CLI uploads do not provide the Git build metadata used by the admin update card:
 
 ```bash
 npm run pages:deploy

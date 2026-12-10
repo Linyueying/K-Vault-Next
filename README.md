@@ -42,8 +42,8 @@
 
 第一次装？**用 Cloudflare Pages + R2 最省事**，不用服务器，也不用准备 Telegram Bot。顶部按钮只打开 Cloudflare 控制台，下面四步需要自己点。
 
-1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。Fork 好后，确认你的仓库里有 `main` 分支。
-2. **在 Cloudflare 建站。** [打开控制台](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选「创建应用 → Pages → 导入现有 Git 仓库」。选刚复制的仓库，生产分支选 `main`，框架选 `None`，**构建命令和输出目录留空**，然后点部署。
+1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。Fork 好后，确认你的仓库里有上游发布分支 `main`；不要把默认浏览的 `dev` 当成生产分支。
+2. **在 Cloudflare 建站。** [打开控制台](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选「创建应用 → Pages → 导入现有 Git 仓库」。选刚复制的仓库，生产分支选 `main`，框架选 `None`，**默认不填构建命令，发布仓库根目录**（如果界面要求填输出目录，就填 `.`），然后点部署。可选的版本标记设置见[部署与恢复手册](docs/guides/pages-deployment.md)。
 3. **接上存储，设置后台密码。** 在 Cloudflare 创建下表里的资源，再到 Pages 项目的「设置 → 绑定」把它们接上。绑定名照抄，不是资源本身的名字。
 
    | 创建什么 | 绑定名 | 用来做什么 |
@@ -57,19 +57,11 @@
 
 ## 稳定版与升级
 
-当前稳定版：[v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)。已部署的站点升级不需要再建一个 Pages 项目。
+生产部署跟随 `main`，`dev` 用于开发和隔离预览。稳定版本及其变更见 [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases)。已有站点可以使用原 Pages 项目升级，不必重建。
 
-### 在后台检查更新
+部署包含此功能的代码后，「系统设置 → 版本更新」按当前部署频道比较上游：`main` 对 `main`，`dev` 对 `dev`。若需要此卡片但它显示版本未知，可为 Git 集成部署启用可选的版本标记：构建命令 `npm run build`、输出目录 `.`。该命令不编译前端，更新检查也不会自动合并、部署或迁移数据。
 
-部署包含此功能的代码后，打开「系统设置 → 版本更新」。它显示当前部署的分支和提交号：`main` 只比对上游 `main`，`dev` 只比对上游 `dev`。看到更新时，先同步自己的对应分支，再到 Cloudflare 的「部署」确认新提交已经构建成功。版本检查不会替你合并、部署或迁移数据。
-
-如果卡片提示读不到部署版本，在 Pages 项目的构建设置里把**构建命令**设为 `npm run build`、**构建输出目录**设为 `.`，再重新部署。命令只记录 Cloudflare 提供的分支与提交，不需要新增绑定或填 GitHub Token。
-
-- **之前只用 KV：** 可以不迁移，保留原来的 `img_url` 就能继续用。想启用 D1 时，再绑定 `DB` 并按指南迁移。
-- **之前已经绑定 D1 + KV：** 保留原绑定，先备份两边。在低峰时等上传任务结束，再从后台发起一次性迁移。提示有差异就先核对，不要强行导入。
-- **迁移完成后：** 文件还在原来的存储里。先试旧链接、目录和回收站；**别解绑 KV，旧副本也不用急着清理**。如果 D1 绑错了，恢复原绑定。只回退代码不会恢复数据。
-
-[迁移与恢复指南](docs/guides/d1-migration-checklist.md) · [版本说明](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+升级前先备份并记录旧部署和绑定；确认上线后仍能打开旧链接、目录及回收站。应用代码回退不会撤销 D1 迁移或恢复数据。详见[部署、升级与恢复手册](docs/guides/pages-deployment.md)和 [D1 迁移清单](docs/guides/d1-migration-checklist.md)。
 
 ### 设备与会话
 
@@ -94,7 +86,7 @@ read -rs -p '设置本地开发密码: ' BASIC_PASS; echo
 npm run check      # 运行静态守卫与模板编译校验
 ```
 
-打开 `http://localhost:8080`，用 `admin` 和刚输入的密码登录。仅用本地开发密码，不要复用线上密码。更多用法见[本地开发指南](docs/development.md)。如需通过命令行直接发布到 Cloudflare Pages：
+打开 `http://localhost:8080`，用 `admin` 和刚输入的密码登录。仅用本地开发密码，不要复用线上密码。更多用法见[本地开发指南](docs/development.md)。如需通过命令行直接发布到 Cloudflare Pages，请先核对目标项目和环境；CLI 上传不提供后台更新卡片所需的 Git 构建元数据：
 
 ```bash
 npm run pages:deploy
