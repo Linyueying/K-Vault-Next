@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../../utils/operational-events.js';
 /**
  * GET /api/admin/db-status —— D1 部署自检端点。
@@ -19,6 +20,10 @@ import { d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 import { parseConsistencyQuery, readDataConsistency } from '../../utils/data-consistency.js';
 
+/**
+ * @param {any} context - Pages Function 上下文（request / env）
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -87,6 +92,10 @@ export async function onRequest(context) {
   });
 }
 
+/**
+ * @param {any} status - schemaStatus 的返回（schema.js 未标注解）
+ * @returns {string}
+ */
 function verdictFor(status) {
   if (!status.enabled) {
     return 'D1 未绑定 —— 当前实例需检查升级状态。纯 KV 兼容模式仅支持部分能力。';

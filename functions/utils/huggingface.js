@@ -1,3 +1,4 @@
+// @ts-check
 import { base64RequestBody } from './upload-byte-stream.js';
 /**
  * HuggingFace Datasets 存储工具模块
@@ -6,12 +7,60 @@ import { base64RequestBody } from './upload-byte-stream.js';
 
 import { validateRedirectLocation } from './ssrf-guard.js';
 
+/**
+ * @typedef {object} HuggingFaceConfig
+ * @property {string} token
+ * @property {string} repo
+ * @property {boolean} configured
+ */
+
+/**
+ * preupload 探测的返回：成功时带服务端判定的上传模式。
+ * @typedef {{success: true, uploadMode: string} | {success: false, error: string}} HfDetectResult
+ */
+
+/** @typedef {{success: true} | {success: false, error: string}} HfSimpleResult */
+
+/**
+ * LFS 握手的返回：成功时带对象 id 与字节数。
+ * @typedef {{success: true, oid: string, size: number} | {success: false, error: string}} HfLfsResult
+ */
+
+/**
+ * @typedef {{success: true, commitOid?: string} | {success: false, error: string}} HfUploadResult
+ */
+
+/**
+ * LFS batch 响应里单个对象的 actions.upload。
+ * @typedef {object} HfLfsUploadAction
+ * @property {string} [href]
+ * @property {Record<string, string>} [header]
+ */
+
+/**
+ * @typedef {{connected: true, repoId: string, isPrivate: boolean} | {connected: false, error: string}} HfConnectionResult
+ */
+
+/**
+ * @typedef {object} HfFileOptions
+ * @property {string} [range]
+ * @property {string} [method]
+ */
+
 const HF_BASE_URL = 'https://huggingface.co';
 
+/**
+ * @param {string} value
+ * @returns {string}
+ */
 function stripWrappingQuotes(value) {
     return value.replace(/^['"]+|['"]+$/g, '');
 }
 
+/**
+ * @param {unknown} rawToken
+ * @returns {string}
+ */
 function normalizeHFToken(rawToken) {
     if (!rawToken) return '';
     let token = stripWrappingQuotes(String(rawToken).trim());
@@ -19,6 +68,10 @@ function normalizeHFToken(rawToken) {
     return token;
 }
 
+/**
+ * @param {unknown} rawRepo
+ * @returns {string}
+ */
 function normalizeHFRepo(rawRepo) {
     if (!rawRepo) return '';
 
@@ -36,16 +89,27 @@ function normalizeHFRepo(rawRepo) {
     return `${parts[0]}/${parts[1]}`;
 }
 
+/**
+ * @param {string} repoId
+ * @param {string} [branch]
+ * @returns {string}
+ */
 function getCommitUrl(repoId, branch = 'main') {
     return `${HF_BASE_URL}/api/datasets/${repoId}/commit/${encodeURIComponent(branch)}`;
 }
 
+/**
+ * @param {string} repoId
+ * @returns {string}
+ */
 function getLfsBatchUrl(repoId) {
     return `${HF_BASE_URL}/datasets/${repoId}.git/info/lfs/objects/batch`;
 }
 
 /**
  * 统一解析配置，避免因空格、引号、Bearer 前缀等导致误判
+ * @param {any} [env]
+ * @returns {HuggingFaceConfig}
  */
 export function getHuggingFaceConfig(env = {}) {
     const token = normalizeHFToken(env.HF_TOKEN);
@@ -58,14 +122,26 @@ export function getHuggingFaceConfig(env = {}) {
     };
 }
 
+/**
+ * @param {any} [env]
+ * @returns {boolean}
+ */
 export function hasHuggingFaceConfig(env = {}) {
     return getHuggingFaceConfig(env).configured;
 }
 
+/**
+ * @param {unknown[]} lines
+ * @returns {string}
+ */
 function createCommitBody(lines) {
     return lines.map(line => JSON.stringify(line)).join('\n');
 }
 
+/**
+ * @param {Response} response
+ * @returns {Promise<string>}
+ */
 async function readHFError(response) {
     const text = await response.text();
     if (!text) return '未知错误';
@@ -78,6 +154,13 @@ async function readHFError(response) {
     }
 }
 
+/**
+ * @param {string} pathInRepo
+ * @param {ArrayBuffer} fileBuffer
+ * @param {string} token
+ * @param {string} repo
+ * @returns {Promise<HfDetectResult>}
+ */
 async function detectUploadMode(pathInRepo, fileBuffer, token, repo) {
     const bytes = new Uint8Array(fileBuffer);
     const sampleBytes = bytes.slice(0, Math.min(bytes.byteLength, 512));
@@ -119,6 +202,10 @@ async function detectUploadMode(pathInRepo, fileBuffer, token, repo) {
     };
 }
 
+/**
+ * @param {ArrayBuffer} arrayBuffer
+ * @returns {Promise<string>}
+ */
 async function sha256Hex(arrayBuffer) {
     const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
     const hashBytes = new Uint8Array(hashBuffer);
@@ -128,7 +215,14 @@ async function sha256Hex(arrayBuffer) {
         .join('');
 }
 
+/**
+ * LFS 上传地址附带的 header 里混着分片序号键（chunk_size / "1" / "2" ...），
+ * 只把真正的请求头留下来，序号键由调用方另外处理。
+ * @param {Record<string, string>} [header]
+ * @returns {Record<string, string>}
+ */
 function getUploadHeaders(header = {}) {
+    /** @type {Record<string, string>} */
     const result = {};
 
     for (const [key, value] of Object.entries(header)) {
@@ -143,6 +237,12 @@ function getUploadHeaders(header = {}) {
     return result;
 }
 
+/**
+ * @param {ArrayBuffer} fileBuffer
+ * @param {string} oid
+ * @param {HfLfsUploadAction} uploadAction
+ * @returns {Promise<HfSimpleResult>}
+ */
 async function uploadLfsObject(fileBuffer, oid, uploadAction) {
     if (!uploadAction?.href) {
         return { success: false, error: 'HF LFS 返回了无效的上传地址' };
@@ -155,6 +255,7 @@ async function uploadLfsObject(fileBuffer, oid, uploadAction) {
         .sort((a, b) => Number(a) - Number(b));
 
     if (chunkSize > 0 && partKeys.length > 0) {
+        /** @type {{oid: string, parts: Array<{partNumber: number, etag: string}>}} */
         const completeReq = {
             oid,
             parts: []
@@ -227,6 +328,13 @@ async function uploadLfsObject(fileBuffer, oid, uploadAction) {
     return { success: true };
 }
 
+/**
+ * @param {ArrayBuffer} fileBuffer
+ * @param {string} token
+ * @param {string} repo
+ * @param {string} [knownSha256]
+ * @returns {Promise<HfLfsResult>}
+ */
 async function uploadToLfs(fileBuffer, token, repo, knownSha256) {
     const oid = knownSha256 ?? await sha256Hex(fileBuffer);
     const size = fileBuffer.byteLength;
@@ -270,7 +378,9 @@ async function uploadToLfs(fileBuffer, token, repo, knownSha256) {
     // actions.upload 不存在时，表示对象已在 LFS 中，无需重复上传
     if (object.actions?.upload) {
         const uploadResult = await uploadLfsObject(fileBuffer, oid, object.actions.upload);
-        if (!uploadResult.success) {
+        // success 是 true/false 字面量联合；strictNullChecks 关时真值判断
+        // 不收窄 else 分支，须用 === false 显式比较（第 9 批做法）。
+        if (uploadResult.success === false) {
             return uploadResult;
         }
     }
@@ -280,11 +390,17 @@ async function uploadToLfs(fileBuffer, token, repo, knownSha256) {
 
 /**
  * 上传文件到 HuggingFace Dataset
+ *
+ * fileBuffer 的类型约定是 ArrayBuffer（与旧 JSDoc 一致）：内部用
+ * `new Uint8Array(fileBuffer)` / `.slice` / fetch body，Uint8Array 在
+ * 运行时同样成立；调用方 buffered-upload.js 传入 BufferedBody，
+ * 在调用点转换（见该文件 huggingface 分支的注释）。
  * @param {ArrayBuffer} fileBuffer - 文件内容
  * @param {string} pathInRepo - 在仓库中的路径，如 "uploads/abc.png"
  * @param {string} fileName - 原始文件名
- * @param {object} env - 环境变量 (HF_TOKEN, HF_REPO)
- * @returns {{ success, error }}
+ * @param {any} env - 环境变量 (HF_TOKEN, HF_REPO)
+ * @param {string} [knownSha256]
+ * @returns {Promise<HfUploadResult>}
  */
 export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env, knownSha256) {
     const { token, repo, configured } = getHuggingFaceConfig(env);
@@ -296,15 +412,20 @@ export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env,
     try {
         // 与官方 SDK 一致，先做 preupload 让服务端判定 regular / lfs
         const preupload = await detectUploadMode(pathInRepo, fileBuffer, token, repo);
-        if (!preupload.success) {
+        // success 是 true/false 字面量联合；strictNullChecks 关时真值判断
+        // 不收窄 else 分支，须用 === false 显式比较（第 9 批做法）。
+        if (preupload.success === false) {
             return { success: false, error: preupload.error };
         }
 
         const commitHeader = JSON.stringify({ key: 'header', value: { summary: `Upload ${fileName || pathInRepo}` } });
-        let body, length;
+        /** @type {string | ReadableStream<Uint8Array<ArrayBuffer>>} */
+        let body;
+        /** @type {number | undefined} */
+        let length;
         if (preupload.uploadMode === 'lfs') {
             const lfsUpload = await uploadToLfs(fileBuffer, token, repo, knownSha256);
-            if (!lfsUpload.success) {
+            if (lfsUpload.success === false) {
                 return { success: false, error: lfsUpload.error };
             }
 
@@ -350,8 +471,9 @@ export async function uploadToHuggingFace(fileBuffer, pathInRepo, fileName, env,
  * 从 HuggingFace Dataset 获取文件
  * 返回一个可以直接代理给客户端的 Response
  * @param {string} pathInRepo - 文件在仓库中的路径
- * @param {object} env - 环境变量
- * @param {object} options - 可选参数 { range }
+ * @param {any} env - 环境变量
+ * @param {HfFileOptions} [options] - 可选参数 { range, method }
+ * @returns {Promise<Response>}
  */
 export async function getHuggingFaceFile(pathInRepo, env, options = {}) {
     const { token, repo } = getHuggingFaceConfig(env);
@@ -360,6 +482,7 @@ export async function getHuggingFaceFile(pathInRepo, env, options = {}) {
     }
 
     const url = `${HF_BASE_URL}/datasets/${repo}/resolve/main/${pathInRepo}`;
+    /** @type {Record<string, string>} */
     const headers = { 'Accept-Encoding': 'identity' };
 
     // 私有仓库需要 Token
@@ -379,6 +502,11 @@ export async function getHuggingFaceFile(pathInRepo, env, options = {}) {
 /**
  * 手动跟随重定向，并对每一跳的 Location 重新跑 SSRF 校验。
  * 复用 ssrf-guard 的 validateRedirectLocation（校验私有 / 环回 / 元数据地址与端口）。
+ * @param {string} url
+ * @param {Record<string, string>} headers
+ * @param {number} [redirectBudget]
+ * @param {string} [method]
+ * @returns {Promise<Response>}
  */
 async function fetchWithSafeRedirect(url, headers, redirectBudget = 5, method = 'GET') {
     const response = await fetch(url, { headers, method, redirect: 'manual' });
@@ -393,7 +521,9 @@ async function fetchWithSafeRedirect(url, headers, redirectBudget = 5, method = 
 
     const location = response.headers.get('Location');
     const check = validateRedirectLocation(location, url);
-    if (!check.ok) {
+    // ok 是 true/false 字面量联合；strictNullChecks 关时真值判断不收窄
+    // else 分支，后面要读 check.url，须用 === false 显式比较（第 9 批做法）。
+    if (check.ok === false) {
         return new Response(
             JSON.stringify({ error: check.message || 'Blocked redirect to untrusted host.' }),
             { status: 502, headers: { 'Content-Type': 'application/json' } }
@@ -404,6 +534,9 @@ async function fetchWithSafeRedirect(url, headers, redirectBudget = 5, method = 
 
 /**
  * 从 HuggingFace Dataset 删除文件
+ * @param {string} pathInRepo
+ * @param {any} env - 环境变量
+ * @returns {Promise<boolean>}
  */
 export async function deleteHuggingFaceFile(pathInRepo, env) {
     const { token, repo, configured } = getHuggingFaceConfig(env);
@@ -442,6 +575,8 @@ export async function deleteHuggingFaceFile(pathInRepo, env) {
 
 /**
  * 检查 HuggingFace 连接状态
+ * @param {any} env - 环境变量
+ * @returns {Promise<HfConnectionResult>}
  */
 export async function checkHuggingFaceConnection(env) {
     const { token, repo, configured } = getHuggingFaceConfig(env);
