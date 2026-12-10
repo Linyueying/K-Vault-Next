@@ -28,3 +28,12 @@
 | `UploadRecoveryErrorCode` | 区分分片缺失/不完整、任务过期、内容冲突、原任务暂需重试、结果未知。处理保留各入口自己的状态与 `retryable`；`UPLOAD_RESULT_UNKNOWN` 不允许盲目重发。 |
 
 现有分片、站点认证和 MCP JSON-RPC 分别有自己的响应形状（例如分片使用顶层 `code`，JSON-RPC 错误码为数字）。类型合约不是把它们迁移为 v1 的许可；已有对外响应以 [OpenAPI](openapi.yaml) 与实际入口为准。
+
+
+## 严格类型门禁
+
+`npm run check:types:core` 使用 [`tsconfig.core.json`](../../tsconfig.core.json) 与同一锁定版本 TypeScript，按 `strict + checkJs` 检查核心契约、站点认证、会话和 Passkey 存储。CI 会同时运行原有的 `npm run check:types`；没有替换它。
+
+严格检查会解析全部依赖；首批只把配置中显式列出的文件和无文件定位的诊断当成阻塞项。工具会报告范围外诊断数量；本地可用 `npx --no-install tsc --noEmit -p tsconfig.core.json` 查看未过滤的明细。扩大范围时先处理该模块的严格诊断，再将其加入显式清单；不要用 `@ts-nocheck` 掩盖问题。
+
+认证结果仍以 `authenticated` 和 `reason` 区分。旧 KV 会话可以缺少 D1 才有的会话标识；Passkey 新会话需要凭据 ID。D1 查询结果的类型断言局限在 SQL 投影边界，不额外改变持久化内容或鉴权行为。
