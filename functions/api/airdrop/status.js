@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 房间状态轮询
  * GET /api/airdrop/status?code=012345&token=...
@@ -16,6 +17,10 @@ import {
 } from '../../utils/airdrop.js';
 import { getClientIp, fixedWindowRateLimit } from '../../utils/ratelimit.js';
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   const { request, env } = context;
   const params = new URL(request.url).searchParams;
