@@ -1,3 +1,4 @@
+// @ts-check
 import { createS3Client } from './s3client.js';
 import { uploadToDiscord, deleteDiscordMessage } from './discord.js';
 import { uploadToHuggingFace, deleteFromHuggingFace } from './huggingface.js';
@@ -7,19 +8,85 @@ import { MAX_IN_MEMORY_ASSEMBLY } from './chunk-limits.js';
 
 import { canDiscardUncommittedFile } from './file-record.js';
 
+/**
+ * Backends that buffer the whole object in memory before writing it.
+ * @typedef {'s3' | 'discord' | 'huggingface' | 'webdav' | 'github'} BufferedStorageBackend
+ */
+
+/**
+ * Body shapes the buffered providers accept: byte arrays, a Blob/File
+ * (WebDAV takes the File itself), or a stream (only s3/webdav/github,
+ * which must also be given `byteLength`).
+ * @typedef {Uint8Array<ArrayBufferLike> | ArrayBuffer | Blob | ReadableStream<Uint8Array<ArrayBuffer>>} BufferedBody
+ */
+
+/**
+ * @typedef {object} BufferedWriteOptions
+ * @property {string} fileName
+ * @property {string} extension
+ * @property {string} [contentType]
+ * @property {string} [folderPath]
+ * @property {boolean} [staged]
+ * @property {number} [byteLength] - Declared length for stream bodies
+ * @property {string} [sha256]
+ * @property {number} [maxBytes]
+ */
+
+/**
+ * Provider locator kept for rollback; only the fields of the used backend
+ * are present.
+ * @typedef {object} BufferedRollback
+ * @property {BufferedStorageBackend} type
+ * @property {string} [key]
+ * @property {string} [versionId]
+ * @property {string} [channelId]
+ * @property {string} [messageId]
+ * @property {string} [mode]
+ * @property {string} [webhookId]
+ * @property {string} [path]
+ * @property {string} [etag]
+ * @property {string} [storageKey]
+ * @property {any} [metadata]
+ */
+
+/**
+ * @typedef {object} BufferedWriteResult
+ * @property {string} key
+ * @property {Record<string, any>} fields
+ * @property {BufferedRollback} rollback
+ */
+
 export class BufferedProviderError extends Error {}
 
+/**
+ * @param {string} mode
+ * @returns {mode is BufferedStorageBackend}
+ */
 export function isBufferedUploadBackend(mode) {
   return ['s3', 'discord', 'huggingface', 'webdav', 'github'].includes(mode);
 }
 
+/**
+ * @param {BufferedStorageBackend} storage
+ * @param {BufferedBody} bytes
+ * @returns {number | undefined} Byte length; undefined for streams (callers pass byteLength separately)
+ */
 function bufferedByteLength(storage, bytes) {
-  return storage === 'webdav' && bytes instanceof Blob ? bytes.size : bytes.byteLength;
+  // Blob has `size`, not `byteLength`; streams have neither, and reading a
+  // missing property is undefined, not a throw — the caller falls back.
+  return storage === 'webdav' && bytes instanceof Blob ? bytes.size : /** @type {any} */ (bytes).byteLength;
 }
 
 // The caller has already admitted the body and normalized the folder. Return the
 // provider's locator before committing metadata so multipart can recover/rollback.
-export async function writeBufferedObject(env, storage, bytes, { fileName, extension, contentType, folderPath, staged = false, byteLength = bytes.byteLength, sha256, maxBytes = MAX_IN_MEMORY_ASSEMBLY }) {
+/**
+ * @param {any} env - Pages environment (passed through to the providers)
+ * @param {BufferedStorageBackend} storage
+ * @param {BufferedBody} bytes
+ * @param {BufferedWriteOptions} options
+ * @returns {Promise<BufferedWriteResult>}
+ */
+export async function writeBufferedObject(env, storage, bytes, { fileName, extension, contentType, folderPath, staged = false, byteLength = /** @type {any} */ (bytes).byteLength, sha256, maxBytes = MAX_IN_MEMORY_ASSEMBLY }) {
   if (bytes instanceof ReadableStream && !['s3', 'webdav', 'github'].includes(storage)) throw new TypeError('Unsupported streamed destination');
   const size = bytes instanceof ReadableStream ? byteLength : bufferedByteLength(storage, bytes);
   if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes) throw new RangeError('文件超过内存拼装上限');
@@ -28,7 +95,10 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
   const path = folderPath ? `${folderPath}/${publicId}` : publicId;
   const type = contentType || 'application/octet-stream';
   let key = `${storage}:${publicId}`;
-  let fields, rollback;
+  /** @type {Record<string, any>} */
+  let fields;
+  /** @type {BufferedRollback} */
+  let rollback;
   switch (storage) {
     case 's3': {
       // Older staged clients receive folder-qualified S3 keys. Direct & URL keys are flat.
@@ -51,7 +121,12 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
       break;
     }
     case 'huggingface': {
-      const r = await uploadToHuggingFace(bytes, path, fileName, env, sha256);
+      // uploadToHuggingFace 的 JSDoc 称 bytes 为 ArrayBuffer，但经
+      // writeBufferedObject 流入的也可能是 Uint8Array（upload-from-url 的
+      // content 就是 bufferRemoteFile 拼的 Uint8Array）；被调方只用
+      // new Uint8Array/slice/fetch body，三者在 Uint8Array 上同样成立。
+      // 经 any 传入同一值，调用不变；待 huggingface.js 标注时去掉转换。
+      const r = await uploadToHuggingFace(/** @type {any} */ (bytes), path, fileName, env, sha256);
       if (!r.success) throw new BufferedProviderError(r.error || 'HuggingFace 上传失败');
       key = `hf:${publicId}`;
       fields = { hfPath: path };
@@ -75,6 +150,14 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
   return { key, fields, rollback };
 }
 
+/**
+ * @param {any} env - Pages environment
+ * @param {BufferedStorageBackend} storage
+ * @param {BufferedBody} bytes
+ * @param {BufferedWriteOptions} file
+ * @param {(env: any, key: string, metadata: Record<string, any>) => Promise<any>} writeMetadata
+ * @returns {Promise<Record<string, any>>}
+ */
 export async function saveBufferedUpload(env, storage, bytes, file, writeMetadata) {
   const { key, fields, rollback } = await writeBufferedObject(env, storage, bytes, file);
   let share;
@@ -94,14 +177,22 @@ export async function saveBufferedUpload(env, storage, bytes, file, writeMetadat
 }
 
 // A locator includes a version/ETag when the provider supports conditional deletion.
+/**
+ * @param {any} env - Pages environment
+ * @param {BufferedRollback} receipt
+ * @returns {Promise<unknown>}
+ */
 export async function rollbackBufferedObject(env, receipt) {
   try {
     switch (receipt.type) {
       case 's3': return await createS3Client(env).deleteObject(receipt.key, { versionId: receipt.versionId });
       case 'discord':
-        return await deleteDiscordMessage(receipt.channelId, receipt.messageId, env, {
+        // deleteDiscordMessage 解构 mode/webhookId 并实际使用（webhook 校验
+        // 与 webhook 删除分支），但 discord.js 的 JSDoc 未给它们标注类型；
+        // 经 any 传入同一对象，调用不变，待 discord.js 标注时去掉转换。
+        return await deleteDiscordMessage(receipt.channelId, receipt.messageId, env, /** @type {any} */ ({
           missingIsSuccess: true, mode: receipt.mode, webhookId: receipt.webhookId,
-        });
+        }));
       case 'huggingface': return await deleteFromHuggingFace(receipt.path, env);
       case 'webdav': return await deleteFromWebDAV(receipt.path, env, { etag: receipt.etag });
       case 'github': return await deleteFromGitHub(receipt.storageKey, receipt.metadata, env);

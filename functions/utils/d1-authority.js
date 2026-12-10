@@ -26,8 +26,10 @@ import { ensureSchema } from './schema.js';
 
 /**
  * KV 绑定（Pages Functions 的 `img_url`）在本文件用到的最小形状。
- * `put`/`delete` 在本文件未直接调用（只读权威标记与维护标记），标为
- * 可选以便只有 `get` 的调用方 env 形状也能传入。
+ * `put`/`delete` 在本文件也有调用（beginD1Maintenance 写维护标记、
+ * endD1Maintenance 清维护标记），标为可选是为了调用方兼容：已有调用方
+ * 的窄形状不必改——data-consistency.js 的 img_url 只有 `get`，
+ * share-options.js 的 put 要求 options 必传。
  * @typedef {object} D1AuthorityKv
  * @property {(key: string, type?: string) => Promise<any>} get
  * @property {(key: string, value: string, options?: {expirationTtl?: number, expiration?: number, metadata?: any}) => Promise<any>} [put]

@@ -1,12 +1,26 @@
+// @ts-check
 const STAMP_PATH = '/scripts/deployment-version.generated.json';
 const UPSTREAM = 'https://api.github.com/repos/Linyueying/K-Vault-Next';
 const GOOD_TTL = 10 * 60 * 1000;
 const ERROR_TTL = 60 * 1000;
 const TIMEOUT = 4500;
 const MAX_COMPARE_BYTES = 512 * 1024;
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 const isSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) && !/^0{40}$/.test(value);
-const isCount = value => Number.isSafeInteger(value) && value >= 0;
+/**
+ * @param {unknown} value
+ * @returns {value is number}
+ */
+const isCount = value => Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0;
 
+/**
+ * @param {Response} response
+ * @param {number} maxBytes
+ * @returns {Promise<any>}
+ */
 async function readSmallJson(response, maxBytes) {
   const length = Number(response.headers.get('Content-Length'));
   if (!response.body || length > maxBytes) {
@@ -34,6 +48,22 @@ async function readSmallJson(response, maxBytes) {
   }
 }
 
+/**
+ * Pages `ASSETS` binding shape this module uses.
+ * @typedef {object} DeploymentVersionEnv
+ * @property {{ fetch: (request: Request) => Promise<Response> }} [ASSETS]
+ */
+
+/**
+ * @typedef {object} DeploymentVersion
+ * @property {string} branch
+ * @property {string} commit
+ */
+
+/**
+ * @param {{ env: DeploymentVersionEnv, request: Request }} args
+ * @returns {Promise<DeploymentVersion | null>}
+ */
 export async function readDeploymentVersion({ env, request }) {
   if (!env.ASSETS?.fetch) return null;
   try {
@@ -49,6 +79,12 @@ export async function readDeploymentVersion({ env, request }) {
   }
 }
 
+/**
+ * @param {string} path
+ * @param {AbortSignal} signal
+ * @param {typeof fetch} fetcher
+ * @returns {Promise<{ status: number, data?: any }>}
+ */
 async function github(path, signal, fetcher) {
   const response = await fetcher(UPSTREAM + path, {
     signal, redirect: 'manual',
@@ -61,12 +97,44 @@ async function github(path, signal, fetcher) {
   return { status: response.status, data: await readSmallJson(response, MAX_COMPARE_BYTES) };
 }
 
+/**
+ * @typedef {'current' | 'update' | 'ahead' | 'diverged' | 'unrelated' | 'unavailable' | 'unknown' | 'unsupported'} VersionStatus
+ */
+
+/**
+ * @typedef {object} VersionCheckResult
+ * @property {DeploymentVersion | null} current
+ * @property {{ commit: string } | null} upstream
+ * @property {VersionStatus} status
+ * @property {number} [aheadBy] - Upstream commits behind local (GitHub's behind_by)
+ * @property {number} [behindBy] - Local commits behind upstream (GitHub's ahead_by)
+ * @property {number} [checkedAt] - Absent on the early unknown/unsupported returns
+ * @property {number} [nextCheckAt] - Absent on the early unknown/unsupported returns
+ */
+
+/**
+ * @typedef {object} VersionCacheEntry
+ * @property {Promise<VersionCheckResult> | null} [pending]
+ * @property {VersionCheckResult} [result]
+ */
+
+/**
+ * @typedef {object} VersionCheckerOptions
+ * @property {typeof fetch} [fetcher]
+ * @property {() => number} [now]
+ */
+
+/**
+ * @param {VersionCheckerOptions} [options]
+ * @returns {(current: DeploymentVersion | null) => Promise<VersionCheckResult>}
+ */
 export function createVersionChecker({ fetcher = fetch, now = Date.now } = {}) {
   // Shared by the authenticated route, not the browser or a public CDN cache.
   // A deployment checks at most once per TTL per isolate, even on repeated clicks.
+  /** @type {Map<string, VersionCacheEntry>} */
   const cache = new Map();
   return async function check(current) {
-    if (!isSha(current?.commit)) return { current: null, upstream: null, status: 'unknown' };
+    if (!current || !isSha(current.commit)) return { current: null, upstream: null, status: 'unknown' };
     if (current.branch !== 'main' && current.branch !== 'dev') {
       return { current, upstream: null, status: 'unsupported' };
     }
@@ -75,6 +143,7 @@ export function createVersionChecker({ fetcher = fetch, now = Date.now } = {}) {
     if (existing?.pending) return existing.pending;
     if (existing?.result && now() < existing.result.nextCheckAt) return existing.result;
 
+    /** @type {VersionCacheEntry} */
     const entry = {};
     if (cache.size >= 12 && !cache.has(key)) cache.delete(cache.keys().next().value);
     cache.set(key, entry);
@@ -82,6 +151,7 @@ export function createVersionChecker({ fetcher = fetch, now = Date.now } = {}) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT);
       let upstream = null;
+      /** @type {VersionStatus} */
       let status = 'unavailable';
       let aheadBy, behindBy;
       try {
