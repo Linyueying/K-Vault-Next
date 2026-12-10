@@ -1,14 +1,72 @@
+// @ts-check
 (function () {
   "use strict";
 
-  const gestures = window.KVaultPreviewGestures;
+  /**
+   * 速览项（三个调用方 admin-files.js / index.js / share.html 的 describe 回调均返回这组字段；
+   * copyUrl / downloadUrl / download 三者至少其一才有操作按钮，download 为函数时优先于 downloadUrl）。
+   * @typedef {{
+   *   key?: string, url: string, name: string, size?: number,
+   *   nativeImage?: boolean, useStoredThumbnail?: boolean,
+   *   copyUrl?: string, downloadUrl?: string, download?: () => void
+   * }} QuickLookItem
+   */
+
+  /**
+   * 手势门面（preview-gestures.js 的 KVaultPreviewGesturesApi；attach 的 options 见 QuickLookGestureOptions）。
+   * @typedef {{
+   *   attach: (surface: HTMLElement, image: HTMLImageElement, options?: QuickLookGestureOptions) => {zoom: (step: number) => void, dispose: () => void},
+   *   fitRect: (rect: DOMRect, width: number, height: number) => {left: number, top: number, width: number, height: number},
+   *   supportsMotion: () => boolean
+   * }} QuickLookGesturesApi
+   */
+
+  /**
+   * attach() 的可选回调（preview-gestures.js 的 GestureOptions：swipe 只在手势结束时触发，方向只取 next/previous/close）。
+   * @typedef {{
+   *   swipe?: (direction: "next"|"previous"|"close") => void,
+   *   changed?: (scale: number) => void
+   * }} QuickLookGestureOptions
+   */
+
+  /**
+   * 本文件用到的 KVault 成员（app-core.js 的 formatBytes / thumbUrl / copy；
+   * scheduleDownload 在 download-engine.js，入参即 KVaultDownloadRequest 的 {url} 一支）。
+   * @typedef {{
+   *   formatBytes: (bytes: number, opts?: {zero?: string}) => string,
+   *   thumbUrl: (src: string) => string,
+   *   copy: (text: string) => Promise<boolean>,
+   *   scheduleDownload: (input: {url: string, fileName?: string, size?: number}) => Promise<unknown>
+   * }} QuickLookCoreApi
+   */
+
+  /**
+   * 对外挂载的速览入口。
+   * @typedef {{
+   *   open: (items: Array<any>, index: number, source: Element|null, describe?: (item: any) => QuickLookItem) => void,
+   *   close: () => void
+   * }} QuickLookApi
+   */
+
+  // preview-gestures.js 与 app-core.js 在加载本文件的三个页面（share / upload / admin）里都在本文件之前执行，
+  // 故此处直接取同一值；类型转换只为 tsc，不改变运行值。
+  const gestures = /** @type {Window & {KVaultPreviewGestures?: QuickLookGesturesApi}} */ (window).KVaultPreviewGestures;
+  const KVault = /** @type {QuickLookCoreApi} */ ((/** @type {any} */ (globalThis).KVault) || (/** @type {any} */ (window).KVault));
   const images = /\.(?:avif|gif|ico|jpe?g|jfif|png|webp|bmp|svg)$/i;
   const icons = {
     close: "xmark", previous: "chevron-left", next: "chevron-right", copy: "link",
     download: "arrow-down", out: "minus", reset: "expand", in: "plus",
   };
+  /** @type {{destroy: () => void}|null|undefined} */
   let active;
 
+  /**
+   * 造一个速览工具栏按钮（out 用文字减号，其余用 Font Awesome 图标）。
+   * @param {string} action - 按钮动作名
+   * @param {string} label - 无障碍标签与悬停提示
+   * @param {boolean} [showLabel] - 是否同时显示文字标签
+   * @returns {HTMLButtonElement}
+   */
   function button(action, label, showLabel = false) {
     const element = document.createElement("button");
     element.className = "ql-button";
@@ -30,6 +88,11 @@
     return element;
   }
 
+  /**
+   * 只接受 http(s) 地址（相对地址按当前页解析；其余一律返回 null）。
+   * @param {unknown} input - 待校验的地址
+   * @returns {URL|null}
+   */
   function safeUrl(input) {
     if (typeof input !== "string" || !input.trim()) return null;
     try {
@@ -40,26 +103,48 @@
     }
   }
 
+  /**
+   * 拼 iframe 预览地址（preview.html 嵌入模式 + 速览标记；有大小时带上 size）。
+   * @param {QuickLookItem} item - 速览项
+   * @returns {string}
+   */
   function previewHref(item) {
     const params = new URLSearchParams({ url: item.url, title: item.name, embed: "1", quickLook: "1" });
     if (item.size > 0) params.set("size", String(item.size));
     return "/preview.html?" + params;
   }
 
+  /**
+   * 打开速览（已有实例先销毁；空列表或越界下标直接返回）。
+   * @param {Array<any>} items - 原始列表项
+   * @param {number} index - 打开第几项
+   * @param {Element|null} source - 触发元素（用于取缩略图与失焦回位）
+   * @param {(item: any) => QuickLookItem} [describe] - 原始项到速览项的映射，默认恒等
+   * @returns {void}
+   */
   function open(items, index, source, describe = item => item) {
     if (!items.length || !items[index]) return;
     if (active) active.destroy();
     active = create(items.slice(), index, source, describe);
   }
 
+  /**
+   * 建一个速览实例（dialog + 手势 + 键盘 + 拖拽关闭；返回 destroy 供 open/close 调用）。
+   * @param {Array<any>} items - 原始列表项（已切片副本）
+   * @param {number} index - 打开第几项
+   * @param {Element|null} source - 触发元素
+   * @param {(item: any) => QuickLookItem} describe - 原始项到速览项的映射
+   * @returns {{destroy: () => void}}
+   */
   function create(items, index, source, describe) {
     const aborter = new AbortController();
     const listen = { signal: aborter.signal };
     const originIndex = index;
     const focused = document.activeElement;
     const trigger = source instanceof Element ? source : focused;
-    const sourceImage = trigger?.matches?.("img") ? trigger :
-      trigger?.querySelector?.("[data-ql-thumb], img");
+    // 触发元素本身是 img，或其后代里 [data-ql-thumb]/img 的第一张图（[data-ql-thumb] 仓库内无处设置，实际即 img）。
+    const sourceImage = /** @type {HTMLImageElement|null} */ (trigger?.matches?.("img") ? trigger :
+      trigger?.querySelector?.("[data-ql-thumb], img"));
     const dialog = document.createElement("dialog");
     dialog.className = "ql-dialog";
     dialog.setAttribute("aria-labelledby", "ql-title");
@@ -80,7 +165,8 @@
         <div class="ql-feedback" role="status" hidden></div>
       </section>`;
 
-    const find = selector => dialog.querySelector(selector);
+    // 模板里的 9 个节点都在下方 innerHTML 里，转换断言非空（同一值）。
+    const find = selector => /** @type {HTMLElement} */ (dialog.querySelector(selector));
     const panel = find(".ql-panel");
     const bar = find(".ql-bar");
     const title = find(".ql-title");
@@ -139,10 +225,16 @@
       if (itemIndex === originIndex && sourceImage?.isConnected && sourceImage.naturalWidth) return sourceImage;
       const key = current?.key;
       if (!key) return null;
-      const node = document.querySelector(`[data-ql-key="${CSS.escape(String(key))}"] img`);
+      // 选择器末尾即 img，转换断言图片元素（同一值）。
+      const node = /** @type {HTMLImageElement|null} */ (document.querySelector(`[data-ql-key="${CSS.escape(String(key))}"] img`));
       return node?.naturalWidth ? node : null;
     }
 
+    /**
+     * 飞入 / 飞出动画（无动画偏好或缩略图太小 / 在视口外时直接返回 null）。
+     * @param {boolean} reverse - 是否反向（关闭时）
+     * @returns {Animation|null}
+     */
     function fly(reverse) {
       if (!gestures.supportsMotion() || !dialog.animate) return null;
       const thumbnail = thumbnailFor(index);
@@ -172,6 +264,13 @@
       return animation;
     }
 
+    /**
+     * 显示已加载内容（隐藏加载态；有方向时做 14px 横向淡入）。
+     * @param {HTMLElement} node - 已加载的内容节点
+     * @param {HTMLElement} loading - 加载态节点
+     * @param {number} direction - 切换方向（-1/0/1）
+     * @returns {void}
+     */
     function reveal(node, loading, direction) {
       loading.hidden = true;
       if (direction && gestures.supportsMotion() && node.animate) {
@@ -180,6 +279,11 @@
       }
     }
 
+    /**
+     * 加载当前项（原图走 img + 手势缩放，其余走 preview.html iframe；地址非法时只留提示）。
+     * @param {number} [direction] - 切换方向（-1/0/1），默认 0
+     * @returns {void}
+     */
     function load(direction = 0) {
       flight?.cancel();
       release();
@@ -285,6 +389,11 @@
       full.src = sourceUrl.href;
     }
 
+    /**
+     * 执行一个速览动作（关闭 / 上一 / 下一 / 缩放 / 复制直链 / 下载；未知动作返回 false）。
+     * @param {string} value - 动作名
+     * @returns {boolean}
+     */
     function action(value) {
       if (closing) return false;
       if (value === "close") {
@@ -293,7 +402,8 @@
         const direction = value === "next" ? 1 : -1;
         if (!items[index + direction]) return false;
         index += direction;
-        const focusedAction = document.activeElement?.dataset.action;
+        // 聚焦的上一/下一按钮是 <button>，转换断言 HTMLElement（同一值）。
+        const focusedAction = /** @type {HTMLElement|null} */ (document.activeElement)?.dataset.action;
         load(direction);
         if ((focusedAction === "previous" && previous.disabled) || (focusedAction === "next" && next.disabled)) close.focus();
       } else if (value === "in" || value === "out" || value === "reset") {
@@ -323,6 +433,10 @@
       return true;
     }
 
+    /**
+     * 同步销毁实例（关 dialog、清定时器与监听、焦点回到触发元素）。
+     * @returns {void}
+     */
     function destroy() {
       closing = true;
       release();
@@ -338,6 +452,10 @@
       else if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     }
 
+    /**
+     * 带淡出动画的关闭（无动画偏好时直接销毁）。
+     * @returns {void}
+     */
     function dismiss() {
       closing = true;
       dialog.dataset.state = "closing";
@@ -354,9 +472,11 @@
     }
 
     dialog.addEventListener("click", event => {
-      if (event.target === dialog) action("close");
+      // 事件目标是 dialog 或其内的按钮，转换断言元素（同一值）。
+      const target = /** @type {Element|null} */ (event.target);
+      if (target === dialog) action("close");
       else {
-        const value = event.target.closest("[data-action]")?.dataset.action;
+        const value = /** @type {HTMLElement|null} */ (target?.closest("[data-action]"))?.dataset.action;
         if (value) action(value);
       }
     }, listen);
@@ -367,7 +487,9 @@
     }, listen);
     dialog.addEventListener("keydown", event => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key !== "Escape" && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      // 事件目标是 dialog 内获得焦点的元素，转换断言元素（同一值）。
+      const target = /** @type {Element|null} */ (event.target);
+      if (event.key !== "Escape" && target?.closest("input, textarea, select, [contenteditable]")) return;
       const value = { Escape: "close", ArrowLeft: "previous", ArrowRight: "next", "+": "in", "=": "in", "-": "out", "0": "reset" }[event.key];
       if (value && action(value)) {
         event.preventDefault();
@@ -432,5 +554,5 @@
     return { destroy };
   }
 
-  window.KVaultQuickLook = { open, close: () => active?.destroy() };
+  (/** @type {Window & {KVaultQuickLook?: QuickLookApi}} */ (window)).KVaultQuickLook = { open, close: () => active?.destroy() };
 })();
