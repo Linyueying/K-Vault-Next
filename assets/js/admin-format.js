@@ -40,6 +40,22 @@ const TRANSFER_STATES = {
   done: ['已完成', 'success'], failed: ['失败', 'error'], cancelled: ['已取消', 'warn'],
   'handed-off': ['已交给浏览器', 'info'], unknown: ['待确认', 'warn'],
 };
+/** @typedef {'active' | 'ended' | 'attention'} AdminTransferGroup */
+/**
+ * Admin rows merge current registry views with older workbench receipts, so
+ * progress, local actions and the creation time may be absent on legacy rows.
+ * @typedef {Pick<TransferView, 'id' | 'kind' | 'name' | 'status' | 'updatedAt'> & Partial<TransferView> & { retryLegacy?: boolean, legacyInfo?: string }} AdminTransferRow
+ */
+/**
+ * @typedef {object} AdminTransferSource
+ * @property {readonly TransferView[]} transferLiveRows
+ * @property {readonly UploadTransferRecord[]} transferRecords
+ */
+/** @typedef {{__isFolder?: false, name: string, metadata: {fileName?: string, folderPath?: string|null}}} AdminDisplayFile */
+/** @typedef {{__isFolder: true, path: string, folderName: string}} AdminDisplayFolder */
+/** @typedef {AdminDisplayFile | AdminDisplayFolder} AdminDisplayEntry */
+
+/** @param {TransferStatus} status @returns {AdminTransferGroup} */
 function transferGroup(status) {
   if (['queued', 'running', 'paused'].includes(status)) return 'active';
   return ['done', 'handed-off', 'cancelled'].includes(status) ? 'ended' : 'attention';
@@ -47,6 +63,7 @@ function transferGroup(status) {
 const FILE_SUB_SECTIONS = ['trash'];
 const DOCK_SLOT_BY_SECTION = Object.fromEntries(SECTION_ORDER.map((section, index) => [section, index]));
 
+/** @param {string|null} path @returns {string} */
 function adminSectionFromPath(path) {
   const seg = String(path || '').split('/').filter(Boolean).pop() || '';
   if (seg === 'access' || seg === 'storage') return 'system';
@@ -59,14 +76,18 @@ const LONG_PRESS_MS = 380;
 /* 后台展示与路径格式化。传输视图只投影已获准读取的行，不读取存储或控制传输。 */
 window.KVaultAdminFormat = {
   transferComputed: {
+    /** @returns {{value: string, label: string}[]} */
     transferKinds() {
       return [{ value: 'all', label: '全部类型' }, ...Object.entries(TRANSFER_KINDS).map(([value, label]) => ({ value, label }))];
     },
+    /** @returns {{value: 'all'|AdminTransferGroup, label: string}[]} */
     transferFilters() {
       return [{value:'all',label:'全部状态'}, {value:'active',label:'进行中'}, {value:'attention',label:'需查看'}, {value:'ended',label:'已结束'}];
     },
+    /** @this {AdminTransferSource} @returns {AdminTransferRow[]} */
     transferRows() {
       const history = new Map(this.transferRecords.map(record => [record.id, record]));
+      /** @type {AdminTransferRow[]} */
       const rows = this.transferLiveRows.map(row => {
         const record = row.kind === 'upload' ? history.get(row.id) : null;
         if (!record) return row;
@@ -83,16 +104,20 @@ window.KVaultAdminFormat = {
       return rows.sort((a, b) => Number(transferGroup(b.status) === 'active') - Number(transferGroup(a.status) === 'active')
         || (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
     },
+    /** @this {{transferRows: AdminTransferRow[], transferKind: 'all'|TransferKind, transferFilter: 'all'|AdminTransferGroup}} @returns {AdminTransferRow[]} */
     visibleTransferRecords() {
       return this.transferRows.filter(row => (this.transferKind === 'all' || row.kind === this.transferKind)
         && (this.transferFilter === 'all' || transferGroup(row.status) === this.transferFilter));
     },
+    /** @this {Pick<AdminTransferSource, 'transferLiveRows'>} @returns {number} */
     transferActiveCount() { return this.transferLiveRows.filter(row => transferGroup(row.status) === 'active').length; },
+    /** @this {{transferActiveCount: number, transferUnseen: boolean}} @returns {string} */
     transferDockLabel() {
       return '传输' + (this.transferActiveCount ? '，' + this.transferActiveCount + ' 项进行中' : '') + (this.transferUnseen ? '，有新结果' : '');
     },
   },
   methods: {
+    /** @param {string|null} v @returns {string} */
     normalizeFolderPath(v) {
       const a = [];
       String(v || '').replace(/\\/g, '/').split('/').forEach(p => {
@@ -111,11 +136,13 @@ window.KVaultAdminFormat = {
     },
     /* 缩略图地址：/file/<key> → /thumb/<key>（走共享层，避免各页各造一份）。
        缩略图缺失或文件受保护时，服务端会 302 回原图，故这里无需回退分支。 */
+    /** @param {{name?: string}|null} item @returns {string} */
     thumbOf(item) {
       if (!item || !item.name) return '';
       return KVault.thumbUrl('/file/' + item.name);
     },
     /* 交给共享层：与全站其它页面同一份实现，避免各页漂移 */
+    /** @param {number|string|null} b @returns {string} */
     formatSize(b) {
       return KVault.formatBytes(b);
     },
@@ -139,12 +166,15 @@ window.KVaultAdminFormat = {
       const m = String((s && s.message) || '').toLowerCase();
       return m === '未配置' || m.includes('not configured');
     },
+    /** @param {Pick<AdminDisplayFolder, '__isFolder' | 'path'> | Pick<AdminDisplayFile, '__isFolder' | 'name'>} item @returns {string} */
     entryKey(item) {
       return item.__isFolder ? 'folder:' + item.path : 'file:' + item.name;
     },
+    /** @param {AdminDisplayEntry} item @returns {string} */
     entryName(item) {
       return item.__isFolder ? item.folderName : (item.metadata.fileName || item.name);
     },
+    /** @param {Pick<AdminDisplayFolder, '__isFolder' | 'path'> | AdminDisplayFile} item @returns {string} */
     entryParent(item) {
       return item.__isFolder ? item.path.split('/').slice(0, -1).join('/') : (item.metadata.folderPath || '');
     },
@@ -175,9 +205,13 @@ window.KVaultAdminFormat = {
       return left.localeCompare(right, 'zh-CN', { numeric: true, sensitivity: 'base' }) ||
         (left < right ? -1 : left > right ? 1 : 0);
     },
+    /** @param {TransferKind} kind @returns {string} */
     transferKindLabel(kind) { return TRANSFER_KINDS[kind] || '传输'; },
+    /** @param {TransferStatus} status @returns {string} */
     transferStatusLabel(status) { return TRANSFER_STATES[status]?.[0] || '待确认'; },
+    /** @param {TransferStatus} status @returns {string} */
     transferStatusClass(status) { return 'kv-transfer-card__status--' + (TRANSFER_STATES[status]?.[1] || 'warn'); },
+    /** @param {TransferKind} kind @returns {string[]} */
     transferIconPaths(kind) {
       return Object.hasOwn(TRANSFER_ICON_PATHS, kind) ? TRANSFER_ICON_PATHS[kind] : TRANSFER_ICON_PATHS.file;
     },

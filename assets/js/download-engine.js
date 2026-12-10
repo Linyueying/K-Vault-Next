@@ -11,6 +11,110 @@
  * Exposes window.KVaultDownloadEngine and automatically mirrors its public
  * download API onto window.KVault for full backward compatibility.
  */
+
+/**
+ * @typedef {object} KVaultDownloadProgress
+ * @property {"preparing" | "downloading" | "retrying" | "cooldown" | "offline" | "paused" | "saving" | "done"} status
+ * @property {number} loaded - Retained bytes; in live mode, bytes emitted to the writer.
+ * @property {number} total - Zero when not yet known.
+ * @property {number} percent - At most 99 until done.
+ * @property {number} speedBps
+ * @property {number} etaSeconds
+ * @property {number} cooldownSec
+ * @property {number} activeLanes
+ * @property {boolean} [canCancel]
+ * @property {number} [segment]
+ * @property {number} [attempt]
+ * @property {true} [liveStream]
+ * @property {number} [receivedBytes]
+ * @property {number} [verifiedBytes]
+ * @property {number} [emittedBytes]
+ * @property {number} [reservedBytes]
+ * @property {number} [peakReservedBytes]
+ * @property {number} [peakSlots]
+ * @property {number} [nextIndex]
+ * @property {Record<string, number | null>} [metrics]
+ */
+
+/**
+ * @typedef {object} KVaultDownloadWriter
+ * @property {(chunk: { type: "write", position: number, data: Blob | Uint8Array<ArrayBuffer> }) => PromiseLike<void>} write
+ * @property {(size: number) => PromiseLike<void>} [truncate]
+ * @property {() => PromiseLike<void>} [close]
+ * @property {() => PromiseLike<void>} [abort]
+ */
+
+/**
+ * @typedef {object} KVaultResumableDownloadOptions
+ * @property {string} [fileName]
+ * @property {KVaultDownloadWriter | null} [writable]
+ * @property {HeadersInit} [headers]
+ * @property {RequestCredentials} [credentials]
+ * @property {boolean} [autoSave]
+ * @property {boolean} [offerSaveLocation]
+ * @property {boolean} [requireTelegramChunks]
+ * @property {boolean} [reportSaving]
+ * @property {boolean} [liveTelegram]
+ * @property {number} [liveBudgetBytes]
+ * @property {number} [maxBlobBytes]
+ * @property {number} [maxConcurrency]
+ * @property {(update: KVaultDownloadProgress) => void} [onProgress]
+ */
+
+/**
+ * @typedef {"storage-moved" | "exceeds-blob-budget" | "stream-unavailable"} KVaultDownloadFallbackReason
+ * @typedef {
+ *   { ok: true, size: number, etag: string | null, lanes: number, metrics: Record<string, number | null>, blob?: Blob | null, liveStream?: true }
+ *   | { fallbackNative: true, reason: KVaultDownloadFallbackReason, totalBytes: number, storageHint: string }
+ *   | { requiresSaveLocation: true, totalBytes: number }
+ * } KVaultDownloadResult
+ * @typedef {{ promise: Promise<KVaultDownloadResult>, pause: () => void, resume: () => void, cancel: () => void }} KVaultDownloadJob
+ *
+ * @typedef {{ size?: number | string, fileSize?: number | string, storageType?: string, storageMode?: string, storage?: string, targetMode?: string, telegramChunked?: boolean }} KVaultDownloadFileFields
+ * @typedef {KVaultDownloadFileFields & { metadata?: KVaultDownloadFileFields }} KVaultDownloadFile
+ *
+ * @typedef {object} KVaultDownloadPresentation
+ * @property {string} [fileName]
+ * @property {number | string} [size]
+ * @property {KVaultDownloadFile} [file]
+ * @property {string} [source]
+ * @property {string | URL} [guideUrl]
+ * @property {boolean} [telegram]
+ * @property {boolean} [accelerated]
+ * @property {boolean} [quiet]
+ * @property {boolean} [trackTransfer]
+ * @property {boolean} [useBrowserStorage]
+ * @property {boolean} [liveTelegram]
+ * @property {boolean} [autoSave] - False disables the experimental live handoff.
+ * @property {KVaultDownloadWriter} [writable] - Existing writer disqualifies the experimental live handoff.
+ * @property {HeadersInit} [headers] - Forwarded only for the experimental live handoff.
+ * @property {RequestCredentials} [credentials] - Forwarded only for the experimental live handoff.
+ * @property {number} [maxConcurrency]
+ * @property {(size: number) => void} [onPrepare]
+ * @property {(job: KVaultDownloadJob) => void} [onJob]
+ * @property {(update: KVaultDownloadProgress) => void} [onProgress]
+ * @property {() => void} [onMissing]
+ * @property {() => void} [onSettled] - Called when a claimed scheduled transfer releases its slot.
+ * @property {(message: string, type: "info" | "error" | "success", options?: { duration?: number, actionLabel?: string, action?: () => unknown }) => void} [notify]
+ *
+ * @typedef {{ blob: Blob, fileName?: string }} KVaultLocalDownload
+ * @typedef {KVaultDownloadPresentation & (
+ *   { url: string | URL }
+ *   | { blob: Blob }
+ *   | { loadBlob: () => KVaultLocalDownload | null | PromiseLike<KVaultLocalDownload | null> }
+ * )} KVaultDownloadRequest
+ *
+ * @typedef {{ kind: "failed" | "interrupted" | "cancelled" | "live-unavailable" | "save-cancelled", type: "info" | "error", message: string, id?: string }} KVaultDownloadFeedback
+ * @typedef {
+ *   { kind: "saved", size: number, details: KVaultDownloadResult }
+ *   | { kind: "guided" | "duplicate" }
+ *   | { kind: "handed-off", method: "native" | "blob" | "telegram-live", size?: number, reason?: KVaultDownloadFallbackReason, message?: string, details?: KVaultDownloadResult }
+ *   | { kind: "needs-location", retry: (() => Promise<KVaultDownloadOutcome>) | null, message: string }
+ *   | { kind: "failed" | "interrupted" | "cancelled" | "live-unavailable" | "save-cancelled", method?: "telegram-live", feedback?: KVaultDownloadFeedback, error?: unknown, browserRetry?: (() => Promise<KVaultDownloadOutcome>) | null, attachmentAttempted?: boolean }
+ * } KVaultSingleDownloadOutcome
+ * @typedef {KVaultSingleDownloadOutcome | { kind: "batch", outcomes: KVaultSingleDownloadOutcome[], notStarted: number }} KVaultDownloadOutcome
+ */
+
 (function (scope) {
   "use strict";
 
@@ -142,6 +246,13 @@
     return guide.href;
   }
 
+  /**
+   * Chooses a local strategy; the downloader still probes ambiguous metadata
+   * before relying on storage classification or attempting native fallback.
+   * @param {Pick<KVaultDownloadPresentation, "file" | "telegram" | "accelerated">} input
+   * @param {URL} url
+   * @returns {"native" | "probe" | "telegram"}
+   */
   function downloadStrategy(input, url) {
     if (url.origin !== window.location.origin || !url.pathname.startsWith("/file/")) return "native";
     if (input.telegram || isChunkedTelegramDownload(input.file, url.href)) return "telegram";
@@ -429,6 +540,16 @@
     }
   }
 
+  /**
+   * Prepares the URL and an optional writer for large files. Call from the
+   * user gesture when the native picker may open; a cancelled picker rejects.
+   * @param {string | URL} url
+   * @param {string} fileName
+   * @param {number} size
+   * @param {string} [source]
+   * @param {{ useBrowserStorage?: boolean }} [options]
+   * @returns {Promise<{ url: string, writable: KVaultDownloadWriter | null }>}
+   */
   async function prepareResumableDownload(url, fileName, size, source, options) {
     var target = new URL(url, window.location.href);
     if (source) target.searchParams.set("downloadSource", source);
@@ -1842,6 +1963,14 @@
     return Object.assign({ ok: true, size: ctx.total, etag: meta.etag, metrics: ctx.metrics }, result);
   }
 
+  /**
+   * Starts the bounded transfer and immediately gives the caller a control
+   * handle. The promise resolves a verified result or a supported fallback;
+   * failed and cancelled transfers reject it.
+   * @param {string | URL} url
+   * @param {KVaultResumableDownloadOptions} [options]
+   * @returns {KVaultDownloadJob}
+   */
   function downloadResumable(url, options) {
     var opts = options || {};
     var ctx = createTransferContext(url, opts);
@@ -2096,6 +2225,11 @@
     };
   }
 
+  /**
+   * Creates isolated scheduling state. Production uses the shared instance;
+   * adapters may provide the same preparation, engine and notice contracts.
+   * @param {{ prepareResumableDownload?: typeof prepareResumableDownload, downloadResumable?: typeof downloadResumable, notify?: KVaultDownloadPresentation["notify"] }} [deps]
+   */
   function createScheduler(deps) {
     var config = deps || {};
     var prepare = config.prepareResumableDownload || prepareResumableDownload;
@@ -2331,6 +2465,7 @@
       }
     }
 
+    /** @type {typeof scheduleDownload} */
     async function schedule(input) {
       if (!Array.isArray(input)) return scheduleOne(input || {}, false, 0);
       var files = input.filter(Boolean);
@@ -2381,6 +2516,14 @@
 
   var defaultScheduler = createScheduler();
 
+  /**
+   * Public same-gesture entrypoint for one download or a serial selection.
+   * "handed-off" means only that the browser took over, not that the user
+   * has the file on disk. Protocol-specific Blob loaders keep their own
+   * authentication and receipt handling; null abandons that download.
+   * @param {KVaultDownloadRequest | ReadonlyArray<KVaultDownloadRequest | null | undefined>} input
+   * @returns {Promise<KVaultDownloadOutcome>}
+   */
   function scheduleDownload(input) {
     return defaultScheduler.scheduleDownload(input);
   }
