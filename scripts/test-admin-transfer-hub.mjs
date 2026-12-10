@@ -139,9 +139,25 @@ test('no response from a move retains uncertainty; confirmed R2 byte progress is
   assert.equal(events[2][1].status,'done');
 });
 
+function hasRenderedIcon(row) {
+  return row.locator('.kv-transfer-card__icon').evaluate(el => {
+    const svg=el.querySelector('svg'), path=svg?.querySelector('path');
+    if (path) {
+      const {width,height}=svg.getBoundingClientRect(), box=svg.getBBox();
+      return width > 0 && height > 0 && box.width > 0 && box.height > 0 &&
+        getComputedStyle(path).stroke !== 'none';
+    }
+    const icon=el.querySelector('i');
+    if (!icon) return false;
+    const {width,height}=icon.getBoundingClientRect();
+    const glyph=getComputedStyle(icon,'::before').content;
+    return width > 0 && height > 0 && !['none','normal','""'].includes(glyph);
+  });
+}
+
 const mime={'.js':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
 for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,700,false]]) {
-  test(`browser: admin ${name} below-fold download, fixed feedback and independent Transfers navigation`, {
+  test(`browser: admin ${name} download feedback, Transfers navigation and upload task icons`, {
     skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout:60_000,
   },async t=>{
     const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
@@ -149,6 +165,7 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     t.after(()=>browser.close());
     const page=await browser.newPage({viewport:{width,height},hasTouch:width<400,colorScheme:dark?'dark':'light'});
     const origin='http://127.0.0.1:49221', errors=[];
+    const uploadReceived=Promise.withResolvers(), uploadReceipt=Promise.withResolvers();
     page.on('pageerror',e=>errors.push(e.message));
     const files=Array.from({length:24},(_,i)=>({name:'r2:fixture-'+i,metadata:{fileName:'目录样本-'+i+'.txt',fileSize:4,storageType:'r2',TimeStamp:i+1}}));
     await page.addInitScript(({dark})=>{
@@ -162,6 +179,14 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
       if (path==='/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path==='/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
       if (path==='/api/manage/folders') return route.fulfill({json:{folders:[]}});
+      if (path==='/api/manage/upload/options') return route.fulfill({json:{options:[
+        {id:'r2',label:'R2',maxBytes:1024,directThreshold:1024},
+      ]}});
+      if (path==='/api/manage/upload/direct') {
+        uploadReceived.resolve(route.request().method());
+        await uploadReceipt.promise;
+        return route.fulfill({json:[{src:'/file/upload-icon-fixture'}]});
+      }
       if (path.startsWith('/api/')) return route.fulfill({json:{success:true,phase:'ready'}});
       if (path.startsWith('/file/')) return route.fulfill({body:'test',contentType:'application/octet-stream',
         headers:{'Content-Disposition':'attachment; filename="sample.txt"'}});
@@ -205,6 +230,40 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await hub.waitFor();
     await page.reload();
     await hub.locator('li').getByText(title,{exact:true}).waitFor();
+
+    await page.locator('[data-dock-slot="0"]').click();
+    const uploadButton=page.getByRole('button',{name:'上传',exact:true});
+    const toolbarIcon=await uploadButton.locator('svg').boundingBox();
+    const toolbarFits=await uploadButton.evaluate(el => {
+      const {left,right}=el.getBoundingClientRect();
+      return left >= 0 && right <= document.documentElement.clientWidth;
+    });
+    await uploadButton.click();
+    const uploader=page.getByRole('dialog',{name:'上传文件'});
+    await uploader.waitFor();
+    await uploader.locator('input[type=file]').setInputFiles({
+      name:'上传图标.txt',mimeType:'text/plain',buffer:Buffer.from('test'),
+    });
+    await uploader.getByRole('button',{name:'开始上传',exact:true}).click();
+    await uploader.getByRole('button',{name:'在传输中查看',exact:true}).click();
+    assert.equal(await uploadReceived.promise,'POST');
+    const task=hub.locator('li').filter({hasText:'上传图标.txt'});
+    await task.getByText('进行中',{exact:true}).waitFor();
+    const taskIcon=await hasRenderedIcon(task);
+    uploadReceipt.resolve();
+    await task.getByText('已完成',{exact:true}).waitFor();
+    assert.ok(taskIcon && await hasRenderedIcon(task),'upload task has a rendered icon before and after confirmation');
+    assert.ok(toolbarIcon?.width > 0 && toolbarIcon.height > 0,
+      'upload toolbar icon stays visible at this viewport width');
+    assert.ok(toolbarFits,'upload remains inside the viewport');
+    assert.ok(await hasRenderedIcon(hub.locator('li').filter({hasText:title})),'download keeps a rendered icon');
+    await page.evaluate(() => {
+      KVaultTransferCenter.begin({kind:'move',name:'移动图标项'}).finish({status:'done'});
+      KVaultTransferCenter.begin({kind:'airdrop',name:'投送图标项'}).finish({status:'done'});
+    });
+    for (const label of ['移动图标项','投送图标项']) {
+      assert.ok(await hasRenderedIcon(hub.locator('li').filter({hasText:label})),label+' is rendered');
+    }
     assert.deepEqual(errors,[]);
   });
 }

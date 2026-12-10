@@ -27,6 +27,14 @@ function initialAdminViewMode() {
   catch { return 'grid'; }
 }
 const TRANSFER_KINDS = { upload: '上传', download: '下载', move: '移动', airdrop: '隔空投送' };
+// Inline outlines match the admin toolbar and do not depend on the subset icon font.
+const TRANSFER_ICON_PATHS = {
+  upload: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm17 8-5-5-5 5', 'M12 3v12'],
+  download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5', 'M12 15V3'],
+  move: ['M3 7h18m-4-4 4 4-4 4M21 17H3m4-4-4 4 4 4'],
+  airdrop: ['M22 2 15 22l-4-9-9-4 20-7ZM22 2 11 13'],
+  file: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6'],
+};
 const TRANSFER_STATES = {
   queued: ['排队中', 'info'], running: ['进行中', 'info'], paused: ['已暂停', 'warn'],
   done: ['已完成', 'success'], failed: ['失败', 'error'], cancelled: ['已取消', 'warn'],
@@ -170,7 +178,9 @@ window.KVaultAdminFormat = {
     transferKindLabel(kind) { return TRANSFER_KINDS[kind] || '传输'; },
     transferStatusLabel(status) { return TRANSFER_STATES[status]?.[0] || '待确认'; },
     transferStatusClass(status) { return 'kv-transfer-card__status--' + (TRANSFER_STATES[status]?.[1] || 'warn'); },
-    transferIcon(kind) { return 'fas ' + ({upload:'fa-arrow-up', download:'fa-arrow-down', move:'fa-arrow-right-arrow-left', airdrop:'fa-paper-plane'}[kind] || 'fa-file'); },
+    transferIconPaths(kind) {
+      return Object.hasOwn(TRANSFER_ICON_PATHS, kind) ? TRANSFER_ICON_PATHS[kind] : TRANSFER_ICON_PATHS.file;
+    },
     opPercent(op) {
       if (!op || !op.limit) return 0;
       return Math.min(100, (op.used / op.limit) * 100).toFixed(1);
