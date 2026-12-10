@@ -108,7 +108,10 @@ export function isPrivateHost(hostname) {
   return ipv4 != null && isPrivateIPv4(ipv4);
 }
 
-/** @typedef {{ok: true, url: URL} | {ok: false, code: string, message: string}} RemoteUrlValidation */
+/**
+ * @typedef {import('./core-contracts.js').RemoteImportErrorCode} RemoteImportErrorCode
+ * @typedef {import('./core-contracts.js').Result<{url: URL}, RemoteImportErrorCode>} RemoteUrlValidation
+ */
 
 /**
  * Validate an https? URL for remote import.
