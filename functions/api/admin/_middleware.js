@@ -1,6 +1,7 @@
-import { checkAuthentication, isAuthRequired, verifyBasicAuth } from '../../utils/auth.js';
+import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
 import { handleApiPreflight } from '../../utils/cors.js';
+import { authFailureHeaders } from '../../utils/auth-failure-guard.js';
 
 /**
  * Admin API middleware (requirement #1 — fail closed).
@@ -9,6 +10,7 @@ import { handleApiPreflight } from '../../utils/cors.js';
  * - KV binding missing            -> 500 SERVER_MISCONFIGURED
  * - No BASIC_USER/BASIC_PASS set  -> 503 ADMIN_AUTH_NOT_CONFIGURED
  * - Invalid/expired credentials   -> 401 UNAUTHORIZED
+ * - Throttled Basic attempt       -> 429 RATE_LIMITED
  *
  * Public browse / guest upload modes never grant anonymous admin access.
  * /api/admin/** is never opened for cross-origin access (preflight answers
@@ -39,10 +41,17 @@ export async function onRequest(context) {
 
   const pathname = new URL(request.url).pathname.replace(/\/+$/, '').toLowerCase();
   const recovery = ['/api/admin/d1-upgrade', '/api/admin/db-status'].includes(pathname);
-  if (recovery && verifyBasicAuth(request, env)) return context.next();
   // Diagnostic requests must not write schema just to verify a session cookie.
   // Basic credentials still allow recovery when an old session schema is absent.
-  const authResult = await checkAuthentication(context, { readOnlySession: pathname === '/api/admin/db-status' });
+  const authResult = await checkAuthentication(context, {
+    readOnlySession: pathname === '/api/admin/db-status',
+    guardBasic: true,
+    recoveryBasic: recovery,
+  });
+  if (authResult.retryAfterMs) {
+    return apiError('RATE_LIMITED', 'Too many authentication attempts. Try again later.', 429,
+      {}, authFailureHeaders(authResult.retryAfterMs));
+  }
   if (!authResult.authenticated) {
     return apiError('UNAUTHORIZED', 'Admin authentication required.', 401);
   }

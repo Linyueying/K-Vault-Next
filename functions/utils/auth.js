@@ -4,6 +4,7 @@
  */
 
 import { SESSION_DURATION, verifySession } from './auth-sessions.js';
+import { authFailureGuard, hasBasicAuthorization } from './auth-failure-guard.js';
 
 export { createSession, deleteSession, generateSessionToken, resolveSessionPolicy, verifySession } from './auth-sessions.js';
 
@@ -204,23 +205,42 @@ export function previewAccessGuard(request, env) {
 }
 
 /**
- * 综合认证检查
+ * 综合认证检查。管理入口显式为 Basic 凭据启用共享失败保护；普通会话查询不消耗额度。
+ * @param {{request: Request, env: object}} context
+ * @param {{readOnlySession?: boolean, guardBasic?: boolean, recoveryBasic?: boolean}} [options]
+ * @returns {ReturnType<typeof authenticate>}
  */
-export function checkAuthentication({ request, env }, { readOnlySession = false } = {}) {
+export function checkAuthentication({ request, env }, { readOnlySession = false, guardBasic = false, recoveryBasic = false } = {}) {
   const cached = requestAuthentication.get(request);
-  if (cached?.env === env && cached.readOnlySession === readOnlySession) return cached.result;
+  if (cached?.env === env && cached.readOnlySession === readOnlySession &&
+      cached.recoveryBasic === recoveryBasic &&
+      // A later ordinary check may reuse the preceding guarded result, never the reverse.
+      (cached.guardBasic === guardBasic || cached.guardBasic && !guardBasic)) return cached.result;
 
-  const result = authenticate(request, env, readOnlySession);
-  requestAuthentication.set(request, { env, readOnlySession, result });
+  const result = authenticate(request, env, readOnlySession, guardBasic, recoveryBasic);
+  requestAuthentication.set(request, { env, readOnlySession, guardBasic, recoveryBasic, result });
   return result;
 }
 
-async function authenticate(request, env, readOnlySession) {
+async function authenticate(request, env, readOnlySession, guardBasic, recoveryBasic) {
   if (!isAuthRequired(env)) {
     return { authenticated: true, reason: 'no-auth-required' };
   }
 
   const token = getSessionFromCookie(request);
+  const suppliedBasic = hasBasicAuthorization(request);
+  let retryAfterMs = 0;
+  if (guardBasic && suppliedBasic && (!token || recoveryBasic)) {
+    const guard = authFailureGuard(request, env);
+    retryAfterMs = guard.retryAfterMs();
+    if (!retryAfterMs) {
+      const basic = verifyBasicAuth(request, env);
+      if (basic) return { authenticated: true, reason: 'basic-auth', user: basic.user };
+      retryAfterMs = await guard.recordFailure();
+    }
+    if (!token) return { authenticated: false, retryAfterMs };
+    // The recovery endpoint may still use a valid existing session if Basic failed or is throttled.
+  }
   if (token) {
     try {
       const session = await verifySession(token, env, { readOnly: readOnlySession });
@@ -236,10 +256,10 @@ async function authenticate(request, env, readOnlySession) {
           createdAt: session.createdAt,
         };
       }
-      return { authenticated: false, reason: 'session-invalid' };
+      return { authenticated: false, reason: 'session-invalid', retryAfterMs };
     } catch (error) {
       console.error('Session verification unavailable:', error);
-      return { authenticated: false, reason: 'session-unavailable' };
+      return { authenticated: false, reason: 'session-unavailable', retryAfterMs };
     }
   }
 
