@@ -1,3 +1,4 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from './d1-authority.js';
 /**
  * 文件记录定位工具 — 公共底座（D1 优先，KV 兜底）
@@ -55,6 +56,13 @@ import {
   lookupRecordCache,
   writeRecordCache,
 } from './record-cache.js';
+
+/** @typedef {import('./metadata-d1.js').D1FileRow} D1FileRow */
+/** @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata */
+/** @typedef {import('./metadata-d1.js').FileWriteOptions} FileWriteOptions */
+/** @typedef {{name: string, metadata: FileMetadata}} ListedFile */
+/** @typedef {{metadata: FileMetadata, value?: unknown}} FileRecord */
+/** @typedef {{record: FileRecord|null, kvKey: string, trashedAt?: number}} FileLookup */
 
 /**
  * 存储前缀列表。顺序与调用点原有实现保持一致（v1/upload.js 另有顺序，
@@ -126,6 +134,7 @@ export async function putKvFileMetadata(env, kvKey, metadata, value = '') {
   const mirrored = shouldWriteKvLegacySync(env);
   if (mirrored === false) return false;
   if (await isD1Required(env)) return false;
+  /** @type {boolean|null} */
   let allow = mirrored;
   if (allow === null) {
     try {
@@ -215,8 +224,8 @@ export function deriveIndexId(kvKey, prefixes = STORAGE_PREFIXES) {
  * 也读 `metadata.*` + kvKey。只要这里形状对齐，所有下游（列表、分享总览、
  * 合集成员）就能在 D1 / KV 两种数据源上跑同一套代码，零分支。
  *
- * @param {object} row - D1 files 表行
- * @returns {{name: string, metadata: object}}
+ * @param {D1FileRow} row - D1 files 表行
+ * @returns {ListedFile}
  */
 export function d1FileToKey(row) {
   const kvKey = row.kv_key || '';
@@ -243,6 +252,7 @@ export function d1FileToKey(row) {
     }
   }
 
+  /** @type {FileMetadata} */
   const metadata = {
     fileName: row.file_name,
     fileSize: Number(row.file_size) || 0,
@@ -283,7 +293,7 @@ export function d1FileToKey(row) {
  *   offset?: number,
  *   sort?: string
  * }} options
- * @returns {Promise<{files: Array<{name: string, metadata: object}>, total: number, disabled?: boolean}>}
+ * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listRecordsPage(env, options = {}) {
   if (!isD1Enabled(env)) return { files: [], total: 0, disabled: true };
@@ -309,7 +319,7 @@ export async function listRecordsPage(env, options = {}) {
  *
  * @param {any} env
  * @param {{storage?: string, sort?: string, batchSize?: number}} options
- * @returns {Promise<{files: Array, total: number, disabled?: boolean}>}
+ * @returns {Promise<{files: ListedFile[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listAllRecords(env, options = {}) {
   if (!isD1Enabled(env)) return { files: [], total: 0, disabled: true };
@@ -354,7 +364,7 @@ export async function listAllRecords(env, options = {}) {
  * @param {any} env
  * @param {string} kvKey - 实际 KV key（如 `r2:xxx.png`）
  * @param {object} metadata - 与 KV metadata 同结构
- * @param {{indexId?: string, prefixes?: string[]}} options
+ * @param {FileWriteOptions & {indexId?: string, prefixes?: string[]}} [options]
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
 export async function registerFileRecord(env, kvKey, metadata, options = {}) {
@@ -383,7 +393,7 @@ export async function registerFileRecord(env, kvKey, metadata, options = {}) {
  *
  * @param {any} env
  * @param {string} kvKey
- * @param {{prefixes?: string[], indexId?: string, metadata?: object}} options
+ * @param {FileWriteOptions & {prefixes?: string[], id?: string, indexId?: string, metadata?: FileMetadata}} [options]
  */
 export async function putRecordIndex(env, kvKey, options = {}) {
   if (!kvKey) return;
@@ -580,12 +590,13 @@ export async function tryReadAuthoritativeBundleMembers(env, fileIds) {
  *   prefixes?: string[],
  *   forceAll?: boolean,
  *   skipIndex?: boolean,   // 兼容旧参数；D1 模式下表示"跳过 D1 直查 KV"
+ *   strictIndex?: boolean, // D1 查询失败时不视作未命中
  *   fresh?: boolean,      // 跳过记录缓存和负缓存
  *   includeTrashed?: boolean, // 回收站管理读取原记录
  *   onIndexHit?: (info: {indexed: boolean, kvKey: string}) => void
  *   background?: Array<Promise>  // 收集记录缓存的后台写入，由调用方 waitUntil
  * }} options
- * @returns {Promise<{record: any, kvKey: string}>}
+ * @returns {Promise<FileLookup>}
  */
 export async function getRecordWithKey(env, fileId, options = {}) {
   const value = String(fileId || '');
@@ -792,7 +803,7 @@ function escapeLikePath(value) {
  * 【新函数】列出所有「已开启分享」的文件记录（D1 版）。
  *
  * @param {any} env
- * @returns {Promise<{files: Array<{name: string, metadata: object}>, disabled?: boolean}>}
+ * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
  */
 export async function listSharedRecords(env) {
   if (!isD1Enabled(env)) return { files: [], disabled: true };
@@ -835,7 +846,7 @@ export async function listSharedRecords(env) {
  * @param {any} env
  * @param {string} folderPath - 已归一化的目录路径（'' 表示根目录）
  * @param {boolean} includeSubfolders
- * @returns {Promise<{files: Array<{name: string, metadata: object}>, disabled?: boolean}>}
+ * @returns {Promise<{files: ListedFile[], disabled?: boolean, error?: string}>}
  */
 export async function listRecordsInFolder(env, folderPath, includeSubfolders = false) {
   if (!isD1Enabled(env)) return { files: [], disabled: true };

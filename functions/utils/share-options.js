@@ -1,3 +1,4 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from './d1-authority.js';
 /**
  * Share options for the browser upload path.
@@ -20,6 +21,18 @@ import { parsePositiveInt } from './api-v1.js';
 import { deriveIndexId, getRecordWithKey, putRecordIndex } from './file-record.js';
 import { findFileOwnerBySlug, getFileRecordByShareSlug, updateShareOptions } from './metadata-d1.js';
 
+/**
+ * @typedef {import('./metadata-d1.js').FileMetadata} FileMetadata
+ * @typedef {FormData | URLSearchParams | Record<string, unknown>} ShareOptionSource
+ * @typedef {{ expiresIn: number, slugRaw: string, slug: string, password: string }} ShareOptions
+ * @typedef {{ registerFile?: boolean, beforeKvPut?: () => void | PromiseLike<void> }} ShareWriteOptions
+ * @typedef {{ expiresIn?: number | string | null, password?: string | null, slug?: string | null, title?: string | null, description?: string | null }} SharePatch
+ * @typedef {{ src?: string }} UploadResponseItem
+ * @typedef {UploadResponseItem | UploadResponseItem[]} UploadResponse
+ * @typedef {{ get: (key: string) => Promise<string | null>, put: (key: string, value: string, options: { metadata: Record<string, unknown> }) => Promise<unknown>, delete: (key: string) => Promise<unknown> }} ShareKvBinding
+ * @typedef {{ img_url?: ShareKvBinding } & Record<string, unknown>} ShareEnv
+ */
+
 export const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 
 const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
@@ -28,8 +41,8 @@ const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
  * Normalize a user supplied short-link slug to the same alphabet the
  * `/api/v1/upload` route accepts: lowercase letters, digits, `_` and `-`, at
  * most 64 characters.
- * @param rawValue - Candidate slug.
- * @returns The sanitized slug, or an empty string when nothing usable remains.
+ * @param {unknown} [rawValue] - Candidate slug.
+ * @returns {string} The sanitized slug, or an empty string when nothing usable remains.
  */
 export function sanitizeShareSlug(rawValue = '') {
   return String(rawValue || '')
@@ -39,6 +52,11 @@ export function sanitizeShareSlug(rawValue = '') {
     .slice(0, 64);
 }
 
+/**
+ * @param {ShareOptionSource | null} source
+ * @param {string[]} names
+ * @returns {string}
+ */
 function readField(source, names) {
   for (const name of names) {
     let value = null;
@@ -57,8 +75,8 @@ function readField(source, names) {
 
 /**
  * Read the share options from a FormData/URLSearchParams/plain object.
- * @param source - Parsed request body carrying the raw option fields.
- * @returns Normalized options; `slugRaw` keeps the pre-sanitization input so
+ * @param {ShareOptionSource | null} source - Parsed request body carrying the raw option fields.
+ * @returns {ShareOptions} Normalized options; `slugRaw` keeps the pre-sanitization input so
  *   callers can reject a slug that contains only invalid characters.
  */
 export function parseShareOptions(source) {
@@ -78,7 +96,7 @@ export function parseShareOptions(source) {
 /**
  * Whether the caller actually asked for any share behaviour. Used to keep the
  * plain upload path free of extra KV reads and writes.
- * @param options - Result of {@link parseShareOptions}.
+ * @param {ShareOptions | null} options - Result of {@link parseShareOptions}.
  */
 export function hasShareOptions(options) {
   if (!options) return false;
@@ -95,8 +113,8 @@ export function hasShareOptions(options) {
 /**
  * Validate the parsed options before the file is uploaded, so a bad slug fails
  * fast instead of orphaning an already-stored object.
- * @param options - Result of {@link parseShareOptions}.
- * @returns `null` when valid, otherwise a human readable Chinese message.
+ * @param {ShareOptions | null} options - Result of {@link parseShareOptions}.
+ * @returns {string | null} `null` when valid, otherwise a human readable Chinese message.
  */
 export function validateShareOptions(options) {
   if (!options) return null;
@@ -112,7 +130,9 @@ export function validateShareOptions(options) {
 /**
  * 查询某个自定义短链当前被哪个文件占用。
  *
- * @returns The mapped key, or an empty string when the slug is free.
+ * @param {ShareEnv} env
+ * @param {string} slug
+ * @returns {Promise<string>} The mapped key, or an empty string when the slug is free.
  *
  * ## D1 优先（P3 前置条件）
  *
@@ -146,7 +166,12 @@ export async function findShareSlugOwner(env, slug) {
   }
 }
 
-/** 自定义短链优先，其次按文件 ID 查找。每次校验读取当前分享记录。 */
+/**
+ * 自定义短链优先，其次按文件 ID 查找。每次校验读取当前分享记录。
+ * @param {ShareEnv} env
+ * @param {string} identifier
+ * @param {{ omitTelegramManifest?: boolean }} [options]
+ */
 export async function resolveSharedFile(env, identifier, { omitTelegramManifest = false } = {}) {
   let fileId = identifier;
   const slug = sanitizeShareSlug(identifier);
@@ -181,11 +206,12 @@ function randomSalt() {
  * Merge the share options into an existing KV record and publish the custom
  * slug mapping. Mirrors `/api/v1/upload` so both routes produce identical
  * metadata that `functions/file/[id].js` can enforce.
- * @param env - Pages environment (needs the `img_url` KV binding).
- * @param key - KV key of the freshly uploaded file.
- * @param originalMetadata - The metadata already stored for that key.
- * @param options - Result of {@link parseShareOptions}.
- * @returns The metadata that was written.
+ * @param {ShareEnv} env - Pages environment (needs the `img_url` KV binding).
+ * @param {string} key - KV key of the freshly uploaded file.
+ * @param {FileMetadata} originalMetadata - The metadata already stored for that key.
+ * @param {ShareOptions} options - Result of {@link parseShareOptions}.
+ * @param {ShareWriteOptions} [writeOptions]
+ * @returns {Promise<FileMetadata>} The metadata that was written.
  * @throws When the requested slug is already taken by another file.
  */
 export async function applyShareOptions(env, key, originalMetadata, options, { registerFile = false, beforeKvPut } = {}) {
@@ -282,7 +308,7 @@ export async function applyShareOptions(env, key, originalMetadata, options, { r
 
 /**
  * Extract the KV key from an upload response payload (`[{ "src": "/file/<key>" }]`).
- * @param payload - Parsed upload response body.
+ * @param {UploadResponse | null} payload - Parsed upload response body.
  */
 export function extractUploadKey(payload) {
   const src = Array.isArray(payload) ? payload[0]?.src : payload?.src;
@@ -304,8 +330,8 @@ export function extractUploadKey(payload) {
  * summary from the server makes `/s/<slug>` recoverable from the response
  * alone, for every upload path.
  *
- * @param metadata - The KV metadata actually stored for the file.
- * @param key - KV key of the file, used as the fallback short-link id.
+ * @param {FileMetadata | null} metadata - The KV metadata actually stored for the file.
+ * @param {string} key - KV key of the file, used as the fallback short-link id.
  * @returns `null` when the file carries no share behaviour at all, otherwise
  *   an object whose fields mirror what `functions/file/[[path]].js` enforces.
  *   Every field is optional for callers, so older clients keep working.
@@ -340,9 +366,9 @@ export function buildShareSummary(metadata, key) {
 /**
  * Merge the share summary into an upload response payload in place.
  * The original fields (`src`, `fileName`, `size`, ...) are never touched.
- * @param payload - Parsed upload response body (array or object).
- * @param summary - Result of {@link buildShareSummary}.
- * @returns The same payload shape, with the share fields added.
+ * @param {UploadResponse | null} payload - Parsed upload response body (array or object).
+ * @param {ReturnType<typeof buildShareSummary>} summary - Result of {@link buildShareSummary}.
+ * @returns The original payload when no summary is applied, otherwise the updated response item.
  */
 export function attachShareSummary(payload, summary) {
   if (!summary) return payload;
@@ -382,8 +408,8 @@ export const SHARE_TEXT_LIMITS = { title: 200, description: 2000 };
  * —— 文案最终由前端以文本节点渲染（Vue 的 `{{ }}` 本就转义），在这里转义
  * 反而会让用户看到 `&amp;` 这类字面量。
  *
- * @param rawValue - 用户输入。
- * @param maxLength - 允许的最大字符数。
+ * @param {unknown} [rawValue] - 用户输入。
+ * @param {number} [maxLength] - 允许的最大字符数。
  * @returns 归一化后的字符串（空串表示"不设置"）。
  */
 export function sanitizeShareText(rawValue = '', maxLength = 200) {
@@ -401,9 +427,9 @@ export function sanitizeShareText(rawValue = '', maxLength = 200) {
  * carried its own copy of this logic; both now share this implementation so
  * the two call sites cannot drift apart.
  *
- * @param env - Pages environment (needs the `img_url` KV binding).
- * @param metadata - Metadata of the record whose mapping should go away.
- * @param kvKey - KV key that the mapping is expected to point at.
+ * @param {ShareEnv} env - Pages environment (needs the `img_url` KV binding).
+ * @param {FileMetadata} [metadata] - Metadata of the record whose mapping should go away.
+ * @param {string} [kvKey] - KV key that the mapping is expected to point at.
  */
 export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '', { strict = false } = {}) {
   if (!env?.img_url || !kvKey) return;
@@ -425,9 +451,9 @@ export async function cleanupShareSlugMapping(env, metadata = {}, kvKey = '', { 
 /**
  * Strip every share field from a record and drop its short-link mapping.
  *
- * @param env - Pages environment (needs the `img_url` KV binding).
- * @param key - KV key of the record to un-share.
- * @param metadata - Current metadata of that record.
+ * @param {ShareEnv} env - Pages environment (needs the `img_url` KV binding).
+ * @param {string} key - KV key of the record to un-share.
+ * @param {FileMetadata} [metadata] - Current metadata of that record.
  * @returns The metadata that was written back (share fields removed).
  */
 export async function clearShareOptions(env, key, metadata = {}) {
@@ -452,8 +478,8 @@ export async function clearShareOptions(env, key, metadata = {}) {
 /**
  * Verify a candidate password against the stored hash.
  *
- * @param metadata - KV metadata carrying `sharePasswordHash` / `sharePasswordSalt`.
- * @param password - Password supplied by the visitor.
+ * @param {FileMetadata} [metadata] - KV metadata carrying `sharePasswordHash` / `sharePasswordSalt`.
+ * @param {string} [password] - Password supplied by the visitor.
  * @returns `'ok'` when accepted, `'missing'` when no password was supplied,
  *   `'invalid'` when it does not match. Callers map these onto 200/401/403.
  */
@@ -478,7 +504,7 @@ function timingSafeEqual(a, b) {
 /**
  * Whether a record carries share configuration, including expired shares.
  * Download counts can survive a revoke and do not indicate a configured share.
- * @param metadata - KV metadata of the record.
+ * @param {FileMetadata} [metadata] - KV metadata of the record.
  */
 export function hasActiveShare(metadata = {}) {
   if (!metadata) return false;
@@ -495,7 +521,7 @@ export function hasActiveShare(metadata = {}) {
  * Create a random password hash pair for the share password.
  * Exposed so the management endpoint can patch a password in place without
  * going through the whole {@link applyShareOptions} pipeline.
- * @param password - Plaintext password.
+ * @param {string} password - Plaintext password.
  * @returns `{ sharePasswordSalt, sharePasswordHash }`.
  */
 export async function buildPasswordFields(password) {
@@ -518,14 +544,12 @@ export async function buildPasswordFields(password) {
  * explicit value of `0` / `''` / `null` **clears** the field, which is how the
  * UI removes a download cap, a password or a custom slug.
  *
- * @param env - Pages environment (needs the `img_url` KV binding).
- * @param key - KV key of the record.
- * @param metadata - Current metadata.
- * @param patch - Partial share config.
- * @param patch.expiresIn - Seconds from now; `0`/`null` clears the expiry.
- * @param patch.password - `''`/`null` clears; any other string sets it.
- * @param patch.slug - `''`/`null` clears the custom slug; any other string sets it.
- * @returns The metadata that was written.
+ * @param {ShareEnv} env - Pages environment (needs the `img_url` KV binding).
+ * @param {string} key - KV key of the record.
+ * @param {FileMetadata} [metadata] - Current metadata.
+ * @param {SharePatch} [patch] - Partial share config; expiresIn is seconds from
+ * now. A null/empty password, slug, title or description clears that field.
+ * @returns {Promise<FileMetadata>} The metadata that was written.
  * @throws When the requested slug is already owned by a different file.
  */
 export async function patchShareOptions(env, key, metadata = {}, patch = {}) {
@@ -616,8 +640,8 @@ export async function patchShareOptions(env, key, metadata = {}, patch = {}) {
 /**
  * Build the admin-facing record for one shared file.
  *
- * @param metadata - Normalized metadata of the record.
- * @param kvKey - KV key of the record.
+ * @param {FileMetadata} [metadata] - Normalized metadata of the record.
+ * @param {string} [kvKey] - KV key of the record.
  * @returns A flat object safe to serialize to the admin UI.
  */
 export function buildShareRecord(metadata = {}, kvKey = '') {
