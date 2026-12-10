@@ -1,3 +1,4 @@
+// @ts-check
 import { envValue } from './env-config.js';
 import { buildTelegramBotApiUrl, deleteTelegramMessagesBatch } from './telegram.js';
 
@@ -5,12 +6,46 @@ export const COLLECT_TG_PART_BYTES = 16 * 1024 * 1024;
 export const COLLECT_TG_FILE_PREFIX = 'kvault-collect-';
 const CALL_MS = 15000;
 
+/**
+ * Telegram 收件身份：创建收件链接时绑定的 Bot 与聊天。
+ * @typedef {object} TelegramIdentity
+ * @property {string | number} botId
+ * @property {string | number} chatId
+ */
+
+/**
+ * @typedef {object} TelegramConfig
+ * @property {string} token
+ * @property {string} botId
+ * @property {string} chatId
+ */
+
+/**
+ * @typedef {object} TelegramBotCall
+ * @property {number} status
+ * @property {boolean} ok
+ * @property {any} json
+ */
+
+/**
+ * @typedef {{kind: 'unknown'} | {kind: 'rate', retryAfter: number} | {kind: 'rejected'} | {kind: 'orphan', messageId: number} | {kind: 'receipt', messageId: number, fileId: string}} CollectPartResult
+ */
+
+/**
+ * @param {Record<string, unknown>} env - Pages 环境
+ * @returns {TelegramConfig | null}
+ */
 export function collectTelegramConfig(env) {
   const token=envValue(env,'TG_BOT_TOKEN'),chatId=envValue(env,'TG_CHAT_ID');
   const match=/^([1-9]\d{2,15}):([A-Za-z0-9_-]{16,128})$/.exec(token);
   if (!match || !/^-?[1-9][0-9]{0,15}$/.test(chatId) || !Number.isSafeInteger(Number(chatId))) return null;
   return {token,botId:match[1],chatId};
 }
+/**
+ * @param {Record<string, unknown>} env - Pages 环境
+ * @param {TelegramIdentity | null} identity
+ * @returns {Record<string, unknown> | null}
+ */
 export function collectTelegramEnv(env,identity) {
   const config=collectTelegramConfig(env);
   if (!config || !identity || config.chatId!==String(identity.chatId) || config.botId!==String(identity.botId)) return null;
@@ -21,7 +56,15 @@ export function collectTelegramEnv(env,identity) {
     TG_API_BASE:'https://api.telegram.org',CUSTOM_BOT_API_URL:'https://api.telegram.org',TG_FILE_RANGE:'0',
     COLLECT_TELEGRAM_READ_SCOPE:config.botId+':'+config.chatId};
 }
+/**
+ * @param {Record<string, unknown>} env - Pages 环境
+ * @param {string} method
+ * @param {FormData | Record<string, unknown>} [data]
+ * @param {number} [ms]
+ * @returns {Promise<TelegramBotCall>}
+ */
 async function botCall(env,method,data,ms=CALL_MS) {
+  /** @type {RequestInit} */
   const options={redirect:'manual',signal:AbortSignal.timeout(ms)};
   if(data) Object.assign(options,{method:'POST',body:data instanceof FormData?data:JSON.stringify(data),
     ...(data instanceof FormData?{}:{headers:{'Content-Type':'application/json'}})});
@@ -30,6 +73,12 @@ async function botCall(env,method,data,ms=CALL_MS) {
   const json=await response.json().catch(()=>null);
   return {status:response.status,ok:response.ok && json?.ok===true,json};
 }
+/**
+ * @param {Record<string, unknown>} scoped - collectTelegramEnv 返回的限定环境
+ * @param {TelegramIdentity} identity
+ * @param {boolean} [verifyBot]
+ * @returns {Promise<boolean>}
+ */
 export async function checkIntakePrivacy(scoped,identity,verifyBot=false) {
   try {
     if(verifyBot){
@@ -43,7 +92,19 @@ export async function checkIntakePrivacy(scoped,identity,verifyBot=false) {
     return true;
   } catch {return false;}
 }
+/**
+ * @param {string} entry
+ * @param {number} number
+ * @returns {string}
+ */
 export function collectPartName(entry,number) { return COLLECT_TG_FILE_PREFIX+entry+'-'+number+'.bin'; }
+/**
+ * @param {Record<string, unknown>} env - Pages 环境
+ * @param {string} entry
+ * @param {number} number
+ * @param {Uint8Array<ArrayBuffer>} bytes - 分片字节，运行时恒为 ArrayBuffer 底层的视图（见 boundedBody）
+ * @returns {Promise<CollectPartResult>}
+ */
 export async function sendCollectPart(env,entry,number,bytes) {
   const data=new FormData();
   data.append('chat_id',String(env.TG_CHAT_ID));
@@ -72,6 +133,12 @@ export async function sendCollectPart(env,entry,number,bytes) {
   }
   return {kind:'receipt',messageId,fileId:document.file_id};
 }
+/**
+ * @param {Record<string, unknown>} env - Pages 环境
+ * @param {Array<string | number>} ids
+ * @param {number} [maxFallback]
+ * @returns {Promise<{deleted: number, total: number, method: string, truncated: boolean, pendingMessageIds?: Array<string | number>}>}
+ */
 export async function deleteCollectMessages(env,ids,maxFallback=3) {
   const signal=AbortSignal.timeout(8000);
   return deleteTelegramMessagesBatch(env,ids,{signal,includePending:true,missingIsSuccess:true,maxFallbackMessages:maxFallback,requireSingleConfirmation:true});

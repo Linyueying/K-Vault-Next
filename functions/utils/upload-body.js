@@ -1,11 +1,23 @@
+// @ts-check
 import { MAX_IN_MEMORY_ASSEMBLY } from './chunk-limits.js';
 
 // Includes multipart framing and all non-file fields.
 export const MAX_UPLOAD_FORM_BYTES = MAX_IN_MEMORY_ASSEMBLY + 1024 * 1024;
 export class UploadBodyTooLarge extends Error {}
 
+/**
+ * workerd 的 BYOB reader 提供 readAtLeast，TS 5.9 的 DOM lib 未声明。
+ * @typedef {ReadableStreamBYOBReader & {
+ *   readAtLeast?: (minBytes: number, view: Uint8Array) => Promise<ReadableStreamReadResult<Uint8Array>>
+ * }} ByobReaderWithReadAtLeast
+ */
+
 // Count bytes on the one stream consumed by the native multipart parser.
 // Content-Length is optional and cannot substitute for a bound on actual bytes.
+/**
+ * @param {Request} request
+ * @returns {Promise<FormData>}
+ */
 export async function readUploadForm(request) {
   if (Number(request.headers.get('Content-Length')) > MAX_UPLOAD_FORM_BYTES) throw new UploadBodyTooLarge();
   if (!request.body) throw new TypeError('缺少上传表单');
@@ -38,7 +50,12 @@ export async function readUploadForm(request) {
   }
 }
 
+/**
+ * @param {ReadableStream<Uint8Array>} body
+ * @returns {ByobReaderWithReadAtLeast | null}
+ */
 function nativeExactReader(body) {
+  /** @type {ByobReaderWithReadAtLeast} */
   let reader;
   try { reader = body.getReader({ mode: 'byob' }); }
   catch (error) { if (!(error instanceof TypeError)) throw error; return null; }
@@ -47,6 +64,11 @@ function nativeExactReader(body) {
   return null;
 }
 
+/**
+ * @param {ByobReaderWithReadAtLeast} reader
+ * @param {number} size
+ * @returns {Promise<ArrayBufferLike | null>}
+ */
 async function readNativeExactBytes(reader, size) {
   try {
     const { value } = await reader.readAtLeast(size, new Uint8Array(size));
@@ -63,6 +85,12 @@ async function readNativeExactBytes(reader, size) {
 
 // For bounded staging and non-Workers test runtimes. Never buffer beyond the
 // negotiated part width, even if the transport supplied a misleading length.
+/**
+ * @param {ReadableStream<Uint8Array> | null} body
+ * @param {number} size
+ * @param {{ preferNativeExact?: boolean }} [options]
+ * @returns {Promise<ArrayBufferLike | null>}
+ */
 export async function readExactUploadBytes(body, size, { preferNativeExact = false } = {}) {
   if (!body) return null;
   const native = preferNativeExact && size > 0 && nativeExactReader(body);

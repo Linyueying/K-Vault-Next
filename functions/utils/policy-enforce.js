@@ -1,3 +1,4 @@
+// @ts-check
 import { normalizeFolderPath } from './file-list.js';
 
 /**
@@ -5,10 +6,32 @@ import { normalizeFolderPath } from './file-list.js';
  * Shared by /api/v1/upload and /api/v1/import.
  */
 
+/**
+ * 本模块实际执行的策略字段（normalizePolicies 可产出的完整形状见 api-token.js）。
+ * @typedef {object} TokenPolicies
+ * @property {string[]} [allowedStorages]
+ * @property {string[]} [allowedMimeTypes]
+ * @property {number} [maxFileSize]
+ * @property {string} [folderPrefix]
+ * @property {string[]} [allowedSourceHosts]
+ */
+
+/** @typedef {{ policies?: TokenPolicies | null }} TokenRecord */
+/** @typedef {{ ok: true } | { ok: false, status: number, code: string, message: string }} UploadPolicyResult */
+
+/**
+ * @param {unknown} mime
+ * @returns {string}
+ */
 function baseMime(mime) {
   return String(mime || '').split(';')[0].trim().toLowerCase();
 }
 
+/**
+ * @param {TokenRecord | null | undefined} tokenRecord
+ * @param {{ storage?: string, mime?: string, sizeBytes?: number, folderPath?: string, request?: Request }} options
+ * @returns {UploadPolicyResult}
+ */
 export function checkUploadPolicy(tokenRecord, { storage, mime, sizeBytes, folderPath, request }) {
   const policies = tokenRecord?.policies;
   if (!policies) return { ok: true };
