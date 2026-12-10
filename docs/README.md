@@ -7,6 +7,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 | 5 分钟部署一个站点 | [`README.md`](../README.md)（[English](../README-EN.md)） |
 | 设置版本标记、升级或恢复生产站点 | [Pages 部署与恢复手册](guides/pages-deployment.md) |
 | 验收发布候选版或演练备份恢复 | [发布验收与备份恢复演练](guides/release-recovery.md) |
+| 评估跨实例认证保护或配置 WAF 限流 | [密码认证防护](guides/auth-rate-limiting.md) |
 | 查阅全部环境变量 | [`.env.example`](../.env.example) |
 | 配置 7 大存储后端 / 排查 R2 绑定 | [`guides/storage-backends.md`](guides/storage-backends.md) |
 | 核对存储后端分片、Range、上传流、续传与清理能力 | [七种存储后端的能力契约](reference/storage-capabilities.md) |
