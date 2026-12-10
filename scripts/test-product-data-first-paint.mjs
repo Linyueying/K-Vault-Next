@@ -1,6 +1,8 @@
-// All data is synthetic. The optional Chromium run fulfills requests in-process and never contacts a service.
+// All data is synthetic. Chromium fixtures use in-process responses or disposable local Pages state.
 import { readAdminAppSource, readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -227,4 +229,27 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     assert.deepEqual(uploadReads.filter(url=>!['/api/version','/api/site-branding','/api/manage/folders'].includes(new URL(url,origin).pathname)),
       ['/api/auth/check?upload=1'],'no separate status or diagnostic read gates the first upload');
   } finally { await browser.close(); }
+});
+
+// This file already runs under npm test. Use the same existing CI browser switch
+// so normal offline invocations stay lightweight and required runs fail closed.
+test('browser: local Pages Passkey, Vault recovery and D1 migration', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER,
+  timeout: 240_000,
+}, async () => {
+  try {
+    const { stdout } = await promisify(execFile)('bash', ['scripts/test-sensitive-browser.sh'], {
+      cwd: path.resolve(import.meta.dirname, '..'),
+      timeout: 210_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.match(stdout, /Chromium virtual authenticator: registration, Passkey login, step-up, revocation and password recovery passed\./);
+    assert.match(stdout, /Chromium Vault sync, cloud delete, and encrypted backup recovery passed\./);
+    assert.match(stdout, /^PASS: initialized wrong D1 cannot bypass the visible maintenance marker$/m);
+  } catch (error) {
+    if (error.stdout || error.stderr) {
+      throw new Error([error.message, error.stdout, error.stderr].filter(Boolean).join('\n'), { cause: error });
+    }
+    throw error;
+  }
 });

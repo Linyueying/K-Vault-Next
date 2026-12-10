@@ -13,9 +13,12 @@ const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playw
 const executablePath = [
   process.env.KVAULT_CHROMIUM,
   process.env.CHROME_PATH,
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  '/usr/bin/google-chrome',
+  // In CI, Playwright owns the installed browser; don't pick system Chrome.
+  ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? [] : [
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ]),
 ].find((p) => p && fs.existsSync(p));
 const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : {}),
@@ -28,6 +31,10 @@ const login = '/login?redirect=' + encodeURIComponent(admin);
 
 try {
   const context = await browser.newContext();
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    return url.origin === origin ? route.continue() : route.abort();
+  });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
