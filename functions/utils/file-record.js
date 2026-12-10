@@ -63,6 +63,20 @@ import {
 /** @typedef {{name: string, metadata: FileMetadata}} ListedFile */
 /** @typedef {{metadata: FileMetadata, value?: unknown}} FileRecord */
 /** @typedef {{record: FileRecord|null, kvKey: string, trashedAt?: number}} FileLookup */
+/** @typedef {{metadata: FileMetadata|null, value?: unknown}} RawKvFileRecord */
+/** @typedef {{ok: boolean, error?: string}} FileRegistrationResult */
+
+/**
+ * @typedef {object} FileLookupOptions
+ * @property {string[]} [prefixes] Candidate prefix order; first verified hit wins.
+ * @property {boolean} [forceAll] Skip caches and probe all KV candidate prefixes.
+ * @property {boolean} [skipIndex] Bypass D1 and look for a KV record directly.
+ * @property {boolean} [strictIndex] Surface D1 query failures instead of treating them as misses.
+ * @property {boolean} [fresh] Skip both metadata and negative caches.
+ * @property {boolean} [includeTrashed] Include the original record on a tombstone hit.
+ * @property {(info: {indexed: boolean, kvKey: string}) => void} [onIndexHit]
+ * @property {Promise<unknown>[]} [background] Cache writes that the caller can defer via waitUntil.
+ */
 
 /**
  * 存储前缀列表。顺序与调用点原有实现保持一致（v1/upload.js 另有顺序，
@@ -363,9 +377,9 @@ export async function listAllRecords(env, options = {}) {
  *
  * @param {any} env
  * @param {string} kvKey - 实际 KV key（如 `r2:xxx.png`）
- * @param {object} metadata - 与 KV metadata 同结构
+ * @param {FileMetadata} metadata - 与 KV metadata 同结构
  * @param {FileWriteOptions & {indexId?: string, prefixes?: string[]}} [options]
- * @returns {Promise<{ok: boolean, error?: string}>}
+ * @returns {Promise<FileRegistrationResult>}
  */
 export async function registerFileRecord(env, kvKey, metadata, options = {}) {
   if (!isD1Enabled(env) || !kvKey || !metadata) {
@@ -394,6 +408,7 @@ export async function registerFileRecord(env, kvKey, metadata, options = {}) {
  * @param {any} env
  * @param {string} kvKey
  * @param {FileWriteOptions & {prefixes?: string[], id?: string, indexId?: string, metadata?: FileMetadata}} [options]
+ * @returns {Promise<FileRegistrationResult|undefined>} 直接写 D1 时返回登记结果；旧兼容路径不返回写入回执。
  */
 export async function putRecordIndex(env, kvKey, options = {}) {
   if (!kvKey) return;
@@ -440,6 +455,7 @@ export async function putRecordIndex(env, kvKey, options = {}) {
  * 【兼容函数】删除索引键。D1 模式下 no-op（索引即主键）。
  * @param {any} env
  * @param {string} fileId
+ * @returns {Promise<void>} 兼容空操作，不删除文件记录。
  */
 export async function deleteRecordIndex(env, fileId) {
   // 兼容层：D1 无独立索引，无需清理。
@@ -451,6 +467,7 @@ export async function deleteRecordIndex(env, fileId) {
  * 【新函数】删除 D1 中的文件记录（含计数，随行删除）。
  * @param {any} env
  * @param {string} id - 裸 ID
+ * @param {{expectedLocation?: import('./metadata-d1.js').FileLocation}} [options] 可传预期位置，用于条件删除。
  * @returns {Promise<boolean>}
  */
 export async function removeFileRecord(env, id, options) {
@@ -518,6 +535,8 @@ function rememberNotFound(value) {
  * 清单 `telegramChunks`）会把完整元数据 JSON 存入 KV value，KV metadata 仅放
  * 轻量索引字段。这里把 value 中的完整字段作为底稿、metadata 覆盖其上（保留后续
  * 改名/点赞/分享设置的最新值），让纯 KV 环境与 D1 环境读取到完全同形的 metadata。
+ * @param {RawKvFileRecord|null} record
+ * @returns {RawKvFileRecord|null} 未识别到 JSON 或无元数据时原样返回。
  */
 export function hydrateKvRecord(record) {
   if (!record || !record.metadata) return record;
@@ -540,13 +559,24 @@ function trashLookup(hit, trashedAt, options) {
   return { record: options.includeTrashed ? hit.record : null, kvKey: hit.kvKey, trashedAt };
 }
 
+/**
+ * Invalidate both the prefixed key and its derived bare ID after a mutation.
+ * @param {Parameters<typeof forgetRecordCache>[0]} env Cache bindings from the current Pages request.
+ * @param {string} kvKey
+ * @returns {Promise<void>}
+ */
 export async function invalidateFileLookup(env, kvKey) {
   const id = deriveIndexId(kvKey);
   forgetNotFound(kvKey);
   await forgetRecordCache(env, [kvKey, id]);
 }
 
-/** A failed upload response may have arrived after its file record committed. */
+/**
+ * A failed upload response may have arrived after its file record committed.
+ * @param {Parameters<typeof getRecordWithKey>[0]} env
+ * @param {string} key Provider-qualified metadata key.
+ * @returns {Promise<boolean>} False on lookup failure, an existing record, a tombstone, or no key.
+ */
 export async function canDiscardUncommittedFile(env, key) {
   if (!key) return false;
   try {
@@ -584,18 +614,9 @@ export async function tryReadAuthoritativeBundleMembers(env, fileIds) {
  *   - D1 未绑定 → 直接走 KV 前缀探测（与历史版本完全一致）
  *   - 找不到    → 返回 { record: null, kvKey: fileId }
  *
- * @param {any} env
+ * @param {any} env Pages runtime bindings, including the compatibility KV fallback.
  * @param {string} fileId
- * @param {{
- *   prefixes?: string[],
- *   forceAll?: boolean,
- *   skipIndex?: boolean,   // 兼容旧参数；D1 模式下表示"跳过 D1 直查 KV"
- *   strictIndex?: boolean, // D1 查询失败时不视作未命中
- *   fresh?: boolean,      // 跳过记录缓存和负缓存
- *   includeTrashed?: boolean, // 回收站管理读取原记录
- *   onIndexHit?: (info: {indexed: boolean, kvKey: string}) => void
- *   background?: Array<Promise>  // 收集记录缓存的后台写入，由调用方 waitUntil
- * }} options
+ * @param {FileLookupOptions} [options]
  * @returns {Promise<FileLookup>}
  */
 export async function getRecordWithKey(env, fileId, options = {}) {

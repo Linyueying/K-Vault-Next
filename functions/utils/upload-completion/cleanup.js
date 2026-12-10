@@ -1,9 +1,29 @@
+// @ts-check
+
 import { chunkDataKey, chunkObjectKey, deletePartStates, deleteResumeMap } from '../chunk-state.js';
 import { forgetTelegramUploadParts } from '../telegram-upload-state.js';
+
+/**
+ * @typedef {object} CompletionCleanupKv
+ * @property {(key: string, options: {type: 'json'}) => Promise<unknown>} get
+ * @property {(key: string, value: string, options: {expirationTtl: number}) => Promise<unknown>} put
+ * @property {(key: string) => Promise<unknown>} delete
+ */
+
+/** @typedef {{img_url: CompletionCleanupKv, R2_BUCKET?: {delete: (key: string) => Promise<unknown>}, DB?: unknown}} CompletionCleanupBindings */
+/** @typedef {{env: CompletionCleanupBindings, waitUntil?: (operation: Promise<unknown>) => void}} CompletionCleanupContext */
+/** @typedef {{fileId?: string, totalChunks?: number}} CompletionCleanupTask */
+/** @typedef {{uploadId: string, ownerId: string, taskData?: CompletionCleanupTask, totalChunks: number}} CompletionCleanupJob */
 
 // 用户状态 KV TTL（与 init.js 保持一致）
 const USER_STATE_TTL = 86400 * 2;
 
+/**
+ * @param {CompletionCleanupContext} context
+ * @param {string} uploadId
+ * @param {CompletionCleanupTask & {ownerId: string}} task
+ * @returns {Promise<void>} Waits only when the runtime has no waitUntil.
+ */
 export async function cleanupCommittedTelegramTask(context, uploadId, task) {
   const { env } = context;
   const cleanup = Promise.allSettled([
@@ -15,6 +35,13 @@ export async function cleanupCommittedTelegramTask(context, uploadId, task) {
   else await cleanup;
 }
 
+/**
+ * @param {string} uploadId
+ * @param {number} totalChunks
+ * @param {string} chunkBackend Only the R2 and KV staged byte stores are handled here.
+ * @param {CompletionCleanupBindings} env
+ * @returns {Promise<void>} Best-effort removal; provider errors are logged.
+ */
 export async function cleanupUploadTask(uploadId, totalChunks, chunkBackend, env) {
   try {
     if (chunkBackend === 'r2' && env.R2_BUCKET) {
@@ -40,6 +67,10 @@ export async function cleanupUploadTask(uploadId, totalChunks, chunkBackend, env
 
 /**
  * 从 user-multiparts:<ownerId> 移除该任务的待处理 multipart 记录。
+ * @param {{img_url?: CompletionCleanupKv}} env
+ * @param {string} ownerId
+ * @param {string} uploadId
+ * @returns {Promise<void>} Best effort; an absent binding or index is a no-op.
  */
 export async function removePendingMultipart(env, ownerId, uploadId) {
   if (!env?.img_url || !ownerId || !uploadId) return;
@@ -57,6 +88,13 @@ export async function removePendingMultipart(env, ownerId, uploadId) {
   }
 }
 
+/**
+ * @param {CompletionCleanupContext} context
+ * @param {CompletionCleanupJob} job Published upload's task coordinates.
+ * @param {{chunkBackend?: string}|null} staging Owned bytes to remove after publication.
+ * @param {{d1Staged?: boolean}} [options] D1 staged tasks do not own the legacy KV/native R2 indexes.
+ * @returns {Promise<void>}
+ */
 export async function cleanupPublishedTask(context, { uploadId, ownerId, taskData, totalChunks }, staging, { d1Staged = false } = {}) {
   const { env } = context;
   // D1 staged parts live in the session contract, not the legacy part table,

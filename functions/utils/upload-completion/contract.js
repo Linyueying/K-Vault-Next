@@ -1,3 +1,5 @@
+// @ts-check
+
 import { buildShareSummary } from '../share-options.js';
 import { isSampledUpload } from '../upload-integrity.js';
 import { isS3NativeTask } from '../s3-native-upload.js';
@@ -6,6 +8,18 @@ import {
   MAX_IN_MEMORY_ASSEMBLY, TELEGRAM_CHUNKED_MAX_FILE_SIZE, TELEGRAM_WEB_UPLOAD_LIMIT,
 } from '../chunk-limits.js';
 
+/** @typedef {import('../metadata-d1.js').FileMetadata} FileMetadata */
+/** @typedef {{partNumber: number, sha256?: string|null}} CompletionPartReceipt */
+/** @typedef {{fileId?: string, completionSha256?: string|null, body?: unknown}} CompletionReceipt */
+/** @typedef {{fileName: string, fileSize: number|string}} CompletionFile */
+/** @typedef {{success: true, src: string, fileName: string, fileSize: number|string} & Partial<NonNullable<ReturnType<typeof buildShareSummary>>>} CompletionResponse */
+/** @typedef {{ok: true, status?: never, code?: never, message?: never} | {ok: false, status: number, code: string, message: string}} CompletionTargetValidation */
+
+/**
+ * @param {unknown} body JSON-serializable control payload or a persisted receipt body.
+ * @param {number} [status]
+ * @returns {Response}
+ */
 export function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -13,6 +27,10 @@ export function jsonResponse(body, status = 200) {
   });
 }
 
+/**
+ * @param {number[]} missingChunks Zero-based indexes for missing or mismatched receipts.
+ * @returns {Response} Retryable 409 without publishing the file.
+ */
 export function integrityRepairResponse(missingChunks) {
   return jsonResponse({
     error: '部分分片的 SHA-256 回执缺失或不匹配',
@@ -22,6 +40,14 @@ export function integrityRepairResponse(missingChunks) {
   }, 409);
 }
 
+/**
+ * Match stored proofs to client checksums in part-number order. Preserve
+ * provider-specific fields on the verified part objects.
+ * @template {CompletionPartReceipt} T
+ * @param {T[]} parts Stored receipts with one-based part numbers.
+ * @param {readonly string[]} expectedChecksums Requested checksum manifest in file order.
+ * @returns {{parts: T[], response?: never} | {response: Response, parts?: never}}
+ */
 export function verifyPartReceipts(parts, expectedChecksums) {
   const byNumber = new Map(parts.map(part => [part.partNumber, part]));
   const verified = [];
@@ -34,10 +60,16 @@ export function verifyPartReceipts(parts, expectedChecksums) {
   return missing.length ? { response: integrityRepairResponse(missing) } : { parts: verified };
 }
 
+/** @returns {Response} Conflict: a completed candidate belongs to different file bytes. */
 export function contentChangedResponse() {
   return jsonResponse({ error: '候选上传已完成，但文件内容不同', code: 'UPLOAD_CONTENT_CHANGED' }, 409);
 }
 
+/**
+ * @param {CompletionReceipt} receipt Persisted response, not a live task or publication claim.
+ * @param {string|null} [completionSha256] Requested full part-manifest digest, required for sampled uploads.
+ * @returns {Response} The saved body or a conflict if sampled content cannot be confirmed.
+ */
 export function replyToCompletionReceipt(receipt, completionSha256) {
   if (isSampledUpload(receipt.fileId) &&
       (!completionSha256 || receipt.completionSha256 !== completionSha256)) {
@@ -46,6 +78,12 @@ export function replyToCompletionReceipt(receipt, completionSha256) {
   return jsonResponse(receipt.body || { error: '完成快照损坏' });
 }
 
+/**
+ * @param {CompletionFile} task File name and size recorded by the upload.
+ * @param {string} fileKey Published file key, not the upload task ID.
+ * @param {FileMetadata|null} metadata Published metadata used for optional share summary.
+ * @returns {CompletionResponse}
+ */
 export function buildCompletionResponse(task, fileKey, metadata) {
   return {
     success: true,
@@ -56,6 +94,12 @@ export function buildCompletionResponse(task, fileKey, metadata) {
   };
 }
 
+/**
+ * @param {string} storageMode Validated backend name.
+ * @param {number} fileSize Byte length checked by the completion route.
+ * @param {{storageMode?: string, chunkBackend?: string, uploadId?: string}|null} [taskData]
+ * @returns {CompletionTargetValidation} Distinguishes native multipart from in-memory assembly limits.
+ */
 export function validateCompletionTarget(storageMode, fileSize, taskData = null) {
   if (storageMode === 'r2' && fileSize > MAX_FILE_SIZE_R2) {
     return {
@@ -116,12 +160,17 @@ export function validateCompletionTarget(storageMode, fileSize, taskData = null)
   return { ok: true };
 }
 
+/**
+ * @param {unknown} fileName Client-supplied name, coerced defensively.
+ * @returns {string} Sanitized lowercase suffix; defaults to bin.
+ */
 export function getFileExtension(fileName) {
   const ext = String(fileName || '').split('.').pop()?.toLowerCase();
   if (!ext || ext === String(fileName || '').toLowerCase()) return 'bin';
   return ext.replace(/[^a-z0-9]/g, '') || 'bin';
 }
 
+/** @param {number} bytes @returns {string} */
 export function formatBytes(bytes) {
   if (!bytes) return '0 B';
   const k = 1024;
