@@ -9,6 +9,49 @@
  *   4. Admin files uploader (createAdminFilesUploader) built directly on layer 3 —
  *      never injects /assets/js/index.js or touches Vue.
  */
+
+/**
+ * @typedef {object} KVaultUploadXhrOptions
+ * @property {typeof XMLHttpRequest} [XMLHttpRequest] - Alternate transport (e.g. a test double).
+ * @property {string} [method] - Defaults to POST.
+ * @property {Record<string, string | null | undefined>} [headers] - Empty values are not sent.
+ * @property {Document | XMLHttpRequestBodyInit | null} [body]
+ * @property {AbortSignal} [signal]
+ * @property {number} [timeoutMs]
+ * @property {boolean} [withCredentials]
+ * @property {(loaded: number, total: number) => void} [onProgress] - Computable totals only.
+ * @property {(loaded: number) => void} [onBytes]
+ * @property {() => void} [onSent] - Body sent, not a durable storage receipt.
+ * @property {(xhr: XMLHttpRequest) => void} [onOpen] - Before sending the body.
+ * @property {(xhr: XMLHttpRequest | null) => void} [onSettled]
+ */
+
+/** @typedef {{ status: number, ok: boolean, data: unknown, text: string, retryAfter: string | null }} KVaultUploadXhrResult */
+
+/** @typedef {"telegram" | "r2" | "s3" | "discord" | "huggingface" | "webdav" | "github"} KVaultAdminUploadStorage */
+
+/**
+ * @typedef {object} KVaultAdminUploadNode
+ * @property {KVaultAdminUploadStorage} id
+ * @property {string} label
+ * @property {number} maxBytes
+ * @property {number} directThreshold
+ * @property {boolean} supportsChunkUpload
+ * @property {true} [streamDirect]
+ */
+
+/**
+ * @typedef {object} KVaultAdminUploadProgress
+ * @property {number} bytes
+ * @property {number} totalBytes
+ * @property {number} percent - At most 99 until a validated publication receipt.
+ * @property {boolean} bodySent
+ * @property {"uploading" | "processing" | "success"} phase
+ * @property {string} text
+ */
+
+/** @typedef {{ name: string, url: string, size: number }} KVaultAdminUploadResult */
+
 (function (scope) {
   "use strict";
 
@@ -39,8 +82,14 @@
     return error;
   }
 
-  // Resolve HTTP responses (including errors), rejecting only on transport
-  // failure. XHR's "sent" signal means bytes went out, not a stored receipt.
+  /**
+   * Resolves an HTTP response even when its status is an error. A setup,
+   * network, timeout, or abort failure rejects instead. Validate the
+   * untrusted JSON payload before treating it as an upload receipt.
+   * @param {string | URL} url
+   * @param {KVaultUploadXhrOptions} [options]
+   * @returns {Promise<KVaultUploadXhrResult> & { _xhr: XMLHttpRequest | null }}
+   */
   function xhrJson(url, options = {}) {
     let xhr = null, settled = false, abort = null;
     const promise = new Promise((resolve, reject) => {
@@ -134,6 +183,14 @@
     });
   }
 
+  /**
+   * Fetches and parses a control response. If a deadline is set, it covers
+   * both headers and parsing; an HTTP failure is not itself a rejected fetch.
+   * @template [T=unknown]
+   * @param {RequestInfo | URL} url
+   * @param {{ request?: RequestInit, timeoutMs?: number, parse?: (response: Response) => T | PromiseLike<T>, fetcher?: typeof fetch }} [options]
+   * @returns {Promise<{ response: Response, data: T }>}
+   */
   async function fetchJson(url, options = {}) {
     const { request = {}, timeoutMs, parse = readJson, fetcher = scope.fetch } = options;
     const signal = request.signal;
@@ -161,6 +218,13 @@
     }
   }
 
+  /**
+   * Reads bounded newline-delimited transfer events until the first result.
+   * A closed stream without a result is an unknown outcome, not a receipt.
+   * @param {Response} response
+   * @param {{ onEvent?: (event: { type: string } & Record<string, unknown>) => void, missingBody?: string, missingResult?: string, invalidEvent?: string }} [options]
+   * @returns {Promise<{ type: "result" } & Record<string, unknown>>}
+   */
   async function readTransferEvents(response, { onEvent, missingBody, missingResult, invalidEvent } = {}) {
     const reader = response.body?.getReader();
     if (!reader) throw new Error(missingBody || "浏览器无法读取转存进度。");
@@ -455,8 +519,19 @@
     return Object.freeze({ withSlot, withRemoteTransfer, snapshot: () => ({ cap, active: active.size, bytes }) });
   }
 
-  // "again" is reserved for reconnect/transport probes and doesn't consume an
-  // online attempt. The adapter decides, and may veto even a nominal 5xx.
+  /**
+   * "again" is reserved for reconnect/transport probes and doesn't consume an
+   * online attempt. The adapter decides, and may veto even a nominal 5xx.
+   * @template T
+   * @param {(attempt: number) => T | PromiseLike<T>} operation
+   * @param {{
+   *   maxAttempts: number,
+   *   assertActive?: () => void,
+   *   onFailure?: (error: unknown, state: { attempt: number, remaining: number }) =>
+   *     "again" | "retry" | void | PromiseLike<"again" | "retry" | void>
+   * }} options
+   * @returns {Promise<T>}
+   */
   async function retry(operation, { maxAttempts, assertActive, onFailure }) {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1) throw new RangeError("尝试次数无效");
     let attempt = 1;
@@ -1732,6 +1807,10 @@
   // Layer 4: Admin Files Uploader (self-contained, zero index.js injection)
   // =========================================================================
 
+  /**
+   * Adapter for the admin file dialog. Keeps its own storage capabilities
+   * and resume state; callers supply a File and the already selected target.
+   */
   function createAdminFilesUploader() {
     const uploader = createFileUploader({ env: scope });
     let configured = null;
@@ -1765,9 +1844,12 @@
       })();
     }
 
-    // Share one in-flight options request across concurrent callers while still
-    // honoring each caller's AbortSignal and cancelling the network request when
-    // the last waiting caller aborts.
+    /**
+     * Shares one in-flight request; the network request is cancelled when
+     * the last waiting caller aborts. The returned nodes are copies.
+     * @param {{ signal?: AbortSignal }} [options]
+     * @returns {Promise<KVaultAdminUploadNode[]>}
+     */
     function getOptions({ signal } = {}) {
       if (signal?.aborted) {
         return Promise.reject(signal.reason || transportError("abort"));
@@ -1811,6 +1893,13 @@
       const hash = await hashFileBlob(new (scope.Blob)([JSON.stringify([storage, folderPath])]), scope.crypto);
       return createResumeStore("adminChunkResume:" + hash + ":");
     }
+    /**
+     * Looks up a matching original S3 session, not permission for a fresh
+     * upload. Advisory only: the server still verifies the resume contract.
+     * @param {File} file
+     * @param {string} folderPath
+     * @returns {Promise<({ fileId: string, uploadId: string, chunkSize?: number } & Record<string, unknown>) | null>}
+     */
     async function findNativeResume(file, folderPath) {
       const store = await adminResumeStore("s3", folderPath);
       const fileId = await computeFileId(file);
@@ -1818,6 +1907,14 @@
       return matchesNativeS3Resume(saved, file, fileId) ? { ...saved, fileId } : null;
     }
 
+    /**
+     * Resolves only once the storage receipt has been verified. Cancellation
+     * rejects; an uncertain result also rejects (with outcomeUnknown) and
+     * must not be blindly replayed.
+     * @param {File} file
+     * @param {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number }} options
+     * @returns {Promise<KVaultAdminUploadResult>}
+     */
     async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt } = {}) {
       signal?.throwIfAborted();
       if (!configured) await getOptions({ signal });
