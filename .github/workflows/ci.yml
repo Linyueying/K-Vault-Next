@@ -27,6 +27,8 @@ jobs:
           package-manager-cache: false
       - name: Check JavaScript types
         shell: bash
+        env:
+          ARCHITECTURE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           tools_dir="$RUNNER_TEMP/kvault-typescript-tools"
@@ -55,6 +57,17 @@ jobs:
           npm ci --prefix "$tools_dir" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund
           PATH="$tools_dir/node_modules/.bin:$PATH" npm run check:types
           NODE_PATH="$tools_dir/node_modules" npm run check:types:core
+          export NODE_PATH="$tools_dir/node_modules"
+          npm run test:architecture
+          if [[ -n "$ARCHITECTURE_BASE_SHA" && ! "$ARCHITECTURE_BASE_SHA" =~ ^0+$ ]]; then
+            [[ "$ARCHITECTURE_BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+            if ! git cat-file -e "${ARCHITECTURE_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$ARCHITECTURE_BASE_SHA"
+            fi
+            npm run check:architecture -- --base "$ARCHITECTURE_BASE_SHA"
+          else
+            npm run check:architecture
+          fi
           echo 'TypeScript check passed.'
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
