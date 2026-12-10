@@ -1,12 +1,24 @@
+// @ts-check
 import { hasStepUp } from '../../utils/step-up.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { hasSessionDatabase, listSessions, revokeSessions } from '../../utils/auth-sessions.js';
 import { apiError } from '../../utils/api-v1.js';
 
+/** @typedef {import('../../utils/auth-sessions.js').SessionActor} SessionActor */
+
+/**
+ * @param {unknown} data - 响应体（会 JSON 序列化）
+ * @returns {Response}
+ */
 function json(data) {
   return Response.json(data, { headers: { 'Cache-Control': 'no-store', Vary: 'Cookie' } });
 }
 
+/**
+ * 校验会话并返回可操作设备的会话主体；未通过时返回错误响应。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<SessionActor|Response>}
+ */
 async function authorize(context) {
   if (!isAuthRequired(context.env) || !hasSessionDatabase(context.env)) {
     return apiError('SESSIONS_UNAVAILABLE', '设备管理需要启用站点登录并绑定 D1。', 503);
@@ -16,9 +28,16 @@ async function authorize(context) {
     return apiError('SESSIONS_UNAVAILABLE', '暂时无法校验会话，请稍后重试。', 503);
   }
   if (!auth.sessionId) return apiError('SESSION_REQUIRED', '请使用浏览器登录后管理设备。', 401);
-  return auth;
+  // 到这里必是 D1 会话：上方已确认绑定了会话数据库，verifySession 只走 D1
+  // 路径，sessionId 与 credentialTag 均为字符串；按 SessionActor 转换。
+  return /** @type {SessionActor} */ (/** @type {any} */ (auth));
 }
 
+/**
+ * GET /api/auth/sessions —— 列出当前账号的全部登录设备。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   try {
     const auth = await authorize(context);
@@ -30,6 +49,11 @@ export async function onRequestGet(context) {
   }
 }
 
+/**
+ * DELETE /api/auth/sessions —— 撤销指定会话（或除当前外的全部会话）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestDelete(context) {
   const { request, env } = context;
   const url = new URL(request.url);

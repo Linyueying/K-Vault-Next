@@ -1,3 +1,4 @@
+// @ts-check
 import { hasSessionDatabase } from '../../utils/auth-sessions.js';
 import { tokenStepUpError } from '../../utils/step-up.js';
 import {
@@ -9,11 +10,21 @@ import {
 import { apiError, apiSuccess, tokenErrorResponse, parseTokenExpiryFromBody } from '../../utils/api-v1.js';
 import { writeAuditLog, AUDIT_EVENTS } from '../../utils/audit.js';
 
+/**
+ * 取客户端标识（User-Agent 前 60 字符，供审计日志）。
+ * @param {Request} request - 原始请求
+ * @returns {string}
+ */
 function clientTag(request) {
   const ua = String(request.headers.get('User-Agent') || '').slice(0, 60);
   return ua || 'unknown';
 }
 
+/**
+ * /api/admin/tokens —— 列出 API Token（GET）或创建 Token（POST，需二次认证）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -34,6 +45,9 @@ export async function onRequest(context) {
     return apiError('METHOD_NOT_ALLOWED', 'Method not allowed.', 405);
   }
 
+  // 请求体是任意 JSON；parseTokenExpiryFromBody 与 createApiToken 均按
+  // Record<string, unknown> / unknown 字段消费，见各自 JSDoc。
+  /** @type {Record<string, unknown>} */
   let body = {};
   try {
     body = await request.json();

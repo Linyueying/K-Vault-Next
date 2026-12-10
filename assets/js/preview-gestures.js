@@ -1,10 +1,28 @@
+// @ts-check
 (function (global) {
   "use strict";
+
+  /** @typedef {{x: number, y: number}} GesturePoint */
+
+  /**
+   * attach() 的可选回调：swipe 为滑动方向（手势结束时触发），changed 为缩放变化通知。
+   * @typedef {{
+   *   swipe?: (direction: "next"|"previous"|"close") => void,
+   *   changed?: (scale: number) => void
+   * }} GestureOptions
+   */
 
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
   const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
+  /**
+   * 把 rect 等比放进 width × height（居中），返回摆放后的矩形。
+   * @param {DOMRect} rect - 原始矩形
+   * @param {number} width - 目标宽
+   * @param {number} height - 目标高
+   * @returns {{left: number, top: number, width: number, height: number}}
+   */
   function fitRect(rect, width, height) {
     if (!width || !height) return rect;
     const factor = Math.min(rect.width / width, rect.height / height);
@@ -13,11 +31,22 @@
     return { left: rect.left + (rect.width - w) / 2, top: rect.top + (rect.height - h) / 2, width: w, height: h };
   }
 
+  /**
+   * 是否允许开启动效（用户未要求减弱动效，且设备性能档位不为 low）。
+   * @returns {boolean}
+   */
   function supportsMotion() {
     return !matchMedia("(prefers-reduced-motion: reduce)").matches &&
       document.documentElement.dataset.perf !== "low";
   }
 
+  /**
+   * 给预览面挂双指缩放 / 滑动 / 双击切换手势（调用方见 preview-page.js：surface 是 div，image 是 img）。
+   * @param {HTMLElement} surface - 手势捕获面
+   * @param {HTMLImageElement} image - 被缩放的图片
+   * @param {GestureOptions} [options] - 滑动与缩放回调
+   * @returns {{zoom: (step: number) => void, dispose: () => void}}
+   */
   function attach(surface, image, { swipe, changed } = {}) {
     const aborter = new AbortController();
     const opts = { signal: aborter.signal };
@@ -53,7 +82,8 @@
     function toggle(point) { update(scale > 1 ? 1 : 2.5, point); }
 
     surface.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || points.size > 1 || event.target.closest("button, a")) return;
+      // pointerdown 的目标一定是面内的 Element（按钮/链接直接放行，不启动手势）。
+      if (event.button !== 0 || points.size > 1 || (/** @type {Element} */ (event.target)).closest("button, a")) return;
       if (!points.size) {
         rect = surface.getBoundingClientRect();
         start = { x: event.clientX, y: event.clientY, time: event.timeStamp };
@@ -105,7 +135,10 @@
     surface.addEventListener("pointercancel", end, opts);
     surface.addEventListener("lostpointercapture", end, opts);
     surface.addEventListener("dblclick", event => {
-      if (event.pointerType !== "touch" && !event.sourceCapabilities?.firesTouchEvents) {
+      // dblclick 是 MouseEvent，pointerType 与 sourceCapabilities 只在部分浏览器
+      // 以 PointerEvent / UIEvent 扩展形态出现；读不到时按非触摸处理（与原来行为一致）。
+      const extended = /** @type {any} */ (event);
+      if (extended.pointerType !== "touch" && !extended.sourceCapabilities?.firesTouchEvents) {
         toggle({ x: event.clientX, y: event.clientY });
       }
     }, opts);
@@ -131,5 +164,13 @@
     };
   }
 
-  global.KVaultPreviewGestures = { attach, fitRect, supportsMotion };
+  /**
+   * 对外暴露的预览手势门面（preview-page.js / quick-look.js 使用）。
+   * @typedef {{
+   *   attach: (surface: HTMLElement, image: HTMLImageElement, options?: GestureOptions) => {zoom: (step: number) => void, dispose: () => void},
+   *   fitRect: (rect: DOMRect, width: number, height: number) => {left: number, top: number, width: number, height: number},
+   *   supportsMotion: () => boolean
+   * }} KVaultPreviewGesturesApi
+   */
+  (/** @type {Window & {KVaultPreviewGestures?: KVaultPreviewGesturesApi}} */ (global)).KVaultPreviewGestures = { attach, fitRect, supportsMotion };
 })(window);
