@@ -200,6 +200,7 @@ export const TOOL_DEFINITIONS = [
     requiredScope: 'read',
     description:
       '获取文件的下载链接与状态（**不内联二进制内容**）。'
+      + '文件（包括 JSON）不超过 4096 字节时可返回文本预览。'
       + '若文件带访问密码，请通过 password 参数提供。',
     inputSchema: {
       type: 'object',

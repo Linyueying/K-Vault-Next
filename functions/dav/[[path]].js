@@ -37,7 +37,6 @@
  */
 
 import {
-  authenticateWebdav,
   buildMultiStatus,
   davCopyDirectory,
   davCopyFile,
@@ -55,6 +54,8 @@ import {
 } from '../utils/webdav-server.js';
 import { onRequest as fileHandler } from '../file/[[path]].js';
 import { isDavSegment, readWebdavMount } from '../utils/webdav-mount.js';
+import { authFailureHeaders } from '../utils/auth-failure-guard.js';
+import { authenticateIncomingWebdav } from '../utils/webdav-auth.js';
 
 /** WebDAV 挂载前缀。 */
 const MOUNT = '/dav';
@@ -144,11 +145,16 @@ export async function onRequest(context) {
   const method = String(request.method || 'GET').toUpperCase();
 
   try {
-    const auth = await authenticateWebdav(request, env);
+    const auth = await authenticateIncomingWebdav(request, env);
 
     // 未启用 → 一律 404（连 OPTIONS 也不放行，彻底隐藏）
     if (auth.disabled) {
       return notFound();
+    }
+    if (auth.retryAfterMs) {
+      // No fresh challenge on 429: clients should back off instead of re-prompting.
+      return textResponse('Too many authentication attempts. Try again later.', 429,
+        authFailureHeaders(auth.retryAfterMs));
     }
     if (auth.unauthorized) {
       return unauthorized();

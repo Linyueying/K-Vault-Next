@@ -4,7 +4,7 @@ import {
 } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
 import { redactSecrets } from '../../utils/redact.js';
-import { getClientIp, fixedWindowRateLimit } from '../../utils/ratelimit.js';
+import { authFailureHeaders, hasBasicAuthorization, manageAnonymousRetryAfter } from '../../utils/auth-failure-guard.js';
 import { normalizePathname } from '../../utils/path-normalize.js';
 
 /**
@@ -70,7 +70,7 @@ async function errorHandling(context) {
     }
     
     // 使用统一的认证检查（支持 Cookie session 和 Basic Auth）
-    const authResult = await checkAuthentication(context);
+    const authResult = await checkAuthentication(context, { guardBasic: true });
 
     if (authResult.reason === 'session-unavailable') {
         return apiError('SESSION_UNAVAILABLE', '暂时无法校验会话，请稍后重试。', 503);
@@ -84,24 +84,15 @@ async function errorHandling(context) {
         return context.next();
     }
 
-    // 认证失败：IP 级节流，防管理面 Basic Auth 暴力破解。
-    // 已认证的正常请求已在上面直接 next，不受此限。
-    const ip = getClientIp(context.request);
-    const rl = await fixedWindowRateLimit({
-      env: context.env,
-      key: ip,
-      namespace: 'manage-auth-ip',
-      windowMs: 60 * 1000,
-      max: 30,
-    });
-    if (!rl.allowed) {
-      const retryAfter = Math.ceil(rl.retryAfterMs / 1000);
+    const retryAfterMs = hasBasicAuthorization(context.request)
+      ? authResult.retryAfterMs
+      : await manageAnonymousRetryAfter(context.request, context.env);
+    if (retryAfterMs) {
       return new Response('Too many authentication attempts. Try again later.', {
         status: 429,
         headers: {
           'Content-Type': 'text/plain;charset=UTF-8',
-          'Retry-After': String(retryAfter),
-          'Cache-Control': 'no-store',
+          ...authFailureHeaders(retryAfterMs),
         },
       });
     }

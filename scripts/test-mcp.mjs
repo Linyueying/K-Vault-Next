@@ -46,6 +46,7 @@ import {
   normalizeMcpConfig,
   saveRuntimeConfig,
 } from '../functions/utils/runtime-config.js';
+import { buildPasswordFields } from '../functions/utils/share-options.js';
 import { TOOL_HANDLERS, baseCtx, decodeBase64, mimeFromDataUrl, synthRequest, withDirectLink } from '../functions/mcp/handlers.js';
 import { onRequest as mcpMiddleware } from '../functions/mcp/_middleware.js';
 import { onRequest as mcpEndpoint } from '../functions/mcp/[[path]].js';
@@ -363,6 +364,112 @@ console.log('\n[14b] get_file：按实际字节判定预览，仍读到 EOF');
     check('get_file 不对文件响应调用整包 arrayBuffer()', wholeFileReads === 0, String(wholeFileReads));
   } finally {
     Response.prototype.arrayBuffer = whole;
+  }
+}
+
+console.log('\n[14c] get_file：JSON 文件走有界预览，只有 API 控制响应透传');
+{
+  const encoder = new TextEncoder();
+  const contentAtSize = (size) => JSON.stringify({ payload: 'a'.repeat(size - '{"payload":""}'.length) });
+  const fileCases = [
+    { label: '4096 字节 JSON', raw: contentAtSize(4096), preview: true },
+    { label: '4097 字节 JSON', raw: contentAtSize(4097), preview: false },
+    { label: '大 JSON', raw: contentAtSize(100008), preview: false },
+    { label: '类 API 错误信封的 JSON 文件', raw: '{"success":false,"error":{"code":"USER_FILE"}}', preview: true },
+    { label: '非合法 JSON 的文件', raw: '{oops', preview: true },
+  ];
+  const protectedId = 'r2:mcp-protected-fixture.json';
+  const expiredId = 'r2:mcp-expired-fixture.json';
+  const password = 'mcp-local-test-password';
+  const passwordFields = await buildPasswordFields(password);
+  const rows = new Map([
+    ...fileCases.map((c, i) => ['r2:mcp-json-fixture-' + i + '.json', c]),
+    [protectedId, { raw: '{"protected":true}', fields: passwordFields }],
+    [expiredId, { raw: '{"expired":true}', fields: { shareExpiresAt: Date.now() - 1 } }],
+  ]);
+  const ctx = makeOctx({ token: READ_TOKEN });
+  let objectReads = 0;
+  const streams = [];
+  ctx.env = {
+    img_url: { async getWithMetadata(id) {
+      const row = rows.get(id);
+      if (!row) return { value: null, metadata: null };
+      const name = id.slice(3);
+      return { value: '', metadata: { storageType: 'r2', r2Key: name, fileName: name, ...row.fields } };
+    } },
+    R2_BUCKET: { async get(name) {
+      objectReads++;
+      const bytes = encoder.encode(rows.get('r2:' + name).raw);
+      const state = { offset: 0, eof: false };
+      streams.push(state);
+      return { size: bytes.byteLength, body: new ReadableStream({
+        pull(controller) {
+          if (state.offset === bytes.byteLength) {
+            state.eof = true;
+            controller.close();
+            return;
+          }
+          const end = Math.min(state.offset + 997, bytes.byteLength);
+          controller.enqueue(bytes.subarray(state.offset, end));
+          state.offset = end;
+        },
+      }, { highWaterMark: 0 }) };
+    } },
+  };
+  const originalJson = Response.prototype.json;
+  const originalBuffer = Response.prototype.arrayBuffer;
+  let wholeFileReads = 0;
+  const recordFileRead = (method) => function (...args) {
+    if (this.headers.get('Content-Disposition') && this.headers.get('Content-Type') === 'application/json') {
+      wholeFileReads++;
+    }
+    return method.apply(this, args);
+  };
+  Response.prototype.json = recordFileRead(originalJson);
+  Response.prototype.arrayBuffer = recordFileRead(originalBuffer);
+  try {
+    for (const [i, c] of fileCases.entries()) {
+      const id = 'r2:mcp-json-fixture-' + i + '.json';
+      const result = await TOOL_HANDLERS.get_file(ctx, { id });
+      const payload = JSON.parse(result.content[0].text);
+      check(c.label + '：保留文件信封，预览按实际字节限制',
+        !result.isError && payload.success === true && payload.status === 200 &&
+        payload.fileId === id && payload.contentType === 'application/json' &&
+        payload.download === 'https://kv.example.com/file/' + encodeURIComponent(id) &&
+        Object.hasOwn(payload, 'preview') === c.preview &&
+        payload.preview === (c.preview ? c.raw : undefined) &&
+        !Object.hasOwn(payload, 'payload') && !Object.hasOwn(payload, 'error'));
+      check(c.label + '：仍消费至 EOF', streams.at(-1)?.eof === true);
+    }
+    const readsBeforeDenied = objectReads;
+    const failures = [
+      [{ id: 'r2:mcp-missing-fixture.json' }, 'FILE_NOT_FOUND'],
+      [{ id: protectedId }, 'FILE_PASSWORD_REQUIRED'],
+      [{ id: protectedId, password: 'incorrect-local-test-password' }, 'FILE_ACCESS_DENIED'],
+      [{ id: expiredId }, 'FILE_LINK_EXPIRED'],
+    ];
+    for (const [args, code] of failures) {
+      const result = await TOOL_HANDLERS.get_file(ctx, args);
+      const payload = JSON.parse(result.content[0].text);
+      check(code + '：保留 API 错误信封，不返回文件字段',
+        result.isError === true && payload.success === false && payload.error?.code === code &&
+        !Object.hasOwn(payload, 'download') && !Object.hasOwn(payload, 'preview'));
+    }
+    check('拒绝请求不会读取对象', objectReads === readsBeforeDenied);
+    const authorized = await TOOL_HANDLERS.get_file(ctx, { id: protectedId, password });
+    const content = JSON.parse(authorized.content[0].text);
+    check('密码正确时仍可获取有界预览和无明文密码的下载链接',
+      authorized.isError === false && content.preview === '{"protected":true}' &&
+      content.download === 'https://kv.example.com/file/' + encodeURIComponent(protectedId));
+    const capabilities = await TOOL_HANDLERS.capabilities(ctx);
+    const control = JSON.parse(capabilities.content[0].text);
+    check('非文件工具继续透传成功的 JSON 控制响应',
+      capabilities.isError === false && control.success === true && control.data?.apiVersion === 'v1' &&
+      !Object.hasOwn(control, 'download') && !Object.hasOwn(control, 'preview'));
+    check('get_file 不用 json() 或 arrayBuffer() 整体读取 JSON 文件', wholeFileReads === 0, String(wholeFileReads));
+  } finally {
+    Response.prototype.json = originalJson;
+    Response.prototype.arrayBuffer = originalBuffer;
   }
 }
 
