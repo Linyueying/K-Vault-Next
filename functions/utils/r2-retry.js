@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * R2 上传操作通用重试与错误分类模块
  *
@@ -80,6 +82,10 @@ export function classifyR2Error(error) {
  * 计算带 Full Jitter 的退避等待时间（毫秒）。
  * Full Jitter: random(base/2, min(maxDelayMs, baseDelayMs * 2^(attempt-1)))
  * 保留 base/2 下界避免 0ms 紧循环，同时打散并发请求重试峰值。
+ * @param {number} attempt - 当前尝试次数（从 1 开始）
+ * @param {number} [baseDelayMs=200]
+ * @param {number} [maxDelayMs=2000]
+ * @returns {number}
  */
 export function computeBackoffDelay(attempt, baseDelayMs = 200, maxDelayMs = 2000) {
   const exp = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, Math.max(0, attempt - 1)));
@@ -87,6 +93,12 @@ export function computeBackoffDelay(attempt, baseDelayMs = 200, maxDelayMs = 200
   return Math.round(floor + Math.random() * Math.max(0, exp - floor));
 }
 
+/**
+ * 可被 AbortSignal 中断的 sleep：中断时立即以 signal 的 reason（或 AbortError）拒绝。
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
 function sleepWithSignal(ms, signal) {
   if (ms <= 0) return Promise.resolve();
   if (signal?.aborted) return Promise.reject(signal.reason || new DOMException('Aborted', 'AbortError'));
