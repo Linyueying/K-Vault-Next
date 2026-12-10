@@ -1,16 +1,42 @@
+// @ts-check
 import { deleteManagedFile } from '../../../utils/file-trash.js';
 import { redactSecrets } from '../../../utils/redact.js';
 
+/**
+ * deleteManagedFile 的返回（见 utils/file-trash.js）：各分支形状不同，
+ * status 恒有；telegramCleanup 的 confirmed / unconfirmed 只在有清理结果时出现。
+ * @typedef {{
+ *   status: number, key?: string, entry?: any, error?: string,
+ *   telegramCleanup?: {confirmed?: number, unconfirmed?: number, incomplete?: boolean} & Record<string, unknown>,
+ *   payloadOutcome?: unknown
+ * }} DeleteManagedFileResult
+ */
+
+/**
+ * @param {unknown} body - 响应体（会 JSON 序列化）
+ * @param {number} status
+ * @returns {Response}
+ */
 function json(body, status) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
+/**
+ * DELETE /api/manage/delete/:id —— 删除文件（先移入回收站，第二次删除彻底清除）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Response|Promise<Response>}
+ */
 export function onRequest(context) {
   let id = String(context.params.id || '');
   try { id = decodeURIComponent(id); } catch { /* 保留旧链接中的字面百分号 */ }
   return deleteFileResponse(context, id);
 }
 
+/**
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @param {string} id - 文件 id 或 kvKey
+ * @returns {Promise<Response>}
+ */
 export async function deleteFileResponse({ request, env }, id) {
   if (request.method !== 'DELETE') {
     return new Response(null, { status: 405, headers: { Allow: 'DELETE' } });
@@ -24,7 +50,9 @@ export async function deleteFileResponse({ request, env }, id) {
   }
 
   try {
-    const result = await deleteManagedFile(env, { id, origin });
+    // file-trash.js 未注解，推断的联合返回在部分分支上缺 telegramCleanup /
+    // entry / error / key / payloadOutcome；按真实形状收窄（见上方 typedef）。
+    const result = /** @type {DeleteManagedFileResult} */ (await deleteManagedFile(env, { id, origin }));
     const { status, telegramCleanup, entry } = result;
     if (status >= 400) {
       return json({ success: false, error: result.error || '找不到文件或文件状态已变化。', telegramCleanup }, status);
