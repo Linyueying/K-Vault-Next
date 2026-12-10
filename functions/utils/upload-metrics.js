@@ -1,4 +1,26 @@
+// @ts-check
 // Sample request timings without adding storage operations to the upload path.
+
+/**
+ * Mutable timing state passed to the upload handler; the handler fills in
+ * backend/failure/uploadId/chunkIndex as the upload progresses.
+ * @typedef {Object} UploadTiming
+ * @property {string} [backend]
+ * @property {string} [failure]
+ * @property {string} [uploadId]
+ * @property {number} [chunkIndex]
+ * @property {(next: string) => void} phase
+ */
+
+/**
+ * @typedef {(context: any, timing: UploadTiming, ...args: any[]) => Promise<Response>} UploadHandler
+ */
+
+/**
+ * @param {string} operation
+ * @param {UploadHandler} handler
+ * @returns {(context: any, ...args: any[]) => Promise<Response>}
+ */
 export function observeUploadRequest(operation, handler) {
   return async function (context, ...args) {
     const configured = String(context.env?.UPLOAD_METRICS_SAMPLE_RATE ?? '').trim();
@@ -10,6 +32,7 @@ export function observeUploadRequest(operation, handler) {
     let phase = 'setup';
     let phaseStarted = started;
     let status = 500;
+    /** @type {UploadTiming} */
     const timing = {
       backend: undefined,
       failure: undefined,
