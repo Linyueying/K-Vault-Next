@@ -1,3 +1,4 @@
+// @ts-check
 import {
   checkTokenRateLimit,
   parseBearerToken,
@@ -36,6 +37,11 @@ function authPathname(request) {
   return normalizePathname(raw).replace(/\/+$/, '').toLowerCase() || '/';
 }
 
+/**
+ * 按路径 + 方法判定本次请求需要的 scope；'' 表示公开，'@me' 表示任意有效 Token。
+ * @param {Request} request
+ * @returns {string}
+ */
 function resolveRequiredScope(request) {
   const pathname = authPathname(request);
   const method = String(request.method || 'GET').toUpperCase();
@@ -92,10 +98,19 @@ function resolveRequiredScope(request) {
   return '@me';
 }
 
+/**
+ * @param {Request} request
+ * @returns {string}
+ */
 function clientTag(request) {
   return String(request.headers.get('User-Agent') || '').slice(0, 60) || 'unknown';
 }
 
+/**
+ * /api/v1/** 的 Bearer Token 鉴权中间件（fail closed：未知路由也要求有效 Token）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -125,7 +140,9 @@ export async function onRequest(context) {
   const tokenValue = parseBearerToken(request);
   const verifyResult = await verifyApiToken(tokenValue, env, requiredScope);
 
-  if (!verifyResult.ok) {
+  // ok 是 true/false 字面量联合；strictNullChecks 关时真值判断不收窄 else 分支，
+  // 后面要读 verifyResult.token，须用 === false 显式比较（第 9 批做法）。
+  if (verifyResult.ok === false) {
     // Usage telemetry for failed verification (tokenId when parseable) and an
     // audit trail entry; both never block the response flow.
     const failedId = parseBearerToken(request);
@@ -187,6 +204,11 @@ export async function onRequest(context) {
   return response;
 }
 
+/**
+ * @param {Response} response
+ * @param {Record<string, string>} corsHeaders
+ * @returns {Response}
+ */
 function applyCorsToResponse(response, corsHeaders) {
   if (!response || !response.headers) return response;
   Object.entries(corsHeaders).forEach(([key, value]) => {
@@ -199,6 +221,11 @@ function applyCorsToResponse(response, corsHeaders) {
   return response;
 }
 
+/**
+ * 从 Bearer Token 值里提取 tokenId（失败遥测用；解析不出返回 ''）。
+ * @param {unknown} [tokenValue]
+ * @returns {string}
+ */
 function extractTokenId(tokenValue) {
   const match = /^kvault_([A-Za-z0-9_-]{6,128})_/.exec(String(tokenValue || '').trim());
   return match ? match[1] : '';

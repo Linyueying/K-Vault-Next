@@ -1,3 +1,4 @@
+// @ts-check
 import { tokenStepUpError } from '../../../utils/step-up.js';
 import {
   deleteApiToken,
@@ -9,11 +10,21 @@ import {
 import { apiError, apiSuccess, decodePathParam, tokenErrorResponse, parseTokenExpiryFromBody } from '../../../utils/api-v1.js';
 import { writeAuditLog, AUDIT_EVENTS } from '../../../utils/audit.js';
 
+/**
+ * @param {Request} request
+ * @returns {string}
+ */
 function clientTag(request) {
   const ua = String(request.headers.get('User-Agent') || '').slice(0, 60);
   return ua || 'unknown';
 }
 
+/**
+ * PATCH /api/admin/tokens/:id 更新令牌字段；POST { action: 'rotate' } 轮换；
+ * DELETE 删除。均需二次认证（tokenStepUpError）。
+ * @param {{request: Request, params: any, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, params, env } = context;
   const tokenId = decodePathParam(params?.id || '');
@@ -27,6 +38,7 @@ export async function onRequest(context) {
   }
 
   if (request.method === 'PATCH') {
+    /** @type {any} */
     let body = {};
     try {
       body = await request.json();
@@ -37,6 +49,7 @@ export async function onRequest(context) {
     try {
       const stepUpError = await tokenStepUpError(context, 'api-token:update:' + tokenId);
       if (stepUpError) return stepUpError;
+      /** @type {Record<string, unknown>} */
       const patch = {};
       if (Object.prototype.hasOwnProperty.call(body, 'enabled')) {
         patch.enabled = body.enabled;
@@ -103,6 +116,7 @@ export async function onRequest(context) {
   if (request.method === 'POST') {
     // POST /api/admin/tokens/:id with { action: "rotate" } (requirement #7).
     // Also routed here because [id].js sees POST for sub-actions.
+    /** @type {any} */
     let body = {};
     try {
       body = await request.json();
