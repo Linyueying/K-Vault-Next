@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 通用限流工具（KV 固定窗口 + 账户级失败锁定）。
  *
@@ -17,6 +18,8 @@ const RL_NS = 'rl';
  * 取真实客户端 IP。
  * 优先 Cloudflare 注入的 CF-Connecting-IP（不可伪造），回退 X-Forwarded-For 首段。
  * 两者皆无（本地 / 测试）→ 'unknown'，此时限流退化为按单一 key（仍保留节流语义）。
+ * @param {Request} request
+ * @returns {string}
  */
 export function getClientIp(request) {
   try {
@@ -33,10 +36,18 @@ export function getClientIp(request) {
   return 'unknown';
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function sanitizeKey(value) {
   return String(value ?? '').replace(/[^A-Za-z0-9._:@-]/g, '_').slice(0, 128);
 }
 
+/**
+ * @param {any} env
+ * @returns {boolean}
+ */
 function ratelimitDisabled(env) {
   return Boolean(env && env.DISABLE_RATE_LIMIT === 'true');
 }
@@ -54,9 +65,14 @@ function ratelimitDisabled(env) {
  * 本地计数只在 isolate 存活期内有效（会被回收），因此不承担长期准确性，
  * 只负责挡住"同一瞬间打进来的一批"。
  */
+/** @type {Map<string, {count: number, windowStart: number, windowMs: number}>} */
 const localCounters = new Map();
 
-/** 清理过期的本地窗口（避免 Map 无限增长） */
+/**
+ * 清理过期的本地窗口（避免 Map 无限增长）
+ * @param {number} now
+ * @param {Map<string, {count: number, windowStart: number, windowMs: number}>} counters
+ */
 function sweepLocalCounters(now, counters) {
   if (counters.size < 512) return;
   for (const [k, v] of counters) {
@@ -68,7 +84,7 @@ function sweepLocalCounters(now, counters) {
  * 固定窗口限流（按任意 key，如 IP / 账户名 / 路由）。
  *
  * @param {object}   opts
- * @param {object}   opts.env        绑定，需要 env.img_url
+ * @param {any}      opts.env        绑定，需要 env.img_url
  * @param {string}   opts.key        限流维度 key（如 IP、账户名）
  * @param {string}   opts.namespace  命名空间，区分不同限流场景
  * @param {number}   opts.windowMs   窗口时长（毫秒）
@@ -145,13 +161,34 @@ export async function fixedWindowRateLimit({ env, key, namespace, windowMs, max,
 }
 
 /**
+ * 账户锁定 KV 记录。
+ * @typedef {object} AccountLockState
+ * @property {number} fails
+ * @property {number} firstFailAt
+ * @property {number} lockedUntil
+ */
+
+/**
+ * getAccountLockState 返回给 applyFailure 的内部凭证（仅未锁定时非 null）。
+ * @typedef {object} AccountLockInternal
+ * @property {string} kvKey
+ * @property {AccountLockState} state
+ * @property {number} now
+ * @property {number} ttlSeconds
+ */
+
+/**
  * 读取账户级失败锁定状态（一次 KV 读）。
  *
  * 维护 { fails, firstFailAt, lockedUntil }：
  * - 失败计数在 windowMs 内累计（滑动：距首次失败超过窗口则重置）
  * - 累计达到 maxFails 则锁定 lockMs 毫秒（跨 IP 生效，防针对某账户的定向爆破）
  *
- * @returns {Promise<{locked:boolean, retryAfterMs:number, fails:number, _internal:object|null}>}
+ * @param {any} env
+ * @param {string} account
+ * @param {string} namespace
+ * @param {{windowMs?: number, lockMs?: number}} [options]
+ * @returns {Promise<{locked: boolean, retryAfterMs: number, fails: number, _internal: AccountLockInternal | null}>}
  *   _internal 仅在未锁定时非 null，供 applyFailure 复用，避免二次读取。
  */
 export async function getAccountLockState(env, account, namespace, { windowMs, lockMs } = {}) {
@@ -196,7 +233,10 @@ export async function getAccountLockState(env, account, namespace, { windowMs, l
  * 在未锁定时登记一次失败；达到阈值则锁定 lockMs。
  * 必须传入 getAccountLockState 返回的 _internal（仅当未锁定时非 null）。
  *
- * @returns {Promise<{locked:boolean, retryAfterMs:number, fails:number}>}
+ * @param {any} env
+ * @param {AccountLockInternal | null} internal
+ * @param {{maxFails: number, windowMs: number, lockMs: number}} options
+ * @returns {Promise<{locked: boolean, retryAfterMs: number, fails: number}>}
  */
 export async function applyFailure(env, internal, { maxFails, windowMs, lockMs }) {
   if (!internal || !env?.img_url) {
@@ -241,6 +281,9 @@ export async function applyFailure(env, internal, { maxFails, windowMs, lockMs }
 
 /**
  * 登录成功后清零失败计数。
+ * @param {any} env
+ * @param {string} account
+ * @param {string} namespace
  */
 export async function resetFailures(env, account, namespace) {
   if (!env?.img_url) return;

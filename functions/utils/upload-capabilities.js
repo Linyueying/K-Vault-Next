@@ -1,3 +1,4 @@
+// @ts-check
 // Declarative configuration only; no provider checks or maintenance jobs.
 import { supportsNativeS3 } from './s3-native-plan.js';
 import { STORAGE_CAPABILITIES as CAP } from './storage-capabilities.js';
@@ -13,21 +14,88 @@ import {
 
 const MB = 1024 * 1024;
 const DIRECT_UPLOAD_THRESHOLD = 20 * MB;
+
+/**
+ * 区间分片上传的配置（getRangeChunkedConfig 的返回）。
+ * @typedef {object} RangeChunkedConfig
+ * @property {number} chunkSize
+ * @property {number} minBytes
+ * @property {number} maxBytes
+ */
+
+/**
+ * @typedef {object} NativeMultipartInfo
+ * @property {number} maxBytes
+ * @property {number} minPartBytes
+ * @property {number} maxPartBytes
+ * @property {number} maxParts
+ */
+
+/**
+ * 单个存储后端的上传计划（getUploadLimits 返回值的每项）。
+ * @typedef {object} UploadPlan
+ * @property {number} [maxBytes]
+ * @property {number} [directThreshold]
+ * @property {boolean} [supportsChunkUpload]
+ * @property {string} [message]
+ * @property {boolean} [streamDirect]
+ * @property {number} [urlMaxBytes]
+ * @property {number} [urlSingleMaxBytes]
+ * @property {boolean} [supportsRangeUpload]
+ * @property {number} [stagedMaxBytes]
+ * @property {NativeMultipartInfo} [nativeMultipart]
+ */
+
+/** 允许传入 publicLimit 的计划形状（与 UploadPlan 同形，全部可选）。 @typedef {UploadPlan} PublicLimitInput */
+
+/**
+ * 下发给客户端的上传限额字段（publicLimit 的返回；不含 message 等运维说明）。
+ * @typedef {object} PublicLimit
+ * @property {number} [maxBytes]
+ * @property {number} [directThreshold]
+ * @property {boolean} supportsChunkUpload
+ * @property {number} [urlMaxBytes]
+ * @property {number} [urlSingleMaxBytes]
+ * @property {boolean} supportsRangeUpload
+ * @property {number} [stagedMaxBytes]
+ * @property {NativeMultipartInfo} [nativeMultipart]
+ * @property {boolean} [streamDirect]
+ */
+
 // Browser plans and this deployment's physical adapters must agree before bytes are sent.
+/**
+ * @param {any} env
+ * @returns {number}
+ */
 export function getGitHubWebUploadLimit(env) {
-  return getGitHubConfig(env).mode === 'contents' ? CAP.github.contentsMaxBytes : CAP.github.directMaxBytes;
+  // contentsMaxBytes 在类型上是可选的，但 github 能力项总是设置它（见
+  // storage-capabilities.js 的 github 描述）；不转换会是 number | undefined。
+  return /** @type {number} */ (getGitHubConfig(env).mode === 'contents' ? CAP.github.contentsMaxBytes : CAP.github.directMaxBytes);
 }
 
+/**
+ * @param {any} env
+ * @returns {boolean}
+ */
 export function supportsTelegramMultipart(env) {
   return Boolean(env?.img_url && typeof env.DB?.prepare === 'function' &&
-    typeof FixedLengthStream === 'function' && shouldWriteTelegramMetadata(env));
+    typeof /** @type {any} */ (globalThis).FixedLengthStream === 'function' && shouldWriteTelegramMetadata(env));
 }
 
+/**
+ * @param {any} env
+ * @returns {boolean}
+ */
 export function canUseTelegramUrlChunking(env) {
   const hasMetadataStore = Boolean(env?.img_url || typeof env?.DB?.prepare === 'function');
   return hasMetadataStore && shouldWriteTelegramMetadata(env);
 }
 
+/**
+ * @param {string} storageMode
+ * @param {any} env
+ * @returns {RangeChunkedConfig | null}
+ */
 export function getRangeChunkedConfig(storageMode, env) {
   if (!env?.img_url) return null;
   if (storageMode === 'telegram' && supportsTelegramMultipart(env)) {
@@ -47,6 +115,11 @@ export function getRangeChunkedConfig(storageMode, env) {
   return null;
 }
 
+/**
+ * @param {string} storageMode
+ * @param {any} env
+ * @returns {number}
+ */
 export function getRemoteUploadLimit(storageMode, env) {
   switch (storageMode) {
     case 'r2': return 250 * MB;
@@ -61,7 +134,10 @@ export function getRemoteUploadLimit(storageMode, env) {
   }
 }
 
-/** 匿名可见的上传限额字段：只留下发给客户端的能力字段，`message` 是运维说明，不下发 */
+/** 匿名可见的上传限额字段：只留下发给客户端的能力字段，`message` 是运维说明，不下发
+ * @param {PublicLimitInput} [limit]
+ * @returns {PublicLimit}
+ */
 export function publicLimit(limit = {}) {
   return {
     maxBytes: limit.maxBytes,
@@ -76,6 +152,7 @@ export function publicLimit(limit = {}) {
   };
 }
 
+/** @type {Record<string, (env: any) => boolean>} */
 const configured = {
   telegram: env => Boolean(envValue(env, 'TG_BOT_TOKEN') && envValue(env, 'TG_CHAT_ID')),
   kv: env => Boolean(env.img_url),
@@ -88,14 +165,30 @@ const configured = {
   github: hasGitHubConfig,
 };
 
+/**
+ * @param {string} mode
+ * @param {any} env
+ * @returns {boolean}
+ */
 export function isUploadBackendConfigured(mode, env) {
   return Object.hasOwn(configured, mode) && configured[mode](env);
 }
 
+/**
+ * @param {any} env
+ * @returns {Record<string, boolean>}
+ */
 export function getConfiguredUploadBackends(env) {
-  return Object.fromEntries(Object.entries(configured).map(([mode, check]) => [mode, check(env)]));
+  // Object.fromEntries + map 返回 (string | boolean)[]，走不到元组重载，
+  // 推断结果是 {[k: string]: string | boolean}；每项 check 都返回 boolean。
+  return /** @type {Record<string, boolean>} */ (Object.fromEntries(Object.entries(configured).map(([mode, check]) => [mode, check(env)])));
 }
 
+/**
+ * @param {any} [env]
+ * @param {{allowChunked?: boolean}} [options]
+ * @returns {Record<string, UploadPlan>}
+ */
 export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
   // init requires both an identifiable owner and KV task state for every mode.
   // A direct-only client can still send up to its actual direct file ceiling.
@@ -103,6 +196,11 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
   const canChunkTelegram = canChunk && supportsTelegramMultipart(env);
   const nativeS3 = canChunk && supportsNativeS3(env);
   const gitHubLimit = getGitHubWebUploadLimit(env);
+  /**
+   * @param {number} maxBytes
+   * @param {string} [message]
+   * @returns {UploadPlan}
+   */
   const filePlan = (maxBytes, message) => ({
     maxBytes: canChunk ? maxBytes : Math.min(maxBytes, MAX_IN_MEMORY_ASSEMBLY),
     directThreshold: canChunk ? DIRECT_UPLOAD_THRESHOLD : Math.min(maxBytes, MAX_IN_MEMORY_ASSEMBLY),
@@ -111,7 +209,7 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
   });
   const plans = {
     telegram: {
-      streamDirect: typeof FixedLengthStream === 'function',
+      streamDirect: typeof /** @type {any} */ (globalThis).FixedLengthStream === 'function',
       maxBytes: canChunkTelegram ? CAP.telegram.multipartMaxBytes : CAP.telegram.directMaxBytes,
       directThreshold: CAP.telegram.directMaxBytes,
       supportsChunkUpload: canChunkTelegram,
@@ -119,7 +217,7 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
         : '当前上传方式仅支持 Telegram 单消息直传，上限 20 MiB。',
     },
     r2: { ...filePlan(CAP.r2.multipartMaxBytes),
-      ...(allowChunked && env.R2_BUCKET && typeof FixedLengthStream === 'function' ? { streamDirect: true } : {}) },
+      ...(allowChunked && env.R2_BUCKET && typeof /** @type {any} */ (globalThis).FixedLengthStream === 'function' ? { streamDirect: true } : {}) },
     s3: {
       ...filePlan(nativeS3 ? CAP.s3.multipartMaxBytes : CAP.s3.stagedMaxBytes, nativeS3
         ? `S3 暂存上传上限 40 MiB；支持逐片摘要的本地文件在符合条件的目录可原生分片，最高 ${CAP.s3.multipartMaxBytes / MB} MiB。`
@@ -138,7 +236,8 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
     const single = getRemoteUploadLimit(mode, env);
     Object.assign(plan, {
       urlSingleMaxBytes: single,
-      urlMaxBytes: Math.max(single, range?.maxBytes || 0),
+      // range 可能是 false（allowChunked 为假）或 null，不能直接 range?.maxBytes。
+      urlMaxBytes: Math.max(single, range ? range.maxBytes : 0),
       supportsRangeUpload: Boolean(range),
     });
   }

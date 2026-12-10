@@ -22,10 +22,12 @@ import { resolveSharedFile } from './share-options.js';
 
 /**
  * 分片回执（listMultipartParts / listUploadedParts 共用的最小形状）。
+ * size 只有 listUploadedParts 在 > 0 时才带（老 KV 记录可能没有）；缺失时
+ * matchingReceipts 按“回执与远端不一致”处理，不会误匹配。
  * @typedef {object} S3PartReceipt
  * @property {number} partNumber
  * @property {string | null} etag
- * @property {number} size
+ * @property {number} [size]
  * @property {string} [sha256]
  */
 
