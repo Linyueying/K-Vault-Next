@@ -147,7 +147,7 @@
   <div v-if="telegramDownload && !transferCenterAvailable" class="kv-transfer-card admin-transfer-card">
     <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-download"></i></span>
     <div class="kv-transfer-card__body">
-      <strong class="kv-transfer-card__name" :title="telegramDownload.fileName">{{ telegramDownload.fileName }}</strong>
+      <strong class="kv-transfer-card__name admin-transfer-filename" :title="telegramDownload.fileName"><i :class="formatFileIcon(telegramDownload.fileName)" aria-hidden="true"></i>{{ telegramDownload.fileName }}</strong>
       <div class="kv-transfer-card__meta">
         <span v-if="telegramDownload.total">{{ formatSize(telegramDownload.loaded) }} / {{ formatSize(telegramDownload.total) }}</span>
         <span class="kv-transfer-card__status kv-transfer-card__status--info" role="status">{{ telegramDownload.status }}</span>
@@ -163,7 +163,7 @@
   <div v-if="r2Move && !transferCenterAvailable" class="kv-transfer-card admin-transfer-card">
     <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up"></i></span>
     <div class="kv-transfer-card__body">
-      <strong class="kv-transfer-card__name" :title="r2Move.name">{{ r2Move.name }}</strong>
+      <strong class="kv-transfer-card__name admin-transfer-filename" :title="r2Move.name"><i :class="formatFileIcon(r2Move.name)" aria-hidden="true"></i>{{ r2Move.name }}</strong>
       <div class="kv-transfer-card__meta">
         <span class="kv-transfer-card__status kv-transfer-card__status--info" role="status">{{ r2Move.total && r2Move.bytes === r2Move.total ? '正在校验' : '正在移动到 R2' }}</span>
         <span v-if="r2Move.total">{{ formatSize(r2Move.bytes) }} / {{ formatSize(r2Move.total) }}</span>
@@ -414,7 +414,7 @@
                        : ['row-thumb', {'row-thumb--folder':item.__isFolder, 'row-thumb--media':!item.__isFolder && type(item.name)==='image'}]">
                   <img v-if="!item.__isFolder && type(item.name)==='image'" :src="thumbOf(item)"
                        loading="lazy" decoding="async" draggable="false" alt="" @error="onThumbError($event, item)">
-                  <i v-else :class="item.__isFolder ? 'fas fa-folder' : icon(item.name)" aria-hidden="true"></i>
+                  <i v-else :class="formatFileIcon(entryName(item), item.metadata?.mime || item.metadata?.contentType, item.__isFolder)" aria-hidden="true"></i>
                   <span v-if="item.selected" class="card-picked" aria-hidden="true"><i class="fas fa-check"></i></span>
                 </div>
                 <div :class="viewMode==='grid' ? 'card-body' : 'row-info'">
@@ -559,12 +559,7 @@
             <input class="rec-check" type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
                    :aria-label="'选择 ' + item.name">
             <div class="rec-ico" :class="{ 'rec-ico--folder': item.kind === 'folder' }" aria-hidden="true">
-              <svg v-if="item.kind === 'folder'" class="lucide-ico" viewBox="0 0 24 24">
-                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-              </svg>
-              <svg v-else class="lucide-ico" viewBox="0 0 24 24">
-                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
-              </svg>
+              <i :class="formatFileIcon(item.name, item.mime || item.contentType, item.kind === 'folder')"></i>
             </div>
             <div class="rec-body">
               <div class="rec-name" :title="item.name">{{ item.name }}</div>
@@ -644,6 +639,7 @@
             <div class="kv-transfer-card__meta">
               <span>{{ transferKindLabel(record.kind) }}</span>
               <span class="kv-transfer-card__status" :class="transferStatusClass(record.status)">{{ transferStatusLabel(record.status) }}</span>
+              <i :class="formatFileIcon(record.name, null, record.isFolder)" aria-hidden="true"></i>
               <span v-if="record.bytes != null">{{ formatSize(record.bytes) }}<template v-if="record.total != null"> / {{ formatSize(record.total) }}</template></span>
               <span v-else-if="record.total != null">{{ formatSize(record.total) }}</span>
               <span v-if="record.progress != null">{{ Math.floor(record.progress) }}%</span>
@@ -771,9 +767,7 @@
             <div class="rec-row" v-for="s in filteredShares" :key="s.kvKey" :class="{'is-muted': !s.active}">
               <div class="rec-row__main">
                 <div class="rec-ico" aria-hidden="true">
-                  <svg class="lucide-ico" viewBox="0 0 24 24">
-                    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>
-                  </svg>
+                  <i :class="formatFileIcon(s.fileName, s.mime || s.contentType)"></i>
                 </div>
                 <div class="rec-body">
                   <div class="rec-row__head">
@@ -865,9 +859,7 @@
             <div class="rec-row" v-for="b in filteredShareBundles" :key="b.slug" :class="{'is-muted': !b.active}">
               <div class="rec-row__main">
                 <div class="rec-ico" :class="{'rec-ico--folder': b.folderShare}" aria-hidden="true">
-                  <svg v-if="b.folderShare" class="lucide-ico" viewBox="0 0 24 24">
-                    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
-                  </svg>
+                  <i v-if="b.folderShare" :class="formatFileIcon(b.folderPath, null, true)"></i>
                   <svg v-else class="lucide-ico" viewBox="0 0 24 24">
                     <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>
                     <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>
@@ -1051,7 +1043,7 @@
           <ul v-if="collectAdmin.entries.length" class="rec-group" aria-label="收件记录列表" :aria-busy="collectAdmin.entriesLoading">
             <li v-for="entry in collectAdmin.entries" :key="entry.id" class="rec-row">
               <div class="rec-row__main">
-                <div class="rec-ico" aria-hidden="true"><i class="fas fa-file"></i></div>
+                <div class="rec-ico" aria-hidden="true"><i :class="formatFileIcon(entry.name, entry.mime || entry.contentType)"></i></div>
                 <div class="rec-body">
                   <div class="rec-name" :title="entry.name">{{ entry.name }}</div>
                   <div class="rec-meta"><span class="rec-badge">{{ collectEntryStatus(entry) }}</span><span>{{ formatShareSize(entry.bytes) }}</span></div>
@@ -2827,7 +2819,7 @@
       <ul v-if="adminUpload.files.length" ref="adminUploadQueue" class="admin-upload-queue"
           role="list" tabindex="-1" aria-label="上传文件列表">
         <li v-for="item in adminUpload.files" :key="item.id" class="kv-transfer-card admin-upload-row">
-          <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-file"></i></span>
+          <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="formatFileIcon(item.file.name, item.file.type)"></i></span>
           <div class="kv-transfer-card__body">
             <strong class="kv-transfer-card__name">{{ item.file.name }}</strong>
             <div class="kv-transfer-card__meta">

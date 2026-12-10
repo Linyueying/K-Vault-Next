@@ -7,6 +7,13 @@
 
   const element = (name) => document.getElementById("download-" + name);
   const fileName = document.getElementById("file-name").textContent;
+  const icon = element("file-icon");
+  if (icon && KVault.fileIconClass) {
+    const glyph = document.createElement("i");
+    glyph.className = KVault.fileIconClass(fileName);
+    glyph.setAttribute("aria-hidden", "true");
+    icon.replaceChildren(glyph);
+  }
   const fileSize = Number(panel.dataset.fileSize);
   const progress = element("progress");
   const fill = element("fill");

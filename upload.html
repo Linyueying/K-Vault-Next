@@ -219,7 +219,7 @@
               </div>
               <div v-else-if="urlProbeResult" class="url-probe" :class="{ 'is-warn': urlProbeResult.exceedsLimit }" role="status">
                 <div class="url-probe__main">
-                  <span class="url-probe__icon"><i :class="getFileIcon(urlProbeResult.fileName)" aria-hidden="true"></i></span>
+                  <span class="url-probe__icon"><i :class="getFileIcon(urlProbeResult.fileName, urlProbeResult.contentType)" aria-hidden="true"></i></span>
                   <div class="url-probe__body">
                     <div class="url-probe__title" :title="urlProbeResult.fileName">{{ urlProbeResult.fileName }}</div>
                     <div class="url-probe__tags">
@@ -303,19 +303,21 @@
                 <div class="url-task kv-transfer-card" v-for="task in urlTasks" :key="task.id" :class="'is-' + task.phase">
                   <div class="url-task__top">
                     <span class="url-task__icon kv-transfer-card__icon" aria-hidden="true">
-                      <i v-if="task.phase === 'done'" class="fas fa-circle-check"></i>
-                      <i v-else-if="task.phase === 'failed'" class="fas fa-circle-exclamation"></i>
-                      <i v-else-if="task.phase === 'canceled'" class="fas fa-ban"></i>
-                      <i v-else-if="task.phase === 'paused'" class="fas fa-hourglass-half"></i>
-                      <i v-else-if="task.phase === 'queued'" class="fas fa-clock"></i>
-                      <i v-else :class="getFileIcon(task.fileName)"></i>
+                      <i :class="getFileIcon(task.fileName, task.probeMeta?.contentType)"></i>
                     </span>
                     <div class="url-task__info kv-transfer-card__body">
                       <div class="url-task__title-row">
                         <span class="url-task__name kv-transfer-card__name" :title="task.fileName">{{ task.fileName }}</span>
                       </div>
                       <div class="url-task__sub">
-                        <strong role="status">{{ urlTaskPhaseLabel(task) }}</strong>
+                        <strong role="status">
+                          <i v-if="task.phase === 'done'" class="fas fa-circle-check" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'failed'" class="fas fa-circle-exclamation" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'canceled'" class="fas fa-ban" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'paused'" class="fas fa-hourglass-half" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'queued'" class="fas fa-clock" aria-hidden="true"></i>
+                          {{ urlTaskPhaseLabel(task) }}
+                        </strong>
                         <span v-if="task.storage" class="url-pill url-pill--primary">{{ storageLabel(task.storage) }}</span>
                         <span v-if="task.rangeChunked" class="url-pill url-pill--info">Range 分片</span>
                         <span v-if="task.telegramChunked && task.phase === 'done'" class="url-task__chunkhint" title="已按 18 MB 切片直传 Telegram">· 虚拟分片</span>
@@ -458,7 +460,7 @@
               <div class="row__media">
                 <span class="row__thumb">
                   <img v-if="isImageFile(getDisplayName(file)) && !file._imgError" :src="getThumbUrl(file)" alt="" loading="lazy" decoding="async" @error="handleThumbError($event, file)" />
-                  <i v-else :class="getFileIcon(getDisplayName(file))"></i>
+                  <i v-else :class="getFileIcon(getDisplayName(file), file.type)" aria-hidden="true"></i>
                 </span>
                 <button type="button" role="checkbox" class="row__pick" :inert="!resultSelectMode" :aria-hidden="!resultSelectMode"
                   :aria-label="getDisplayName(file)" :aria-checked="Boolean(file.selected)" @click.stop="onResultRowTap(file)">
@@ -830,7 +832,7 @@
                     <input type="checkbox" class="hist-card__check" v-model="item.selected" @click.stop />
                     <div class="hist-card__thumb">
                       <img v-if="isImageFile(getDisplayName(item)) && !item._imgError" :src="getThumbUrl(item)" @error="handleThumbError($event, item)" />
-                      <i v-else :class="getFileIcon(getDisplayName(item))"></i>
+                      <i v-else :class="getFileIcon(getDisplayName(item), item.type)" aria-hidden="true"></i>
                     </div>
                     <div class="hist-card__name" :title="getDisplayName(item)">{{ getDisplayName(item) }}</div>
                     <div class="hist-card__actions">
@@ -855,7 +857,7 @@
                     <div class="row__thumb" tabindex="0" :data-ql-key="getCleanFileUrl(item)" @click="historyPreview(item, $event.currentTarget)"
                        @keydown.enter.self.prevent="historyPreview(item, $event.currentTarget)">
                       <img v-if="isImageFile(getDisplayName(item)) && !item._imgError" :src="getThumbUrl(item)" @error="handleThumbError($event, item)" />
-                      <i v-else :class="getFileIcon(getDisplayName(item))"></i>
+                      <i v-else :class="getFileIcon(getDisplayName(item), item.type)" aria-hidden="true"></i>
                     </div>
                     <div class="row__main">
                       <div class="row__title" :title="getDisplayName(item)">{{ getDisplayName(item) }}</div>

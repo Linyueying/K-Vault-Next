@@ -1086,7 +1086,7 @@
           this.cloudFiles = keys
             .map((x) => {
               const meta = x.metadata || {};
-              return { key: x.name, name: meta.fileName || x.name, size: Number(meta.fileSize) || 0 };
+              return { key: x.name, name: meta.fileName || x.name, size: Number(meta.fileSize) || 0, displayType: meta.fileType };
             })
             .filter((x) => x.name);
           if (!this.cloudFiles.length) {
@@ -1121,6 +1121,7 @@
           name: item.name,
           size: item.size,
           type: '',
+          displayType: item.displayType,
           url
         });
       },
@@ -1489,22 +1490,7 @@
         }
       },
 
-      /** 按文件名 / MIME 挑一个细颗粒图标，而不是清一色 fa-file-lines */
-      fileIcon(f) {
-        const name = String(f && f.name || '').toLowerCase();
-        const type = String(f && f.type || '').toLowerCase();
-        const ext = (name.match(/\.([a-z0-9]+)$/) || [])[1] || '';
-        if (type.startsWith('image/')) return { icon: 'fa-file-image', cls: 'is-image' };
-        if (type.startsWith('video/')) return { icon: 'fa-file-video', cls: 'is-video' };
-        if (type.startsWith('audio/')) return { icon: 'fa-file-audio', cls: 'is-audio' };
-        if (type === 'application/pdf' || ext === 'pdf') return { icon: 'fa-file-pdf', cls: 'is-pdf' };
-        if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return { icon: 'fa-file-zipper', cls: 'is-archive' };
-        if (['js', 'mjs', 'ts', 'py', 'java', 'go', 'rs', 'html', 'css', 'json', 'sh'].includes(ext)) return { icon: 'fa-file-code', cls: 'is-code' };
-        if (['doc', 'docx', 'md', 'txt'].includes(ext)) return { icon: 'fa-file-word', cls: 'is-doc' };
-        if (['xls', 'xlsx', 'csv'].includes(ext)) return { icon: 'fa-file-excel', cls: 'is-sheet' };
-        if (['ppt', 'pptx'].includes(ext)) return { icon: 'fa-file-powerpoint', cls: 'is-slide' };
-        return { icon: 'fa-file-lines', cls: '' };
-      },
+      fileIcon(f) { return window.KVault.fileIconClass(f?.name, f?.displayType || f?.type); },
 
     },
 
@@ -1652,7 +1638,7 @@
           </div>
           <div class="ad-files__list">
             <div class="ad-file kv-transfer-card" v-for="(f, i) in selectedFiles" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }">
-              <span class="ad-file__icon kv-transfer-card__icon" :class="fileIcon(f).cls"><i aria-hidden="true" class="fas" :class="fileIcon(f).icon"></i></span>
+              <span class="ad-file__icon kv-transfer-card__icon" aria-hidden="true"><i :class="fileIcon(f)"></i></span>
               <span class="kv-transfer-card__body">
                 <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
                 <span class="kv-transfer-card__meta">{{ formatSizeLabel(f.size) }} · 来自{{ f.kind === 'local' ? '本地' : '云端' }}</span>
@@ -1673,14 +1659,13 @@
           <div class="ad-files__list">
             <div class="ad-file kv-transfer-card" v-for="(f, i) in session.files" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }"
                  :class="{ 'is-live': phase === 'downloading' && i === doneCount, 'is-done': phase === 'done' || f.status === 'downloaded' }">
-              <span class="ad-file__icon kv-transfer-card__icon" :class="fileIcon(f).cls">
-                <i aria-hidden="true" class="fas" :class="(phase === 'done' || f.status === 'downloaded') ? 'fa-circle-check' : fileIcon(f).icon"></i>
-              </span>
+              <span class="ad-file__icon kv-transfer-card__icon" aria-hidden="true"><i :class="fileIcon(f)"></i></span>
               <span class="kv-transfer-card__body">
                 <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
                 <span class="kv-transfer-card__meta">
                   {{ formatSizeLabel(f.size) }}
-                  <template v-if="phase === 'downloading' && i === doneCount"> · 接收中…</template>
+                  <template v-if="phase === 'done' || f.status === 'downloaded'"> · <i class="fas fa-circle-check" aria-hidden="true"></i> 已接收</template>
+                  <template v-else-if="phase === 'downloading' && i === doneCount"> · 接收中…</template>
                 </span>
               </span>
             </div>
@@ -1764,10 +1749,11 @@
             </div>
             <template v-else>
               <button class="ad-cloudwin__row" v-for="f in cloudFiles" :key="f.key"
-                      :class="{ 'is-picked': isCloudSelected(f) }" @click="selectCloudFile(f)">
-                <i aria-hidden="true" class="fas" :class="isCloudSelected(f) ? 'fa-check-circle' : 'fa-file'"></i>
+                      :class="{ 'is-picked': isCloudSelected(f) }" :aria-pressed="isCloudSelected(f)" @click="selectCloudFile(f)">
+                <i aria-hidden="true" :class="fileIcon(f)"></i>
                 <span class="ad-cloudwin__name">{{ f.name }}</span>
                 <span class="ad-cloudwin__size">{{ formatSizeLabel(f.size) }}</span>
+                <i v-if="isCloudSelected(f)" aria-hidden="true" class="fas fa-check-circle"></i>
               </button>
             </template>
           </div>

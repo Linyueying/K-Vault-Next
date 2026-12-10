@@ -750,7 +750,7 @@
           <!-- 单文件 -->
           <template v-if="!isBundle">
             <div class="hero" :class="toneClass">
-              <div class="hero__thumb"><i :class="iconClass"></i></div>
+              <div class="hero__thumb" aria-hidden="true"><i :class="iconOf(info)"></i></div>
               <div class="hero__text">
                 <!-- 标题优先用分享者自定义的名字，没有才回退真实文件名。
                      下载用的始终是真实文件名 —— 展示名只是展示名。 -->
@@ -783,7 +783,7 @@
           <!-- 合集 -->
           <template v-else>
             <div class="hero tone-bundle">
-              <div class="hero__thumb"><i class="fas fa-boxes-stacked"></i></div>
+              <div class="hero__thumb" aria-hidden="true"><i :class="folderShare ? iconOf(info, true) : 'fas fa-boxes-stacked'"></i></div>
               <div class="hero__text">
                 <h1 class="hero__name" :title="displayTitle" v-text="displayTitle"></h1>
                 <div class="hero__sub">
@@ -855,8 +855,8 @@
                   <i class="fas fa-check"></i>
                 </span>
                 <!-- 图片直接上缩略图：读文件名挑图是反人类的 -->
-                <img v-if="isImage(f)" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError($event, f)" />
-                <span v-else class="bitem__icon" :class="toneOf(f)"><i :class="iconOf(f)"></i></span>
+                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <span v-else class="bitem__icon" :class="toneOf(f)" aria-hidden="true"><i :class="iconOf(f)"></i></span>
                 <span class="bitem__main">
                   <span class="bitem__name" :title="f.fileName" v-text="f.fileName"></span>
                   <span class="bitem__sub">
@@ -886,8 +886,8 @@
             <ul class="bgrid" v-else>
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
                   class="bcell" :class="[toneOf(f), { 'is-picked': f.selected }]">
-                <img v-if="isImage(f)" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError($event, f)" />
-                <div v-else class="bcell__ph"><i :class="iconOf(f)"></i></div>
+                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
                 <span class="check bcell__check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
@@ -1129,26 +1129,25 @@ setTimeout(function () {
 
   var THEME_KEY = 'k-vault-share-theme';
 
-  /* 文件类型 → 图标 / 中文名 / 配色。
-     与 index.html 的 getFileIcon 用同一套 FontAwesome 命名，全站观感一致；
-     配色走页面内的 --tone / --tone-soft 局部令牌（见 <style> 的 .tone-*）。 */
+  /* 保留分享列表现有类型排序、标签与配色；文件图标使用共享的扩展名 / MIME 规则。 */
+  var TYPE_ICON_MIME = { image: 'image/*', video: 'video/*', audio: 'audio/*' };
   var TYPE_META = {
-    image:    { icon: 'fas fa-image',      label: '图片', tone: 'tone-image' },
-    video:    { icon: 'fas fa-video',      label: '视频', tone: 'tone-video' },
-    audio:    { icon: 'fas fa-music',      label: '音频', tone: 'tone-audio' },
-    document: { icon: 'fas fa-file-lines', label: '文档', tone: 'tone-doc' }
+    image:    { label: '图片', tone: 'tone-image' },
+    video:    { label: '视频', tone: 'tone-video' },
+    audio:    { label: '音频', tone: 'tone-audio' },
+    document: { label: '文档', tone: 'tone-doc' }
   };
 
   /* 压缩包 / PDF / 表格等在服务端只归到 document，这里按扩展名再细分一层，
      让清单里一眼能分出「文档」和「压缩包」。 */
   var EXT_META = [
-    { ext: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2'], icon: 'fas fa-file-zipper', label: '压缩包', tone: 'tone-archive' },
-    { ext: ['pdf'], icon: 'fas fa-file-pdf', label: 'PDF', tone: 'tone-doc' },
-    { ext: ['doc', 'docx'], icon: 'fas fa-file-word', label: 'Word', tone: 'tone-doc' },
-    { ext: ['xls', 'xlsx', 'csv'], icon: 'fas fa-file-excel', label: '表格', tone: 'tone-doc' },
-    { ext: ['ppt', 'pptx'], icon: 'fas fa-file-powerpoint', label: '演示稿', tone: 'tone-doc' },
-    { ext: ['txt', 'md', 'log'], icon: 'fas fa-file-lines', label: '文本', tone: 'tone-doc' },
-    { ext: ['json', 'xml', 'yml', 'yaml', 'html', 'css', 'js'], icon: 'fas fa-file-code', label: '代码', tone: 'tone-doc' }
+    { ext: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2'], label: '压缩包', tone: 'tone-archive' },
+    { ext: ['pdf'], label: 'PDF', tone: 'tone-doc' },
+    { ext: ['doc', 'docx'], label: 'Word', tone: 'tone-doc' },
+    { ext: ['xls', 'xlsx', 'csv'], label: '表格', tone: 'tone-doc' },
+    { ext: ['ppt', 'pptx'], label: '演示稿', tone: 'tone-doc' },
+    { ext: ['txt', 'md', 'log'], label: '文本', tone: 'tone-doc' },
+    { ext: ['json', 'xml', 'yml', 'yaml', 'html', 'css', 'js'], label: '代码', tone: 'tone-doc' }
   ];
 
   function extOf(name) {
@@ -1163,7 +1162,7 @@ setTimeout(function () {
     for (var i = 0; i < EXT_META.length; i++) {
       if (EXT_META[i].ext.indexOf(ext) !== -1) return EXT_META[i];
     }
-    return TYPE_META[fileType] || { icon: 'fas fa-file', label: '文件', tone: 'tone-doc' };
+    return TYPE_META[fileType] || { label: '文件', tone: 'tone-doc' };
   }
 
   var shareApp = Vue.createApp({
@@ -1252,7 +1251,6 @@ setTimeout(function () {
     },
 
     computed: {
-      iconClass: function () { return metaOf(this.info.fileType, this.info.fileName).icon; },
       toneClass: function () { return metaOf(this.info.fileType, this.info.fileName).tone; },
       typeLabel: function () { return metaOf(this.info.fileType, this.info.fileName).label; },
 
@@ -1731,19 +1729,17 @@ setTimeout(function () {
       /**
        * 缩略图地址：在流地址基础上把 /file/ 换成 /thumb/，并**保留 query**
        * （密码随 302 透传给 /file/，受保护的文件因此仍走原本的鉴权）。
-       * 缩略图缺失时服务端 302 回原图，所以这里不需要回退分支。
+       * 若缩略图确实加载失败，切换视图时保留原图回退。
        */
       thumbOf: function (file) {
-        return KVault.thumbUrl(this.fileStreamUrl(file));
+        var url = this.fileStreamUrl(file);
+        return file._thumbFallback ? url : KVault.thumbUrl(url);
       },
 
-      /** 一次降级：缩略图失败先退回原图流地址（含 password）。 */
-      onThumbError: function (event, file) {
-        if (!event || !event.target || !file) return;
-        if (!file._thumbFallback) {
-          file._thumbFallback = true;
-          event.target.src = this.fileStreamUrl(file);
-        }
+      /** 缩略图先回退原图流地址（含 password）；都不可用时使用图片图标。 */
+      onThumbError: function (file) {
+        if (this.thumbOf(file) !== this.fileStreamUrl(file)) file._thumbFallback = true;
+        else file._thumbUnavailable = true;
       },
 
       /**
@@ -1863,7 +1859,9 @@ setTimeout(function () {
       },
 
       // ---------- 图标 ----------
-      iconOf: function (file) { return metaOf(file.fileType, file.fileName).icon; },
+      iconOf: function (file, folder) {
+        return KVault.fileIconClass(file.fileName, TYPE_ICON_MIME[file.fileType], folder);
+      },
       toneOf: function (file) { return metaOf(file.fileType, file.fileName).tone; },
       labelOf: function (file) { return metaOf(file.fileType, file.fileName).label; },
 

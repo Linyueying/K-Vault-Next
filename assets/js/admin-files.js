@@ -424,12 +424,8 @@ window.KVaultAdminFiles = {
     },
   },
   thumbnailMethods: {
-    icon(n) {
-      const t = this.type(n);
-      return t === 'image' ? 'fas fa-file-image'
-           : t === 'video' ? 'fas fa-file-video'
-           : t === 'audio' ? 'fas fa-file-audio'
-           : 'fas fa-file';
+    formatFileIcon(name, mime, isFolder = false) {
+      return KVault.fileIconClass(name, mime, isFolder);
     },
     /* 一次降级：缩略图失败先退回原图，原图也失败就交给浏览器自身的破图表现。 */
     onThumbError(event, item) {
@@ -1609,7 +1605,7 @@ window.KVaultAdminFiles = {
       if (targetPath === source || targetPath.startsWith(source + '/')) {
         throw new Error('不能将文件夹移动到自身或子目录内');
       }
-      const task = window.KVaultTransferCenter?.begin({kind:'move', name:folderName, status:'running', detail:'正在移动文件夹'});
+      const task = window.KVaultTransferCenter?.begin({kind:'move', name:folderName, isFolder:true, status:'running', detail:'正在移动文件夹'});
       await this.requestMoveStep(task, '/api/manage/folders', {
         method: 'PUT', credentials: 'include',
         headers: { 'Content-Type': 'application/json' },

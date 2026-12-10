@@ -37,6 +37,7 @@
     const value = { id: row.id, kind: row.kind, name: row.name, status: stale ? 'unknown' : row.status,
       createdAt: row.createdAt, updatedAt: row.updatedAt, bytes: row.bytes, total: row.total, progress: row.progress,
       detail: own ? row.detail : '', local: own, stale };
+    if (row.isFolder === true) value.isFolder = true;
     for (const action of Object.keys(actionStates)) value['can' + action] = own && can(row, action);
     return value;
   }
@@ -75,7 +76,8 @@
   // closures, source links, target directory, share material or transport handles.
   function summary(row, stale) {
     const { id, attempt, kind, name, status, createdAt, updatedAt, bytes, total, progress } = row;
-    return { id, attempt, kind, name, status, createdAt, updatedAt, seenAt: Date.now(), bytes, total, progress, stale: !!stale };
+    return { id, attempt, kind, name, status, createdAt, updatedAt, seenAt: Date.now(), bytes, total, progress, stale: !!stale,
+      ...(row.isFolder === true ? { isFolder: true } : {}) };
   }
   function decode(key, raw) {
     if (!raw || raw.length > 4096) return null;
@@ -84,7 +86,8 @@
     if (!r || typeof r.id !== 'string' || !idPattern.test(r.id) || prefix + r.id !== key || typeof r.attempt !== 'string' || !idPattern.test(r.attempt) || !kinds.has(r.kind) || !(active.has(r.status) || terminal.has(r.status))) return null;
     if (!count(r.createdAt) || !count(r.updatedAt) || !count(r.seenAt) || r.updatedAt < r.createdAt || r.seenAt < r.updatedAt || r.seenAt > Date.now() + 60000 || Date.now() - r.seenAt >= maxAge) return null;
     return { id: r.id, attempt: r.attempt, kind: r.kind, name: displayName(r.name, r.kind), status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt, seenAt: r.seenAt,
-      bytes: count(r.bytes), total: count(r.total), progress: percent(r.progress), stale: r.stale === true };
+      bytes: count(r.bytes), total: count(r.total), progress: percent(r.progress), stale: r.stale === true,
+      ...(r.kind === 'move' && r.isFolder === true ? { isFolder: true } : {}) };
   }
   function removeSaved(id) {
     history.delete(id);
@@ -231,7 +234,8 @@
     if (active.has(local.get(id)?.status) || (previous && active.has(view(previous, false).status))) id = makeId();
     const now = Date.now();
     const row = { id, attempt: options.id === id ? makeId() : id, kind: options.kind, name: fallback[options.kind], status: active.has(options.status) ? options.status : 'running',
-      detail: '', bytes: null, total: null, progress: null, createdAt: now, updatedAt: now, share: shared };
+      detail: '', bytes: null, total: null, progress: null, createdAt: now, updatedAt: now, share: shared,
+      isFolder: options.kind === 'move' && options.isFolder === true };
     fields(row, options); local.set(id, row); save(row); emit('begin', row);
     function finish(patch = {}) {
       if (local.get(id) !== row || !active.has(row.status)) return;

@@ -30,6 +30,49 @@
     return SIZE_FMT.format(n / Math.pow(k, i)) + " " + SIZE_UNITS[i];
   }
 
+  /* Presentation only: never use a filename/MIME icon as a preview or trust decision. */
+  var FILE_ICON_EXTENSIONS = {
+    pdf: "pdf",
+    archive: "zip rar 7z tar gz gzip tgz bz2 tbz tbz2 xz txz zst lz lzma",
+    image: "png jpg jpeg jfif gif webp avif svg bmp ico tif tiff heic heif",
+    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts",
+    audio: "mp3 wav flac aac ogg opus m4a oga aiff wma",
+    document: "doc docx odt rtf pages",
+    spreadsheet: "xls xlsx ods csv tsv numbers",
+    presentation: "ppt pptx odp key",
+    text: "txt md markdown log",
+    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte"
+  };
+  var FILE_ICON_FAMILY_BY_EXT = Object.create(null);
+  Object.keys(FILE_ICON_EXTENSIONS).forEach(function (family) {
+    FILE_ICON_EXTENSIONS[family].split(" ").forEach(function (ext) { FILE_ICON_FAMILY_BY_EXT[ext] = family; });
+  });
+  function fileIconFamily(name, mime, isFolder) {
+    if (isFolder === true) return "folder";
+    var leaf = String(name || "").trim().split(/[\\/]/).pop();
+    var dot = leaf.lastIndexOf(".");
+    var ext = dot > 0 ? leaf.slice(dot + 1).toLowerCase() : "";
+    var t = String(mime || "").split(";")[0].trim().toLowerCase();
+    // .ts can mean TypeScript or MPEG transport stream.
+    if (ext === "ts" && t.startsWith("video/")) return "video";
+    var known = FILE_ICON_FAMILY_BY_EXT[ext];
+    if (known) return known;
+    if (t === "application/pdf") return "pdf";
+    if (/^application\/(?:zip|gzip|zstd|vnd\.rar|x-(?:zip-compressed|7z-compressed|rar(?:-compressed)?|tar|gzip|bzip2?|xz))$/.test(t)) return "archive";
+    if (t.startsWith("image/")) return "image";
+    if (t.startsWith("video/")) return "video";
+    if (t.startsWith("audio/")) return "audio";
+    if (/(?:spreadsheet|ms-excel)/.test(t) || /^text\/(?:csv|tab-separated-values)$/.test(t)) return "spreadsheet";
+    if (/(?:presentation|ms-powerpoint)/.test(t)) return "presentation";
+    if (/(?:wordprocessingml|msword|opendocument\.text)/.test(t) || t === "application/rtf" || t === "text/rtf") return "document";
+    if (/^(?:text\/(?:html|css|javascript|xml)|application\/(?:json|ld\+json|xml|javascript|x-sh))$/.test(t)) return "code";
+    if (t.startsWith("text/")) return "text";
+    return "file";
+  }
+  function fileIconClass(name, mime, isFolder) {
+    return "kv-file-icon kv-file-icon--" + fileIconFamily(name, mime, isFolder);
+  }
+
   /* ------------------------------------------------------------------ *
    * 提示消息（toast）
    *   基准：admin.html —— 时长随文本长度自适应（1400 + len*80，夹在 2600–6000ms）
@@ -1035,6 +1078,8 @@
     formatBytes: formatBytes,
     formatSize: formatBytes, // 别名：多数页面用这个名字
     formatTime: formatTime,
+    fileIconFamily: fileIconFamily,
+    fileIconClass: fileIconClass,
     toastIcon: toastIcon,
     toastDuration: toastDuration,
     toastDelay: toastDelay,

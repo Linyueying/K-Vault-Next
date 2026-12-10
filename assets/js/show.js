@@ -279,10 +279,13 @@
     return media;
   }
 
-  function attachMedia(container, media) {
+  function attachMedia(container, media, item) {
     const notice = document.createElement('span');
     notice.className = 'media-unavailable';
-    notice.textContent = '当前浏览器暂时无法显示这份作品。';
+    const icon = document.createElement('i');
+    icon.className = window.KVault.fileIconClass(item.fileName, item.kind === 'video' ? 'video/*' : 'image/*');
+    icon.setAttribute('aria-hidden', 'true');
+    notice.append(icon, '当前浏览器暂时无法显示这份作品。');
     notice.hidden = true;
     if (media.tagName === 'IMG') {
       const reveal = () => { media.dataset.ready = 'true'; };
@@ -317,7 +320,7 @@
     const frame = document.createElement('span');
     frame.className = 'stack-card__media';
     const media = createMedia(item, false);
-    attachMedia(frame, media);
+    attachMedia(frame, media, item);
     const warmNeighbor = () => {
       if (stack.items[stack.index] === item) warmGroup(stack, stack.drag?.direction || 1);
     };
@@ -462,7 +465,7 @@
     const mediaBox = document.createElement('span');
     mediaBox.className = 'gallery-tile__media';
     const media = createMedia(item, false, isHero);
-    attachMedia(mediaBox, media);
+    attachMedia(mediaBox, media, item);
     if (isHero) startMedia(media, 'high');
     addPlayBadgeIfVideo(mediaBox, item);
 
@@ -509,7 +512,7 @@
     const mediaBox = document.createElement('span');
     mediaBox.className = 'film-frame__media';
     const media = createMedia(item, false, isHero);
-    attachMedia(mediaBox, media);
+    attachMedia(mediaBox, media, item);
     if (isHero) startMedia(media, 'high');
     addPlayBadgeIfVideo(mediaBox, item);
 
@@ -996,7 +999,7 @@
     zoomMedia.replaceChildren();
     updateRatio();
     if (borrowedImage) zoomMedia.append(media);
-    else attachMedia(zoomMedia, media);
+    else attachMedia(zoomMedia, media, item);
 
     dialog.querySelector('h2').textContent = item.title;
     const caption = dialog.querySelector('.lightbox__text p');

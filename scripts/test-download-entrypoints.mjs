@@ -18,6 +18,18 @@ const FILE = 'https://vault.test/file/telegram%3Asample.bin?b=test-bundle&passwo
 const ENTRIES = ['home', 'admin', 'share', 'direct'];
 const tick = () => new Promise(setImmediate);
 
+test('shared presentation uses distinct, safe file families', () => {
+  const window = {};
+  vm.runInNewContext(coreSource, { window });
+  const cls = window.KVault.fileIconClass;
+  assert.equal(cls('reports.zip', '', true), 'kv-file-icon kv-file-icon--folder');
+  assert.equal(cls('reports.ZIP', 'application/octet-stream'), 'kv-file-icon kv-file-icon--archive');
+  assert.equal(cls('说明.PDF'), 'kv-file-icon kv-file-icon--pdf');
+  assert.equal(cls('无扩展名', 'application/pdf; charset=utf-8'), 'kv-file-icon kv-file-icon--pdf');
+  assert.equal(cls('unknown.__proto__'), 'kv-file-icon kv-file-icon--file');
+  assert.equal(cls('"><img src=x>'), 'kv-file-icon kv-file-icon--file');
+});
+
 function section(text, first, last) {
   const start = text.indexOf(first), end = text.indexOf(last, start);
   assert.ok(start >= 0 && end > start, 'entrypoint section must exist: ' + first);
@@ -43,6 +55,7 @@ function mount(entry, options = {}) {
   const node = tag => ({
     tag, style: {}, dataset: {}, textContent: '', hidden: false, disabled: false,
     classList: { add() {} },
+    replaceChildren(...children) { this.children = children; },
     attributes: new Map(),
     setAttribute(name, value) { this.attributes.set(name, value); },
     getAttribute(name) { return this.attributes.get(name) ?? null; },
@@ -546,9 +559,13 @@ for (const page of ['index.html', 'index2.html']) {
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
     const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
-    const receive = h.run(body + '\n    }\ndownloadAirdropFiles', {
+    const fileStatus = page === 'index.html'
+      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
+    const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
-      $: () => ({ textContent: '', value: '' }), toast() {}, stopAirdropRecv() {},
+      $: () => ({ textContent: '', value: '', replaceChildren() {} }),
+      document: { createElement: () => ({setAttribute(){}}), createTextNode: text => text },
+      toast() {}, stopAirdropRecv() {},
       errorMessage: (data, fallback) => data.error || fallback,
     });
     await receive([{ idx: 0, name: 'local.bin' }]);

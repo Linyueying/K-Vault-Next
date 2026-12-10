@@ -90,7 +90,7 @@
     },
     computed: {
       /* 这些原本是模板里重复调用的纯展示函数，提成 computed 后一行内只算一次 */
-      icon() { return this.ui.getFileIcon(this.file.name); },
+      icon() { return this.ui.getFileIcon(this.file.name, this.file.file?.type); },
       longName() { return this.ui.isLongFileName(this.file.name); },
       nodeMode() { return this.ui.taskNodeMode(this.file); },
       nodeLabel() { return this.nodeMode ? this.ui.storageLabel(this.nodeMode) : ""; },
@@ -121,7 +121,7 @@
     template: `
 <div class="task kv-transfer-card">
   <img v-if="file.preview" :src="file.preview" class="task__thumb kv-transfer-card__icon" loading="lazy" decoding="async" alt="" />
-  <div v-else class="task__thumb kv-transfer-card__icon" :data-task-uid="file.previewDeferred ? file.uid : null"><i :class="icon"></i></div>
+  <div v-else class="task__thumb kv-transfer-card__icon" :data-task-uid="file.previewDeferred ? file.uid : null"><i :class="icon" aria-hidden="true"></i></div>
   <div class="task__info kv-transfer-card__body">
     <div class="task__header">
       <div class="task__name kv-transfer-card__name"

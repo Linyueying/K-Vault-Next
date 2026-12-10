@@ -125,6 +125,26 @@ test('authorized peers see a fixed allowlist of summaries; guests and legacy/opa
   h.update({ status: 'running' }); assert.equal(source.center.list().length, 0);
 });
 
+test('only an explicit folder move flag affects the persisted display icon', () => {
+  const b = browser(), source = b.open(), peer = b.open();
+  source.center.setHistoryEnabled(true); peer.center.setHistoryEnabled(true);
+  const folder = source.center.begin({ kind: 'move', name: 'private/目录.zip', isFolder: true });
+  const plain = source.center.begin({ kind: 'move', name: 'README' });
+  const file = source.center.begin({ kind: 'download', name: '资料.zip', isFolder: true });
+  const wrongType = source.center.begin({ kind: 'move', name: '不是目录.zip', isFolder: 'true' });
+  for (const center of [source.center, peer.center]) {
+    const read = id => center.list().find(row => row.id === id);
+    assert.equal(read(folder.id).name, '目录.zip');
+    assert.equal(read(folder.id).isFolder, true);
+    for (const task of [plain, file, wrongType]) assert.equal(read(task.id).isFolder, undefined);
+  }
+  assert.doesNotMatch(b.values.get(prefix + folder.id), /private/);
+  folder.finish({ status: 'done', isFolder: false });
+  assert.equal(peer.center.list().find(row => row.id === folder.id).isFolder, true);
+  const reloaded = b.open(); reloaded.center.setHistoryEnabled(true);
+  assert.equal(reloaded.center.list().find(row => row.id === folder.id).isFolder, true);
+});
+
 test('quiet live owners keep paused rows current; clean exit, BFCache and crashed sources never claim completion', async () => {
   const b = browser(), source = b.open(), peer = b.open();
   source.center.setHistoryEnabled(true); peer.center.setHistoryEnabled(true);

@@ -321,6 +321,35 @@ test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保�
   assert.deepEqual(missingIcons, [], `存在子集 FontAwesome 未包含的图标: ${missingIcons.join(', ')}`);
 });
 
+test('file icon families separate real folders and formats without interpreting names as markup', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'assets/js/app-core.js'), 'utf8');
+  const win = {};
+  new Function('window', src)(win);
+  const { fileIconFamily, fileIconClass } = win.KVault;
+  for (const [name, mime, folder, family] of [
+    ['archive.PDF', '', true, 'folder'],
+    ['README', 'application/octet-stream', false, 'file'],
+    ['设计.PDF', 'application/octet-stream', false, 'pdf'],
+    ['contract', ' Application/PDF; charset=utf-8', false, 'pdf'],
+    ['folder/备份.tar.gz', '', false, 'archive'],
+    ['archive', 'application/x-7z-compressed', false, 'archive'],
+    ['.zip', '', false, 'file'],
+    ['photo.webp', '', false, 'image'],
+    ['camera.ts', 'video/mp2t', false, 'video'],
+    ['script.TS', '', false, 'code'],
+    ['recording.flac', '', false, 'audio'],
+    ['letter.docx', '', false, 'document'],
+    ['transactions.csv', 'text/plain', false, 'spreadsheet'],
+    ['slides.odp', '', false, 'presentation'],
+    ['notes.md', '', false, 'text'],
+    ['foo.__proto__', '', false, 'file'],
+    ['"><img src=x>', '', false, 'file'],
+  ]) {
+    assert.equal(fileIconFamily(name, mime, folder), family, name);
+    assert.equal(fileIconClass(name, mime, folder), 'kv-file-icon kv-file-icon--' + family);
+  }
+});
+
 const chromeAvailable = Boolean(findChrome());
 
 test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable }, async (t) => {
@@ -543,6 +572,25 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.match(afterUpload.statusTitle, /已上传/);
     assert.equal(afterUpload.recentCount, 1);
     assert.equal(afterUpload.clearVisible, true);
+
+    await cdp.eval(`(() => {
+      const key = 'kv_home_history';
+      const existing = JSON.parse(localStorage.getItem(key));
+      const names = ['说明.PDF', '备份.tar.gz', '无后缀'];
+      localStorage.setItem(key, JSON.stringify(existing.concat(names.map((name, i) => ({
+        name, src:'/file/mock-' + i, type:'application/octet-stream', ts:Date.now()
+      })))));
+    })()`);
+    await cdp.goto(`${base}/`);
+    await cdp.waitFor(`() => document.querySelectorAll('#recentList .home-recent-item').length === 4`);
+    const icons = await cdp.eval(`Promise.all([...document.querySelectorAll('#recentList .kv-file-icon:not(.kv-file-icon--image)')].map(async icon => {
+      const mask = getComputedStyle(icon).maskImage;
+      const image = new Image();
+      image.src = mask.slice(5, -2);
+      await image.decode();
+      return {family:icon.className.split('--').pop(), drawn:icon.getBoundingClientRect().width > 0 && image.naturalWidth > 0};
+    }))`);
+    assert.deepEqual(icons, ['pdf','archive','file'].map(family => ({family, drawn:true})));
 
     // 测量 1440 / 390 / 320 浅色 & 深色横向溢出
     const measureOverflow = async (label) => {

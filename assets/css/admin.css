@@ -1633,6 +1633,8 @@ html[data-perf="low"] .admin-dock .dock__indicator{transition:none}
 .rec-toolbar__right{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}
 .rec-count{font-size:.8rem;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .admin-transfer-card { margin-bottom: var(--sp-2); }
+.admin-transfer-filename .kv-file-icon { margin-inline-end: var(--sp-1); color: var(--text-sub); vertical-align: -.15em; }
+.transfer-hub .kv-transfer-card__meta > .kv-file-icon { order: -1; color: var(--text-sub); }
 .transfer-hint{margin:0;color:var(--text-sub);font-size:var(--fs-sm)}
 .transfer-sr-only{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .transfer-notice{position:fixed;z-index:101;left:max(var(--sp-3),env(safe-area-inset-left,0px));right:max(var(--sp-3),env(safe-area-inset-right,0px));

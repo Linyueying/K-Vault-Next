@@ -369,6 +369,8 @@ a { color: inherit; }
   color: inherit;
   text-align: center;
   font-size: .88rem;
+  align-content: center;
+  gap: .45rem;
 }
 .stack__details { align-items: flex-start; min-height: 44px; gap: .75rem; }
 .stack__controls {

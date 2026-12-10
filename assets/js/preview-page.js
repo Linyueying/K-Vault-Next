@@ -68,6 +68,7 @@
       const els = {
         viewer: document.getElementById("viewer"),
         fileName: document.getElementById("fileName"),
+        fileKindIcon: document.getElementById("fileKindIcon"),
         fileType: document.getElementById("fileType"),
         fileSize: document.getElementById("fileSize"),
         copyBtn: document.getElementById("copyBtn"),
@@ -404,9 +405,19 @@
         return "unsupported";
       }
 
+      function makeFileIcon(name, contentType, isFolder) {
+        const icon = document.createElement("i");
+        icon.className = KVault.fileIconClass(name, contentType, isFolder);
+        icon.setAttribute("aria-hidden", "true");
+        return icon;
+      }
+
       function updateHeader() {
         document.title = `${state.fileName} | K-Vault`;
         els.fileName.textContent = state.fileName;
+        // A display-title override may omit the file’s extension.
+        const iconName = getExtension(state.fileName) ? state.fileName : urlPathName(state.fileUrl);
+        els.fileKindIcon.className = KVault.fileIconClass(iconName, state.contentType);
         els.fileType.textContent = displayTypeName(state.kind, state.extension);
         if (state.fileSize > 0) {
           els.fileSize.hidden = false;
@@ -994,7 +1005,7 @@
 
           const name = document.createElement("div");
           name.className = "archive-name";
-          name.textContent = entry.name;
+          name.append(makeFileIcon(entry.name, null, entry.isDirectory), entry.name);
 
           row.append(badge, name);
           if (canPreviewArchiveEntry(entry)) {
@@ -1203,7 +1214,7 @@
             const row = document.createElement("div");
             row.className = "email-attachment";
             const name = document.createElement("span");
-            name.textContent = attachment.name || "未命名附件";
+            name.append(makeFileIcon(attachment.name, attachment.type), attachment.name || "未命名附件");
             const meta = document.createElement("small");
             meta.textContent = attachment.type || "附件";
             row.append(name, meta);
