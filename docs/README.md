@@ -5,6 +5,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 | 我想…… | 去这里 |
 | :--- | :--- |
 | 5 分钟部署一个站点 | [`README.md`](../README.md)（[English](../README-EN.md)） |
+| 设置版本标记、升级或恢复生产站点 | [Pages 部署与恢复手册](guides/pages-deployment.md) |
 | 查阅全部环境变量 | [`.env.example`](../.env.example) |
 | 配置 7 大存储后端 / 排查 R2 绑定 | [`guides/storage-backends.md`](guides/storage-backends.md) |
 | 迁移或上线 Cloudflare D1 数据库 | [`guides/d1-migration-checklist.md`](guides/d1-migration-checklist.md) |
@@ -21,6 +22,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 ## 目录结构
 
 ### 配置与运维 `guides/`
+- [`pages-deployment.md`](guides/pages-deployment.md) — 生产/预览分支、无需构建的默认配置、可选版本标记与回退
 - [`storage-backends.md`](guides/storage-backends.md) — Telegram / R2（含绑定排障）/ S3 / Discord / HuggingFace / WebDAV / GitHub 七种后端逐步配置指南
 - [`d1-migration-checklist.md`](guides/d1-migration-checklist.md) — 旧实例升级、KV / D1 分工、验收与异常恢复
 

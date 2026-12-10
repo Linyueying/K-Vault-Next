@@ -182,7 +182,7 @@ Workers 运行时不带图像库，服务端转码需付费能力，因此缩略
 
 ### 唯一受支持的方式：Cloudflare Pages
 
-构建设置必须**全部留空**（Framework preset 选 `None`，Build command / Build output directory 留空）。根目录就是静态页 + `functions/`，填构建命令反而会部署失败。
+仓库根目录就是静态页与 `functions/` 的发布入口，不需要编译打包。生产跟随发布分支 `main`，`dev` 只用于开发及隔离预览。Pages 框架选 `None`；默认构建命令留空、发布仓库根目录。对于支持后台更新卡片的 Git 集成部署，可选构建命令 `npm run build`、输出目录 `.`，仅写入部署版本标记，不生成 `dist/`。配置、升级及回退见 [Pages 部署与恢复手册](../guides/pages-deployment.md)。
 
 不提供 Docker / Nginx 自托管路径，也不再使用 `frontend/dist`、`frontend/landing`、`_nuxt` 作为部署入口。
 
@@ -202,11 +202,10 @@ Workers 运行时不带图像库，服务端转码需付费能力，因此缩略
 
 ### 最小部署集
 
-1. 绑定 KV，变量名 **`img_url`**
-2. 绑定 R2，变量名 **`R2_BUCKET`**
-3. `BASIC_USER`
-4. `BASIC_PASS`
-5. 一个存储后端的凭据（推荐 `TG_Bot_Token` + `TG_Chat_ID`）
+1. 绑定 KV，绑定名 **`img_url`**。
+2. 配置一种实际文件存储：新装推荐 R2（绑定 **`R2_BUCKET`**）；用 Telegram 时改填 `TG_BOT_TOKEN` 和 `TG_CHAT_ID`，不要求同时启用两种。
+3. 设置 `BASIC_USER` 和 `BASIC_PASS`，密码保存为机密。
+4. 新装再绑定 D1（**`DB`**）并设 `KVAULT_REQUIRE_D1=1`，从后台完成首次接管。旧 KV 单绑定实例的兼容与接管路径见 [D1 迁移清单](../guides/d1-migration-checklist.md)。
 
 > **公网部署必须设 `BASIC_USER` 与 `BASIC_PASS`**，否则管理接口一律 `503 ADMIN_AUTH_NOT_CONFIGURED`（fail-closed）。
 

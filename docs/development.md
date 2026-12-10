@@ -93,7 +93,7 @@ Telegram 虚拟分片只有在保存分片凭据后才确认成功。绑定 D1 �
 
 ## 5. 分支与提交规范
 
-- **`main`**：默认分支兼生产发布分支，始终保持可部署状态，重要版本打 `v1.x.x` Tag。
-- **`dev`**：日常开发分支。新功能与修复在 `dev` 验证通过后，通过 **Squash Merge** 合入 `main`，合并完成后将 `dev` 对齐回 `main`，保持线性提交历史。
+- **`main`**：生产发布分支，不是仓库默认浏览分支；正式版本及变更见 [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases)。
+- **`dev`**：仓库默认分支，也是日常开发和隔离预览分支。新功能与修复先通过 PR 到 `dev`；生产由维护者按发布流程从通过验证的改动发布，不直接改写 `main`。Pages 配置及升级见[部署与恢复手册](guides/pages-deployment.md)。
 - **提交前缀**：遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `perf:` / `docs:` / `chore:`）。
 - **开源协议**：本项目遵循 **GNU AGPL-3.0**（详见 [`LICENSE`](../LICENSE) 与 [`NOTICE`](../NOTICE)）。
