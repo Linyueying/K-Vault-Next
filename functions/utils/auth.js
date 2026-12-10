@@ -205,12 +205,13 @@ export function previewAccessGuard(request, env) {
 }
 
 /**
- * 综合认证检查。管理入口显式为 Basic 凭据启用共享失败保护；普通会话查询不消耗额度。
+ * 综合认证检查。Basic 失败保护默认启用：任何提交 Basic 凭据的调用方都共享
+ * 同一份失败预算；只有明确只需要会话检查的调用方才传 `guardBasic: false` opt-out。
  * @param {{request: Request, env: object}} context
  * @param {{readOnlySession?: boolean, guardBasic?: boolean, recoveryBasic?: boolean}} [options]
  * @returns {ReturnType<typeof authenticate>}
  */
-export function checkAuthentication({ request, env }, { readOnlySession = false, guardBasic = false, recoveryBasic = false } = {}) {
+export function checkAuthentication({ request, env }, { readOnlySession = false, guardBasic = true, recoveryBasic = false } = {}) {
   const cached = requestAuthentication.get(request);
   if (cached?.env === env && cached.readOnlySession === readOnlySession &&
       cached.recoveryBasic === recoveryBasic &&
@@ -222,6 +223,24 @@ export function checkAuthentication({ request, env }, { readOnlySession = false,
   return result;
 }
 
+/**
+ * 在共享失败预算下验证一次 Basic 凭据。
+ *
+ * 冷却期内不验证直接返回剩余延迟；凭据错误时立即记一次失败。调用方一次
+ * 请求最多调一次，避免同一请求被重复计数。
+ * @param {Request} request
+ * @param {object} env
+ * @returns {Promise<{basic: {user: string, authenticated: boolean} | null, retryAfterMs: number}>}
+ */
+async function guardedBasicAttempt(request, env) {
+  const guard = authFailureGuard(request, env);
+  const delay = guard.retryAfterMs();
+  if (delay) return { basic: null, retryAfterMs: delay };
+  const basic = verifyBasicAuth(request, env);
+  if (basic) return { basic, retryAfterMs: 0 };
+  return { basic: null, retryAfterMs: await guard.recordFailure() };
+}
+
 async function authenticate(request, env, readOnlySession, guardBasic, recoveryBasic) {
   if (!isAuthRequired(env)) {
     return { authenticated: true, reason: 'no-auth-required' };
@@ -230,14 +249,14 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
   const token = getSessionFromCookie(request);
   const suppliedBasic = hasBasicAuthorization(request);
   let retryAfterMs = 0;
+  // One request records at most one Basic failure, even when both the
+  // recovery path below and the invalid-session fallback apply.
+  let basicChecked = false;
   if (guardBasic && suppliedBasic && (!token || recoveryBasic)) {
-    const guard = authFailureGuard(request, env);
-    retryAfterMs = guard.retryAfterMs();
-    if (!retryAfterMs) {
-      const basic = verifyBasicAuth(request, env);
-      if (basic) return { authenticated: true, reason: 'basic-auth', user: basic.user };
-      retryAfterMs = await guard.recordFailure();
-    }
+    const attempt = await guardedBasicAttempt(request, env);
+    basicChecked = true;
+    retryAfterMs = attempt.retryAfterMs;
+    if (attempt.basic) return { authenticated: true, reason: 'basic-auth', user: attempt.basic.user };
     if (!token) return { authenticated: false, retryAfterMs };
     // The recovery endpoint may still use a valid existing session if Basic failed or is throttled.
   }
@@ -255,6 +274,14 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
           user: session.user,
           createdAt: session.createdAt,
         };
+      }
+      // A stale or garbage session cookie must not let a wrong Basic password
+      // skip the shared failure budget: fall back to verifying/counting Basic
+      // instead of answering session-invalid immediately.
+      if (guardBasic && suppliedBasic && !basicChecked) {
+        const attempt = await guardedBasicAttempt(request, env);
+        retryAfterMs = attempt.retryAfterMs;
+        if (attempt.basic) return { authenticated: true, reason: 'basic-auth', user: attempt.basic.user };
       }
       return { authenticated: false, reason: 'session-invalid', retryAfterMs };
     } catch (error) {
