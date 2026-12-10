@@ -660,7 +660,7 @@
               <span v-if="record.updatedAt">{{ formatDateTime(record.updatedAt) }}</span>
             </div>
             <div v-if="record.progress != null || (record.status === 'running' && record.local && !record.stale)"
-                 class="admin-transfer-meter" :style="{ '--admin-transfer-progress': record.progress / 100 }">
+                 class="admin-transfer-meter" :style="{ '--admin-transfer-progress': Number.isFinite(record.progress) ? record.progress / 100 : 0 }">
               <progress class="kv-transfer-progress admin-transfer-meter__value" :value="record.progress" max="100"
                         :aria-label="transferKindLabel(record.kind) + '进度'"></progress>
               <div class="kv-transfer-progress" aria-hidden="true">
@@ -2854,7 +2854,7 @@
               </span>
             </div>
             <div v-if="item.state === 'uploading'" class="admin-transfer-meter"
-                 :style="{ '--admin-transfer-progress': item.percent / 100 }">
+                 :style="{ '--admin-transfer-progress': Number.isFinite(item.percent) ? item.percent / 100 : 0 }">
               <progress class="kv-transfer-progress admin-transfer-meter__value" :value="item.percent" max="100"
                         :aria-label="item.file.name + '的上传进度'"></progress>
               <div class="kv-transfer-progress" aria-hidden="true">

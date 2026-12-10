@@ -636,6 +636,18 @@ for (const width of [1100, 360]) {
     await page.evaluate(() => window.motionFixture.update({ status: 'running' }));
     await progress.waitFor();
     assert.equal(await progress.getAttribute('value'), null, 'unknown length stays truly indeterminate');
+    const meter = row.locator('.admin-transfer-meter');
+    const meterRatio = () => meter.evaluate(el => el.style.getPropertyValue('--admin-transfer-progress'));
+    assert.equal(await meterRatio(), '0');
+    // Exercise the presentation boundary with malformed producer data; the
+    // normal registry already sanitizes such values before publishing them.
+    await page.evaluate(() => {
+      const app = window.kvApp;
+      app.transferLiveRows = app.transferLiveRows.map(item => item.name === 'motion.txt'
+        ? { ...item, progress: NaN } : item);
+    });
+    assert.equal(await meterRatio(), '0', 'a non-finite value must not reach the CSS custom property');
+    await page.evaluate(() => { window.kvApp.transferLiveRows = window.KVaultTransferCenter.list(); });
     assert.equal(await animation(fill), 'adminTransferPending');
     await row.getByRole('button', { name: '暂停 motion.txt' }).click();
     await row.getByText('已暂停').waitFor();
@@ -648,6 +660,7 @@ for (const width of [1100, 360]) {
     await page.evaluate(() => window.motionFixture.update({ bytes: 20, total: 100 }));
     await page.waitForFunction(() => document.querySelector('.admin-transfer-meter progress')?.value === 20);
     assert.equal(await progress.getAttribute('value'), '20');
+    assert.equal(await meterRatio(), '0.2', 'finite progress supplies the unitless fill ratio');
     assert.equal(await animation(fill), 'none');
     assert.match(await transition(fill), /transform/);
     await fill.evaluate(el => {
