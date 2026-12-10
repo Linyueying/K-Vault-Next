@@ -1,3 +1,4 @@
+import { STORAGE_MODES as VALID_STORAGE_TYPES } from '../../utils/storage-capabilities.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { MAX_TOTAL_CHUNKS } from '../../utils/chunk-limits.js';
 import { isChunkTaskExpired } from '../../utils/chunk-state.js';
@@ -24,9 +25,6 @@ import { finishPublishedCompletion } from '../../utils/upload-completion/receipt
 
 // Preserve the route's public metadata helpers as well as its Pages entry point.
 export { assertMetadataSizeSafe, KV_METADATA_SAFE_LIMIT } from '../../utils/upload-completion/publication.js';
-
-// 存储类型白名单
-const VALID_STORAGE_TYPES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'webdav', 'github'];
 
 export const onRequestPost = observeUploadRequest('complete', handleUploadRequest);
 

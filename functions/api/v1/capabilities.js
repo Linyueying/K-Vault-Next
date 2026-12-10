@@ -1,3 +1,4 @@
+import { STORAGE_MODES } from '../../utils/storage-capabilities.js';
 import { isUploadBackendConfigured } from '../../utils/upload-capabilities.js';
 import { MAX_IN_MEMORY_ASSEMBLY, MAX_V1_IMPORT_BYTES } from '../../utils/chunk-limits.js';
 import { MAX_UPLOAD_FORM_BYTES } from '../../utils/upload-body.js';
@@ -11,7 +12,6 @@ import { apiSuccess } from '../../utils/api-v1.js';
 
 const API_VERSION = 'v1';
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif', 'image/bmp', 'image/x-icon'];
-const STORAGE_MODES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'webdav', 'github'];
 
 export function detectConfiguredStorages(env) {
   return STORAGE_MODES.filter(mode => isUploadBackendConfigured(mode, env));

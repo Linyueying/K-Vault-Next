@@ -28,7 +28,8 @@ import {
   parseShareOptions,
   validateShareOptions,
 } from "./utils/share-options.js";
-import { DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT, TELEGRAM_WEB_UPLOAD_LIMIT, MAX_IN_MEMORY_ASSEMBLY } from "./utils/chunk-limits.js";
+import { TELEGRAM_WEB_UPLOAD_LIMIT, MAX_IN_MEMORY_ASSEMBLY } from "./utils/chunk-limits.js";
+import { STORAGE_CAPABILITIES as CAP } from "./utils/storage-capabilities.js";
 import { retryR2Op } from "./utils/r2-retry.js";
 
 const MB = 1024 * 1024;
@@ -328,32 +329,32 @@ function validateDirectUpload(storageMode, fileSize, env) {
   const githubLimit = storageMode === "github" ? getGitHubWebUploadLimit(env) : DIRECT_UPLOAD_MAX_BYTES;
   const limits = {
     telegram: {
-      maxBytes: TELEGRAM_WEB_UPLOAD_LIMIT,
+      maxBytes: CAP.telegram.directMaxBytes,
       status: 413,
       message: "Cloudflare Pages 上的 Telegram 网页上传限制为 20MB。较大的浏览器上传请使用 R2、S3、WebDAV 或 GitHub，或直接把文件发到 Telegram 后使用 Webhook 回链。",
     },
     discord: {
-      maxBytes: DISCORD_UPLOAD_LIMIT,
+      maxBytes: CAP.discord.directMaxBytes,
       status: 413,
       message: "Discord 上传上限受服务器加成影响，K-Vault 默认按 25MB 保守处理。",
     },
     huggingface: {
-      maxBytes: HUGGINGFACE_UPLOAD_LIMIT,
+      maxBytes: CAP.huggingface.directMaxBytes,
       status: 413,
       message: "HuggingFace regular upload is capped at 35MB in K-Vault. Use another storage backend for larger files.",
     },
     r2: {
-      maxBytes: DIRECT_UPLOAD_MAX_BYTES,
+      maxBytes: CAP.r2.directMaxBytes,
       status: 413,
       message: `R2 网页直传上限为 ${DIRECT_UPLOAD_MAX_BYTES / MB}MB，更大文件请使用分片上传（支持至 10GB）。`,
     },
     s3: {
-      maxBytes: DIRECT_UPLOAD_MAX_BYTES,
+      maxBytes: CAP.s3.directMaxBytes,
       status: 413,
       message: `S3 网页直传上限为 ${DIRECT_UPLOAD_MAX_BYTES / MB}MB，更大文件请使用分片上传。`,
     },
     webdav: {
-      maxBytes: DIRECT_UPLOAD_MAX_BYTES,
+      maxBytes: CAP.webdav.directMaxBytes,
       status: 413,
       message: `WebDAV 网页直传上限为 ${DIRECT_UPLOAD_MAX_BYTES / MB}MB，更大文件请使用分片上传。`,
     },

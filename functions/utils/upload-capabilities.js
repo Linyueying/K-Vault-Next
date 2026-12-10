@@ -1,24 +1,21 @@
 // Declarative configuration only; no provider checks or maintenance jobs.
 import { supportsNativeS3 } from './s3-native-plan.js';
+import { STORAGE_CAPABILITIES as CAP } from './storage-capabilities.js';
 import { envValue } from './env-config.js';
 import { hasHuggingFaceConfig } from './huggingface.js';
 import { hasWebDAVConfig } from './webdav.js';
 import { shouldWriteTelegramMetadata } from './telegram.js';
 import { getGitHubConfig, hasGitHubConfig } from './github.js';
 import {
-  MAX_FILE_SIZE_S3_NATIVE, MIN_PART_SIZE_S3_NATIVE, MAX_PART_SIZE_S3_NATIVE, MAX_PARTS_S3_NATIVE,
-  MAX_IN_MEMORY_ASSEMBLY, MAX_FILE_SIZE_R2, MAX_TOTAL_CHUNKS, CHUNK_SIZE_R2, CHUNK_SIZE_TELEGRAM,
-  TELEGRAM_WEB_UPLOAD_LIMIT,
-  TELEGRAM_CHUNKED_MAX_FILE_SIZE,
-  DISCORD_UPLOAD_LIMIT,
-  HUGGINGFACE_UPLOAD_LIMIT, GITHUB_CONTENTS_UPLOAD_LIMIT,
+  MIN_PART_SIZE_S3_NATIVE, MAX_PART_SIZE_S3_NATIVE, MAX_PARTS_S3_NATIVE,
+  MAX_IN_MEMORY_ASSEMBLY, MAX_TOTAL_CHUNKS, CHUNK_SIZE_R2, CHUNK_SIZE_TELEGRAM,
 } from './chunk-limits.js';
 
 const MB = 1024 * 1024;
 const DIRECT_UPLOAD_THRESHOLD = 20 * MB;
 // Browser plans and this deployment's physical adapters must agree before bytes are sent.
 export function getGitHubWebUploadLimit(env) {
-  return getGitHubConfig(env).mode === 'contents' ? GITHUB_CONTENTS_UPLOAD_LIMIT : MAX_IN_MEMORY_ASSEMBLY;
+  return getGitHubConfig(env).mode === 'contents' ? CAP.github.contentsMaxBytes : CAP.github.directMaxBytes;
 }
 
 export function supportsTelegramMultipart(env) {
@@ -36,15 +33,15 @@ export function getRangeChunkedConfig(storageMode, env) {
   if (storageMode === 'telegram' && supportsTelegramMultipart(env)) {
     return {
       chunkSize: CHUNK_SIZE_TELEGRAM,
-      minBytes: TELEGRAM_WEB_UPLOAD_LIMIT + 1,
-      maxBytes: TELEGRAM_CHUNKED_MAX_FILE_SIZE,
+      minBytes: CAP.telegram.directMaxBytes + 1,
+      maxBytes: CAP.telegram.multipartMaxBytes,
     };
   }
   if (storageMode === 'r2' && env.R2_BUCKET) {
     return {
       chunkSize: CHUNK_SIZE_R2,
       minBytes: CHUNK_SIZE_R2 + 1,
-      maxBytes: Math.min(MAX_FILE_SIZE_R2, MAX_TOTAL_CHUNKS * CHUNK_SIZE_R2),
+      maxBytes: Math.min(CAP.r2.multipartMaxBytes, MAX_TOTAL_CHUNKS * CHUNK_SIZE_R2),
     };
   }
   return null;
@@ -54,9 +51,9 @@ export function getRemoteUploadLimit(storageMode, env) {
   switch (storageMode) {
     case 'r2': return 250 * MB;
     case 'telegram':
-      return canUseTelegramUrlChunking(env) ? 180 * MB : TELEGRAM_WEB_UPLOAD_LIMIT;
-    case 'discord': return DISCORD_UPLOAD_LIMIT;
-    case 'huggingface': return HUGGINGFACE_UPLOAD_LIMIT;
+      return canUseTelegramUrlChunking(env) ? 180 * MB : CAP.telegram.directMaxBytes;
+    case 'discord': return CAP.discord.directMaxBytes;
+    case 'huggingface': return CAP.huggingface.directMaxBytes;
     case 'github':
       // Contents and Releases have different K-Vault writer budgets.
       return getGitHubWebUploadLimit(env);
@@ -115,25 +112,25 @@ export function getUploadLimits(env = {}, { allowChunked = true } = {}) {
   const plans = {
     telegram: {
       streamDirect: typeof FixedLengthStream === 'function',
-      maxBytes: canChunkTelegram ? TELEGRAM_CHUNKED_MAX_FILE_SIZE : TELEGRAM_WEB_UPLOAD_LIMIT,
-      directThreshold: TELEGRAM_WEB_UPLOAD_LIMIT,
+      maxBytes: canChunkTelegram ? CAP.telegram.multipartMaxBytes : CAP.telegram.directMaxBytes,
+      directThreshold: CAP.telegram.directMaxBytes,
       supportsChunkUpload: canChunkTelegram,
       message: canChunkTelegram ? 'Telegram 20 MiB 以内直传，更大的文件使用 18 MiB 虚拟分片，上限 2 GiB。'
         : '当前上传方式仅支持 Telegram 单消息直传，上限 20 MiB。',
     },
-    r2: { ...filePlan(MAX_FILE_SIZE_R2),
+    r2: { ...filePlan(CAP.r2.multipartMaxBytes),
       ...(allowChunked && env.R2_BUCKET && typeof FixedLengthStream === 'function' ? { streamDirect: true } : {}) },
     s3: {
-      ...filePlan(nativeS3 ? MAX_FILE_SIZE_S3_NATIVE : MAX_IN_MEMORY_ASSEMBLY, nativeS3
-        ? `S3 暂存上传上限 40 MiB；支持逐片摘要的本地文件在符合条件的目录可原生分片，最高 ${MAX_FILE_SIZE_S3_NATIVE / MB} MiB。`
+      ...filePlan(nativeS3 ? CAP.s3.multipartMaxBytes : CAP.s3.stagedMaxBytes, nativeS3
+        ? `S3 暂存上传上限 40 MiB；支持逐片摘要的本地文件在符合条件的目录可原生分片，最高 ${CAP.s3.multipartMaxBytes / MB} MiB。`
         : 'S3 暂存上传上限 40 MiB。'),
-      stagedMaxBytes: MAX_IN_MEMORY_ASSEMBLY,
-      ...(nativeS3 && { nativeMultipart: { maxBytes: MAX_FILE_SIZE_S3_NATIVE, minPartBytes: MIN_PART_SIZE_S3_NATIVE,
+      stagedMaxBytes: CAP.s3.stagedMaxBytes,
+      ...(nativeS3 && { nativeMultipart: { maxBytes: CAP.s3.multipartMaxBytes, minPartBytes: MIN_PART_SIZE_S3_NATIVE,
         maxPartBytes: MAX_PART_SIZE_S3_NATIVE, maxParts: MAX_PARTS_S3_NATIVE } }),
     },
-    discord: filePlan(DISCORD_UPLOAD_LIMIT, 'Discord 项目上限为 25 MiB，实际还受频道和供应商限制。'),
-    huggingface: filePlan(HUGGINGFACE_UPLOAD_LIMIT),
-    webdav: filePlan(MAX_IN_MEMORY_ASSEMBLY, 'WebDAV 单文件上限为 40 MiB。'),
+    discord: filePlan(CAP.discord.multipartMaxBytes, 'Discord 项目上限为 25 MiB，实际还受频道和供应商限制。'),
+    huggingface: filePlan(CAP.huggingface.multipartMaxBytes),
+    webdav: filePlan(CAP.webdav.multipartMaxBytes, 'WebDAV 单文件上限为 40 MiB。'),
     github: filePlan(gitHubLimit, `GitHub 当前模式单文件上限为 ${gitHubLimit / MB} MiB。`),
   };
   for (const [mode, plan] of Object.entries(plans)) {

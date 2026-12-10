@@ -41,6 +41,7 @@
  * INVALID_SCOPE + invalidScopes[], never silently filtered.
  */
 
+import { STORAGE_MODES as VALID_STORAGES } from './storage-capabilities.js';
 import {
   insertTokenRecord,
   updateTokenRecord,
@@ -72,7 +73,7 @@ const STAT_KEY_PREFIX = 'token_stat:';
  * fail-closed —— 宁可让人去后台勾一下，也不要默认把发布能力发给所有旧 Token。
  */
 const VALID_SCOPES = new Set(['upload', 'read', 'delete', 'paste', 'share']);
-export const VALID_STORAGES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'webdav', 'github'];
+export { VALID_STORAGES };
 const TOKEN_ID_LENGTH = 12;
 const TOKEN_SECRET_LENGTH = 40;
 const TOKEN_SALT_LENGTH = 16;
