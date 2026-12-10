@@ -31,6 +31,7 @@
     "test:templates": "node scripts/verify-templates.mjs",
     "test:styles": "python3 scripts/check_styles.py",
     "check:types": "tsc --noEmit -p tsconfig.json",
+    "check:types:core": "node scripts/check-core-types.cjs",
     "check": "python3 scripts/check_style.py && python3 scripts/check_tokens.py && python3 scripts/check_styles.py && python3 scripts/check_shared.py && python3 scripts/check_functions.py && node scripts/verify-templates.mjs"
   },
   "devDependencies": {

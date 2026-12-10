@@ -54,6 +54,7 @@ jobs:
           NODE
           npm ci --prefix "$tools_dir" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund
           PATH="$tools_dir/node_modules/.bin:$PATH" npm run check:types
+          NODE_PATH="$tools_dir/node_modules" npm run check:types:core
           echo 'TypeScript check passed.'
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
