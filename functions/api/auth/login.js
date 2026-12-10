@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../../utils/operational-events.js';
 /**
  * 登录 API
@@ -44,6 +45,7 @@ function rateLimited(milliseconds, headers = {}) {
 
 /**
  * 显式拒绝 GET，防止任何方法混淆或意外执行
+ * @returns {Response}
  */
 export function onRequestGet() {
   return new Response(JSON.stringify({
@@ -58,6 +60,11 @@ export function onRequestGet() {
   });
 }
 
+/**
+ * POST /api/auth/login —— IP 节流 + 密码失败保护 + 账户级失败锁定 + 会话创建。
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 

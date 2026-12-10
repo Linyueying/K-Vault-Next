@@ -1,3 +1,4 @@
+// @ts-check
 import { passkeySite } from '../../utils/passkey-store.js';
 /**
  * 检查认证状态 API
@@ -14,8 +15,56 @@ import { getConfiguredUploadBackends, getUploadLimits, publicLimit } from '../..
 
 const CONSOLE_NODES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'github'];
 
+/**
+ * getGuestConfig 的返回：供前端展示的访客上传配置（guest.js 会去掉内部的
+ * source 标记，只留这三个字段）。
+ * @typedef {object} GuestUploadInfo
+ * @property {boolean} enabled
+ * @property {number} maxFileSize
+ * @property {number} dailyLimit
+ */
+
+/**
+ * 隔空投送配置（runtime-config.js airdrop 组：fromEnv / normalizeAirdropConfig
+ * 的产出形状）。
+ * @typedef {object} AirdropConfig
+ * @property {boolean} enabled
+ * @property {boolean} guestAllowed
+ * @property {boolean} guestReceiveAllowed
+ * @property {number} maxFileSize
+ * @property {number} dailyLimit
+ * @property {number} ttlMinutes
+ * @property {number} statsRetention
+ * @property {'kv' | 'env'} [source]
+ */
+
+/**
+ * 隔空投送中转节点（airdrop.js availableBackends 的返回元素）。
+ * @typedef {object} AirdropNode
+ * @property {string} key - 后端键（'r2' | 'telegram'）
+ * @property {string} label
+ * @property {number} maxBytes
+ */
+
+/**
+ * buildAirdropInfo 的返回：前端可见的隔空投送能力；探测失败时 ttlMinutes 缺省。
+ * @typedef {object} AirdropCapabilityInfo
+ * @property {boolean} enabled
+ * @property {boolean} guestAllowed
+ * @property {boolean} guestReceiveAllowed
+ * @property {AirdropNode[]} nodes
+ * @property {number} [ttlMinutes]
+ */
+
 // Scope this to the upload console's existing authorization and controls. In
 // particular, anonymous private-site visitors never get the owner's nodes.
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {GuestUploadInfo} guestUpload
+ * @param {boolean} authRequired
+ * @param {boolean} authenticated
+ * @returns {{version: 1, status: number, storage: object | null}}
+ */
 function uploadBootstrap(env, guestUpload, authRequired, authenticated) {
   const limits = getUploadLimits(env, { allowChunked: authRequired && authenticated });
   if (authRequired && !authenticated) {
@@ -36,10 +85,14 @@ function uploadBootstrap(env, guestUpload, authRequired, authenticated) {
  *
  * 这里只下发"能不能用、能传多大"这类**非敏感**信息，不下发任何房间凭证。
  * 前端拿它做两件事：功能关闭时直接隐藏入口；访客不可用时把入口置灰并提示登录。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {Promise<AirdropCapabilityInfo>}
  */
 async function buildAirdropInfo(env) {
   try {
-    const cfg = await getAirdropConfig(env);
+    // getRuntimeConfig 的返回类型是 Promise<object>；这里按 airdrop 组的
+    // 真实形状转换（见 AirdropConfig）。
+    const cfg = /** @type {AirdropConfig} */ (await getAirdropConfig(env));
     // 可用中转节点（R2 / Telegram）；发端在界面上二选一，默认值由前端沿用
     // index 页当前选的节点。没有可用节点则功能整体不可用。
     const nodes = availableBackends(env);
@@ -60,6 +113,11 @@ async function buildAirdropInfo(env) {
   }
 }
 
+/**
+ * GET /api/auth/check —— 返回认证态与前端可见的上传 / 隔空投送能力。
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   const { env, request } = context;
 
@@ -80,7 +138,7 @@ export async function onRequestGet(context) {
       airdrop = await buildAirdropInfo(env);
       if (authRequired) authResult = await checkAuthentication(context);
     }
-    const scopedUpload = authenticated => includeUpload
+    const scopedUpload = (/** @type {boolean} */ authenticated) => includeUpload
       ? { uploadBootstrap: uploadBootstrap(env, guestConfig, authRequired, authenticated) }
       : {};
 
@@ -159,6 +217,9 @@ export async function onRequestGet(context) {
  *
  * 这个响应随会话 Cookie 变化。缺 `no-store` 时，中间缓存（或浏览器启发式
  * 缓存）可能把「已登录」的结果拿去应答另一个人 —— 那是最糟糕的一类缓存事故。
+ * @param {object} body
+ * @param {number} [status]
+ * @returns {Response}
  */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
