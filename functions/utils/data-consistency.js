@@ -4,6 +4,7 @@ import { readD1Authority } from './d1-authority.js';
 import { VALID_STORAGES } from './api-token.js';
 import { normalizeFolderPath } from './file-list.js';
 import { probeConsistencyObject } from './data-consistency-providers.js';
+import { probeTelegramConsistency } from './data-consistency-telegram.js';
 
 /** @typedef {'records'|'sessions'|'parts'|'objects'} Scope */
 /** @typedef {'complete'|'partial'|'not_checked'|'unavailable'} Coverage */
@@ -13,14 +14,30 @@ import { probeConsistencyObject } from './data-consistency-providers.js';
 /** @typedef {{head?: (key: string) => Promise<R2Summary|null>, list?: (options: {prefix: string, limit: number, include: string[], cursor?: string}) => Promise<{objects: R2Summary[], truncated: boolean, cursor?: string}>}} R2Read */
 /** @typedef {{DB?: ReadDatabase, img_url?: {get: (key: string, type: string) => Promise<unknown>, getWithMetadata?: (key: string, type: string) => Promise<{value: ReadableStream|null, metadata?: unknown}>}, R2_BUCKET?: R2Read}} Bindings */
 /** @typedef {{kind: string, locator: string}} Example */
+/** @typedef {{locator: string, name: string, folderPath: string, kinds: string[]}} ProblemFile */
+/** @typedef {{id: string, kv_key?: string, storage_key?: string, problem_name?: string, problem_folder?: string}} ProblemRecord */
 /** @typedef {{kind: 'file'|'folder', value: string}|{kind: 'global', through?: number}} Target */
-/** @typedef {{scope: Scope|'all', after: string, target?: Target}} Query */
+/** @typedef {{scope: Scope|'all', after: string, target?: Target, telegram?: boolean}} Query */
 /** @typedef {'issues_found'|'partially_checked'|'not_checked'|'empty'|'no_issues_found'} ReportStatus */
-/** @typedef {{scope: Scope, coverage: Coverage, scanned: number, verified: number, notChecked: number, skipReasons: Record<string, number>, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string}} Check */
+/** @typedef {{scope: Scope, coverage: Coverage, scanned: number, verified: number, notChecked: number, skipReasons: Record<string, number>, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string, sampled?: number, problemFiles?: ProblemFile[], reviewFiles?: ProblemFile[]}} Check */
 
 const PAGE = 12;
 const OBJECT_PAGE = 6;
 const EXAMPLES = 8;
+// An opt-in page may verify more records via continuations, but a single
+// request can start at most four Telegram probes (up to eight getFile calls).
+const TELEGRAM_ROWS_PER_PAGE = 4;
+const PROBLEM_NAME_LENGTH = 160;
+const PROBLEM_FOLDER_LENGTH = 320;
+// Do not project locators or credentials even if damaged metadata contains
+// one of them in a UI display field. Labels never take upstream text.
+const CREDENTIAL_VARIABLES = [
+  'BASIC_PASS', 'WEBDAV_SERVER_PASSWORD', 'TG_BOT_TOKEN', 'TG_Bot_Token', 'TELEGRAM_WEBHOOK_SECRET',
+  'TG_WEBHOOK_SECRET', 'FILE_URL_SECRET', 'TG_FILE_URL_SECRET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY',
+  'S3_SESSION_TOKEN', 'WEBDAV_PASSWORD', 'WEBDAV_BEARER_TOKEN', 'WEBDAV_TOKEN', 'GITHUB_TOKEN', 'HF_TOKEN',
+  'DISCORD_BOT_TOKEN', 'DISCORD_WEBHOOK_URL',
+];
+const PRIVATE_LABEL = /https?:|(?:^|[\s/])(?:Basic|Bearer)\s+[^\s]+|kvault_[A-Za-z0-9-]+_[A-Za-z0-9_-]{16,}|\d{5,}:\w[\w-]{16,}|(?:^|[?&;\s])(?:token|cookie|authorization|password|signature|x-amz-signature|k_vault_session)\s*=/i;
 // A long grace period and a narrow producer fingerprint exclude normal in-flight publication.
 // Multipart receipts, Collect, AirDrop, move objects and arbitrary bucket objects are not inventoried.
 const MIN_AGE = 3 * 24 * 60 * 60 * 1000;
@@ -33,11 +50,20 @@ const PROBE_REASONS = new Set([
   'provider_unavailable', 'provider_status_unverified', 'probe_aborted', 'probe_timeout',
   'provider_request_unverified',
 ]);
+// These describe individual Telegram records; store/config throttling and
+// cancellation are page-level uncertainty and should not flood review lists.
+const TELEGRAM_REVIEW_REASONS = new Set([
+  'locator_unverified', 'provider_node_unverified', 'provider_metadata_unverified', 'provider_absence_unverified',
+  'provider_access_denied', 'provider_redirect', 'provider_unavailable', 'provider_status_unverified',
+  'provider_request_unverified', 'probe_timeout',
+]);
 const IDENTIFIER_BYTES = 1024;
 const PROVIDER_METADATA_BYTES = 32 * 1024;
 const PROBE_PAGE_TIMEOUT_MS = 8_000;
 const RECORD_COLUMNS = `rowid AS seq, id, kv_key, folder_path, storage, storage_key, uploaded_at, updated_at,
   file_size, is_folder, purge_started, trashed_at, length(trim(file_name)) AS has_name,
+  CASE WHEN length(file_name) <= ${PROBLEM_NAME_LENGTH} THEN file_name END AS problem_name,
+  CASE WHEN length(folder_path) <= ${PROBLEM_FOLDER_LENGTH} THEN folder_path END AS problem_folder,
   CASE WHEN storage_extra IS NULL THEN 1
     WHEN length(CAST(storage_extra AS BLOB)) <= ${PROVIDER_METADATA_BYTES} THEN json_valid(storage_extra)
     ELSE NULL END AS metadata_valid,
@@ -51,16 +77,18 @@ const RECORD_COLUMNS = `rowid AS seq, id, kv_key, folder_path, storage, storage_
  * @returns {Query|null}
  */
 export function parseConsistencyQuery(query) {
-  for (const field of ['check', 'target', 'fileId', 'folderPath', 'scope', 'after', 'through']) {
+  for (const field of ['check', 'target', 'fileId', 'folderPath', 'scope', 'after', 'through', 'telegram']) {
     if (query.getAll(field).length > 1) return null;
   }
   const scope = query.get('scope');
   const after = query.get('after') ?? '';
   const kind = query.get('target');
+  const telegram = query.has('telegram');
+  if (telegram && (query.get('telegram') !== '1' || (kind !== 'global' && kind !== 'folder'))) return null;
   if (kind === 'global') {
     if (scope !== 'records' || query.has('fileId') || query.has('folderPath')) return null;
     const rawThrough = query.get('through');
-    if (!query.has('after') && rawThrough === null) return { scope: 'records', after: '', target: { kind } };
+    if (!query.has('after') && rawThrough === null) return { scope: 'records', after: '', target: { kind }, telegram };
     // A client cannot grow a page by modifying the window: both endpoints
     // are safe integers and every request is independently capped.
     const positive = /^[1-9]\d{0,15}$/;
@@ -68,7 +96,7 @@ export function parseConsistencyQuery(query) {
     const cursor = Number(after);
     const through = Number(rawThrough);
     if (!Number.isSafeInteger(cursor) || !Number.isSafeInteger(through) || cursor >= through) return null;
-    return { scope: 'records', after, target: { kind, through } };
+    return { scope: 'records', after, target: { kind, through }, telegram };
   }
   if (query.has('through')) return null;
   if (kind !== null) {
@@ -80,7 +108,7 @@ export function parseConsistencyQuery(query) {
     if (!value || value !== value.trim() || /[\u0000-\u001f\u007f\ufffd]/.test(value) ||
         new TextEncoder().encode(value).length > IDENTIFIER_BYTES ||
         (!file && normalizeFolderPath(value) !== value)) return null;
-    return { scope: 'records', after, target: { kind, value } };
+    return { scope: 'records', after, target: { kind, value }, telegram: file || telegram };
   }
   if (query.has('fileId') || query.has('folderPath')) return null;
   if (scope === null || scope === 'all') return after ? null : { scope: 'all', after };
@@ -99,7 +127,9 @@ export function parseConsistencyQuery(query) {
  * @returns {Check}
  */
 function newCheck(scope) {
-  return { scope, coverage: 'complete', scanned: 0, verified: 0, notChecked: 0, skipReasons: {}, findings: {}, examples: [], next: null };
+  return { scope, coverage: 'complete', scanned: 0, verified: 0, notChecked: 0,
+    skipReasons: {}, findings: {}, examples: [], next: null,
+    ...(scope === 'records' ? { sampled: 0, problemFiles: [], reviewFiles: [] } : {}) };
 }
 
 /**
@@ -130,16 +160,80 @@ function finishPage(check) {
 }
 
 /**
+ * Bounded display metadata for an authenticated finding. It is deliberately
+ * distinct from record IDs, storage keys, share links and provider metadata.
+ * @param {unknown} raw
+ * @param {ProblemRecord} row
+ * @param {Bindings} env
+ * @returns {string}
+ */
+function problemLabel(raw, row, env) {
+  if (typeof raw !== 'string' || PRIVATE_LABEL.test(raw)) return '';
+  const label = raw.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  if (PRIVATE_LABEL.test(label)) return '';
+  for (const key of [row.id, row.kv_key, row.storage_key]) {
+    if (typeof key === 'string' && key && (label === key || key.length >= 12 && label.includes(key))) return '';
+  }
+  for (const field of CREDENTIAL_VARIABLES) {
+    const secret = /** @type {Record<string, unknown>} */ (env)[field];
+    if (typeof secret === 'string' && secret && (label.includes(secret) || secret.trim() && label.includes(secret.trim()))) return '';
+  }
+  return label;
+}
+
+/** @param {string} identity @returns {Promise<string>} */
+async function findingLocator(identity) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+  return Array.from(new Uint8Array(digest, 0, 8), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * @param {ProblemFile[]} items
+ * @param {string} locator
+ * @param {string} kind
+ * @param {ProblemRecord} row
+ * @param {Bindings} env
+ */
+function appendFileListing(items, locator, kind, row, env) {
+  const previous = items.find(item => item.locator === locator);
+  if (previous) {
+    if (!previous.kinds.includes(kind)) previous.kinds.push(kind);
+    return;
+  }
+  items.push({ locator,
+    name: problemLabel(row.problem_name, row, env), folderPath: problemLabel(row.problem_folder, row, env),
+    kinds: [kind] });
+}
+
+/**
  * @param {Check} check
  * @param {string} kind
  * @param {string} identity
+ * @param {{row: ProblemRecord, env: Bindings}} [problem]
  */
-async function note(check, kind, identity) {
+async function note(check, kind, identity, problem) {
   check.findings[kind] = (check.findings[kind] || 0) + 1;
-  if (check.examples.length === EXAMPLES) return;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
-  const locator = Array.from(new Uint8Array(digest, 0, 8), byte => byte.toString(16).padStart(2, '0')).join('');
-  check.examples.push({ kind, locator });
+  const includeExample = check.examples.length < EXAMPLES;
+  if (!includeExample && !problem) return;
+  const locator = await findingLocator(identity);
+  if (includeExample) check.examples.push({ kind, locator });
+  if (problem && check.problemFiles) appendFileListing(check.problemFiles, locator, kind, problem.row, problem.env);
+}
+
+/**
+ * @param {Check} check
+ * @param {string} reason
+ * @param {ProblemRecord} row
+ * @param {Bindings} env
+ */
+async function noteTelegramReview(check, reason, row, env) {
+  if (!check.reviewFiles || !TELEGRAM_REVIEW_REASONS.has(reason)) return;
+  const locator = await findingLocator(row.id);
+  // An already confirmed problem stays in that list; do not duplicate it
+  // with an inconclusive reason, which is still visible in the skip totals.
+  if (!check.problemFiles?.some(item => item.locator === locator)) {
+    appendFileListing(check.reviewFiles, locator, reason, row, env);
+  }
 }
 
 /**
@@ -264,8 +358,17 @@ async function scanRecords(env, db, options, now, check, signal, through) {
     batch = await rows(db.prepare(`SELECT ${RECORD_COLUMNS}
       FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?`).bind(after, PAGE + 1));
   }
+  let telegramRows = 0;
+  let telegramThrottled = false;
+  let consumed = 0;
   for (const row of batch.slice(0, PAGE)) {
-    if (row.is_folder === 1 || row.purge_started === 2 || (target && row.trashed_at != null)) {
+    const telegram = row.storage === 'telegram' || row.storage === 'kv';
+    const active = row.is_folder !== 1 && row.purge_started !== 2 && !(target && row.trashed_at != null);
+    // Cut the page before the next Telegram record rather than silently
+    // dropping eligible work. The raw row cursor still advances monotonically.
+    if (active && telegram && options.telegram && !telegramThrottled && telegramRows >= TELEGRAM_ROWS_PER_PAGE) break;
+    consumed++;
+    if (!active) {
       // The page budget includes non-active entries. A targeted report does
       // not count directory markers, tombstones or trashed records as files.
       if (!target) {
@@ -278,10 +381,12 @@ async function scanRecords(env, db, options, now, check, signal, through) {
     if (!row.has_name || row.metadata_valid === 0 || !STORAGE_TYPES.has(row.storage) ||
         !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
         !Number.isSafeInteger(row.uploaded_at) || row.uploaded_at <= 0) {
-      await note(check, 'abnormal_file_record', row.id);
+      await note(check, 'abnormal_file_record', row.id, { row, env });
     }
-    if (typeof row.storage_key !== 'string' || !row.storage_key.trim()) {
-      if (row.storage === 'r2') await note(check, 'missing_r2_object_key', row.id);
+    // Telegram locators are typed and verified by its adapter from indexed
+    // metadata, not reconstructed from the physical storage key.
+    if (!telegram && (typeof row.storage_key !== 'string' || !row.storage_key.trim())) {
+      if (row.storage === 'r2') await note(check, 'missing_r2_object_key', row.id, { row, env });
       skip(check, 'missing_storage_key');
       continue;
     }
@@ -295,33 +400,49 @@ async function scanRecords(env, db, options, now, check, signal, through) {
       skip(check, 'recent_record');
       continue;
     }
+    if (telegram && !options.telegram) {
+      skip(check, 'telegram_opt_in_required');
+      continue;
+    }
     if (row.metadata_valid !== 1) {
       skip(check, 'provider_metadata_unverified');
       continue;
     }
+    if (telegram && telegramThrottled) {
+      skip(check, 'provider_throttled');
+      continue;
+    }
     let result;
     try {
-      result = await probeConsistencyObject({ env, row, signal });
+      if (telegram) {
+        telegramRows++;
+        result = await probeTelegramConsistency({ env, row, signal });
+      } else result = await probeConsistencyObject({ env, row, signal });
     } catch {
       skip(check, 'provider_unavailable');
+      if (telegram) await noteTelegramReview(check, 'provider_unavailable', row, env);
       continue;
     }
     if (result.state === 'unknown') {
       const reason = result.reason && PROBE_REASONS.has(result.reason) ? result.reason : 'provider_unavailable';
       skip(check, reason);
+      if (telegram) {
+        if (reason === 'provider_throttled') telegramThrottled = true;
+        else await noteTelegramReview(check, reason, row, env);
+      }
       continue;
     }
     if (result.state === 'missing' && recent) {
       skip(check, 'recent_record');
       continue;
     }
-    if (target || result.state === 'missing') {
+    if (target || telegram || result.state === 'missing') {
       // Compare the whole locator snapshot, including provider namespace or
       // version metadata. A live move/replacement does not verify this record.
       let stillIndexed;
       try {
         stillIndexed = await db.prepare(`SELECT 1 FROM files
-          WHERE rowid = ? AND id = ? AND storage = ? AND storage_key = ?
+          WHERE rowid = ? AND id = ? AND storage = ? AND storage_key IS ?
           AND is_folder = 0 AND purge_started = 0 AND updated_at IS ? AND trashed_at IS ?
           AND uploaded_at IS ? AND folder_path IS ? AND storage_extra IS ? AND file_size IS ?`
         ).bind(row.seq, row.id, row.storage, row.storage_key, row.updated_at, row.trashed_at,
@@ -335,12 +456,22 @@ async function scanRecords(env, db, options, now, check, signal, through) {
         continue;
       }
     }
+    if (result.state === 'sampled') {
+      check.sampled = (check.sampled || 0) + 1;
+      skip(check, 'telegram_sampled');
+      continue;
+    }
+    if (result.state === 'index_issue') {
+      await note(check, 'telegram_index_issue', row.id, { row, env });
+      skip(check, 'telegram_index_issue');
+      continue;
+    }
     if (result.state === 'missing') {
-      await note(check, row.storage === 'r2' ? 'indexed_r2_object_missing' : 'indexed_object_missing', row.id);
+      await note(check, row.storage === 'r2' ? 'indexed_r2_object_missing' : 'indexed_object_missing', row.id, { row, env });
     }
     check.verified++;
   }
-  if (batch.length > PAGE) check.next = String(batch[PAGE - 1].seq);
+  if (consumed && batch.length > consumed) check.next = String(batch[consumed - 1].seq);
   finishPage(check);
 }
 

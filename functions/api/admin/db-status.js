@@ -37,7 +37,7 @@ export async function onRequest(context) {
       405, {}, { Allow: apply ? 'POST, OPTIONS' : 'GET, OPTIONS' });
   }
   const consistency = url.searchParams.get('check') === 'consistency';
-  if (!consistency && ['target', 'fileId', 'folderPath', 'through'].some(field => url.searchParams.has(field))) {
+  if (!consistency && ['target', 'fileId', 'folderPath', 'through', 'telegram'].some(field => url.searchParams.has(field))) {
     return apiError('INVALID_CHECK', '指定文件或目录时须使用一致性检查。', 400);
   }
   if (consistency) {

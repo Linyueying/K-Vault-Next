@@ -71,7 +71,7 @@ async function output(response) {
   assert.equal(response.headers.get('cache-control'),'private, no-store');
   assert.equal(response.headers.get('cdn-cache-control'),'no-store');
   const text=await response.text();
-  assert.doesNotMatch(text,/private-object|private-name|private-folder|fixture-global-only|private-provider-text/);
+  assert.doesNotMatch(text,/private-object|fixture-global-only|private-provider-text/);
   const report=JSON.parse(text);
   assert.equal(report.target,'global');
   assert.ok(Number.isSafeInteger(report.through) && report.through>=0);
@@ -189,6 +189,7 @@ test('unsupported providers and recent absence stay unverified; stable absence a
   assert.equal(check.next,null);
   assert.equal(check.examples.length,1);
   assert.match(check.examples[0].locator,/^[a-f\d]{16}$/);
+  assert.deepEqual(check.problemFiles,[{locator:check.examples[0].locator,name:'private-name.txt',folderPath:'private-folder',kinds:['indexed_r2_object_missing']}]);
 });
 
 test('a moved index does not turn upstream metadata into a stale finding', async t => {

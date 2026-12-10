@@ -1779,6 +1779,7 @@ html[data-theme="dark"] .cfg-disclosure{border-top-color:rgba(148,163,184,.12)}
 .cfg-disclosure[open]>summary .cfg-row__chevron{transform:rotate(90deg)}
 .cfg-diagnostic-list{margin:4px 0;color:var(--text-muted);font-size:.78rem;line-height:1.45}
 ul.cfg-diagnostic-list{padding-inline-start:1.4em}
+.consistency-problem-list{overflow-wrap:anywhere;word-break:normal;line-break:strict}
 /* 目录操作：复用设置表面的原生弹窗，单名称表单用无内卡的选项行。 */
 .folder-create-dialog{box-sizing:border-box;width:min(420px,calc(100% - 32px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;border:1px solid var(--hairline);border-radius:var(--group-radius);--kv-corner-fill:var(--group-bg-elevated);background:var(--kv-corner-fill);color:var(--text-main);box-shadow:var(--shadow-elevated)}
 .folder-create-dialog::backdrop{background:rgba(15,23,42,.36)}

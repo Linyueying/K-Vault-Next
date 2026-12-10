@@ -1,3 +1,4 @@
+import './test-consistency-telegram-api.mjs';
 import './test-consistency-targets.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -110,7 +111,7 @@ test('consistency uses the real authenticated, no-store, same-origin GET chain; 
   assert.equal(f.writes(), 0);
 });
 
-test('reports retained expired work, abnormal rows, missing indexed R2 and genuine reference gaps but no names or keys', async t => {
+test('reports the authorized file names for confirmed record issues without exposing raw references or unrelated scope labels', async t => {
   const f = fixture(t);
   f.putFile('confirmed-file', keyFor('file'));
   f.putObject(keyFor('file'));
@@ -138,9 +139,11 @@ test('reports retained expired work, abnormal rows, missing indexed R2 and genui
   const response = await call(f.env);
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.doesNotMatch(body, /private|pending|expired-session|stale-record|r2_\d+/);
+  assert.doesNotMatch(body, /private-owner|private-resume|private-part|private-etag|private-name|pending|expired-session|stale-record|r2_\d+/);
   const { records, objects, sessions, parts } = checksByScope(JSON.parse(body));
   assert.deepEqual(records.findings, { indexed_r2_object_missing: 1, abnormal_file_record: 1, missing_r2_object_key: 1 });
+  assert.deepEqual(records.problemFiles.map(item => item.name), ['private-filename.txt','private-filename.txt']);
+  for (const check of [objects,sessions,parts]) assert.equal('problemFiles' in check,false);
   assert.equal(records.verified, 2);
   assert.equal(records.notChecked, 4, 'in-flight purge, unverified provider, missing key and fresh record are not evidence');
   assert.equal(records.scanned, records.verified + records.notChecked);

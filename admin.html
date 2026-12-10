@@ -1480,6 +1480,24 @@
         <span v-if="consistencyTarget.kind === 'sample'" class="cfg-row__val">抽样检查</span>
         <span v-else class="cfg-row__val cfg-row__val--wrap">{{ consistencyTarget.kind === 'file' ? '文件：' : '文件夹：' }}{{ consistencyTarget.label }}</span>
       </div>
+      <div v-if="consistencyTarget.kind === 'folder'" class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta">
+          <strong id="consistency-folder-telegram">核对 Telegram 文件</strong>
+          <span id="consistency-folder-telegram-note">默认不核对 Telegram。超过两片时只抽查首尾，不代表整份文件完整。更改后需要重新检查。</span>
+        </div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" role="switch" aria-labelledby="consistency-folder-telegram" aria-describedby="consistency-folder-telegram-note"
+                   :checked="consistencyTelegram" :disabled="consistencyBusy"
+                   @change="setFolderConsistencyTelegram($event.target.checked)">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
+      </div>
+      <div v-if="consistencyTarget.kind === 'file'" class="cfg-row">
+        <div class="cfg-row__meta"><span>若文件存于 Telegram，会自动核对；超过两片时只抽查首尾，不代表整份文件完整。</span></div>
+      </div>
       <div class="cfg-row">
         <div class="cfg-row__meta">
           <strong>检查状态</strong>
@@ -1490,6 +1508,45 @@
           <i v-if="consistencySummary().kind === 'ok'" class="fas fa-circle-check" aria-hidden="true"></i>
           <span>{{ consistencySummary().title }}</span>
         </span>
+      </div>
+      <div v-if="!consistencyBusy &amp;&amp; !consistencyQueue.length &amp;&amp; consistencyProblemFiles.length" class="cfg-row">
+        <div class="cfg-row__meta">
+          <strong>已确认的问题文件</strong>
+          <ul v-if="consistencyProblemFiles.length" class="cfg-diagnostic-list consistency-problem-list">
+            <li v-for="(file,index) in consistencyFilePage(consistencyProblemFiles,consistencyProblemPage)" :key="index">
+              <strong>{{ file.name }}</strong>
+              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
+            </li>
+          </ul>
+          <div v-if="consistencyFilePages(consistencyProblemFiles) > 1" class="cfg-group-ops" role="group" aria-label="问题文件分页">
+            <button type="button" class="cfg-reset-link" :disabled="consistencyProblemPage === 0"
+                    aria-label="上一页问题文件" @click="consistencyProblemPage--">上一页</button>
+            <span aria-live="polite">第 {{ consistencyProblemPage + 1 }} / {{ consistencyFilePages(consistencyProblemFiles) }} 页</span>
+            <button type="button" class="cfg-reset-link" :disabled="consistencyProblemPage + 1 >= consistencyFilePages(consistencyProblemFiles)"
+                    aria-label="下一页问题文件" @click="consistencyProblemPage++">下一页</button>
+          </div>
+        </div>
+      </div>
+      <div v-if="!consistencyBusy &amp;&amp; !consistencyQueue.length &amp;&amp; consistencyReviewFiles.length" class="cfg-row">
+        <div class="cfg-row__meta">
+          <strong>未能确认的文件</strong>
+          <span>本次无法确认这些文件的状态，不表示文件缺失。</span>
+          <ul v-if="consistencyReviewFiles.length" class="cfg-diagnostic-list consistency-problem-list">
+            <li v-for="(file,index) in consistencyFilePage(consistencyReviewFiles,consistencyReviewPage)" :key="index">
+              <strong>{{ file.name }}</strong>
+              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
+            </li>
+          </ul>
+          <div v-if="consistencyFilePages(consistencyReviewFiles) > 1" class="cfg-group-ops" role="group" aria-label="未能确认的文件分页">
+            <button type="button" class="cfg-reset-link" :disabled="consistencyReviewPage === 0"
+                    aria-label="上一页未能确认的文件" @click="consistencyReviewPage--">上一页</button>
+            <span aria-live="polite">第 {{ consistencyReviewPage + 1 }} / {{ consistencyFilePages(consistencyReviewFiles) }} 页</span>
+            <button type="button" class="cfg-reset-link" :disabled="consistencyReviewPage + 1 >= consistencyFilePages(consistencyReviewFiles)"
+                    aria-label="下一页未能确认的文件" @click="consistencyReviewPage++">下一页</button>
+          </div>
+        </div>
       </div>
       <details v-if="consistencyChecks.length" class="cfg-disclosure">
         <summary class="cfg-row cfg-row--btn">
@@ -1550,6 +1607,21 @@
         <div class="cfg-row__meta"><strong>检查范围</strong></div>
         <span class="cfg-row__val cfg-row__val--wrap">所有已登记的文件</span>
       </div>
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta">
+          <strong id="consistency-global-telegram">核对 Telegram 文件</strong>
+          <span id="consistency-global-telegram-note">默认不核对 Telegram。超过两片时只抽查首尾，不代表整份文件完整。更改后需要重新检查。</span>
+        </div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" role="switch" aria-labelledby="consistency-global-telegram" aria-describedby="consistency-global-telegram-note"
+                   :checked="globalCheckTelegram" :disabled="globalCheckState === 'running'"
+                   @change="setGlobalConsistencyTelegram($event.target.checked)">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
+      </div>
       <div class="cfg-row">
         <div class="cfg-row__meta">
           <strong>检查状态</strong>
@@ -1561,6 +1633,47 @@
           <span>{{ globalConsistencySummary().title }}</span>
         </span>
       </div>
+      <div v-if="globalCheckState === 'done' &amp;&amp; (globalProblemFiles.length || globalProblemReloaded)" class="cfg-row">
+        <div class="cfg-row__meta">
+          <strong>已确认的问题文件</strong>
+          <span v-if="globalProblemReloaded">刷新前的问题文件列表未保留，需要时请重新开始检查。</span>
+          <ul v-if="globalProblemFiles.length" class="cfg-diagnostic-list consistency-problem-list">
+            <li v-for="(file,index) in consistencyFilePage(globalProblemFiles,globalProblemPage)" :key="index">
+              <strong>{{ file.name }}</strong>
+              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
+            </li>
+          </ul>
+          <div v-if="consistencyFilePages(globalProblemFiles) > 1" class="cfg-group-ops" role="group" aria-label="问题文件分页">
+            <button type="button" class="cfg-reset-link" :disabled="globalProblemPage === 0"
+                    aria-label="上一页问题文件" @click="globalProblemPage--">上一页</button>
+            <span aria-live="polite">第 {{ globalProblemPage + 1 }} / {{ consistencyFilePages(globalProblemFiles) }} 页</span>
+            <button type="button" class="cfg-reset-link" :disabled="globalProblemPage + 1 >= consistencyFilePages(globalProblemFiles)"
+                    aria-label="下一页问题文件" @click="globalProblemPage++">下一页</button>
+          </div>
+        </div>
+      </div>
+      <div v-if="globalCheckState === 'done' &amp;&amp; (globalReviewFiles.length || globalReviewReloaded)" class="cfg-row">
+        <div class="cfg-row__meta">
+          <strong>未能确认的文件</strong>
+          <span>本次无法确认这些文件的状态，不表示文件缺失。</span>
+          <span v-if="globalReviewReloaded">刷新前的待核对文件列表未保留，需要时请重新开始检查。</span>
+          <ul v-if="globalReviewFiles.length" class="cfg-diagnostic-list consistency-problem-list">
+            <li v-for="(file,index) in consistencyFilePage(globalReviewFiles,globalReviewPage)" :key="index">
+              <strong>{{ file.name }}</strong>
+              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
+            </li>
+          </ul>
+          <div v-if="consistencyFilePages(globalReviewFiles) > 1" class="cfg-group-ops" role="group" aria-label="未能确认的文件分页">
+            <button type="button" class="cfg-reset-link" :disabled="globalReviewPage === 0"
+                    aria-label="上一页未能确认的文件" @click="globalReviewPage--">上一页</button>
+            <span aria-live="polite">第 {{ globalReviewPage + 1 }} / {{ consistencyFilePages(globalReviewFiles) }} 页</span>
+            <button type="button" class="cfg-reset-link" :disabled="globalReviewPage + 1 >= consistencyFilePages(globalReviewFiles)"
+                    aria-label="下一页未能确认的文件" @click="globalReviewPage++">下一页</button>
+          </div>
+        </div>
+      </div>
       <details class="cfg-disclosure">
         <summary class="cfg-row cfg-row--btn">
           <span class="cfg-row__meta"><strong>展开全局检查详情</strong></span>
@@ -1570,6 +1683,7 @@
           <div class="cfg-row__meta">
             <strong>检查进度</strong>
             <span>已读 {{ globalCheckProgress.scanned }} 条 · 已核对 {{ globalCheckProgress.verified }} 条 · 未核对 {{ globalCheckProgress.unchecked }} 条 · 问题 {{ globalCheckProgress.issues }} 项</span>
+            <span v-if="globalCheckProgress.sampled">仅抽查首尾 {{ globalCheckProgress.sampled }} 个 Telegram 文件，未核对整份文件。</span>
             <span>已完成 {{ globalCheckProgress.pages }} 批。留在此页面时会自动逐批检查，直至完成或暂停。</span>
           </div>
         </div>
