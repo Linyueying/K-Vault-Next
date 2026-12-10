@@ -38,11 +38,11 @@ import { canDiscardUncommittedFile } from './file-record.js';
  * @typedef {object} BufferedRollback
  * @property {BufferedStorageBackend} type
  * @property {string} [key]
- * @property {string} [versionId]
+ * @property {string | null} [versionId] - S3 putObject 的 x-amz-version-id 可能为 null
  * @property {string} [channelId]
  * @property {string} [messageId]
  * @property {string} [mode]
- * @property {string} [webhookId]
+ * @property {string | null} [webhookId] - Discord webhook 上传返回的 webhookId 可能为 null
  * @property {string} [path]
  * @property {string} [etag]
  * @property {string} [storageKey]
@@ -114,7 +114,9 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
     }
     case 'discord': {
       const r = await uploadToDiscord(bytes, fileName, type, env);
-      if (!r.success) throw new BufferedProviderError(r.error || 'Discord 上传失败');
+      // success 是 true/false 字面量联合；strictNullChecks 关时真值判断
+      // 不收窄 else 分支，须用 === false 显式比较（discord.js 同）。
+      if (r.success === false) throw new BufferedProviderError(r.error || 'Discord 上传失败');
       fields = { discordChannelId: r.channelId, discordMessageId: r.messageId, discordAttachmentId: r.attachmentId,
         discordUploadMode: r.mode, discordWebhookId: r.webhookId || undefined, discordSourceUrl: r.sourceUrl };
       rollback = { type: storage, channelId: r.channelId, messageId: r.messageId, mode: r.mode, webhookId: r.webhookId };
@@ -187,12 +189,12 @@ export async function rollbackBufferedObject(env, receipt) {
     switch (receipt.type) {
       case 's3': return await createS3Client(env).deleteObject(receipt.key, { versionId: receipt.versionId });
       case 'discord':
-        // deleteDiscordMessage 解构 mode/webhookId 并实际使用（webhook 校验
-        // 与 webhook 删除分支），但 discord.js 的 JSDoc 未给它们标注类型；
-        // 经 any 传入同一对象，调用不变，待 discord.js 标注时去掉转换。
-        return await deleteDiscordMessage(receipt.channelId, receipt.messageId, env, /** @type {any} */ ({
+        // discord 模式的 rollback 一定带 channelId/messageId（writeBufferedObject
+        // 的 discord 分支从上传结果里取，两者都是必填字符串）；options 已在
+        // discord.js 标注，不再需要 any 转换。
+        return await deleteDiscordMessage(/** @type {string} */ (receipt.channelId), /** @type {string} */ (receipt.messageId), env, {
           missingIsSuccess: true, mode: receipt.mode, webhookId: receipt.webhookId,
-        }));
+        });
       case 'huggingface': return await deleteFromHuggingFace(receipt.path, env);
       case 'webdav': return await deleteFromWebDAV(receipt.path, env, { etag: receipt.etag });
       case 'github': return await deleteFromGitHub(receipt.storageKey, receipt.metadata, env);

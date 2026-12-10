@@ -1,3 +1,4 @@
+// @ts-check
 import { safeNativeS3Path } from './s3-native-plan.js';
 
 /**
@@ -6,16 +7,69 @@ import { safeNativeS3Path } from './s3-native-plan.js';
  * 兼容 AWS S3、MinIO、BackBlaze B2、阿里云 OSS 等
  */
 
+/**
+ * @typedef {object} S3Credentials
+ * @property {string} accessKeyId
+ * @property {string} secretAccessKey
+ * @property {string} region
+ * @property {string} service
+ */
+
+/**
+ * @typedef {object} S3ClientConfig
+ * @property {string} endpoint
+ * @property {string} [region]
+ * @property {string} bucket
+ * @property {string} accessKeyId
+ * @property {string} secretAccessKey
+ */
+
+/**
+ * @typedef {object} S3PutOptions
+ * @property {string} [contentType]
+ * @property {number} [contentLength]
+ * @property {string} [sha256]
+ * @property {Record<string, string>} [metadata]
+ */
+
+/**
+ * @typedef {object} S3MultipartRequestOptions
+ * @property {Record<string, string>} [headers]
+ * @property {BodyInit | null} [body]
+ * @property {string} [sha256]
+ * @property {number} [timeout]
+ * @property {AbortSignal} [signal]
+ */
+
+/**
+ * @typedef {object} S3PartInfo
+ * @property {number} partNumber
+ * @property {number} size
+ * @property {string} etag
+ */
+
 // --- 加密工具 ---
 
+/**
+ * @param {string | ArrayBuffer | Uint8Array<ArrayBufferLike>} data
+ * @returns {Promise<string>}
+ */
 async function sha256Hex(data) {
     const buffer = typeof data === 'string'
         ? new TextEncoder().encode(data)
         : data;
-    const hash = await crypto.subtle.digest('SHA-256', buffer);
+    // TextEncoder 产出 Uint8Array<ArrayBuffer>，调用方也只传 ArrayBuffer 或
+    // Uint8Array<ArrayBuffer>；TS 的 BufferSource 不接受 ArrayBufferLike
+    // 泛型，这里在同一点转换，调用不变。
+    const hash = await crypto.subtle.digest('SHA-256', /** @type {BufferSource} */ (buffer));
     return arrayBufferToHex(hash);
 }
 
+/**
+ * @param {string | ArrayBuffer | Uint8Array<ArrayBufferLike>} key
+ * @param {string | ArrayBuffer | Uint8Array<ArrayBufferLike>} data
+ * @returns {Promise<ArrayBuffer>}
+ */
 async function hmacSha256(key, data) {
     const keyBuffer = typeof key === 'string'
         ? new TextEncoder().encode(key)
@@ -25,11 +79,15 @@ async function hmacSha256(key, data) {
         : data;
 
     const cryptoKey = await crypto.subtle.importKey(
-        'raw', keyBuffer, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+        'raw', /** @type {BufferSource} */ (keyBuffer), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
     );
-    return await crypto.subtle.sign('HMAC', cryptoKey, dataBuffer);
+    return await crypto.subtle.sign('HMAC', cryptoKey, /** @type {BufferSource} */ (dataBuffer));
 }
 
+/**
+ * @param {ArrayBuffer} buffer
+ * @returns {string}
+ */
 function arrayBufferToHex(buffer) {
     return Array.from(new Uint8Array(buffer))
         .map(b => b.toString(16).padStart(2, '0'))
@@ -37,6 +95,10 @@ function arrayBufferToHex(buffer) {
 }
 
 // URI 编码 (RFC 3986)
+/**
+ * @param {string} str
+ * @returns {string}
+ */
 function uriEncode(str) {
     // AWS 要求的额外字符编码
     return encodeURIComponent(str).replace(/!/g, '%21')
@@ -48,6 +110,15 @@ function uriEncode(str) {
 
 // --- AWS Signature V4 签名 ---
 
+/**
+ * @param {string} method
+ * @param {string | URL} url
+ * @param {Record<string, string>} headers
+ * @param {any} body - 调用方传流时已知其哈希（knownHash），这里不哈希流
+ * @param {S3Credentials} credentials
+ * @param {string} [knownHash]
+ * @returns {Promise<Record<string, string>>}
+ */
 async function signRequest(method, url, headers, body, credentials, knownHash) {
     const { accessKeyId, secretAccessKey, region, service } = credentials;
     const parsedUrl = new URL(url);
@@ -113,20 +184,47 @@ async function signRequest(method, url, headers, body, credentials, knownHash) {
     return headers;
 }
 
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+/**
+ * 非空 ASCII 可见字符 token（uploadId / etag）；作类型谓词，调用方靠它收窄。
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 const safeXmlToken = value => typeof value === 'string' && value.length > 0 &&
     value.length <= 1024 && /^[\x21-\x7e]+$/.test(value);
+/**
+ * @param {string} value
+ * @returns {string}
+ */
 const xmlEscape = value => value.replace(/[<>&"']/g, ch => (
     { '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[ch]
 ));
+/**
+ * @param {string} value
+ * @returns {string}
+ */
 const xmlUnescape = value => value.replace(/&(lt|gt|amp|quot|apos);/g, (_, entity) => (
     { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[entity]
 ));
+/**
+ * @param {string} xml
+ * @param {string} tag
+ * @returns {string | null}
+ */
 function xmlTag(xml, tag) {
     const value = xml.match(new RegExp(`<${tag}>([^<]*)</${tag}>`))?.[1];
     return value === undefined ? null : xmlUnescape(value.trim());
 }
 
+/**
+ * @param {Response} response
+ * @returns {Promise<string>}
+ */
 async function readXML(response) {
     const limit = 256 * 1024;
     const reader = response.body?.getReader();
@@ -147,10 +245,16 @@ async function readXML(response) {
     }
 }
 
+/**
+ * @param {Response} response
+ * @param {string} xml
+ * @param {string} root
+ * @returns {string}
+ */
 function checkXMLResult(response, xml, root) {
     const parsedCode = xmlTag(xml, 'Code');
     if (!response.ok || /^<Error[\s>]/.test(xml)) {
-        const code = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(parsedCode || '') ? parsedCode : 'S3_REQUEST_FAILED';
+        const code = parsedCode && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(parsedCode) ? parsedCode : 'S3_REQUEST_FAILED';
         throw new S3MultipartError(code, response.status);
     }
     const result = xml.match(new RegExp(`^<${root}(?:\\s[^>]*)?>([\\s\\S]*)</${root}>$`));
@@ -159,6 +263,10 @@ function checkXMLResult(response, xml, root) {
 }
 
 export class S3MultipartError extends Error {
+    /**
+     * @param {string} code
+     * @param {number} status
+     */
     constructor(code, status) {
         super('S3 multipart request failed');
         this.code = code;
@@ -169,6 +277,9 @@ export class S3MultipartError extends Error {
 // --- S3 Client 类 ---
 
 export class S3Client {
+    /**
+     * @param {S3ClientConfig} config
+     */
     constructor(config) {
         this.endpoint = config.endpoint.replace(/\/$/, '');
         this.region = config.region || 'us-east-1';
@@ -177,11 +288,18 @@ export class S3Client {
         this.secretAccessKey = config.secretAccessKey;
     }
 
+    /**
+     * @param {string} key
+     * @returns {string}
+     */
     _getUrl(key) {
         // 使用 path-style URL 以兼容所有 S3 服务
         return `${this.endpoint}/${this.bucket}/${key}`;
     }
 
+    /**
+     * @returns {S3Credentials}
+     */
     _getCredentials() {
         return {
             accessKeyId: this.accessKeyId,
@@ -193,9 +311,16 @@ export class S3Client {
 
     /**
      * 上传文件
+     * @param {string} key
+     * @param {BodyInit | Uint8Array<ArrayBufferLike> | null} body - TS 的 BodyInit 只接受
+     *   Uint8Array<ArrayBuffer>，而 BufferedBody 用 ArrayBufferLike 泛型；运行时
+     *   fetch 接受任意 Uint8Array，内部 fetch 处转换
+     * @param {S3PutOptions} [options]
+     * @returns {Promise<{etag: string | null, versionId: string | null}>}
      */
     async putObject(key, body, options = {}) {
         const url = this._getUrl(key);
+        /** @type {Record<string, string>} */
         const headers = {};
 
         if (options.contentType) {
@@ -225,7 +350,7 @@ export class S3Client {
         const response = await fetch(url, {
             method: 'PUT',
             headers: signedHeaders,
-            body,
+            body: /** @type {BodyInit | null} */ (body),
             ...(streaming ? { duplex: 'half', redirect: 'manual' } : {}),
         });
 
@@ -239,9 +364,13 @@ export class S3Client {
 
     /**
      * 获取文件
+     * @param {string} key
+     * @param {{range?: string}} [options]
+     * @returns {Promise<Response | null>}
      */
     async getObject(key, options = {}) {
         const url = this._getUrl(key);
+        /** @type {Record<string, string>} */
         const headers = {};
 
         if (options.range) {
@@ -266,6 +395,9 @@ export class S3Client {
 
     /**
      * 删除文件
+     * @param {string} key
+     * @param {{versionId?: string | null}} [options]
+     * @returns {Promise<boolean>}
      */
     async deleteObject(key, { versionId } = {}) {
         if (!key || key.split('/').some(segment => !segment || /^\.{1,2}$/.test(segment)) || /[?#%\\]/.test(key)) {
@@ -292,6 +424,8 @@ export class S3Client {
 
     /**
      * 获取文件头信息
+     * @param {string} key
+     * @returns {Promise<{contentLength: number, contentType: string | null, etag: string | null, lastModified: string | null} | null>}
      */
     async headObject(key) {
         const url = this._getUrl(key);
@@ -315,6 +449,13 @@ export class S3Client {
         };
     }
 
+    /**
+     * @param {string} method
+     * @param {string} key
+     * @param {Record<string, any>} query
+     * @param {S3MultipartRequestOptions} [options]
+     * @returns {Promise<Response>}
+     */
     async _multipartRequest(method, key, query, options = {}) {
         // These new operations only use generated object keys in safe folder paths.
         if (!safeNativeS3Path(key)) {
@@ -325,10 +466,12 @@ export class S3Client {
         const headers = await signRequest(method, url, { ...options.headers }, options.body ?? null,
             this._getCredentials(), options.sha256);
         const signal = AbortSignal.timeout(options.timeout ?? 12000);
-        const response = await fetch(url, {
+        // workerd 要求流式 body 配 duplex: 'half'；TS 5.9 的 DOM 库没有
+        // RequestInit.duplex，这里转换同一对象，调用不变。
+        const response = await fetch(url, /** @type {RequestInit} */ ({
             method, headers, body: options.body, duplex: 'half', redirect: 'manual',
             signal: options.signal ? AbortSignal.any([options.signal, signal]) : signal,
-        });
+        }));
         // workerd supports manual/follow; never resend a signed request to Location.
         if (response.status >= 300 && response.status < 400) {
             void response.body?.cancel().catch(() => {});
@@ -337,6 +480,12 @@ export class S3Client {
         return response;
     }
 
+    /**
+     * @param {string} key
+     * @param {string} taskId
+     * @param {string} contentType
+     * @returns {Promise<string>}
+     */
     async createMultipart(key, taskId, contentType) {
         const response = await this._multipartRequest('POST', key, { uploads: '' }, { headers: {
             'content-type': contentType, 'x-amz-meta-kvault-upload-id': taskId,
@@ -349,6 +498,16 @@ export class S3Client {
         return uploadId;
     }
 
+    /**
+     * @param {string} key
+     * @param {string} uploadId
+     * @param {number} partNumber
+     * @param {BodyInit | null} body
+     * @param {number} size
+     * @param {string} sha256
+     * @param {AbortSignal} [signal]
+     * @returns {Promise<string>}
+     */
     async uploadMultipartPart(key, uploadId, partNumber, body, size, sha256, signal) {
         if (!/^[a-f0-9]{64}$/.test(sha256)) throw new S3MultipartError('S3_CHECKSUM_INVALID', 0);
         // The real SHA-256 of this part is supplied by the current browser
@@ -365,8 +524,15 @@ export class S3Client {
         return etag;
     }
 
+    /**
+     * @param {string} key
+     * @param {string} uploadId
+     * @param {number} maxParts
+     * @returns {Promise<S3PartInfo[]>}
+     */
     async listMultipartParts(key, uploadId, maxParts) {
         let marker = 0;
+        /** @type {S3PartInfo[]} */
         const parts = [];
         for (let page = 0; page <= maxParts; page++) {
             const response = await this._multipartRequest('GET', key,
@@ -397,6 +563,12 @@ export class S3Client {
         throw new S3MultipartError('S3_PART_LIST_INVALID', 0);
     }
 
+    /**
+     * @param {string} key
+     * @param {string} uploadId
+     * @param {S3PartInfo[]} parts
+     * @returns {Promise<{versionId: string | null}>}
+     */
     async completeMultipart(key, uploadId, parts) {
         const body = '<CompleteMultipartUpload>' + parts.map(({ partNumber, etag }) =>
             `<Part><PartNumber>${partNumber}</PartNumber><ETag>${xmlEscape(etag)}</ETag></Part>`
@@ -411,12 +583,21 @@ export class S3Client {
         return { versionId: response.headers.get('x-amz-version-id') };
     }
 
+    /**
+     * @param {string} key
+     * @param {string} uploadId
+     * @returns {Promise<void>}
+     */
     async abortMultipart(key, uploadId) {
         const response = await this._multipartRequest('DELETE', key, { uploadId });
         if (!response.ok) checkXMLResult(response, await readXML(response), 'UnreachableAbortResult');
         void response.body?.cancel().catch(() => {});
     }
 
+    /**
+     * @param {string} key
+     * @returns {Promise<{taskId: string | null, length: number, etag: string | null, versionId: string | null} | null>}
+     */
     async headMultipartObject(key) {
         const response = await this._multipartRequest('HEAD', key, {});
         if (response.status === 404) return null;
@@ -429,6 +610,15 @@ export class S3Client {
         };
     }
 
+    /**
+     * @param {string} key
+     * @param {string | null} versionId
+     * @param {string} etag
+     * @param {number} start
+     * @param {number} end
+     * @param {number} total
+     * @returns {Promise<ReadableStream<Uint8Array>>}
+     */
     async getMultipartRange(key, versionId, etag, start, end, total) {
         const response = await this._multipartRequest('GET', key, versionId ? { versionId } : {}, {
             headers: { range: `bytes=${start}-${end}`, 'if-match': etag, 'accept-encoding': 'identity' },
@@ -444,6 +634,7 @@ export class S3Client {
 
     /**
      * 检查连接（列出 bucket）
+     * @returns {Promise<boolean>}
      */
     async checkConnection() {
         const url = `${this.endpoint}/${this.bucket}?list-type=2&max-keys=1`;
@@ -460,6 +651,8 @@ export class S3Client {
 
 /**
  * 创建 S3 客户端实例
+ * @param {any} env
+ * @returns {S3Client}
  */
 export function createS3Client(env) {
     if (!env.S3_ENDPOINT || !env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY || !env.S3_BUCKET) {

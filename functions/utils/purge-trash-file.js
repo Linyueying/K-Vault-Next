@@ -262,12 +262,9 @@ export async function purgeTrashFile(env, storage, metadata, {
       await createS3Client(env).deleteObject(location, { versionId: metadata.s3VersionId });
       return;
     case 'discord':
-      // discord.js 未给 deleteDiscordMessage 的 options 标类型，tsc 从
-      // 其解构默认值只推断出 { missingIsSuccess?: boolean }；mode /
-      // webhookId 在被调方内解构并实际使用（第 6 批已核实）。经 any 传入
-      // 同一对象，调用不变，待 discord.js 标注时去掉转换。
+      // deleteDiscordMessage 的 options 已在 discord.js 标注，不再需要 any 转换。
       if (metadata.discordChannelId && metadata.discordMessageId &&
-          await deleteDiscordMessage(metadata.discordChannelId, metadata.discordMessageId, env, /** @type {any} */ ({ missingIsSuccess: true, mode: metadata.discordUploadMode, webhookId: metadata.discordWebhookId }))) return;
+          await deleteDiscordMessage(metadata.discordChannelId, metadata.discordMessageId, env, { missingIsSuccess: true, mode: metadata.discordUploadMode, webhookId: metadata.discordWebhookId })) return;
       break;
     case 'github':
       if (metadata.githubMode === 'contents' && (!metadata.githubSha || !metadata.githubBranch) &&
