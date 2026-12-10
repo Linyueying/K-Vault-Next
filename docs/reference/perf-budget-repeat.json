@@ -1,0 +1,182 @@
+{
+  "commit": "cc29d95ed335c87de35302370a6eaa3f5d0b473d",
+  "profile": {
+    "id": "pages-loopback-d1-r2-admin-v1",
+    "rounds": 3,
+    "warmupsPerLane": 2,
+    "samplesPerLane": 7,
+    "location": "loopback-127.0.0.1",
+    "concurrency": 1,
+    "indexRows": 2000,
+    "rootRows": 250,
+    "listLimit": 100,
+    "objectBytes": 33554432,
+    "listPath": "/api/manage/list?folderPath=&limit=100",
+    "listCache": "warm-engine/no-store-response",
+    "downloadCache": "warm-engine/expiring-link-byte-cache-bypass",
+    "chromiumCache": "fresh-context/http-cache-disabled",
+    "lcpSettleMs": 750,
+    "lcpObservationCapMs": 6000,
+    "width": 1365,
+    "height": 900,
+    "rssIntervalMs": 5,
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "arch": "x64",
+    "effectiveCpus": 5,
+    "kernel": "6.18.64",
+    "affinity": "4-8",
+    "memoryTotalKiB": 10206444,
+    "cpuQuota": null,
+    "memoryQuota": null,
+    "node": "v24.22.3",
+    "workerd": "1.20260603.1",
+    "wrangler": "4.98.0",
+    "playwright": "1.63.0",
+    "chromiumSource": "explicit-executable",
+    "packageLock": "f6df00c517e78a74aa20ca3c4981accbe468e699906614e2761e2f784590436e",
+    "harness": "7dd940c913510f899b5274624135a700d11a5ac866750e5267dbe692eeefe572",
+    "chromium": "153.0.8010.0"
+  },
+  "rounds": [
+    {
+      "listJsonMs": [
+        8.577,
+        8.636,
+        9.558,
+        8.896,
+        14.216,
+        10.008,
+        8.848
+      ],
+      "downloadTtfbMs": [
+        11.359,
+        15.085,
+        9.491,
+        6.432,
+        8.599,
+        7.936,
+        7.133
+      ],
+      "adminLcpMs": [
+        624,
+        712,
+        584,
+        564,
+        576,
+        588,
+        576
+      ],
+      "transferPeakRssMiB": [
+        372.555,
+        372.613,
+        372.645,
+        372.68,
+        372.719,
+        372.766,
+        372.836
+      ]
+    },
+    {
+      "listJsonMs": [
+        8.974,
+        7.458,
+        8.601,
+        7.383,
+        8.632,
+        8.76,
+        7.473
+      ],
+      "downloadTtfbMs": [
+        15.369,
+        8.214,
+        13.625,
+        11.371,
+        6.974,
+        12.7,
+        8.445
+      ],
+      "adminLcpMs": [
+        596,
+        652,
+        552,
+        536,
+        620,
+        588,
+        572
+      ],
+      "transferPeakRssMiB": [
+        397.715,
+        391.527,
+        391.555,
+        391.586,
+        391.613,
+        391.656,
+        391.703
+      ]
+    },
+    {
+      "listJsonMs": [
+        7.813,
+        7.83,
+        7.554,
+        8.741,
+        7.913,
+        7.177,
+        7.46
+      ],
+      "downloadTtfbMs": [
+        7.007,
+        8.243,
+        15.706,
+        13.882,
+        16.01,
+        7.777,
+        8.166
+      ],
+      "adminLcpMs": [
+        560,
+        600,
+        640,
+        528,
+        668,
+        624,
+        592
+      ],
+      "transferPeakRssMiB": [
+        383.414,
+        376.551,
+        376.586,
+        376.621,
+        376.656,
+        376.715,
+        376.773
+      ]
+    }
+  ],
+  "stats": {
+    "listJsonMs": {
+      "median": 8.601,
+      "p95": 10.008,
+      "min": 7.177,
+      "max": 14.216
+    },
+    "downloadTtfbMs": {
+      "median": 8.599,
+      "p95": 15.706,
+      "min": 6.432,
+      "max": 16.01
+    },
+    "adminLcpMs": {
+      "median": 588,
+      "p95": 668,
+      "min": 528,
+      "max": 712
+    },
+    "transferPeakRssMiB": {
+      "median": 376.656,
+      "p95": 391.703,
+      "min": 372.555,
+      "max": 397.715
+    }
+  }
+}
