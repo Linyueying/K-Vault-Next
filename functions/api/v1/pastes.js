@@ -1,6 +1,12 @@
+// @ts-check
 import { listPastes } from '../../utils/paste-store.js';
 import { apiError, apiSuccess, parsePositiveInt } from '../../utils/api-v1.js';
 
+/**
+ * GET /api/v1/pastes —— 分页列出粘贴（仅元数据，不含内容与密码）。
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   const url = new URL(context.request.url);
   const limit = parsePositiveInt(url.searchParams.get('limit'), {
@@ -36,6 +42,11 @@ export async function onRequestGet(context) {
   }
 }
 
+/**
+ * 非 GET 方法一律拒绝；GET 走 onRequestGet。
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   if (context.request.method !== 'GET') {
     return apiError('METHOD_NOT_ALLOWED', 'Method not allowed.', 405);
