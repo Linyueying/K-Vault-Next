@@ -1521,6 +1521,54 @@
     </div>
   </section>
 
+  <section class="cfg-section" aria-labelledby="consistency-global-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="consistency-global-title">全局检查</h2>
+    </div>
+    <div class="cfg-group">
+      <div class="cfg-row consistency-health__row">
+        <div class="cfg-row__meta">
+          <strong>核对所有已登记的文件</strong>
+          <span>只读检查。刷新或离开设置会暂停，回到本标签页可继续。关闭页面会暂停，不会在后台继续。</span>
+        </div>
+        <div class="cfg-row__ctrl consistency-health__actions">
+          <button v-if="globalCheckState === 'running'" type="button" class="btn btn--sm" @click="pauseGlobalConsistency()">暂停全局检查</button>
+          <template v-else>
+            <button v-if="['paused','error','not_checked','unavailable'].includes(globalCheckState)" type="button" class="btn btn--sm"
+                    @click="checkGlobalConsistency(true)">继续全局检查</button>
+            <button type="button" class="btn btn--sm" @click="checkGlobalConsistency()">
+              {{ globalCheckState === 'idle' ? '运行全局检查' : '重新开始全局检查' }}
+            </button>
+          </template>
+        </div>
+      </div>
+      <div class="cfg-row consistency-health__row">
+        <div class="cfg-row__meta" role="status">
+          <strong class="consistency-health__summary" :class="{'consistency-health__summary--ok':globalConsistencySummary().kind === 'ok'}">
+            <i v-if="globalConsistencySummary().kind === 'ok'" class="fas fa-circle-check" aria-hidden="true"></i>
+            {{ globalConsistencySummary().title }}
+          </strong>
+          <span v-if="globalCheckProgress">已读 {{ globalCheckProgress.scanned }} 条 · 已核对 {{ globalCheckProgress.verified }} 条 · 未核对 {{ globalCheckProgress.unchecked }} 条 · 问题 {{ globalCheckProgress.issues }} 项</span>
+          <span v-if="!globalCheckSaved">此浏览器未能保存进度，刷新后可能需要重新检查。</span>
+        </div>
+      </div>
+      <details class="consistency-health__details">
+        <summary>展开全局检查详情</summary>
+        <p class="consistency-health__note">只核对开始时范围内的 D1 文件记录，不检查是否有未被引用的存储对象。期间记录仍可能变化；新写入不一定在本轮内。不能核对和发现问题都不作为删除依据。</p>
+        <p v-if="globalCheckReason" class="consistency-health__note">{{ consistencyLabel(globalCheckReason) }}</p>
+        <div v-if="Object.keys(globalCheckReasons).length" class="cfg-row consistency-health__row">
+          <div class="cfg-row__meta">
+            <strong>本次打开页面后记录的原因</strong>
+            <ul>
+              <li v-for="(count,reason) in globalCheckReasons" :key="reason">{{ consistencyLabel(reason) }}（{{ count }}）</li>
+            </ul>
+          </div>
+        </div>
+        <p v-if="globalCheckProgress" class="consistency-health__note">已完成 {{ globalCheckProgress.pages }} 批。留在此页面时会自动逐批检查，直至完成或暂停。</p>
+      </details>
+    </div>
+  </section>
+
   <!-- ===== 存储与上传（原独立分区） ===== -->
   <section id="storage-settings" class="storage-settings" aria-labelledby="storage-settings-title">
     <div class="cfg-group-head">

@@ -189,6 +189,7 @@ const __kvApp = Vue.createApp({
     ...window.KVaultAdminFiles.filterOptions(),
     ...window.KVaultAdminStorage.usageData(),
     ...window.KVaultAdminStorage.consistencyData(),
+    ...window.KVaultAdminStorage.globalConsistencyData(),
 
     ...window.KVaultAdminAccess.tokenData(),
     /* ---------- 访客上传设置 ---------- */
@@ -403,6 +404,7 @@ const __kvApp = Vue.createApp({
     ...window.KVaultAdminFormat.methods,
     ...window.KVaultAdminFiles.thumbnailMethods,
     ...window.KVaultAdminStorage.consistencyMethods,
+    ...window.KVaultAdminStorage.globalConsistencyMethods,
     dot(k) {
       const s = this.status[k] || {};
       return s.connected ? '#22c55e' : (this.unconf(s) ? '#94a3b8' : '#ef4444');
@@ -1286,6 +1288,7 @@ const __kvApp = Vue.createApp({
     window.addEventListener('storage', this.loadTransferRecords);
     window.addEventListener('pageshow', this.loadTransferRecords);
     window.addEventListener('pagehide', this.clearCollectSecret);
+    window.addEventListener('pagehide', this.pauseGlobalConsistency);
     if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
     if (this.activeSection === 'shares') this.readCollectShareRoute();
     const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
@@ -1317,6 +1320,7 @@ const __kvApp = Vue.createApp({
   },
 
   beforeUnmount() {
+    this.pauseGlobalConsistency();
     this.cancelConsistency();
     this._d1UpgradeStopped = true;
     clearTimeout(this._d1UpgradeTimer);
@@ -1331,6 +1335,7 @@ const __kvApp = Vue.createApp({
     window.removeEventListener('storage', this.loadTransferRecords);
     window.removeEventListener('pageshow', this.loadTransferRecords);
     window.removeEventListener('pagehide', this.clearCollectSecret);
+    window.removeEventListener('pagehide', this.pauseGlobalConsistency);
     if (this._stageLockTimer) { clearTimeout(this._stageLockTimer); this._stageLockTimer = null; }
     if (this._stageSettleRaf) { cancelAnimationFrame(this._stageSettleRaf); this._stageSettleRaf = 0; }
     if (this._stagePreRaf) { cancelAnimationFrame(this._stagePreRaf); this._stagePreRaf = 0; }
@@ -1350,7 +1355,9 @@ const __kvApp = Vue.createApp({
   },
 
   watch: {
-    activeSection(next) { if (next !== 'system') this.cancelConsistency(); },
+    activeSection(next) {
+      if (next !== 'system') { this.pauseGlobalConsistency(); this.cancelConsistency(); }
+    },
     search() { this.resetFileQuerySelection(); },
     searchScope() { this.resetFileQuerySelection(); },
     sort(v)      { try { localStorage.setItem('sort', v); } catch (e) {} },

@@ -13,7 +13,7 @@ import { probeConsistencyObject } from './data-consistency-providers.js';
 /** @typedef {{head?: (key: string) => Promise<R2Summary|null>, list?: (options: {prefix: string, limit: number, include: string[], cursor?: string}) => Promise<{objects: R2Summary[], truncated: boolean, cursor?: string}>}} R2Read */
 /** @typedef {{DB?: ReadDatabase, img_url?: {get: (key: string, type: string) => Promise<unknown>, getWithMetadata?: (key: string, type: string) => Promise<{value: ReadableStream|null, metadata?: unknown}>}, R2_BUCKET?: R2Read}} Bindings */
 /** @typedef {{kind: string, locator: string}} Example */
-/** @typedef {{kind: 'file'|'folder', value: string}} Target */
+/** @typedef {{kind: 'file'|'folder', value: string}|{kind: 'global', through?: number}} Target */
 /** @typedef {{scope: Scope|'all', after: string, target?: Target}} Query */
 /** @typedef {'issues_found'|'partially_checked'|'not_checked'|'empty'|'no_issues_found'} ReportStatus */
 /** @typedef {{scope: Scope, coverage: Coverage, scanned: number, verified: number, notChecked: number, skipReasons: Record<string, number>, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string}} Check */
@@ -51,12 +51,26 @@ const RECORD_COLUMNS = `rowid AS seq, id, kv_key, folder_path, storage, storage_
  * @returns {Query|null}
  */
 export function parseConsistencyQuery(query) {
-  for (const field of ['check', 'target', 'fileId', 'folderPath', 'scope', 'after']) {
+  for (const field of ['check', 'target', 'fileId', 'folderPath', 'scope', 'after', 'through']) {
     if (query.getAll(field).length > 1) return null;
   }
   const scope = query.get('scope');
   const after = query.get('after') ?? '';
   const kind = query.get('target');
+  if (kind === 'global') {
+    if (scope !== 'records' || query.has('fileId') || query.has('folderPath')) return null;
+    const rawThrough = query.get('through');
+    if (!query.has('after') && rawThrough === null) return { scope: 'records', after: '', target: { kind } };
+    // A client cannot grow a page by modifying the window: both endpoints
+    // are safe integers and every request is independently capped.
+    const positive = /^[1-9]\d{0,15}$/;
+    if (!positive.test(after) || rawThrough === null || !positive.test(rawThrough)) return null;
+    const cursor = Number(after);
+    const through = Number(rawThrough);
+    if (!Number.isSafeInteger(cursor) || !Number.isSafeInteger(through) || cursor >= through) return null;
+    return { scope: 'records', after, target: { kind, through } };
+  }
+  if (query.has('through')) return null;
   if (kind !== null) {
     if ((kind !== 'file' && kind !== 'folder') || (scope !== null && scope !== 'records')) return null;
     const file = kind === 'file';
@@ -195,16 +209,33 @@ async function folderRows(db, folder, after) {
 }
 
 /**
+ * A single reverse primary-key seek bounds the scan to existing rowid space.
+ * It is not a snapshot: concurrent changes, deletions and SQLite rowid reuse
+ * can still affect later pages. Appends above this watermark need a restart.
+ * @param {ReadDatabase} db
+ * @returns {Promise<number>}
+ */
+async function globalRecordWatermark(db) {
+  const last = await db.prepare('SELECT rowid AS seq FROM files WHERE rowid > 0 ORDER BY rowid DESC LIMIT 1').first();
+  if (last == null) return 0;
+  if (!Number.isSafeInteger(last.seq) || last.seq <= 0) throw new Error('invalid diagnostic watermark');
+  return last.seq;
+}
+
+/**
  * Broad scans keep their existing rowid cursor; targeted work examines only
- * an exact record or a bounded subtree page. No provider response is echoed.
+ * an exact record, bounded subtree page, or one global record page.
+ * No provider response is echoed; a global page bounds raw indexed rows
+ * before skipping inactive entries, not the other way around.
  * @param {Bindings} env
  * @param {ReadDatabase} db
  * @param {Query} options
  * @param {number} now
  * @param {Check} check
  * @param {AbortSignal} signal
+ * @param {number} [through]
  */
-async function scanRecords(env, db, options, now, check, signal) {
+async function scanRecords(env, db, options, now, check, signal, through) {
   const { target } = options;
   const after = Number(options.after);
   let batch;
@@ -226,6 +257,9 @@ async function scanRecords(env, db, options, now, check, signal) {
         ? 'folder_empty' : 'folder_not_found';
       return;
     }
+  } else if (target?.kind === 'global') {
+    batch = through === 0 ? [] : await rows(db.prepare(`SELECT ${RECORD_COLUMNS}
+      FROM files WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`).bind(after, through, PAGE + 1));
   } else {
     batch = await rows(db.prepare(`SELECT ${RECORD_COLUMNS}
       FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?`).bind(after, PAGE + 1));
@@ -432,14 +466,20 @@ function summarize(checks) {
 }
 
 /**
- * Report-only; no migration, repair, body retrieval, or namespace-wide scan.
+ * Report-only; no migration, repair, body retrieval, or storage inventory for global records.
  * @param {Bindings} env
  * @param {Query} options
  * @param {AbortSignal} [requestSignal]
- * @returns {Promise<{checkedAt: number, target: 'sample'|'file'|'folder', status: ReportStatus, checks: Check[]}>}
+ * @returns {Promise<{checkedAt: number, target: 'sample'|'file'|'folder'|'global', status: ReportStatus, checks: Check[], through?: number}>}
  */
 export async function readDataConsistency(env, options, requestSignal) {
   const now = Date.now();
+  const globalTarget = options.target?.kind === 'global' ? options.target : null;
+  let through = globalTarget ? globalTarget.through ?? 0 : undefined;
+  if (globalTarget && requestSignal?.aborted) {
+    const check = incomplete(newCheck('records'), 'not_checked', 'probe_aborted');
+    return { checkedAt: now, target: 'global', status: 'not_checked', through, checks: [check] };
+  }
   const source = await authoritativeDb(env);
   const scopes = options.scope === 'all' ? SCOPES : [options.scope];
   const checks = await Promise.all(scopes.map(async scope => {
@@ -452,7 +492,9 @@ export async function readDataConsistency(env, options, requestSignal) {
       else if (scope === 'records') {
         const budget = AbortSignal.timeout(PROBE_PAGE_TIMEOUT_MS);
         const signal = requestSignal ? AbortSignal.any([requestSignal, budget]) : budget;
-        await scanRecords(env, source.db, options, now, check, signal);
+        if (globalTarget && signal.aborted) return incomplete(check, 'not_checked', 'probe_aborted');
+        if (globalTarget && globalTarget.through === undefined) through = await globalRecordWatermark(source.db);
+        await scanRecords(env, source.db, options, now, check, signal, through);
       }
       else await scanExpiry(source.db, Number(options.after), now, check);
     } catch {
@@ -466,5 +508,6 @@ export async function readDataConsistency(env, options, requestSignal) {
     if (Object.keys(check.findings).length) emitOperationalEvent('consistency_anomaly', check.scope);
   }
   if (d1ReadFailed) emitOperationalEvent('d1_unavailable', 'consistency');
-  return { checkedAt: now, target: options.target?.kind ?? 'sample', status: summarize(checks), checks };
+  return { checkedAt: now, target: options.target?.kind ?? 'sample', status: summarize(checks), checks,
+    ...(globalTarget ? { through } : {}) };
 }

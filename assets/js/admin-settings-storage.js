@@ -1,5 +1,171 @@
 /* 管理后台：存储、上传与 Show 的状态和操作。data 工厂为每个应用实例创建独立表单。 */
+/** @typedef {{through:number|null, after:number, pages:number, scanned:number, verified:number, unchecked:number, issues:number, uncertain:boolean}} GlobalConsistencyProgress */
+const GLOBAL_CHECKPOINT_KEY = 'kvault:consistency-global:v1';
+const GLOBAL_CHECK_DELAY = 180;
+const GLOBAL_FINDINGS = ['abnormal_file_record','missing_r2_object_key','indexed_r2_object_missing','indexed_object_missing'];
+const GLOBAL_SKIPS = ['not_file','missing_storage_key','purge_in_progress','recent_record','record_changed','d1_read_failed',
+  'provider_unsupported','provider_not_configured','provider_absence_unverified','provider_access_denied','provider_throttled',
+  'provider_redirect','provider_unavailable','provider_metadata_unverified','provider_node_unverified','provider_configuration_unverified',
+  'provider_version_unverified','provider_status_unverified','provider_request_unverified','locator_unverified','probe_aborted','probe_timeout'];
+const GLOBAL_UNAVAILABLE = ['d1_not_bound','d1_not_authoritative','d1_binding_mismatch','d1_read_failed','probe_aborted','probe_timeout'];
+const newGlobalCheck = () => ({through:null,after:0,pages:0,scanned:0,verified:0,unchecked:0,issues:0,uncertain:false});
+const globalCount = value => Number.isSafeInteger(value) && value >= 0;
+const globalCursor = value => typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value) && globalCount(Number(value)) ? Number(value) : null;
+
+/** @returns {GlobalConsistencyProgress|null} */
+function readGlobalCheck() {
+  try {
+    const state = JSON.parse(sessionStorage.getItem(GLOBAL_CHECKPOINT_KEY) || 'null');
+    if (!state || !['after','pages','scanned','verified','unchecked','issues'].every(key => globalCount(state[key])) ||
+        typeof state.uncertain !== 'boolean' || state.verified + state.unchecked !== state.scanned ||
+        (state.through === null ? state.after !== 0 || state.pages !== 0 || state.scanned !== 0 || state.issues !== 0 || state.uncertain : !globalCount(state.through) ||
+          !state.after || state.after >= state.through || !state.pages)) return null;
+    const {through,after,pages,scanned,verified,unchecked,issues,uncertain} = state;
+    return {through,after,pages,scanned,verified,unchecked,issues,uncertain};
+  } catch { return null; }
+}
+
+/** @param {AbortSignal} signal @returns {Promise<void>} */
+function waitGlobalPage(signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',done);
+      resolve();
+    };
+    const timer = setTimeout(done,GLOBAL_CHECK_DELAY);
+    signal.addEventListener('abort',done,{once:true});
+  });
+}
+
 window.KVaultAdminStorage = {
+  /** @returns {{globalCheckProgress:GlobalConsistencyProgress|null, globalCheckState:string, globalCheckSaved:boolean, globalCheckReasons:Record<string,number>, globalCheckReason:string}} */
+  globalConsistencyData() {
+    const saved = readGlobalCheck();
+    return {globalCheckProgress:saved,globalCheckState:saved ? 'paused' : 'idle',globalCheckSaved:true,globalCheckReasons:{},globalCheckReason:''};
+  },
+  globalConsistencyMethods: {
+    /** @param {GlobalConsistencyProgress|null} state @returns {void} */
+    saveGlobalConsistency(state) {
+      try {
+        if (state) sessionStorage.setItem(GLOBAL_CHECKPOINT_KEY,JSON.stringify(state));
+        else sessionStorage.removeItem(GLOBAL_CHECKPOINT_KEY);
+        this.globalCheckSaved = true;
+      } catch { this.globalCheckSaved = false; }
+    },
+    /** @returns {void} */
+    pauseGlobalConsistency() {
+      if (!this._globalCheckRun) return;
+      const current = this._globalCheckRun;
+      this._globalCheckRun = null;
+      current.abort();
+      this.globalCheckState = 'paused';
+    },
+    /** @returns {{kind:string,title:string}} */
+    globalConsistencySummary() {
+      if (this.globalCheckState === 'idle') return {kind:'idle',title:'尚未运行全局检查'};
+      if (this.globalCheckState === 'running') return {kind:'pending',title:'正在逐批检查'};
+      if (this.globalCheckState === 'paused') return {kind:'partial',title:'全局检查已暂停'};
+      if (this.globalCheckState === 'not_checked') return {kind:'partial',title:'本轮未能核对，可重试'};
+      if (this.globalCheckState === 'unavailable') return {kind:'error',title:'暂时无法读取记录，可重试'};
+      if (this.globalCheckState === 'error') return {kind:'error',title:'这批未完成，可重试'};
+      const report = this.globalCheckProgress;
+      if (report.issues > 0) return {kind:'warn',title:'发现需要核对的问题'};
+      if (report.unchecked || report.uncertain) return {kind:'partial',title:'检查结束，仍有内容未核对'};
+      if (!report.verified) return {kind:'idle',title:'没有可核对的记录'};
+      return {kind:'ok',title:'全局核对完成，未发现问题'};
+    },
+    /** @param {boolean} [resume] @returns {Promise<void>} */
+    async checkGlobalConsistency(resume = false) {
+      if (this._globalCheckRun) return;
+      this.cancelConsistency();
+      let state = resume && this.globalCheckProgress ? this.globalCheckProgress : newGlobalCheck();
+      if (!resume) this.globalCheckReasons = {};
+      this.globalCheckReason = '';
+      const run = new AbortController();
+      this._globalCheckRun = run;
+      this.globalCheckProgress = state;
+      this.globalCheckState = 'running';
+      this.saveGlobalConsistency(state);
+      try {
+        // Each continuation must advance its integer cursor within one fixed
+        // range. Yield between requests without imposing a manual page limit.
+        while (!run.signal.aborted) {
+          const query = new URLSearchParams({check:'consistency',target:'global',scope:'records'});
+          if (state.through !== null) {
+            query.set('through',String(state.through));
+            query.set('after',String(state.after));
+          }
+          const url = new URL('/api/admin/db-status?' + query,location.origin);
+          const request = new AbortController();
+          const abort = () => request.abort();
+          run.signal.addEventListener('abort',abort,{once:true});
+          const timeout = setTimeout(abort,45_000);
+          let report;
+          try { report = await KVault.fetchJSON(new Request(url,{signal:request.signal})); }
+          finally {
+            clearTimeout(timeout);
+            run.signal.removeEventListener('abort',abort);
+          }
+          if (this._globalCheckRun !== run || run.signal.aborted) return;
+          const current = report?.checks?.[0];
+          const through = report?.through;
+          if (request.signal.aborted || report?.success !== true || report.target !== 'global' || !globalCount(through) ||
+              state.through !== null && through !== state.through ||
+              !Array.isArray(report.checks) || report.checks.length !== 1 || current?.scope !== 'records' ||
+              !['complete','partial','not_checked','unavailable'].includes(current.coverage) ||
+              ![current.scanned,current.verified,current.notChecked].every(globalCount) ||
+              current.verified + current.notChecked > current.scanned ||
+              !current.findings || typeof current.findings !== 'object' || Array.isArray(current.findings) ||
+              !Object.values(current.findings).every(globalCount)) throw new Error('invalid global consistency report');
+          if (current.coverage === 'not_checked' || current.coverage === 'unavailable') {
+            this.globalCheckReason = GLOBAL_UNAVAILABLE.includes(current.reason) ? current.reason : '';
+            this.globalCheckState = current.coverage;
+            return;
+          }
+          const next = current.next == null ? null : globalCursor(current.next);
+          if (current.next != null && (next === null || next <= state.after || next >= through)) {
+            throw new Error('invalid global consistency cursor');
+          }
+          const skips = Object.values(current.skipReasons || {}).some(count => count > 0);
+          // A covered page may be marked partial simply because more pages
+          // exist. A final partial page or an unexplained count remains unknown.
+          state = {
+            through,after:next ?? state.after,pages:state.pages + 1,
+            scanned:state.scanned + current.scanned,verified:state.verified + current.verified,
+            unchecked:state.unchecked + current.scanned - current.verified,
+            issues:state.issues + Object.values(current.findings).reduce((sum,count) => sum + count,0),
+            uncertain:state.uncertain || skips || current.notChecked > 0 || (next === null && current.coverage !== 'complete'),
+          };
+          if (![state.pages,state.scanned,state.verified,state.unchecked,state.issues].every(globalCount)) {
+            throw new Error('invalid global consistency totals');
+          }
+          this.globalCheckProgress = state;
+          const reasons = {...this.globalCheckReasons};
+          for (const [source, allowed] of [[current.findings, GLOBAL_FINDINGS], [current.skipReasons, GLOBAL_SKIPS]]) {
+            for (const reason of allowed) {
+              const count = source?.[reason];
+              if (globalCount(count) && count > 0) reasons[reason] = (reasons[reason] || 0) + count;
+            }
+          }
+          this.globalCheckReasons = reasons;
+          if (next === null) {
+            this.saveGlobalConsistency(null);
+            this.globalCheckState = 'done';
+            return;
+          }
+          this.saveGlobalConsistency(state);
+          await waitGlobalPage(run.signal);
+        }
+        if (this._globalCheckRun === run) this.globalCheckState = 'paused';
+      } catch {
+        if (this._globalCheckRun === run) this.globalCheckState = 'error';
+      } finally {
+        if (this._globalCheckRun === run) this._globalCheckRun = null;
+      }
+    },
+  },
   /** @typedef {{kind:'sample'|'folder'|'file', value:string, label:string}} ConsistencyTarget */
   /** @typedef {{scope:string, after:string}} ConsistencyPage */
   /** @typedef {{scope:string, coverage:string, scanned:number, verified?:number, notChecked:number, findings:Record<string,number>, skipReasons?:Record<string,number>, examples:Array<{kind:string,locator:string}>, next:string|null, reason?:string}} ConsistencyCheck */
@@ -21,6 +187,7 @@ window.KVaultAdminStorage = {
     },
     /** @param {ConsistencyTarget} target @returns {void} */
     setConsistencyTarget(target) {
+      this.pauseGlobalConsistency();
       this.cancelConsistency();
       this.consistencyTarget = target;
       this.consistencyChecks = [];
@@ -96,6 +263,7 @@ window.KVaultAdminStorage = {
     /** @param {boolean} [resume] @returns {Promise<void>} */
     async checkDataConsistency(resume = false) {
       if (this.consistencyBusy) return;
+      this.pauseGlobalConsistency();
       const target = {...this.consistencyTarget};
       if (!resume) {
         this.setConsistencyTarget(target);

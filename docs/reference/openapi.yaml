@@ -619,8 +619,8 @@ paths:
           schema: { type: string, enum: [all, records, sessions, parts, objects], default: all }
         - name: target
           in: query
-          description: Omit for a broad sample. File/folder targets use the records scope.
-          schema: { type: string, enum: [file, folder] }
+          description: Omit for a broad sample. File, folder and global targets use the records scope. Global checks active file records only.
+          schema: { type: string, enum: [file, folder, global] }
         - name: fileId
           in: query
           description: Exact D1 file identifier; required only for target=file.
@@ -633,6 +633,10 @@ paths:
           in: query
           description: Use the preceding report's next token with the same scope and target. Not accepted for a single file.
           schema: { type: string, maxLength: 4096 }
+        - name: through
+          in: query
+          description: Global-only D1 rowid upper bound. Omit with after on the first page, then use the preceding report's unchanged through value together with after.
+          schema: { type: integer, minimum: 1, maximum: 9007199254740991 }
       responses:
         '200':
           description: Report; each category describes only the scanned page and supported sources.
@@ -644,7 +648,8 @@ paths:
                 properties:
                   success: { type: boolean }
                   checkedAt: { type: integer, description: Unix time in milliseconds }
-                  target: { type: string, enum: [sample, file, folder] }
+                  target: { type: string, enum: [sample, file, folder, global] }
+                  through: { type: integer, minimum: 0, description: Global-only rowid upper bound reused by the next page. }
                   status: { type: string, enum: [issues_found, partially_checked, not_checked, empty, no_issues_found] }
                   checks:
                     type: array
