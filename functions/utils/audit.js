@@ -22,9 +22,33 @@
  * 保留期语义由 `audit-store.js` 在写入时顺带清理来复刻。
  */
 
+// @ts-check
 import { isD1Required } from './d1-authority.js';
 import { redactSecrets } from './redact.js';
 import { writeAuditRecord } from './audit-store.js';
+
+/**
+ * 审计记录的调用方输入（全部可选，缺省由 normalizeAuditEntry 补齐）。
+ * @typedef {object} AuditEntryInput
+ * @property {string} [event] - 事件名，如 TOKEN_CREATED
+ * @property {string} [tokenId] - 令牌 ID
+ * @property {string} [operation] - 操作名
+ * @property {boolean} [success] - 是否成功，缺省为成功
+ * @property {string} [client] - 短客户端标识（不存 IP）
+ * @property {string} [detail] - 详情（写入前脱敏并截断）
+ */
+
+/**
+ * 归一化后的审计记录（写入 D1 与 KV 兜底共用同一形态）。
+ * @typedef {object} AuditEntry
+ * @property {string} event
+ * @property {string | null} tokenId
+ * @property {string | null} operation
+ * @property {number} timestamp - 写入时间（毫秒时间戳）
+ * @property {boolean} success
+ * @property {string | null} client
+ * @property {string | null} detail - 已脱敏并截断
+ */
 
 /** KV 兜底路径的 TTL。D1 路径的等价物见 audit-store.js 的保留期清理。 */
 const AUDIT_TTL_SECONDS = 180 * 24 * 3600;
@@ -32,6 +56,10 @@ const AUDIT_TTL_SECONDS = 180 * 24 * 3600;
 /** KV 回退时的键前缀。D1 可用时不使用。 */
 export const AUDIT_KEY_PREFIX = 'audit:';
 
+/**
+ * 生成 6 字节随机十六进制串（KV 兜底键的随机后缀）。
+ * @returns {string} 12 位小写十六进制
+ */
 function shortRandom() {
   const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
@@ -56,6 +84,8 @@ export const AUDIT_EVENTS = {
 /**
  * 归一化审计记录（脱敏 + 截断）。写入路径与 KV 兜底共用同一份，
  * 保证两条路的存留形态一致。
+ * @param {AuditEntryInput} [entry]
+ * @returns {AuditEntry}
  */
 function normalizeAuditEntry(entry = {}) {
   return {
@@ -69,6 +99,13 @@ function normalizeAuditEntry(entry = {}) {
   };
 }
 
+/**
+ * 写一条审计记录。优先 D1（`audit_logs` 表）；D1 未绑定时回落 KV。
+ * 审计失败绝不阻断主请求（只记 warn，返回 false）。
+ * @param {import('./d1-authority.js').D1AuthorityEnv} env
+ * @param {AuditEntryInput} [entry]
+ * @returns {Promise<boolean>} 是否写成功
+ */
 export async function writeAuditLog(env, entry = {}) {
   try {
     const record = normalizeAuditEntry(entry);
