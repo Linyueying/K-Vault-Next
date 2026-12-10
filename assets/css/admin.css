@@ -2088,3 +2088,104 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 @media (prefers-reduced-motion:reduce){
   .cfg-subrows,.cfg-pop-enter-active,.cfg-pop-leave-active,.kv-usage-trigger .kv-usage-chevron,.file-action-dialog,.file-action-dialog::backdrop{transition:none}
 }
+
+/* Transfer workspace: keep hierarchy and alignment local to this route. */
+.transfer-hub .rec-page { gap: var(--sp-4); }
+.transfer-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-5);
+  border: 1px solid var(--hairline);
+  border-radius: var(--group-radius);
+  --kv-corner-fill: var(--group-bg);
+  background: var(--kv-corner-fill);
+}
+.transfer-overview .rec-bar__title {
+  font-size: clamp(1.35rem, 3vw, 1.75rem);
+  line-height: 1.15;
+}
+.transfer-overview .transfer-hint { grid-column: 1 / -1; max-width: 56ch; line-height: 1.55; }
+.transfer-overview__active {
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid rgba(var(--primary-rgb), .24);
+  border-radius: var(--r-pill);
+  background: rgba(var(--primary-rgb), .1);
+  color: var(--text-main);
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-filters {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-5);
+}
+.transfer-filter {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+  max-width: 100%;
+}
+.transfer-filter__label { font-size: var(--fs-xs); color: var(--text-sub); font-weight: 650; }
+.transfer-filter .kv-segment { max-width: 100%; }
+.transfer-filter .kv-segment__item { min-height: 36px; padding-inline: var(--sp-2); }
+.transfer-list-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding-inline: var(--sp-1);
+}
+.transfer-list-heading h3 { margin: 0; font-size: var(--fs-md); font-weight: 700; }
+.transfer-list-heading + .admin-transfer-records,
+.transfer-list-heading + .rec-empty { margin-block-start: calc(-1 * var(--sp-2)); }
+.transfer-history-alert {
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--group-bg);
+  color: var(--text-sub);
+  font-size: var(--fs-sm);
+}
+.transfer-hub .admin-transfer-records > .kv-transfer-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--sp-2) var(--sp-3);
+  --kv-corner-fill: var(--group-bg);
+  border-color: var(--hairline);
+}
+.transfer-hub .kv-transfer-card__name { font-weight: 700; }
+.transfer-hub .kv-transfer-card__status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--sp-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-pill);
+  background: var(--glass-subtle);
+  white-space: nowrap;
+}
+.transfer-hub .kv-transfer-card__status--info { background: rgba(var(--primary-rgb), .1); }
+.transfer-hub .transfer-task-actions { max-width: 14rem; }
+.transfer-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-sm);
+  background: rgba(var(--primary-rgb), .1);
+  color: var(--text-main);
+}
+.transfer-empty-mark .lucide-ico { width: 20px; height: 20px; opacity: 1; }
+@media (max-width: 640px) {
+  .transfer-overview { padding: var(--sp-3); }
+  .transfer-filter { flex-basis: 100%; }
+  .transfer-filter .kv-segment { display: flex; width: 100%; flex-wrap: wrap; }
+  .transfer-filter .kv-segment__item { flex: 1 0 auto; min-height: 44px; }
+  .transfer-hub .admin-transfer-records > .kv-transfer-card { grid-template-columns: auto minmax(0, 1fr); }
+  .transfer-hub .kv-transfer-card__icon { align-self: start; }
+  .transfer-hub .transfer-task-actions { grid-column: 1 / -1; max-width: none; justify-content: flex-start; }
+  .transfer-hub .transfer-task-actions :is(button,a) { min-height: 44px; }
+}

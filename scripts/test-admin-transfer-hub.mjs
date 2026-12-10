@@ -102,6 +102,81 @@ test('only local lifecycle changes announce; sync, read-only history and progres
   app._unsubscribeTransfers();
 });
 
+for (const [width, dark] of [[320, true], [1440, false]]) {
+  test(`browser: admin transfer hierarchy, filters and long tasks fit at ${width}px`, {
+    skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 60_000,
+  }, async t => {
+    const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: 850 },
+      hasTouch: dark, colorScheme: dark ? 'dark' : 'light', reducedMotion: 'reduce' });
+    const origin = 'http://127.0.0.1:49223', errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(mode => localStorage.setItem('theme', mode), dark ? 'dark' : 'light');
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url()), path = url.pathname;
+      if (url.origin !== origin) return route.abort();
+      if (path === '/admin/transfers') return route.fulfill({contentType:'text/html', body:html});
+      if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true, authRequired:true}});
+      if (path.startsWith('/api/')) return route.fulfill({json:{success:true, keys:[], folders:[]}});
+      if (path.startsWith('/assets/')) {
+        try {
+          return await route.fulfill({contentType:mime[extname(path)] || 'application/octet-stream',
+            body:await readFile(new URL('.' + path, root))});
+        } catch { return route.fulfill({status:404}); }
+      }
+      return route.fulfill({status:404});
+    });
+    await page.goto(origin + '/admin/transfers');
+    const hub = page.locator('[data-section="transfers"]');
+    await hub.getByRole('heading', { name:'传输', exact:true }).waitFor();
+    await hub.getByText('暂无传输任务', {exact:true}).waitFor();
+    assert.equal(await hub.getByRole('heading', {name:'任务列表'}).count(), 1);
+    assert.equal(await hub.getByText('0 项任务', {exact:true}).count(), 1);
+    const longName = '现场视频备份-' + 'transfer'.repeat(15) + '.mp4';
+    await page.evaluate(name => {
+      const center = window.KVaultTransferCenter;
+      const upload = center.begin({ kind:'upload', name, total:100, onPause(){}, onCancel(){} });
+      upload.update({ status:'running', bytes:64 });
+      const failed = center.begin({ kind:'move', name:'素材归档.zip' });
+      failed.finish({ status:'failed', detail:'此文件尚未移动' });
+      const download = center.begin({ kind:'download', name:'交付说明.pdf' });
+      download.finish({ status:'done' });
+    }, longName);
+    await hub.getByText('1 项进行中', {exact:true}).waitFor();
+    assert.equal(await hub.getByText('3 项任务', {exact:true}).count(), 1);
+    const row = hub.getByRole('listitem').filter({hasText:longName});
+    assert.equal(await row.getByText('64%', {exact:true}).count(), 1);
+    const action = row.getByRole('button', {name:'暂停 ' + longName});
+    const cardBounds = await row.boundingBox(), actionBounds = await action.boundingBox();
+    assert.ok(actionBounds.x >= cardBounds.x && actionBounds.x + actionBounds.width <= cardBounds.x + cardBounds.width);
+    if (dark) assert.ok(actionBounds.height >= 44, 'narrow task actions have a 44px touch target');
+    for (const filter of await hub.getByRole('group').all()) {
+      const box = await filter.boundingBox();
+      for (const button of await filter.getByRole('button').all()) {
+        const child = await button.boundingBox();
+        assert.ok(child.x >= box.x && child.x + child.width <= box.x + box.width + 1,
+          'all filter buttons fit without being clipped');
+      }
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+      'tasks and filters do not create horizontal page overflow');
+    const move = hub.getByRole('group', {name:'按传输类型筛选'}).getByRole('button', {name:'移动'});
+    await move.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await move.getAttribute('aria-pressed'), 'true');
+    await hub.getByText('1 项任务', {exact:true}).waitFor();
+    assert.equal(await hub.getByRole('listitem').count(), 1);
+    await hub.getByRole('group', {name:'按传输状态筛选'}).getByRole('button', {name:'已结束'}).click();
+    await hub.getByText('没有符合条件的任务').waitFor();
+    await hub.getByRole('button', {name:'查看全部'}).click();
+    await hub.getByText('3 项任务', {exact:true}).waitFor();
+    assert.deepEqual(errors, []);
+  });
+}
+
 test('file/folder moves report provider-confirmed results: partial counts, no phantom bytes or duplicate completions', async () => {
   const {app,events} = harness({fetch:async url => ok(url.endsWith('move-folder') ? {success:true,moved:1,requested:2} : {success:true})});
   app.folderPath='';
