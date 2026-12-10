@@ -111,11 +111,10 @@ const __kvApp = Vue.createApp({
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
     activeSection: adminSectionFromPath(location.pathname),
-    deploymentVersion: null,
     deploymentVersionReady: false,
-    deploymentVersionBusy: false,
-    deploymentVersionFailed: false,
-    deploymentVersionRecheckAt: 0,
+    deploymentVersionPilot: null,
+    deploymentVersionModuleLoading: false,
+    deploymentVersionModuleRetryAt: 0,
     sessionSaving: false,
     sessionSource: 'env',
     sessionEnvBaseline: { rememberHours: 24 },
@@ -245,27 +244,16 @@ const __kvApp = Vue.createApp({
     ...window.KVaultAdminShares.panelComputed,
     tokenPanelVisible: window.KVaultAdminAccess.tokenComputed.tokenPanelVisible,
     brandingPanelVisible: window.KVaultAdminBrand.computed.brandingPanelVisible,
-    deploymentVersionChannel() {
-      const branch = this.deploymentVersion?.current?.branch;
-      return { main: '稳定版 · main', dev: '开发版 · dev', other: '其他分支' }[branch] || '分支未识别';
-    },
+    deploymentVersion() { return this.deploymentVersionPilot?.state.report ?? null; },
+    deploymentVersionBusy() { return this.deploymentVersionModuleLoading || this.deploymentVersionPilot?.state.busy === true; },
+    deploymentVersionFailed() { return this.deploymentVersionModuleRetryAt !== 0 || this.deploymentVersionPilot?.state.failed === true; },
+    deploymentVersionChannel() { return this.deploymentVersionPilot?.channel ?? '分支未识别'; },
     deploymentVersionState() {
-      if (this.deploymentVersionBusy) return '检查中…';
-      if (this.deploymentVersionFailed) return '暂时无法检查';
-      const state = this.deploymentVersion;
-      return {
-        unknown: '缺少部署信息', unsupported: '不检查此分支', current: '已是最新',
-        update: '有更新 · ' + state?.behindBy + ' 个提交', ahead: '当前部署领先上游',
-        diverged: '当前部署与上游已分叉', unrelated: '无法确认与上游的关系',
-        unavailable: '暂时无法访问上游',
-      }[state?.status] || '等待检查';
+      if (this.deploymentVersionModuleLoading) return '检查中…';
+      if (this.deploymentVersionModuleRetryAt) return '暂时无法检查';
+      return this.deploymentVersionPilot?.message ?? '等待检查';
     },
-    deploymentVersionCompareLink() {
-      const { current, upstream, status } = this.deploymentVersion || {};
-      if (!['update', 'ahead', 'diverged'].includes(status) ||
-          !/^[a-f0-9]{40}$/.test(current?.commit || '') || !/^[a-f0-9]{40}$/.test(upstream?.commit || '')) return '';
-      return 'https://github.com/Linyueying/K-Vault-Next/compare/' + current.commit + '...' + upstream.commit;
-    },
+    deploymentVersionCompareLink() { return this.deploymentVersionPilot?.compareLink ?? ''; },
 
     ...window.KVaultAdminAccess.serviceComputed,
     /* ---------- 长列表双路降级 ----------
@@ -765,27 +753,28 @@ const __kvApp = Vue.createApp({
       }
     },
 
+    /** @param {boolean} [force] @returns {Promise<void>} */
     async loadDeploymentVersion(force = false) {
-      if (!this.deploymentVersionReady || this.deploymentVersionBusy ||
-          (!force && Date.now() < this.deploymentVersionRecheckAt)) return;
-      this.deploymentVersionBusy = true;
-      this.deploymentVersionFailed = false;
+      if (!this.deploymentVersionReady || this.deploymentVersionModuleLoading) return;
+      if (this.deploymentVersionPilot) return this.deploymentVersionPilot.load(force);
+      if (!force && Date.now() < this.deploymentVersionModuleRetryAt) return;
+      // The classic entry still mounts synchronously. Only the authenticated
+      // system panel loads this controller; navigation and other reads never wait.
+      this.deploymentVersionModuleLoading = true;
+      this.deploymentVersionModuleRetryAt = 0;
       try {
-        const data = await KVault.fetchJSON('/api/manage/version');
-        if (!['unknown','unsupported','current','update','ahead','diverged','unrelated','unavailable'].includes(data?.status) ||
-            (data.current && !/^[a-f0-9]{40}$/.test(data.current.commit)) ||
-            (data.upstream && (!data.current || !/^[a-f0-9]{40}$/.test(data.upstream.commit)))) {
-          throw new Error('Invalid deployment version response');
-        }
-        this.deploymentVersion = data;
-        const ttl = Math.max(1000, Number(data.nextCheckAt) - Number(data.checkedAt));
-        this.deploymentVersionRecheckAt = Date.now() + (Number.isFinite(ttl) ? Math.min(ttl, 600000) : 60000);
+        const { createDeploymentVersion } = await import('./admin-deployment-version.js');
+        this.deploymentVersionPilot = createDeploymentVersion({
+          reactive: Vue.reactive,
+          read: () => KVault.fetchJSON('/api/manage/version'),
+          now: Date.now,
+        });
       } catch {
-        this.deploymentVersionFailed = true;
-        this.deploymentVersionRecheckAt = Date.now() + 30000;
+        this.deploymentVersionModuleRetryAt = Date.now() + 30000;
       } finally {
-        this.deploymentVersionBusy = false;
+        this.deploymentVersionModuleLoading = false;
       }
+      if (this.deploymentVersionReady && this.deploymentVersionPilot) return this.deploymentVersionPilot.load(force);
     },
 
     /* ================= 板块分页导航（dock） ================= */
