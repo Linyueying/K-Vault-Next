@@ -617,24 +617,34 @@
 
   <section class="section transfer-hub" data-section="transfers" v-show="activeSection==='transfers'">
     <section class="rec-page" aria-labelledby="transfers-title">
-      <header class="rec-bar">
+      <header class="transfer-overview">
         <h2 id="transfers-title" ref="transferHeading" tabindex="-1" class="rec-bar__title">传输</h2>
-        <span class="rec-count">{{ visibleTransferRecords.length }} 项任务</span>
+        <span v-if="transferActiveCount" class="transfer-overview__active">{{ transferActiveCount }} 项进行中</span>
+        <p class="transfer-hint">上传、下载、移动和隔空投送。交给浏览器的下载，请在浏览器下载列表中查看是否完成。</p>
       </header>
-      <p class="transfer-hint">在这里查看上传、下载和移动任务。交给浏览器的下载，请在浏览器下载列表中查看是否完成。</p>
-      <div class="rec-toolbar">
-        <div class="kv-segment share-seg-scroll" role="group" aria-label="按传输类型筛选">
-          <button v-for="kind in transferKinds" :key="kind.value" class="kv-segment__item" type="button"
-                  :aria-pressed="transferKind === kind.value" @click="transferKind = kind.value">{{ kind.label }}</button>
+      <div class="transfer-filters">
+        <div class="transfer-filter">
+          <span class="transfer-filter__label" aria-hidden="true">任务类型</span>
+          <div class="kv-segment share-seg-scroll" role="group" aria-label="按传输类型筛选">
+            <button v-for="kind in transferKinds" :key="kind.value" class="kv-segment__item" type="button"
+                    :aria-pressed="transferKind === kind.value" @click="transferKind = kind.value">{{ kind.label }}</button>
+          </div>
         </div>
-        <div class="kv-segment share-seg-scroll" role="group" aria-label="按传输状态筛选">
-          <button v-for="filter in transferFilters" :key="filter.value" class="kv-segment__item" type="button"
-                  :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">{{ filter.label }}</button>
+        <div class="transfer-filter">
+          <span class="transfer-filter__label" aria-hidden="true">任务状态</span>
+          <div class="kv-segment share-seg-scroll" role="group" aria-label="按传输状态筛选">
+            <button v-for="filter in transferFilters" :key="filter.value" class="kv-segment__item" type="button"
+                    :aria-pressed="transferFilter === filter.value" @click="transferFilter = filter.value">{{ filter.label }}</button>
+          </div>
         </div>
       </div>
-      <div v-if="transferRecordsError" class="rec-toolbar">
+      <div v-if="transferRecordsError" class="rec-toolbar transfer-history-alert">
         <span role="alert">未能读取本浏览器的上传历史，当前任务不受影响。</span>
         <button type="button" class="rec-act" @click="loadTransferRecords()">重试读取</button>
+      </div>
+      <div class="transfer-list-heading">
+        <h3>任务列表</h3>
+        <span v-if="fileWorkspaceAuth === 'ready' || visibleTransferRecords.length" class="rec-count">{{ visibleTransferRecords.length }} 项任务</span>
       </div>
       <ul v-if="visibleTransferRecords.length" class="admin-transfer-records" aria-label="传输任务">
         <li v-for="record in visibleTransferRecords" :key="record.id" class="kv-transfer-card">
@@ -671,6 +681,9 @@
         <button type="button" class="rec-act" @click="initializeFileWorkspace()">重试</button>
       </div>
       <div v-else class="rec-empty">
+        <span class="transfer-empty-mark" aria-hidden="true">
+          <svg class="lucide-ico" viewBox="0 0 24 24"><path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/></svg>
+        </span>
         <strong>{{ transferFilter === 'all' && transferKind === 'all' ? '暂无传输任务' : '没有符合条件的任务' }}</strong>
         <span v-if="transferFilter === 'all' && transferKind === 'all'">从文件列表开始下载、上传或移动后，可在这里查看进度。</span>
         <button v-else type="button" class="rec-act" @click="transferFilter = transferKind = 'all'">查看全部</button>
