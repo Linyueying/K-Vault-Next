@@ -132,8 +132,8 @@ export async function fixedWindowRateLimit({ env, key, namespace, windowMs, max,
 
   try {
     await env.img_url.put(kvKey, JSON.stringify({ count: count + 1 }), { expirationTtl: ttlSeconds });
-  } catch (error) {
-    console.warn('[ratelimit] counter write failed:', error?.message || error);
+  } catch {
+    console.warn('[ratelimit] counter write failed');
   }
 
   return {
@@ -228,8 +228,8 @@ export async function applyFailure(env, internal, { maxFails, windowMs, lockMs }
       JSON.stringify({ fails, firstFailAt, lockedUntil }),
       { expirationTtl: internal.ttlSeconds }
     );
-  } catch (error) {
-    console.warn('[ratelimit] lock state write failed:', error?.message || error);
+  } catch {
+    console.warn('[ratelimit] lock state write failed');
   }
 
   return {
@@ -248,7 +248,7 @@ export async function resetFailures(env, account, namespace) {
   const key = sanitizeKey(account);
   try {
     await env.img_url.delete(`${RL_NS}:lock:${ns}:${key}`);
-  } catch (error) {
-    console.warn('[ratelimit] lock state delete failed:', error?.message || error);
+  } catch {
+    console.warn('[ratelimit] lock state delete failed');
   }
 }

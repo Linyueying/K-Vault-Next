@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 import { changedCount } from './d1-result.js';
 import {
   beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1Required, readD1Authority, recordD1Authority,
@@ -573,8 +574,8 @@ async function cleanLegacyPage(env, state) {
         cleanup.retained = (cleanup.retained || 0) + 1;
       }
       processed += 1;
-    } catch (error) {
-      console.warn('D1 legacy cleanup paused:', error?.name || 'Error');
+    } catch {
+      emitOperationalEvent('migration_failure', 'legacy_cleanup');
       cleanup.paused = true;
       break;
     }

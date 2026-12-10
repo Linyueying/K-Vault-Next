@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 /**
  * 认证工具模块
  * 支持 Cookie-based 会话认证和 Basic Auth
@@ -57,8 +58,8 @@ export function verifyBasicAuth(request, env) {
     if (env.BASIC_USER === user && env.BASIC_PASS === pass) {
       return { user, authenticated: true };
     }
-  } catch (e) {
-    console.error('Basic auth decode error:', e);
+  } catch {
+    emitOperationalEvent('auth_error', 'basic_decode');
   }
   return null;
 }
@@ -323,8 +324,8 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
         if (attempt.basic) return { authenticated: true, reason: 'basic-auth', user: attempt.basic.user };
       }
       return { authenticated: false, reason: 'session-invalid', retryAfterMs };
-    } catch (error) {
-      console.error('Session verification unavailable:', error);
+    } catch {
+      emitOperationalEvent('auth_error', 'session');
       return { authenticated: false, reason: 'session-unavailable', retryAfterMs };
     }
   }

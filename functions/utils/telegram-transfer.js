@@ -15,8 +15,6 @@ const REPLY_TIMEOUT_MS = 45_000;
 
 export async function transferTelegramPart(context, task, index, size, sha256, getSource, timing) {
   const { request, env } = context;
-  timing.uploadId = task.uploadId;
-  timing.chunkIndex = index;
   const offered = request.headers.get('X-Upload-Permit');
   const chat = task.telegramChatId;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });

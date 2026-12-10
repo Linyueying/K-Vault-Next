@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
 import { handleApiPreflight } from '../../utils/cors.js';
@@ -52,6 +53,7 @@ export async function onRequest(context) {
     recoveryBasic: recovery,
   });
   if (authResult.retryAfterMs) {
+    emitOperationalEvent('auth_throttled', 'admin');
     return apiError('RATE_LIMITED', 'Too many authentication attempts. Try again later.', 429,
       {}, authFailureHeaders(authResult.retryAfterMs));
   }

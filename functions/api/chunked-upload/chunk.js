@@ -223,7 +223,6 @@ async function handleUploadRequest(context, timing) {
     });
   } catch (error) {
     if (error?.code === 'STAGED_COMMIT_UNAVAILABLE') return sessionError(error);
-    console.error('Chunk upload error:', error);
     return jsonResponse({ error: error.message || 'Unknown error' }, 500);
 
   }

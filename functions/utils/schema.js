@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 /**
  * D1 schema 定义与运行时自动迁移（**SQL 的唯一来源**）。
  *
@@ -1076,7 +1077,7 @@ async function runMigrations(env) {
   } catch (error) {
     // 迁移失败必须让调用方知道 —— 但数据层的调用方都会捕获并回落 KV，
     // 不会让整个请求 500。
-    console.error('[schema] migration failed:', error?.message || error);
+    emitOperationalEvent('migration_failure', 'schema');
     return { ok: false, error: error?.message || String(error), applied };
   }
 }

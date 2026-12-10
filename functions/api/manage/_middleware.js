@@ -1,9 +1,9 @@
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { 
   checkAuthentication,
   isAuthRequired 
 } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
-import { redactSecrets } from '../../utils/redact.js';
 import { authFailureHeaders, hasBasicAuthorization, manageAnonymousRetryAfter } from '../../utils/auth-failure-guard.js';
 import { normalizePathname } from '../../utils/path-normalize.js';
 
@@ -33,10 +33,9 @@ function isLoginHelper(request) {
 async function errorHandling(context) {
     try {
       return await context.next();
-    } catch (err) {
-      // 仅服务端记录细节，绝不把 err.message / err.stack 回显给客户端，
-      // 避免向匿名访客泄露源码路径、内部状态与上游报错。
-      console.error('[manage] unhandled error', redactSecrets(err?.message ?? String(err)));
+    } catch {
+      // 不记录或回显错误原文，以免泄露路径、内部状态和上游返回。
+      console.error('[manage] unhandled error');
       return new Response(
         JSON.stringify({ error: 'Internal Server Error' }),
         { status: 500, headers: { 'Content-Type': 'application/json;charset=UTF-8' } }
@@ -75,6 +74,7 @@ async function errorHandling(context) {
     // A throttled Basic attempt answers 429 even when the request also
     // carried a stale session cookie: session-invalid must not mask the cooldown.
     if (authResult.retryAfterMs) {
+      emitOperationalEvent('auth_throttled', 'manage_basic');
       return new Response('Too many authentication attempts. Try again later.', {
         status: 429,
         headers: {
@@ -99,6 +99,7 @@ async function errorHandling(context) {
       ? authResult.retryAfterMs
       : await manageAnonymousRetryAfter(context.request, context.env);
     if (retryAfterMs) {
+      emitOperationalEvent('auth_throttled', 'manage_anonymous');
       return new Response('Too many authentication attempts. Try again later.', {
         status: 429,
         headers: {

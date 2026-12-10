@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../utils/operational-events.js';
 import {
   RemoteUploadError, parseRemoteInputUrl, fetchRemote, readRemoteChunks, bufferRemoteFile,
   sleepWithSignal, guestSizeError, remoteSizeError,
@@ -157,8 +158,8 @@ function streamMirror(requestSignal, run) {
           const response = await run(abort.signal, report);
           const data = await response.json();
           if (!closed) emit({ type: "result", status: response.status, data, storage });
-        } catch (error) {
-          console.error("URL mirror stream error:", error);
+        } catch {
+          emitOperationalEvent('upstream_failure', 'url_stream');
           if (!closed) emit({ type: "result", status: 500, data: { error: "转存未能完成" } });
         } finally {
           clearHeartbeat();
@@ -214,7 +215,10 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
   const onParentAbort = () => probeController.abort();
   signal.addEventListener("abort", onParentAbort, { once: true });
   if (signal.aborted) onParentAbort();
-  const timer = setTimeout(() => probeController.abort(), PROBE_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    if (!probeController.signal.aborted) emitOperationalEvent('upstream_timeout', 'url_probe');
+    probeController.abort();
+  }, PROBE_TIMEOUT_MS);
 
   try {
     const url = parseRemoteInputUrl(body?.url);
@@ -413,7 +417,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
     if (probeController.signal.aborted) {
       return jsonResponse({ error: "预检超时，可直接尝试开始转存", retryable: true }, 408);
     }
-    console.error("URL probe error:", error);
+    emitOperationalEvent('upstream_failure', 'url_probe');
     return jsonResponse({ error: "无法预检该链接" }, 502);
   } finally {
     clearTimeout(timer);
@@ -425,9 +429,13 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
   const { request, env } = context;
   const source = new AbortController();
   const onDisconnect = () => source.abort();
+  const onSourceTimeout = () => {
+    if (!source.signal.aborted) emitOperationalEvent('upstream_timeout', 'url_origin');
+    source.abort();
+  };
   let deadline;
   const withinIdleLimit = async (operation) => {
-    const idle = setTimeout(() => source.abort(), SOURCE_IDLE_TIMEOUT);
+    const idle = setTimeout(onSourceTimeout, SOURCE_IDLE_TIMEOUT);
     try {
       source.signal.throwIfAborted();
       return await operation();
@@ -451,7 +459,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     if (requested === "r2" && !env.R2_BUCKET) throw new RemoteUploadError(400, "R2 未配置");
 
     report({ type: "phase", phase: "connecting", host: url.hostname });
-    deadline = setTimeout(() => source.abort(), SOURCE_MAX_DURATION);
+    deadline = setTimeout(onSourceTimeout, SOURCE_MAX_DURATION);
     const { response: remote, finalUrl, effectiveReferer } = await withinIdleLimit(() =>
       fetchRemote(url, source.signal, { referer })
     );
@@ -619,7 +627,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       );
     }
     if (signal.aborted) return jsonResponse({ error: "转存连接已断开", retryable: true }, 408);
-    console.error("URL upload error:", error);
+    emitOperationalEvent('upstream_failure', 'url_mirror');
     return jsonResponse({ error: "服务器错误" }, 500);
   } finally {
     clearTimeout(deadline);
@@ -889,6 +897,7 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
         throw new RemoteUploadError(408, "转存连接已断开");
       }
       if (timedOut) {
+        emitOperationalEvent('upstream_timeout', 'url_telegram');
         console.log(JSON.stringify({ event: 'upload_request', operation: 'url-transfer', backend: 'telegram',
           status: 504, failure: 'transfer_timeout' }));
         return { timedOut: true, error };
@@ -1021,13 +1030,10 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
         env
       );
       if (!noticeResult?.ok && !noticeResult?.skipped) {
-        console.warn(
-          "Telegram upload notice failed:",
-          noticeResult?.data?.description || noticeResult?.error || "unknown error"
-        );
+        emitOperationalEvent('upstream_failure', 'url_telegram_notice');
       }
-    } catch (error) {
-      console.warn("Telegram upload notice error:", error.message);
+    } catch {
+      emitOperationalEvent('upstream_failure', 'url_telegram_notice');
     }
   })();
 
@@ -1077,8 +1083,8 @@ async function uploadToTelegramChunked(
 
   const rollbackUploadedChunks = async () => {
     if (!uploadedMsgIds.length) return;
-    await deleteTelegramMessagesBatch(env, uploadedMsgIds).catch((err) => {
-      console.warn("Telegram chunked URL upload rollback failed:", err?.message || err);
+    await deleteTelegramMessagesBatch(env, uploadedMsgIds).catch(() => {
+      emitOperationalEvent('chunk_failure', 'url_telegram_rollback');
     });
   };
 
@@ -1226,13 +1232,10 @@ async function uploadToTelegramChunked(
           env
         );
         if (!noticeResult?.ok && !noticeResult?.skipped) {
-          console.warn(
-            "Telegram chunked URL upload notice failed:",
-            noticeResult?.data?.description || noticeResult?.error || "unknown error"
-          );
+          emitOperationalEvent('upstream_failure', 'url_telegram_notice');
         }
-      } catch (error) {
-        console.warn("Telegram chunked URL upload notice error:", error.message);
+      } catch {
+        emitOperationalEvent('upstream_failure', 'url_telegram_notice');
       }
     })();
 
@@ -1255,7 +1258,7 @@ async function uploadToTelegramChunked(
     if (error instanceof UploadShareError) throw error;
     if (error instanceof RemoteUploadError) throw error;
     if (signal?.aborted) throw new RemoteUploadError(408, "转存连接已断开", { retryable: true });
-    console.error("Telegram chunked URL upload error:", error);
+    emitOperationalEvent('chunk_failure', 'url_telegram');
     return jsonResponse({ error: `Telegram 分片转存失败: ${error.message}`, retryable: true }, 502);
   }
 }
@@ -1352,7 +1355,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalByte
     return size;
   } catch (error) {
     await Promise.allSettled(inFlight);
-    if (multipart && !completionDispatched) await multipart.abort().catch((err) => console.warn("R2 URL upload abort failed:", err));
+    if (multipart && !completionDispatched) await multipart.abort().catch(() => emitOperationalEvent('upstream_failure', 'url_r2_abort'));
     throw error;
   }
 }
@@ -1444,7 +1447,7 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, totalByt
     }
     if (error instanceof RemoteUploadError) throw error;
     if (error instanceof UploadShareError) throw error;
-    console.error("R2 upload error:", error);
+    emitOperationalEvent('upstream_failure', 'url_r2_write');
     return jsonResponse({ error: `R2 upload failed: ${error.message}`, retryable: true }, 500);
   }
 }

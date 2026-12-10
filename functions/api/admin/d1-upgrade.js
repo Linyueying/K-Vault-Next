@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { isD1Required } from '../../utils/d1-authority.js';
 import { advanceD1Upgrade, d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 
@@ -27,8 +28,9 @@ export async function onRequest({ request, env }) {
       return json({ error: '请选择迁移操作。' }, 400);
     }
     return await upgradeResponse(env, await advanceD1Upgrade(env, body.action));
-  } catch (error) {
-    console.warn('D1 upgrade step deferred:', error?.name || 'Error');
+  } catch {
+    if (request.method === 'POST') emitOperationalEvent('migration_failure', 'upgrade');
+    else emitOperationalEvent('d1_unavailable', 'admin_status');
     return json({ phase: 'unavailable', error: '暂时无法推进升级，请稍后重试。' }, 503);
   }
 }
