@@ -1829,7 +1829,7 @@ html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){--kv-corner-fill
 .cfg-head__right{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--r-pill);background:var(--fill-secondary);color:var(--text-muted);font-size:.72rem;font-weight:550;white-space:nowrap}
 .cfg-pill--custom{background:rgba(var(--primary-rgb),.12);color:var(--primary-text)}
-.deployment-version__state{text-align:end;white-space:normal}
+.cfg-pill--wrap{text-align:end;white-space:normal}
 .database-status{position:relative}
 .database-status__mode{white-space:normal}
 .database-status__locators{margin:0 16px;color:var(--text-muted);font-size:.8rem;line-height:1.5}
@@ -1841,16 +1841,7 @@ html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){--kv-corner-fill
 .database-status__match .cfg-input{text-align:start}
 .database-status__detail,.database-status__issues{margin:10px 16px 0;color:var(--text-muted);font-size:.78rem;line-height:1.5}
 .database-status__issues{padding-inline-start:1.4em}
-.consistency-health__note{margin:8px 16px;color:var(--text-muted);font-size:.8rem;line-height:1.5}
-.consistency-health__row{align-items:flex-start;flex-wrap:wrap}
-.consistency-health__row .cfg-row__meta{min-width:min(100%,18rem);overflow-wrap:anywhere;word-break:normal;line-break:strict}
-.consistency-health__actions{display:flex;gap:8px;flex-wrap:wrap}
-.consistency-health__summary{display:inline-flex;align-items:baseline;gap:.35em}
-.consistency-health__summary--ok{color:var(--success)}
-.consistency-health__details{padding:0 16px 8px;min-width:0}
-.consistency-health__details>summary{padding:8px 0;cursor:pointer;font-size:.85rem;color:var(--text-muted)}
-.consistency-health__row ul{margin:4px 0;padding-inline-start:1.25rem}
-.consistency-health__row details{font-size:.8rem;color:var(--text-muted)}
+.consistency-health__summary--ok{color:var(--c-success-text)}
 .cfg-group-label{margin:18px 0 8px 16px;color:var(--text-muted);font-size:.8rem;font-weight:500;letter-spacing:0}
 .cfg-group-label--first{margin-top:4px}
 .cfg-group{position:relative;padding:4px 0;border-radius:var(--group-radius);--kv-corner-fill:var(--group-bg);background:var(--kv-corner-fill);border:1px solid var(--hairline);box-shadow:0 1px 4px rgba(15,23,42,.03);overflow:visible}
@@ -1876,6 +1867,14 @@ html[data-theme="dark"] .cfg-row--picker.is-picker-open{background:rgba(255,255,
 .cfg-row__ctrl{display:flex;align-items:center;gap:8px;flex:none}
 .cfg-row__val{color:var(--text-muted);font-size:.9rem;font-weight:450;white-space:nowrap}
 .cfg-row__chevron{width:16px;height:16px;fill:none;stroke:var(--text-muted);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.7;flex:none}
+.cfg-row__val--wrap{min-width:0;max-inline-size:66%;text-align:end;white-space:normal;overflow-wrap:anywhere}
+.cfg-disclosure{border-top:1px solid rgba(15,23,42,.06)}
+html[data-theme="dark"] .cfg-disclosure{border-top-color:rgba(148,163,184,.12)}
+.cfg-disclosure>summary{list-style:none}
+.cfg-disclosure>summary::-webkit-details-marker{display:none}
+.cfg-disclosure[open]>summary .cfg-row__chevron{transform:rotate(90deg)}
+.cfg-diagnostic-list{margin:4px 0;color:var(--text-muted);font-size:.78rem;line-height:1.45}
+ul.cfg-diagnostic-list{padding-inline-start:1.4em}
 /* 目录操作：复用设置表面的原生弹窗，单名称表单用无内卡的选项行。 */
 .folder-create-dialog{box-sizing:border-box;width:min(420px,calc(100% - 32px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;border:1px solid var(--hairline);border-radius:var(--group-radius);--kv-corner-fill:var(--group-bg-elevated);background:var(--kv-corner-fill);color:var(--text-main);box-shadow:var(--shadow-elevated)}
 .folder-create-dialog::backdrop{background:rgba(15,23,42,.36)}

@@ -87,6 +87,36 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
         const restart = panel.getByRole('button',{name:'重新开始全局检查'});
         await panel.getByText('尚未运行全局检查',{exact:true}).waitFor();
         assert.deepEqual(requests,[],'mount must not start a global scan');
+        const styleMatch = await page.evaluate(() => {
+          const root = document.documentElement;
+          const savedTheme = root.getAttribute('data-theme');
+          const version = document.querySelector('section[aria-labelledby="deployment-version-title"]');
+          const targets = ['consistency-title','consistency-global-title'].map(id =>
+            document.querySelector(`section[aria-labelledby="${id}"]`));
+          const styles = (section, selector, props) => {
+            const css = getComputedStyle(section.querySelector(selector));
+            return props.map(prop => css[prop]);
+          };
+          const matches = [];
+          for (const theme of ['light','dark']) {
+            root.setAttribute('data-theme', theme);
+            for (const target of targets) {
+              const match = (sel, props) =>
+                JSON.stringify(styles(target, sel, props)) === JSON.stringify(styles(version, sel, props));
+              matches.push(
+                match('button.cfg-reset-link', ['fontSize','fontWeight','backgroundColor','borderTopWidth']),
+                match('.cfg-group', ['backgroundColor','borderTopColor','borderTopLeftRadius']),
+                match('.cfg-group > .cfg-row', ['paddingBlockStart','paddingInlineStart','minHeight','alignItems']),
+                match('.cfg-pill--wrap', ['fontSize','backgroundColor','borderTopLeftRadius']),
+                target.scrollWidth <= target.clientWidth + 1);
+            }
+          }
+          if (savedTheme === null) root.removeAttribute('data-theme');
+          else root.setAttribute('data-theme',savedTheme);
+          return matches;
+        });
+        assert.equal(styleMatch.length,20);
+        assert.ok(styleMatch.every(Boolean),'both checks use the same settings styles as version updates in light and dark themes');
         const pending = () => page.waitForRequest(req => new URL(req.url()).searchParams.get('after') === '2');
         const checkpoint = () => page.evaluate(k => JSON.parse(sessionStorage.getItem(k)), key);
         const firstNext = pending();
@@ -107,7 +137,13 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
         assert.deepEqual(await checkpoint(),saved,'failed reads retain the last accepted page');
         await continueButton.click();
         await green.getByText('全局核对完成，未发现问题',{exact:true}).waitFor();
-        await panel.getByText('已读 2 条 · 已核对 2 条 · 未核对 0 条 · 问题 0 项',{exact:true}).waitFor();
+        await panel.getByText('已核对 2 条',{exact:true}).waitFor();
+        const detailedCount = panel.getByText('已读 2 条 · 已核对 2 条 · 未核对 0 条 · 问题 0 项',{exact:true});
+        assert.equal(await detailedCount.isVisible(),false);
+        const disclosure = panel.getByText('展开全局检查详情',{exact:true});
+        await disclosure.click();
+        await detailedCount.waitFor();
+        await disclosure.click();
         assert.equal(await checkpoint(),null,'completed reports are not stored');
         await restart.click();
         await panel.getByText('没有可核对的记录',{exact:true}).waitFor();
