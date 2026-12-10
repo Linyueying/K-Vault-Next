@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Unified API CORS (requirement #3).
  *
@@ -21,6 +22,12 @@ const MAX_AGE = '86400';
 
 import { getCorsConfigResolved, parseOriginsFromString } from './runtime-config.js';
 
+/**
+ * 从环境变量解析 CORS 来源白名单（逗号分隔）。
+ *
+ * @param {Record<string, unknown> | null | undefined} env - Pages 环境
+ * @returns {string[]} 去空白后的来源列表；未配则为空数组
+ */
 export function parseCorsOrigins(env) {
   return parseOriginsFromString(env?.API_CORS_ORIGINS);
 }
@@ -30,8 +37,13 @@ export function parseCorsOrigins(env) {
  *
  * 白名单来源为「运行时配置（KV）> 环境变量 API_CORS_ORIGINS」，
  * 因此在后台改完即刻生效，不必改环境变量重新部署。
+ *
+ * @param {Request} request - 本次请求（只读 Origin 头）
+ * @param {Record<string, unknown> | null | undefined} env - Pages 环境
+ * @returns {Promise<Record<string, string>>} CORS 响应头（未命中白名单时不含 ACAO）
  */
 export async function resolveCorsHeaders(request, env) {
+  /** @type {Record<string, string>} */
   const headers = {
     Vary: 'Origin',
     'Access-Control-Allow-Methods': ALLOWED_METHODS,
@@ -42,7 +54,8 @@ export async function resolveCorsHeaders(request, env) {
   const origin = String(request.headers.get('Origin') || '').trim();
   if (!origin) return headers;
 
-  const { origins: whitelist } = await getCorsConfigResolved(env);
+  // getRuntimeConfig 的返回类型是宽泛的 object；cors 组 normalize 后必有 origins。
+  const { origins: whitelist } = /** @type {{ origins: string[] }} */ (await getCorsConfigResolved(env));
   if (whitelist.includes('*')) {
     headers['Access-Control-Allow-Origin'] = '*';
     return headers;
@@ -55,6 +68,13 @@ export async function resolveCorsHeaders(request, env) {
   return headers;
 }
 
+/**
+ * 处理 API 预检请求：始终返回 204，无需 Bearer token。
+ *
+ * @param {Request} request - 预检请求
+ * @param {Record<string, unknown> | null | undefined} env - Pages 环境
+ * @returns {Promise<Response>} 204 空响应（带 CORS 头）
+ */
 export async function handleApiPreflight(request, env) {
   return new Response(null, {
     status: 204,
