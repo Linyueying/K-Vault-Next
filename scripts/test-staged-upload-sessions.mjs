@@ -20,7 +20,7 @@ function fixture(t) {
   const entries = new Map([['config:d1-authority', { value: JSON.stringify({ databaseId: 'fixture-id' }) }]]);
   const img_url = {
     async get(k, o) { const v = entries.get(k)?.value ?? null; return v && (o === 'json' || o?.type === 'json') ? JSON.parse(v) : v; },
-    async put(k, value, opts) { entries.set(k, { value, metadata: opts?.metadata }); },
+    async put(k, value, opts) { entries.set(k, { value, metadata: opts?.metadata, expirationTtl: opts?.expirationTtl }); },
     async getWithMetadata(k) { return entries.get(k) || { value: null, metadata: null }; },
     async delete(k) { entries.delete(k); },
     async list({ prefix }) { return { list_complete: true, keys: [...entries].filter(([k]) => k.startsWith(prefix)).map(([name,v]) => ({ name, metadata:v.metadata })) }; },
@@ -42,6 +42,122 @@ const send = (env,id) => call(env,chunk,bytes,'?uploadId='+id+'&chunkIndex=0', {
   'Content-Length':String(bytes.length), 'X-Chunk-SHA256':digest, 'Content-Type':'application/octet-stream',
 });
 const finish = (env,id) => call(env,complete,{uploadId:id,partChecksums:[digest]});
+
+// In-memory provider: receipt responses only follow a fully consumed PUT.
+function mockDavWrites(t, beforeCommit = async () => {}) {
+  const objects = new Map();
+  let puts = 0;
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.origin, 'https://dav.invalid');
+    assert.equal(options.method, 'PUT');
+    const attempt = ++puts;
+    const body = new Uint8Array(await new Response(options.body).arrayBuffer());
+    await beforeCommit(attempt);
+    objects.set(url.pathname, body);
+    return new Response(null, { status: 201, headers: { ETag: '"one"' } });
+  });
+  return { objects, get puts() { return puts; } };
+}
+
+test('expired staging bytes cannot publish; resending the same part completes exactly once', async t => {
+  const { env, db, entries } = fixture(t);
+  const provider = mockDavWrites(t);
+  const { uploadId: id, status } = await call(env, init, plan);
+  assert.equal(status, 200);
+  assert.equal((await send(env, id)).status, 200);
+  const key = 'chunk:' + id + ':0';
+  assert.ok(entries.get(key)?.expirationTtl > 0);
+  // Model KV expiry without sleeping or expiring the independent D1 contract.
+  assert.equal(entries.delete(key), true);
+
+  const incomplete = await finish(env, id);
+  assert.equal(incomplete.status, 400);
+  assert.equal(incomplete.code, 'CHUNK_MISSING');
+  const phase = () => db.prepare('SELECT phase, receipt, outcome FROM staged_upload_sessions WHERE upload_id=?').get(id);
+  assert.deepEqual({ ...phase() }, { phase: 'uploading', receipt: null, outcome: null });
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 0);
+  assert.equal(provider.puts, 0);
+  assert.deepEqual((await call(env, init, { ...plan, uploadId: id })).uploadedChunks, []);
+
+  assert.equal((await send(env, id)).status, 200);
+  const done = await finish(env, id);
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.equal((await finish(env, id)).src, done.src);
+  assert.equal(phase().phase, 'done');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 1);
+  assert.equal(provider.puts, 1);
+  assert.deepEqual([...provider.objects.values()], [bytes]);
+});
+
+test('an unavailable D1 binding cannot allocate, publish, or fall back to KV for a live task', async t => {
+  const { env, db, entries } = fixture(t);
+  const provider = mockDavWrites(t);
+  const { uploadId: id, status } = await call(env, init, plan);
+  assert.equal(status, 200);
+  assert.equal((await send(env, id)).status, 200);
+  const previous = [...entries];
+  const row = () => db.prepare('SELECT phase, receipt, outcome FROM staged_upload_sessions WHERE upload_id=?').get(id);
+  const before = row();
+  const broken = { ...env, DB: { prepare() { throw new Error('fixture: D1 unreachable'); } } };
+  for (const result of [await call(broken, init, plan), await finish(broken, id)]) {
+    assert.equal(result.status, 503);
+    assert.equal(result.code, 'STAGED_COMMIT_UNAVAILABLE');
+    assert.equal(result.retryable, true);
+  }
+  assert.deepEqual([...entries], previous, 'D1 failure neither consumes parts nor creates shadow KV state');
+  assert.deepEqual(row(), before);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM staged_upload_sessions').get().n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 0);
+  assert.equal(provider.puts, 0);
+
+  const done = await finish(env, id);
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.equal((await finish(env, id)).src, done.src);
+  assert.equal(row().phase, 'done');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 1);
+  assert.equal(provider.puts, 1);
+  assert.deepEqual([...provider.objects.values()], [bytes]);
+});
+
+test('concurrent completion of one staged task stores and publishes a single result', { timeout: 5_000 }, async t => {
+  const { env, db } = fixture(t);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const provider = mockDavWrites(t, async attempt => {
+    if (attempt !== 1) return;
+    entered.resolve();
+    await resume.promise;
+  });
+  const { uploadId: id, status } = await call(env, init, plan);
+  assert.equal(status, 200);
+  assert.equal((await send(env, id)).status, 200);
+  const primary = finish(env, id);
+  try {
+    // Fail promptly if the primary finishes instead of reaching the provider.
+    await Promise.race([entered.promise, primary.then(result => assert.fail(JSON.stringify(result)))]);
+    const other = await finish(env, id);
+    assert.equal(other.status, 409);
+    assert.equal(other.code, 'UPLOAD_RESULT_UNKNOWN');
+    assert.equal(other.retryable, false);
+    assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase, 'writing');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 0);
+    assert.equal(provider.puts, 1);
+  } finally {
+    resume.resolve();
+    await primary;
+  }
+  const done = await primary;
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.deepEqual(await finish(env, id), done);
+  const rows = db.prepare('SELECT kv_key, file_size FROM files').all();
+  assert.equal(rows.length, 1);
+  assert.equal(done.src, '/file/' + rows[0].kv_key);
+  assert.equal(rows[0].file_size, bytes.byteLength);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM staged_upload_sessions WHERE phase='done'").get().n, 1);
+  assert.equal(provider.puts, 1);
+  assert.deepEqual([...provider.objects.values()], [bytes]);
+});
 
 test('opt-in staged init, primary resume, authenticated upload and terminal replay do not need a KV task/receipt', async t => {
   const {env, db, entries}=fixture(t);
@@ -185,13 +301,18 @@ test('a lost init response or concurrent init cannot create two active contracts
 
 test('D1 stored receipt survives missing staged bytes, publication failure, post-publication edits and lost final response',async t=>{
   const {env,db,entries}=fixture(t);
-  let puts=0;
-  t.mock.method(globalThis,'fetch',async(_,o)=>{assert.equal(o.method,'PUT');puts++;return new Response('',{status:201,headers:{ETag:'"one"'}});});
+  const provider = mockDavWrites(t);
   const id=(await call(env,init,plan)).uploadId;
   assert.equal((await send(env,id)).status,200);
   db.exec("CREATE TRIGGER block_file BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
-  assert.equal((await finish(env,id)).code,'METADATA_WRITE_FAILED');
+  const failed = await finish(env, id);
+  assert.equal(failed.status, 500);
+  assert.equal(failed.code, 'METADATA_WRITE_FAILED');
+  assert.equal(failed.src, undefined);
   assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase,'stored');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 0);
+  assert.equal(provider.puts, 1);
+  assert.deepEqual([...provider.objects.values()], [bytes]);
   const bodyKey='chunk:'+id+':0'; assert.equal(entries.delete(bodyKey),true);
   for (const req of [await call(env,init,{...plan,uploadId:id,recoverCompleted:true}),await call(env,get,null,'?uploadId='+id)]) {
     assert.equal(req.status,200); assert.deepEqual(req.uploadedChunks,[0]); assert.equal(req.partChecksums[0],digest);
@@ -205,7 +326,10 @@ test('D1 stored receipt survives missing staged bytes, publication failure, post
   assert.equal(db.prepare('SELECT file_name FROM files').get().file_name,'renamed-by-owner');
   assert.equal(db.prepare('SELECT liked FROM files').get().liked,1);
   assert.equal(db.prepare('SELECT phase FROM staged_upload_sessions').get().phase,'done');
-  assert.equal(puts,1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM files').get().n, 1);
+  assert.deepEqual(await finish(env, id), result);
+  assert.equal(provider.puts, 1);
+  assert.deepEqual([...provider.objects.values()], [bytes]);
 });
 
 
