@@ -341,14 +341,34 @@
   var SYNC_SETTLED_HOLD = 2200;
 
   /**
+   * @typedef {"idle" | "syncing" | "synced" | "failed"} SyncState
    * @typedef {{ attempts: number, lastError: unknown, at: number, label?: string, verifying?: boolean, timedOut?: boolean }} SyncDetail
    * @typedef {(state: string, detail: SyncDetail) => void} SyncListener
    * @typedef {{ maxRetries?: number, backoff?: number[], holdMs?: number, onChange?: SyncListener }} SyncTrackerOptions
+   * @typedef {{ label?: string, settle?: string }} SyncTrackMeta
+   */
+
+  /**
+   * @typedef {object} SyncTrackerActions
+   * @property {<T>(fn: () => T | PromiseLike<T>, meta?: SyncTrackMeta) => Promise<T>} track - 执行并重试同步动作，返回动作结果。
+   * @property {(fn: SyncListener) => () => void} subscribe - 立即回放当前状态，并返回取消订阅函数。
+   * @property {() => void} reset - 无待完成的动作时重置为空闲。
+   * @property {() => string} explain - 返回界面用的同步延迟说明。
+   * @property {(extra?: Partial<SyncDetail>) => void} holdPending - 保持同步中，等待验证证据。
+   * @property {() => boolean} confirmSynced - 没有动作仍在执行时确认同步完成，返回是否确认成功。
+   */
+
+  /**
+   * 同步操作及只读状态：state 为当前状态，detail 为最新详情，pending 为正在执行的动作数量。
+   * @typedef {SyncTrackerActions & Readonly<{state: SyncState, detail: SyncDetail, pending: number}> & {
+   *   STATE_IDLE: "idle", STATE_SYNCING: "syncing", STATE_SYNCED: "synced", STATE_FAILED: "failed"
+   * }} SyncTracker
    */
 
   /**
    * 创建一个同步状态追踪器，提供 track、订阅、当前状态与手动重置。
    * @param {SyncTrackerOptions} [opts]
+   * @returns {SyncTracker} 可执行同步动作、订阅变化和读取状态的追踪器。
    */
   function createSyncTracker(opts) {
     var o = opts || {};
@@ -360,6 +380,7 @@
     var listeners = [];
     // 并发计数：>0 视为「同步中」。用计数而非布尔，避免并发互相覆盖。
     var pending = 0;
+    /** @type {SyncState} */
     var state = "idle";
     /** @type {SyncDetail} */
     var detail = { attempts: 0, lastError: null, at: 0 };
@@ -393,7 +414,7 @@
      *
      * @template T
      * @param {() => T | PromiseLike<T>} fn 真正的网络动作
-     * @param {{ label?: string, settle?: string }} [meta] 可选，{ label: '目录列表', settle: 'evidence' }
+     * @param {SyncTrackMeta} [meta] 可选，{ label: '目录列表', settle: 'evidence' }
      *   - settle:'evidence'：请求成功只代表「云端已接受」，绿点改由验证管理器
      *     在拿到确切 KV 同步证据后点亮（confirmSynced）。KV 最终一致窗口内
      *     黄点会一直亮着 —— 刻意语义：绿点 = 亲眼确认到变更，不是 = 请求成功。
@@ -562,7 +583,7 @@
    * @typedef {{ path?: string }} SyncFolder
    * @typedef {{ type: 'create' | 'delete', path: string } | { type: 'rename', path: string, to: string }} SyncExpectation
    * @typedef {object} SyncVerifierOptions
-   * @property {ReturnType<typeof createSyncTracker>} tracker - 状态点状态机
+   * @property {SyncTracker} tracker - 状态点状态机
    * @property {() => PromiseLike<{ folders?: SyncFolder[] }>} fetcher - fresh 读回云端目录
    * @property {(folders: SyncFolder[]) => void} [onApply] - 把证据应用到界面
    * @property {number} [firstDelay] - 首次验证延迟（毫秒）
@@ -571,7 +592,16 @@
    * @property {number} [slowInterval] - 低频验证间隔（毫秒）
    */
 
-  /** @param {SyncVerifierOptions} opts */
+  /**
+   * @typedef {object} SyncVerifier
+   * @property {(expected: SyncExpectation[], label?: string) => void} queueVerify - 登记预期的目录变更，并启动或重启验证轮询；空数组不启动验证。
+   */
+
+  /**
+   * 创建目录同步验证管理器。
+   * @param {SyncVerifierOptions} opts
+   * @returns {SyncVerifier} 提供目录增删、重命名的验证登记接口；登记不代表验证完成。
+   */
   function createSyncVerifier(opts) {
     /** @type {Partial<SyncVerifierOptions>} */
     var o = opts || {};
