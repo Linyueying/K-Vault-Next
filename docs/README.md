@@ -30,6 +30,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 
 ### 技术参考 `reference/`
 - [`architecture.md`](reference/architecture.md) — 项目定位、页面与后端模块、数据层（KV / R2 / D1）、缩略图与安全设计
+- [核心数据契约](reference/core-contracts.md) — 公共 JSDoc 类型、内部结果分支和错误码边界
 - [`agent-integration.md`](reference/agent-integration.md) — API Token、权限 Scope、原生 MCP 端点与 CLI 工具接入说明
 - [`openapi.yaml`](reference/openapi.yaml) — OpenAPI 3 机器可读接口规范
 - [`upload-download-optimization.md`](reference/upload-download-optimization.md) — 分片可重入状态机、内存安全边界、原子配额与边缘缓存设计
