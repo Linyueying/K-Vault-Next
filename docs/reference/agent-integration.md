@@ -25,7 +25,7 @@ Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 
 
 ### 数据一致性诊断（仅管理员）
 
-浏览器会话或管理员 Basic 可调用 `GET /api/admin/db-status?check=consistency`。不要发送 REST v1 Token：这是独立的只读管理检查，同源、禁止缓存，也不接受 `apply=1`。结果按类别给出覆盖状态、核对数量、发现和少量不透明定位编号，不返回文件内容或原始键。若某一类别返回 `next`，用该类别的 `scope` 和 `after=next` 继续；没有后续页也只代表当前支持的范围。本结果不提供修复动作，具体读范围见[开发指南](../development.md#数据一致性检查)。
+浏览器会话或管理员 Basic 可调用 `GET /api/admin/db-status?check=consistency`。不要发送 REST v1 Token：这是独立的只读管理检查，同源、禁止缓存，也不接受 `apply=1`。默认抽查；指定目标时传 `target=file&fileId=...`（精确 D1 文件 ID）或 `target=folder&folderPath=...`（规范目录路径），返回单个 `records` 检查。继续分页时保留同一目标，传该类别的 `scope` 与 `after=next`；单文件不分页。结果区分 `scanned`、`verified`、`notChecked`、跳过原因、发现和少量不透明定位编号。只有 `no_issues_found` 表示当前报告范围内有实际核对且未发现异常；其他状态不代表全站异常或正常。结果仅供复核，不提供修复或删除；详见[开发指南](../development.md#数据一致性检查)。
 
 ### Scopes
 

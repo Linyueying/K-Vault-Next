@@ -452,6 +452,19 @@ export class S3Client {
     }
 
     /**
+     * Metadata for a diagnostics probe: keep the status and headers rather than
+     * interpreting a generic 404, and never forward credentials through redirects.
+     * @param {string} key - Generated object key in the recorded namespace.
+     * @param {{versionId?: string, signal?: AbortSignal}} [options]
+     * @returns {Promise<{status: number, headers: Headers}>}
+     */
+    async headObjectMetadata(key, { versionId, signal } = {}) {
+        const response = await this._multipartRequest('HEAD', key, versionId ? { versionId } : {}, { signal });
+        void response.body?.cancel().catch(() => {});
+        return { status: response.status, headers: response.headers };
+    }
+
+    /**
      * @param {string} method
      * @param {string} key
      * @param {Record<string, any>} query

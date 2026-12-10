@@ -300,7 +300,8 @@ window.KVaultAdminFiles = {
       const item = this.fileActionItem;
       const action = (id, label, icon, run, danger = false) => ({ id, label, icon, run, danger });
       if (item?.__isFolder) return [
-        [action('open', '打开', 'fa-folder-open', () => this.openEntry(item))],
+        [action('open', '打开', 'fa-folder-open', () => this.openEntry(item)),
+         action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(item))],
         [action('share', '分享文件夹', 'fa-share-nodes', () => this.openFolderShare(item.path, item.folderName)),
          action('collect', '收文件链接', 'fa-link', () => this.openCollectFolder(item.path))],
         [
@@ -321,6 +322,7 @@ window.KVaultAdminFiles = {
           [
             action('preview', '预览', 'fa-eye', trigger => this.openEntry(item, trigger)),
             action('download', '下载', 'fa-download', () => this.downloadEntry(item)),
+            ...(item.id || item.metadata?.id ? [action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(item))] : []),
           ],
           sharing,
           [

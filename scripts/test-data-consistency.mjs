@@ -1,3 +1,4 @@
+import './test-consistency-targets.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -140,7 +141,9 @@ test('reports retained expired work, abnormal rows, missing indexed R2 and genui
   assert.doesNotMatch(body, /private|pending|expired-session|stale-record|r2_\d+/);
   const { records, objects, sessions, parts } = checksByScope(JSON.parse(body));
   assert.deepEqual(records.findings, { indexed_r2_object_missing: 1, abnormal_file_record: 1, missing_r2_object_key: 1 });
-  assert.equal(records.notChecked, 3, 'in-flight purge, remote provider and fresh record are not evidence');
+  assert.equal(records.verified, 2);
+  assert.equal(records.notChecked, 4, 'in-flight purge, unverified provider, missing key and fresh record are not evidence');
+  assert.equal(records.scanned, records.verified + records.notChecked);
   assert.deepEqual(sessions.findings, { expired_active_session: 1 });
   assert.deepEqual(parts.findings, { expired_part: 1, abnormal_expiry: 1 });
   assert.deepEqual(objects.findings, { unreferenced_r2_object: 1 });
@@ -276,15 +279,16 @@ test('browser: real admin read-only report handles retry, coverage and paging on
         assert.equal(calls.length, 0, 'entering the page must not scan');
         await button.click();
         await panel.getByRole('alert').waitFor();
-        await button.click();
+        await panel.getByRole('button',{name:'重试检查'}).click();
+        await panel.getByText('发现需要核对的问题',{exact:true}).waitFor();
+        await panel.getByText('展开详情',{exact:true}).click();
         await panel.getByText('当前 R2 绑定找不到索引所指对象（1）', {exact:true}).waitFor();
         await panel.getByText('未绑定可读取的 R2。',{exact:true}).waitFor();
         await panel.getByText('查看样本定位编号',{exact:true}).click();
         assert.equal(await panel.getByText('0123456789abcdef',{exact:true}).isVisible(), true);
         assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
-        await panel.getByRole('button', {name:'下一页'}).click();
-        await panel.getByText('D1 文件记录与 R2 索引：此范围无后续页',{exact:true}).waitFor();
-        assert.equal(await panel.getByRole('button', {name:'下一页'}).count(), 0);
+        await panel.getByText('此范围无后续页',{exact:true}).first().waitFor();
+        assert.equal(await panel.getByRole('button', {name:'继续检查'}).count(), 0);
         assert.deepEqual(calls, [['GET','all',null], ['GET','all',null], ['GET','records','12']]);
       } finally { await page.close(); }
     }

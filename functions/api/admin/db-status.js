@@ -9,7 +9,7 @@ import { emitOperationalEvent } from '../../utils/operational-events.js';
  * 不用去翻 Workers 日志，也不用手动执行 SQL。
  *
  * GET 只读；?counts=0 跳过行数统计（表很大时更快）。
- * GET ?check=consistency 只读检查有限样本，不运行迁移。
+ * GET ?check=consistency 只读检查有限样本，支持指定文件或目录子树，不运行迁移。
  * POST ?apply=1 + application/json 显式重查与修复结构，不触发 KV 接管。
  *
  * 只返回结构与计数，**不返回任何文件元数据**，避免信息泄露。
@@ -31,7 +31,11 @@ export async function onRequest(context) {
     return apiError('METHOD_NOT_ALLOWED', apply ? 'Apply migrations with POST and JSON.' : 'Method not allowed.',
       405, {}, { Allow: apply ? 'POST, OPTIONS' : 'GET, OPTIONS' });
   }
-  if (url.searchParams.get('check') === 'consistency') {
+  const consistency = url.searchParams.get('check') === 'consistency';
+  if (!consistency && ['target', 'fileId', 'folderPath'].some(field => url.searchParams.has(field))) {
+    return apiError('INVALID_CHECK', '指定文件或目录时须使用一致性检查。', 400);
+  }
+  if (consistency) {
     if (apply) return apiError('INVALID_CHECK', '检查不能与结构修复同时请求。', 400);
     const origin = request.headers.get('Origin');
     if ((origin && origin !== url.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site') {
@@ -39,7 +43,7 @@ export async function onRequest(context) {
     }
     const options = parseConsistencyQuery(url.searchParams);
     if (!options) return apiError('INVALID_CHECK', '检查范围或游标无效。', 400);
-    return apiSuccess(await readDataConsistency(env, options), 200, {
+    return apiSuccess(await readDataConsistency(env, options, request.signal), 200, {
       'Cache-Control': 'private, no-store',
       'CDN-Cache-Control': 'no-store',
       'Cloudflare-CDN-Cache-Control': 'no-store',

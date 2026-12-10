@@ -1460,27 +1460,49 @@
 
   <section class="cfg-section" aria-labelledby="consistency-title">
     <div class="cfg-group-head">
-      <h2 class="cfg-group-title" id="consistency-title">数据一致性检查</h2>
-      <div class="cfg-group-ops">
-        <button type="button" class="cfg-reset-link" :disabled="consistencyBusy"
-                @click="checkDataConsistency()">{{ consistencyBusy ? '检查中…' : '运行只读检查' }}</button>
-      </div>
+      <h2 ref="consistencyHeading" class="cfg-group-title" id="consistency-title" tabindex="-1">数据一致性检查</h2>
     </div>
     <div class="cfg-group" :aria-busy="String(consistencyBusy)">
-      <p class="consistency-health__note">手动分页抽查 D1 和当前 R2 绑定，不修改记录或删除对象。其他后端、KV 暂存、分片写入中的对象等不在核对范围。</p>
+      <div class="cfg-row consistency-health__row">
+        <div class="cfg-row__meta">
+          <strong>检查范围</strong>
+          <span v-if="consistencyTarget.kind === 'sample'">抽样检查</span>
+          <span v-else>{{ consistencyTarget.kind === 'file' ? '文件：' : '文件夹：' }}{{ consistencyTarget.label }}</span>
+          <span>只读取，不修改或删除文件。也可以从文件或文件夹的「更多操作」选择检查范围。</span>
+        </div>
+        <div class="cfg-row__ctrl consistency-health__actions">
+          <button v-if="consistencyTarget.kind !== 'sample'" type="button" class="btn btn--sm"
+                  @click="setConsistencyTarget({kind:'sample',value:'',label:'抽样检查'})">改为抽样检查</button>
+          <button v-if="consistencyBusy" type="button" class="btn btn--sm" @click="cancelConsistency()">取消检查</button>
+          <template v-else>
+            <button v-if="consistencyQueue.length" type="button" class="btn btn--sm"
+                    @click="checkDataConsistency(true)">{{ consistencyError ? '重试检查' : '继续检查' }}</button>
+            <button v-else type="button" class="btn btn--sm" @click="checkDataConsistency()">运行只读检查</button>
+          </template>
+        </div>
+      </div>
+      <div class="cfg-row consistency-health__row">
+        <div class="cfg-row__meta" role="status">
+          <strong class="consistency-health__summary" :class="{'consistency-health__summary--ok': consistencySummary().kind === 'ok'}">
+            <i v-if="consistencySummary().kind === 'ok'" class="fas fa-circle-check" aria-hidden="true"></i>
+            {{ consistencySummary().title }}
+          </strong>
+          <span v-if="consistencyPages && (consistencyBusy || consistencyQueue.length)">已完成 {{ consistencyPages }} 批<template v-if="!consistencyBusy && consistencyQueue.length">，可继续核对</template></span>
+          <span v-if="consistencyQueue.length && !consistencyBusy && !consistencyError && !consistencyPaused">每次最多检查三批，剩余内容需要手动继续。</span>
+        </div>
+      </div>
       <p v-if="consistencyError" class="consistency-health__note" role="alert">{{ consistencyError }}</p>
-      <p v-else-if="!consistencyChecks.length" class="consistency-health__note" role="status">{{ consistencyBusy ? '正在读取…' : '尚未运行检查。' }}</p>
-      <template v-if="consistencyChecks.length">
-        <p class="consistency-health__announcement" role="status">{{ consistencyBusy ? '正在读取检查结果' : '已更新检查结果' }}</p>
+      <details v-if="consistencyChecks.length" class="consistency-health__details">
+        <summary>展开详情</summary>
         <div v-for="check in consistencyChecks" :key="check.scope" class="cfg-row consistency-health__row">
           <div class="cfg-row__meta">
-            <strong>{{ consistencyLabel(check.scope) }}：{{ consistencyLabel(check.coverage) }}</strong>
+            <strong>{{ consistencyLabel(check.scope) }}</strong>
+            <span>{{ consistencyLabel(check.coverage) }}</span>
             <span v-if="check.reason && check.reason !== 'bounded_or_unverified'">{{ consistencyLabel(check.reason) }}</span>
-            <span v-if="check.coverage === 'complete' || check.coverage === 'partial'">
-              本页读取 {{ check.scanned }} 条<span v-if="check.notChecked">，{{ check.notChecked }} 条未做对象核对</span>。
-              <template v-if="!Object.keys(check.findings).length">已核对项未发现异常。</template>
-            </span>
-            <span>{{ new Date(check.checkedAt).toLocaleString() }}</span>
+            <span>读到 {{ check.scanned }} 条，完成核对 {{ check.verified || 0 }} 条，尚未核对 {{ check.notChecked }} 条</span>
+            <ul v-if="Object.keys(check.skipReasons || {}).length">
+              <li v-for="(count, kind) in check.skipReasons" :key="kind">{{ consistencyLabel(kind) }}（{{ count }}）</li>
+            </ul>
             <ul v-if="Object.keys(check.findings).length">
               <li v-for="(count, kind) in check.findings" :key="kind">{{ consistencyLabel(kind) }}（{{ count }}）</li>
             </ul>
@@ -1493,11 +1515,9 @@
               </ul>
             </details>
           </div>
-          <button v-if="check.next" type="button" class="btn btn--sm" :disabled="consistencyBusy"
-                  @click="checkDataConsistency(check.scope, check.next)">下一页</button>
         </div>
-        <p class="consistency-health__note">检查期间数据可能变化，未引用对象只供复核，不能作为删除依据。</p>
-      </template>
+        <p class="consistency-health__note">抽样不是全量盘点。当前存储能否核对，以详情为准；没有核对到不代表文件丢失。未引用对象只供复核，不能作为删除依据。</p>
+      </details>
     </div>
   </section>
 

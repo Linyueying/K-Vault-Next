@@ -617,9 +617,21 @@ paths:
         - name: scope
           in: query
           schema: { type: string, enum: [all, records, sessions, parts, objects], default: all }
+        - name: target
+          in: query
+          description: Omit for a broad sample. File/folder targets use the records scope.
+          schema: { type: string, enum: [file, folder] }
+        - name: fileId
+          in: query
+          description: Exact D1 file identifier; required only for target=file.
+          schema: { type: string, maxLength: 1024 }
+        - name: folderPath
+          in: query
+          description: Canonical non-root directory path; checks the directory and its descendants. Required only for target=folder.
+          schema: { type: string, maxLength: 1024 }
         - name: after
           in: query
-          description: Use the preceding report's next token with the same non-all scope.
+          description: Use the preceding report's next token with the same scope and target. Not accepted for a single file.
           schema: { type: string, maxLength: 4096 }
       responses:
         '200':
@@ -628,20 +640,26 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [success, checkedAt, checks]
+                required: [success, checkedAt, target, status, checks]
                 properties:
                   success: { type: boolean }
                   checkedAt: { type: integer, description: Unix time in milliseconds }
+                  target: { type: string, enum: [sample, file, folder] }
+                  status: { type: string, enum: [issues_found, partially_checked, not_checked, empty, no_issues_found] }
                   checks:
                     type: array
                     items:
                       type: object
-                      required: [scope, coverage, scanned, notChecked, findings, examples, next]
+                      required: [scope, coverage, scanned, verified, notChecked, skipReasons, findings, examples, next]
                       properties:
                         scope: { type: string, enum: [records, sessions, parts, objects] }
                         coverage: { type: string, enum: [complete, partial, not_checked, unavailable] }
                         scanned: { type: integer, minimum: 0 }
+                        verified: { type: integer, minimum: 0 }
                         notChecked: { type: integer, minimum: 0 }
+                        skipReasons:
+                          type: object
+                          additionalProperties: { type: integer, minimum: 1 }
                         findings:
                           type: object
                           additionalProperties: { type: integer, minimum: 1 }
