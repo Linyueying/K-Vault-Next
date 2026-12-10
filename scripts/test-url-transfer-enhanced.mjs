@@ -9,6 +9,7 @@ import { onRequestPost as prepareChunk } from '../functions/api/chunked-upload/p
 import { onRequestPost as directUpload } from '../functions/upload.js';
 import { bufferRemoteFile, readRemoteChunks } from '../functions/utils/remote-upload-source.js';
 import { withRangeReadTimeout } from '../functions/utils/range-upload-source.js';
+import { isPrivateHost, validateRedirectLocation, validateRemoteUrl } from '../functions/utils/ssrf-guard.js';
 import { clearTelegramCooldown } from '../functions/utils/telegram-cooldown.js';
 import { makeMigratedEnv, installFixedLengthStream } from './test-utils.mjs';
 
@@ -56,6 +57,41 @@ function postMirror(body, accept = 'application/json') {
     body: JSON.stringify(body),
   });
 }
+
+test('URL import host policy applies to absolute DNS names without rewriting allowed URLs', () => {
+  for (const name of ['localhost.', 'APP.LOCALHOST.', 'worker.local.', 'worker.internal.', 'metadata.']) {
+    assert.equal(isPrivateHost(name), true, name);
+  }
+  assert.equal(isPrivateHost('localhost.example.test.'), false);
+  const allowed = 'https://source.example.test.:8443/file?signature=fixture';
+  const validated = validateRemoteUrl(allowed);
+  assert.equal(validated.ok, true);
+  assert.equal(validated.url.href, allowed);
+});
+
+test('URL import literal policy covers the whole local IPv6 prefixes and IPv4 embeddings', () => {
+  for (const host of [
+    '[fe80::2]', '[fea0::2]', '[febf::2]', '[fec0::2]', '[feff::2]',
+    '[fc00::2]', '[fdff::2]', '[ff02::2]', '[::]', '[::1]',
+    '[::ffff:192.168.0.2]', '[::ffff:c0a8:2]', '[::192.168.0.2]', '[::c0a8:2]',
+  ]) {
+    assert.equal(isPrivateHost(host), true, host);
+  }
+  for (const host of ['[2001:db8::2]', '[::ffff:192.0.2.2]']) {
+    assert.equal(isPrivateHost(host), false, host);
+  }
+});
+
+test('redirect targets use the same host and port policy as initial import URLs', () => {
+  const from = 'https://source.example.test/folder/index';
+  for (const target of ['https://localhost./file', 'https://[febf::2]/file', 'https://next.example.test:81/file']) {
+    const direct = validateRemoteUrl(target);
+    assert.equal(direct.ok, false);
+    assert.equal(direct.code, 'SSRF_BLOCKED');
+    assert.deepEqual(validateRedirectLocation(target, from), direct);
+  }
+  assert.equal(validateRedirectLocation('../next', from).url.href, 'https://source.example.test/next');
+});
 
 test('URL probe: HEAD success, 405 Range GET fallback, Telegram chunked flag, oversize & SSRF guard', async (t) => {
   const kv = makeKv();

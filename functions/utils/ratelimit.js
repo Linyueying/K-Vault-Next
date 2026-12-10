@@ -9,6 +9,8 @@
  *   扫号，不追求精确计数（硬限制应依赖 Cloudflare Rate Limiting / WAF）。
  */
 
+import { setBoundedEntry } from './public-request-limits.js';
+
 const RL_NS = 'rl';
 
 /**
@@ -55,10 +57,10 @@ function ratelimitDisabled(env) {
 const localCounters = new Map();
 
 /** 清理过期的本地窗口（避免 Map 无限增长） */
-function sweepLocalCounters(now) {
-  if (localCounters.size < 512) return;
-  for (const [k, v] of localCounters) {
-    if (v.windowStart + v.windowMs < now) localCounters.delete(k);
+function sweepLocalCounters(now, counters) {
+  if (counters.size < 512) return;
+  for (const [k, v] of counters) {
+    if (v.windowStart + v.windowMs < now) counters.delete(k);
   }
 }
 
@@ -72,9 +74,11 @@ function sweepLocalCounters(now) {
  * @param {number}   opts.windowMs   窗口时长（毫秒）
  * @param {number}   opts.max        窗口内最大请求数
  * @param {boolean} [opts.localFallback] 未绑 KV 时是否仍执行本地限流
+ * @param {boolean} [opts.useLocalCounter] 调用方已提供本地保护时可关闭本工具的本地计数
+ * @param {Map<string, {count: number, windowStart: number, windowMs: number}>} [opts.boundedCounterStore] 可选独立、有容量上限的本地计数表
  * @returns {Promise<{allowed:boolean, limit:number, remaining:number, retryAfterMs:number}>}
  */
-export async function fixedWindowRateLimit({ env, key, namespace, windowMs, max, localFallback = false }) {
+export async function fixedWindowRateLimit({ env, key, namespace, windowMs, max, localFallback = false, useLocalCounter = true, boundedCounterStore }) {
   if (ratelimitDisabled(env)) {
     return { allowed: true, limit: max, remaining: max, retryAfterMs: 0 };
   }
@@ -88,24 +92,26 @@ export async function fixedWindowRateLimit({ env, key, namespace, windowMs, max,
   const retryAfterMs = windowStart + windowMs - now;
 
   // 无 KV 绑定：放行（fail-open）
-  if (!env?.img_url && !localFallback) {
+  if (!env?.img_url && !(localFallback && useLocalCounter)) {
     return { allowed: true, limit: max, remaining: max, retryAfterMs: 0 };
   }
 
   // ── 第一道：isolate 内同步计数（无 await，并发下准确） ──────────
   // 必须在任何 await 之前完成"占用"，否则这一拍又变成读-改-写竞态。
-  sweepLocalCounters(now);
-  const localKey = `${ns}|${safeKey}|${windowStart}`;
-  const local = localCounters.get(localKey);
-  const localCount = local ? local.count : 0;
-  if (localCount >= max) {
-    return { allowed: false, limit: max, remaining: 0, retryAfterMs: Math.max(retryAfterMs, 1) };
+  let localCount = 0;
+  if (useLocalCounter) {
+    const counters = boundedCounterStore ?? localCounters;
+    if (!boundedCounterStore) sweepLocalCounters(now, counters);
+    const localKey = `${ns}|${safeKey}|${windowStart}`;
+    const local = counters.get(localKey);
+    localCount = local ? local.count : 0;
+    if (localCount >= max) {
+      return { allowed: false, limit: max, remaining: 0, retryAfterMs: Math.max(retryAfterMs, 1) };
+    }
+    const entry = { count: localCount + 1, windowStart, windowMs };
+    if (boundedCounterStore) setBoundedEntry(counters, localKey, entry);
+    else counters.set(localKey, entry);
   }
-  localCounters.set(localKey, {
-    count: localCount + 1,
-    windowStart,
-    windowMs
-  });
 
   if (!env?.img_url) return { allowed: true, limit: max, remaining: max - localCount - 1, retryAfterMs: 0 };
 
