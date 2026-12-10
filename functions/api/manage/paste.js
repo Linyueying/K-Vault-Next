@@ -15,12 +15,19 @@
  *
  * @module api/manage/paste
  */
+// @ts-check
 import { createPaste, listPastes } from '../../utils/paste-store.js';
 
 const MAX_CONTENT_BYTES = 1024 * 1024; // 1 MiB, same cap as the v1 API
 const MAX_EXPIRES_IN_SECONDS = 365 * 24 * 3600;
 const MIN_EXPIRES_IN_SECONDS = 60;
 
+/**
+ * 统一的 JSON 响应（不缓存）。
+ * @param {any} body - 响应体
+ * @param {number} [status] - HTTP 状态码，默认 200
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -31,13 +38,19 @@ function jsonResponse(body, status = 200) {
   });
 }
 
+/**
+ * GET /api/manage/paste?limit=&cursor= → 分页列出粘贴摘要（管理端；与 v1 共用同一 KV 存储）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{ok: true, items, total, cursor, listComplete}`；读异常 500
+ */
 export async function onRequestGet(context) {
   const { request, env } = context;
 
   try {
     const url = new URL(request.url);
     const limit = Number.parseInt(url.searchParams.get('limit') || '50', 10) || 50;
-    const cursor = url.searchParams.get('cursor') || '0';
+    // listPastes 的 cursor 是数值偏移（内部再经 String() 转回）；与 v1/pastes.js 一致，这里也传数字。
+    const cursor = Number.parseInt(url.searchParams.get('cursor') || '0', 10) || 0;
     const result = await listPastes(env, { limit, cursor });
     return jsonResponse({ ok: true, ...result });
   } catch (error) {
@@ -45,6 +58,11 @@ export async function onRequestGet(context) {
   }
 }
 
+/**
+ * POST /api/manage/paste → 新建一条粘贴（管理端；内容必填，1 MiB 上限由本端点校验）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功 201，返回 `{ok: true, paste}`；内容为空 400，超限 413
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
