@@ -631,7 +631,7 @@ paths:
           schema: { type: string, maxLength: 1024 }
         - name: after
           in: query
-          description: Use the preceding report's next token with the same scope and target. Not accepted for a single file.
+          description: Use the preceding report's next token with the same scope and target. Send 0 only to resume an opted-in global check before its first row, with the original through value. Not accepted for a single file.
           schema: { type: string, maxLength: 4096 }
         - name: through
           in: query
@@ -667,6 +667,7 @@ paths:
                         verified: { type: integer, minimum: 0 }
                         notChecked: { type: integer, minimum: 0 }
                         sampled: { type: integer, minimum: 0, description: Records only. A subset of notChecked with successful first/last Telegram part checks but no proof of the whole file. }
+                        retryAfter: { type: integer, minimum: 1, maximum: 3600, description: Seconds to wait when Telegram pauses this targeted check. Resume at next if set; otherwise retry the same page. For a first global page with no progress send after=0 and the returned through. }
                         problemFiles:
                           type: array
                           description: Records only. File records with a confirmed finding in this page.
@@ -884,8 +885,8 @@ components:
       required: [locator, name, folderPath, kinds]
       properties:
         locator: { type: string, pattern: '^[a-f0-9]{16}$' }
-        name: { type: string }
-        folderPath: { type: string }
+        name: { type: string, maxLength: 512, description: Empty when the file name cannot be displayed. }
+        folderPath: { type: string, nullable: true, maxLength: 1024, description: Empty only for the root; null when the directory cannot be displayed. }
         kinds:
           type: array
           items: { type: string }

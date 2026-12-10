@@ -15,6 +15,7 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
   const earlierName = '刷新前的测试文件.txt';
   const issueName = '<img src=x onerror=alert(1)>.txt';
   const longName = 'm'.repeat(250) + '.txt';
+  const deepPath = Array.from({length:9},(_,i)=>'层级'+i+'目录'.repeat(31)).join('/');
   const item = (name, folderPath, kind) => ({name,folderPath,kinds:[kind],locator:createHash('sha256').update(name).digest('hex').slice(0,16),rawKey:'fixture-key-must-not-persist'});
   const report = (target,fields={},through=30) => ({target,success:true,checkedAt:1,through,checks:[{
     scope:'records',coverage:'complete',scanned:1,verified:1,notChecked:0,findings:{},skipReasons:{},examples:[],next:null,...fields,
@@ -56,6 +57,7 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
               const batch = Number(after);
               const problemFiles = Array.from({length:10},(_,i)=>item('批次 '+batch+' 文件 '+i+'.txt','测试目录','indexed_object_missing'));
               if (batch === 3) problemFiles.push(item(issueName,'<b>目录</b>','indexed_object_missing'));
+              if (batch === 3) problemFiles[0].folderPath = '';
               return route.fulfill({json:report('global',{
                 scanned:10,verified:10,findings:{indexed_object_missing:10},problemFiles,
                 coverage:batch < 10 ? 'partial' : 'complete',next:batch < 10 ? String(batch+1) : null,
@@ -64,9 +66,9 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
             return route.fulfill({json:report('global',{
               coverage:'partial',scanned:11,verified:1,notChecked:10,findings:{telegram_index_issue:1,indexed_object_missing:1},
               next:'3',
-              reviewFiles:[item('暂时无法确认.txt','测试目录','provider_absence_unverified'),
+              reviewFiles:[item('暂时无法确认.txt',null,'provider_absence_unverified'),
                 ...Array.from({length:9},(_,i)=>item('待确认样本 '+i+'.txt','测试目录','probe_timeout'))],
-              problemFiles:[item(issueName,'<b>目录</b>','telegram_index_issue'), item(longName,'测试目录','indexed_object_missing'),
+              problemFiles:[item(issueName,'<b>目录</b>','telegram_index_issue'), item(longName,deepPath,'indexed_object_missing'),
                 item('未核对不可列名.txt','','provider_unavailable')],
             })});
           }
@@ -119,9 +121,10 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
         await global.getByText('已确认的问题文件',{exact:true}).waitFor();
         await global.getByText(issueName,{exact:true}).waitFor();
         await global.getByText('目录：<b>目录</b>',{exact:true}).waitFor();
-        await global.getByText(longName,{exact:true}).waitFor();
+        await global.getByText(longName,{exact:true}).locator('..').getByText('目录：'+deepPath,{exact:true}).waitFor();
+        await global.getByText('批次 3 文件 0.txt',{exact:true}).locator('..').getByText('目录：根目录',{exact:true}).waitFor();
         const review = global.getByText('未能确认的文件',{exact:true}).locator('..');
-        await review.getByText('暂时无法确认.txt',{exact:true}).waitFor();
+        await review.getByText('暂时无法确认.txt',{exact:true}).locator('..').getByText('目录：目录不可显示',{exact:true}).waitFor();
         await review.getByText('本次无法确认这些文件的状态，不表示文件缺失。',{exact:true}).waitFor();
         assert.equal(await review.getByText('待确认样本 8.txt',{exact:true}).count(),0);
         await review.getByRole('button',{name:'下一页未能确认的文件'}).click();

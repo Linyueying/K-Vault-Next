@@ -4,6 +4,7 @@ import './test-consistency-providers.mjs';
 import './test-consistency-ui.mjs';
 import './test-consistency-telegram.mjs';
 import './test-consistency-telegram-ui.mjs';
+import './test-consistency-telegram-retry-ui.mjs';
 import './test-consistency-global.mjs';
 import './test-consistency-global-ui.mjs';
 import './test-admin-deployment-version.mjs';

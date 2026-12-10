@@ -3,6 +3,7 @@ import test from 'node:test';
 import { onRequest as router } from '../functions/_middleware.js';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
 import { onRequest as handler } from '../functions/api/admin/db-status.js';
+import { onRequestPost as webhook } from '../functions/api/telegram/webhook.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
 const now = Date.now() - 5 * 86400_000;
@@ -89,6 +90,33 @@ test('single announced check automatically handles Telegram and two-fragment out
   assert.deepEqual(f.seen,['tgprivate_single',...chunks.map(part=>part.fileId)]);
 });
 
+test('admin checks files actually indexed by the webhook from another allowed chat',async t=>{
+  const f=fixture(t);
+  const otherChat=-1005678901234;
+  const secret='fixture-telegram-webhook-secret';
+  const fileId='tgprivate_webhook_other_chat';
+  Object.assign(f.env,{TELEGRAM_WEBHOOK_SECRET:secret,TELEGRAM_METADATA_MODE:'on',
+    TG_WEBHOOK_CHAT_IDS:`${f.env.TG_CHAT_ID},${otherChat}`,TG_UPLOAD_NOTIFY:'false'});
+  const request=new Request('https://consistency-telegram.test/api/telegram/webhook',{
+    method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret,'Content-Type':'application/json'},
+    body:JSON.stringify({channel_post:{chat:{id:otherChat},message_id:921,
+      document:{file_id:fileId,file_name:'另一个会话.txt',mime_type:'text/plain',file_size:8}}}),
+  });
+  const webhookResponse=await webhook({request,env:f.env});
+  assert.equal(webhookResponse.status,200);
+  const indexed=f._db.prepare('SELECT id,storage_extra FROM files').get();
+  assert.deepEqual(JSON.parse(indexed.storage_extra),{
+    telegramFileId:fileId,telegramMessageId:921,telegramChatId:otherChat,
+  });
+  assert.deepEqual(f.seen,[],'webhook never made an outbound provider call');
+  f.readonly();
+  f.api.set(fileId,8);
+  const found=await result(await f.call(single(indexed.id)));
+  assert.equal(found.status,'no_issues_found');
+  assert.deepEqual([found.checks[0].verified,found.checks[0].notChecked],[1,0]);
+  assert.deepEqual(f.seen,[fileId]);
+});
+
 test('many fragments check only first and last and are a strict subset of not fully verified',async t=>{
   const f=fixture(t);
   const chunks=f.chunked('many',4);
@@ -152,7 +180,7 @@ test('confirmed findings list safe D1 labels once; inconclusive Telegram files g
   assert.deepEqual(all.problemFiles.map(({name,folderPath,kinds})=>[name,folderPath,kinds]),[
     ['分片异常.txt','工作区',['telegram_index_issue']],
     ['索引异常.txt','工作区',['abnormal_file_record','missing_r2_object_key']],
-    ['','',['missing_r2_object_key']],
+    ['',null,['missing_r2_object_key']],
   ]);
   assert.deepEqual(all.reviewFiles.map(({name,folderPath,kinds})=>[name,folderPath,kinds]),[
     ['远程未核实.txt','工作区',['provider_status_unverified']],
@@ -165,17 +193,21 @@ test('confirmed findings list safe D1 labels once; inconclusive Telegram files g
   assert.deepEqual(f.seen,['tgprivate_uncertain','tgprivate_hidden-url']);
 });
 
-test('display metadata never returns a storage key or unbounded labels when a file name is unsafe',async t=>{
+test('finding labels keep long names and deep paths but distinguish redaction from root',async t=>{
   const f=fixture(t);
-  const longName='数据'.repeat(100);
-  const longPath='示例'.repeat(200);
-  f.stored('oversize-label',{storage:'r2',key:'opaque-r2-key',name:longName,path:longPath});
+  const longName='😀'.repeat(245)+'.bin';
+  const longPath=Array.from({length:9},(_,i)=>'层级'+i+'目录'.repeat(31)).join('/');
+  f.stored('valid-label',{storage:'r2',key:'normal-opaque-r2-key',name:longName,path:longPath});
+  f.stored('oversize-label',{storage:'r2',key:'oversize-opaque-r2-key',name:'数据'.repeat(260),path:'示例'.repeat(520)});
   f.stored('key-as-label',{storage:'r2',key:'opaque-r2-key-exposed',name:'opaque-r2-key-exposed',path:'工作区'});
+  f.stored('secret-label',{storage:'r2',key:'secret-opaque-r2-key',name:'隐藏目录.txt',path:'https://example.test/file?token=hidden'});
+  f.stored('actual-root',{storage:'r2',key:'root-opaque-r2-key',name:'根文件.txt',path:''});
   f.readonly();
   const all=(await result(await f.call(global))).checks[0];
-  assert.deepEqual(all.problemFiles.map(item=>[item.name,item.folderPath]),[['',''],['','工作区']]);
-  assert.equal(all.verified,2);
-  assert.equal(all.problemFiles.length,2);
+  assert.deepEqual(all.problemFiles.map(item=>[item.name,item.folderPath]),[
+    [longName,longPath],['',null],['','工作区'],['隐藏目录.txt',null],['根文件.txt',''],
+  ]);
+  assert.equal(all.verified,5);
 });
 
 test('not configured and throttled Telegram requests never flood lists or bypass authorization',async t=>{
@@ -187,7 +219,8 @@ test('not configured and throttled Telegram requests never flood lists or bypass
   assert.equal((await f.call({...global,telegram:'1'},authorization,'https://another.test')).status,403);
   assert.deepEqual(f.seen,[]);
   const throttle=await result(await f.call({...global,telegram:'1'}));
-  assert.deepEqual(throttle.checks[0].skipReasons,{provider_throttled:6});
+  assert.equal(throttle.checks[0].retryAfter,5);
+  assert.deepEqual(throttle.checks[0].skipReasons,{});
   assert.deepEqual(throttle.checks[0].reviewFiles,[]);
   assert.deepEqual(f.seen,['tgprivate_rate-0']);
   delete f.env.TG_BOT_TOKEN;
@@ -195,6 +228,80 @@ test('not configured and throttled Telegram requests never flood lists or bypass
   assert.deepEqual(noConfig.checks[0].skipReasons,{provider_not_configured:1});
   assert.deepEqual(noConfig.checks[0].reviewFiles,[]);
   assert.deepEqual(f.seen,['tgprivate_rate-0']);
+});
+
+test('global first-row 429 leaves the original watermark and retries all thirteen files only once after cooldown',async t=>{
+  const f=fixture(t);
+  let clock=Date.now();
+  t.mock.method(Date,'now',()=>clock);
+  const ids=Array.from({length:13},(_,i)=>'retry-'+i);
+  for(const id of ids) {
+    f.stored(id);
+    f.api.set('tgprivate_'+id,1);
+  }
+  f.api.set('tgprivate_retry-0',()=>Response.json({ok:false,parameters:{retry_after:2}},{status:429,headers:{'Retry-After':'2'}}));
+  const query={...global,telegram:'1'};
+  const first=await result(await f.call(query));
+  assert.equal(first.through,13);
+  const expected=[0,0,0,null,'partial'];
+  const pageProgress=p=>[p.scanned,p.verified,p.notChecked,p.next,p.coverage];
+  assert.deepEqual(pageProgress(first.checks[0]),expected);
+  assert.equal(first.checks[0].retryAfter,2);
+  f.stored('appended-after-watermark');
+  f.api.set('tgprivate_retry-0',1);
+  f.readonly();
+  const resume={...query,through:String(first.through),after:'0'};
+  clock+=1000;
+  const cool=await result(await f.call(resume));
+  assert.equal(cool.through,13);
+  assert.equal(cool.checks[0].retryAfter,1);
+  assert.deepEqual(pageProgress(cool.checks[0]),expected);
+  assert.deepEqual(f.seen,['tgprivate_retry-0']);
+  clock+=2000;
+  let after='0';
+  let scanned=0;
+  let verified=0;
+  const cursors=[];
+  do {
+    const page=(await result(await f.call({...resume,after}))).checks[0];
+    assert.equal(page.retryAfter,undefined);
+    scanned+=page.scanned;
+    verified+=page.verified;
+    after=page.next;
+    cursors.push(after);
+  } while(after);
+  assert.deepEqual([scanned,verified],[13,13]);
+  assert.deepEqual(cursors,['4','8','12',null]);
+  assert.deepEqual(f.seen,['tgprivate_retry-0',...ids.map(id=>'tgprivate_'+id)]);
+});
+
+test('mid-folder 429 settles only earlier rows; pending row findings and the exact-file retry are not counted prematurely',async t=>{
+  const f=fixture(t);
+  let clock=Date.now();
+  t.mock.method(Date,'now',()=>clock);
+  for(const [i,name] of ['正常文件.txt',' ','后续文件.txt'].entries()) {
+    f.stored('folder-held-'+i,{name});
+    f.api.set('tgprivate_folder-held-'+i,1);
+  }
+  f.api.set('tgprivate_folder-held-1',()=>Response.json({ok:false,parameters:{retry_after:9}},{status:429}));
+  f.readonly();
+  const query={...folder,telegram:'1'};
+  const page=(await result(await f.call(query))).checks[0];
+  assert.deepEqual([page.scanned,page.verified,page.notChecked,page.next,page.retryAfter],[1,1,0,'1',9]);
+  assert.deepEqual(page.findings,{});
+  const pending=(await result(await f.call({...query,after:'1'}))).checks[0];
+  assert.deepEqual([pending.scanned,pending.verified,pending.notChecked,pending.next,pending.retryAfter],[0,0,0,null,9]);
+  assert.deepEqual(pending.findings,{});
+  const file=(await result(await f.call(single('folder-held-1')))).checks[0];
+  assert.deepEqual([file.scanned,file.verified,file.notChecked,file.next,file.retryAfter],[0,0,0,null,9]);
+  assert.deepEqual(file.findings,{});
+  clock+=10000;
+  f.api.set('tgprivate_folder-held-1',1);
+  const completed=(await result(await f.call({...query,after:'1'}))).checks[0];
+  assert.deepEqual([completed.scanned,completed.verified,completed.notChecked,completed.next,completed.retryAfter],
+    [2,2,0,null,undefined]);
+  assert.deepEqual(completed.findings,{abnormal_file_record:1});
+  assert.deepEqual(f.seen,['tgprivate_folder-held-0','tgprivate_folder-held-1','tgprivate_folder-held-1','tgprivate_folder-held-2']);
 });
 
 test('after cancellation, remaining optional Telegram records do not call Bot API or enter review',async t=>{

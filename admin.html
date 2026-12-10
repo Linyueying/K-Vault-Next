@@ -1515,7 +1515,7 @@
           <ul v-if="consistencyProblemFiles.length" class="cfg-diagnostic-list consistency-problem-list">
             <li v-for="(file,index) in consistencyFilePage(consistencyProblemFiles,consistencyProblemPage)" :key="index">
               <strong>{{ file.name }}</strong>
-              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>目录：{{ file.folderPath === '' ? '根目录' : (file.folderPath || '目录不可显示') }}</span>
               <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
             </li>
           </ul>
@@ -1535,7 +1535,7 @@
           <ul v-if="consistencyReviewFiles.length" class="cfg-diagnostic-list consistency-problem-list">
             <li v-for="(file,index) in consistencyFilePage(consistencyReviewFiles,consistencyReviewPage)" :key="index">
               <strong>{{ file.name }}</strong>
-              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>目录：{{ file.folderPath === '' ? '根目录' : (file.folderPath || '目录不可显示') }}</span>
               <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
             </li>
           </ul>
@@ -1594,7 +1594,7 @@
       <div class="cfg-group-ops">
         <button v-if="globalCheckState === 'running'" type="button" class="cfg-reset-link" @click="pauseGlobalConsistency()">暂停全局检查</button>
         <template v-else>
-          <button v-if="['paused','error','not_checked','unavailable'].includes(globalCheckState)" type="button" class="cfg-reset-link"
+          <button v-if="['paused','throttled','error','not_checked','unavailable'].includes(globalCheckState)" type="button" class="cfg-reset-link"
                   @click="checkGlobalConsistency(true)">继续全局检查</button>
           <button type="button" class="cfg-reset-link" @click="checkGlobalConsistency()">
             {{ globalCheckState === 'idle' ? '运行全局检查' : '重新开始全局检查' }}
@@ -1640,7 +1640,7 @@
           <ul v-if="globalProblemFiles.length" class="cfg-diagnostic-list consistency-problem-list">
             <li v-for="(file,index) in consistencyFilePage(globalProblemFiles,globalProblemPage)" :key="index">
               <strong>{{ file.name }}</strong>
-              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>目录：{{ file.folderPath === '' ? '根目录' : (file.folderPath || '目录不可显示') }}</span>
               <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
             </li>
           </ul>
@@ -1661,7 +1661,7 @@
           <ul v-if="globalReviewFiles.length" class="cfg-diagnostic-list consistency-problem-list">
             <li v-for="(file,index) in consistencyFilePage(globalReviewFiles,globalReviewPage)" :key="index">
               <strong>{{ file.name }}</strong>
-              <span>目录：{{ file.folderPath || '根目录' }}</span>
+              <span>目录：{{ file.folderPath === '' ? '根目录' : (file.folderPath || '目录不可显示') }}</span>
               <span>{{ file.kinds.map(consistencyLabel).join('、') }}</span>
             </li>
           </ul>
