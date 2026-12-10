@@ -17,6 +17,7 @@ K-Vault-Next 的完整文档索引，按使用场景快速定位：
 | 验收上传、核对未知回执或演练版本回退 | [上传验收与回退手册](guides/upload-acceptance.md) |
 | 运行存储后端集成探针，区分本地替身和真实验收 | [存储后端集成验证](guides/provider-integration.md) |
 | 了解大文件分片、配额与缓存机制 | [`reference/upload-download-optimization.md`](reference/upload-download-optimization.md) |
+| 同条件复测列表、首字节、后台 LCP 与传输内存 | [本地性能基线与资源预算](reference/performance-budget.md) |
 | 修改界面、查找现有组件与验收交互 | [前端设计规范](../design.md) |
 | 本地开发、运行校验与参与贡献 | [`development.md`](development.md) + [`scripts/verify/README.md`](../scripts/verify/README.md) |
 
