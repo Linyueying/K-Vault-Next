@@ -1,6 +1,9 @@
+// @ts-check
 /**
  * Logout API
- * POST /api/auth/logout
+ * POST /api/auth/logout —— 清会话并下发清除 Cookie。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
  */
 import {
   getSessionFromCookie,
