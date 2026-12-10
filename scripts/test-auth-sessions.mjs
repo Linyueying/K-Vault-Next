@@ -10,6 +10,7 @@ import { onRequestGet as check } from '../functions/api/auth/check.js';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
 import { onRequest as manageLogin } from '../functions/api/manage/login.js';
 import { onRequest as admin } from '../functions/api/admin/_middleware.js';
+import { onRequest as thumb } from '../functions/api/thumb/_middleware.js';
 import { onRequest as dav } from '../functions/dav/[[path]].js';
 import { authClientIp, authFailureGuard, manageAnonymousRetryAfter } from '../functions/utils/auth-failure-guard.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
@@ -181,6 +182,88 @@ test('protected password entries share a cooldown without blocking established s
   }));
   assert.equal(davValid.status, 200);
   assert.match(davValid.headers.get('DAV'), /^1, 2$/);
+});
+
+test('previously unguarded Basic entry points share the password-failure budget', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => {
+    invalidateRuntimeConfigCache();
+    db.close();
+  });
+  const records = new Map();
+  const env = {
+    DB: wrapAsD1(db),
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+    BASIC_USER: username, BASIC_PASS: password,
+  };
+  const ip = '192.0.2.41';
+  const wrong = 'Basic ' + btoa(username + ':invalid-fixture');
+  const make = (path, options = {}) => context(env, path, options.cookie, {
+    ...options,
+    headers: { 'CF-Connecting-IP': ip, ...options.headers },
+  });
+  // /api/auth/check and the thumbnail write middleware used to call
+  // checkAuthentication() without guardBasic, so wrong passwords there were
+  // verified but never counted. 15 failures on each entry point must consume
+  // the same shared budget...
+  for (let i = 0; i < 15; i++) {
+    const res = await check(make('/api/auth/check', { headers: { Authorization: wrong } }));
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).authenticated, false);
+  }
+  for (let i = 0; i < 15; i++) {
+    assert.equal((await thumb(make('/api/thumb/put', { method: 'POST', headers: { Authorization: wrong } }))).status, 401);
+  }
+  // ...so the next wrong attempt on a guarded route answers 429.
+  const limited = await manage[1](make('/api/manage/list', { headers: { Authorization: wrong } }));
+  assert.equal(limited.status, 429);
+  assert.match(limited.headers.get('Retry-After'), /^[1-9]\d*$/);
+  assert.equal(limited.headers.get('Cache-Control'), 'no-store');
+});
+
+test('a garbage session cookie cannot bypass Basic failure counting', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => {
+    invalidateRuntimeConfigCache();
+    db.close();
+  });
+  const records = new Map();
+  const env = {
+    DB: wrapAsD1(db),
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+    BASIC_USER: username, BASIC_PASS: password,
+  };
+  const ip = '192.0.2.42';
+  const garbage = 'k_vault_session=' + 'f'.repeat(64);
+  const right = 'Basic ' + btoa(username + ':' + password);
+  const wrong = 'Basic ' + btoa(username + ':invalid-fixture');
+  const make = (path, options = {}) => context(env, path, options.cookie, {
+    ...options,
+    headers: { 'CF-Connecting-IP': ip, ...options.headers },
+  });
+  // A garbage cookie alone still answers 401 SESSION_INVALID, unchanged.
+  assert.equal((await manage[1](make('/api/manage/list', { cookie: garbage }))).status, 401);
+  // ...but behind the same garbage cookie a valid Basic password authenticates.
+  assert.equal((await manage[1](make('/api/manage/list', { cookie: garbage, headers: { Authorization: right } }))).status, 200);
+  // 30 consecutive wrong passwords behind a garbage cookie are counted...
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await manage[1](make('/api/manage/list', { cookie: garbage, headers: { Authorization: wrong } }))).status, 401);
+  }
+  // ...so the 31st answers 429 with Retry-After + no-store.
+  const limited = await manage[1](make('/api/manage/list', { cookie: garbage, headers: { Authorization: wrong } }));
+  assert.equal(limited.status, 429);
+  assert.match(limited.headers.get('Retry-After'), /^[1-9]\d*$/);
+  assert.equal(limited.headers.get('Cache-Control'), 'no-store');
 });
 
 test('ordinary unauthorized management requests retain the separate fixed-window limit', async t => {
@@ -384,7 +467,11 @@ test('D1 login, read-only verify, remember-me, configurable TTL, API denial and 
 
   const basic = { Authorization: 'Basic ' + btoa(username + ':' + password) };
   assert.equal((await manage[1](context(env, vault, null, { headers: basic }))).status, 200);
-  assert.equal((await manage[1](context(env, vault, phone, { headers: basic }))).status, 401);
+  // A revoked session cookie no longer blocks valid Basic credentials: the
+  // invalid-session fallback verifies Basic (see the bypass regression
+  // below), so the same password authenticates with or without the cookie.
+  // An attacker gains nothing from this — Basic alone already authenticates.
+  assert.equal((await manage[1](context(env, vault, phone, { headers: basic }))).status, 200);
 
   env.BASIC_PASS = 'new-synthetic-session-test-password';
   assert.equal((await protectedRequest(primary)).status, 401);

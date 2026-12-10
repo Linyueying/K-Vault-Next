@@ -72,6 +72,17 @@ async function errorHandling(context) {
     // 使用统一的认证检查（支持 Cookie session 和 Basic Auth）
     const authResult = await checkAuthentication(context, { guardBasic: true });
 
+    // A throttled Basic attempt answers 429 even when the request also
+    // carried a stale session cookie: session-invalid must not mask the cooldown.
+    if (authResult.retryAfterMs) {
+      return new Response('Too many authentication attempts. Try again later.', {
+        status: 429,
+        headers: {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          ...authFailureHeaders(authResult.retryAfterMs),
+        },
+      });
+    }
     if (authResult.reason === 'session-unavailable') {
         return apiError('SESSION_UNAVAILABLE', '暂时无法校验会话，请稍后重试。', 503);
     }
