@@ -19,7 +19,7 @@
  */
 
 /** 未配置 APP_VERSION 时的默认版本号（发版时同步更新此处与 index.js） */
-const DEFAULT_VERSION = 'v0.1.0';
+const DEFAULT_VERSION = 'v1.2.0';
 
 /** 提交号显示长度（git 默认短 sha） */
 const SHORT_SHA_LENGTH = 7;

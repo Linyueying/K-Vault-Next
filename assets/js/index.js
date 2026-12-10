@@ -283,7 +283,7 @@
         /* 顶栏品牌区版本标签：默认只显示版本号（拿不到提交号时的一致回退值），
            mounted 后由 /api/version 补全为「版本号 · 提交号」。
            发版时同步更新 functions/api/version.js 的 DEFAULT_VERSION。 */
-        versionLabel: "v0.1.0",
+        versionLabel: "v1.2.0",
         /* 隔空投送：面板显隐 + 后端下发的能力（是否开启 / 访客是否可发送 /
            访客是否可接收 / 可用中转节点列表）。能力由 /api/auth/check 下发，
            见 checkAuth。默认全关：在拿到后端答复之前，入口不应该是"看起来能用"的。
