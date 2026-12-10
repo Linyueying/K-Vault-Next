@@ -1,3 +1,5 @@
+// @ts-check
+
 import { COLLECT_TG_FILE_PREFIX } from '../../utils/collect-telegram-storage.js';
 import { envValue } from '../../utils/env-config.js';
 import {
@@ -17,6 +19,26 @@ import {
 import { putRecordIndex } from '../../utils/file-record.js';
 import { isD1Required } from '../../utils/d1-authority.js';
 
+/**
+ * getTelegramFileFromMessage 返回的媒体（telegram.js 未注解，按实现形状）。
+ * @typedef {{
+ *   kind: string, fileId: string, fileUniqueId: string, mimeType: string,
+ *   fileSize: number, fileExtension: string, fileName: string, messageId: number
+ * }} TelegramMedia
+ */
+
+/**
+ * sendTelegramUploadNotice 的返回（telegram.js 未注解，按实现形状）。
+ * @typedef {{
+ *   ok: boolean, skipped?: boolean, reason?: string, error?: string,
+ *   status?: number, data?: any
+ * }} TelegramNoticeResult
+ */
+
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   const { request, env } = context;
 
@@ -43,6 +65,10 @@ export async function onRequestGet(context) {
   });
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
@@ -118,7 +144,7 @@ export async function onRequestPost(context) {
     }
   }
 
-  const media = getTelegramFileFromMessage(message);
+  const media = /** @type {TelegramMedia|null} */ (getTelegramFileFromMessage(message));
   if (!media) {
     return jsonResponse({ ok: true, ignored: 'message-without-file' });
   }
@@ -182,8 +208,11 @@ export async function onRequestPost(context) {
   };
 
   if (chatId) {
-    const noticeResult = await sendTelegramUploadNotice(
-      {
+    // sendTelegramUploadNotice 未注解：tsc 从解构推断参数类型时把可选的
+    // text 也当成了必填；实际 text 缺省时用默认文案（见 telegram.js），
+    // 这里只做类型转换，调用不变。
+    const noticeResult = /** @type {TelegramNoticeResult} */ (await sendTelegramUploadNotice(
+      /** @type {any} */ ({
         chatId,
         replyToMessageId: message.message_id,
         directLink,
@@ -191,9 +220,9 @@ export async function onRequestPost(context) {
         messageId: media.messageId || message.message_id,
         fileName: media.fileName,
         fileSize: media.fileSize,
-      },
+      }),
       env
-    );
+    ));
     reply = normalizeReplyResult(noticeResult);
     if (!noticeResult?.ok && !noticeResult?.skipped) {
       console.warn(
@@ -224,6 +253,9 @@ export async function onRequestPost(context) {
  * ——那是给登录页用的放行语义（没设密码 = 人人可进），直接拿来当鉴权结果会
  * 重新把口子开回去。所以必须先用 `isAuthRequired` 守一道：**开放实例里没有
  * 人能证明自己是谁，一律按匿名处理。**
+ *
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<boolean>}
  */
 async function isAdminViewer(context) {
   const { env } = context;
@@ -235,6 +267,11 @@ async function isAdminViewer(context) {
   }
 }
 
+/**
+ * @param {unknown} body - 响应体（会 JSON 序列化）
+ * @param {number} [status]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -249,6 +286,9 @@ function jsonResponse(body, status = 200) {
 /**
  * 解析 `TG_WEBHOOK_CHAT_IDS`（逗号/空格分隔）。
  * 允许负号开头的频道 ID（-100...），其他非数字字符一律丢弃。
+ *
+ * @param {unknown} raw - 原始环境变量值
+ * @returns {string[]}
  */
 function parseChatAllowlist(raw) {
   return String(raw || '')
@@ -257,6 +297,10 @@ function parseChatAllowlist(raw) {
     .filter(part => /^-?\d+$/.test(part));
 }
 
+/**
+ * @param {TelegramNoticeResult|null|undefined} result
+ * @returns {{attempted: boolean, ok: boolean, skipped: boolean, reason: string, status?: number}}
+ */
 function normalizeReplyResult(result) {
   if (!result) {
     return {

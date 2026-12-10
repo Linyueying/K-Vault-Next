@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * 合集分享总览接口 —— `GET /api/manage/share-bundles`
  *
@@ -36,12 +38,44 @@ import {
 } from '../../utils/share-bundle.js';
 import { handleApiPreflight } from '../../utils/cors.js';
 
+/** @typedef {import('../../utils/bundle-store.js').BundleRecord} BundleRecord */
+/** @typedef {import('../../utils/metadata-d1.js').FileMetadata} FileMetadata */
+
+/**
+ * 合集成员探测结果（ok 为字面量联合，供调用方收窄）。
+ * @typedef {{fileId: string, ok: true, kvKey: string, fileName: string, fileSize: number, fileType: string, storageType: string}} BundleMemberOk
+ */
+/** @typedef {{fileId: string, ok: false}} BundleMemberMissing */
+/** @typedef {BundleMemberOk | BundleMemberMissing} BundleMember */
+
+/**
+ * 后台展示用的单条合集记录。
+ * @typedef {{
+ *   slug: string, sharePath: string, title: string, description: string,
+ *   type: 'folder'|'files', folderShare: boolean, folderPath: string, includeSubfolders: boolean,
+ *   fileCount: number, files: Array<{fileName: string, fileSize: number, fileType: string, storageType: string}>,
+ *   missingCount: number, expiresAt: number, passwordProtected: boolean, createdAt: number,
+ *   active: boolean, expired: boolean
+ * }} BundleRow
+ */
+
+/**
+ * @typedef {{
+ *   total: number, active: number, expired: number, passwordProtected: number,
+ *   totalFiles: number, missingFiles: number
+ * }} BundleStats
+ */
+
 /** KV list 单页上限（KV 自身上限为 1000）。 */
 const LIST_PAGE_SIZE = 1000;
 
 /** 成员探测的并发批大小，避免合集多时一次性打出过多并发。 */
 const MEMBER_BATCH_SIZE = 10;
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -87,7 +121,9 @@ export async function onRequest(context) {
       for (const row of built) rows.push(row);
     }
 
-    const payload = { success: true, bundles: rows, count: rows.length, source };
+    const payload = /** @type {{success: boolean, bundles: BundleRow[], count: number, source: string, stats?: BundleStats}} */ ({
+      success: true, bundles: rows, count: rows.length, source,
+    });
     if (includeStats) payload.stats = computeBundleStats(rows);
 
     return jsonResponse(payload);
@@ -107,6 +143,9 @@ export async function onRequest(context) {
  *
  * 分页循环是必要的：KV `list()` 单次最多返回 1000 个键，合集数量理论上
  * 无上限，不分页会静默丢掉第 1001 个之后的所有合集。
+ *
+ * @param {any} env - Pages 环境（需要 img_url KV 绑定）
+ * @returns {Promise<string[]>}
  */
 async function listBundleSlugs(env) {
   const slugs = [];
@@ -133,14 +172,18 @@ async function listBundleSlugs(env) {
  *
  * 成员文件只做「存在性 + 显示名」探测，不进 `share-options.js` 的构建流程
  * —— 那些函数是给"这条记录本身被分享"的场景用的，对合集成员没有意义。
+ *
+ * @param {any} env - Pages 环境
+ * @param {BundleRecord} bundle - 合集本体（D1 或 KV 读回的同形对象）
+ * @returns {Promise<BundleRow>}
  */
 async function buildBundleRecord(env, bundle) {
   const isFolder = bundle.type === 'folder';
   const folderPath = isFolder ? (bundle.folderPath || '') : '';
   const includeSubfolders = isFolder ? Boolean(bundle.includeSubfolders) : false;
 
-  const resolved = [];
-  const missing = [];
+  const resolved = /** @type {BundleMemberOk[]} */ ([]);
+  const missing = /** @type {string[]} */ ([]);
 
   if (isFolder) {
     // 实时文件夹分享：按目录实时列举，反映当前真实成员数（分享管理同步更新）。
@@ -160,7 +203,9 @@ async function buildBundleRecord(env, bundle) {
     const ids = Array.isArray(bundle.fileIds) ? bundle.fileIds : [];
     for (let i = 0; i < ids.length; i += MEMBER_BATCH_SIZE) {
       const batch = ids.slice(i, i + MEMBER_BATCH_SIZE);
-      const results = await Promise.all(
+      // 回调里 ok 的字面量会被推断拓宽成 boolean；实际返回值只有 ok: true /
+      // ok: false 两种形状（见 BundleMember），这里按真实形状收窄。
+      const results = /** @type {BundleMember[]} */ (await Promise.all(
         batch.map(async (fileId) => {
           try {
             const { record, kvKey } = await getRecordWithKey(env, fileId);
@@ -171,14 +216,16 @@ async function buildBundleRecord(env, bundle) {
               kvKey: String(kvKey || ''),
               fileName: record.metadata.fileName || String(kvKey || fileId),
               fileSize: Number(record.metadata.fileSize) || 0,
-              fileType: record.metadata.fileType || 'document',
+              // fileType 不在 KnownFileMetadata 里（经 Record 索引读出是 unknown）；
+              // 元数据里的 fileType 一律是字符串，这里只做类型转换，值不变。
+              fileType: /** @type {string} */ (record.metadata.fileType || 'document'),
               storageType: record.metadata.storageType || record.metadata.storage || 'telegram',
             };
           } catch {
             return { fileId, ok: false };
           }
         })
-      );
+      ));
       for (const item of results) {
         if (item.ok) resolved.push(item);
         else missing.push(item.fileId);
@@ -216,7 +263,10 @@ async function buildBundleRecord(env, bundle) {
   };
 }
 
-/** 汇总统计，供面板顶部概览卡片使用，字段与 `shares.js` 对齐。 */
+/** 汇总统计，供面板顶部概览卡片使用，字段与 `shares.js` 对齐。
+ * @param {BundleRow[]} bundles
+ * @returns {BundleStats}
+ */
 function computeBundleStats(bundles) {
   let expired = 0;
   let protectedCount = 0;
@@ -240,6 +290,11 @@ function computeBundleStats(bundles) {
   };
 }
 
+/**
+ * @param {unknown} body - 响应体（会 JSON 序列化）
+ * @param {number} [status]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

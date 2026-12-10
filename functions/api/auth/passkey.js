@@ -1,3 +1,5 @@
+// @ts-check
+
 import {
   generateRegistrationOptions, verifyRegistrationResponse,
   generateAuthenticationOptions, verifyAuthenticationResponse,
@@ -13,23 +15,49 @@ import {
   requirePasskeyOrigin, revokePasskey, savePasskey, toBase64url,
 } from '../../utils/passkey-store.js';
 
+/** @typedef {import('../../utils/passkey-store.js').PasskeySite} PasskeySite */
+/** @typedef {import('../../utils/passkey-store.js').AuthDatabase} AuthDatabase */
+/** @typedef {import('../../utils/passkey-store.js').PasskeyStoreErrorCode} PasskeyStoreErrorCode */
+/** @typedef {import('../../utils/auth.js').AuthenticationResult} AuthenticationResult */
+
+/**
+ * WebAuthn 客户端响应（vendor 库未注解，按原始 JSON 透传）。
+ * @typedef {any} WebAuthnClientResponse
+ */
+
 const LOGIN_COOKIE = '__Host-k_vault_passkey_login';
 const LOGIN_LOCK = { maxFails: 5, windowMs: 900_000, lockMs: 900_000 };
 const MAX_BODY = 32_768;
 
+/**
+ * @param {string} token
+ * @param {number} seconds
+ * @returns {string}
+ */
 function cookie(token, seconds) {
   return `${LOGIN_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${seconds}`;
 }
 
+/**
+ * @param {Request} request
+ * @returns {string|undefined}
+ */
 function loginTransaction(request) {
   const match = request.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-k_vault_passkey_login=([a-f0-9]{64})(?:;|$)/);
   return match?.[1];
 }
 
+/**
+ * @returns {Error & {status: number, code: PasskeyStoreErrorCode}}
+ */
 function denied() {
   return passkeyError(403, 'PASSKEY_VERIFICATION', 'Passkey 验证失败或已过期，请重试。');
 }
 
+/**
+ * @param {Request} request
+ * @returns {Promise<any>} 解析后的 JSON 对象
+ */
 async function readBody(request) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw passkeyError(415, 'PASSKEY_MEDIA_TYPE', '请求须使用 JSON。');
@@ -55,6 +83,10 @@ async function readBody(request) {
   }
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<AuthenticationResult>}
+ */
 async function session(context) {
   const auth = await checkAuthentication(context);
   if (auth.reason === 'session-unavailable') throw passkeyError(503, 'PASSKEY_UNAVAILABLE', '暂时无法校验会话。');
@@ -62,6 +94,12 @@ async function session(context) {
   return auth;
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @param {string} namespace
+ * @param {number} max
+ * @returns {Promise<void>}
+ */
 async function rateLimit(context, namespace, max) {
   const result = await fixedWindowRateLimit({
     env: context.env, key: getClientIp(context.request), namespace,
@@ -70,6 +108,12 @@ async function rateLimit(context, namespace, max) {
   if (!result.allowed) throw passkeyError(429, 'PASSKEY_RATE_LIMIT', '操作过于频繁，请稍后重试。');
 }
 
+/**
+ * @param {PasskeySite} site
+ * @param {string} challenge
+ * @param {WebAuthnClientResponse} response
+ * @returns {{response: WebAuthnClientResponse, expectedChallenge: string, expectedOrigin: string, expectedRPID: string, requireUserVerification: boolean}}
+ */
 function verification(site, challenge, response) {
   // Reject cross-origin embedding even when the clientData origin matches.
   const data = JSON.parse(new TextDecoder().decode(fromBase64url(response.response.clientDataJSON)));
@@ -80,6 +124,14 @@ function verification(site, challenge, response) {
   };
 }
 
+/**
+ * @param {AuthDatabase} db
+ * @param {PasskeySite} site
+ * @param {string} challenge
+ * @param {WebAuthnClientResponse} response
+ * @param {boolean} requireHandle
+ * @returns {Promise<string>} 校验通过的 Passkey id
+ */
 async function assertion(db, site, challenge, response, requireHandle) {
   if (typeof response?.id !== 'string' || !credentialIdPattern.test(response.id)) throw denied();
   const stored = await findPasskey(db, site, response.id);
@@ -101,6 +153,12 @@ async function assertion(db, site, challenge, response, requireHandle) {
   return response.id;
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @param {string} user
+ * @param {unknown} password
+ * @returns {Promise<void>}
+ */
 async function confirmPassword(context, user, password) {
   await rateLimit(context, 'step-up-password-ip', 10);
   const lock = await getAccountLockState(context.env, user, 'login-account', LOGIN_LOCK);
@@ -112,6 +170,12 @@ async function confirmPassword(context, user, password) {
   await resetFailures(context.env, user, 'login-account');
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @param {PasskeySite} site
+ * @param {any} body - 已解析的请求体
+ * @returns {Promise<Response>}
+ */
 async function post(context, site, body) {
   const { request, env } = context;
   const action = body.action;
@@ -178,7 +242,9 @@ async function post(context, site, body) {
     if (typeof id !== 'string' || !credentialIdPattern.test(id)) throw denied();
     if (!await hasStepUp(context, 'passkey:revoke:' + id)) throw passkeyError(403, 'PASSKEY_REAUTH', '请先完成二次认证。');
     if (!await revokePasskey(db, site, sessionId, id)) throw passkeyError(404, 'PASSKEY_NOT_FOUND', '该凭据已不可用。');
-    if (auth.passkeyId !== id) return apiSuccess({ signedOut: false });
+    // session() 已保证这里是 SessionAuthentication（带 passkeyId）：其余
+    // AuthenticationResult 成员都没有 sessionId，会在 session() 里先抛错。
+    if (/** @type {any} */ (auth).passkeyId !== id) return apiSuccess({ signedOut: false });
     const result = apiSuccess({ signedOut: true });
     result.headers.append('Set-Cookie', createClearSessionCookieHeader());
     result.headers.append('Set-Cookie', createLegacyClearSessionCookieHeader());
@@ -211,12 +277,20 @@ async function post(context, site, body) {
   return apiSuccess({ grant });
 }
 
+/**
+ * @param {any} error - passkeyError 抛出的错误（带 status / code）或未知异常
+ * @returns {Response}
+ */
 function failure(error) {
   if (error.status) return apiError(error.code, error.message, error.status);
   console.error('Passkey operation failed:', error?.name);
   return apiError('PASSKEY_UNAVAILABLE', 'Passkey 服务暂不可用。', 503);
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   try {
     const site = passkeySite(context.request, context.env);
@@ -228,6 +302,10 @@ export async function onRequestPost(context) {
   }
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   try {
     const site = passkeySite(context.request, context.env);

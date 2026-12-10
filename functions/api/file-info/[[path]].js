@@ -1,8 +1,28 @@
-﻿import { parseSignedTelegramFileId } from '../../utils/telegram.js';
+﻿// @ts-check
+import { parseSignedTelegramFileId } from '../../utils/telegram.js';
 import { getRecordWithKey as findRecordWithKey } from '../../utils/file-record.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { resolveCorsHeaders, handleApiPreflight } from '../../utils/cors.js';
 import { buildShareRecord, hasActiveShare, verifySharePassword } from '../../utils/share-options.js';
+
+/** @typedef {import('../../utils/metadata-d1.js').FileMetadata} FileMetadata */
+
+/**
+ * 签名直链解析结果（见 telegram.js 的 parseSignedTelegramFileId）。
+ * @typedef {{
+ *   version: number, fileId: string, fileExtension: string, fileName: string,
+ *   mimeType: string, fileSize: number, timestamp: number, messageId: number|null
+ * }} SignedTelegramFile
+ */
+
+/**
+ * 文件元数据响应体（所有者档位；分享访客只拿 PUBLIC_FIELDS 的子集）。
+ * @typedef {{
+ *   success: boolean, fileId: string, fileName: string, originalName: string|null,
+ *   fileSize: string|number, uploadTime: string|number|null, storageType: string,
+ *   listType: string, label: string, liked: boolean, key?: string
+ * }} FileInfoPayload
+ */
 
 /**
  * 获取文件元数据 API（包括原始文件名）—— `GET /api/file-info/{id}`
@@ -43,6 +63,10 @@ import { buildShareRecord, hasActiveShare, verifySharePassword } from '../../uti
 /** 分享访客与签名直链可见的字段（不含内部标识） */
 const PUBLIC_FIELDS = ['fileName', 'fileSize', 'uploadTime', 'storageType', 'listType', 'label', 'liked'];
 
+/**
+ * @param {{request: Request, env: any, params?: any, data?: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env, params } = context;
 
@@ -75,7 +99,8 @@ export async function onRequest(context) {
     // ---------- 档位 1：签名直链，自授权 ----------
     // 签名里已经带 HMAC，验签通过即证明这个 ID 是本项目签发的，
     // 且它本身不指向 KV 记录，因此不需要再走下面的授权链。
-    const signed = await parseSignedTelegramFileId(fileId, env);
+    // telegram.js 未注解：按实现返回的形状转换（无签名时为 null）。
+    const signed = /** @type {SignedTelegramFile|null} */ (await parseSignedTelegramFileId(fileId, env));
     if (signed) {
       const fileName = signed.fileName || `${signed.fileId}.${signed.fileExtension || 'bin'}`;
       const payload = {
@@ -131,7 +156,7 @@ export async function onRequest(context) {
       if (denial) return denial;
     }
 
-    const fullPayload = {
+    const fullPayload = /** @type {FileInfoPayload} */ ({
       success: true,
       fileId,
       fileName: metadata.fileName || fileId,
@@ -142,7 +167,7 @@ export async function onRequest(context) {
       listType: metadata.ListType || 'None',
       label: metadata.Label || 'None',
       liked: metadata.liked || false,
-    };
+    });
     if (foundKey) fullPayload.key = foundKey;
 
     // 只有所有者（API Token / 管理员）拿得到内部标识（`key` 与 `fileId`）。
@@ -168,12 +193,12 @@ export async function onRequest(context) {
  * 密码必须排在次数之前 —— 未通过密码校验的访客不该拿到「还剩几次」
  * 这类信息，也不该能探测出「已耗尽」这个事实。
  *
- * @param env - Pages 环境
- * @param metadata - 文件 KV 元数据
- * @param kvKey - 该文件的 KV key
- * @param request - 原始请求（用于取密码）
- * @param cors - 已解析好的 CORS 响应头
- * @returns {Response|null} 拒绝时返回响应对象，放行时返回 null
+ * @param {any} env - Pages 环境
+ * @param {FileMetadata} metadata - 文件 KV 元数据
+ * @param {string} kvKey - 该文件的 KV key
+ * @param {Request} request - 原始请求（用于取密码）
+ * @param {Record<string, string>} cors - 已解析好的 CORS 响应头
+ * @returns {Promise<Response|null>} 拒绝时返回响应对象，放行时返回 null
  */
 async function evaluateShareAccess(env, metadata, kvKey, request, cors = {}) {
   // 从未开通分享的文件：对外表现为「不存在」，而不是「存在但不给看」
@@ -207,25 +232,38 @@ async function evaluateShareAccess(env, metadata, kvKey, request, cors = {}) {
   return null;
 }
 
-/** 取 CORS 响应头（走统一白名单，不再写死 `*`） */
+/** 取 CORS 响应头（走统一白名单，不再写死 `*`）
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Record<string, string>>}
+ */
 async function corsHeaders(context) {
   try {
     return await resolveCorsHeaders(context.request, context.env);
   } catch {
-    return {};
+    return /** @type {Record<string, string>} */ ({});
   }
 }
 
-/** 按白名单挑选字段，避免把内部标识顺手带出去 */
+/** 按白名单挑选字段，避免把内部标识顺手带出去
+ * @param {Record<string, unknown>} [payload] - 待筛选的响应体
+ * @param {string[]} [fields] - 允许输出的字段名
+ * @returns {Record<string, unknown>}
+ */
 function pickFields(payload = {}, fields = []) {
   const allowed = new Set(fields);
-  const out = {};
+  const out = /** @type {Record<string, unknown>} */ ({});
   for (const [key, value] of Object.entries(payload)) {
     if (allowed.has(key)) out[key] = value;
   }
   return out;
 }
 
+/**
+ * @param {unknown} body - 响应体（会 JSON 序列化）
+ * @param {number} [status]
+ * @param {Record<string, string>} [extraHeaders]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
