@@ -2079,7 +2079,7 @@
             <div class="kv-transfer-card" id="quickUploadStatus" role="status" hidden>
               <span class="kv-transfer-card__icon" id="quickUploadStatusIcon" aria-hidden="true"><i class="fas fa-bolt"></i></span>
               <div class="kv-transfer-card__body">
-                <p class="kv-transfer-card__name" id="quickUploadStatusTitle"></p>
+                <p class="kv-transfer-card__name"><i id="quickUploadFormatIcon" aria-hidden="true"></i> <span id="quickUploadStatusTitle"></span></p>
                 <p class="kv-transfer-card__detail" id="quickUploadStatusDetail"></p>
                 <progress class="kv-transfer-progress" id="quickUploadProgress" hidden></progress>
               </div>
@@ -2509,17 +2509,11 @@
       return t ? t.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() : 'FILE';
     }
 
-    function fileIconClass(name, type) {
-      var n = String(name || '').toLowerCase();
-      var t = String(type || '').toLowerCase();
-      if (isImage(n, t)) return 'fas fa-file-image';
-      if (/^video\/|\.(mp4|webm|mov|mkv|avi)$/.test(t || n)) return 'fas fa-file-video';
-      if (/^audio\/|\.(mp3|wav|flac|aac|ogg|m4a)$/.test(t || n)) return 'fas fa-file-audio';
-      if (/pdf$|\.pdf$/.test(t || n)) return 'fas fa-file-pdf';
-      if (/\.(zip|rar|7z|tar|gz|bz2|xz)$/.test(n)) return 'fas fa-file-zipper';
-      if (/\.(js|mjs|ts|tsx|jsx|json|py|go|rs|html|css|sh|yml|yaml|sql|xml)$/.test(n)) return 'fas fa-file-code';
-      if (/^text\/|\.(md|txt|csv|log)$/.test(t || n)) return 'fas fa-file-lines';
-      return 'fas fa-file';
+    function setFileStatusText(node, text, file) {
+      var glyph = document.createElement('i');
+      glyph.className = KVault.fileIconClass(file.name, file.type || file.mime);
+      glyph.setAttribute('aria-hidden', 'true');
+      node.replaceChildren(glyph, document.createTextNode(' ' + text));
     }
 
     function absUrl(src) {
@@ -2695,7 +2689,7 @@
       var actText = formatActLabel();
       listEl.innerHTML = list.map(function (item, idx) {
         var ext = escapeHtml(fileExtLabel(item.name, item.type));
-        var iconCls = fileIconClass(item.name, item.type);
+        var iconCls = KVault.fileIconClass(item.name, item.type);
         var thumb = isImage(item.name, item.type)
           ? '<img src="' + escapeHtml(item.src) + '" alt="" loading="lazy" data-thumb-ext="' + ext + '">'
           : '<i class="' + iconCls + '" aria-hidden="true"></i><span class="home-recent-item__ext">' + ext + '</span>';
@@ -2736,7 +2730,7 @@
       var holder = img.closest('.home-recent-item__thumb');
       if (!holder) return;
       var ext = img.getAttribute('data-thumb-ext') || 'IMG';
-      holder.innerHTML = '<i class="fas fa-file-image" aria-hidden="true"></i><span class="home-recent-item__ext">' + escapeHtml(ext) + '</span>';
+      holder.innerHTML = '<i class="' + KVault.fileIconClass('', 'image/*') + '" aria-hidden="true"></i><span class="home-recent-item__ext">' + escapeHtml(ext) + '</span>';
     }, true);
 
     function pushRecent(entry) {
@@ -3335,7 +3329,7 @@
           if (airdropSend.code !== code) return;
           var f = files[i];
           var isFinal = i === files.length - 1;
-          info.textContent = '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…';
+          setFileStatusText(info, '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…', f);
           var fd = new FormData();
           fd.append('file', f, f.name);
           var url = '/api/airdrop/upload?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&node=' + encodeURIComponent(node) + '&final=' + (isFinal ? '1' : '0');
@@ -3446,7 +3440,7 @@
           if (!active()) return;
           var f = files[i];
           var idx = typeof f.idx === 'number' ? f.idx : i;
-          info.textContent = '正在下载 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…';
+          setFileStatusText(info, '正在下载 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…', f);
           var dlUrl = '/api/airdrop/download?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&idx=' + idx;
           var receipt = '';
           var roomGuide = new URL(window.location.pathname, window.location.origin);
@@ -3678,6 +3672,7 @@
       box.hidden = false;
       actionsEl.hidden = true;
       iconEl.innerHTML = '<div class="spinner spinner--sm" aria-hidden="true"></div>';
+      $('quickUploadFormatIcon').className = KVault.fileIconClass(file.name, file.type);
       titleEl.textContent = '正在直传：' + file.name;
       detailEl.textContent = formatSize(file.size) + ' · 目标节点 ' + (NODE_LABELS[state.defaultUploadNode] || state.defaultUploadNode) + '，等待服务端确认…';
       detailEl.className = 'kv-transfer-card__detail';

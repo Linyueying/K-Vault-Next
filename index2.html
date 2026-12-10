@@ -475,7 +475,7 @@
       if (!show) return;
       $('recentBar').innerHTML = list.map(function (it, i) {
         return '<button type="button" class="recent-chip" data-recent="' + i + '" title="复制直链">' +
-          '<i class="fas fa-link"></i><span>' + escapeHtml(it.name || '文件') + '</span></button>';
+          '<i class="' + KVault.fileIconClass(it.name, it.type) + '" aria-hidden="true"></i><span>' + escapeHtml(it.name || '文件') + '</span></button>';
       }).join('');
     }
     function pushRecent(entry) {
@@ -671,9 +671,9 @@
       startQuickUpload(f);
     });
 
-    function uploadDrawerTask(icon, name, detail, initial) {
+    function uploadDrawerTask(iconClass, name, detail, initial) {
       return '<div class="kv-transfer-card">' +
-        '<span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas ' + icon + '"></i></span>' +
+        '<span class="kv-transfer-card__icon" aria-hidden="true"><i class="' + iconClass + '"></i></span>' +
         '<div class="kv-transfer-card__body">' +
           '<strong class="kv-transfer-card__name">' + escapeHtml(name) + '</strong>' +
           '<div class="kv-transfer-card__meta"><span class="kv-transfer-card__status" id="upStatus">' + escapeHtml(detail) + '</span></div>' +
@@ -685,7 +685,7 @@
       if (!state.storageKnown) return toast('请先重新读取存储状态。', 'info');
       closeDrawer();
       showDrawer('fa-cloud-arrow-up', '快速上传',
-        uploadDrawerTask('fa-file', file.name, '准备直传到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…', 0)
+        uploadDrawerTask(KVault.fileIconClass(file.name, file.type), file.name, '准备直传到 ' + (NODE_LABELS[state.defaultNode] || state.defaultNode) + '（' + formatSize(file.size) + '）…', 0)
       );
       var fd = new FormData();
       fd.append('file', file, file.name);
@@ -707,7 +707,7 @@
         if (result.ok && src) {
           var full = absUrl(src);
           pushRecent({ name: file.name, src: src, type: file.type, size: file.size, ts: Date.now() });
-          renderUploadDone(file.name, full);
+          renderUploadDone(file.name, full, file.type);
           copyText(full).then(function (ok) { toast(ok ? '上传成功，直链已复制' : '上传成功'); });
         } else {
           var msg = (result.data && (result.data.error || result.data.message)) || (result.status === 401 ? '请先登录后上传' : 'HTTP ' + result.status);
@@ -720,10 +720,10 @@
       });
     }
 
-    function renderUploadDone(name, fullUrl) {
+    function renderUploadDone(name, fullUrl, mimeType) {
       showDrawer('fa-circle-check', '传输完成',
         '<div class="kv-transfer-card">' +
-          '<span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-circle-check"></i></span>' +
+          '<span class="kv-transfer-card__icon" aria-hidden="true"><i class="' + KVault.fileIconClass(name, mimeType) + '"></i></span>' +
           '<div class="kv-transfer-card__body"><strong class="kv-transfer-card__name">' + escapeHtml(name) + '</strong>' +
           '<div class="result-row">' +
           '<input type="text" readonly value="' + escapeHtml(fullUrl) + '" id="doneUrlInput">' +
@@ -752,7 +752,7 @@
       var abort = function () { ctrl.abort(); };
       state.activeAbort = abort;
       showDrawer('fa-cloud-arrow-down', '远程链接转存',
-        uploadDrawerTask('fa-link', '远程文件', '正在连接源站…', null)
+        uploadDrawerTask('fas fa-link', '远程文件', '正在连接源站…', null)
       );
       try {
         var res = await fetch('/api/upload-from-url', {

@@ -135,8 +135,7 @@
     }
   }
 
-  /* 扩展名 → 图标类名 / 分类的记忆表（见 getFileIcon / getFileCategory） */
-  const FILE_ICON_CACHE = new Map();
+  /* 扩展名 → 上传台结果筛选分类的记忆表（见 getFileCategory） */
   const FILE_CATEGORY_CACHE = new Map();
 
   /* 单个任务的自动重试预算（不含首次尝试）。 */
@@ -471,7 +470,7 @@
          computed 里没有任何响应式依赖，所以只会求值一次，引用天然稳定。 */
       queueUi() {
         return Vue.markRaw({
-          getFileIcon: (name) => this.getFileIcon(name),
+          getFileIcon: (name, type) => this.getFileIcon(name, type),
           getStatusText: (status) => this.getStatusText(status),
           formatSize: (bytes) => this.formatSize(bytes),
           isLongFileName: (name) => this.isLongFileName(name),
@@ -672,21 +671,7 @@
       },
       getThumbUrl,
       isImageFile(filename) { return /\.(jpe?g|png|webp|gif|svg|bmp|avif|ico)$/i.test(filename || ""); },
-      /* 图标 / 分类按扩展名查表。队列里每张卡片每渲染一次就要走一遍这几个
-         includes —— 100 个任务 × 每帧一次的话是每秒上千次数组扫描，故按扩展名
-         记忆化。只有短 key 才入缓存：无扩展名的文件名会整串变成 key，
-         不设门槛会让这张表随文件名无限膨胀。 */
-      getFileIcon(filename) {
-        const ext = (filename || "").split(".").pop().toLowerCase();
-        if (ext.length <= 8 && FILE_ICON_CACHE.has(ext)) return FILE_ICON_CACHE.get(ext);
-        let cls = "fas fa-file";
-        if (["mp4", "mkv", "avi", "mov", "webm"].includes(ext)) cls = "fas fa-video";
-        else if (["mp3", "wav", "flac", "aac", "ogg", "m4a"].includes(ext)) cls = "fas fa-music";
-        else if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) cls = "fas fa-file-zipper";
-        else if (["pdf", "doc", "docx", "txt", "md"].includes(ext)) cls = "fas fa-file-lines";
-        if (ext.length <= 8) FILE_ICON_CACHE.set(ext, cls);
-        return cls;
-      },
+      getFileIcon(filename, contentType) { return KVault.fileIconClass(filename, contentType); },
       getFileCategory(filename) {
         const ext = String(filename || "").split(".").pop().toLowerCase();
         if (ext.length <= 8 && FILE_CATEGORY_CACHE.has(ext)) return FILE_CATEGORY_CACHE.get(ext);

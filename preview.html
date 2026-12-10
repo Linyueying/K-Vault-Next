@@ -663,6 +663,13 @@
       overflow-wrap: anywhere;
     }
 
+    .archive-name > .kv-file-icon,
+    .email-attachment > span > .kv-file-icon {
+      margin-inline-end: .45em;
+    }
+
+    .ql-reader-meta > .kv-file-icon { align-self: center; }
+
     .archive-entry-preview {
       margin-top: 16px;
       border: 1px solid #d8e0ea;
@@ -1099,6 +1106,7 @@
       <div class="ql-heading">
         <h1 class="ql-title" id="fileName">文件预览</h1>
         <div class="ql-meta ql-reader-meta">
+          <span id="fileKindIcon" aria-hidden="true"></span>
           <span id="fileType"></span>
           <span id="fileSize" hidden></span>
         </div>

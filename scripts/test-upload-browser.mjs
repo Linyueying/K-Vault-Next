@@ -325,3 +325,104 @@ for (const mobile of [false, true]) {
       assert.deepEqual(errors, []);
     });
 }
+
+test('upload, Airdrop and collect render distinct file formats at desktop and phone widths', browserTest, async t => {
+  const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,
+    args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(() => browser.close());
+  const origin = 'http://127.0.0.1:49397';
+  const samples = [
+    {name:'说明.PDF', mimeType:'application/octet-stream', family:'pdf'},
+    {name:'备份.TAR.GZ', mimeType:'', family:'archive'},
+    {name:'下载文件', mimeType:'application/octet-stream', family:'file'},
+  ];
+  const inputs = samples.map(({name,mimeType}) => ({name,mimeType,buffer:Buffer.from('icon fixture')}));
+  for (const width of [390, 1100]) {
+    const page = await browser.newPage({viewport:{width,height:844}, hasTouch:width<400, reducedMotion:'reduce'});
+    page.setDefaultTimeout(12_000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const receipt = Promise.withResolvers();
+    let uploads = 0;
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      const path = url.pathname;
+      if (path === '/api/auth/check') return route.fulfill({json:{
+        authenticated:true, authRequired:true,
+        airdrop:{enabled:true,nodes:[{key:'r2',label:'R2',maxBytes:MiB}]},
+        uploadBootstrap:{version:1,status:200,storage:{
+          telegram:{configured:false}, r2:{configured:true},
+          uploadLimits:{r2:{maxBytes:192*MiB,directThreshold:20*MiB,supportsChunkUpload:true}},
+        }},
+      }});
+      if (path === '/api/manage/folders') return route.fulfill({json:{folders:[]}});
+      if (path === '/api/manage/list') return route.fulfill({json:{keys:samples.map(({name,mimeType},i) =>
+        ({name:'r2:cloud-'+i, metadata:{fileName:name,fileType:mimeType,fileSize:32}}))}});
+      if (path === '/api/airdrop/create') return route.fulfill({json:{code:'123456',senderToken:'synthetic',
+        expiresAt:Date.now()+120000}});
+      if (path === '/api/airdrop/status') return route.fulfill({json:{session:{status:'linked'}}});
+      if (path === '/api/status') return route.fulfill({json:{r2:{configured:true}}});
+      if (path === '/api/collect') return route.fulfill({json:{title:'示例文件收集',
+        maxFileBytes:MiB, expiresAt:2000000000000}});
+      if (path === '/upload' && route.request().method() === 'POST') {
+        const index = uploads++;
+        await receipt.promise;
+        return route.fulfill({json:[{src:'/file/r2:types-' + index}]});
+      }
+      if (path === '/api/upload-metrics') return route.fulfill({status:204});
+      if (path === '/upload.html' || path === '/collect.html' || path.startsWith('/assets/')) {
+        const body = await readFile(join(ROOT,path)).catch(() => null);
+        return route.fulfill({status:body ? 200 : 404, body:body ?? '',
+          contentType:types[extname(path)] || 'application/octet-stream'});
+      }
+      return route.fulfill({status:404, json:{}});
+    });
+    async function assertIcons(rows) {
+      for (const {name,family} of samples) {
+        const icon = rows.filter({hasText:name}).locator('.kv-file-icon--' + family);
+        await icon.waitFor();
+        const glyph = await icon.evaluate(element => {
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return {mask:style.maskImage, width:rect.width};
+        });
+        assert.notEqual(glyph.mask,'none',name + ' has a painted icon');
+        assert.ok(glyph.width > 0,name + ' has non-empty icon bounds');
+      }
+    }
+    try {
+      await page.addInitScript(() => {
+        localStorage.setItem('storageMode','r2');
+        localStorage.setItem('kvChunkLaunchSeen:v1','1');
+      });
+      await page.goto(origin+'/upload.html');
+      await page.locator('.upload-zone .upload-destination').waitFor();
+      const choose = page.getByRole('button',{name:'选择文件',exact:true});
+      const [picker] = await Promise.all([page.waitForEvent('filechooser'),choose.click()]);
+      await picker.setFiles(inputs);
+      await assertIcons(page.locator('.task'));
+      receipt.resolve();
+      await assertIcons(page.locator('.list--card .row'));
+      assert.equal(uploads,3);
+      await page.getByRole('button',{name:'隔空投送',exact:true}).click();
+      await page.getByRole('button',{name:/发送.*创建连接/}).click();
+      await page.getByRole('button',{name:'从云端选取',exact:true}).click();
+      const cloudRows = page.locator('.ad-cloudwin__row');
+      await assertIcons(cloudRows);
+      for (const {name} of samples) await cloudRows.filter({hasText:name}).click();
+      await page.getByRole('button',{name:'完成',exact:true}).click();
+      await assertIcons(page.locator('.ad-files__list .ad-file'));
+      await page.goto(origin+'/collect.html#'+'1'.repeat(64));
+      const [collectPicker] = await Promise.all([page.waitForEvent('filechooser'),page.locator('#pick').click()]);
+      await collectPicker.setFiles(inputs);
+      await assertIcons(page.locator('#queue li'));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),true);
+      assert.deepEqual(errors,[]);
+    } finally {
+      receipt.resolve();
+      await page.close();
+    }
+  }
+});

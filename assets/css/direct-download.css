@@ -37,6 +37,7 @@ body {
 }
 html[data-theme="dark"] .download-kicker { color: var(--primary-light); }
 .download-file { margin-block: var(--sp-4) var(--sp-2); }
+.download-file-icon .kv-file-icon { font-size: 20px; }
 #file-name { font-size: clamp(var(--fs-md), 4vw, var(--fs-xl)); }
 .download-meter { gap: var(--sp-2); }
 .download-meter-heading, .download-meter-footer {

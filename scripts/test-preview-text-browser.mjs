@@ -1,4 +1,4 @@
-// Exercise the real preview entry and its assets against loopback-only synthetic files.
+// Exercise the real preview, share and Show entries with loopback-only synthetic files.
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -24,11 +24,56 @@ const files = new Map(Object.entries({
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ico': 'image/x-icon', '.png': 'image/png' };
 
+const previewTar = Buffer.concat([
+  ...[['folder', '5'], ['report.PDF', '0'], ['archive.zip', '0'], ['opaque', '0']].map(([name, type]) => {
+    const header = Buffer.alloc(512);
+    header.write(name);
+    header.write('00000000000', 124);
+    header.write('        ', 148);
+    header.write(type, 156);
+    header.write('ustar', 257);
+    const checksum = header.reduce((sum, byte) => sum + byte, 0);
+    header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148);
+    return header;
+  }),
+  Buffer.alloc(1024),
+]);
+const previewMail = [
+  'Subject: Fixture', 'Content-Type: multipart/mixed; boundary=fixture', '',
+  '--fixture', 'Content-Type: text/plain', '', 'Example message', '--fixture',
+  'Content-Type: application/pdf', 'Content-Disposition: attachment; filename="opaque"', '',
+  'Example attachment', '--fixture--', '',
+].join('\r\n');
+const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOMe3WFgYGBiYGBgYGBAQAZBAIgoDqoNQAAAABJRU5ErkJggg==', 'base64');
+const shareFiles = ['report.PDF', 'archive.ZIP', 'opaque.bin', 'healthy.png', 'broken.png'].map(fileName => ({
+  fileName, fileSize: 32, fileUrl: '/file/' + fileName, fileType: fileName.endsWith('.png') ? 'image' : 'document',
+}));
+
 async function serveFixtures() {
   const requests = [], pending = new EventEmitter();
   const server = createServer(async (req, res) => {
     try {
       const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+      if (pathname === '/api/share-info') {
+        const payload = searchParams.has('b')
+          ? { bundle: true, folderName: 'Fixture folder.zip', folderShare: true, files: shareFiles }
+          : shareFiles[0];
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+      }
+      if (pathname === '/api/show') {
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          settings: { style: 'gallery' }, items: [{ id: 'broken', kind: 'image', title: 'Broken fixture', src: '/file/broken.png' }],
+        }));
+      }
+      if (pathname === '/file/healthy.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(imageBytes);
+      if (pathname === '/file/message.eml') {
+        return res.writeHead(200, { 'Content-Type': 'message/rfc822',
+          'Content-Length': Buffer.byteLength(previewMail) }).end(req.method === 'HEAD' ? undefined : previewMail);
+      }
+      if (pathname === '/file/archive.tar') {
+        return res.writeHead(200, { 'Content-Type': 'application/x-tar',
+          'Content-Length': previewTar.length }).end(req.method === 'HEAD' ? undefined : previewTar);
+      }
       if (pathname === '/quick-look') {
         res.writeHead(200, { 'Content-Type': 'text/html' }).end(
           '<iframe src="/preview.html?file=notes.txt&quickLook=1&embed=1"></iframe>');
@@ -58,7 +103,7 @@ async function serveFixtures() {
         }
         return res.end(bytes.subarray(0, length));
       }
-      if (pathname !== '/preview.html' && !pathname.startsWith('/assets/')) return res.writeHead(404).end();
+      if (!['/preview.html', '/share.html', '/show.html'].includes(pathname) && !pathname.startsWith('/assets/')) return res.writeHead(404).end();
       const body = await readFile(new URL('.' + pathname, root));
       res.writeHead(200, { 'Content-Type': types[extname(pathname)] || 'application/octet-stream' }).end(body);
     } catch {
@@ -204,5 +249,59 @@ test('standalone preview renders text using the real entry', {
       assert.equal(await frame.locator('pre.text-view').textContent(), files.get('notes.txt'));
     });
     assert.deepEqual(errors, []);
+  });
+});
+
+test('public file glyphs are distinct in share lists, previews and failed Show media', {
+  skip: !enabled && 'Set KVAULT_PREVIEW_BROWSER=1 or KVAULT_PLAYWRIGHT_MODULE to run Chromium',
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const { server, origin } = await serveFixtures();
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  for (const width of [1280, 390]) await t.test(String(width), async t => {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width < 500 });
+    t.after(() => page.close());
+    page.setDefaultTimeout(7000);
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const verifyIcon = async (selector, family) => {
+      const icon = page.locator(selector + ' .kv-file-icon--' + family).first();
+      await icon.waitFor();
+      const geometry = await icon.evaluate(el => ({
+        mask: getComputedStyle(el).maskImage, width: el.getBoundingClientRect().width,
+      }));
+      assert.match(geometry.mask, /data:image\/svg/);
+      assert.ok(geometry.width > 0);
+      return geometry.mask;
+    };
+
+    await page.goto(origin + '/share.html?s=fixture');
+    const pdf = await verifyIcon('.hero__thumb', 'pdf');
+    await page.goto(origin + '/share.html?b=fixture');
+    const folder = await verifyIcon('.hero__thumb', 'folder');
+    const archive = await verifyIcon('.blist', 'archive');
+    const generic = await verifyIcon('.blist', 'file');
+    await verifyIcon('.blist', 'image'); // Both the thumbnail and original failed.
+    assert.equal(new Set([pdf, folder, archive, generic]).size, 4);
+    await page.waitForFunction(() => document.querySelector('.blist img[alt="healthy.png"]')?.naturalWidth > 0);
+    await page.getByRole('button', { name: '网格视图' }).click();
+    await verifyIcon('.bgrid', 'pdf');
+    await verifyIcon('.bgrid', 'archive');
+    await page.waitForFunction(() => document.querySelector('.bgrid img[alt="healthy.png"]')?.naturalWidth > 0);
+
+    await page.goto(origin + '/preview.html?file=archive.tar');
+    await verifyIcon('.ql-reader-meta', 'archive');
+    await verifyIcon('.archive-list', 'folder');
+    await verifyIcon('.archive-list', 'pdf');
+    await verifyIcon('.archive-list', 'archive');
+    await verifyIcon('.archive-list', 'file');
+
+    await page.goto(origin + '/preview.html?file=message.eml');
+    await verifyIcon('.email-attachment', 'pdf');
+
+    await page.goto(origin + '/show.html');
+    await verifyIcon('#cover-work .media-unavailable', 'image');
   });
 });

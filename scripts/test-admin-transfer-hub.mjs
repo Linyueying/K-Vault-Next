@@ -112,6 +112,7 @@ test('file/folder moves report provider-confirmed results: partial counts, no ph
   assert.equal(events[1][1].bytes,undefined);
   await app.moveFolderInto('A/子目录','目标',{silent:true});
   assert.deepEqual(events.map(([phase])=>phase), ['begin','finish','begin','finish']);
+  assert.equal(events[2][1].isFolder, true);
   assert.equal(events[3][1].status,'done');
   await app.moveFolderInto('目标/子目录','目标',{silent:true});
   assert.equal(events.length,4, 'no-op is not a transfer');
@@ -119,6 +120,96 @@ test('file/folder moves report provider-confirmed results: partial counts, no ph
   await assert.rejects(app.moveTo([file('A')],'目标'),/refresh unavailable/);
   assert.equal(events.filter(e=>e[0]==='finish').length,3);
 });
+
+for (const [width, mode] of [[380, 'list'], [1180, 'grid']]) {
+  test(`browser: admin ${mode}, trash, upload queue and transfer rows distinguish file formats at ${width}px`, {
+    skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout:60_000,
+  }, async t => {
+    const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,
+      args:['--no-sandbox','--disable-dev-shm-usage']});
+    t.after(() => browser.close());
+    const page = await browser.newPage({viewport:{width,height:820}, hasTouch:width<400,
+      colorScheme:width<400?'dark':'light'});
+    const origin = 'http://127.0.0.1:49224', errors = [];
+    const fixtures = [['资料.ZIP','archive'], ['报告.pdf','pdf'], ['README','file']];
+    const files = fixtures.map(([name], i) => ({name:'r2:format-' + i,
+      metadata:{fileName:name,fileSize:8,storageType:'r2',TimeStamp:i + 1}}));
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(({mode,dark}) => {
+      localStorage.setItem('adminViewMode', mode);
+      localStorage.setItem('theme', dark ? 'dark' : 'light');
+    }, {mode, dark:width<400});
+    await page.route('**/*', async route => {
+      const {origin:where,pathname:path} = new URL(route.request().url());
+      if (where !== origin) return route.abort();
+      if (/^\/admin\/(files|trash|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
+      if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
+      if (path === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
+      if (path === '/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
+      if (path === '/api/manage/folders') return route.fulfill({json:{folders:[{path:'目录.pdf'}]}});
+      if (path === '/api/manage/trash') return route.fulfill({json:{success:true, entries:[
+        {kind:'folder',id:'d1',name:'已删除目录.pdf'}, {kind:'file',id:'f1',name:'归档.tar.gz',size:8},
+      ]}});
+      if (path === '/api/manage/upload/options') return route.fulfill({json:{options:[
+        {id:'r2',label:'R2',maxBytes:1024,directThreshold:1024},
+      ]}});
+      if (path.startsWith('/api/')) return route.fulfill({json:{success:true}});
+      if (path.startsWith('/assets/')) {
+        try {
+          return await route.fulfill({contentType:mime[extname(path)] || 'application/octet-stream',
+            body:await readFile(new URL('.' + path,root))});
+        } catch { return route.fulfill({status:404}); }
+      }
+      return route.fulfill({status:404});
+    });
+    const mask = async (loc,family) => {
+      const icon = loc.locator('.kv-file-icon--' + family);
+      await icon.waitFor();
+      assert.equal(await icon.evaluate(el => !!el.closest('[aria-hidden="true"]')), true);
+      const result = await icon.evaluate(el => {
+        const style = getComputedStyle(el), rect = el.getBoundingClientRect();
+        return { mask:style.maskImage, width:rect.width, height:rect.height };
+      });
+      assert.ok(result.width > 0 && result.height > 0 && result.mask !== 'none');
+      return result.mask;
+    };
+    await page.goto(origin + '/admin/files');
+    const masks = [];
+    for (const [name,family] of [['目录.pdf','folder'],...fixtures]) {
+      const file = page.locator('[data-file-entry]').filter({hasText:name});
+      await file.locator(mode === 'grid' ? '.card-thumb' : '.row-thumb').waitFor();
+      masks.push(await mask(file,family));
+    }
+    assert.equal(new Set(masks).size,4, 'four distinct silhouettes, not four classes for the same glyph');
+    await page.getByRole('button',{name:'上传',exact:true}).click();
+    const dialog = page.getByRole('dialog',{name:'上传文件'});
+    await dialog.locator('input[type=file]').setInputFiles({name:'无后缀',mimeType:'application/pdf',buffer:Buffer.from('fixture')});
+    await mask(dialog.getByRole('listitem').filter({hasText:'无后缀'}),'pdf');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    await page.locator('.hdr-menu-wrap > button').click();
+    await page.getByRole('menuitem',{name:'回收站'}).click();
+    const trash = page.getByRole('list',{name:'已删除项目'});
+    await mask(trash.getByRole('listitem').filter({hasText:'已删除目录.pdf'}),'folder');
+    await mask(trash.getByRole('listitem').filter({hasText:'归档.tar.gz'}),'archive');
+    await page.locator('[data-dock-slot="3"]').click();
+    await page.evaluate(() => {
+      const c=window.KVaultTransferCenter;
+      c.begin({kind:'move',name:'目录.pdf',isFolder:true}).finish({status:'done'});
+      c.begin({kind:'download',name:'报告.pdf'}).finish({status:'done'});
+      c.begin({kind:'upload',name:'资料.zip'});
+      c.begin({kind:'upload',name:'README'});
+    });
+    const hub = page.getByRole('list',{name:'传输任务'});
+    for (const [name,family] of [['目录.pdf','folder'],['资料.zip','archive'],...fixtures.slice(1)]) {
+      await mask(hub.getByRole('listitem').filter({hasText:name}),family);
+    }
+    const pdf = hub.getByRole('listitem').filter({hasText:'报告.pdf'});
+    assert.equal(await pdf.getByText('下载',{exact:true}).count(),1, 'format does not replace the direction label');
+    assert.deepEqual(errors,[]);
+  });
+}
 
 test('no response from a move retains uncertainty; confirmed R2 byte progress is separate from the final receipt', async () => {
   const interrupted=harness({fetch:async()=>{throw Error('reply lost')}});

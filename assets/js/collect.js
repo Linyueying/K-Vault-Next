@@ -12,7 +12,7 @@ import { collectMessage } from './collect-message.js';
     const name=document.createElement('strong'),meta=document.createElement('div'),detail=document.createElement('span');
     const progress=document.createElement('progress');
     li.className='kv-transfer-card'; icon.className='kv-transfer-card__icon';
-    icon.setAttribute('aria-hidden','true'); glyph.className='fas fa-file'; icon.append(glyph);
+    icon.setAttribute('aria-hidden','true'); glyph.className=window.KVault.fileIconClass(item.file.name,item.file.type); icon.append(glyph);
     body.className='kv-transfer-card__body'; name.className='kv-transfer-card__name';
     name.textContent=item.file.name; name.title=item.file.name;
     meta.className='kv-transfer-card__meta'; detail.className='kv-transfer-card__status';

@@ -43,12 +43,14 @@ export function telegramDownloadPage(fileName, totalSize, { adminReview = false,
   const mediaType = getMimeType(fileName).split('/', 1)[0];
   const fileKind = ['audio', 'video', 'image'].includes(mediaType) ? mediaType
     : /^(?:zip|rar|7z|tar|gz|bz2|xz|tgz)$/.test(extension) ? 'archive'
-    : /^(?:pdf|docx?|xlsx?|pptx?|odt|ods|txt|md|csv|epub)$/.test(extension) ? 'document' : 'file';
+    : extension === 'pdf' ? 'pdf'
+    : /^(?:docx?|xlsx?|pptx?|odt|ods|txt|md|csv|epub)$/.test(extension) ? 'document' : 'file';
   const fileIcons = {
     audio: '<path d="M10 17V9l6-1v7m-6 2c0 .8-.7 1.5-1.7 1.5S7 18 7 17.4s.7-1.4 1.7-1.4H10Zm6-2c0 .8-.7 1.5-1.7 1.5s-1.3-.5-1.3-1.1.7-1.4 1.7-1.4H16Z"/>',
     video: '<path d="m10 10 5 3-5 3z"/>',
     image: '<path d="m7 17 3-3 2 2 2-2 3 3"/><circle cx="13" cy="10" r="1"/>',
     archive: '<path d="M12 4h2m-4 3h2m0 3h2m-4 3h2v5H9v-3z"/>',
+    pdf: '<path d="M8 17c2.5-.8 4.5-3 4.5-5.5 0-1.2-1.2-1.2-1.2 0 0 2.3 2 5 3.7 5 1.3 0 1.2-1.6 0-1.6-2.6 0-5.2 1-6 2.6-.5.9-1.5.2-1-.5Z"/>',
     document: '<path d="M8 11h8M8 14h8m-8 3h5"/>',
     file: '<path d="M8 15h8"/>',
   };
@@ -83,7 +85,7 @@ ${offerLive ? '<script defer src="/assets/js/telegram-live-session.js"></script>
     <span class="download-kicker">文件下载</span>
   </div>
   <header class="kv-transfer-card download-file">
-    <div class="kv-transfer-card__icon download-file-icon" data-kind="${fileKind}">
+    <div id="download-file-icon" class="kv-transfer-card__icon download-file-icon" data-kind="${fileKind}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7"/>
         ${fileIcons[fileKind]}
