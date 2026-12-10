@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 取消
  * POST /api/airdrop/cancel   { code, token }
@@ -16,12 +17,18 @@ import {
 
 const TERMINAL = ['done', 'failed', 'cancelled', 'expired'];
 
+/** 取消请求体（两字段缺一不可，见下方的 BAD_PARAMS）。 @typedef {{code?: unknown, token?: unknown}} AirdropCancelBody */
+
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
   let body;
   try {
-    body = await request.json();
+    body = /** @type {AirdropCancelBody} */ (await request.json());
   } catch {
     return jsonResponse({ error: '请求体必须是 JSON。', code: 'BAD_BODY' }, 400);
   }

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 完成确认
  * POST /api/airdrop/complete   { code, token }
@@ -19,12 +20,18 @@ import {
 } from '../../utils/airdrop.js';
 import { getClientIp } from '../../utils/ratelimit.js';
 
+/** 完成确认请求体（两字段缺一不可，见下方的 BAD_PARAMS）。 @typedef {{code?: unknown, token?: unknown}} AirdropCompleteBody */
+
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
   let body;
   try {
-    body = await request.json();
+    body = /** @type {AirdropCompleteBody} */ (await request.json());
   } catch {
     return jsonResponse({ error: '请求体必须是 JSON。', code: 'BAD_BODY' }, 400);
   }

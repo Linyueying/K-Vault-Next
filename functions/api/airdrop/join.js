@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 收端凭连接码加入房间
  * POST /api/airdrop/join   { code: "012345" }
@@ -18,12 +19,18 @@ import {
   LEGACY_AIRDROP_CODE_PATTERN
 } from '../../utils/airdrop.js';
 
+/** 加入请求体（code 须为 6 位数字连接码，见下方的 BAD_CODE）。 @typedef {{code?: unknown}} AirdropJoinBody */
+
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
   let body;
   try {
-    body = await request.json();
+    body = /** @type {AirdropJoinBody} */ (await request.json());
   } catch {
     return jsonResponse({ error: '请求体必须是 JSON。', code: 'BAD_BODY' }, 400);
   }
