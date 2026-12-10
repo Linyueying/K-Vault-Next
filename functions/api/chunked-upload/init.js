@@ -74,6 +74,7 @@ import {
 } from '../../utils/telegram-upload-state.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { envValue } from '../../utils/env-config.js';
+import { STORAGE_CAPABILITIES as CAP, STORAGE_MODES as VALID_STORAGE_MODES } from '../../utils/storage-capabilities.js';
 import { getGitHubWebUploadLimit } from '../../utils/upload-capabilities.js';
 import { shouldWriteTelegramMetadata } from '../../utils/telegram.js';
 import {
@@ -85,14 +86,11 @@ import {
 import {
   resolveChunkSizeForBackend,
   CHUNK_SIZE_TELEGRAM,
-  MAX_FILE_SIZE_S3_NATIVE, MIN_PART_SIZE_S3_NATIVE, MAX_PART_SIZE_S3_NATIVE, MAX_PARTS_S3_NATIVE,
+  MIN_PART_SIZE_S3_NATIVE, MAX_PART_SIZE_S3_NATIVE, MAX_PARTS_S3_NATIVE,
   MAX_IN_MEMORY_ASSEMBLY,
   MAX_FILE_SIZE_R2,
   MAX_TOTAL_CHUNKS,
   TELEGRAM_WEB_UPLOAD_LIMIT,
-  TELEGRAM_CHUNKED_MAX_FILE_SIZE,
-  DISCORD_UPLOAD_LIMIT,
-  HUGGINGFACE_UPLOAD_LIMIT,
 } from '../../utils/chunk-limits.js';
 import {
   listUploadedChunkIndices,
@@ -151,16 +149,6 @@ const MAX_PENDING_PER_USER = 20;
 
 // 用户状态 KV（user-recent / user-multiparts / user-daily）TTL
 const USER_STATE_TTL = 86400 * 2; // 2 天
-
-const VALID_STORAGE_MODES = [
-  'telegram',
-  'r2',
-  's3',
-  'discord',
-  'huggingface',
-  'webdav',
-  'github',
-];
 
 export const onRequestPost = observeUploadRequest('init', handleUploadRequest);
 
@@ -1154,17 +1142,17 @@ function validateChunkUpload(storageMode, fileSize, env) {
   }
 
   // Telegram 虚拟分片上限（18MB/片直传频道，支持最高 2GB）
-  if (storageMode === 'telegram' && fileSize > TELEGRAM_CHUNKED_MAX_FILE_SIZE) {
+  if (storageMode === 'telegram' && fileSize > CAP.telegram.multipartMaxBytes) {
     return {
       ok: false,
       status: 413,
       code: 'TELEGRAM_FILE_TOO_LARGE',
-      message: `Telegram 虚拟分片模式单文件上限为 ${Math.round(TELEGRAM_CHUNKED_MAX_FILE_SIZE / (1024 * 1024 * 1024))}GB；更大的文件请切换到 R2。`,
+      message: `Telegram 虚拟分片模式单文件上限为 ${Math.round(CAP.telegram.multipartMaxBytes / (1024 * 1024 * 1024))}GB；更大的文件请切换到 R2。`,
     };
   }
 
   // Discord 限制
-  if (storageMode === 'discord' && fileSize > DISCORD_UPLOAD_LIMIT) {
+  if (storageMode === 'discord' && fileSize > CAP.discord.multipartMaxBytes) {
     return {
       ok: false,
       status: 413,
@@ -1174,7 +1162,7 @@ function validateChunkUpload(storageMode, fileSize, env) {
   }
 
   // HuggingFace 普通上传限制
-  if (storageMode === 'huggingface' && fileSize > HUGGINGFACE_UPLOAD_LIMIT) {
+  if (storageMode === 'huggingface' && fileSize > CAP.huggingface.multipartMaxBytes) {
     return {
       ok: false,
       status: 413,
@@ -1201,20 +1189,20 @@ function validateChunkUpload(storageMode, fileSize, env) {
 
   // Absolute S3 envelope before looking up a resume task. New ineligible
   // tasks get the smaller staging budget after existing-task recovery.
-  if (storageMode === 's3' && fileSize > MAX_FILE_SIZE_S3_NATIVE) {
+  if (storageMode === 's3' && fileSize > CAP.s3.multipartMaxBytes) {
     return { ok: false, status: 413, code: 'S3_FILE_TOO_LARGE',
-      message: `S3 原生分片上限为 ${MAX_FILE_SIZE_S3_NATIVE / (1024 * 1024)} MiB。` };
+      message: `S3 原生分片上限为 ${CAP.s3.multipartMaxBytes / (1024 * 1024)} MiB。` };
   }
   if (
     storageMode === 'webdav' &&
-    fileSize > MAX_IN_MEMORY_ASSEMBLY
+    fileSize > CAP.webdav.multipartMaxBytes
   ) {
     return {
       ok: false,
       status: 413,
       code: 'IN_MEMORY_ASSEMBLY_LIMIT_EXCEEDED',
       message:
-        `该存储走内存拼装，上限 ${MAX_IN_MEMORY_ASSEMBLY / 1024 / 1024}MB，请使用 R2。`,
+        `该存储走内存拼装，上限 ${CAP.webdav.multipartMaxBytes / 1024 / 1024}MB，请使用 R2。`,
     };
   }
 

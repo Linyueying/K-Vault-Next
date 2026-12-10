@@ -1,3 +1,4 @@
+import { STORAGE_MODES } from '../../utils/storage-capabilities.js';
 import { readUploadForm, UploadBodyTooLarge } from '../../utils/upload-body.js';
 import { onRequestPost as uploadInternal } from '../../upload.js';
 import { parseSignedTelegramFileId, shouldWriteTelegramMetadata } from '../../utils/telegram.js';
@@ -21,7 +22,6 @@ const STORAGE_PREFIXES = ['r2:', 's3:', 'discord:', 'hf:', 'webdav:', 'github:',
 const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 const DEDUP_TTL_SECONDS = 90 * 24 * 3600;
 const DEDUP_MAX_INLINE_BYTES = 25 * 1024 * 1024; // pre-upload dedup only for small files
-const STORAGE_MODES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'webdav', 'github'];
 
 async function sha256HexBuffer(buffer) {
   const digest = await crypto.subtle.digest('SHA-256', buffer);
@@ -202,7 +202,6 @@ export async function applyApiUploadMetadata(env, key, originalMetadata, options
   if (expiresIn > 0) {
     nextMetadata.shareExpiresAt = Date.now() + expiresIn * 1000;
   }
-
 
   const slug = sanitizeSlug(options.slug);
   if (slug) {

@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequest } from '../functions/file/[[path]].js';
+import { STORAGE_CAPABILITIES, STORAGE_MODES } from '../functions/utils/storage-capabilities.js';
 
 // Exercise the public entry and the real adapter. Only KV and the provider's
-// network transport are synthetic. R2 and Telegram have dedicated range suites.
+// network transport are synthetic. Keep specialized R2 and Telegram cases in
+// their separate suites as well, especially Telegram virtual multipart.
 const file = 'report.txt';
 const bytes = '0123456789';
 const updatedAt = Date.UTC(2025, 1, 3);
 const cases = [
+  {
+    store: 'telegram', key: 'provider-contract-tg.txt', fields: { telegramFileId: 'provider-contract-tg' },
+    env: { TG_BOT_TOKEN: '123456:fixture', CUSTOM_BOT_API_URL: 'https://telegram.test' },
+    metadataUrl: 'https://telegram.test/bot123456:fixture/getFile?file_id=provider-contract-tg',
+    metadataResult: { ok: true, result: { file_id: 'provider-contract-tg', file_path: file } },
+    objectUrl: 'https://telegram.test/file/bot123456:fixture/' + file,
+  },
+  {
+    store: 'r2', key: 'r2:' + file, fields: { r2Key: file }, env: {},
+  },
   {
     store: 's3', key: 's3:' + file, fields: { s3Key: file },
     env: { S3_ENDPOINT: 'https://s3.test', S3_BUCKET: 'fixture', S3_ACCESS_KEY_ID: 'local', S3_SECRET_ACCESS_KEY: 'local' },
@@ -35,10 +47,16 @@ const cases = [
   },
 ];
 
+test('the common adapter suite covers all seven advertised backends', () => {
+  assert.deepEqual(cases.map(c => c.store), STORAGE_MODES);
+});
+
 for (const c of cases) {
   test(c.store + ': public route serves named bytes, metadata, and a bounded Range', async t => {
     const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };
     const env = { ...c.env, img_url: {
+      async get() { return null; },
+      async put() {},
       async getWithMetadata(key) { return key === c.key ? { value: '', metadata } : { value: null, metadata: null }; },
     } };
     const serve = (method = 'GET', headers = {}, query = '') => onRequest({
@@ -47,18 +65,34 @@ for (const c of cases) {
     });
 
     const reads = [];
+    let honorRange = true;
+    if (c.store === 'r2') env.R2_BUCKET = {
+      async head(key) {
+        assert.equal(key, file);
+        reads.push(['HEAD', null]);
+        return { size: bytes.length };
+      },
+      async get(key, options) {
+        assert.equal(key, file);
+        const range = options?.range;
+        if (range) assert.deepEqual(range, { offset: 2, length: 4 });
+        reads.push(['GET', range ? 'bytes=2-5' : null]);
+        return { size: bytes.length, body: new Blob([range ? bytes.slice(2, 6) : bytes]).stream() };
+      },
+    };
     const fetchMock = t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
       const req = new Request(input, init);
       if (c.metadataUrl && req.url === c.metadataUrl) {
-        return Response.json({ attachments: [{ url: c.objectUrl, filename: file, size: bytes.length }] });
+        return Response.json(c.metadataResult || { attachments: [{ url: c.objectUrl, filename: file, size: bytes.length }] });
       }
       assert.equal(req.url, c.objectUrl);
       const range = req.headers.get('Range');
       reads.push([req.method, range]);
       assert.ok(range === null || range === 'bytes=2-5');
-      const body = range ? bytes.slice(2, 6) : bytes;
-      return new Response(req.method === 'HEAD' ? null : body, { status: range ? 206 : 200, headers: {
-        'Content-Length': String(body.length), ...(range ? { 'Content-Range': 'bytes 2-5/10' } : {}),
+      const partial = range && honorRange;
+      const body = partial ? bytes.slice(2, 6) : bytes;
+      return new Response(req.method === 'HEAD' ? null : body, { status: partial ? 206 : 200, headers: {
+        'Content-Length': String(body.length), ...(partial ? { 'Content-Range': 'bytes 2-5/10' } : {}),
       } });
     });
 
@@ -91,11 +125,23 @@ for (const c of cases) {
     if (c.store !== 'github') assert.deepEqual(reads.at(-1), ['HEAD', null]);
 
     const before = fetchMock.mock.callCount();
+    const beforeReads = reads.length;
     const unchanged = await serve('GET', { 'If-None-Match': tag });
     assert.equal(unchanged.status, 304);
     assert.equal(unchanged.body, null);
     assert.equal(unchanged.headers.get('ETag'), tag);
     assert.equal(fetchMock.mock.callCount(), before, '304 makes no provider request');
+    assert.equal(reads.length, beforeReads, '304 also avoids native R2 reads');
+
+    if (STORAGE_CAPABILITIES[c.store].downloadRange.startsWith('upstream')) {
+      honorRange = false;
+      const fallback = await serve('GET', { Range: 'bytes=2-5' });
+      assert.equal(fallback.status, 200, 'upstream 200 is not a fabricated 206');
+      assert.equal(fallback.headers.get('Content-Range'), null);
+      assert.equal(await fallback.text(), bytes);
+      assert.deepEqual(reads.at(-1), ['GET', 'bytes=2-5']);
+    }
+
   });
 }
 
