@@ -637,6 +637,10 @@ paths:
           in: query
           description: Global-only D1 rowid upper bound. Omit with after on the first page, then use the preceding report's unchanged through value together with after.
           schema: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        - name: telegram
+          in: query
+          description: Set to 1 to opt into Telegram checks of folder or global targets; carry the same choice across pages. Single file checks do not need this parameter.
+          schema: { type: integer, enum: [1] }
       responses:
         '200':
           description: Report; each category describes only the scanned page and supported sources.
@@ -662,6 +666,15 @@ paths:
                         scanned: { type: integer, minimum: 0 }
                         verified: { type: integer, minimum: 0 }
                         notChecked: { type: integer, minimum: 0 }
+                        sampled: { type: integer, minimum: 0, description: Records only. A subset of notChecked with successful first/last Telegram part checks but no proof of the whole file. }
+                        problemFiles:
+                          type: array
+                          description: Records only. File records with a confirmed finding in this page.
+                          items: { $ref: '#/components/schemas/ConsistencyFileFinding' }
+                        reviewFiles:
+                          type: array
+                          description: Records only. Telegram files that were attempted but could not be verified in this page.
+                          items: { $ref: '#/components/schemas/ConsistencyFileFinding' }
                         skipReasons:
                           type: object
                           additionalProperties: { type: integer, minimum: 1 }
@@ -866,6 +879,16 @@ components:
       required: true
       schema: { type: string }
   schemas:
+    ConsistencyFileFinding:
+      type: object
+      required: [locator, name, folderPath, kinds]
+      properties:
+        locator: { type: string, pattern: '^[a-f0-9]{16}$' }
+        name: { type: string }
+        folderPath: { type: string }
+        kinds:
+          type: array
+          items: { type: string }
     UploadStorage:
       type: string
       enum: [telegram, r2, s3, discord, huggingface, webdav, github]

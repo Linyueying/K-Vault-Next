@@ -78,7 +78,7 @@ async function result(response) {
   assert.equal(response.headers.get('cdn-cache-control'),'no-store');
   assert.equal(response.headers.get('cloudflare-cdn-cache-control'),'no-store');
   const raw=await response.text();
-  assert.doesNotMatch(raw,/private-fixture-name|object-|fixture-only|candidate-SECRET|token-fixture/);
+  assert.doesNotMatch(raw,/object-|fixture-only|candidate-SECRET|token-fixture/);
   return JSON.parse(raw);
 }
 
@@ -93,7 +93,7 @@ test('file target is an authenticated exact primary-key probe, never name or sto
   assert.equal(value.status,'no_issues_found');
   assert.equal(value.checks.length,1);
   assert.deepEqual(value.checks[0],{scope:'records',coverage:'complete',scanned:1,verified:1,notChecked:0,
-    skipReasons:{},findings:{},examples:[],next:null});
+    skipReasons:{},findings:{},examples:[],next:null,sampled:0,problemFiles:[],reviewFiles:[]});
   const absent=await result(await f.request(file('r2:别名')));
   assert.equal(absent.status,'empty');
   assert.equal(absent.checks[0].reason,'file_not_found');

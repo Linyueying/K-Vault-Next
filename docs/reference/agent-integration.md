@@ -25,7 +25,7 @@ Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 
 
 ### 数据一致性诊断（仅管理员）
 
-浏览器会话或管理员 Basic 可调用 `GET /api/admin/db-status?check=consistency`。不要发送 REST v1 Token：这是独立的只读管理检查，同源、禁止缓存，也不接受 `apply=1`。默认抽查；指定目标时传 `target=file&fileId=...`（精确 D1 文件 ID）或 `target=folder&folderPath=...`（规范目录路径），返回单个 `records` 检查。 定向全局核对传 `target=global&scope=records`；首次省略 `after` 和 `through`，随后把响应的 `through` 原样随 `after=next` 发送，至 `next` 为空结束。全局只查仍在使用的索引文件，不做孤儿对象扫描，也不是跨系统快照。继续分页时保留同一目标，传该类别的 `scope` 与 `after=next`；单文件不分页。结果区分 `scanned`、`verified`、`notChecked`、跳过原因、发现和少量不透明定位编号。只有 `no_issues_found` 表示当前报告范围内有实际核对且未发现异常；其他状态不代表全站异常或正常。结果仅供复核，不提供修复或删除；详见[开发指南](../development.md#数据一致性检查)。
+浏览器会话或管理员 Basic 可调用 `GET /api/admin/db-status?check=consistency`。不要发送 REST v1 Token：这是独立的只读管理检查，同源、禁止缓存，也不接受 `apply=1`。默认抽查；指定目标时传 `target=file&fileId=...`（精确 D1 文件 ID）或 `target=folder&folderPath=...`（规范目录路径），返回单个 `records` 检查。 定向全局核对传 `target=global&scope=records`；首次省略 `after` 和 `through`，随后把响应的 `through` 原样随 `after=next` 发送，至 `next` 为空结束。全局只查仍在使用的索引文件，不做孤儿对象扫描，也不是跨系统快照。继续分页时保留同一目标，传该类别的 `scope` 与 `after=next`；单文件不分页并自动核对 Telegram；目录与全局可明确加 `telegram=1`（续页保持相同选项）。结果区分 `scanned`、`verified`、`notChecked` 和 `sampled`（首尾通过但未覆盖整文件，是 `notChecked` 的子集）。只在 `records` 返回经授权的 `problemFiles`（确认的问题）及 `reviewFiles`（已尝试但需复查的 Telegram 文件），只给文件名、目录、固定原因和不透明定位编号。只有 `no_issues_found` 表示当前报告范围内有实际核对且未发现异常；其他状态不代表全站异常或正常。结果仅供复核，不提供修复或删除；详见[开发指南](../development.md#数据一致性检查)。
 
 ### Scopes
 
