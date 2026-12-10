@@ -1,5 +1,10 @@
+// @ts-check
 export const MAX_HOTLINK_ORIGINS = 32;
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function normalizeHotlinkOrigin(value) {
   if (typeof value !== 'string') return '';
   const input = value.trim();
@@ -11,6 +16,11 @@ export function normalizeHotlinkOrigin(value) {
   }
 }
 
+/**
+ * @param {Request} request
+ * @param {string[]} allowedOrigins
+ * @returns {boolean}
+ */
 export function isHotlinkAllowed(request, allowedOrigins) {
   const referer = request.headers.get('Referer');
   if (!referer) {
