@@ -285,6 +285,56 @@ test('direct DELETE claims the row before contacting R2 and retries the same obj
   assert.deepEqual(attempts, ['delete-retry.bin', 'delete-retry.bin']);
 });
 
+test('storage deletion survives a failed D1 tombstone write without deleting the object twice', async t => {
+  const { DB, _db } = makeMigratedEnv();
+  t.after(() => _db.close());
+  const id = 'r2:delete-index-failure.bin';
+  const key = 'delete-index-failure.bin';
+  const unrelated = 'unrelated.bin';
+  const objects = new Map([[key, Uint8Array.of(1, 2)], [unrelated, Uint8Array.of(3)]]);
+  const attempts = [];
+  const env = {
+    DB, img_url: fakeKv(), KVAULT_REQUIRE_D1: 'true',
+    R2_BUCKET: { async delete(object) {
+      attempts.push(object);
+      assert.equal(objects.delete(object), true, 'storage acknowledgement follows actual deletion');
+    } },
+  };
+  for (const name of [key, unrelated]) {
+    assert.equal((await registerFileRecord(env, 'r2:' + name, {
+      storageType: 'r2', r2Key: name, fileName: name,
+    })).ok, true);
+  }
+  const remove = () => hardDelete({
+    env, request: new Request(origin + '/api/manage/delete/' + encodeURIComponent(id), { method: 'DELETE' }), params: { id },
+  });
+  const row = () => _db.prepare('SELECT purge_started, purge_payload_done, purge_lease_until, storage_key FROM files WHERE id=?').get(key);
+  _db.exec(`CREATE TRIGGER fail_tombstone BEFORE UPDATE OF purge_started ON files
+    WHEN NEW.purge_started = 2 BEGIN SELECT RAISE(ABORT, 'fixture: index unavailable'); END`);
+  const failed = await remove();
+  assert.equal(failed.status, 500);
+  assert.equal((await failed.json()).success, false);
+  assert.deepEqual({ ...row() }, { purge_started: 1, purge_payload_done: 1, purge_lease_until: 0, storage_key: key });
+  assert.deepEqual([...objects.keys()], [unrelated]);
+  assert.deepEqual(attempts, [key]);
+  assert.equal((await fileRequest(download, env, id)).status, 404);
+
+  _db.exec('DROP TRIGGER fail_tombstone');
+  for (let i = 0; i < 2; i++) {
+    const done = await remove();
+    assert.equal(done.status, 200);
+    const outcome = await done.json();
+    assert.equal(outcome.deletion, 'complete');
+    assert.equal(outcome.payloadOutcome, 'confirmed');
+  }
+  assert.deepEqual({ ...row() }, { purge_started: 2, purge_payload_done: 1, purge_lease_until: 0, storage_key: null });
+  assert.equal((await fileRequest(download, env, id)).status, 404);
+  assert.equal(_db.prepare('SELECT count(*) AS n FROM files').get().n, 2, 'one tombstone and one unrelated index row');
+  assert.equal(_db.prepare('SELECT storage_key FROM files WHERE id=? AND purge_started=0').get(unrelated).storage_key, unrelated);
+  assert.deepEqual([...objects.keys()], [unrelated]);
+  assert.deepEqual(attempts, [key]);
+});
+
 test('direct DELETE retains shared bytes and keeps KV-only records recoverable', async t => {
   const { DB, _db } = makeMigratedEnv();
   t.after(() => _db.close());
