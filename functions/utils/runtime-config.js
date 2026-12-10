@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 运行时配置存储 —— 通用分组版
  *
@@ -212,6 +213,8 @@ export const DEFAULT_THUMB_BACKEND = 'kv';
  * 未绑定的后端一律不可选 —— 后台按实际可用性渲染下拉项（见 settings.js
  * 下发的 `thumb.available`）。
  */
+/** @typedef {'kv' | 'd1' | 'r2'} ThumbBackend */
+/** @type {readonly ThumbBackend[]} */
 export const THUMB_BACKENDS = ['kv', 'd1', 'r2'];
 
 /**
@@ -293,6 +296,8 @@ const configCache = new Map(); // group -> { ts, value, source }
  */
 const GROUP_INDEX_KEY = 'config:__index__';
 
+/** @typedef {{ _map?: WeakMap<object, string>, _seq?: number }} BindingIdentityCache */
+
 /**
  * 取某个 KV 绑定对象的稳定身份。
  *
@@ -309,6 +314,7 @@ const GROUP_INDEX_KEY = 'config:__index__';
  * 该写的不写（或不该写的写），属于静默错配。
  *
  * 因此这里用绑定对象身份做缓存分区，而不是假设"进程内只有一个部署"。
+ * @param {{ img_url?: object }} [env]
  */
 function bindingId(env) {
   const kv = env?.img_url;
@@ -316,10 +322,10 @@ function bindingId(env) {
   // 注意：WeakMap 没有 size 属性（`map.size` 是 undefined，
   // `undefined + 1` 会得到 NaN），因此必须自己维护单调计数器 ——
   // 否则所有绑定都会被命名成同一个 "kv:NaN"，分区形同虚设。
-  const map = bindingId._map || (bindingId._map = new WeakMap());
+  const map = (/** @type {typeof bindingId & BindingIdentityCache} */ (bindingId))._map || ((/** @type {typeof bindingId & BindingIdentityCache} */ (bindingId))._map = new WeakMap());
   if (!map.has(kv)) {
-    const n = (bindingId._seq || 0) + 1;
-    bindingId._seq = n;
+    const n = ((/** @type {typeof bindingId & BindingIdentityCache} */ (bindingId))._seq || 0) + 1;
+    (/** @type {typeof bindingId & BindingIdentityCache} */ (bindingId))._seq = n;
     map.set(kv, `kv:${n}`);
   }
   return map.get(kv);
@@ -820,11 +826,11 @@ export function normalizeMcpConfig(raw, fallback) {
  * 注意：早期版本出现过的 `auto` 也会因不在白名单内而被归一成 `kv`。
  *
  * @param {unknown} raw
- * @returns {'kv' | 'd1' | 'r2'}
+ * @returns {ThumbBackend}
  */
 export function normalizeThumbBackend(raw) {
   const value = String(raw ?? '').trim().toLowerCase();
-  return THUMB_BACKENDS.includes(value) ? value : DEFAULT_THUMB_BACKEND;
+  return (/** @type {readonly string[]} */ (THUMB_BACKENDS)).includes(value) ? /** @type {ThumbBackend} */ (value) : DEFAULT_THUMB_BACKEND;
 }
 
 /**
@@ -849,11 +855,15 @@ function normalizeThumbQuality(raw, fallback) {
   return Math.min(Math.max(num, 0.1), 1);
 }
 
+/** @typedef {{ enabled: boolean, maxEdge: number, quality: number, backend: ThumbBackend }} ThumbConfig */
+/** @typedef {Partial<Record<keyof ThumbConfig, unknown>>} RawThumbConfig */
+
 /**
  * 归一化一份缩略图配置，保证字段类型与取值范围可控。
  *
  * @param {unknown} raw
- * @param {object} [fallback]
+ * @param {ThumbConfig} [fallback]
+ * @returns {ThumbConfig}
  */
 export function normalizeThumbConfig(raw, fallback) {
   const base = fallback || {
@@ -864,10 +874,10 @@ export function normalizeThumbConfig(raw, fallback) {
   };
   if (!raw || typeof raw !== 'object') return { ...base };
   return {
-    enabled: toBool(raw.enabled, base.enabled),
-    maxEdge: normalizeThumbMaxEdge(raw.maxEdge, base.maxEdge),
-    quality: normalizeThumbQuality(raw.quality, base.quality),
-    backend: normalizeThumbBackend(raw.backend ?? base.backend)
+    enabled: toBool((/** @type {RawThumbConfig} */ (raw)).enabled, base.enabled),
+    maxEdge: normalizeThumbMaxEdge((/** @type {RawThumbConfig} */ (raw)).maxEdge, base.maxEdge),
+    quality: normalizeThumbQuality((/** @type {RawThumbConfig} */ (raw)).quality, base.quality),
+    backend: normalizeThumbBackend((/** @type {RawThumbConfig} */ (raw)).backend ?? base.backend)
   };
 }
 

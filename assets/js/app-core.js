@@ -1,3 +1,4 @@
+// @ts-check
 /*!
  * app-core.js —— K-Vault-Next 跨页共享 JS 层
  *
@@ -269,8 +270,18 @@
    * 带凭据的 JSON 请求
    *   统一 credentials:'include'、统一错误抛出、统一 401 语义
    * ------------------------------------------------------------------ */
+  /**
+   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean }} FetchJsonOptions
+   * @typedef {Error & { status?: number, data?: unknown }} FetchJsonError
+   */
+
+  /**
+   * @param {RequestInfo | URL} url
+   * @param {FetchJsonOptions} [options]
+   */
   function fetchJSON(url, options) {
     var opts = options || {};
+    /** @type {RequestInit & { headers: Record<string, string> }} */
     var init = {
       method: opts.method || "GET",
       credentials: "include",
@@ -288,6 +299,7 @@
     return fetch(url, init).then(function (res) {
       if (res.status === 401 && opts.onUnauthorized !== false) {
         // 未登录：交给调用方决定是否跳转（各页登录页路径不一致，默认不跳）
+        /** @type {FetchJsonError} */
         var err401 = new Error("未登录或会话已过期");
         err401.status = 401;
         throw err401;
@@ -297,6 +309,7 @@
       return parse.then(function (data) {
         if (!res.ok) {
           var msg = errorMessage(data, "请求失败（" + res.status + "）");
+          /** @type {FetchJsonError} */
           var err = new Error(msg);
           err.status = res.status;
           err.data = data;
@@ -328,19 +341,14 @@
   var SYNC_SETTLED_HOLD = 2200;
 
   /**
-   * 创建一个同步状态追踪器。
-   *
-   * @param {Object} opts
-   *   - maxRetries {number}   失败后的额外重试次数，默认 2（即最多尝试 3 次）
-   *   - backoff    {number[]} 每次重试前的等待毫秒数，默认 [600, 1500]
-   *   - holdMs     {number}   成功后绿点停留时长，默认 2200
-   *   - onChange   {Function} (state, detail) => void，状态变化时回调
-   * @returns {Object} tracker
-   *   - track(fn, meta)  {Function} 包住一个异步动作，返回其 Promise
-   *   - state            {string} 当前态：idle | syncing | synced | failed
-   *   - detail           {Object} 最近一次的结果细节（含 attempts / lastError）
-   *   - subscribe(fn)    {Function} 注册回调，返回取消函数
-   *   - reset()          {Function} 手动回到 idle（清掉红点）
+   * @typedef {{ attempts: number, lastError: unknown, at: number, label?: string, verifying?: boolean, timedOut?: boolean }} SyncDetail
+   * @typedef {(state: string, detail: SyncDetail) => void} SyncListener
+   * @typedef {{ maxRetries?: number, backoff?: number[], holdMs?: number, onChange?: SyncListener }} SyncTrackerOptions
+   */
+
+  /**
+   * 创建一个同步状态追踪器，提供 track、订阅、当前状态与手动重置。
+   * @param {SyncTrackerOptions} [opts]
    */
   function createSyncTracker(opts) {
     var o = opts || {};
@@ -348,10 +356,12 @@
     var backoff = o.backoff || SYNC_RETRY_BACKOFF;
     var holdMs = o.holdMs == null ? SYNC_SETTLED_HOLD : o.holdMs;
 
+    /** @type {SyncListener[]} */
     var listeners = [];
     // 并发计数：>0 视为「同步中」。用计数而非布尔，避免并发互相覆盖。
     var pending = 0;
     var state = "idle";
+    /** @type {SyncDetail} */
     var detail = { attempts: 0, lastError: null, at: 0 };
     var holdTimer = null;
 
@@ -381,12 +391,13 @@
     /**
      * 包住一个异步动作，自动处理「同步中 -> 已同步 / 失败 + 重试」。
      *
-     * @param {Function} fn    () => Promise，真正的网络动作
-     * @param {Object}   meta  可选，{ label: '目录列表', settle: 'evidence' }
+     * @template T
+     * @param {() => T | PromiseLike<T>} fn 真正的网络动作
+     * @param {{ label?: string, settle?: string }} [meta] 可选，{ label: '目录列表', settle: 'evidence' }
      *   - settle:'evidence'：请求成功只代表「云端已接受」，绿点改由验证管理器
      *     在拿到确切 KV 同步证据后点亮（confirmSynced）。KV 最终一致窗口内
      *     黄点会一直亮着 —— 刻意语义：绿点 = 亲眼确认到变更，不是 = 请求成功。
-     * @returns {Promise}      与 fn 同解；失败时抛出最后一次的错误
+     * @returns {Promise<T>} 与 fn 同解；失败时抛出最后一次的错误
      */
     function track(fn, meta) {
       var m = meta || {};
@@ -451,6 +462,7 @@
 
     /* 验证管理器专用：保持/回到黄点并更新说明字段。
        每次传入固定字段集合整体覆盖，避免残留上一轮的 timedOut 等标记。 */
+    /** @param {Partial<SyncDetail>} [extra] */
     function holdPending(extra) {
       clearHold();
       set("syncing", Object.assign({
@@ -471,6 +483,7 @@
       return true;
     }
 
+    /** @param {SyncListener} fn */
     function subscribe(fn) {
       if (typeof fn !== "function") return function () {};
       listeners.push(fn);
@@ -546,19 +559,21 @@
   var SYNC_VERIFY_SLOW_INTERVAL = 12000;
 
   /**
-   * 创建验证管理器。
-   *
-   * @param {Object} opts
-   *   - tracker   {Object}  createSyncTracker() 实例（状态点状态机）
-   *   - fetcher   {Function} () => Promise<{ folders: [...] }>，fresh 读回云端目录
-   *   - onApply   {Function} (folders) => void，证据数据应用到界面（可选）
-   *   - firstDelay/interval/timeout/slowInterval {number} 时序参数（默认见上方常量）
-   * @returns {Object}
-   *   - queueVerify(expected, label)  登记一组待验证的预期变更并启动验证
-   *       expected: [{ type:'create', path } | { type:'delete', path }
-   *                  | { type:'rename', path:旧, to:新 }]
+   * @typedef {{ path?: string }} SyncFolder
+   * @typedef {{ type: 'create' | 'delete', path: string } | { type: 'rename', path: string, to: string }} SyncExpectation
+   * @typedef {object} SyncVerifierOptions
+   * @property {ReturnType<typeof createSyncTracker>} tracker - 状态点状态机
+   * @property {() => PromiseLike<{ folders?: SyncFolder[] }>} fetcher - fresh 读回云端目录
+   * @property {(folders: SyncFolder[]) => void} [onApply] - 把证据应用到界面
+   * @property {number} [firstDelay] - 首次验证延迟（毫秒）
+   * @property {number} [interval] - 验证轮询间隔（毫秒）
+   * @property {number} [timeout] - 高频验证持续时间（毫秒）
+   * @property {number} [slowInterval] - 低频验证间隔（毫秒）
    */
+
+  /** @param {SyncVerifierOptions} opts */
   function createSyncVerifier(opts) {
+    /** @type {Partial<SyncVerifierOptions>} */
     var o = opts || {};
     var tracker = o.tracker;
     var fetcher = o.fetcher;
@@ -577,6 +592,10 @@
       if (timer) { clearTimeout(timer); timer = null; }
     }
 
+    /**
+     * @param {SyncExpectation[]} expected
+     * @param {Set<string>} pathSet
+     */
     function expectedMet(expected, pathSet) {
       for (var i = 0; i < expected.length; i += 1) {
         var e = expected[i];
@@ -658,6 +677,10 @@
       });
     }
 
+    /**
+     * @param {SyncExpectation[]} expected
+     * @param {string} [label]
+     */
     function queueVerify(expected, label) {
       if (!expected || !expected.length) return;
       queue.push({ expected: expected, label: label || "", startedAt: Date.now(), tries: 0 });
@@ -864,18 +887,20 @@
     return true;
   }
 
+  /** @typedef {{ _p?: Promise<boolean> }} GlassInitCache */
+
   function glassInit() {
     if (typeof document === "undefined") return Promise.resolve(false);
-    if (glassInit._p) return glassInit._p; // 幂等：多页调用只加载一次
+    if ((/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p) return (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p; // 幂等：多页调用只加载一次
     if (!glassShouldLoad()) {
-      glassInit._p = Promise.resolve(false);
-      return glassInit._p;
+      (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p = Promise.resolve(false);
+      return (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p;
     }
 
-    glassInit._p = import("/assets/vendor/glassfx/index.js")
+    (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p = import("/assets/vendor/glassfx/index.js")
       .then(function () { return true; })
       .catch(function () { return false; }); // 增强失败不影响主流程
-    return glassInit._p;
+    return (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p;
   }
 
   /* ------------------------------------------------------------------ *
@@ -1025,7 +1050,7 @@
       if ("ResizeObserver" in window) {
         new ResizeObserver(positionPill).observe(nav);
       } else {
-        window.addEventListener("resize", positionPill);
+        /** @type {EventTarget} */ (window).addEventListener("resize", positionPill);
       }
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(positionPill).catch(function () {});
@@ -1073,7 +1098,16 @@
     }
   }
 
-  window.KVault = {
+  /**
+   * Other page scripts can extend KVault after it is installed. Here only the
+   * download-engine attachment hook needs to be known to the shared core.
+   * @typedef {Window & {
+   *   KVault?: Record<string, unknown>,
+   *   KVaultDownloadEngine?: { attachToKVault?: (core: Record<string, unknown>) => void }
+   * }} KVaultWindow
+   */
+
+  (/** @type {KVaultWindow} */ (window)).KVault = {
     version: "1.4.0",
     formatBytes: formatBytes,
     formatSize: formatBytes, // 别名：多数页面用这个名字
@@ -1104,8 +1138,8 @@
 
   // 若 download-engine.js 先于 app-core.js 加载，立刻把下载引擎 API 挂到 window.KVault；
   // 正常顺序下 download-engine.js 会在加载时自动执行 attachToKVault(window.KVault)。
-  if (window.KVaultDownloadEngine && typeof window.KVaultDownloadEngine.attachToKVault === "function") {
-    window.KVaultDownloadEngine.attachToKVault(window.KVault);
+  if ((/** @type {KVaultWindow} */ (window)).KVaultDownloadEngine && typeof (/** @type {KVaultWindow} */ (window)).KVaultDownloadEngine.attachToKVault === "function") {
+    (/** @type {KVaultWindow} */ (window)).KVaultDownloadEngine.attachToKVault((/** @type {KVaultWindow} */ (window)).KVault);
   }
 
   /* 自动初始化：纯增强、可失败。

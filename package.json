@@ -28,10 +28,12 @@
     "test:vault:browser": "node scripts/test-vault-browser.mjs",
     "test:templates": "node scripts/verify-templates.mjs",
     "test:styles": "python3 scripts/check_styles.py",
+    "check:types": "tsc --noEmit -p tsconfig.json",
     "check": "python3 scripts/check_style.py && python3 scripts/check_tokens.py && python3 scripts/check_styles.py && python3 scripts/check_shared.py && python3 scripts/check_functions.py && node scripts/verify-templates.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.63.0",
+    "typescript": "5.9.3",
     "wrangler": "^4.98.0"
   },
   "overrides": {
