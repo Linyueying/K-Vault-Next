@@ -251,7 +251,7 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 | `kvault_import_url` | `upload` | 服务端抓取远程 URL 入库，**远程大文件走这个**（带 SSRF 防护） |
 | `kvault_list_files` | `read` | 游标分页列表 |
 | `kvault_get_file_info` | `read` | 文件元信息（JSON） |
-| `kvault_get_file` | `read` | 下载链接与状态（**不内联二进制**） |
+| `kvault_get_file` | `read` | 下载链接、状态和可选的小文件文本预览（不内联二进制） |
 | `kvault_manage_share` | `share` | 为**已有**文件创建 / 修改 / 取消 / 查询分享。支持短链 slug、有效期、次数、密码、标题描述 |
 | `kvault_delete_file` | `delete` | 永久删除 |
 | `kvault_create_paste` | `paste` | 创建文本片段 |
@@ -266,6 +266,8 @@ curl -s -X POST "https://your-kvault-domain/mcp" \
 | 超过当前目标直传上限 | 网页端**分片上传**（R2 原生 multipart，最高 10 GiB）—— 需 Cookie/Basic 会话，不接受 API Token |
 
 > 为什么本地文件不该硬塞进 `kvault_upload_file`：base64 会使体积膨胀约 33%，而 `/mcp` 请求体上限 1MiB，实际只能传约 750KB 的原文件。超过后模型只能反复重试同一个必然失败的工具。
+
+**`kvault_get_file` 的文件响应**统一返回 `download`、`fileId`、`status` 和 `contentType`，包括 MIME 为 `application/json` 的用户文件。仅当实际文件内容不超过 4096 字节、完整读取成功且 UTF-8 解码结果非空时，才增加文本字段 `preview`。预览不是解析后的 JSON 控制响应；大文件用 `download` 获取。REST v1 仍返回文件字节，密码、权限、过期等错误仍由 MCP 透传为 v1 的 JSON 错误信封。
 
 **`kvault_upload_file` / `kvault_import_url` 的返回含顶层 `directLink`**：等于 `links.download`，另附 `note: "Direct link: <url>"`。这是 MCP 适配层额外加的，**直接调 REST 的客户端不会看到该字段**。
 
