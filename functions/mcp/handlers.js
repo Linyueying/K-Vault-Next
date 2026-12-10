@@ -138,7 +138,11 @@ function withDirectLink(payload) {
 
 const PREVIEW_BYTES = 4096;
 
-/** 只为 get_file 保留可返回的预览；大文件仍消费到 EOF，不改变下游完成/缓存时机。 */
+/**
+ * 只为 get_file 保留可返回的预览；大文件仍消费到 EOF，不改变下游完成/缓存时机。
+ * @param {Response} response
+ * @returns {Promise<Uint8Array|null>} 完整的有界预览，超限、空体或已消费时为 null。
+ */
 async function readFilePreviewBytes(response) {
   if (!response.body || response.bodyUsed) return null;
   const reader = response.body.getReader();
@@ -166,23 +170,24 @@ async function readFilePreviewBytes(response) {
 /**
  * 把下游 handler 的 Response 归一化成 MCP content。
  *
- * 分两类：
- *   · JSON 响应 → 原样 JSON 文本，保留 code / links 等全部字段；
- *   · 非 JSON（文件字节流）→ **不回传字节**，改写为「可下载链接 + 状态」。
+ * 成功的 get_file 响应是文件流，即使 MIME 是 application/json，也只提供下载链接
+ * 和有界预览。其他操作的 JSON 响应和 v1 的 JSON 错误保留控制信封。
  *
- * 为什么二进制不内联：base64 会放大 33%，且客户端拿到几 MB 文本既无意义
- * 又容易撑爆上下文窗口。图床场景下 Agent 要的是链接。
+ * `emphasizeDirectLink` 只对上传类工具开启：把 `links.download` 提升为
+ * 顶层 `directLink` 并附一句 `note`。
  *
- * `emphasizeDirectLink`：把 `links.download` 提升为顶层 `directLink` 并附一句
- * `note`。**只对上传类工具开启**，原因见下方注释。
- *
- * @param {{emphasizeDirectLink?: boolean, boundedFilePreview?: boolean}} [options]
+ * @param {Response} response
+ * @param {{request: Request}} octx
+ * @param {string} id
+ * @param {{emphasizeDirectLink?: boolean, fileDownload?: boolean}} [options]
+ * @returns {Promise<ReturnType<typeof toolResult>>}
  */
-async function normalizeResult(response, octx, id, { emphasizeDirectLink = false, boundedFilePreview = false } = {}) {
+async function normalizeResult(response, octx, id, { emphasizeDirectLink = false, fileDownload = false } = {}) {
   const contentType = String(response.headers.get('Content-Type') || '');
   const ok = response.ok;
+  const isFileBody = fileDownload && ok;
 
-  if (contentType.includes('application/json')) {
+  if (!isFileBody && contentType.includes('application/json')) {
     let payload;
     try {
       payload = await response.json();
@@ -195,11 +200,10 @@ async function normalizeResult(response, octx, id, { emphasizeDirectLink = false
     return toolResult(emphasizeDirectLink ? withDirectLink(payload) : payload, !ok);
   }
 
-  // 非 JSON：一律当作二进制/文本流处理。
-  // 顺带把内容读掉，否则 Worker 可能因为未消费的流而无法正常结束请求。
+  // 处理文件字节流或兼容性的非 JSON 回退，并消费响应以正常结束请求。
   let preview = '';
   try {
-    const buf = boundedFilePreview ? await readFilePreviewBytes(response) : await response.arrayBuffer();
+    const buf = fileDownload ? await readFilePreviewBytes(response) : await response.arrayBuffer();
     if (buf && buf.byteLength <= PREVIEW_BYTES) {
       preview = new TextDecoder().decode(buf);
     }
@@ -373,7 +377,7 @@ async function runGetFile(octx, args) {
   const suffix = password ? `?password=${encodeURIComponent(password)}` : '';
   const path = `/api/v1/file/${encodeURIComponent(id)}${suffix}`;
   const response = await v1File(fileRouteContext(octx, id, path, { method: 'GET' }));
-  return normalizeResult(response, octx, id, { boundedFilePreview: true });
+  return normalizeResult(response, octx, id, { fileDownload: true });
 }
 
 async function runDeleteFile(octx, args) {
