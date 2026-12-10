@@ -1098,6 +1098,39 @@
     }
   }
 
+  /** Read the same slot geometry used by the shared bottom dock indicator.
+   * @param {HTMLElement|null|undefined} dock
+   */
+  function measureBottomDock(dock) {
+    if (!dock) return null;
+    const r = dock.getBoundingClientRect();
+    const cs = getComputedStyle(dock);
+    const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
+    const padEnd = (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+    const gap = parseFloat(cs.columnGap) || 0;
+    const inner = r.width - pad - padEnd;
+    const count = dock.querySelectorAll('[data-dock-slot]').length || 1;
+    const slotW = (inner - gap * (count - 1)) / count;
+    return { r, pad, gap, slotW, inner, step: slotW + gap, count };
+  }
+
+  /** Move focus without selecting a tab; buttons still activate on Enter/Space.
+   * @param {KeyboardEvent} event
+   * @returns {void}
+   */
+  function focusBottomDock(event) {
+    if (!(event.currentTarget instanceof HTMLElement) || !(event.target instanceof HTMLElement) ||
+        !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    const slots = Array.from(/** @type {NodeListOf<HTMLElement>} */ (
+      event.currentTarget.querySelectorAll('[data-dock-slot]')));
+    const index = slots.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? slots.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : -1) + slots.length) % slots.length;
+    slots[next].focus();
+  }
+
   /**
    * Other page scripts can extend KVault after it is installed. Here only the
    * download-engine attachment hook needs to be known to the shared core.
@@ -1134,6 +1167,8 @@
     createSyncTracker: createSyncTracker,
     createSyncVerifier: createSyncVerifier,
     initNavbar: initNavbar,
+    measureBottomDock: measureBottomDock,
+    focusBottomDock: focusBottomDock,
   };
 
   // 若 download-engine.js 先于 app-core.js 加载，立刻把下载引擎 API 挂到 window.KVault；

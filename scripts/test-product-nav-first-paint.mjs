@@ -30,7 +30,14 @@ test('upload, portal and preview navigation use inline glyphs, not the font', ()
     assert.equal([...markup.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length, count);
   }
   assert.doesNotMatch(read('assets/css/index.css'), /#app:not\(\.is-booted\)\s+\.dock\s*\{/);
-  assert.match(read('assets/css/index.css'), /\.dock__btn:hover \.lucide-ico\s*\{\s*transform:/);
+  const adminDock = section(read('admin.html'), '<nav class="dock kv-bottom-dock', '</nav>');
+  for (const dock of [uploadDock, adminDock]) {
+    assert.match(dock, /class="dock[^"]*\bkv-bottom-dock\b/);
+    assert.match(dock, /@keydown="onDockNavKey"/);
+    assert.doesNotMatch(dock, /class="dock[^"]*\bglass\b/);
+  }
+  assert.match(read('assets/css/design-system.css'), /\.kv-bottom-dock \.dock__btn:not\(\.active\):hover\s*\{background:var\(--kv-dock-hover\)\}/);
+  assert.doesNotMatch(read('assets/css/index.css'), /\.dock__btn:hover \.lucide-ico/);
 });
 
 test('the portal keeps all three command glyphs ready without replacing them with font markup', () => {
@@ -39,3 +46,91 @@ test('the portal keeps all three command glyphs ready without replacing them wit
   assert.match(html, /\.dataset\.omniIcon !== det\.kind/);
   assert.doesNotMatch(html, /ico\.innerHTML\s*=/);
 });
+
+test('browser: upload and admin use the same bottom dock and upload keeps its own destinations',
+  {skip: !process.env.KVAULT_FIRST_PAINT_BROWSER}, async () => {
+    const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+    const origin = 'http://127.0.0.1:49362';
+    const types = {html:'text/html',css:'text/css',js:'application/javascript',svg:'image/svg+xml',woff2:'font/woff2'};
+    const labels = ['上传','上传设置','本地历史','更多功能'];
+    try {
+      for (const [width, theme] of [[1280,'light'],[390,'dark'],[320,'light']]) {
+        const context = await browser.newContext({viewport:{width,height:820},colorScheme:theme,reducedMotion:'reduce'});
+        try {
+          await context.addInitScript(theme => {
+            localStorage.setItem('kvChunkLaunchSeen:v1','1');
+            localStorage.setItem('theme',theme);
+          },theme);
+          const page = await context.newPage();
+          const admin = await context.newPage();
+          await context.route('**/*', async route => {
+            const url = new URL(route.request().url());
+            if (url.origin !== origin) return route.abort();
+            if (url.pathname === '/api/auth/check') return route.fulfill({json:{authRequired:true,authenticated:true,success:true}});
+            if (url.pathname === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
+            if (url.pathname === '/api/manage/list') return route.fulfill({json:{success:true,files:[],folders:[],total:0,hasMore:false}});
+            if (url.pathname.startsWith('/api/')) return route.fulfill({json:{success:true}});
+            const file = url.pathname.startsWith('/admin/') ? 'admin.html' : url.pathname.slice(1);
+            if (file !== 'admin.html' && file !== 'upload.html' && !file.startsWith('assets/')) return route.fulfill({status:404});
+            try {
+              const ext = file.split('.').pop();
+              return await route.fulfill({body:readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
+            } catch { return route.fulfill({status:404}); }
+          });
+          await Promise.all([page.goto(origin+'/upload.html'),admin.goto(origin+'/admin/files')]);
+          page.setDefaultTimeout(9_000);
+          await page.bringToFront();
+          const dock = page.getByRole('navigation',{name:'上传台导航'});
+          const reference = admin.getByRole('navigation',{name:'后台板块'});
+          await Promise.all([dock.waitFor(),reference.waitFor()]);
+          const measure = nav => nav.evaluate(el => {
+            const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+            const button = el.querySelector('button'), control = getComputedStyle(button);
+            const selected = el.querySelector('.dock__indicator'), indicator = getComputedStyle(selected);
+            return {
+              appearance: [style.backgroundColor,style.borderTopColor,style.borderRadius,style.boxShadow,style.columnGap,
+                control.borderRadius,control.flexDirection,control.minHeight,indicator.backgroundColor],
+              box: [box.x,box.y,box.width,box.height],
+              fits: box.left >= -1 && box.right <= innerWidth + 1 && [...el.querySelectorAll('button')].every(
+                item => item.getBoundingClientRect().height >= 44 && item.scrollWidth <= item.clientWidth + 1),
+              theme: document.documentElement.dataset.theme,
+            };
+          });
+          const actual = await measure(dock);
+          const expected = await measure(reference);
+          assert.deepEqual(actual.appearance,expected.appearance, 'both pages render the same shell and indicator');
+          assert.deepEqual(actual.box,expected.box, 'fixed location and size match the reference');
+          assert.equal(actual.theme,theme);
+          assert.equal(actual.fits,true);
+          assert.deepEqual(await dock.getByRole('button').allTextContents().then(items=>items.map(s=>s.trim())),labels);
+          assert.equal(await dock.getByRole('button',{name:'上传',exact:true}).getAttribute('aria-current'),'page');
+          const upload = dock.getByRole('button',{name:'上传',exact:true});
+          await upload.focus();
+          await upload.press('ArrowRight');
+          assert.equal(await page.evaluate(()=>document.activeElement.innerText),'上传设置');
+          assert.equal(await dock.locator('[aria-current="page"]').innerText(),'上传');
+          await page.keyboard.press('End');
+          assert.equal(await page.evaluate(()=>document.activeElement.innerText),'更多功能');
+          await page.keyboard.press('Home');
+          assert.equal(await page.evaluate(()=>document.activeElement.innerText),'上传');
+          await dock.getByRole('button',{name:'本地历史'}).click();
+          await page.getByRole('dialog',{name:'上传台菜单'}).waitFor();
+          assert.equal(await dock.getByRole('button',{name:'本地历史'}).getAttribute('aria-current'),'true');
+          await page.keyboard.press('Escape');
+          await page.getByRole('dialog',{name:'上传台菜单'}).waitFor({state:'hidden'});
+          assert.equal(await dock.locator('[aria-current="page"]').innerText(),'上传');
+          const left = await upload.boundingBox();
+          const right = await dock.getByRole('button',{name:'上传设置'}).boundingBox();
+          const x = left.x+left.width/2, y = left.y+left.height/2;
+          await page.mouse.move(x,y);
+          await page.mouse.down();
+          await page.mouse.move(x+10,y);
+          await page.mouse.move(right.x+right.width/2+10,y,{steps:4});
+          await page.mouse.up();
+          await page.getByRole('dialog',{name:'上传台菜单'}).waitFor();
+          assert.equal(await dock.getByRole('button',{name:'上传设置'}).getAttribute('aria-current'),'true');
+        } finally { await context.close(); }
+      }
+    } finally { await browser.close(); }
+  });

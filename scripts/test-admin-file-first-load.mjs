@@ -232,7 +232,7 @@ test('the dock renders its real starting section before the app mounts', () => {
 test('admin navigation is static on entry and bottom icons are inline', () => {
   assert.match(css, /\.admin-header-wrap\s+\.kv-header\s*\{animation:none\}/);
   assert.match(html, /<nav class="kv-nav"[^>]+data-kv-nav-no-intro/);
-  const dock = html.match(/<nav class="dock admin-dock"[\s\S]*?<\/nav>/)?.[0];
+  const dock = html.match(/<nav class="dock kv-bottom-dock"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(dock);
   assert.doesNotMatch(dock, /<i\b|\bfa-/);
   assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 4);

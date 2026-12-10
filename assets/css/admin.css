@@ -83,11 +83,6 @@ App 布局
 ========================================================= */
 #app{
   --admin-bottom-safe-area:env(safe-area-max-inset-bottom,env(safe-area-inset-bottom,0px));
-  --admin-nav-control:48px;
-  --admin-nav-pad:var(--sp-1);
-  --admin-nav-height:calc(var(--admin-nav-control) + 2 * var(--admin-nav-pad) + 2px);
-  --admin-nav-inset:var(--sp-3);
-  --admin-nav-clearance:calc(var(--admin-nav-height) + var(--admin-nav-inset));
   position:relative;z-index:2;
 }
 .admin-content{
@@ -95,7 +90,7 @@ App 布局
   padding:
     0
     calc(var(--sp-5) + env(safe-area-inset-right,0px))
-    calc(var(--admin-nav-clearance) + var(--sp-4) + var(--admin-bottom-safe-area))
+    calc(var(--kv-dock-clearance) + var(--sp-4) + var(--admin-bottom-safe-area))
     calc(var(--sp-5) + env(safe-area-inset-left,0px));}
 /* 顶栏 */
 .micro-topbar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);margin-bottom:18px;padding:var(--sp-1);flex-wrap:wrap}
@@ -572,7 +567,7 @@ html[data-theme="dark"] .vault-row:hover{border-color:rgba(148,163,184,.34)}
 .page-btn.active{background:var(--action-bg);color:var(--action-text);border-color:transparent;box-shadow:none}
 .page-btn:disabled{opacity:.35;cursor:not-allowed}
 /* 批量栏与导航共用安全区锚点，95px = 导航底距 16px + 实测高度 67px + 间隙 12px。 */
-.batch-dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + var(--sp-2));transform:translateX(-50%);
+.batch-dock{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + var(--kv-dock-clearance) + var(--sp-2));transform:translateX(-50%);
   width:min(680px,calc(100% - var(--sp-5) - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px)));
   padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);border-radius:var(--r-lg);background:var(--glass-elevated);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);border:1px solid var(--glass-border-ice);box-shadow:var(--shadow-elevated);z-index:1000;display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:nowrap;}
 .batch-dock__info{font-size:var(--fs-md);font-weight:700;color:var(--primary-text);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
@@ -1195,7 +1190,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
     padding:
       0
       calc(var(--sp-3) + env(safe-area-inset-right,0px))
-      calc(var(--admin-nav-clearance) + var(--sp-4) + var(--admin-bottom-safe-area))
+      calc(var(--kv-dock-clearance) + var(--sp-4) + var(--admin-bottom-safe-area))
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
   }
   .brand-text-wrap h1{font-size:1.02rem}
@@ -1312,97 +1307,6 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    内边距，那条线没有意义，去掉。 */
 .card-panel > .kv-usage-panel:first-child,
 .panel-inline > .kv-usage-panel:first-child{margin-top:0;padding-top:0;border-top:0}
-
-/* 后台底部导航：与设置卡片共用底色与细边，不使用折射或图标弹跳。 */
-.admin-dock{
-  --dock-gap:var(--sp-1);
-  --dock-count:4;
-  --dock-pos:0;
-  --dock-edge-start:max(var(--sp-3),env(safe-area-inset-left,0px));
-  --dock-edge-end:max(var(--sp-3),env(safe-area-inset-right,0px));
-  box-sizing:border-box;
-  position:fixed;
-  bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-inset));
-  /* 窄屏用固定左锚点，滚动条变化不会让导航在切目录时横向抖动。 */
-  left:var(--dock-edge-start);
-  width:min(416px,calc(100vw - var(--dock-edge-start) - var(--dock-edge-end)));
-  height:var(--admin-nav-height);
-  padding:var(--admin-nav-pad);
-  display:grid;
-  grid-template-columns:repeat(var(--dock-count),minmax(0,1fr));
-  gap:var(--dock-gap);
-  border:1px solid var(--hairline);
-  border-radius:var(--r-md);
-  background:var(--group-bg-elevated);
-  color:var(--text-sub);
-  box-shadow:0 4px 16px -4px rgba(15,23,42,.08),0 1px 3px rgba(15,23,42,.04);
-  z-index:100;
-  touch-action:pan-y;
-}
-html[data-theme="dark"] .admin-dock{box-shadow:0 10px 28px -8px rgba(0,0,0,.48)}
-@media (min-width:524px){
-  .admin-dock{left:0;transform:translateX(calc((100vw - 100%) / 2))}
-}
-.admin-dock .dock__btn{
-  position:relative;
-  z-index:1;
-  min-width:0;
-  min-height:44px;
-  display:flex;
-  flex-direction:column;
-  align-items:center;
-  justify-content:center;
-  gap:3px;
-  padding:0 var(--sp-1);
-  border:0;
-  border-radius:var(--r-sm);
-  background:transparent;
-  color:var(--text-sub);
-  font:inherit;
-  cursor:pointer;
-  user-select:none;
-  -webkit-tap-highlight-color:transparent;
-}
-.admin-dock .dock__btn span{font-size:var(--fs-xs);font-weight:600;line-height:1.2;white-space:nowrap}
-.admin-dock .dock__btn.active{color:var(--primary-text)}
-.admin-dock .dock__btn.active span{font-weight:700}
-.admin-dock .dock__btn:focus-visible{outline-offset:-2px}
-@media (hover:hover){
-  .admin-dock .dock__btn:not(.active):hover{background:var(--fill-secondary)}
-}
-@media (min-width:640px){
-  .admin-dock .dock__btn{flex-direction:row;gap:var(--sp-2)}
-  .admin-dock .dock__btn span{font-size:var(--fs-sm)}
-}
-.admin-dock .dock__indicator{
-  position:absolute;
-  inset:var(--admin-nav-pad) auto var(--admin-nav-pad) var(--admin-nav-pad);
-  width:calc((100% - 2 * var(--admin-nav-pad) - (var(--dock-count) - 1) * var(--dock-gap)) / var(--dock-count));
-  border-radius:var(--r-sm);
-  background:rgba(var(--primary-rgb),.10);
-  pointer-events:none;
-  transform:translateX(calc(var(--dock-pos) * (100% + var(--dock-gap))));
-  transition:transform .18s var(--ease-apple);
-}
-.admin-dock .dock__indicator::after{
-  content:"";
-  position:absolute;
-  bottom:3px;
-  left:calc(50% - 7px);
-  width:14px;
-  height:2px;
-  border-radius:var(--r-pill);
-  background:var(--primary-text);
-}
-.admin-dock.is-dragging .dock__indicator,
-html[data-perf="low"] .admin-dock .dock__indicator{transition:none}
-@media (prefers-reduced-motion:reduce){
-  .admin-dock .dock__indicator{transition:none}
-}
-@media (forced-colors:active){
-  .admin-dock,.admin-dock .dock__btn.active{border:1px solid ButtonText}
-  .admin-dock .dock__btn.active{color:Highlight}
-}
 
 /* =========================================================
    Apple 接入页：首屏摘要 + 二级 Sheet
@@ -1639,13 +1543,13 @@ html[data-perf="low"] .admin-dock .dock__indicator{transition:none}
 .transfer-hint{margin:0;color:var(--text-sub);font-size:var(--fs-sm)}
 .transfer-sr-only{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .transfer-notice{position:fixed;z-index:101;left:max(var(--sp-3),env(safe-area-inset-left,0px));right:max(var(--sp-3),env(safe-area-inset-right,0px));
-  bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + var(--sp-2));max-width:440px;margin-inline:auto}
-.transfer-notice--above-selection{bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + 78px)}
+  bottom:calc(env(safe-area-inset-bottom,0px) + var(--kv-dock-clearance) + var(--sp-2));max-width:440px;margin-inline:auto}
+.transfer-notice--above-selection{bottom:calc(env(safe-area-inset-bottom,0px) + var(--kv-dock-clearance) + 78px)}
 .transfer-notice .kv-transfer-card__name{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .transfer-dock-badge{position:absolute;inset-block-start:0;inset-inline-end:3px;min-width:1.3em;padding:0 3px;border-radius:var(--r-pill);
   background:var(--action-bg);color:var(--action-text);font-size:var(--fs-xs);font-weight:700;text-align:center;line-height:1.3;font-variant-numeric:tabular-nums}
 @media(max-width:540px){
-  .transfer-notice--above-selection{bottom:calc(env(safe-area-inset-bottom,0px) + var(--admin-nav-clearance) + 108px)}
+  .transfer-notice--above-selection{bottom:calc(env(safe-area-inset-bottom,0px) + var(--kv-dock-clearance) + 108px)}
   .transfer-hub .kv-transfer-card{flex-wrap:wrap}
   .transfer-task-actions:not(:empty){flex-basis:100%;justify-content:flex-end}
 }

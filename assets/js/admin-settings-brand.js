@@ -122,19 +122,8 @@ window.KVaultAdminBrand = {
        位移模型：位置 = 单一浮点 pos（单位：格）× 步长。
        pos 为整数 -> 落停某格；为小数 -> 停在两格之间。
        拖拽只改 pos，不叠加任何像素偏移（双变量叠加是「瞬移」的根因）。 */
-    dockSlotRect() {
-      const dock = this.$refs.dockEl;
-      if (!dock) return null;
-      const r = dock.getBoundingClientRect();
-      const cs = getComputedStyle(dock);
-      const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
-      const padEnd = (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0);
-      const gap = parseFloat(cs.columnGap) || 0;
-      const inner = r.width - pad - padEnd;
-      const count = dock.querySelectorAll('[data-dock-slot]').length || 1;
-      const slotW = (inner - gap * (count - 1)) / count;
-      return { r, pad, gap, slotW, inner, step: slotW + gap, count };
-    },
+    dockSlotRect() { return KVault.measureBottomDock(this.$refs.dockEl); },
+
     /* 由 clientX 反推最近槽位（0..count-1），带边界夹取 */
     dockSlotFromX(clientX) {
       const g = this.dockSlotRect();
@@ -213,15 +202,8 @@ window.KVaultAdminBrand = {
       d.active = false; d.lock = '';
       this.clearDockPos();
     },
-    onDockNavKey(event) {
-      const slots = [...this.$refs.dockEl.querySelectorAll('[data-dock-slot]')];
-      const index = slots.indexOf(event.target);
-      if (index < 0 || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? slots.length - 1
-        : (index + (event.key === 'ArrowRight' ? 1 : -1) + slots.length) % slots.length;
-      slots[next].focus();
-    },
+    /** @param {KeyboardEvent} event */
+    onDockNavKey(event) { KVault.focusBottomDock(event); },
     /* 统一入口：拖拽后的合成 click 直接吞掉 */
     onDockClick(slot, fn) {
       if (this._dockSuppressClick) return;

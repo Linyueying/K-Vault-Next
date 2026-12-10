@@ -3454,7 +3454,7 @@ html[data-show-style="gallery"] .kv-site-footer {
     .tree-row__count, .unconfigured, .task__node, .gateway-features span, .sync-trigger
   ),
   :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial)::before,
-  :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial, .ui-switch span, .admin-dock .dock__indicator)::after {
+  :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial, .ui-switch span, .kv-bottom-dock .dock__indicator)::after {
     corner-shape: round;
   }
 }
@@ -3486,3 +3486,112 @@ html[data-show-style="gallery"] .kv-site-footer {
 .kv-file-icon--presentation { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 4h18v12H3Z M12 16v5 M8 21l4-3 4 3 M7 12V9 M12 12V7 M17 12v-2%22/%3E%3C/svg%3E"); }
 .kv-file-icon--text { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M8 12h8 M12 12v6 M10 18h4%22/%3E%3C/svg%3E"); }
 .kv-file-icon--code { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M9.5 12L7 15l2.5 3 M14.5 12l2.5 3-2.5 3%22/%3E%3C/svg%3E"); }
+
+/* 固定导航的预留空间也供后台内容与传输提示复用。 */
+:root{
+  --kv-dock-control:48px;
+  --kv-dock-pad:var(--sp-1);
+  --kv-dock-height:calc(var(--kv-dock-control) + 2 * var(--kv-dock-pad) + 2px);
+  --kv-dock-inset:var(--sp-3);
+  --kv-dock-clearance:calc(var(--kv-dock-height) + var(--kv-dock-inset));
+}
+/* 产品底部导航：沿用管理后台的实底、细边与不弹跳的控件。 */
+.kv-bottom-dock{
+  --dock-gap:var(--sp-1);
+  --dock-count:4;
+  --dock-pos:0;
+  --kv-dock-border:rgba(60,60,67,.14);
+  --kv-dock-surface:#fff;
+  --kv-dock-accent:#0369a1;
+  --kv-dock-hover:rgba(15,23,42,.055);
+  --dock-edge-start:max(var(--sp-3),env(safe-area-inset-left,0px));
+  --dock-edge-end:max(var(--sp-3),env(safe-area-inset-right,0px));
+  box-sizing:border-box;
+  position:fixed;
+  bottom:calc(env(safe-area-inset-bottom,0px) + var(--kv-dock-inset));
+  /* 窄屏用固定左锚点，滚动条变化不会让导航在切目录时横向抖动。 */
+  left:var(--dock-edge-start);
+  width:min(416px,calc(100vw - var(--dock-edge-start) - var(--dock-edge-end)));
+  height:var(--kv-dock-height);
+  padding:var(--kv-dock-pad);
+  display:grid;
+  grid-template-columns:repeat(var(--dock-count),minmax(0,1fr));
+  gap:var(--dock-gap);
+  border:1px solid var(--kv-dock-border);
+  border-radius:var(--r-md);
+  background:var(--kv-dock-surface);
+  color:var(--text-sub);
+  box-shadow:0 4px 16px -4px rgba(15,23,42,.08),0 1px 3px rgba(15,23,42,.04);
+  z-index:100;
+  touch-action:pan-y;
+}
+html[data-theme="dark"] .kv-bottom-dock{
+  --kv-dock-border:rgba(148,163,184,.22);
+  --kv-dock-surface:rgba(51,65,85,.95);
+  --kv-dock-accent:#7dd3fc;
+  --kv-dock-hover:rgba(148,163,184,.14);
+  box-shadow:0 10px 28px -8px rgba(0,0,0,.48);
+}
+@media (min-width:524px){
+  .kv-bottom-dock{left:0;transform:translateX(calc((100vw - 100%) / 2))}
+}
+.kv-bottom-dock .dock__btn{
+  position:relative;
+  z-index:1;
+  min-width:0;
+  min-height:44px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  padding:0 var(--sp-1);
+  border:0;
+  border-radius:var(--r-sm);
+  background:transparent;
+  color:var(--text-sub);
+  font:inherit;
+  cursor:pointer;
+  user-select:none;
+  -webkit-tap-highlight-color:transparent;
+}
+.kv-bottom-dock .dock__btn span{font-size:.75rem;font-weight:600;line-height:1.2;white-space:nowrap}
+.kv-bottom-dock .dock__btn.active{color:var(--kv-dock-accent)}
+.kv-bottom-dock .dock__btn.active span{font-weight:700}
+.kv-bottom-dock .dock__btn:focus-visible{outline-offset:-2px}
+@media (hover:hover){
+  .kv-bottom-dock .dock__btn:not(.active):hover{background:var(--kv-dock-hover)}
+}
+@media (min-width:640px){
+  .kv-bottom-dock .dock__btn{flex-direction:row;gap:var(--sp-2)}
+  .kv-bottom-dock .dock__btn span{font-size:.8125rem}
+}
+.kv-bottom-dock .dock__indicator{
+  position:absolute;
+  inset:var(--kv-dock-pad) auto var(--kv-dock-pad) var(--kv-dock-pad);
+  width:calc((100% - 2 * var(--kv-dock-pad) - (var(--dock-count) - 1) * var(--dock-gap)) / var(--dock-count));
+  border-radius:var(--r-sm);
+  background:rgba(var(--primary-rgb),.10);
+  pointer-events:none;
+  transform:translateX(calc(var(--dock-pos) * (100% + var(--dock-gap))));
+  transition:transform .18s var(--ease-apple);
+}
+.kv-bottom-dock .dock__indicator::after{
+  content:"";
+  position:absolute;
+  bottom:3px;
+  left:calc(50% - 7px);
+  width:14px;
+  height:2px;
+  border-radius:var(--r-pill);
+  background:var(--kv-dock-accent);
+}
+.kv-bottom-dock.is-dragging .dock__indicator,
+html[data-perf="low"] .kv-bottom-dock .dock__indicator{transition:none}
+@media (prefers-reduced-motion:reduce){
+  .kv-bottom-dock .dock__indicator{transition:none}
+}
+@media (forced-colors:active){
+  .kv-bottom-dock,.kv-bottom-dock .dock__btn.active{border:1px solid ButtonText}
+  .kv-bottom-dock .dock__btn.active{color:Highlight}
+}

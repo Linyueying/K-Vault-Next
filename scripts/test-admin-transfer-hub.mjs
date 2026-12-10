@@ -45,7 +45,7 @@ const file = (name='hello.txt') => ({name, metadata:{fileName:name,fileSize:12}}
 const row = (id, status, kind='download') => ({id,kind,status,name:id,local:true});
 
 test('top-level transfer dock has its own route, keyboard target and viewport feedback', () => {
-  const dock = html.match(/<nav class="dock admin-dock"[\s\S]*?<\/nav>/)[0];
+  const dock = html.match(/<nav class="dock kv-bottom-dock"[\s\S]*?<\/nav>/)[0];
   assert.equal([...dock.matchAll(/data-dock-slot="/g)].length,4);
   assert.match(dock,/data-dock-slot="3"[\s\S]*?activeSection==='transfers'[\s\S]*?goSection\('transfers'\)/);
   assert.doesNotMatch(dock.split('data-dock-slot="1"')[0],/transfers/);
@@ -375,7 +375,7 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await notice.getByText(/已交给浏览器/).waitFor();
     assert.equal(new URL(page.url()).pathname,'/admin/files');
     assert.ok(await page.evaluate(()=>scrollY>250), 'no automatic jump to the page header');
-    const rect=await notice.boundingBox(), dock=await page.locator('.admin-dock').boundingBox();
+    const rect=await notice.boundingBox(), dock=await page.locator('.kv-bottom-dock').boundingBox();
     assert.ok(rect.x>=0 && rect.x+rect.width<=width+1 && rect.y>=0 && rect.y+rect.height<=dock.y+1,'notice is in the viewport above the reachable dock');
     await notice.getByRole('button',{name:'查看传输',exact:true}).click();
     assert.equal(new URL(page.url()).pathname,'/admin/transfers');

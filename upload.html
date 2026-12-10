@@ -524,11 +524,12 @@
         </template>
       </main>
 
-      <!-- 底部 Dock：iOS 27 式高透液态玻璃 + 滑动指示器 + 跟手拖拽 -->
-      <nav v-if="!transferRetryId" class="dock glass glass-refract" aria-label="上传台导航"
+      <!-- 底部 Dock：复用后台的产品导航，只保留上传台入口 -->
+      <nav v-if="!transferRetryId" class="dock kv-bottom-dock" aria-label="上传台导航"
            ref="dockEl"
            :class="{ 'is-dragging': dockDragActive }"
            :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
+           @keydown="onDockNavKey"
            @pointerdown="onDockPointerDown"
            @pointermove="onDockPointerMove"
            @pointerup="onDockPointerUp"
@@ -536,16 +537,16 @@
         <!-- 滑动指示器：独立绝对定位层，位于按钮之下 -->
         <span class="dock__indicator" aria-hidden="true"></span>
 
-        <button class="dock__btn" data-dock-slot="0" :class="{ active: !showDrawer }" @click="onDockClick(0, () => (showDrawer = false))">
+        <button type="button" class="dock__btn" data-dock-slot="0" :class="{ active: !showDrawer }" :aria-current="!showDrawer ? 'page' : null" @click="onDockClick(0, () => (showDrawer = false))">
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg><span>上传</span>
         </button>
-        <button class="dock__btn" data-dock-slot="1" @click="onDockClick(1, () => openDrawer('storage'))" :class="{ active: showDrawer && dockIndicatorIndex === 1 }">
+        <button type="button" class="dock__btn" data-dock-slot="1" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 1 ? 'true' : null" @click="onDockClick(1, () => openDrawer('storage'))" :class="{ active: showDrawer && dockIndicatorIndex === 1 }">
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>上传设置</span>
         </button>
-        <button class="dock__btn" data-dock-slot="2" @click="onDockClick(2, () => openDrawer('history'))" :class="{ active: showDrawer && activeDrawerTab === 'history' }">
+        <button type="button" class="dock__btn" data-dock-slot="2" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 2 ? 'true' : null" @click="onDockClick(2, () => openDrawer('history'))" :class="{ active: showDrawer && activeDrawerTab === 'history' }">
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>本地历史</span>
         </button>
-        <button class="dock__btn" data-dock-slot="3" @click="onDockClick(3, () => openDrawer('menu'))" :class="{ active: showDrawer && activeDrawerTab === 'menu' }">
+        <button type="button" class="dock__btn" data-dock-slot="3" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 3 ? 'true' : null" @click="onDockClick(3, () => openDrawer('menu'))" :class="{ active: showDrawer && activeDrawerTab === 'menu' }">
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>更多功能</span>
         </button>
       </nav>

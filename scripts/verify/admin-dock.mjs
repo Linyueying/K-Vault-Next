@@ -103,7 +103,7 @@ try {
 
     const light = await dock.evaluate(el => getComputedStyle(el).backgroundColor);
     await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
-    await page.waitForFunction(color => getComputedStyle(document.querySelector('.admin-dock')).backgroundColor !== color, light);
+    await page.waitForFunction(color => getComputedStyle(document.querySelector('.kv-bottom-dock')).backgroundColor !== color, light);
     await page.evaluate(() => document.documentElement.dataset.theme = 'light');
     await page.emulateMedia({ reducedMotion:'reduce' });
     assert.equal(await dock.locator('.dock__indicator').evaluate(el => getComputedStyle(el).transitionDuration), '0s');
@@ -123,7 +123,7 @@ try {
     await batch.waitFor();
     await page.waitForFunction(() => {
       const batch = document.querySelector('.batch-dock');
-      const dock = document.querySelector('.admin-dock');
+      const dock = document.querySelector('.kv-bottom-dock');
       return batch && dock && batch.getBoundingClientRect().bottom + 4 <= dock.getBoundingClientRect().top;
     });
     await page.locator('[data-file-entry]').last().waitFor();

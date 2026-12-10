@@ -987,21 +987,11 @@
          pos 为整数 -> 落停某格；为小数 -> 停在两格之间。
          拖拽只改 pos，**不再叠加任何像素偏移** —— 双变量叠加是「瞬移」根因。 */
       dockSlotRect() {
-        /* L7：拖拽进行中（_dockGeo 非空）直接复用 pointerdown 时缓存的几何，
-           不再每帧 getBoundingClientRect + getComputedStyle —— 那是 dock 拖拽
-           路径上唯一的强制布局点。缓存生命周期：pointerdown 建立，
-           pointerup / pointercancel / window resize 时销毁。 */
-        if (this._dockGeo) return this._dockGeo;
-        const dock = this.$refs.dockEl;
-        if (!dock) return null;
-        const r = dock.getBoundingClientRect();
-        const cs = getComputedStyle(dock);
-        const pad = parseFloat(cs.paddingLeft) || 6;
-        const gap = parseFloat(cs.columnGap || cs.gap) || 6;
-        const inner = r.width - pad * 2;
-        const slotW = (inner - gap * 3) / 4;
-        return (this._dockGeo = { r, pad, gap, slotW, inner, step: slotW + gap });
+        // Reuse the shell's box geometry once per drag; reset on up/cancel/resize.
+        return this._dockGeo || (this._dockGeo = KVault.measureBottomDock(this.$refs.dockEl));
       },
+      /** @param {KeyboardEvent} event */
+      onDockNavKey(event) { KVault.focusBottomDock(event); },
       /* 由 clientX 反推最近槽位（0-3），带边界夹取 */
       dockSlotFromX(clientX) {
         const g = this.dockSlotRect();
