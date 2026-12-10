@@ -1,5 +1,47 @@
+// @ts-check
 (function (global) {
   "use strict";
+
+  /**
+   * 信封 KDF 参数（写进信封，非敏感）。
+   * @typedef {{name: 'PBKDF2', hash: 'SHA-256', iterations: number, salt: string}} VaultKdfParams
+   */
+
+  /**
+   * 信封加密参数。
+   * @typedef {{name: 'AES-GCM', iv: string, tagLength: 128}} VaultEncParams
+   */
+
+  /**
+   * v2 信封的同步上下文（purpose 为 sync 时 revision > 0，local/backup 时 revision 为 0）。
+   * @typedef {{purpose: 'sync'|'backup'|'local', id: string, generation: number, revision: number, parent: string}} VaultEnvelopeContext
+   */
+
+  /**
+   * Vault 信封：v1 本地信封可带 meta（条目计数），v2 同步信封带 context；
+   * ct 为 Base64 密文。调用方只传 validate 校验通过的信封给 digest / aad。
+   * @typedef {{
+   *   v: 1|2,
+   *   kdf: VaultKdfParams,
+   *   enc: VaultEncParams,
+   *   ct: string,
+   *   context?: VaultEnvelopeContext,
+   *   meta?: {itemCount: number, folderCount: number, deletedCount: number, updatedAt: number}
+   * }} VaultEnvelopeData
+   */
+
+  /**
+   * 对外暴露的信封门面（vault-core.js / vault-sync.js 使用）。
+   * @typedef {{
+   *   validate: (envelope: any) => boolean,
+   *   digest: (envelope: VaultEnvelopeData) => Promise<string>,
+   *   tombstoneDigest: (revision: number) => Promise<string>,
+   *   MIN_ITERATIONS: number,
+   *   MAX_ITERATIONS: number,
+   *   MAX_BYTES: number,
+   *   aad: (envelope: VaultEnvelopeData) => Uint8Array<ArrayBuffer>
+   * }} VaultEnvelopeApi
+   */
 
   const MIN_ITERATIONS = 600000;
   const MAX_ITERATIONS = 2000000;
@@ -14,6 +56,11 @@
     return /^[A-Za-z0-9+/]+={0,2}$/.test(value) ? value.length / 4 * 3 - padding : -1;
   }
 
+  /**
+   * 校验信封结构与参数范围（不解密；v2 额外校验上下文与字段边界）。
+   * @param {any} envelope - 待校验的信封（任意 JSON；结构不对返回 false）
+   * @returns {boolean}
+   */
   function validate(envelope) {
     const { v, kdf, enc, ct, context } = envelope || {};
     if ((v !== 1 && v !== 2) || !kdf || !enc ||
@@ -36,23 +83,38 @@
   }
 
   // The ordered JSON array fixes field boundaries independently of property order.
+  /**
+   * 信封头：字段按固定顺序排成的 JSON 数组（与属性顺序无关）。
+   * @param {VaultEnvelopeData} envelope - 已校验的信封（v2 必须带 context）
+   * @returns {(string|number)[]}
+   */
   function header(envelope) {
     const { v, kdf, enc, context } = envelope;
     return [v, kdf.name, kdf.hash, kdf.iterations, kdf.salt, enc.name, enc.iv, enc.tagLength,
       ...(v === 2 ? [context.purpose, context.id, context.generation, context.revision, context.parent] : [])];
   }
 
+  /**
+   * 信封摘要：header + ct 的 JSON 的 SHA-256 十六进制。
+   * @param {VaultEnvelopeData} envelope - 已校验的信封
+   * @returns {Promise<string>}
+   */
   async function digest(envelope) {
     const hash = await global.crypto.subtle.digest("SHA-256", utf8.encode(JSON.stringify([...header(envelope), envelope.ct])));
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
+  /**
+   * 墓碑摘要：["vault-tombstone", revision] 的 SHA-256 十六进制。
+   * @param {number} revision - 墓碑版本号
+   * @returns {Promise<string>}
+   */
   async function tombstoneDigest(revision) {
     const hash = await global.crypto.subtle.digest("SHA-256", utf8.encode(JSON.stringify(["vault-tombstone", revision])));
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  global.VaultEnvelope = Object.freeze({
+  (/** @type {typeof globalThis & {VaultEnvelope?: VaultEnvelopeApi}} */ (global)).VaultEnvelope = Object.freeze({
     validate, digest, tombstoneDigest, MIN_ITERATIONS, MAX_ITERATIONS, MAX_BYTES,
     aad: value => utf8.encode(JSON.stringify(header(value))),
   });
