@@ -1,4 +1,107 @@
-;window.KVaultUploadQueueView = function createUploadQueueView(uiPerf, QUEUE_LEAN_LIMIT) {
+// @ts-check
+// Vue 由 vendored 脚本挂到全局（upload.html 里 vue.global.prod.min.js 在本文件之前执行）。
+// 用 globalThis 取（浏览器里 globalThis 即 window；vm 沙箱里裸全局也挂在 globalThis 上）。
+const VueLib = /** @type {{TransitionGroup: any}} */ (/** @type {any} */ (globalThis).Vue);
+
+/**
+ * 上传队列里的一项任务（index.js 的 createUploadTask 构造；其余字段由上传流程后续补齐）。
+ * @typedef {{
+ *   uid: string, id?: string, name: string, size: number, file?: File,
+ *   status: string, statusText?: string, statusTone?: string, statusHint?: string,
+ *   progress?: number, uploadedBytes?: number, speed?: string, error?: string|null,
+ *   preview?: string|null, previewDeferred?: boolean,
+ *   virtualChunk?: {chunkSize: number, totalChunks: number},
+ *   outcomeUnknown?: boolean, uploadId?: string|null, pendingComplete?: boolean,
+ *   reconcileOnly?: boolean, requiresLogin?: boolean, want?: string
+ * }} QueueTaskFile
+ */
+
+/**
+ * 传给上传队列的展示型工具（index.js 的 queueUi；均为无副作用的纯展示函数）。
+ * @typedef {{
+ *   getFileIcon: (name: string, type?: string) => string,
+ *   getStatusText: (status: string) => string,
+ *   formatSize: (bytes: number) => string,
+ *   isLongFileName: (name: string) => boolean,
+ *   taskNodeMode: (file: QueueTaskFile) => string,
+ *   storageLabel: (mode: string) => string,
+ *   storageShortLabel: (mode: string) => string,
+ *   getStorageIcon: (mode: string) => string
+ * }} QueueUi
+ */
+
+/**
+ * 传给上传队列的改状态操作（index.js 的 queueActions；loginUrl 为字符串）。
+ * @typedef {{
+ *   pause: (file: QueueTaskFile) => void,
+ *   resume: (file: QueueTaskFile) => void,
+ *   retry: (file: QueueTaskFile) => void,
+ *   retryFromStart: (file: QueueTaskFile) => void,
+ *   cancel: (file: QueueTaskFile) => void,
+ *   pauseAll: () => void,
+ *   resumeAll: () => void,
+ *   retryAllFailed: () => void,
+ *   clear: () => void,
+ *   loginUrl: string
+ * }} QueueActions
+ */
+
+/**
+ * task-actions 组件实例（Vue 运行时注入 this；computed 各自用 JSDoc 的 this 类型注解指明实例类型）。
+ * @typedef {{
+ *   status: string, file: QueueTaskFile, actions: QueueActions, lean: boolean,
+ *   animated: boolean, actionWrap: any
+ * }} TaskActionsInstance
+ */
+
+/**
+ * upload-task 组件实例（Vue 运行时注入 this；computed / methods 各自用 JSDoc 的 this 类型注解指明实例类型）。
+ * @typedef {{
+ *   file: QueueTaskFile, ui: QueueUi, actions: QueueActions, expanded: boolean, lean: boolean,
+ *   icon: string, longName: boolean, nodeMode: string, nodeLabel: string, nodeIcon: string,
+ *   statusText: string, chunkHint: string, chunkHintTitle: string,
+ *   showProgress: boolean, progressScale: string,
+ *   $emit: (event: string, ...args: any[]) => void
+ * }} UploadTaskInstance
+ */
+
+/**
+ * queue-header 组件实例（Vue 运行时注入 this；computed 各自用 JSDoc 的 this 类型注解指明实例类型）。
+ * @typedef {{
+ *   files: QueueTaskFile[], actions: QueueActions,
+ *   failedCount: number, retryableCount: number, activeCount: number, pausedCount: number
+ * }} QueueHeaderInstance
+ */
+
+/**
+ * upload-queue 组件实例（Vue 运行时注入 this；computed / methods 各自用 JSDoc 的 this 类型注解指明实例类型）。
+ * @typedef {{
+ *   files: QueueTaskFile[], ui: QueueUi, actions: QueueActions,
+ *   expandedNames: Record<string, unknown>, lean: boolean,
+ *   $emit: (event: string, ...args: any[]) => void
+ * }} UploadQueueInstance
+ */
+
+/**
+ * 上传队列组件对象（props / computed / methods / template）。
+ * @typedef {{
+ *   name: string,
+ *   components: Record<string, any>,
+ *   props: Record<string, any>,
+ *   computed: Record<string, any>,
+ *   methods: Record<string, any>,
+ *   template: string
+ * }} QueueViewComponent
+ */
+
+;(/** @type {Window & {KVaultUploadQueueView?: (uiPerf: {batchOp: boolean}, limit: number) => QueueViewComponent}} */ (window)).KVaultUploadQueueView =
+  /**
+   * 创建上传队列视图组件（upload.html 的 upload-queue 用；index.js 在创建 app 前调用）。
+   * @param {{batchOp: boolean}} uiPerf - 批量操作进行中的共享标志（index.js 的响应式对象）
+   * @param {number} QUEUE_LEAN_LIMIT - 长队列阈值（行数超过即关动画、走普通 div）
+   * @returns {QueueViewComponent} 上传队列组件
+   */
+  function createUploadQueueView(uiPerf, QUEUE_LEAN_LIMIT) {
   "use strict";
   /* 队列单独渲染。父组件只传 files 引用以及稳定的 ui / actions，不读取每项的进度；
      队列头自己计算各状态数量，避免一个文件的变化触发整页重渲染。 */
@@ -52,9 +155,11 @@
              下按钮组重渲染 73 次 ≈ 1.2s、单帧尖峰 2.2s）。
          注意不能写 <component :is="'transition-group'"> —— 内置组件不在字符串
          组件注册表里，那样只会渲染出一个名为 transition-group 的自定义元素，
-         这里直接取 Vue.TransitionGroup 这个组件对象。 */
+         这里直接取 Vue 的 TransitionGroup 这个组件对象。 */
+      /** @this {TaskActionsInstance} @returns {boolean} */
       animated() { return !this.lean && !uiPerf.batchOp; },
-      actionWrap() { return this.animated ? Vue.TransitionGroup : "div"; },
+      /** @this {TaskActionsInstance} @returns {any} */
+      actionWrap() { return this.animated ? VueLib.TransitionGroup : "div"; },
     },
     template: `
     <component :is="actionWrap" class="taskAct" :name="animated ? 'taskAct' : undefined" :tag="animated ? 'div' : undefined">
@@ -90,29 +195,40 @@
     },
     computed: {
       /* 这些原本是模板里重复调用的纯展示函数，提成 computed 后一行内只算一次 */
+      /** @this {UploadTaskInstance} @returns {string} */
       icon() { return this.ui.getFileIcon(this.file.name, this.file.file?.type); },
+      /** @this {UploadTaskInstance} @returns {boolean} */
       longName() { return this.ui.isLongFileName(this.file.name); },
+      /** @this {UploadTaskInstance} @returns {string} */
       nodeMode() { return this.ui.taskNodeMode(this.file); },
+      /** @this {UploadTaskInstance} @returns {string} */
       nodeLabel() { return this.nodeMode ? this.ui.storageLabel(this.nodeMode) : ""; },
+      /** @this {UploadTaskInstance} @returns {string} */
       nodeIcon() { return this.nodeMode ? this.ui.getStorageIcon(this.nodeMode) : ""; },
+      /** @this {UploadTaskInstance} @returns {string} */
       statusText() { return this.file.statusText || this.ui.getStatusText(this.file.status); },
       /* 只在「已完成」时露出的一点点信息：这次用了虚拟分片。
          上传前/上传中不再展示任何虚拟分片标识，避免变成功能宣传位。 */
+      /** @this {UploadTaskInstance} @returns {string} */
       chunkHint() {
         return this.file.status === "success" && this.file.virtualChunk ? "· 虚拟分片" : "";
       },
+      /** @this {UploadTaskInstance} @returns {string} */
       chunkHintTitle() {
         const c = this.file.virtualChunk;
         if (!c) return "";
         return `已按 ${this.ui.formatSize(c.chunkSize)} 切片为 ${c.totalChunks} 片直传 Telegram`;
       },
+      /** @this {UploadTaskInstance} @returns {boolean} */
       showProgress() {
         const s = this.file.status;
         return s === "uploading" || s === "processing" || (this.file.progress || 0) > 0;
       },
+      /** @this {UploadTaskInstance} @returns {string} */
       progressScale() { return "scaleX(" + ((this.file.progress || 0) / 100) + ")"; },
     },
     methods: {
+      /** @this {UploadTaskInstance} @returns {void} */
       toggleName() {
         if (!this.longName) return;
         this.$emit("toggle-name", this.file);
@@ -178,10 +294,14 @@
       actions: { type: Object, required: true },
     },
     computed: {
+      /** @this {QueueHeaderInstance} @returns {number} */
       failedCount() { return this.files.filter((f) => f.status === "error").length; },
+      /** @this {QueueHeaderInstance} @returns {number} */
       retryableCount() { return this.files.filter((f) => f.status === "error" && f.want !== "stop" && !f.outcomeUnknown).length; },
       /* 队列里还有「想跑但没跑完」的任务（含等待中）→ 可以整体暂停 */
+      /** @this {QueueHeaderInstance} @returns {number} */
       activeCount() { return this.files.filter((f) => ["uploading", "processing", "waiting"].includes(f.status) || (f.status === "error" && !f.outcomeUnknown)).length; },
+      /** @this {QueueHeaderInstance} @returns {number} */
       pausedCount() { return this.files.filter((f) => f.status === "paused").length; },
     },
     template: `
@@ -218,11 +338,17 @@
        <transition-group> 重渲染一次并触发整轮 FLIP 位置记录。
        依赖 status 的计数已经全部移到 <queue-header> 子组件里。 */
     computed: {
+      /** @this {UploadQueueInstance} @returns {boolean} */
       lean() { return this.files.length > QUEUE_LEAN_LIMIT; },
     },
     methods: {
       /* 长文件名是否展开。判定放在这里而不是行内：展开态是父组件持有的纯 UI 状态，
          行组件只收一个布尔 prop —— 这样展开/收起不会让整行的数据依赖变重。 */
+      /**
+       * @this {UploadQueueInstance}
+       * @param {QueueTaskFile} file - 队列里的任务
+       * @returns {boolean} 该任务的长文件名是否展开
+       */
       isNameExpanded(file) { return !!this.expandedNames[file.uid]; },
     },
     template: `
