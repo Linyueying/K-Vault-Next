@@ -14,12 +14,12 @@ import { probeTelegramConsistency } from './data-consistency-telegram.js';
 /** @typedef {{head?: (key: string) => Promise<R2Summary|null>, list?: (options: {prefix: string, limit: number, include: string[], cursor?: string}) => Promise<{objects: R2Summary[], truncated: boolean, cursor?: string}>}} R2Read */
 /** @typedef {{DB?: ReadDatabase, img_url?: {get: (key: string, type: string) => Promise<unknown>, getWithMetadata?: (key: string, type: string) => Promise<{value: ReadableStream|null, metadata?: unknown}>}, R2_BUCKET?: R2Read}} Bindings */
 /** @typedef {{kind: string, locator: string}} Example */
-/** @typedef {{locator: string, name: string, folderPath: string, kinds: string[]}} ProblemFile */
-/** @typedef {{id: string, kv_key?: string, storage_key?: string, problem_name?: string, problem_folder?: string}} ProblemRecord */
+/** @typedef {{locator: string, name: string, folderPath: string|null, kinds: string[]}} ProblemFile */
+/** @typedef {{id: string, kv_key?: string, storage_key?: string, problem_name?: string|null, problem_folder?: string|null}} ProblemRecord */
 /** @typedef {{kind: 'file'|'folder', value: string}|{kind: 'global', through?: number}} Target */
 /** @typedef {{scope: Scope|'all', after: string, target?: Target, telegram?: boolean}} Query */
 /** @typedef {'issues_found'|'partially_checked'|'not_checked'|'empty'|'no_issues_found'} ReportStatus */
-/** @typedef {{scope: Scope, coverage: Coverage, scanned: number, verified: number, notChecked: number, skipReasons: Record<string, number>, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string, sampled?: number, problemFiles?: ProblemFile[], reviewFiles?: ProblemFile[]}} Check */
+/** @typedef {{scope: Scope, coverage: Coverage, scanned: number, verified: number, notChecked: number, skipReasons: Record<string, number>, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string, sampled?: number, retryAfter?: number, problemFiles?: ProblemFile[], reviewFiles?: ProblemFile[]}} Check */
 
 const PAGE = 12;
 const OBJECT_PAGE = 6;
@@ -27,8 +27,10 @@ const EXAMPLES = 8;
 // An opt-in page may verify more records via continuations, but a single
 // request can start at most four Telegram probes (up to eight getFile calls).
 const TELEGRAM_ROWS_PER_PAGE = 4;
-const PROBLEM_NAME_LENGTH = 160;
-const PROBLEM_FOLDER_LENGTH = 320;
+// Display complete ordinary filenames and deep paths. Never truncate before
+// validating labels, since that could expose a prefix of a credential.
+const PROBLEM_NAME_LENGTH = 512;
+const PROBLEM_FOLDER_LENGTH = 1024;
 // Do not project locators or credentials even if damaged metadata contains
 // one of them in a UI display field. Labels never take upstream text.
 const CREDENTIAL_VARIABLES = [
@@ -62,8 +64,10 @@ const PROVIDER_METADATA_BYTES = 32 * 1024;
 const PROBE_PAGE_TIMEOUT_MS = 8_000;
 const RECORD_COLUMNS = `rowid AS seq, id, kv_key, folder_path, storage, storage_key, uploaded_at, updated_at,
   file_size, is_folder, purge_started, trashed_at, length(trim(file_name)) AS has_name,
-  CASE WHEN length(file_name) <= ${PROBLEM_NAME_LENGTH} THEN file_name END AS problem_name,
-  CASE WHEN length(folder_path) <= ${PROBLEM_FOLDER_LENGTH} THEN folder_path END AS problem_folder,
+  CASE WHEN length(CAST(file_name AS BLOB)) <= ${PROBLEM_NAME_LENGTH * 4}
+    AND instr(file_name, char(0)) = 0 AND length(file_name) <= ${PROBLEM_NAME_LENGTH} THEN file_name END AS problem_name,
+  CASE WHEN length(CAST(folder_path AS BLOB)) <= ${PROBLEM_FOLDER_LENGTH * 4}
+    AND instr(folder_path, char(0)) = 0 AND length(folder_path) <= ${PROBLEM_FOLDER_LENGTH} THEN folder_path END AS problem_folder,
   CASE WHEN storage_extra IS NULL THEN 1
     WHEN length(CAST(storage_extra AS BLOB)) <= ${PROVIDER_METADATA_BYTES} THEN json_valid(storage_extra)
     ELSE NULL END AS metadata_valid,
@@ -92,7 +96,9 @@ export function parseConsistencyQuery(query) {
     // A client cannot grow a page by modifying the window: both endpoints
     // are safe integers and every request is independently capped.
     const positive = /^[1-9]\d{0,15}$/;
-    if (!positive.test(after) || rawThrough === null || !positive.test(rawThrough)) return null;
+    // An opt-in scan throttled on its first row needs to resume before row 1
+    // without recapturing the watermark.
+    if ((!positive.test(after) && !(telegram && after === '0')) || rawThrough === null || !positive.test(rawThrough)) return null;
     const cursor = Number(after);
     const through = Number(rawThrough);
     if (!Number.isSafeInteger(cursor) || !Number.isSafeInteger(through) || cursor >= through) return null;
@@ -155,7 +161,8 @@ function skip(check, reason) {
 
 /** @param {Check} check */
 function finishPage(check) {
-  if (check.next || check.notChecked) incomplete(check, 'partial', 'bounded_or_unverified');
+  if (check.retryAfter) incomplete(check, 'partial', 'provider_throttled');
+  else if (check.next || check.notChecked) incomplete(check, 'partial', 'bounded_or_unverified');
   else if (!check.scanned) check.reason = 'empty_scope';
 }
 
@@ -201,7 +208,10 @@ function appendFileListing(items, locator, kind, row, env) {
     return;
   }
   items.push({ locator,
-    name: problemLabel(row.problem_name, row, env), folderPath: problemLabel(row.problem_folder, row, env),
+    name: problemLabel(row.problem_name, row, env),
+    // Only an explicitly empty stored path denotes the root. A label that
+    // was withheld by SQL or redacted must not be presented as root.
+    folderPath: row.problem_folder === '' ? '' : problemLabel(row.problem_folder, row, env) || null,
     kinds: [kind] });
 }
 
@@ -359,16 +369,15 @@ async function scanRecords(env, db, options, now, check, signal, through) {
       FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?`).bind(after, PAGE + 1));
   }
   let telegramRows = 0;
-  let telegramThrottled = false;
   let consumed = 0;
   for (const row of batch.slice(0, PAGE)) {
     const telegram = row.storage === 'telegram' || row.storage === 'kv';
     const active = row.is_folder !== 1 && row.purge_started !== 2 && !(target && row.trashed_at != null);
     // Cut the page before the next Telegram record rather than silently
     // dropping eligible work. The raw row cursor still advances monotonically.
-    if (active && telegram && options.telegram && !telegramThrottled && telegramRows >= TELEGRAM_ROWS_PER_PAGE) break;
-    consumed++;
+    if (active && telegram && options.telegram && telegramRows >= TELEGRAM_ROWS_PER_PAGE) break;
     if (!active) {
+      consumed++;
       // The page budget includes non-active entries. A targeted report does
       // not count directory markers, tombstones or trashed records as files.
       if (!target) {
@@ -377,6 +386,24 @@ async function scanRecords(env, db, options, now, check, signal, through) {
       }
       continue;
     }
+    const recent = Math.max(row.uploaded_at, row.updated_at || 0, row.trashed_at || 0) > now - MIN_AGE;
+    /** @type {Awaited<ReturnType<typeof probeTelegramConsistency>> | undefined} */
+    let telegramResult;
+    if (telegram && options.telegram && row.purge_started === 0 && (target || !recent) && row.metadata_valid === 1) {
+      telegramRows++;
+      try {
+        telegramResult = await probeTelegramConsistency({ env, row, signal });
+      } catch {
+        telegramResult = /** @type {const} */ ({ state: 'unknown', reason: 'provider_unavailable' });
+      }
+      if (telegramResult.reason === 'provider_throttled') {
+        // Do not commit this row (or any after it). If there was no progress,
+        // next remains null and the client keeps its incoming cursor.
+        check.retryAfter = Math.max(1, Math.min(3600, telegramResult.retryAfter || 5));
+        break;
+      }
+    }
+    consumed++;
     check.scanned++;
     if (!row.has_name || row.metadata_valid === 0 || !STORAGE_TYPES.has(row.storage) ||
         !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
@@ -395,7 +422,6 @@ async function scanRecords(env, db, options, now, check, signal, through) {
       skip(check, 'purge_in_progress');
       continue;
     }
-    const recent = Math.max(row.uploaded_at, row.updated_at || 0, row.trashed_at || 0) > now - MIN_AGE;
     if (!target && recent) {
       skip(check, 'recent_record');
       continue;
@@ -408,16 +434,9 @@ async function scanRecords(env, db, options, now, check, signal, through) {
       skip(check, 'provider_metadata_unverified');
       continue;
     }
-    if (telegram && telegramThrottled) {
-      skip(check, 'provider_throttled');
-      continue;
-    }
     let result;
     try {
-      if (telegram) {
-        telegramRows++;
-        result = await probeTelegramConsistency({ env, row, signal });
-      } else result = await probeConsistencyObject({ env, row, signal });
+      result = telegramResult ?? await probeConsistencyObject({ env, row, signal });
     } catch {
       skip(check, 'provider_unavailable');
       if (telegram) await noteTelegramReview(check, 'provider_unavailable', row, env);
@@ -426,10 +445,7 @@ async function scanRecords(env, db, options, now, check, signal, through) {
     if (result.state === 'unknown') {
       const reason = result.reason && PROBE_REASONS.has(result.reason) ? result.reason : 'provider_unavailable';
       skip(check, reason);
-      if (telegram) {
-        if (reason === 'provider_throttled') telegramThrottled = true;
-        else await noteTelegramReview(check, reason, row, env);
-      }
+      if (telegram) await noteTelegramReview(check, reason, row, env);
       continue;
     }
     if (result.state === 'missing' && recent) {

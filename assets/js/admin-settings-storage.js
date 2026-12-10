@@ -1,7 +1,21 @@
 /* 管理后台：存储、上传与 Show 的状态和操作。data 工厂为每个应用实例创建独立表单。 */
-/** @typedef {{through:number|null, after:number, pages:number, scanned:number, verified:number, unchecked:number, issues:number, uncertain:boolean, telegram?:boolean, sampled?:number}} GlobalConsistencyProgress */
+/** @typedef {{through:number|null, after:number, pages:number, scanned:number, verified:number, unchecked:number, issues:number, uncertain:boolean, telegram?:boolean, sampled?:number, retryAt?:number}} GlobalConsistencyProgress */
 const GLOBAL_CHECKPOINT_KEY = 'kvault:consistency-global:v1';
 const GLOBAL_CHECK_DELAY = 180;
+const MAX_TELEGRAM_RETRY_SECONDS = 3600;
+const consistencyRetrySeconds = value => {
+  if (value == null) return 0;
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_TELEGRAM_RETRY_SECONDS) {
+    throw new Error('invalid Telegram retry delay');
+  }
+  return value;
+};
+/** @param {number} retryAt @returns {string} */
+function consistencyRetryTitle(retryAt) {
+  const time = new Date(retryAt).toLocaleTimeString('zh-CN',{hour12:false});
+  return Date.now() >= retryAt ? 'Telegram 限流等待结束，可从原处继续' :
+    'Telegram 暂时限流，' + time + ' 后可从原处继续';
+}
 const GLOBAL_FINDINGS = ['abnormal_file_record','missing_r2_object_key','indexed_r2_object_missing','indexed_object_missing','telegram_index_issue'];
 const GLOBAL_SKIPS = ['not_file','missing_storage_key','purge_in_progress','recent_record','record_changed','d1_read_failed',
   'provider_unsupported','provider_not_configured','provider_absence_unverified','provider_access_denied','provider_throttled',
@@ -14,7 +28,7 @@ const GLOBAL_UNAVAILABLE = ['d1_not_bound','d1_not_authoritative','d1_binding_mi
 const newGlobalCheck = () => ({through:null,after:0,pages:0,scanned:0,verified:0,unchecked:0,issues:0,uncertain:false});
 const globalCount = value => Number.isSafeInteger(value) && value >= 0;
 const PROBLEM_FILE_PAGE = 8;
-/** @typedef {{name:string,folderPath:string,kinds:string[]}} ConsistencyProblemFile */
+/** @typedef {{name:string,folderPath:string|null,kinds:string[]}} ConsistencyProblemFile */
 
 /** @param {{sampled?:number|boolean,skipReasons?:Record<string,number>}} check @returns {number} */
 function countConsistencySamples(check) {
@@ -28,10 +42,12 @@ function readProblemFiles(payload, allowed = GLOBAL_FINDINGS) {
   if (!Array.isArray(payload)) return [];
   return payload.flatMap(item => {
     if (!item || typeof item.name !== 'string' || [...item.name].length > 512 ||
-        typeof item.folderPath !== 'string' || [...item.folderPath].length > 512 || !Array.isArray(item.kinds)) return [];
+        !Array.isArray(item.kinds)) return [];
+    const folderPath = typeof item.folderPath === 'string' && [...item.folderPath].length <= 1024 &&
+      (item.folderPath === '' || item.folderPath.trim()) ? item.folderPath : null;
     const kinds = [...new Set(item.kinds.filter(kind => allowed.includes(kind)))].slice(0,4);
     const locator = typeof item.locator === 'string' && /^[a-f0-9]{16}$/.test(item.locator) ? item.locator : '';
-    return kinds.length ? [{name:item.name.trim() ? item.name : '文件名不可显示',folderPath:item.folderPath,kinds,locator}] : [];
+    return kinds.length ? [{name:item.name.trim() ? item.name : '文件名不可显示',folderPath,kinds,locator}] : [];
   });
 }
 
@@ -65,10 +81,14 @@ function readGlobalCheck() {
     if (!state || !['after','pages','scanned','verified','unchecked','issues'].every(key => globalCount(state[key])) ||
         typeof state.uncertain !== 'boolean' || (state.telegram != null && typeof state.telegram !== 'boolean') ||
         (state.sampled != null && (!globalCount(state.sampled) || state.sampled > state.scanned)) || state.verified + state.unchecked !== state.scanned ||
-        (state.through === null ? state.after !== 0 || state.pages !== 0 || state.scanned !== 0 || state.issues !== 0 || state.uncertain : !globalCount(state.through) ||
-          !state.after || state.after >= state.through || !state.pages)) return null;
-    const {through,after,pages,scanned,verified,unchecked,issues,uncertain,telegram,sampled} = state;
-    return {through,after,pages,scanned,verified,unchecked,issues,uncertain,...(telegram ? {telegram:true} : {}),...(sampled ? {sampled} : {})};
+        (state.retryAt != null && (!state.telegram || !globalCount(state.retryAt) || !state.retryAt ||
+          state.retryAt > Date.now() + MAX_TELEGRAM_RETRY_SECONDS * 1000)) ||
+        (state.through === null ? state.after !== 0 || state.pages !== 0 || state.scanned !== 0 || state.issues !== 0 || state.uncertain || state.retryAt :
+          !globalCount(state.through) || state.after >= state.through ||
+          (state.after === 0 ? !state.retryAt || state.pages !== 0 || state.scanned !== 0 || state.issues !== 0 || state.uncertain : !state.pages))) return null;
+    const {through,after,pages,scanned,verified,unchecked,issues,uncertain,telegram,sampled,retryAt} = state;
+    return {through,after,pages,scanned,verified,unchecked,issues,uncertain,...(telegram ? {telegram:true} : {}),
+      ...(sampled ? {sampled} : {}),...(retryAt ? {retryAt} : {})};
   } catch { return null; }
 }
 
@@ -90,7 +110,7 @@ window.KVaultAdminStorage = {
   /** @returns {{globalCheckProgress:GlobalConsistencyProgress|null, globalCheckState:string, globalCheckSaved:boolean, globalCheckReasons:Record<string,number>, globalCheckReason:string, globalCheckTelegram:boolean, globalProblemFiles:ConsistencyProblemFile[], globalProblemIndex:Map<string,number>, globalProblemPage:number, globalProblemReloaded:boolean, globalReviewFiles:ConsistencyProblemFile[], globalReviewIndex:Map<string,number>, globalReviewPage:number, globalReviewReloaded:boolean}} */
   globalConsistencyData() {
     const saved = readGlobalCheck();
-    return {globalCheckProgress:saved,globalCheckState:saved ? 'paused' : 'idle',globalCheckSaved:true,
+    return {globalCheckProgress:saved,globalCheckState:saved?.retryAt ? 'throttled' : saved ? 'paused' : 'idle',globalCheckSaved:true,
       globalCheckReasons:{},globalCheckReason:'',globalCheckTelegram:saved?.telegram === true,
       globalProblemFiles:[],globalProblemIndex:new Map(),globalProblemPage:0,globalProblemReloaded:Boolean(saved?.issues),
       globalReviewFiles:[],globalReviewIndex:new Map(),globalReviewPage:0,globalReviewReloaded:Boolean(saved?.telegram && saved?.unchecked)};
@@ -134,6 +154,7 @@ window.KVaultAdminStorage = {
     globalConsistencySummary() {
       if (this.globalCheckState === 'idle') return {kind:'idle',title:'尚未运行全局检查'};
       if (this.globalCheckState === 'running') return {kind:'pending',title:'正在逐批检查'};
+      if (this.globalCheckState === 'throttled') return {kind:'partial',title:consistencyRetryTitle(this.globalCheckProgress.retryAt)};
       if (this.globalCheckState === 'paused') return {kind:'partial',title:'全局检查已暂停'};
       if (this.globalCheckState === 'not_checked') return {kind:'partial',title:'本轮未能核对，可重试'};
       if (this.globalCheckState === 'unavailable') return {kind:'error',title:'暂时无法读取记录，可重试'};
@@ -146,7 +167,7 @@ window.KVaultAdminStorage = {
     },
     /** @param {boolean} [resume] @returns {Promise<void>} */
     async checkGlobalConsistency(resume = false) {
-      if (this._globalCheckRun) return;
+      if (this._globalCheckRun || (this.globalCheckProgress?.retryAt || 0) > Date.now()) return;
       this.cancelConsistency();
       let state = resume && this.globalCheckProgress ? this.globalCheckProgress :
         {...newGlobalCheck(),...(this.globalCheckTelegram ? {telegram:true} : {})};
@@ -208,6 +229,19 @@ window.KVaultAdminStorage = {
           if (current.next != null && (next === null || next <= state.after || next >= through)) {
             throw new Error('invalid global consistency cursor');
           }
+          const delay = consistencyRetrySeconds(current.retryAfter);
+          if (delay && (!state.telegram || current.coverage !== 'partial' || through === 0 || (next === null && current.scanned !== 0))) {
+            throw new Error('invalid Telegram retry checkpoint');
+          }
+          const retryAt = delay ? Date.now() + delay * 1000 : 0;
+          if (retryAt && next === null) {
+            // A cooldown with no progress must not increment this page or change the cursor.
+            state = {...state,through,retryAt};
+            this.globalCheckProgress = state;
+            this.saveGlobalConsistency(state);
+            this.globalCheckState = 'throttled';
+            return;
+          }
           const skips = Object.values(current.skipReasons || {}).some(count => count > 0);
           const sampled = (state.sampled || 0) + Math.min(current.scanned,countConsistencySamples(current));
           const review = readProblemFiles(current.reviewFiles,TELEGRAM_REVIEW_REASONS);
@@ -221,6 +255,7 @@ window.KVaultAdminStorage = {
             uncertain:state.uncertain || skips || review.length > 0 || current.notChecked > 0 || (next === null && current.coverage !== 'complete'),
             ...(state.telegram ? {telegram:true} : {}),
             ...(sampled ? {sampled} : {}),
+            ...(retryAt ? {retryAt} : {}),
           };
           if (![state.pages,state.scanned,state.verified,state.unchecked,state.issues].every(globalCount)) {
             throw new Error('invalid global consistency totals');
@@ -242,6 +277,10 @@ window.KVaultAdminStorage = {
             return;
           }
           this.saveGlobalConsistency(state);
+          if (retryAt) {
+            this.globalCheckState = 'throttled';
+            return;
+          }
           await waitGlobalPage(run.signal);
         }
         if (this._globalCheckRun === run) this.globalCheckState = 'paused';
@@ -254,12 +293,12 @@ window.KVaultAdminStorage = {
   },
   /** @typedef {{kind:'sample'|'folder'|'file', value:string, label:string}} ConsistencyTarget */
   /** @typedef {{scope:string, after:string}} ConsistencyPage */
-  /** @typedef {{scope:string, coverage:string, scanned:number, verified?:number, notChecked:number, findings:Record<string,number>, skipReasons?:Record<string,number>, examples:Array<{kind:string,locator:string}>, next:string|null, reason?:string, sampled?:number|boolean, problemFiles?:unknown, reviewFiles?:unknown}} ConsistencyCheck */
-  /** @returns {{consistencyChecks:ConsistencyCheck[], consistencyTarget:ConsistencyTarget, consistencyQueue:ConsistencyPage[], consistencySeen:string[], consistencyBusy:boolean, consistencyError:string, consistencyPaused:boolean, consistencyPages:number, consistencyTelegram:boolean, consistencyProblemFiles:ConsistencyProblemFile[], consistencyProblemIndex:Map<string,number>, consistencyProblemPage:number, consistencyReviewFiles:ConsistencyProblemFile[], consistencyReviewIndex:Map<string,number>, consistencyReviewPage:number}} */
+  /** @typedef {{scope:string, coverage:string, scanned:number, verified?:number, notChecked:number, findings:Record<string,number>, skipReasons?:Record<string,number>, examples:Array<{kind:string,locator:string}>, next:string|null, reason?:string, sampled?:number|boolean, retryAfter?:number, problemFiles?:unknown, reviewFiles?:unknown}} ConsistencyCheck */
+  /** @returns {{consistencyChecks:ConsistencyCheck[], consistencyTarget:ConsistencyTarget, consistencyQueue:ConsistencyPage[], consistencySeen:string[], consistencyBusy:boolean, consistencyError:string, consistencyPaused:boolean, consistencyRetryAt:number, consistencyPages:number, consistencyTelegram:boolean, consistencyProblemFiles:ConsistencyProblemFile[], consistencyProblemIndex:Map<string,number>, consistencyProblemPage:number, consistencyReviewFiles:ConsistencyProblemFile[], consistencyReviewIndex:Map<string,number>, consistencyReviewPage:number}} */
   consistencyData() { return {
     consistencyChecks: [], consistencyTarget: {kind:'sample',value:'',label:'抽样检查'},
     consistencyQueue: [], consistencySeen: [], consistencyBusy: false, consistencyError: '',
-    consistencyPaused: false, consistencyPages: 0, consistencyTelegram: false,
+    consistencyPaused: false, consistencyRetryAt: 0, consistencyPages: 0, consistencyTelegram: false,
     consistencyProblemFiles:[],consistencyProblemIndex:new Map(),consistencyProblemPage:0,
     consistencyReviewFiles:[],consistencyReviewIndex:new Map(),consistencyReviewPage:0,
   }; },
@@ -303,6 +342,7 @@ window.KVaultAdminStorage = {
       this.consistencySeen = [];
       this.consistencyPages = 0;
       this.consistencyPaused = false;
+      this.consistencyRetryAt = 0;
       this.consistencyError = '';
     },
     /** @param {{__isFolder?:boolean,path?:string,folderName?:string,id?:string,name?:string,metadata?:{id?:string}}} item @returns {void} */
@@ -322,6 +362,7 @@ window.KVaultAdminStorage = {
     consistencySummary() {
       if (this.consistencyBusy) return {kind:'pending',title:'正在检查'};
       if (this.consistencyError) return {kind:'error',title:'检查未完成，请重试'};
+      if (this.consistencyRetryAt) return {kind:'partial',title:consistencyRetryTitle(this.consistencyRetryAt)};
       if (this.consistencyPaused) return {kind:'partial',title:'检查已暂停'};
       if (!this.consistencyChecks.length) return {kind:'idle',title:'尚未运行检查'};
       const checks = this.consistencyChecks;
@@ -375,7 +416,7 @@ window.KVaultAdminStorage = {
     },
     /** @param {boolean} [resume] @returns {Promise<void>} */
     async checkDataConsistency(resume = false) {
-      if (this.consistencyBusy) return;
+      if (this.consistencyBusy || this.consistencyRetryAt > Date.now()) return;
       this.pauseGlobalConsistency();
       const target = {...this.consistencyTarget};
       if (!resume) {
@@ -388,6 +429,7 @@ window.KVaultAdminStorage = {
       this._consistencyRun = run;
       this.consistencyBusy = true;
       this.consistencyPaused = false;
+      this.consistencyRetryAt = 0;
       this.consistencyError = '';
       try {
         // Stop after three sequential requests, even when the server has more.
@@ -413,17 +455,33 @@ window.KVaultAdminStorage = {
                 item.next != null && (typeof item.next !== 'string' || !item.next || item.next.length > 4096))) {
             throw new Error('invalid consistency report');
           }
+          const pending = report.checks[0];
+          const delay = consistencyRetrySeconds(pending.retryAfter);
+          if (delay && (target.kind === 'sample' || (target.kind === 'folder' && !this.consistencyTelegram) ||
+              report.target !== target.kind || pending.coverage !== 'partial' || (pending.next == null && pending.scanned !== 0))) {
+            throw new Error('invalid Telegram retry checkpoint');
+          }
+          if (delay && pending.next == null) {
+            this.consistencyRetryAt = Date.now() + delay * 1000;
+            this.consistencyPaused = true;
+            return;
+          }
           const seen = new Set(this.consistencySeen);
           const continuations = report.checks.flatMap(item => item.next ? [{scope:item.scope,after:item.next}] : []);
           for (const next of continuations) {
             const key = JSON.stringify([next.scope, next.after]);
-            if (seen.has(key)) throw new Error('duplicate consistency cursor');
+            if (next.scope === scope && next.after === after || seen.has(key)) throw new Error('duplicate consistency cursor');
             seen.add(key);
           }
           this.consistencySeen = [...seen];
           this.consistencyQueue = [...this.consistencyQueue.slice(1), ...continuations];
           for (const item of report.checks) this.mergeConsistencyPage(item);
           this.consistencyPages++;
+          if (delay) {
+            this.consistencyRetryAt = Date.now() + delay * 1000;
+            this.consistencyPaused = true;
+            return;
+          }
         }
       } catch {
         if (this._consistencyRun === run) this.consistencyError = '没能继续检查，已完成的结果仍保留。';

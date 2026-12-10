@@ -6,7 +6,7 @@ import { getTelegramApiBase, readTelegramManifest } from './telegram.js';
 import { telegramRetryAfter } from './telegram-cooldown.js';
 
 /** @typedef {{storage: string, kv_key?: string|null, storage_key?: string|null, storage_extra?: string|null, file_size?: number}} TelegramRow */
-/** @typedef {{state: 'present'|'sampled'|'unknown'|'index_issue', reason?: string}} TelegramProbe */
+/** @typedef {{state: 'present'|'sampled'|'unknown'|'index_issue', reason?: string, retryAfter?: number}} TelegramProbe */
 /** @typedef {{botId: string, token: string}} ProbeBot */
 /** @typedef {{fileId: string, size: number}} ProbePart */
 
@@ -85,12 +85,14 @@ function probeBot(env, metadata) {
   const token = envValue(env, 'TG_BOT_TOKEN');
   const botId = /^([1-9]\d{2,15}):[A-Za-z0-9_-]{16,128}$/.exec(token)?.[1];
   if (!botId) return unknown('provider_not_configured');
-  const chatId = envValue(env, 'TG_CHAT_ID');
   if (Object.hasOwn(metadata, 'collectTelegram')) {
     const pinned = metadata.collectTelegram;
     const configured = collectTelegramConfig(env);
     if (!object(pinned) || !configured || configured.botId !== identityString(pinned.botId) ||
-        configured.chatId !== identityString(pinned.chatId)) return unknown('provider_node_unverified');
+        configured.chatId !== identityString(pinned.chatId) ||
+        (metadata.telegramChatId != null && configured.chatId !== identityString(metadata.telegramChatId))) {
+      return unknown('provider_node_unverified');
+    }
   } else {
     // Respect deployments configured to read via a private Bot API. This
     // checker neither sends credentials to custom origins nor bypasses them.
@@ -99,8 +101,9 @@ function probeBot(env, metadata) {
       return unknown('provider_configuration_unverified');
     }
   }
-  if ((metadata.telegramBotId != null && identityString(metadata.telegramBotId) !== botId) ||
-      (metadata.telegramChatId != null && (!chatId || identityString(metadata.telegramChatId) !== chatId))) {
+  // getFile is scoped to the Bot and file_id, not the chat. Ordinary records
+  // can originate from any chat accepted by the webhook when it indexed them.
+  if (metadata.telegramBotId != null && identityString(metadata.telegramBotId) !== botId) {
     return unknown('provider_node_unverified');
   }
   return { token, botId };
@@ -108,10 +111,15 @@ function probeBot(env, metadata) {
 
 /**
  * @param {string} botId
- * @returns {boolean}
+ * @returns {number}
  */
-function cooling(botId) {
-  return Math.max(overflowUntil, cooldowns.get(botId) ?? 0) > Date.now();
+function cooldownSeconds(botId) {
+  return Math.max(0, Math.min(3600, Math.ceil((Math.max(overflowUntil, cooldowns.get(botId) ?? 0) - Date.now()) / 1000)));
+}
+
+/** @param {number} retryAfter @returns {TelegramProbe} */
+function throttled(retryAfter) {
+  return { state: 'unknown', reason: 'provider_throttled', retryAfter: Math.max(1, retryAfter) };
 }
 
 /**
@@ -172,7 +180,8 @@ async function boundedJson(response) {
  */
 async function getFileMetadata(bot, part, signal) {
   signal.throwIfAborted();
-  if (cooling(bot.botId)) return unknown('provider_throttled');
+  const remaining = cooldownSeconds(bot.botId);
+  if (remaining) return throttled(remaining);
   const url = new URL('/bot' + bot.token + '/getFile', BOT_API);
   url.searchParams.set('file_id', part.fileId);
   const response = await fetch(url, {
@@ -188,7 +197,7 @@ async function getFileMetadata(bot, part, signal) {
     rememberCooldown(bot.botId, telegramRetryAfter(response, null));
     const reply = await boundedJson(response);
     rememberCooldown(bot.botId, telegramRetryAfter(response, reply));
-    return unknown('provider_throttled');
+    return throttled(cooldownSeconds(bot.botId));
   }
   if (response.status !== 200) {
     void response.body?.cancel().catch(() => {});
@@ -201,7 +210,7 @@ async function getFileMetadata(bot, part, signal) {
   signal.throwIfAborted();
   if (object(payload) && payload.ok === false && payload.error_code === 429) {
     rememberCooldown(bot.botId, telegramRetryAfter(response, payload));
-    return unknown('provider_throttled');
+    return throttled(cooldownSeconds(bot.botId));
   }
   const result = object(payload) && payload.ok === true && object(payload.result) ? payload.result : null;
   // A provider path is never used to fetch bytes or returned to the caller.
@@ -316,6 +325,10 @@ export async function probeTelegramConsistency({ env, row, signal }) {
     }
     return await Promise.race([cancelled, lookup()]);
   } catch {
+    // If the 429 body stalls, the header/default cooldown has already been
+    // recorded. Preserve the retry checkpoint even if the page budget aborts.
+    const remaining = cooldownSeconds(authorizedBot.botId);
+    if (remaining) return throttled(remaining);
     if (signal?.aborted) return unknown('probe_aborted');
     if (deadline.aborted) return unknown('probe_timeout');
     return unknown('provider_request_unverified');

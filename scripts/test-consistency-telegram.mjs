@@ -122,15 +122,15 @@ test('flagged corrupt manifest is a specific index issue; ambiguous record and l
   assert.equal(fetchSpy.mock.callCount(), 0);
 });
 
-test('respect verified bot/chat and strict Collect scope; no calls on mismatched or malformed provenance', async t => {
+test('respect recorded Bot identity and pinned Collect chat; no calls on mismatched or malformed provenance', async t => {
   const calls = intercept(t, id => result(id));
   const pinned = { botId: '123456', chatId: '-100123456789' };
   for (const data of [
     { ...single, telegramBotId: '654321' },
     { ...single, telegramBotId: ['123456'] },
-    { ...single, telegramChatId: '-100000' },
     { ...single, collectTelegram: { ...pinned, botId: '654321' } },
     { ...single, collectTelegram: { ...pinned, chatId: '42' } },
+    { ...single, collectTelegram: pinned, telegramChatId: '-100000' },
     { ...single, collectTelegram: null },
     { ...single, collectTelegram: { ...pinned, botId: ['123456'] } },
     { ...single, collectTelegram: { chatId: pinned.chatId } },
@@ -143,6 +143,16 @@ test('respect verified bot/chat and strict Collect scope; no calls on mismatched
   assert.equal(calls.length, 2);
 });
 
+test('ordinary cross-chat files depend on fresh getFile evidence, not an upload chat or current webhook allowlist', async t => {
+  const alternateChat = -100123456999;
+  const input = row({ ...single, telegramChatId: alternateChat });
+  const calls = intercept(t, (id, count) => count === 1 ? result(id) : new Response(null, { status: 404 }));
+  assert.deepEqual(await probe({ env: { ...env, TG_WEBHOOK_CHAT_IDS: '-100123456789' }, row: input }),
+    { state: 'present' });
+  assert.deepEqual(await probe({ env: { ...env, TG_CHAT_ID: '' }, row: input }), unknown('provider_status_unverified'));
+  assert.deepEqual(calls, ['registered_file-0', 'registered_file-0']);
+});
+
 test('429 honors longer shared cooldown without a second call; cooldown key survives credential rotation', async t => {
   let now = 1730000000000;
   t.mock.method(Date, 'now', () => now);
@@ -152,13 +162,45 @@ test('429 honors longer shared cooldown without a second call; cooldown key surv
   const calls = intercept(t, (id, count) => count === 1
     ? Response.json({ ok: false, parameters: { retry_after: 7 } }, { status: 429, headers: { 'Retry-After': '2' } })
     : result(id), token);
-  assert.deepEqual(await probe({ env: environment, row: row(parts(3), 24) }), unknown('provider_throttled'));
+  assert.deepEqual(await probe({ env: environment, row: row(parts(3), 24) }), { state: 'unknown', reason: 'provider_throttled', retryAfter: 7 });
   now += 4000;
-  assert.deepEqual(await probe({ env: { ...env, TG_BOT_TOKEN: rotated }, row: row(single) }), unknown('provider_throttled'));
+  assert.deepEqual(await probe({ env: { ...env, TG_BOT_TOKEN: rotated }, row: row(single) }), { state: 'unknown', reason: 'provider_throttled', retryAfter: 3 });
   assert.equal(calls.length, 1);
   now += 4000;
   assert.deepEqual(await probe({ env: environment, row: row(single) }), { state: 'present' });
   assert.equal(calls.length, 2);
+});
+
+test('Telegram cooldown exposed in the report is bounded to one second through one hour', async t => {
+  t.mock.method(Date,'now',()=>1730000000000);
+  const token='777777:fixture_bot_for_cooldown_only';
+  const calls=intercept(t,()=>Response.json({ok:false,parameters:{retry_after:0.25}},
+    {status:429,headers:{'Retry-After':'0.1'}}),token);
+  assert.deepEqual(await probe({env:{...env,TG_BOT_TOKEN:token},row:row(single)}),{state:'unknown',reason:'provider_throttled',retryAfter:1});
+  assert.equal(calls.length,1);
+});
+test('Telegram cooldown clamps an overlarge or wrapped retry hint', async t => {
+  t.mock.method(Date,'now',()=>1730000000000);
+  const token='888888:fixture_bot_for_cooldown_only';
+  const calls=intercept(t,()=>Response.json({ok:false,error_code:429,parameters:{retry_after:1e12}}),token);
+  assert.deepEqual(await probe({env:{...env,TG_BOT_TOKEN:token},row:row(single)}),
+    {state:'unknown',reason:'provider_throttled',retryAfter:3600});
+  assert.equal(calls.length,1);
+});
+
+test('an observed 429 keeps its retry hint even if the check budget aborts while reading the body', async t => {
+  t.mock.method(Date,'now',()=>1730000000000);
+  const token='999999:fixture_bot_for_cooldown_only';
+  const controller=new AbortController();
+  let body;
+  const calls=intercept(t,()=>new Response(new ReadableStream({
+    start(stream) { body=stream; },
+    pull() { controller.abort(); },
+  }),{status:429,headers:{'Retry-After':'3'}}),token);
+  assert.deepEqual(await probe({env:{...env,TG_BOT_TOKEN:token},row:row(single),signal:controller.signal}),
+    {state:'unknown',reason:'provider_throttled',retryAfter:3});
+  body.close();
+  assert.equal(calls.length,1);
 });
 
 test('oversized response is cancelled and provider paths never become media requests', async t => {
@@ -206,7 +248,7 @@ const legacy = (extra = null) => ({
 test('historical ordinary bare key may resolve when both D1 locators agree; rejection still never indicates loss', async t => {
   const calls = intercept(t, (id, count) => count < 3 ? result(id) : new Response(null, { status: 404 }));
   assert.deepEqual(await probe({ env, row: legacy() }), { state: 'present' });
-  assert.deepEqual(await probe({ env, row: legacy({ telegramChatId: env.TG_CHAT_ID }) }), { state: 'present' });
+  assert.deepEqual(await probe({ env, row: legacy({ telegramChatId: '-1000' }) }), { state: 'present' });
   assert.deepEqual(await probe({ env, row: legacy() }), unknown('provider_status_unverified'));
   assert.deepEqual(calls, Array(3).fill(legacyFileId), 'use only the original bare identifier, once per check');
 });
@@ -231,7 +273,6 @@ test('legacy fallback rejects prefix/path aliases, disagreeing identity and expl
     legacy({ movedFromTelegram: true }), legacy({ webdavEtag: '"fixture-etag"' }),
   ]) assert.deepEqual(await probe({ env, row: input }), unknown('locator_unverified'));
 
-  assert.deepEqual(await probe({ env, row: legacy({ telegramChatId: '-1000' }) }), unknown('provider_node_unverified'));
   assert.deepEqual(await probe({ env, row: legacy({ telegramBotId: '654321' }) }), unknown('provider_node_unverified'));
   assert.equal(transport.mock.callCount(), 0);
 });
