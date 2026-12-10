@@ -10,7 +10,7 @@ import { emitOperationalEvent } from '../../utils/operational-events.js';
  * 不用去翻 Workers 日志，也不用手动执行 SQL。
  *
  * GET 只读；?counts=0 跳过行数统计（表很大时更快）。
- * GET ?check=consistency 只读检查有限样本，支持指定文件或目录子树，不运行迁移。
+ * GET ?check=consistency 只读检查样本、单个文件、目录子树或全站索引分页，不运行迁移。
  * POST ?apply=1 + application/json 显式重查与修复结构，不触发 KV 接管。
  *
  * 只返回结构与计数，**不返回任何文件元数据**，避免信息泄露。
@@ -37,7 +37,7 @@ export async function onRequest(context) {
       405, {}, { Allow: apply ? 'POST, OPTIONS' : 'GET, OPTIONS' });
   }
   const consistency = url.searchParams.get('check') === 'consistency';
-  if (!consistency && ['target', 'fileId', 'folderPath'].some(field => url.searchParams.has(field))) {
+  if (!consistency && ['target', 'fileId', 'folderPath', 'through'].some(field => url.searchParams.has(field))) {
     return apiError('INVALID_CHECK', '指定文件或目录时须使用一致性检查。', 400);
   }
   if (consistency) {
