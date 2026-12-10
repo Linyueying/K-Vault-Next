@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * GET /api/version → { version, commit }
  *
@@ -23,6 +24,10 @@ const DEFAULT_VERSION = 'v0.1.0';
 /** 提交号显示长度（git 默认短 sha） */
 const SHORT_SHA_LENGTH = 7;
 
+/**
+ * @param {{env?: any}} context - Pages Function 上下文（环境变量 APP_VERSION / CF_PAGES_COMMIT_SHA / APP_COMMIT_SHA）
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
   const { env } = context;
 
