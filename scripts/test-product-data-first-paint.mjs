@@ -1,5 +1,7 @@
 // All data is synthetic. Chromium fixtures use in-process responses or disposable local Pages state.
 import './test-data-consistency.mjs';
+import './test-consistency-providers.mjs';
+import './test-consistency-ui.mjs';
 import './test-admin-deployment-version.mjs';
 import { readAdminAppSource, readUploadAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';

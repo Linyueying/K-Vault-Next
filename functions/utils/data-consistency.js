@@ -2,6 +2,8 @@
 import { emitOperationalEvent } from './operational-events.js';
 import { readD1Authority } from './d1-authority.js';
 import { VALID_STORAGES } from './api-token.js';
+import { normalizeFolderPath } from './file-list.js';
+import { probeConsistencyObject } from './data-consistency-providers.js';
 
 /** @typedef {'records'|'sessions'|'parts'|'objects'} Scope */
 /** @typedef {'complete'|'partial'|'not_checked'|'unavailable'} Coverage */
@@ -11,7 +13,10 @@ import { VALID_STORAGES } from './api-token.js';
 /** @typedef {{head?: (key: string) => Promise<R2Summary|null>, list?: (options: {prefix: string, limit: number, include: string[], cursor?: string}) => Promise<{objects: R2Summary[], truncated: boolean, cursor?: string}>}} R2Read */
 /** @typedef {{DB?: ReadDatabase, img_url?: {get: (key: string, type: string) => Promise<unknown>, getWithMetadata?: (key: string, type: string) => Promise<{value: ReadableStream|null, metadata?: unknown}>}, R2_BUCKET?: R2Read}} Bindings */
 /** @typedef {{kind: string, locator: string}} Example */
-/** @typedef {{scope: Scope, coverage: Coverage, scanned: number, notChecked: number, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string}} Check */
+/** @typedef {{kind: 'file'|'folder', value: string}} Target */
+/** @typedef {{scope: Scope|'all', after: string, target?: Target}} Query */
+/** @typedef {'issues_found'|'partially_checked'|'not_checked'|'empty'|'no_issues_found'} ReportStatus */
+/** @typedef {{scope: Scope, coverage: Coverage, scanned: number, verified: number, notChecked: number, skipReasons: Record<string, number>, findings: Record<string, number>, examples: Example[], next: string|null, reason?: string}} Check */
 
 const PAGE = 12;
 const OBJECT_PAGE = 6;
@@ -21,17 +26,50 @@ const EXAMPLES = 8;
 const MIN_AGE = 3 * 24 * 60 * 60 * 1000;
 const STORAGE_TYPES = new Set([...VALID_STORAGES, 'kv']);
 const SCOPES = /** @type {const} */ (['records', 'sessions', 'parts', 'objects']);
+const PROBE_REASONS = new Set([
+  'provider_unsupported', 'locator_unverified', 'provider_not_configured', 'provider_metadata_unverified',
+  'provider_node_unverified', 'provider_configuration_unverified', 'provider_version_unverified',
+  'provider_absence_unverified', 'provider_access_denied', 'provider_throttled', 'provider_redirect',
+  'provider_unavailable', 'provider_status_unverified', 'probe_aborted', 'probe_timeout',
+  'provider_request_unverified',
+]);
+const IDENTIFIER_BYTES = 1024;
+const PROVIDER_METADATA_BYTES = 32 * 1024;
+const PROBE_PAGE_TIMEOUT_MS = 8_000;
+const RECORD_COLUMNS = `rowid AS seq, id, kv_key, folder_path, storage, storage_key, uploaded_at, updated_at,
+  file_size, is_folder, purge_started, trashed_at, length(trim(file_name)) AS has_name,
+  CASE WHEN storage_extra IS NULL THEN 1
+    WHEN length(CAST(storage_extra AS BLOB)) <= ${PROVIDER_METADATA_BYTES} THEN json_valid(storage_extra)
+    ELSE NULL END AS metadata_valid,
+  CASE WHEN length(CAST(storage_extra AS BLOB)) <= ${PROVIDER_METADATA_BYTES} THEN storage_extra END AS storage_extra`;
 
 /**
  * Only continuation tokens returned by the same selector are reusable. The
  * provider cursor is opaque and is never treated as a bucket name or object key.
+ * Targeted file IDs are exact D1 primary keys, not URLs, names or aliases.
  * @param {URLSearchParams} query
- * @returns {{scope: Scope|'all', after: string}|null}
+ * @returns {Query|null}
  */
 export function parseConsistencyQuery(query) {
-  const scope = query.get('scope') ?? 'all';
+  for (const field of ['check', 'target', 'fileId', 'folderPath', 'scope', 'after']) {
+    if (query.getAll(field).length > 1) return null;
+  }
+  const scope = query.get('scope');
   const after = query.get('after') ?? '';
-  if (scope === 'all') return after ? null : { scope, after };
+  const kind = query.get('target');
+  if (kind !== null) {
+    if ((kind !== 'file' && kind !== 'folder') || (scope !== null && scope !== 'records')) return null;
+    const file = kind === 'file';
+    if (query.has(file ? 'folderPath' : 'fileId') || (file && query.has('after'))) return null;
+    if (query.has('after') && (!/^[1-9]\d{0,15}$/.test(after) || !Number.isSafeInteger(Number(after)))) return null;
+    const value = query.get(file ? 'fileId' : 'folderPath');
+    if (!value || value !== value.trim() || /[\u0000-\u001f\u007f\ufffd]/.test(value) ||
+        new TextEncoder().encode(value).length > IDENTIFIER_BYTES ||
+        (!file && normalizeFolderPath(value) !== value)) return null;
+    return { scope: 'records', after, target: { kind, value } };
+  }
+  if (query.has('fileId') || query.has('folderPath')) return null;
+  if (scope === null || scope === 'all') return after ? null : { scope: 'all', after };
   const known = SCOPES.find(value => value === scope);
   if (!known) return null;
   if (after) {
@@ -47,7 +85,7 @@ export function parseConsistencyQuery(query) {
  * @returns {Check}
  */
 function newCheck(scope) {
-  return { scope, coverage: 'complete', scanned: 0, notChecked: 0, findings: {}, examples: [], next: null };
+  return { scope, coverage: 'complete', scanned: 0, verified: 0, notChecked: 0, skipReasons: {}, findings: {}, examples: [], next: null };
 }
 
 /**
@@ -60,6 +98,21 @@ function incomplete(check, coverage, reason) {
   check.coverage = coverage;
   check.reason = reason;
   return check;
+}
+
+/**
+ * @param {Check} check
+ * @param {string} reason Must be bounded and contain no provider data.
+ */
+function skip(check, reason) {
+  check.notChecked++;
+  check.skipReasons[reason] = (check.skipReasons[reason] || 0) + 1;
+}
+
+/** @param {Check} check */
+function finishPage(check) {
+  if (check.next || check.notChecked) incomplete(check, 'partial', 'bounded_or_unverified');
+  else if (!check.scanned) check.reason = 'empty_scope';
 }
 
 /**
@@ -103,57 +156,158 @@ async function rows(statement) {
 }
 
 /**
- * Rowid paging bounds SQL reads even when issues are rare. This is a live
- * scan, not a cross-request snapshot. Only the current R2 binding is probed.
+ * Folder order is (folder_path ASC, uploaded_at DESC, rowid ASC). Each query
+ * is a bounded seek on idx_files_folder_time: exact directory, same timestamp
+ * tie, older timestamps, or a descendant range. A numeric cursor resolves by
+ * rowid and must still belong to the selected directory or subtree. Using
+ * the existing index avoids a table scan or sorting the whole subtree.
  * @param {ReadDatabase} db
- * @param {R2Read|undefined} bucket
+ * @param {string} folder
  * @param {number} after
+ * @returns {Promise<any[]|null>} Null means the supplied live cursor is stale.
+ */
+async function folderRows(db, folder, after) {
+  const lower = folder + '/';
+  const upper = folder + '0'; // next ASCII byte after the slash; excludes siblings
+  /** @type {any[]} */
+  const batch = [];
+  const collect = async (where, ...params) => {
+    const remaining = PAGE + 1 - batch.length;
+    if (remaining < 1) return;
+    batch.push(...await rows(db.prepare(`SELECT ${RECORD_COLUMNS}
+      FROM files INDEXED BY idx_files_folder_time WHERE ${where}
+      ORDER BY folder_path, uploaded_at DESC, rowid ASC LIMIT ?`).bind(...params, remaining)));
+  };
+  if (!after) {
+    await collect('folder_path = ?', folder);
+    await collect('folder_path >= ? AND folder_path < ?', lower, upper);
+    return batch;
+  }
+  const cursor = await db.prepare('SELECT folder_path, uploaded_at FROM files WHERE rowid = ?').bind(after).first();
+  if (typeof cursor?.folder_path !== 'string' ||
+      (cursor.folder_path !== folder && !cursor.folder_path.startsWith(lower)) ||
+      !Number.isSafeInteger(cursor.uploaded_at)) return null;
+  await collect('folder_path = ? AND uploaded_at = ? AND rowid > ?', cursor.folder_path, cursor.uploaded_at, after);
+  await collect('folder_path = ? AND uploaded_at < ?', cursor.folder_path, cursor.uploaded_at);
+  if (cursor.folder_path === folder) await collect('folder_path >= ? AND folder_path < ?', lower, upper);
+  else await collect('folder_path > ? AND folder_path < ?', cursor.folder_path, upper);
+  return batch;
+}
+
+/**
+ * Broad scans keep their existing rowid cursor; targeted work examines only
+ * an exact record or a bounded subtree page. No provider response is echoed.
+ * @param {Bindings} env
+ * @param {ReadDatabase} db
+ * @param {Query} options
  * @param {number} now
  * @param {Check} check
+ * @param {AbortSignal} signal
  */
-async function scanRecords(db, bucket, after, now, check) {
-  const batch = await rows(db.prepare(`SELECT rowid AS seq, id, storage, storage_key, uploaded_at, updated_at,
-    file_size, is_folder, purge_started, trashed_at, length(trim(file_name)) AS has_name,
-    CASE WHEN storage_extra IS NULL OR json_valid(storage_extra) THEN 1 ELSE 0 END AS metadata_valid
-    FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?`).bind(after, PAGE + 1));
+async function scanRecords(env, db, options, now, check, signal) {
+  const { target } = options;
+  const after = Number(options.after);
+  let batch;
+  if (target?.kind === 'file') {
+    batch = await rows(db.prepare(`SELECT ${RECORD_COLUMNS} FROM files WHERE id = ? LIMIT 1`).bind(target.value));
+    if (!batch.length || batch[0].is_folder === 1 || batch[0].purge_started === 2 || batch[0].trashed_at != null) {
+      check.reason = 'file_not_found';
+      return;
+    }
+  } else if (target?.kind === 'folder') {
+    batch = await folderRows(db, target.value, after);
+    if (!batch) return incomplete(check, 'not_checked', 'stale_cursor');
+    if (!after && !batch.length) {
+      check.reason = 'folder_not_found';
+      return;
+    }
+    if (!after && batch.length <= PAGE && batch.every(row => row.is_folder === 1 || row.purge_started === 2 || row.trashed_at != null)) {
+      check.reason = batch.some(row => row.is_folder === 1 && row.trashed_at == null)
+        ? 'folder_empty' : 'folder_not_found';
+      return;
+    }
+  } else {
+    batch = await rows(db.prepare(`SELECT ${RECORD_COLUMNS}
+      FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?`).bind(after, PAGE + 1));
+  }
   for (const row of batch.slice(0, PAGE)) {
+    if (row.is_folder === 1 || row.purge_started === 2 || (target && row.trashed_at != null)) {
+      // The page budget includes non-active entries. A targeted report does
+      // not count directory markers, tombstones or trashed records as files.
+      if (!target) {
+        check.scanned++;
+        skip(check, 'not_file');
+      }
+      continue;
+    }
     check.scanned++;
-    if (row.is_folder === 1 || row.purge_started === 2) continue;
-    if (!row.has_name || !row.metadata_valid || !STORAGE_TYPES.has(row.storage) ||
+    if (!row.has_name || row.metadata_valid === 0 || !STORAGE_TYPES.has(row.storage) ||
         !Number.isSafeInteger(row.file_size) || row.file_size < 0 ||
         !Number.isSafeInteger(row.uploaded_at) || row.uploaded_at <= 0) {
       await note(check, 'abnormal_file_record', row.id);
     }
-    if (row.storage !== 'r2') {
-      check.notChecked++;
-      continue;
-    }
     if (typeof row.storage_key !== 'string' || !row.storage_key.trim()) {
-      await note(check, 'missing_r2_object_key', row.id);
+      if (row.storage === 'r2') await note(check, 'missing_r2_object_key', row.id);
+      skip(check, 'missing_storage_key');
       continue;
     }
     // An in-flight purge or recent upload/move can intentionally have a brief gap.
-    if (!bucket?.head || row.purge_started !== 0 ||
-        Math.max(row.uploaded_at, row.updated_at || 0, row.trashed_at || 0) > now - MIN_AGE) {
-      check.notChecked++;
+    if (row.purge_started !== 0) {
+      skip(check, 'purge_in_progress');
       continue;
     }
-    try {
-      const object = await bucket.head(row.storage_key);
-      if (object === null) {
-        const stillIndexed = await db.prepare(`SELECT 1 FROM files
-          WHERE rowid = ? AND id = ? AND storage = 'r2' AND storage_key = ?
-          AND is_folder = 0 AND purge_started = 0 AND updated_at IS ? AND trashed_at IS ?`
-        ).bind(row.seq, row.id, row.storage_key, row.updated_at, row.trashed_at).first();
-        if (stillIndexed) await note(check, 'indexed_r2_object_missing', row.id);
-        else check.notChecked++;
-      }
-    } catch {
-      check.notChecked++;
+    const recent = Math.max(row.uploaded_at, row.updated_at || 0, row.trashed_at || 0) > now - MIN_AGE;
+    if (!target && recent) {
+      skip(check, 'recent_record');
+      continue;
     }
+    if (row.metadata_valid !== 1) {
+      skip(check, 'provider_metadata_unverified');
+      continue;
+    }
+    let result;
+    try {
+      result = await probeConsistencyObject({ env, row, signal });
+    } catch {
+      skip(check, 'provider_unavailable');
+      continue;
+    }
+    if (result.state === 'unknown') {
+      const reason = result.reason && PROBE_REASONS.has(result.reason) ? result.reason : 'provider_unavailable';
+      skip(check, reason);
+      continue;
+    }
+    if (result.state === 'missing' && recent) {
+      skip(check, 'recent_record');
+      continue;
+    }
+    if (target || result.state === 'missing') {
+      // Compare the whole locator snapshot, including provider namespace or
+      // version metadata. A live move/replacement does not verify this record.
+      let stillIndexed;
+      try {
+        stillIndexed = await db.prepare(`SELECT 1 FROM files
+          WHERE rowid = ? AND id = ? AND storage = ? AND storage_key = ?
+          AND is_folder = 0 AND purge_started = 0 AND updated_at IS ? AND trashed_at IS ?
+          AND uploaded_at IS ? AND folder_path IS ? AND storage_extra IS ? AND file_size IS ?`
+        ).bind(row.seq, row.id, row.storage, row.storage_key, row.updated_at, row.trashed_at,
+          row.uploaded_at, row.folder_path, row.storage_extra, row.file_size).first();
+      } catch {
+        skip(check, 'd1_read_failed');
+        continue;
+      }
+      if (!stillIndexed) {
+        skip(check, 'record_changed');
+        continue;
+      }
+    }
+    if (result.state === 'missing') {
+      await note(check, row.storage === 'r2' ? 'indexed_r2_object_missing' : 'indexed_object_missing', row.id);
+    }
+    check.verified++;
   }
   if (batch.length > PAGE) check.next = String(batch[PAGE - 1].seq);
-  if (check.next || check.notChecked) incomplete(check, 'partial', 'bounded_or_unverified');
+  finishPage(check);
 }
 
 /**
@@ -172,7 +326,15 @@ async function scanExpiry(db, after, now, check) {
   const batch = await rows(db.prepare(sql).bind(after, PAGE + 1));
   for (const row of batch.slice(0, PAGE)) {
     check.scanned++;
-    if ((sessions && (row.phase === 'done' || row.phase === 'canceled')) || row.expires_at == null) continue;
+    if (sessions && (row.phase === 'done' || row.phase === 'canceled')) {
+      skip(check, 'terminal_session');
+      continue;
+    }
+    if (row.expires_at == null) {
+      skip(check, 'expiry_not_set');
+      continue;
+    }
+    check.verified++;
     if (!Number.isSafeInteger(row.expires_at) || row.expires_at <= 0) {
       await note(check, 'abnormal_expiry', sessions ? row.upload_id : `${row.upload_id}:${row.chunk_index}`);
     } else if (row.expires_at <= Math.floor(now / 1000)) {
@@ -180,10 +342,8 @@ async function scanExpiry(db, after, now, check) {
         sessions ? row.upload_id : `${row.upload_id}:${row.chunk_index}`);
     }
   }
-  if (batch.length > PAGE) {
-    check.next = String(batch[PAGE - 1].seq);
-    incomplete(check, 'partial', 'bounded_or_unverified');
-  }
+  if (batch.length > PAGE) check.next = String(batch[PAGE - 1].seq);
+  finishPage(check);
 }
 
 /**
@@ -211,16 +371,23 @@ async function scanObjects(env, db, after, now, check) {
     const metadata = object.customMetadata;
     const written = Number(metadata?.uploadTime);
     if (!/^r2_\d{13}_[a-z0-9]{1,6}\.[a-z0-9]+$/.test(key) || !metadata?.fileName ||
-        metadata.uploadId || !Number.isSafeInteger(written) || written <= 0 || written > now - MIN_AGE ||
-        !(object.uploaded?.getTime() <= now - MIN_AGE)) {
-      check.notChecked++;
+        metadata.uploadId || !Number.isSafeInteger(written) || written <= 0 ||
+        !Number.isFinite(object.uploaded?.getTime())) {
+      skip(check, 'unrecognized_object');
+      continue;
+    }
+    if (written > now - MIN_AGE || object.uploaded.getTime() > now - MIN_AGE) {
+      skip(check, 'recent_object');
       continue;
     }
     try {
       const references = () => db.prepare(`SELECT 1 FROM files
           WHERE storage = 'r2' AND storage_key = ? AND is_folder = 0 AND purge_started < 2
           UNION ALL SELECT 1 FROM file_r2_moves WHERE object_key = ? LIMIT 1`).bind(key, key).first();
-      if (await references()) continue;
+      if (await references()) {
+        check.verified++;
+        continue;
+      }
       let legacyRecord = false;
       for (const lookup of ['r2:' + key, key]) {
         const result = await kv.getWithMetadata(lookup, 'stream');
@@ -230,29 +397,48 @@ async function scanObjects(env, db, after, now, check) {
           break;
         }
       }
-      if (legacyRecord) continue;
+      if (legacyRecord) {
+        check.verified++;
+        continue;
+      }
       const current = await bucket.head(key);
       if (!current || !current.version || current.version !== object.version || current.etag !== object.etag) {
-        check.notChecked++;
+        skip(check, 'object_changed');
         continue;
       }
       if (!await references()) await note(check, 'unreferenced_r2_object', key);
+      check.verified++;
     } catch {
-      check.notChecked++;
+      skip(check, 'provider_unavailable');
     }
   }
   if (page.truncated) check.next = page.cursor;
-  if (check.next || check.notChecked) incomplete(check, 'partial', 'bounded_or_unverified');
+  finishPage(check);
   return check;
+}
+
+/**
+ * A page can report a real finding and still be incomplete. Consumers should
+ * retain the per-check coverage alongside this plain summary.
+ * @param {Check[]} checks
+ * @returns {ReportStatus}
+ */
+function summarize(checks) {
+  if (checks.some(check => Object.keys(check.findings).length)) return 'issues_found';
+  const verified = checks.some(check => check.verified > 0);
+  const incompletePage = checks.some(check => check.coverage !== 'complete' || check.notChecked || check.next);
+  if (incompletePage) return verified ? 'partially_checked' : 'not_checked';
+  return verified ? 'no_issues_found' : 'empty';
 }
 
 /**
  * Report-only; no migration, repair, body retrieval, or namespace-wide scan.
  * @param {Bindings} env
- * @param {{scope: Scope|'all', after: string}} options
- * @returns {Promise<{checkedAt: number, checks: Check[]}>}
+ * @param {Query} options
+ * @param {AbortSignal} [requestSignal]
+ * @returns {Promise<{checkedAt: number, target: 'sample'|'file'|'folder', status: ReportStatus, checks: Check[]}>}
  */
-export async function readDataConsistency(env, options) {
+export async function readDataConsistency(env, options, requestSignal) {
   const now = Date.now();
   const source = await authoritativeDb(env);
   const scopes = options.scope === 'all' ? SCOPES : [options.scope];
@@ -263,7 +449,11 @@ export async function readDataConsistency(env, options) {
     }
     try {
       if (scope === 'objects') await scanObjects(env, source.db, options.after, now, check);
-      else if (scope === 'records') await scanRecords(source.db, env.R2_BUCKET, Number(options.after), now, check);
+      else if (scope === 'records') {
+        const budget = AbortSignal.timeout(PROBE_PAGE_TIMEOUT_MS);
+        const signal = requestSignal ? AbortSignal.any([requestSignal, budget]) : budget;
+        await scanRecords(env, source.db, options, now, check, signal);
+      }
       else await scanExpiry(source.db, Number(options.after), now, check);
     } catch {
       incomplete(check, 'unavailable', scope === 'objects' ? 'r2_read_failed' : 'd1_read_failed');
@@ -272,9 +462,9 @@ export async function readDataConsistency(env, options) {
   }));
   let d1ReadFailed = false;
   for (const check of checks) {
-    if (check.reason === 'd1_read_failed') d1ReadFailed = true;
+    if (check.reason === 'd1_read_failed' || check.skipReasons.d1_read_failed) d1ReadFailed = true;
     if (Object.keys(check.findings).length) emitOperationalEvent('consistency_anomaly', check.scope);
   }
   if (d1ReadFailed) emitOperationalEvent('d1_unavailable', 'consistency');
-  return { checkedAt: now, checks };
+  return { checkedAt: now, target: options.target?.kind ?? 'sample', status: summarize(checks), checks };
 }

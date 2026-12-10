@@ -1317,6 +1317,7 @@ const __kvApp = Vue.createApp({
   },
 
   beforeUnmount() {
+    this.cancelConsistency();
     this._d1UpgradeStopped = true;
     clearTimeout(this._d1UpgradeTimer);
     this.cancelCardPress();
@@ -1349,6 +1350,7 @@ const __kvApp = Vue.createApp({
   },
 
   watch: {
+    activeSection(next) { if (next !== 'system') this.cancelConsistency(); },
     search() { this.resetFileQuerySelection(); },
     searchScope() { this.resetFileQuerySelection(); },
     sort(v)      { try { localStorage.setItem('sort', v); } catch (e) {} },

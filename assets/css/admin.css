@@ -1843,10 +1843,14 @@ html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){--kv-corner-fill
 .database-status__issues{padding-inline-start:1.4em}
 .consistency-health__note{margin:8px 16px;color:var(--text-muted);font-size:.8rem;line-height:1.5}
 .consistency-health__row{align-items:flex-start;flex-wrap:wrap}
-.consistency-health__row .cfg-row__meta{min-width:min(100%,18rem);overflow-wrap:anywhere}
+.consistency-health__row .cfg-row__meta{min-width:min(100%,18rem);overflow-wrap:anywhere;word-break:normal;line-break:strict}
+.consistency-health__actions{display:flex;gap:8px;flex-wrap:wrap}
+.consistency-health__summary{display:inline-flex;align-items:baseline;gap:.35em}
+.consistency-health__summary--ok{color:var(--success)}
+.consistency-health__details{padding:0 16px 8px;min-width:0}
+.consistency-health__details>summary{padding:8px 0;cursor:pointer;font-size:.85rem;color:var(--text-muted)}
 .consistency-health__row ul{margin:4px 0;padding-inline-start:1.25rem}
 .consistency-health__row details{font-size:.8rem;color:var(--text-muted)}
-.consistency-health__announcement{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .cfg-group-label{margin:18px 0 8px 16px;color:var(--text-muted);font-size:.8rem;font-weight:500;letter-spacing:0}
 .cfg-group-label--first{margin-top:4px}
 .cfg-group{position:relative;padding:4px 0;border-radius:var(--group-radius);--kv-corner-fill:var(--group-bg);background:var(--kv-corner-fill);border:1px solid var(--hairline);box-shadow:0 1px 4px rgba(15,23,42,.03);overflow:visible}

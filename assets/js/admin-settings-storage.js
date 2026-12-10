@@ -1,34 +1,156 @@
 /* 管理后台：存储、上传与 Show 的状态和操作。data 工厂为每个应用实例创建独立表单。 */
 window.KVaultAdminStorage = {
-  /** @returns {{consistencyChecks: Array<object>, consistencyBusy: boolean, consistencyError: string}} */
+  /** @typedef {{kind:'sample'|'folder'|'file', value:string, label:string}} ConsistencyTarget */
+  /** @typedef {{scope:string, after:string}} ConsistencyPage */
+  /** @typedef {{scope:string, coverage:string, scanned:number, verified?:number, notChecked:number, findings:Record<string,number>, skipReasons?:Record<string,number>, examples:Array<{kind:string,locator:string}>, next:string|null, reason?:string}} ConsistencyCheck */
+  /** @returns {{consistencyChecks:ConsistencyCheck[], consistencyTarget:ConsistencyTarget, consistencyQueue:ConsistencyPage[], consistencySeen:string[], consistencyBusy:boolean, consistencyError:string, consistencyPaused:boolean, consistencyPages:number}} */
   consistencyData() { return {
-    consistencyChecks: [], consistencyBusy: false, consistencyError: '',
+    consistencyChecks: [], consistencyTarget: {kind:'sample',value:'',label:'抽样检查'},
+    consistencyQueue: [], consistencySeen: [], consistencyBusy: false, consistencyError: '',
+    consistencyPaused: false, consistencyPages: 0,
   }; },
   consistencyMethods: {
-    /**
-     * Read a new sample or the next page of one category; never repair data.
-     * @param {string} [scope]
-     * @param {string} [after]
-     * @returns {Promise<void>}
-     */
-    async checkDataConsistency(scope = 'all', after = '') {
+    /** @returns {void} */
+    cancelConsistency() {
+      if (!this.consistencyBusy) return;
+      const run = this._consistencyRun;
+      this._consistencyRun = null;
+      run?.abort();
+      this.consistencyBusy = false;
+      this.consistencyPaused = true;
+    },
+    /** @param {ConsistencyTarget} target @returns {void} */
+    setConsistencyTarget(target) {
+      this.cancelConsistency();
+      this.consistencyTarget = target;
+      this.consistencyChecks = [];
+      this.consistencyQueue = [];
+      this.consistencySeen = [];
+      this.consistencyPages = 0;
+      this.consistencyPaused = false;
+      this.consistencyError = '';
+    },
+    /** @param {{__isFolder?:boolean,path?:string,folderName?:string,id?:string,name?:string,metadata?:{id?:string}}} item @returns {void} */
+    openEntryConsistency(item) {
+      const folder = Boolean(item.__isFolder);
+      const value = folder ? item.path : item.id || item.metadata?.id;
+      if (!value) return;
+      this.setConsistencyTarget({kind:folder ? 'folder' : 'file', value, label:this.entryName(item)});
+      this.goSection('system');
+      this.$nextTick(() => {
+        const panel = this.$refs.consistencyHeading;
+        panel?.scrollIntoView({block:'start'});
+        panel?.focus({preventScroll:true});
+      });
+    },
+    /** @returns {{kind:string, title:string}} */
+    consistencySummary() {
+      if (this.consistencyBusy) return {kind:'pending',title:'正在检查'};
+      if (this.consistencyError) return {kind:'error',title:'检查未完成，请重试'};
+      if (this.consistencyPaused) return {kind:'partial',title:'检查已暂停'};
+      if (!this.consistencyChecks.length) return {kind:'idle',title:'尚未运行检查'};
+      const checks = this.consistencyChecks;
+      if (checks.some(check => Object.values(check.findings).some(count => count > 0))) {
+        return {kind:'warn',title:'发现需要核对的问题'};
+      }
+      if (checks.every(check => check.coverage === 'unavailable')) return {kind:'error',title:'暂时无法检查'};
+      if (this.consistencyQueue.length || checks.some(check => ['partial','unavailable'].includes(check.coverage) || check.notChecked)) {
+        return {kind:'partial',title:'部分内容未核对'};
+      }
+      if (checks.some(check => check.coverage === 'not_checked')) return {kind:'idle',title:'仍有内容未核对'};
+      if (!checks.some(check => check.scanned > 0)) {
+        const reason = checks.length === 1 ? checks[0].reason : null;
+        const title = ({file_not_found:'未找到该文件的记录', folder_not_found:'未找到该文件夹的记录',
+          folder_empty:'该文件夹没有可核对的文件'})[reason] || '没有可核对的记录';
+        return {kind:'idle',title};
+      }
+      const allVerified = checks.every(check => check.coverage === 'complete' &&
+        !Object.values(check.skipReasons || {}).some(count => count > 0) &&
+        (check.scanned > 0 ? check.verified === check.scanned :
+          (!check.reason || check.reason === 'empty_scope') && (check.verified == null || check.verified === 0)));
+      if (!allVerified) {
+        return {kind:'idle',title:'仍有内容未核对'};
+      }
+      return {kind:'ok',title:'核对完成，未发现问题'};
+    },
+    /** @param {ConsistencyCheck} page @returns {void} */
+    mergeConsistencyPage(page) {
+      const previous = this.consistencyChecks.find(item => item.scope === page.scope);
+      const mergeCounts = (a, b) => {
+        const result = {...a};
+        for (const [key, count] of Object.entries(b || {})) result[key] = (result[key] || 0) + count;
+        return result;
+      };
+      const combined = previous ? {
+        ...page,
+        scanned: previous.scanned + page.scanned,
+        verified: (previous.verified || 0) + (page.verified || 0),
+        notChecked: previous.notChecked + page.notChecked,
+        findings: mergeCounts(previous.findings, page.findings),
+        skipReasons: mergeCounts(previous.skipReasons, page.skipReasons),
+        examples: [...previous.examples, ...page.examples].slice(0, 8),
+      } : page;
+      if (previous) this.consistencyChecks = this.consistencyChecks.map(item => item.scope === page.scope ? combined : item);
+      else this.consistencyChecks = [...this.consistencyChecks, combined];
+    },
+    /** @param {boolean} [resume] @returns {Promise<void>} */
+    async checkDataConsistency(resume = false) {
       if (this.consistencyBusy) return;
+      const target = {...this.consistencyTarget};
+      if (!resume) {
+        this.setConsistencyTarget(target);
+        this.consistencyQueue = [{scope:target.kind === 'sample' ? 'all' : 'records', after:''}];
+      }
+      if (!this.consistencyQueue.length) return;
+      const run = new AbortController();
+      const timeout = setTimeout(() => run.abort(), 45_000);
+      this._consistencyRun = run;
       this.consistencyBusy = true;
+      this.consistencyPaused = false;
       this.consistencyError = '';
       try {
-        const query = new URLSearchParams({ check: 'consistency', scope });
-        if (after) query.set('after', after);
-        const report = await KVault.fetchJSON('/api/admin/db-status?' + query);
-        if (report.success !== true || !Array.isArray(report.checks) || !Number.isFinite(report.checkedAt) ||
-            report.checks.length !== (scope === 'all' ? 4 : 1) ||
-            (scope !== 'all' && report.checks[0]?.scope !== scope)) throw new Error('invalid consistency report');
-        const checks = report.checks.map(item => ({ ...item, checkedAt: report.checkedAt }));
-        this.consistencyChecks = scope === 'all' ? checks : this.consistencyChecks.map(item =>
-          item.scope === scope ? checks[0] : item);
+        // Stop after three sequential requests, even when the server has more.
+        for (let page = 0; page < 3 && this.consistencyQueue.length; page++) {
+          const {scope, after} = this.consistencyQueue[0];
+          const query = new URLSearchParams({check:'consistency',scope});
+          if (after) query.set('after',after);
+          if (target.kind !== 'sample') {
+            query.set('target',target.kind);
+            query.set(target.kind === 'file' ? 'fileId' : 'folderPath',target.value);
+          }
+          const url = new URL('/api/admin/db-status?' + query, location.origin);
+          const report = await KVault.fetchJSON(new Request(url, {signal:run.signal}));
+          if (this._consistencyRun !== run) return;
+          if (report?.success !== true || !Number.isFinite(report.checkedAt) || !Array.isArray(report.checks) ||
+              report.checks.length !== (scope === 'all' ? 4 : 1) ||
+              new Set(report.checks.map(item => item?.scope)).size !== report.checks.length ||
+              report.checks.some(item => !(scope === 'all' ? ['records','sessions','parts','objects'].includes(item?.scope) : item?.scope === scope) ||
+                !Number.isSafeInteger(item.scanned) || item.scanned < 0 || !Number.isSafeInteger(item.notChecked) ||
+                item.notChecked < 0 || item.verified != null && (!Number.isSafeInteger(item.verified) || item.verified < 0 || item.verified > item.scanned) ||
+                !Array.isArray(item.examples) || !item.findings || typeof item.findings !== 'object' ||
+                item.next != null && (typeof item.next !== 'string' || !item.next || item.next.length > 4096))) {
+            throw new Error('invalid consistency report');
+          }
+          const seen = new Set(this.consistencySeen);
+          const continuations = report.checks.flatMap(item => item.next ? [{scope:item.scope,after:item.next}] : []);
+          for (const next of continuations) {
+            const key = JSON.stringify([next.scope, next.after]);
+            if (seen.has(key)) throw new Error('duplicate consistency cursor');
+            seen.add(key);
+          }
+          this.consistencySeen = [...seen];
+          this.consistencyQueue = [...this.consistencyQueue.slice(1), ...continuations];
+          for (const item of report.checks) this.mergeConsistencyPage(item);
+          this.consistencyPages++;
+        }
       } catch {
-        this.consistencyError = '没能读取本次检查结果。请确认管理员已登录后重试。';
+        if (this._consistencyRun === run) this.consistencyError = '没能继续检查，已完成的结果仍保留。';
       } finally {
-        this.consistencyBusy = false;
+        clearTimeout(timeout);
+        if (this._consistencyRun === run) {
+          this._consistencyRun = null;
+          this.consistencyBusy = false;
+        }
       }
     },
     /** @param {string} key @returns {string} */
@@ -40,9 +162,23 @@ window.KVaultAdminStorage = {
         not_checked: '未检查', unavailable: '读取失败',
         d1_not_bound: '未绑定 D1。', d1_not_authoritative: '当前 D1 尚未接管，不能据此判断记录缺失。',
         d1_binding_mismatch: 'D1 绑定与已接管数据库不匹配。', d1_read_failed: '读取 D1 失败或所需表未就绪。',
+        file_not_found: '未找到该文件的记录。', folder_not_found: '未找到该文件夹的记录。',
+        folder_empty: '该文件夹没有可核对的文件。', empty_scope: '这里没有可核对的记录。',
+        stale_cursor: '检查期间目录有变动，请重新运行检查。',
         r2_not_bound: '未绑定可读取的 R2。', legacy_index_unavailable: '无法核对旧 KV 记录。',
         r2_read_failed: '无法读取当前 R2 绑定。',
         abnormal_file_record: '文件记录字段异常', missing_r2_object_key: 'R2 记录缺少对象键',
+        recent_record: '近期变动，暂缓核对', purge_in_progress: '删除操作尚未结束', not_file: '非普通文件',
+        missing_storage_key: '没有足够的对象定位信息', record_changed: '记录正在变化', terminal_session: '任务已经结束',
+        expiry_not_set: '没有设置过期时间', unrecognized_object: '对象来源未确认', recent_object: '对象刚写入',
+        object_changed: '对象正在变化', probe_aborted: '本次读取已取消', probe_timeout: '读取超时',
+        provider_unsupported: '暂不支持核对该存储', provider_not_configured: '该存储未配置',
+        provider_absence_unverified: '无法确认对象是否存在', provider_access_denied: '存储拒绝了读取',
+        provider_throttled: '存储暂时限流', provider_redirect: '存储返回跳转，未跟随', provider_unavailable: '存储暂时不可用',
+        provider_metadata_unverified: '对象信息无法核实', provider_node_unverified: '存储节点无法核实',
+        provider_configuration_unverified: '存储设置无法核实', provider_version_unverified: '存储版本无法核实',
+        provider_status_unverified: '存储返回的状态无法核实', provider_request_unverified: '无法完成该存储的读取',
+        locator_unverified: '对象定位信息无法核实', indexed_object_missing: '未找到索引所指的对象',
         indexed_r2_object_missing: '当前 R2 绑定找不到索引所指对象',
         abnormal_expiry: '过期时间字段异常', expired_active_session: '已过期、未结束的上传任务',
         expired_part: '已过期、仍保留的分片记录',
