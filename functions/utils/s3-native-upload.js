@@ -1,3 +1,4 @@
+// @ts-check
 import { createS3Client } from './s3client.js';
 import { listUploadedParts, recordUploadedPart } from './chunk-state.js';
 import { chunkSha256, isChunkSha256, isSampledUpload } from './upload-integrity.js';
@@ -5,16 +6,82 @@ import { MAX_PART_SIZE_S3_NATIVE } from './chunk-limits.js';
 import { safeNativeS3Path, supportsNativeS3, s3ProviderScope } from './s3-native-plan.js';
 import { resolveSharedFile } from './share-options.js';
 
+/**
+ * S3 原生分片任务在本模块读到的字段（调用方传完整任务，只列这里读的）。
+ * @typedef {object} S3NativeTask
+ * @property {string} [uploadId]
+ * @property {string} [storageMode]
+ * @property {string} [chunkBackend]
+ * @property {string} [folderPath]
+ * @property {string} [extension]
+ * @property {number} [chunkSize]
+ * @property {number} [fileSize]
+ * @property {number} [totalChunks]
+ * @property {{key: string, uploadId: string, extension: string, target: string}} [s3Multipart]
+ */
+
+/**
+ * 分片回执（listMultipartParts / listUploadedParts 共用的最小形状）。
+ * @typedef {object} S3PartReceipt
+ * @property {number} partNumber
+ * @property {string | null} etag
+ * @property {number} size
+ * @property {string} [sha256]
+ */
+
+/**
+ * 已合并对象的头信息（headMultipartObject 的返回）。
+ * @typedef {object} S3ObjectHead
+ * @property {string | null} taskId
+ * @property {number} length
+ * @property {string | null} etag
+ * @property {string | null} versionId
+ */
+
+/**
+ * @typedef {object} S3NativeMultipartHandle
+ * @property {any} client - S3 客户端（s3client.js 未标注解）
+ * @property {string} key
+ * @property {string} remoteId
+ */
+
+/**
+ * @param {string} id
+ * @returns {boolean}
+ */
 export const isS3NativeId = id => /^53[a-f0-9]{32}$/.test(id || '');
+/**
+ * @param {string} id
+ * @returns {string}
+ */
 export const s3NativeTaskKey = id => `s3-native-upload:${id}`;
+/**
+ * @param {S3NativeTask | null | undefined} task
+ * @returns {boolean}
+ */
 export const isS3NativeTask = task => task?.storageMode === 's3' && task.chunkBackend === 's3-native' &&
   isS3NativeId(task.uploadId);
 
+/**
+ * @param {string} [folder]
+ * @returns {boolean}
+ */
 const folderSafe = folder => !folder || safeNativeS3Path(folder, 900);
+/**
+ * @param {string} code
+ * @param {number} status
+ * @param {string} message
+ * @returns {Response}
+ */
 const protocolError = (code, status, message) => Response.json({ code, retryable: status === 503, error: message }, {
   status, ...(status === 503 ? { headers: { 'Retry-After': '1' } } : {}),
 });
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {{folderPath?: string, fileId?: unknown, rangeSource?: unknown}} options
+ * @returns {boolean}
+ */
 export function eligibleS3NativeTask(env, { folderPath, fileId, rangeSource }) {
   return supportsNativeS3(env) && isSampledUpload(fileId) && rangeSource === undefined &&
     // Leave space for the generated name, extension and s3: metadata key even
@@ -22,10 +89,24 @@ export function eligibleS3NativeTask(env, { folderPath, fileId, rangeSource }) {
     (!folderPath || safeNativeS3Path(folderPath, 384));
 }
 
+/**
+ * @param {string} taskId
+ * @param {string | undefined} folderPath
+ * @param {string} extension
+ * @returns {string}
+ */
 function taskObjectKey(taskId, folderPath, extension) {
   return (folderPath ? folderPath + '/' : '') + `s3_${taskId}.${extension}`;
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} taskId
+ * @param {string | undefined} folderPath
+ * @param {string} extension
+ * @param {unknown} fileType
+ * @returns {Promise<{key: string, uploadId: string, target: string, extension: string}>}
+ */
 export async function createNativeS3Multipart(env, taskId, folderPath, extension, fileType) {
   const scope = s3ProviderScope(env);
   if (!scope || !isS3NativeId(taskId) || !folderSafe(folderPath) || !/^[a-z0-9]{1,80}$/.test(extension)) {
@@ -37,9 +118,15 @@ export async function createNativeS3Multipart(env, taskId, folderPath, extension
   const contentType = typeof fileType === 'string' && /^[\x20-\x7e]{1,256}$/.test(fileType)
     ? fileType : 'application/octet-stream';
   const uploadId = await createS3Client(env).createMultipart(key, taskId, contentType);
-  return { key, uploadId, target, extension };
+  // 上面的守卫已保证 uploadId 为非空字符串（非法时抛错）；经转换告诉 tsc。
+  return { key, uploadId: /** @type {string} */ (uploadId), target, extension };
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {S3NativeTask} task
+ * @returns {Promise<S3NativeMultipartHandle>}
+ */
 async function openNativeMultipart(env, task) {
   const { s3Multipart: scope, uploadId, folderPath } = task || {};
   const target = s3ProviderScope(env);
@@ -51,20 +138,36 @@ async function openNativeMultipart(env, task) {
   return { client: createS3Client(env), key: scope.key, remoteId: scope.uploadId };
 }
 
+/**
+ * @param {S3NativeTask} task
+ * @param {number} number - 分片序号（从 1 开始）
+ * @returns {number}
+ */
 function expectedPartSize(task, number) {
   return Math.min(task.chunkSize, task.fileSize - (number - 1) * task.chunkSize);
 }
 
+/**
+ * @param {{request: Request, env: any}} context
+ * @param {S3NativeTask} task
+ * @param {number} index - 分片下标（从 0 开始）
+ * @param {number} size
+ * @param {string} sha256
+ * @param {{phase?: (name: string) => void}} [timing]
+ * @returns {Promise<Response>}
+ */
 export async function sendNativeS3Part(context, task, index, size, sha256, timing) {
   const { request, env } = context;
+  // FixedLengthStream 是 workerd 全局，TS 5.9 的 DOM lib 未声明；经 globalThis
+  // 读同一全局，调用不变（第 1–2 批做法）。
   if (!isChunkSha256(sha256) || !request.body || size <= 0 || size > MAX_PART_SIZE_S3_NATIVE ||
-      size !== expectedPartSize(task, index + 1) || typeof FixedLengthStream !== 'function') {
+      size !== expectedPartSize(task, index + 1) || typeof /** @type {any} */ (globalThis).FixedLengthStream !== 'function') {
     return protocolError('S3_PART_INVALID', 400, 'S3 分片大小或校验值无效');
   }
   const abort = new AbortController();
   try {
     const { client, key, remoteId } = await openNativeMultipart(env, task);
-    const fixed = new FixedLengthStream(size);
+    const fixed = new (/** @type {any} */ (globalThis).FixedLengthStream)(size);
     const number = index + 1;
     timing?.phase('storage');
     const [etag] = await Promise.all([
@@ -88,6 +191,12 @@ export async function sendNativeS3Part(context, task, index, size, sha256, timin
   }
 }
 
+/**
+ * @param {S3NativeTask} task
+ * @param {S3PartReceipt[]} parts - 远端已列出的分片
+ * @param {S3PartReceipt[]} receipts - 本地回执
+ * @returns {S3PartReceipt[]}
+ */
 function matchingReceipts(task, parts, receipts) {
   const local = new Map(receipts.map(part => [part.partNumber, part]));
   return parts.flatMap(part => {
@@ -98,6 +207,11 @@ function matchingReceipts(task, parts, receipts) {
   });
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {S3NativeTask} task
+ * @returns {Promise<S3PartReceipt[]>}
+ */
 export async function listNativeS3ResumeParts(env, task) {
   const { client, key, remoteId } = await openNativeMultipart(env, task);
   const receipts = await listUploadedParts(env, task.uploadId, { mergeKv: true, totalChunks: task.totalChunks });
@@ -114,9 +228,18 @@ export async function listNativeS3ResumeParts(env, task) {
   }
 }
 
+/**
+ * @param {ReadableStream<Uint8Array>} body
+ * @param {number} size
+ * @param {string} expected
+ * @returns {Promise<boolean>}
+ */
 async function verifyRecoveredRange(body, size, expected) {
   const reader = body.getReader();
-  const digest = typeof crypto.DigestStream === 'function' ? new crypto.DigestStream('SHA-256') : null;
+  // crypto.DigestStream 是 workerd 的 API，TS 5.9 的 DOM lib 未声明；经转换
+  // 读同一全局，调用不变（第 6 批做法）。
+  const DigestStreamCtor = /** @type {any} */ (crypto).DigestStream;
+  const digest = typeof DigestStreamCtor === 'function' ? new DigestStreamCtor('SHA-256') : null;
   const sink = digest?.getWriter();
   digest?.digest.catch(() => {});
   const buffer = digest ? null : new Uint8Array(size); // bounded to one part (20 MiB), never the file
@@ -141,6 +264,13 @@ async function verifyRecoveredRange(body, size, expected) {
   }
 }
 
+/**
+ * @param {any} client - S3 客户端（s3client.js 未标注解）
+ * @param {string} key
+ * @param {S3NativeTask} task
+ * @param {string[]} checksums
+ * @returns {Promise<{key: string, versionId: string | null, recovered: boolean} | {response: Response} | null>}
+ */
 async function recoverNativeS3Object(client, key, task, checksums) {
   const head = await client.headMultipartObject(key);
   if (!head) return null;
@@ -158,6 +288,12 @@ async function recoverNativeS3Object(client, key, task, checksums) {
   return { key, versionId: head.versionId, recovered: true };
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} slug
+ * @param {string} fileKey
+ * @returns {Promise<Response | null>}
+ */
 export async function nativeS3SharePending(env, slug, fileKey) {
   if (!slug) return null;
   // KV lacks compare-and-set. Do not try to repair this by overwriting a
@@ -167,6 +303,12 @@ export async function nativeS3SharePending(env, slug, fileKey) {
   return protocolError('S3_SHARE_PUBLISH_PENDING', 409, 'S3 文件已保存，短链仍未确认；请在后台确认或重新保存该文件的短链后重试完成');
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {S3NativeTask} task
+ * @param {string[]} checksums
+ * @returns {Promise<{key?: string, versionId?: string | null, response?: Response}>}
+ */
 export async function finalizeNativeS3(env, task, checksums) {
   const retry = () => ({ response: protocolError('S3_COMPLETE_RETRY', 503, 'S3 合并结果待确认，请重试完成') });
   if (!Array.isArray(checksums) || checksums.length !== task.totalChunks || !checksums.every(isChunkSha256)) {
@@ -200,6 +342,11 @@ export async function finalizeNativeS3(env, task, checksums) {
   }
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {S3NativeTask} task
+ * @returns {Promise<{alreadyCompleted: boolean}>}
+ */
 export async function abortNativeS3(env, task) {
   const { client, key, remoteId } = await openNativeMultipart(env, task);
   try {

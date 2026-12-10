@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Paste 的 D1 数据访问层（对应 migrations/0005_tokens_pastes_audit.sql）。
  *
@@ -31,11 +32,31 @@
 import { changedCount } from './d1-result.js';
 import { ensureSchema } from './schema.js';
 
-/** D1 是否可用（绑定名 DB）。 */
+/**
+ * pastes 表的一行（rowToPaste 的返回；与 KV 版 summarize() 的对外摘要
+ * 不同，这里是完整记录，含 content 与密码哈希/盐）。
+ * @typedef {object} PasteRecord
+ * @property {string} id
+ * @property {string} content
+ * @property {string} language
+ * @property {number} createdAt
+ * @property {number | null} expiresAt
+ * @property {number} size
+ * @property {string | null} passwordHash
+ * @property {string | null} passwordSalt
+ */
+
+/** D1 是否可用（绑定名 DB）。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {boolean}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
 
+/**
+ * @returns {number}
+ */
 function now() {
   return Date.now();
 }
@@ -49,6 +70,7 @@ function now() {
  * 由调用方决定暴露哪一层，数据层不替业务做脱敏决策。
  *
  * @param {object} row
+ * @returns {PasteRecord | null}
  */
 export function rowToPaste(row) {
   if (!row) return null;
@@ -72,7 +94,7 @@ export function rowToPaste(row) {
  *
  * @param {any} env
  * @param {string} pasteId
- * @returns {Promise<object|null>} 记录；未命中或已过期返回 null
+ * @returns {Promise<PasteRecord | null>} 记录；未命中或已过期返回 null
  */
 export async function getPasteRecord(env, pasteId) {
   await ensureSchema(env);
@@ -96,7 +118,7 @@ export async function getPasteRecord(env, pasteId) {
  * 写入 paste（upsert）。
  *
  * @param {any} env
- * @param {object} record - 完整记录（见 rowToPaste 的逆）
+ * @param {Partial<PasteRecord>} [record] - 完整记录（见 rowToPaste 的逆）
  * @returns {Promise<{ok: boolean, disabled?: boolean, error?: string}>}
  */
 export async function putPasteRecord(env, record = {}) {
@@ -142,7 +164,7 @@ export async function putPasteRecord(env, record = {}) {
  *
  * @param {any} env
  * @param {{limit?: number, offset?: number}} options
- * @returns {Promise<{items: object[], total: number, disabled?: boolean}>}
+ * @returns {Promise<{items: (PasteRecord | null)[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listPasteRecords(env, options = {}) {
   await ensureSchema(env);
@@ -176,7 +198,9 @@ export async function listPasteRecords(env, options = {}) {
 
 /**
  * 删除单个 paste。
- * @returns {Promise<{ok: boolean, deleted?: number, disabled?: boolean}>}
+ * @param {any} env
+ * @param {string} pasteId
+ * @returns {Promise<{ok: boolean, deleted?: number, disabled?: boolean, error?: string}>}
  */
 export async function deletePasteRecord(env, pasteId) {
   await ensureSchema(env);
@@ -199,7 +223,7 @@ export async function deletePasteRecord(env, pasteId) {
  * 即便这个函数从不运行，用户也看不到过期内容。
  *
  * @param {any} env
- * @returns {Promise<{ok: boolean, deleted?: number, disabled?: boolean}>}
+ * @returns {Promise<{ok: boolean, deleted?: number, disabled?: boolean, error?: string}>}
  */
 export async function purgeExpiredPastes(env) {
   await ensureSchema(env);
@@ -222,7 +246,9 @@ export async function purgeExpiredPastes(env) {
  * 只查主键，不关心是否过期 —— 过期记录一旦被新记录撞上，upsert 会覆盖它，
  * 而覆盖正是想要的结果。
  *
- * @returns {Promise<{exists: boolean, disabled?: boolean}>}
+ * @param {any} env
+ * @param {string} pasteId
+ * @returns {Promise<{exists: boolean, disabled?: boolean, error?: string}>}
  */
 export async function pasteIdExists(env, pasteId) {
   await ensureSchema(env);
