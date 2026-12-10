@@ -1,3 +1,4 @@
+// @ts-check
 import { redactSecrets } from './redact.js';
 
 const JSON_HEADERS = {
@@ -5,6 +6,12 @@ const JSON_HEADERS = {
   'Cache-Control': 'no-store',
 };
 
+/**
+ * @param {Record<string, unknown>} [payload]
+ * @param {number} [status]
+ * @param {Record<string, string>} [headers]
+ * @returns {Response}
+ */
 export function apiSuccess(payload = {}, status = 200, headers = {}) {
   return new Response(
     JSON.stringify({
@@ -21,6 +28,14 @@ export function apiSuccess(payload = {}, status = 200, headers = {}) {
   );
 }
 
+/**
+ * @param {string} code
+ * @param {string} message
+ * @param {number} [status]
+ * @param {Record<string, unknown>} [extra]
+ * @param {Record<string, string>} [headers]
+ * @returns {Response}
+ */
 export function apiError(code, message, status = 400, extra = {}, headers = {}) {
   return new Response(
     JSON.stringify({
@@ -41,6 +56,10 @@ export function apiError(code, message, status = 400, extra = {}, headers = {}) 
   );
 }
 
+/**
+ * @param {unknown} [rawValue]
+ * @returns {string}
+ */
 export function decodePathParam(rawValue = '') {
   try {
     return decodeURIComponent(String(rawValue || ''));
@@ -49,12 +68,29 @@ export function decodePathParam(rawValue = '') {
   }
 }
 
+/**
+ * @typedef {object} ParsePositiveIntOptions
+ * @property {number} [defaultValue] - Returned when the input is not finite
+ * @property {number} [min] - Lower clamp, inclusive
+ * @property {number} [max] - Upper clamp, inclusive
+ */
+
+/**
+ * @param {unknown} rawValue
+ * @param {ParsePositiveIntOptions} [options]
+ * @returns {number}
+ */
 export function parsePositiveInt(rawValue, { defaultValue = 0, min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   const parsed = Number.parseInt(String(rawValue ?? ''), 10);
   if (!Number.isFinite(parsed)) return defaultValue;
   return Math.min(Math.max(parsed, min), max);
 }
 
+/**
+ * @param {Request} request
+ * @param {string} path
+ * @returns {string}
+ */
 export function buildAbsoluteUrl(request, path) {
   const origin = new URL(request.url).origin;
   const normalizedPath = String(path || '').startsWith('/') ? String(path) : `/${String(path || '')}`;
@@ -65,6 +101,25 @@ export function buildAbsoluteUrl(request, path) {
  * Map a thrown token/validation error to a proper API error response.
  * Used by admin token routes for strict INVALID_SCOPE / INVALID_EXPIRY /
  * INVALID_POLICY handling (requirements #8, #9, #10).
+ *
+ * Only `code` selects the response; the detail fields are validated again
+ * (Array.isArray) before being echoed, so a forged shape cannot smuggle
+ * non-array values into the response.
+ *
+ * @typedef {object} TokenOperationError
+ * @property {unknown} [code]
+ * @property {string} [message]
+ * @property {unknown} [invalidScopes]
+ * @property {unknown} [invalidStorages]
+ * @property {unknown} [invalidMimeTypes]
+ * @property {unknown} [invalidHosts]
+ */
+
+/**
+ * @param {TokenOperationError} error
+ * @param {string} [fallbackCode]
+ * @param {number} [fallbackStatus]
+ * @returns {Response}
  */
 export function tokenErrorResponse(error, fallbackCode = 'TOKEN_OPERATION_FAILED', fallbackStatus = 400) {
   const code = String(error?.code || '');
@@ -93,6 +148,15 @@ export function tokenErrorResponse(error, fallbackCode = 'TOKEN_OPERATION_FAILED
  * Parse user-facing expiry input for token create/update.
  * Supports ISO-8601 strings, expiresAtMs, expiresIn/expires_in (seconds) and
  * expiresInDays. Bare numeric expiresAt throws INVALID_EXPIRY.
+ *
+ * @typedef {object} TokenExpiry
+ * @property {'expiresAtMs' | 'iso' | 'ms' | 'none'} kind
+ * @property {unknown} value
+ */
+
+/**
+ * @param {Record<string, unknown>} [body]
+ * @returns {TokenExpiry}
  */
 export function parseTokenExpiryFromBody(body = {}) {
   if (Object.prototype.hasOwnProperty.call(body, 'expiresAtMs')) {

@@ -1,6 +1,12 @@
+// @ts-check
 import { chunkSha256 } from './upload-integrity.js';
 import { sizedByteStream } from './upload-byte-stream.js';
 
+/**
+ * @param {string} code - Machine-readable error code
+ * @param {string} message
+ * @param {number} [status] - HTTP status, defaults to 400
+ */
 export class ImportError extends Error {
   constructor(code, message, status = 400) {
     super(message);
@@ -15,6 +21,22 @@ const STREAM_CHUNK = 64 * 1024;
 // Deduplication happens before publishing, so one copy of the source is kept.
 // A reliable identity length uses one allocation. Otherwise fill capped slabs:
 // extending an almost-full 100 MiB file must not copy the first 64 MiB again.
+/**
+ * Imported image bytes, assembled lazily from capped slabs.
+ * @typedef {object} ImportImage
+ * @property {number} size - Total bytes read
+ * @property {Uint8Array<ArrayBuffer>} head - First 256 bytes
+ * @property {() => ArrayBuffer} buffer - Contiguous copy of all bytes
+ * @property {(name: string, type: string) => File} toFile
+ * @property {() => ArrayBuffer | ReadableStream<Uint8Array<ArrayBuffer>>} binaryBody
+ * @property {() => Promise<string>} sha256 - Hex SHA-256 of the bytes
+ */
+
+/**
+ * @param {Response} response
+ * @param {number} maxBytes
+ * @returns {Promise<ImportImage>}
+ */
 export async function readImportImage(response, maxBytes) {
   const lengthHeader = response.headers.get('Content-Length');
   const length = lengthHeader !== null && /^\d+$/.test(lengthHeader) ? Number(lengthHeader) : null;
@@ -29,10 +51,15 @@ export async function readImportImage(response, maxBytes) {
   if (!response.body) throw new ImportError('IMPORT_EMPTY', 'Remote response has no body.');
 
   const reader = response.body.getReader();
-  const hash = typeof crypto.DigestStream === 'function' ? new crypto.DigestStream('SHA-256') : null;
+  // crypto.DigestStream is not in the TS 5.9 DOM lib; read it through a
+  // cast so the runtime call stays exactly the same.
+  const DigestStreamCtor = /** @type {any} */ (crypto).DigestStream;
+  const hash = typeof DigestStreamCtor === 'function' ? new DigestStreamCtor('SHA-256') : null;
   const writer = hash?.getWriter();
   hash?.digest.catch(() => {});
-  let size = 0, used = 0, parts = [];
+  let size = 0, used = 0;
+  /** @type {Uint8Array<ArrayBuffer>[]} */
+  let parts = [];
   try {
     for (;;) {
       const { done, value } = await reader.read();
