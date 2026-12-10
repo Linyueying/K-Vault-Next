@@ -8,6 +8,7 @@
  * 不用去翻 Workers 日志，也不用手动执行 SQL。
  *
  * GET 只读；?counts=0 跳过行数统计（表很大时更快）。
+ * GET ?check=consistency 只读检查有限样本，不运行迁移。
  * POST ?apply=1 + application/json 显式重查与修复结构，不触发 KV 接管。
  *
  * 只返回结构与计数，**不返回任何文件元数据**，避免信息泄露。
@@ -15,6 +16,7 @@
 import { ensureSchema, schemaStatus, MIGRATIONS } from '../../utils/schema.js';
 import { d1UpgradeStatus } from '../../utils/d1-upgrade.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
+import { parseConsistencyQuery, readDataConsistency } from '../../utils/data-consistency.js';
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -27,6 +29,20 @@ export async function onRequest(context) {
   if ((!apply && request.method !== 'GET') || (apply && request.method !== 'POST')) {
     return apiError('METHOD_NOT_ALLOWED', apply ? 'Apply migrations with POST and JSON.' : 'Method not allowed.',
       405, {}, { Allow: apply ? 'POST, OPTIONS' : 'GET, OPTIONS' });
+  }
+  if (url.searchParams.get('check') === 'consistency') {
+    if (apply) return apiError('INVALID_CHECK', '检查不能与结构修复同时请求。', 400);
+    const origin = request.headers.get('Origin');
+    if ((origin && origin !== url.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site') {
+      return apiError('ORIGIN_MISMATCH', '无效的请求来源。', 403);
+    }
+    const options = parseConsistencyQuery(url.searchParams);
+    if (!options) return apiError('INVALID_CHECK', '检查范围或游标无效。', 400);
+    return apiSuccess(await readDataConsistency(env, options), 200, {
+      'Cache-Control': 'private, no-store',
+      'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store',
+    });
   }
   if (apply) {
     const origin = request.headers.get('Origin');

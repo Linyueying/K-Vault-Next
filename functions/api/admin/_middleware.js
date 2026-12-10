@@ -39,10 +39,13 @@ export async function onRequest(context) {
     );
   }
 
-  const pathname = new URL(request.url).pathname.replace(/\/+$/, '').toLowerCase();
-  const recovery = ['/api/admin/d1-upgrade', '/api/admin/db-status'].includes(pathname);
+  const url = new URL(request.url);
+  const pathname = url.pathname.replace(/\/+$/, '').toLowerCase();
+  const consistency = pathname === '/api/admin/db-status' && url.searchParams.get('check') === 'consistency';
+  const recovery = !consistency && ['/api/admin/d1-upgrade', '/api/admin/db-status'].includes(pathname);
   // Diagnostic requests must not write schema just to verify a session cookie.
-  // Basic credentials still allow recovery when an old session schema is absent.
+  // Ordinary diagnostics retain Basic-first recovery. The consistency report
+  // follows the same credential ordering as other authenticated admin routes.
   const authResult = await checkAuthentication(context, {
     readOnlySession: pathname === '/api/admin/db-status',
     guardBasic: true,

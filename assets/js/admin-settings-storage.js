@@ -1,5 +1,55 @@
 /* 管理后台：存储、上传与 Show 的状态和操作。data 工厂为每个应用实例创建独立表单。 */
 window.KVaultAdminStorage = {
+  /** @returns {{consistencyChecks: Array<object>, consistencyBusy: boolean, consistencyError: string}} */
+  consistencyData() { return {
+    consistencyChecks: [], consistencyBusy: false, consistencyError: '',
+  }; },
+  consistencyMethods: {
+    /**
+     * Read a new sample or the next page of one category; never repair data.
+     * @param {string} [scope]
+     * @param {string} [after]
+     * @returns {Promise<void>}
+     */
+    async checkDataConsistency(scope = 'all', after = '') {
+      if (this.consistencyBusy) return;
+      this.consistencyBusy = true;
+      this.consistencyError = '';
+      try {
+        const query = new URLSearchParams({ check: 'consistency', scope });
+        if (after) query.set('after', after);
+        const report = await KVault.fetchJSON('/api/admin/db-status?' + query);
+        if (report.success !== true || !Array.isArray(report.checks) || !Number.isFinite(report.checkedAt) ||
+            report.checks.length !== (scope === 'all' ? 4 : 1) ||
+            (scope !== 'all' && report.checks[0]?.scope !== scope)) throw new Error('invalid consistency report');
+        const checks = report.checks.map(item => ({ ...item, checkedAt: report.checkedAt }));
+        this.consistencyChecks = scope === 'all' ? checks : this.consistencyChecks.map(item =>
+          item.scope === scope ? checks[0] : item);
+      } catch {
+        this.consistencyError = '没能读取本次检查结果。请确认管理员已登录后重试。';
+      } finally {
+        this.consistencyBusy = false;
+      }
+    },
+    /** @param {string} key @returns {string} */
+    consistencyLabel(key) {
+      return ({
+        records: 'D1 文件记录与 R2 索引', sessions: 'D1 上传任务', parts: 'D1 分片记录',
+        objects: 'R2 未引用对象',
+        complete: '此范围无后续页', partial: '仅完成部分核对',
+        not_checked: '未检查', unavailable: '读取失败',
+        d1_not_bound: '未绑定 D1。', d1_not_authoritative: '当前 D1 尚未接管，不能据此判断记录缺失。',
+        d1_binding_mismatch: 'D1 绑定与已接管数据库不匹配。', d1_read_failed: '读取 D1 失败或所需表未就绪。',
+        r2_not_bound: '未绑定可读取的 R2。', legacy_index_unavailable: '无法核对旧 KV 记录。',
+        r2_read_failed: '无法读取当前 R2 绑定。',
+        abnormal_file_record: '文件记录字段异常', missing_r2_object_key: 'R2 记录缺少对象键',
+        indexed_r2_object_missing: '当前 R2 绑定找不到索引所指对象',
+        abnormal_expiry: '过期时间字段异常', expired_active_session: '已过期、未结束的上传任务',
+        expired_part: '已过期、仍保留的分片记录',
+        unreferenced_r2_object: '对象存在，未匹配 D1、移动任务或旧 KV 记录',
+      })[key] || '未知结果';
+    },
+  },
   showLibraryData() { return {
     showEntries: [], showNext: null, showLoading: false, showBusy: false,
     showError: '', showEditing: null,

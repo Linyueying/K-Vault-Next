@@ -603,6 +603,62 @@ paths:
       responses:
         '405':
           description: "Method Not Allowed (Allow: POST, OPTIONS)"
+  /api/admin/db-status:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Read a bounded data consistency report
+      description: Same-origin only, never applies schema changes or repairs records. This operation describes the consistency report mode.
+      parameters:
+        - name: check
+          in: query
+          required: true
+          schema: { type: string, enum: [consistency] }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [all, records, sessions, parts, objects], default: all }
+        - name: after
+          in: query
+          description: Use the preceding report's next token with the same non-all scope.
+          schema: { type: string, maxLength: 4096 }
+      responses:
+        '200':
+          description: Report; each category describes only the scanned page and supported sources.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, checkedAt, checks]
+                properties:
+                  success: { type: boolean }
+                  checkedAt: { type: integer, description: Unix time in milliseconds }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      required: [scope, coverage, scanned, notChecked, findings, examples, next]
+                      properties:
+                        scope: { type: string, enum: [records, sessions, parts, objects] }
+                        coverage: { type: string, enum: [complete, partial, not_checked, unavailable] }
+                        scanned: { type: integer, minimum: 0 }
+                        notChecked: { type: integer, minimum: 0 }
+                        findings:
+                          type: object
+                          additionalProperties: { type: integer, minimum: 1 }
+                        examples:
+                          type: array
+                          items:
+                            type: object
+                            required: [kind, locator]
+                            properties:
+                              kind: { type: string }
+                              locator: { type: string, pattern: '^[a-f0-9]{16}$' }
+                        next: { type: string, nullable: true }
+                        reason: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { description: Admin authentication required }
+        '403': { description: Cross-origin request rejected }
+        '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
   /api/admin/tokens:
     get:
       tags: [Admin]
