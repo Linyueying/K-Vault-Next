@@ -1,3 +1,4 @@
+// @ts-check
 import { onRequest as serveFileInternal } from '../../../file/[[path]].js';
 import { deleteFileResponse } from '../../manage/delete/[id].js';
 import { apiError, apiSuccess, decodePathParam } from '../../../utils/api-v1.js';
@@ -5,6 +6,8 @@ import { apiError, apiSuccess, decodePathParam } from '../../../utils/api-v1.js'
 /**
  * 把 params 中的 path / id 统一解析成单个字符串 ID。
  * [[path]] 路由下，params.path 可能是数组（多层路径），需要 join 后再解码。
+ * @param {any} params - Pages 路由参数（path / id）
+ * @returns {string}
  */
 function resolveFileId(params) {
   const raw = params?.path ?? params?.id;
@@ -12,6 +15,10 @@ function resolveFileId(params) {
   return decodePathParam(joined);
 }
 
+/**
+ * @param {any} context - Pages Function 上下文（request / params / env）
+ * @returns {Promise<Response>}
+ */
 async function handleRead(context) {
   const id = resolveFileId(context.params);
   if (!id) {
@@ -56,6 +63,10 @@ async function handleRead(context) {
   return response;
 }
 
+/**
+ * @param {any} context - Pages Function 上下文（request / params / env）
+ * @returns {Promise<Response>}
+ */
 async function handleDelete(context) {
   const id = resolveFileId(context.params);
   if (!id) {
@@ -93,6 +104,10 @@ async function handleDelete(context) {
   }, response.status);
 }
 
+/**
+ * @param {any} context - Pages Function 上下文（request / params / env）
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const method = String(context.request.method || 'GET').toUpperCase();
 

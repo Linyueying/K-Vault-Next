@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { 
   checkAuthentication,
@@ -15,6 +16,10 @@ import { normalizePathname } from '../../utils/path-normalize.js';
  */
 const LOGIN_HELPER_PATH = '/api/manage/login';
 
+/**
+ * @param {Request} request
+ * @returns {boolean}
+ */
 function isLoginHelper(request) {
   try {
     // 规范化 + 小写：与路由的大小写不敏感行为一致。
@@ -30,6 +35,10 @@ function isLoginHelper(request) {
   }
 }
 
+/**
+ * @param {any} context - Pages Function 上下文（request / env / next）
+ * @returns {Promise<Response>}
+ */
 async function errorHandling(context) {
     try {
       return await context.next();
@@ -46,6 +55,10 @@ async function errorHandling(context) {
     
     
   
+/**
+ * @param {any} context - Pages Function 上下文（request / env / next / data）
+ * @returns {Promise<Response>}
+ */
   async function authentication(context) {
     // 检查 KV 是否绑定
     if (typeof context.env.img_url == "undefined" || context.env.img_url == null || context.env.img_url == "") {

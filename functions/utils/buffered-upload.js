@@ -127,13 +127,16 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
       break;
     }
     case 'huggingface': {
-      // uploadToHuggingFace 的 JSDoc 称 bytes 为 ArrayBuffer，但经
-      // writeBufferedObject 流入的也可能是 Uint8Array（upload-from-url 的
-      // content 就是 bufferRemoteFile 拼的 Uint8Array）；被调方只用
-      // new Uint8Array/slice/fetch body，三者在 Uint8Array 上同样成立。
-      // 经 any 传入同一值，调用不变；待 huggingface.js 标注时去掉转换。
-      const r = await uploadToHuggingFace(/** @type {any} */ (bytes), path, fileName, env, sha256);
-      if (!r.success) throw new BufferedProviderError(r.error || 'HuggingFace 上传失败');
+      // uploadToHuggingFace 的类型约定是 ArrayBuffer；经 writeBufferedObject
+      // 流入的也可能是 Uint8Array（upload-from-url 的 content 就是
+      // bufferRemoteFile 拼的 Uint8Array），被调方只用 new Uint8Array /
+      // slice / fetch body，三者在 Uint8Array 上同样成立；ReadableStream
+      // 在此前已被拒绝（不支持的流式目标会抛错）。在此转为约定的
+      // ArrayBuffer 类型，同一值，调用不变。
+      const r = await uploadToHuggingFace(/** @type {ArrayBuffer} */ (bytes), path, fileName, env, sha256);
+      // success 是 true/false 字面量联合；strictNullChecks 关时真值判断
+      // 不收窄 else 分支，须用 === false 显式比较（第 9 批做法）。
+      if (r.success === false) throw new BufferedProviderError(r.error || 'HuggingFace 上传失败');
       key = `hf:${publicId}`;
       fields = { hfPath: path };
       rollback = { type: storage, path };

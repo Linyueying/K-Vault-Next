@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 分享总览接口 —— `GET /api/manage/shares`
  *
@@ -27,8 +28,22 @@ import { listSharedRecords } from '../../utils/file-record.js';
 import { buildShareRecord, hasActiveShare } from '../../utils/share-options.js';
 import { handleApiPreflight } from '../../utils/cors.js';
 
+/**
+ * 分享列表响应的载荷；stats 只在 includeStats 开启时附加。
+ * @typedef {object} ShareListPayload
+ * @property {boolean} success
+ * @property {Array<ReturnType<typeof buildShareRecord>>} shares
+ * @property {number} count
+ * @property {string} [source]
+ * @property {ReturnType<typeof computeShareStats>} [stats]
+ */
+
 /** 计数读取的并发批大小（仅 KV 兜底路径使用）。 */
 
+/**
+ * @param {any} context - Pages Function 上下文（request / env）
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env } = context;
 
@@ -51,6 +66,7 @@ export async function onRequest(context) {
     const d1 = await listSharedRecords(env);
     if (!d1.disabled) {
       const shares = d1.files.map(item => buildShareRecord(item.metadata, item.name));
+      /** @type {ShareListPayload} */
       const payload = { success: true, shares, count: shares.length, source: 'd1' };
       if (includeStats) payload.stats = computeShareStats(shares);
       return jsonResponse(payload);
@@ -72,6 +88,7 @@ export async function onRequest(context) {
     );
 
     const shares = sharedFiles.map(file => buildShareRecord(file.metadata, file.name));
+    /** @type {ShareListPayload} */
     const payload = { success: true, shares, count: shares.length };
     if (includeStats) payload.stats = computeShareStats(shares);
     return jsonResponse(payload);
@@ -83,7 +100,8 @@ export async function onRequest(context) {
 
 /**
  * 汇总统计，供面板顶部的概览卡片使用。
- * @param shares - `buildShareRecord()` 产出的记录数组。
+ * @param {Array<ReturnType<typeof buildShareRecord>>} shares - `buildShareRecord()` 产出的记录数组。
+ * @returns {{total: number, active: number, expired: number, passwordProtected: number}}
  */
 function computeShareStats(shares) {
   const expired = shares.filter(share => share.expired).length;
@@ -95,6 +113,11 @@ function computeShareStats(shares) {
   };
 }
 
+/**
+ * @param {unknown} body
+ * @param {number} [status]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

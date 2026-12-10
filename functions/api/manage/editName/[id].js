@@ -1,8 +1,13 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
 import { updateFileMetadataFields } from '../../../utils/metadata-d1.js';
 import { purgeByteCache } from '../../../utils/byte-cache.js';
 
+/**
+ * @param {string} [raw] - 路由参数 id（字符串）
+ * @returns {string}
+ */
 function decodeFileId(raw) {
   try {
     return decodeURIComponent(raw || '');
@@ -12,10 +17,20 @@ function decodeFileId(raw) {
 }
 
 // 记录定位统一走 utils/file-record.js（索引加速，行为与原有本地实现一致）
+/**
+ * @param {any} env - Pages 环境绑定
+ * @param {string} fileId
+ * @returns {Promise<import('../../../utils/file-record.js').FileLookup>}
+ */
 function getRecordWithKey(env, fileId) {
   return findRecordWithKey(env, fileId, { fresh: true });
 }
 
+/**
+ * @param {unknown} body
+ * @param {number} [status]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -23,11 +38,18 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-/** D1 是否可用（绑定名 DB）。 */
+/** D1 是否可用（绑定名 DB）。
+ * @param {any} env - Pages 环境绑定
+ * @returns {boolean}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
 
+/**
+ * @param {any} context - Pages Function 上下文（request / params / env）
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, params, env } = context;
 
