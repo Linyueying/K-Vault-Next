@@ -231,7 +231,7 @@
         <button class="tool-btn tool-ghost-btn file-upload-trigger" type="button"
                 @click="openAdminUpload()" aria-haspopup="dialog" title="上传到当前目录">
           <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>
+            <path v-for="path in transferIconPaths('upload')" :key="path" :d="path"/>
           </svg>
           <span>上传</span>
         </button>
@@ -633,7 +633,11 @@
       </div>
       <ul v-if="visibleTransferRecords.length" class="admin-transfer-records" aria-label="传输任务">
         <li v-for="record in visibleTransferRecords" :key="record.id" class="kv-transfer-card">
-          <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="transferIcon(record.kind)"></i></span>
+          <span class="kv-transfer-card__icon" aria-hidden="true">
+            <svg class="lucide-ico" viewBox="0 0 24 24">
+              <path v-for="path in transferIconPaths(record.kind)" :key="path" :d="path"/>
+            </svg>
+          </span>
           <div class="kv-transfer-card__body">
             <strong class="kv-transfer-card__name" :title="record.name">{{ record.name }}</strong>
             <div class="kv-transfer-card__meta">

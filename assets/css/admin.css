@@ -1205,7 +1205,8 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .search-box input{font-size:.82rem}
   .toolbar-tools{gap:6px;flex-wrap:nowrap}
   .dir-actions{gap:6px}
-  .file-upload-trigger .lucide-ico{display:none}
+  .file-upload-trigger{gap:4px}
+  .file-upload-trigger .lucide-ico{width:14px;height:14px}
   .dir-actions .file-new-folder{padding:0 10px;gap:5px;font-size:.8rem}
   .file-new-folder__full{display:none}
   .file-new-folder__short{display:inline}
