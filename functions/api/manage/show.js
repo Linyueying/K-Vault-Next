@@ -1,8 +1,14 @@
+// @ts-check
 import { sanitizeShareText } from '../../utils/share-options.js';
 import {
   SHOW_WRITE_LIMIT, showCursor, showFiles, showJson, showKind, showPage, showReady,
 } from '../../utils/show.js';
 
+/**
+ * 标签归一化（NFKC、全角 # 去掉、空白折叠、截断到 40 字符；非字符串返回空串）。
+ * @param {unknown} value - 原始标签值
+ * @returns {string}
+ */
 function normalizeTag(value) {
   if (typeof value !== 'string') return '';
   return sanitizeShareText(value.normalize('NFKC').trim().replace(/^#+/, '').replace(/\s+/gu, ' '), 40);
@@ -10,6 +16,11 @@ function normalizeTag(value) {
 
 const notConfigured = () => showJson({ error: 'Show 需要绑定 D1 数据库（DB）。' }, 503);
 
+/**
+ * GET /api/manage/show → 分页列出 Show 作品（管理端；未就绪时 503）。
+ * @param {{ request: Request, env: any }} context - Pages Function 上下文
+ * @returns {Promise<Response>} `{items, next}` 列表 JSON
+ */
 export async function onRequestGet({ request, env }) {
   const before = showCursor(request);
   if (Number.isNaN(before)) return showJson({ error: '无效的翻页参数' }, 400);
@@ -17,6 +28,11 @@ export async function onRequestGet({ request, env }) {
   return showJson(await showPage(env, before, true));
 }
 
+/**
+ * POST /api/manage/show → 发布 / 编辑 / 删除 Show 作品（管理端；同源校验）。
+ * @param {{ request: Request, env: any }} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{added, existing, rejected}` 或 `{ok: true}`；参数错误 400，未就绪 503
+ */
 export async function onRequestPost({ request, env }) {
   const origin = request.headers.get('Origin');
   if (origin && origin !== new URL(request.url).origin) return showJson({ error: '请求来源无效' }, 403);

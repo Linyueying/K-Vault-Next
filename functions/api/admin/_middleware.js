@@ -1,3 +1,4 @@
+// @ts-check
 import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
@@ -16,6 +17,9 @@ import { authFailureHeaders } from '../../utils/auth-failure-guard.js';
  * Public browse / guest upload modes never grant anonymous admin access.
  * /api/admin/** is never opened for cross-origin access (preflight answers
  * 204 without ACAO, browser blocks the actual request).
+ *
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 鉴权通过时调 context.next() 继续处理
  */
 export async function onRequest(context) {
   const { request, env } = context;

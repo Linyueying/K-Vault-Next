@@ -15,10 +15,23 @@
  * 代价是多一次请求；因为缩略图失败不影响主上传（前端只告警），可接受。
  */
 
+// @ts-check
 import { getRecordWithKey } from '../../utils/file-record.js';
 import { putThumb, parseFileKey, THUMB_MAX_BYTES } from '../../utils/thumb-store.js';
 import { getThumbConfig } from '../../utils/runtime-config.js';
 
+/**
+ * 缩略图配置（runtime-config.js 的 thumb 组：fromEnv 与 normalizeThumbConfig 均返回这 4 个字段；source 为 'kv'|'env'）。
+ * @typedef {{
+ *   enabled: boolean, maxEdge: number, quality: number, backend: string, source: 'kv'|'env'
+ * }} ThumbConfig
+ */
+
+/**
+ * PUT/POST /api/thumb/<fileKey> → 给一个已存在的文件上传缩略图（缩略图关闭时 404）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功 204；非图片 415，空内容 400，超限 413，目标不存在 404
+ */
 export async function onRequest(context) {
   const { request, env } = context;
   const method = String(request.method || '').toUpperCase();
@@ -30,7 +43,8 @@ export async function onRequest(context) {
   const key = parseFileKey(context.params);
   if (!key) return json({ error: '缺少文件 key' }, 400);
 
-  const config = await getThumbConfig(env);
+  // getRuntimeConfig 声明返回 Promise<object>，字段读取需转换（同一值）。
+  const config = /** @type {ThumbConfig} */ (await getThumbConfig(env));
   if (config && config.enabled === false) {
     // 关闭时对外表现成"这个端点不存在"，与 /mcp 的 fail-closed 同构。
     return json({ error: 'THUMBNAIL_DISABLED' }, 404);
@@ -68,6 +82,13 @@ export async function onRequest(context) {
   return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
 }
 
+/**
+ * 统一的 JSON 响应。
+ * @param {any} body - 响应体
+ * @param {number} status - HTTP 状态码
+ * @param {Record<string, string>} [extraHeaders] - 附加响应头
+ * @returns {Response}
+ */
 function json(body, status, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,

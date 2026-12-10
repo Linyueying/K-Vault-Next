@@ -6,9 +6,24 @@
  *
  * 鉴权由 api/manage/_middleware.js 统一兜底，这里不再重复校验。
  */
+// @ts-check
 import { getAirdropConfig } from '../../utils/runtime-config.js';
 import { getUsageStats, clearStats, pruneStats, resolveBackend, jsonResponse } from '../../utils/airdrop.js';
 
+/**
+ * 隔空投送当前配置（runtime-config.js 的 airdrop 组：fromEnv 返回这 7 个字段；source 为 'kv'|'env'）。
+ * @typedef {{
+ *   enabled: boolean, guestAllowed: boolean, guestReceiveAllowed: boolean,
+ *   maxFileSize: number, dailyLimit: number, ttlMinutes: number,
+ *   statsRetention: number, source: 'kv'|'env'
+ * }} AirdropConfigView
+ */
+
+/**
+ * GET /api/manage/airdrop-stats?days=7 → 用量统计（概览 / 按天 / 最近记录）+ 当前配置与中转节点。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{success, stats, statsError, config, backend}`；未绑 D1 时 503
+ */
 export async function onRequestGet(context) {
   const { request, env } = context;
 
@@ -30,7 +45,8 @@ export async function onRequestGet(context) {
     statsError = error?.message || '读取统计失败';
   }
 
-  const cfg = await getAirdropConfig(env);
+  // getRuntimeConfig 声明返回 Promise<object>，字段读取需转换（同一值）。
+  const cfg = /** @type {AirdropConfigView} */ (await getAirdropConfig(env));
   const backend = resolveBackend(env);
   return jsonResponse({
     success: true,
@@ -50,13 +66,18 @@ export async function onRequestGet(context) {
   });
 }
 
+/**
+ * DELETE /api/manage/airdrop-stats → 清空历史统计。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{success, statsRetention}`；未绑 D1 时 503
+ */
 export async function onRequestDelete(context) {
   const { env } = context;
   if (!env?.DB || typeof env.DB.prepare !== 'function') {
     return jsonResponse({ error: '未绑定 D1，无法清空统计。', code: 'NO_D1' }, 503);
   }
   try {
-    const cfg = await getAirdropConfig(env);
+    const cfg = /** @type {AirdropConfigView} */ (await getAirdropConfig(env));
     await clearStats(env);
     return jsonResponse({ success: true, statsRetention: cfg.statsRetention });
   } catch (error) {
@@ -72,13 +93,18 @@ export async function onRequestDelete(context) {
  * 平时由 recordStat 抽样自动执行；这个入口给管理员一个"现在就整理一下"的按钮，
  * 也方便在把保留条数调小之后立刻让新上限生效。
  */
+/**
+ * POST /api/manage/airdrop-stats → 手动触发一次「按保留条数清理」（只删超出保留上限的最旧记录）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{success, deleted, retention}`；未绑 D1 时 503
+ */
 export async function onRequestPost(context) {
   const { env } = context;
   if (!env?.DB || typeof env.DB.prepare !== 'function') {
     return jsonResponse({ error: '未绑定 D1，无法清理统计。', code: 'NO_D1' }, 503);
   }
   try {
-    const cfg = await getAirdropConfig(env);
+    const cfg = /** @type {AirdropConfigView} */ (await getAirdropConfig(env));
     const result = await pruneStats(env, cfg.statsRetention);
     return jsonResponse({ success: true, ...result });
   } catch (error) {
