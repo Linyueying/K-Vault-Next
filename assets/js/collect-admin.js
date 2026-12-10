@@ -4,10 +4,11 @@
   'use strict';
 
   // app-core.js 已先行加载并安装 window.KVault（admin.html 里 app-core.js 在本文件之前执行）。
-  // 用 globalThis 取（浏览器里 globalThis 即 window；vm 沙箱里裸全局也挂在 globalThis 上，
-  // 而沙箱的 window 只是一个普通对象，未必带 KVault——见 test-collect-admin-ui 的 harness）。
+  // 两个来源二选一：浏览器里 globalThis 即 window，两者同值；vm 沙箱里两者可能各只有一个——
+  // test-admin-transfer-hub / test-collect-admin-ui 只给裸全局 KVault，
+  // test-web-download-scheduler 只给 window.KVault（app-core.js 在该上下文里装的）。
   // window 上的属性在浏览器里也是裸标识符可用；这里取一份同值局部绑定，供类型检查与后续调用使用。
-  const KVault = /** @type {KVaultCollectAdminApi} */ (/** @type {any} */ (globalThis).KVault);
+  const KVault = /** @type {KVaultCollectAdminApi} */ ((/** @type {any} */ (globalThis).KVault) || (/** @type {any} */ (window).KVault));
 
   /**
    * 共享层里收集箱管理用到的接口（app-core.js / download-engine.js）。
