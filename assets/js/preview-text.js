@@ -1,7 +1,33 @@
+// @ts-check
 // Build detached, read-only views from text. The page owns requests, access, budgets and the viewer lifecycle.
 (function (global) {
   "use strict";
 
+  /**
+   * 数据视图的选项（preview-page.js 的 textDataOptions 传入；createPage 返回一个元素，fields 为 [标签, 值] 对）。
+   * @typedef {{
+   *   truncated: boolean,
+   *   sizeLabel: string,
+   *   createPage: (title: string, detail: string, fields: Array<[string, string]>) => HTMLElement
+   * }} DataViewOptions
+   */
+
+  /**
+   * 对外暴露的文本预览接口（preview-page.js 按名取用）。
+   * @typedef {{
+   *   createPlainView: (text: string) => HTMLPreElement,
+   *   createMarkdownView: (text: string) => HTMLDivElement,
+   *   createJsonView: (text: string, options: DataViewOptions) => HTMLElement,
+   *   createTableView: (text: string, extension: string, options: DataViewOptions) => HTMLElement|null,
+   *   tryFormatJson: (text: string) => string
+   * }} PreviewTextApi
+   */
+
+  /**
+   * 纯文本视图（pre 包裹原文）。
+   * @param {string} text - 文本内容
+   * @returns {HTMLPreElement}
+   */
   function createPlainView(text) {
     const pre = document.createElement("pre");
     pre.className = "text-view";
@@ -9,6 +35,11 @@
     return pre;
   }
 
+  /**
+   * Markdown 视图（只支持标题 / 引用 / 列表 / 代码块 / 行内代码的轻量渲染）。
+   * @param {string} text - Markdown 源码
+   * @returns {HTMLDivElement}
+   */
   function createMarkdownView(text) {
     const wrapper = document.createElement("div");
     wrapper.className = "markdown-view";
@@ -19,6 +50,12 @@
     return wrapper;
   }
 
+  /**
+   * 把 Markdown 源码渲染进已建好的 article（段落按空行合并；未闭合的代码块在末尾收尾）。
+   * @param {HTMLElement} page - 目标 article
+   * @param {string} source - Markdown 源码
+   * @returns {void}
+   */
   function appendMarkdown(page, source) {
     const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
     let paragraph = [];
@@ -119,6 +156,12 @@
     }
   }
 
+  /**
+   * 行内文本（含 `code` 行内代码段）追加进父元素。
+   * @param {HTMLElement} parent - 目标元素
+   * @param {string} text - 行内文本
+   * @returns {void}
+   */
   function appendInlineText(parent, text) {
     const parts = String(text || "").split(/(`[^`]+`)/g);
     for (const part of parts) {
@@ -133,6 +176,12 @@
     }
   }
 
+  /**
+   * JSON 视图（可解析时格式化为只读结构并给摘要；截断或解析失败时回退源码展示）。
+   * @param {string} text - JSON 文本
+   * @param {DataViewOptions} options - 数据视图选项
+   * @returns {HTMLElement}
+   */
   function createJsonView(text, { truncated, sizeLabel, createPage }) {
     let formatted = text;
     let summary = "源码";
@@ -164,6 +213,11 @@
     return wrapper;
   }
 
+  /**
+   * 去掉 JSON 文本里的 BOM、块注释、行注释与尾逗号（仅为预览宽容解析用）。
+   * @param {string} text - JSON 文本
+   * @returns {string}
+   */
   function stripJsonComments(text) {
     return String(text || "")
       .replace(/^\uFEFF/, "")
@@ -172,6 +226,11 @@
       .replace(/,\s*([}\]])/g, "$1");
   }
 
+  /**
+   * JSON 值的结构摘要（数组项数 / 对象键数 / null / 基础类型名）。
+   * @param {any} value - JSON 值
+   * @returns {string}
+   */
   function summarizeJsonValue(value) {
     if (Array.isArray(value)) return `数组 · ${value.length} 项`;
     if (value && typeof value === "object") return `对象 · ${Object.keys(value).length} 个键`;
@@ -179,6 +238,11 @@
     return typeof value;
   }
 
+  /**
+   * 尝试格式化 JSON（失败时原样返回）。
+   * @param {string} text - JSON 文本
+   * @returns {string}
+   */
   function tryFormatJson(text) {
     try {
       return JSON.stringify(JSON.parse(stripJsonComments(text)), null, 2);
@@ -187,6 +251,13 @@
     }
   }
 
+  /**
+   * CSV/TSV 表格视图（只渲染前 260 行和前 40 列；空表返回 null）。
+   * @param {string} text - 表格文本
+   * @param {string} extension - 'csv' 或 'tsv'
+   * @param {DataViewOptions} options - 数据视图选项
+   * @returns {HTMLElement|null}
+   */
   function createTableView(text, extension, { truncated, sizeLabel, createPage }) {
     const delimiter = extension === "tsv" ? "\t" : ",";
     const rows = parseDelimited(text, delimiter, truncated).filter((row) => row.some((cell) => cell !== ""));
@@ -235,6 +306,13 @@
     return wrapper;
   }
 
+  /**
+   * 解析分隔符文本（支持引号包裹与双引号转义；截断时不补最后一行）。
+   * @param {string} text - 表格文本
+   * @param {string} delimiter - 分隔符（',' 或 '\t'）
+   * @param {boolean} truncated - 是否只读了文件开头
+   * @returns {string[][]}
+   */
   function parseDelimited(text, delimiter, truncated) {
     const rows = [];
     let row = [];
@@ -278,5 +356,5 @@
     return rows;
   }
 
-  global.KVaultPreviewText = { createPlainView, createMarkdownView, createJsonView, createTableView, tryFormatJson };
+  (/** @type {typeof globalThis & {KVaultPreviewText?: PreviewTextApi}} */ (global)).KVaultPreviewText = { createPlainView, createMarkdownView, createJsonView, createTableView, tryFormatJson };
 })(globalThis);

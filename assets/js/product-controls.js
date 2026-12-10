@@ -1,12 +1,31 @@
+// @ts-check
 /* Product-only controls. The page owns the data and saves; this layer owns presentation and focus. */
 (() => {
   'use strict';
+
+  /**
+   * 已挂载的 select 增强实例（按 select 元素取；sync 刷新显示，destroy 拆掉增强并恢复原 select）。
+   * @typedef {{sync: () => void, destroy: () => void}} ChoiceInstance
+   */
+
+  /**
+   * 对外暴露的产品控件接口（admin.js / index.js / vault-page.js 的 installVue 调用）。
+   * @typedef {{
+   *   installVue: (app: any) => void,
+   *   mountChoice: (select: HTMLSelectElement) => void,
+   *   syncChoice: (select: HTMLSelectElement) => void,
+   *   destroyChoice: (select: HTMLSelectElement) => void
+   * }} ProductControlsApi
+   */
+
+  /** @type {WeakMap<HTMLSelectElement, ChoiceInstance>} */
   const instances = new WeakMap();
   let serial = 0;
 
   // Only opt-in tablists without an existing keyboard handler. Their existing click path remains authoritative.
   document.addEventListener('keydown', event => {
-    const tab = event.target.closest?.('[role="tab"]');
+    // 事件目标是当前聚焦的 tab（webdav.html 里均为 <button role="tab">）。
+    const tab = /** @type {Element|null} */ (event.target)?.closest?.('[role="tab"]');
     const group = tab?.parentElement;
     if (!group?.matches('[data-kv-tabkeys][role="tablist"]') || event.altKey || event.ctrlKey || event.metaKey) return;
     const tabs = Array.from(group.children).filter(node => node.matches('[role="tab"]:not(:disabled)'));
@@ -18,12 +37,17 @@
     else if (event.key === 'ArrowLeft') next = (i + tabs.length - 1) % tabs.length;
     else return;
     event.preventDefault();
-    tabs[next].focus();
-    tabs[next].click();
+    /** @type {HTMLElement} */ (tabs[next]).focus();
+    /** @type {HTMLElement} */ (tabs[next]).click();
   });
 
   // A bounded, single-valued setting. Keep the actual select (and its existing Vue/form change contract).
   // Native fallback on browsers without top-layer popovers; never render an inaccessible/clipped fake menu.
+  /**
+   * 给一个 select 挂上弹出式单选增强（保留原 select 与其 change 契约；无顶层 popover 时不增强）。
+   * @param {HTMLSelectElement} select - 待增强的 select（单选、有可读标签）
+   * @returns {void}
+   */
   function mountChoice(select) {
     if (instances.has(select) || !('showPopover' in HTMLElement.prototype)) return;
     const host = select.parentElement;
@@ -39,7 +63,7 @@
     const value = document.createElement('span');
     const arrows = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     arrows.setAttribute('viewBox', '0 0 24 24'); arrows.setAttribute('aria-hidden', 'true'); arrows.setAttribute('class','cfg-picker-arrows');
-    const path = document.createElementNS(arrows.namespaceURI, 'path');
+    const path = document.createElementNS(/** @type {string} */ (arrows.namespaceURI), 'path');
     path.setAttribute('d','m7 9 5-5 5 5m-10 6 5 5 5-5'); arrows.append(path);
     trigger.append(value, arrows);
     const panel = document.createElement('div');
@@ -91,15 +115,17 @@
         // Selection is committed on activation; arrow/Home/End only preview focus.
         radio.addEventListener('click', () => commit(i));
         const text = document.createElement('span'); text.textContent = option.text;
-        const check = document.createElementNS(arrows.namespaceURI, 'svg');
+        const check = document.createElementNS(/** @type {string} */ (arrows.namespaceURI), 'svg');
         check.setAttribute('class','cfg-popover__check'); check.setAttribute('viewBox','0 0 24 24'); check.setAttribute('aria-hidden','true');
-        const tick = document.createElementNS(arrows.namespaceURI,'path'); tick.setAttribute('d','m4 12 5 5 11-11'); check.append(tick);
+        const tick = document.createElementNS(/** @type {string} */ (arrows.namespaceURI),'path'); tick.setAttribute('d','m4 12 5 5 11-11'); check.append(tick);
         row.append(radio, text, check); panel.append(row);
       });
       panel.showPopover();
       trigger.setAttribute('aria-expanded', 'true');
       position();
-      (panel.querySelector('input:checked:not(:disabled)') || panel.querySelector('input:not(:disabled)'))?.focus();
+      // 面板里只有 radio 输入框，首个可选的获得焦点。
+      const firstInput = /** @type {HTMLInputElement|null} */ (panel.querySelector('input:checked:not(:disabled)') || panel.querySelector('input:not(:disabled)'));
+      firstInput?.focus();
     }
     trigger.addEventListener('click', event => { event.preventDefault(); open() ? close(true) : show(); });
     trigger.addEventListener('keydown', event => {
@@ -107,20 +133,21 @@
     });
     panel.addEventListener('keydown', event => {
       const radios = Array.from(panel.querySelectorAll('input:not(:disabled)'));
-      const i = radios.indexOf(event.target);
+      const i = radios.indexOf(/** @type {Element} */ (event.target));
       if (i < 0) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return; }
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.target.click(); return; }
+      // 到这里事件目标必是上面 radios 中的一个 radio 输入框。
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); /** @type {HTMLElement} */ (event.target).click(); return; }
       let next;
       if (event.key === 'Home') next = 0;
       else if (event.key === 'End') next = radios.length - 1;
       else if (['ArrowDown','ArrowRight'].includes(event.key)) next = (i + 1) % radios.length;
       else if (['ArrowUp','ArrowLeft'].includes(event.key)) next = (i + radios.length - 1) % radios.length;
       else return;
-      event.preventDefault(); radios[next].focus();
+      event.preventDefault(); /** @type {HTMLElement} */ (radios[next]).focus();
     });
     panel.addEventListener('focusout', event => {
-      if (event.relatedTarget && !host.contains(event.relatedTarget)) close();
+      if (event.relatedTarget && !host.contains(/** @type {Node|null} */ (event.relatedTarget))) close();
     });
     function scroll(event) { if (!panel.contains(event.target)) position(); }
     panel.addEventListener('toggle', () => {
@@ -137,7 +164,12 @@
     };
     instances.set(select, { sync, destroy }); sync();
   }
-  window.KVaultControls = Object.freeze({
+  (/** @type {Window & {KVaultControls?: ProductControlsApi}} */ (window)).KVaultControls = Object.freeze({
+    /**
+     * 给 Vue app 装 product-choice 指令（select 增强；见 mountChoice）。
+     * @param {any} app - Vue 应用实例
+     * @returns {void}
+     */
     installVue(app) {
       app.directive('product-choice', {
         mounted: mountChoice,

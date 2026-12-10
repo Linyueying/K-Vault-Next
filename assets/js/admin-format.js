@@ -1,4 +1,21 @@
+// @ts-check
 /* ============ 展示层格式化器（避免每次调用都新建实例） ============ */
+
+// app-core.js 已先行加载并安装 window.KVault（admin.html 里 app-core.js 在本文件之前执行）。
+// 用 globalThis 取（浏览器里 globalThis 即 window；vm 沙箱里裸全局也挂在 globalThis 上，
+// 而沙箱的 window 只是一个普通对象，未必带 KVault——见 test-admin-transfer-hub 的 harness）。
+// 本文件是顶层对象字面量（非 IIFE），捕获名须与同页其它脚本的顶层绑定互不重名，故用 KVaultFormat。
+const KVaultFormat = /** @type {KVaultAdminFormatApi} */ (/** @type {any} */ (globalThis).KVault);
+
+/**
+ * 共享层里后台格式化用到的接口（app-core.js）。
+ * @typedef {{
+ *   thumbUrl: (src: string) => string,
+ *   formatBytes: (bytes: number|string|null, opts?: {zero?: string}) => string,
+ *   escapeHtml: (str: string) => string
+ * }} KVaultAdminFormatApi
+ */
+
 const TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hour12: false
@@ -21,6 +38,7 @@ const SECTION_ORDER = ['files', 'shares', 'system', 'transfers'];
 const STORAGE_SETTINGS_HASH = '#storage-settings';
 const ADMIN_VIEW_MODE_KEY = 'adminViewMode';
 
+/** @returns {string} 初始视图模式（'list' 或 'grid'，读不到保存值时为 'grid'） */
 function initialAdminViewMode() {
   // The keyed view and its toggle must mount in the same mode, before any auth/network reads.
   try { return localStorage.getItem(ADMIN_VIEW_MODE_KEY) === 'list' ? 'list' : 'grid'; }
@@ -74,7 +92,11 @@ function adminSectionFromPath(path) {
    短于 400ms 会与「点按」混淆，长于 600ms 用户会以为没反应。 */
 const LONG_PRESS_MS = 380;
 /* 后台展示与路径格式化。传输视图只投影已获准读取的行，不读取存储或控制传输。 */
-window.KVaultAdminFormat = {
+/**
+ * 后台格式化对象（transferComputed / methods；admin.js 按名取用）。
+ * @typedef {{transferComputed: Record<string, any>, methods: Record<string, any>}} AdminFormatApi
+ */
+(/** @type {Window & {KVaultAdminFormat?: AdminFormatApi}} */ (window)).KVaultAdminFormat = {
   transferComputed: {
     /** @returns {{value: string, label: string}[]} */
     transferKinds() {
@@ -127,6 +149,11 @@ window.KVaultAdminFormat = {
       });
       return a.join('/');
     },
+    /**
+     * 按扩展名判断文件大类（图片 / 视频 / 音频，其余为 file）。
+     * @param {string} n - 文件名
+     * @returns {string} 'image' | 'video' | 'audio' | 'file'
+     */
     type(n) {
       const e = String(n || '').split('.').pop().toLowerCase();
       if ('jpg jpeg png gif webp bmp svg ico heic avif'.split(' ').includes(e)) return 'image';
@@ -139,13 +166,18 @@ window.KVaultAdminFormat = {
     /** @param {{name?: string}|null} item @returns {string} */
     thumbOf(item) {
       if (!item || !item.name) return '';
-      return KVault.thumbUrl('/file/' + item.name);
+      return KVaultFormat.thumbUrl('/file/' + item.name);
     },
     /* 交给共享层：与全站其它页面同一份实现，避免各页漂移 */
     /** @param {number|string|null} b @returns {string} */
     formatSize(b) {
-      return KVault.formatBytes(b);
+      return KVaultFormat.formatBytes(b);
     },
+    /**
+     * 存储节点前缀映射到后端名（无前缀默认 telegram）。
+     * @param {string} n - 存储节点标识（如 'r2:xxx'）
+     * @returns {string} 后端名
+     */
     storageType(n) {
       n = String(n || '');
       if (n.startsWith('r2:')) return 'r2';
@@ -156,28 +188,49 @@ window.KVaultAdminFormat = {
       if (n.startsWith('github:')) return 'github';
       return 'telegram';
     },
+    /**
+     * 后端名映射到显示文案（未知值回落「全部存储」）。
+     * @param {string} v - 后端名
+     * @returns {string} 显示文案
+     */
     storageLabelOf(v) {
-      return {
+      return /** @type {Record<string, string>} */ ({
         all:'全部存储', telegram:'Telegram', r2:'Cloudflare R2', s3:'Amazon S3',
         discord:'Discord', huggingface:'HuggingFace', webdav:'WebDAV', github:'GitHub'
-      }[v] || '全部存储';
+      })[v] || '全部存储';
     },
+    /**
+     * 错误对象是否为「未配置」类提示。
+     * @param {{message?: string}|null|undefined} s - 错误对象
+     * @returns {boolean}
+     */
     unconf(s) {
       const m = String((s && s.message) || '').toLowerCase();
       return m === '未配置' || m.includes('not configured');
     },
     /** @param {Pick<AdminDisplayFolder, '__isFolder' | 'path'> | Pick<AdminDisplayFile, '__isFolder' | 'name'>} item @returns {string} */
     entryKey(item) {
-      return item.__isFolder ? 'folder:' + item.path : 'file:' + item.name;
+      // 文件条目不带 __isFolder（undefined 即文件）；判别属性含 undefined 时三元不收窄，故此处按分支显式转换。
+      if (item.__isFolder) return 'folder:' + /** @type {AdminDisplayFolder} */ (item).path;
+      return 'file:' + /** @type {AdminDisplayFile} */ (item).name;
     },
     /** @param {AdminDisplayEntry} item @returns {string} */
     entryName(item) {
-      return item.__isFolder ? item.folderName : (item.metadata.fileName || item.name);
+      if (item.__isFolder) return /** @type {AdminDisplayFolder} */ (item).folderName;
+      const file = /** @type {AdminDisplayFile} */ (item);
+      return file.metadata.fileName || file.name;
     },
     /** @param {Pick<AdminDisplayFolder, '__isFolder' | 'path'> | AdminDisplayFile} item @returns {string} */
     entryParent(item) {
-      return item.__isFolder ? item.path.split('/').slice(0, -1).join('/') : (item.metadata.folderPath || '');
+      if (item.__isFolder) return /** @type {AdminDisplayFolder} */ (item).path.split('/').slice(0, -1).join('/');
+      return /** @type {AdminDisplayFile} */ (item).metadata.folderPath || '';
     },
+    /**
+     * 文件夹与文件数量拼成摘要（如「3 个文件夹 · 5 个文件」）。
+     * @param {number|string} folderCount - 文件夹数
+     * @param {number|string} fileCount - 文件数
+     * @returns {string}
+     */
     formatFolderSummary(folderCount, fileCount) {
       const dirs = Number(folderCount) || 0;
       const files = Number(fileCount) || 0;
@@ -185,8 +238,13 @@ window.KVaultAdminFormat = {
       if (dirs) return `${dirs} 个文件夹`;
       return `${files} 个文件`;
     },
+    /**
+     * Font Awesome 图标名映射到内联 SVG 路径（未知图标回落圆点）。
+     * @param {string} icon - 图标名（如 'fa-download'）
+     * @returns {string[]}
+     */
     fileActionIcon(icon) {
-      return ({
+      return /** @type {Record<string, string[]>} */ ({
         'fa-circle-check': ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z', 'm9 12 2 2 4-4'],
         'fa-eye': ['M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0', 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'],
         'fa-download': ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'm7 10 5 5 5-5', 'M12 15V3'],
@@ -201,6 +259,12 @@ window.KVaultAdminFormat = {
         'fa-folder-open': ['m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'],
       })[icon] || ['M12 12h.01'];
     },
+    /**
+     * 按中文数字顺序比较两个条目名（同名时按字典序兜底）。
+     * @param {string} a - 左名
+     * @param {string} b - 右名
+     * @returns {number}
+     */
     compareEntryNames(a, b) {
       const left = String(a || ''), right = String(b || '');
       return left.localeCompare(right, 'zh-CN', { numeric: true, sensitivity: 'base' }) ||
@@ -216,18 +280,37 @@ window.KVaultAdminFormat = {
     transferIconPaths(kind) {
       return Object.hasOwn(TRANSFER_ICON_PATHS, kind) ? TRANSFER_ICON_PATHS[kind] : TRANSFER_ICON_PATHS.file;
     },
+    /**
+     * 操作配额已用比例（保留一位小数；无配额时为 0）。
+     * @param {{used?: number, limit?: number}|null} op - 配额对象
+     * @returns {number|string}
+     */
     opPercent(op) {
       if (!op || !op.limit) return 0;
       return Math.min(100, (op.used / op.limit) * 100).toFixed(1);
     },
+    /**
+     * 操作配额剩余是否低于 20%（无配额时为 0）。
+     * @param {{remaining?: number, limit?: number}|null} op - 配额对象
+     * @returns {number|boolean}
+     */
     isOpLow(op) {
       if (!op || !op.limit) return 0;
       return op.remaining < op.limit * 0.2;
     },
+    /**
+     * 交给共享层转义 HTML（与全站其它页面同一份实现）。
+     * @param {string} s - 待转义文本
+     * @returns {string}
+     */
     escapeHtml(s) {
-      return KVault.escapeHtml(s);
+      return KVaultFormat.escapeHtml(s);
     },
     /* 使用记录里的时间：精确到分钟就够，前台不需要秒级 */
+    /**
+     * @param {number|string} ts - 毫秒时间戳
+     * @returns {string} 'YYYY-MM-DD HH:mm'，无效时为 '—'
+     */
     formatDateTime(ts) {
       const n = Number(ts) || 0;
       if (!n) return '—';
@@ -237,6 +320,10 @@ window.KVaultAdminFormat = {
     },
     /* 耗时：从发端生成房间到收端取走的毫秒差；
        未取走（completedAt 为空）或异常时显示「—」。 */
+    /**
+     * @param {number} ms - 毫秒数
+     * @returns {string} '123ms' / '45s' / '3m20s'，无效时为 '—'
+     */
     formatDuration(ms) {
       const n = Number(ms) || 0;
       if (!n) return '—';
@@ -247,11 +334,20 @@ window.KVaultAdminFormat = {
       return m + 'm' + (s % 60) + 's';
     },
     /* 交给 Intl，自动获得本地化日期格式（含 29 个地区的差异） */
+    /**
+     * @param {number|string} ts - 毫秒时间戳
+     * @returns {string} 本地化日期时间，无效时为 '—'
+     */
     formatTokenTime(ts) {
       const value = Number(ts || 0);
       if (!value) return '—';
       return TIME_FMT.format(new Date(value));
     },
+    /**
+     * 分享有效期毫秒数拼成中文时长（如「2 小时」「3 天」）。
+     * @param {number} ms - 毫秒数
+     * @returns {string}
+     */
     formatShareDuration(ms) {
       const seconds = Math.max(0, Math.floor(ms / 1000));
       if (seconds < 60) return seconds + ' 秒';
@@ -261,8 +357,13 @@ window.KVaultAdminFormat = {
       if (hours < 24) return hours + ' 小时';
       return Math.floor(hours / 24) + ' 天';
     },
+    /**
+     * 分享文件大小（0 时显示 '—'）。
+     * @param {number} bytes - 字节数
+     * @returns {string}
+     */
     formatShareSize(bytes) {
-      return KVault.formatBytes(bytes, { zero: '—' });
+      return KVaultFormat.formatBytes(bytes, { zero: '—' });
     },
   },
 };
