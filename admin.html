@@ -641,7 +641,7 @@
           <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="transferIcon(record.kind)"></i></span>
           <div class="kv-transfer-card__body">
             <strong class="kv-transfer-card__name" :title="record.name">{{ record.name }}</strong>
-            <div class="kv-transfer-card__meta">
+            <div class="kv-transfer-card__meta" :data-transfer-state="record.status">
               <span>{{ transferKindLabel(record.kind) }}</span>
               <span class="kv-transfer-card__status" :class="transferStatusClass(record.status)">{{ transferStatusLabel(record.status) }}</span>
               <span v-if="record.bytes != null">{{ formatSize(record.bytes) }}<template v-if="record.total != null"> / {{ formatSize(record.total) }}</template></span>
@@ -649,7 +649,14 @@
               <span v-if="record.progress != null">{{ Math.floor(record.progress) }}%</span>
               <span v-if="record.updatedAt">{{ formatDateTime(record.updatedAt) }}</span>
             </div>
-            <progress v-if="record.progress != null" class="kv-transfer-progress" :value="record.progress" max="100" :aria-label="transferKindLabel(record.kind) + '进度'"></progress>
+            <div v-if="record.progress != null || (record.status === 'running' && record.local && !record.stale)"
+                 class="admin-transfer-meter" :style="{ '--admin-transfer-progress': record.progress / 100 }">
+              <progress class="kv-transfer-progress admin-transfer-meter__value" :value="record.progress" max="100"
+                        :aria-label="transferKindLabel(record.kind) + '进度'"></progress>
+              <div class="kv-transfer-progress" aria-hidden="true">
+                <div class="progress__val admin-transfer-meter__fill"></div>
+              </div>
+            </div>
             <p v-if="record.detail" class="kv-transfer-card__detail">{{ record.detail }}</p>
             <p v-else-if="record.stale" class="kv-transfer-card__detail">发起页面已关闭或暂未更新，无法确认最新结果。</p>
             <p v-else-if="record.local === false && ['queued','running','paused'].includes(record.status)" class="kv-transfer-card__detail">此任务在其他页面进行，请回到发起页面操作。</p>
@@ -2830,15 +2837,21 @@
           <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-file"></i></span>
           <div class="kv-transfer-card__body">
             <strong class="kv-transfer-card__name">{{ item.file.name }}</strong>
-            <div class="kv-transfer-card__meta">
+            <div class="kv-transfer-card__meta" :data-transfer-state="item.state">
               <span v-if="item.state === 'uploading'">{{ formatSize(item.bytes) }} / {{ formatSize(item.file.size) }}</span>
               <span v-else>{{ formatSize(item.file.size) }}</span>
               <span class="kv-transfer-card__status" :class="adminUploadStatusClass(item)">
                 {{ adminUploadStatus(item) }}
               </span>
             </div>
-            <progress v-if="item.state === 'uploading'" class="kv-transfer-progress"
-                      :value="item.percent" max="100" :aria-label="item.file.name + '的上传进度'"></progress>
+            <div v-if="item.state === 'uploading'" class="admin-transfer-meter"
+                 :style="{ '--admin-transfer-progress': item.percent / 100 }">
+              <progress class="kv-transfer-progress admin-transfer-meter__value" :value="item.percent" max="100"
+                        :aria-label="item.file.name + '的上传进度'"></progress>
+              <div class="kv-transfer-progress" aria-hidden="true">
+                <div class="progress__val admin-transfer-meter__fill"></div>
+              </div>
+            </div>
             <p v-if="item.note" class="kv-transfer-card__detail" :class="{'kv-transfer-card__detail--error': item.state === 'failed'}">{{ item.note }}</p>
           </div>
           <div class="kv-transfer-card__actions" v-if="!adminUpload.started || item.state === 'uploading' || (!adminUpload.busy && item.retryable && ['failed', 'cancelled'].includes(item.state))">
