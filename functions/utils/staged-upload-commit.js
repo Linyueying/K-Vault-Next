@@ -1,3 +1,4 @@
+// @ts-check
 // Journal for the one irreversible provider write of a staged upload. A normal
 // API idempotency lease can be taken over; a lost provider response cannot.
 import { isStagedSessionId, stagedSessionJournal } from './staged-upload-session.js';
@@ -14,8 +15,60 @@ import { resolveSharedFile } from './share-options.js';
 
 export const STAGED_COMMIT_TTL_SECONDS = IDEMPOTENCY_TTL_SECONDS;
 
+/**
+ * 分片提交在本模块读到的任务字段（调用方传完整任务，只列这里读的）。
+ * @typedef {object} StagedCommitTask
+ * @property {string} [uploadId]
+ * @property {string} [ownerId]
+ * @property {string} [storageMode]
+ * @property {string} [fileId]
+ * @property {number} [fileSize]
+ * @property {number} [createdAt]
+ * @property {string} [commitBackend] - 'kv' | 'd1'，缺省按 D1 绑定推断
+ * @property {string[]} [confirmedPartChecksums]
+ * @property {number} [totalChunks]
+ */
+
+/**
+ * 提供方回执（finalizeStagedWrite 写入、recoverStagedPublication 读取）。
+ * @typedef {object} StagedWriteReceipt
+ * @property {string} [key]
+ * @property {Record<string, any>} [fields]
+ * @property {string} [targetHash]
+ */
+
+/**
+ * 日志条目：三个日志实现（KV / D1 / 会话）共用的最小形状。
+ * @typedef {object} StagedWriteEntry
+ * @property {string} [ownerId]
+ * @property {string | null} [hash]
+ * @property {boolean} [stored]
+ * @property {any} [receipt]
+ * @property {number} [expiresAt]
+ */
+
+/**
+ * @typedef {object} StagedWriteJournal
+ * @property {() => Promise<StagedWriteEntry | null>} read
+ * @property {(hash: string) => Promise<StagedWriteEntry | null>} claim
+ * @property {(hash: string, receipt: unknown) => Promise<void>} confirm
+ */
+
+/**
+ * prepare() 的返回：已备好的写入缓冲，或直接返回的响应。
+ * @typedef {object} StagedPreparedWrite
+ * @property {any} [buffer]
+ * @property {Response} [response]
+ */
+
 // Non-secret provider identity. Token/password rotation on the same target is
 // allowed; the address/mode of an old physical receipt is never reinterpreted.
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} storage
+ * @param {Record<string, any>} fields - 回执 fields（仅读其中个别字段）
+ * @returns {Array<string | null> | null}
+ */
 function receiptTarget(env, storage, fields) {
   if (storage === 'telegram') {
     // Telegram bot tokens start with the bot's numeric ID; the secret is not part of the identity.
@@ -34,10 +87,20 @@ function receiptTarget(env, storage, fields) {
   return storageNode(env, storage);
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {StagedCommitTask} task
+ * @param {StagedWriteReceipt} receipt
+ * @returns {Promise<string>}
+ */
 function targetHash(env, task, receipt) {
   return chunkSha256(new TextEncoder().encode(JSON.stringify(receiptTarget(env, task.storageMode, receipt.fields))));
 }
 
+/**
+ * @param {string} id
+ * @returns {string}
+ */
 const witnessKey = id => 'staged-write:' + id + ':d1';
 
 const TTL_MS = IDEMPOTENCY_TTL_SECONDS * 1000;
@@ -51,6 +114,12 @@ const unavailable = () => Response.json({
   error: '原提交记录暂不可读写，请恢复原绑定后使用同一上传任务重试。',
 }, { status: 503 });
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} id
+ * @param {string} ownerId
+ * @returns {StagedWriteJournal}
+ */
 function kvJournal(env, id, ownerId) {
   const prefix = 'staged-write:' + id;
   const read = suffix => env.img_url.get(prefix + suffix, { type: 'json' });
@@ -74,6 +143,12 @@ function kvJournal(env, id, ownerId) {
   };
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} id
+ * @param {string} ownerId
+ * @returns {StagedWriteJournal}
+ */
 function d1Journal(env, id, ownerId) {
   const db = env.DB, scope = 'staged-upload:' + ownerId;
   return {
@@ -112,6 +187,12 @@ function d1Journal(env, id, ownerId) {
 // A missing or expired task has no authority to publish metadata. If evidence
 // of this owner's write remains, suppress automatic session recreation. Legacy
 // KV records lacked ownerId and must not disclose another user's activity.
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} id
+ * @param {string} ownerId
+ * @returns {Promise<Response | null>}
+ */
 export async function unresolvedStagedWrite(env, id, ownerId) {
   try {
     const kvRow = await kvJournal(env, id, ownerId).read();
@@ -128,11 +209,24 @@ export async function unresolvedStagedWrite(env, id, ownerId) {
 
 // Validate the body before claiming the first write. On recovery, read the
 // journal FIRST: compacted/expired parts aren't needed for metadata-only work.
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {StagedCommitTask} task
+ * @param {string | undefined} digest - 完成校验和；缺省时用 uploadId 作哈希
+ * @param {() => Promise<StagedPreparedWrite>} prepare
+ * @param {(buffer: any) => Promise<StagedWriteReceipt>} write
+ * @returns {Promise<{receipt?: StagedWriteReceipt, recovered?: boolean, response?: Response}>}
+ */
 export async function finalizeStagedWrite(env, task, digest, prepare, write) {
   const { uploadId: id, ownerId } = task, hash = digest || id;
   const backend = task.commitBackend || (hasD1Binding(env) ? 'd1' : 'kv');
   if (!['kv', 'd1'].includes(backend) || (backend === 'd1' && !hasD1Binding(env))) return { response: unavailable() };
+  /** @type {StagedWriteJournal} */
   let journal;
+  /**
+   * @param {StagedWriteEntry} row
+   * @returns {Promise<{receipt?: StagedWriteReceipt, recovered?: boolean, response?: Response}>}
+   */
   async function replay(row) {
     if ((row.ownerId && row.ownerId !== ownerId) || row.hash !== hash) {
       return { response: Response.json({ error: '上传文件内容与现有会话不匹配', code: 'UPLOAD_CONTENT_CHANGED' }, { status: 409 }) };
@@ -193,6 +287,13 @@ export async function finalizeStagedWrite(env, task, digest, prepare, write) {
 
 // Recovery may follow a successful index write and a failed response-snapshot
 // write. Do not re-salt a password, overwrite edited metadata or untrash a file.
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {StagedCommitTask} task
+ * @param {StagedWriteReceipt} receipt
+ * @param {string} [digest]
+ * @returns {Promise<{metadata?: any, response?: Response}>}
+ */
 export async function recoverStagedPublication(env, task, receipt, digest) {
   const key = receipt.key;
   try {
