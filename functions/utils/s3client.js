@@ -312,9 +312,11 @@ export class S3Client {
     /**
      * 上传文件
      * @param {string} key
-     * @param {BodyInit | Uint8Array<ArrayBufferLike> | null} body - TS 的 BodyInit 只接受
-     *   Uint8Array<ArrayBuffer>，而 BufferedBody 用 ArrayBufferLike 泛型；运行时
-     *   fetch 接受任意 Uint8Array，内部 fetch 处转换
+     * @param {BodyInit | null} body - 唯一调用方 buffered-upload.js 在传入
+     *   时已把 BufferedBody 转为 BodyInit（TS 5.9 的 BodyInit 只接受
+     *   Uint8Array<ArrayBuffer>，而 BufferedBody 用 ArrayBufferLike 泛型；
+     *   运行时 fetch 接受任意 Uint8Array）。转换不在本函数内做：fetch 的
+     *   init 对象须保持简写形态，否则架构守卫对该调用点的指纹会漂移。
      * @param {S3PutOptions} [options]
      * @returns {Promise<{etag: string | null, versionId: string | null}>}
      */
@@ -350,7 +352,7 @@ export class S3Client {
         const response = await fetch(url, {
             method: 'PUT',
             headers: signedHeaders,
-            body: /** @type {BodyInit | null} */ (body),
+            body,
             ...(streaming ? { duplex: 'half', redirect: 'manual' } : {}),
         });
 

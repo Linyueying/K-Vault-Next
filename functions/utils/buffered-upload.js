@@ -103,7 +103,11 @@ export async function writeBufferedObject(env, storage, bytes, { fileName, exten
     case 's3': {
       // Older staged clients receive folder-qualified S3 keys. Direct & URL keys are flat.
       const s3Key = staged ? path : publicId;
-      const { versionId } = await createS3Client(env).putObject(s3Key, bytes, {
+      // BufferedBody 的 Uint8Array<ArrayBufferLike> 在 TS 5.9 的 DOM 库里
+      // 不可赋给 BodyInit（只接受 Uint8Array<ArrayBuffer>）；运行时 fetch
+      // 接受任意 Uint8Array，在此转换。转换须在调用点做，putObject 内的
+      // fetch init 保持简写形态（见 s3client.js 注释，架构守卫指纹）。
+      const { versionId } = await createS3Client(env).putObject(s3Key, /** @type {BodyInit} */ (bytes), {
         contentType: type, contentLength: size, sha256,
         metadata: { filename: encodeURIComponent(fileName), uploadtime: String(Date.now()) },
       });
