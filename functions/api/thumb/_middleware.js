@@ -1,3 +1,4 @@
+// @ts-check
 import { checkAuthentication, isAuthRequired } from '../../utils/auth.js';
 import { apiError } from '../../utils/api-v1.js';
 import { handleApiPreflight } from '../../utils/cors.js';
@@ -11,6 +12,9 @@ import { handleApiPreflight } from '../../utils/cors.js';
  * 直接要求管理员身份，与删除 / 改名 / 分享配置保持一致。
  *
  * 后果（有意为之）：访客上传的图片不会生成缩略图，列表里走 302 回退原图。
+ *
+ * @param {any} context - Pages Function 上下文（request / env / next）
+ * @returns {Promise<Response>} 通过时调 context.next() 继续处理
  */
 export async function onRequest(context) {
   const { request, env } = context;
