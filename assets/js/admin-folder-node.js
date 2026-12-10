@@ -1,6 +1,42 @@
+// @ts-check
 /* 递归目录树沿用后台 .folder-tree-* 样式，向上透传选择、操作及拖放事件，不持有业务状态。
    模板必须保留单根 <div>，以供嵌套的 tree-children 过渡使用。 */
-window.KVaultAdminFolderNode = {
+
+/**
+ * 管理端目录树节点（admin.html 的 folder-node 用；admin-files.js 的
+ * folderTreeRoot 按 {name, path, depth, fileCount, children} 构造）。
+ * @typedef {{path: string, name: string, children?: AdminFolderNodeData[], fileCount?: number, depth?: number}} AdminFolderNodeData
+ */
+
+/**
+ * folder-node 组件实例（Vue 运行时注入 this；computed / methods 各自用
+ * JSDoc 的 this 类型注解指明实例类型，见下方各方法）。
+ * @typedef {{
+ *   node: AdminFolderNodeData,
+ *   depth: number,
+ *   currentPath: string,
+ *   expanded: Record<string, unknown>,
+ *   dragTarget: string|null,
+ *   hasChildren: boolean,
+ *   isExpanded: boolean,
+ *   isActive: boolean,
+ *   isDropTarget: boolean,
+ *   $emit: (event: string, ...args: any[]) => void
+ * }} AdminFolderNodeInstance
+ */
+
+/**
+ * folder-node 组件对象（props / computed / methods / template）。
+ * @typedef {{
+ *   name: string,
+ *   props: Record<string, any>,
+ *   computed: Record<string, any>,
+ *   methods: Record<string, any>,
+ *   template: string
+ * }} AdminFolderNodeComponent
+ */
+
+(/** @type {Window & {KVaultAdminFolderNode?: AdminFolderNodeComponent}} */ (window)).KVaultAdminFolderNode = {
   name: 'folder-node',
   props: {
     node:        { type: Object, required: true },
@@ -10,24 +46,55 @@ window.KVaultAdminFolderNode = {
     dragTarget:  { type: String, default: null },
   },
   computed: {
+    /** @this {AdminFolderNodeInstance} */
     hasChildren() { return !!(this.node.children && this.node.children.length); },
+    /** @this {AdminFolderNodeInstance} */
     isExpanded()  { return !!this.expanded[this.node.path]; },
+    /** @this {AdminFolderNodeInstance} */
     isActive()    { return this.node.path === this.currentPath; },
+    /** @this {AdminFolderNodeInstance} */
     isDropTarget() { return this.dragTarget === this.node.path; },
   },
   methods: {
+    /** @this {AdminFolderNodeInstance} */
     onSelect() { this.$emit('select', this.node.path); },
+    /**
+     * @this {AdminFolderNodeInstance}
+     * @param {MouseEvent} e - 点击事件
+     */
     onToggle(e) {
       e.stopPropagation();
       if (!this.hasChildren) return;
       this.$emit('toggle', this.node.path);
     },
+    /**
+     * @this {AdminFolderNodeInstance}
+     * @param {MouseEvent} e - 点击事件
+     */
     onRename(e) { e.stopPropagation(); this.$emit('rename', this.node); },
+    /**
+     * @this {AdminFolderNodeInstance}
+     * @param {MouseEvent} e - 点击事件
+     */
     onMove(e)   { e.stopPropagation(); this.$emit('move', this.node); },
+    /**
+     * @this {AdminFolderNodeInstance}
+     * @param {MouseEvent} e - 点击事件
+     */
     onDelete(e) { e.stopPropagation(); this.$emit('delete', this.node); },
+    /**
+     * @this {AdminFolderNodeInstance}
+     * @param {MouseEvent} e - 点击事件
+     */
     onShare(e)  { e.stopPropagation(); this.$emit('share', this.node); },
+    /** @this {AdminFolderNodeInstance} */
     onDragOver()  { this.$emit('dragover-node', this.node.path); },
+    /** @this {AdminFolderNodeInstance} */
     onDragLeave() { this.$emit('dragleave-node'); },
+    /**
+     * @this {AdminFolderNodeInstance}
+     * @param {DragEvent} e - 放置事件
+     */
     onDrop(e)     { e.preventDefault(); this.$emit('drop-node', this.node.path, e); },
   },
   template: `
