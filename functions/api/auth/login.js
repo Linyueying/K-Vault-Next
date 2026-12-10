@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 /**
  * 登录 API
  * POST /api/auth/login
@@ -81,6 +82,7 @@ export async function onRequestPost(context) {
       windowMs: LOGIN_IP_WINDOW_MS, max: LOGIN_IP_MAX, localFallback: true,
     });
     if (!ipRl.allowed) {
+      emitOperationalEvent('auth_throttled', 'login_ip');
       return rateLimited(ipRl.retryAfterMs, {
         'X-RateLimit-Limit': String(ipRl.limit),
         'X-RateLimit-Remaining': String(ipRl.remaining),
@@ -104,14 +106,20 @@ export async function onRequestPost(context) {
 
     const passwordFailures = authFailureGuard(request, env);
     const blockedFor = passwordFailures.retryAfterMs();
-    if (blockedFor) return rateLimited(blockedFor);
+    if (blockedFor) {
+      emitOperationalEvent('auth_throttled', 'login_password');
+      return rateLimited(blockedFor);
+    }
 
     // 2) 恒定时间比较：两次比较总是执行（无短路），避免时序泄露用户名是否存在。
     const userMatch = safeStringEqual(username, env.BASIC_USER);
     const passMatch = safeStringEqual(password, env.BASIC_PASS);
     if (!(userMatch && passMatch)) {
       const retryAfterMs = await passwordFailures.recordFailure();
-      if (retryAfterMs) return rateLimited(retryAfterMs);
+      if (retryAfterMs) {
+        emitOperationalEvent('auth_throttled', 'login_password');
+        return rateLimited(retryAfterMs);
+      }
     }
 
     if (userMatch) {
@@ -121,6 +129,7 @@ export async function onRequestPost(context) {
         lockMs: LOGIN_LOCK_MS,
       });
       if (lock.locked) {
+        emitOperationalEvent('auth_throttled', 'login_account');
         const retryAfter = Math.ceil(lock.retryAfterMs / 1000);
         return new Response(JSON.stringify({
           success: false,
@@ -161,6 +170,7 @@ export async function onRequestPost(context) {
         lockMs: LOGIN_LOCK_MS,
       });
       if (failRes.locked) {
+        emitOperationalEvent('auth_throttled', 'login_account');
         const retryAfter = Math.ceil(failRes.retryAfterMs / 1000);
         return new Response(JSON.stringify({
           success: false,
@@ -188,8 +198,8 @@ export async function onRequestPost(context) {
       headers: { 'Content-Type': 'application/json' }
     });
 
-  } catch (error) {
-    console.error('Login error:', error);
+  } catch {
+    emitOperationalEvent('auth_error', 'login');
     return new Response(JSON.stringify({
       success: false,
       message: '登录失败，请稍后重试。'

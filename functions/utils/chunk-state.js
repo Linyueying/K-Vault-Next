@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 import { isChunkSha256 } from './upload-integrity.js';
 import { isD1Required } from './d1-authority.js';
 /**
@@ -55,8 +56,8 @@ async function ensurePartsTable(env) {
   try {
     const res = await ensureSchema(env);
     return Boolean(res?.ok);
-  } catch (err) {
-    console.warn('ensurePartsTable failed, falling back to KV:', err?.message || err);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_table');
     return false;
   }
 }
@@ -148,8 +149,8 @@ export async function cleanupExpiredUploadParts(env) {
          SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=upload_parts.upload_id)))`
     ).bind(nowSec, nowSec - 2 * 24 * 60 * 60).run();
     return Number(res?.meta?.changes || 0);
-  } catch (err) {
-    console.warn('cleanupExpiredUploadParts failed:', err?.message || err);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_cleanup_d1');
     return 0;
   }
 }
@@ -234,8 +235,8 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
       ).bind(uploadId, chunkIndex, partNumber, etag, size, uploadedAt, expiresAt, sha256).run();
       if (result?.success === false) throw new Error('D1 part write failed');
       return { ok: true, store: 'd1' };
-    } catch (err) {
-      console.warn(`D1 recordUploadedPart failed (uploadId=${uploadId}, part=${partNumber}), falling back to KV:`, err?.message || err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_write_d1');
     }
   }
 
@@ -251,8 +252,8 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
           : chunkTaskExpiration(taskData)
       );
       return { ok: true, store: 'kv' };
-    } catch (err) {
-      console.error(`KV recordUploadedPart failed (uploadId=${uploadId}, part=${partNumber}):`, err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_write_kv');
     }
   }
 
@@ -296,7 +297,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
       }
     } catch (err) {
       if (strict) throw err;
-      console.warn(`D1 getUploadedPart failed (uploadId=${uploadId}, idx=${chunkIndex}), falling back to KV:`, err?.message || err);
+      emitOperationalEvent('chunk_failure', 'part_read_d1');
     }
   }
 
@@ -318,7 +319,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
       }
     } catch (err) {
       if (strict) throw err;
-      console.warn(`KV getUploadedPart failed (uploadId=${uploadId}, idx=${chunkIndex}):`, err?.message || err);
+      emitOperationalEvent('chunk_failure', 'part_read_kv');
     }
   }
 
@@ -397,7 +398,7 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
       }
     } catch (err) {
       if (strict) throw err;
-      console.warn('listUploadedParts (D1) failed, falling back to KV:', err?.message || err);
+      emitOperationalEvent('chunk_failure', 'part_list_d1');
     }
   }
 
@@ -431,7 +432,7 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
       }
     } catch (err) {
       if (strict) throw err;
-      console.error('listUploadedParts (KV) error:', err);
+      emitOperationalEvent('chunk_failure', 'part_list_kv');
     }
   }
   return parts.sort((a, b) => a.partNumber - b.partNumber);
@@ -464,8 +465,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
             .map((r) => Number(r?.chunk_index))
             .filter((idx) => Number.isInteger(idx) && idx >= 0);
         }
-      } catch (err) {
-        console.warn("listUploadedChunkIndices (D1) error, falling back to KV:", err?.message || err);
+      } catch {
+        emitOperationalEvent('chunk_failure', 'part_list_d1');
       }
     }
 
@@ -477,8 +478,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
         if (idx !== null) indices.add(idx);
       }
       return Array.from(indices).sort((a, b) => a - b);
-    } catch (err) {
-      console.error("listUploadedChunkIndices (part-state) error:", err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_list_kv');
       return [];
     }
   }
@@ -498,8 +499,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
         if (Number.isInteger(idx) && idx >= 0) indices.add(idx);
       }
       return Array.from(indices).sort((a, b) => a - b);
-    } catch (err) {
-      console.error("listUploadedChunkIndices (R2) error:", err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_list_r2');
       return [];
     }
   }
@@ -512,8 +513,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
       if (idx !== null) indices.add(idx);
     }
     return Array.from(indices).sort((a, b) => a - b);
-  } catch (err) {
-    console.error("listUploadedChunkIndices (KV) error:", err);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_list_kv');
     return [];
   }
 }
@@ -554,8 +555,8 @@ export async function cleanupTaskState(env, uploadId, totalChunks, taskData) {
       }
       await Promise.allSettled(jobs);
     }
-  } catch (error) {
-    console.error("cleanupTaskState error:", error);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'task_cleanup');
   }
 }
 
@@ -574,8 +575,8 @@ export async function deletePartStates(env, uploadId, totalChunks = 0, { mergeKv
       ).bind(uploadId).run();
       deletedFromD1 = Number(res?.meta?.changes || 0);
       d1Handled = true;
-    } catch (err) {
-      console.warn("deletePartStates (D1) failed:", err?.message || err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_cleanup_d1');
     }
   }
 
@@ -604,8 +605,8 @@ export async function deletePartStates(env, uploadId, totalChunks = 0, { mergeKv
         await mapBatched(keys, KV_BATCH_CONCURRENCY, (key) => env.img_url.delete(key));
       }
     }
-  } catch (error) {
-    console.error("deletePartStates (KV) error:", error);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_cleanup_kv');
   }
 }
 
@@ -618,8 +619,8 @@ export async function deleteResumeMap(env, ownerId, fileId, expectedUploadId) {
     const key = resumeMapKey(ownerId, fileId);
     if (expectedUploadId && await env.img_url.get(key) !== expectedUploadId) return;
     await env.img_url.delete(key);
-  } catch (error) {
-    console.error("deleteResumeMap error:", error);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'resume_cleanup');
   }
 }
 

@@ -95,6 +95,7 @@ function isBlocked(paths) {
   return false;
 }
 
+import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { getClientIp } from './utils/ratelimit.js';
@@ -245,6 +246,7 @@ export async function onRequest(context) {
 }
 
 function unavailableD1Response(context) {
+  emitOperationalEvent('d1_unavailable', 'request');
   return harden(Response.json({
     success: false, code: 'D1_UNAVAILABLE',
     error: '站点数据库暂不可用。请稍后重试，或在后台检查 D1 绑定。',

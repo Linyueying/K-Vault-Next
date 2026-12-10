@@ -1,4 +1,5 @@
 // @ts-check
+import { emitOperationalEvent } from './operational-events.js';
 import { ensureSchema } from './schema.js';
 
 /**
@@ -114,8 +115,8 @@ export async function beginD1Maintenance(env, databaseId) {
 export async function endD1Maintenance(env, databaseId) {
   try {
     if (await env.img_url.get(MIGRATION_KEY) === databaseId) await env.img_url.delete(MIGRATION_KEY);
-  } catch (error) {
-    console.warn('D1 maintenance marker cleanup deferred:', error?.name || 'Error');
+  } catch {
+    emitOperationalEvent('migration_failure', 'maintenance_cleanup');
   }
 }
 

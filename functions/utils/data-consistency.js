@@ -1,4 +1,5 @@
 // @ts-check
+import { emitOperationalEvent } from './operational-events.js';
 import { readD1Authority } from './d1-authority.js';
 import { VALID_STORAGES } from './api-token.js';
 
@@ -269,5 +270,11 @@ export async function readDataConsistency(env, options) {
     }
     return check;
   }));
+  let d1ReadFailed = false;
+  for (const check of checks) {
+    if (check.reason === 'd1_read_failed') d1ReadFailed = true;
+    if (Object.keys(check.findings).length) emitOperationalEvent('consistency_anomaly', check.scope);
+  }
+  if (d1ReadFailed) emitOperationalEvent('d1_unavailable', 'consistency');
   return { checkedAt: now, checks };
 }

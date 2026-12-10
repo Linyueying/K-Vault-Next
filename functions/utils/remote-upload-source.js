@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 import { MAX_REDIRECTS, validateRedirectLocation, validateRemoteUrl } from "./ssrf-guard.js";
 import { normalizeRangeValidator, parseContentRange } from './range-upload-source.js';
 
@@ -92,7 +93,7 @@ export async function fetchRemote(initialUrl, signal, options = {}) {
           await sleepWithSignal(400 * (attempt + 1), signal);
           continue;
         }
-        console.error("Remote fetch failed:", error);
+        emitOperationalEvent('upstream_failure', 'url_fetch');
         throw new RemoteUploadError(502, "无法获取远程 URL", { retryable: true });
       }
 

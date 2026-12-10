@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 import { checkAuthentication } from '../../utils/auth.js';
 import { authFailureHeaders } from '../../utils/auth-failure-guard.js';
 
@@ -16,6 +17,7 @@ export async function onRequest(context) {
 
   const auth = await checkAuthentication(context, { guardBasic: true });
   if (auth.retryAfterMs) {
+    emitOperationalEvent('auth_throttled', 'manage_login');
     return new Response('Too many authentication attempts. Try again later.', {
       status: 429,
       headers: authFailureHeaders(auth.retryAfterMs),

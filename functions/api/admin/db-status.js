@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 /**
  * GET /api/admin/db-status —— D1 部署自检端点。
  *
@@ -59,6 +60,7 @@ export async function onRequest(context) {
   try {
     status = await schemaStatus(env, { counts });
   } catch (error) {
+    emitOperationalEvent('d1_unavailable', 'admin_status');
     return apiError(
       'DB_STATUS_FAILED',
       `读取 D1 状态失败: ${error?.message || String(error)}`,

@@ -182,7 +182,6 @@ async function handleUploadRequest(context, timing) {
         error.status
       );
     }
-    console.error('URL range chunk transfer error:', error);
     return jsonResponse({ error: error?.message || '分片转存失败', retryable: true }, 500);
 
   }
