@@ -23,6 +23,10 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
 
 Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 的权限。管理员通过 `GET /api/manage/settings` 查看 `download.telegramLiveEnabled`；向同一路径 POST `{"download":{"telegramLiveEnabled":true}}` 开放可选入口，传 `false` 关闭。只接受 JSON 布尔值，`DELETE /api/manage/settings?group=download` 恢复默认关闭。客户端的普通文件下载不需要读管理设置。
 
+### 数据一致性诊断（仅管理员）
+
+浏览器会话或管理员 Basic 可调用 `GET /api/admin/db-status?check=consistency`。不要发送 REST v1 Token：这是独立的只读管理检查，同源、禁止缓存，也不接受 `apply=1`。结果按类别给出覆盖状态、核对数量、发现和少量不透明定位编号，不返回文件内容或原始键。若某一类别返回 `next`，用该类别的 `scope` 和 `after=next` 继续；没有后续页也只代表当前支持的范围。本结果不提供修复动作，具体读范围见[开发指南](../development.md#数据一致性检查)。
+
 ### Scopes
 
 同一套 scope 同时约束 REST 与 MCP：REST 按请求路径推导所需 scope，MCP 按被调用的**工具**推导。

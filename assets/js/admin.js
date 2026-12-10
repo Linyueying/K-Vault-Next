@@ -189,6 +189,7 @@ const __kvApp = Vue.createApp({
     ],
     ...window.KVaultAdminFiles.filterOptions(),
     ...window.KVaultAdminStorage.usageData(),
+    ...window.KVaultAdminStorage.consistencyData(),
 
     ...window.KVaultAdminAccess.tokenData(),
     /* ---------- 访客上传设置 ---------- */
@@ -413,6 +414,7 @@ const __kvApp = Vue.createApp({
   methods: {
     ...window.KVaultAdminFormat.methods,
     ...window.KVaultAdminFiles.thumbnailMethods,
+    ...window.KVaultAdminStorage.consistencyMethods,
     dot(k) {
       const s = this.status[k] || {};
       return s.connected ? '#22c55e' : (this.unconf(s) ? '#94a3b8' : '#ef4444');
