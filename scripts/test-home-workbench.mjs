@@ -2,7 +2,7 @@
 /**
  * 首页工作台（index.html）专项回归与真实浏览器冒烟测试。
  *
- * 零外部依赖：使用 Node 内置 http + node:test + WebSocket CDP 驱动本地 Chromium/Chrome，
+ * 使用 Node 内置 http + node:test，以及 Playwright 管理的 Chromium/CDP，
  * 所有接口均为独立本地测试替身，不访问生产后台、不触碰真实文件或凭据。
  *
  * 覆盖：
@@ -23,8 +23,6 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import { spawn } from 'node:child_process';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const CAPTURE_DIR = process.env.CAPTURE_DIR || '';
@@ -166,36 +164,15 @@ function startTestServer(apiState) {
 }
 
 class CdpSession {
-  constructor(ws) {
-    this.ws = ws;
-    this.seq = 0;
-    this.pending = new Map();
-    this.events = new Map();
-    ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(String(ev.data));
-      if (msg.id) {
-        const p = this.pending.get(msg.id);
-        if (p) {
-          this.pending.delete(msg.id);
-          if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else p.resolve(msg.result);
-        }
-      } else if (msg.method) {
-        const list = this.events.get(msg.method) || [];
-        for (const fn of list) fn(msg.params);
-      }
-    });
+  constructor(session, page) {
+    this.session = session;
+    this.page = page;
   }
   on(method, fn) {
-    if (!this.events.has(method)) this.events.set(method, []);
-    this.events.get(method).push(fn);
+    this.session.on(method, fn);
   }
   send(method, params = {}) {
-    const id = ++this.seq;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
+    return this.session.send(method, params);
   }
   async eval(expression) {
     const res = await this.send('Runtime.evaluate', {
@@ -226,81 +203,36 @@ class CdpSession {
     });
   }
   async goto(url) {
-    const loaded = new Promise((resolve) => {
-      const handler = () => {
-        const list = this.events.get('Page.loadEventFired') || [];
-        this.events.set('Page.loadEventFired', list.filter((x) => x !== handler));
-        resolve();
-      };
-      this.on('Page.loadEventFired', handler);
-    });
-    await this.send('Page.navigate', { url });
-    await loaded;
+    // A same-document navigation never fires Page.loadEventFired. Let
+    // Playwright track the navigation and apply a finite deadline.
+    await this.page.goto(url, { waitUntil: 'load', timeout: 15_000 });
   }
   async screenshot(filePath) {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
   }
-  close() {
-    try { this.ws.close(); } catch { /* ignore */ }
-  }
 }
 
 async function launchBrowser() {
-  const chromePath = findChrome();
-  if (!chromePath) return null;
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-home-test-'));
-  const proc = spawn(chromePath, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--disable-dev-shm-usage',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-
-  const wsBrowserUrl = await new Promise((resolve, reject) => {
-    let stderr = '';
-    const timer = setTimeout(() => reject(new Error('Chrome launch timeout: ' + stderr)), 15000);
-    proc.stderr.on('data', (chunk) => {
-      stderr += String(chunk);
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    });
-    proc.on('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`));
-    });
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const executablePath = process.env.CHROME_PATH ||
+    (!process.env.KVAULT_FIRST_PAINT_BROWSER ? findChrome() : undefined) || undefined;
+  const browser = await chromium.launch({
+    executablePath,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    timeout: 15_000,
   });
-
-  const httpBase = wsBrowserUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/browser\/.*$/, '');
-  const list = await (await fetch(`${httpBase}/json/list`)).json();
-  const pageTarget = list.find((t) => t.type === 'page');
-  assert.ok(pageTarget && pageTarget.webSocketDebuggerUrl, 'expected page target');
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-  const cdp = new CdpSession(ws);
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-
-  return {
-    cdp,
-    async close() {
-      cdp.close();
-      proc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 150));
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    },
-  };
+  try {
+    const page = await browser.newPage();
+    const session = await page.context().newCDPSession(page);
+    const cdp = new CdpSession(session, page);
+    await session.send('Runtime.enable');
+    return { cdp, close: () => browser.close() };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
 }
 
 test('index shell lazy-loads existing home markup, CSS cascade and engine order', () => {
@@ -362,13 +294,17 @@ test('file icon families separate real folders and formats without interpreting 
   }
 });
 
-const chromeAvailable = Boolean(findChrome());
-if (process.env.KVAULT_FIRST_PAINT_BROWSER && !chromeAvailable) throw new Error("Chromium required for workbench acceptance");
+const chromeAvailable = Boolean(process.env.KVAULT_FIRST_PAINT_BROWSER || findChrome());
 
-test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable }, async (t) => {
+test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable, timeout: 95_000 }, async (t) => {
   const api = new MockApiState();
   const { server, base } = await startTestServer(api);
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
   const browser = await launchBrowser();
+  t.after(() => browser.close());
   const { cdp } = browser;
   const pageErrors = [];
   cdp.on('Runtime.exceptionThrown', (params) => {
@@ -376,9 +312,14 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     pageErrors.push(desc);
   });
 
-  t.after(async () => {
-    await browser.close();
-    server.close();
+  await t.test('同页片段导航不等待整页加载事件', async () => {
+    await cdp.goto(`${base}/`);
+    await cdp.eval("window.__workbenchNavigationMarker = 'same-document'");
+    const current = new URL(await cdp.eval('location.href'));
+    current.hash = 'workbench-test-navigation';
+    await cdp.goto(current.href);
+    assert.equal(await cdp.eval('location.hash'), '#workbench-test-navigation');
+    assert.equal(await cdp.eval('window.__workbenchNavigationMarker'), 'same-document');
   });
 
   // 1. 加载态不泄露工作台与受限导航
