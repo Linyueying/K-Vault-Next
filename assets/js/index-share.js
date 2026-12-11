@@ -591,6 +591,26 @@
           this.shareDialogError = "网络错误，请稍后重试。";
         } finally { this.shareDialogBusy = false; }
       },
+      /** @param {{url?: string}} item @returns {string} */
+      resultFileLocation(item) {
+        if (!this.isAuthenticated || !item?.url) return "";
+        try {
+          const url = new URL(item.url, this.baseURL);
+          if (url.origin !== this.baseURL || !url.pathname.startsWith("/file/")) return "";
+          const key = this.shareTargetIdOf({ url: url.href });
+          return key && key.length <= 2048 && !/[\x00-\x1f\x7f]/.test(key) ?
+            "/admin/files?" + new URLSearchParams({ locate: key }) : "";
+        } catch { return ""; }
+      },
+      /** @returns {string} */
+      resultFolderLocation() {
+        if (!this.isAuthenticated || this.uploadedFiles.length < 2) return "";
+        const folder = this.uploadedFiles[0].folderPath;
+        // Empty string is a known root; undefined means we have no reliable destination.
+        if (typeof folder !== "string" || folder.length > 1024 ||
+            this.uploadedFiles.some(file => file.folderPath !== folder)) return "";
+        return "/admin/files?" + new URLSearchParams({ folder });
+      },
       /* 从任意条目里解析出可用的文件 ID。与 shareDialogTargetId 同源逻辑，
          但作用于传入的条目而非弹窗的当前条目 —— 合集要逐个解析。 */
       shareTargetIdOf(item) {

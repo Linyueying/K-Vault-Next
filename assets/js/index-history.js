@@ -153,6 +153,8 @@
         } catch (e) { this.uploadHistory = []; }
       },
       addToHistory(file, modeOverride, folderPath = this.folderPath) {
+        // Capture the completed task's destination on the result, not the current picker.
+        file.folderPath = folderPath ?? "";
         const url = this.getCleanFileUrl(file);
         const resolvedMode = modeOverride || file.storageMode || this.storageMode;
         const entry = {

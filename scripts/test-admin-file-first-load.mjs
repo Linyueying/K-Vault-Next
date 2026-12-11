@@ -237,3 +237,33 @@ test('admin navigation is static on entry and bottom icons are inline', () => {
   assert.doesNotMatch(dock, /<i\b|\bfa-/);
   assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 4);
 });
+
+
+test('upload destination only consumes an exact folder or file key', () => {
+  const {app, location} = setup();
+  assert.equal(app.readUploadResultLocation(), null);
+  location.search = '?' + new URLSearchParams({folder:'资料/项目 + #'});
+  assert.equal(app.readUploadResultLocation().folder, '资料/项目 + #');
+  location.search = '?folder=';
+  assert.equal(app.readUploadResultLocation().folder, '');
+  location.search = '?folder=%2e%2e%2Fother';
+  assert.equal(app.readUploadResultLocation(), null);
+  location.search = '?' + new URLSearchParams({locate:'r2:中文+%2F.bin'});
+  assert.equal(app.readUploadResultLocation().key, 'r2:中文+%2F.bin');
+});
+
+test('explicit result folder overrides old filters and does not persist a new preference', async () => {
+  const preferences = {filter:'favorites', storage:'telegram', adminFolderPath:'旧目录'};
+  const {app, location, take, response} = setup({getItem(key) { return preferences[key] ?? null; }});
+  location.search = '?' + new URLSearchParams({folder:'资料/项目'});
+  Object.defineProperty(app, 'folderTreeNodes', {get() { return this.folders; }});
+  const boot = app.initializeFileWorkspace();
+  response('auth', authenticated);
+  await tick();
+  response('folders', {folders:[{path:'资料/项目'}]});
+  take('files').resolve(emptyFiles);
+  await boot;
+  assert.equal(app.folderPath, '资料/项目');
+  assert.equal(app.filter, 'all');
+  assert.equal(app.storage, 'all');
+});

@@ -626,6 +626,38 @@ const __kvApp = Vue.createApp({
       }
     },
     ...window.KVaultAdminFiles.listMethods,
+    /** @returns {{key: string, folder: string|null}|null} */
+    readUploadResultLocation() {
+      const params = new URLSearchParams(location.search);
+      const value = params.get('locate') || '';
+      const key = value.length <= 2048 && !/[\x00-\x1f\x7f]/.test(value) ? value : '';
+      const path = params.get('folder');
+      const folder = path !== null && path.length <= 1024 && !/[\x00-\x1f\x7f]/.test(path) &&
+        this.normalizeFolderPath(path) === path ? path : null;
+      return key || folder !== null ? {key, folder} : null;
+    },
+    /** @param {{key: string, folder: string|null}} target @returns {Promise<void>} */
+    async showUploadResultLocation({key, folder}) {
+      if (!this.fileListReady || (folder !== null && !this.folderListReady)) return;
+      const file = key ? this.files.find(item => item.name === key) : null;
+      const destination = file ? this.entryParent(file) : folder;
+      if (destination === null || (!file && destination &&
+          !this.folderTreeNodes.some(node => node.path === destination || node.path.startsWith(destination + '/')) &&
+          !this.files.some(item => this.entryParent(item) === destination))) {
+        this.showToast(key ? '暂未找到该文件，可刷新页面后再试。' : '暂未找到该文件夹。', 'info');
+        return;
+      }
+      this.folderPath = destination;
+      this.currentPage = 1;
+      if (destination) this.autoExpandAncestors(destination);
+      if (!file) return;
+      await this.$nextTick();
+      const index = this.currentEntries.findIndex(entry => !entry.__isFolder && entry.name === key);
+      if (index < 0) return;
+      this.currentPage = Math.floor(index / this.pageSize) + 1;
+      await this.$nextTick();
+      if (this.activeSection === 'files') this.focusFileEntry(index % this.pageSize);
+    },
     async initializeFileWorkspace() {
       if (['checking', 'ready', 'redirecting'].includes(this.fileWorkspaceAuth)) return;
       this.fileWorkspaceAuth = 'checking';
@@ -665,14 +697,18 @@ const __kvApp = Vue.createApp({
 
       this.checkD1Upgrade();
 
-      /* 恢复偏好 */
+      const locationTarget = this.activeSection === 'files' ? this.readUploadResultLocation() : null;
+      /* 恢复偏好；显式定位不应用可能遮住目标的旧筛选。 */
       try {
         this.sort      = localStorage.getItem('sort') || this.sort;
-        this.filter    = localStorage.getItem('filter') || this.filter;
-        this.fileType  = localStorage.getItem('fileType') || this.fileType;
-        this.storage   = localStorage.getItem('storage') || this.storage;
-        this.folderPath = this.normalizeFolderPath(localStorage.getItem('adminFolderPath') || '');
+        if (!locationTarget) {
+          this.filter   = localStorage.getItem('filter') || this.filter;
+          this.fileType = localStorage.getItem('fileType') || this.fileType;
+          this.storage  = localStorage.getItem('storage') || this.storage;
+          this.folderPath = this.normalizeFolderPath(localStorage.getItem('adminFolderPath') || '');
+        }
       } catch (e) {}
+      if (locationTarget) this.search = '';
 
       /* 展开态必须在 loadFolders 之前恢复：loadFolders 成功后会用 pruneExpanded
          按实际目录清单裁剪展开键，若此刻尚未载入，就会把全部键清空。 */
@@ -680,6 +716,7 @@ const __kvApp = Vue.createApp({
       if (this.folderPath) this.autoExpandAncestors(this.folderPath);
 
       await this.refresh();
+      if (locationTarget && this.activeSection === 'files') await this.showUploadResultLocation(locationTarget);
 
       fetch('/api/status', { credentials: 'include' })
         .then(r => r.json())

@@ -1224,7 +1224,7 @@ html[data-theme="dark"] .task__status--info { color: var(--primary-light); }
 html[data-theme="dark"] .share-badge { background: rgba(52, 211, 153, 0.15); color: #34d399; }
 
 /* 结果区块标题栏动作 */
-.result-actions { display: flex; align-items: center; gap: var(--sp-3); }
+.result-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-3); }
 .result-actions__secondary { min-width: 4em; text-align: right; }
 
 /* 底部选择栏 */

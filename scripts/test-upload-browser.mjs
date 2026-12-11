@@ -10,6 +10,7 @@ import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { onRequestGet as authCheck } from '../functions/api/auth/check.js';
+import { onRequest as listFiles } from '../functions/api/manage/list.js';
 import { onRequestPost as init } from '../functions/api/chunked-upload/init.js';
 import { onRequestPost as chunk } from '../functions/api/chunked-upload/chunk.js';
 import { onRequestPost as complete } from '../functions/api/chunked-upload/complete.js';
@@ -20,7 +21,7 @@ const hash = buf => createHash('sha256').update(buf).digest('hex');
 const browserTest = { skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 90_000 };
 const types = {'.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css',
   '.svg':'image/svg+xml', '.woff2':'font/woff2'};
-const routes = { '/api/auth/check': authCheck, '/api/chunked-upload/init': init,
+const routes = { '/api/auth/check': authCheck, '/api/manage/list': listFiles, '/api/chunked-upload/init': init,
   '/api/chunked-upload/chunk': chunk, '/api/chunked-upload/complete': complete };
 
 function memoryKv() {
@@ -139,14 +140,15 @@ async function workbench(t, mobile, names, folders = []) {
       if (!response.ok) errors.push(u.pathname + ' ' + response.status + ' ' + payload.toString());
       calls.set(handler,(calls.get(handler) || 0) + 1);
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(payload);
-    } else if (req.method === 'GET' && (u.pathname === '/upload.html' || u.pathname.startsWith('/assets/'))) {
-      const body = await readFile(join(ROOT, u.pathname)).catch(() => null);
-      res.writeHead(body ? 200 : 404, {'Content-Type':types[extname(u.pathname)] || 'application/octet-stream'}).end(body);
+    } else if (req.method === 'GET' && (u.pathname === '/upload.html' || u.pathname === '/admin/files' || u.pathname.startsWith('/assets/'))) {
+      const path = u.pathname === '/admin/files' ? '/admin.html' : u.pathname;
+      const body = await readFile(join(ROOT, path)).catch(() => null);
+      res.writeHead(body ? 200 : 404, {'Content-Type':types[extname(path)] || 'application/octet-stream'}).end(body);
     } else if (req.method === 'POST' && u.pathname === '/api/upload-metrics') {
       req.resume(); res.writeHead(204).end();
     } else {
       if (req.method !== 'GET') errors.push('Unexpected ' + req.method + ' ' + u.pathname);
-      res.writeHead(u.pathname === '/api/manage/folders' ? 200 : 404, {'Content-Type':'application/json'})
+      res.writeHead(['/api/manage/folders','/api/status'].includes(u.pathname) ? 200 : 404, {'Content-Type':'application/json'})
         .end(JSON.stringify({folders: u.pathname === '/api/manage/folders' ? folders : []}));
     }
   }
@@ -217,6 +219,21 @@ test('upload browser: pause an in-flight file and immediately resume the same se
   assertResumed(file,sessions);
   assert.deepEqual(await checkpoints(page),[]);
   assert.equal(calls.get(complete),1);
+  await page.evaluate(() => {
+    localStorage.setItem('adminFolderPath','old');
+    localStorage.setItem('filter','favorites');
+  });
+  const [admin] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.getByRole('link',{name:'在文件管理中查看',exact:true}).click(),
+  ]);
+  await admin.waitForFunction(() => document.activeElement?.dataset.entryKey?.startsWith('file:r2:') &&
+    document.activeElement.textContent.includes('pause.bin'));
+  assert.equal(new URL(admin.url()).pathname,'/admin/files');
+  assert.equal(await admin.locator('[data-file-entry][aria-selected="true"]').count(),0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('filter')),'favorites');
+  assert.match(page.url(), /upload\.html$/);
+  await admin.close();
   assert.deepEqual(errors,[]);
 });
 
@@ -251,6 +268,35 @@ test('upload browser: mobile refresh/reselect while another tab owns a different
   assertResumed(b,sessions);
   assert.deepEqual(await checkpoints(one),[]);
   assert.equal(calls.get(complete),2);
+  await one.close();
+  const [admin] = await Promise.all([
+    two.waitForEvent('popup'),
+    two.getByRole('link',{name:'在文件管理中查看',exact:true}).tap(),
+  ]);
+  await admin.waitForFunction(() => document.activeElement?.dataset.entryKey?.startsWith('file:r2:') &&
+    document.activeElement.textContent.includes('other.bin'));
+  await admin.close();
+  assert.deepEqual(errors,[]);
+});
+
+test('upload browser: batch results open their common destination without interrupting the workbench', browserTest, async t => {
+  const {files, open, start, errors} = await workbench(t,true,['batch-a.bin','batch-b.bin']);
+  const page = await open();
+  for (const file of files) {
+    await start(page,file);
+    // Only the active task has these controls.
+    await action(page,'暂停').tap();
+    await action(page,'继续上传').tap();
+    await result(page,file);
+  }
+  const link = page.getByRole('link',{name:'打开目标文件夹',exact:true});
+  assert.match(await link.getAttribute('href'), /\?folder=$/);
+  const [admin] = await Promise.all([page.waitForEvent('popup'), link.tap()]);
+  await admin.locator('[data-file-entry]').filter({hasText:'batch-a.bin'}).waitFor();
+  await admin.locator('[data-file-entry]').filter({hasText:'batch-b.bin'}).waitFor();
+  assert.match(page.url(), /upload\.html$/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+  await admin.close();
   assert.deepEqual(errors,[]);
 });
 

@@ -441,6 +441,11 @@
               <span class="badge">{{ uploadedFiles.length }}</span>
             </span>
             <div class="result-actions">
+              <a v-if="!resultSelectMode && uploadedFiles.length === 1 && resultFileLocation(uploadedFiles[0])"
+                class="text-btn text-btn--strong" :href="resultFileLocation(uploadedFiles[0])" target="_blank" rel="noopener"
+                title="在新标签页查看，不中断上传">在文件管理中查看</a>
+              <a v-else-if="!resultSelectMode && resultFolderLocation()" class="text-btn text-btn--strong"
+                :href="resultFolderLocation()" target="_blank" rel="noopener" title="在新标签页打开，不中断上传">打开目标文件夹</a>
               <button class="text-btn result-actions__secondary" :class="{ 'text-btn--danger': !resultSelectMode, armed: !resultSelectMode && clearArmed }"
                 @click="resultSelectMode ? selectAll() : handleClearResults()">
                 {{ resultSelectMode ? (isAllSelected ? '全不选' : '全选') : (clearArmed ? '确认清空' : '清空') }}
@@ -491,6 +496,10 @@
                     <button type="button" role="menuitem" tabindex="-1" class="kv-command-item" @click="runResultMenuAction('download', file)">
                       <span>下载</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
                     </button>
+                    <a v-if="uploadedFiles.length > 1 && resultFileLocation(file)" role="menuitem" tabindex="-1"
+                      class="kv-command-item" :href="resultFileLocation(file)" target="_blank" rel="noopener">
+                      <span>在文件管理中查看</span>
+                    </a>
                     <button v-if="hasShare(file)" type="button" role="menuitem" tabindex="-1" class="kv-command-item result-menu-share" @click="runResultMenuAction('copy', file)">
                       <span>复制分享短链</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 1 1 0 10h-2M8 12h8"/></svg>
                     </button>
