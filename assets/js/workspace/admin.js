@@ -103,9 +103,9 @@ export async function mount(host, context) {
       };
       root.addEventListener('click',follow);
       return {
-        async activate(/** @type {Route} */ route) {
+        async activate(/** @type {Route} */ route, historyReplay = false) {
           toggleStyles(true);
-          await app.activateWorkspaceAdmin(route);
+          await app.activateWorkspaceAdmin(route, historyReplay);
         },
         deactivate() {
           app.deactivateWorkspaceAdmin();
