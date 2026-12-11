@@ -250,8 +250,8 @@
             <option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </span>
-        <button class="tool-btn tool-ghost-btn filter-trigger" :class="{active: filterSheetOpen || activeFilterCount}"
-                @click.stop="filterSheetOpen = !filterSheetOpen" title="筛选" aria-label="筛选" :aria-expanded="filterSheetOpen" aria-controls="file-filters">
+        <button ref="fileFilterTrigger" class="tool-btn tool-ghost-btn filter-trigger" :class="{active: filterSheetOpen || activeFilterCount}"
+                @click.stop="setFileFiltersOpen(!filterSheetOpen)" title="筛选" aria-label="筛选" :aria-expanded="filterSheetOpen" aria-controls="file-filters">
           <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
             <line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>
           </svg>
@@ -276,92 +276,102 @@
     </div>
 
     <!-- 筛选抽屉 -->
-    <transition name="drop">
-    <div id="file-filters" class="filter-sheet" v-if="filterSheetOpen">
-      <div class="filter-field">
-        <label>文件类型</label>
-        <div class="dropdown-wrap">
-          <button class="filter-select" :class="{on: fileType!=='all'}" @click.stop="toggleMenu('type', $event.currentTarget)">
-            <span>{{ typeLabel }}</span>
-            <svg class="lucide-ico lucide-ico--xs caret" viewBox="0 0 24 24" :style="{transform: openMenu==='type' ? 'rotate(180deg)' : 'none'}" aria-hidden="true">
-              <path d="m6 9 6 6 6-6"/>
-            </svg>
-          </button>
-          <transition name="menu">
-          <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='type'">
-            <button class="dropdown-item" v-for="o in typeOptions" :key="o.value"
-                    :class="{active: fileType===o.value}" @click="setType(o.value)">
-              <span>{{ o.label }}</span>
-              <svg v-if="fileType===o.value" class="lucide-ico lucide-ico--xs tick" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M20 6 9 17l-5-5"/>
-              </svg>
-            </button>
-          </div>
-          </transition>
-        </div>
-      </div>
+    <transition name="collapse" :css="fileWorkspaceRevealed">
+      <div id="file-filters" class="collapse file-filter-reveal" v-show="filterSheetOpen" :inert="!filterSheetOpen">
+        <div class="collapse__inner">
+          <div class="filter-sheet">
+            <div class="filter-field">
+              <label>文件类型</label>
+              <div class="dropdown-wrap">
+                <button class="filter-select" :class="{on: fileType!=='all'}" @click.stop="toggleMenu('type', $event.currentTarget)">
+                  <span>{{ typeLabel }}</span>
+                  <svg class="lucide-ico lucide-ico--xs caret" viewBox="0 0 24 24" :style="{transform: openMenu==='type' ? 'rotate(180deg)' : 'none'}" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6"/>
+                  </svg>
+                </button>
+                <transition name="menu">
+                <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='type'">
+                  <button class="dropdown-item" v-for="o in typeOptions" :key="o.value"
+                          :class="{active: fileType===o.value}" @click="setType(o.value)">
+                    <span>{{ o.label }}</span>
+                    <svg v-if="fileType===o.value" class="lucide-ico lucide-ico--xs tick" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5"/>
+                    </svg>
+                  </button>
+                </div>
+                </transition>
+              </div>
+            </div>
 
-      <div class="filter-field">
-        <label>存储节点</label>
-        <div class="dropdown-wrap">
-          <button class="filter-select" :class="{on: storage!=='all'}" @click.stop="toggleMenu('storage', $event.currentTarget)">
-            <span>{{ storageLabelOf(storage) }}</span>
-            <svg class="lucide-ico lucide-ico--xs caret" viewBox="0 0 24 24" :style="{transform: openMenu==='storage' ? 'rotate(180deg)' : 'none'}" aria-hidden="true">
-              <path d="m6 9 6 6 6-6"/>
-            </svg>
-          </button>
-          <transition name="menu">
-          <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='storage'">
-            <button class="dropdown-item" v-for="o in storageOptions" :key="o.value"
-                    :class="{active: storage===o.value}" @click="setStorage(o.value)">
-              <span>{{ o.label }}</span>
-              <svg v-if="storage===o.value" class="lucide-ico lucide-ico--xs tick" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M20 6 9 17l-5-5"/>
-              </svg>
-            </button>
-          </div>
-          </transition>
-        </div>
-      </div>
+            <div class="filter-field">
+              <label>存储节点</label>
+              <div class="dropdown-wrap">
+                <button class="filter-select" :class="{on: storage!=='all'}" @click.stop="toggleMenu('storage', $event.currentTarget)">
+                  <span>{{ storageLabelOf(storage) }}</span>
+                  <svg class="lucide-ico lucide-ico--xs caret" viewBox="0 0 24 24" :style="{transform: openMenu==='storage' ? 'rotate(180deg)' : 'none'}" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6"/>
+                  </svg>
+                </button>
+                <transition name="menu">
+                <div :class="['dropdown-panel',{'up':menuUp}]" v-if="openMenu==='storage'">
+                  <button class="dropdown-item" v-for="o in storageOptions" :key="o.value"
+                          :class="{active: storage===o.value}" @click="setStorage(o.value)">
+                    <span>{{ o.label }}</span>
+                    <svg v-if="storage===o.value" class="lucide-ico lucide-ico--xs tick" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5"/>
+                    </svg>
+                  </button>
+                </div>
+                </transition>
+              </div>
+            </div>
 
-      <!-- 收藏：开关 -->
-      <div class="filter-field">
-        <label>范围</label>
-        <div class="filter-switch-row">
-          <span class="switch-text">
-            <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
-            </svg>
-            <span>仅看收藏</span>
-          </span>
-          <label class="switch">
-            <input type="checkbox" :checked="filter==='favorites'"
-                   aria-label="仅看收藏" @change="setFilter(filter==='favorites'?'all':'favorites')">
-            <span class="switch__track"></span><span class="switch__thumb"></span>
-          </label>
+            <!-- 收藏：开关 -->
+            <div class="filter-field">
+              <label>范围</label>
+              <div class="filter-switch-row">
+                <span class="switch-text">
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
+                  </svg>
+                  <span>仅看收藏</span>
+                </span>
+                <label class="switch">
+                  <input type="checkbox" :checked="filter==='favorites'"
+                         aria-label="仅看收藏" @change="setFilter(filter==='favorites'?'all':'favorites')">
+                  <span class="switch__track"></span><span class="switch__thumb"></span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
     </transition>
 
-    <transition-group name="pop" tag="div" class="active-filters" v-if="activeFilterCount">
-      <span class="af-label" key="af-label">仅显示符合条件的文件</span>
-      <button class="filter-pill" v-if="fileType!=='all'" key="af-type" @click="setType('all')">
-        <span>{{ typeLabel }}</span>
-        <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-      </button>
-      <button class="filter-pill" v-if="storage!=='all'" key="af-storage" @click="setStorage('all')">
-        <span>{{ storageLabelOf(storage) }}</span>
-        <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-      </button>
-      <button class="filter-pill" v-if="filter==='favorites'" key="af-fav" @click="setFilter('all')">
-        <span>仅收藏</span>
-        <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-      </button>
-      <button class="filter-pill clear-all" v-if="activeFilterCount > 1" key="af-clear" @click="clearFileFilters">
-        清除筛选
-      </button>
-    </transition-group>
+    <transition name="collapse" :css="fileWorkspaceRevealed">
+      <div class="collapse file-filter-reveal" v-show="activeFilterCount" :inert="!activeFilterCount">
+        <div class="collapse__inner">
+          <transition-group name="pop" tag="div" class="active-filters" :css="fileWorkspaceRevealed">
+            <span class="af-label" key="af-label">仅显示符合条件的文件</span>
+            <button class="filter-pill" v-if="fileType!=='all'" key="af-type" @click="setType('all')">
+              <span>{{ typeLabel }}</span>
+              <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <button class="filter-pill" v-if="storage!=='all'" key="af-storage" @click="setStorage('all')">
+              <span>{{ storageLabelOf(storage) }}</span>
+              <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <button class="filter-pill" v-if="filter==='favorites'" key="af-fav" @click="setFilter('all')">
+              <span>仅收藏</span>
+              <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <button class="filter-pill clear-all" v-if="activeFilterCount > 1" key="af-clear" @click="clearFileFilters">
+              清除筛选
+            </button>
+          </transition-group>
+        </div>
+      </div>
+    </transition>
   </section>
 
   <!-- ===== 主布局 ===== -->

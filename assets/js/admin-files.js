@@ -804,33 +804,42 @@ window.KVaultAdminFiles = {
       this.selectionAnchor = null;
       this.currentPage = 1;
     },
-    setType(v) {
-      this.fileType = v;
+    /** @param {boolean} open @returns {void} */
+    setFileFiltersOpen(open) {
+      this.filterSheetOpen = open;
+      if (!open) {
+        this.openMenu = null;
+        if (document.activeElement?.closest('#file-filters')) this.$refs.fileFilterTrigger?.focus({ preventScroll:true });
+      }
+    },
+    /** Reuse the file list's keyed movement for a user-initiated sort or filter.
+     * @param {() => void} change @returns {void} */
+    _animateFileQuery(change) {
+      const snapshot = document.documentElement.dataset.perf === 'low' ? null : this._captureEntryRects();
+      change();
       this.currentPage = 1;
       this.openMenu = null;
+      if (snapshot) this.$nextTick(() => this._playEntryFlip(snapshot));
+    },
+    setType(v) {
+      this._animateFileQuery(() => { this.fileType = v; });
     },
     setStorage(v) {
       if (this.storage === v) { this.openMenu = null; return; }
-      this.storage = v;
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => { this.storage = v; });
     },
     setSort(v) {
-      this.sort = v;
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => { this.sort = v; });
     },
     setFilter(v) {
-      this.filter = v;
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => { this.filter = v; });
     },
     clearFileFilters() {
-      this.fileType = 'all';
-      this.storage = 'all';
-      this.filter = 'all';
-      this.currentPage = 1;
-      this.openMenu = null;
+      this._animateFileQuery(() => {
+        this.fileType = 'all';
+        this.storage = 'all';
+        this.filter = 'all';
+      });
     },
     clearAllFilters() {
       this.clearFileFilters();

@@ -141,7 +141,7 @@ html[data-theme="dark"] .icon-round:hover{background:rgba(255,255,255,.08)}
 /* =========================================================
 文件操作栏：扁平轻量、去外框嵌套、紧凑三行（路径 / 搜索 / 左右分组操作）
 ========================================================= */
-.toolbar-card{padding:2px 0 8px;margin-bottom:6px;display:flex;flex-direction:column;gap:8px;overflow:visible;z-index:10;background:transparent;border:0;box-shadow:none}
+.toolbar-card{--file-tools-gap:8px;padding:2px 0 8px;margin-bottom:6px;display:flex;flex-direction:column;gap:var(--file-tools-gap);overflow:visible;z-index:10;background:transparent;border:0;box-shadow:none}
 .file-toolbar-path{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;min-height:28px}
 .toolbar-top{display:flex;align-items:center;width:100%;min-width:0}
 .toolbar-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;flex-wrap:nowrap}
@@ -218,7 +218,12 @@ html[data-theme="dark"] .view-toggle__thumb{
 .filter-pill.clear-all{background:transparent;color:var(--text-muted);padding:4px 6px}
 .filter-pill.clear-all:hover{color:var(--c-danger);background:rgba(244,63,94,.08)}
 /* 筛选抽屉 */
-.filter-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:var(--sp-3);padding:12px;border-radius:14px;background:var(--group-bg);border:1px solid rgba(15,23,42,.06);box-shadow:0 2px 10px -4px rgba(15,23,42,.06);animation:dropIn .28s var(--ease-fluid) backwards;width:100%;}
+/* Animate the gap inside the reveal, so it never appears/disappears in a separate frame. */
+.file-filter-reveal{margin-block-start:calc(-1 * var(--file-tools-gap))}
+.file-filter-reveal .collapse__inner > *{margin-block-start:var(--file-tools-gap)}
+.file-filter-reveal:is(.collapse-enter-active,.collapse-leave-active) .filter-sheet{box-shadow:none}
+html[data-perf="low"] .file-filter-reveal:is(.collapse-enter-active,.collapse-leave-active){animation-duration:.01ms}
+.filter-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:var(--sp-3);padding:12px;border-radius:14px;background:var(--group-bg);border:1px solid rgba(15,23,42,.06);box-shadow:0 2px 10px -4px rgba(15,23,42,.06);width:100%;}
 html[data-theme="dark"] .filter-sheet{border-color:rgba(148,163,184,.12);box-shadow:none}
 .filter-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .filter-field>label{font-size:.74rem;font-weight:600;color:var(--text-muted);padding-left:2px}
@@ -1162,7 +1167,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
       calc(var(--sp-3) + env(safe-area-inset-left,0px));
   }
   .brand-text-wrap h1{font-size:1.02rem}
-  .toolbar-card{padding:0 0 6px;gap:6px;margin-bottom:6px}
+  .toolbar-card{--file-tools-gap:6px;padding:0 0 6px;margin-bottom:6px}
   .file-toolbar-path{min-height:24px}
   .search-box{height:34px;padding:0 10px}
   .search-box input{font-size:.82rem}

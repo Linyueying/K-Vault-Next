@@ -83,23 +83,58 @@ html[data-theme="dark"] .cfg-popover__opt:hover{background:rgba(255,255,255,.06)
 html[data-theme="dark"] .cfg-popover__opt:active{background:rgba(255,255,255,.1)}
 .cfg-popover__opt.is-selected{color:var(--primary);font-weight:560}
 .cfg-popover__check{width:18px;height:18px;fill:none;stroke:var(--primary);stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.cfg-pop-enter-active{transition:opacity 200ms cubic-bezier(.22,1,.36,1),transform 340ms cubic-bezier(.22,1.18,.36,1)}
-.cfg-pop-leave-active{transition:opacity 140ms cubic-bezier(.4,0,1,1),transform 160ms cubic-bezier(.4,0,1,1)}
-.cfg-pop-enter-from{opacity:0;transform:scale(.84) translate3d(0,-8px,0)}
-.cfg-pop-leave-to{opacity:0;transform:scale(.92) translate3d(0,-4px,0)}
-.cfg-popover.is-up.cfg-pop-enter-from{opacity:0;transform:scale(.84) translate3d(0,8px,0)}
-.cfg-popover.is-up.cfg-pop-leave-to{opacity:0;transform:scale(.92) translate3d(0,4px,0)}
+.cfg-popover{
+  --cfg-pop-in-ms:280ms;
+  --cfg-pop-out-ms:160ms;
+  --cfg-pop-in-curve:cubic-bezier(.22,1,.36,1);
+  --cfg-pop-out-curve:cubic-bezier(.4,0,1,1);
+  --cfg-pop-enter:opacity 160ms var(--cfg-pop-in-curve),transform var(--cfg-pop-in-ms) var(--cfg-pop-in-curve),clip-path var(--cfg-pop-in-ms) var(--cfg-pop-in-curve);
+  --cfg-pop-leave:opacity 140ms var(--cfg-pop-out-curve),transform var(--cfg-pop-out-ms) var(--cfg-pop-out-curve),clip-path var(--cfg-pop-out-ms) var(--cfg-pop-out-curve),filter 120ms var(--cfg-pop-out-curve);
+  --cfg-pop-enter-from:translate3d(6px,5px,0);
+  --cfg-pop-leave-to:translate3d(6px,-4px,0);
+  --cfg-pop-full:inset(-36px round 0px);
+  --cfg-pop-folded:inset(0 0 77% 13% round 10px);
+}
+.cfg-popover.is-up{
+  --cfg-pop-enter-from:translate3d(6px,-5px,0);
+  --cfg-pop-leave-to:translate3d(6px,4px,0);
+  --cfg-pop-folded:inset(77% 0 0 13% round 10px);
+}
+.cfg-pop-enter-active{transition:var(--cfg-pop-enter);clip-path:var(--cfg-pop-full)}
+.cfg-pop-leave-active{transition:var(--cfg-pop-leave);clip-path:var(--cfg-pop-full);pointer-events:none}
+.cfg-pop-enter-from{opacity:0;transform:var(--cfg-pop-enter-from);clip-path:var(--cfg-pop-folded)}
+.cfg-pop-leave-to{opacity:0;transform:var(--cfg-pop-leave-to);clip-path:var(--cfg-pop-folded)}
+html:not([data-perf="low"]) .cfg-pop-leave-to{filter:blur(1.5px)}
 
 /* Setting adapters: on a supporting browser a native popover lives in the dialog's top layer.
    The original select remains the form value; keyboard focus and a real radio expose each option. */
 .kv-choice { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 0; }
 .kv-choice > select[hidden] { display: none; }
 .kv-choice-trigger { max-width: 100%; min-height: 44px; }
+.kv-choice-trigger[aria-expanded="true"] { background:rgba(var(--primary-rgb),.08);border-radius:var(--r-xs) }
 .kv-choice-trigger span { overflow: hidden; text-overflow: ellipsis; }
 .kv-choice-trigger:disabled, .kv-choice-row:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 .cfg-popover.kv-choice-panel {
   position: fixed; inset: auto; margin: 0; border: 0; min-width: min(196px, calc(100vw - 16px));
   max-width: min(300px, calc(100vw - 16px)); overscroll-behavior: contain; box-sizing: border-box;
+}
+/* Top-layer retention lets the same settings motion finish on native light-dismiss. */
+@supports (transition-behavior: allow-discrete) and (overlay: auto) {
+  .kv-choice-panel {
+    opacity:0;transform:var(--cfg-pop-leave-to);clip-path:var(--cfg-pop-folded);pointer-events:none;
+    transition:var(--cfg-pop-leave),display var(--cfg-pop-out-ms) allow-discrete,overlay var(--cfg-pop-out-ms) allow-discrete;
+  }
+  .kv-choice-panel:popover-open {
+    opacity:1;transform:none;clip-path:var(--cfg-pop-full);pointer-events:auto;
+    transition:var(--cfg-pop-enter),display var(--cfg-pop-in-ms) allow-discrete,overlay var(--cfg-pop-in-ms) allow-discrete;
+  }
+  html:not([data-perf="low"]) .kv-choice-panel:not(:popover-open) { filter:blur(1.5px) }
+  @starting-style {
+    .kv-choice-panel:popover-open { opacity:0;transform:var(--cfg-pop-enter-from);clip-path:var(--cfg-pop-folded) }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kv-choice-panel,.kv-choice-panel:popover-open { transition:none !important;clip-path:none }
+  }
 }
 .kv-choice-row { position: relative; box-sizing: border-box; overflow-wrap: anywhere; }
 .kv-choice-row input { position: absolute; width: 1px; height: 1px; opacity: 0; }

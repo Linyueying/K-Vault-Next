@@ -356,6 +356,18 @@ for (const width of [1100, 360, 320]) {
     await files.getByRole('alert').filter({ hasText: '文件列表加载失败' }).waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件列表"]')?.disabled === false);
     assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
+    // Record browser-produced transitions and sample real layout positions, not just class names.
+    await page.evaluate(() => {
+      window.fileMotion = [];
+      document.addEventListener('transitionrun', event => {
+        if (event.target.matches('.file-sort .kv-choice-panel') && event.propertyName === 'clip-path') {
+          window.fileMotion.push(event.target.matches(':popover-open') ? 'picker-open' : 'picker-close');
+        }
+      });
+      document.addEventListener('animationstart', event => {
+        if (event.target.id === 'file-filters') window.fileMotion.push(event.animationName);
+      });
+    });
     const sortButton = files.getByRole('button', { name: /^排序方式：/ });
     const sortPanel = files.getByRole('radiogroup', { name: '排序方式' });
     const sortBox = await sortButton.boundingBox({ timeout: 2500 });
@@ -371,6 +383,10 @@ for (const width of [1100, 360, 320]) {
     if (width === 1100) await sortButton.press('ArrowDown');
     else await sortButton.tap();
     await sortPanel.waitFor();
+    if (width !== 320) {
+      await page.waitForFunction(() => window.fileMotion.includes('picker-open'));
+    }
+
     assert.ok(await sortPanel.evaluate(el => el.classList.contains('cfg-popover') && el.matches(':popover-open')));
     const panelBox = await sortPanel.boundingBox();
     assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= width && panelBox.y >= 0 && panelBox.y + panelBox.height <= 760);
@@ -383,6 +399,10 @@ for (const width of [1100, 360, 320]) {
     assert.match(await marked.textContent(), /按时间倒序/, 'direction keys do not commit');
     await page.keyboard.press('Escape');
     await sortPanel.waitFor({ state: 'hidden' });
+    if (width !== 320) {
+      await page.waitForFunction(() => window.fileMotion.includes('picker-close'));
+    }
+
     assert.equal(await sortButton.evaluate(el => document.activeElement === el), true);
     assert.equal(await sortButton.getAttribute('aria-expanded'), 'false');
     await sortButton.click();
@@ -396,6 +416,10 @@ for (const width of [1100, 360, 320]) {
     }
     await sortPanel.waitFor({ state: 'hidden' });
     await files.getByRole('button', { name: '排序方式：按名称降序' }).waitFor();
+    if (width !== 320) {
+      await page.waitForFunction(() => [...document.querySelectorAll('.vault-row[data-file-entry]')]
+        .some(el => el._kvFlipAnim?.playState === 'running'));
+    }
     assert.deepEqual(await list.locator('.vault-row:not(.is-folder) .row-name').allTextContents(), before.reverse());
     assert.equal(await page.evaluate(() => localStorage.getItem('sort')), 'nameDesc');
     await sortButton.click();
@@ -404,6 +428,45 @@ for (const width of [1100, 360, 320]) {
     await sortPanel.waitFor({ state: 'hidden' });
     assert.equal(await search.inputValue(), '报告');
     assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
+
+    const filterTrigger = files.getByRole('button', { name: '筛选', exact: true });
+    const filterPanel = files.locator('#file-filters');
+    const stageY = () => files.locator('.view-stage').evaluate(el => Math.round(el.getBoundingClientRect().top));
+    const yClosed = await stageY();
+    const trackY = async () => {
+      await page.evaluate(() => {
+        const stage = document.querySelector('[data-section="files"] .view-stage');
+        const samples = [];
+        window.fileStageSamples = samples;
+        const stop = performance.now() + 950;
+        function frame(now) {
+          if (samples !== window.fileStageSamples || now > stop) return;
+          samples.push(Math.round(stage.getBoundingClientRect().top));
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      });
+    };
+    await trackY();
+    await filterTrigger.click();
+    await filterPanel.waitFor();
+    await filterPanel.and(page.locator('.collapse-enter-active')).waitFor({ state: 'hidden' });
+    const yOpen = await stageY();
+    assert.ok(yOpen > yClosed + 45, 'the filter panel displaces the list in flow');
+    if (width !== 320) {
+      assert.ok(await page.evaluate(([from, to]) => window.fileStageSamples.some(y => y > from + 4 && y < to - 4), [yClosed, yOpen]));
+      assert.ok(await page.evaluate(() => window.fileMotion.includes('collapseIn')));
+    }
+    await trackY();
+    await filterTrigger.click();
+    await filterPanel.waitFor({ state: 'hidden' });
+    assert.equal(await stageY(), yClosed, 'closing returns to exactly the original position');
+    if (width !== 320) {
+      assert.ok(await page.evaluate(([from, to]) => window.fileStageSamples.some(y => y > from + 4 && y < to - 4), [yClosed, yOpen]));
+      assert.ok(await page.evaluate(() => window.fileMotion.includes('collapseOut')));
+    }
+    assert.equal(await filterPanel.evaluate(el => el.inert), true);
+    assert.equal(await filterTrigger.getAttribute('aria-expanded'), 'false');
 
     const rows = list.getByRole('listitem');
     const layout = await list.evaluate(el => {

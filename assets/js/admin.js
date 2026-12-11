@@ -1314,7 +1314,7 @@ const __kvApp = Vue.createApp({
       if (this.moveVisible) { this.closeMovePicker(); return; }
       if (this.dialog.visible) { this.dialogCancel(); return; }
       if (this.openMenu) { this.openMenu = null; return; }
-      if (this.filterSheetOpen && this.activeSection === 'files') { this.filterSheetOpen = false; return; }
+      if (this.filterSheetOpen && this.activeSection === 'files') { this.setFileFiltersOpen(false); return; }
       if (this.activeSection === 'files' && (this.longPressActive || this.selectedCount)) this.clearSelection();
     };
     document.addEventListener('keydown', this._escHandler);

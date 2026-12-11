@@ -969,10 +969,6 @@ html[data-theme="dark"] .toast-stack {
 }
 
 /* 页签内容错峰 */
-@keyframes dropIn {
-  from { opacity: 0; transform: translate3d(0, -12px, 0) scale(0.97); }
-  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
 @keyframes paneItemIn { from { opacity: 0; transform: translate3d(0, 8px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
 
 /* 兼容别名：旧页面用过的名字，统一在这里收口（新代码请用上面的规范名）。
