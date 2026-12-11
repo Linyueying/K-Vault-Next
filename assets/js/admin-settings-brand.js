@@ -136,7 +136,6 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      * @returns {number}
      */
     dockIndicatorIndex() {
-      if (this.dockDrag.active && this.dockDrag.lock === 'x') return this.dockDrag.pos;
       const key = FILE_SUB_SECTIONS.includes(this.activeSection) ? 'files' : this.activeSection;
       const slot = DOCK_SLOT_BY_SECTION[key];
       return typeof slot === 'number' ? slot : 0;
@@ -428,7 +427,10 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      */
     dockActivate(slot) {
       const name = SECTION_ORDER[slot];
-      if (name) this.goSection(name);
+      if (name === 'home') {
+        const link = this.$refs.dockEl?.querySelector('a[href="/"]');
+        if (link instanceof HTMLAnchorElement) link.click();
+      } else if (name) this.goSection(name);
     },
   },
   methods: {

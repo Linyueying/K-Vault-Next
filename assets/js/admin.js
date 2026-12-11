@@ -698,11 +698,12 @@ const __kvApp = Vue.createApp({
 
       this.checkD1Upgrade();
 
+      const initialFileHref = location.href;
       const locationTarget = this.activeSection === 'files' ? this.readUploadResultLocation() : null;
       /* 恢复偏好；显式定位不应用可能遮住目标的旧筛选。 */
       try {
         this.sort      = localStorage.getItem('sort') || this.sort;
-        if (!locationTarget) {
+        if (!locationTarget && !this.readLibraryCategory(new URLSearchParams(location.search))) {
           this.filter   = localStorage.getItem('filter') || this.filter;
           this.fileType = localStorage.getItem('fileType') || this.fileType;
           this.storage  = localStorage.getItem('storage') || this.storage;
@@ -710,6 +711,10 @@ const __kvApp = Vue.createApp({
         }
       } catch (e) {}
       if (locationTarget) this.search = '';
+      else if (this.activeSection === 'files') {
+        const category = this.readLibraryCategory(new URLSearchParams(location.search));
+        if (category) this.applyLibraryCategory(category);
+      }
 
       /* 展开态必须在 loadFolders 之前恢复：loadFolders 成功后会用 pruneExpanded
          按实际目录清单裁剪展开键，若此刻尚未载入，就会把全部键清空。 */
@@ -717,7 +722,7 @@ const __kvApp = Vue.createApp({
       if (this.folderPath) this.autoExpandAncestors(this.folderPath);
 
       await this.refresh();
-      if (locationTarget && this.activeSection === 'files') await this.showUploadResultLocation(locationTarget);
+      if (locationTarget && this.activeSection === 'files' && location.href === initialFileHref) await this.showUploadResultLocation(locationTarget);
 
       fetch('/api/status', { credentials: 'include' })
         .then(r => r.json())
@@ -821,6 +826,24 @@ const __kvApp = Vue.createApp({
     /* 从真实路径末段取板块名；旧存储与接入入口保留兼容。
        非 /admin/* 的路径（如直接开 /admin.html）与未知段一律回落 'files'，
        由 mounted 里的 replaceState 一次性规范化成 /admin/<section>。 */
+    /** Keep normal open-in-new-tab behavior on real links; plain admin clicks reuse the document.
+     * @param {MouseEvent} event @param {string} section @param {string} [shareTab] @returns {void} */
+    followWorkspaceLink(event, section, shareTab) {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (this._dockSuppressClick) return;
+      if (section === 'files' && this.libraryCategory && event.currentTarget.hasAttribute('data-file-root')) {
+        this.applyLibraryCategory('');
+        this.search = '';
+        if (this.activeSection === 'files') {
+          try { history.pushState(null, '', '/admin/files'); } catch { /* History is optional. */ }
+        } else this.goSection('files', '/admin/files');
+        this.loadList();
+        return;
+      }
+      if (section === 'shares' && shareTab) this.switchShareTab(shareTab);
+      else this.goSection(section);
+    },
     sectionFromPath(path = location.pathname) {
       return adminSectionFromPath(path);
     },
@@ -840,12 +863,13 @@ const __kvApp = Vue.createApp({
        用真实路径（非 hash）是为了去掉锚点滚动与历史污染带来的卡顿。 */
     goSection(name, href = null) {
       if (name === 'access') name = 'system';
-      if (!FILE_SUB_SECTIONS.includes(name) && !SECTION_ORDER.includes(name)) name = 'files';
+      if (name !== 'system' && !FILE_SUB_SECTIONS.includes(name)) name = 'files';
       if (this.activeSection === name) return;
+      if (this.activeSection === 'files') this._fileHref = location.pathname + location.search;
       if (this.activeSection === 'shares') this.clearCollectSecret();
       this.animateSectionSwitch = true;
       this.activeSection = name;
-      try { history.pushState(null, '', href || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name)); }
+      try { history.pushState(null, '', href || (name === 'files' && this._fileHref) || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name)); }
       catch (e) { /* 极端环境下 pushState 不可用：状态照切，只是地址栏不同步 */ }
       KVaultQuickLook.close();
       this.openMenu = null;
@@ -1328,7 +1352,11 @@ const __kvApp = Vue.createApp({
     window.addEventListener('pageshow', this.loadTransferRecords);
     window.addEventListener('pagehide', this.clearCollectSecret);
     window.addEventListener('pagehide', this.pauseGlobalConsistency);
-    if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
+    if (this.activeSection === 'files') {
+      const query = new URLSearchParams(location.search).get('q');
+      this._fileRouteHadSearch = query !== null;
+      this.search = query || '';
+    }
     if (this.activeSection === 'shares') this.readCollectShareRoute();
     const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
     try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search + initialHash); } catch (e) { /* noop */ }
@@ -1352,7 +1380,27 @@ const __kvApp = Vue.createApp({
         window.scrollTo(0, 0);
         this.onSectionEnter(s);
       }
-      if (s === 'files') this.restoreFileFolderHistory(event.state?.kvaultFileFolder);
+      if (s === 'files') {
+        const target = this.readUploadResultLocation();
+        const params = new URLSearchParams(location.search);
+        const category = target ? '' : this.readLibraryCategory(params);
+        const changed = category !== this.libraryCategory;
+        if (changed || target) this.applyLibraryCategory(category);
+        const query = params.get('q');
+        // An explicit locator clears even a manual search. Without a route query,
+        // keep an ordinary in-document search unless we're leaving a URL search.
+        if (target || changed || query !== null || this._fileRouteHadSearch) this.search = target ? '' : query || '';
+        this._fileRouteHadSearch = query !== null;
+        if (category) this._fileHref = location.pathname + location.search;
+        const href = location.href;
+        const list = changed && this.fileWorkspaceAuth === 'ready' ? this.loadList() : null;
+        if (target && this.fileWorkspaceAuth === 'ready') {
+          const reveal = () => {
+            if (location.href === href && this.activeSection === 'files') return this.showUploadResultLocation(target);
+          };
+          if (list) list.then(reveal); else reveal();
+        } else if (!category) this.restoreFileFolderHistory(event.state?.kvaultFileFolder);
+      }
       this.revealStorageSettings();
     };
     window.addEventListener('popstate', this._popHandler);
@@ -1402,9 +1450,9 @@ const __kvApp = Vue.createApp({
     search() { this.resetFileQuerySelection(); },
     searchScope() { this.resetFileQuerySelection(); },
     sort(v)      { try { localStorage.setItem('sort', v); } catch (e) {} },
-    filter(v)    { this.resetFileQuerySelection(); try { localStorage.setItem('filter', v); } catch (e) {} },
-    fileType(v)  { this.resetFileQuerySelection(); try { localStorage.setItem('fileType', v); } catch (e) {} },
-    storage(v)   { this.resetFileQuerySelection(); try { localStorage.setItem('storage', v); } catch (e) {} },
+    filter(v)    { this.resetFileQuerySelection(); try { if (!this.libraryCategory && !this._routeFilterOverride) localStorage.setItem('filter', v); } catch (e) {} },
+    fileType(v)  { this.resetFileQuerySelection(); try { if (!this.libraryCategory && !this._routeFilterOverride) localStorage.setItem('fileType', v); } catch (e) {} },
+    storage(v)   { this.resetFileQuerySelection(); try { if (!this.libraryCategory && !this._routeFilterOverride) localStorage.setItem('storage', v); } catch (e) {} },
     totalPages(total) {
       this.currentPage = Math.min(this.currentPage, total);
     },

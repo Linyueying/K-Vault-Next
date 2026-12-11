@@ -33,8 +33,8 @@ const TRASH_PENDING_DELAY_MS = 80;
 const SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS;
 const SETTINGS_ENTER_ANIM_MS = DELETE_ANIM_MS;
 
-/* Dock 顺序同时用于后台路径和滑动指示器格位。 */
-const SECTION_ORDER = ['files', 'shares', 'system', 'transfers'];
+/* Global dock links and the existing same-document admin routes have distinct roles. */
+const SECTION_ORDER = ['home', 'files', 'system'];
 const STORAGE_SETTINGS_HASH = '#storage-settings';
 const ADMIN_VIEW_MODE_KEY = 'adminViewMode';
 
@@ -78,14 +78,14 @@ function transferGroup(status) {
   if (['queued', 'running', 'paused'].includes(status)) return 'active';
   return ['done', 'handed-off', 'cancelled'].includes(status) ? 'ended' : 'attention';
 }
-const FILE_SUB_SECTIONS = ['trash'];
+const FILE_SUB_SECTIONS = ['shares', 'trash', 'transfers'];
 const DOCK_SLOT_BY_SECTION = Object.fromEntries(SECTION_ORDER.map((section, index) => [section, index]));
 
 /** @param {string|null} path @returns {string} */
 function adminSectionFromPath(path) {
   const seg = String(path || '').split('/').filter(Boolean).pop() || '';
   if (seg === 'access' || seg === 'storage') return 'system';
-  return FILE_SUB_SECTIONS.includes(seg) || SECTION_ORDER.includes(seg) ? seg : 'files';
+  return FILE_SUB_SECTIONS.includes(seg) || seg === 'system' ? seg : 'files';
 }
 
 /* 长按判定阈值（毫秒）。450~500ms 是移动端长按的常见区间：

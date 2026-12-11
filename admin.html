@@ -55,19 +55,10 @@
   <!-- ===== 顶栏 ===== -->
   <div class="kv-header-wrap kv-header-wrap--static admin-header-wrap">
     <header class="kv-header" data-kv-header>
-      <a class="kv-brand" href="/" @click.prevent="goHome" title="返回首页">
+      <a class="kv-brand" href="/" title="返回首页">
         <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
         <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
       </a>
-      <nav class="kv-nav" aria-label="主导航" data-kv-nav-no-intro>
-        <span class="kv-nav__pill" aria-hidden="true"></span>
-        <a href="/">首页</a>
-        <a href="/upload.html">上传</a>
-        <a href="/show">Show</a>
-        <a href="/vault.html">密码库</a>
-        <a href="/webdav.html">接入</a>
-        <a href="/admin/files" aria-current="page">后台</a>
-      </nav>
       <div class="kv-actions">
         <div class="dropdown-wrap hdr-menu-wrap">
           <button type="button" class="hdr-ghost-btn" :class="{'is-open': openMenu==='headerMore'}"
@@ -110,13 +101,6 @@
           </div>
           </transition>
         </div>
-        <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 7h16" />
-            <path d="M4 12h16" />
-            <path d="M4 17h16" />
-          </svg>
-        </button>
       </div>
     </header>
   </div>
@@ -140,6 +124,14 @@
   </aside>
 
   <main class="section-host" :class="{'has-section-motion': animateSectionSwitch, 'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
+
+  <nav v-show="activeSection!=='system'" class="workspace-file-tools" aria-label="文件工具">
+    <a href="/admin/files" data-workspace-section="files" data-file-root :aria-current="activeSection==='files' ? 'page' : null" @click="followWorkspaceLink($event, 'files')">全部文件</a>
+    <a href="/admin/shares" data-workspace-section="shares" :aria-current="activeSection==='shares' && shareTab!=='collect' ? 'page' : null" @click="followWorkspaceLink($event, 'shares', 'files')">分享与合集</a>
+    <a href="/admin/shares?tab=collect" data-workspace-section="shares" :aria-current="activeSection==='shares' && shareTab==='collect' ? 'page' : null" @click="followWorkspaceLink($event, 'shares', 'collect')">收文件</a>
+    <a href="/admin/trash" data-workspace-section="trash" :aria-current="activeSection==='trash' ? 'page' : null" @click="followWorkspaceLink($event, 'trash')">回收站</a>
+    <a href="/admin/transfers" data-workspace-section="transfers" :aria-current="activeSection==='transfers' ? 'page' : null" :aria-label="transferDockLabel" @click="followWorkspaceLink($event, 'transfers')">传输<small v-if="transferActiveCount || transferUnseen" aria-hidden="true">{{ transferActiveCount || '•' }}</small></a>
+  </nav>
 
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
@@ -186,7 +178,7 @@
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
           </svg>
-          <span>根目录</span>
+          <span>{{ libraryCategory ? (typeOptions.find(o => o.value===libraryCategory)?.label + ' · 全部目录') : '根目录' }}</span>
         </span>
         <span v-for="(c, index) in crumbs" :key="c.path" class="folder-crumb-segment">
           <svg class="lucide-ico lucide-ico--xs folder-crumb-sep" viewBox="0 0 24 24" aria-hidden="true">
@@ -3144,6 +3136,7 @@
       </ul>
       <p v-if="adminUploadResult" class="admin-upload-note" role="status">{{ adminUploadResult }}</p>
       <div class="admin-upload-actions">
+        <a class="btn btn--sm" :href="'/upload?from=files&amp;folder='+encodeURIComponent(adminUpload.folderPath || '')">高级上传台</a>
         <button v-if="adminUpload.busy" class="btn" type="button"
                 :disabled="adminUpload.stopRequested" @click="cancelAdminUploadBatch">停止队列</button>
         <button v-else class="btn" type="button" @click="closeAdminUpload">{{ adminUpload.started ? '关闭' : '取消' }}</button>
@@ -3423,7 +3416,7 @@
   </aside>
 
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
-  <nav class="dock kv-bottom-dock" aria-label="后台板块"
+  <nav class="dock kv-bottom-dock" aria-label="主导航" data-workspace-dock
        ref="dockEl"
        :class="{ 'is-dragging': dockDragActive }"
        :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
@@ -3434,37 +3427,16 @@
        @pointercancel="onDockPointerCancel">
     <span class="dock__indicator" aria-hidden="true"></span>
 
-    <button class="dock__btn" type="button" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash'}"
-            :aria-current="activeSection==='files' ? 'page' : (activeSection==='trash' ? 'true' : null)"
-            @click="onDockClick(0, () => goSection('files'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
-      </svg><span>文件</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="1" :class="{active: activeSection==='shares'}"
-            :aria-current="activeSection==='shares' ? 'page' : null"
-            @click="onDockClick(1, () => goSection('shares'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
-        <path d="m8.6 13.5 6.8 4m0-11-6.8 4"/>
-      </svg><span>分享</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="2" :class="{active: activeSection==='system'}"
-            :aria-current="activeSection==='system' ? 'page' : null"
-            @click="onDockClick(2, () => goSection('system'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/>
-        <circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>
-      </svg><span>设置</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="3" :class="{active: activeSection==='transfers'}"
-            :aria-current="activeSection==='transfers' ? 'page' : null" :aria-label="transferDockLabel"
-            @click="onDockClick(3, () => goSection('transfers'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4"/>
-      </svg><span>传输</span>
-      <small v-if="transferActiveCount || transferUnseen" class="transfer-dock-badge" aria-hidden="true">{{ transferActiveCount ? (transferActiveCount > 99 ? '99+' : transferActiveCount) : '•' }}</small>
-    </button>
+
+    <a class="dock__btn" draggable="false" href="/" data-dock-slot="0" @click="if ($event.detail && _dockSuppressClick) $event.preventDefault()">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></svg><span>首页</span>
+    </a>
+    <a class="dock__btn" draggable="false" href="/admin/files" data-dock-slot="1" data-workspace-section="files" :class="{active: dockIndicatorIndex===1}" :aria-current="dockIndicatorIndex===1 ? 'page' : null" @click="followWorkspaceLink($event, 'files')">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg><span>文件</span>
+    </a>
+    <a class="dock__btn" draggable="false" href="/admin/system" data-dock-slot="2" data-workspace-section="system" :class="{active: dockIndicatorIndex===2}" :aria-current="dockIndicatorIndex===2 ? 'page' : null" @click="followWorkspaceLink($event, 'system')">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>设置</span>
+    </a>
   </nav>
   </div>
 </div>

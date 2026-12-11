@@ -6,11 +6,15 @@ const fileDialogExits = new WeakMap();
 const folderSwipes = new WeakMap();
 
 /** @returns {URL} */
-function fileFolderHistoryUrl() {
+function fileFolderHistoryUrl(path = '') {
   const url = new URL(location.href);
   // Upload-location links are one-time entry points, not the next folder's URL.
   url.searchParams.delete('locate');
-  url.searchParams.delete('folder');
+  if (url.searchParams.get('scope') === 'all') url.searchParams.delete('q');
+  url.searchParams.delete('scope');
+  url.searchParams.delete('type');
+  if (path) url.searchParams.set('folder', path);
+  else url.searchParams.delete('folder');
   return url;
 }
 
@@ -20,7 +24,7 @@ function recordFolderStep(from, to) {
     const state = history.state || {};
     const trail = state.kvaultFileFolder === from && Array.isArray(state.kvaultFileTrail) ? state.kvaultFileTrail : [];
     history.replaceState({ ...state, kvaultFileFolder: from, kvaultFileTrail: trail }, '');
-    history.pushState({ kvaultFileFolder: to, kvaultFileTrail: [...trail.slice(-31), from] }, '', fileFolderHistoryUrl());
+    history.pushState({ kvaultFileFolder: to, kvaultFileTrail: [...trail.slice(-31), from] }, '', fileFolderHistoryUrl(to));
   } catch { /* In-app navigation still works without the History API. */ }
 }
 
@@ -55,7 +59,7 @@ window.KVaultAdminFiles = {
     fileWorkspaceRevealed: false,
   }; },
   queryState() { return {
-    search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
+    libraryCategory: '', search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
     sort: 'dateDesc', filter: 'all', fileType: 'all', storage: 'all',
   }; },
   folderState() { return {
@@ -89,7 +93,7 @@ window.KVaultAdminFiles = {
       { value:'image',    label:'图片',     icon:'fas fa-image' },
       { value:'video',    label:'视频',     icon:'fas fa-video' },
       { value:'audio',    label:'音频',     icon:'fas fa-music' },
-      { value:'document', label:'文件',     icon:'fas fa-file-lines' }
+      { value:'document', label:'其他文件', icon:'fas fa-file-lines' }
     ],
 
     storageOptions: [
@@ -124,13 +128,15 @@ window.KVaultAdminFiles = {
         const n = String(f.metadata.fileName || f.name || '').toLowerCase();
         if (s && !n.includes(s) && !String(f.name).toLowerCase().includes(s)) return false;
         if (this.filter === 'favorites' && !f.metadata.liked) return false;
-        const t = this.type(f.name);
-        if (this.fileType === 'document' ? t !== 'file' : (this.fileType !== 'all' && t !== this.fileType)) return false;
+        // The handler classifies the display name, not an opaque storage key.
+        const legacyType = () => this.type(f.metadata.fileName || f.name);
+        const t = f.metadata.fileType || legacyType();
+        if (this.fileType !== 'all' && this.fileType !== (t === 'file' ? 'document' : t)) return false;
         if (this.storage !== 'all' && (f.metadata.storageType || this.storageType(f.name)) !== this.storage) return false;
         return true;
       });
     },
-    searchAcrossFolders() { return Boolean(this.search.trim()) && this.searchScope === 'all'; },
+    searchAcrossFolders() { return !!this.libraryCategory || (Boolean(this.search.trim()) && this.searchScope === 'all'); },
     sorted() {
       const entries = this.filtered.slice();
       const order = this.sort;
@@ -505,7 +511,8 @@ window.KVaultAdminFiles = {
     async revealEntryFolder(item) {
       const key = this.entryKey(item);
       this.search = '';
-      this.selectFolder(this.entryParent(item), true);
+      const reload = this.selectFolder(this.entryParent(item), true);
+      if (reload) await reload;
       await this.$nextTick();
       const index = this.currentEntries.findIndex(entry => this.entryKey(entry) === key);
       if (index < 0) return;
@@ -822,21 +829,25 @@ window.KVaultAdminFiles = {
       if (snapshot) this.$nextTick(() => this._playEntryFlip(snapshot));
     },
     setType(v) {
-      this._animateFileQuery(() => { this.fileType = v; });
+      this._animateFileQuery(() => {
+        if (this.libraryCategory) this.switchLibraryCategory(v === 'all' ? '' : v);
+        else { this._routeFilterOverride = false; this.fileType = v; }
+      });
     },
     setStorage(v) {
       if (this.storage === v) { this.openMenu = null; return; }
-      this._animateFileQuery(() => { this.storage = v; });
+      this._animateFileQuery(() => { this._routeFilterOverride = false; this.storage = v; });
     },
     setSort(v) {
       this._animateFileQuery(() => { this.sort = v; });
     },
     setFilter(v) {
-      this._animateFileQuery(() => { this.filter = v; });
+      this._animateFileQuery(() => { this._routeFilterOverride = false; this.filter = v; });
     },
     clearFileFilters() {
       this._animateFileQuery(() => {
-        this.fileType = 'all';
+        if (this.libraryCategory) this.switchLibraryCategory('');
+        else this.fileType = 'all';
         this.storage = 'all';
         this.filter = 'all';
       });
@@ -1030,6 +1041,34 @@ window.KVaultAdminFiles = {
     },
   },
   listMethods: {
+    /** Non-persistent category state; explicit file/folder locators always take priority.
+     * @param {URLSearchParams} params @returns {string} */
+    readLibraryCategory(params) {
+      const type = params.get('type');
+      return params.get('scope') === 'all' && type !== 'all' && this.typeOptions.some(o => o.value === type) ? type : '';
+    },
+    /** @param {string} type @returns {void} */
+    applyLibraryCategory(type) {
+      this._routeFilterOverride = true;
+      this.libraryCategory = type;
+      this.fileType = type || 'all';
+      this.storage = this.filter = 'all';
+      this.folderPath = '';
+      this.currentPage = 1;
+    },
+    /** Replace the category URL for a manual filter change; folder Back is unaffected.
+     * @param {string} type @returns {void} */
+    switchLibraryCategory(type) {
+      if (type === this.libraryCategory) return;
+      this.applyLibraryCategory(type);
+      try {
+        const url = new URL(location.href);
+        if (type) url.searchParams.set('type', type);
+        else { url.searchParams.delete('type'); url.searchParams.delete('scope'); }
+        history.replaceState(history.state, '', url);
+      } catch { /* Filtering still works without history. */ }
+      void this.loadList();
+    },
     async loadList(opts = {}) {
       const sequence = this._fileLoadSeq = (this._fileLoadSeq || 0) + 1;
       if (!opts.silent) this.loadingMore = true;
@@ -1039,6 +1078,7 @@ window.KVaultAdminFiles = {
         let after = null;
         do {
           const params = new URLSearchParams({ view: 'browser' });
+          if (this.libraryCategory) { params.set('scope','all'); params.set('type',this.libraryCategory); }
           if (after) params.set('after', after);
           const result = await KVault.fetchJSON('/api/manage/list?' + params);
           if (sequence !== this._fileLoadSeq) return;
@@ -1270,16 +1310,18 @@ window.KVaultAdminFiles = {
           }
         }
         // A deep link or a restored location may not have an in-app Back entry.
-        history.replaceState({ ...state, kvaultFileFolder: path, kvaultFileTrail: [] }, '', fileFolderHistoryUrl());
+        history.replaceState({ ...state, kvaultFileFolder: path, kvaultFileTrail: [] }, '', fileFolderHistoryUrl(path));
       } catch { /* Native history is optional; the in-page navigation still works. */ }
       this.selectFolder(path);
     },
 
-    /** @param {string} path @param {boolean} [recordHistory] @returns {void} */
+    /** @param {string} path @param {boolean} [recordHistory] @returns {void|Promise<void>} */
     selectFolder(path, recordHistory = false) {
       const next = this.normalizeFolderPath(path);
-      if (next === this.folderPath) return;
+      const leaveCategory = Boolean(this.libraryCategory);
+      if (next === this.folderPath && !leaveCategory) return;
       if (recordHistory) recordFolderStep(this.folderPath, next);
+      if (leaveCategory) this.applyLibraryCategory('');
       /* 方向感知转场：进入子目录（路径深度增加）→ view-forward，新目录从右侧
          推入、旧目录向左退出；返回上级/根目录（深度减少）→ view-back，方向相反。
          复用视图切换那套 .view-forward/back（design-system.css）：非线性
@@ -1299,6 +1341,7 @@ window.KVaultAdminFiles = {
       try { localStorage.setItem('adminFolderPath', this.folderPath); } catch (e) {}
       /* 选中即展开祖先链，保证该节点在树里可见（对齐 index 的 selectUploadFolder） */
       if (next) this.autoExpandAncestors(next);
+      if (leaveCategory) return this.loadList();
     },
   },
   actionMethods: {

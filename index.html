@@ -1376,15 +1376,6 @@
         <span class="kv-brand__name" data-brand-name>K-Vault-NEXT</span>
         <span class="kv-brand__tag">工作台</span>
       </a>
-      <nav class="kv-nav" aria-label="主导航">
-        <span class="kv-nav__pill" aria-hidden="true"></span>
-        <a href="/" aria-current="page">首页</a>
-        <a href="/upload.html" data-auth-only hidden>上传</a>
-        <a href="/admin.html" data-auth-only hidden>后台</a>
-        <a href="/vault.html">密码库</a>
-        <a href="/webdav.html" data-auth-only hidden>接入</a>
-        <a href="/show.html">Show</a>
-      </nav>
       <div class="kv-actions">
         <a class="kv-pill-btn kv-pill-btn--primary" id="loginNavBtn" href="/login.html?redirect=%2F" hidden>登录</a>
         <button type="button" class="kv-pill-btn" id="logoutNavBtn" hidden>退出</button>
@@ -1395,13 +1386,6 @@
           <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4" />
             <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41" />
-          </svg>
-        </button>
-        <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 7h16" />
-            <path d="M4 12h16" />
-            <path d="M4 17h16" />
           </svg>
         </button>
       </div>
@@ -1470,7 +1454,7 @@
                 <svg class="lucide-ico" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="16" rx="2.5"/><circle cx="9.5" cy="8.5" r="1.5"/><path d="m4 15.5 4.5-4.5 3.5 3.5 3-3 5 4.5"/></svg>
               </span>
               <a class="home-module-card__link" href="/show.html">
-                <span>公开展示</span>
+                <span>Show 公开展示</span>
                 <svg class="lucide-ico home-module-card__arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
               </a>
             </div>
@@ -1555,11 +1539,11 @@
           </div>
 
           <div class="home-work-card__actions">
-            <a class="btn btn--primary" href="/upload.html" id="openUploadBtn">
+            <a class="btn home-btn" href="/upload" id="openUploadBtn">
               <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg>
-              <span>进入上传台</span>
+              <span>打开上传台</span>
             </a>
-            <button type="button" class="btn home-btn" id="quickUploadBtn">
+            <button type="button" class="btn btn--primary" id="quickUploadBtn">
               <i class="fas fa-bolt" aria-hidden="true"></i>
               <span>选择文件</span>
             </button>
@@ -1569,7 +1553,7 @@
 
         <!-- 右：文件管理 + 隔空投送 -->
         <div class="home-side-stack">
-          <article class="home-work-card home-work-card--files">
+          <article class="home-work-card home-work-card--files" data-auth-only hidden>
             <div class="home-work-card__top">
               <div class="home-work-card__lead">
                 <div class="home-work-card__icon" aria-hidden="true">
@@ -1577,24 +1561,25 @@
                 </div>
                 <div class="home-work-card__titles">
                   <h2>文件管理</h2>
-                  <p>浏览文件、分享与存储设置</p>
+                  <p>按类型查看各个目录里的文件</p>
                 </div>
               </div>
               <span class="home-pill home-pill--soft" id="adminBadge" hidden></span>
             </div>
 
-            <nav class="home-partition-links" id="adminPartitionLinks" aria-label="快捷入口">
-              <a class="home-partition-chip" href="/admin/shares">外链</a>
-              <a class="home-partition-chip" href="/admin/shares?tab=collect">收件</a>
-              <a class="home-partition-chip" href="/admin/trash">回收站</a>
-              <a class="home-partition-chip" href="/admin/system#storage-settings">存储</a>
+            <nav class="home-partition-links" id="adminPartitionLinks" aria-label="文件分类">
+              <a class="home-partition-chip" href="/admin/files?type=image&amp;scope=all">图片</a>
+              <a class="home-partition-chip" href="/admin/files?type=video&amp;scope=all">视频</a>
+              <a class="home-partition-chip" href="/admin/files?type=audio&amp;scope=all">音频</a>
+              <a class="home-partition-chip" href="/admin/files?type=document&amp;scope=all">其他文件</a>
             </nav>
 
             <div class="home-work-card__actions">
-              <a class="btn home-btn" href="/admin.html" id="adminTile">
+              <a class="btn home-btn" href="/admin/files" id="adminTile">
                 <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg>
-                <span>打开文件管理</span>
+                <span>全部文件</span>
               </a>
+              <a class="btn home-btn" href="/admin/shares?tab=collect">收文件</a>
             </div>
           </article>
 
@@ -1680,7 +1665,7 @@
                 <svg class="lucide-ico" viewBox="0 0 24 24"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.5"/><path d="m5 15 4-4 3 3 3-3 6 5M3 7v13a1 1 0 0 0 1 1h13"/></svg>
               </span>
               <a class="home-module-card__link" href="/show.html">
-                <span>公开展示</span>
+                <span>Show 公开展示</span>
                 <svg class="lucide-ico home-module-card__arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
               </a>
             </div>
@@ -1715,6 +1700,19 @@
       </section>
     </div>
   </main>
+
+  <nav class="dock kv-bottom-dock" aria-label="主导航" data-workspace-dock>
+    <span class="dock__indicator" aria-hidden="true"></span>
+    <a class="dock__btn active" href="/" data-dock-slot="0" aria-current="page">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></svg><span>首页</span>
+    </a>
+    <a class="dock__btn" href="/admin/files" data-dock-slot="1">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg><span>文件</span>
+    </a>
+    <a class="dock__btn" href="/admin/system" data-dock-slot="2">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>设置</span>
+    </a>
+  </nav>
 
   <footer class="kv-site-footer wb-footer">
     <div class="kv-site-footer__meta">
@@ -2226,7 +2224,7 @@
       $('logoutNavBtn').hidden = !(auth.authRequired && auth.authenticated);
       $('privateGate').hidden = !locked;
       $('workspaceMain').hidden = locked;
-      setAuthOnlyVisible(!locked);
+      setAuthOnlyVisible(auth.authRequired === true && auth.authenticated === true);
 
       var pills = [];
       if (!auth.authRequired) {
@@ -2317,6 +2315,7 @@
 
     function syncAirdropControls(canSend, canRecv) {
       var ad = state.airdrop || {};
+      $('airdropTile').hidden = !canSend && !canRecv;
       $('openAirdropSend').disabled = !canSend;
       $('openAirdropRecv').disabled = !canRecv;
       $('openAirdropSend').title = canSend ? '选择文件发送' : (ad.enabled ? '登录后可发送' : '隔空投送未启用');
@@ -2352,6 +2351,7 @@
     /* ================= 隔空投送弹窗 ================= */
     var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
+    document.querySelector('[data-workspace-dock]').addEventListener('keydown', KVault.focusBottomDock);
 
     function renderAirdropNodes() {
       var nodes = (state.airdrop && state.airdrop.nodes) || [];

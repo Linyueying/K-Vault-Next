@@ -23,19 +23,21 @@ test('boot-only header styles require the existing product marker and do not mat
 
 test('upload, portal and preview navigation use inline glyphs, not the font', () => {
   const uploadDock = section(read('upload.html'), '<nav v-if="!transferRetryId" class="dock', '</nav>');
+  assert.doesNotMatch(uploadDock,/\bfa-|<i\b/);
+  assert.equal([...uploadDock.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length,4);
   const portalDock = section(read('index2.html'), '<nav class="dock"', '</nav>');
   const reader = section(read('preview.html'), '<header class="ql-reader-bar">', '</header>');
-  for (const [markup, count] of [[uploadDock, 4], [portalDock, 6], [reader, 4]]) {
-    assert.doesNotMatch(markup, /\bfa-|<i\b/);
-    assert.equal([...markup.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length, count);
-  }
-  assert.doesNotMatch(read('assets/css/index.css'), /#app:not\(\.is-booted\)\s+\.dock\s*\{/);
+  const homeDock = section(read('index.html'), '<nav class="dock kv-bottom-dock', '</nav>');
   const adminDock = section(read('admin.html'), '<nav class="dock kv-bottom-dock', '</nav>');
-  for (const dock of [uploadDock, adminDock]) {
-    assert.match(dock, /class="dock[^"]*\bkv-bottom-dock\b/);
-    assert.match(dock, /@keydown="onDockNavKey"/);
+  for (const [markup,count] of [[homeDock,3],[adminDock,3],[portalDock,6],[reader,4]]) {
+    assert.doesNotMatch(markup,/\bfa-|<i\b/);
+    assert.equal([...markup.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length,count);
+  }
+  for (const dock of [homeDock,adminDock]) {
+    assert.deepEqual([...dock.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m=>m[1]), ['/','/admin/files','/admin/system']);
     assert.doesNotMatch(dock, /class="dock[^"]*\bglass\b/);
   }
+
   assert.match(read('assets/css/design-system.css'), /\.kv-bottom-dock \.dock__btn:not\(\.active\):hover\s*\{background:var\(--kv-dock-hover\)\}/);
   assert.doesNotMatch(read('assets/css/index.css'), /\.dock__btn:hover \.lucide-ico/);
 });
@@ -47,13 +49,13 @@ test('the portal keeps all three command glyphs ready without replacing them wit
   assert.doesNotMatch(html, /ico\.innerHTML\s*=/);
 });
 
-test('browser: upload and admin use the same bottom dock and upload keeps its own destinations',
+test('browser: home and admin share the three-link dock; advanced upload tools stay beside the queue',
   {skip: !process.env.KVAULT_FIRST_PAINT_BROWSER}, async () => {
     const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin = 'http://127.0.0.1:49362';
     const types = {html:'text/html',css:'text/css',js:'application/javascript',svg:'image/svg+xml',woff2:'font/woff2'};
-    const labels = ['上传','上传设置','本地历史','更多功能'];
+    const labels = ['首页','文件','设置'];
     try {
       for (const [width, theme] of [[1280,'light'],[390,'dark'],[320,'light']]) {
         const context = await browser.newContext({viewport:{width,height:820},colorScheme:theme,reducedMotion:'reduce'});
@@ -64,6 +66,7 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
           },theme);
           const page = await context.newPage();
           const admin = await context.newPage();
+          const upload = await context.newPage();
           await context.route('**/*', async route => {
             const url = new URL(route.request().url());
             if (url.origin !== origin) return route.abort();
@@ -71,28 +74,28 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
             if (url.pathname === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
             if (url.pathname === '/api/manage/list') return route.fulfill({json:{success:true,files:[],folders:[],total:0,hasMore:false}});
             if (url.pathname.startsWith('/api/')) return route.fulfill({json:{success:true}});
-            const file = url.pathname.startsWith('/admin/') ? 'admin.html' : url.pathname.slice(1);
-            if (file !== 'admin.html' && file !== 'upload.html' && !file.startsWith('assets/')) return route.fulfill({status:404});
+            const file = url.pathname === '/' ? 'index.html' : url.pathname.startsWith('/admin/') ? 'admin.html' : url.pathname.slice(1);
+            if (!['index.html','admin.html','upload.html'].includes(file) && !file.startsWith('assets/')) return route.fulfill({status:404});
             try {
               const ext = file.split('.').pop();
               return await route.fulfill({body:readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
             } catch { return route.fulfill({status:404}); }
           });
-          await Promise.all([page.goto(origin+'/upload.html'),admin.goto(origin+'/admin/files')]);
+          await Promise.all([page.goto(origin+'/'),admin.goto(origin+'/admin/files'),upload.goto(origin+'/upload.html')]);
           page.setDefaultTimeout(9_000);
           await page.bringToFront();
-          const dock = page.getByRole('navigation',{name:'上传台导航'});
-          const reference = admin.getByRole('navigation',{name:'后台板块'});
+          const dock = page.getByRole('navigation',{name:'主导航'});
+          const reference = admin.getByRole('navigation',{name:'主导航'});
           await Promise.all([dock.waitFor(),reference.waitFor()]);
           const measure = nav => nav.evaluate(el => {
             const box = el.getBoundingClientRect(), style = getComputedStyle(el);
-            const button = el.querySelector('button'), control = getComputedStyle(button);
+            const button = el.querySelector('a'), control = getComputedStyle(button);
             const selected = el.querySelector('.dock__indicator'), indicator = getComputedStyle(selected);
             return {
               appearance: [style.backgroundColor,style.borderTopColor,style.borderRadius,style.boxShadow,style.columnGap,
                 control.borderRadius,control.flexDirection,control.minHeight,indicator.backgroundColor],
               box: [box.x,box.y,box.width,box.height],
-              fits: box.left >= -1 && box.right <= innerWidth + 1 && [...el.querySelectorAll('button')].every(
+              fits: box.left >= -1 && box.right <= innerWidth + 1 && [...el.querySelectorAll('a')].every(
                 item => item.getBoundingClientRect().height >= 44 && item.scrollWidth <= item.clientWidth + 1),
               theme: document.documentElement.dataset.theme,
             };
@@ -103,38 +106,33 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
           assert.deepEqual(actual.box,expected.box, 'fixed location and size match the reference');
           assert.equal(actual.theme,theme);
           assert.equal(actual.fits,true);
-          assert.deepEqual(await dock.getByRole('button').allTextContents().then(items=>items.map(s=>s.trim())),labels);
-          assert.equal(await dock.getByRole('button',{name:'上传',exact:true}).getAttribute('aria-current'),'page');
-          const upload = dock.getByRole('button',{name:'上传',exact:true});
-          await upload.focus();
-          await upload.press('ArrowRight');
-          assert.equal(await page.evaluate(()=>document.activeElement.innerText),'上传设置');
-          assert.equal(await dock.locator('[aria-current="page"]').innerText(),'上传');
-          await page.keyboard.press('End');
-          assert.equal(await page.evaluate(()=>document.activeElement.innerText),'更多功能');
-          await page.keyboard.press('Home');
-          assert.equal(await page.evaluate(()=>document.activeElement.innerText),'上传');
-          await dock.getByRole('button',{name:'本地历史'}).click();
-          await page.getByRole('dialog',{name:'上传台菜单'}).waitFor();
-          assert.equal(await dock.getByRole('button',{name:'本地历史'}).getAttribute('aria-current'),'true');
-          await page.keyboard.press('Escape');
-          await page.getByRole('dialog',{name:'上传台菜单'}).waitFor({state:'hidden'});
-          assert.equal(await dock.locator('[aria-current="page"]').innerText(),'上传');
-          const left = await upload.boundingBox();
-          const right = await dock.getByRole('button',{name:'上传设置'}).boundingBox();
-          const x = left.x+left.width/2, y = left.y+left.height/2;
-          await page.mouse.move(x,y);
-          await page.mouse.down();
-          await page.mouse.move(x+10,y);
-          await page.mouse.move(right.x+right.width/2+10,y,{steps:4});
-          await page.mouse.up();
-          await page.getByRole('dialog',{name:'上传台菜单'}).waitFor();
-          assert.equal(await dock.getByRole('button',{name:'上传设置'}).getAttribute('aria-current'),'true');
+          for (const nav of [dock,reference]) {
+            assert.deepEqual(await nav.getByRole('link').allTextContents().then(items=>items.map(s=>s.trim())),labels);
+            const focusedPage = nav===dock ? page : admin;
+            await focusedPage.bringToFront();
+            await nav.getByRole('link').first().focus();
+            await focusedPage.keyboard.press('ArrowRight');
+            assert.equal(await focusedPage.evaluate(()=>document.activeElement.innerText),'文件');
+            await focusedPage.keyboard.press('End');
+            assert.equal(await focusedPage.evaluate(()=>document.activeElement.innerText),'设置');
+            await focusedPage.keyboard.press('Home');
+            assert.equal(await focusedPage.evaluate(()=>document.activeElement.innerText),'首页');
+          }
+          assert.equal(await dock.locator('[aria-current="page"]').innerText(),'首页');
+          assert.equal(await reference.locator('[aria-current="page"]').innerText(),'文件');
+          await upload.bringToFront();
+          for (const tool of ['本地历史','上传设置']) {
+            await upload.getByRole('navigation',{name:'上传台导航'}).getByRole('button',{name:tool,exact:true}).click();
+            const dialog = upload.getByRole('dialog',{name:'上传台菜单'});
+            await dialog.waitFor();
+            await upload.keyboard.press('Escape');
+            await dialog.waitFor({state:'hidden'});
+          }
           await admin.bringToFront();
           await admin.emulateMedia({ reducedMotion: width === 320 ? 'reduce' : 'no-preference' });
           await admin.waitForFunction(() => document.querySelector('#app').classList.contains('is-booted'));
           const panel = name => admin.locator('main.section-host > [data-section="' + name + '"]');
-          const slots = reference.getByRole('button');
+          const slots = reference.getByRole('link');
           const search = panel('files').getByRole('searchbox');
           assert.equal(await panel('files').evaluate(el => getComputedStyle(el).animationName), 'none', 'direct entry stays static');
           await search.fill('保留搜索');
@@ -147,8 +145,9 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
             });
           });
           let expectedFades = 0;
-          for (const [index, name] of [[1,'shares'],[2,'system'],[3,'transfers'],[0,'files']]) {
-            await slots.nth(index).click();
+          for (const [index, name, selector] of [[1,'shares','[data-workspace-section="shares"][href="/admin/shares"]'],[1,'transfers','[data-workspace-section="transfers"]'],[2,'system',null],[1,'files',null]]) {
+            if (selector) await admin.locator(selector).click();
+            else await slots.nth(index).click();
             await panel(name).waitFor();
             assert.equal(await panel(name).evaluate(el => getComputedStyle(el).animationName), motion);
             if (motion !== 'none') await admin.waitForFunction(count =>
@@ -158,20 +157,21 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
           }
           assert.equal(await search.inputValue(), '保留搜索', 'switching does not remount the file panel');
 
-          await slots.nth(1).focus();
+          await admin.locator('[href="/admin/shares"][data-workspace-section]').focus();
           await admin.keyboard.press('Enter');
           await panel('shares').waitFor();
           assert.equal(await panel('shares').evaluate(el => getComputedStyle(el).animationName), motion);
           await admin.evaluate(() => {
             document.querySelector('[data-dock-slot="2"]').click();
-            document.querySelector('[data-dock-slot="3"]').click();
+            document.querySelector('[data-dock-slot="1"]').click();
+            document.querySelector('[data-workspace-section="transfers"]').click();
           });
           await panel('transfers').waitFor();
           assert.equal(await admin.locator('main.section-host > [data-section]:visible').count(), 1);
           assert.equal(await panel('transfers').evaluate(el => getComputedStyle(el).transform), 'none');
           await admin.goBack();
-          await panel('system').waitFor();
-          assert.equal(await panel('system').evaluate(el => getComputedStyle(el).animationName), 'none');
+          await panel('files').waitFor();
+          assert.equal(await panel('files').evaluate(el => getComputedStyle(el).animationName), 'none');
           if (motion === 'none') assert.equal(await admin.locator('main.section-host').getAttribute('data-fade-count'), null);
         } finally { await context.close(); }
       }

@@ -608,7 +608,7 @@ for (const width of [1100, 360]) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
 
-    await page.locator('[data-dock-slot="3"]').click();
+    await page.locator('[data-workspace-section="transfers"]').click();
     const hub = page.locator('[data-section="transfers"]');
     await hub.getByText('暂无传输任务').waitFor();
     assert.equal(await animation(hub.locator('.rec-empty')), 'settingsLoadIn');
@@ -708,7 +708,7 @@ for (const width of [1100, 360]) {
     await hub.getByRole('button', { name: '查看全部' }).click();
     await row.waitFor();
 
-    await page.locator('[data-dock-slot="0"]').click();
+    await page.locator('[data-dock-slot="1"]').click();
     await page.evaluate(() => { window.KVaultTransferCenter.begin({ kind: 'move', name: 'pending.txt' }); });
     const notice = page.locator('.transfer-notice');
     await notice.getByText(/pending\.txt/).waitFor();
@@ -738,7 +738,7 @@ for (const width of [1100, 360]) {
     assert.equal(await transition(fill), 'none');
     assert.equal(await animation(hub.locator('.admin-transfer-records')), 'none');
     assert.equal(await pending.getByRole('progressbar').getAttribute('value'), null);
-    await page.locator('[data-dock-slot="0"]').click();
+    await page.locator('[data-dock-slot="1"]').click();
     await page.locator('.file-upload-trigger').click();
     await dialog.waitFor();
     assert.equal(await animation(dialog), 'none');

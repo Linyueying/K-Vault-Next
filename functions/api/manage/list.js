@@ -1,3 +1,4 @@
+import { browserCategory, listBrowserCategory } from '../../utils/browser-category.js';
 import { isD1Required } from '../../utils/d1-authority.js';
 ﻿import { d1FileToKey } from '../../utils/file-record.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
@@ -134,7 +135,9 @@ export async function onRequest(context) {
   }
 
   if (url.searchParams.get('view') === 'browser') {
-    return browseFiles(env, url.searchParams.get('after') || '');
+    const after = url.searchParams.get('after') || '';
+    const category = browserCategory(url.searchParams);
+    return category ? listBrowserCategory(env, category, after) : browseFiles(env, after);
   }
 
   const rawLimit = url.searchParams.get('limit');

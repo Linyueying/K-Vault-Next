@@ -310,9 +310,9 @@ test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保�
   assert.match(html, /\/assets\/js\/app-core\.js/, '必须加载 app-core.js');
   assert.match(html, /\/assets\/js\/upload-engine\.js/, '必须加载 upload-engine.js');
   assert.match(html, /data-kv-header/, '必须复用统一顶栏 data-kv-header');
-  assert.match(html, /data-kv-nav-toggle/, '必须保留移动菜单按钮');
+  assert.match(html, /data-workspace-dock/, '无需展开菜单即可使用底栏');
   assert.doesNotMatch(html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i, '不得引入外部 CDN');
-  for (const href of ['/upload.html', '/admin.html', '/vault.html', '/webdav.html', '/show.html', '/login.html?redirect=%2F']) {
+  for (const href of ['/upload', '/admin/files', '/vault.html', '/webdav.html', '/show.html', '/login.html?redirect=%2F']) {
     assert.ok(html.includes(href), `缺少真实入口链接 ${href}`);
   }
   const faCss = fs.readFileSync(path.join(ROOT, 'assets/vendor/fontawesome/css/all.min.css'), 'utf8');
@@ -436,7 +436,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       gateLoginHref: document.getElementById('gateLoginBtn').getAttribute('href'),
       gateAirdropVisible: !document.getElementById('gateAirdropBtn').hidden,
       authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length,
-      navLinks: [...document.querySelectorAll('.kv-nav a')].filter(a => !a.hidden).map(a => a.getAttribute('href'))
+      navLinks: [...document.querySelectorAll('[data-workspace-dock] a')].filter(a => !a.hidden).map(a => a.getAttribute('href'))
     }))()`);
     assert.equal(gateSnap.gateVisible, true);
     assert.equal(gateSnap.mainHidden, true);
@@ -444,7 +444,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.equal(gateSnap.gateLoginHref, '/login.html?redirect=%2F%3Ffrom%3Dtest');
     assert.equal(gateSnap.gateAirdropVisible, true);
     assert.equal(gateSnap.authNavVisible, 0);
-    assert.deepEqual(gateSnap.navLinks, ['/', '/vault.html', '/show.html']);
+    assert.deepEqual(gateSnap.navLinks, ['/', '/admin/files', '/admin/system']);
 
     if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'private-gate-390.png'));
   });
@@ -639,33 +639,19 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       }
     }
 
-    // 移动菜单测试（390px）
+    // 三栏原生链接无需打开移动菜单，保留键盘和 44px 点击区。
     await cdp.eval(`window.ThemeManager.setTheme('light')`);
     await cdp.setViewport(390, 844);
-    await new Promise((r) => setTimeout(r, 80));
-    await cdp.eval(`document.querySelector('[data-kv-nav-toggle]').click()`);
-    const navOpen = await cdp.eval(`(() => {
-      const nav = document.querySelector('.kv-nav');
-      const navRect = nav.getBoundingClientRect();
-      const links = [...nav.querySelectorAll('a')].filter(a => !a.hidden);
-      const clipped = links.filter(a => a.getBoundingClientRect().right > navRect.right + 1).map(a => a.textContent.trim());
-      return {
-        open: document.querySelector('.kv-header-wrap').classList.contains('is-nav-open'),
-        expanded: document.querySelector('[data-kv-nav-toggle]').getAttribute('aria-expanded'),
-        visibleLinks: links.length,
-        clipped
-      };
+    const navSnap = await cdp.eval(`(() => {
+      const nav = document.querySelector('[data-workspace-dock]');
+      const links = [...nav.querySelectorAll('a')];
+      links[0].focus();
+      links[0].dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}));
+      return {labels:links.map(a=>a.textContent.trim()),focus:document.activeElement.textContent.trim(),
+        fits:links.every(a=>{const r=a.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.height>=44;})};
     })()`);
-    assert.equal(navOpen.open, true);
-    assert.equal(navOpen.expanded, 'true');
-    assert.equal(navOpen.visibleLinks, 6);
-    assert.deepEqual(navOpen.clipped, [], `390px 移动菜单链接被裁切: ${navOpen.clipped.join(', ')}`);
-    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'mobile-menu-390.png'));
-
-    // 点击外部关闭移动菜单
-    await cdp.eval(`document.querySelector('.home-head__title').click()`);
-    const navClosed = await cdp.eval(`document.querySelector('.kv-header-wrap').classList.contains('is-nav-open')`);
-    assert.equal(navClosed, false);
+    assert.deepEqual(navSnap, {labels:['首页','文件','设置'],focus:'设置',fits:true});
+    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'home-dock-390.png'));
 
     // 清空最近直链回到空态
     await cdp.eval(`document.getElementById('clearRecentBtn').click()`);

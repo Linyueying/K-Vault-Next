@@ -3532,6 +3532,9 @@ html[data-theme="dark"] .kv-bottom-dock{
 @media (min-width:524px){
   .kv-bottom-dock{left:0;transform:translateX(calc((100vw - 100%) / 2))}
 }
+.kv-bottom-dock[data-workspace-dock]{--dock-count:3}
+.kv-bottom-dock[data-workspace-dock] a{text-decoration:none;-webkit-user-drag:none}
+.home-body:has([data-workspace-dock]) .wb-footer{padding-block-end:calc(var(--kv-dock-height) + var(--kv-dock-inset) + env(safe-area-inset-bottom,0px) + 1.5rem)}
 .kv-bottom-dock .dock__btn{
   position:relative;
   z-index:1;
