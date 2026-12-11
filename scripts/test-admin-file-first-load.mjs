@@ -485,7 +485,13 @@ for (const width of [1100, 360, 320]) {
     await list.getByText('报告新.txt', { exact: true }).waitFor();
 
     await files.getByRole('button', { name: '平铺视图' }).click();
-    const grid = files.locator('.vault-grid');
+    // Folder and layout transitions can overlap. Inspect the active grid only after
+    // its containing stage has switched modes and finished settling.
+    const gridStage = stage.and(page.locator('.view-stage--grid'));
+    await gridStage.waitFor();
+    await gridStage.and(page.locator('.is-locking, .is-settling')).waitFor({ state: 'hidden' });
+    const grid = gridStage.locator('.vault-grid:not([inert])');
+    await grid.and(page.locator('.view-forward-enter-active, .view-back-enter-active')).waitFor({ state: 'hidden' });
     const gridCard = grid.getByRole('listitem').filter({ hasText: '报告新.txt' });
     await gridCard.waitFor();
     const gridStyle = await grid.evaluate(el => {
@@ -503,7 +509,7 @@ for (const width of [1100, 360, 320]) {
         tones: ['text', 'folder', 'apk'].map(sample) };
     });
     assert.ok(gridStyle.gap >= 6 && gridStyle.gap <= 12, 'small gaps separate the cards');
-    assert.equal(gridStyle.stage, 'rgba(0, 0, 0, 0)', 'no shared white panel behind the cards');
+    assert.equal(gridStyle.stage, 'rgba(0, 0, 0, 0)', 'no shared white panel behind the cards after switching to grid');
     assert.notEqual(gridStyle.backgroundColor, gridStyle.stage, 'each card has its own surface');
     assert.equal(gridStyle.borderTopWidth, '1px');
     assert.ok(parseFloat(gridStyle.borderRadius) >= 10);
@@ -522,7 +528,6 @@ for (const width of [1100, 360, 320]) {
     assert.equal(await grid.getByRole('listitem', { name: '报告客户端.apk', exact: true }).locator('.kv-file-icon--apk').count(), 1);
 
     const gridAction = gridCard.getByRole('button', { name: '报告新.txt的更多操作' });
-    await grid.and(page.locator('.view-forward-enter-active, .view-back-enter-active')).waitFor({ state: 'hidden' });
     const actionBox = await gridAction.boundingBox();
     assert.ok(actionBox.width >= 44 && actionBox.height >= 44 && actionBox.x + actionBox.width <= width);
     await gridAction.click();
