@@ -29,7 +29,7 @@ const bodyHash = buffer => createHash('sha256').update(buffer).digest('hex');
 const expectStatus = (response, expected, what) => assert.equal(response.status(), expected, what);
 const report = {baseline:base, candidate, localFunctions:'Wrangler Pages/workerd',
   bindings:'Disposable D1, KV and R2. No hosted service or external provider.',node:process.version,chromium:null,
-  samples, checks:[], measurements:{}};
+  samples, checks:[], measurements:{}, fixtures:{}};
 
 /** Export only tracked product code at this exact SHA. No cwd secrets, CI checkout mutations or cloud config. */
 async function exportCode(dir, sha) {
@@ -250,6 +250,8 @@ try {
       await env.activateD1();
       historic = await seedBaseline(env,'baseline');
       await publicLegacy(env,true);
+      report.fixtures.legacy = {id:'baseline', bytes:historic.bytes, sha256:historic.sha256};
+      report.fixtures.public = {id:'legacy-public', bytes:publicBytes.length, sha256:bodyHash(publicBytes)};
       initialRetention = await readRetention(env);
     },{source:oldSite});
     // Restart after the expensive fixture writes: both measured runtimes start
@@ -272,6 +274,7 @@ try {
       await writeRetention(env,changedRetention);
       written = await seedBaseline(env,'candidate');
       await verifyBaseline(env,written);
+      report.fixtures.candidate = {id:'candidate', bytes:written.bytes, sha256:written.sha256};
       check('Candidate: new upload is visible in the independent folder and file reads.');
     },{source:newSite});
     await fixture.withPages(async env => {
@@ -293,7 +296,8 @@ try {
     const mixedScript = join(root,'scripts/verify/upload-pages-local.mjs');
     execFileSync(process.execPath,[mixedScript,'--root',newSite,'--previous-root',oldSite,'--wrangler',
       resolve(process.env.KVAULT_WRANGLER_CLI || join(root,'node_modules/wrangler/bin/wrangler.js'))],
-      {cwd:root,stdio:'inherit',env:{...process.env,WRANGLER_SEND_METRICS:'false'}});
+      {cwd:root,stdio:'inherit',env:{PATH:process.env.PATH, HOME:fixture.dir, TMPDIR:fixture.dir,
+        XDG_CONFIG_HOME:join(fixture.dir,'config'), WRANGLER_SEND_METRICS:'false', CLOUDFLARE_CF_FETCH_ENABLED:'false'}});
     check('In-flight: R2 local multipart resumes old→new and new→old without resending its first part; recovered bytes and cleanup match.');
 
   });

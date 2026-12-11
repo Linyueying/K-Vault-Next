@@ -130,26 +130,8 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$NAVIGATION_BASELINE_SHA"
-          tools_dir="$RUNNER_TEMP/kvault-navigation-tools"
-          mkdir -p "$tools_dir"
-          # Preserve the exact versions and integrity hashes. Some old lock entries
-          # point to private mirrors, one with an extra /npm/ prefix.
-          node --input-type=commonjs - "$tools_dir" <<'NODE'
-          const fs = require('node:fs'), path = require('node:path');
-          const dir = process.argv[2];
-          const lock = JSON.parse(fs.readFileSync('package-lock.json','utf8'));
-          for (const [key, item] of Object.entries(lock.packages)) {
-            if (!key) continue;
-            const name = key.split('node_modules/').at(-1);
-            if (!/^(@[a-z\d._-]+\/)?[a-z\d._-]+$/.test(name) || !/^sha512-/.test(item.integrity || '')) {
-              throw new Error('Unexpected package in the test toolchain');
-            }
-            item.resolved = 'https://registry.npmjs.org/' + name + '/-/' +
-              name.split('/').at(-1) + '-' + item.version + '.tgz';
-          }
-          fs.copyFileSync('package.json',path.join(dir,'package.json'));
-          fs.writeFileSync(path.join(dir,'package-lock.json'),JSON.stringify(lock));
-          NODE
+          tools_dir="$(mktemp -d "$RUNNER_TEMP/kvault-navigation-tools.XXXXXX")"
+          node scripts/verify/prepare-navigation-tools.mjs "$tools_dir"
           npm ci --prefix "$tools_dir" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund
           export KVAULT_WRANGLER_CLI="$tools_dir/node_modules/wrangler/bin/wrangler.js"
           node scripts/verify/navigation-categories.mjs
