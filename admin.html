@@ -380,7 +380,7 @@
       <div v-if="viewMode==='list' && visibleFileEntries.length" class="file-list-heading" aria-hidden="true">
         <span>名称</span><span>上传时间</span><span>大小</span><span>存储节点</span><span></span>
       </div>
-      <div class="view-stage" ref="viewStage" :class="{'is-locking': stageLocking, 'is-settling': stageSettling}">
+      <div class="view-stage" ref="viewStage" :class="{'view-stage--grid': viewMode==='grid', 'is-locking': stageLocking, 'is-settling': stageSettling}">
         <transition :name="viewTransition" @before-leave="disableOutgoingFileEntries">
           <div data-entry-collection :class="viewMode==='grid' ? 'vault-grid' : 'vault-list'"
                :key="viewMode + ':' + navSeq" :role="visibleFileEntries.length ? 'list' : null"

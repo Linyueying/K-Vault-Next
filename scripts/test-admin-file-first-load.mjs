@@ -440,14 +440,32 @@ for (const width of [1100, 360, 320]) {
     const gridCard = grid.getByRole('listitem').filter({ hasText: '报告新.txt' });
     await gridCard.waitFor();
     const gridStyle = await grid.evaluate(el => {
-      const cell = el.querySelector('.vault-card'), thumb = cell.querySelector('.card-thumb');
-      return [getComputedStyle(el).gap, getComputedStyle(cell).backgroundColor,
-        getComputedStyle(cell).borderTopWidth, getComputedStyle(thumb).backgroundColor,
-        getComputedStyle(thumb).height, getComputedStyle(cell).boxShadow];
+      const cards = [...el.querySelectorAll('.vault-card')];
+      const sample = kind => {
+        const icon = el.querySelector('.kv-file-icon--' + kind);
+        const thumb = icon.parentElement;
+        return { width: thumb.offsetWidth, height: thumb.offsetHeight, tint: getComputedStyle(thumb).backgroundColor,
+          glyph: icon.offsetWidth, left: thumb.getBoundingClientRect().left - thumb.closest('.vault-card').getBoundingClientRect().left };
+      };
+      const { backgroundColor, borderTopWidth, borderRadius, textAlign } = getComputedStyle(cards[0]);
+      return { gap: parseFloat(getComputedStyle(el).gap), backgroundColor, borderTopWidth, borderRadius, textAlign,
+        stage: getComputedStyle(el.parentElement).backgroundColor,
+        columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+        tones: ['text', 'folder', 'apk'].map(sample) };
     });
-    assert.deepEqual(gridStyle.slice(0, 4), ['0px', 'rgba(0, 0, 0, 0)', '0px', 'rgba(0, 0, 0, 0)']);
-    assert.ok(parseFloat(gridStyle[4]) <= 52 && gridStyle[5] !== 'none', 'small icons and shared dividers');
-    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), motion.surface);
+    assert.ok(gridStyle.gap >= 6 && gridStyle.gap <= 12, 'small gaps separate the cards');
+    assert.equal(gridStyle.stage, 'rgba(0, 0, 0, 0)', 'no shared white panel behind the cards');
+    assert.notEqual(gridStyle.backgroundColor, gridStyle.stage, 'each card has its own surface');
+    assert.equal(gridStyle.borderTopWidth, '1px');
+    assert.ok(parseFloat(gridStyle.borderRadius) >= 10);
+    assert.ok(['left', 'start'].includes(gridStyle.textAlign));
+    assert.ok(width < 400 ? gridStyle.columns === 2 : gridStyle.columns >= 3);
+    assert.equal(new Set(gridStyle.tones.map(t => t.tint)).size, 3, 'default, folder and APK have different icon backplates');
+    for (const tone of gridStyle.tones) {
+      assert.ok(tone.width >= 38 && tone.width <= 42 && tone.width === tone.height);
+      assert.ok(tone.glyph >= 24 && tone.glyph <= 28 && tone.left > 0 && tone.left < 22);
+      assert.notEqual(tone.tint, gridStyle.stage);
+    }
     assert.equal(await grid.locator('.row-thumb').count(), 0);
     const image = grid.getByRole('listitem', { name: '报告封面.jpg', exact: true }).locator('.card-thumb img');
     await image.waitFor();
@@ -462,9 +480,18 @@ for (const width of [1100, 360, 320]) {
     await dialog.waitFor();
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
+    const oldGridHeight = await stage.evaluate(el => el.offsetHeight);
     await grid.getByRole('listitem', { name: /报告归档/ }).click();
     await grid.getByRole('listitem', { name: '报告子项.txt', exact: true }).waitFor();
-    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), motion.surface);
+    await stage.and(page.locator('.is-locking, .is-settling')).waitFor({ state: 'hidden' });
+    assert.ok(await stage.evaluate((el, old) => el.offsetHeight < old, oldGridHeight));
+    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), gridStyle.stage);
+    await files.getByRole('navigation', { name: '当前目录路径' }).getByRole('button', { name: '资料', exact: true }).click();
+    await grid.getByRole('listitem', { name: /报告空目录/ }).click();
+    const gridEmpty = stage.locator('.vault-grid > .empty-state');
+    await gridEmpty.getByText('此文件夹为空', { exact: true }).waitFor();
+    assert.notEqual(await gridEmpty.evaluate(el => getComputedStyle(el).backgroundColor), gridStyle.stage);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
   });
 }

@@ -425,26 +425,27 @@ html[data-theme="dark"] .folder-tree-row.active{background:linear-gradient(135de
 .folder-crumb.entry-location:hover{background:rgba(15,23,42,.05);color:var(--text-main);text-decoration:none}
 html[data-theme="dark"] .folder-crumb.entry-location:hover{background:rgba(255,255,255,.07)}
 .folder-crumb-sep{color:var(--text-muted);opacity:.55;flex:none}
-/* 平铺与列表共用舞台底板；每格只画细分隔线，不再画独立卡片。 */
-.vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));align-content:start;gap:0}
-.vault-grid[role="list"]{border-radius:var(--r-md);overflow:clip}
-.vault-grid>.empty-state{grid-column:1/-1}
-.vault-card{position:relative;display:flex;flex-direction:column;text-align:center;min-width:0;min-height:104px;background:transparent;box-shadow:inset -1px 0 0 var(--hairline),inset 0 -1px 0 var(--hairline);transition:background-color .18s ease;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+/* 平铺用独立的轻边框卡片；舞台仍负责与列表共用的目录切换高度过渡。 */
+.vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));align-content:start;gap:var(--sp-2)}
+.vault-grid>.empty-state{grid-column:1/-1;background:var(--group-bg);border:1px solid var(--hairline);box-shadow:none;backdrop-filter:none}
+.vault-card{position:relative;display:flex;flex-direction:column;text-align:start;min-width:0;min-height:104px;padding:10px var(--sp-3) var(--sp-2);background:var(--group-bg);border:1px solid var(--hairline);border-radius:var(--r-sm);transition:background-color .18s ease;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .vault-card.dragging,.vault-row.dragging{opacity:.45}
 .vault-card:focus-visible{outline-offset:-2px}
 /* 选中角标只有选中时才展示，不改变图标布局。 */
 .card-picked{position:absolute;top:10px;left:10px;z-index:4;width:24px;height:24px;border-radius:50%;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.68rem;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);animation:pop .26s var(--ease-spring) both}
-.card-thumb{height:44px;margin-top:10px;display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer;color:var(--primary-text)}
-.card-thumb img{width:64px;height:100%;object-fit:cover;display:block;border-radius:var(--r-sm)}
-.card-thumb>i{font-size:1.95rem}
-.card-thumb--folder{color:#b45309}
+.card-thumb{width:40px;height:40px;display:flex;align-items:center;justify-content:center;position:relative;border-radius:var(--r-sm);cursor:pointer;color:var(--primary-text);background:rgba(var(--primary-rgb),.10)}
+.card-thumb--folder{color:#b45309;background:rgba(245,158,11,.14)}
 html[data-theme="dark"] .card-thumb--folder{color:#fcd34d}
+.card-thumb:has(>.kv-file-icon--apk){background:rgba(34,197,94,.13)}
+.card-thumb:has(>img){width:64px;max-width:100%;background:var(--fill-secondary)}
+.card-thumb img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
+.card-thumb>.kv-file-icon{font-size:26px}
+.card-thumb>.card-picked{top:auto;left:auto;right:-5px;bottom:-3px;width:18px;height:18px;font-size:.55rem}
 .file-entry-primary .kv-file-icon--apk{color:var(--c-success-text)}
 .vault-card.is-folder{cursor:pointer}
 .vault-card.is-folder .card-name{color:var(--primary-text)}
-.card-body{padding:var(--sp-1) var(--sp-3) var(--sp-3);min-width:0}
+.card-body{padding-top:var(--sp-1);min-width:0}
 .card-name{font-size:.86rem;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.vault-card .entry-location{margin-inline:auto}
 
 /* 文件夹行：整行可点进入 */
 .vault-row.is-folder{cursor:pointer}
@@ -456,10 +457,10 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 /* 让底板在切换期间留在舞台上，不跟着离场分支消失。 */
 .vault-list{display:flex;flex-direction:column;gap:0;width:100%;flex:1}
 .vault-list[role="list"]{--file-list-radius:var(--r-md);border:1px solid transparent;border-radius:var(--file-list-radius)}
-.view-stage{border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
-.view-stage :is(.vault-list,.vault-grid)>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
+.view-stage:not(.view-stage--grid){border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
+.view-stage .vault-list>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
 @media(forced-colors:active){
-  .view-stage{outline:1px solid CanvasText;outline-offset:-1px}
+  .view-stage:not(.view-stage--grid){outline:1px solid CanvasText;outline-offset:-1px}
   .vault-card{outline:1px solid CanvasText;outline-offset:-1px}
   .vault-card:focus-visible{outline:2px solid Highlight;outline-offset:-2px}
 }
@@ -467,7 +468,10 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 .vault-row+.vault-row{border-top:1px solid var(--hairline)}
 .vault-row:first-child{border-start-start-radius:calc(var(--file-list-radius) - 1px);border-start-end-radius:calc(var(--file-list-radius) - 1px)}
 .vault-row:last-child{border-end-start-radius:calc(var(--file-list-radius) - 1px);border-end-end-radius:calc(var(--file-list-radius) - 1px)}
-@media(hover:hover){:is(.vault-row,.vault-card):where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--fill-secondary)}}
+@media(hover:hover){
+  .vault-row:where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--fill-secondary)}
+  .vault-card:where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--group-bg-elevated);background:color-mix(in srgb,var(--group-bg-elevated),var(--text-main) 5%)}
+}
 .vault-row:focus-visible{outline-offset:-2px}
 .vault-row.selected,.vault-card.selected{background:var(--primary-surface)}
 .vault-row.is-folder.drop-target,.vault-card.is-folder.drop-target{background:rgba(34,197,94,.10);outline:2px solid #22c55e;outline-offset:-2px}
@@ -1087,7 +1091,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 @media (prefers-contrast: more){
   :root{--text-muted:#334155;--glass-border:rgba(15,23,42,.28);--glass-border-ice:rgba(2,132,199,.5)}
   .liquid-card,.dropdown-panel,.dialog-panel,.batch-dock{background:#fff}
-  .view-stage{background:var(--group-bg-elevated)}
+  .view-stage:not(.view-stage--grid),.vault-card:where(:not(.selected,.drop-target)),.vault-grid>.empty-state{background:var(--group-bg-elevated)}
 }
 /* L5：settleBreathe 已删。改一次性过渡到静态值，保留「正在收敛」的状态语义，
    不再常驻循环（理由同 index.css .upload-zone__icon.is-settling）。 */
@@ -1669,7 +1673,8 @@ html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-sh
 html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:hover{background:var(--c-danger-soft)}
 .file-action-dialog .file-action-opt.is-danger:active,
 html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:active{background:rgba(244,63,94,.18)}
-:is(.vault-row,.vault-card).is-menu-open:where(:not(.selected,.drop-target)){background:var(--fill-secondary)}
+.vault-row.is-menu-open:where(:not(.selected,.drop-target)){background:var(--fill-secondary)}
+.vault-card.is-menu-open:where(:not(.selected,.drop-target)){background:var(--group-bg-elevated);background:color-mix(in srgb,var(--group-bg-elevated),var(--text-main) 5%)}
 /* =========================================================
    极简设置选项样式（分组圆角卡片 + 精致弹出选择框）
    ========================================================= */
