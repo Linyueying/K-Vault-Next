@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, dev]
   push:
-    branches: [main, dev]
+    branches: [main, dev, new]
   workflow_dispatch:
 
 permissions:
@@ -120,3 +120,41 @@ jobs:
           fi
       - name: Run static checks
         run: npm run check
+      - name: Rehearse the navigation candidate and rollback on isolated Pages
+        if: github.ref == 'refs/heads/new'
+        shell: bash
+        env:
+          # Last identical new/dev tree before phases 0–4. No branch reset or checkout required.
+          NAVIGATION_BASELINE_SHA: ecabb4eb54edd9b3c1420514a19972ef730f88a6
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$NAVIGATION_BASELINE_SHA"
+          tools_dir="$RUNNER_TEMP/kvault-navigation-tools"
+          mkdir -p "$tools_dir"
+          # Preserve the exact versions and integrity hashes. Some old lock entries
+          # point to private mirrors, one with an extra /npm/ prefix.
+          node --input-type=commonjs - "$tools_dir" <<'NODE'
+          const fs = require('node:fs'), path = require('node:path');
+          const dir = process.argv[2];
+          const lock = JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          for (const [key, item] of Object.entries(lock.packages)) {
+            if (!key) continue;
+            const name = key.split('node_modules/').at(-1);
+            if (!/^(@[a-z\d._-]+\/)?[a-z\d._-]+$/.test(name) || !/^sha512-/.test(item.integrity || '')) {
+              throw new Error('Unexpected package in the test toolchain');
+            }
+            item.resolved = 'https://registry.npmjs.org/' + name + '/-/' +
+              name.split('/').at(-1) + '-' + item.version + '.tgz';
+          }
+          fs.copyFileSync('package.json',path.join(dir,'package.json'));
+          fs.writeFileSync(path.join(dir,'package-lock.json'),JSON.stringify(lock));
+          NODE
+          npm ci --prefix "$tools_dir" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund
+          export KVAULT_WRANGLER_CLI="$tools_dir/node_modules/wrangler/bin/wrangler.js"
+          node scripts/verify/navigation-categories.mjs
+          node scripts/verify/navigation-settings.mjs
+          node scripts/verify/navigation-upload.mjs
+          node scripts/verify/navigation-upload-services.mjs
+          node scripts/test-release-recovery-pages.mjs
+          node scripts/verify/navigation-release.mjs --baseline "$NAVIGATION_BASELINE_SHA" --samples 1
