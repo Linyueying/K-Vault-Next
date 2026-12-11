@@ -24,7 +24,7 @@ import sys
 from collections import defaultdict
 from check_style import with_page_styles
 
-PAGES = ['index.html', 'workbench-home.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
+PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 SHARED_CSS = 'assets/css/design-system.css'
@@ -263,12 +263,6 @@ def main():
         html = read(p)
         if p == 'admin.html':
             html += '\n' + admin_code
-        if p == 'workbench-home.html':
-            home_script = 'assets/js/workbench/legacy-home.js'
-            if html.count(f'<script src="/{home_script}"></script>') != 1:
-                print('  [检查] 首页模板必须加载唯一的 legacy-home.js')
-                return 1
-            html += '\n' + read(home_script)
         # 排除注释行，避免把「说明文字」当成违规代码
         code = '\n'.join(l for l in html.splitlines()
                          if not l.strip().startswith(('/*', '*', '//')))

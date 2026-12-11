@@ -46,7 +46,7 @@ import re
 import sys
 from check_style import with_page_styles
 
-PAGES = ['index.html', 'workbench-home.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
+PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 # 各页引用的样式表。页面自己的 <style> 单独处理。

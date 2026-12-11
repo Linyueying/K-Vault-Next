@@ -34,7 +34,7 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARED = 'assets/css/design-system.css'
 CSS_DIR = 'assets/css'
-PAGES = ['index.html', 'workbench-home.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
+PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
 
 VAR_DEF = re.compile(r'(--[a-zA-Z0-9-]+)\s*:')
@@ -44,7 +44,7 @@ ANIM_USE = re.compile(r'animation(?:-name)?\s*:\s*([^;]+);')
 # 页面 <link> 引入的外置样式表（只认本站 assets/css 下的，跳过 vendor）
 CSS_LINK = re.compile(r'<link[^>]+href="(/assets/css/[A-Za-z0-9._-]+\.css)"')
 # 页面 <script> 引入的外置 JS（动态变量的注入点，如 airdrop.js 的 '--ad-p'）
-JS_LINK = re.compile(r'<script[^>]+src="(/assets/js/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.js)"')
+JS_LINK = re.compile(r'<script[^>]+src="(/assets/js/[A-Za-z0-9._-]+\.js)"')
 # JS 动态注入自定义属性的两种写法
 DYN_SETTER = re.compile(r"setProperty\(\s*['\"](--[a-zA-Z0-9-]+)")
 DYN_BIND = re.compile(r"['\"](--[a-zA-Z0-9-]+)['\"]\s*:")

@@ -12,5 +12,3 @@ test-login.json
 __pycache__/
 *.pyc
 scripts/deployment-version.generated.json
-
-/assets/workbench-build/
