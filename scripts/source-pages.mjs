@@ -7,7 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
 const workspace = 'assets/js/workspace/';
+// The logical group key is also a stable DOM route; it is not a filename.
 const views = new Map([['index.html','home'],['admin.html','admin'],['upload.html','uploads']]);
+const adapters = { home:'home', admin:'management', uploads:'uploads' };
 // Keep the coverage explicit: deleting an independent page must not silently skip it.
 export const pageNames = ['index','admin','upload','index2','login','share','show','webdav','promo','gallery','collect','collect-admin','preview','vault','paste'].map(n => n + '.html');
 const read = path => readFileSync(join(root,path),'utf8');
@@ -39,7 +41,7 @@ function firstByPath(urls) {
 export async function readWorkspaceTemplate(name) {
   const view = views.get(name);
   assert.ok(view, 'not a workspace view: ' + name);
-  const adapter = await mod(view);
+  const adapter = await mod(adapters[view]);
   const template = view === 'admin' ? (await adapter.loadTemplate()).default :
     view === 'home' ? adapter.homeTemplate : adapter.uploadTemplate;
   assert.ok(typeof template === 'string' && template.trim(), 'missing ' + view + ' template');
@@ -50,8 +52,8 @@ export async function readWorkspaceTemplate(name) {
 export async function readWorkspaceAssets(name) {
   const view = views.get(name);
   assert.ok(view, 'not a workspace view: ' + name);
-  const source = read(workspace + view + '.js');
-  const adapter = await mod(view);
+  const source = read(workspace + adapters[view] + '.js');
+  const adapter = await mod(adapters[view]);
   const boot = (await mod('assets')).workspaceBootScripts;
   const styles = requireAssets(view === 'admin' ? adapter.styleOrder : adapter.styles,'.css');
   assert.match(source, view === 'admin' ? /styleOrder\.map\(loadStyle\)/ : /styles\.map\(loadStyle\)/,
@@ -83,7 +85,7 @@ export async function readPageSource(name) {
   assert.equal(shell.split('</head>')[0].split(entry).length,2,'index.html must load the workspace shell exactly once');
   const shellCode = read(workspace+'workspace.js');
   assert.match(shellCode,/workspaceBootScripts\.map\(loadClassic\)/,'workspace must load checked bootstrap scripts');
-  assert.ok(new RegExp(`\\b${view}:\\s*\\(\\)\\s*=>\\s*import\\(['"]\\./${view}\\.js['"]\\)`).test(shellCode), 'workspace must load ' + view + ' by route');
+  assert.ok(new RegExp(`\\b${view}:\\s*\\(\\)\\s*=>\\s*import\\(['"]\\./${adapters[view]}\\.js['"]\\)`).test(shellCode), 'workspace must load ' + view + ' by route');
 
   const {styles,classicScripts,modules} = await readWorkspaceAssets(name);
   const resources = styles.map(href => '<link rel="stylesheet" href="' + escape(href) + '">')

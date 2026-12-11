@@ -11,7 +11,7 @@ import { loadClassic, workspaceBootScripts } from './assets.js';
 /** @typedef {{getRoute:()=>WorkspaceRoute,session:Session,href:typeof workspaceHref,navigate:(href:string)=>void}} MountContext */
 /** @typedef {{mount:(host:HTMLElement,context:MountContext)=>Promise<WorkspaceMount>,prepare?:(session:Session)=>Promise<unknown>}} ViewModule */
 /** @typedef {{local:boolean,status:string}} TransferSnapshot */
-/** @typedef {{h:(tag:string, props?:object, children?:any)=>any, createApp:(arg:{render:()=>any})=>{mount:(node:HTMLElement)=>void}, shallowRef:<T>(v:T)=>{value:T},nextTick:()=>Promise<void>}} VueRuntime */
+/** @typedef {{h:(tag:string|object, props?:object, children?:any)=>any, createApp:(arg:{render:()=>any})=>{mount:(node:HTMLElement)=>void}, shallowRef:<T>(v:T)=>{value:T},nextTick:()=>Promise<void>}} VueRuntime */
 
 const win = /** @type {Window & {Vue?:VueRuntime, KVaultTransferCenter?:{subscribe:(fn:(rows:readonly TransferSnapshot[])=>void)=>()=>void}}} */ (window);
 const entry = /** @type {HTMLElement} */ (document.getElementById('workspace-entry'));
@@ -26,7 +26,7 @@ const groups = { home: 'home', files: 'admin', settings: 'admin', uploads: 'uplo
 /** @type {Partial<Record<ViewGroup,()=>Promise<ViewModule>>>} */
 const mounts = {
   home: () => import('./home.js'),
-  admin: () => import('./admin.js'),
+  admin: () => import('./management.js'),
   uploads: () => import('./uploads.js'),
 };
 
@@ -125,12 +125,33 @@ function mountWorkspace(root, session, initial) {
     navigate(href);
   }
 
-  /** @param {WorkspaceView} view */
-  function navLink(view) {
-    const href = hrefForView(view);
-    return h('a', { href, 'aria-current': current.value.view === view ? 'page' : undefined,
-      onClick: (/** @type {MouseEvent} */ event) => internalLink(event, href) }, viewLabels[view]);
-  }
+  /** @typedef {{view:WorkspaceView,href:string,label:string}} NavEntry */
+  const links = /** @type {WorkspaceView[]} */ (['home', 'files', 'settings', 'uploads'])
+    .filter(view => canEnter(session, view)).map(view => ({view, href: hrefForView(view), label: viewLabels[view]}));
+  // Presentational components receive a projection, not the session/transfer
+  // registry. View hosts remain keyed siblings so routing cannot recreate them.
+  const WorkspaceNavigation = {
+    name: 'WorkspaceNavigation',
+    props: ['selected', 'links', 'follow'],
+    /** @param {{selected:WorkspaceView,links:NavEntry[],follow:typeof internalLink}} props */
+    setup(props) {
+      return () => h('nav', { class: 'workspace-shell__nav', 'aria-label': '工作台' },
+        props.links.map(({view, href, label}) => h('a', {
+          key: view, href, 'aria-current': props.selected === view ? 'page' : undefined,
+          onClick: (/** @type {MouseEvent} */ event) => props.follow(event, href),
+        }, label)));
+    },
+  };
+
+  const WorkspaceTransferSummary = {
+    name: 'WorkspaceTransferSummary',
+    props: ['count'],
+    /** @param {{count:number}} props */
+    setup(props) {
+      return () => h('output', { class: 'workspace-shell__transfers', 'aria-live': 'polite', hidden: !props.count },
+        props.count ? '传输进行中 · ' + props.count : '');
+    },
+  };
 
   function render() {
     const route = current.value;
@@ -141,9 +162,7 @@ function mountWorkspace(root, session, initial) {
       .map(key => h('div', { key, class: 'workspace-shell__view', 'data-workspace-view': key,
         hidden: !allowed || key !== group || activeError.value }));
     return h('div', { class: 'workspace-shell', 'data-workspace-mode': session.mode }, [
-      session.mode !== 'guest-airdrop' ? h('nav', { class: 'workspace-shell__nav', 'aria-label': '工作台' },
-        /** @type {WorkspaceView[]} */ (['home', 'files', 'settings', 'uploads'])
-          .filter(view => canEnter(session, view)).map(navLink)) : null,
+      session.mode !== 'guest-airdrop' ? h(WorkspaceNavigation, { selected: route.view, links, follow: internalLink }) : null,
       ...regionNodes,
       !allowed || !mounts[group] || activeError.value ? h('main', { class: 'workspace-shell__message' }, [
         h('h1', {}, label),
@@ -157,8 +176,7 @@ function mountWorkspace(root, session, initial) {
           : h('a', { class: 'workspace-shell__link', href: legacyHref(route), 'data-workspace-legacy': '' },
             `打开现有${label}页面`),
       ]) : null,
-      h('output', { class: 'workspace-shell__transfers', 'aria-live': 'polite', hidden: !activeTransfers.value },
-        activeTransfers.value ? `传输进行中 · ${activeTransfers.value}` : ''),
+      h(WorkspaceTransferSummary, { count: activeTransfers.value }),
     ]);
   }
   createApp({ render }).mount(root);

@@ -28,7 +28,7 @@ const evidence = await withNavigationFixture(root, async fixture => {
   } finally {db.close();}
   return fixture.withPages(async fx => {
     const unauth = await fx.guestContext.newPage(), observedUnprivileged = [];
-    unauth.on('request', r=> { const p=new URL(r.url()).pathname;if(p.startsWith('/api/manage/')||p.startsWith('/assets/js/workspace/admin')) observedUnprivileged.push(p);});
+    unauth.on('request', r=> { const p=new URL(r.url()).pathname;if(p.startsWith('/api/manage/')||/^\/assets\/js\/workspace\/(?:admin|management)(?:-template)?\.js$/.test(p)) observedUnprivileged.push(p);});
 // The shell may redirect to the promo document; unauthorized actors must not see private modules/feeds.
     await unauth.goto(scoped);
     await unauth.waitForURL(u=>/^\/promo(?:\.html)?$/.test(u.pathname));

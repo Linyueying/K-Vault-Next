@@ -27,7 +27,7 @@ export const adminScripts = [
   '/assets/js/admin.js',
 ];
 
-export function loadTemplate() { return import('./admin-template.js'); }
+export function loadTemplate() { return import('./management-template.js'); }
 
 /** @param {Route} route @returns {string} */
 function sectionOf(route) {

@@ -552,18 +552,18 @@
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
 
     function renderAirdropNodes() {
-      var nodes = (state.airdrop && state.airdrop.nodes) || [];
+      var nodes = window.KVaultAirdropWire.nodes(state.airdrop && state.airdrop.nodes);
       var row = $('airdropNodeRow');
       if (nodes.length <= 1) {
         row.hidden = true;
-        state.airdropNode = nodes[0] || '';
+        state.airdropNode = nodes[0] ? nodes[0].key : '';
         return;
       }
-      if (!state.airdropNode || nodes.indexOf(state.airdropNode) === -1) state.airdropNode = nodes[0];
+      if (!nodes.some(function (n) { return n.key === state.airdropNode; })) state.airdropNode = nodes[0].key;
       row.hidden = false;
       $('airdropNodePills').innerHTML = nodes.map(function (n) {
-        var active = n === state.airdropNode;
-        return '<button type="button" class="home-node-pill' + (active ? ' is-active' : '') + '" data-adnode="' + escapeHtml(n) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + escapeHtml(NODE_LABELS[n] || n) + '</button>';
+        var active = n.key === state.airdropNode;
+        return '<button type="button" class="home-node-pill' + (active ? ' is-active' : '') + '" data-adnode="' + escapeHtml(n.key) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + escapeHtml(n.label) + '</button>';
       }).join('');
     }
 
@@ -716,17 +716,13 @@
       info.hidden = false;
       info.textContent = '正在创建房间…';
       try {
-        var res = await fetch('/api/airdrop/create', { method: 'POST', credentials: 'same-origin' });
+        var res = await fetch('/api/airdrop/create', window.KVaultAirdropWire.request({ method: 'POST' }));
         var data = await res.json().catch(function () { return {}; });
-        if (!res.ok || !data || !data.ok) throw new Error(errorMessage(data, '创建失败 (HTTP ' + res.status + ')'));
+        if (!window.KVaultAirdropWire.confirmed(res, data)) throw new Error(errorMessage(data, '创建失败 (HTTP ' + res.status + ')'));
         if (data.maxBytes) {
           var over = files.filter(function (f) { return f.size > data.maxBytes; })[0];
           if (over) {
-            fetch('/api/airdrop/cancel', {
-              method: 'POST', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ code: data.code, token: data.senderToken })
-            }).catch(function () {});
+            fetch('/api/airdrop/cancel', window.KVaultAirdropWire.jsonPost({ code: data.code, token: data.senderToken })).catch(function () {});
             throw new Error(over.name + ' 超过上限（' + formatSize(data.maxBytes) + '）');
           }
         }
@@ -797,10 +793,12 @@
     });
 
     async function pollAirdropSend() {
-      if (!airdropSend.code || !airdropSend.token) return;
+      var code = airdropSend.code, token = airdropSend.token;
+      if (!code || !token) return;
       try {
-        var res = await fetch(window.KVaultAirdropWire.status(airdropSend.code, airdropSend.token), { credentials: 'same-origin' });
+        var res = await fetch(window.KVaultAirdropWire.status(code, token), window.KVaultAirdropWire.request());
         var data = await res.json().catch(function () { return {}; });
+        if (airdropSend.code !== code || airdropSend.token !== token) return;
         if (!res.ok || !data.session) {
           $('airdropSendInfo').textContent = errorMessage(data, '房间已过期');
           stopAirdropSend(false);
@@ -829,7 +827,7 @@
       var info = $('airdropSendInfo');
       try {
         for (var i = 0; i < files.length; i++) {
-          if (airdropSend.code !== code) return;
+          if (airdropSend.code !== code || airdropSend.token !== token) return;
           var f = files[i];
           var isFinal = i === files.length - 1;
           setFileStatusText(info, '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…', f);
@@ -837,15 +835,17 @@
           fd.append('file', f, f.name);
           var url = window.KVaultAirdropWire.upload(code, token, node, isFinal);
           var sent = await KVaultUploadEngine.fetchJson(url, {
-            request: { method: 'POST', credentials: 'same-origin', body: fd },
+            request: window.KVaultAirdropWire.request({ method: 'POST', body: fd }),
             parse: function (res) { return res.json().catch(function () { return {}; }); }
           });
-          if (!sent.response.ok || !sent.data || !sent.data.ok) {
+          if (airdropSend.code !== code || airdropSend.token !== token) return;
+          if (!window.KVaultAirdropWire.confirmed(sent.response, sent.data)) {
             throw new Error(errorMessage(sent.data, '发送失败 (HTTP ' + sent.response.status + ')'));
           }
         }
         info.textContent = '已上传，等待对方接收…';
       } catch (err) {
+        if (airdropSend.code !== code || airdropSend.token !== token) return;
         info.textContent = (err && err.message) || '发送失败';
         toast(info.textContent, 'error');
         stopAirdropSend(false);
@@ -856,11 +856,7 @@
       var code = airdropSend.code, token = airdropSend.token;
       stopAirdropSend(true);
       if (code && token) {
-        fetch('/api/airdrop/cancel', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: code, token: token })
-        }).catch(function () {});
+        fetch('/api/airdrop/cancel', window.KVaultAirdropWire.jsonPost({ code: code, token: token })).catch(function () {});
       }
       toast('已取消', 'info');
     });
@@ -882,13 +878,9 @@
       info.hidden = false;
       info.textContent = '正在连接…';
       try {
-        var res = await fetch('/api/airdrop/join', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: code })
-        });
+        var res = await fetch('/api/airdrop/join', window.KVaultAirdropWire.jsonPost({ code: code }));
         var data = await res.json().catch(function () { return {}; });
-        if (!res.ok || !data || !data.ok) throw new Error(errorMessage(data, '连接失败 (HTTP ' + res.status + ')'));
+        if (!window.KVaultAirdropWire.confirmed(res, data)) throw new Error(errorMessage(data, '连接失败 (HTTP ' + res.status + ')'));
         airdropRecv.code = data.code;
         airdropRecv.token = data.receiverToken;
         $('airdropRecvCancelBtn').hidden = false;
@@ -903,10 +895,12 @@
     });
 
     async function pollAirdropRecv() {
-      if (!airdropRecv.code || !airdropRecv.token) return;
+      var code = airdropRecv.code, token = airdropRecv.token;
+      if (!code || !token) return;
       try {
-        var res = await fetch(window.KVaultAirdropWire.status(airdropRecv.code, airdropRecv.token), { credentials: 'same-origin' });
+        var res = await fetch(window.KVaultAirdropWire.status(code, token), window.KVaultAirdropWire.request());
         var data = await res.json().catch(function () { return {}; });
+        if (airdropRecv.code !== code || airdropRecv.token !== token) return;
         if (!res.ok || !data.session) {
           $('airdropRecvInfo').textContent = errorMessage(data, '房间已过期');
           stopAirdropRecv(false);
@@ -947,12 +941,12 @@
             guideUrl: roomGuide.href, quiet: true,
             fileName: f.name || ('airdrop-' + idx),
             loadBlob: async function () {
-              var res = await fetch(dlUrl, { credentials: 'same-origin' });
+              var res = await fetch(dlUrl, window.KVaultAirdropWire.request());
               if (!res.ok) {
                 var errData = await res.json().catch(function () { return {}; });
                 throw new Error(errorMessage(errData, '下载失败 (HTTP ' + res.status + ')'));
               }
-              receipt = res.headers.get('X-KVault-Download-Receipt') || '';
+              receipt = window.KVaultAirdropWire.requireReceipt(res);
               var blob = await res.blob();
               return active() ? { blob: blob } : null;
             },
@@ -966,20 +960,10 @@
           if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
             throw handoff.error || new Error('浏览器未能保存文件，请检查下载权限。');
           }
-          if (receipt) {
-            var ackRes = await fetch(dlUrl, {
-              method: 'POST', credentials: 'same-origin',
-              headers: { 'X-KVault-Download-Receipt': receipt }
-            });
-            if (!ackRes.ok) throw new Error('下载回执确认失败');
-          }
+          if (!await window.KVaultAirdropWire.acknowledge(dlUrl, receipt, active)) return;
         }
         if (!active()) return;
-        await fetch('/api/airdrop/complete', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: code, token: token })
-        });
+        if (!await window.KVaultAirdropWire.complete('/api/airdrop/complete', code, token, active)) return;
         if (!active()) return;
         info.textContent = '已接收 ' + files.length + ' 个文件。';
         toast('已接收 ' + files.length + ' 个文件', 'success');
@@ -997,11 +981,7 @@
       var code = airdropRecv.code, token = airdropRecv.token;
       stopAirdropRecv(true);
       if (code && token) {
-        fetch('/api/airdrop/cancel', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: code, token: token })
-        }).catch(function () {});
+        fetch('/api/airdrop/cancel', window.KVaultAirdropWire.jsonPost({ code: code, token: token })).catch(function () {});
       }
       toast('已取消', 'info');
     });

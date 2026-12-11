@@ -1,4 +1,4 @@
-// Opt-in, same-browser comparison of the phase 1 promo extraction.
+// Opt-in, same-browser comparison of the phase 1 extraction or phase 5 public components.
 // The two public endpoints use synthetic fixtures; no deployed site is contacted.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,25 +10,37 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../..');
-const ref = process.argv[2] || '81c13e73047f4956866bbad51101186b1d09fd42';
+const args = process.argv.slice(2);
+const componentMode = args.includes('--components');
+const behaviorOnly = args.includes('--behavior-only');
+const ref = args.find(arg=>!arg.startsWith('--')) || (componentMode ? '' : '81c13e73047f4956866bbad51101186b1d09fd42');
+assert.ok(ref, 'pass the preceding accepted commit with --components');
 const samples = Number(process.env.KVAULT_PROMO_SAMPLES || 9);
 assert.ok(Number.isInteger(samples) && samples >= 3 && samples <= 30);
-const oldHtml = execFileSync('git', ['show', ref + ':promo.html'], { cwd: root, encoding: 'utf8' });
+const readRef = file => execFileSync('git', ['show', ref + ':' + file], { cwd:root, encoding:'utf8' });
+const oldHtml = readRef('promo.html');
 const read = rel => readFile(join(root, rel), 'utf8');
 const [newHtml, css, js, headers] = await Promise.all([
   read('promo.html'), read('assets/css/promo.css'), read('assets/js/promo.js'), read('_headers'),
 ]);
-let restored = newHtml;
-for (const [tag, kind, text] of [
-  ['<link rel="stylesheet" href="./assets/css/promo.css" />', 'style', css],
-  ['<script src="./assets/js/promo.js"></script>', 'script', js],
-]) {
-  assert.equal(restored.split(tag).length, 2, tag);
-  restored = restored.replace(tag, () => '<' + kind + '>\n' + text + '    </' + kind + '>');
+let originalJs;
+if (componentMode) {
+  assert.equal(newHtml, oldHtml, 'the public document stays byte-identical');
+  assert.equal(css, readRef('assets/css/promo.css'), 'the visual stylesheet stays byte-identical');
+  originalJs = readRef('assets/js/promo.js');
+} else {
+  let restored = newHtml;
+  for (const [tag, kind, text] of [
+    ['<link rel="stylesheet" href="./assets/css/promo.css" />', 'style', css],
+    ['<script src="./assets/js/promo.js"></script>', 'script', js],
+  ]) {
+    assert.equal(restored.split(tag).length, 2, tag);
+    restored = restored.replace(tag, () => '<' + kind + '>\n' + text + '    </' + kind + '>');
+  }
+  assert.equal(restored, oldHtml, 'only the two inline blocks were replaced, retaining their exact text');
+  assert.doesNotMatch(css, /url\s*\(|@import/i, 'no document-relative CSS references moved');
+  assert.doesNotMatch(js, /\bcurrentScript\b|\bimport\s*\(/, 'no script-relative references moved');
 }
-assert.equal(restored, oldHtml, 'only the two inline blocks were replaced, retaining their exact text');
-assert.doesNotMatch(css, /url\s*\(|@import/i, 'no document-relative CSS references moved');
-assert.doesNotMatch(js, /\bcurrentScript\b|\bimport\s*\(/, 'no script-relative references moved');
 const csp = headers.match(/^  Content-Security-Policy: (.+)$/m)?.[1];
 assert.ok(csp, 'serve production default CSP');
 const mime = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.ico':'image/x-icon',
@@ -43,7 +55,15 @@ const server = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://localhost');
   let status = 200, type = 'text/html', body = '';
   if (pathname === '/promo.html') {
-    body = searchParams.get('before') === '1' ? oldHtml : newHtml;
+    const before = searchParams.get('before') === '1';
+    body = before ? oldHtml : newHtml;
+    if (searchParams.get('without') === 'hero') {
+      body = body.replace(/<section class="hero"[^>]*>[\s\S]*?<\/section>/, '');
+    }
+  } else if (pathname === '/assets/js/promo.js' && componentMode &&
+      new URL(req.headers.referer || '/', 'http://localhost').searchParams.get('before') === '1') {
+    type = mime['.js'];
+    body = originalJs;
   } else if (pathname === '/show') {
     body = '<!doctype html><p>Show fixture</p>';
   } else if (pathname === '/api/show') {
@@ -183,10 +203,59 @@ async function open(before, width, theme, behavior = false) {
     await page.locator('.hero-photo[data-slot="center"]').press('Enter');
     await page.waitForURL('**/show');
     assert.deepEqual(unexpected, []);
-    return { snapshot, screenshotSha256:createHash('sha256').update(png).digest('hex') };
+    if (componentMode) {
+      await checkFullMotion(page, before);
+      assert.deepEqual(unexpected, []);
+    }
+    return { snapshot, metrics, screenshotSha256:createHash('sha256').update(png).digest('hex') };
   } finally {
     await context.close();
   }
+}
+
+async function checkFullMotion(page, before) {
+  await page.emulateMedia({ reducedMotion:'no-preference' });
+  await page.goto(origin + '/promo.html' + (before ? '?before=1' : ''), {waitUntil:'load'});
+  const scene = await page.evaluate(() => {
+    for (const id of ['1','2','3']) document.querySelector('[data-focus-photo="' + id + '"]').click();
+    return {
+      center:document.querySelector('.hero-photo[data-slot="center"]').dataset.photoId,
+      active:document.querySelector('.hero-stage-dot.is-active').dataset.focusPhoto,
+      flipping:document.querySelectorAll('.is-flipping-in, .is-flipping-out').length > 0,
+    };
+  });
+  assert.deepEqual(scene, { center:'3',active:'3',flipping:true });
+  await page.waitForFunction(() => !document.querySelector('.is-flipping-in, .is-flipping-out'));
+  const card = page.locator('#showcase .promo-card').last();
+  await card.locator('a').focus();
+  assert.doesNotMatch(await card.getAttribute('class'), /is-awaiting|is-entering/);
+  await page.emulateMedia({ reducedMotion:'reduce' });
+  const click = await page.evaluate(() => {
+    document.querySelector('[data-focus-photo="4"]').click();
+    return {
+      center:document.querySelector('.hero-photo[data-slot="center"]').dataset.photoId,
+      flipping:document.querySelectorAll('.is-flipping-in, .is-flipping-out').length > 0,
+    };
+  });
+  assert.deepEqual(click, { center:'4',flipping:false });
+}
+
+async function missingHero() {
+  const page = await browser.newPage({viewport:{width:360,height:820},reducedMotion:'reduce'});
+  try {
+    const requests=[], errors=[];
+    page.on('request',req=>requests.push(new URL(req.url()).pathname));
+    page.on('pageerror',e=>errors.push(String(e)));
+    await page.goto(origin + '/promo.html?without=hero');
+    assert.equal(await page.locator('.hero').count(), 0);
+    await page.waitForFunction(brand => document.querySelector('[data-brand-name]').textContent===brand, name);
+    const hub = page.locator('.hub-node').nth(1);
+    await hub.press('Enter');
+    assert.equal(await hub.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#hubRouteTitle').textContent(), await hub.getAttribute('data-hub-route'));
+    assert.deepEqual(requests.filter(p=>p.startsWith('/api/')), ['/api/site-branding']);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 }
 
 async function filePreview() {
@@ -210,17 +279,23 @@ try {
   browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--no-sandbox','--disable-dev-shm-usage','--disable-background-networking',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
   await filePreview();
+  if (componentMode) await missingHero();
   const matrix = [];
   for (const width of [1100, 360]) {
     for (const theme of ['light','dark']) {
       const before = await open(true,width,theme,true);
       const after = await open(false,width,theme,true);
       assert.deepEqual(after.snapshot,before.snapshot,`${width}px ${theme}: same styles and public state`);
+      if (componentMode) {
+        assert.equal(after.metrics.requests, before.metrics.requests, 'no new initial requests');
+        assert.equal(before.metrics.documentAndExtractedBytes - after.metrics.documentAndExtractedBytes,
+          Buffer.byteLength(originalJs) - Buffer.byteLength(js), 'load each variant without changing its HTML');
+      }
       matrix.push({width,theme,screenshotBytesEqual:before.screenshotSha256===after.screenshotSha256});
     }
   }
   const timing = [];
-  for (const width of [1100, 360]) {
+  for (const width of behaviorOnly ? [] : [1100, 360]) {
     const before = [], after = [];
     await open(true,width,'light');
     await open(false,width,'light');
@@ -236,7 +311,8 @@ try {
     timing.push({width, before:reportMetrics(before), after:reportMetrics(after)});
   }
   console.log(JSON.stringify({
-    baseline:ref, browser:browser.version(), node:process.version, samples, matrix, timing, directFilePreviewPassed:true,
+    baseline:ref, browser:browser.version(), node:process.version, samples:behaviorOnly ? 0 : samples, matrix, timing,
+    directFilePreviewPassed:true, components:componentMode,
     environment:'local loopback, fresh Chromium contexts/cache disabled, reduced motion, synthetic public Show and branding',
   }, null, 2));
 } finally {
