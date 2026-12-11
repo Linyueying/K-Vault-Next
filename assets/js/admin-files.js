@@ -1966,9 +1966,30 @@ window.KVaultAdminFiles = {
       }
     },
 
+    /**
+     * Serialize accepted recycle-bin operations through their final refresh, including undo.
+     * @param {'trash'|'restore'|'purge'|'resume'} action
+     * @param {Array<{id:string, name?:string, kind?:string, folderPath?:string, trashedAt?:number, operation?:string, storage?:string}>} items
+     * @returns {Promise<void>}
+     */
     async applyTrash(action, items) {
-      if (!items.length || this.trashBusy) return;
+      if (!items.length) return;
+      const previous = this._trashOperationTail;
       this.trashBusy = true;
+      const task = Promise.resolve(previous).catch(() => {})
+        .then(() => this._applyTrashOperation(action, items));
+      this._trashOperationTail = task;
+      try {
+        await task;
+      } finally {
+        if (this._trashOperationTail === task) {
+          this._trashOperationTail = null;
+          this.trashBusy = false;
+        }
+      }
+    },
+
+    async _applyTrashOperation(action, items) {
       const changed = [];
       const errors = [];
       const purging = action === 'purge' || (action === 'resume' && items.some(item => item.operation === 'purge'));
@@ -2144,7 +2165,6 @@ window.KVaultAdminFiles = {
         if (pendingNames.length) this._setTrashing(pendingNames, false);
         if (activeDeletingNames.length) this._setDeleting(activeDeletingNames, false);
         if (activeRestoringNames.length) this._finishRestoring(activeRestoringNames);
-        this.trashBusy = false;
       }
       if (completed === 'trash' && changed.length) {
         this.showUndoToast(`已将 ${changed.length} 项移入回收站`,
@@ -2198,8 +2218,22 @@ window.KVaultAdminFiles = {
       if (ok) await this.applyTrash('purge', items);
     },
 
-    deleteFile(item) {
-      return this.applyTrash('trash', [{ id: item.name, name: item.metadata.fileName || item.name }]);
+    /**
+     * Move the exact file to the recycle bin, coalescing clicks while it is queued or running.
+     * @param {{name:string, metadata:{fileName?:string}}} item
+     * @returns {Promise<void>}
+     */
+    async deleteFile(item) {
+      const id = item.name;
+      const pending = this._singleFileTrashPending || (this._singleFileTrashPending = new Set());
+      if (pending.has(id)) return;
+      pending.add(id);
+      try {
+        if (this.trashBusy) this.showToast('已排队，上一项完成后移入回收站。');
+        await this.applyTrash('trash', [{ id, name: item.metadata.fileName || id }]);
+      } finally {
+        pending.delete(id);
+      }
     },
 
     async moveToR2(item) {
