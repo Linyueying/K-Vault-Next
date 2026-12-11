@@ -267,3 +267,89 @@ test('explicit result folder overrides old filters and does not persist a new pr
   assert.equal(app.filter, 'all');
   assert.equal(app.storage, 'all');
 });
+
+for (const width of [1100, 360, 320]) {
+  test(`browser: refresh updates files and folders in place at ${width}px`, {
+    skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 30_000,
+  }, async t => {
+    const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+    const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width < 400,
+      reducedMotion: width === 320 ? 'reduce' : 'no-preference' });
+    const origin = 'http://127.0.0.1:49224';
+    const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
+    const errors = [], counts = { documents: 0, files: 0, folders: 0 };
+    let release, published = false, failed = false;
+    const held = new Promise(resolve => { release = resolve; });
+    t.after(release);
+    await page.addInitScript(dark => {
+      localStorage.setItem('adminFolderPath', '资料');
+      localStorage.setItem('theme', dark ? 'dark' : 'light');
+    }, width === 360);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', async route => {
+      const { origin: host, pathname: path } = new URL(route.request().url());
+      if (host !== origin) return route.abort();
+      if (path === '/admin/files') {
+        counts.documents++;
+        return route.fulfill({ contentType: 'text/html', body: html });
+      }
+      if (path === '/api/auth/check') return route.fulfill({ json: authenticated });
+      if (path === '/api/manage/list') {
+        if (++counts.files > 1) await held;
+        if (failed) return route.fulfill({ status: 503, json: { error: 'temporary outage' } });
+        const record = name => ({ name, metadata: { fileName: name, folderPath: '资料' } });
+        return route.fulfill({ json: { keys: [record('报告旧.txt'), ...(published ? [record('报告新.txt')] : [])], after: null } });
+      }
+      if (path === '/api/manage/folders') {
+        if (++counts.folders > 1) await held;
+        return route.fulfill({ json: { folders: [{ path: '资料' }, ...(published ? [{ path: '资料/报告归档' }] : [])] } });
+      }
+      if (path.startsWith('/api/')) return route.fulfill({ json: { success: true, phase: 'ready' } });
+      if (path.startsWith('/assets/')) {
+        try {
+          return await route.fulfill({ contentType: mime[path.split('.').pop()] || 'application/octet-stream',
+            body: readFileSync(new URL('..' + path, import.meta.url)) });
+        } catch { return route.fulfill({ status: 404 }); }
+      }
+      return route.fulfill({ status: 404 });
+    });
+
+    await page.goto(origin + '/admin/files');
+    const files = page.locator('[data-section="files"]');
+    const button = files.getByRole('button', { name: '刷新文件列表' });
+    const search = files.getByRole('searchbox', { name: '搜索文件和文件夹' });
+    const list = files.getByRole('list', { name: '文件和文件夹' });
+    await list.getByText('报告旧.txt', { exact: true }).waitFor();
+    await search.fill('报告');
+    const target = await button.boundingBox({ timeout: 2500 });
+    assert.ok(target.x >= 0 && target.x + target.width <= width);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (width < 400) assert.ok(target.height >= 44 && target.width >= 44);
+
+    published = true;
+    await button.click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件列表"]')?.disabled);
+    assert.equal(await button.locator('svg').evaluate(el => getComputedStyle(el).animationName), width === 320 ? 'none' : 'spin');
+    assert.equal(await list.getByText('报告旧.txt', { exact: true }).isVisible(), true);
+    release();
+    await list.getByText('报告新.txt', { exact: true }).waitFor();
+    await list.getByText('报告归档', { exact: true }).waitFor();
+    assert.equal(await search.inputValue(), '报告');
+    assert.equal(await files.getByRole('navigation', { name: '当前目录路径' }).getByText('资料', { exact: true }).isVisible(), true);
+    assert.deepEqual(counts, { documents: 1, files: 2, folders: 2 });
+
+    failed = true;
+    await button.click();
+    await files.getByRole('alert').filter({ hasText: '文件列表加载失败' }).waitFor();
+    assert.equal(await list.getByText('报告新.txt', { exact: true }).isVisible(), true);
+    failed = false;
+    await button.click();
+    await files.getByRole('alert').filter({ hasText: '文件列表加载失败' }).waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件列表"]')?.disabled === false);
+    assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
+    assert.deepEqual(errors, []);
+  });
+}

@@ -244,6 +244,14 @@ html[data-theme="dark"] .tool-btn:active{background:rgba(255,255,255,.14)}
 .tool-btn:disabled{opacity:.45;cursor:not-allowed}
 .tool-btn.danger:hover{color:var(--c-danger-strong);background:var(--c-danger-soft)}
 .tool-ghost-btn{padding:0 10px;border-radius:8px}
+.file-search-tools{gap:var(--sp-2)}
+.file-search-tools .file-refresh-trigger{flex:none;width:36px;height:36px;padding:0}
+@media (pointer:coarse){
+  .file-search-tools .file-refresh-trigger{width:44px;height:44px}
+}
+@media (prefers-reduced-motion:reduce){
+  .file-refresh-trigger .rec-spin{animation:none}
+}
 .filter-trigger{width:34px;padding:0}
 .filter-trigger .badge-count{position:absolute;top:1px;right:1px}
 /* 目录操作组：左侧分组，全栏唯一品牌主色 CTA 为「新建文件夹」 */
