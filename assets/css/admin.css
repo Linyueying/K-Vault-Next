@@ -1960,6 +1960,8 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
 }
 @media (max-width:640px){
   .cfg-row{padding:14px 16px;min-height:54px}
+  .cfg-row--consistency-status{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .cfg-row--consistency-status>.cfg-pill{justify-self:start;min-width:0;max-width:100%;text-align:start;overflow-wrap:anywhere}
   .kv-usage-drawer{padding:0 16px 16px}
   .cfg-input{width:150px;max-width:48vw}
   .cfg-num-wrap input{width:58px}
