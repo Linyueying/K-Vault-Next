@@ -194,6 +194,7 @@ window.KVaultAdminShares = {
         this.goSection('shares', href);
         return;
       }
+      if (this.navigateWorkspaceAdmin?.(this.workspaceAdminHref('shares', href))) return;
       if (location.pathname + location.search !== href) {
         try { history.pushState(null, '', href); } catch (e) { /* noop */ }
       }

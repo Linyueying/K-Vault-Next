@@ -1,3 +1,5 @@
+import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { readPageSource } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -11,18 +13,18 @@ function section(html, opener, closer) {
   return html.slice(start, end);
 }
 
-test('boot-only header styles require the existing product marker and do not match promo', () => {
+test('boot-only header styles require the existing product marker and do not match promo', async () => {
   const css = read('assets/css/design-system.css');
   assert.match(css, /html\[data-product-corners\] \.kv-header\s*\{\s*animation: none/);
   assert.match(css, /html\[data-product-corners\] \.kv-nav:not\(\.is-pill-interacting\) \.kv-nav__pill\s*\{\s*transition: none/);
   assert.doesNotMatch(read('promo.html'), /<html[^>]*data-product-corners/);
   for (const name of ['index', 'upload', 'admin', 'vault', 'share', 'show', 'webdav']) {
-    assert.match(read(name + '.html'), /<html[^>]*data-product-corners/);
+    assert.match(await readPageSource(name + '.html'), /<html[^>]*data-product-corners/);
   }
 });
 
-test('upload, portal and preview navigation use inline glyphs, not the font', () => {
-  const uploadDock = section(read('upload.html'), '<nav v-if="!transferRetryId" class="dock', '</nav>');
+test('upload, portal and preview navigation use inline glyphs, not the font', async () => {
+  const uploadDock = section(await readPageSource('upload.html'), '<nav v-if="!transferRetryId" class="dock', '</nav>');
   const portalDock = section(read('index2.html'), '<nav class="dock"', '</nav>');
   const reader = section(read('preview.html'), '<header class="ql-reader-bar">', '</header>');
   for (const [markup, count] of [[uploadDock, 4], [portalDock, 6], [reader, 4]]) {
@@ -30,7 +32,7 @@ test('upload, portal and preview navigation use inline glyphs, not the font', ()
     assert.equal([...markup.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length, count);
   }
   assert.doesNotMatch(read('assets/css/index.css'), /#app:not\(\.is-booted\)\s+\.dock\s*\{/);
-  const adminDock = section(read('admin.html'), '<nav class="dock kv-bottom-dock', '</nav>');
+  const adminDock = section(await readPageSource('admin.html'), '<nav class="dock kv-bottom-dock', '</nav>');
   for (const dock of [uploadDock, adminDock]) {
     assert.match(dock, /class="dock[^"]*\bkv-bottom-dock\b/);
     assert.match(dock, /@keydown="onDockNavKey"/);
@@ -52,7 +54,7 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
     const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin = 'http://127.0.0.1:49362';
-    const types = {html:'text/html',css:'text/css',js:'application/javascript',svg:'image/svg+xml',woff2:'font/woff2'};
+    const types = {html:'text/html',css:'text/css',js:'application/javascript',mjs:'application/javascript',svg:'image/svg+xml',woff2:'font/woff2'};
     const labels = ['上传','上传设置','本地历史','更多功能'];
     try {
       for (const [width, theme] of [[1280,'light'],[390,'dark'],[320,'light']]) {
@@ -71,8 +73,8 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
             if (url.pathname === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
             if (url.pathname === '/api/manage/list') return route.fulfill({json:{success:true,files:[],folders:[],total:0,hasMore:false}});
             if (url.pathname.startsWith('/api/')) return route.fulfill({json:{success:true}});
-            const file = url.pathname.startsWith('/admin/') ? 'admin.html' : url.pathname.slice(1);
-            if (file !== 'admin.html' && file !== 'upload.html' && !file.startsWith('assets/')) return route.fulfill({status:404});
+            const file = workspaceFixtureFile(url.pathname).slice(1);
+            if (file !== 'index.html' && !file.startsWith('assets/')) return route.fulfill({status:404});
             try {
               const ext = file.split('.').pop();
               return await route.fulfill({body:readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
@@ -132,7 +134,7 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
           assert.equal(await dock.getByRole('button',{name:'上传设置'}).getAttribute('aria-current'),'true');
           await admin.bringToFront();
           await admin.emulateMedia({ reducedMotion: width === 320 ? 'reduce' : 'no-preference' });
-          await admin.waitForFunction(() => document.querySelector('#app').classList.contains('is-booted'));
+          await admin.waitForFunction(() => document.querySelector('#admin-app').classList.contains('is-booted'));
           const panel = name => admin.locator('main.section-host > [data-section="' + name + '"]');
           const slots = reference.getByRole('button');
           const search = panel('files').getByRole('searchbox');

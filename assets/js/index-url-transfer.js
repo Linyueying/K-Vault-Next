@@ -46,6 +46,13 @@
       },
     },
     methods: {
+      workspaceUrlFetch(url, { signal, ...options }) {
+        if (this.workspaceRole) this.requireWorkspaceOwner();
+        return fetch(url, { ...options, signal });
+      },
+      workspaceUrlEndpoint() {
+        return this.baseURL + (this.workspaceRole === "admin" ? "/api/manage/upload/url" : "/api/upload-from-url");
+      },
       safeDecodeFileName(str) {
         if (!str) return "";
         try {
@@ -126,7 +133,7 @@
       },
       async probeUrl() {
         const raw = this.urlToUpload.trim();
-        if (!raw || !this.guardUploadAllowed()) return;
+        if (!raw || !(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
         const urls = this.extractValidUrls(raw, 1);
         if (!urls.length) {
           this.urlProbeError = "请输入有效的 HTTP/HTTPS 文件直链";
@@ -141,7 +148,7 @@
         this.urlProbeError = "";
         this.urlProbeResult = null;
         try {
-          const res = await fetch(`${this.baseURL}/api/upload-from-url`, {
+          const res = await this.workspaceUrlFetch(this.workspaceUrlEndpoint(), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             credentials: "include",
@@ -174,7 +181,7 @@
       },
       async uploadFromUrl() {
         const raw = this.urlToUpload.trim();
-        if (!raw || !this.guardUploadAllowed()) return;
+        if (!raw || !(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
         const urls = this.extractValidUrls(raw, 20);
         if (!urls.length) {
           this.showToast("请输入有效的 HTTP/HTTPS 文件直链", "error");
@@ -196,7 +203,7 @@
         this.urlProbeError = "";
       },
       uploadBatchUrls() {
-        if (!this.guardUploadAllowed()) return;
+        if (!(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
         const urls = this.urlBatchParsed;
         if (!urls.length) {
           this.showToast("请粘贴至少一条有效的 HTTP/HTTPS 链接", "warning");
@@ -208,6 +215,7 @@
         this.showToast(`已将 ${urls.length} 个链接加入转存队列`, "success");
       },
       enqueueUrlItems(items) {
+        if (this.workspaceRole && !this.guardNewUpload()) return;
         const { folderPath, storageMode } = this;
         const overflowFallback = this.overflowFallbackActive;
         const overflowFallbackMode = this.overflowFallbackMode;
@@ -228,6 +236,7 @@
             customFileName: item.customFileName || "",
             referer: item.referer || "",
             folderPath,
+            ownerHistory: this.historyScope,
             requestedStorage: storageMode,
             overflowFallback,
             overflowFallbackMode,
@@ -276,7 +285,7 @@
       pumpUrlQueue() {
         if (!this._pumpUrlTasks) {
           this._pumpUrlTasks = UploadEngine.createTaskScheduler(active => {
-            if (this.schedulerDisposed || active.size >= this.urlMaxConcurrency) return null;
+            if (this.schedulerDisposed || this.workspaceSessionExpired || active.size >= this.urlMaxConcurrency) return null;
             // New rows appear at the top. Dispatch the oldest eligible row first.
             for (let i = this.urlTasks.length - 1; i >= 0; i--) {
               const task = this.urlTasks[i];
@@ -312,7 +321,7 @@
           if (wait) await this.sleepUrlWait(wait);
           try {
             const {response, data} = await UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/abort", {
-              fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs("abort"), request: {
+              fetcher: (...args) => this.workspaceUrlFetch(...args), timeoutMs: UploadEngine.controlTimeoutMs("abort"), request: {
                 method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
                 body: JSON.stringify({ uploadId }),
               },
@@ -331,8 +340,12 @@
         const fileUrl = `${this.baseURL}${item.src}`;
         const file = { name, fileName: name, url: fileUrl, size, selected: false };
         this.applyShareResult(file, item);
-        this.uploadedFiles.unshift(file);
-        this.addToHistory(file, target, task.folderPath);
+        if (!this.workspaceSessionExpired) {
+          this.uploadedFiles.unshift(file);
+          this.addToHistory(file, target, task.folderPath, task.ownerHistory);
+        }
+        if (this.workspaceSessionExpired) this.rememberExpiredUrlReceipt?.(task, size, target);
+        this.notifyUploadReceipt?.();
 
         task.phase = "done";
         task.storage = target;
@@ -378,7 +391,7 @@
         const locked = Boolean(pending || task.reconcileOnly);
         if (locked && (!oldId || (pending && (pending.uploadId !== oldId || pending.fileId !== fileId)))) throw UploadEngine.unknownCompletion();
         if (oldId) window.KVaultUploadMetrics?.markResumed?.(task);
-        const {response: initRes, data: initData} = await this.measureUpload(task, "initMs", () => UploadEngine.fetchJson(`${this.baseURL}/api/chunked-upload/init`, {fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs(oldId ? "resume" : "init"), request: {
+        const {response: initRes, data: initData} = await this.measureUpload(task, "initMs", () => UploadEngine.fetchJson(`${this.baseURL}/api/chunked-upload/init`, {fetcher: (...args) => this.workspaceUrlFetch(...args), timeoutMs: UploadEngine.controlTimeoutMs(oldId ? "resume" : "init"), request: {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -485,7 +498,7 @@
               return await UploadEngine.retry(async () => {
                 if (!active()) return UploadEngine.SKIP_PART;
                 const send = ticket => this.measureUpload(task, "transferMs", () => UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/url-chunk", {
-                  fetcher: fetch, request: {
+                  fetcher: (...args) => this.workspaceUrlFetch(...args), request: {
                     method: "POST",
                     headers: {"Content-Type": "application/json", ...(ticket ? {"X-Upload-Permit": ticket, "X-Telegram-Next-Part": "range"} : {})},
                     credentials: "include", signal,
@@ -613,7 +626,7 @@
         const maxCompleteAttempts = task.storage === "telegram" ? 3 : 2;
         const completeData = await UploadEngine.retry(async () => {
           const {response, data} = await this.measureUpload(task, "completeMs", () => UploadEngine.fetchJson(this.baseURL + "/api/chunked-upload/complete", {
-            fetcher: fetch, timeoutMs: UploadEngine.controlTimeoutMs("complete", task.storage), request: {
+            fetcher: (...args) => this.workspaceUrlFetch(...args), timeoutMs: UploadEngine.controlTimeoutMs("complete", task.storage), request: {
               method: "POST", headers: {"Content-Type": "application/json"}, credentials: "include", signal,
               body: JSON.stringify({uploadId, parts: sortedParts, shareOptions: task.shareOptions}),
             },
@@ -686,7 +699,7 @@
           if ((task.pendingUrlComplete || task.reconcileOnly) && (!canTryRange || !probe?.rangeChunked)) throw UploadEngine.unknownCompletion();
           if (canTryRange && !probe) {
             try {
-              const probeRes = await this.measureUpload(task, "probeMs", () => fetch(`${this.baseURL}/api/upload-from-url`, {
+              const probeRes = await this.measureUpload(task, "probeMs", () => this.workspaceUrlFetch(this.workspaceUrlEndpoint(), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
@@ -727,7 +740,7 @@
 
           const singleTransfer = () => this.measureUpload(task, "transferMs", async () => {
             task.singleDispatched = true;
-            const {data} = await UploadEngine.fetchJson(`${this.baseURL}/api/upload-from-url`, {fetcher: fetch, request: {
+            const {data} = await UploadEngine.fetchJson(this.workspaceUrlEndpoint(), {fetcher: (...args) => this.workspaceUrlFetch(...args), request: {
               method: "POST",
               headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
               signal: controller.signal,

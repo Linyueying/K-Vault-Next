@@ -1,8 +1,8 @@
 /**
- * 三页 Vue 模板的**编译期**校验。
+ * 工作区与独立 Vue 模板的**编译期**校验。
  *
  * 为什么需要它：index / admin / share 都是「无构建步骤」的原生 HTML ——
- * 模板直接写在 DOM 里，由 Vue 全局构建在浏览器里现编译。模板里写错一个
+ * 实际模板由页面 DOM 或工作区装配器交给 Vue 全局构建在浏览器里现编译。模板里写错一个
  * 指令，本地没有任何环节会报错，只有页面打开时整块白屏才被发现。
  *
  * 这里在 Node 里跑同一份编译器（assets/vendor/vue.global.prod.min.js），把 #app
@@ -15,8 +15,10 @@
  */
 import fs from 'fs';
 import vm from 'vm';
+import { readWorkspaceTemplate } from './source-pages.mjs';
 
-const PAGES = ['upload.html', 'admin.html', 'share.html', 'vault.html', 'preview.html', 'webdav.html'];
+// preview.html / webdav.html are independent documents without a Vue root.
+const PAGES = ['upload.html', 'admin.html', 'share.html', 'vault.html'];
 
 /** 以 `<div id="app">` 为根，按 div 深度配平取出它的 innerHTML。 */
 function appTemplate(src) {
@@ -140,16 +142,13 @@ if (process.argv.includes('--write-vault') || process.argv.includes('--check-vau
 let failed = 0;
 let checked = 0;
 for (const file of PAGES) {
-  if (!fs.existsSync(file)) continue;
-  const src = fs.readFileSync(file, 'utf-8');
-  const tpl = appTemplate(src);
-  if (tpl === null) {
-    // 不是所有页面都用 #app 作为 Vue 根，跳过即可
-    continue;
-  }
-  checked += 1;
   const warns = [];
   try {
+    const tpl = file === 'upload.html' || file === 'admin.html'
+      ? await readWorkspaceTemplate(file)
+      : appTemplate(fs.readFileSync(file, 'utf-8'));
+    if (!tpl?.trim()) throw new Error('找不到 Vue 模板');
+    checked += 1;
     Vue.compile(tpl, {
       onError: (e) => { throw new Error((e && e.message) || String(e)); },
       onWarn: (w) => { warns.push(w && w.message ? w.message : String(w)); },

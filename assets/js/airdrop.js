@@ -955,7 +955,7 @@
         const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), STATUS_TIMEOUT) : null;
         try {
           const res = await fetch(
-            this.api('/api/airdrop/status?code=' + encodeURIComponent(this.code) + '&token=' + encodeURIComponent(this.token)),
+            this.api(window.KVaultAirdropWire.status(code, token)),
             { credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }
           );
           const data = await res.json().catch(() => ({}));
@@ -1176,10 +1176,7 @@
             if (!active()) return;
             const f = files[i];
             const isFinal = i === last;
-            const url = this.api('/api/airdrop/upload?code=' + encodeURIComponent(code) +
-              '&token=' + encodeURIComponent(token) +
-              '&node=' + encodeURIComponent(selectedNode) +
-              '&final=' + (isFinal ? '1' : '0'));
+            const url = this.api(window.KVaultAirdropWire.upload(code, token, selectedNode, isFinal));
 
             if (f.kind === 'local') {
               const form = new FormData();
@@ -1254,14 +1251,12 @@
         const total = this.session.totalSize || files.reduce((a, f) => a + (f.size || 0), 0);
         const { code, token } = this;
         const active = () => !this.leaving && this.code === code && this.token === token && this.phase === 'downloading';
-        const downloadUrl = this.api('/api/airdrop/download?code=' + encodeURIComponent(code) +
-          '&token=' + encodeURIComponent(token));
 
         try {
           for (let i = 0; i < files.length; i += 1) {
             if (!active()) return;
             const meta = files[i];
-            const url = downloadUrl + '&idx=' + i;
+            const url = this.api(window.KVaultAirdropWire.download(code, token, i));
             let receipt = '';
             const handoff = await window.KVault.scheduleDownload({
               guideUrl: this.shareUrl, quiet: true,
