@@ -897,11 +897,12 @@ const __kvApp = Vue.createApp({
       if ((location.pathname + location.search + location.hash) !== href) workspace.navigate(href);
       return true;
     },
-    async activateWorkspaceAdmin(route) {
+    async activateWorkspaceAdmin(route, historyReplay = false) {
       if (!workspace) return;
       const section = workspace.sectionOf(route), previousRoute = this._workspaceAdminRoute;
       const targetKey = route.url.pathname + route.url.search + route.url.hash;
       const changing = this.activeSection !== section;
+      if (historyReplay) this.animateSectionSwitch = false;
       if (previousRoute === targetKey && !this._workspaceAdminInactive) {
         // Folder steps may return to the same last shell URL with different
         // native history state; restore the folder without restarting the view.
@@ -920,7 +921,7 @@ const __kvApp = Vue.createApp({
         this.closeAccessSheet();
         this.openMenu = null;
         this._clearSettingsEntering();
-        this.animateSectionSwitch = Boolean(previousRoute);
+        this.animateSectionSwitch = Boolean(previousRoute) && !historyReplay;
       }
       this.activeSection = section;
       if (section === 'shares') this.readCollectShareRoute();

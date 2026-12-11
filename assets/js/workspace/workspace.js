@@ -7,7 +7,7 @@ import { loadClassic, workspaceBootScripts } from './assets.js';
 /** @typedef {import('./routes.js').WorkspaceRoute} WorkspaceRoute */
 /** @typedef {import('./session.js').Session} Session */
 /** @typedef {'home'|'admin'|'uploads'} ViewGroup */
-/** @typedef {{activate?:(route:WorkspaceRoute)=>void|Promise<void>,deactivate?:()=>void}} WorkspaceMount */
+/** @typedef {{activate?:(route:WorkspaceRoute,historyReplay?:boolean)=>void|Promise<void>,deactivate?:()=>void}} WorkspaceMount */
 /** @typedef {{getRoute:()=>WorkspaceRoute,session:Session,href:typeof workspaceHref,navigate:(href:string)=>void}} MountContext */
 /** @typedef {{mount:(host:HTMLElement,context:MountContext)=>Promise<WorkspaceMount>,prepare?:(session:Session)=>Promise<unknown>}} ViewModule */
 /** @typedef {{local:boolean,status:string}} TransferSnapshot */
@@ -83,8 +83,8 @@ function mountWorkspace(root, session, initial) {
     void activate(readWorkspaceRoute(location.href));
   }
 
-  /** @param {WorkspaceRoute} route */
-  async function activate(route) {
+  /** @param {WorkspaceRoute} route @param {boolean} [historyReplay] */
+  async function activate(route, historyReplay = false) {
     const request = ++revision;
     const group = groups[route.view];
     const allowed = canEnter(session, route.view);
@@ -111,7 +111,7 @@ function mountWorkspace(root, session, initial) {
       if (request !== revision) return;
       active = implementation;
       activeGroup = group;
-      await implementation.activate?.(route);
+      await implementation.activate?.(route, historyReplay);
     } catch {
       if (mounted.get(group) === task) mounted.delete(group);
       if (request === revision) activeError.value = true;
@@ -192,7 +192,7 @@ function mountWorkspace(root, session, initial) {
     event.preventDefault();
     navigate(url.pathname + url.search + url.hash);
   });
-  window.addEventListener('popstate', () => activate(readWorkspaceRoute(location.href)));
+  window.addEventListener('popstate', () => activate(readWorkspaceRoute(location.href), true));
   void activate(initial);
 }
 
