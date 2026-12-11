@@ -6,45 +6,62 @@ import { homeTemplate } from './home-template.js';
 /** @typedef {import('./workspace.js').WorkspaceMount} WorkspaceMount */
 /** @typedef {import('./session.js').Session} Session */
 /** @typedef {import('./routes.js').WorkspaceRoute} WorkspaceRoute */
+/** @typedef {{ok:boolean,status:number,data:object|null}} HomeStatus */
+const styles = [
+  '/assets/vendor/fontawesome/css/all.min.css',
+  '/assets/css/design-system.css',
+  '/assets/css/theme.css',
+  '/assets/css/transfer-console.css',
+  '/assets/css/product-controls.css',
+  '/assets/css/home-workbench.css',
+];
+// Dynamic classic script elements with async=false execute in append order
+// but fetch concurrently. Keep the exact core/engine/helper dependency order.
+const classicScripts = [
+  '/assets/js/app-core.js',
+  '/assets/js/download-engine.js',
+  '/assets/js/upload-engine.js?v=4',
+  '/assets/vendor/qrcode.js',
+  '/assets/js/home-workbench.js',
+];
+/** @type {Promise<HomeStatus>|undefined} */
+let firstStatus;
 
 /**
- * Mount HTML before any classic behavior binds its controls. The old graph
- * remains ordered; nothing on this list is fetched for cold settings or promo.
+ * Home-only work, already role/route-gated by the shell. On a cold home start,
+ * network and stylesheet loading can overlap Vue startup. Imports alone do not
+ * fetch status or add view resources.
+ * @param {Session} session
+ * @returns {Promise<unknown>}
+ */
+export function prepare(session) {
+  if (!firstStatus && session.mode !== 'guest-airdrop') {
+    firstStatus = fetch('/api/status', { credentials: 'same-origin', cache: 'no-store' })
+      .then(async r => ({ok:r.ok,status:r.status,data:await r.json().catch(() => null)}))
+      .catch(() => ({ok:false,status:0,data:null}));
+  }
+  return Promise.all([...styles.map(loadStyle), ...classicScripts.map(loadClassic),
+    import('../product-corner-path.js').catch(() => {})]);
+}
+
+/**
+ * Mount HTML before classic home behavior/branding bind their controls. No
+ * home asset or read is started by a cold settings or promo visit.
  * @param {HTMLElement} host
  * @param {MountContext} context
  * @returns {Promise<WorkspaceMount>}
  */
 export async function mount(host, context) {
-  const styles = [
-    '/assets/vendor/fontawesome/css/all.min.css',
-    '/assets/css/design-system.css',
-    '/assets/css/theme.css',
-    '/assets/css/transfer-console.css',
-    '/assets/css/product-controls.css',
-    '/assets/css/home-workbench.css',
-  ];
-  const styled = Promise.all(styles.map(loadStyle));
   host.innerHTML = homeTemplate;
   const win = /** @type {Window & {
-    KVaultHomeWorkbench?: (session:Session, active:()=>boolean) => {onRoute:(route:WorkspaceRoute)=>void,deactivate:()=>void},
+    KVaultHomeWorkbench?: (session:Session, active:()=>boolean,status?:Promise<HomeStatus>) => {onRoute:(route:WorkspaceRoute)=>void,deactivate:()=>void},
     KVault?: {initNavbar?:(host:HTMLElement)=>void}, ThemeManager?:{refreshToggles?:()=>void}
   }} */ (window);
   try {
-    // Statically ordered core/engines; branding and QR have no dependency on each other.
-    const scripts = (async () => {
-      await loadClassic('/assets/js/app-core.js');
-      await loadClassic('/assets/js/download-engine.js');
-      await loadClassic('/assets/js/upload-engine.js?v=4');
-      await Promise.all([
-        loadClassic('/assets/js/branding.js'),
-        loadClassic('/assets/vendor/qrcode.js'),
-        import('../product-corner-path.js').catch(() => {}),
-      ]);
-      await loadClassic('/assets/js/home-workbench.js');
-    })();
-    await Promise.all([styled, scripts]);
+    await Promise.all([prepare(context.session), loadClassic('/assets/js/branding.js')]);
   } catch (error) {
     host.replaceChildren();
+    firstStatus = undefined;
     throw error;
   }
   win.KVault?.initNavbar?.(host);
@@ -55,7 +72,7 @@ export async function mount(host, context) {
   return {
     activate(route) {
       document.body.classList.add('home-body');
-      view ||= win.KVaultHomeWorkbench(context.session, () => context.getRoute().view === 'home');
+      view ||= win.KVaultHomeWorkbench(context.session, () => context.getRoute().view === 'home', firstStatus);
       view.onRoute(route);
     },
     deactivate() {

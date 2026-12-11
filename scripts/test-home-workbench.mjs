@@ -322,11 +322,11 @@ test('index shell lazy-loads existing home markup, CSS cascade and engine order'
   }
   assert.doesNotMatch(shell + loader + view + html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i);
   const requiredOrder = ['/assets/css/product-controls.css', '/assets/css/home-workbench.css',
-    'host.innerHTML = homeTemplate', '/assets/js/app-core.js', '/assets/js/download-engine.js',
-    '/assets/js/upload-engine.js', '/assets/js/branding.js', '/assets/js/home-workbench.js'];
+    '/assets/js/app-core.js', '/assets/js/download-engine.js', '/assets/js/upload-engine.js',
+    '/assets/js/home-workbench.js', 'host.innerHTML = homeTemplate', '/assets/js/branding.js'];
   assert.deepEqual(requiredOrder.map(x => view.indexOf(x)), requiredOrder.map(x => view.indexOf(x)).sort((a, b) => a - b));
   for (const asset of requiredOrder) assert.ok(view.includes(asset), asset);
-  assert.match(read('assets/js/home-workbench.js'), /loadWorkspaceStatus\(session\.auth\)/);
+  assert.match(read('assets/js/home-workbench.js'), /loadWorkspaceStatus\(session\.auth, firstStatus\)/);
   assert.match(read('assets/css/home-workbench.css'), /\.home-workspace/);
   const faCss = read('assets/vendor/fontawesome/css/all.min.css');
   const usedIcons = [...new Set([...html.matchAll(/\bfa-([a-z0-9-]+)\b/g)].map(m => m[1]))];
@@ -440,7 +440,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     await cdp.goto(`${base}/?view=settings&q=fixture&folder=d#device`);
     await cdp.waitFor(`() => Boolean(document.querySelector('[data-workspace-legacy]'))`);
     assert.equal(await cdp.eval(`document.querySelector('[data-workspace-legacy]').getAttribute('href')`),
-      '/admin/settings?q=fixture&folder=d#device');
+      '/admin/system?q=fixture&folder=d#device');
     assert.equal(api.requests.some(p => p.includes('home-workbench') || p.includes('/api/manage') || p === '/api/status'), false);
     await cdp.eval(`window.workspaceIdentity = document.body; document.querySelector('.workspace-shell__nav a[href="/"]').click()`);
     await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
@@ -479,6 +479,8 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       loginVisible: !document.getElementById('loginNavBtn').hidden,
       logoutHidden: document.getElementById('logoutNavBtn').hidden,
       adminBadge: document.getElementById('adminBadge').textContent.trim(),
+      adminHref: document.getElementById('adminTile').getAttribute('href'),
+      partitionLinksHidden: document.getElementById('adminPartitionLinks').hidden,
       airdropBadge: document.getElementById('airdropBadge').textContent.trim(),
       sendDisabled: document.getElementById('openAirdropSend').disabled,
       recvDisabled: document.getElementById('openAirdropRecv').disabled,
@@ -487,6 +489,8 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.equal(guestSnap.loginVisible, true);
     assert.equal(guestSnap.logoutHidden, true);
     assert.equal(guestSnap.adminBadge, '需登录');
+    assert.match(guestSnap.adminHref, /^\/login\.html\?redirect=/);
+    assert.equal(guestSnap.partitionLinksHidden, true);
     assert.equal(guestSnap.airdropBadge, '仅支持接收');
     assert.equal(guestSnap.sendDisabled, true);
     assert.equal(guestSnap.recvDisabled, false);
@@ -505,6 +509,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.equal(await cdp.eval(`document.querySelector('[data-workspace-mode]').getAttribute('data-workspace-mode')`), 'open');
     assert.equal(await cdp.eval(`document.querySelectorAll('.workspace-shell__nav a[href*="view=settings"]').length`), 0);
     assert.equal(await cdp.eval(`[...document.querySelectorAll('[data-auth-only]')].filter(e => !e.hidden).length`), 0);
+    assert.equal(await cdp.eval(`document.getElementById('adminTile').hidden && document.getElementById('adminPartitionLinks').hidden`), true);
   });
 
   // 5. 管理员已登录 + 动态品牌 + 状态失败重试 + 空存储节点

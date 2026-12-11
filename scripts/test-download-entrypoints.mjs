@@ -564,7 +564,7 @@ for (const page of ['index.html', 'index2.html']) {
     } });
     const html = source(page);
     const adapter = page === 'index.html' ? source('assets/js/workspace/home.js') : '';
-    const homeAsset = adapter.match(/loadClassic\('\/(assets\/js\/home-workbench\.js)'\)/)?.[1];
+    const homeAsset = adapter.match(/'\/(assets\/js\/home-workbench\.js)'/)?.[1];
     if (page === 'index.html') assert.ok(homeAsset, 'the index entry must load the workbench script');
     const actualSource = homeAsset ? source(homeAsset) : html;
     const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
@@ -591,7 +591,9 @@ test('review and browser actions do not reintroduce executable download bypasses
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
   const javascript = readdirSync(new URL('assets/js/', root))
     .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
-  for (const path of [...pages, ...javascript]) {
+  const workspace = readdirSync(new URL('assets/js/workspace/', root))
+    .filter(name => name.endsWith('.js')).map(name => 'assets/js/workspace/' + name);
+  for (const path of [...pages, ...javascript, ...workspace]) {
     const code = source(path);
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
       path + ' must delegate file delivery to the shared web entry');

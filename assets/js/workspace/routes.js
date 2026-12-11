@@ -5,7 +5,7 @@
 /** @type {Set<string>} */
 const views = new Set(['home', 'files', 'settings', 'uploads']);
 const workspacePaths = new Set(['/', '/index.html', '/index']);
-const legacyPaths = { home: '/', files: '/admin/files', settings: '/admin/settings', uploads: '/upload' };
+const legacyPaths = { home: '/', files: '/admin/files', settings: '/admin/system', uploads: '/upload' };
 
 /**
  * The root workbench has an opt-in query router until the original routes are cut over.

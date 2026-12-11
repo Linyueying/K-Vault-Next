@@ -26,7 +26,11 @@ def with_workspace_home(path, html):
     css = re.findall(r"'(/assets/[\w./-]+\.css)'", adapter)
     if css.count('/assets/css/home-workbench.css') != 1:
         raise SystemExit('[检查] 首页装配器必须加载唯一的 home-workbench.css')
-    scripts = re.findall(r"loadClassic\('(/assets/[\w./?=-]+)'\)", router + adapter)
+    scripts = re.findall(r"loadClassic\('(/assets/[\w./?=-]+)'\)", router)
+    classic = re.search(r'const classicScripts = \[([^]]+)\];', adapter, re.S)
+    if not classic or 'classicScripts.map(loadClassic)' not in adapter:
+        raise SystemExit('[检查] 首页装配器缺少按顺序加载的脚本清单')
+    scripts += re.findall(r"'(/assets/[\w./?=-]+)'", classic[1])
     if "import('../product-corner-path.js')" in adapter:
         scripts.append('/assets/js/product-corner-path.js')
     declarations = ''.join(f'<link rel="stylesheet" href="{url}">' for url in css)

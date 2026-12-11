@@ -478,3 +478,35 @@
           })
           .catch(function () { /* 品牌接口失败不阻塞首页 */ });
       })();
+
+// The standalone promo stays public. This is form/link presentation only; the
+// workspace verifies actual capabilities again when a visitor follows a link.
+(function () {
+  const options = new URLSearchParams(location.search);
+  const login = document.querySelector('[data-promo-login]');
+  const receive = document.querySelector('[data-promo-receive]');
+  const upload = document.querySelector('[data-promo-upload]');
+  let target = '/';
+  const from = options.get('from');
+  if (from && from[0] === '/' && from[1] !== '/' && !from.includes('\\')) {
+    try {
+      const url = new URL(from, location.origin);
+      if (url.origin === location.origin && ['/', '/index', '/index.html'].includes(url.pathname)) {
+        target = '/' + url.search + url.hash;
+      }
+    } catch { /* Fallback to the workspace root. */ }
+  }
+  if (login instanceof HTMLAnchorElement) {
+    login.href = '/login.html?redirect=' + encodeURIComponent(target);
+    if (options.get('upload') === 'public') {
+      login.href = '/?upload=1';
+      login.textContent = '进入公开上传';
+    }
+  }
+  if (receive instanceof HTMLTemplateElement && options.get('receive') === '1') {
+    receive.replaceWith(receive.content);
+  }
+  if (upload instanceof HTMLTemplateElement && options.get('upload') === 'guest') {
+    upload.replaceWith(upload.content);
+  }
+})();

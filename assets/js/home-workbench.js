@@ -1,4 +1,4 @@
-  window.KVaultHomeWorkbench = function (session, isActive) {
+  window.KVaultHomeWorkbench = function (session, isActive, firstStatus) {
     'use strict';
 
     var MB = 1024 * 1024;
@@ -471,7 +471,7 @@
         pills.push('<span class="home-pill home-pill--warn"><span class="home-dot home-dot--warn" aria-hidden="true"></span>未配置节点</span>');
         $('uploadLimitBadge').textContent = '未配置节点';
         $('uploadLimitBadge').className = 'home-pill home-pill--warn';
-        var cfgJump = (!auth.authRequired || auth.authenticated)
+        var cfgJump = (auth.authRequired && auth.authenticated)
           ? ' <a href="/admin/system#storage-settings">去配置</a>'
           : '';
         $('nodeTags').innerHTML = '<span class="home-node-empty">暂未检测到已启用的存储节点。' + cfgJump + '</span>';
@@ -494,13 +494,18 @@
         $('webdavBadge').hidden = true;
       }
 
+      var isAdmin = auth.authRequired && auth.authenticated;
       var adminNeedsLogin = Boolean(auth.authRequired && !auth.authenticated);
       $('adminBadge').textContent = adminNeedsLogin ? '需登录' : '';
       $('adminBadge').className = adminNeedsLogin ? 'home-pill home-pill--warn' : 'home-pill home-pill--soft';
       $('adminBadge').hidden = !adminNeedsLogin;
       if ($('adminPartitionLinks')) {
-        $('adminPartitionLinks').hidden = adminNeedsLogin;
+        $('adminPartitionLinks').hidden = !isAdmin;
       }
+      var adminTile = $('adminTile');
+      adminTile.hidden = !isAdmin && !adminNeedsLogin;
+      adminTile.setAttribute('href', isAdmin ? '/admin.html' : getLoginHref());
+      adminTile.querySelector('span').textContent = isAdmin ? '打开文件管理' : '登录后管理文件';
 
       $('statusStrip').innerHTML = pills.join('');
 
@@ -1200,7 +1205,7 @@
     }
 
     /* ================= 初始化与状态加载 ================= */
-    async function loadWorkspaceStatus(initialAuth) {
+    async function loadWorkspaceStatus(initialAuth, initialStatus) {
       var seq = ++loadSeq;
       if (state.phase !== 'ready') {
         state.phase = 'loading';
@@ -1237,7 +1242,7 @@
         ? upload.storage?.guestUpload : null;
       var admitted = session.mode !== 'guest-airdrop' && authValid &&
         (authData.authenticated || guestUpload?.enabled === true);
-      var statusRes = admitted ? await fetchState('/api/status') : {ok: false, status: 0, data: null};
+      var statusRes = admitted ? await (initialStatus || fetchState('/api/status')) : {ok: false, status: 0, data: null};
       if (seq !== loadSeq) return;
       if (retryBtn) retryBtn.disabled = false;
       if (statusRetryBtn) statusRetryBtn.disabled = false;
@@ -1323,7 +1328,7 @@
     $('retryStatusBtn').addEventListener('click', function () { loadWorkspaceStatus(); });
     $('refreshTelemetryBtn').addEventListener('click', function () { loadWorkspaceStatus(); });
 
-    loadWorkspaceStatus(session.auth);
+    loadWorkspaceStatus(session.auth, firstStatus);
     return {
       onRoute: function () { syncLoginLinks(); maybeOpenAirdrop(); },
       deactivate: function () {

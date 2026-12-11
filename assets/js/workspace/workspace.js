@@ -9,7 +9,7 @@ import { loadClassic } from './assets.js';
 /** @typedef {'home'|'admin'|'uploads'} ViewGroup */
 /** @typedef {{activate?:(route:WorkspaceRoute)=>void|Promise<void>,deactivate?:()=>void}} WorkspaceMount */
 /** @typedef {{getRoute:()=>WorkspaceRoute,session:Session,href:typeof workspaceHref,navigate:(href:string)=>void}} MountContext */
-/** @typedef {{mount:(host:HTMLElement,context:MountContext)=>Promise<WorkspaceMount>}} ViewModule */
+/** @typedef {{mount:(host:HTMLElement,context:MountContext)=>Promise<WorkspaceMount>,prepare?:(session:Session)=>Promise<unknown>}} ViewModule */
 /** @typedef {{local:boolean,status:string}} TransferSnapshot */
 /** @typedef {{h:(tag:string, props?:object, children?:any)=>any, createApp:(arg:{render:()=>any})=>{mount:(node:HTMLElement)=>void}, shallowRef:<T>(v:T)=>{value:T},nextTick:()=>Promise<void>}} VueRuntime */
 
@@ -173,6 +173,10 @@ async function start() {
     if (session.mode === 'promo') {
       location.replace(promoHref(location.pathname + location.search + location.hash, session));
       return;
+    }
+    if (route.view === 'home') {
+      // Only after the scoped session has admitted a cold home visit.
+      void mounts.home().then(view => view.prepare?.(session)).catch(() => {});
     }
     await Promise.all([
       loadClassic('/assets/vendor/vue.global.prod.min.js'),
