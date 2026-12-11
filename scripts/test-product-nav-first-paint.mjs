@@ -22,9 +22,13 @@ test('boot-only header styles require the existing product marker and do not mat
 });
 
 test('upload, portal and preview navigation use inline glyphs, not the font', () => {
-  const uploadDock = section(read('upload.html'), '<nav v-if="!transferRetryId" class="dock', '</nav>');
-  assert.doesNotMatch(uploadDock,/\bfa-|<i\b/);
-  assert.equal([...uploadDock.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length,4);
+  const upload = read('upload.html');
+  const queueTools = section(upload, '<div class="quick-actions upload-tools"', '</div>');
+  assert.doesNotMatch(queueTools,/\bfa-|<i\b/);
+  assert.equal([...queueTools.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length,4);
+  assert.deepEqual([...queueTools.matchAll(/data-upload-tool="(\w+)"/g)].map(match => match[1]), ['options','history','menu']);
+  assert.match(queueTools, /href="\/admin\/transfers" target="_blank" rel="noopener"/);
+  assert.doesNotMatch(upload, /class="dock kv-bottom-dock/);
   const portalDock = section(read('index2.html'), '<nav class="dock"', '</nav>');
   const reader = section(read('preview.html'), '<header class="ql-reader-bar">', '</header>');
   const homeDock = section(read('index.html'), '<nav class="dock kv-bottom-dock', '</nav>');
@@ -121,12 +125,16 @@ test('browser: home and admin share the three-link dock; advanced upload tools s
           assert.equal(await dock.locator('[aria-current="page"]').innerText(),'首页');
           assert.equal(await reference.locator('[aria-current="page"]').innerText(),'文件');
           await upload.bringToFront();
-          for (const tool of ['本地历史','上传设置']) {
-            await upload.getByRole('navigation',{name:'上传台导航'}).getByRole('button',{name:tool,exact:true}).click();
+          const tools = upload.getByRole('group',{name:'队列工具'});
+          for (const name of ['本地历史','上传选项','更多工具']) {
+            const button = tools.getByRole('button',{name,exact:true});
+            await button.focus();
+            await button.press('Enter');
             const dialog = upload.getByRole('dialog',{name:'上传台菜单'});
             await dialog.waitFor();
             await upload.keyboard.press('Escape');
             await dialog.waitFor({state:'hidden'});
+            assert.ok(await button.evaluate(el => document.activeElement === el));
           }
           await admin.bringToFront();
           await admin.emulateMedia({ reducedMotion: width === 320 ? 'reduce' : 'no-preference' });

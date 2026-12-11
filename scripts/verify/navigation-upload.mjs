@@ -43,7 +43,9 @@ async function homeAndFolder(env) {
 
     await json(await ctx.request.post(origin+'/api/manage/folders',{data:{path:folder}}));
     await page.goto(origin+'/admin/files?folder='+folder);
+    const options = page.waitForResponse(r=>pathname(r)==='/api/manage/upload/options');
     await page.locator('.file-upload-trigger').click();
+    assert.equal((await options).status(),200);
     const dialog = page.getByRole('dialog',{name:'上传文件',exact:true});
     await dialog.getByText('目标目录：'+folder,{exact:true}).waitFor();
     await dialog.getByText('R2',{exact:true}).waitFor();
@@ -53,6 +55,8 @@ async function homeAndFolder(env) {
     // continue() forwards the original body, credentials and real server response.
     const gate = Promise.withResolvers();
     await page.route('**/api/manage/upload/direct', async route => { await gate.promise; return route.continue(); });
+    let sends = 0;
+    page.on('request', r => { if (pathname(r)==='/api/manage/upload/direct' && r.method()==='POST') sends++; });
     const sent = page.waitForRequest(r => pathname(r)==='/api/manage/upload/direct');
     const done = page.waitForResponse(r => pathname(r)==='/api/manage/upload/direct');
     await dialog.getByRole('button',{name:'开始上传',exact:true}).click();
@@ -68,11 +72,22 @@ async function homeAndFolder(env) {
     assert.equal(active,true);
     await dock.getByText('文件',{exact:true}).click();
     await page.locator('.file-upload-trigger').click();
-    await dialog.waitFor();
+    await dialog.getByText(name,{exact:true}).waitFor();
+    assert.equal(sends,1,'reopening the queue does not start another upload');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    await dock.getByText('设置',{exact:true}).click();
+    await page.locator('[data-section="system"]:visible').waitFor();
     gate.resolve();
     const [accepted] = await json(await done);
-    await dialog.getByText('已上传',{exact:true}).waitFor();
+    await page.waitForFunction(()=>!window.KVaultTransferCenter.hasLocalActive());
+    const refresh = page.waitForResponse(r=>pathname(r)==='/api/manage/list' && r.request().method()==='GET');
+    await dock.getByText('文件',{exact:true}).click();
+    assert.equal((await refresh).status(),200);
+    await page.locator('[data-section="files"]').getByRole('listitem',{name,exact:true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('folder'),folder);
     assert.equal(await page.evaluate(()=>performance.timeOrigin),stamp);
+    assert.equal(sends,1);
 
     return {home, folder:await readFile(env,accepted.src,name,folder,bytes)};
   } finally { await page.close(); }
