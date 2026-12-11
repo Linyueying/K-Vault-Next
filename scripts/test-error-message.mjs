@@ -102,7 +102,7 @@ console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
 {
   const root = path.join(import.meta.dirname, '..');
   const htmlFiles = [
-    'index.html', 'upload.html', 'admin.html', 'vault.html',
+    'index.html', 'workbench-home.html', 'upload.html', 'admin.html', 'vault.html',
     'share.html', 'preview.html', 'webdav.html', 'login.html',
     'show.html', 'promo.html',
   ];
@@ -112,7 +112,12 @@ console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
     .sort()
     .map((f) => path.join('assets/js', f));
 
-  for (const rel of [...htmlFiles, ...jsFiles]) {
+  const workbenchJs = fs.readdirSync(path.join(jsDir, 'workbench'))
+    .filter((f) => f.endsWith('.js'))
+    .sort()
+    .map((f) => path.join('assets/js/workbench', f));
+
+  for (const rel of [...htmlFiles, ...jsFiles, ...workbenchJs]) {
     const src = fs.readFileSync(path.join(root, rel), 'utf8');
     // 匹配 new Error(xxx.error) / new Error(a[0]?.error || ...) —— 都应改走 helper
     const bad = src.match(/new Error\([^)\n]*?\.error(\s*\|\||\s*\))/g) || [];

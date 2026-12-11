@@ -1,29 +1,35 @@
 <!doctype html>
-<html lang="zh-CN" data-product-corners>
+<html lang="zh-CN" data-product-corners data-own-theme-toggle>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>K-Vault-Next · 工作台预览</title>
-  <link rel="icon" href="assets/img/favicon.ico">
+  <title>K-Vault-Next</title>
+  <meta name="description" content="K-Vault-Next · 个人云盘工作台：上传、文件管理、隔空投送与密码库">
+  <meta property="og:title" content="K-Vault-Next">
+  <meta name="theme-color" content="#f4f8fc" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#070c15" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/assets/img/favicon.ico">
+  <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
   <link rel="stylesheet" href="/assets/css/design-system.css">
+  <link rel="stylesheet" href="/assets/css/theme.css">
   <link rel="stylesheet" href="/assets/css/workbench.css">
-  <script type="module" src="./assets/js/product-corner-path.js"></script>
-  <script type="module" src="assets/js/workbench/app.js"></script>
+  <script src="/assets/js/theme.js"></script>
+  <script defer src="/assets/js/app-core.js"></script>
+  <script defer src="/assets/js/transfer-records.js"></script>
+  <script defer src="/assets/js/transfer-center.js"></script>
+  <script defer src="/assets/js/branding.js"></script>
+  <script type="module" src="/assets/js/product-corner-path.js"></script>
+  <script type="module" src="/assets/js/workbench/app.js"></script>
 </head>
 <body class="wb">
   <header class="wb-top"><div class="wb-top-inner">
-    <a class="wb-brand" href="#/home"><img src="assets/img/logo-64.png" alt="" width="27" height="27">K-Vault-Next</a>
-    <span class="wb-demo">演示</span>
-    <button class="wb-btn wb-quiet wb-transfers" type="button" data-action="queue">传输<span id="transfers-count" hidden></span></button>
+    <a class="wb-brand" href="/"><img src="/assets/img/logo-64.png" alt="" width="27" height="27"><span data-brand-name>K-Vault-Next</span></a>
+    <a class="wb-btn wb-quiet" href="/workbench-home.html">旧首页</a>
   </div></header>
-  <main id="page" class="wb-main" tabindex="-1"><p>正在加载工作台…</p><noscript>请启用 JavaScript 以查看演示。</noscript></main>
-  <nav id="dock" class="wb-dock" aria-label="主导航"></nav>
-  <dialog id="sheet" class="wb-sheet" aria-labelledby="sheet-title">
-    <div class="wb-sheet-head"><h2 id="sheet-title"></h2><form method="dialog"><button class="wb-btn wb-quiet" aria-label="关闭">关闭</button></form></div>
-    <div id="sheet-body"></div>
-  </dialog>
-  <div id="status" class="wb-toast" role="status" hidden></div>
-  <input id="picker" type="file" multiple hidden>
+  <p id="workbench-status" class="wb-loading" role="status">正在打开工作台…</p>
+  <div id="workbench-panels"></div>
+  <nav id="workbench-dock" class="wb-dock" aria-label="主导航"></nav>
+  <noscript>需要启用 JavaScript 才能使用工作台。</noscript>
 </body>
 </html>

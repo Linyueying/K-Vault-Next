@@ -9,7 +9,11 @@ import re, sys, io, os, glob
 def with_page_styles(path, html):
     """在原位置展开页面专用样式，使逐页规则检查外置内容。"""
     page = os.path.basename(path)
-    css = {'admin.html': 'admin.css', 'index.html': 'workbench.css'}.get(page)
+    css = {
+        'admin.html': 'admin.css',
+        'index.html': 'workbench.css',
+        'workbench-home.html': 'workbench-home.css',
+    }.get(page)
     if not css:
         return html
     tag = f'<link rel="stylesheet" href="/assets/css/{css}">'

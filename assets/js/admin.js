@@ -110,7 +110,7 @@ const __kvApp = Vue.createApp({
        activeSection 是唯一真源；URL 路径 /admin/<section> 与之双向同步
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
-    activeSection: adminSectionFromPath(location.pathname),
+    activeSection: window.KVaultWorkbench ? 'files' : adminSectionFromPath(location.pathname),
     animateSectionSwitch: false,
     deploymentVersionReady: false,
     deploymentVersionPilot: null,
@@ -718,6 +718,7 @@ const __kvApp = Vue.createApp({
 
       await this.refresh();
       if (locationTarget && this.activeSection === 'files') await this.showUploadResultLocation(locationTarget);
+      window.KVaultWorkbench?.filesReady();
 
       fetch('/api/status', { credentials: 'include' })
         .then(r => r.json())
@@ -842,6 +843,11 @@ const __kvApp = Vue.createApp({
       if (name === 'access') name = 'system';
       if (!FILE_SUB_SECTIONS.includes(name) && !SECTION_ORDER.includes(name)) name = 'files';
       if (this.activeSection === name) return;
+      if (window.KVaultWorkbench && name !== 'files') {
+        // Phase one: sections outside basic file transfers remain in the original app.
+        location.assign(href || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name));
+        return;
+      }
       if (this.activeSection === 'shares') this.clearCollectSecret();
       this.animateSectionSwitch = true;
       this.activeSection = name;
@@ -1174,7 +1180,10 @@ const __kvApp = Vue.createApp({
       }
     },
 
-    goHome() { location.href = '/'; },
+    goHome() {
+      if (window.KVaultWorkbench) window.KVaultWorkbench.navigate('/');
+      else location.href = '/';
+    },
 
     async loadPasskeys() {
       this.passkeyBusy = true;
@@ -1307,6 +1316,7 @@ const __kvApp = Vue.createApp({
     /* 键盘：Esc 关闭弹层（按层级从前往后）。
        板块本身不响应 Esc —— 它是页面结构，不是浮层。 */
     this._escHandler = (e) => {
+      if (window.KVaultWorkbench && !window.KVaultWorkbench.active()) return;
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (this.accessSheet) { this.closeAccessSheet(); return; }
       if (this.qrVisible) { this.qrVisible = false; return; }
@@ -1331,7 +1341,9 @@ const __kvApp = Vue.createApp({
     if (this.activeSection === 'files') this.search = new URLSearchParams(location.search).get('q') || '';
     if (this.activeSection === 'shares') this.readCollectShareRoute();
     const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
-    try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search + initialHash); } catch (e) { /* noop */ }
+    if (!window.KVaultWorkbench) {
+      try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search + initialHash); } catch (e) { /* noop */ }
+    }
     this.onSectionEnter(this.activeSection);
     this.revealStorageSettings();
     /* pushState 不触发 hashchange，历史回退走 popstate */
@@ -1355,7 +1367,7 @@ const __kvApp = Vue.createApp({
       if (s === 'files') this.restoreFileFolderHistory(event.state?.kvaultFileFolder);
       this.revealStorageSettings();
     };
-    window.addEventListener('popstate', this._popHandler);
+    if (!window.KVaultWorkbench) window.addEventListener('popstate', this._popHandler);
 
     await this.initializeFileWorkspace();
   },

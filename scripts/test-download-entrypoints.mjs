@@ -551,7 +551,10 @@ test('actual Show button keeps the permission gate and closes with the normal li
   assert.equal(calls[1][1].source, 'show');
 });
 
-for (const page of ['index.html', 'index2.html']) {
+for (const [page, callbackSource] of [
+  ['workbench-home.html', 'assets/js/workbench/legacy-home.js'],
+  ['index2.html', 'index2.html'],
+]) {
   test(page + ': real delivery callback uses scheduler before GET and posts the receipt only after handoff', async () => {
     const calls = [];
     const h = mount('home', { fetch: async (path, options) => {
@@ -562,9 +565,9 @@ for (const page of ['index.html', 'index2.html']) {
       }
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
-    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
-    const fileStatus = page === 'index.html'
-      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
+    const body = section(source(callbackSource), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const fileStatus = page === 'workbench-home.html'
+      ? section(source(callbackSource), '    function setFileStatusText(', '    function absUrl(') : '';
     const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
@@ -586,13 +589,15 @@ test('review and browser actions do not reintroduce executable download bypasses
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
   const javascript = readdirSync(new URL('assets/js/', root))
     .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
-  for (const path of [...pages, ...javascript]) {
+  const workbenchJs = readdirSync(new URL('assets/js/workbench/', root))
+    .filter(name => name.endsWith('.js')).map(name => 'assets/js/workbench/' + name);
+  for (const path of [...pages, ...javascript, ...workbenchJs]) {
     const code = source(path);
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
       path + ' must delegate file delivery to the shared web entry');
   }
   const requiredPages = [
-    'index.html', 'index2.html', 'upload.html', 'admin.html',
+    'workbench-home.html', 'index2.html', 'upload.html', 'admin.html',
     'share.html', 'preview.html', 'show.html', 'vault.html',
   ];
   // Check what the browser receives instead of assuming the template lives in the route source.
