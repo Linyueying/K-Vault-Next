@@ -28,6 +28,7 @@ CSS 清单从各页的 <link> 标签里**实时解析**，加新样式表无需�
 """
 import re
 import sys
+from page_sources import read_page
 import io
 import os
 
@@ -42,9 +43,9 @@ VAR_USE = re.compile(r'var\(\s*(--[a-zA-Z0-9-]+)')
 KF_DEF = re.compile(r'@keyframes\s+([a-zA-Z0-9_-]+)')
 ANIM_USE = re.compile(r'animation(?:-name)?\s*:\s*([^;]+);')
 # 页面 <link> 引入的外置样式表（只认本站 assets/css 下的，跳过 vendor）
-CSS_LINK = re.compile(r'<link[^>]+href="(/assets/css/[A-Za-z0-9._-]+\.css)"')
+CSS_LINK = re.compile(r'<link[^>]+href="(?:/|\./)(assets/css/[A-Za-z0-9._-]+\.css)(?:\?[^"]*)?"')
 # 页面 <script> 引入的外置 JS（动态变量的注入点，如 airdrop.js 的 '--ad-p'）
-JS_LINK = re.compile(r'<script[^>]+src="(/assets/js/[A-Za-z0-9._-]+\.js)"')
+JS_LINK = re.compile(r'<script[^>]+src="(?:/|\./)(assets/js/[\w./-]+\.js)(?:\?[^"]*)?"')
 # JS 动态注入自定义属性的两种写法
 DYN_SETTER = re.compile(r"setProperty\(\s*['\"](--[a-zA-Z0-9-]+)")
 DYN_BIND = re.compile(r"['\"](--[a-zA-Z0-9-]+)['\"]\s*:")
@@ -141,7 +142,7 @@ def main():
     bad = 0
 
     for p in PAGES:
-        html = read(p)
+        html = read_page(p)
         inline = style_blocks(html)
 
         # 该页可见的样式来源：内联 + 引入的外置 CSS（共享层单独并入）
@@ -186,8 +187,9 @@ def main():
     for _, text in all_css:
         referenced |= anim_names(text)
     for p in PAGES:
-        referenced |= anim_names(style_blocks(read(p)))
-        referenced |= anim_names(read(p))
+        html = read_page(p)
+        referenced |= anim_names(style_blocks(html))
+        referenced |= anim_names(html)
 
     orphan_kf = sorted(shared_kf - referenced)
     if orphan_kf:

@@ -2,7 +2,7 @@
 /**
  * 首页工作台（index.html）专项回归与真实浏览器冒烟测试。
  *
- * 零外部依赖：使用 Node 内置 http + node:test + WebSocket CDP 驱动本地 Chromium/Chrome，
+ * 使用 Node 内置 http + node:test，以及 Playwright 管理的 Chromium/CDP，
  * 所有接口均为独立本地测试替身，不访问生产后台、不触碰真实文件或凭据。
  *
  * 覆盖：
@@ -23,8 +23,6 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import { spawn } from 'node:child_process';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const CAPTURE_DIR = process.env.CAPTURE_DIR || '';
@@ -33,6 +31,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -59,7 +58,7 @@ class MockApiState {
   reset() {
     this.branding = { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' };
     this.authStatus = 200;
-    this.authDelayMs = 0;
+    this.authGate = null;
     this.authBody = {
       authenticated: true,
       authRequired: true,
@@ -87,6 +86,7 @@ class MockApiState {
       body: { ok: false, error: { code: 'ROOM_NOT_FOUND', message: '取件码不存在或已过期' } },
     });
     this.logoutCalls = 0;
+    this.requests = [];
   }
 }
 
@@ -94,6 +94,7 @@ function startTestServer(apiState) {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     const p = u.pathname;
+    apiState.requests.push(p);
 
     const sendJson = (code, body) => {
       res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -103,7 +104,7 @@ function startTestServer(apiState) {
     if (p === '/api/site-branding') return sendJson(200, apiState.branding);
     if (p === '/api/auth/check') {
       const finish = () => sendJson(apiState.authStatus, apiState.authBody);
-      if (apiState.authDelayMs > 0) return setTimeout(finish, apiState.authDelayMs);
+      if (apiState.authGate) return apiState.authGate(finish);
       return finish();
     }
     if (p === '/api/status') return sendJson(apiState.statusCode, apiState.statusBody);
@@ -163,36 +164,15 @@ function startTestServer(apiState) {
 }
 
 class CdpSession {
-  constructor(ws) {
-    this.ws = ws;
-    this.seq = 0;
-    this.pending = new Map();
-    this.events = new Map();
-    ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(String(ev.data));
-      if (msg.id) {
-        const p = this.pending.get(msg.id);
-        if (p) {
-          this.pending.delete(msg.id);
-          if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else p.resolve(msg.result);
-        }
-      } else if (msg.method) {
-        const list = this.events.get(msg.method) || [];
-        for (const fn of list) fn(msg.params);
-      }
-    });
+  constructor(session, page) {
+    this.session = session;
+    this.page = page;
   }
   on(method, fn) {
-    if (!this.events.has(method)) this.events.set(method, []);
-    this.events.get(method).push(fn);
+    this.session.on(method, fn);
   }
   send(method, params = {}) {
-    const id = ++this.seq;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
+    return this.session.send(method, params);
   }
   async eval(expression) {
     const res = await this.send('Runtime.evaluate', {
@@ -223,102 +203,67 @@ class CdpSession {
     });
   }
   async goto(url) {
-    const loaded = new Promise((resolve) => {
-      const handler = () => {
-        const list = this.events.get('Page.loadEventFired') || [];
-        this.events.set('Page.loadEventFired', list.filter((x) => x !== handler));
-        resolve();
-      };
-      this.on('Page.loadEventFired', handler);
-    });
-    await this.send('Page.navigate', { url });
-    await loaded;
+    // A same-document navigation never fires Page.loadEventFired. Let
+    // Playwright track the navigation and apply a finite deadline.
+    await this.page.goto(url, { waitUntil: 'load', timeout: 15_000 });
   }
   async screenshot(filePath) {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
   }
-  close() {
-    try { this.ws.close(); } catch { /* ignore */ }
-  }
 }
 
 async function launchBrowser() {
-  const chromePath = findChrome();
-  if (!chromePath) return null;
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-home-test-'));
-  const proc = spawn(chromePath, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--disable-dev-shm-usage',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-
-  const wsBrowserUrl = await new Promise((resolve, reject) => {
-    let stderr = '';
-    const timer = setTimeout(() => reject(new Error('Chrome launch timeout: ' + stderr)), 15000);
-    proc.stderr.on('data', (chunk) => {
-      stderr += String(chunk);
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    });
-    proc.on('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`));
-    });
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const executablePath = process.env.CHROME_PATH ||
+    (!process.env.KVAULT_FIRST_PAINT_BROWSER ? findChrome() : undefined) || undefined;
+  const browser = await chromium.launch({
+    executablePath,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    timeout: 15_000,
   });
-
-  const httpBase = wsBrowserUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/browser\/.*$/, '');
-  const list = await (await fetch(`${httpBase}/json/list`)).json();
-  const pageTarget = list.find((t) => t.type === 'page');
-  assert.ok(pageTarget && pageTarget.webSocketDebuggerUrl, 'expected page target');
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-  const cdp = new CdpSession(ws);
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-
-  return {
-    cdp,
-    async close() {
-      cdp.close();
-      proc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 150));
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    },
-  };
+  try {
+    const page = await browser.newPage();
+    const session = await page.context().newCDPSession(page);
+    const cdp = new CdpSession(session, page);
+    await session.send('Runtime.enable');
+    return { cdp, close: () => browser.close() };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
 }
 
-test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保留核心入口', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  assert.match(html, /data-own-theme-toggle/, '必须声明 data-own-theme-toggle');
-  assert.match(html, /data-theme-toggle/, '必须提供主题切换按钮');
-  assert.match(html, /data-brand-name/, '必须保留动态品牌标记');
-  assert.match(html, /\/assets\/js\/branding\.js/, '必须加载 branding.js');
-  assert.match(html, /\/assets\/js\/theme\.js/, '必须加载 theme.js');
-  assert.match(html, /\/assets\/js\/app-core\.js/, '必须加载 app-core.js');
-  assert.match(html, /\/assets\/js\/upload-engine\.js/, '必须加载 upload-engine.js');
-  assert.match(html, /data-kv-header/, '必须复用统一顶栏 data-kv-header');
-  assert.match(html, /data-kv-nav-toggle/, '必须保留移动菜单按钮');
-  assert.doesNotMatch(html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i, '不得引入外部 CDN');
+test('index shell lazy-loads existing home markup, CSS cascade and engine order', () => {
+  const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8');
+  const shell = read('index.html');
+  const loader = read('assets/js/workspace/workspace.js');
+  const view = read('assets/js/workspace/home.js');
+  const html = read('assets/js/workspace/home-template.js');
+  assert.match(shell, /data-own-theme-toggle/);
+  assert.match(shell, /src="\/assets\/js\/workspace\/workspace\.js"/);
+  assert.doesNotMatch(shell, /<style[\s>]|<script>|home-workbench|admin\.js|upload-engine/);
+  assert.match(loader, /home: \(\) => import\('\.\/home\.js'\)/);
+  assert.match(loader, /workspaceBootScripts\.map\(loadClassic\)/);
+  assert.match(read('assets/js/workspace/assets.js'), /'\/assets\/js\/theme\.js\?[^']+'/);
+  for (const mark of ['data-theme-toggle', 'data-brand-name', 'data-kv-header', 'data-kv-nav-toggle']) {
+    assert.ok(html.includes(mark), mark);
+  }
   for (const href of ['/upload.html', '/admin.html', '/vault.html', '/webdav.html', '/show.html', '/login.html?redirect=%2F']) {
     assert.ok(html.includes(href), `缺少真实入口链接 ${href}`);
   }
-  const faCss = fs.readFileSync(path.join(ROOT, 'assets/vendor/fontawesome/css/all.min.css'), 'utf8');
-  const usedIcons = [...new Set([...html.matchAll(/\bfa-([a-z0-9-]+)\b/g)].map((m) => m[1]))];
-  const missingIcons = usedIcons.filter((name) => !faCss.includes(`.fa-${name}:`));
-  assert.deepEqual(missingIcons, [], `存在子集 FontAwesome 未包含的图标: ${missingIcons.join(', ')}`);
+  assert.doesNotMatch(shell + loader + view + html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i);
+  const requiredOrder = ['/assets/css/product-controls.css', '/assets/css/home-workbench.css',
+    '/assets/js/app-core.js', '/assets/js/download-engine.js', '/assets/js/upload-engine.js',
+    '/assets/js/home-workbench.js', 'host.innerHTML = homeTemplate', 'loadClassic(brandingScript)'];
+  assert.deepEqual(requiredOrder.map(x => view.indexOf(x)), requiredOrder.map(x => view.indexOf(x)).sort((a, b) => a - b));
+  for (const asset of requiredOrder) assert.ok(view.includes(asset), asset);
+  assert.match(read('assets/js/home-workbench.js'), /loadWorkspaceStatus\(session\.auth, firstStatus\)/);
+  assert.match(read('assets/css/home-workbench.css'), /\.home-workspace/);
+  const faCss = read('assets/vendor/fontawesome/css/all.min.css');
+  const usedIcons = [...new Set([...html.matchAll(/\bfa-([a-z0-9-]+)\b/g)].map(m => m[1]))];
+  assert.deepEqual(usedIcons.filter(name => !faCss.includes(`.fa-${name}:`)), []);
 });
 
 test('file icon families separate real folders and formats without interpreting names as markup', () => {
@@ -350,12 +295,80 @@ test('file icon families separate real folders and formats without interpreting 
   }
 });
 
-const chromeAvailable = Boolean(findChrome());
+const chromeAvailable = Boolean(process.env.KVAULT_FIRST_PAINT_BROWSER || findChrome());
 
-test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable }, async (t) => {
+test('加载态：鉴权返回前显示加载态且不泄露工作台入口', { skip: !chromeAvailable, timeout: 25_000 }, async t => {
+  // Give this assertion its own origin and browser so no earlier document can
+  // append to its request log. Keep auth pending across every assertion.
+  const api = new MockApiState();
+  let authRequested = false;
+  const authRelease = Promise.withResolvers();
+  api.authGate = finish => {
+    authRequested = true;
+    void authRelease.promise.then(finish);
+  };
+  const { server, base } = await startTestServer(api);
+  t.after(() => {
+    authRelease.resolve();
+    server.close();
+    server.closeAllConnections();
+  });
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const { cdp } = browser;
+  const requests = [];
+  cdp.page.on('request', request => requests.push(new URL(request.url()).pathname));
+  await cdp.setViewport(1440, 900);
+  try {
+    await cdp.goto(`${base}/`);
+    const deadline = Date.now() + 6000;
+    while (!authRequested && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(authRequested, 'the server received and is holding the auth response');
+    assert.deepEqual(await cdp.eval(`({
+      loading: !!document.getElementById('workspace-bootstrap'),
+      home: !!document.getElementById('workspaceMain'),
+      authNav: !!document.querySelector('[data-auth-only]'),
+    })`), {loading:true,home:false,authNav:false});
+    const observed = [...new Set([...requests, ...api.requests])];
+    assert.equal(observed.includes('/api/status'), false, 'status must wait for auth');
+    assert.equal(observed.some(p => p.includes('home-workbench') || p.includes('vue.global')), false,
+      'workbench assets must wait for auth');
+  } finally {
+    authRelease.resolve();
+  }
+  await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
+  assert.ok(api.requests.includes('/api/status'), 'status fetched after auth was released');
+});
+
+test('同页片段导航不等待整页加载事件', { skip: !chromeAvailable, timeout: 30_000 }, async t => {
+  const { server, base } = await startTestServer(new MockApiState());
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const { cdp } = browser;
+  await cdp.goto(`${base}/`);
+  await cdp.eval("window.__workbenchNavigationMarker = 'same-document'");
+  const current = new URL(await cdp.eval('location.href'));
+  current.hash = 'workbench-test-navigation';
+  await cdp.goto(current.href);
+  assert.equal(await cdp.eval('location.hash'), '#workbench-test-navigation');
+  assert.equal(await cdp.eval('window.__workbenchNavigationMarker'), 'same-document');
+});
+
+test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable, timeout: 95_000 }, async (t) => {
   const api = new MockApiState();
   const { server, base } = await startTestServer(api);
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
   const browser = await launchBrowser();
+  t.after(() => browser.close());
   const { cdp } = browser;
   const pageErrors = [];
   cdp.on('Runtime.exceptionThrown', (params) => {
@@ -363,90 +376,65 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     pageErrors.push(desc);
   });
 
-  t.after(async () => {
-    await browser.close();
-    server.close();
-  });
-
-  // 1. 加载态不泄露工作台与受限导航
-  await t.test('加载态：鉴权返回前显示加载态且不泄露工作台入口', async () => {
-    api.reset();
-    api.authDelayMs = 450;
-    await cdp.setViewport(1440, 900);
-    const navP = cdp.goto(`${base}/`);
-    await navP;
-    const loadingState = await cdp.eval(`(() => ({
-      loadingVisible: !document.getElementById('workspaceLoading').hidden,
-      mainHidden: document.getElementById('workspaceMain').hidden,
-      gateHidden: document.getElementById('privateGate').hidden,
-      authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length
-    }))()`);
-    assert.equal(loadingState.loadingVisible, true);
-    assert.equal(loadingState.mainHidden, true);
-    assert.equal(loadingState.gateHidden, true);
-    assert.equal(loadingState.authNavVisible, 0);
-
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
-  });
-
-  // 2. 认证失败 fail-closed + 重试恢复
-  await t.test('失败态：认证服务异常时 fail-closed 且可重试恢复', async () => {
+  await t.test('鉴权失败默认拒绝且能重试恢复', async () => {
     api.reset();
     api.authStatus = 503;
     api.authBody = { authenticated: false, authRequired: true, error: 'Session verification unavailable' };
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceError').hidden`);
-
-    const errSnap = await cdp.eval(`(() => ({
-      errorVisible: !document.getElementById('workspaceError').hidden,
-      errorText: document.getElementById('workspaceErrorText').textContent,
-      mainHidden: document.getElementById('workspaceMain').hidden,
-      authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length
-    }))()`);
-    assert.equal(errSnap.errorVisible, true);
-    assert.match(errSnap.errorText, /Session verification unavailable/);
-    assert.equal(errSnap.mainHidden, true);
-    assert.equal(errSnap.authNavVisible, 0);
-
-    // 恢复服务并点击重试
+    await cdp.waitFor(`() => document.getElementById('workspace-bootstrap-retry')?.hidden === false`);
+    assert.equal(await cdp.eval(`!!document.getElementById('workspaceMain')`), false);
+    assert.equal(await cdp.eval(`document.getElementById('workspace-bootstrap').getAttribute('role')`), 'alert');
+    assert.equal(api.requests.includes('/api/status'), false);
     api.reset();
-    await cdp.eval(`document.getElementById('retryInitBtn').click()`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.eval(`document.getElementById('workspace-bootstrap-retry').click()`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
   });
 
-  // 3. 私有空间访问保护、登录返回与移动菜单受限导航隐藏
-  await t.test('私有访问保护：门面可见、登录保留回跳、移动菜单隐藏受限链接', async () => {
+  await t.test('私有访问只进 promo，登录返回与手动收件入口保留', async () => {
     api.reset();
-    api.authBody = {
-      authenticated: false,
-      authRequired: true,
-      airdrop: { enabled: true, guestAllowed: false, guestReceiveAllowed: true, nodes: ['r2'] },
-    };
+    api.authBody = { authenticated:false, authRequired:true,
+      airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true,nodes:['r2']} };
     api.statusCode = 401;
-    api.statusBody = { error: 'LOGIN_REQUIRED', authenticated: false, requireLogin: true };
-
     await cdp.setViewport(390, 844);
-    await cdp.goto(`${base}/?from=test`);
-    await cdp.waitFor(`() => !document.getElementById('privateGate').hidden`);
+    await cdp.goto(`${base}/?view=settings&folder=fixture#storage`);
+    await cdp.waitFor(`() => location.pathname.startsWith('/promo') && document.querySelector('[data-promo-login]')?.href.includes('view%3Dsettings')`);
+    assert.equal(await cdp.eval(`!!document.getElementById('workspaceMain')`), false);
+    assert.equal(await cdp.eval(`new URL(document.querySelector('[data-promo-login]').href).searchParams.get('redirect')`),
+      '/?view=settings&folder=fixture#storage');
+    assert.equal(api.requests.includes('/api/status'), false);
+    assert.equal(api.requests.some(p => p.includes('home-workbench')), false);
+    assert.equal(await cdp.eval(`document.querySelector('a[href="/?receive=1"]')?.offsetWidth > 0`), true);
+    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'promo-390.png'));
 
-    const gateSnap = await cdp.eval(`(() => ({
-      gateVisible: !document.getElementById('privateGate').hidden,
-      mainHidden: document.getElementById('workspaceMain').hidden,
-      loginHref: document.getElementById('loginNavBtn').getAttribute('href'),
-      gateLoginHref: document.getElementById('gateLoginBtn').getAttribute('href'),
-      gateAirdropVisible: !document.getElementById('gateAirdropBtn').hidden,
-      authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length,
-      navLinks: [...document.querySelectorAll('.kv-nav a')].filter(a => !a.hidden).map(a => a.getAttribute('href'))
-    }))()`);
-    assert.equal(gateSnap.gateVisible, true);
-    assert.equal(gateSnap.mainHidden, true);
-    assert.equal(gateSnap.loginHref, '/login.html?redirect=%2F%3Ffrom%3Dtest');
-    assert.equal(gateSnap.gateLoginHref, '/login.html?redirect=%2F%3Ffrom%3Dtest');
-    assert.equal(gateSnap.gateAirdropVisible, true);
-    assert.equal(gateSnap.authNavVisible, 0);
-    assert.deepEqual(gateSnap.navLinks, ['/', '/vault.html', '/show.html']);
+    await cdp.goto(`${base}/?airdrop=12-34-56`);
+    await cdp.waitFor(`() => document.getElementById('airdropModal')?.open`);
+    assert.equal(await cdp.eval(`document.getElementById('airdropCodeInput').value`), '123456');
+    assert.equal(await cdp.eval(`document.getElementById('workspaceMain').hidden`), true);
+    assert.equal(api.requests.includes('/api/status'), false);
+  });
 
-    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'private-gate-390.png'));
+  await t.test('直达设置无首页/私有文件请求，前进后退不重建文档', async () => {
+    api.reset();
+    await cdp.goto(`${base}/?view=settings&q=fixture&folder=d#device`);
+    const settingsReady = `() => {
+      const panel = document.querySelector('#admin-app [data-section="system"]');
+      return Boolean(panel && !panel.closest('[hidden]') && getComputedStyle(panel).display !== 'none');
+    }`;
+    await cdp.waitFor(settingsReady);
+    assert.equal(await cdp.eval(`location.hash`), '#device');
+    const unexpected = api.requests.filter(p => p.includes('home-workbench') || p === '/api/manage/list' || p === '/api/manage/folders');
+    assert.deepEqual(unexpected, [], 'Cold Settings does not fetch the Home module or file/folder listing');
+    await cdp.eval(`window.workspaceIdentity = document.body; document.querySelector('.workspace-shell__nav a[href="/"]').click()`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
+    await cdp.eval(`history.back()`);
+    await cdp.waitFor(settingsReady);
+    assert.equal(await cdp.eval(`location.search.includes('view=settings')`), true);
+    assert.equal(await cdp.eval(`document.body === workspaceIdentity`), true);
+    assert.equal(await cdp.eval(`document.querySelector('[data-workspace-view="home"]').hidden`), true);
+    await cdp.eval(`history.forward()`);
+    await cdp.waitFor(`() => location.search === '' && document.querySelector('[data-workspace-view="home"]')?.hidden === false`);
+    assert.equal(await cdp.eval(`document.body === workspaceIdentity`), true);
+    assert.equal(api.requests.filter(p => p === '/api/auth/check').length, 1);
   });
 
   // 4. 访客模式权限边界
@@ -455,7 +443,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.authBody = {
       authenticated: false,
       authRequired: true,
-      guestUpload: { enabled: true, maxDailyUploads: 8 },
+      uploadBootstrap: { version: 1, status: 200, storage:{ guestUpload:{ enabled:true, maxDailyUploads:8 } } },
       airdrop: { enabled: true, guestAllowed: false, guestReceiveAllowed: true, nodes: ['r2'] },
     };
     api.statusBody = {
@@ -465,12 +453,17 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     };
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => location.pathname.startsWith('/promo') && Boolean(document.querySelector('a[href="/?upload=1"]'))`);
+    assert.equal(api.requests.includes('/api/status'), false);
+    await cdp.goto(`${base}/?upload=1`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
 
     const guestSnap = await cdp.eval(`(() => ({
       loginVisible: !document.getElementById('loginNavBtn').hidden,
       logoutHidden: document.getElementById('logoutNavBtn').hidden,
       adminBadge: document.getElementById('adminBadge').textContent.trim(),
+      adminHref: document.getElementById('adminTile').getAttribute('href'),
+      partitionLinksHidden: document.getElementById('adminPartitionLinks').hidden,
       airdropBadge: document.getElementById('airdropBadge').textContent.trim(),
       sendDisabled: document.getElementById('openAirdropSend').disabled,
       recvDisabled: document.getElementById('openAirdropRecv').disabled,
@@ -479,11 +472,27 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.equal(guestSnap.loginVisible, true);
     assert.equal(guestSnap.logoutHidden, true);
     assert.equal(guestSnap.adminBadge, '需登录');
+    assert.match(guestSnap.adminHref, /^\/login\.html\?redirect=/);
+    assert.equal(guestSnap.partitionLinksHidden, true);
     assert.equal(guestSnap.airdropBadge, '仅支持接收');
     assert.equal(guestSnap.sendDisabled, true);
     assert.equal(guestSnap.recvDisabled, false);
     assert.match(guestSnap.stripText, /访客模式/);
     assert.match(guestSnap.stripText, /每日上限 8 次/);
+  });
+
+  await t.test('无管理员认证站点普通访问仍为 promo，主动公开上传不能打开管理视图', async () => {
+    api.reset();
+    api.authBody = {authenticated:true,authRequired:false};
+    await cdp.goto(`${base}/`);
+    await cdp.waitFor(`() => document.querySelector('[data-promo-login]')?.textContent === '进入公开上传'`);
+    assert.equal(api.requests.includes('/api/status'), false);
+    await cdp.goto(`${base}/?upload=1`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
+    assert.equal(await cdp.eval(`document.querySelector('[data-workspace-mode]').getAttribute('data-workspace-mode')`), 'open');
+    assert.equal(await cdp.eval(`document.querySelectorAll('.workspace-shell__nav a[href*="view=settings"]').length`), 0);
+    assert.equal(await cdp.eval(`[...document.querySelectorAll('[data-auth-only]')].filter(e => !e.hidden).length`), 0);
+    assert.equal(await cdp.eval(`document.getElementById('adminTile').hidden && document.getElementById('adminPartitionLinks').hidden`), true);
   });
 
   // 5. 管理员已登录 + 动态品牌 + 状态失败重试 + 空存储节点
@@ -494,17 +503,21 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.statusBody = { error: 'status unavailable' };
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
     await cdp.waitFor(`() => document.title === '青瓷云台 · 工作台'`);
 
     const brandAndErr = await cdp.eval(`(() => ({
       title: document.title,
+      headerBrand: document.querySelector('.kv-brand__name[data-brand-name]')?.textContent.trim(),
+      footerBrand: document.querySelector('.kv-site-footer__brand[data-brand-name]')?.textContent.trim(),
       brands: [...document.querySelectorAll('[data-brand-name]')].map(el => el.textContent.trim()),
       alertVisible: !document.getElementById('statusAlert').hidden,
       uploadBadge: document.getElementById('uploadLimitBadge').textContent.trim()
     }))()`);
     assert.equal(brandAndErr.title, '青瓷云台 · 工作台');
-    assert.ok(brandAndErr.brands.length >= 3 && brandAndErr.brands.every((b) => b === '青瓷云台'));
+    assert.equal(brandAndErr.headerBrand, '青瓷云台');
+    assert.equal(brandAndErr.footerBrand, '青瓷云台');
+    assert.ok(brandAndErr.brands.every((b) => b === '青瓷云台'));
     assert.equal(brandAndErr.alertVisible, true);
     assert.equal(brandAndErr.uploadBadge, '状态暂不可用');
 
@@ -534,7 +547,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.reset();
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
 
     // 确认主题开关唯一且未注入浮动按钮
     const themeAudit = await cdp.eval(`(() => ({
@@ -682,10 +695,10 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.reset();
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
 
     await cdp.eval(`document.getElementById('openAirdropSend').focus(); document.getElementById('openAirdropSend').click();`);
-    await cdp.waitFor(`() => document.getElementById('airdropModal').open`);
+    await cdp.waitFor(`() => document.getElementById('airdropModal')?.open`);
     await new Promise((r) => setTimeout(r, 80));
 
     // 用 ArrowRight 在 tablist 内切换到接收页签
@@ -713,7 +726,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
 
     // ?airdrop=123456 自动打开接收页签并可读展示错误（非 [object Object]）
     await cdp.goto(`${base}/?airdrop=123456`);
-    await cdp.waitFor(`() => document.getElementById('airdropModal').open`);
+    await cdp.waitFor(`() => document.getElementById('airdropModal')?.open`);
     const prefilled = await cdp.eval(`document.getElementById('airdropCodeInput').value`);
     assert.equal(prefilled, '123456');
 

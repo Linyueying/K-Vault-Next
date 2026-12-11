@@ -1,5 +1,7 @@
 // Admin-only view tests. Browser cases use the real admin page, registry and scheduler;
 // all requests are intercepted, and no storage provider or real file is involved.
+import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { readPageSource } from './source-pages.mjs';
 import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,9 +11,9 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const root = new URL('../', import.meta.url);
-const html = readFileSync(new URL('admin.html', root), 'utf8');
-const src = readAdminAppSource(html);
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const html = await readPageSource('admin.html');
+const src = readAdminAppSource();
+const shell = readFileSync(new URL('index.html', root), 'utf8');
 
 function harness(options = {}) {
   const events = [], requests = [];
@@ -80,27 +82,28 @@ test('live and legacy rows dedupe by upload ID; active/uncertain results never s
   assert.equal(app.transferActiveCount,1);
 });
 
-test('only local lifecycle changes announce; sync, read-only history and progress ticks are silent', async () => {
-  const {app,emit,events}=harness();
-  app.subscribeTransfers();
+test('only local lifecycle changes announce; sync, read-only history and progress ticks are silent', t => {
+  const {app,emit,events,flushBatch}=notificationHarness(t);
   const r = row('mock.txt','running');
   emit([r],{type:'sync',local:false,row:r}); emit([r],{type:'update',local:true,row:r});
   assert.equal(app._transferNoteDelay,undefined);
   emit([r],{type:'begin',local:true,row:r});
-  await wait(150);
+  flushBatch();
   assert.match(app.transferNotice,/下载已开始：mock.txt/);
   emit([r],{type:'finish',local:true,row:{...r,status:'handed-off'}});
-  await wait(150);
+  flushBatch();
   assert.equal(app.transferNotice,'下载已交给浏览器：mock.txt');
   assert.equal(app.transferUnseen,true);
   assert.equal(app.activeSection,'files');
   app.activeSection='transfers';
   app.onSectionEnter('transfers');
+  assert.equal(app.transferNotice,'下载已交给浏览器：mock.txt', 'before admission the transfer view is not initialized');
+  app.fileWorkspaceAuth='ready';
+  app.onSectionEnter('transfers');
   assert.equal(app.transferNotice,'');
   assert.equal(app.transferUnseen,false);
   app.runTransferAction('cancel','id');
   assert.ok(events.some(([action,id])=>action==='cancel' && id==='id'));
-  app._unsubscribeTransfers();
 });
 
 function notificationHarness(t) {
@@ -176,7 +179,7 @@ for (const [width, dark] of [[320, true], [1440, false]]) {
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), path = url.pathname;
       if (url.origin !== origin) return route.abort();
-      if (path === '/admin/transfers') return route.fulfill({contentType:'text/html', body:html});
+      if (workspaceFixtureFile(path) === '/index.html') return route.fulfill({contentType:'text/html', body:shell});
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true, authRequired:true}});
       if (path.startsWith('/api/')) return route.fulfill({json:{success:true, keys:[], folders:[]}});
       if (path.startsWith('/assets/')) {
@@ -282,7 +285,7 @@ for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
     await page.route('**/*', async route => {
       const {origin:where,pathname:path} = new URL(route.request().url());
       if (where !== origin) return route.abort();
-      if (/^\/admin\/(files|trash|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
+      if (workspaceFixtureFile(path) === '/index.html') return route.fulfill({contentType:'text/html',body:shell});
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
@@ -450,7 +453,7 @@ function hasRenderedIcon(row) {
   });
 }
 
-const mime={'.js':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
+const mime={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};
 for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,700,false]]) {
   test(`browser: admin ${name} download feedback, Transfers navigation and upload task icons`, {
     skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout:60_000,
@@ -470,7 +473,7 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await page.route('**/*', async route=>{
       const u=new URL(route.request().url()), path=u.pathname;
       if (u.origin!==origin) return route.abort();
-      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
+      if (workspaceFixtureFile(path) === '/index.html') return route.fulfill({contentType:'text/html',body:shell});
       if (path==='/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path==='/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
       if (path==='/api/manage/folders') return route.fulfill({json:{folders:[]}});

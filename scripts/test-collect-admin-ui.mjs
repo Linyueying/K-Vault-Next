@@ -1,4 +1,5 @@
 import { readAdminAppSource } from './test-utils.mjs';
+import { readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -7,8 +8,8 @@ import { runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const code = read('assets/js/collect-admin.js');
-const markup = read('admin.html');
-const appSource = readAdminAppSource(markup);
+const markup = await readWorkspaceTemplate('admin.html');
+const appSource = readAdminAppSource();
 
 function fixture(response, target = 'https://vault.test/admin/shares?tab=collect') {
   const u = new URL(target), calls = [], messages = [];

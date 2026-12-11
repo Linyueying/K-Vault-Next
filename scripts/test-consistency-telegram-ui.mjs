@@ -1,3 +1,4 @@
+import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -10,7 +11,7 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
   const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
   const origin = 'http://127.0.0.1:49535';
-  const mime = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
+  const mime = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
   const checkpointKey = 'kvault:consistency-global:v1';
   const earlierName = '刷新前的测试文件.txt';
   const issueName = '<img src=x onerror=alert(1)>.txt';
@@ -84,8 +85,8 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
           })});
         }
         if (u.pathname.startsWith('/api/')) return route.fulfill({json:{}});
-        const filename = u.pathname.startsWith('/admin/') ? '/admin.html' : u.pathname;
-        if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
+        const filename = workspaceFixtureFile(u.pathname);
+        if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html'].includes(filename))) {
           try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
             contentType:mime[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }
@@ -96,7 +97,7 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
         const targeted = page.getByRole('region',{name:'数据一致性检查'});
         const green = panel => panel.locator('.consistency-health__summary--ok');
         const globalTelegram = global.getByRole('switch',{name:'核对 Telegram 文件'});
-        await page.goto(origin+'/admin/system');
+        await page.goto(origin+'/admin/system#maintenance-settings');
         await global.getByText('核对 Telegram 文件',{exact:true}).waitFor();
         assert.equal(await globalTelegram.isChecked(),false);
         await global.getByRole('button',{name:'运行全局检查'}).click();

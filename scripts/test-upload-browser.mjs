@@ -1,6 +1,7 @@
 // Required by the PR's Chromium job. Only loopback traffic is permitted. The
 // page and Pages handlers are real; KV, D1 and the R2 binding are test doubles.
 // The first attempt writes part 0 and leaves its other XHRs awaiting a reply.
+import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -22,7 +23,8 @@ const browserTest = { skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 90
 const types = {'.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css',
   '.svg':'image/svg+xml', '.woff2':'font/woff2'};
 const routes = { '/api/auth/check': authCheck, '/api/manage/list': listFiles, '/api/chunked-upload/init': init,
-  '/api/chunked-upload/chunk': chunk, '/api/chunked-upload/complete': complete };
+  '/api/chunked-upload/chunk': chunk, '/api/chunked-upload/complete': complete,
+  '/api/manage/upload/init': init, '/api/manage/upload/chunk': chunk, '/api/manage/upload/complete': complete };
 
 function memoryKv() {
   const data = new Map();
@@ -141,7 +143,7 @@ async function workbench(t, mobile, names, folders = []) {
       calls.set(handler,(calls.get(handler) || 0) + 1);
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(payload);
     } else if (req.method === 'GET' && (u.pathname === '/upload.html' || u.pathname === '/admin/files' || u.pathname.startsWith('/assets/'))) {
-      const path = u.pathname === '/admin/files' ? '/admin.html' : u.pathname;
+      const path = workspaceFixtureFile(u.pathname);
       const body = await readFile(join(ROOT, path)).catch(() => null);
       res.writeHead(body ? 200 : 404, {'Content-Type':types[extname(path)] || 'application/octet-stream'}).end(body);
     } else if (req.method === 'POST' && u.pathname === '/api/upload-metrics') {
@@ -407,20 +409,20 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       if (path === '/api/manage/folders') return route.fulfill({json:{folders:[]}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:samples.map(({name,mimeType},i) =>
         ({name:'r2:cloud-'+i, metadata:{fileName:name,fileType:mimeType,fileSize:32}}))}});
-      if (path === '/api/airdrop/create') return route.fulfill({json:{code:'123456',senderToken:'synthetic',
+      if (path === '/api/airdrop/create') return route.fulfill({json:{ok:true,code:'123456',senderToken:'synthetic',
         expiresAt:Date.now()+120000}});
-      if (path === '/api/airdrop/status') return route.fulfill({json:{session:{status:'linked'}}});
+      if (path === '/api/airdrop/status') return route.fulfill({json:{ok:true,session:{status:'linked'}}});
       if (path === '/api/status') return route.fulfill({json:{r2:{configured:true}}});
       if (path === '/api/collect') return route.fulfill({json:{title:'示例文件收集',
         maxFileBytes:MiB, expiresAt:2000000000000}});
-      if (path === '/upload' && route.request().method() === 'POST') {
+      if (path === '/api/manage/upload/direct' && route.request().method() === 'POST') {
         const index = uploads++;
         await receipt.promise;
         return route.fulfill({json:[{src:'/file/r2:types-' + index}]});
       }
       if (path === '/api/upload-metrics') return route.fulfill({status:204});
       if (path === '/upload.html' || path === '/collect.html' || path.startsWith('/assets/')) {
-        const body = await readFile(join(ROOT,path)).catch(() => null);
+        const body = await readFile(join(ROOT,workspaceFixtureFile(path))).catch(() => null);
         return route.fulfill({status:body ? 200 : 404, body:body ?? '',
           contentType:types[extname(path)] || 'application/octet-stream'});
       }

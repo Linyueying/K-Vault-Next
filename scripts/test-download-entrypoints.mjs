@@ -1,6 +1,9 @@
 import { readAdminOptions } from './test-utils.mjs';
+import { readWorkspaceAssets, readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { relative, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -562,10 +565,17 @@ for (const page of ['index.html', 'index2.html']) {
       }
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
-    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const html = source(page);
+    const homeAssets = page === 'index.html' ? await readWorkspaceAssets(page) : null;
+    const homeAsset = homeAssets?.viewClassicScripts.find(path => path.split('?')[0] === '/assets/js/home-workbench.js');
+    if (homeAssets) assert.ok(homeAsset, 'the index entry must load the workbench script');
+    const actualSource = homeAsset ? source(homeAsset.split('?')[0].slice(1)) : html;
+    const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
     const fileStatus = page === 'index.html'
-      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
-    const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
+      ? section(actualSource, '    function setFileStatusText(', '    function absUrl(') : '';
+    if (page === 'index2.html') assert.match(html, /<script src="\/assets\/js\/airdrop-wire\.js"><\/script>/);
+    const wire = source('assets/js/airdrop-wire.js') + '\n';
+    const receive = h.run(wire + fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
       document: { createElement: () => ({setAttribute(){}}), createTextNode: text => text },
@@ -582,19 +592,26 @@ for (const page of ['index.html', 'index2.html']) {
 }
 
 test('review and browser actions do not reintroduce executable download bypasses', async () => {
-  const root = new URL('../', import.meta.url);
+  const root = fileURLToPath(new URL('../', import.meta.url));
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
-  const javascript = readdirSync(new URL('assets/js/', root))
-    .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
-  for (const path of [...pages, ...javascript]) {
-    const code = source(path);
+  const javascript = readdirSync(join(root, 'assets/js'), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.js') && entry.name !== 'download-engine.js')
+    .map(entry => relative(root, join(entry.parentPath, entry.name)));
+  const parts = [...pages, ...javascript].map(path => [path, source(path)]);
+  const workspaceViews = ['index.html', 'upload.html', 'admin.html'];
+  for (const path of workspaceViews) parts.push([path + ' workspace template', await readWorkspaceTemplate(path)]);
+  for (const [path, code] of parts) {
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
       path + ' must delegate file delivery to the shared web entry');
   }
-  const requiredPages = [
-    'index.html', 'index2.html', 'upload.html', 'admin.html',
-    'share.html', 'preview.html', 'show.html', 'vault.html',
-  ];
+  const requiredPages = ['index2.html', 'share.html', 'preview.html', 'show.html', 'vault.html'];
+  for (const path of workspaceViews) {
+    const { classicScripts } = await readWorkspaceAssets(path);
+    const names = classicScripts.map(src => src.split('?')[0]);
+    const corePos = names.indexOf('/assets/js/app-core.js');
+    const enginePos = names.indexOf('/assets/js/download-engine.js');
+    assert.ok(corePos >= 0 && enginePos > corePos, path + ' must load download-engine.js after app-core.js');
+  }
   // Check what the browser receives instead of assuming the template lives in the route source.
   const { telegramDownloadPage } = await import('../functions/file/[[path]].js');
   const generated = await telegramDownloadPage('sample.bin', 42).text();

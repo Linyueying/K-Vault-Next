@@ -17,16 +17,25 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { readWorkspaceAssets } from './source-pages.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(__dirname, '..');
 
-// Execute the synchronous page-specific scripts in the same order as the real admin entry.
-export function readAdminAppSource(html = readFileSync(join(ROOT, 'admin.html'), 'utf8'), root = ROOT) {
-  const footer = html.split('<script src="/assets/vendor/qrcode.js"></script>')[1] || '';
-  const files = [...footer.matchAll(/<script src="\/(assets\/js\/[\w-]+\.js)"><\/script>/g)].map(m => m[1]);
-  if (files.at(-1) !== 'assets/js/admin.js' || new Set(files).size !== files.length) {
-    throw new Error('Expected synchronous admin scripts followed by one admin.js after QRCode');
+// Capture only the app-level modules, in the actual workspace adapter's order. The
+// DOM/free-standing globals are supplied by each VM fixture, not by fake old HTML.
+const [adminAssets, uploadAssets] = await Promise.all([
+  readWorkspaceAssets('admin.html'), readWorkspaceAssets('upload.html'),
+]);
+const localScript = url => new URL(url, 'https://workspace.invalid').pathname.slice(1);
+
+export function readAdminAppSource({ root = ROOT } = {}) {
+  const ordered = adminAssets.viewClassicScripts.map(localScript);
+  const qr = ordered.indexOf('assets/vendor/qrcode.js');
+  const files = ordered.slice(qr + 1);
+  if (qr < 0 || files.at(-1) !== 'assets/js/admin.js' || new Set(files).size !== files.length ||
+      files.some(file => !/^assets\/js\/admin(?:-[\w-]+)?\.js$/.test(file))) {
+    throw new Error('Expected admin feature modules followed by one admin.js after QRCode');
   }
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
 }
@@ -137,16 +146,20 @@ export function installFixedLengthStream() {
   };
 }
 
-// The upload workbench's page modules are deferred classic scripts. Read their actual order.
+// Same ordered feature modules used by the upload workspace adapter.
 export function readUploadAppSource({ root = ROOT, engine = false } = {}) {
-  const html = readFileSync(join(root, 'upload.html'), 'utf8');
-  const tags = [...html.matchAll(/<script\b([^>]*?)\bsrc=["']\/(assets\/js\/index(?:-[\w-]+)?\.js)(?:\?[^"']*)?["']([^>]*)><\/script>/gi)];
-  const files = tags.map(([, before, file, after]) => {
-    const attrs = before + ' ' + after;
-    if (!/\bdefer\b/i.test(attrs) || /\basync\b|\btype\s*=\s*["']module["']/i.test(attrs)) throw new Error('Expected a deferred classic upload script: ' + file);
-    return file;
-  });
-  if (files.at(-1) !== 'assets/js/index.js' || new Set(files).size !== files.length) throw new Error('Expected upload modules followed by one index.js');
-  if (engine) files.unshift('assets/js/upload-engine.js');
+  const ordered = uploadAssets.viewClassicScripts.map(localScript);
+  const files = ordered.filter(file => /^assets\/js\/index(?:-[\w-]+)?\.js$/.test(file));
+  if (files.at(-1) !== 'assets/js/index.js' || new Set(files).size !== files.length) {
+    throw new Error('Expected upload modules followed by one index.js');
+  }
+  if (engine) {
+    const loader = 'assets/js/upload-engine.js';
+    const index = ordered.indexOf(loader);
+    if (index < 0 || index >= ordered.indexOf(files[0]) || ordered.lastIndexOf(loader) !== index) {
+      throw new Error('Expected one upload engine before the first upload workspace feature module');
+    }
+    files.unshift(loader);
+  }
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
 }

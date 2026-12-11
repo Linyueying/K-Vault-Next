@@ -6,21 +6,44 @@
 import re, sys, io, os, glob
 
 
+from page_sources import pages, read_page
+
+
 def with_page_styles(path, html):
-    """在原位置展开后台专用样式，使原有逐页规则同样检查外置内容。"""
-    if os.path.basename(path) != 'admin.html':
+    """展开实际装载的页面专用样式，沿用原有逐页检查。"""
+    page = os.path.basename(path)
+    stylesheets = {
+        'admin.html': 'assets/css/admin.css',
+        'index.html': 'assets/css/home-workbench.css',
+        'promo.html': 'assets/css/promo.css',
+    }
+    relative = stylesheets.get(page)
+    if relative is None:
         return html
-    tag = '<link rel="stylesheet" href="/assets/css/admin.css">'
+    tag = (f'<link rel="stylesheet" href="./{relative}" />' if page == 'promo.html'
+           else f'<link rel="stylesheet" href="/{relative}">')
     if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit('[检查] admin.html 的 head 必须同步加载唯一的 admin.css')
-    css_path = os.path.join(os.path.dirname(path), 'assets/css/admin.css')
+        raise SystemExit(f'[检查] {page} 的 head 必须同步加载唯一的 {relative}')
+    css_path = os.path.join(os.path.dirname(path), relative)
     with io.open(css_path, encoding='utf-8') as f:
-        return html.replace(tag, '<style>' + f.read() + '</style>', 1)
+        html = html.replace(tag, '<style>' + f.read() + '</style>', 1)
+    if page == 'index.html':
+        shell = 'assets/css/workspace-shell.css'
+        tag = f'<link rel="stylesheet" href="/{shell}">'
+        if html.partition('</head>')[0].count(tag) != 1:
+            raise SystemExit('[检查] index.html 缺工作台壳样式')
+        with io.open(os.path.join(os.path.dirname(path), shell), encoding='utf-8') as f:
+            html = html.replace(tag, '<style>' + f.read() + '</style>', 1)
+    return html
 
 
 def check(path):
-    with io.open(path, encoding='utf-8') as f:
-        html = with_page_styles(path, f.read())
+    if os.path.dirname(path) in ('', '.') and os.path.basename(path) in pages():
+        source = read_page(os.path.basename(path))
+    else:
+        with io.open(path, encoding='utf-8') as f:
+            source = f.read()
+    html = with_page_styles(path, source)
 
     problems = []
 
@@ -106,5 +129,5 @@ def main(paths):
 
 
 if __name__ == '__main__':
-    args = sys.argv[1:] or sorted(glob.glob('*.html'))
+    args = sys.argv[1:] or sorted(set(glob.glob('*.html')) | set(pages()))
     sys.exit(1 if main(args) else 0)

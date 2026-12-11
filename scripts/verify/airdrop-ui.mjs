@@ -16,6 +16,7 @@ async function openPanel(viewport, { guest = false, dark = false, reducedMotion 
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(dark => {
     if (dark) localStorage.setItem('theme', 'dark');
+    localStorage.setItem('kvChunkLaunchSeen:v1', '1');
     window.noteStarts = [];
     const native = AudioContext.prototype.createOscillator;
     AudioContext.prototype.createOscillator = function () {
@@ -41,16 +42,17 @@ async function openPanel(viewport, { guest = false, dark = false, reducedMotion 
     if (pathname === '/api/auth/check') return route.fulfill({ json: {
       authenticated: !guest,
       authRequired: true,
+      ...(guest ? { uploadBootstrap: { version: 1, status: 200, storage: { guestUpload: {enabled: true}, uploadLimits: {telegram: {maxBytes:1024*1024,directThreshold:1024*1024,supportsChunkUpload:false}}} } } : {}),
       airdrop: { enabled: true, guestAllowed: false, guestReceiveAllowed: true, nodes },
     } });
     if (pathname === '/api/status') return route.fulfill({ json: { guestUpload: { enabled: true }, r2: { enabled: true } } });
     if (pathname === '/api/airdrop/create') return route.fulfill({ json: {
-      code: '012345', senderToken: 'sender', expiresAt: Date.now() + 300000,
+      ok: true, code: '012345', senderToken: 'sender', expiresAt: Date.now() + 300000,
     } });
     if (pathname === '/api/airdrop/join') {
       if (route.request().postDataJSON().code !== '012345') return route.fulfill({ status: 400, json: {} });
       sessionStatus = 'linked';
-      return route.fulfill({ json: { code: '012345', receiverToken: 'receiver', expiresAt: Date.now() + 300000 } });
+      return route.fulfill({ json: { ok: true, code: '012345', receiverToken: 'receiver', expiresAt: Date.now() + 300000 } });
     }
     if (pathname === '/api/airdrop/status') {
       const session = { status: sessionStatus };
@@ -75,18 +77,18 @@ async function openPanel(viewport, { guest = false, dark = false, reducedMotion 
       cancellations += 1;
       return route.fulfill({ json: { ok: true } });
     }
-    if (pathname === '/api/airdrop/complete') return route.fulfill({ json: { success: true } });
+    if (pathname === '/api/airdrop/complete') return route.fulfill({ json: { ok: true } });
     if (pathname === '/api/airdrop/upload') {
       await uploadGate;
       sessionStatus = 'uploaded';
-      return route.fulfill({ json: { success: true } });
+      return route.fulfill({ json: { ok: true } });
     }
     if (pathname === '/api/manage/list') return route.fulfill({ json: { keys: [
       { name: 'r2:file.txt', metadata: { fileName: '云端样例.txt', fileSize: 23 } },
     ] } });
     return route.fulfill({ json: {} });
   });
-  await page.goto(base + '/upload.html');
+  await page.goto(base + (guest ? '/?view=uploads&upload=1' : '/?view=uploads'));
   await page.getByRole('button', { name: '隔空投送', exact: true }).click();
   const panel = page.getByRole('dialog', { name: '隔空投送', exact: true });
   await panel.waitFor();

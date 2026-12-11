@@ -1,4 +1,5 @@
 // All data is synthetic. Chromium fixtures use in-process responses or disposable local Pages state.
+import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
 import './test-data-consistency.mjs';
 import './test-consistency-providers.mjs';
 import './test-consistency-ui.mjs';
@@ -30,8 +31,7 @@ function fixture(file, env = {}) {
       return { component() {}, directive() {}, mount() {} };
     }}};
   ctx.window = ctx; ctx.document.location = ctx.location;
-  let code = read(file);
-  if (file === 'admin.html') code = readAdminAppSource(code, ROOT);
+  let code = file === 'admin.html' ? readAdminAppSource({root:ROOT}) : read(file);
   if (file === 'share.html') {
     code = [...code.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(match => match[1].includes('var shareApp = Vue.createApp'))[1];
   }
@@ -123,7 +123,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const origin = 'http://127.0.0.1:49383';
     let auth = [503,{}], status = [503,{}], show = [503,{}], limits = [503,{}], mount = [503,{}];
-    const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
+    const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
     const writes = [];
     const uploadReads = [], uploadPosts = [], uploadMetrics = [];
     let uploadAuthReply;
@@ -136,7 +136,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
       if (uploadAuthReply && name === '/api/auth/check' && u.searchParams.get('upload') === '1') {
         return route.fulfill({json:await uploadAuthReply.promise});
       }
-      if (uploadAuthReply && method === 'POST' && name === '/upload') {
+      if (uploadAuthReply && method === 'POST' && name === '/api/manage/upload/direct') {
         uploadPosts.push({type:route.request().headers()['content-type'],body:route.request().postData()});
         return route.fulfill({json:[{src:'/file/r2:startup-fixture.txt'}]});
       }
@@ -148,8 +148,9 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
         : name==='/api/manage/webdav-root' ? mount : name==='/api/manage/settings' ? [200,{webdav:{enabled:true}}]
         : uploadAuthReply && name==='/api/manage/folders' ? [200,{folders:[]}] : null;
       if (pair) return route.fulfill({status:pair[0],json:pair[1]});
-      if (!name.includes('..') && (/^\/assets\//.test(name)||/^\/\w+\.html$/.test(name))) {
-        try { return await route.fulfill({body: readFileSync(path.join(ROOT,name)),contentType:types[path.extname(name)]||'application/octet-stream'}); } catch {}
+      const source = workspaceFixtureFile(name);
+      if (!source.includes('..') && (/^\/assets\//.test(source)||/^\/\w+\.html$/.test(source))) {
+        try { return await route.fulfill({body: readFileSync(path.join(ROOT,source)),contentType:types[path.extname(source)]||'application/octet-stream'}); } catch {}
       }
       return route.fulfill({status:404,json:{}});
     });
@@ -197,17 +198,15 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     }}};
     const chooseFile = page.getByRole('button',{name:'选择文件',exact:true});
     const uploadFixture = {name:'startup-fixture.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic startup upload')};
-    const fixtureBeforeAuth = {...uploadFixture,name:'before-auth.txt'};
     try {
       await Promise.all([
         page.waitForRequest(origin+'/api/auth/check?upload=1'),
         page.goto(origin+'/upload.html', {waitUntil:'domcontentloaded'}),
       ]);
-      await chooseFile.waitFor();
-      assert.equal(await chooseFile.isDisabled(),true,'mounted upload cannot choose files before auth');
-      await page.locator('.upload-zone input[type="file"]').setInputFiles(fixtureBeforeAuth);
-      assert.deepEqual(writes.filter(s=>s!=='/mcp'),[],'pending upload guard must reject a file-input change');
-      assert.equal(await page.getByText('before-auth.txt',{exact:true}).count(),0);
+      await page.locator('#workspace-bootstrap').waitFor();
+      assert.equal(await chooseFile.count(),0,'upload UI is not mounted before auth');
+      assert.equal(await page.locator('.upload-zone input[type="file"]').count(),0,'no upload admission surface before auth');
+      assert.deepEqual(writes.filter(s=>s!=='/mcp'),[],'pending upload identity cannot execute a write');
     } finally {
       uploadAuthReply.resolve(uploadAuthBody);
     }
@@ -221,7 +220,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     await page.locator(`.row__title[title="${uploadFixture.name}"]`).waitFor();
     // Completion telemetry is a side effect of the real upload. It may arrive
     // before or after the result renders, but no other write is expected.
-    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/upload', ...uploadMetrics.map(()=>'/api/upload-metrics')]);
+    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/api/manage/upload/direct', ...uploadMetrics.map(()=>'/api/upload-metrics')]);
     assert.ok(uploadMetrics.length <= 1);
     for (const report of uploadMetrics) {
       assert.equal(report.source,'file');
@@ -236,7 +235,8 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     assert.match(uploadPosts[0].body,/name="file"; filename="startup-fixture\.txt"/);
     assert.match(uploadPosts[0].body,/name="storageMode"\r?\n\r?\nr2\r?\n/);
     assert.deepEqual(uploadReads.filter(url=>!['/api/version','/api/site-branding','/api/manage/folders'].includes(new URL(url,origin).pathname)),
-      ['/api/auth/check?upload=1'],'no separate status or diagnostic read gates the first upload');
+      ['/api/auth/check?upload=1','/api/auth/check?upload=1'],
+      'workspace admission and the upload owner recheck are the only startup reads gating the first upload');
   } finally { await browser.close(); }
 });
 

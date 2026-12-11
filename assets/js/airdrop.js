@@ -312,7 +312,7 @@
 
       /** 当前环境可用节点列表 */
       nodeList() {
-        return Array.isArray(this.capability && this.capability.nodes) ? this.capability.nodes : [];
+        return window.KVaultAirdropWire.nodes(this.capability?.nodes);
       },
 
       /** 云端选取窗口底部显示的「已选 N 个」—— 只数来自云端的那些 */
@@ -626,13 +626,11 @@
         this.busy = true;
         this.errorMsg = '';
         try {
-          const res = await fetch(this.api('/api/airdrop/create'), {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store'
-          });
+          const res = await fetch(this.api('/api/airdrop/create'), window.KVaultAirdropWire.request({
+            method: 'POST', cache: 'no-store'
+          }));
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
+          if (!window.KVaultAirdropWire.confirmed(res, data)) {
             this.errorMsg = data.error || '创建投送房间失败。';
             this.notice = this.errorMsg;
             this.noticeTone = 'error';
@@ -696,14 +694,9 @@
         }
         this.busy = true;
         try {
-          const res = await fetch(this.api('/api/airdrop/join'), {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code })
-          });
+          const res = await fetch(this.api('/api/airdrop/join'), window.KVaultAirdropWire.jsonPost({ code }));
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
+          if (!window.KVaultAirdropWire.confirmed(res, data)) {
             this.errorMsg = data.error || '加入失败。';
             this.notice = this.errorMsg;
             this.noticeTone = 'error';
@@ -955,8 +948,8 @@
         const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), STATUS_TIMEOUT) : null;
         try {
           const res = await fetch(
-            this.api('/api/airdrop/status?code=' + encodeURIComponent(this.code) + '&token=' + encodeURIComponent(this.token)),
-            { credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }
+            this.api(window.KVaultAirdropWire.status(code, token)),
+            window.KVaultAirdropWire.request({ cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
           );
           const data = await res.json().catch(() => ({}));
           // 修复：主动取消/重置后，早前在途的轮询回包一律作废 ——
@@ -1176,10 +1169,7 @@
             if (!active()) return;
             const f = files[i];
             const isFinal = i === last;
-            const url = this.api('/api/airdrop/upload?code=' + encodeURIComponent(code) +
-              '&token=' + encodeURIComponent(token) +
-              '&node=' + encodeURIComponent(selectedNode) +
-              '&final=' + (isFinal ? '1' : '0'));
+            const url = this.api(window.KVaultAirdropWire.upload(code, token, selectedNode, isFinal));
 
             if (f.kind === 'local') {
               const form = new FormData();
@@ -1187,12 +1177,11 @@
               await this.xhrUpload(url, form, f.size, total, active);
             } else {
               const {response: res, data} = await window.KVaultUploadEngine.fetchJson(url, {
-                request: {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
-                  body: JSON.stringify({source: 'cloud', url: f.url, fileName: f.name})},
+                request: window.KVaultAirdropWire.jsonPost({source: 'cloud', url: f.url, fileName: f.name}),
                 parse: response => response.json().catch(() => ({})),
               });
               if (!active()) return;
-              if (!res.ok) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
+              if (!window.KVaultAirdropWire.confirmed(res, data)) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
               this.sentBytes += f.size;
               this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 1;
             }
@@ -1224,7 +1213,7 @@
             this.uploadProgress = Math.min(0.99, (this.sentBytes + amount) / (total || fileSize || 1));
           },
         });
-        if (!ok) {
+        if (!window.KVaultAirdropWire.confirmed({ ok }, data)) {
           const fallback = '上传失败（HTTP ' + status + '）';
           throw new Error(window.KVault ? KVault.errorMessage(data, fallback) : fallback);
         }
@@ -1254,14 +1243,12 @@
         const total = this.session.totalSize || files.reduce((a, f) => a + (f.size || 0), 0);
         const { code, token } = this;
         const active = () => !this.leaving && this.code === code && this.token === token && this.phase === 'downloading';
-        const downloadUrl = this.api('/api/airdrop/download?code=' + encodeURIComponent(code) +
-          '&token=' + encodeURIComponent(token));
 
         try {
           for (let i = 0; i < files.length; i += 1) {
             if (!active()) return;
             const meta = files[i];
-            const url = downloadUrl + '&idx=' + i;
+            const url = this.api(window.KVaultAirdropWire.download(code, token, i));
             let receipt = '';
             const handoff = await window.KVault.scheduleDownload({
               guideUrl: this.shareUrl, quiet: true,
@@ -1303,11 +1290,9 @@
 
                   try {
                     resetStall();
-                    const res = await fetch(url, {
-                      credentials: 'same-origin',
-                      headers,
-                      signal: controller ? controller.signal : undefined
-                    });
+                    const res = await fetch(url, window.KVaultAirdropWire.request({
+                      headers, signal: controller ? controller.signal : undefined
+                    }));
                     if (!res.ok && res.status !== 206) {
                       let msg = '接收失败。';
                       try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
@@ -1316,9 +1301,7 @@
                       httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
                       throw httpErr;
                     }
-                    const nextReceipt = res.headers.get('X-KVault-Download-Receipt');
-                    if (nextReceipt) receipt = nextReceipt;
-                    if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');
+                    receipt = window.KVaultAirdropWire.requireReceipt(res, receipt);
 
                     const headerName = fileNameFromHeader(res.headers.get('content-disposition'));
                     if (headerName) name = headerName;
@@ -1403,16 +1386,14 @@
             if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
               throw handoff.error || new Error('浏览器未能开始保存文件，请检查下载权限。');
             }
-            if (!await this.confirmDelivery(url, { headers: { 'X-KVault-Download-Receipt': receipt } }, active)) return;
+            if (!await window.KVaultAirdropWire.acknowledge(url, receipt, active)) return;
             this.receivedBytes += handoff.size;
             this.doneCount += 1;
             this.downloadProgress = total ? Math.min(1, this.receivedBytes / total) : 1;
           }
 
-          const completed = await this.confirmDelivery(this.api('/api/airdrop/complete'), {
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code, token })
-          }, active);
+          const completed = await window.KVaultAirdropWire.complete(
+            this.api('/api/airdrop/complete'), code, token, active);
           if (!completed) return;
           this.phase = 'done';
           this.stopPolling();
@@ -1420,33 +1401,6 @@
         } catch (e) {
           if (active()) this.failWith(e && e.message ? e.message : '接收失败。');
         }
-      },
-
-      async confirmDelivery(url, options, active) {
-        let message = '服务端未确认接收完成。已下载的文件可在浏览器下载记录中查看。';
-        for (let attempt = 0; attempt < 5 && active(); attempt += 1) {
-          if (attempt) await new Promise(resolve => setTimeout(resolve, 800));
-          if (!active()) return false;
-          const controller = typeof AbortController === 'function' ? new AbortController() : null;
-          const timeout = controller ? setTimeout(() => controller.abort(), STATUS_TIMEOUT) : null;
-          let response;
-          try {
-            response = await fetch(url, {
-              ...options, method: 'POST', credentials: 'same-origin', signal: controller?.signal
-            });
-          } catch (_) {
-            continue;
-          } finally {
-            if (timeout) clearTimeout(timeout);
-          }
-          if (!active()) return false;
-          if (response.ok) return true;
-          const data = await response.json().catch(() => ({}));
-          message = data.error || message;
-          if (response.status < 500 && response.status !== 429) break;
-        }
-        if (active()) throw new Error(message);
-        return false;
       },
 
       // ── 取消 / 重来 ───────────────────────────────────
@@ -1460,12 +1414,8 @@
         // 不许再改 UI，否则自己点取消却看到「对方取消了本次投送」。
         this.leaving = true;
         try {
-          await fetch(this.api('/api/airdrop/cancel'), {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: this.code, token: this.token })
-          });
+          await fetch(this.api('/api/airdrop/cancel'),
+            window.KVaultAirdropWire.jsonPost({ code: this.code, token: this.token }));
         } catch (e) {
           /* 取消失败也照样退出界面：房间会自己过期 */
         }

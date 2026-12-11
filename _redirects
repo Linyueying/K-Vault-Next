@@ -1,0 +1,4 @@
+# These exact paths are used by already-open pre-rename workspace documents.
+# Keep them on the static path; a same-origin 200 never issues a browser redirect.
+/assets/js/workspace/admin.js /assets/js/workspace/management.js 200
+/assets/js/workspace/admin-template.js /assets/js/workspace/management-template.js 200

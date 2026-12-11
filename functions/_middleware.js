@@ -95,6 +95,7 @@ function isBlocked(paths) {
   return false;
 }
 
+import { serveWorkspacePage } from './utils/workspace-page.js';
 import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
 import { resolveCorsHeaders } from './utils/cors.js';
@@ -233,7 +234,12 @@ export async function onRequest(context) {
     }
   }
   try {
-    const response = await context.next();
+    // Keep the old physical bookmarks after the files are retired. Do not
+    // change any other public document or run upload POST on an HTML alias.
+    const pathname = new URL(context.request.url).pathname.replace(/\/+$/, '');
+    const response = await (pathname === '/admin.html' || pathname === '/upload.html'
+      ? serveWorkspacePage(context)
+      : context.next());
     if (bucket?.public && response && !notFoundCooldown.retryAfter(ip)) {
       if (response.status === 404) notFoundCooldown.fail(ip);
       else if (context.request.method !== 'OPTIONS' && response.status !== 429) notFoundCooldown.reset(ip);

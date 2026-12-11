@@ -2,7 +2,7 @@
   "use strict";
   // 私有上传历史与访问状态；不在加载脚本时读取会话或存储。
   window.KVaultUploadHistory = ({ transfers, STORAGE_META }) => ({
-    records(transferRetryId) { return { uploadHistory: [], transferRecordsAllowed: false, transferRetryId,
+    records(transferRetryId) { return { uploadHistory: [], historyScope: "", transferRecordsAllowed: false, transferRetryId,
         transferRetryRecord: null, transferRetryChecking: false, transferRetryError: "" }; },
     authDefaults: { isAuthenticated: false, authRequired: false, uploadAccessMessage: "" },
     accessDefaults: { storageState: "pending", authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false },
@@ -15,7 +15,8 @@
       ] }; },
     computed: {
       loginUrl() {
-        const back = window.location.pathname + window.location.search;
+        const route = this.routeHref ? new URL(this.routeHref, window.location.origin) : window.location;
+        const back = route.pathname + route.search + (route.hash || "");
         return "/login.html?redirect=" + encodeURIComponent(back);
       },
       historyStats() {
@@ -116,7 +117,16 @@
           this.flushHistoryNow();
         }, 800);
       },
+      selectHistoryScope(key) {
+        if (this.historyScope === key) return;
+        if (this._historyFlushTimer) this.persistHistory({ immediate: true });
+        this.uploadHistory = [];
+        this.historyScope = key;
+        if (key) this.loadHistory();
+      },
       flushHistoryNow() {
+        const key = this.workspaceRole ? this.historyScope : "uploadHistory";
+        if (!key) return;
         try {
           const serialized = this.uploadHistory.map((it) => ({
             id: it.id, name: it.name, fileName: it.fileName, url: it.url,
@@ -126,17 +136,19 @@
             shareExpiresAt: Number(it.shareExpiresAt) || 0,
             shareProtected: Boolean(it.shareProtected),
           }));
-          localStorage.setItem("uploadHistory", JSON.stringify(serialized));
+          localStorage.setItem(key, JSON.stringify(serialized));
         } catch (e) {
           try {
             this.uploadHistory = this.uploadHistory.slice(0, Math.max(50, Math.floor(this.uploadHistory.length / 2)));
-            localStorage.setItem("uploadHistory", JSON.stringify(this.uploadHistory));
+            localStorage.setItem(key, JSON.stringify(this.uploadHistory));
           } catch (_) {}
         }
       },
       loadHistory() {
         try {
-          const raw = localStorage.getItem("uploadHistory");
+          const key = this.workspaceRole ? this.historyScope : "uploadHistory";
+          if (!key) return;
+          const raw = localStorage.getItem(key);
           if (!raw) return;
           const arr = JSON.parse(raw);
           if (!Array.isArray(arr)) return;
@@ -152,9 +164,10 @@
           }));
         } catch (e) { this.uploadHistory = []; }
       },
-      addToHistory(file, modeOverride, folderPath = this.folderPath) {
+      addToHistory(file, modeOverride, folderPath = this.folderPath, owner = this.historyScope) {
         // Capture the completed task's destination on the result, not the current picker.
         file.folderPath = folderPath ?? "";
+        if (this.workspaceRole && (!this.historyScope || owner !== this.historyScope)) return;
         const url = this.getCleanFileUrl(file);
         const resolvedMode = modeOverride || file.storageMode || this.storageMode;
         const entry = {
@@ -184,7 +197,7 @@
         });
         if (!clearOk) return;
         this.uploadHistory = [];
-        try { localStorage.removeItem("uploadHistory"); } catch (e) {}
+        try { localStorage.removeItem(this.workspaceRole ? this.historyScope : "uploadHistory"); } catch (e) {}
         this.showToast("本地历史已清空", "success");
       },
       historyDelete(item) {
@@ -289,11 +302,21 @@
       async checkAuth() {
         this.authChecking = true;
         this.uploadNodeMessage = "";
-        this.transferRecordsAllowed = false;
-        window.KVaultTransferCenter?.setHistoryEnabled(false);
+        this.transferRetryRecord = null;
+        if (!this.workspaceRole) {
+          this.transferRecordsAllowed = false;
+          window.KVaultTransferCenter?.setHistoryEnabled(false);
+        }
+        const epoch = this.uploadAdmissionEpoch;
         try {
           const res = await fetch("/api/auth/check?upload=1", { credentials: "include" });
           const data = await res.json();
+          if (this.workspaceRole && (this.workspaceSessionExpired || this._uploadAuthDirty || epoch !== this.uploadAdmissionEpoch)) return;
+          if (this.workspaceRole === "admin" && (res.status === 401 ||
+              (res.ok && (data?.authRequired === false || data?.authenticated === false)))) {
+            this.invalidateWorkspaceSession();
+            return;
+          }
           if (!res.ok || typeof data?.authRequired !== "boolean" || typeof data?.authenticated !== "boolean") throw new Error("上传权限检查失败");
           // 隔空投送能力：无论后面走哪个分支（含访客早退），都要先落到 data 上。
           // 未登录时后端也会下发一份「收端够用」的最小能力（见 auth/check.js），
@@ -302,13 +325,17 @@
             this.airdropCapability = data.airdrop;
             this.airdropCapabilityLoaded = true;
           }
-          this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
-          window.KVaultTransferCenter?.setHistoryEnabled(this.transferRecordsAllowed);
+          const admin = data.authenticated === true && data.authRequired === true &&
+            (!this.workspaceRole || this.workspaceRole === "admin");
+          this.workspaceAccessUnknown = false;
+          this.transferRecordsAllowed = admin;
+          if (!this.workspaceRole || admin) window.KVaultTransferCenter?.setHistoryEnabled(admin);
+          if (this.workspaceRole) this.selectHistoryScope(admin ? "uploadHistory" : "kvault:guest-upload-history:v1");
           if (this.transferRecordsAllowed && this.transferRetryId) {
             this.transferRetryRecord = transfers.read(this.transferRetryId);
           }
           this.authRequired = data.authRequired === true;
-          this.isAuthenticated = Boolean(data.authenticated) && data.authRequired !== false;
+          this.isAuthenticated = admin;
           this.isGuest = !this.isAuthenticated;
           // 私有目录入口不能在会话过期时退化成投递到其他目录的访客上传。
           if (this.authRequired && this.isGuest && this.useUploadFolderHint) {
@@ -320,13 +347,16 @@
           }
           this.guestBlocked = false;
           this.uploadAccessMessage = "";
-          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap);
+          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap, epoch);
         } catch (e) {
+          if (this.workspaceSessionExpired || this._uploadAuthDirty ||
+              (this.workspaceRole && epoch !== this.uploadAdmissionEpoch)) return;
+          if (this.workspaceRole) this.workspaceAccessUnknown = true;
           this.storageState = "error";
           this.guestBlocked = true;
           this.uploadAccessMessage = "暂时无法检查上传权限，请重试";
         } finally {
-          this.authChecking = false;
+          this.authChecking = !!this._uploadAuthDirty;
           // 将探测期间的点击交给已确认的隔空投送能力处理。
           if (this.pendingAirdropOpen) {
             this.pendingAirdropOpen = false;
@@ -334,7 +364,7 @@
           }
         }
       },
-      async checkStorageTarget(guestFromAuth, bootstrap) {
+      async checkStorageTarget(guestFromAuth, bootstrap, epoch = this.uploadAdmissionEpoch) {
         const modes = ["telegram", "r2", "s3", "discord", "huggingface", "github"];
         const hasBootstrap = bootstrap !== undefined;
         this.storageState = "pending";
@@ -346,6 +376,7 @@
             // failed, refused or malformed new response is not a downgrade.
             const response = await fetch("/api/status", { credentials: "include" });
             st = await response.json();
+            if (this.workspaceRole && (this.workspaceSessionExpired || this._uploadAuthDirty || epoch !== this.uploadAdmissionEpoch)) return;
             status = response.status;
             if (!response.ok && !(status === 401 && this.isGuest)) throw new Error("暂时无法读取存储状态");
           } else {
@@ -464,6 +495,7 @@
       async handleLogout() {
         try {
           await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+          if (this.workspaceRole === "admin") this.invalidateWorkspaceSession();
           this.isAuthenticated = this.transferRecordsAllowed = false;
           window.KVaultTransferCenter?.setHistoryEnabled(false);
           window.location.href = "/login.html";
