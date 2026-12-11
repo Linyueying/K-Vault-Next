@@ -2079,3 +2079,12 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   .transfer-hub .transfer-task-actions { grid-column: 1 / -1; max-width: none; justify-content: flex-start; }
   .transfer-hub .transfer-task-actions :is(button,a) { min-height: 44px; }
 }
+
+/* File destinations stay in their own workspace. Labels wrap instead of clipping on mobile. */
+.workspace-file-tools{display:flex;flex-wrap:wrap;gap:var(--sp-1);margin:0 0 var(--sp-3)}
+.workspace-file-tools a{display:inline-flex;align-items:center;gap:var(--sp-1);min-height:44px;padding:0 var(--sp-3);border-radius:var(--r-sm);text-decoration:none;font-size:.8125rem;font-weight:600;color:var(--text-sub)}
+.workspace-file-tools a[aria-current],.workspace-file-tools a:focus-visible{color:var(--primary);background:rgba(var(--primary-rgb),.09)}
+.workspace-file-tools a small{color:var(--primary)}
+/* Keep settings navigation on the same quiet surface as its controls. */
+.settings-group-link { color:inherit; text-decoration:none; }
+.settings-group-link:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }

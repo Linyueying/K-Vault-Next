@@ -12,9 +12,6 @@
   /* 「虚拟分片正式上线」公告的已读标记：只弹一次，改版时换 key 即可重新提示 */
   const CHUNK_LAUNCH_STORAGE_KEY = "kvChunkLaunchSeen:v1";
 
-  // 存储和目录共用「上传设置」入口。
-  const DOCK_SLOT_BY_TAB = { storage: 1, folder: 1, history: 2, menu: 3 };
-
   /* ===== 并行上传常量 ===== */
   const PARALLEL_DEFAULT_HEAVY = 2;
   const PARALLEL_DEFAULT_LIGHT = 1;
@@ -314,9 +311,6 @@
         drawerNavDir: "forward",
         /* 抽屉横向滑动切页的手势状态 */
         drawerSwipe: { active: false, lock: "", x0: 0, y0: 0, dx: 0, t0: 0 },
-        /* Dock 滑动指示器 + 跟手拖拽状态。
-           pos 是「格」为单位的浮点位置 —— 全流程唯一位移真源。 */
-        dockDrag: { active: false, lock: "", x0: 0, y0: 0, pos0: 0, pos: 0, from: -1, to: -1, moved: false, pointerId: -1, el: null },
         baseURL: document.location.origin,
         isDragging: false,
         dragDepth: 0,
@@ -404,7 +398,7 @@
           { key: 'storage', icon: 'fas fa-database', label: '存储节点' },
           { key: 'folder', icon: 'fas fa-folder', label: '上传目录' },
           { key: 'history', icon: 'fas fa-clock-rotate-left', label: '本地历史' },
-          { key: 'menu', icon: 'fas fa-sliders', label: '系统导航' },
+          { key: 'menu', icon: 'fas fa-sliders', label: '更多工具' },
         ],
       };
     },
@@ -495,15 +489,12 @@
         });
       },
 
-      /* ===== Dock 指示器落点（0-3） =====
-         主控台 = !showDrawer → 0；其余查槽位映射。 */
-      dockIndicatorIndex() {
-        if (!this.showDrawer) return 0;
-        const slot = DOCK_SLOT_BY_TAB[this.activeDrawerTab];
-        return typeof slot === "number" ? slot : 0;
+      uploadReturn() {
+        // Never follow a raw return URL. Reconstruct only the original known workspace route.
+        const fromFiles = uploadParams.get("from") === "files" || uploadFolderHint !== null;
+        if (!this.isAuthenticated || !fromFiles) return { href: "/", label: "返回首页" };
+        return { href: "/admin/files" + (uploadFolderHint ? "?" + new URLSearchParams({ folder: uploadFolderHint }) : ""), label: "返回文件" };
       },
-      /* 拖拽中（仅横向锁定）：指示器改由浮点 pos 驱动 */
-      dockDragActive() { return this.dockDrag.active && this.dockDrag.lock === "x"; },
 
       /* 手势拖拽中：跟手位移，首尾页做阻尼 */
       drawerPaneDragging() {
@@ -929,14 +920,14 @@
         this.parallelUpload = Boolean(on);
         this.parallelHeavy = this.parallelUpload ? PARALLEL_MAX_HEAVY : PARALLEL_OFF_CONCURRENCY;
         this.parallelLight = PARALLEL_DEFAULT_LIGHT;
-        try { localStorage.setItem("parallelUpload", this.parallelUpload ? "1" : "0"); } catch (e) {}
+        window.KVaultDevicePrefs.set("parallelUpload", this.parallelUpload ? "1" : "0");
         this.showToast(this.parallelUpload
           ? `已开启并行上传（大文件 ×${this.concurrencyForPool("heavy")}）`
           : "已关闭并行上传，改为依次上传", "success");
         this.restartUploadNow();
       },
       restoreParallelSettings() {
-        try { this.parallelUpload = localStorage.getItem("parallelUpload") === "1"; } catch (e) { this.parallelUpload = false; }
+        this.parallelUpload = window.KVaultDevicePrefs.get("parallelUpload") === "1";
         if (this.isGuest) this.parallelUpload = false;
         /* 并发数由开关派生，不再读取历史遗留的 parallelHeavy / parallelLight */
         this.parallelHeavy = this.parallelUpload ? PARALLEL_MAX_HEAVY : PARALLEL_OFF_CONCURRENCY;
@@ -974,124 +965,6 @@
           if (!el || !el.focus) return;
           try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
         });
-      },
-
-      /* ===== Dock 滑动指示器：点击 / 跟手拖拽 =====
-         用 Pointer Events 单通道覆盖 鼠标 + 触摸；setPointerCapture 让指针
-         移出 dock 后仍能收到 move/up。touch-action:pan-y 把纵向留给页面滚动，
-         只在横向占优时锁定手势。与 .modal--sheet 上的 drawerSwipe 不冲突
-         （dock 在抽屉之外，DOM 不同子树）。
-
-         位移模型（借鉴 AndroidLiquidGlass / DampedDragAnimation）：
-           位置 = 单一浮点 pos（单位：格）× 步长
-         pos 为整数 -> 落停某格；为小数 -> 停在两格之间。
-         拖拽只改 pos，**不再叠加任何像素偏移** —— 双变量叠加是「瞬移」根因。 */
-      dockSlotRect() {
-        // Reuse the shell's box geometry once per drag; reset on up/cancel/resize.
-        return this._dockGeo || (this._dockGeo = KVault.measureBottomDock(this.$refs.dockEl));
-      },
-      /** @param {KeyboardEvent} event */
-      onDockNavKey(event) { KVault.focusBottomDock(event); },
-      /* 由 clientX 反推最近槽位（0-3），带边界夹取 */
-      dockSlotFromX(clientX) {
-        const g = this.dockSlotRect();
-        if (!g || !g.slotW) return -1;
-        const rel = clientX - g.r.left - g.pad;
-        return Math.max(0, Math.min(3, Math.round(rel / g.step)));
-      },
-      /* 把连续格位置直接写到 DOM（不走响应式，避免每帧 setState 掉帧） */
-      setDockPos(v) {
-        const el = this.$refs.dockEl;
-        if (el) el.style.setProperty("--dock-pos", String(v));
-      },
-      /* 移除内联值，回落到模板 :style 的整数落点，让 CSS 弹簧接手吸附 */
-      clearDockPos() {
-        const el = this.$refs.dockEl;
-        if (el) el.style.removeProperty("--dock-pos");
-      },
-      onDockPointerDown(e) {
-        if (e.pointerType === "mouse" && e.button !== 0) return;
-        const btn = e.target && e.target.closest ? e.target.closest("[data-dock-slot]") : null;
-        const slot = btn ? Number(btn.dataset.dockSlot) : this.dockSlotFromX(e.clientX);
-        const d = this.dockDrag;
-        d.active = true; d.lock = "";
-        d.x0 = e.clientX; d.y0 = e.clientY;
-        /* 从「当前指示器所在格」起步，而不是手指下的格 —— 这样轻拖
-           不会先把胶囊弹到手指格再跟手。 */
-        d.pos0 = this.dockIndicatorIndex;
-        d.pos = d.pos0;
-        d.from = slot; d.to = slot; d.moved = false;
-        d.pointerId = e.pointerId;
-        d.el = e.currentTarget;
-        /* L7：按下时就地建立几何缓存（见 dockSlotRect），拖拽全程复用 */
-        this._dockGeo = this.dockSlotRect();
-        /* 注意：此处**不** setPointerCapture —— 一旦捕获，后续 click 会被
-           重定向到本容器，按钮的原生 click 就再也收不到（点击被吃掉）。
-           只在真正锁定为横向拖拽后才捕获（见 onDockPointerMove）。 */
-      },
-      onDockPointerMove(e) {
-        const d = this.dockDrag;
-        if (!d.active) return;
-        const dx = e.clientX - d.x0;
-        const dy = e.clientY - d.y0;
-        if (!d.lock) {
-          /* 6px 死区；横向需明显占优才抢，否则让给页面纵向滚动 */
-          if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-          d.lock = Math.abs(dx) >= Math.abs(dy) * 1.2 ? "x" : "y";
-          if (d.lock === "y") { d.active = false; return; }
-          /* 确认是横向拖拽了，此时才捕获指针：移出 dock 也能收到 move/up */
-          if (d.el && d.el.setPointerCapture) {
-            try { d.el.setPointerCapture(d.pointerId); } catch (err) { /* noop */ }
-          }
-          /* 锁定瞬间把锚点归零：死区内已移动的那几像素不计入，
-             免得刚锁定就跳一下。 */
-          d.x0 = e.clientX;
-          d.y0 = e.clientY;
-        }
-        if (d.lock !== "x") return;
-        const g = this.dockSlotRect();
-        if (!g || !g.step) return;
-        /* 唯一公式：格位置 = 起始格 + 像素位移 / 步长。
-           不做任何 round —— 连续小数才能跟手且永不跳变。 */
-        const raw = d.pos0 + (e.clientX - d.x0) / g.step;
-        d.pos = Math.max(0, Math.min(3, raw));
-        if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
-        d.to = Math.max(0, Math.min(3, Math.round(d.pos)));
-        this.setDockPos(d.pos);
-      },
-      onDockPointerUp() {
-        const d = this.dockDrag;
-        if (!d.active) return;
-        const wasDrag = d.lock === "x" && d.moved;
-        const target = d.to;
-        d.active = false; d.lock = "";
-        this._dockGeo = null;  /* L7：拖拽结束，几何缓存失效 */
-        if (!wasDrag) { this.clearDockPos(); return; }  /* 没拖动 → 交给按钮自己的 click */
-        /* 拖拽已生效：撤掉内联 --dock-pos 与 is-dragging，
-           由模板整数落点 + CSS 弹簧平滑吸附回弹。 */
-        this.clearDockPos();
-        /* 抑制浏览器补发的合成 click，并执行落点槽位行为 */
-        this._dockSuppressClick = true;
-        setTimeout(() => { this._dockSuppressClick = false; }, 350);
-        this.dockActivate(target);
-      },
-      onDockPointerCancel() {
-        const d = this.dockDrag;
-        d.active = false; d.lock = "";
-        this._dockGeo = null;  /* L7：同 pointerup，缓存失效 */
-        this.clearDockPos();
-      },
-      /* 统一入口：拖拽后的合成 click 直接吞掉 */
-      onDockClick(slot, fn) {
-        if (this._dockSuppressClick) return;
-        if (typeof fn === "function") fn();
-      },
-      /* 执行某个 dock 槽位对应的行为 */
-      dockActivate(slot) {
-        if (slot === 0) this.showDrawer = false;
-        else if (slot === 1) this.openDrawer("storage");
-        else if (slot === 2) this.openDrawer("history");
-        else if (slot === 3) this.openDrawer("menu");
       },
 
       /* ===== 抽屉横向滑动切页 =====
@@ -1157,6 +1030,13 @@
         }
       },
 
+      /* Only guests keep their old local chooser; admin chooses this visit's destination here. */
+      /** @param {string} mode @returns {void} */
+      setTaskStorageMode(mode) {
+        if (!this.isStorageAvailable(mode)) return;
+        this._taskNodeSelected = true;
+        this.setStorageMode(mode, false, this.isGuest);
+      },
       /* ===== 存储节点 ===== */
       isStorageAvailable(mode) {
         if (mode === "auto") return true;
@@ -1178,7 +1058,7 @@
         this.storageMode = target;
         this.storageTarget = labels[target]?.label || STORAGE_META.telegram.label;
         if (persist) {
-          try { localStorage.setItem("storageMode", target); } catch (e) {}
+          window.KVaultDevicePrefs.set("storageMode", target);
         }
         if (this.uploadNodeMessage) {
           this.uploadNodeMessage = "";
@@ -1198,7 +1078,7 @@
         const next = Boolean(enabled);
         if (this.overflowFallback === next) return;
         this.overflowFallback = next;
-        try { localStorage.setItem("overflowFallback", next ? "1" : "0"); } catch (e) {}
+        window.KVaultDevicePrefs.set("overflowFallback", next ? "1" : "0");
         if (!silent) {
           this.showToast(
             next
@@ -1229,9 +1109,7 @@
       },
       /* 把开关状态落到 <html data-perf>：关 = low（去模糊 + 停动画） */
       applyPerfMode() {
-        const root = document.documentElement;
-        if (this.liveEngine) root.removeAttribute("data-perf");
-        else root.setAttribute("data-perf", "low");
+        window.KVaultDevicePrefs.applyMotion(this.liveEngine);
       },
       async setLiveEngine(on) {
         const next = Boolean(on);
@@ -1241,7 +1119,7 @@
         if (next) {
           this.liveEngine = true;
           this.applyPerfMode();
-          try { localStorage.setItem("liveEngine", "1"); } catch (e) {}
+          window.KVaultDevicePrefs.set("liveEngine", "1");
           this.showToast("灵动引擎已开启", "success");
           return;
         }
@@ -1266,15 +1144,14 @@
 
         this.liveEngine = false;
         this.applyPerfMode();
-        try { localStorage.setItem("liveEngine", "0"); } catch (e) {}
+        window.KVaultDevicePrefs.set("liveEngine", "0");
         this.showToast("已切换到低性能模式", "success");
       },
       /* 初始化：只认用户的显式设置。
          没设置过一律按「开」—— 已不再做硬件自动检测，data-perf 不会在
          用户未表态的情况下被写上，所以默认值不该再去读它。 */
       syncLiveEngineFromPerf() {
-        let saved = null;
-        try { saved = localStorage.getItem("liveEngine"); } catch (e) {}
+        const saved = window.KVaultDevicePrefs.get("liveEngine");
         this.liveEngine = (saved === "0") ? false : true;
         this.applyPerfMode();
       },
@@ -1288,12 +1165,14 @@
       /* ===== 目录管理 ===== */
       normalizeFolderPath(val) { return String(val || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""); },
       persistFolderPath() {
+        if (!this.isAuthenticated) return;
         try {
           localStorage.setItem("uploadFolderPath", this.folderPath);
           localStorage.setItem(`uploadFolderPath:${this.storageMode}`, this.folderPath);
         } catch (e) {}
       },
       loadFolderPathForMode(mode) {
+        if (!this.isAuthenticated) { this.folderPath = ""; return; }
         // 从后台打开的目录在本页切换节点时仍然有效，不覆盖各节点原有目录偏好。
         if (this.isAuthenticated && this.useUploadFolderHint) {
           this.folderPath = uploadFolderHint;
@@ -1507,8 +1386,8 @@
         });
       },
       async fetchUploadFolders(force = false, opts = {}) {
-        if (force && !this.isGuest) this.pulseNodeSettle();
-        if (this.isGuest) { this.uploadFoldersLoading = false; return; }
+        if (!this.isAuthenticated || this.authChecking) { this.uploadFoldersLoading = false; return; }
+        if (force) this.pulseNodeSettle();
         if (this.uploadFoldersFetched && !force) return;
         /* silent：写后静默校正不转圈，不打扰用户 */
         const seq = ++this.uploadFolderReadSeq;
@@ -1811,6 +1690,7 @@
         if (err?.status !== 401 && !guestDisabled) return "";
         const sessionExpired = this.authRequired && (this.isAuthenticated || this.uploadAccessMessage.startsWith("登录已失效"));
         this.isAuthenticated = this.transferRecordsAllowed = false;
+        this.selectHistoryScope("");
         window.KVaultTransferCenter?.setHistoryEnabled(false);
         this.guestBlocked = true;
         this.uploadAccessMessage = sessionExpired ? "登录已失效，请重新登录后上传"
@@ -1836,7 +1716,7 @@
           transferId: this.transferRecordsAllowed && transfers
             ? (globalThis.crypto?.randomUUID?.() || `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
             : null,
-          name: file.name, size: file.size, file: file, targetMode, folderPath: this.folderPath,
+          name: file.name, size: file.size, file: file, targetMode, folderPath: this.folderPath, historyScope: this.historyScope,
           metricsQueuedAt: performance.now(),
           status: "waiting", statusText: "等待中", statusTone: "", statusHint: "", speed: "", uploadedBytes: 0,
           preview: inlinePreview ? URL.createObjectURL(file) : null,
@@ -2268,7 +2148,7 @@
         }
         this.applyShareResult(uploadedObj, result);
         this.uploadedFiles.unshift(uploadedObj);
-        this.addToHistory(uploadedObj, mode, item.folderPath);
+        this.addToHistory(uploadedObj, mode, item.folderPath, item.historyScope);
         this.submitThumbnail(item.file, result.src);
       },
       /* ===== 暂停 / 继续 / 重试（统一走意图 + 令牌 + 重调度） ===== */
@@ -2593,12 +2473,6 @@
       },
     },
     created() {
-      // Synchronous local state belongs before the first Vue render, independent of auth/network.
-      this.loadHistory();
-      try {
-        const expanded = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
-        if (expanded && typeof expanded === "object" && !Array.isArray(expanded)) this.expandedFolders = expanded;
-      } catch (_) {}
       /* 同步状态点：状态机在共享层，这里只创建 + 订阅。
          失败重试 2 次由 track() 内部完成（退避 600ms / 1500ms），
          重试期间保持「同步中」不闪红，只有真正耗尽才置红。 */
@@ -2664,17 +2538,30 @@
         }
       };
       window.addEventListener("pagehide", this._pageHideHandler);
-      /* L7：窗口尺寸变化时让 dock 拖拽的几何缓存失效（正常拖拽中途不会 resize，
-         这条只是兜底，防止极端时序下拿到过期槽位宽度） */
-      this._dockGeoHandler = () => { this._dockGeo = null; };
-      window.addEventListener("resize", this._dockGeoHandler, { passive: true });
+      this._deviceStorageHandler = event => {
+        // Existing uploads keep their resolved target. Only future tasks inherit changed defaults.
+        if (event.key === "parallelUpload") this.restoreParallelSettings();
+        if (event.key === "overflowFallback") this.overflowFallback = window.KVaultDevicePrefs.get("overflowFallback") !== "0";
+        if (event.key === "theme") this.currentTheme = window.ThemeManager?.getTheme() || "light";
+        if (event.key === "liveEngine") this.syncLiveEngineFromPerf();
+        if (event.key === "storageMode" && !this._taskNodeSelected && !this.isGuest && this.storageState === "ready") {
+          const preferred = window.KVaultDevicePrefs.get("storageMode") || window.KVaultDevicePrefs.nodes.find(n => this.isStorageAvailable(n));
+          if (preferred && this.isStorageAvailable(preferred)) this.setStorageMode(preferred, true, false);
+        }
+      };
+      window.addEventListener("storage", this._deviceStorageHandler);
+      // Guest uploads intentionally do not enter shared administrative transfer history.
+      this._unwatchNavigation = window.KVaultTransferNavigation?.watch(() =>
+        this.uploadingFiles.some(task => !settledUpload.has(workbenchSnapshot(task, false).status)) ||
+        this.urlTasks.some(task => !settledUpload.has(workbenchSnapshot(task, true).status)) ||
+        Boolean(this.$refs.airdropPanel?.inFlight));
       /* 不再按硬件自动降级（原 hardwareConcurrency / deviceMemory / saveData
          判据误判率高，会让中端设备被动失去全部动效）。
          现在 data-perf 只由 applyPerfMode() 写入 —— 即用户主动关掉「灵动引擎」时。 */
       this.syncLiveEngineFromPerf();
 
       try {
-        const th = localStorage.getItem("theme") || "light";
+        const th = window.ThemeManager?.getTheme() || "light";
         this.currentTheme = th;
         document.documentElement.setAttribute("data-theme", th);
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
@@ -2714,6 +2601,7 @@
       document.addEventListener("click", this.resultMenuCloseHandler);
     },
     beforeUnmount() {
+      window.removeEventListener("storage", this._deviceStorageHandler);
       if (this._dlgKeyHandler) {
         window.removeEventListener("keydown", this._dlgKeyHandler, true);
         this._dlgKeyHandler = null;
@@ -2732,7 +2620,7 @@
       /* 卸载即结算：防抖窗口里挂着的历史变更要在这里真正写下去 */
       this.persistHistory({ immediate: true });
       if (this._pageHideHandler) { window.removeEventListener("pagehide", this._pageHideHandler); this._pageHideHandler = null; }
-      if (this._dockGeoHandler) { window.removeEventListener("resize", this._dockGeoHandler); this._dockGeoHandler = null; this._dockGeo = null; }
+      this._unwatchNavigation?.();
       if (this.uploadDrainTimer) { clearTimeout(this.uploadDrainTimer); this.uploadDrainTimer = null; }
       if (this.queueCleanupTimer) { clearTimeout(this.queueCleanupTimer); this.queueCleanupTimer = null; }
       for (const f of this.uploadingFiles) {

@@ -27,6 +27,7 @@ import {
   listRecordsPage,
   listAllRecords,
 } from '../functions/utils/file-record.js';
+import { onRequest as browserList } from '../functions/api/manage/list.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
 let pass = 0;
@@ -230,6 +231,36 @@ async function main() {
       `files=${res.files.length} total=${res.total}`);
     const stillThere = env._db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='files'").get();
     check('files 表未被破坏', Boolean(stillThere));
+  }
+
+  console.log('[9] 分类匹配真实显示名、跨目录续页、空中间页和原浏览接口兼容');
+  {
+    const plain=makeEnv(), env={...plain,img_url:{get:async()=>null}};
+    const req=(bindings, query)=>browserList({env:bindings,request:new Request('https://site.test/api/manage/list?view=browser&'+query)});
+    for(let i=0;i<202;i++) insert(env,{id:'sort-'+String(i).padStart(3,'0'),kv_key:'r2:key-'+i+'.bin',
+      file_name:i===201?'other.txt':'photo-'+i+'.HEIF',folder_path:i%2?'b':'a'});
+    env._db.exec("UPDATE files SET trashed_at=10 WHERE id='sort-000'");
+    const a=await (await req(env,'scope=all&type=image')).json();
+    check('200 张图片可由旧默认 document 列与不同后缀存储 key 中找到',a.keys?.length===200 && a.after===null);
+    insert(env,{id:'zz',kv_key:'r2:extra.bin',file_name:'extra.jpg'});
+    const b=await (await req(env,'scope=all&type=image')).json();
+    const c=await (await req(env,'scope=all&type=image&after='+encodeURIComponent(b.after))).json();
+    check('分类以已返回的最后一项续页，没有重复或漏项', b.keys.length===200 && b.after && c.keys.length===1 && c.keys[0].name==='r2:extra.bin' && c.after===null);
+    const empty=await (await req(env,'scope=all&type=audio')).json();
+    check('空分类正常返回且不混入其他类型',empty.keys.length===0 && empty.after===null);
+    const legacy=await (await req(env,'')).json(), unknown=await (await req(env,'scope=all&type=unknown')).json();
+    check('未知类别不改变老调用行为或游标',legacy.after && legacy.after===unknown.after && JSON.stringify(legacy)===JSON.stringify(unknown));
+    const image={name:'r2:opaque.bin',metadata:{fileName:'file.avif',TimeStamp:42,folderPath:'photos'}};
+    const fixtureKV={get:async()=>null,list:async({cursor})=>cursor
+      ? {keys:[image,{...image,name:'r2:trash',metadata:{...image.metadata,trashedAt:123}}],list_complete:true}
+      : {keys:[{name:'session:synthetic',metadata:image.metadata}],list_complete:false,cursor:'next1'}};
+    const kv={img_url:fixtureKV};
+    const first=await (await req(kv,'scope=all&type=image')).json();
+    const last=await (await req(kv,'scope=all&type=image&after='+encodeURIComponent(first.after))).json();
+    check('KV 中间空页继续，剔除内部与回收站记录',first.keys.length===0 && first.after && last.keys.length===1 && last.keys[0].name===image.name && last.after===null);
+    check('跨引擎游标不被错误重用',(await req(env,'scope=all&type=image&after='+encodeURIComponent(first.after))).status===400);
+    check('D1 权威失去绑定时拒绝从 KV 读陈旧对象',(await req({...kv,KVAULT_REQUIRE_D1:'1'},'scope=all&type=image')).status===503);
+    env._db.close();
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

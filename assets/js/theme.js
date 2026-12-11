@@ -45,6 +45,7 @@
           value = legacy;
         }
       }
+      if (!value && root.hasAttribute("data-default-system-theme") && window.matchMedia?.("(prefers-color-scheme: dark)").matches) return "dark";
       return normalizeTheme(value);
     } catch (e) {
       return "light";
@@ -236,7 +237,13 @@
 
   (/** @type {Window & {ThemeManager?: ThemeManagerApi}} */ (window)).ThemeManager = ThemeManager;
 
-  // Always default to light if user has no saved preference.
+  // Admin historically follows the OS until the person chooses a theme; other pages keep their light default.
+  if (root.hasAttribute("data-default-system-theme")) {
+    window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", function () {
+      const theme = getStoredTheme();
+      if (getCurrentTheme() !== theme) applyTheme(theme, { persist: false });
+    });
+  }
   applyTheme(getStoredTheme(), { persist: false, broadcast: false });
 
   if (document.readyState === "loading") {

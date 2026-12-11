@@ -136,7 +136,6 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      * @returns {number}
      */
     dockIndicatorIndex() {
-      if (this.dockDrag.active && this.dockDrag.lock === 'x') return this.dockDrag.pos;
       const key = FILE_SUB_SECTIONS.includes(this.activeSection) ? 'files' : this.activeSection;
       const slot = DOCK_SLOT_BY_SECTION[key];
       return typeof slot === 'number' ? slot : 0;
@@ -409,6 +408,11 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      * @returns {void}
      */
     onDockNavKey(event) { KVaultBrand.focusBottomDock(event); },
+    /** Guard the native mouse click following a drag, not an intentional keyboard/programmatic link.
+     * @this {AdminBrandInstance} @param {MouseEvent} event @returns {void} */
+    guardDockHomeClick(event) {
+      if (event.detail && this._dockSuppressClick) event.preventDefault();
+    },
     /* 统一入口：拖拽后的合成 click 直接吞掉 */
     /**
      * @this {AdminBrandInstance}
@@ -428,7 +432,10 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      */
     dockActivate(slot) {
       const name = SECTION_ORDER[slot];
-      if (name) this.goSection(name);
+      if (name === 'home') {
+        const link = this.$refs.dockEl?.querySelector('a[href="/"]');
+        if (link instanceof HTMLAnchorElement) link.click();
+      } else if (name) this.goSection(name);
     },
   },
   methods: {
@@ -437,7 +444,7 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      * @this {AdminBrandInstance}
      * @returns {void}
      */
-    openBrandingPanel() { this.goSection('system'); },
+    openBrandingPanel() { this.openSettingsGroup('site'); },
     /**
      * 关闭品牌面板（内联后无关闭语义）。
      * @this {AdminBrandInstance}

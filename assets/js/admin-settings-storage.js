@@ -351,12 +351,8 @@ window.KVaultAdminStorage = {
       const value = folder ? item.path : item.id || item.metadata?.id;
       if (!value) return;
       this.setConsistencyTarget({kind:folder ? 'folder' : 'file', value, label:this.entryName(item)});
-      this.goSection('system');
-      this.$nextTick(() => {
-        const panel = this.$refs.consistencyHeading;
-        panel?.scrollIntoView({block:'start'});
-        panel?.focus({preventScroll:true});
-      });
+      this._focusConsistency = true;
+      this.openSettingsGroup('maintenance');
     },
     /** @returns {{kind:string, title:string}} */
     consistencySummary() {
@@ -1237,7 +1233,7 @@ window.KVaultAdminStorage = {
     if ((!group || group === 'download') && !this.telegramLiveSaving) {
       this.telegramLiveEnabled = typeof data.download?.telegramLiveEnabled === 'boolean' ? data.download.telegramLiveEnabled : null;
     }
-    if (!group && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
+    if ((!group || group === 'office') && !this.officeOnlineSaving) this.officeOnlineEnabled = data.office?.enabled === true;
     if (!group || group === 'guest') {
       const guest = data.guest || {};
       this.settingsSource = guest.source === 'kv' ? 'kv' : 'env';

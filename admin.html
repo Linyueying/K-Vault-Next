@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-product-corners data-theme="light" data-own-theme-toggle>
+<html lang="zh-CN" data-default-system-theme data-product-corners data-theme="light" data-own-theme-toggle>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -14,10 +14,12 @@
 <link rel="stylesheet" href="/assets/css/design-system.css">
 <link rel="stylesheet" href="/assets/css/theme.css">
 <link rel="stylesheet" href="/assets/css/transfer-console.css">
+<script src="/assets/js/device-preferences.js"></script>
 <script src="/assets/js/theme.js?v=20260305"></script>
 <link rel="stylesheet" href="/assets/css/passkey.css">
 <script src="/assets/js/app-core.js"></script>
 <script src="/assets/js/transfer-center.js"></script>
+<script defer src="/assets/js/transfer-navigation.js"></script>
 <script src="/assets/js/download-engine.js"></script>
   <link rel="stylesheet" href="/assets/css/quick-look.css">
   <script defer src="/assets/js/preview-gestures.js"></script>
@@ -55,19 +57,10 @@
   <!-- ===== 顶栏 ===== -->
   <div class="kv-header-wrap kv-header-wrap--static admin-header-wrap">
     <header class="kv-header" data-kv-header>
-      <a class="kv-brand" href="/" @click.prevent="goHome" title="返回首页">
+      <a class="kv-brand" href="/" title="返回首页">
         <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
         <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
       </a>
-      <nav class="kv-nav" aria-label="主导航" data-kv-nav-no-intro>
-        <span class="kv-nav__pill" aria-hidden="true"></span>
-        <a href="/">首页</a>
-        <a href="/upload.html">上传</a>
-        <a href="/show">Show</a>
-        <a href="/vault.html">密码库</a>
-        <a href="/webdav.html">接入</a>
-        <a href="/admin/files" aria-current="page">后台</a>
-      </nav>
       <div class="kv-actions">
         <div class="dropdown-wrap hdr-menu-wrap">
           <button type="button" class="hdr-ghost-btn" :class="{'is-open': openMenu==='headerMore'}"
@@ -110,13 +103,6 @@
           </div>
           </transition>
         </div>
-        <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 7h16" />
-            <path d="M4 12h16" />
-            <path d="M4 17h16" />
-          </svg>
-        </button>
       </div>
     </header>
   </div>
@@ -136,10 +122,18 @@
       </ul>
     </div>
     <button v-if="['idle','checking','review','unavailable','binding_mismatch','unknown'].includes(d1Upgrade.phase)" class="btn btn--sm"
-            type="button" @click="goSection('system')">查看迁移</button>
+            type="button" @click="openSettingsGroup('maintenance')">查看迁移</button>
   </aside>
 
   <main class="section-host" :class="{'has-section-motion': animateSectionSwitch, 'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
+
+  <nav v-show="activeSection!=='system'" class="workspace-file-tools" aria-label="文件工具">
+    <a href="/admin/files" data-workspace-section="files" data-file-root :aria-current="activeSection==='files' ? 'page' : null" @click="followWorkspaceLink($event, 'files')">全部文件</a>
+    <a href="/admin/shares" data-workspace-section="shares" :aria-current="activeSection==='shares' && shareTab!=='collect' ? 'page' : null" @click="followWorkspaceLink($event, 'shares', 'files')">分享与合集</a>
+    <a href="/admin/shares?tab=collect" data-workspace-section="shares" :aria-current="activeSection==='shares' && shareTab==='collect' ? 'page' : null" @click="followWorkspaceLink($event, 'shares', 'collect')">收文件</a>
+    <a href="/admin/trash" data-workspace-section="trash" :aria-current="activeSection==='trash' ? 'page' : null" @click="followWorkspaceLink($event, 'trash')">回收站</a>
+    <a href="/admin/transfers" data-workspace-section="transfers" :aria-current="activeSection==='transfers' ? 'page' : null" :aria-label="transferDockLabel" @click="followWorkspaceLink($event, 'transfers')">传输<small v-if="transferActiveCount || transferUnseen" aria-hidden="true">{{ transferActiveCount || '•' }}</small></a>
+  </nav>
 
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
@@ -186,7 +180,7 @@
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
           </svg>
-          <span>根目录</span>
+          <span>{{ libraryCategory ? (typeOptions.find(o => o.value===libraryCategory)?.label + ' · 全部目录') : '根目录' }}</span>
         </span>
         <span v-for="(c, index) in crumbs" :key="c.path" class="folder-crumb-segment">
           <svg class="lucide-ico lucide-ico--xs folder-crumb-sep" viewBox="0 0 24 24" aria-hidden="true">
@@ -210,7 +204,7 @@
         </svg>
         <input ref="searchInput" type="search" v-model="search" placeholder="搜索文件和文件夹"
                aria-label="搜索文件和文件夹" @keydown.esc="onSearchEscape">
-        <select v-if="search.trim()" v-model="searchScope" aria-label="搜索范围">
+        <select v-if="search.trim() && !libraryCategory" v-model="searchScope" aria-label="搜索范围">
           <option value="folder">当前目录</option>
           <option value="all">全部目录</option>
         </select>
@@ -236,7 +230,8 @@
         </button>
         <button ref="fileSelectionToggle" type="button" class="tool-btn tool-ghost-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
         <button class="tool-btn tool-ghost-btn file-upload-trigger" type="button"
-                @click="openAdminUpload()" aria-haspopup="dialog" title="上传到当前目录">
+                @click="openAdminUpload()" aria-haspopup="dialog" :disabled="adminUploadWaitsForLocation"
+                :title="adminUploadLocationHint">
           <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
             <path v-for="path in transferIconPaths('upload')" :key="path" :d="path"/>
           </svg>
@@ -1143,219 +1138,49 @@
 
     </section>
 
-  <!-- ===== 隔空投送 ===== -->
-  <section class="cfg-section">
-    <div class="cfg-group-head">
-      <span class="cfg-group-title">隔空投送</span>
-      <div class="cfg-group-ops">
-        <button v-if="cfgSaveFailed.airdrop && airdropDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('airdrop')">重试保存</button>
-        <span v-else-if="airdropSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
-        <button v-else-if="airdropSource === 'kv'" type="button" class="cfg-reset-link" @click="resetAirdropSettings">恢复默认</button>
-      </div>
-    </div>
-
-    <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.airdrop.loaded && airdropLoading">
-      <span v-if="settingsLoadState.airdrop.hintVisible" class="settings-loading__text">正在读取设置…</span>
-    </div>
-
-    <template v-else>
-      <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" :aria-busy="String(airdropLoading)">
-        <div class="cfg-row cfg-row--switch">
-          <div class="cfg-row__meta"><strong>启用隔空投送</strong></div>
-          <div class="cfg-row__ctrl">
-            <label class="switch">
-              <input type="checkbox" v-model="airdropForm.enabled" role="switch"
-                     :aria-checked="String(airdropForm.enabled)"
-                     @change="flushAutoSave('airdrop')" />
-              <span class="switch__track"></span>
-              <span class="switch__thumb"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="cfg-row cfg-row--switch">
-          <div class="cfg-row__meta"><strong>允许访客发起投送</strong></div>
-          <div class="cfg-row__ctrl">
-            <label class="switch">
-              <input type="checkbox" v-model="airdropForm.guestAllowed" role="switch"
-                     :aria-checked="String(airdropForm.guestAllowed)"
-                     @change="flushAutoSave('airdrop')" />
-              <span class="switch__track"></span>
-              <span class="switch__thumb"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="cfg-row cfg-row--switch">
-          <div class="cfg-row__meta"><strong>允许访客接收文件</strong></div>
-          <div class="cfg-row__ctrl">
-            <label class="switch">
-              <input type="checkbox" v-model="airdropForm.guestReceiveAllowed" role="switch"
-                     :aria-checked="String(airdropForm.guestReceiveAllowed)"
-                     @change="flushAutoSave('airdrop')" />
-              <span class="switch__track"></span>
-              <span class="switch__thumb"></span>
-            </label>
-          </div>
-        </div>
-      </div>
-
-      <div class="cfg-group-head" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" style="margin-top:12px">
-        <span class="cfg-group-title">配额与有效期</span>
-      </div>
-      <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" :aria-busy="String(airdropLoading)">
-        <div class="cfg-row">
-          <div class="cfg-row__meta"><strong>单文件上限</strong></div>
-          <div class="cfg-row__ctrl">
-            <div class="cfg-num-wrap">
-              <input type="number" min="1" v-model.number="airdropForm.maxFileSizeMb"
-                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
-                     aria-label="隔空投送单文件上限">
-              <span class="cfg-num-unit">MB</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="cfg-row">
-          <div class="cfg-row__meta"><strong>每 IP 每日次数</strong></div>
-          <div class="cfg-row__ctrl">
-            <div class="cfg-num-wrap">
-              <input type="number" min="1" v-model.number="airdropForm.dailyLimit"
-                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
-                     aria-label="隔空投送每 IP 每日次数">
-              <span class="cfg-num-unit">次/天</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="cfg-row">
-          <div class="cfg-row__meta"><strong>房间有效期</strong></div>
-          <div class="cfg-row__ctrl">
-            <div class="cfg-num-wrap">
-              <input type="number" min="1" max="1440" v-model.number="airdropForm.ttlMinutes"
-                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
-                     aria-label="隔空投送房间有效期">
-              <span class="cfg-num-unit">分钟</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="cfg-row">
-          <div class="cfg-row__meta"><strong>记录保留条数</strong></div>
-          <div class="cfg-row__ctrl">
-            <div class="cfg-num-wrap">
-              <input type="number" min="0" max="100000" v-model.number="airdropForm.statsRetention"
-                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
-                     aria-label="使用记录保留条数">
-              <span class="cfg-num-unit">条</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 使用情况 -->
-      <div class="cfg-group-head" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" style="margin-top:14px">
-        <span class="cfg-group-title">使用情况</span>
-        <div class="cfg-group-ops">
-          <div class="cfg-picker-inline" :class="{'is-picker-open': openMenu==='picker:airdropDays'}">
-            <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
-                    :aria-expanded="String(openMenu==='picker:airdropDays')" aria-label="统计周期"
-                    @click.stop="toggleCfgPicker('picker:airdropDays', $event.currentTarget.parentElement)">
-              <span>{{ airdropDaysLabel }}</span>
-              <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
-              </svg>
-            </button>
-            <transition name="cfg-pop">
-              <div v-if="openMenu==='picker:airdropDays'" :class="['cfg-popover', {'is-up': menuUp}]"
-                   role="listbox" aria-label="统计周期" @click.stop>
-                <button type="button" v-for="d in airdropDayOptions" :key="d.value"
-                        class="cfg-popover__opt" :class="{'is-selected': airdropDays === d.value}"
-                        role="option" :aria-selected="String(airdropDays === d.value)"
-                        @click="selectAirdropDays(d.value)">
-                  <span>{{ d.label }}</span>
-                  <svg v-if="airdropDays === d.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M20 6 9 17l-5-5"/>
-                  </svg>
-                </button>
-              </div>
-            </transition>
-          </div>
-          <button type="button" class="cfg-reset-link cfg-reset-link--danger" @click="clearAirdropStats"
-                  :disabled="airdropStatsLoading || !airdropStats || !airdropStats.total">
-            清空
-          </button>
-        </div>
-      </div>
-
-      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.airdropStats.loaded && airdropStatsLoading">
-        <span v-if="settingsLoadState.airdropStats.hintVisible" class="settings-loading__text">正在统计…</span>
-      </div>
-
-        <template v-else-if="airdropStats">
-          <div class="share-metrics share-metrics--6" :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}" :aria-busy="String(airdropStatsLoading)">
-            <div class="share-metric">
-              <div class="share-metric__val">{{ airdropStats.total ?? 0 }}</div>
-              <div class="share-metric__label">投递次数</div>
-            </div>
-            <div class="share-metric">
-              <div class="share-metric__val is-ok">{{ airdropStats.completed ?? 0 }}</div>
-              <div class="share-metric__label">成功送达</div>
-            </div>
-            <div class="share-metric">
-              <div class="share-metric__val is-warn">{{ airdropStats.failed ?? 0 }}</div>
-              <div class="share-metric__label">未完成</div>
-            </div>
-            <div class="share-metric">
-              <div class="share-metric__val">{{ airdropBytesLabel }}</div>
-              <div class="share-metric__label">传输流量</div>
-            </div>
-            <div class="share-metric">
-              <div class="share-metric__val">{{ airdropStats.guestCount ?? 0 }}</div>
-              <div class="share-metric__label">访客发起</div>
-            </div>
-            <div class="share-metric">
-              <div class="share-metric__val">{{ airdropStats.successRate ?? 0 }}%</div>
-              <div class="share-metric__label">成功率</div>
-            </div>
-          </div>
-
-          <div class="airdrop-recent" v-if="airdropStats.recent && airdropStats.recent.length" :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}" :aria-busy="String(airdropStatsLoading)">
-            <div class="airdrop-recent__row airdrop-recent__row--head">
-              <span>连接码</span><span>状态</span><span>收发 IP</span><span>角色</span><span>时间</span><span>耗时</span>
-            </div>
-            <div class="airdrop-recent__row" v-for="r in airdropStats.recent" :key="r.code + r.createdAt">
-              <span class="mono">{{ r.code }}</span>
-              <span>
-                <span class="rec-badge" :class="{'rec-badge--warn': r.outcome !== 'completed'}">{{ airdropOutcomeLabel(r.outcome) }}</span>
-              </span>
-              <span class="airdrop-ip">
-                <span :title="'发送端 IP：' + (r.senderIp || '未知')"><b>发</b><u>{{ r.senderIp || '—' }}</u></span>
-                <span :title="'接收端 IP：' + (r.receiverIp || '未知')"><b>收</b><u>{{ r.receiverIp || '—' }}</u></span>
-              </span>
-              <span>
-                <span class="rec-badge" :class="{'rec-badge--warn': r.isGuest}">{{ r.isGuest ? '访客' : '授权用户' }}</span>
-              </span>
-              <span>{{ formatDateTime(r.createdAt) }}</span>
-              <span>{{ formatDuration(r.completedAt ? (r.completedAt - r.createdAt) : null) }}</span>
-            </div>
-          </div>
-          <div class="cfg-empty" v-else :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}">
-            <span>暂无投送记录</span>
-          </div>
-        </template>
-
-        <div class="cfg-alert" v-else-if="airdropStatsError" role="alert">
-          <span>{{ airdropStatsError }}</span>
-        </div>
-
-    </template>
-  </section>
 
   </section>
 
   <!-- ③ 系统设置 -->
   <section class="section" data-section="system" v-show="activeSection==='system'">
+  <p v-if="fileWorkspaceAuth==='failed'" role="alert">{{ workspaceAuthMessage }} <button type="button" class="cfg-reset-link" @click="initializeFileWorkspace()">重试</button></p>
+  <p v-else-if="fileWorkspaceAuth!=='ready'" role="status">正在确认登录状态…</p>
+  <template v-else>
+    <section class="cfg-section" v-if="!settingsGroup" aria-labelledby="settings-overview-title">
+      <div class="cfg-group-head"><h2 id="settings-overview-title" class="cfg-group-title" tabindex="-1">设置</h2></div>
+      <div class="cfg-group">
+        <a class="cfg-row cfg-row--btn settings-group-link" v-for="g in settingsGroups" :key="g.id"
+           :href="settingsHref(g.id)" @click.exact.prevent="openSettingsGroup(g.id)">
+          <span class="cfg-row__meta"><strong>{{ g.title }}</strong><span>{{ g.hint }}</span></span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </a>
+      </div>
+    </section>
+    <div class="cfg-group-head" v-else>
+      <h2 id="settings-detail-title" tabindex="-1" class="cfg-group-title">{{ settingsGroups.find(g => g.id===settingsGroup)?.title }}</h2>
+      <a class="cfg-reset-link" :href="settingsHref('')" @click.exact.prevent="openSettingsGroup('')">返回全部设置</a>
+    </div>
+    <p class="cfg-alert" v-if="groupFailed" role="alert">部分设置未能读取。<button class="cfg-reset-link" type="button" @click="enterSettingsGroup">重新读取</button></p>
+    <p v-else-if="settingsGroup && !groupReady && settingsLoadState.settings.hintVisible" role="status">正在读取设置…</p>
+  </template>
+  <template v-if="settingsGroup==='device' && groupReady">
+  <div class="cfg-group">
+    <button type="button" class="cfg-row cfg-row--btn" @click="toggleTheme()"><span class="cfg-row__meta"><strong>外观主题</strong></span><span class="cfg-row__val">{{ currentTheme==='dark' ? '深色' : '浅色' }}</span></button>
+    <div class="cfg-row cfg-row--picker" :class="{'is-picker-open':openMenu==='picker:deviceNode'}" @click.stop="toggleCfgPicker('picker:deviceNode',$event.currentTarget)">
+      <span class="cfg-row__meta"><strong>上传台默认节点</strong><span>只影响本机；上传时仍可单独选择</span></span>
+      <button type="button" class="cfg-picker-val" aria-label="上传台默认节点" aria-haspopup="listbox" :aria-expanded="String(openMenu==='picker:deviceNode')">{{ deviceNodes.find(n => n.id===devicePrefs.storageMode)?.label || (devicePrefs.storageMode ? '原选项不可用' : '使用可用节点') }}</button>
+      <transition name="cfg-pop"><div v-if="openMenu==='picker:deviceNode'" class="cfg-popover" :class="{'is-up':menuUp}" role="listbox" aria-label="上传台默认节点" @click.stop>
+        <button type="button" role="option" class="cfg-popover__opt" :aria-selected="String(!devicePrefs.storageMode)" @click="writeDevicePref('storageMode','')">使用可用节点</button>
+        <button type="button" role="option" class="cfg-popover__opt" v-for="n in deviceNodes" :key="n.id" :aria-selected="String(devicePrefs.storageMode===n.id)" @click="writeDevicePref('storageMode',n.id)">{{ n.label }}</button>
+      </div></transition>
+    </div>
+    <label v-for="o in [{key:'parallelUpload',label:'并行上传'},{key:'overflowFallback',label:'超限自动回落'},{key:'liveEngine',label:'灵动引擎'}]" :key="o.key" class="cfg-row cfg-row--switch">
+      <span class="cfg-row__meta"><strong>{{ o.label }}</strong></span>
+      <span class="switch"><input type="checkbox" role="switch" :aria-label="o.label" :checked="devicePrefs[o.key]" @change="writeDevicePref(o.key,$event.target.checked)"><span class="switch__track"></span><span class="switch__thumb"></span></span>
+    </label>
+  </div>
+  </template>
+  <template v-if="settingsGroup==='maintenance' && groupReady">
   <section class="cfg-section" aria-labelledby="deployment-version-title">
     <div class="cfg-group-head">
       <h2 class="cfg-group-title" id="deployment-version-title">版本更新
@@ -1728,6 +1553,9 @@
   </section>
 
   <!-- ===== 存储与上传（原独立分区） ===== -->
+
+  </template>
+  <template v-if="settingsGroup==='storage' && groupReady">
   <section id="storage-settings" class="storage-settings" aria-labelledby="storage-settings-title">
     <div class="cfg-group-head">
       <h2 class="cfg-group-title" id="storage-settings-title">存储与上传</h2>
@@ -2004,67 +1832,6 @@
     </section>
 
 
-    <!-- ===== 访客上传 ===== -->
-    <section class="cfg-section">
-      <div class="cfg-group-head">
-        <span class="cfg-group-title">访客上传</span>
-        <div class="cfg-group-ops">
-          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('guest')">重试保存</button>
-          <span v-else-if="settingsSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
-          <button v-else-if="settingsSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
-        </div>
-      </div>
-
-      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.settings.loaded && settingsLoading">
-        <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
-      </div>
-
-      <template v-else>
-        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(settingsLoading)">
-          <div class="cfg-row cfg-row--switch">
-            <div class="cfg-row__meta"><strong id="guest-settings-enabled">允许访客上传</strong></div>
-            <div class="cfg-row__ctrl">
-              <label class="switch">
-                <input type="checkbox" v-model="guestForm.enabled" role="switch" aria-labelledby="guest-settings-enabled"
-                       :aria-checked="String(guestForm.enabled)"
-                       @change="flushAutoSave('guest')" />
-                <span class="switch__track"></span>
-                <span class="switch__thumb"></span>
-              </label>
-            </div>
-          </div>
-
-          <div class="cfg-subrows" :class="{ 'is-open': guestForm.enabled }" :aria-hidden="String(!guestForm.enabled)">
-            <div class="cfg-subrows__inner">
-              <div class="cfg-row">
-                <div class="cfg-row__meta"><strong>单文件上限</strong></div>
-                <div class="cfg-row__ctrl">
-                  <div class="cfg-num-wrap">
-                    <input type="number" min="1" v-model.number="guestForm.maxFileSizeMb"
-                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
-                           aria-label="访客单文件上限">
-                    <span class="cfg-num-unit">MB</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="cfg-row">
-                <div class="cfg-row__meta"><strong>每日上传次数</strong></div>
-                <div class="cfg-row__ctrl">
-                  <div class="cfg-num-wrap">
-                    <input type="number" min="1" step="1" v-model.number="guestForm.dailyLimit"
-                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
-                           aria-label="访客每日上传次数">
-                    <span class="cfg-num-unit">次/天</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </template>
-    </section>
-
     <!-- ===== 图片缩略图 ===== -->
     <section class="cfg-section">
       <div class="cfg-group-head">
@@ -2151,45 +1918,94 @@
     </section>
   </section>
 
-  <!-- ===== 接入与凭据 ===== -->
-  <section class="cfg-section">
+  <section class="cfg-section" aria-labelledby="download-settings-title">
     <div class="cfg-group-head">
-      <h2 class="cfg-group-title">接入与服务</h2>
+      <h2 class="cfg-group-title" id="download-settings-title">下载</h2>
+      <span v-if="telegramLiveSaving" class="cfg-pill cfg-pill--custom" role="status">保存中…</span>
     </div>
     <div class="cfg-group">
-      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('webdav')">
-        <span class="cfg-row__meta"><strong>WebDAV</strong></span>
-        <span class="cfg-row__ctrl">
-          <span class="cfg-row__val">{{ webdavForm.enabled ? '已开启' : '未开启' }}</span>
-          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-        </span>
-      </button>
-
-      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('mcp')">
-        <span class="cfg-row__meta"><strong>MCP</strong></span>
-        <span class="cfg-row__ctrl">
-          <span class="cfg-row__val">{{ mcpForm.enabled ? '已开启' : '未开启' }}</span>
-          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-        </span>
-      </button>
-
-      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('token')">
-        <span class="cfg-row__meta"><strong>API Token</strong></span>
-        <span class="cfg-row__ctrl">
-          <span class="cfg-row__val">{{ tokens.length }} 个</span>
-          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-        </span>
-      </button>
-
-      <button type="button" class="cfg-row cfg-row--btn" @click="checkStatus" :disabled="statusChecking">
-        <span class="cfg-row__meta"><strong>连接状态检测</strong></span>
-        <span class="cfg-row__ctrl">
-          <span class="cfg-row__val">{{ statusChecking ? '检查中…' : '立即检查' }}</span>
-          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-        </span>
-      </button>
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta">
+          <strong id="telegram-live-label">Telegram 分片流式下载（实验）</strong>
+          <span id="telegram-live-help">默认关闭。开启后，用户可在单文件下载页自行选择流式下载；默认下载方式不变。关闭不会中断已开始的下载。</span>
+        </div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" role="switch" aria-labelledby="telegram-live-label" aria-describedby="telegram-live-help"
+                   :checked="telegramLiveEnabled === true" :disabled="telegramLiveEnabled === null || settingsLoading || telegramLiveSaving"
+                   @change="saveTelegramLive($event.target.checked)">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
+      </div>
     </div>
   </section>
+
+  <!-- ===== 系统设置：在线预览 ===== -->
+
+  </template>
+  <template v-if="settingsGroup==='security' && groupReady">
+    <!-- ===== 访客上传 ===== -->
+    <section class="cfg-section">
+      <div class="cfg-group-head">
+        <span class="cfg-group-title">访客上传</span>
+        <div class="cfg-group-ops">
+          <button v-if="cfgSaveFailed.guest && guestDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('guest')">重试保存</button>
+          <span v-else-if="settingsSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+          <button v-else-if="settingsSource === 'kv'" type="button" class="cfg-reset-link" @click="resetGuestSettings">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.settings.loaded && settingsLoading">
+        <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
+      </div>
+
+      <template v-else>
+        <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(settingsLoading)">
+          <div class="cfg-row cfg-row--switch">
+            <div class="cfg-row__meta"><strong id="guest-settings-enabled">允许访客上传</strong></div>
+            <div class="cfg-row__ctrl">
+              <label class="switch">
+                <input type="checkbox" v-model="guestForm.enabled" role="switch" aria-labelledby="guest-settings-enabled"
+                       :aria-checked="String(guestForm.enabled)"
+                       @change="flushAutoSave('guest')" />
+                <span class="switch__track"></span>
+                <span class="switch__thumb"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="cfg-subrows" :class="{ 'is-open': guestForm.enabled }" :aria-hidden="String(!guestForm.enabled)">
+            <div class="cfg-subrows__inner">
+              <div class="cfg-row">
+                <div class="cfg-row__meta"><strong>单文件上限</strong></div>
+                <div class="cfg-row__ctrl">
+                  <div class="cfg-num-wrap">
+                    <input type="number" min="1" v-model.number="guestForm.maxFileSizeMb"
+                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
+                           aria-label="访客单文件上限">
+                    <span class="cfg-num-unit">MB</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cfg-row">
+                <div class="cfg-row__meta"><strong>每日上传次数</strong></div>
+                <div class="cfg-row__ctrl">
+                  <div class="cfg-num-wrap">
+                    <input type="number" min="1" step="1" v-model.number="guestForm.dailyLimit"
+                           @input="scheduleAutoSave('guest')" @change="flushAutoSave('guest')"
+                           aria-label="访客每日上传次数">
+                    <span class="cfg-num-unit">次/天</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
 
   <section class="cfg-section" aria-labelledby="session-settings-title">
     <div class="cfg-group-head">
@@ -2254,10 +2070,300 @@
       </div>
     </div>
   </section>
+
+
+      <section class="cfg-section" aria-labelledby="hotlink-title">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title" id="hotlink-title">
+        直链防盗链
+        <q-tip v-if="activeSection === 'system'">保护文件直链和缩略图。同源和地址栏直访自动放行。通过其他网站访问时，浏览器需提供允许的来源。</q-tip>
+      </h2>
+      <div class="cfg-group-ops" v-if="hotlinkForm">
+        <button type="button" class="cfg-reset-link" :disabled="hotlinkSaving || settingsLoading" @click="saveHotlinkSettings">
+          {{ hotlinkSaving ? '保存中…' : '保存设置' }}
+        </button>
+      </div>
+    </div>
+    <div class="settings-loading" role="status" aria-live="polite" v-if="!hotlinkForm && settingsLoading">
+      <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
+    </div>
+    <div class="cfg-group" v-else-if="hotlinkForm" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(hotlinkSaving || settingsLoading)">
+      <div class="cfg-row cfg-row--switch">
+        <div class="cfg-row__meta"><strong id="hotlink-enabled-label">启用防盗链</strong></div>
+        <div class="cfg-row__ctrl">
+          <label class="switch">
+            <input type="checkbox" v-model="hotlinkForm.enabled" role="switch"
+                   aria-labelledby="hotlink-enabled-label" :disabled="hotlinkSaving || settingsLoading">
+            <span class="switch__track"></span>
+            <span class="switch__thumb"></span>
+          </label>
+        </div>
+      </div>
+      <div class="cfg-row">
+        <div class="cfg-row__meta">
+          <label for="hotlink-origins"><strong>额外允许的来源</strong><span>每行一个，包含 http:// 或 https://</span></label>
+          <textarea id="hotlink-origins" class="textarea" v-model="hotlinkForm.origins" rows="3"
+                    :disabled="hotlinkSaving || settingsLoading" spellcheck="false" placeholder="https://example.com"></textarea>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 系统设置：Show 公开影像展 ===== -->
+  <!-- ===== 隔空投送 ===== -->
+  <section class="cfg-section">
+    <div class="cfg-group-head">
+      <span class="cfg-group-title">隔空投送</span>
+      <div class="cfg-group-ops">
+        <button v-if="cfgSaveFailed.airdrop && airdropDirty" type="button" class="cfg-reset-link" @click="flushAutoSave('airdrop')">重试保存</button>
+        <span v-else-if="airdropSaving" class="cfg-pill cfg-pill--custom">保存中…</span>
+        <button v-else-if="airdropSource === 'kv'" type="button" class="cfg-reset-link" @click="resetAirdropSettings">恢复默认</button>
+      </div>
+    </div>
+
+    <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.airdrop.loaded && airdropLoading">
+      <span v-if="settingsLoadState.airdrop.hintVisible" class="settings-loading__text">正在读取设置…</span>
+    </div>
+
+    <template v-else>
+      <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" :aria-busy="String(airdropLoading)">
+        <div class="cfg-row cfg-row--switch">
+          <div class="cfg-row__meta"><strong>启用隔空投送</strong></div>
+          <div class="cfg-row__ctrl">
+            <label class="switch">
+              <input type="checkbox" v-model="airdropForm.enabled" role="switch"
+                     :aria-checked="String(airdropForm.enabled)"
+                     @change="flushAutoSave('airdrop')" />
+              <span class="switch__track"></span>
+              <span class="switch__thumb"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="cfg-row cfg-row--switch">
+          <div class="cfg-row__meta"><strong>允许访客发起投送</strong></div>
+          <div class="cfg-row__ctrl">
+            <label class="switch">
+              <input type="checkbox" v-model="airdropForm.guestAllowed" role="switch" aria-label="允许访客发起投送"
+                     :aria-checked="String(airdropForm.guestAllowed)"
+                     @change="flushAutoSave('airdrop')" />
+              <span class="switch__track"></span>
+              <span class="switch__thumb"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="cfg-row cfg-row--switch">
+          <div class="cfg-row__meta"><strong>允许访客接收文件</strong></div>
+          <div class="cfg-row__ctrl">
+            <label class="switch">
+              <input type="checkbox" v-model="airdropForm.guestReceiveAllowed" role="switch"
+                     :aria-checked="String(airdropForm.guestReceiveAllowed)"
+                     @change="flushAutoSave('airdrop')" />
+              <span class="switch__track"></span>
+              <span class="switch__thumb"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="cfg-group-head" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" style="margin-top:12px">
+        <span class="cfg-group-title">配额与有效期</span>
+      </div>
+      <div class="cfg-group" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" :aria-busy="String(airdropLoading)">
+        <div class="cfg-row">
+          <div class="cfg-row__meta"><strong>单文件上限</strong></div>
+          <div class="cfg-row__ctrl">
+            <div class="cfg-num-wrap">
+              <input type="number" min="1" v-model.number="airdropForm.maxFileSizeMb"
+                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
+                     aria-label="隔空投送单文件上限">
+              <span class="cfg-num-unit">MB</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-row">
+          <div class="cfg-row__meta"><strong>每 IP 每日次数</strong></div>
+          <div class="cfg-row__ctrl">
+            <div class="cfg-num-wrap">
+              <input type="number" min="1" v-model.number="airdropForm.dailyLimit"
+                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
+                     aria-label="隔空投送每 IP 每日次数">
+              <span class="cfg-num-unit">次/天</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-row">
+          <div class="cfg-row__meta"><strong>房间有效期</strong></div>
+          <div class="cfg-row__ctrl">
+            <div class="cfg-num-wrap">
+              <input type="number" min="1" max="1440" v-model.number="airdropForm.ttlMinutes"
+                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
+                     aria-label="隔空投送房间有效期">
+              <span class="cfg-num-unit">分钟</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-row">
+          <div class="cfg-row__meta"><strong>记录保留条数</strong></div>
+          <div class="cfg-row__ctrl">
+            <div class="cfg-num-wrap">
+              <input type="number" min="0" max="100000" v-model.number="airdropForm.statsRetention"
+                     @input="scheduleAutoSave('airdrop')" @change="flushAutoSave('airdrop')"
+                     aria-label="使用记录保留条数">
+              <span class="cfg-num-unit">条</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 使用情况 -->
+      <div class="cfg-group-head" :class="{'is-settings-entering': settingsLoadState.airdrop.entering}" style="margin-top:14px">
+        <span class="cfg-group-title">使用情况</span>
+        <div class="cfg-group-ops">
+          <div class="cfg-picker-inline" :class="{'is-picker-open': openMenu==='picker:airdropDays'}">
+            <button type="button" class="cfg-picker-val" aria-haspopup="listbox"
+                    :aria-expanded="String(openMenu==='picker:airdropDays')" aria-label="统计周期"
+                    @click.stop="toggleCfgPicker('picker:airdropDays', $event.currentTarget.parentElement)">
+              <span>{{ airdropDaysLabel }}</span>
+              <svg class="cfg-picker-arrows" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5 6.2 8 3.2l3 3M5 9.8 8 12.8l3-3"/>
+              </svg>
+            </button>
+            <transition name="cfg-pop">
+              <div v-if="openMenu==='picker:airdropDays'" :class="['cfg-popover', {'is-up': menuUp}]"
+                   role="listbox" aria-label="统计周期" @click.stop>
+                <button type="button" v-for="d in airdropDayOptions" :key="d.value"
+                        class="cfg-popover__opt" :class="{'is-selected': airdropDays === d.value}"
+                        role="option" :aria-selected="String(airdropDays === d.value)"
+                        @click="selectAirdropDays(d.value)">
+                  <span>{{ d.label }}</span>
+                  <svg v-if="airdropDays === d.value" class="cfg-popover__check" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                </button>
+              </div>
+            </transition>
+          </div>
+          <button type="button" class="cfg-reset-link cfg-reset-link--danger" @click="clearAirdropStats"
+                  :disabled="airdropStatsLoading || !airdropStats || !airdropStats.total">
+            清空
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-loading" role="status" aria-live="polite" v-if="!settingsLoadState.airdropStats.loaded && airdropStatsLoading">
+        <span v-if="settingsLoadState.airdropStats.hintVisible" class="settings-loading__text">正在统计…</span>
+      </div>
+
+        <template v-else-if="airdropStats">
+          <div class="share-metrics share-metrics--6" :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}" :aria-busy="String(airdropStatsLoading)">
+            <div class="share-metric">
+              <div class="share-metric__val">{{ airdropStats.total ?? 0 }}</div>
+              <div class="share-metric__label">投递次数</div>
+            </div>
+            <div class="share-metric">
+              <div class="share-metric__val is-ok">{{ airdropStats.completed ?? 0 }}</div>
+              <div class="share-metric__label">成功送达</div>
+            </div>
+            <div class="share-metric">
+              <div class="share-metric__val is-warn">{{ airdropStats.failed ?? 0 }}</div>
+              <div class="share-metric__label">未完成</div>
+            </div>
+            <div class="share-metric">
+              <div class="share-metric__val">{{ airdropBytesLabel }}</div>
+              <div class="share-metric__label">传输流量</div>
+            </div>
+            <div class="share-metric">
+              <div class="share-metric__val">{{ airdropStats.guestCount ?? 0 }}</div>
+              <div class="share-metric__label">访客发起</div>
+            </div>
+            <div class="share-metric">
+              <div class="share-metric__val">{{ airdropStats.successRate ?? 0 }}%</div>
+              <div class="share-metric__label">成功率</div>
+            </div>
+          </div>
+
+          <div class="airdrop-recent" v-if="airdropStats.recent && airdropStats.recent.length" :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}" :aria-busy="String(airdropStatsLoading)">
+            <div class="airdrop-recent__row airdrop-recent__row--head">
+              <span>连接码</span><span>状态</span><span>收发 IP</span><span>角色</span><span>时间</span><span>耗时</span>
+            </div>
+            <div class="airdrop-recent__row" v-for="r in airdropStats.recent" :key="r.code + r.createdAt">
+              <span class="mono">{{ r.code }}</span>
+              <span>
+                <span class="rec-badge" :class="{'rec-badge--warn': r.outcome !== 'completed'}">{{ airdropOutcomeLabel(r.outcome) }}</span>
+              </span>
+              <span class="airdrop-ip">
+                <span :title="'发送端 IP：' + (r.senderIp || '未知')"><b>发</b><u>{{ r.senderIp || '—' }}</u></span>
+                <span :title="'接收端 IP：' + (r.receiverIp || '未知')"><b>收</b><u>{{ r.receiverIp || '—' }}</u></span>
+              </span>
+              <span>
+                <span class="rec-badge" :class="{'rec-badge--warn': r.isGuest}">{{ r.isGuest ? '访客' : '授权用户' }}</span>
+              </span>
+              <span>{{ formatDateTime(r.createdAt) }}</span>
+              <span>{{ formatDuration(r.completedAt ? (r.completedAt - r.createdAt) : null) }}</span>
+            </div>
+          </div>
+          <div class="cfg-empty" v-else :class="{'is-settings-entering': settingsLoadState.airdropStats.entering}">
+            <span>暂无投送记录</span>
+          </div>
+        </template>
+
+        <div class="cfg-alert" v-else-if="airdropStatsError" role="alert">
+          <span>{{ airdropStatsError }}</span> <button type="button" class="cfg-reset-link" @click="loadAirdropStats">重新读取用量</button>
+        </div>
+
+    </template>
+  </section>
+
+  </template>
+  <template v-if="settingsGroup==='services' && groupReady">
+  <!-- ===== 接入与凭据 ===== -->
+  <section class="cfg-section">
+    <div class="cfg-group-head">
+      <h2 class="cfg-group-title">接入与服务</h2>
+    </div>
+    <div class="cfg-group">
+      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('webdav')">
+        <span class="cfg-row__meta"><strong>WebDAV</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ webdavForm.enabled ? '已开启' : '未开启' }}</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+
+      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('mcp')">
+        <span class="cfg-row__meta"><strong>MCP</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ mcpForm.enabled ? '已开启' : '未开启' }}</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+
+      <button type="button" class="cfg-row cfg-row--btn" @click="openAccessSheet('token')">
+        <span class="cfg-row__meta"><strong>API Token</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ tokens.length }} 个</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+
+      <button type="button" class="cfg-row cfg-row--btn" @click="checkStatus" :disabled="statusChecking">
+        <span class="cfg-row__meta"><strong>连接状态检测</strong></span>
+        <span class="cfg-row__ctrl">
+          <span class="cfg-row__val">{{ statusChecking ? '检查中…' : '立即检查' }}</span>
+          <svg class="cfg-row__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </span>
+      </button>
+    </div>
+  </section>
+
     <transition name="veil">
       <div class="ui-sheet-mask" v-if="accessSheet" @click="closeAccessSheet"></div>
     </transition>
-
     <!-- WebDAV -->
     <transition name="access-panel">
     <section class="ui-sheet" v-if="accessSheet==='webdav'" role="dialog" aria-modal="true" aria-label="WebDAV 设置">
@@ -2590,6 +2696,9 @@
     </transition>
 
 
+
+  </template>
+  <template v-if="settingsGroup==='site' && groupReady">
   <!-- ===== 系统设置：网站信息 ===== -->
   <section class="cfg-section">
     <div class="cfg-group-head">
@@ -2622,31 +2731,6 @@
     </div>
   </section>
 
-  <section class="cfg-section" aria-labelledby="download-settings-title">
-    <div class="cfg-group-head">
-      <h2 class="cfg-group-title" id="download-settings-title">下载</h2>
-      <span v-if="telegramLiveSaving" class="cfg-pill cfg-pill--custom" role="status">保存中…</span>
-    </div>
-    <div class="cfg-group">
-      <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta">
-          <strong id="telegram-live-label">Telegram 分片流式下载（实验）</strong>
-          <span id="telegram-live-help">默认关闭。开启后，用户可在单文件下载页自行选择流式下载；默认下载方式不变。关闭不会中断已开始的下载。</span>
-        </div>
-        <div class="cfg-row__ctrl">
-          <label class="switch">
-            <input type="checkbox" role="switch" aria-labelledby="telegram-live-label" aria-describedby="telegram-live-help"
-                   :checked="telegramLiveEnabled === true" :disabled="telegramLiveEnabled === null || settingsLoading || telegramLiveSaving"
-                   @change="saveTelegramLive($event.target.checked)">
-            <span class="switch__track"></span>
-            <span class="switch__thumb"></span>
-          </label>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ===== 系统设置：在线预览 ===== -->
   <section class="cfg-section" aria-labelledby="office-online-title">
     <div class="cfg-group-head">
       <span class="cfg-group-title">在线预览</span>
@@ -2668,44 +2752,6 @@
   </section>
 
   <!-- ===== 系统设置：直链防盗链 ===== -->
-  <section class="cfg-section" aria-labelledby="hotlink-title">
-    <div class="cfg-group-head">
-      <h2 class="cfg-group-title" id="hotlink-title">
-        直链防盗链
-        <q-tip v-if="activeSection === 'system'">保护文件直链和缩略图。同源和地址栏直访自动放行。通过其他网站访问时，浏览器需提供允许的来源。</q-tip>
-      </h2>
-      <div class="cfg-group-ops" v-if="hotlinkForm">
-        <button type="button" class="cfg-reset-link" :disabled="hotlinkSaving || settingsLoading" @click="saveHotlinkSettings">
-          {{ hotlinkSaving ? '保存中…' : '保存设置' }}
-        </button>
-      </div>
-    </div>
-    <div class="settings-loading" role="status" aria-live="polite" v-if="!hotlinkForm && settingsLoading">
-      <span v-if="settingsLoadState.settings.hintVisible" class="settings-loading__text">正在读取设置…</span>
-    </div>
-    <div class="cfg-group" v-else-if="hotlinkForm" :class="{'is-settings-entering': settingsLoadState.settings.entering}" :aria-busy="String(hotlinkSaving || settingsLoading)">
-      <div class="cfg-row cfg-row--switch">
-        <div class="cfg-row__meta"><strong id="hotlink-enabled-label">启用防盗链</strong></div>
-        <div class="cfg-row__ctrl">
-          <label class="switch">
-            <input type="checkbox" v-model="hotlinkForm.enabled" role="switch"
-                   aria-labelledby="hotlink-enabled-label" :disabled="hotlinkSaving || settingsLoading">
-            <span class="switch__track"></span>
-            <span class="switch__thumb"></span>
-          </label>
-        </div>
-      </div>
-      <div class="cfg-row">
-        <div class="cfg-row__meta">
-          <label for="hotlink-origins"><strong>额外允许的来源</strong><span>每行一个，包含 http:// 或 https://</span></label>
-          <textarea id="hotlink-origins" class="textarea" v-model="hotlinkForm.origins" rows="3"
-                    :disabled="hotlinkSaving || settingsLoading" spellcheck="false" placeholder="https://example.com"></textarea>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ===== 系统设置：Show 公开影像展 ===== -->
   <section class="cfg-section">
     <div class="cfg-group-head">
       <h2 class="cfg-group-title">Show 展示设置</h2>
@@ -2857,6 +2903,8 @@
       </div>
     </div>
   </section>
+  </template>
+
   </section>
 
   <!-- /① 文件浏览 -->
@@ -3144,6 +3192,7 @@
       </ul>
       <p v-if="adminUploadResult" class="admin-upload-note" role="status">{{ adminUploadResult }}</p>
       <div class="admin-upload-actions">
+        <a class="btn btn--sm" :href="'/upload?from=files&amp;folder='+encodeURIComponent(adminUpload.folderPath || '')">高级上传台</a>
         <button v-if="adminUpload.busy" class="btn" type="button"
                 :disabled="adminUpload.stopRequested" @click="cancelAdminUploadBatch">停止队列</button>
         <button v-else class="btn" type="button" @click="closeAdminUpload">{{ adminUpload.started ? '关闭' : '取消' }}</button>
@@ -3423,7 +3472,7 @@
   </aside>
 
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
-  <nav class="dock kv-bottom-dock" aria-label="后台板块"
+  <nav class="dock kv-bottom-dock" aria-label="主导航" data-workspace-dock
        ref="dockEl"
        :class="{ 'is-dragging': dockDragActive }"
        :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
@@ -3434,37 +3483,16 @@
        @pointercancel="onDockPointerCancel">
     <span class="dock__indicator" aria-hidden="true"></span>
 
-    <button class="dock__btn" type="button" data-dock-slot="0" :class="{active: activeSection==='files' || activeSection==='trash'}"
-            :aria-current="activeSection==='files' ? 'page' : (activeSection==='trash' ? 'true' : null)"
-            @click="onDockClick(0, () => goSection('files'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
-      </svg><span>文件</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="1" :class="{active: activeSection==='shares'}"
-            :aria-current="activeSection==='shares' ? 'page' : null"
-            @click="onDockClick(1, () => goSection('shares'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
-        <path d="m8.6 13.5 6.8 4m0-11-6.8 4"/>
-      </svg><span>分享</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="2" :class="{active: activeSection==='system'}"
-            :aria-current="activeSection==='system' ? 'page' : null"
-            @click="onDockClick(2, () => goSection('system'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/>
-        <circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>
-      </svg><span>设置</span>
-    </button>
-    <button class="dock__btn" type="button" data-dock-slot="3" :class="{active: activeSection==='transfers'}"
-            :aria-current="activeSection==='transfers' ? 'page' : null" :aria-label="transferDockLabel"
-            @click="onDockClick(3, () => goSection('transfers'))">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4"/>
-      </svg><span>传输</span>
-      <small v-if="transferActiveCount || transferUnseen" class="transfer-dock-badge" aria-hidden="true">{{ transferActiveCount ? (transferActiveCount > 99 ? '99+' : transferActiveCount) : '•' }}</small>
-    </button>
+
+    <a class="dock__btn" draggable="false" href="/" data-dock-slot="0" @click="guardDockHomeClick($event)">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></svg><span>首页</span>
+    </a>
+    <a class="dock__btn" draggable="false" href="/admin/files" data-dock-slot="1" data-workspace-section="files" :class="{active: dockIndicatorIndex===1}" :aria-current="dockIndicatorIndex===1 ? 'page' : null" @click="followWorkspaceLink($event, 'files')">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg><span>文件</span>
+    </a>
+    <a class="dock__btn" draggable="false" href="/admin/system" data-dock-slot="2" data-workspace-section="system" :class="{active: dockIndicatorIndex===2}" :aria-current="dockIndicatorIndex===2 ? 'page' : null" @click="followWorkspaceLink($event, 'system')">
+      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>设置</span>
+    </a>
   </nav>
   </div>
 </div>
@@ -3493,6 +3521,7 @@ setTimeout(function () {
 }, 8000);
 </script>
 <script src="/assets/js/admin-format.js"></script>
+<script src="/assets/js/admin-settings-groups.js"></script>
 <script src="/assets/js/admin-settings-access.js"></script>
 <script src="/assets/js/admin-settings-storage.js"></script>
 <script src="/assets/js/admin-settings-brand.js"></script>

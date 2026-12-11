@@ -310,9 +310,9 @@ test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保�
   assert.match(html, /\/assets\/js\/app-core\.js/, '必须加载 app-core.js');
   assert.match(html, /\/assets\/js\/upload-engine\.js/, '必须加载 upload-engine.js');
   assert.match(html, /data-kv-header/, '必须复用统一顶栏 data-kv-header');
-  assert.match(html, /data-kv-nav-toggle/, '必须保留移动菜单按钮');
+  assert.match(html, /data-workspace-dock/, '无需展开菜单即可使用底栏');
   assert.doesNotMatch(html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i, '不得引入外部 CDN');
-  for (const href of ['/upload.html', '/admin.html', '/vault.html', '/webdav.html', '/show.html', '/login.html?redirect=%2F']) {
+  for (const href of ['/upload', '/admin/files', '/vault.html', '/webdav.html', '/show.html', '/login.html?redirect=%2F']) {
     assert.ok(html.includes(href), `缺少真实入口链接 ${href}`);
   }
   const faCss = fs.readFileSync(path.join(ROOT, 'assets/vendor/fontawesome/css/all.min.css'), 'utf8');
@@ -436,7 +436,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       gateLoginHref: document.getElementById('gateLoginBtn').getAttribute('href'),
       gateAirdropVisible: !document.getElementById('gateAirdropBtn').hidden,
       authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length,
-      navLinks: [...document.querySelectorAll('.kv-nav a')].filter(a => !a.hidden).map(a => a.getAttribute('href'))
+      navLinks: [...document.querySelectorAll('[data-workspace-dock] a')].filter(a => !a.hidden).map(a => a.getAttribute('href'))
     }))()`);
     assert.equal(gateSnap.gateVisible, true);
     assert.equal(gateSnap.mainHidden, true);
@@ -444,7 +444,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.equal(gateSnap.gateLoginHref, '/login.html?redirect=%2F%3Ffrom%3Dtest');
     assert.equal(gateSnap.gateAirdropVisible, true);
     assert.equal(gateSnap.authNavVisible, 0);
-    assert.deepEqual(gateSnap.navLinks, ['/', '/vault.html', '/show.html']);
+    assert.deepEqual(gateSnap.navLinks, ['/', '/admin/files', '/admin/system']);
 
     if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'private-gate-390.png'));
   });
@@ -504,7 +504,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       uploadBadge: document.getElementById('uploadLimitBadge').textContent.trim()
     }))()`);
     assert.equal(brandAndErr.title, '青瓷云台 · 工作台');
-    assert.ok(brandAndErr.brands.length >= 3 && brandAndErr.brands.every((b) => b === '青瓷云台'));
+    assert.deepEqual(brandAndErr.brands, ['青瓷云台','青瓷云台'], 'header and footer follow the saved brand; no third hero wordmark');
     assert.equal(brandAndErr.alertVisible, true);
     assert.equal(brandAndErr.uploadBadge, '状态暂不可用');
 
@@ -619,7 +619,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       await new Promise((r) => setTimeout(r, 320));
       // 校验主按钮链接文字与背景色区分清晰，不被全局 a 样式覆盖
       const primaryBtnColors = await cdp.eval(`(() => {
-        const el = document.getElementById('openUploadBtn');
+        const el = document.getElementById('quickUploadBtn');
         const cs = getComputedStyle(el);
         return { color: cs.color, bg: cs.backgroundColor };
       })()`);
@@ -639,33 +639,19 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       }
     }
 
-    // 移动菜单测试（390px）
+    // 三栏原生链接无需打开移动菜单，保留键盘和 44px 点击区。
     await cdp.eval(`window.ThemeManager.setTheme('light')`);
     await cdp.setViewport(390, 844);
-    await new Promise((r) => setTimeout(r, 80));
-    await cdp.eval(`document.querySelector('[data-kv-nav-toggle]').click()`);
-    const navOpen = await cdp.eval(`(() => {
-      const nav = document.querySelector('.kv-nav');
-      const navRect = nav.getBoundingClientRect();
-      const links = [...nav.querySelectorAll('a')].filter(a => !a.hidden);
-      const clipped = links.filter(a => a.getBoundingClientRect().right > navRect.right + 1).map(a => a.textContent.trim());
-      return {
-        open: document.querySelector('.kv-header-wrap').classList.contains('is-nav-open'),
-        expanded: document.querySelector('[data-kv-nav-toggle]').getAttribute('aria-expanded'),
-        visibleLinks: links.length,
-        clipped
-      };
+    const navSnap = await cdp.eval(`(() => {
+      const nav = document.querySelector('[data-workspace-dock]');
+      const links = [...nav.querySelectorAll('a')];
+      links[0].focus();
+      links[0].dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}));
+      return {labels:links.map(a=>a.textContent.trim()),focus:document.activeElement.textContent.trim(),
+        fits:links.every(a=>{const r=a.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.height>=44;})};
     })()`);
-    assert.equal(navOpen.open, true);
-    assert.equal(navOpen.expanded, 'true');
-    assert.equal(navOpen.visibleLinks, 6);
-    assert.deepEqual(navOpen.clipped, [], `390px 移动菜单链接被裁切: ${navOpen.clipped.join(', ')}`);
-    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'mobile-menu-390.png'));
-
-    // 点击外部关闭移动菜单
-    await cdp.eval(`document.querySelector('.home-head__title').click()`);
-    const navClosed = await cdp.eval(`document.querySelector('.kv-header-wrap').classList.contains('is-nav-open')`);
-    assert.equal(navClosed, false);
+    assert.deepEqual(navSnap, {labels:['首页','文件','设置'],focus:'设置',fits:true});
+    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'home-dock-390.png'));
 
     // 清空最近直链回到空态
     await cdp.eval(`document.getElementById('clearRecentBtn').click()`);
@@ -721,6 +707,52 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     await cdp.waitFor(`() => document.getElementById('airdropRecvInfo').textContent.includes('取件码不存在')`);
     const recvErr = await cdp.eval(`document.getElementById('airdropRecvInfo').textContent`);
     assert.doesNotMatch(recvErr, /\[object Object\]/);
+  });
+
+  await t.test('首页模板：快捷入口跟随权限和服务，最近直链只指向本浏览器', async () => {
+    api.reset();
+    await cdp.setViewport(390, 844);
+    await cdp.goto(base + '/');
+    await cdp.waitFor("() => !document.getElementById('workspaceMain').hidden");
+    const shape = await cdp.eval(`(() => {
+      const rows = [...document.querySelectorAll('.home-shortcut-row')];
+      const active = row => [...row.querySelectorAll('.home-shortcut')].filter(el => el.getClientRects().length > 0);
+      const rendered = rows.map(row => active(row).map(el => el.getBoundingClientRect()));
+      const form = document.querySelector('#homeSearch');
+      return {labels: rows.map(row => active(row).map(el => el.textContent.trim())),
+        twoRows: rendered.every(rr => rr.length === 4 && rr.every(r => Math.abs(r.top - rr[0].top) < 1)) &&
+          rendered[0][3].bottom <= rendered[1][0].top,
+        hero: [...document.querySelectorAll('.home-hero h1')].map(el => el.textContent),
+        actualSubmit: [form.method, new URL(form.action).pathname, form.elements.namedItem('scope').value],
+        label: document.querySelector('#recentSection .home-section-desc').textContent,
+        transfer: document.querySelector('.home-transfers').getAttribute('href')};
+    })()`);
+    assert.deepEqual(shape.labels, [['图片','视频','音频','其他文件'],['隔空投送','分享与收件','密码库','外部接入']]);
+    assert.equal(shape.twoRows, true);
+    assert.deepEqual(shape.hero, ['我的云盘']);
+    assert.deepEqual(shape.actualSubmit, ['get','/admin/files','all']);
+    assert.match(shape.label, /仅此浏览器/);
+    assert.equal(shape.transfer, '/admin/transfers');
+
+    const blank = await cdp.eval(`(() => {
+      const form = document.getElementById('homeSearch'), q = form.elements.namedItem('q');
+      q.value = '  '; form.requestSubmit();
+      const invalid = !q.validity.valid;
+      q.value = '年末 计划'; q.dispatchEvent(new Event('input', {bubbles:true}));
+      return {invalid, recovered:q.validity.valid, path:location.pathname};
+    })()`);
+    assert.deepEqual(blank, {invalid:true, recovered:true, path:'/'});
+
+    api.authBody = {authenticated:false, authRequired:false, airdrop:{enabled:false, nodes:[]}};
+    await cdp.goto(base + '/');
+    await cdp.waitFor("() => !document.getElementById('workspaceMain').hidden");
+    const publicView = await cdp.eval(`(() => {
+      const visible = el => Boolean(el.getClientRects().length);
+      return {privateElements:[...document.querySelectorAll('[data-auth-only]')].some(visible),
+        tools:[...document.querySelectorAll('.home-shortcut')].filter(visible).map(el => el.textContent.trim()),
+        upload:visible(document.getElementById('quickUploadBtn'))};
+    })()`);
+    assert.deepEqual(publicView, {privateElements:false, tools:['上传台','公开展示','密码库','外部接入'], upload:true});
   });
 
   assert.equal(pageErrors.length, 0, `页面存在未捕获 JS 异常: ${pageErrors.join(' | ')}`);

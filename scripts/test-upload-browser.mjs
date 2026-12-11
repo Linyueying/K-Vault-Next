@@ -335,7 +335,7 @@ for (const mobile of [false, true]) {
       const press = target => mobile ? target.tap() : target.click();
       const row = name => page.locator('.tree-panel .tree-row').filter({has:page.getByText(name,{exact:true})});
       const destination = page.locator('.upload-destination__folder strong');
-      await press(page.locator('[data-dock-slot="1"]'));
+      await press(page.locator('[data-upload-tool="options"]'));
       await press(page.getByRole('button',{name:'上传目录',exact:true}));
       await row('team').waitFor();
       assert.equal(await row('files').count(), 0);

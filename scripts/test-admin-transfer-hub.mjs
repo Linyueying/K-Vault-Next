@@ -45,11 +45,11 @@ const ok = value => ({ok:true,status:200,json:async()=>value});
 const file = (name='hello.txt') => ({name, metadata:{fileName:name,fileSize:12}});
 const row = (id, status, kind='download') => ({id,kind,status,name:id,local:true});
 
-test('top-level transfer dock has its own route, keyboard target and viewport feedback', () => {
+test('file workspace transfer tool has its own route, keyboard target and viewport feedback', () => {
   const dock = html.match(/<nav class="dock kv-bottom-dock"[\s\S]*?<\/nav>/)[0];
-  assert.equal([...dock.matchAll(/data-dock-slot="/g)].length,4);
-  assert.match(dock,/data-dock-slot="3"[\s\S]*?activeSection==='transfers'[\s\S]*?goSection\('transfers'\)/);
-  assert.doesNotMatch(dock.split('data-dock-slot="1"')[0],/transfers/);
+  assert.equal([...dock.matchAll(/data-dock-slot="/g)].length,3);
+  assert.match(html, /href="\/admin\/transfers" data-workspace-section="transfers"[\s\S]*?transferDockLabel/);
+  assert.doesNotMatch(dock, /\/admin\/transfers/);
   const sheet = html.match(/<link rel="stylesheet" href="(\/assets\/css\/admin\.css)">/);
   assert.ok(sheet, 'admin loads its own stylesheet');
   assert.match(readFileSync(new URL('.' + sheet[1], root), 'utf8'),/\.transfer-notice\{position:fixed/);
@@ -95,6 +95,7 @@ test('only local lifecycle changes announce; sync, read-only history and progres
   assert.equal(app.transferUnseen,true);
   assert.equal(app.activeSection,'files');
   app.activeSection='transfers';
+  app.fileWorkspaceAuth = 'ready';
   app.onSectionEnter('transfers');
   assert.equal(app.transferNotice,'');
   assert.equal(app.transferUnseen,false);
@@ -397,7 +398,7 @@ for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
     await archive.waitFor({state:'hidden'});
     assert.deepEqual(trashWrites, [{action:'restore', kind:'file', id:'f1', trashedAt:1734083910000}]);
 
-    await page.locator('[data-dock-slot="3"]').click();
+    await page.locator('[data-workspace-section="transfers"]').click();
     await page.evaluate(() => {
       const c=window.KVaultTransferCenter;
       c.begin({kind:'move',name:'目录.pdf',isFolder:true}).finish({status:'done'});
@@ -512,21 +513,20 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await hub.getByText(title,{exact:true}).waitFor();
     assert.equal(await hub.locator('li').count(),1);
     assert.equal(await hub.locator('li .kv-transfer-card__status').textContent(),'已交给浏览器');
-    assert.equal(await page.locator('[data-dock-slot="3"]').getAttribute('aria-current'),'page');
+    assert.equal(await page.locator('[data-workspace-section="transfers"]').getAttribute('aria-current'),'page');
     assert.equal(await page.locator('[data-dock-slot="0"]').getAttribute('aria-current'),null);
     await hub.getByRole('button',{name:'上传',exact:true}).click();
     await hub.getByText('没有符合条件的任务').waitFor();
     await page.goBack();
     await page.locator('[data-section="files"]').waitFor();
     assert.equal(new URL(page.url()).pathname,'/admin/files');
-    await page.locator('[data-dock-slot="2"]').focus();
-    await page.keyboard.press('End');
+    await page.locator('[data-workspace-section="transfers"]').focus();
     await page.keyboard.press('Enter');
     await hub.waitFor();
     await page.reload();
     await hub.locator('li').getByText(title,{exact:true}).waitFor();
 
-    await page.locator('[data-dock-slot="0"]').click();
+    await page.locator('[data-dock-slot="1"]').click();
     const uploadButton=page.getByRole('button',{name:'上传',exact:true});
     const toolbarIcon=await uploadButton.locator('svg').boundingBox();
     const toolbarFits=await uploadButton.evaluate(el => {

@@ -561,53 +561,22 @@ def main():
     f_bad = 0
     print('  [检查] 分区内卡片的数据加载函数是否挂在对应分区分支')
 
-    # 每个条目：卡片标题文本 → 期望所在 data-section → 必须出现在该分支块里的加载函数
-    SECTION_ENTRY_LOADERS = [
-        ('隔空投送', 'shares', ['loadAirdropSettings', 'loadAirdropStats']),
-    ]
-
-    # 切出 onSectionEnter 的函数体，再按 `name === 'xxx'` 切成各分支块
-    enter = re.search(r'onSectionEnter\s*\([^)]*\)\s*\{(.*?)\n    \},',
-                      admin_code, flags=re.S)
-    if not enter:
+    # This group is intentionally lazy. Check the actual template boundary, routing owner and
+    # read methods, not an arbitrary character window across adjacent sections.
+    security = re.search(r'<template v-if="settingsGroup===\'security\' && groupReady">(.*?)'
+                         r'(?=<template v-if="settingsGroup===|</main>)', admin, flags=re.S)
+    shares = re.search(r'data-section="shares"(.*?)(?=data-section=")', admin, flags=re.S)
+    activate = re.search(r"if \(id === 'security'\) \{(.*?)\} else if", admin_code, flags=re.S)
+    if (not security or 'class="cfg-group-title">隔空投送<' not in security[1]
+            or not shares or 'class="cfg-group-title">隔空投送<' in shares[1]
+            or not activate or 'loadAirdropStats()' not in activate[1]
+            or not re.search(r"security:\[[^\]]*'airdrop'", admin_code)
+            or not re.search(r"else if \(name === 'system'\) \{\s*return this.enterSettingsGroup\(", admin_code)):
+        print('  [错误] 隔空投送控件、设置分组或数据加载归属不一致')
         f_bad += 1
-        print('  [检查] 未找到 onSectionEnter，无法检查分区加载归属')
     else:
-        body = enter.group(1)
-        # 以 `} else if (name === 'x') {` / `if (name === 'x') {` 为界切块
-        marks = [(m.start(), m.group(1))
-                 for m in re.finditer(r"name\s*===\s*'([a-z-]+)'", body)]
-        blocks = {}
-        for i, (pos, name) in enumerate(marks):
-            end = marks[i + 1][0] if i + 1 < len(marks) else len(body)
-            blocks[name] = body[pos:end]
-
-        for title, section, loaders in SECTION_ENTRY_LOADERS:
-            # 先确认标题确实在某个 data-section 里
-            sec_pos = admin.find('data-section="%s"' % section)
-            has_title = sec_pos != -1 and title in admin[sec_pos:sec_pos + 60000]
-            if not has_title:
-                print('  [跳过] 「%s」不在 data-section="%s" 内（可能又搬走了）'
-                      % (title, section))
-                continue
-            block = blocks.get(section, '')
-            missing = [fn for fn in loaders if fn not in block]
-            # 反向：这些加载函数不应仍留在别的分支里（重复加载 = 无意义请求）
-            strayed = [fn for fn in loaders
-                       for other, blk in blocks.items()
-                       if other != section and fn in blk]
-            if missing:
-                f_bad += 1
-                print('  [检查] 「%s」在 %s 分区，但其加载函数未挂在该分支：%s'
-                      % (title, section, ', '.join(missing)))
-            if strayed:
-                f_bad += 1
-                print('  [检查] 以下加载函数仍留在其他分区分支（搬迁残留）：%s'
-                      % ', '.join(sorted(set(strayed))))
-            if not missing and not strayed:
-                print('  [OK]   「%s」的加载函数正确挂在 %s 分支'
-                      % (title, section))
-        bad += f_bad
+        print('  [OK]   隔空投送配置和用量按需归属访问与安全')
+    bad += f_bad
 
     print('\n' + '=' * 74)
     if bad:

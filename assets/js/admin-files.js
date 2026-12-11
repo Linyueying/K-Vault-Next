@@ -4,13 +4,20 @@
 const fileDialogExits = new WeakMap();
 /** @type {WeakMap<object, {id: number, x: number, y: number, path: string, seq: number}>} */
 const folderSwipes = new WeakMap();
+/** @typedef {{target:{key:string,folder:string|null}|null, category:string, query:string|null, scope:string}} AdminFileRoute */
 
 /** @returns {URL} */
-function fileFolderHistoryUrl() {
+function fileFolderHistoryUrl(path = '') {
   const url = new URL(location.href);
   // Upload-location links are one-time entry points, not the next folder's URL.
   url.searchParams.delete('locate');
-  url.searchParams.delete('folder');
+  const scopedQuery = url.searchParams.has('q') && ['all', 'folder'].includes(url.searchParams.get('scope'));
+  if (scopedQuery) url.searchParams.delete('q');
+  url.searchParams.delete('scope');
+  url.searchParams.delete('type');
+  // Even the root is an explicit destination when revealing a search hit.
+  if (path || scopedQuery) url.searchParams.set('folder', path);
+  else url.searchParams.delete('folder');
   return url;
 }
 
@@ -20,7 +27,7 @@ function recordFolderStep(from, to) {
     const state = history.state || {};
     const trail = state.kvaultFileFolder === from && Array.isArray(state.kvaultFileTrail) ? state.kvaultFileTrail : [];
     history.replaceState({ ...state, kvaultFileFolder: from, kvaultFileTrail: trail }, '');
-    history.pushState({ kvaultFileFolder: to, kvaultFileTrail: [...trail.slice(-31), from] }, '', fileFolderHistoryUrl());
+    history.pushState({ kvaultFileFolder: to, kvaultFileTrail: [...trail.slice(-31), from] }, '', fileFolderHistoryUrl(to));
   } catch { /* In-app navigation still works without the History API. */ }
 }
 
@@ -52,10 +59,10 @@ window.KVaultAdminFiles = {
     trashingNames: [], deletingNames: [], restoringNames: [],
     loadError: '', folderLoadError: '',
     fileWorkspaceAuth: 'pending', fileListReady: false, folderListReady: false,
-    fileWorkspaceRevealed: false,
+    fileWorkspaceRevealed: false, fileUploadRouteState: '',
   }; },
   queryState() { return {
-    search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
+    libraryCategory: '', search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
     sort: 'dateDesc', filter: 'all', fileType: 'all', storage: 'all',
   }; },
   folderState() { return {
@@ -89,7 +96,7 @@ window.KVaultAdminFiles = {
       { value:'image',    label:'图片',     icon:'fas fa-image' },
       { value:'video',    label:'视频',     icon:'fas fa-video' },
       { value:'audio',    label:'音频',     icon:'fas fa-music' },
-      { value:'document', label:'文件',     icon:'fas fa-file-lines' }
+      { value:'document', label:'其他文件', icon:'fas fa-file-lines' }
     ],
 
     storageOptions: [
@@ -124,13 +131,15 @@ window.KVaultAdminFiles = {
         const n = String(f.metadata.fileName || f.name || '').toLowerCase();
         if (s && !n.includes(s) && !String(f.name).toLowerCase().includes(s)) return false;
         if (this.filter === 'favorites' && !f.metadata.liked) return false;
-        const t = this.type(f.name);
-        if (this.fileType === 'document' ? t !== 'file' : (this.fileType !== 'all' && t !== this.fileType)) return false;
+        // The handler classifies the display name, not an opaque storage key.
+        const legacyType = () => this.type(f.metadata.fileName || f.name);
+        const t = f.metadata.fileType || legacyType();
+        if (this.fileType !== 'all' && this.fileType !== (t === 'file' ? 'document' : t)) return false;
         if (this.storage !== 'all' && (f.metadata.storageType || this.storageType(f.name)) !== this.storage) return false;
         return true;
       });
     },
-    searchAcrossFolders() { return Boolean(this.search.trim()) && this.searchScope === 'all'; },
+    searchAcrossFolders() { return !!this.libraryCategory || (Boolean(this.search.trim()) && this.searchScope === 'all'); },
     sorted() {
       const entries = this.filtered.slice();
       const order = this.sort;
@@ -211,7 +220,7 @@ window.KVaultAdminFiles = {
       return this.fileWorkspaceInitialLoading ? [] : this.pageEntries;
     },
     fileWorkspaceError() {
-      if (this.fileWorkspaceAuth === 'failed') return '认证检查失败，请重试';
+      if (this.fileWorkspaceAuth === 'failed') return this.workspaceAuthMessage;
       return [this.loadError, this.folderLoadError].filter(Boolean).join('。');
     },
     fileTabStopKey() {
@@ -505,8 +514,18 @@ window.KVaultAdminFiles = {
     async revealEntryFolder(item) {
       const key = this.entryKey(item);
       this.search = '';
-      this.selectFolder(this.entryParent(item), true);
+      const destination = this.entryParent(item);
+      const reload = this.selectFolder(destination, true);
+      const listSequence = this._fileLoadSeq;
+      const navSequence = this.navSeq;
+      // A later navigation/read owns the UI even when both views contain the
+      // exact same file. Never select a stale row or steal focus after Back.
+      const stillThere = () => this.activeSection === 'files' && this.folderPath === destination &&
+        !this.libraryCategory && !this.search && !this.loadError &&
+        this._fileLoadSeq === listSequence && this.navSeq === navSequence;
+      if (reload) await reload;
       await this.$nextTick();
+      if (!stillThere()) return;
       const index = this.currentEntries.findIndex(entry => this.entryKey(entry) === key);
       if (index < 0) return;
       const entry = this.currentEntries[index];
@@ -514,7 +533,7 @@ window.KVaultAdminFiles = {
       this.selectionAnchor = key;
       this.currentPage = Math.floor(index / this.pageSize) + 1;
       await this.$nextTick();
-      this.focusFileEntry(index % this.pageSize);
+      if (stillThere()) this.focusFileEntry(index % this.pageSize);
     },
     selectEntry(item, event) {
       const additive = event.metaKey || event.ctrlKey || event.key === ' ' || this.longPressActive;
@@ -822,21 +841,25 @@ window.KVaultAdminFiles = {
       if (snapshot) this.$nextTick(() => this._playEntryFlip(snapshot));
     },
     setType(v) {
-      this._animateFileQuery(() => { this.fileType = v; });
+      this._animateFileQuery(() => {
+        if (this.libraryCategory) this.switchLibraryCategory(v === 'all' ? '' : v);
+        else { this._routeFilterOverride = false; this.fileType = v; }
+      });
     },
     setStorage(v) {
       if (this.storage === v) { this.openMenu = null; return; }
-      this._animateFileQuery(() => { this.storage = v; });
+      this._animateFileQuery(() => { this._routeFilterOverride = false; this.storage = v; });
     },
     setSort(v) {
       this._animateFileQuery(() => { this.sort = v; });
     },
     setFilter(v) {
-      this._animateFileQuery(() => { this.filter = v; });
+      this._animateFileQuery(() => { this._routeFilterOverride = false; this.filter = v; });
     },
     clearFileFilters() {
       this._animateFileQuery(() => {
-        this.fileType = 'all';
+        if (this.libraryCategory) this.switchLibraryCategory('');
+        else this.fileType = 'all';
         this.storage = 'all';
         this.filter = 'all';
       });
@@ -1030,6 +1053,87 @@ window.KVaultAdminFiles = {
     },
   },
   listMethods: {
+    /** Keep the file tab's return link in sync after in-document history changes.
+     * Browser Back can leave this view without invoking goSection(). @returns {void} */
+    rememberFileHref() {
+      this._fileHref = location.pathname + location.search;
+    },
+    /** Non-persistent category state; explicit file/folder locators always take priority.
+     * @param {URLSearchParams} params @returns {string} */
+    readLibraryCategory(params) {
+      const type = params.get('type');
+      return params.get('scope') === 'all' && type !== 'all' && this.typeOptions.some(o => o.value === type) ? type : '';
+    },
+    /** Decode a file entry point without reading the library or changing device preferences.
+     * @returns {AdminFileRoute} */
+    readFileRoute() {
+      const params = new URLSearchParams(location.search);
+      const target = this.readUploadResultLocation(params);
+      const category = target ? '' : this.readLibraryCategory(params);
+      const query = params.get('q');
+      const scope = params.get('scope');
+      return {target, category, query, scope: !target && !category && query?.trim() &&
+        (scope === 'all' || scope === 'folder') ? scope : ''};
+    },
+    /** Apply only explicit URL state; plain admin searches are never written to the URL.
+     * @param {AdminFileRoute} route @returns {void} */
+    applyFileRoute({target, category, query, scope}) {
+      this.fileUploadRouteState = target ? 'waiting' : '';
+      const changed = this.libraryCategory !== category;
+      if (target || changed || scope) this.applyLibraryCategory(category);
+      if (scope || this._scopedFileSearch) this.searchScope = scope || 'folder';
+      if (target || changed || query !== null || this._fileRouteHadSearch) this.search = target ? '' : query || '';
+      this._scopedFileSearch = Boolean(scope);
+      this._fileRouteHadSearch = query !== null;
+    },
+    /** A new folder or root entry is independent of the scoped URL it came from. @returns {void} */
+    leaveRoutedFileSearch() {
+      this._scopedFileSearch = this._fileRouteHadSearch = false;
+      this.search = '';
+      this.searchScope = 'folder';
+    },
+    /** Keep edits to a scoped search on the same history entry, so Back restores the actual query.
+     * @returns {void} */
+    syncScopedFileSearch() {
+      if (!this._scopedFileSearch || this.activeSection !== 'files') return;
+      try {
+        const url = new URL(location.href);
+        if (this.search.trim()) {
+          url.searchParams.set('q', this.search);
+          url.searchParams.set('scope', this.searchScope);
+        } else {
+          url.searchParams.delete('q');
+          url.searchParams.delete('scope');
+          this._scopedFileSearch = this._fileRouteHadSearch = false;
+        }
+        if (url.search === location.search) return;
+        history.replaceState(history.state, '', url);
+        this.rememberFileHref();
+      } catch { /* Filtering still works when the History API is unavailable. */ }
+    },
+    /** @param {string} type @returns {void} */
+    applyLibraryCategory(type) {
+      this._routeFilterOverride = true;
+      this.libraryCategory = type;
+      this.fileType = type || 'all';
+      this.storage = this.filter = 'all';
+      this.folderPath = '';
+      this.currentPage = 1;
+    },
+    /** Replace the category URL for a manual filter change; folder Back is unaffected.
+     * @param {string} type @returns {void} */
+    switchLibraryCategory(type) {
+      if (type === this.libraryCategory) return;
+      this.applyLibraryCategory(type);
+      try {
+        const url = new URL(location.href);
+        if (type) url.searchParams.set('type', type);
+        else { url.searchParams.delete('type'); url.searchParams.delete('scope'); }
+        history.replaceState(history.state, '', url);
+        this.rememberFileHref();
+      } catch { /* Filtering still works without history. */ }
+      void this.loadList();
+    },
     async loadList(opts = {}) {
       const sequence = this._fileLoadSeq = (this._fileLoadSeq || 0) + 1;
       if (!opts.silent) this.loadingMore = true;
@@ -1039,6 +1143,7 @@ window.KVaultAdminFiles = {
         let after = null;
         do {
           const params = new URLSearchParams({ view: 'browser' });
+          if (this.libraryCategory) { params.set('scope','all'); params.set('type',this.libraryCategory); }
           if (after) params.set('after', after);
           const result = await KVault.fetchJSON('/api/manage/list?' + params);
           if (sequence !== this._fileLoadSeq) return;
@@ -1150,6 +1255,12 @@ window.KVaultAdminFiles = {
     async refresh() {
       if (this.fileWorkspaceAuth !== 'ready') return this.initializeFileWorkspace();
       await Promise.all([this.loadFolders(), this.loadList()]);
+      // Resolve the *current* destination (never a superseded route). Manual refresh
+      // can retry a missing folder or a failed first load without reloading the page.
+      if (this.activeSection === 'files' && this.fileUploadRouteState) {
+        const target = this.readUploadResultLocation();
+        if (target) await this.showUploadResultLocation(target);
+      }
     },
   },
   treeMethods: {
@@ -1270,16 +1381,24 @@ window.KVaultAdminFiles = {
           }
         }
         // A deep link or a restored location may not have an in-app Back entry.
-        history.replaceState({ ...state, kvaultFileFolder: path, kvaultFileTrail: [] }, '', fileFolderHistoryUrl());
+        history.replaceState({ ...state, kvaultFileFolder: path, kvaultFileTrail: [] }, '', fileFolderHistoryUrl(path));
       } catch { /* Native history is optional; the in-page navigation still works. */ }
       this.selectFolder(path);
     },
 
-    /** @param {string} path @param {boolean} [recordHistory] @returns {void} */
+    /** @param {string} path @param {boolean} [recordHistory] @returns {void|Promise<void>} */
     selectFolder(path, recordHistory = false) {
       const next = this.normalizeFolderPath(path);
-      if (next === this.folderPath) return;
-      if (recordHistory) recordFolderStep(this.folderPath, next);
+      const leaveCategory = Boolean(this.libraryCategory);
+      const leaveSearch = Boolean(this._scopedFileSearch);
+      if (next === this.folderPath && !leaveCategory && !leaveSearch) return;
+      this.fileUploadRouteState = ''; // an explicit folder selection supersedes the original deep link
+      if (recordHistory) {
+        recordFolderStep(this.folderPath, next);
+        this.rememberFileHref();
+      }
+      if (leaveCategory) this.applyLibraryCategory('');
+      if (leaveSearch) this.leaveRoutedFileSearch();
       /* 方向感知转场：进入子目录（路径深度增加）→ view-forward，新目录从右侧
          推入、旧目录向左退出；返回上级/根目录（深度减少）→ view-back，方向相反。
          复用视图切换那套 .view-forward/back（design-system.css）：非线性
@@ -1299,6 +1418,7 @@ window.KVaultAdminFiles = {
       try { localStorage.setItem('adminFolderPath', this.folderPath); } catch (e) {}
       /* 选中即展开祖先链，保证该节点在树里可见（对齐 index 的 selectUploadFolder） */
       if (next) this.autoExpandAncestors(next);
+      if (leaveCategory) return this.loadList();
     },
   },
   actionMethods: {

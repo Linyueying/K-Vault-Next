@@ -275,7 +275,7 @@ test('browser: real admin read-only report handles retry, coverage and paging on
         return request.fulfill({status:404});
       });
       try {
-        await page.goto(origin + '/admin/system');
+        await page.goto(origin + '/admin/system#maintenance-settings');
         const panel = page.getByRole('region', {name:'数据一致性检查'});
         const button = panel.getByRole('button', {name:'运行只读检查'});
         await button.waitFor();

@@ -23,7 +23,8 @@
     <link rel="stylesheet" href="/assets/css/transfer-console.css" />
     <link rel="stylesheet" href="/assets/css/index.css?v=result-file-menu-1" />
     <link rel="stylesheet" href="/assets/css/airdrop.css" />
-    <script src="/assets/js/theme.js?v=20260305"></script>
+    <script src="/assets/js/device-preferences.js"></script>
+<script src="/assets/js/theme.js?v=20260305"></script>
     <script defer src="/assets/js/app-core.js"></script>
     <script defer src="/assets/js/download-engine.js"></script>
     <link rel="stylesheet" href="/assets/css/quick-look.css">
@@ -48,16 +49,8 @@
             <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
             <span class="kv-brand__tag">上传台 · {{ versionLabel }}</span>
           </a>
-          <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
-            <a href="/">首页</a>
-            <a href="/upload.html" aria-current="page">上传</a>
-            <a href="/show">Show</a>
-            <a href="/vault.html">密码库</a>
-            <a href="/webdav.html">接入</a>
-            <a href="/admin/files">后台</a>
-          </nav>
           <div class="kv-actions">
+            <a :href="uploadReturn.href" class="btn btn--sm" data-upload-return>{{ uploadReturn.label }}</a>
             <button class="kv-theme" type="button" @click="toggleLiquidTheme" :title="currentTheme === 'dark' ? '浅色模式' : '深色模式'" aria-label="切换主题">
               <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
@@ -65,13 +58,6 @@
               <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4" />
                 <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-            </button>
-            <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 7h16" />
-                <path d="M4 12h16" />
-                <path d="M4 17h16" />
               </svg>
             </button>
           </div>
@@ -93,7 +79,7 @@
           <section class="card panel" aria-labelledby="transfer-retry-title">
             <div class="panel__head">
               <h1 class="panel__title" id="transfer-retry-title">重试传输</h1>
-              <a class="btn btn--sm" href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看传输</a>
+              <a v-if="transferRecordsAllowed" class="btn btn--sm" href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看传输</a>
             </div>
             <p v-if="authChecking" role="status">正在检查上传权限…</p>
             <p v-else-if="!transferRecordsAllowed" role="status">
@@ -404,13 +390,17 @@
           </section>
         </transition>
 
-        <p v-if="transferRecordsAllowed && (uploadingFiles.length || urlTasks.length)" class="kv-transfer-card__detail">
-          <a href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看全部传输</a>。上传期间请保留本页，暂停和继续仍在本页操作。
-        </p>
+        <div class="quick-actions upload-tools" role="group" aria-label="队列工具">
+          <button type="button" class="btn" data-upload-tool="options" aria-haspopup="dialog" @click="openDrawer('storage')"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>上传选项</span></button>
+          <button type="button" class="btn" data-upload-tool="history" aria-haspopup="dialog" :disabled="authChecking" @click="openDrawer('history')"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>本地历史</span></button>
+          <button type="button" class="btn" data-upload-tool="menu" aria-haspopup="dialog" @click="openDrawer('menu')"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>更多工具</span></button>
+          <a v-if="transferRecordsAllowed" class="btn" href="/admin/transfers" target="_blank" rel="noopener" title="在新标签页查看，不中断本页任务"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3v16m-4-4 4 4 4-4M17 21V5m-4 4 4-4 4 4"/></svg><span>查看传输</span></a>
+        </div>
+        <p v-if="uploadingFiles.length || urlTasks.length" class="kv-transfer-card__detail">请保留此上传台，暂停、继续和取消都在这里操作。</p>
 
 <!-- 上传队列 —— 独立组件（见 index.js 的 uploadQueueComponent）。
      队列是整页里变化最频繁的部分（进度每秒都在动），单独成组件之后它的更新
-     不再带着上传区 / 抽屉 / 历史 / dock / 交付面板一起重新生成 vnode。
+     不再带着上传区 / 抽屉 / 历史 /  交付面板一起重新生成 vnode。
      注意这里只传 files 的引用：父组件一旦读取队列元素的内容，
      这份「高频变化」就会重新变成父组件的依赖。 -->
 <upload-queue :files="uploadingFiles" :ui="queueUi" :actions="queueActions"
@@ -533,33 +523,6 @@
         </template>
       </main>
 
-      <!-- 底部 Dock：复用后台的产品导航，只保留上传台入口 -->
-      <nav v-if="!transferRetryId" class="dock kv-bottom-dock" aria-label="上传台导航"
-           ref="dockEl"
-           :class="{ 'is-dragging': dockDragActive }"
-           :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
-           @keydown="onDockNavKey"
-           @pointerdown="onDockPointerDown"
-           @pointermove="onDockPointerMove"
-           @pointerup="onDockPointerUp"
-           @pointercancel="onDockPointerCancel">
-        <!-- 滑动指示器：独立绝对定位层，位于按钮之下 -->
-        <span class="dock__indicator" aria-hidden="true"></span>
-
-        <button type="button" class="dock__btn" data-dock-slot="0" :class="{ active: !showDrawer }" :aria-current="!showDrawer ? 'page' : null" @click="onDockClick(0, () => (showDrawer = false))">
-          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg><span>上传</span>
-        </button>
-        <button type="button" class="dock__btn" data-dock-slot="1" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 1 ? 'true' : null" @click="onDockClick(1, () => openDrawer('storage'))" :class="{ active: showDrawer && dockIndicatorIndex === 1 }">
-          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>上传设置</span>
-        </button>
-        <button type="button" class="dock__btn" data-dock-slot="2" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 2 ? 'true' : null" @click="onDockClick(2, () => openDrawer('history'))" :class="{ active: showDrawer && activeDrawerTab === 'history' }">
-          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>本地历史</span>
-        </button>
-        <button type="button" class="dock__btn" data-dock-slot="3" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 3 ? 'true' : null" @click="onDockClick(3, () => openDrawer('menu'))" :class="{ active: showDrawer && activeDrawerTab === 'menu' }">
-          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>更多功能</span>
-        </button>
-      </nav>
-
       <!-- 抽屉 -->
       <transition name="sheet">
       <div class="modal-mask modal-mask--bottom" v-if="showDrawer" @click.self="closeDrawer">
@@ -595,10 +558,10 @@
             </div>
 
             <div class="settings-group">
-              <div class="settings-group__header">存储节点</div>
+              <div class="settings-group__header">{{ isGuest ? '存储节点' : '本次上传节点' }}</div>
               <div class="settings-list">
                 <button class="settings-row" :class="{ selected: storageMode === 'telegram', locked: !isStorageAvailable('telegram') }"
-                  :disabled="!isStorageAvailable('telegram')" @click="setStorageMode('telegram')">
+                  :disabled="!isStorageAvailable('telegram')" @click="setTaskStorageMode('telegram')">
                   <span class="settings-row__icon ico--blue"><i class="fab fa-telegram"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">Telegram 频道</span>
@@ -612,7 +575,7 @@
                   <button class="settings-row" v-for="opt in selectableStorageNodeOptions" :key="opt.value"
                     :class="{ selected: storageMode === opt.value, locked: !isStorageAvailable(opt.value) }"
                     :disabled="!isStorageAvailable(opt.value)"
-                    @click="isStorageAvailable(opt.value) && setStorageMode(opt.value)">
+                    @click="isStorageAvailable(opt.value) && setTaskStorageMode(opt.value)">
                     <span class="settings-row__icon" :style="{ '--icon-bg': opt.color + '22', '--icon-fg': opt.color }"><i :class="opt.icon"></i></span>
                     <span class="settings-row__text">
                       <span class="settings-row__title">{{ opt.label }}</span>
@@ -625,39 +588,10 @@
               </div>
             </div>
 
-            <div class="settings-group" v-if="!isGuest">
-              <div class="settings-group__header">上传</div>
-              <div class="settings-list">
-                <div class="settings-row settings-row--static" v-if="hasAnyOtherStorage">
-                  <span class="settings-row__icon ico--sky"><i class="fas fa-shuffle"></i></span>
-                  <span class="settings-row__text">
-                    <span class="settings-row__title">超限自动回落 <span class="row-tag" v-if="overflowFallbackActive">ON</span></span>
-                    <span class="settings-row__sub" v-if="overflowFallbackActive">超过 {{ currentUploadLimitLabel }} 自动切换至 {{ storageLabel(overflowFallbackMode) }}（上限 {{ formatSize(effectiveUploadLimit(overflowFallbackMode)) }}）</span>
-                    <span class="settings-row__sub" v-else-if="overflowFallback">当前节点已是最大容量上限，无需回落</span>
-                    <span class="settings-row__sub" v-else>文件超出当前节点上限时直接拦截，不自动切换</span>
-                  </span>
-                  <label class="switch" title="开启后，当文件超出当前存储节点单文件上限时，自动切换至已配置的更大容量节点">
-                    <input type="checkbox" :checked="overflowFallback" @change="setOverflowFallback($event.target.checked)" />
-                    <span class="switch__track"></span><span class="switch__thumb"></span>
-                  </label>
-                </div>
-
-                <div class="settings-row settings-row--static">
-                  <span class="settings-row__icon ico--violet"><i class="fas fa-bolt"></i></span>
-                  <span class="settings-row__text">
-                    <span class="settings-row__title">并行上传 <span class="row-tag" v-if="isParallelActive()">ON</span></span>
-                    <span class="settings-row__sub">{{ isParallelActive() ? '大文件 2 路并发；Telegram 受自身限流逐条发送' : '关闭时逐个上传，网络不稳时更稳妥' }}</span>
-                  </span>
-                  <label class="switch" title="开启后大文件最多 2 路并发（受 Cloudflare 单实例 128MB 内存与后端并发配额限制）">
-                    <input type="checkbox" :checked="parallelUpload" @change="setParallelUpload($event.target.checked)" />
-                    <span class="switch__track"></span><span class="switch__thumb"></span>
-                  </label>
-                </div>
-              </div>
-              <div class="settings-group__footer">
-                开启并行上传后大文件按 2 路并发；开启超限自动回落可在文件超出主节点上限时自动兜底到更大容量节点。
-              </div>
-            </div>
+            <a v-if="isAuthenticated" class="settings-row" href="/admin/system#device-settings" target="_blank" rel="noopener">
+              <span class="settings-row__text"><span class="settings-row__title">本机上传偏好</span>
+              <span class="settings-row__sub">设置默认节点、并行与超限回落</span></span>
+            </a>
 
             </template>
           </div>
@@ -902,10 +836,10 @@
             </transition>
           </div>
 
-          <!-- Tab 4: 系统导航 -->
+          <!-- Tab 4: 更多工具 -->
           <div v-else key="menu" class="drawer-pane"
                :class="{ 'drawer-pane--dragging': drawerPaneDragging }" :style="drawerPaneStyle">
-            <div class="settings-group" v-if="!isGuest">
+            <div class="settings-group" v-if="isAuthenticated">
               <div class="settings-group__header">扩展工具</div>
               <div class="settings-list">
                 <a href="/show" class="settings-row">
@@ -946,7 +880,7 @@
             <div class="settings-group">
               <div class="settings-group__header">偏好</div>
               <div class="settings-list">
-                <button class="settings-row" @click="toggleLiquidTheme">
+                <button v-if="isGuest" class="settings-row" @click="toggleLiquidTheme">
                   <span class="settings-row__icon ico--violet"><i :class="currentTheme === 'dark' ? 'fas fa-sun' : 'fas fa-moon'"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">外观主题</span>
@@ -964,7 +898,7 @@
               </div>
             </div>
 
-            <div class="settings-group">
+            <div v-if="isGuest" class="settings-group">
               <div class="settings-list">
                 <div class="settings-row" role="button" tabindex="0"
                   :class="{ 'row-is-open': devOptionsExpanded }"
@@ -1065,7 +999,7 @@
       <!-- 隔空投送（Beta）
            独立组件，实现在 assets/js/airdrop.js。放在这里与其余弹层并列，
            遮罩层级、dialog 过渡、点击遮罩关闭等行为全部沿用同一套实现。 -->
-      <airdrop-panel
+      <airdrop-panel ref="airdropPanel"
         :visible="airdropVisible"
         :is-guest="!isAuthenticated"
         :capability="airdropCapability"
@@ -1300,6 +1234,7 @@
     <script defer src="/assets/js/airdrop.js"></script>
     <script defer src="/assets/js/transfer-records.js"></script>
     <script defer src="/assets/js/transfer-center.js"></script>
+    <script defer src="/assets/js/transfer-navigation.js"></script>
     <script defer src="/assets/js/upload-metrics.js"></script>
     <script defer src="/assets/js/index-folder-node.js"></script>
     <script defer src="/assets/js/index-dialog.js"></script>
