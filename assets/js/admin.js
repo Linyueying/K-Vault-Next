@@ -1335,7 +1335,7 @@ const __kvApp = Vue.createApp({
     this.onSectionEnter(this.activeSection);
     this.revealStorageSettings();
     /* pushState 不触发 hashchange，历史回退走 popstate */
-    this._popHandler = () => {
+    this._popHandler = (event) => {
       const s = this.sectionFromPath();
       if (this.isLegacyStorageRoute()) {
         try { history.replaceState(null, '', '/admin/system' + location.search + STORAGE_SETTINGS_HASH); } catch (e) { /* noop */ }
@@ -1352,6 +1352,7 @@ const __kvApp = Vue.createApp({
         window.scrollTo(0, 0);
         this.onSectionEnter(s);
       }
+      if (s === 'files') this.restoreFileFolderHistory(event.state?.kvaultFileFolder);
       this.revealStorageSettings();
     };
     window.addEventListener('popstate', this._popHandler);

@@ -176,7 +176,7 @@
   <section class="toolbar-card">
     <div class="file-toolbar-path">
       <nav class="toolbar-crumbs" aria-label="当前目录路径">
-        <button v-if="crumbs.length" type="button" class="folder-crumb entry-location" @click="selectFolder('')">
+        <button v-if="crumbs.length" type="button" class="folder-crumb entry-location" @click="goToFileAncestor('')">
           <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
           </svg>
@@ -193,7 +193,7 @@
             <path d="m9 18 6-6-6-6"/>
           </svg>
           <button v-if="index < crumbs.length - 1" type="button" class="folder-crumb entry-location"
-                  :title="c.name" @click="selectFolder(c.path)">{{ c.name }}</button>
+                  :title="c.name" @click="goToFileAncestor(c.path)">{{ c.name }}</button>
           <span v-else class="folder-crumb" aria-current="location" :title="c.name">{{ c.name }}</span>
         </span>
       </nav>
@@ -380,7 +380,10 @@
       <div v-if="viewMode==='list' && visibleFileEntries.length" class="file-list-heading" aria-hidden="true">
         <span>名称</span><span>上传时间</span><span>大小</span><span>存储节点</span><span></span>
       </div>
-      <div class="view-stage" ref="viewStage" :class="{'view-stage--grid': viewMode==='grid', 'is-locking': stageLocking, 'is-settling': stageSettling}">
+      <div class="view-stage" ref="viewStage"
+           :class="{'view-stage--grid': viewMode==='grid', 'can-swipe-folder': !!folderPath, 'is-locking': stageLocking, 'is-settling': stageSettling}"
+           @touchstart.passive="startFileFolderSwipe" @touchmove.passive="moveFileFolderSwipe"
+           @touchend="finishFileFolderSwipe" @touchcancel.passive="cancelFileFolderSwipe">
         <transition :name="viewTransition" @before-leave="disableOutgoingFileEntries">
           <div data-entry-collection :class="viewMode==='grid' ? 'vault-grid' : 'vault-list'"
                :key="viewMode + ':' + navSeq" :role="visibleFileEntries.length ? 'list' : null"

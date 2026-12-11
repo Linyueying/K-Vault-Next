@@ -1033,6 +1033,9 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    本页自行管理切换期间的位置（lockStageHeight / preSettleStage），
    不需要浏览器的锚定补偿。 */
 .view-stage{position:relative;display:flex;flex-direction:column;gap:var(--sp-3);width:100%;align-items:stretch;overflow-anchor:none}
+/* Keep scrolling and pinch-to-zoom native while recognizing an in-page folder swipe. */
+.view-stage.can-swipe-folder{touch-action:pan-y pinch-zoom}
+
 
 /* 切换视图时锁住舞台高度，吞掉离场瞬间的高度塌陷。
    ── 背景（2026-10-02 实测）──

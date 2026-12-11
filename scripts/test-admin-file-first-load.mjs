@@ -579,3 +579,103 @@ test('browser: overlapping individual deletes and undo are processed once in ord
   assert.deepEqual(calls, [...expected, ['trash', 'c.txt'], ['trash', 'd.txt']]);
   assert.deepEqual(errors, []);
 });
+
+test('browser: mobile swipes and browser Back return through file folders', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 30_000,
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 360, height: 760 }, hasTouch: true, isMobile: true });
+  page.setDefaultTimeout(3500);
+  const origin = 'http://127.0.0.1:49227';
+  const mime = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' };
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === '/outside') return route.fulfill({ contentType: 'text/html', body: '<a href="/admin/files">Files</a>' });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
+    if (url.pathname === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
+    if (url.pathname === '/api/manage/folders') return route.fulfill({ json: { folders: [
+      { path: '资料' }, { path: '资料/图片' }, { path: '资料/图片/空目录' },
+    ] } });
+    if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { success: true, phase: 'ready' } });
+    if (url.pathname.startsWith('/assets/')) {
+      try { return await route.fulfill({ contentType: mime[url.pathname.split('.').pop()] || 'application/octet-stream',
+        body: readFileSync(new URL('..' + url.pathname, import.meta.url)) }); }
+      catch { return route.fulfill({ status: 404 }); }
+    }
+    return route.fulfill({ status: 404 });
+  });
+
+  const current = page.locator('.toolbar-crumbs [aria-current="location"]');
+  const expectFolder = async name => {
+    await current.getByText(name, { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, '/admin/files');
+  };
+  const files = page.locator('[data-section="files"]');
+  const stage = files.locator('.view-stage');
+  const open = name => files.getByRole('listitem', { name: name + '，文件夹', exact: true }).tap();
+  const touch = await page.context().newCDPSession(page);
+  const swipe = async (dx, dy, from = 12) => {
+    await stage.scrollIntoViewIfNeeded();
+    // The browser sees touch input, not hand-dispatched event listeners.
+    const area = await stage.boundingBox();
+    const x = Math.round(area.x + from), y = Math.round(area.y + 35);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{x, y}] });
+    for (let i = 1; i <= 6; i++) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchMove',
+        touchPoints: [{ x: Math.round(x + dx * i / 6), y: Math.round(y + dy * i / 6) }] });
+    }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await page.goto(origin + '/outside');
+  await page.getByRole('link', { name: 'Files' }).tap();
+  await open('资料');
+  await open('图片');
+  await expectFolder('图片');
+  await page.goBack();
+  await expectFolder('资料');
+  await page.goForward();
+  await expectFolder('图片');
+
+  await swipe(10, 90);
+  await expectFolder('图片');
+  await swipe(100, 0, 55);
+  await expectFolder('图片');
+  const emptyFolder = files.getByRole('listitem', { name: '空目录，文件夹', exact: true });
+  await emptyFolder.press('Space');
+  await files.getByRole('listitem', { name: '空目录，文件夹，已选中', exact: true }).waitFor();
+  await swipe(110, 0);
+  await expectFolder('图片');
+  await page.keyboard.press('Escape');
+  await swipe(110, 9);
+  await expectFolder('资料');
+  await swipe(110, 0);
+  await expectFolder('根目录');
+  await swipe(110, 0);
+  await expectFolder('根目录');
+  await page.goBack();
+  assert.equal(new URL(page.url()).pathname, '/outside', 'root back leaves normally');
+
+  await page.getByRole('link', { name: 'Files' }).tap();
+  await open('资料');
+  await open('图片');
+  await files.getByRole('navigation', { name: '当前目录路径' }).getByRole('button', { name: '根目录' }).tap();
+  await expectFolder('根目录');
+  await page.goBack();
+  assert.equal(new URL(page.url()).pathname, '/outside', 'breadcrumb unwinds the existing folder history');
+
+  await page.goto(origin + '/admin/files?folder=' + encodeURIComponent('资料/图片'));
+  await expectFolder('图片');
+  await files.getByRole('button', { name: '列表视图' }).tap();
+  await swipe(110, 0);
+  await expectFolder('资料');
+  await swipe(110, 0);
+  await expectFolder('根目录');
+  assert.deepEqual(errors, []);
+});

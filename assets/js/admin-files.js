@@ -2,6 +2,27 @@
 (function () {
 // DOM-only tickets: a cancelled animation from an older open cycle cannot close a reopened dialog.
 const fileDialogExits = new WeakMap();
+/** @type {WeakMap<object, {id: number, x: number, y: number, path: string, seq: number}>} */
+const folderSwipes = new WeakMap();
+
+/** @returns {URL} */
+function fileFolderHistoryUrl() {
+  const url = new URL(location.href);
+  // Upload-location links are one-time entry points, not the next folder's URL.
+  url.searchParams.delete('locate');
+  url.searchParams.delete('folder');
+  return url;
+}
+
+/** @param {string} from @param {string} to @returns {void} */
+function recordFolderStep(from, to) {
+  try {
+    const state = history.state || {};
+    const trail = state.kvaultFileFolder === from && Array.isArray(state.kvaultFileTrail) ? state.kvaultFileTrail : [];
+    history.replaceState({ ...state, kvaultFileFolder: from, kvaultFileTrail: trail }, '');
+    history.pushState({ kvaultFileFolder: to, kvaultFileTrail: [...trail.slice(-31), from] }, '', fileFolderHistoryUrl());
+  } catch { /* In-app navigation still works without the History API. */ }
+}
 
 window.KVaultAdminFiles = {
   folderNodeComponent: window.KVaultAdminFolderNode,
@@ -453,7 +474,7 @@ window.KVaultAdminFiles = {
       else item.selected = selected;
     },
     openEntry(item, trigger) {
-      if (item.__isFolder) this.selectFolder(item.path);
+      if (item.__isFolder) this.selectFolder(item.path, true);
       else this.openPreview(item, trigger);
     },
     fileTabIndex(item) {
@@ -472,7 +493,7 @@ window.KVaultAdminFiles = {
     async revealEntryFolder(item) {
       const key = this.entryKey(item);
       this.search = '';
-      this.selectFolder(this.entryParent(item));
+      this.selectFolder(this.entryParent(item), true);
       await this.$nextTick();
       const index = this.currentEntries.findIndex(entry => this.entryKey(entry) === key);
       if (index < 0) return;
@@ -1157,9 +1178,87 @@ window.KVaultAdminFiles = {
     onTreeNodeDragleave() { this.drag.target = null; },
     onTreeNodeDrop(path, e) { return this.dropFolder(path, e); },
 
-    selectFolder(path) {
+    /** Apply a browser Back or Forward entry for this file workspace.
+     * @param {unknown} path @returns {void} */
+    restoreFileFolderHistory(path) {
+      if (typeof path !== 'string' || this.normalizeFolderPath(path) !== path) return;
+      let next = path;
+      if (this.folderListReady && this.fileListReady) {
+        const exists = dir => this.moveFolderIndex.has(dir) || this.files.some(file => this.entryParent(file) === dir);
+        while (next && !exists(next)) next = next.slice(0, Math.max(0, next.lastIndexOf('/')));
+      }
+      this.selectFolder(next);
+    },
+
+    /** @returns {boolean} */
+    canSwipeFileFolder() {
+      return this.activeSection === 'files' && !!this.folderPath && !this.longPressActive &&
+        !this.selectedCount && !this.filterSheetOpen && !this.openMenu && !document.querySelector('dialog[open]');
+    },
+
+    /** @param {TouchEvent} event @returns {void} */
+    startFileFolderSwipe(event) {
+      folderSwipes.delete(this);
+      if (event.touches.length !== 1 || !this.canSwipeFileFolder() ||
+          event.target instanceof Element && event.target.closest('button, a, input, textarea, select, [contenteditable]')) return;
+      const finger = event.touches[0], left = this.$refs.viewStage.getBoundingClientRect().left;
+      if (finger.clientX < left || finger.clientX - left > 36) return;
+      folderSwipes.set(this, { id: finger.identifier, x: finger.clientX, y: finger.clientY,
+        path: this.folderPath, seq: this.navSeq });
+    },
+
+    /** @param {TouchEvent} event @returns {void} */
+    moveFileFolderSwipe(event) {
+      const start = folderSwipes.get(this), finger = event.touches[0];
+      if (!start) return;
+      if (event.touches.length !== 1 || finger.identifier !== start.id ||
+          (Math.abs(finger.clientY - start.y) > 14 &&
+           Math.abs(finger.clientY - start.y) >= Math.abs(finger.clientX - start.x))) {
+        this.cancelFileFolderSwipe();
+      }
+    },
+
+    /** @returns {void} */
+    cancelFileFolderSwipe() { folderSwipes.delete(this); },
+
+    /** @param {TouchEvent} event @returns {void} */
+    finishFileFolderSwipe(event) {
+      const start = folderSwipes.get(this), finger = event.changedTouches[0];
+      this.cancelFileFolderSwipe();
+      if (!start || !finger || event.touches.length || start.id !== finger.identifier ||
+          start.path !== this.folderPath || start.seq !== this.navSeq || !this.canSwipeFileFolder()) return;
+      const dx = finger.clientX - start.x, dy = Math.abs(finger.clientY - start.y);
+      if (dx < 76 || dy > 48 || dx < 2 * dy) return;
+      if (event.cancelable) event.preventDefault(); // Avoid activating the item under the swipe.
+      this.cancelCardPress();
+      this.goToFileAncestor(this.folderPath.slice(0, Math.max(0, this.folderPath.lastIndexOf('/'))));
+    },
+
+    /** Navigate an existing breadcrumb without putting the child behind it in history.
+     * @param {string} path @returns {void} */
+    goToFileAncestor(path) {
+      const current = this.folderPath;
+      if (!current || (path && !current.startsWith(path + '/'))) return;
+      try {
+        const state = history.state || {}, trail = state.kvaultFileTrail;
+        if (state.kvaultFileFolder === current && Array.isArray(trail)) {
+          const index = trail.lastIndexOf(path);
+          if (index !== -1) {
+            history.go(index - trail.length);
+            return;
+          }
+        }
+        // A deep link or a restored location may not have an in-app Back entry.
+        history.replaceState({ ...state, kvaultFileFolder: path, kvaultFileTrail: [] }, '', fileFolderHistoryUrl());
+      } catch { /* Native history is optional; the in-page navigation still works. */ }
+      this.selectFolder(path);
+    },
+
+    /** @param {string} path @param {boolean} [recordHistory] @returns {void} */
+    selectFolder(path, recordHistory = false) {
       const next = this.normalizeFolderPath(path);
       if (next === this.folderPath) return;
+      if (recordHistory) recordFolderStep(this.folderPath, next);
       /* 方向感知转场：进入子目录（路径深度增加）→ view-forward，新目录从右侧
          推入、旧目录向左退出；返回上级/根目录（深度减少）→ view-back，方向相反。
          复用视图切换那套 .view-forward/back（design-system.css）：非线性
