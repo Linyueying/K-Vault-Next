@@ -76,7 +76,7 @@ K-Vault-Next 是一个跑在 **Cloudflare Pages** 上的 Serverless 云盘 / 图
 - **共享 JS**：`assets/js/app-core.js`（挂载在 `window.KVault`）—— `formatBytes` / `toast` / `copy` / `fetchJSON` / `formatTime` 等全局唯一实现；传输引擎独立拆分为 `assets/js/upload-engine.js`（`window.KVaultUploadEngine`）与 `assets/js/download-engine.js`（`window.KVaultDownloadEngine`，并自动镜像到 `window.KVault`）
 - **页面级样式只允许写本页增量**，禁止在页面内联 `<style>` 定义 `@keyframes` 或覆盖共享实现
 - **守卫脚本**：`npm run check` 一键串联 `check_style.py`、`check_tokens.py`、`check_styles.py`、`check_shared.py`、`check_functions.py` 与 `verify-templates.mjs`
-- **页面清单及边界**：见[架构设计规范 §2](../../架构设计规范.md#2-前端页面管组合共享层管机制)，其中明确区分业务入口、兼容跳转和备用页。
+- **页面清单及边界**：见[架构设计规范 §2](../../architecture-design-spec.md#2-前端页面管组合共享层管机制)，其中明确区分业务入口、兼容跳转和备用页。
 
 ### 2. 后端
 

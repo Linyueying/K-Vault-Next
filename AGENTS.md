@@ -3,7 +3,7 @@
 ## 开工
 
 - 项目是个人云盘／图床，部署于 Cloudflare Pages + Pages Functions。优先用现有机制解决实际需求；即使典型并发低，也要保留跨标签、重复请求和断线重试时的鉴权、数据隔离、原子限额及防重复处理。不可把已有的原子配额预占／条件写改为先读再写，也不可把 KV 的尽力限制当成跨实例硬上限。
-- 先读[架构设计规范](架构设计规范.md)确定改动归属。按需查[前端设计规范](design.md)、[传输参考](docs/reference/upload-download-optimization.md)、[D1 迁移清单](docs/guides/d1-migration-checklist.md)与[文档导航](docs/README.md)，不用通读全部材料。
+- 先读[架构设计规范](architecture-design-spec.md)确定改动归属。按需查[前端设计规范](design.md)、[传输参考](docs/reference/upload-download-optimization.md)、[D1 迁移清单](docs/guides/d1-migration-checklist.md)与[文档导航](docs/README.md)，不用通读全部材料。
 - 先定位入口、存储后端和出错阶段；先用最小回归固定行为，再动实现。改共享逻辑还要抽查主要调用方。
 
 ## 改动边界
