@@ -456,6 +456,7 @@ html[data-theme="dark"] .card-thumb--folder{color:#fcd34d}
 html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
 /* 让底板在切换期间留在舞台上，不跟着离场分支消失。 */
 .vault-list{display:flex;flex-direction:column;gap:0;width:100%;flex:1}
+ul.vault-list{list-style:none;margin:0;padding:0}
 .vault-list[role="list"]{--file-list-radius:var(--r-md);border:1px solid transparent;border-radius:var(--file-list-radius)}
 .view-stage:not(.view-stage--grid){border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
 .view-stage .vault-list>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
@@ -496,6 +497,11 @@ html[data-theme="dark"] .row-thumb--folder{color:#fcd34d}
 .file-entry-subtitle .entry-location{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-list-heading,.vault-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
 .file-list-heading{padding:0 var(--sp-3);color:var(--text-muted);font-size:var(--fs-xs);font-weight:600}
+.vault-row.trash-list-row{grid-template-columns:44px minmax(0,1fr) 44px}
+.trash-list-row .act{width:44px;height:44px}
+.trash-row-check{display:grid;place-items:center;min-height:44px;cursor:pointer}
+.trash-list-row .row-thumb{cursor:default}
+.trash-row-details{display:flex;flex-wrap:wrap;column-gap:var(--sp-2)}
 .file-list-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-xs);color:var(--text-sub)}
 .file-compact-details{display:none}
 .row-thumb .card-picked{inset:auto 0 0 auto;width:17px;height:17px;font-size:.55rem}
@@ -1672,6 +1678,7 @@ html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-sh
 .file-action-dialog.is-up.is-closing{transform:scale(.92) translate3d(0,4px,0)}
 .file-action-dialog::backdrop{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
 .file-action-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:6px 0}
+.file-action-opt:disabled{opacity:.45;cursor:not-allowed;background:transparent}
 .file-action-dialog .file-action-opt.is-danger,
 .file-action-dialog .file-action-opt.is-danger .file-action-opt__ico{color:var(--c-danger-strong);opacity:1}
 .file-action-dialog .file-action-opt.is-danger:hover,

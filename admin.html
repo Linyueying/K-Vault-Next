@@ -564,43 +564,41 @@
         </div>
       </div>
 
-      <ul v-if="trashItems.length" class="rec-group" aria-label="已删除项目" :aria-busy="trashLoading || trashBusy">
-        <li v-for="item in trashItems" :key="trashKey(item)" class="rec-row"
-            :class="{ 'is-selected': trashChecked.includes(trashKey(item)) }">
-          <div class="rec-row__main">
-            <input class="rec-check" type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
-                   :aria-label="'选择 ' + item.name">
-            <div class="rec-ico" :class="{ 'rec-ico--folder': item.kind === 'folder' }" aria-hidden="true">
-              <i :class="formatFileIcon(item.name, item.mime || item.contentType, item.kind === 'folder')"></i>
-            </div>
-            <div class="rec-body">
-              <div class="rec-name" :title="item.name">{{ item.name }}</div>
-              <div class="rec-meta">
-                <span :title="trashOriginalFolder(item)">{{ trashOriginalFolder(item) }}</span>
-                <span class="rec-meta__dot" aria-hidden="true">·</span>
-                <span>{{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) }}</span>
-                <template v-if="item.kind !== 'folder' && item.storage">
-                  <span class="rec-meta__dot" aria-hidden="true">·</span>
-                  <span>{{ item.storage }}</span>
-                </template>
-                <span class="rec-meta__dot" aria-hidden="true">·</span>
-                <span>{{ formatDateTime(item.trashedAt) }}</span>
+      <div v-if="trashItems.length" class="view-stage">
+        <ul class="vault-list" role="list" aria-label="已删除项目" :aria-busy="trashLoading || trashBusy">
+          <li v-for="item in trashItems" :key="trashKey(item)" class="vault-row trash-list-row"
+              :class="{selected: trashChecked.includes(trashKey(item)), 'is-menu-open': fileActionOpenKey === 'trash:' + trashKey(item)}"
+              data-corner-profile="round">
+            <label class="trash-row-check">
+              <input class="rec-check" type="checkbox" v-model="trashChecked" :value="trashKey(item)" :disabled="trashBusy"
+                     :aria-label="'选择 ' + item.name">
+            </label>
+            <div class="file-entry-primary">
+              <div class="row-thumb" :class="{'row-thumb--folder': item.kind === 'folder'}" aria-hidden="true">
+                <i :class="formatFileIcon(item.name, item.mime || item.contentType, item.kind === 'folder')"></i>
+              </div>
+              <div class="row-info">
+                <div class="row-name" :title="item.name">{{ item.name }}</div>
+                <div class="file-entry-subtitle" :title="trashOriginalFolder(item)">{{ trashOriginalFolder(item) }}</div>
+                <div class="file-entry-subtitle trash-row-details">
+                  <span>{{ item.kind === 'folder' ? '文件夹' : formatSize(item.size) }}</span>
+                  <span v-if="item.kind !== 'folder' && item.storage">{{ item.storage === 'kv' ? 'KV' : storageLabelOf(item.storage) }}</span>
+                  <span v-if="item.trashedAt">{{ formatDateTime(item.trashedAt) }}</span>
+                </div>
                 <span v-if="item.processing || item.purging" class="rec-badge">{{ item.purging ? '待继续删除' : '待继续处理' }}</span>
               </div>
             </div>
-          </div>
-          <div class="rec-actions">
-            <button v-if="item.processing" type="button" class="rec-act rec-act--primary" :disabled="trashBusy"
-                    @click="applyTrash('resume', [item])">继续{{ {trash:'回收', restore:'恢复', purge:'删除'}[item.operation] || '处理' }}</button>
-            <template v-else>
-              <button type="button" class="rec-act" :disabled="trashBusy || item.purging"
-                      @click="applyTrash('restore', [item])">恢复</button>
-              <button type="button" class="rec-act rec-act--danger" :disabled="trashBusy"
-                      @click="confirmPurge(item)">{{ item.purging ? '继续删除' : '彻底删除' }}</button>
-            </template>
-          </div>
-        </li>
-      </ul>
+            <div class="row-actions">
+              <button type="button" class="act" :disabled="trashBusy"
+                      :aria-label="item.name + '的更多操作'" aria-haspopup="menu"
+                      :aria-expanded="String(fileActionOpenKey === 'trash:' + trashKey(item))"
+                      @click="showFileActions({ name: item.name, trashEntry: item }, $event.currentTarget, $event)">
+                <i class="fas fa-ellipsis" aria-hidden="true"></i>
+              </button>
+            </div>
+          </li>
+        </ul>
+      </div>
       <div v-else-if="!trashError" class="rec-empty">
         <template v-if="trashLoading">
           <div class="spinner-ring" aria-hidden="true"></div>
@@ -2897,11 +2895,11 @@
   <!-- /.section-host -->
 
   <dialog ref="fileActionDialog" class="file-action-dialog kv-command-surface"
-          :aria-label="fileActionItem ? entryName(fileActionItem) + '的操作' : `已选 ${selectedCount} 项的操作`"
+          :aria-label="fileActionItem ? (fileActionItem.trashEntry ? fileActionItem.name : entryName(fileActionItem)) + '的操作' : `已选 ${selectedCount} 项的操作`"
           @click.self="closeFileActions()" @cancel.prevent="closeFileActions()" @close="restoreFileActionFocus">
     <div class="file-action-body" role="menu">
       <div v-for="group in fileActionGroups" :key="group[0].id" class="file-action-group">
-        <button v-for="action in group" :key="action.id" type="button" role="menuitem"
+        <button v-for="action in group" :key="action.id" type="button" role="menuitem" :disabled="action.disabled"
                 :class="['file-action-opt', 'kv-command-item', {'is-danger': action.danger}]"
                 @click="runFileAction(action)">
           <span>{{ action.label }}</span>

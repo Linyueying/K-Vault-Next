@@ -320,6 +320,18 @@ window.KVaultAdminFiles = {
     fileActionGroups() {
       const item = this.fileActionItem;
       const action = (id, label, icon, run, danger = false) => ({ id, label, icon, run, danger });
+      const trash = item?.trashEntry;
+      if (trash) {
+        if (trash.processing) return [[action(
+          'resume-trash', '继续' + ({ trash:'回收', restore:'恢复', purge:'删除' }[trash.operation] || '处理'),
+          'fa-circle-check', () => this.applyTrash('resume', [trash])
+        )]];
+        return [
+          [{ ...action('restore-trash', '恢复', 'fa-circle-check', () => this.applyTrash('restore', [trash])),
+            disabled: this.trashBusy || trash.purging }],
+          [action('purge-trash', trash.purging ? '继续删除' : '彻底删除', 'fa-trash', () => this.confirmPurge(trash), true)],
+        ];
+      }
       if (item?.__isFolder) return [
         [action('open', '打开', 'fa-folder-open', () => this.openEntry(item)),
          action('consistency', '检查一致性', 'fa-circle-check', () => this.openEntryConsistency(item))],
@@ -584,7 +596,7 @@ window.KVaultAdminFiles = {
       }
       this.openMenu = null;
       this.fileActionItem = item?.selected && this.selectedCount > 1 ? null : item;
-      this.fileActionOpenKey = item ? this.entryKey(item) : null;
+      this.fileActionOpenKey = item?.trashEntry ? 'trash:' + this.trashKey(item.trashEntry) : item ? this.entryKey(item) : null;
       this._fileActionTrigger = trigger;
       this.$nextTick(() => {
         if (dialog.open || !dialog.isConnected) return;
