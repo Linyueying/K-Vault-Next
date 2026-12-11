@@ -58,7 +58,7 @@ class MockApiState {
   reset() {
     this.branding = { siteName: 'K-Vault-NEXT', siteTitle: 'K-Vault-NEXT' };
     this.authStatus = 200;
-    this.authDelayMs = 0;
+    this.authGate = null;
     this.authBody = {
       authenticated: true,
       authRequired: true,
@@ -104,7 +104,7 @@ function startTestServer(apiState) {
     if (p === '/api/site-branding') return sendJson(200, apiState.branding);
     if (p === '/api/auth/check') {
       const finish = () => sendJson(apiState.authStatus, apiState.authBody);
-      if (apiState.authDelayMs > 0) return setTimeout(finish, apiState.authDelayMs);
+      if (apiState.authGate) return apiState.authGate(finish);
       return finish();
     }
     if (p === '/api/status') return sendJson(apiState.statusCode, apiState.statusBody);
@@ -296,6 +296,69 @@ test('file icon families separate real folders and formats without interpreting 
 
 const chromeAvailable = Boolean(process.env.KVAULT_FIRST_PAINT_BROWSER || findChrome());
 
+test('加载态：鉴权返回前显示加载态且不泄露工作台入口', { skip: !chromeAvailable, timeout: 25_000 }, async t => {
+  // Give this assertion its own origin and browser so no earlier document can
+  // append to its request log. Keep auth pending across every assertion.
+  const api = new MockApiState();
+  let authRequested = false;
+  const authRelease = Promise.withResolvers();
+  api.authGate = finish => {
+    authRequested = true;
+    void authRelease.promise.then(finish);
+  };
+  const { server, base } = await startTestServer(api);
+  t.after(() => {
+    authRelease.resolve();
+    server.close();
+    server.closeAllConnections();
+  });
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const { cdp } = browser;
+  const requests = [];
+  cdp.page.on('request', request => requests.push(new URL(request.url()).pathname));
+  await cdp.setViewport(1440, 900);
+  try {
+    await cdp.goto(`${base}/`);
+    const deadline = Date.now() + 6000;
+    while (!authRequested && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(authRequested, 'the server received and is holding the auth response');
+    assert.deepEqual(await cdp.eval(`({
+      loading: !!document.getElementById('workspace-bootstrap'),
+      home: !!document.getElementById('workspaceMain'),
+      authNav: !!document.querySelector('[data-auth-only]'),
+    })`), {loading:true,home:false,authNav:false});
+    const observed = [...new Set([...requests, ...api.requests])];
+    assert.equal(observed.includes('/api/status'), false, 'status must wait for auth');
+    assert.equal(observed.some(p => p.includes('home-workbench') || p.includes('vue.global')), false,
+      'workbench assets must wait for auth');
+  } finally {
+    authRelease.resolve();
+  }
+  await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
+  assert.ok(api.requests.includes('/api/status'), 'status fetched after auth was released');
+});
+
+test('同页片段导航不等待整页加载事件', { skip: !chromeAvailable, timeout: 30_000 }, async t => {
+  const { server, base } = await startTestServer(new MockApiState());
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const { cdp } = browser;
+  await cdp.goto(`${base}/`);
+  await cdp.eval("window.__workbenchNavigationMarker = 'same-document'");
+  const current = new URL(await cdp.eval('location.href'));
+  current.hash = 'workbench-test-navigation';
+  await cdp.goto(current.href);
+  assert.equal(await cdp.eval('location.hash'), '#workbench-test-navigation');
+  assert.equal(await cdp.eval('window.__workbenchNavigationMarker'), 'same-document');
+});
+
 test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable, timeout: 95_000 }, async (t) => {
   const api = new MockApiState();
   const { server, base } = await startTestServer(api);
@@ -310,33 +373,6 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
   cdp.on('Runtime.exceptionThrown', (params) => {
     const desc = params?.exceptionDetails?.exception?.description || params?.exceptionDetails?.text || 'exception';
     pageErrors.push(desc);
-  });
-
-  await t.test('同页片段导航不等待整页加载事件', async () => {
-    await cdp.goto(`${base}/`);
-    await cdp.eval("window.__workbenchNavigationMarker = 'same-document'");
-    const current = new URL(await cdp.eval('location.href'));
-    current.hash = 'workbench-test-navigation';
-    await cdp.goto(current.href);
-    assert.equal(await cdp.eval('location.hash'), '#workbench-test-navigation');
-    assert.equal(await cdp.eval('window.__workbenchNavigationMarker'), 'same-document');
-  });
-
-  // 1. 加载态不泄露工作台与受限导航
-  await t.test('加载态：鉴权返回前显示加载态且不泄露工作台入口', async () => {
-    api.reset();
-    api.authDelayMs = 450;
-    await cdp.setViewport(1440, 900);
-    const navP = cdp.goto(`${base}/`);
-    await navP;
-    assert.deepEqual(await cdp.eval(`({
-      loading: !!document.getElementById('workspace-bootstrap'),
-      home: !!document.getElementById('workspaceMain'),
-      authNav: !!document.querySelector('[data-auth-only]'),
-    })`), {loading:true,home:false,authNav:false});
-    assert.equal(api.requests.includes('/api/status'), false);
-    assert.equal(api.requests.some(p => p.includes('home-workbench') || p.includes('vue.global')), false);
-    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
   });
 
   await t.test('鉴权失败默认拒绝且能重试恢复', async () => {
