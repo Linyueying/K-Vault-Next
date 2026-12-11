@@ -6,14 +6,23 @@
 import re, sys, io, os, glob
 
 
+# 页面自有外置样式继续使用与原内联样式相同的逐页检查。
+PAGE_STYLES = {
+    'admin.html': ('<link rel="stylesheet" href="/assets/css/admin.css">', 'assets/css/admin.css'),
+    'promo.html': ('<link rel="stylesheet" href="./assets/css/promo.css" />', 'assets/css/promo.css'),
+}
+
+
 def with_page_styles(path, html):
-    """在原位置展开后台专用样式，使原有逐页规则同样检查外置内容。"""
-    if os.path.basename(path) != 'admin.html':
+    """在原位置展开页面专用样式，使原有逐页规则同样检查外置内容。"""
+    page = os.path.basename(path)
+    linked = PAGE_STYLES.get(page)
+    if not linked:
         return html
-    tag = '<link rel="stylesheet" href="/assets/css/admin.css">'
+    tag, css = linked
     if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit('[检查] admin.html 的 head 必须同步加载唯一的 admin.css')
-    css_path = os.path.join(os.path.dirname(path), 'assets/css/admin.css')
+        raise SystemExit('[检查] %s 的 head 必须同步加载唯一的 %s' % (page, os.path.basename(css)))
+    css_path = os.path.join(os.path.dirname(path), css)
     with io.open(css_path, encoding='utf-8') as f:
         return html.replace(tag, '<style>' + f.read() + '</style>', 1)
 

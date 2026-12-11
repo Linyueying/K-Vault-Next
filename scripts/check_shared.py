@@ -263,6 +263,12 @@ def main():
         html = read(p)
         if p == 'admin.html':
             html += '\n' + admin_code
+        if p == 'promo.html':
+            script = '<script src="./assets/js/promo.js"></script>'
+            if html.count(script) != 1 or html.find(script) < html.find('</main>'):
+                print('  [检查] 宣传页须在正文后同步加载唯一的 promo.js')
+                return 1
+            html += '\n' + read('assets/js/promo.js')
         # 排除注释行，避免把「说明文字」当成违规代码
         code = '\n'.join(l for l in html.splitlines()
                          if not l.strip().startswith(('/*', '*', '//')))
