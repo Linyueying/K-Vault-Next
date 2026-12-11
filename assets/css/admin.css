@@ -497,10 +497,12 @@ html[data-theme="dark"] .row-thumb--folder{color:#fcd34d}
 .file-entry-subtitle .entry-location{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-list-heading,.vault-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
 .file-list-heading{padding:0 var(--sp-3);color:var(--text-muted);font-size:var(--fs-xs);font-weight:600}
-.vault-row.trash-list-row{grid-template-columns:44px minmax(0,1fr) 44px}
+.vault-row.trash-list-row{grid-template-columns:28px minmax(0,1fr) 44px;column-gap:6px}
 .trash-list-row .act{width:44px;height:44px}
-.trash-row-check{display:grid;place-items:center;min-height:44px;cursor:pointer}
-.trash-list-row .row-thumb{cursor:default}
+/* Use the row's leading padding for the checkbox hit area instead of reserving another column. */
+.trash-row-check{display:grid;place-items:center;justify-self:start;width:44px;min-height:44px;margin-inline-start:-10px;cursor:pointer}
+.trash-list-row .file-entry-primary{gap:6px}
+.trash-list-row .row-thumb{width:24px;cursor:default}
 .trash-row-details{display:flex;flex-wrap:wrap;column-gap:var(--sp-2)}
 .file-list-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-xs);color:var(--text-sub)}
 .file-compact-details{display:none}

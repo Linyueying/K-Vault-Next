@@ -352,6 +352,17 @@ for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
     assert.equal(styled.row, 'rgba(0, 0, 0, 0)');
     assert.notEqual(styled.surface, styled.row);
     assert.ok(styled.height <= 104);
+    const leading = await archive.evaluate(el => {
+      const row = el.getBoundingClientRect(), title = el.querySelector('.row-name').getBoundingClientRect();
+      const check = el.querySelector('.trash-row-check').getBoundingClientRect();
+      const icon = el.querySelector('.row-thumb').getBoundingClientRect();
+      return { titleStart: title.left - row.left, nameWidth: title.width,
+        target: [check.width, check.height], inRow: check.left >= row.left, clearOfIcon: check.right <= icon.left + 1 };
+    });
+    assert.ok(leading.titleStart <= 80, 'the checkbox and icon should not take a third of a narrow row');
+    assert.ok(leading.nameWidth >= 140);
+    assert.ok(leading.target.every(size => size >= 44) && leading.inRow && leading.clearOfIcon);
+
     assert.match(await archive.textContent(), /资料\/原目录.*Telegram/s);
     await archive.getByRole('checkbox', {name:'选择 归档.tar.gz'}).check();
     assert.match(await archive.getAttribute('class'), /\bselected\b/);
