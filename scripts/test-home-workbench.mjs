@@ -438,14 +438,19 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
   await t.test('直达设置无首页/私有文件请求，前进后退不重建文档', async () => {
     api.reset();
     await cdp.goto(`${base}/?view=settings&q=fixture&folder=d#device`);
-    await cdp.waitFor(`() => Boolean(document.querySelector('[data-workspace-legacy]'))`);
-    assert.equal(await cdp.eval(`document.querySelector('[data-workspace-legacy]').getAttribute('href')`),
-      '/admin/system?q=fixture&folder=d#device');
-    assert.equal(api.requests.some(p => p.includes('home-workbench') || p.includes('/api/manage') || p === '/api/status'), false);
+    const settingsReady = `() => {
+      const panel = document.querySelector('#admin-app [data-section="system"]');
+      return Boolean(panel && !panel.closest('[hidden]') && getComputedStyle(panel).display !== 'none');
+    }`;
+    await cdp.waitFor(settingsReady);
+    assert.equal(await cdp.eval(`location.hash`), '#device');
+    const unexpected = api.requests.filter(p => p.includes('home-workbench') || p === '/api/manage/list' || p === '/api/manage/folders');
+    assert.deepEqual(unexpected, [], 'Cold Settings does not prefetch the Home module or files');
     await cdp.eval(`window.workspaceIdentity = document.body; document.querySelector('.workspace-shell__nav a[href="/"]').click()`);
     await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
     await cdp.eval(`history.back()`);
-    await cdp.waitFor(`() => location.search.includes('view=settings') && Boolean(document.querySelector('[data-workspace-legacy]'))`);
+    await cdp.waitFor(settingsReady);
+    assert.equal(await cdp.eval(`location.search.includes('view=settings')`), true);
     assert.equal(await cdp.eval(`document.body === workspaceIdentity`), true);
     assert.equal(await cdp.eval(`document.querySelector('[data-workspace-view="home"]').hidden`), true);
     await cdp.eval(`history.forward()`);

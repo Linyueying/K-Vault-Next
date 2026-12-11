@@ -799,7 +799,7 @@
     async function pollAirdropSend() {
       if (!airdropSend.code || !airdropSend.token) return;
       try {
-        var res = await fetch('/api/airdrop/status?code=' + encodeURIComponent(airdropSend.code) + '&token=' + encodeURIComponent(airdropSend.token), { credentials: 'same-origin' });
+        var res = await fetch(window.KVaultAirdropWire.status(airdropSend.code, airdropSend.token), { credentials: 'same-origin' });
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || !data.session) {
           $('airdropSendInfo').textContent = errorMessage(data, '房间已过期');
@@ -835,7 +835,7 @@
           setFileStatusText(info, '正在发送 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…', f);
           var fd = new FormData();
           fd.append('file', f, f.name);
-          var url = '/api/airdrop/upload?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&node=' + encodeURIComponent(node) + '&final=' + (isFinal ? '1' : '0');
+          var url = window.KVaultAirdropWire.upload(code, token, node, isFinal);
           var sent = await KVaultUploadEngine.fetchJson(url, {
             request: { method: 'POST', credentials: 'same-origin', body: fd },
             parse: function (res) { return res.json().catch(function () { return {}; }); }
@@ -905,7 +905,7 @@
     async function pollAirdropRecv() {
       if (!airdropRecv.code || !airdropRecv.token) return;
       try {
-        var res = await fetch('/api/airdrop/status?code=' + encodeURIComponent(airdropRecv.code) + '&token=' + encodeURIComponent(airdropRecv.token), { credentials: 'same-origin' });
+        var res = await fetch(window.KVaultAirdropWire.status(airdropRecv.code, airdropRecv.token), { credentials: 'same-origin' });
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || !data.session) {
           $('airdropRecvInfo').textContent = errorMessage(data, '房间已过期');
@@ -939,7 +939,7 @@
           var f = files[i];
           var idx = typeof f.idx === 'number' ? f.idx : i;
           setFileStatusText(info, '正在下载 (' + (i + 1) + '/' + files.length + ')：' + f.name + '…', f);
-          var dlUrl = '/api/airdrop/download?code=' + encodeURIComponent(code) + '&token=' + encodeURIComponent(token) + '&idx=' + idx;
+          var dlUrl = window.KVaultAirdropWire.download(code, token, idx);
           var receipt = '';
           var roomGuide = new URL(window.location.pathname, window.location.origin);
           roomGuide.searchParams.set('airdrop', code);

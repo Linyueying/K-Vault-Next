@@ -4,9 +4,9 @@
       /* =========================================================
          Reset & Base
          ========================================================= */
-      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+      :where([data-upload-root]) *, :where([data-upload-root]) *::before, :where([data-upload-root]) *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-      body {
+      body:where([data-upload-root]), :where([data-upload-root]:not(body)) {
         background: var(--bg-gradient);
         /* L7：fixed → scroll（同 design-system.css body 的说明） */
         background-attachment: scroll;
@@ -28,22 +28,22 @@
          这里只保留本页光球的位置/尺寸/配色/动画（以 index 为准）。 */
       /* L5：orbFloat 无限浮动已删。这两个背景光晕是全站常驻的最大的动画元素
          （420/460px），remove 后停在初始位置 —— 纯装饰，无信息损失。 */
-      .orb-1 { top: -10%; left: 5%; width: 420px; height: 420px; background: radial-gradient(circle, rgba(56, 189, 248, 0.35) 0%, rgba(56, 189, 248, 0.10) 40%, transparent 72%); }
-      .orb-2 { bottom: 5%; right: -5%; width: 460px; height: 460px; background: radial-gradient(circle, rgba(14, 165, 233, 0.22) 0%, rgba(14, 165, 233, 0.06) 42%, transparent 72%); }
+      :where([data-upload-root]) .orb-1 { top: -10%; left: 5%; width: 420px; height: 420px; background: radial-gradient(circle, rgba(56, 189, 248, 0.35) 0%, rgba(56, 189, 248, 0.10) 40%, transparent 72%); }
+      :where([data-upload-root]) .orb-2 { bottom: 5%; right: -5%; width: 460px; height: 460px; background: radial-gradient(circle, rgba(14, 165, 233, 0.22) 0%, rgba(14, 165, 233, 0.06) 42%, transparent 72%); }
 
       /* =========================================================
          通用列表行
          ========================================================= */
-      .list { display: flex; flex-direction: column; }
-      .list--card {
+      :where([data-upload-root]) .list { display: flex; flex-direction: column; }
+      :where([data-upload-root]) .list--card {
         background: var(--glass-surface);
         border: 1px solid var(--glass-border-ice);
         border-radius: var(--r-lg);
         box-shadow: var(--shadow-soft);
       }
-      html[data-theme="dark"] .list--card { background: var(--glass-subtle); }
+      html[data-theme="dark"] :where([data-upload-root]) .list--card { background: var(--glass-subtle); }
 
-      .row {
+      :where([data-upload-root]) .row {
         --row-gap: var(--sp-3);
         display: flex;
         align-items: center;
@@ -54,32 +54,32 @@
         transition: background var(--dur-fast) ease, transform 0.12s var(--ease-press);
         -webkit-tap-highlight-color: transparent;
       }
-      .row:first-child { border-radius: var(--r-lg) var(--r-lg) 0 0; }
-      .row:last-child { border-radius: 0 0 var(--r-lg) var(--r-lg); }
+      :where([data-upload-root]) .row:first-child { border-radius: var(--r-lg) var(--r-lg) 0 0; }
+      :where([data-upload-root]) .row:last-child { border-radius: 0 0 var(--r-lg) var(--r-lg); }
       /* 交付结果列表同理：每完成一个文件就往头部插一行，批量上传时这张表会长到
          上百行，而屏幕外的那些行同样不该参与渲染。这里限定作用在 .list--card
          （index 的交付结果），避免误伤 admin 里同名的 .row。 */
-      .list--card > .row { content-visibility: auto; contain-intrinsic-size: auto 70px; }
+      :where([data-upload-root]) .list--card > .row { content-visibility: auto; contain-intrinsic-size: auto 70px; }
       /* ⚠️ cv:auto 的隐式 containment 会把超出行的绝对定位后代裁掉：交付结果的
          「···」菜单（.menu 向上 menu--up / 向下弹出）超出 .row 盒子，只露出与行
          重叠的一小条，其余全被裁没（移动端首行 + menu--up 时 100% 复现）。
          打开菜单的那一行临时恢复完整渲染即可：菜单关闭后立即回到跳过渲染状态，
          上百行的性能优化不受影响。实测 elementFromPoint：cv:auto 时菜单上部命中
          行内元素（被裁穿），menu-open 后命中 MENU 本体。 */
-      .list--card > .row.menu-open { content-visibility: visible; }
-      .row + .row::before {
+      :where([data-upload-root]) .list--card > .row.menu-open { content-visibility: visible; }
+      :where([data-upload-root]) .row + .row::before {
         content: "";
         position: absolute;
         top: 0; left: 64px; right: 0;
         border-top: 1px solid var(--glass-border-ice);
         pointer-events: none;
       }
-      .row:hover { background: rgba(var(--primary-rgb), 0.04); }
-      .row:active { background: rgba(var(--primary-rgb), 0.08); }
-      .row.is-selected { background: rgba(var(--primary-rgb), 0.09); }
-      html[data-theme="dark"] .row.is-selected { background: rgba(var(--primary-rgb), 0.14); }
+      :where([data-upload-root]) .row:hover { background: rgba(var(--primary-rgb), 0.04); }
+      :where([data-upload-root]) .row:active { background: rgba(var(--primary-rgb), 0.08); }
+      :where([data-upload-root]) .row.is-selected { background: rgba(var(--primary-rgb), 0.09); }
+      html[data-theme="dark"] :where([data-upload-root]) .row.is-selected { background: rgba(var(--primary-rgb), 0.14); }
 
-      .row__thumb {
+      :where([data-upload-root]) .row__thumb {
         flex: none;
         width: 42px; height: 42px;
         border-radius: var(--r-xs);
@@ -90,10 +90,10 @@
         font-size: 1rem;
         transition: opacity var(--dur-base) var(--ease-apple), transform var(--dur-base) var(--ease-apple);
       }
-      .row:hover .row__thumb { transform: scale(1.06); }
-      .row__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-      .row__main { flex: 1; min-width: 0; }
-      .row__title {
+      :where([data-upload-root]) .row:hover .row__thumb { transform: scale(1.06); }
+      :where([data-upload-root]) .row__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      :where([data-upload-root]) .row__main { flex: 1; min-width: 0; }
+      :where([data-upload-root]) .row__title {
         font-size: var(--fs-md); font-weight: 600; line-height: 1.3;
         letter-spacing: -0.01em;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -103,23 +103,23 @@
         transition: color var(--dur-base) var(--ease-apple);
       }
       /* 选中态：文件名随整行一起染上主题色，呼应 iOS 列表选中的「染色」反馈 */
-      .row.is-selected .row__title { color: var(--primary); }
-      html[data-theme="dark"] .row.is-selected .row__title { color: var(--primary-light); }
-      .row__sub {
+      :where([data-upload-root]) .row.is-selected .row__title { color: var(--primary); }
+      html[data-theme="dark"] :where([data-upload-root]) .row.is-selected .row__title { color: var(--primary-light); }
+      :where([data-upload-root]) .row__sub {
         display: flex; align-items: center; gap: var(--sp-2);
         font-size: var(--fs-xs); color: var(--text-muted);
         margin-top: 2px; flex-wrap: wrap;
       }
-      .row__media { position: relative; flex: none; }
-      .row__controls { display: grid; flex: none; justify-items: end; }
-      .row__actions {
+      :where([data-upload-root]) .row__media { position: relative; flex: none; }
+      :where([data-upload-root]) .row__controls { display: grid; flex: none; justify-items: end; }
+      :where([data-upload-root]) .row__actions {
         display: flex;
         align-items: center;
         gap: 2px;
         position: relative;
         transition: opacity var(--dur-fast) var(--ease-apple), transform var(--dur-base) var(--ease-apple);
       }
-      .row__pick {
+      :where([data-upload-root]) .row__pick {
         position: absolute;
         inset: 0;
         display: grid;
@@ -134,7 +134,7 @@
         transform: scale(0.68);
         transition: opacity var(--dur-fast) var(--ease-apple), transform 0.34s var(--ease-spring);
       }
-      .row__pick > .check {
+      :where([data-upload-root]) .row__pick > .check {
         width: 28px;
         height: 28px;
         animation: none;
@@ -145,40 +145,40 @@
                     box-shadow var(--dur-base) var(--ease-apple), color var(--dur-fast) var(--ease-apple),
                     transform 0.32s var(--ease-spring);
       }
-      .row__pick > .check::after { content: none; }
-      .row__pick > .check.on {
+      :where([data-upload-root]) .row__pick > .check::after { content: none; }
+      :where([data-upload-root]) .row__pick > .check.on {
         color: var(--action-text);
         background: var(--action-bg);
         border-color: transparent;
         box-shadow: 0 0 0 4px rgba(var(--primary-rgb), 0.14), 0 4px 12px rgba(var(--primary-rgb), 0.24);
         transform: scale(1.08);
       }
-      .list--card.is-selecting .row__actions { opacity: 0; transform: translateY(-4px); }
-      .list--card.is-selecting .row__pick { opacity: 1; transform: none; }
-      .list--card.is-selecting .row__thumb { opacity: 0.34; transform: scale(0.92); }
-      .list--card > .row {
+      :where([data-upload-root]) .list--card.is-selecting .row__actions { opacity: 0; transform: translateY(-4px); }
+      :where([data-upload-root]) .list--card.is-selecting .row__pick { opacity: 1; transform: none; }
+      :where([data-upload-root]) .list--card.is-selecting .row__thumb { opacity: 0.34; transform: scale(0.92); }
+      :where([data-upload-root]) .list--card > .row {
         box-shadow: inset 0 0 0 1px transparent;
         transition: background-color var(--dur-fast) ease, box-shadow var(--dur-base) var(--ease-apple),
                     transform 0.12s var(--ease-press);
       }
-      .list--card.is-selecting .row.is-selected {
+      :where([data-upload-root]) .list--card.is-selecting .row.is-selected {
         background-color: rgba(var(--primary-rgb), 0.13);
         box-shadow: inset 0 0 0 1px rgba(var(--primary-rgb), 0.23);
       }
 
       /* 小徽标 */
-      .badge {
+      :where([data-upload-root]) .badge {
         display: inline-flex; align-items: center; gap: 3px;
         padding: 1px 6px; border-radius: var(--r-pill);
         font-size: var(--fs-xs); font-weight: 700;
         background: rgba(var(--primary-rgb), 0.12);
         color: var(--primary-dark);
       }
-      html[data-theme="dark"] .badge { color: var(--primary-light); }
-      .badge--success { background: rgba(16, 185, 129, 0.12); color: #059669; }
-      html[data-theme="dark"] .badge--success { background: rgba(52, 211, 153, 0.15); color: #34d399; }
-      .badge--warn { background: rgba(245, 158, 11, 0.15); color: var(--c-warn); }
-      .badge--muted { background: rgba(148, 163, 184, 0.18); color: var(--text-muted); }
+      html[data-theme="dark"] :where([data-upload-root]) .badge { color: var(--primary-light); }
+      :where([data-upload-root]) .badge--success { background: rgba(16, 185, 129, 0.12); color: #059669; }
+      html[data-theme="dark"] :where([data-upload-root]) .badge--success { background: rgba(52, 211, 153, 0.15); color: #34d399; }
+      :where([data-upload-root]) .badge--warn { background: rgba(245, 158, 11, 0.15); color: var(--c-warn); }
+      :where([data-upload-root]) .badge--muted { background: rgba(148, 163, 184, 0.18); color: var(--text-muted); }
 
       /* =========================================================
          胶囊 / 徽标统一：数字等宽，避免「1 项 → 12 项」宽度突跳
@@ -187,13 +187,13 @@
          tabular-nums（等宽数字），这样数字位数变化时宽度增量可预期、
          视觉不会抖动。这里统一应用到项目内所有含数字的胶囊类元素上。
          ========================================================= */
-      .badge,
-      .task__node,
-      .share-badge,
-      .row-tag,
-      .unconfigured,
-      .selection-bar__info,
-      .hist-stats__item {
+      :where([data-upload-root]) .badge,
+      :where([data-upload-root]) .task__node,
+      :where([data-upload-root]) .share-badge,
+      :where([data-upload-root]) .row-tag,
+      :where([data-upload-root]) .unconfigured,
+      :where([data-upload-root]) .selection-bar__info,
+      :where([data-upload-root]) .hist-stats__item {
         font-variant-numeric: tabular-nums;
         font-feature-settings: "tnum" 1;
       }
@@ -202,18 +202,18 @@
       /* =========================================================
          通用弹窗（两种形态）
          ========================================================= */
-      .modal-mask {
+      :where([data-upload-root]) .modal-mask {
         position: fixed; inset: 0;
         background: rgba(0, 0, 0, 0.42);
         z-index: 2000;
         display: flex; justify-content: center;
       }
-      .modal-mask--bottom { align-items: flex-end; }
-      .modal-mask--center { align-items: center; }
+      :where([data-upload-root]) .modal-mask--bottom { align-items: flex-end; }
+      :where([data-upload-root]) .modal-mask--center { align-items: center; }
 
       /* .modal 基础玻璃质感已上收到 design-system.css（以 index 为准），
          这里不再重复定义，只保留本页的尺寸/布局增量。 */
-      .modal--sheet {
+      :where([data-upload-root]) .modal--sheet {
   width: min(640px, 100%);
   /* 1. 新增：固定高度，统一体验 */
   height: 70vh; 
@@ -233,7 +233,7 @@
 }
 
 /* 4. 新增：让标签栏以下的内容区域自己滚动 */
-.modal--sheet > .drawer-pane {
+:where([data-upload-root]) .modal--sheet > .drawer-pane {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
@@ -241,10 +241,10 @@
   scrollbar-width: none;
   padding-bottom: var(--sp-3);
 }
-.modal--sheet > .drawer-pane::-webkit-scrollbar {
+:where([data-upload-root]) .modal--sheet > .drawer-pane::-webkit-scrollbar {
   display: none;
 }
-      .modal--dialog {
+      :where([data-upload-root]) .modal--dialog {
         width: min(480px, 92vw);
         max-height: 88vh;
         border-radius: var(--r-lg);
@@ -254,7 +254,7 @@
            （.dialog-enter-active .modal / .dialog-enter-from .modal）。
            这里原挂 animation: dialogIn，与过渡争同一个 transform 轨道，掉帧时抖动。 */
       }
-      .modal--preview {
+      :where([data-upload-root]) .modal--preview {
         max-width: 90vw; max-height: 85vh;
         display: flex; flex-direction: column; align-items: center;
         background: transparent;
@@ -263,7 +263,7 @@
         overflow: visible;
         /* 同上：入场交给 .dialog-* 过渡，去掉重复的 animation: dialogIn */
       }
-      .modal__handle {
+      :where([data-upload-root]) .modal__handle {
         width: 42px; height: 5px;
         border-radius: var(--r-pill);
         background: rgba(148, 163, 184, 0.4);
@@ -274,12 +274,12 @@
          统一自定义对话框 —— 全面替代 alert / confirm / prompt
          复用既有 modal 容器与 dialog 过渡，仅补充内部结构
          ========================================================= */
-      .dlg { gap: var(--sp-4); }
+      :where([data-upload-root]) .dlg { gap: var(--sp-4); }
 
-      .dlg__head {
+      :where([data-upload-root]) .dlg__head {
         display: flex; align-items: flex-start; gap: var(--sp-3);
       }
-      .dlg__icon {
+      :where([data-upload-root]) .dlg__icon {
         flex: none;
         width: 38px; height: 38px;
         border-radius: var(--r-sm);
@@ -289,32 +289,32 @@
         color: var(--primary);
         transition: var(--transition);
       }
-      .dlg__heading {
+      :where([data-upload-root]) .dlg__heading {
         flex: 1; min-width: 0;
         display: flex; flex-direction: column; gap: 3px;
         padding-top: 2px;
       }
-      .dlg__title {
+      :where([data-upload-root]) .dlg__title {
         font-size: var(--fs-xl); font-weight: 800;
         color: var(--text-main); letter-spacing: -0.015em;
         line-height: 1.3; word-break: break-word;
       }
-      .dlg__sub {
+      :where([data-upload-root]) .dlg__sub {
         font-size: var(--fs-xs); font-weight: 700;
         color: var(--text-muted);
         text-transform: uppercase; letter-spacing: 0.06em;
       }
 
-      .dlg__body { display: flex; flex-direction: column; gap: var(--sp-3); }
-      .dlg__text {
+      :where([data-upload-root]) .dlg__body { display: flex; flex-direction: column; gap: var(--sp-3); }
+      :where([data-upload-root]) .dlg__text {
         font-size: var(--fs-md); font-weight: 600;
         line-height: 1.7; color: var(--text-sub);
         white-space: pre-line;      /* 保留消息里的 \n 换行 */
         word-break: break-word;
         max-height: 42vh; overflow-y: auto;
       }
-      .dlg__text strong { color: var(--text-main); font-weight: 800; }
-      .dlg__text code {
+      :where([data-upload-root]) .dlg__text strong { color: var(--text-main); font-weight: 800; }
+      :where([data-upload-root]) .dlg__text code {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 0.92em; padding: 1px 5px;
         border-radius: var(--r-xs);
@@ -323,11 +323,11 @@
         word-break: break-all;
       }
 
-      .dlg__field { display: flex; flex-direction: column; gap: var(--sp-2); }
-      .dlg__field > label {
+      :where([data-upload-root]) .dlg__field { display: flex; flex-direction: column; gap: var(--sp-2); }
+      :where([data-upload-root]) .dlg__field > label {
         font-size: var(--fs-xs); font-weight: 700; color: var(--text-sub);
       }
-      .dlg__input {
+      :where([data-upload-root]) .dlg__input {
         width: 100%;
         padding: var(--sp-3);
         border-radius: var(--r-sm);
@@ -337,68 +337,68 @@
         font: inherit; font-size: var(--fs-md);
         transition: var(--transition);
       }
-      .dlg__input:focus {
+      :where([data-upload-root]) .dlg__input:focus {
         outline: none;
         border-color: var(--primary);
         box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12);
       }
-      .dlg__input::placeholder { color: var(--text-muted); }
-      .dlg__hint { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.5; }
-      .dlg__error {
+      :where([data-upload-root]) .dlg__input::placeholder { color: var(--text-muted); }
+      :where([data-upload-root]) .dlg__hint { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.5; }
+      :where([data-upload-root]) .dlg__error {
         font-size: var(--fs-sm); font-weight: 700; color: var(--c-danger);
         display: flex; align-items: center; gap: 6px;
       }
 
-      .dlg__actions {
+      :where([data-upload-root]) .dlg__actions {
         display: flex; align-items: center; justify-content: flex-end;
         gap: var(--sp-2); flex-wrap: wrap;
       }
-      .dlg__actions .btn { min-width: 88px; justify-content: center; }
-      .dlg__actions--split { justify-content: space-between; }
-      .dlg__actions .dlg__group { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+      :where([data-upload-root]) .dlg__actions .btn { min-width: 88px; justify-content: center; }
+      :where([data-upload-root]) .dlg__actions--split { justify-content: space-between; }
+      :where([data-upload-root]) .dlg__actions .dlg__group { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 
       /* 语调变体：danger / warn / success */
-      .dlg--danger { border-color: rgba(244, 63, 94, 0.32); }
-      .dlg--danger .dlg__icon { background: var(--c-danger-soft); color: var(--c-danger); }
-      .dlg--warn   .dlg__icon { background: rgba(245, 158, 11, 0.14); color: var(--c-warn); }
-      .dlg--success .dlg__icon { background: rgba(16, 185, 129, 0.14); color: var(--c-success); }
+      :where([data-upload-root]) .dlg--danger { border-color: rgba(244, 63, 94, 0.32); }
+      :where([data-upload-root]) .dlg--danger .dlg__icon { background: var(--c-danger-soft); color: var(--c-danger); }
+      :where([data-upload-root]) .dlg--warn   .dlg__icon { background: rgba(245, 158, 11, 0.14); color: var(--c-warn); }
+      :where([data-upload-root]) .dlg--success .dlg__icon { background: rgba(16, 185, 129, 0.14); color: var(--c-success); }
 
 
       @media (max-width: 680px) {
-        .dlg--dialog, .modal--dialog.dlg {
+        :where([data-upload-root]) .dlg--dialog, :where([data-upload-root]) .modal--dialog.dlg {
           width: min(480px, 94vw);
           padding: var(--sp-4);
         }
-        .dlg__icon { width: 34px; height: 34px; font-size: var(--fs-md); }
-        .dlg__title { font-size: var(--fs-lg); }
-        .dlg__actions { flex-direction: column-reverse; align-items: stretch; }
-        .dlg__actions .btn { width: 100%; }
-        .dlg__actions--split { flex-direction: column-reverse; }
-        .dlg__actions--split .dlg__group { flex-direction: column-reverse; width: 100%; }
-        .dlg__actions--split .dlg__group .btn { width: 100%; }
+        :where([data-upload-root]) .dlg__icon { width: 34px; height: 34px; font-size: var(--fs-md); }
+        :where([data-upload-root]) .dlg__title { font-size: var(--fs-lg); }
+        :where([data-upload-root]) .dlg__actions { flex-direction: column-reverse; align-items: stretch; }
+        :where([data-upload-root]) .dlg__actions .btn { width: 100%; }
+        :where([data-upload-root]) .dlg__actions--split { flex-direction: column-reverse; }
+        :where([data-upload-root]) .dlg__actions--split .dlg__group { flex-direction: column-reverse; width: 100%; }
+        :where([data-upload-root]) .dlg__actions--split .dlg__group .btn { width: 100%; }
       }
 
       /* =========================================================
          App 布局
          ========================================================= */
-      #app {
+      :where([data-upload-root]) :is(#app, #upload-workspace-app) {
         position: relative;
         z-index: 2;
       }
-      .upload-content {
+      :where([data-upload-root]) .upload-content {
         max-width: 920px;
         margin: 0 auto;
         padding: 0 var(--sp-5) 30px;
       }
-      .upload-content:first-child { padding-top: var(--sp-4); }
+      :where([data-upload-root]) .upload-content:first-child { padding-top: var(--sp-4); }
 
       /* 顶栏 */
-      .topbar {
+      :where([data-upload-root]) .topbar {
         display: flex; align-items: center; justify-content: space-between;
         margin-bottom: var(--sp-5);
         padding: var(--sp-1) var(--sp-1);
       }
-      .brand {
+      :where([data-upload-root]) .brand {
         display: flex;
         align-items: center;
         gap: var(--sp-3);
@@ -407,7 +407,7 @@
         color: inherit;
         text-decoration: none;
       }
-      .brand__logo {
+      :where([data-upload-root]) .brand__logo {
         width: 38px; height: 38px;
         border-radius: var(--r-sm);
         display: flex; align-items: center; justify-content: center;
@@ -416,10 +416,10 @@
         box-shadow: 0 4px 12px rgba(2, 132, 199, 0.14);
         transition: transform 0.45s var(--ease-spring), box-shadow 0.3s var(--ease-apple);
       }
-      .brand:hover .brand__logo { transform: rotate(-6deg) scale(1.06); box-shadow: 0 8px 20px rgba(2, 132, 199, 0.24); }
-      .brand__logo img { width: 24px; height: 24px; object-fit: contain; }
-      .brand__text { min-width: 0; }
-      .brand__title {
+      :where([data-upload-root]) .brand:hover .brand__logo { transform: rotate(-6deg) scale(1.06); box-shadow: 0 8px 20px rgba(2, 132, 199, 0.24); }
+      :where([data-upload-root]) .brand__logo img { width: 24px; height: 24px; object-fit: contain; }
+      :where([data-upload-root]) .brand__text { min-width: 0; }
+      :where([data-upload-root]) .brand__title {
         display: block;
         font-size: var(--fs-xl); font-weight: 800; letter-spacing: -0.02em;
         /* 统一保持蓝色系渐变，避免初始化时因品牌名长度不同出现「偏黑 / 偏蓝」差异 */
@@ -428,13 +428,13 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         max-width: 100%;
       }
-      .brand__sub { font-size: 0.72rem; font-weight: 600; color: var(--text-muted); display: block; margin-top: -2px; }
+      :where([data-upload-root]) .brand__sub { font-size: 0.72rem; font-weight: 600; color: var(--text-muted); display: block; margin-top: -2px; }
 
-      .top-actions { display: flex; align-items: center; gap: var(--sp-2); }
-      .top-home, .top-access { flex: none; }
+      :where([data-upload-root]) .top-actions { display: flex; align-items: center; gap: var(--sp-2); }
+      :where([data-upload-root]) .top-home, :where([data-upload-root]) .top-access { flex: none; }
 
       /* 访客横幅 */
-      .guest-banner {
+      :where([data-upload-root]) .guest-banner {
         display: flex; align-items: center; justify-content: space-between;
         padding: var(--sp-3) var(--sp-4);
         border-radius: var(--r-md);
@@ -444,14 +444,14 @@
         color: #b45309;
         font-size: var(--fs-md); font-weight: 600;
       }
-      html[data-theme="dark"] .guest-banner { background: rgba(45, 30, 15, 0.65); color: #fde68a; }
+      html[data-theme="dark"] :where([data-upload-root]) .guest-banner { background: rgba(45, 30, 15, 0.65); color: #fde68a; }
 
       /* 虚拟分片正式上线公告（首次进入上传台时展示一次） */
-      .chunk-launch { max-width: 520px; }
-      .chunk-launch__head {
+      :where([data-upload-root]) .chunk-launch { max-width: 520px; }
+      :where([data-upload-root]) .chunk-launch__head {
         display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
       }
-      .chunk-launch__badge {
+      :where([data-upload-root]) .chunk-launch__badge {
         display: inline-flex; align-items: center; gap: 6px;
         font-size: var(--fs-xs); font-weight: 800; letter-spacing: 0.04em;
         padding: 3px 10px; border-radius: var(--r-pill);
@@ -459,49 +459,49 @@
         background: linear-gradient(135deg, var(--primary), var(--primary-dark));
         box-shadow: 0 6px 16px rgba(var(--primary-rgb), 0.28);
       }
-      .chunk-launch__title {
+      :where([data-upload-root]) .chunk-launch__title {
         margin: 2px 0 0; font-size: 1.28rem; font-weight: 800; color: var(--text-main);
         letter-spacing: -0.01em;
       }
-      .chunk-launch__lead {
+      :where([data-upload-root]) .chunk-launch__lead {
         margin: 0; font-size: var(--fs-md); line-height: 1.65; color: var(--text-sub);
       }
-      .chunk-launch__list {
+      :where([data-upload-root]) .chunk-launch__list {
         list-style: none; margin: 0; padding: 0;
         display: grid; gap: var(--sp-2);
       }
-      .chunk-launch__list li {
+      :where([data-upload-root]) .chunk-launch__list li {
         display: flex; align-items: flex-start; gap: var(--sp-3);
         padding: 10px var(--sp-3); border-radius: var(--r-md);
         background: var(--glass-subtle);
         border: 1px solid var(--glass-border-ice);
         font-size: var(--fs-sm); line-height: 1.55; color: var(--text-sub);
       }
-      .chunk-launch__list i {
+      :where([data-upload-root]) .chunk-launch__list i {
         flex: none; width: 26px; height: 26px; margin-top: 1px; border-radius: var(--r-xs);
         display: inline-flex; align-items: center; justify-content: center;
         font-size: 0.78rem; color: var(--primary);
         background: rgba(var(--primary-rgb), 0.12);
       }
-      .chunk-launch__list strong { display: block; color: var(--text-main); font-weight: 700; }
-      .chunk-launch__note {
+      :where([data-upload-root]) .chunk-launch__list strong { display: block; color: var(--text-main); font-weight: 700; }
+      :where([data-upload-root]) .chunk-launch__note {
         margin: 0; font-size: var(--fs-xs); line-height: 1.6; color: var(--text-muted);
       }
-      .chunk-launch__foot { display: flex; justify-content: flex-end; }
+      :where([data-upload-root]) .chunk-launch__foot { display: flex; justify-content: flex-end; }
 
       /* 完成后的极小提示：本次用了虚拟分片（不参与任何宣传位） */
-      .task__chunkhint {
+      :where([data-upload-root]) .task__chunkhint {
         color: var(--text-muted); opacity: 0.72;
         font-size: 0.68rem; font-weight: 500; white-space: nowrap;
       }
-      .row__chunkhint { color: var(--text-muted); opacity: 0.72; font-size: 0.7rem; }
-      .url-task__chunkhint { color: var(--text-muted); opacity: 0.72; font-size: 0.7rem; }
+      :where([data-upload-root]) .row__chunkhint { color: var(--text-muted); opacity: 0.72; font-size: 0.7rem; }
+      :where([data-upload-root]) .url-task__chunkhint { color: var(--text-muted); opacity: 0.72; font-size: 0.7rem; }
 
 
       /* =========================================================
          上传投放区
          ========================================================= */
-      .upload-zone {
+      :where([data-upload-root]) .upload-zone {
         padding: 38px var(--sp-6);
         text-align: center;
         border: 2px dashed rgba(var(--primary-rgb), 0.35);
@@ -512,15 +512,15 @@
                     background 0.4s var(--ease-apple),
                     box-shadow 0.4s var(--ease-apple);
       }
-      .upload-zone:hover, .upload-zone.dragover {
+      :where([data-upload-root]) .upload-zone:hover, :where([data-upload-root]) .upload-zone.dragover {
         border-color: var(--primary);
         transform: scale(1.006);
         background: linear-gradient(135deg, rgba(224, 242, 254, 0.45) 0%, rgba(255, 255, 255, 0.92) 100%);
         box-shadow: 0 12px 32px -4px rgba(56, 189, 248, 0.28);
       }
-      .upload-zone.dragover { transform: scale(1.014); }
-      .upload-zone.dragover .upload-zone__icon { transform: translateY(-6px) scale(1.12); }
-      .upload-zone__icon {
+      :where([data-upload-root]) .upload-zone.dragover { transform: scale(1.014); }
+      :where([data-upload-root]) .upload-zone.dragover .upload-zone__icon { transform: translateY(-6px) scale(1.12); }
+      :where([data-upload-root]) .upload-zone__icon {
         width: 64px; height: 64px;
         margin: 0 auto var(--sp-4);
         border-radius: var(--r-md);
@@ -531,14 +531,14 @@
         box-shadow: 0 6px 18px -3px rgba(2, 132, 199, 0.22);
         transition: transform 0.42s var(--ease-spring), box-shadow 0.42s var(--ease-apple);
       }
-      .upload-zone:hover .upload-zone__icon { transform: translateY(-4px) scale(1.06); box-shadow: 0 12px 26px -4px rgba(2, 132, 199, 0.3); }
-      .upload-zone__title { font-size: var(--fs-xl); font-weight: 700; margin-bottom: var(--sp-1); letter-spacing: -0.01em; }
-      .upload-zone__sub { font-size: var(--fs-md); color: var(--text-muted); max-width: 480px; margin: 0 auto; line-height: 1.5; }
+      :where([data-upload-root]) .upload-zone:hover .upload-zone__icon { transform: translateY(-4px) scale(1.06); box-shadow: 0 12px 26px -4px rgba(2, 132, 199, 0.3); }
+      :where([data-upload-root]) .upload-zone__title { font-size: var(--fs-xl); font-weight: 700; margin-bottom: var(--sp-1); letter-spacing: -0.01em; }
+      :where([data-upload-root]) .upload-zone__sub { font-size: var(--fs-md); color: var(--text-muted); max-width: 480px; margin: 0 auto; line-height: 1.5; }
 
-      .upload-zone.is-blocked { cursor: default; }
-      .upload-zone__cta { margin-top: var(--sp-4); min-height: var(--h-ctrl-lg); }
-      .upload-zone__sub[role="status"] { margin-top: var(--sp-3); }
-      .upload-destination {
+      :where([data-upload-root]) .upload-zone.is-blocked { cursor: default; }
+      :where([data-upload-root]) .upload-zone__cta { margin-top: var(--sp-4); min-height: var(--h-ctrl-lg); }
+      :where([data-upload-root]) .upload-zone__sub[role="status"] { margin-top: var(--sp-3); }
+      :where([data-upload-root]) .upload-destination {
         display: flex;
         justify-content: center;
         flex-wrap: wrap;
@@ -547,17 +547,17 @@
         color: var(--text-muted);
         font-size: var(--fs-sm);
       }
-      .upload-destination strong { color: var(--text-main); }
-      .upload-destination__folder { overflow-wrap: anywhere; min-width: 0; }
-      .guest-banner { gap: var(--sp-3); }
-      .guest-banner a { color: inherit; flex: none; }
-      .history-scope, .upload-rejections p {
+      :where([data-upload-root]) .upload-destination strong { color: var(--text-main); }
+      :where([data-upload-root]) .upload-destination__folder { overflow-wrap: anywhere; min-width: 0; }
+      :where([data-upload-root]) .guest-banner { gap: var(--sp-3); }
+      :where([data-upload-root]) .guest-banner a { color: inherit; flex: none; }
+      :where([data-upload-root]) .history-scope, :where([data-upload-root]) .upload-rejections p {
         margin: var(--sp-3) 0;
         color: var(--text-muted);
         font-size: var(--fs-sm);
       }
-      .history-scope a { color: var(--primary); }
-      .upload-rejections ul {
+      :where([data-upload-root]) .history-scope a { color: var(--primary); }
+      :where([data-upload-root]) .upload-rejections ul {
         display: grid;
         gap: var(--sp-2);
         margin: 0;
@@ -566,7 +566,7 @@
         max-height: 220px;
         overflow: auto;
       }
-      .upload-rejections li {
+      :where([data-upload-root]) .upload-rejections li {
         display: flex;
         flex-wrap: wrap;
         justify-content: space-between;
@@ -576,17 +576,17 @@
         font-size: var(--fs-sm);
         overflow-wrap: anywhere;
       }
-      .upload-rejections li span { color: var(--text-muted); }
-      .copy-fallback { resize: vertical; min-height: 104px; }
+      :where([data-upload-root]) .upload-rejections li span { color: var(--text-muted); }
+      :where([data-upload-root]) .copy-fallback { resize: vertical; min-height: 104px; }
 
       /* =========================================================
          节点识别 · 收敛动效
          ========================================================= */
-      .upload-zone.is-settling { border-color: rgba(var(--primary-rgb), 0.55); }
+      :where([data-upload-root]) .upload-zone.is-settling { border-color: rgba(var(--primary-rgb), 0.55); }
       /* L5：原本这两处用 settleBreathe 做无限呼吸。改成一次性过渡到静态值：
          状态语义（「正在收敛」）仍在，但不再每帧占用样式与绘制 —— 这里的
          is-settling 只短暂出现，价值在「变了」而不在「一直在动」。 */
-      .upload-zone__icon.is-settling {
+      :where([data-upload-root]) .upload-zone__icon.is-settling {
         opacity: 0.72;
         transform: scale(0.94);
         transition: opacity 0.3s var(--ease-apple), transform 0.3s var(--ease-apple);
@@ -596,9 +596,9 @@
       /* 文字级切换过渡（.label / .morph）与宿主提层已统一到 /design-system.css，
          那里同时处理了低性能档位撤 blur 的降级，避免行内文字切换时边缘闪动。 */
 
-      .summary__value { display: inline-block; }
+      :where([data-upload-root]) .summary__value { display: inline-block; }
 
-      .quick-actions {
+      :where([data-upload-root]) .quick-actions {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
         gap: var(--sp-2);
@@ -606,12 +606,12 @@
       }
 
       /* URL 转存工作台（单条 / 批量 / 预检 / 并发队列 / 实时遥测） */
-      .quick-actions .btn.is-url-active {
+      :where([data-upload-root]) .quick-actions .btn.is-url-active {
         border-color: rgba(var(--primary-rgb), 0.42);
         color: var(--primary);
         background: rgba(var(--primary-rgb), 0.08);
       }
-      .url-btn-badge {
+      :where([data-upload-root]) .url-btn-badge {
         display: inline-flex; align-items: center; justify-content: center;
         min-width: 18px; height: 18px; padding: 0 5px;
         border-radius: var(--r-pill);
@@ -620,7 +620,7 @@
         font-size: var(--fs-xs); font-weight: 700;
         font-variant-numeric: tabular-nums;
       }
-      .url-transfer {
+      :where([data-upload-root]) .url-transfer {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3);
         width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
         padding: var(--sp-4);
@@ -628,12 +628,12 @@
         overflow: hidden;
         transform-origin: top center;
       }
-      .url-studio__head {
+      :where([data-upload-root]) .url-studio__head {
         display: flex; align-items: center; justify-content: space-between;
         flex-wrap: wrap; gap: var(--sp-2);
         min-width: 0; max-width: 100%;
       }
-      .url-mode-count {
+      :where([data-upload-root]) .url-mode-count {
         display: inline-flex; align-items: center; justify-content: center;
         min-width: 18px; height: 18px; padding: 0 5px;
         border-radius: var(--r-pill);
@@ -642,15 +642,15 @@
         font-size: var(--fs-xs); font-weight: 700;
         font-variant-numeric: tabular-nums;
       }
-      .url-studio__meta {
+      :where([data-upload-root]) .url-studio__meta {
         display: flex; align-items: center; gap: var(--sp-2);
         min-width: 0; flex-shrink: 0;
       }
-      .url-studio__hint {
+      :where([data-upload-root]) .url-studio__hint {
         font-size: var(--fs-xs); color: var(--text-muted);
         max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .url-adv-toggle {
+      :where([data-upload-root]) .url-adv-toggle {
         display: inline-flex; align-items: center; gap: 5px;
         padding: 5px 10px;
         border-radius: var(--r-pill);
@@ -662,13 +662,13 @@
         white-space: nowrap;
         transition: var(--transition);
       }
-      .url-adv-toggle:hover, .url-adv-toggle.is-open {
+      :where([data-upload-root]) .url-adv-toggle:hover, :where([data-upload-root]) .url-adv-toggle.is-open {
         border-color: rgba(var(--primary-rgb), 0.45);
         color: var(--primary);
         background: rgba(var(--primary-rgb), 0.08);
       }
 
-      .url-bar {
+      :where([data-upload-root]) .url-bar {
         display: flex; align-items: center; gap: var(--sp-2);
         width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
         padding: 6px 6px 6px var(--sp-4);
@@ -678,26 +678,26 @@
         box-shadow: var(--shadow-soft);
         transition: border-color 0.3s var(--ease-apple), box-shadow 0.3s var(--ease-apple);
       }
-      .url-bar:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
-      .url-bar > i { color: var(--primary); font-size: 0.95rem; flex-shrink: 0; }
-      .url-bar input {
+      :where([data-upload-root]) .url-bar:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
+      :where([data-upload-root]) .url-bar > i { color: var(--primary); font-size: 0.95rem; flex-shrink: 0; }
+      :where([data-upload-root]) .url-bar input {
         flex: 1 1 0%; width: 0; min-width: 0; border: none; background: transparent;
         color: var(--text-main); font-size: var(--fs-md);
         outline: none; font-family: inherit;
       }
-      .url-bar input::placeholder { color: var(--text-muted); }
-      .url-bar__tools {
+      :where([data-upload-root]) .url-bar input::placeholder { color: var(--text-muted); }
+      :where([data-upload-root]) .url-bar__tools {
         display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
       }
-      .url-bar__tool {
+      :where([data-upload-root]) .url-bar__tool {
         display: inline-flex; align-items: center; justify-content: center;
         width: 32px; height: 32px;
         border: none; border-radius: var(--r-pill);
         background: transparent; color: var(--text-muted);
         cursor: pointer; transition: var(--transition);
       }
-      .url-bar__tool:hover { background: rgba(var(--primary-rgb), 0.1); color: var(--primary); }
-      .url-bar__probe {
+      :where([data-upload-root]) .url-bar__tool:hover { background: rgba(var(--primary-rgb), 0.1); color: var(--primary); }
+      :where([data-upload-root]) .url-bar__probe {
         display: inline-flex; align-items: center; gap: 5px;
         height: 32px; padding: 0 11px;
         border-radius: var(--r-pill);
@@ -709,15 +709,15 @@
         white-space: nowrap;
         transition: var(--transition);
       }
-      .url-bar__probe:hover:not(:disabled) {
+      :where([data-upload-root]) .url-bar__probe:hover:not(:disabled) {
         border-color: rgba(var(--primary-rgb), 0.45);
         color: var(--primary);
         background: rgba(var(--primary-rgb), 0.08);
       }
-      .url-bar__probe:disabled { opacity: 0.5; cursor: not-allowed; }
+      :where([data-upload-root]) .url-bar__probe:disabled { opacity: 0.5; cursor: not-allowed; }
 
       /* 预检结果卡 */
-      .url-probe {
+      :where([data-upload-root]) .url-probe {
         display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
         width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
         padding: var(--sp-3);
@@ -725,19 +725,19 @@
         background: var(--glass-subtle);
         border: 1px solid var(--glass-border-ice);
       }
-      .url-probe.is-warn {
+      :where([data-upload-root]) .url-probe.is-warn {
         border-color: rgba(245, 158, 11, 0.45);
         background: rgba(245, 158, 11, 0.08);
       }
-      .url-probe.is-error {
+      :where([data-upload-root]) .url-probe.is-error {
         border-color: rgba(225, 29, 72, 0.35);
         background: var(--c-danger-soft);
       }
-      .url-probe__main {
+      :where([data-upload-root]) .url-probe__main {
         display: flex; align-items: center; gap: var(--sp-3);
         min-width: 0; flex: 1;
       }
-      .url-probe__icon {
+      :where([data-upload-root]) .url-probe__icon {
         display: inline-flex; align-items: center; justify-content: center;
         width: 36px; height: 36px; flex-shrink: 0;
         border-radius: var(--r-sm);
@@ -745,18 +745,18 @@
         color: var(--primary);
         font-size: var(--fs-lg);
       }
-      .url-probe.is-error .url-probe__icon { background: rgba(225, 29, 72, 0.14); color: var(--c-danger); }
-      .url-probe.is-warn .url-probe__icon { background: rgba(245, 158, 11, 0.16); color: var(--c-warn); }
-      .url-probe__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; flex: 1; }
-      .url-probe__title {
+      :where([data-upload-root]) .url-probe.is-error .url-probe__icon { background: rgba(225, 29, 72, 0.14); color: var(--c-danger); }
+      :where([data-upload-root]) .url-probe.is-warn .url-probe__icon { background: rgba(245, 158, 11, 0.16); color: var(--c-warn); }
+      :where([data-upload-root]) .url-probe__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; flex: 1; }
+      :where([data-upload-root]) .url-probe__title {
         font-size: var(--fs-sm); font-weight: 700; color: var(--text-main);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .url-probe__tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-      .url-probe__warn { margin: 0; font-size: var(--fs-xs); color: var(--c-warn); font-weight: 600; overflow-wrap: anywhere; }
-      .url-probe__errtext { font-size: var(--fs-sm); color: var(--c-danger); font-weight: 600; overflow-wrap: anywhere; }
-      .url-probe__ops { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-      .url-probe__go {
+      :where([data-upload-root]) .url-probe__tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+      :where([data-upload-root]) .url-probe__warn { margin: 0; font-size: var(--fs-xs); color: var(--c-warn); font-weight: 600; overflow-wrap: anywhere; }
+      :where([data-upload-root]) .url-probe__errtext { font-size: var(--fs-sm); color: var(--c-danger); font-weight: 600; overflow-wrap: anywhere; }
+      :where([data-upload-root]) .url-probe__ops { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      :where([data-upload-root]) .url-probe__go {
         display: inline-flex; align-items: center; gap: 6px;
         height: 30px; padding: 0 12px;
         border: none; border-radius: var(--r-pill);
@@ -766,18 +766,18 @@
         box-shadow: var(--glow-primary);
         transition: var(--transition);
       }
-      .url-probe__go:hover { background: var(--primary-dark); transform: translateY(-1px); }
-      .url-probe__close {
+      :where([data-upload-root]) .url-probe__go:hover { background: var(--primary-dark); transform: translateY(-1px); }
+      :where([data-upload-root]) .url-probe__close {
         display: inline-flex; align-items: center; justify-content: center;
         width: 28px; height: 28px;
         border: none; border-radius: var(--r-pill);
         background: transparent; color: var(--text-muted);
         cursor: pointer; transition: var(--transition);
       }
-      .url-probe__close:hover { background: rgba(var(--primary-rgb), 0.1); color: var(--text-main); }
+      :where([data-upload-root]) .url-probe__close:hover { background: rgba(var(--primary-rgb), 0.1); color: var(--text-main); }
 
       /* 通用小胶囊标签 */
-      .url-pill {
+      :where([data-upload-root]) .url-pill {
         display: inline-flex; align-items: center; gap: 4px;
         max-width: 100%;
         padding: 2px 8px;
@@ -790,14 +790,14 @@
         white-space: nowrap;
         overflow: hidden; text-overflow: ellipsis;
       }
-      .url-pill--primary { background: rgba(var(--primary-rgb), 0.12); border-color: rgba(var(--primary-rgb), 0.24); color: var(--primary); }
-      .url-pill--success { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.25); color: var(--c-success-text); }
-      .url-pill--info { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.28); color: var(--primary-dark); }
-      .url-pill--danger { background: var(--c-danger-soft); border-color: rgba(225, 29, 72, 0.25); color: var(--c-danger); }
+      :where([data-upload-root]) .url-pill--primary { background: rgba(var(--primary-rgb), 0.12); border-color: rgba(var(--primary-rgb), 0.24); color: var(--primary); }
+      :where([data-upload-root]) .url-pill--success { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.25); color: var(--c-success-text); }
+      :where([data-upload-root]) .url-pill--info { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.28); color: var(--primary-dark); }
+      :where([data-upload-root]) .url-pill--danger { background: var(--c-danger-soft); border-color: rgba(225, 29, 72, 0.25); color: var(--c-danger); }
 
       /* 批量导入面板 */
-      .url-batch { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0; max-width: 100%; }
-      .url-batch__input {
+      :where([data-upload-root]) .url-batch { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0; max-width: 100%; }
+      :where([data-upload-root]) .url-batch__input {
         width: 100%; max-width: 100%; box-sizing: border-box;
         min-height: 92px; padding: var(--sp-3);
         border-radius: var(--r-md);
@@ -808,17 +808,17 @@
         font-family: inherit; resize: vertical; outline: none;
         transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple);
       }
-      .url-batch__input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
-      .url-batch__input::placeholder { color: var(--text-muted); }
-      .url-batch__foot {
+      :where([data-upload-root]) .url-batch__input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
+      :where([data-upload-root]) .url-batch__input::placeholder { color: var(--text-muted); }
+      :where([data-upload-root]) .url-batch__foot {
         display: flex; align-items: center; justify-content: space-between;
         flex-wrap: wrap; gap: var(--sp-2); min-width: 0;
       }
-      .url-batch__stat { font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
-      .url-batch__stat strong { color: var(--primary); }
-      .url-batch__actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+      :where([data-upload-root]) .url-batch__stat { font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+      :where([data-upload-root]) .url-batch__stat strong { color: var(--primary); }
+      :where([data-upload-root]) .url-batch__actions { display: inline-flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 
-      .url-mini-btn {
+      :where([data-upload-root]) .url-mini-btn {
         display: inline-flex; align-items: center; gap: 5px;
         height: 30px; padding: 0 11px;
         border-radius: var(--r-pill);
@@ -830,12 +830,12 @@
         white-space: nowrap;
         transition: var(--transition);
       }
-      .url-mini-btn:hover { border-color: rgba(var(--primary-rgb), 0.45); color: var(--primary); }
-      .url-mini-btn--danger { color: var(--c-danger); border-color: rgba(225, 29, 72, 0.25); }
-      .url-mini-btn--danger:hover { background: var(--c-danger-soft); border-color: rgba(225, 29, 72, 0.45); color: var(--c-danger); }
+      :where([data-upload-root]) .url-mini-btn:hover { border-color: rgba(var(--primary-rgb), 0.45); color: var(--primary); }
+      :where([data-upload-root]) .url-mini-btn--danger { color: var(--c-danger); border-color: rgba(225, 29, 72, 0.25); }
+      :where([data-upload-root]) .url-mini-btn--danger:hover { background: var(--c-danger-soft); border-color: rgba(225, 29, 72, 0.45); color: var(--c-danger); }
 
       /* 高级选项 */
-      .url-advanced {
+      :where([data-upload-root]) .url-advanced {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
         gap: var(--sp-2);
@@ -845,9 +845,9 @@
         background: var(--glass-subtle);
         border: 1px dashed var(--glass-border-ice);
       }
-      .url-adv-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
-      .url-adv-field__label { font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub); }
-      .url-adv-field__input {
+      :where([data-upload-root]) .url-adv-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
+      :where([data-upload-root]) .url-adv-field__label { font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub); }
+      :where([data-upload-root]) .url-adv-field__input {
         width: 100%; max-width: 100%; box-sizing: border-box;
         height: 34px; padding: 0 12px;
         border-radius: var(--r-sm);
@@ -857,74 +857,74 @@
         font-size: var(--fs-sm); font-family: inherit; outline: none;
         transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple);
       }
-      .url-adv-field__input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
+      :where([data-upload-root]) .url-adv-field__input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
 
       /* URL 转存任务队列与卡片 */
-      .url-queue {
+      :where([data-upload-root]) .url-queue {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2);
         width: 100%; max-width: 100%; min-width: 0;
         padding-top: var(--sp-2);
         border-top: 1px solid var(--glass-border-ice);
       }
-      .url-queue__head {
+      :where([data-upload-root]) .url-queue__head {
         display: flex; align-items: center; justify-content: space-between;
         flex-wrap: wrap; gap: var(--sp-2);
         min-width: 0; max-width: 100%;
       }
-      .url-queue__summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-      .url-queue__title {
+      :where([data-upload-root]) .url-queue__summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+      :where([data-upload-root]) .url-queue__title {
         display: inline-flex; align-items: center; gap: 6px;
         font-size: var(--fs-sm); font-weight: 700; color: var(--text-main);
       }
-      .url-queue__title i { color: var(--primary); }
-      .url-queue__actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-      .url-queue__list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0; max-width: 100%; }
+      :where([data-upload-root]) .url-queue__title i { color: var(--primary); }
+      :where([data-upload-root]) .url-queue__actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+      :where([data-upload-root]) .url-queue__list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); min-width: 0; max-width: 100%; }
 
-      .url-task {
+      :where([data-upload-root]) .url-task {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
         width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
         padding: var(--sp-3);
         overflow: hidden;
         transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple);
       }
-      .url-task.is-done { border-color: rgba(16, 185, 129, 0.35); }
-      .url-task.is-failed { border-color: rgba(225, 29, 72, 0.35); background: var(--c-danger-soft); }
-      .url-task.is-canceled { opacity: 0.78; }
-      .url-task__top { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; max-width: 100%; }
-      .url-task.is-done .url-task__icon { background: rgba(16, 185, 129, 0.14); color: var(--c-success); }
-      .url-task.is-failed .url-task__icon { background: rgba(225, 29, 72, 0.14); color: var(--c-danger); }
-      .url-task.is-canceled .url-task__icon,
-      .url-task.is-queued .url-task__icon { background: var(--glass-subtle); color: var(--text-muted); }
+      :where([data-upload-root]) .url-task.is-done { border-color: rgba(16, 185, 129, 0.35); }
+      :where([data-upload-root]) .url-task.is-failed { border-color: rgba(225, 29, 72, 0.35); background: var(--c-danger-soft); }
+      :where([data-upload-root]) .url-task.is-canceled { opacity: 0.78; }
+      :where([data-upload-root]) .url-task__top { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; max-width: 100%; }
+      :where([data-upload-root]) .url-task.is-done .url-task__icon { background: rgba(16, 185, 129, 0.14); color: var(--c-success); }
+      :where([data-upload-root]) .url-task.is-failed .url-task__icon { background: rgba(225, 29, 72, 0.14); color: var(--c-danger); }
+      :where([data-upload-root]) .url-task.is-canceled .url-task__icon,
+      :where([data-upload-root]) .url-task.is-queued .url-task__icon { background: var(--glass-subtle); color: var(--text-muted); }
 
-      .url-task__info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; flex: 1; }
-      .url-task__title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-      .url-task__name {
+      :where([data-upload-root]) .url-task__info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; flex: 1; }
+      :where([data-upload-root]) .url-task__title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      :where([data-upload-root]) .url-task__name {
         display: block; width: 100%; min-width: 0;
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         font-size: var(--fs-sm); font-weight: 700; color: var(--text-main);
       }
-      .url-task__sub {
+      :where([data-upload-root]) .url-task__sub {
         display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
         font-size: var(--fs-xs); color: var(--text-muted);
         min-width: 0;
       }
-      .url-task__sub strong { color: var(--primary); font-weight: 600; }
-      .url-task.is-done .url-task__sub strong { color: var(--c-success-text); }
-      .url-task.is-failed .url-task__sub strong { color: var(--c-danger); }
-      .url-task.is-resuming .url-task__sub strong { color: var(--c-warn); }
-      .url-task__host {
+      :where([data-upload-root]) .url-task__sub strong { color: var(--primary); font-weight: 600; }
+      :where([data-upload-root]) .url-task.is-done .url-task__sub strong { color: var(--c-success-text); }
+      :where([data-upload-root]) .url-task.is-failed .url-task__sub strong { color: var(--c-danger); }
+      :where([data-upload-root]) .url-task.is-resuming .url-task__sub strong { color: var(--c-warn); }
+      :where([data-upload-root]) .url-task__host {
         max-width: 100%; min-width: 0;
         font-size: var(--fs-xs); color: var(--text-muted);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .url-task__cap {
+      :where([data-upload-root]) .url-task__cap {
         padding: 1px 6px; border-radius: var(--r-pill);
         background: rgba(16, 185, 129, 0.12); color: var(--c-success-text);
         font-weight: 600;
       }
 
-      .url-task__ops { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
-      .url-op-btn {
+      :where([data-upload-root]) .url-task__ops { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+      :where([data-upload-root]) .url-op-btn {
         display: inline-flex; align-items: center; justify-content: center;
         width: 30px; height: 30px;
         border-radius: var(--r-pill);
@@ -934,18 +934,18 @@
         text-decoration: none;
         cursor: pointer; transition: var(--transition);
       }
-      .url-op-btn:hover { border-color: rgba(var(--primary-rgb), 0.45); color: var(--primary); }
-      .url-op-btn--primary { color: var(--primary); border-color: rgba(var(--primary-rgb), 0.3); background: rgba(var(--primary-rgb), 0.08); }
-      .url-op-btn--primary:hover { background: var(--primary); color: var(--action-text); }
-      .url-op-btn--danger { color: var(--c-danger); border-color: rgba(225, 29, 72, 0.25); }
-      .url-op-btn--danger:hover { background: var(--c-danger); border-color: var(--c-danger); color: var(--action-text); }
+      :where([data-upload-root]) .url-op-btn:hover { border-color: rgba(var(--primary-rgb), 0.45); color: var(--primary); }
+      :where([data-upload-root]) .url-op-btn--primary { color: var(--primary); border-color: rgba(var(--primary-rgb), 0.3); background: rgba(var(--primary-rgb), 0.08); }
+      :where([data-upload-root]) .url-op-btn--primary:hover { background: var(--primary); color: var(--action-text); }
+      :where([data-upload-root]) .url-op-btn--danger { color: var(--c-danger); border-color: rgba(225, 29, 72, 0.25); }
+      :where([data-upload-root]) .url-op-btn--danger:hover { background: var(--c-danger); border-color: var(--c-danger); color: var(--action-text); }
 
       /* 4 阶段可视化步骤条 */
-      .url-steps {
+      :where([data-upload-root]) .url-steps {
         display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
         width: 100%; min-width: 0;
       }
-      .url-step {
+      :where([data-upload-root]) .url-step {
         display: flex; align-items: center; justify-content: center;
         min-width: 0; padding: 3px 4px;
         border-radius: var(--r-xs);
@@ -956,51 +956,51 @@
         white-space: nowrap;
         transition: var(--transition);
       }
-      .url-step.is-current {
+      :where([data-upload-root]) .url-step.is-current {
         background: rgba(var(--primary-rgb), 0.14);
         border-color: rgba(var(--primary-rgb), 0.4);
         color: var(--primary);
       }
-      .url-step.is-done {
+      :where([data-upload-root]) .url-step.is-done {
         background: rgba(16, 185, 129, 0.12);
         border-color: rgba(16, 185, 129, 0.32);
         color: var(--c-success-text);
       }
-      .url-step.is-fail {
+      :where([data-upload-root]) .url-step.is-fail {
         background: var(--c-danger-soft);
         border-color: rgba(225, 29, 72, 0.38);
         color: var(--c-danger);
       }
 
       /* 流光渐变进度条 */
-      .url-progress { width: 100%; min-width: 0; }
-      .url-progress__track { position: relative; }
-      .url-progress__fill {
+      :where([data-upload-root]) .url-progress { width: 100%; min-width: 0; }
+      :where([data-upload-root]) .url-progress__track { position: relative; }
+      :where([data-upload-root]) .url-progress__fill {
         position: relative; height: 100%; width: 0%;
         border-radius: var(--r-pill);
         background: linear-gradient(90deg, var(--primary-light), var(--primary));
         transition: width 0.25s var(--ease-fluid), background-color 0.25s var(--ease-fluid);
         overflow: hidden;
       }
-      .url-progress__fill::after {
+      :where([data-upload-root]) .url-progress__fill::after {
         content: "";
         position: absolute; inset: 0;
         background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
         transform: translateX(-100%);
         animation: urlBarShimmer 1.6s linear infinite;
       }
-      .url-progress__fill.is-done {
+      :where([data-upload-root]) .url-progress__fill.is-done {
         background: var(--c-success);
       }
-      .url-progress__fill.is-done::after,
-      .url-progress__fill.is-queued::after,
-      .url-progress__fill.is-paused::after { animation: none; opacity: 0; }
-      .url-progress__fill.is-queued { width: 12%; opacity: 0.35; }
-      .url-progress__fill.is-paused { background: var(--c-warn); opacity: 0.78; }
-      .url-progress__fill.is-saving {
+      :where([data-upload-root]) .url-progress__fill.is-done::after,
+      :where([data-upload-root]) .url-progress__fill.is-queued::after,
+      :where([data-upload-root]) .url-progress__fill.is-paused::after { animation: none; opacity: 0; }
+      :where([data-upload-root]) .url-progress__fill.is-queued { width: 12%; opacity: 0.35; }
+      :where([data-upload-root]) .url-progress__fill.is-paused { background: var(--c-warn); opacity: 0.78; }
+      :where([data-upload-root]) .url-progress__fill.is-saving {
         background: linear-gradient(90deg, var(--primary-dark), var(--primary-light));
       }
-      .url-progress__fill.is-indeterminate {
+      :where([data-upload-root]) .url-progress__fill.is-indeterminate {
         width: 38%;
         animation: urlBarSlide 1.35s var(--ease-apple) infinite;
       }
@@ -1012,65 +1012,65 @@
         100% { transform: translateX(280%); }
       }
 
-      .url-task.is-paused { border-color: rgba(245, 158, 11, 0.38); }
-      .url-task.is-paused .url-task__icon { background: rgba(245, 158, 11, 0.14); color: var(--c-warn); }
-      .url-task.is-paused .url-task__sub strong { color: var(--c-warn); }
-      .url-task__notice {
+      :where([data-upload-root]) .url-task.is-paused { border-color: rgba(245, 158, 11, 0.38); }
+      :where([data-upload-root]) .url-task.is-paused .url-task__icon { background: rgba(245, 158, 11, 0.14); color: var(--c-warn); }
+      :where([data-upload-root]) .url-task.is-paused .url-task__sub strong { color: var(--c-warn); }
+      :where([data-upload-root]) .url-task__notice {
         margin: 0;
         font-size: var(--fs-xs); font-weight: 600;
         color: var(--c-warn);
         overflow-wrap: anywhere;
       }
-      .url-task__error {
+      :where([data-upload-root]) .url-task__error {
         margin: 0;
         font-size: var(--fs-xs); font-weight: 600;
         color: var(--c-danger);
         overflow-wrap: anywhere;
       }
-      .url-task__meta {
+      :where([data-upload-root]) .url-task__meta {
         display: flex; align-items: center; justify-content: space-between;
         flex-wrap: wrap; gap: var(--sp-1) var(--sp-2);
         min-width: 0;
         font-size: var(--fs-xs); color: var(--text-muted);
         font-variant-numeric: tabular-nums;
       }
-      .url-task__bytes { font-variant-numeric: tabular-nums; min-width: 0; }
-      .url-task__telemetry {
+      :where([data-upload-root]) .url-task__bytes { font-variant-numeric: tabular-nums; min-width: 0; }
+      :where([data-upload-root]) .url-task__telemetry {
         display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
         font-variant-numeric: tabular-nums;
       }
-      .url-task__telemetry strong { color: var(--text-main); }
-      .url-task__speed { color: var(--primary); font-weight: 700; }
+      :where([data-upload-root]) .url-task__telemetry strong { color: var(--text-main); }
+      :where([data-upload-root]) .url-task__speed { color: var(--primary); font-weight: 700; }
 
-      html[data-theme="dark"] .url-pill--success,
-      html[data-theme="dark"] .url-task__cap,
-      html[data-theme="dark"] .url-step.is-done,
-      html[data-theme="dark"] .url-task.is-done .url-task__sub strong { color: var(--c-success); }
-      html[data-theme="dark"] .url-pill--info { color: var(--primary-light); }
+      html[data-theme="dark"] :where([data-upload-root]) .url-pill--success,
+      html[data-theme="dark"] :where([data-upload-root]) .url-task__cap,
+      html[data-theme="dark"] :where([data-upload-root]) .url-step.is-done,
+      html[data-theme="dark"] :where([data-upload-root]) .url-task.is-done .url-task__sub strong { color: var(--c-success); }
+      html[data-theme="dark"] :where([data-upload-root]) .url-pill--info { color: var(--primary-light); }
 
       @media (max-width: 640px) {
-        .url-transfer { padding: var(--sp-3); }
-        .url-studio__hint { display: none; }
-        .url-bar {
+        :where([data-upload-root]) .url-transfer { padding: var(--sp-3); }
+        :where([data-upload-root]) .url-studio__hint { display: none; }
+        :where([data-upload-root]) .url-bar {
           flex-wrap: wrap; border-radius: var(--r-lg);
           padding: var(--sp-2) var(--sp-3);
         }
-        .url-bar input { flex: 1 1 0%; width: 0; min-width: 0; }
-        .url-bar .btn--primary { flex: 1 1 100%; justify-content: center; }
-        .url-probe { flex-direction: column; align-items: stretch; }
-        .url-probe__ops { justify-content: flex-end; }
-        .url-op-btn { width: 28px; height: 28px; }
-        .url-steps { gap: 4px; }
+        :where([data-upload-root]) .url-bar input { flex: 1 1 0%; width: 0; min-width: 0; }
+        :where([data-upload-root]) .url-bar .btn--primary { flex: 1 1 100%; justify-content: center; }
+        :where([data-upload-root]) .url-probe { flex-direction: column; align-items: stretch; }
+        :where([data-upload-root]) .url-probe__ops { justify-content: flex-end; }
+        :where([data-upload-root]) .url-op-btn { width: 28px; height: 28px; }
+        :where([data-upload-root]) .url-steps { gap: 4px; }
       }
 
       /* =========================================================
          Panel（上传队列 / 交付结果）
          ========================================================= */
-      .panel { padding: var(--sp-4) var(--sp-5); margin-bottom: var(--sp-4); }
-      .panel__head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-3); flex-wrap: wrap; gap: var(--sp-2); }
-      .panel__title { font-size: 0.95rem; font-weight: 700; display: flex; align-items: center; gap: var(--sp-2); }
-      .panel__title i { color: var(--primary); }
-      .panel__title i.fa-circle-check { animation: pop 0.28s var(--ease-apple) backwards; }
+      :where([data-upload-root]) .panel { padding: var(--sp-4) var(--sp-5); margin-bottom: var(--sp-4); }
+      :where([data-upload-root]) .panel__head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-3); flex-wrap: wrap; gap: var(--sp-2); }
+      :where([data-upload-root]) .panel__title { font-size: 0.95rem; font-weight: 700; display: flex; align-items: center; gap: var(--sp-2); }
+      :where([data-upload-root]) .panel__title i { color: var(--primary); }
+      :where([data-upload-root]) .panel__title i.fa-circle-check { animation: pop 0.28s var(--ease-apple) backwards; }
 
 /* 上传任务
    稳定性总则：整卡高度不允许随状态变化而变。所有「按状态出现 / 消失」的
@@ -1086,10 +1086,10 @@
    队列短回去之后会自动回到完整动效，无需手动复位。
    注意 list-leave-active 保留一点时长：它负责把元素脱离文档流（position:absolute），
    完全置 none 会让「剩下的项」等不到位置重排而卡住。 */
-.list--lean .list-enter-active { animation: none; }
-.list--lean .list-move { transition: none; }
+:where([data-upload-root]) .list--lean .list-enter-active { animation: none; }
+:where([data-upload-root]) .list--lean .list-move { transition: none; }
 
-.task { margin-bottom: var(--sp-2); }
+:where([data-upload-root]) .task { margin-bottom: var(--sp-2); }
 
 /* —— 大批量队列：屏幕外的卡片不参与渲染 ——
    100 个文件一次性入队时，主线程曾被单个任务独占 2.2 秒；浏览器侧的耗时分解
@@ -1104,11 +1104,11 @@
    不支持该属性的浏览器会忽略整条声明、退回原行为，属于渐进增强。
    ⚠️ 别顺手写成 contain: strict —— 卡片内部的 long 文件名展开、.task__subline
    的高度过渡都依赖元素真实参与布局；auto 跳过的只是「看不见的那部分」。 */
-.task { content-visibility: auto; contain-intrinsic-size: auto 89px; }
+:where([data-upload-root]) .task { content-visibility: auto; contain-intrinsic-size: auto 89px; }
 
-.task__info { --task-gap: 2px; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--task-gap); }
-.task__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
-.task__name {
+:where([data-upload-root]) .task__info { --task-gap: 2px; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--task-gap); }
+:where([data-upload-root]) .task__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
+:where([data-upload-root]) .task__name {
   flex: 1; min-width: 0;
   font-size: var(--fs-md); font-weight: 600; line-height: 1.3;
   letter-spacing: -0.01em;
@@ -1120,16 +1120,16 @@
   overflow: hidden; max-height: calc(1.3em * 2);
   transition: max-height 0.28s var(--ease-fluid);
 }
-.task__name--long { cursor: zoom-in; }
+:where([data-upload-root]) .task__name--long { cursor: zoom-in; }
 /* 长文件名展开到 4 行 */
-.task__name.is-open { -webkit-line-clamp: 4; max-height: calc(1.3em * 4); }
+:where([data-upload-root]) .task__name.is-open { -webkit-line-clamp: 4; max-height: calc(1.3em * 4); }
 /* 元信息行：只放「大小 + 状态」，普通 flex 行、允许在窄屏自然换行。
    历史：这里曾尝试放储存位置标签 —— 先在 flex 行末尾（会被挤到第 3 行、
    左侧留一大块空白，看着像错位），后改两列网格（移动端列宽只剩 30px、
    每行一个字，更糟）。根因是移动端内容列仅 100~130px，标签本身就要 96px，
    无论怎么分列都放不下。最终标签移出文字区、落到右侧操作列顶部，
    本行恢复原样。 */
-.task__meta { font-size: var(--fs-xs); color: var(--text-muted); display: flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; }
+:where([data-upload-root]) .task__meta { font-size: var(--fs-xs); color: var(--text-muted); display: flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; }
 /* 速率 / 错误：独占一行，不参与上一行的 flex 换行。
    之前这两项直接塞在 .task__meta 里用 v-if 增删，一旦挤到换行，
    那一行会「啪」地多出来、整张卡片高度瞬间跳一下，且没有任何过渡。
@@ -1137,7 +1137,7 @@
    高度（max-height）+ 位移（margin）+ 透明度 + 轻微上滑一起补间，
    卡片被撑开的过程跟着一起平滑，不再硬跳。
    margin-top 用负的 --task-gap 抵消 flex gap，收起时不留缝。 */
-.task__subline {
+:where([data-upload-root]) .task__subline {
   max-height: 0; opacity: 0; overflow: hidden;
   margin-top: calc(-1 * var(--task-gap));
   font-size: var(--fs-xs); line-height: 1.45;
@@ -1149,7 +1149,7 @@
               margin-top 0.34s var(--ease-apple),
               opacity 0.3s var(--ease-apple);
 }
-.task__subline.is-on { max-height: 1.5em; margin-top: 0; opacity: 1; }
+:where([data-upload-root]) .task__subline.is-on { max-height: 1.5em; margin-top: 0; opacity: 1; }
 
 /* —— 大队列：卡片内的补间全部卸掉 ——
    上面这些过渡（速率行的 max-height、文件名的展开）以及 .progress__val 的
@@ -1160,29 +1160,29 @@
    卸掉没有任何观感损失。will-change 一并撤：它会给每张卡片提一个合成层，
    批量上传时是上百个层白占内存（L6 已把 .progress__val 的常驻 will-change
    从共享层删掉，这里只剩关过渡）。 */
-.list--lean .task__subline,
-.list--lean .task__subline-inner,
-.list--lean .task__name,
-.list--lean .progress__val { transition: none; }
-.task__subline-inner { display: inline-block; max-width: 100%; transform: translateY(-4px);
+:where([data-upload-root]) .list--lean .task__subline,
+:where([data-upload-root]) .list--lean .task__subline-inner,
+:where([data-upload-root]) .list--lean .task__name,
+:where([data-upload-root]) .list--lean .progress__val { transition: none; }
+:where([data-upload-root]) .task__subline-inner { display: inline-block; max-width: 100%; transform: translateY(-4px);
   transition: transform 0.34s var(--ease-apple); }
-.task__subline.is-on .task__subline-inner { transform: translateY(0); }
+:where([data-upload-root]) .task__subline.is-on .task__subline-inner { transform: translateY(0); }
 /* 速率恢复成设计体系里那抹「高级的淡蓝色」（浅色 #38bdf8 / 深色 #7dd3fc） */
-.task__speed { display: inline-block; max-width: 100%; vertical-align: bottom;
+:where([data-upload-root]) .task__speed { display: inline-block; max-width: 100%; vertical-align: bottom;
   color: var(--primary-light); font-weight: 600;
   font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task__err { display: inline-block; max-width: 100%; vertical-align: bottom;
+:where([data-upload-root]) .task__err { display: inline-block; max-width: 100%; vertical-align: bottom;
   color: var(--c-danger); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task__hint { display: inline-block; max-width: 100%; vertical-align: bottom;
+:where([data-upload-root]) .task__hint { display: inline-block; max-width: 100%; vertical-align: bottom;
   color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font-variant-numeric: tabular-nums; }
-.task__hint--warn { color: var(--c-warn); font-weight: 500; }
-.task__status { font-variant-numeric: tabular-nums; }
-.task__status--warn { color: var(--c-warn); font-weight: 600; }
-.task__status--info { color: var(--primary-dark); font-weight: 500; }
-html[data-theme="dark"] .task__status--info { color: var(--primary-light); }
-.progress__val--warn { background: var(--c-warn); }
-.task__nowrap { white-space: nowrap; }
+:where([data-upload-root]) .task__hint--warn { color: var(--c-warn); font-weight: 500; }
+:where([data-upload-root]) .task__status { font-variant-numeric: tabular-nums; }
+:where([data-upload-root]) .task__status--warn { color: var(--c-warn); font-weight: 600; }
+:where([data-upload-root]) .task__status--info { color: var(--primary-dark); font-weight: 500; }
+html[data-theme="dark"] :where([data-upload-root]) .task__status--info { color: var(--primary-light); }
+:where([data-upload-root]) .progress__val--warn { background: var(--c-warn); }
+:where([data-upload-root]) .task__nowrap { white-space: nowrap; }
 /* 操作按钮槽：宽度固定为「3 个按钮」的宽度。
    暂停（1 个按钮）与已暂停 / 失败（3 个按钮）之间切换时，
    容器宽度如果跟着变，左边的文件名就会被推来推去 —— 这是抽动的主因之一。
@@ -1198,37 +1198,37 @@ html[data-theme="dark"] .task__status--info { color: var(--primary-light); }
    较大者（桌面完整名 101px 时列宽自动到 101px，只从内容列少拿 7px）。
    注意 .taskAct 仍需自己的 94px 槽宽 —— 否则 1 个按钮 ↔ 3 个按钮切换时
    列宽会跟着变，左侧内容又被推来推去。 */
-.task__actions {
+:where([data-upload-root]) .task__actions {
   display: flex; flex-direction: column;
   align-items: flex-end; justify-content: center; gap: var(--sp-1);
   flex-shrink: 0; min-width: 98px;
 }
 /* 上传队列行内的图标按钮采用紧凑尺寸（对齐设计体系 --h-ctrl-sm）。 */
-.task .btn--icon { width: var(--h-ctrl-sm); height: var(--h-ctrl-sm); }
-.task .btn--icon i { font-size: var(--fs-xs); }
+:where([data-upload-root]) .task .btn--icon { width: var(--h-ctrl-sm); height: var(--h-ctrl-sm); }
+:where([data-upload-root]) .task .btn--icon i { font-size: var(--fs-xs); }
 /* 操作按钮在「暂停 / 已暂停 / 出错」三组之间整体切换。
    关键：离场元素必须脱离文档流。
    否则在出入场交叉的那 160ms 里，容器里会短暂同时存在「1 暂停 + 2/3 操作」
    把后面的任务行横向挤开、又缩回去 —— 就是那股弹动。
    绝对定位让离场按钮不再参与布局，容器宽度恒定。
    按钮间距用 --sp-1（4px）：出错态 3 个按钮合计 30×3 + 4×2 = 98px，恰好等于槽宽。 */
-.taskAct { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-width: 98px; }
+:where([data-upload-root]) .taskAct { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-width: 98px; }
 /* 离场按钮绝对定位：切换瞬间「1 暂停 + 3 续传」不会同时占位，
    容器宽度恒定，左侧文件名不再被推来推去。容器高度恰等于按钮高，
    故 top:0 即垂直居中。 */
-.taskAct-leave-active { position: absolute; top: 0; right: 0; margin: 0;
+:where([data-upload-root]) .taskAct-leave-active { position: absolute; top: 0; right: 0; margin: 0;
   animation: actionOut 0.16s var(--ease-press) both; }
 
 /* 结果列表内的分享徽标 */
-.share-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 6px; background: rgba(16, 185, 129, 0.12); color: #059669; font-weight: 600; font-size: 0.65rem; }
-html[data-theme="dark"] .share-badge { background: rgba(52, 211, 153, 0.15); color: #34d399; }
+:where([data-upload-root]) .share-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 6px; background: rgba(16, 185, 129, 0.12); color: #059669; font-weight: 600; font-size: 0.65rem; }
+html[data-theme="dark"] :where([data-upload-root]) .share-badge { background: rgba(52, 211, 153, 0.15); color: #34d399; }
 
 /* 结果区块标题栏动作 */
-.result-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-3); }
-.result-actions__secondary { min-width: 4em; text-align: right; }
+:where([data-upload-root]) .result-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-3); }
+:where([data-upload-root]) .result-actions__secondary { min-width: 4em; text-align: right; }
 
 /* 底部选择栏 */
-.selection-bar {
+:where([data-upload-root]) .selection-bar {
   display: flex; align-items: center; justify-content: space-between;
   padding: var(--sp-3) var(--sp-4);
   background: var(--glass-elevated);
@@ -1240,24 +1240,24 @@ html[data-theme="dark"] .share-badge { background: rgba(52, 211, 153, 0.15); col
   margin-top: var(--sp-3);
   gap: var(--sp-2);
 }
-.selection-bar__info { font-size: var(--fs-md); font-weight: 700; color: var(--primary); display: flex; align-items: center; gap: 6px; transition: color var(--dur-base) var(--ease-apple); }
-.selection-bar__actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; transition: opacity var(--dur-base) var(--ease-apple); }
+:where([data-upload-root]) .selection-bar__info { font-size: var(--fs-md); font-weight: 700; color: var(--primary); display: flex; align-items: center; gap: 6px; transition: color var(--dur-base) var(--ease-apple); }
+:where([data-upload-root]) .selection-bar__actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; transition: opacity var(--dur-base) var(--ease-apple); }
 
 /* 「已选 0 项」—— 原地保留操作栏，只把强调色降下来。
    为什么不在归零时自动退出多选：那样「取消最后一个勾」就等于「模式被系统关掉」，用户想
    顺手改选另一个文件还得再点一次「选择」；而自动退出必然伴随一次模式切换（又一次进出场），
    恰恰是这次要消灭的抽搐最容易复发的落点。原地留着并弱化，既不抢视线也不额外产生翻转。 */
-.selection-bar--empty .selection-bar__info { color: var(--text-muted); }
-.selection-bar--empty .selection-bar__actions { opacity: 0.5; }
-.selection-bar__count { display: inline-block; min-width: 1ch; }
+:where([data-upload-root]) .selection-bar--empty .selection-bar__info { color: var(--text-muted); }
+:where([data-upload-root]) .selection-bar--empty .selection-bar__actions { opacity: 0.5; }
+:where([data-upload-root]) .selection-bar__count { display: inline-block; min-width: 1ch; }
 /* 阴影画在裁切层外，随外框的实时高度和透明度一起变化。 */
-.result-batch {
+:where([data-upload-root]) .result-batch {
   display: grid;
   grid-template-rows: 1fr;
   position: relative;
   isolation: isolate;
 }
-.result-batch::before {
+:where([data-upload-root]) .result-batch::before {
   content: "";
   position: absolute;
   inset: var(--sp-3) 0 0;
@@ -1267,24 +1267,24 @@ html[data-theme="dark"] .share-badge { background: rgba(52, 211, 153, 0.15); col
   pointer-events: none;
   z-index: -1;
 }
-.result-batch__inner { min-height: 0; overflow: hidden; }
-.result-batch .selection-bar {
+:where([data-upload-root]) .result-batch__inner { min-height: 0; overflow: hidden; }
+:where([data-upload-root]) .result-batch .selection-bar {
   box-shadow: none;
   background: linear-gradient(120deg, var(--glass-elevated), var(--primary-surface)), var(--glass-elevated);
 }
-.result-batch-enter-active, .result-batch-leave-active {
+:where([data-upload-root]) .result-batch-enter-active, :where([data-upload-root]) .result-batch-leave-active {
   transition: grid-template-rows 0.32s var(--ease-apple), opacity 0.24s var(--ease-apple);
 }
-.result-batch-enter-from, .result-batch-leave-to { grid-template-rows: 0fr; opacity: 0; }
-.result-batch-leave-active { pointer-events: none; }
+:where([data-upload-root]) .result-batch-enter-from, :where([data-upload-root]) .result-batch-leave-to { grid-template-rows: 0fr; opacity: 0; }
+:where([data-upload-root]) .result-batch-leave-active { pointer-events: none; }
 
-.collapse-enter-active .selection-bar,
-.collapse-leave-active .selection-bar { box-shadow: none; }
+:where([data-upload-root]) .collapse-enter-active .selection-bar,
+:where([data-upload-root]) .collapse-leave-active .selection-bar { box-shadow: none; }
 
 /* =========================================================
    上下文菜单（iOS 风格）
    ========================================================= */
-.menu {
+:where([data-upload-root]) .menu {
   position: absolute;
   top: calc(100% + 8px); right: 0;
   z-index: 60;
@@ -1298,12 +1298,12 @@ html[data-theme="dark"] .share-badge { background: rgba(52, 211, 153, 0.15); col
   box-shadow: 0 12px 40px -10px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(var(--primary-rgb), 0.06);
   transform-origin: top right;
 }
-html[data-theme="dark"] .menu { background: rgba(30, 41, 59, 0.95); border-color: rgba(255, 255, 255, 0.1); }
-.menu--left { right: auto; left: 0; transform-origin: top left; }
-.menu--up { top: auto; bottom: calc(100% + 8px); transform-origin: bottom right; }
-.menu--left.menu--up { transform-origin: bottom left; }
+html[data-theme="dark"] :where([data-upload-root]) .menu { background: rgba(30, 41, 59, 0.95); border-color: rgba(255, 255, 255, 0.1); }
+:where([data-upload-root]) .menu--left { right: auto; left: 0; transform-origin: top left; }
+:where([data-upload-root]) .menu--up { top: auto; bottom: calc(100% + 8px); transform-origin: bottom right; }
+:where([data-upload-root]) .menu--left.menu--up { transform-origin: bottom left; }
 
-.menu__item {
+:where([data-upload-root]) .menu__item {
   display: flex; align-items: center; gap: var(--sp-3);
   width: 100%; padding: var(--sp-3) var(--sp-4);
   border: none; border-radius: var(--r-xs);
@@ -1313,29 +1313,29 @@ html[data-theme="dark"] .menu { background: rgba(30, 41, 59, 0.95); border-color
   transition: background var(--dur-fast), transform 0.1s var(--ease-press);
   -webkit-tap-highlight-color: transparent;
 }
-.menu__item i { width: 20px; text-align: center; font-size: 0.85rem; color: var(--primary); }
-.menu__item:hover { background: rgba(var(--primary-rgb), 0.08); }
-.menu__item:active { transform: scale(0.97); }
-.menu__item--danger { color: var(--c-danger); }
-.menu__item--danger i { color: var(--c-danger); }
-.menu__item--danger:hover { background: var(--c-danger-soft); }
+:where([data-upload-root]) .menu__item i { width: 20px; text-align: center; font-size: 0.85rem; color: var(--primary); }
+:where([data-upload-root]) .menu__item:hover { background: rgba(var(--primary-rgb), 0.08); }
+:where([data-upload-root]) .menu__item:active { transform: scale(0.97); }
+:where([data-upload-root]) .menu__item--danger { color: var(--c-danger); }
+:where([data-upload-root]) .menu__item--danger i { color: var(--c-danger); }
+:where([data-upload-root]) .menu__item--danger:hover { background: var(--c-danger-soft); }
 
 /* 上下文菜单进出场：走 keyframes，避免同帧插入+换 class 导致动画被整帧跳过。
    时长/缓动沿用项目既有的 --ease-spring（回弹）与 --ease-press（收束）。 */
-.menu-enter-active { animation: menuIn 0.3s var(--ease-spring) both; transform-origin: inherit; }
+:where([data-upload-root]) .menu-enter-active { animation: menuIn 0.3s var(--ease-spring) both; transform-origin: inherit; }
 /* 起始状态交给 keyframes 的 from 帧，这里不再用 transform 覆盖，防止抢帧 */
-.menu-enter-from,
-.menu-leave-to { opacity: 1; }
+:where([data-upload-root]) .menu-enter-from,
+:where([data-upload-root]) .menu-leave-to { opacity: 1; }
 
 /* L2：行菜单已去掉 <transition name="menu"> 包裹（它在 v-for 内，每行一个实例），
    由这个专用类在挂载时播同一条 menuIn。不用 .menu 本身 —— admin 的菜单仍走 Vue
    的 <transition name="menu">，两套同时在会打架。 */
-.menu--anim { animation: menuIn 0.3s var(--ease-spring) both; transform-origin: inherit; }
+:where([data-upload-root]) .menu--anim { animation: menuIn 0.3s var(--ease-spring) both; transform-origin: inherit; }
 
 /* =========================================================
    目录管理
    ========================================================= */
-.folder-current {
+:where([data-upload-root]) .folder-current {
   display: flex; align-items: center; gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
   margin-bottom: var(--sp-2);
@@ -1343,21 +1343,21 @@ html[data-theme="dark"] .menu { background: rgba(30, 41, 59, 0.95); border-color
   background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.1), rgba(var(--primary-rgb), 0.03));
   border: 1px solid rgba(var(--primary-rgb), 0.22);
 }
-html[data-theme="dark"] .folder-current { background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.16), rgba(var(--primary-rgb), 0.05)); border-color: rgba(var(--primary-rgb), 0.3); }
-.folder-current__main { flex: 1; min-width: 0; }
-.folder-current__label { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 800; letter-spacing: 0.05em; color: var(--primary-dark); opacity: 0.85; margin-bottom: 5px; }
-html[data-theme="dark"] .folder-current__label { color: var(--primary-light); }
-.breadcrumb { display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; font-size: var(--fs-md); font-weight: 650; white-space: nowrap; letter-spacing: -0.01em; }
-.breadcrumb::-webkit-scrollbar { display: none; }
-.breadcrumb__item { cursor: pointer; color: var(--primary-dark); padding: 3px var(--sp-2); border-radius: var(--r-xs); transition: background var(--dur-fast), transform 0.15s var(--ease-spring); flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; }
-html[data-theme="dark"] .breadcrumb__item { color: var(--primary-light); }
-.breadcrumb__item:hover { background: rgba(var(--primary-rgb), 0.16); transform: translateY(-1px); }
-.breadcrumb__item:active { transform: scale(0.94); }
-.breadcrumb__item--current { font-weight: 800; cursor: default; background: transparent; }
-.breadcrumb__item--current:hover { background: transparent; transform: none; }
-.breadcrumb__sep { font-size: 0.55rem; color: var(--text-muted); flex-shrink: 0; opacity: 0.6; }
+html[data-theme="dark"] :where([data-upload-root]) .folder-current { background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.16), rgba(var(--primary-rgb), 0.05)); border-color: rgba(var(--primary-rgb), 0.3); }
+:where([data-upload-root]) .folder-current__main { flex: 1; min-width: 0; }
+:where([data-upload-root]) .folder-current__label { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 800; letter-spacing: 0.05em; color: var(--primary-dark); opacity: 0.85; margin-bottom: 5px; }
+html[data-theme="dark"] :where([data-upload-root]) .folder-current__label { color: var(--primary-light); }
+:where([data-upload-root]) .breadcrumb { display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; font-size: var(--fs-md); font-weight: 650; white-space: nowrap; letter-spacing: -0.01em; }
+:where([data-upload-root]) .breadcrumb::-webkit-scrollbar { display: none; }
+:where([data-upload-root]) .breadcrumb__item { cursor: pointer; color: var(--primary-dark); padding: 3px var(--sp-2); border-radius: var(--r-xs); transition: background var(--dur-fast), transform 0.15s var(--ease-spring); flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; }
+html[data-theme="dark"] :where([data-upload-root]) .breadcrumb__item { color: var(--primary-light); }
+:where([data-upload-root]) .breadcrumb__item:hover { background: rgba(var(--primary-rgb), 0.16); transform: translateY(-1px); }
+:where([data-upload-root]) .breadcrumb__item:active { transform: scale(0.94); }
+:where([data-upload-root]) .breadcrumb__item--current { font-weight: 800; cursor: default; background: transparent; }
+:where([data-upload-root]) .breadcrumb__item--current:hover { background: transparent; transform: none; }
+:where([data-upload-root]) .breadcrumb__sep { font-size: 0.55rem; color: var(--text-muted); flex-shrink: 0; opacity: 0.6; }
 
-.folder-new-trigger {
+:where([data-upload-root]) .folder-new-trigger {
   display: flex; align-items: center; justify-content: center; gap: 7px;
   width: 100%; padding: var(--sp-3) var(--sp-4);
   margin-bottom: var(--sp-2);
@@ -1371,36 +1371,36 @@ html[data-theme="dark"] .breadcrumb__item { color: var(--primary-light); }
               border-color var(--dur-base) var(--ease-apple),
               transform 0.16s var(--ease-press);
 }
-.folder-new-trigger:hover { background: rgba(var(--primary-rgb), 0.07); border-color: var(--primary); }
-.folder-new-trigger:active { transform: scale(0.98); }
+:where([data-upload-root]) .folder-new-trigger:hover { background: rgba(var(--primary-rgb), 0.07); border-color: var(--primary); }
+:where([data-upload-root]) .folder-new-trigger:active { transform: scale(0.98); }
 
-.folder-new {
+:where([data-upload-root]) .folder-new {
   margin-bottom: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
   border-radius: var(--r-md);
   background: rgba(var(--primary-rgb), 0.05);
   border: 1px solid rgba(var(--primary-rgb), 0.24);
 }
-html[data-theme="dark"] .folder-new { background: rgba(var(--primary-rgb), 0.09); }
-.folder-new__head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
-.folder-new__title { display: flex; align-items: center; gap: 7px; font-size: 0.74rem; font-weight: 800; color: var(--primary-dark); }
-html[data-theme="dark"] .folder-new__title { color: var(--primary-light); }
-.folder-new__hint { margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.5; }
-.folder-new__actions { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
+html[data-theme="dark"] :where([data-upload-root]) .folder-new { background: rgba(var(--primary-rgb), 0.09); }
+:where([data-upload-root]) .folder-new__head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+:where([data-upload-root]) .folder-new__title { display: flex; align-items: center; gap: 7px; font-size: 0.74rem; font-weight: 800; color: var(--primary-dark); }
+html[data-theme="dark"] :where([data-upload-root]) .folder-new__title { color: var(--primary-light); }
+:where([data-upload-root]) .folder-new__hint { margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.5; }
+:where([data-upload-root]) .folder-new__actions { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
 /* .grow 已上收到 design-system.css（本页用的就是它的基础形态，无需增量） */
 
 /* 目录树 */
-.section-label, .settings-group__header, .hist-group__label { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; color: var(--text-muted); line-height: 1.4; }
-.section-label i, .hist-group__label i { color: var(--primary); font-size: 0.72rem; }
-.section-label { margin: var(--sp-4) 0 var(--sp-2); }
-.section-label .count { margin-left: auto; font-weight: 650; letter-spacing: 0; color: var(--text-sub); opacity: 0.85; }
+:where([data-upload-root]) .section-label, :where([data-upload-root]) .settings-group__header, :where([data-upload-root]) .hist-group__label { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; color: var(--text-muted); line-height: 1.4; }
+:where([data-upload-root]) .section-label i, :where([data-upload-root]) .hist-group__label i { color: var(--primary); font-size: 0.72rem; }
+:where([data-upload-root]) .section-label { margin: var(--sp-4) 0 var(--sp-2); }
+:where([data-upload-root]) .section-label .count { margin-left: auto; font-weight: 650; letter-spacing: 0; color: var(--text-sub); opacity: 0.85; }
 
-.tree-panel { border: 1px solid var(--glass-border); border-radius: var(--r-md); background: var(--glass-surface); padding: 6px; max-height: 340px; overflow-y: auto; overflow-x: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
-html[data-theme="dark"] .tree-panel { background: var(--glass-subtle); }
-.tree-panel::-webkit-scrollbar { width: 6px; }
-.tree-panel::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: var(--r-pill); }
+:where([data-upload-root]) .tree-panel { border: 1px solid var(--glass-border); border-radius: var(--r-md); background: var(--glass-surface); padding: 6px; max-height: 340px; overflow-y: auto; overflow-x: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+html[data-theme="dark"] :where([data-upload-root]) .tree-panel { background: var(--glass-subtle); }
+:where([data-upload-root]) .tree-panel::-webkit-scrollbar { width: 6px; }
+:where([data-upload-root]) .tree-panel::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: var(--r-pill); }
 
-.tree-row {
+:where([data-upload-root]) .tree-row {
   display: flex; align-items: center; gap: 7px;
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-xs);
@@ -1411,23 +1411,23 @@ html[data-theme="dark"] .tree-panel { background: var(--glass-subtle); }
               transform 0.16s var(--ease-press), box-shadow 0.28s var(--ease-apple);
   user-select: none;
 }
-.tree-row:hover { background: rgba(2, 132, 199, 0.08); color: var(--primary); }
-.tree-row:active { transform: scale(0.985); }
-.tree-row.active { background: linear-gradient(135deg, rgba(224, 242, 254, 0.95), rgba(186, 230, 253, 0.55)); color: var(--primary-dark); font-weight: 700; box-shadow: inset 0 0 0 1px var(--glass-border-ice); }
-html[data-theme="dark"] .tree-row.active { background: linear-gradient(135deg, rgba(224, 242, 254, 0.12), rgba(56, 189, 248, 0.15)); color: #f0f9ff; }
-.tree-row__arrow { width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.6rem; color: var(--text-muted); flex-shrink: 0; border-radius: 5px; transition: color var(--dur-base) var(--ease-apple), background var(--dur-base) var(--ease-apple), transform 0.3s var(--ease-spring); }
-.tree-row__arrow:not(.empty):hover { color: var(--primary); background: rgba(2, 132, 199, 0.14); transform: scale(1.15); }
-.tree-row__arrow.empty { visibility: hidden; }
+:where([data-upload-root]) .tree-row:hover { background: rgba(2, 132, 199, 0.08); color: var(--primary); }
+:where([data-upload-root]) .tree-row:active { transform: scale(0.985); }
+:where([data-upload-root]) .tree-row.active { background: linear-gradient(135deg, rgba(224, 242, 254, 0.95), rgba(186, 230, 253, 0.55)); color: var(--primary-dark); font-weight: 700; box-shadow: inset 0 0 0 1px var(--glass-border-ice); }
+html[data-theme="dark"] :where([data-upload-root]) .tree-row.active { background: linear-gradient(135deg, rgba(224, 242, 254, 0.12), rgba(56, 189, 248, 0.15)); color: #f0f9ff; }
+:where([data-upload-root]) .tree-row__arrow { width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.6rem; color: var(--text-muted); flex-shrink: 0; border-radius: 5px; transition: color var(--dur-base) var(--ease-apple), background var(--dur-base) var(--ease-apple), transform 0.3s var(--ease-spring); }
+:where([data-upload-root]) .tree-row__arrow:not(.empty):hover { color: var(--primary); background: rgba(2, 132, 199, 0.14); transform: scale(1.15); }
+:where([data-upload-root]) .tree-row__arrow.empty { visibility: hidden; }
 /* 箭头不用「换图标」来表示展开——fa-chevron-right / fa-chevron-down 是两个不同字形，
    交换的是 ::before 的 content，content 无法参与过渡，会硬切。
    改成始终用同一个箭头 + rotate(90deg)，靠 transition 平滑旋转。 */
-.tree-row__arrow > i { transition: transform 0.34s var(--ease-spring); }
-.tree-row__icon { font-size: 0.85rem; color: var(--c-warn); flex-shrink: 0; transition: transform 0.35s var(--ease-spring); }
-.tree-row:hover .tree-row__icon { transform: scale(1.12); }
-.tree-row__name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where([data-upload-root]) .tree-row__arrow > i { transition: transform 0.34s var(--ease-spring); }
+:where([data-upload-root]) .tree-row__icon { font-size: 0.85rem; color: var(--c-warn); flex-shrink: 0; transition: transform 0.35s var(--ease-spring); }
+:where([data-upload-root]) .tree-row:hover .tree-row__icon { transform: scale(1.12); }
+:where([data-upload-root]) .tree-row__name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* L2：`<transition name="count">` 已从 folder-node 模板移除 —— 它是递归组件，
    每个目录节点一个实例。挂载时用 countIn 播同一段进场（纯合成属性）。 */
-.tree-row__count { font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--r-pill); background: rgba(148, 163, 184, 0.18); color: var(--text-muted); flex-shrink: 0; font-weight: 600; animation: countIn 0.32s var(--ease-apple) both; }
+:where([data-upload-root]) .tree-row__count { font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--r-pill); background: rgba(148, 163, 184, 0.18); color: var(--text-muted); flex-shrink: 0; font-weight: 600; animation: countIn 0.32s var(--ease-apple) both; }
 
 /* 子树展开 / 收起。
 
@@ -1440,62 +1440,62 @@ html[data-theme="dark"] .tree-row.active { background: linear-gradient(135deg, r
    grid 包裹层（display:grid + grid-template-rows:1fr + min-height:0 /
    内层 min-height:0）保留原样：改动它会连带影响子树布局，收益却接近于零，
    留着只当一个「一个 grid 项」的容器即可。 */
-.tree-children {
+:where([data-upload-root]) .tree-children {
   display: grid;
   grid-template-rows: 1fr;
   min-height: 0;
 }
-.tree-row__actions { display: flex; gap: var(--sp-1); opacity: 0; transform: translateX(6px); transition: opacity 0.24s var(--ease-apple), transform 0.3s var(--ease-spring); }
-.tree-row:hover .tree-row__actions, .tree-row.active .tree-row__actions { opacity: 1; transform: translateX(0); }
-@media (max-width: 680px) { .tree-row__actions { opacity: 1; transform: none; } }
+:where([data-upload-root]) .tree-row__actions { display: flex; gap: var(--sp-1); opacity: 0; transform: translateX(6px); transition: opacity 0.24s var(--ease-apple), transform 0.3s var(--ease-spring); }
+:where([data-upload-root]) .tree-row:hover .tree-row__actions, :where([data-upload-root]) .tree-row.active .tree-row__actions { opacity: 1; transform: translateX(0); }
+@media (max-width: 680px) { :where([data-upload-root]) .tree-row__actions { opacity: 1; transform: none; } }
 
-.tree-empty { padding: var(--sp-5) var(--sp-3); text-align: center; font-size: var(--fs-sm); color: var(--text-muted); display: flex; align-items: center; justify-content: center; gap: var(--sp-2); }
+:where([data-upload-root]) .tree-empty { padding: var(--sp-5) var(--sp-3); text-align: center; font-size: var(--fs-sm); color: var(--text-muted); display: flex; align-items: center; justify-content: center; gap: var(--sp-2); }
 
 /* =========================================================
    存储节点设置（分组列表）
    ========================================================= */
-.summary { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-3) var(--sp-4); background: var(--glass-surface); border: 1px solid var(--glass-border-ice); border-radius: var(--r-lg); box-shadow: var(--shadow-soft); }
-.summary__label { font-size: var(--fs-sm); color: var(--text-sub); }
-.summary__value { font-size: 1.04rem; font-weight: 700; color: var(--primary-dark); font-family: 'JetBrains Mono', monospace; }
+:where([data-upload-root]) .summary { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-3) var(--sp-4); background: var(--glass-surface); border: 1px solid var(--glass-border-ice); border-radius: var(--r-lg); box-shadow: var(--shadow-soft); }
+:where([data-upload-root]) .summary__label { font-size: var(--fs-sm); color: var(--text-sub); }
+:where([data-upload-root]) .summary__value { font-size: 1.04rem; font-weight: 700; color: var(--primary-dark); font-family: 'JetBrains Mono', monospace; }
 
-.settings-group { margin-top: var(--sp-4); }
+:where([data-upload-root]) .settings-group { margin-top: var(--sp-4); }
 
 /* 条件出现的设置块（并行上传明细、智能模式的大文件节点等）。
 
    与 .tree-children 同理：L4 之后不再插值高度，进场走的是 design-system.css
    里 .rowExpand-* 的「淡入 + 上移」。这里的 grid 包裹层同样是历史结构，
    保留以免牵动块内 margin 的折叠行为。 */
-.row-expand { display: grid; grid-template-rows: 1fr; min-height: 0; }
+:where([data-upload-root]) .row-expand { display: grid; grid-template-rows: 1fr; min-height: 0; }
 /* 块内第一层子元素自带 margin-top，收缩时要一并吃掉，否则末尾会留一条缝 */
-.row-expand > * > .settings-group:first-child,
-.row-expand > * > .settings-group__footer:first-child { margin-top: 0; }
-.settings-group__header { padding: 0 var(--sp-4) var(--sp-2); }
-.settings-list { background: var(--glass-surface); border: 1px solid var(--glass-border-ice); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-soft); }
-.settings-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; text-align: left; padding: var(--sp-3) var(--sp-4); background: transparent; border: none; cursor: pointer; position: relative; transition: background var(--dur-fast) ease, transform 0.14s var(--ease-press); font: inherit; }
-.settings-row + .settings-row::before { content: ""; position: absolute; top: 0; left: 58px; right: 0; border-top: 1px solid var(--glass-border-ice); pointer-events: none; }
-.settings-row:hover:not(.locked) { background: rgba(var(--primary-rgb), 0.04); }
-.settings-row:active:not(.locked) { background: rgba(var(--primary-rgb), 0.08); transform: scale(0.992); }
-.settings-row.selected { background: rgba(var(--primary-rgb), 0.09); }
-.settings-row.locked { cursor: default; opacity: 0.55; }
-.settings-row__icon { flex: none; width: 32px; height: 32px; border-radius: var(--r-xs); display: flex; align-items: center; justify-content: center; font-size: 0.95rem; background: var(--icon-bg, rgba(var(--primary-rgb), 0.12)); color: var(--icon-fg, var(--primary)); transition: transform 0.36s var(--ease-spring); }
-.settings-row:hover:not(.locked) .settings-row__icon { transform: scale(1.1); }
-.settings-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.settings-row__title { display: flex; align-items: center; gap: 7px; font-size: var(--fs-md); font-weight: 600; color: var(--text-main); line-height: 1.2; }
-.settings-row__sub { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.32; }
-.settings-row__check { flex: none; color: var(--primary); font-size: 0.92rem; animation: pop 0.28s var(--ease-apple) backwards; }
-.settings-row__go { flex: none; color: var(--text-muted); font-size: 0.78rem; }
-.settings-row--static { cursor: default; }
-.settings-row--danger .settings-row__icon { --icon-bg: var(--c-danger-soft); --icon-fg: var(--c-danger); }
-.settings-row--danger .settings-row__title { color: var(--c-danger); }
-a.settings-row { text-decoration: none; color: inherit; }
+:where([data-upload-root]) .row-expand > * > .settings-group:first-child,
+:where([data-upload-root]) .row-expand > * > .settings-group__footer:first-child { margin-top: 0; }
+:where([data-upload-root]) .settings-group__header { padding: 0 var(--sp-4) var(--sp-2); }
+:where([data-upload-root]) .settings-list { background: var(--glass-surface); border: 1px solid var(--glass-border-ice); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-soft); }
+:where([data-upload-root]) .settings-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; text-align: left; padding: var(--sp-3) var(--sp-4); background: transparent; border: none; cursor: pointer; position: relative; transition: background var(--dur-fast) ease, transform 0.14s var(--ease-press); font: inherit; }
+:where([data-upload-root]) .settings-row + .settings-row::before { content: ""; position: absolute; top: 0; left: 58px; right: 0; border-top: 1px solid var(--glass-border-ice); pointer-events: none; }
+:where([data-upload-root]) .settings-row:hover:not(.locked) { background: rgba(var(--primary-rgb), 0.04); }
+:where([data-upload-root]) .settings-row:active:not(.locked) { background: rgba(var(--primary-rgb), 0.08); transform: scale(0.992); }
+:where([data-upload-root]) .settings-row.selected { background: rgba(var(--primary-rgb), 0.09); }
+:where([data-upload-root]) .settings-row.locked { cursor: default; opacity: 0.55; }
+:where([data-upload-root]) .settings-row__icon { flex: none; width: 32px; height: 32px; border-radius: var(--r-xs); display: flex; align-items: center; justify-content: center; font-size: 0.95rem; background: var(--icon-bg, rgba(var(--primary-rgb), 0.12)); color: var(--icon-fg, var(--primary)); transition: transform 0.36s var(--ease-spring); }
+:where([data-upload-root]) .settings-row:hover:not(.locked) .settings-row__icon { transform: scale(1.1); }
+:where([data-upload-root]) .settings-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+:where([data-upload-root]) .settings-row__title { display: flex; align-items: center; gap: 7px; font-size: var(--fs-md); font-weight: 600; color: var(--text-main); line-height: 1.2; }
+:where([data-upload-root]) .settings-row__sub { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.32; }
+:where([data-upload-root]) .settings-row__check { flex: none; color: var(--primary); font-size: 0.92rem; animation: pop 0.28s var(--ease-apple) backwards; }
+:where([data-upload-root]) .settings-row__go { flex: none; color: var(--text-muted); font-size: 0.78rem; }
+:where([data-upload-root]) .settings-row--static { cursor: default; }
+:where([data-upload-root]) .settings-row--danger .settings-row__icon { --icon-bg: var(--c-danger-soft); --icon-fg: var(--c-danger); }
+:where([data-upload-root]) .settings-row--danger .settings-row__title { color: var(--c-danger); }
+:where([data-upload-root]) a.settings-row { text-decoration: none; color: inherit; }
 /* 行内图标配色：收掉重复出现的内联 --icon-bg / --icon-fg */
-.settings-row__icon.ico--violet  { --icon-bg: rgba(139, 92, 246, 0.16); --icon-fg: #8b5cf6; }
-.settings-row__icon.ico--blue    { --icon-bg: rgba(2, 132, 199, 0.14);  --icon-fg: #0284c7; }
-.settings-row__icon.ico--sky     { --icon-bg: rgba(56, 189, 248, 0.18); --icon-fg: #0ea5e9; }
-.settings-group__footer { padding: var(--sp-2) var(--sp-4) 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-muted); }
+:where([data-upload-root]) .settings-row__icon.ico--violet  { --icon-bg: rgba(139, 92, 246, 0.16); --icon-fg: #8b5cf6; }
+:where([data-upload-root]) .settings-row__icon.ico--blue    { --icon-bg: rgba(2, 132, 199, 0.14);  --icon-fg: #0284c7; }
+:where([data-upload-root]) .settings-row__icon.ico--sky     { --icon-bg: rgba(56, 189, 248, 0.18); --icon-fg: #0ea5e9; }
+:where([data-upload-root]) .settings-group__footer { padding: var(--sp-2) var(--sp-4) 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-muted); }
 
 /* 行内展开按钮：用于把次级设置折叠进主行（如智能节点 → 大文件节点） */
-.row-expand-btn {
+:where([data-upload-root]) .row-expand-btn {
   flex: none; width: 28px; height: 28px;
   border: none; background: transparent; color: var(--text-muted);
   border-radius: 50%; cursor: pointer;
@@ -1505,32 +1505,32 @@ a.settings-row { text-decoration: none; color: inherit; }
               color var(--dur-base) var(--ease-apple),
               transform var(--dur-fast) var(--ease-press);
 }
-.row-expand-btn:hover { background: rgba(var(--primary-rgb), 0.12); color: var(--primary); }
-.row-expand-btn:active { transform: scale(0.9); }
-.row-expand-btn i { transition: transform 0.36s var(--ease-apple); }
-.row-expand-btn.active { background: rgba(var(--primary-rgb), 0.1); color: var(--primary); }
-.row-expand-btn.active i { transform: rotate(180deg); }
+:where([data-upload-root]) .row-expand-btn:hover { background: rgba(var(--primary-rgb), 0.12); color: var(--primary); }
+:where([data-upload-root]) .row-expand-btn:active { transform: scale(0.9); }
+:where([data-upload-root]) .row-expand-btn i { transition: transform 0.36s var(--ease-apple); }
+:where([data-upload-root]) .row-expand-btn.active { background: rgba(var(--primary-rgb), 0.1); color: var(--primary); }
+:where([data-upload-root]) .row-expand-btn.active i { transform: rotate(180deg); }
 /* 展开态：整行保持高亮，暗示它与下方内容是一组 */
-.settings-row.row-is-open { background: rgba(var(--primary-rgb), 0.06); }
+:where([data-upload-root]) .settings-row.row-is-open { background: rgba(var(--primary-rgb), 0.06); }
 
 /* 折叠在主行下方的子列表：缩进 + 降一档背景，体现从属关系 */
-.settings-list--nested {
+:where([data-upload-root]) .settings-list--nested {
   margin: 0 var(--sp-3) var(--sp-2);
   border-radius: var(--r-md);
   background: var(--glass-subtle);
   box-shadow: none;
 }
 
-.row-tag { font-size: 0.6rem; font-weight: 700; letter-spacing: 0.05em; padding: 1px 6px; border-radius: 6px; background: rgba(139, 92, 246, 0.16); color: #8b5cf6; }
-html[data-theme="dark"] .row-tag { background: rgba(167, 139, 250, 0.22); color: #c4b5fd; }
-.seg-value { flex: none; font-size: var(--fs-md); font-weight: 700; color: var(--text-muted); }
+:where([data-upload-root]) .row-tag { font-size: 0.6rem; font-weight: 700; letter-spacing: 0.05em; padding: 1px 6px; border-radius: 6px; background: rgba(139, 92, 246, 0.16); color: #8b5cf6; }
+html[data-theme="dark"] :where([data-upload-root]) .row-tag { background: rgba(167, 139, 250, 0.22); color: #c4b5fd; }
+:where([data-upload-root]) .seg-value { flex: none; font-size: var(--fs-md); font-weight: 700; color: var(--text-muted); }
 
 
 
 
 
 /* 未配置标签 */
-.unconfigured { align-self: flex-start; font-size: var(--fs-xs); font-weight: 700; padding: 2px 7px; border-radius: var(--r-pill); background: rgba(148, 163, 184, 0.2); color: var(--text-muted); display: inline-block; margin-top: 4px; }
+:where([data-upload-root]) .unconfigured { align-self: flex-start; font-size: var(--fs-xs); font-weight: 700; padding: 2px 7px; border-radius: var(--r-pill); background: rgba(148, 163, 184, 0.2); color: var(--text-muted); display: inline-block; margin-top: 4px; }
 
 /* 储存位置标签：上传队列里每个任务都显示「这个文件正在往哪个节点写」。
    落位：卡片右上角、操作按钮正上方（在 .task__actions 竖排容器的第一行）。
@@ -1558,7 +1558,7 @@ html[data-theme="dark"] .row-tag { background: rgba(167, 139, 250, 0.22); color:
      标签常驻 = 队列自身即事实来源，不必再去别处对照。
    颜色：保留原来的紫色，作为「储存位置」这一类信息的统一视觉标识，
      不随节点不同而改色 —— 换色会让人以为在提示某种状态（警告/错误）。 */
-.task__node {
+:where([data-upload-root]) .task__node {
   display: inline-flex; align-items: center; gap: 4px;
   flex: none;
   padding: 1px 7px; border-radius: var(--r-pill);
@@ -1567,43 +1567,43 @@ html[data-theme="dark"] .row-tag { background: rgba(167, 139, 250, 0.22); color:
   white-space: nowrap;
   animation: pop 0.28s var(--ease-apple) backwards;
 }
-html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 246, 0.22); }
-.task__node i { font-size: 0.62rem; }
+html[data-theme="dark"] :where([data-upload-root]) .task__node { color: #c4b5fd; background: rgba(139, 92, 246, 0.22); }
+:where([data-upload-root]) .task__node i { font-size: 0.62rem; }
 /* 短名默认隐藏：只有窄屏断点才切换显示（见 Responsive 段 .task__node-short）。 */
-.task__node-short { display: none; }
+:where([data-upload-root]) .task__node-short { display: none; }
       /* =========================================================
          本地历史
          ========================================================= */
-      .hist-stats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: var(--sp-3) var(--sp-3); margin-bottom: var(--sp-2); border-radius: var(--r-sm); background: rgba(var(--primary-rgb), 0.06); border: 1px solid var(--glass-border-ice); font-size: 0.74rem; font-weight: 600; color: var(--text-sub); }
-      html[data-theme="dark"] .hist-stats { background: rgba(var(--primary-rgb), 0.1); }
-      .hist-stats__item { display: inline-flex; align-items: center; gap: 5px; padding-right: var(--sp-3); margin-right: var(--sp-1); border-right: 1px solid var(--glass-border-ice); }
-      .hist-stats__item:last-child { border-right: none; padding-right: 0; margin-right: 0; }
-      .hist-stats__item i { color: var(--primary); font-size: 0.72rem; }
-      .hist-stats__item strong { color: var(--text-main); font-family: 'JetBrains Mono', monospace; font-size: var(--fs-sm); }
+      :where([data-upload-root]) .hist-stats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: var(--sp-3) var(--sp-3); margin-bottom: var(--sp-2); border-radius: var(--r-sm); background: rgba(var(--primary-rgb), 0.06); border: 1px solid var(--glass-border-ice); font-size: 0.74rem; font-weight: 600; color: var(--text-sub); }
+      html[data-theme="dark"] :where([data-upload-root]) .hist-stats { background: rgba(var(--primary-rgb), 0.1); }
+      :where([data-upload-root]) .hist-stats__item { display: inline-flex; align-items: center; gap: 5px; padding-right: var(--sp-3); margin-right: var(--sp-1); border-right: 1px solid var(--glass-border-ice); }
+      :where([data-upload-root]) .hist-stats__item:last-child { border-right: none; padding-right: 0; margin-right: 0; }
+      :where([data-upload-root]) .hist-stats__item i { color: var(--primary); font-size: 0.72rem; }
+      :where([data-upload-root]) .hist-stats__item strong { color: var(--text-main); font-family: 'JetBrains Mono', monospace; font-size: var(--fs-sm); }
 
-      .hist-toolbar { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
-      .hist-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 9px var(--sp-4); border-radius: var(--r-pill); background: var(--glass-subtle); border: 1px solid var(--glass-border-ice); transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple); }
-      .hist-search:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
-      .hist-search > i { color: var(--text-muted); font-size: var(--fs-sm); flex-shrink: 0; }
-      .hist-search input { flex: 1; min-width: 0; border: none; background: transparent; outline: none; color: var(--text-main); font-size: var(--fs-md); font-family: inherit; }
-      .hist-search input::placeholder { color: var(--text-muted); }
-      .hist-search__clear { cursor: pointer; color: var(--text-muted); font-size: var(--fs-sm); transition: color var(--dur-fast), transform 0.2s var(--ease-spring); flex-shrink: 0; }
-      .hist-search__clear:hover { color: var(--c-danger); transform: scale(1.15); }
+      :where([data-upload-root]) .hist-toolbar { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+      :where([data-upload-root]) .hist-search { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 9px var(--sp-4); border-radius: var(--r-pill); background: var(--glass-subtle); border: 1px solid var(--glass-border-ice); transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple); }
+      :where([data-upload-root]) .hist-search:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12); }
+      :where([data-upload-root]) .hist-search > i { color: var(--text-muted); font-size: var(--fs-sm); flex-shrink: 0; }
+      :where([data-upload-root]) .hist-search input { flex: 1; min-width: 0; border: none; background: transparent; outline: none; color: var(--text-main); font-size: var(--fs-md); font-family: inherit; }
+      :where([data-upload-root]) .hist-search input::placeholder { color: var(--text-muted); }
+      :where([data-upload-root]) .hist-search__clear { cursor: pointer; color: var(--text-muted); font-size: var(--fs-sm); transition: color var(--dur-fast), transform 0.2s var(--ease-spring); flex-shrink: 0; }
+      :where([data-upload-root]) .hist-search__clear:hover { color: var(--c-danger); transform: scale(1.15); }
 
-      .hist-options { margin-bottom: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-md); background: rgba(var(--primary-rgb), 0.05); border: 1px solid var(--glass-border-ice); display: flex; flex-direction: column; gap: var(--sp-3); }
-      html[data-theme="dark"] .hist-options { background: rgba(255, 255, 255, 0.035); }
-      .hist-options__row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
-      .hist-options__row > label { font-size: 0.74rem; font-weight: 800; color: var(--text-muted); letter-spacing: 0.02em; flex: none; }
-      .hist-options__row .kv-choice { max-width: 100%; }
+      :where([data-upload-root]) .hist-options { margin-bottom: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-md); background: rgba(var(--primary-rgb), 0.05); border: 1px solid var(--glass-border-ice); display: flex; flex-direction: column; gap: var(--sp-3); }
+      html[data-theme="dark"] :where([data-upload-root]) .hist-options { background: rgba(255, 255, 255, 0.035); }
+      :where([data-upload-root]) .hist-options__row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+      :where([data-upload-root]) .hist-options__row > label { font-size: 0.74rem; font-weight: 800; color: var(--text-muted); letter-spacing: 0.02em; flex: none; }
+      :where([data-upload-root]) .hist-options__row .kv-choice { max-width: 100%; }
 
       /* 类型过滤 tab：固定最小宽度，避免「全部 (3)」→「文档 (18)」宽度抖动 */
-      .type-tabs { font-variant-numeric: tabular-nums; margin-bottom: var(--sp-2); }
+      :where([data-upload-root]) .type-tabs { font-variant-numeric: tabular-nums; margin-bottom: var(--sp-2); }
 
-      .hist-group { margin-bottom: var(--sp-1); }
-      .hist-group__label { margin: var(--sp-4) 0 var(--sp-2); }
-      .hist-group__label::after { content: ''; flex: 1; height: 1px; background: var(--glass-border-ice); }
+      :where([data-upload-root]) .hist-group { margin-bottom: var(--sp-1); }
+      :where([data-upload-root]) .hist-group__label { margin: var(--sp-4) 0 var(--sp-2); }
+      :where([data-upload-root]) .hist-group__label::after { content: ''; flex: 1; height: 1px; background: var(--glass-border-ice); }
 
-      .hist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: var(--sp-2); }
+      :where([data-upload-root]) .hist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: var(--sp-2); }
       /* —— 历史列表：屏幕外的卡片跳过渲染 —— 与上方 .task 同理。
          历史上限 500 条，切换视图 / 打开抽屉时整批进 DOM，而视口里真正看得见的
          不过十几张 —— 其余 400 多张的样式计算纯属白算（这正是 S3 场景测到
@@ -1611,37 +1611,37 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
          卡内没有超出盒子的绝对定位后代（check / actions 都在卡内，且卡片本身
          overflow:hidden），所以不会踩 .row 那种「菜单被 content-visibility 裁掉」的坑。
          占位尺寸按实测：网格卡 ≈ 131px（86 缩略图 + 名称行 + 按钮行），列表行 ≈ 62px。 */
-      .hist-card { content-visibility: auto; contain-intrinsic-size: auto 131px; }
-      .row.hist-row { content-visibility: auto; contain-intrinsic-size: auto 62px; }
-      .hist-card { position: relative; border-radius: var(--r-md); border: 1.5px solid var(--glass-border); background: var(--glass-subtle); overflow: hidden; transition: border-color 0.3s var(--ease-apple), transform 0.38s var(--ease-spring), box-shadow 0.38s var(--ease-apple); cursor: pointer; }
-      .hist-card:hover { border-color: var(--primary-light); transform: translateY(-3px) scale(1.02); box-shadow: 0 10px 22px rgba(2, 132, 199, 0.18); }
-      .hist-card:active { transform: translateY(-1px) scale(0.985); transition-duration: 0.1s; }
-      .hist-card.is-selected { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.22); }
-      .hist-card__check { position: absolute; top: 5px; left: 5px; z-index: 3; width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; opacity: 0; transition: opacity 0.24s var(--ease-apple); }
-      .hist-card:hover .hist-card__check, .hist-card.is-selected .hist-card__check { opacity: 1; }
-      @media (max-width: 680px) { .hist-card__check { opacity: 1; } }
-      .hist-card__thumb { width: 100%; height: 86px; display: flex; align-items: center; justify-content: center; background: var(--glass-surface); color: var(--primary); font-size: 1.5rem; overflow: hidden; }
-      .hist-card__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.5s var(--ease-apple); }
-      .hist-card:hover .hist-card__thumb img { transform: scale(1.08); }
-      .hist-card__name { padding: 5px 7px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-sub); border-top: 1px solid var(--glass-border); text-align: center; }
-      .hist-card__actions { position: absolute; top: 5px; right: 5px; display: flex; gap: var(--sp-1); z-index: 2; opacity: 0; transform: translateY(-4px); transition: opacity 0.24s var(--ease-apple), transform 0.3s var(--ease-spring); }
-      .hist-card:hover .hist-card__actions { opacity: 1; transform: translateY(0); }
-      .hist-card__foot { display: flex; align-items: center; gap: var(--sp-1); padding: 0 5px 5px; }
-      .hist-card__foot .btn { flex: 1 1 0; height: var(--h-ctrl-sm); border-radius: var(--r-xs); padding: 0; }
+      :where([data-upload-root]) .hist-card { content-visibility: auto; contain-intrinsic-size: auto 131px; }
+      :where([data-upload-root]) .row.hist-row { content-visibility: auto; contain-intrinsic-size: auto 62px; }
+      :where([data-upload-root]) .hist-card { position: relative; border-radius: var(--r-md); border: 1.5px solid var(--glass-border); background: var(--glass-subtle); overflow: hidden; transition: border-color 0.3s var(--ease-apple), transform 0.38s var(--ease-spring), box-shadow 0.38s var(--ease-apple); cursor: pointer; }
+      :where([data-upload-root]) .hist-card:hover { border-color: var(--primary-light); transform: translateY(-3px) scale(1.02); box-shadow: 0 10px 22px rgba(2, 132, 199, 0.18); }
+      :where([data-upload-root]) .hist-card:active { transform: translateY(-1px) scale(0.985); transition-duration: 0.1s; }
+      :where([data-upload-root]) .hist-card.is-selected { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.22); }
+      :where([data-upload-root]) .hist-card__check { position: absolute; top: 5px; left: 5px; z-index: 3; width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; opacity: 0; transition: opacity 0.24s var(--ease-apple); }
+      :where([data-upload-root]) .hist-card:hover .hist-card__check, :where([data-upload-root]) .hist-card.is-selected .hist-card__check { opacity: 1; }
+      @media (max-width: 680px) { :where([data-upload-root]) .hist-card__check { opacity: 1; } }
+      :where([data-upload-root]) .hist-card__thumb { width: 100%; height: 86px; display: flex; align-items: center; justify-content: center; background: var(--glass-surface); color: var(--primary); font-size: 1.5rem; overflow: hidden; }
+      :where([data-upload-root]) .hist-card__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.5s var(--ease-apple); }
+      :where([data-upload-root]) .hist-card:hover .hist-card__thumb img { transform: scale(1.08); }
+      :where([data-upload-root]) .hist-card__name { padding: 5px 7px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-sub); border-top: 1px solid var(--glass-border); text-align: center; }
+      :where([data-upload-root]) .hist-card__actions { position: absolute; top: 5px; right: 5px; display: flex; gap: var(--sp-1); z-index: 2; opacity: 0; transform: translateY(-4px); transition: opacity 0.24s var(--ease-apple), transform 0.3s var(--ease-spring); }
+      :where([data-upload-root]) .hist-card:hover .hist-card__actions { opacity: 1; transform: translateY(0); }
+      :where([data-upload-root]) .hist-card__foot { display: flex; align-items: center; gap: var(--sp-1); padding: 0 5px 5px; }
+      :where([data-upload-root]) .hist-card__foot .btn { flex: 1 1 0; height: var(--h-ctrl-sm); border-radius: var(--r-xs); padding: 0; }
 
       /* 历史列表行：原散在标签内联 style 里的卡片外观收编成类；
          该视图是独立卡片而非分组列表，故取消 .row + .row 的分隔线。 */
-      .row.hist-row { border: 1px solid var(--glass-border); border-radius: var(--r-md); margin-bottom: 6px; background: var(--glass-subtle); }
-      .row.hist-row + .row.hist-row::before { display: none; }
+      :where([data-upload-root]) .row.hist-row { border: 1px solid var(--glass-border); border-radius: var(--r-md); margin-bottom: 6px; background: var(--glass-subtle); }
+      :where([data-upload-root]) .row.hist-row + .row.hist-row::before { display: none; }
 
       /* 历史工具栏换行版（原内联 flex-wrap） */
-      .hist-toolbar--wrap { flex-wrap: wrap; }
+      :where([data-upload-root]) .hist-toolbar--wrap { flex-wrap: wrap; }
 
       /* =========================================================
          抽屉导航（tab 项）
          ========================================================= */
-      .drawer-header { display: flex; align-items: center; gap: var(--sp-2); }
-      .drawer-tabs { flex: 1; min-width: 0;
+      :where([data-upload-root]) .drawer-header { display: flex; align-items: center; gap: var(--sp-2); }
+      :where([data-upload-root]) .drawer-tabs { flex: 1; min-width: 0;
         display: flex;
         align-items: center;
         gap: var(--sp-2);
@@ -1652,8 +1652,8 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         scrollbar-width: none;
         white-space: nowrap;
       }
-      .drawer-tabs::-webkit-scrollbar { display: none; }
-      .drawer-tab {
+      :where([data-upload-root]) .drawer-tabs::-webkit-scrollbar { display: none; }
+      :where([data-upload-root]) .drawer-tab {
         flex: 0 0 auto;
         display: inline-flex; align-items: center; gap: 7px;
         padding: var(--sp-2) var(--sp-4);
@@ -1668,44 +1668,44 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
                     border-color 0.3s var(--ease-apple), box-shadow 0.3s var(--ease-apple),
                     transform 0.14s var(--ease-press);
       }
-      .drawer-tab:hover { color: var(--primary); border-color: var(--primary-light); background: var(--glass-surface); }
-      .drawer-tab:active { transform: scale(0.94); }
-      .drawer-tab.active { background: var(--action-bg); color: var(--action-text); border-color: transparent; }
-      html[data-theme="dark"] .drawer-tab.active { background: linear-gradient(135deg, var(--primary-light), var(--primary)); color: #070d19; }
+      :where([data-upload-root]) .drawer-tab:hover { color: var(--primary); border-color: var(--primary-light); background: var(--glass-surface); }
+      :where([data-upload-root]) .drawer-tab:active { transform: scale(0.94); }
+      :where([data-upload-root]) .drawer-tab.active { background: var(--action-bg); color: var(--action-text); border-color: transparent; }
+      html[data-theme="dark"] :where([data-upload-root]) .drawer-tab.active { background: linear-gradient(135deg, var(--primary-light), var(--primary)); color: #070d19; }
 
       /* 抽屉 · 横向滑动切页
          刻意不动 touch-action：内容区只有纵向滚动（overflow-x: hidden），横向拖动
          本就无原生含义，因此无需 preventDefault 也不会与竖直滚动打架；反之在内容区
          声明 pan-y 会把 .type-tabs / .breadcrumb 这两个内部横向滚动条一起锁死。
          跟手位移的两行必须排在 .pane-*-enter-active 之前，否则会盖掉页签转场。 */
-      .drawer-pane { transition: transform 0.34s var(--ease-fluid); }
-      .drawer-pane--dragging { transition: none; }
+      :where([data-upload-root]) .drawer-pane { transition: transform 0.34s var(--ease-fluid); }
+      :where([data-upload-root]) .drawer-pane--dragging { transition: none; }
 
       /* =========================================================
          分享弹窗
          ========================================================= */
-      .share-result { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); border-radius: var(--r-md); background: rgba(var(--primary-rgb), 0.07); border: 1px solid rgba(var(--primary-rgb), 0.22); }
-      .share-result__head { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 800; color: var(--primary); }
-      .share-result__head i { animation: pop 0.28s var(--ease-apple) backwards; }
-      .share-result__url { display: flex; align-items: center; gap: 7px; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--glass-surface); border: 1px solid var(--glass-border-ice); }
-      .share-result__url code { flex: 1; min-width: 0; font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; color: var(--text-main); word-break: break-all; }
-      .share-result__tags { display: flex; flex-wrap: wrap; gap: 6px; }
-      .share-tag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: var(--r-pill); font-size: var(--fs-xs); font-weight: 700; background: var(--glass-surface); border: 1px solid var(--glass-border-ice); color: var(--text-sub); }
-      .share-tag--muted { color: var(--text-muted); }
-      .share-result__hint { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.55; }
+      :where([data-upload-root]) .share-result { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); border-radius: var(--r-md); background: rgba(var(--primary-rgb), 0.07); border: 1px solid rgba(var(--primary-rgb), 0.22); }
+      :where([data-upload-root]) .share-result__head { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 800; color: var(--primary); }
+      :where([data-upload-root]) .share-result__head i { animation: pop 0.28s var(--ease-apple) backwards; }
+      :where([data-upload-root]) .share-result__url { display: flex; align-items: center; gap: 7px; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--glass-surface); border: 1px solid var(--glass-border-ice); }
+      :where([data-upload-root]) .share-result__url code { flex: 1; min-width: 0; font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; color: var(--text-main); word-break: break-all; }
+      :where([data-upload-root]) .share-result__tags { display: flex; flex-wrap: wrap; gap: 6px; }
+      :where([data-upload-root]) .share-tag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: var(--r-pill); font-size: var(--fs-xs); font-weight: 700; background: var(--glass-surface); border: 1px solid var(--glass-border-ice); color: var(--text-sub); }
+      :where([data-upload-root]) .share-tag--muted { color: var(--text-muted); }
+      :where([data-upload-root]) .share-result__hint { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.55; }
 
       /* 结果面板里的标题 / 说明回显。标题加粗是"这个分享叫什么"，
          说明压低对比度是给访客看的旁白，两者层级必须一眼可分。 */
       /* --fs-base 在设计系统里并不存在（字号只有 xs/sm/md/lg/xl/2xl 六档），
          引用它等于引用一个空值，font-size 会失效、回落到继承值。--fs-lg = 1rem，
          正是它失效时实际继承到的 body 字号 —— 换成它，渲染结果不变但变量有效。 */
-      .share-result__title { font-size: var(--fs-lg); font-weight: 800; color: var(--text-main); line-height: 1.4; word-break: break-word; }
-      .share-result__desc { font-size: var(--fs-sm); color: var(--text-sub); line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+      :where([data-upload-root]) .share-result__title { font-size: var(--fs-lg); font-weight: 800; color: var(--text-main); line-height: 1.4; word-break: break-word; }
+      :where([data-upload-root]) .share-result__desc { font-size: var(--fs-sm); color: var(--text-sub); line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 
       /* 二维码。背景强制纯白、模块强制深色 —— 扫描器对反色码的兼容性参差，
          跟着主题换色会让一部分手机扫不出来。这不是配色偏好，是可用性要求。
          svg 只有 viewBox 没有 width/height，尺寸完全由这里决定。 */
-      .share-result__qr {
+      :where([data-upload-root]) .share-result__qr {
         align-self: center;
         width: 132px; height: 132px;
         padding: 7px;
@@ -1716,35 +1716,35 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         cursor: pointer;
         transition: transform var(--dur-fast) var(--ease-apple), box-shadow var(--dur-fast) var(--ease-apple);
       }
-      .share-result__qr:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); }
-      .share-result__qr:active { transform: scale(0.97); }
-      .share-result__qr svg { display: block; width: 100%; height: 100%; }
+      :where([data-upload-root]) .share-result__qr:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); }
+      :where([data-upload-root]) .share-result__qr:active { transform: scale(0.97); }
+      :where([data-upload-root]) .share-result__qr svg { display: block; width: 100%; height: 100%; }
 
-      .share-fields { display: flex; flex-direction: column; gap: var(--sp-3); }
-      .share-fields__row { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
-      .share-fields__row .field { flex: 1; min-width: 130px; }
+      :where([data-upload-root]) .share-fields { display: flex; flex-direction: column; gap: var(--sp-3); }
+      :where([data-upload-root]) .share-fields__row { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+      :where([data-upload-root]) .share-fields__row .field { flex: 1; min-width: 130px; }
       /* 标签后面的「选填」小字：不加会让人以为标题/说明是必填项。 */
-      .field__opt { margin-left: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-muted); }
+      :where([data-upload-root]) .field__opt { margin-left: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-muted); }
       /* 说明框两行即可，design-system 的默认 min-height 88px 对一句话太长。 */
-      .share-fields .textarea { min-height: 60px; font-size: var(--fs-sm); }
-      .share-hint { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.55; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); border: 1px dashed var(--glass-border-ice); background: var(--glass-subtle); display: flex; gap: 7px; }
-      .share-hint i { color: var(--primary); margin-top: 2px; flex: none; }
-      .share-error { display: flex; gap: 7px; align-items: flex-start; font-size: var(--fs-sm); color: var(--c-danger); line-height: 1.5; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--c-danger-soft); border: 1px solid rgba(239, 68, 68, 0.25); animation: shakeIn 0.45s var(--ease-apple) backwards; }
-      .share-error i { margin-top: 2px; flex: none; }
+      :where([data-upload-root]) .share-fields .textarea { min-height: 60px; font-size: var(--fs-sm); }
+      :where([data-upload-root]) .share-hint { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.55; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); border: 1px dashed var(--glass-border-ice); background: var(--glass-subtle); display: flex; gap: 7px; }
+      :where([data-upload-root]) .share-hint i { color: var(--primary); margin-top: 2px; flex: none; }
+      :where([data-upload-root]) .share-error { display: flex; gap: 7px; align-items: flex-start; font-size: var(--fs-sm); color: var(--c-danger); line-height: 1.5; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--c-danger-soft); border: 1px solid rgba(239, 68, 68, 0.25); animation: shakeIn 0.45s var(--ease-apple) backwards; }
+      :where([data-upload-root]) .share-error i { margin-top: 2px; flex: none; }
 
-      .share-keep { display: flex; align-items: center; gap: 7px; margin-top: 7px; font-size: var(--fs-xs); color: var(--text-muted); cursor: pointer; line-height: 1.4; user-select: none; }
-      .share-keep input { width: 14px; height: 14px; margin: 0; flex: none; accent-color: var(--primary); cursor: pointer; }
+      :where([data-upload-root]) .share-keep { display: flex; align-items: center; gap: 7px; margin-top: 7px; font-size: var(--fs-xs); color: var(--text-muted); cursor: pointer; line-height: 1.4; user-select: none; }
+      :where([data-upload-root]) .share-keep input { width: 14px; height: 14px; margin: 0; flex: none; accent-color: var(--primary); cursor: pointer; }
 
       /* 合集分享：部分文件失效时的提示。语气是「提醒」而非「报错」——
          合集已经建好了，只是少了几个文件，用暖色而非红色。 */
-      .share-result__warn { display: flex; gap: 7px; align-items: flex-start; font-size: var(--fs-sm); color: #92400e; line-height: 1.5; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.32); }
-      html[data-theme="dark"] .share-result__warn { color: #fbbf24; }
-      .share-result__warn i { margin-top: 2px; flex: none; }
+      :where([data-upload-root]) .share-result__warn { display: flex; gap: 7px; align-items: flex-start; font-size: var(--fs-sm); color: #92400e; line-height: 1.5; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.32); }
+      html[data-theme="dark"] :where([data-upload-root]) .share-result__warn { color: #fbbf24; }
+      :where([data-upload-root]) .share-result__warn i { margin-top: 2px; flex: none; }
 
       /* =========================================================
          下载进度浮层
          ========================================================= */
-      .download-panel {
+      :where([data-upload-root]) .download-panel {
         position: fixed;
         bottom: calc(112px + env(safe-area-inset-bottom, 0px));
         right: 16px; left: 16px;
@@ -1760,29 +1760,29 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       /* =========================================================
          Apple 风格动效 · 应用层
          ========================================================= */
-      #app:not(.is-booted) .guest-banner   { animation: riseInSm 0.5s var(--ease-fluid) 0.06s backwards; }
-      #app:not(.is-booted) .upload-zone    { animation: riseIn  0.62s var(--ease-fluid) 0.08s backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .guest-banner   { animation: riseInSm 0.5s var(--ease-fluid) 0.06s backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .upload-zone    { animation: riseIn  0.62s var(--ease-fluid) 0.08s backwards; }
 
-      #app:not(.is-booted) .panel          { animation: riseIn 0.52s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .selection-bar  { animation: riseIn 0.46s var(--ease-spring) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .panel          { animation: riseIn 0.52s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .selection-bar  { animation: riseIn 0.46s var(--ease-spring) backwards; }
 
-      #app:not(.is-booted) .drawer-tabs    { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .summary        { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .settings-row   { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .folder-current { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .folder-new     { animation: riseInSm 0.42s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .tree-panel     { animation: riseInSm 0.46s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .tree-row       { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .drawer-tabs    { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .summary        { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .settings-row   { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .folder-current { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .folder-new     { animation: riseInSm 0.42s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .tree-panel     { animation: riseInSm 0.46s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .tree-row       { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
 
-      #app:not(.is-booted) .hist-stats     { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .hist-toolbar   { animation: riseInSm 0.44s var(--ease-fluid) 0.04s backwards; }
-      #app:not(.is-booted) .hist-options   { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .hist-stats     { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .hist-toolbar   { animation: riseInSm 0.44s var(--ease-fluid) 0.04s backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .hist-options   { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
 
-      #app:not(.is-booted) .share-result   { animation: scaleIn 0.46s var(--ease-spring) backwards; }
+      :where([data-upload-root]) :is(#app, #upload-workspace-app):not(.is-booted) .share-result   { animation: scaleIn 0.46s var(--ease-spring) backwards; }
 
 
-      .summary, .settings-list, .tree-panel, .list--card, .menu,
-      .hist-stats, .folder-current {
+      :where([data-upload-root]) .summary, :where([data-upload-root]) .settings-list, :where([data-upload-root]) .tree-panel, :where([data-upload-root]) .list--card, :where([data-upload-root]) .menu,
+      :where([data-upload-root]) .hist-stats, :where([data-upload-root]) .folder-current {
         transition: background-color 0.45s var(--ease-apple),
                     border-color 0.45s var(--ease-apple),
                     box-shadow 0.45s var(--ease-apple),
@@ -1795,34 +1795,34 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
          Responsive
          ========================================================= */
       @media (max-width: 680px) {
-        .upload-content { padding: 0 var(--sp-3) 100px; }
-        .upload-content:first-child { padding-top: var(--sp-3); }
-        .upload-zone { padding: var(--sp-6) var(--sp-4); }
-        .quick-actions { grid-template-columns: repeat(2, 1fr); gap: var(--sp-2); }
-        .row { padding: var(--sp-3) var(--sp-3); --row-gap: var(--sp-2); }
-        .list--card > .row { flex-wrap: wrap; row-gap: 0; }
-        .row__controls {
+        :where([data-upload-root]) .upload-content { padding: 0 var(--sp-3) 100px; }
+        :where([data-upload-root]) .upload-content:first-child { padding-top: var(--sp-3); }
+        :where([data-upload-root]) .upload-zone { padding: var(--sp-6) var(--sp-4); }
+        :where([data-upload-root]) .quick-actions { grid-template-columns: repeat(2, 1fr); gap: var(--sp-2); }
+        :where([data-upload-root]) .row { padding: var(--sp-3) var(--sp-3); --row-gap: var(--sp-2); }
+        :where([data-upload-root]) .list--card > .row { flex-wrap: wrap; row-gap: 0; }
+        :where([data-upload-root]) .row__controls {
           flex-basis: 100%;
           grid-template-rows: 1fr;
           transition: grid-template-rows 0.3s var(--ease-apple);
         }
-        .row:not(.menu-open) .row__controls { overflow: clip; overflow-clip-margin: 4px; }
-        .row__actions { min-height: 0; }
-        .list--card.is-selecting .row__controls { grid-template-rows: 0fr; }
-        .row + .row::before { left: 60px; }
-        .menu { min-width: 180px; }
-        .hist-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
-        .hist-options__row { flex-direction: column; align-items: stretch; gap: 7px; }
-        .hist-options__row .kv-choice { align-self: flex-start; }
+        :where([data-upload-root]) .row:not(.menu-open) .row__controls { overflow: clip; overflow-clip-margin: 4px; }
+        :where([data-upload-root]) .row__actions { min-height: 0; }
+        :where([data-upload-root]) .list--card.is-selecting .row__controls { grid-template-rows: 0fr; }
+        :where([data-upload-root]) .row + .row::before { left: 60px; }
+        :where([data-upload-root]) .menu { min-width: 180px; }
+        :where([data-upload-root]) .hist-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
+        :where([data-upload-root]) .hist-options__row { flex-direction: column; align-items: stretch; gap: 7px; }
+        :where([data-upload-root]) .hist-options__row .kv-choice { align-self: flex-start; }
 
-        .selection-bar { flex-wrap: wrap; }
+        :where([data-upload-root]) .selection-bar { flex-wrap: wrap; }
         /* 窄屏：标签改用短名（R2 / TG / GH …）。
            完整名在 390px 屏上要 96px，会把操作列撑宽、反过来挤压文字区；
            短名约 45px，操作列维持 94px 按钮槽宽即可，文字区分毫不动。
            两份文本由 CSS 断点切换，无需 JS 视口监听。 */
-        .task__node { padding: 1px 5px; gap: 3px; }
-        .task__node-full { display: none; }
-        .task__node-short { display: inline; }
+        :where([data-upload-root]) .task__node { padding: 1px 5px; gap: 3px; }
+        :where([data-upload-root]) .task__node-full { display: none; }
+        :where([data-upload-root]) .task__node-short { display: inline; }
 
       }
 
@@ -1830,48 +1830,48 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
 /* 上传台顶栏：窄屏隐藏「首页 / 接入」图标入口（品牌本身可回首页，
    接入页也可从「更多功能」进入），把宽度留给品牌与存储节点状态。 */
 @media (max-width: 640px) {
-  .top-home, .top-access { display: none; }
+  :where([data-upload-root]) .top-home, :where([data-upload-root]) .top-access { display: none; }
 }
 
-.transfer-retry {
+:where([data-upload-root]) .transfer-retry {
   max-width: 720px;
   margin: var(--sp-6) auto;
 }
 
-.transfer-retry .panel > p {
+:where([data-upload-root]) .transfer-retry .panel > p {
   margin: var(--sp-2) 0;
   color: var(--text-sub);
   overflow-wrap: anywhere;
 }
 
-.transfer-retry .transfer-retry__name {
+:where([data-upload-root]) .transfer-retry .transfer-retry__name {
   font-weight: 700;
   color: var(--text-main);
 }
 
-.transfer-retry [role="alert"] {
+:where([data-upload-root]) .transfer-retry [role="alert"] {
   color: var(--c-danger);
 }
 
 /* Upload result actions use the admin file-row trigger and solid action sheet. */
-.result-more {
+:where([data-upload-root]) .result-more {
   position: relative; flex: none; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
   padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-muted); cursor: pointer; font: inherit; font-size: .95rem;
   transition: background .3s var(--ease-apple), color .3s var(--ease-apple), transform .34s var(--ease-spring);
 }
-.result-more::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
-.result-more[aria-expanded="true"], .result-more:hover { background: rgba(var(--primary-rgb), .1); color: var(--primary); }
-@media (hover: hover) { .result-more:hover { transform: scale(1.1); } }
-.result-more:active { transform: scale(.88); transition-duration: .09s; }
-.result-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-@media (pointer: coarse), (max-width: 680px) { .result-more { width: 44px; height: 44px; } }
-.list--card > .row.menu-open { z-index: 2; }
-.result-file-menu {
+:where([data-upload-root]) .result-more::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+:where([data-upload-root]) .result-more[aria-expanded="true"], :where([data-upload-root]) .result-more:hover { background: rgba(var(--primary-rgb), .1); color: var(--primary); }
+@media (hover: hover) { :where([data-upload-root]) .result-more:hover { transform: scale(1.1); } }
+:where([data-upload-root]) .result-more:active { transform: scale(.88); transition-duration: .09s; }
+:where([data-upload-root]) .result-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (pointer: coarse), (max-width: 680px) { :where([data-upload-root]) .result-more { width: 44px; height: 44px; } }
+:where([data-upload-root]) .list--card > .row.menu-open { z-index: 2; }
+:where([data-upload-root]) .result-file-menu {
   position: absolute; z-index: 60; top: calc(100% + 6px); right: 0;
   width: min(196px, calc(100vw - 16px)); max-height: min(60vh, 360px);
   overflow: auto; overscroll-behavior: contain; padding: 6px 0;
   transform-origin: top right; animation: result-action-in .22s cubic-bezier(.22, 1, .36, 1);
 }
-.result-file-menu.menu--up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; }
+:where([data-upload-root]) .result-file-menu.menu--up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; }
 @keyframes result-action-in { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
-@media (prefers-reduced-motion: reduce) { .result-file-menu { animation: none; } .result-more { transition: none; } }
+@media (prefers-reduced-motion: reduce) { :where([data-upload-root]) .result-file-menu { animation: none; } :where([data-upload-root]) .result-more { transition: none; } }

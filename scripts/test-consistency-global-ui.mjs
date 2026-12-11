@@ -80,7 +80,7 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
         return route.fulfill({status:404});
       });
       try {
-        await page.goto(origin + '/admin/system');
+        await page.goto(origin + '/admin/system#maintenance-settings');
         const panel = page.getByRole('region',{name:'全局检查',exact:true});
         const green = panel.locator('.consistency-health__summary--ok');
         const continueButton = panel.getByRole('button',{name:'继续全局检查'});

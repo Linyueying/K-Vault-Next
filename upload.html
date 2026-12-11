@@ -33,7 +33,7 @@
 <script src="/assets/js/product-controls.js"></script>
 <script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
-  <body>
+  <body data-upload-root>
     <div class="ambient-glow">
       <div class="ambient-orb orb-1"></div>
       <div class="ambient-orb orb-2"></div>
@@ -1297,6 +1297,7 @@
     <!-- 隔空投送组件。必须在 index.js 之前加载：index.js 创建 app 时就要
          把它注册进 components，晚于它加载会拿到 undefined。 -->
     <script defer src="/assets/js/upload-engine.js?v=4"></script>
+    <script defer src="/assets/js/airdrop-wire.js"></script>
     <script defer src="/assets/js/airdrop.js"></script>
     <script defer src="/assets/js/transfer-records.js"></script>
     <script defer src="/assets/js/transfer-center.js"></script>

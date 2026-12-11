@@ -24,7 +24,11 @@ const viewLabels = { home: '首页', files: '文件', settings: '设置', upload
 /** @type {Record<WorkspaceView, ViewGroup>} */
 const groups = { home: 'home', files: 'admin', settings: 'admin', uploads: 'uploads' };
 /** @type {Partial<Record<ViewGroup,()=>Promise<ViewModule>>>} */
-const mounts = { home: () => import('./home.js') };
+const mounts = {
+  home: () => import('./home.js'),
+  admin: () => import('./admin.js'),
+  uploads: () => import('./uploads.js'),
+};
 
 /** @param {Session} session @param {WorkspaceView} view @returns {boolean} */
 function canEnter(session, view) {

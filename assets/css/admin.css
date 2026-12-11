@@ -81,7 +81,7 @@ strong.k,code{font-family:'JetBrains Mono',monospace}
 /* =========================================================
 App 布局
 ========================================================= */
-#app{
+:is(#app,#admin-app){
   --admin-bottom-safe-area:env(safe-area-max-inset-bottom,env(safe-area-inset-bottom,0px));
   position:relative;z-index:2;
 }
@@ -997,19 +997,19 @@ html[data-theme="dark"] .badge-env{color:#fbbf24}
 /* =========================================================
 Apple 风格动效 · 应用层（首屏错峰入场）
 ========================================================= */
-#app:not(.is-booted) .micro-topbar   {animation:riseInSm .5s var(--ease-fluid) .02s backwards;}
-#app:not(.is-booted) .brand-box      {animation:riseInSm .5s var(--ease-fluid) .04s backwards;}
-#app:not(.is-booted) .top-actions > *{animation:riseInSm .5s var(--ease-fluid) backwards;}
-#app:not(.is-booted) .top-actions > *:nth-child(1){animation-delay:.06s;}
-#app:not(.is-booted) .top-actions > *:nth-child(2){animation-delay:.1s;}
-#app:not(.is-booted) .top-actions > *:nth-child(3){animation-delay:.14s;}
-#app:not(.is-booted) .top-actions > *:nth-child(4){animation-delay:.18s;}
-#app:not(.is-booted) .folders-panel  {animation:riseIn .56s var(--ease-fluid) .12s backwards;}
-#app:not(.is-booted) .content-area   {animation:riseIn .52s var(--ease-fluid) .16s backwards;}
-#app:not(.is-booted) .folder-tree-row{animation:riseInSm .4s var(--ease-fluid) backwards;}
-#app:not(.is-booted) .empty-state    {animation:riseIn .52s var(--ease-fluid) .2s backwards;}
-#app:not(.is-booted) .pager          {animation:riseInSm .44s var(--ease-fluid) .22s backwards;}
-#app:not(.is-booted) .kv-usage-panel {animation:panelIn .5s var(--ease-fluid) backwards;}
+:is(#app,#admin-app):not(.is-booted) .micro-topbar   {animation:riseInSm .5s var(--ease-fluid) .02s backwards;}
+:is(#app,#admin-app):not(.is-booted) .brand-box      {animation:riseInSm .5s var(--ease-fluid) .04s backwards;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *{animation:riseInSm .5s var(--ease-fluid) backwards;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(1){animation-delay:.06s;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(2){animation-delay:.1s;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(3){animation-delay:.14s;}
+:is(#app,#admin-app):not(.is-booted) .top-actions > *:nth-child(4){animation-delay:.18s;}
+:is(#app,#admin-app):not(.is-booted) .folders-panel  {animation:riseIn .56s var(--ease-fluid) .12s backwards;}
+:is(#app,#admin-app):not(.is-booted) .content-area   {animation:riseIn .52s var(--ease-fluid) .16s backwards;}
+:is(#app,#admin-app):not(.is-booted) .folder-tree-row{animation:riseInSm .4s var(--ease-fluid) backwards;}
+:is(#app,#admin-app):not(.is-booted) .empty-state    {animation:riseIn .52s var(--ease-fluid) .2s backwards;}
+:is(#app,#admin-app):not(.is-booted) .pager          {animation:riseInSm .44s var(--ease-fluid) .22s backwards;}
+:is(#app,#admin-app):not(.is-booted) .kv-usage-panel {animation:panelIn .5s var(--ease-fluid) backwards;}
 /* .batch-dock 不参与这里的首屏 animation 编排。
    它的入场由设计系统 .bar-enter-active 的 animation 负责；两套 animation 同时
    作用于同一元素会争抢 opacity / transform 轨道，在「选中后立刻取消」时会丢掉
@@ -1018,7 +1018,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 /* 目录切换改回「原地换内容、不重挂载」：视图分支 key 固定为 grid/list/empty，
    切目录时同一分支不重挂载，卡片仅按 :key 原地更新（参考 9fcf47d 的稳定做法）。
    这样切目录不再有任何进出场动画 / 高度 FLIP / 位移，彻底消除「切目录抽搐」
-   （下方拉伸 + 整页抖动 + 滚动条闪现）。首屏错峰入场仍由 #app:not(.is-booted)
+   （下方拉伸 + 整页抖动 + 滚动条闪现）。首屏错峰入场仍由 :is(#app,#admin-app):not(.is-booted)
    门控的 riseIn 负责，且 is-booted 现已在挂载即触发、稳定关闭，不会重播。
    删除 / 增改单个文件时，Vue 按 key 复用节点原地更新，无需 transition-group。 */
 
@@ -2079,3 +2079,11 @@ html[data-theme="dark"] .share-icon-btn:hover{background:rgba(255,255,255,.08);c
   .transfer-hub .transfer-task-actions { grid-column: 1 / -1; max-width: none; justify-content: flex-start; }
   .transfer-hub .transfer-task-actions :is(button,a) { min-height: 44px; }
 }
+
+/* Keep settings navigation on the same quiet surface as its controls. */
+.settings-group-link { color:inherit; text-decoration:none; }
+.settings-group-link:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
+
+.workspace-admin-tools{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin:0 0 var(--sp-3)}
+/* The existing dock already exposes transfer state while this workspace is active. */
+.workspace-shell:has(.workspace-admin:not([hidden])) .workspace-shell__view[data-workspace-view="admin"]:not([hidden]) ~ .workspace-shell__transfers{display:none}

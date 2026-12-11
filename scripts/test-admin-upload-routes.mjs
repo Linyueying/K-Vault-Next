@@ -45,7 +45,7 @@ test('inline upload options exposes only configured public labels and numeric li
 test('each inline route requires server-verified admin identity and mutations are same-origin only', async () => {
   const options = onRequestGet(fixture('options', { method: 'GET', auth: false }));
   assert.equal(options.status, 401);
-  for (const operation of ['direct', 'init', 'prepare', 'chunk', 'complete', 'abort']) {
+  for (const operation of ['direct', 'url', 'init', 'prepare', 'chunk', 'complete', 'abort']) {
     const anonymous = fixture(operation, { auth: false, creds: true });
     assert.equal((await onRequestPost(anonymous)).status, 401);
     assert.equal(anonymous.request.bodyUsed, false);
@@ -62,4 +62,16 @@ test('an expired direct request never falls through to the guest upload protocol
   assert.equal(response.status, 401);
   assert.equal(context.request.bodyUsed, false);
   assert.match(JSON.stringify(await response.json()), /重新登录/);
+});
+
+test('an expired workbench URL request is rejected before reading its source or using guest rules', async () => {
+  let guestReads = 0;
+  const context = fixture('url', {
+    env: { GUEST_UPLOAD: 'true', img_url: { async get() { guestReads++; return null; } } },
+  });
+  const response = await onRequestPost(context);
+  assert.equal(response.status, 401);
+  assert.equal(context.request.bodyUsed, false);
+  assert.equal(guestReads, 0);
+  assert.equal((await response.json()).code, 'LOGIN_REQUIRED');
 });

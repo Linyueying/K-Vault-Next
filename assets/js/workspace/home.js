@@ -22,6 +22,7 @@ const classicScripts = [
   '/assets/js/download-engine.js',
   '/assets/js/upload-engine.js?v=4',
   '/assets/vendor/qrcode.js',
+  '/assets/js/airdrop-wire.js',
   '/assets/js/home-workbench.js',
 ];
 /** @type {Promise<HomeStatus>|undefined} */
