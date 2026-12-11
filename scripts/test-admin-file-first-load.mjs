@@ -439,3 +439,87 @@ for (const width of [1100, 360, 320]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test('browser: overlapping individual deletes and undo are processed once in order', {
+  skip: !process.env.KVAULT_FIRST_PAINT_BROWSER, timeout: 30_000,
+}, async t => {
+  const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true });
+  page.setDefaultTimeout(4000);
+  const origin = 'http://127.0.0.1:49226';
+  const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' };
+  const visible = new Set(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+  const calls = [], errors = [];
+  const controls = new Map([...visible].map(name => [name, Promise.withResolvers()]));
+  t.after(() => controls.forEach(control => control.resolve(false)));
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
+    if (url.pathname === '/api/manage/list') return route.fulfill({
+      json: { keys: [...visible].map(name => ({ name, metadata: { fileName: name } })), after: null },
+    });
+    if (url.pathname === '/api/manage/folders') return route.fulfill({ json: emptyFolders });
+    if (url.pathname === '/api/manage/trash' && route.request().method() === 'POST') {
+      const { action, id } = route.request().postDataJSON();
+      calls.push([action, id]);
+      if (action === 'trash') {
+        if (!await controls.get(id).promise) return route.fulfill({ status: 503, json: { error: '模拟删除失败' } });
+        visible.delete(id);
+      } else if (action === 'restore') {
+        visible.add(id);
+      }
+      return route.fulfill({ json: { success: true, entry: { id, name: id, kind: 'file', trashedAt: 100 } } });
+    }
+    if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { success: true, phase: 'ready' } });
+    if (url.pathname.startsWith('/assets/')) {
+      try {
+        return await route.fulfill({ contentType: mime[url.pathname.split('.').pop()] || 'application/octet-stream',
+          body: readFileSync(new URL('..' + url.pathname, import.meta.url)) });
+      } catch { return route.fulfill({ status: 404 }); }
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto(origin + '/admin/files');
+  const entries = page.getByRole('list', { name: '文件和文件夹' });
+  const row = name => entries.getByRole('listitem', { name, exact: true });
+  async function moveToTrash(name) {
+    await row(name).getByRole('button', { name: name + '的更多操作' }).tap();
+    await page.getByRole('menuitem', { name: '移入回收站' }).tap();
+  }
+  await moveToTrash('a.txt');
+  await page.locator('.is-trashing[data-entry-key="file:a.txt"]').waitFor();
+  assert.deepEqual(calls, [['trash', 'a.txt']]);
+  await moveToTrash('b.txt');
+  const queued = await page.getByText('已排队，上一项完成后移入回收站。', { exact: true }).isVisible();
+  await moveToTrash('b.txt');
+  assert.deepEqual(calls, [['trash', 'a.txt']], 'the second item must wait, not start another operation');
+
+  controls.get('a.txt').resolve(true);
+  await row('a.txt').waitFor({ state: 'hidden' });
+  await page.locator('.is-trashing[data-entry-key="file:b.txt"]').waitFor();
+  assert.equal(queued, true, 'the UI acknowledges the queued action');
+  assert.deepEqual(calls, [['trash', 'a.txt'], ['trash', 'b.txt']]);
+  await page.getByRole('button', { name: '撤销', exact: true }).tap();
+  assert.deepEqual(calls, [['trash', 'a.txt'], ['trash', 'b.txt']], 'undo also waits for the active operation');
+  controls.get('b.txt').resolve(true);
+  await row('b.txt').waitFor({ state: 'hidden' });
+  await row('a.txt').waitFor();
+  const expected = [['trash', 'a.txt'], ['trash', 'b.txt'], ['restore', 'a.txt']];
+  assert.deepEqual(calls, expected, 'there is no duplicate delete and undo targets the first file');
+
+  await moveToTrash('c.txt');
+  await moveToTrash('d.txt');
+  controls.get('c.txt').resolve(false);
+  controls.get('d.txt').resolve(true);
+  await page.getByText(/c\.txt.*模拟删除失败/).waitFor();
+  await row('d.txt').waitFor({ state: 'hidden' });
+  assert.equal(await row('c.txt').isVisible(), true, 'an unsuccessful delete leaves that file visible');
+  assert.deepEqual(calls, [...expected, ['trash', 'c.txt'], ['trash', 'd.txt']]);
+  assert.deepEqual(errors, []);
+});
