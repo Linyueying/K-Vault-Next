@@ -409,9 +409,9 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       if (path === '/api/manage/folders') return route.fulfill({json:{folders:[]}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:samples.map(({name,mimeType},i) =>
         ({name:'r2:cloud-'+i, metadata:{fileName:name,fileType:mimeType,fileSize:32}}))}});
-      if (path === '/api/airdrop/create') return route.fulfill({json:{code:'123456',senderToken:'synthetic',
+      if (path === '/api/airdrop/create') return route.fulfill({json:{ok:true,code:'123456',senderToken:'synthetic',
         expiresAt:Date.now()+120000}});
-      if (path === '/api/airdrop/status') return route.fulfill({json:{session:{status:'linked'}}});
+      if (path === '/api/airdrop/status') return route.fulfill({json:{ok:true,session:{status:'linked'}}});
       if (path === '/api/status') return route.fulfill({json:{r2:{configured:true}}});
       if (path === '/api/collect') return route.fulfill({json:{title:'示例文件收集',
         maxFileBytes:MiB, expiresAt:2000000000000}});
