@@ -96,7 +96,8 @@ const qTipComponent = {
 `,
 };
 
-const __kvApp = Vue.createApp({
+const adminViewOptions = {
+  props: { workspaceSession: Object },
   mixins: [window.KVaultCollectAdmin, window.KVaultAdminUpload],
   components: {
     'folder-node': window.KVaultAdminFiles.folderNodeComponent,
@@ -669,12 +670,15 @@ const __kvApp = Vue.createApp({
       await this.$nextTick();
       if (this.activeSection === 'files') this.focusFileEntry(index % this.pageSize);
     },
-    async initializeFileWorkspace() {
+    async initializeFileWorkspace(confirmedSession = null) {
       if (['checking', 'ready', 'redirecting'].includes(this.fileWorkspaceAuth)) return;
       this.fileWorkspaceAuth = 'checking';
       let a;
       try {
-        const response = await fetch('/api/auth/check', { credentials: 'include' });
+        if (confirmedSession?.authRequired === true && confirmedSession.authenticated === true) {
+          a = confirmedSession;
+        } else {
+          const response = await fetch('/api/auth/check', { credentials: 'include' });
         if (response.status === 401) {
           a = { authRequired: true, authenticated: false };
         } else {
@@ -683,6 +687,7 @@ const __kvApp = Vue.createApp({
           if (typeof a?.authRequired !== 'boolean' || typeof a.authenticated !== 'boolean') {
             throw new Error('认证响应无效');
           }
+        }
         }
       } catch {
         this.fileWorkspaceAuth = 'failed';
@@ -836,6 +841,42 @@ const __kvApp = Vue.createApp({
       if (this.deploymentVersionReady && this.deploymentVersionPilot) return this.deploymentVersionPilot.load(force);
     },
 
+
+    /** Hide page-only overlays and queries, never cancel the owning upload queue. */
+    suspendWorkspace() {
+      if (this.activeSection === 'files' && /^\/admin\/files\/?$/.test(location.pathname)) this.rememberFileHref();
+      if (this.activeSection === 'shares') this.clearCollectSecret();
+      if (this.activeSection === 'system') this.leaveSettingsGroup();
+      this.animateSectionSwitch = false;
+      this.activeSection = 'suspended';
+      this.openMenu = null;
+      this.closeAccessSheet();
+      this._clearSettingsEntering();
+      this.cancelCardPress();
+      KVaultQuickLook.close();
+      this.$el.querySelectorAll('dialog[open]').forEach(el => el.close());
+    },
+    /** A different producer received a successful publication receipt. No filename crosses views. */
+    noteWorkspaceReceipt() {
+      if (!this._fileListingStarted) return; // its cold read will include all earlier receipts
+      this._workspaceWrites = true;
+      this.refreshWorkspaceReceipts();
+    },
+    /** Coalesce bursty uploads, preserve the active filters/directory, and read only when visible. */
+    refreshWorkspaceReceipts() {
+      if (!this._workspaceWrites || this.activeSection !== 'files' || this.fileWorkspaceAuth !== 'ready' || this._workspaceRefresh) return;
+      this._workspaceRefresh = setTimeout(async () => {
+        if (this.activeSection === 'files' && this.fileWorkspaceAuth === 'ready') {
+          this._workspaceWrites = false;
+          await this.loadList({silent: !this.loadingMore});
+        }
+        this._workspaceRefresh = null;
+        this.refreshWorkspaceReceipts();
+      }, 120);
+    },
+    /** Reconcile deep links and Back without remounting this view or its queues.
+     * @param {unknown} state @returns {void} */
+    resumeWorkspace(state) { this._popHandler?.({state}); },
     /* ================= 板块分页导航（dock） ================= */
     /* 从真实路径末段取板块名；旧存储与接入入口保留兼容。
        非 /admin/* 的路径（如直接开 /admin.html）与未知段一律回落 'files'，
@@ -906,7 +947,10 @@ const __kvApp = Vue.createApp({
        避免首屏把各板块的接口一次性打满。 */
     onSectionEnter(name) {
       if (this.fileWorkspaceAuth !== 'ready') return;
-      if (name === 'files') return this.initializeFileListing();
+      if (name === 'files') {
+        this.refreshWorkspaceReceipts();
+        return this.initializeFileListing();
+      }
       if (name === 'shares') {
         this.shareFilter = 'all';
         this.shareSearch = '';
@@ -1223,7 +1267,7 @@ const __kvApp = Vue.createApp({
       }
     },
 
-    goHome() { location.href = '/'; },
+    goHome() { if (window.KVaultWorkspace) window.KVaultWorkspace.navigate('/'); else location.href = '/'; },
 
     async loadPasskeys() {
       const seq = this._passkeyReadSeq = (this._passkeyReadSeq || 0) + 1;
@@ -1337,6 +1381,7 @@ const __kvApp = Vue.createApp({
     /* 键盘：Esc 关闭弹层（按层级从前往后）。
        板块本身不响应 Esc —— 它是页面结构，不是浮层。 */
     this._escHandler = (e) => {
+      if (window.KVaultWorkspace && window.KVaultWorkspace.activeView() !== 'admin') return;
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (this.accessSheet) { this.closeAccessSheet(); return; }
       if (this.qrVisible) { this.qrVisible = false; return; }
@@ -1402,9 +1447,9 @@ const __kvApp = Vue.createApp({
       }
       this.revealStorageSettings();
     };
-    window.addEventListener('popstate', this._popHandler);
-
-    await this.initializeFileWorkspace();
+    // The document router owns popstate. Internal sections still use native URL + History.
+    window.kvApp = this;
+    await this.initializeFileWorkspace(this.workspaceSession);
   },
 
   beforeUnmount() {
@@ -1416,7 +1461,8 @@ const __kvApp = Vue.createApp({
     this._detachDragPointer?.();
     document.removeEventListener('click', this._closeMenusHandler);
     document.removeEventListener('keydown', this._escHandler);
-    window.removeEventListener('popstate', this._popHandler);
+    if (window.kvApp === this) window.kvApp = null;
+    this._workspaceWrites = false; clearTimeout(this._workspaceRefresh);
     this._unsubscribeTransfers?.();
     clearTimeout(this._transferNoteDelay);
     this.dismissTransferNotice();
@@ -1441,6 +1487,7 @@ const __kvApp = Vue.createApp({
 
   watch: {
     activeSection(next) {
+      window.KVaultWorkspace?.syncAdminSection(next);
       if (next !== 'system' && this.settingsGroup) this.leaveSettingsGroup();
     },
     search() { this.resetFileQuerySelection(); this.syncScopedFileSearch(); },
@@ -1456,6 +1503,5 @@ const __kvApp = Vue.createApp({
       if (v > this.totalPages) this.currentPage = this.totalPages;
     }
   }
-});
-window.KVaultControls?.installVue(__kvApp);
-window.kvApp = __kvApp.mount('#app');
+};
+window.KVaultAdminView = adminViewOptions;

@@ -1,10 +1,10 @@
-import { readAdminAppSource } from './test-utils.mjs';
+import { readPageSource } from './source-pages.mjs';
+import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+const html = readPageSource('admin.html');
 const css = readFileSync(new URL('../assets/css/admin.css', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -25,12 +25,11 @@ function setup(localStorage = { getItem() { return null; } }, path = '/admin/fil
   function response(kind, body, status = 200) {
     take(kind).resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
   }
-  runInNewContext(script, {
+  component = readAdminOptions({
     location,
     localStorage,
     window: { KVaultPasskey: { supported: () => false } },
     URLSearchParams,
-    Vue: { createApp(options) { component = options; return { mount() {} }; } },
     KVault: { fetchJSON: url => request('files', new URL(url, location.origin).search) },
     fetch(url) {
       if (url.startsWith('/api/auth/check')) return request('auth');
@@ -38,7 +37,7 @@ function setup(localStorage = { getItem() { return null; } }, path = '/admin/fil
       if (url.startsWith('/api/status')) return request('status');
       throw Error('unexpected request: ' + url);
     },
-  });
+  },script);
   const app = {
     ...component.data(), ...component.methods,
     collectAdmin: {}, checkD1Upgrade() {}, pruneExpanded() {},
@@ -359,7 +358,7 @@ for (const width of [1100, 360, 320]) {
       if (host !== origin) return route.abort();
       if (path === '/admin/files') {
         counts.documents++;
-        return route.fulfill({ contentType: 'text/html', body: html });
+        return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
       }
       if (path === '/api/auth/check') return route.fulfill({ json: authenticated });
       if (path === '/api/manage/list') {
@@ -701,7 +700,7 @@ test('browser: overlapping individual deletes and undo are processed once in ord
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
-    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
     if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
     if (url.pathname === '/api/manage/list') return route.fulfill({
       json: { keys: [...visible].map(name => ({ name, metadata: { fileName: name } })), after: null },
@@ -783,7 +782,7 @@ test('browser: mobile swipes and browser Back return through file folders', {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/outside') return route.fulfill({ contentType: 'text/html', body: '<a href="/admin/files">Files</a>' });
-    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
     if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
     if (url.pathname === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
     if (url.pathname === '/api/manage/folders') return route.fulfill({ json: { folders: [

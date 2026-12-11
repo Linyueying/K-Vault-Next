@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readPageSource } from './source-pages.mjs';
 /**
  * 首页工作台（index.html）专项回归与真实浏览器冒烟测试。
  *
@@ -301,7 +302,7 @@ async function launchBrowser() {
 }
 
 test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保留核心入口', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const html = readPageSource('index.html',ROOT);
   assert.match(html, /data-own-theme-toggle/, '必须声明 data-own-theme-toggle');
   assert.match(html, /data-theme-toggle/, '必须提供主题切换按钮');
   assert.match(html, /data-brand-name/, '必须保留动态品牌标记');

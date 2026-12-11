@@ -1,15 +1,13 @@
-import { readAdminAppSource } from './test-utils.mjs';
+import { readPageSource } from './source-pages.mjs';
+import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+const html = readPageSource('admin.html');
 const admin = readAdminAppSource(html);
-let saveExperimental, settings;
-runInNewContext(admin, {
-  window: {}, Vue: { createApp(options) { settings = { ...options.methods }; return { mount() {} }; } },
+let saveExperimental;
+const settings = { ...readAdminOptions({
   setTimeout, clearTimeout, KVault: { fetchJSON: (...args) => saveExperimental(...args) },
-});
+},admin).methods };
 Object.assign(settings, { cfgSnapshots: {}, cfgSaveFailed: {} });
 
 for (const key of ['branding', 'show']) {

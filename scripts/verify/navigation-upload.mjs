@@ -24,7 +24,8 @@ async function readFile(env, path, name, folder, bytes) {
 }
 async function json(res) { assert.equal(res.status(),200,pathname(res)); return res.json(); }
 // Drag from the visible hero, keep its real request pending, and submit the new native
-// search. The guard must preserve the upload owner, encoded query and single receipt.
+// search. Workspace navigation must preserve the owner, encoded query and single receipt;
+// dedicated destinations, unlike workspace search, must still offer the safe new-tab handoff.
 async function homeDropWhileSearching(env, page) {
   const name = 'nav-dropped.txt', bytes = Buffer.from('one drop, one receipt');
   const gate = Promise.withResolvers();
@@ -51,24 +52,34 @@ async function homeDropWhileSearching(env, page) {
     assert.deepEqual(cue, {accepted:true, visible:true});
     await started;
 
+    const stamp = await page.evaluate(() => performance.timeOrigin);
     const input = page.getByRole('searchbox', {name:'搜索全盘文件'});
     const query = '图 & 音 + 100%';
     await input.fill(' ' + query + ' ');
     await input.press('Enter');
+    await page.waitForURL(url => url.pathname === '/admin/files');
+    await page.locator('[data-section="files"]:visible').waitFor();
+    assert.deepEqual([...new URL(page.url()).searchParams], [['q',query], ['scope','all']]);
+    assert.equal(await page.evaluate(() => performance.timeOrigin), stamp);
     const modal = page.getByRole('dialog', {name:'本页还有传输任务'});
+    assert.equal(await modal.count(), 0, 'in-document search does not prompt or navigate away');
+    await page.locator('.kv-bottom-dock:visible').getByText('首页',{exact:true}).click();
+    await input.waitFor();
+
+    const vault = page.locator('a[href="/vault.html"]:visible').first();
+    await vault.click();
     const destination = modal.getByRole('link', {name:'在新标签页打开'});
     await destination.waitFor();
     const intended = new URL(await destination.getAttribute('href'));
     assert.equal(intended.origin, env.origin);
-    assert.equal(intended.pathname, '/admin/files');
-    assert.deepEqual([...intended.searchParams], [['q',query], ['scope','all']]);
+    assert.equal(intended.pathname, '/vault.html');
     await modal.getByRole('button', {name:'留在本页'}).click();
     await modal.waitFor({state:'hidden'});
-    await page.waitForFunction(() => document.activeElement === document.querySelector('#homeSearch input[name="q"]'));
-    await input.press('Enter');
+    assert.equal(await vault.evaluate(el => el === document.activeElement), true);
+    await vault.click();
     const [other] = await Promise.all([page.waitForEvent('popup'), destination.click()]);
     try {
-      await other.waitForURL(intended.href);
+      await other.waitForURL(url => /^\/vault(?:\.html)?$/.test(url.pathname));
       assert.equal(await other.evaluate(() => window.opener), null);
       assert.equal(new URL(page.url()).pathname, '/');
     } finally { await other.close(); }
@@ -111,6 +122,7 @@ async function openVerifiedFolder(page, origin, folder) {
 async function missingUploadLocation(env, ctx) {
   const page = await ctx.newPage();
   try {
+    await page.setViewportSize(env.viewport);
     const folder = 'nav-not-created-yet', trigger = page.locator('.file-upload-trigger');
     const unavailable = page.getByTitle('未找到上传目标，请选择目录或刷新');
     await page.goto(env.origin+'/admin/files?folder='+folder);
@@ -133,15 +145,16 @@ async function missingUploadLocation(env, ctx) {
 async function homeAndFolder(env) {
   const {adminContext: ctx, origin} = env, page = await ctx.newPage();
   try {
+    await page.setViewportSize(env.viewport);
     page.setDefaultTimeout(30000);
     const folder = 'nav-transfer-stage3';
     const homeBytes = Buffer.from('homepage upload, local fixture\n');
     const homeResponsePage = await page.goto(origin + '/');
     assert.equal(homeResponsePage?.status(),200,'home HTML');
     assert.equal(new URL(page.url()).pathname,'/','home route');
-    assert.equal(await page.locator('#quickUploadBtn').count(),1,'home quick upload markup');
     const homeControl = page.locator('#quickUploadBtn');
     await homeControl.waitFor();
+    assert.equal(await homeControl.count(),1,'one mounted home upload control');
     const homeResponse = page.waitForResponse(r => pathname(r)==='/upload' && r.request().method()==='POST');
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'),homeControl.click()]);
     await chooser.setFiles({name:'nav-home-upload.txt',mimeType:'text/plain',buffer:homeBytes});
@@ -173,6 +186,10 @@ async function homeAndFolder(env) {
     await dialog.waitFor({state:'hidden'});
     const stamp = await page.evaluate(()=>performance.timeOrigin);
     const dock = page.locator('.kv-bottom-dock');
+    await dock.getByText('首页',{exact:true}).click();
+    await page.locator('#quickUploadBtn').waitFor();
+    assert.equal(await page.evaluate(()=>performance.timeOrigin),stamp);
+    assert.equal(sends,1);
     await dock.getByText('设置',{exact:true}).click();
     await page.locator('[data-section="system"]:visible').waitFor();
     assert.equal(await page.evaluate(()=>performance.timeOrigin),stamp);
@@ -205,6 +222,7 @@ async function chunkAndCancel(env) {
   const {adminContext:ctx,origin} = env, owner=await ctx.newPage();
   const dir=await mkdtemp(join(tmpdir(),'nav-transfer-bytes-'));
   try {
+    await owner.setViewportSize(env.viewport);
     owner.setDefaultTimeout(30000);
     const folder='nav-transfer-stage3', bytes=Buffer.alloc(21*1024*1024+9,9);
     const name='nav-resume.bin', cancelled='nav-cancel.bin';
@@ -240,19 +258,46 @@ async function chunkAndCancel(env) {
     const first=() => owner.waitForResponse(r=>pathname(r)==='/api/chunked-upload/chunk' && new URL(r.url()).searchParams.get('chunkIndex')==='0' && r.status()===200);
     const firstReceipt=first();
     await choose(name); await Promise.all([firstReceipt,gate.reached.promise]);
-    await owner.locator('[data-upload-return]').click();
-    const guard=owner.getByRole('dialog',{name:'本页还有传输任务'});
-    await guard.getByRole('button',{name:'留在本页'}).click();
-    await owner.locator('[data-upload-return]').click();
-    const [remote] = await Promise.all([owner.waitForEvent('popup'),guard.getByRole('link',{name:'在新标签页打开'}).click()]);
-    await remote.waitForURL('**/admin/files?folder='+folder);
-    assert.equal(await remote.evaluate(()=>window.opener),null);
-    await remote.goto(origin+'/admin/transfers');
+    const stamp=await owner.evaluate(()=>performance.timeOrigin);
+    // Native modified clicks still create a read-only observer. No held upload is replayed there.
+    const normalLink = owner.getByRole('link',{name:'查看传输',exact:true});
+    assert.equal(await normalLink.evaluate(link => {
+      let handled;
+      window.addEventListener('click', event => { handled=event.defaultPrevented; event.preventDefault(); },{once:true});
+      link.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true,button:0}));
+      return handled;
+    }),false,'native modified navigation is not intercepted by workspace or by leave guard');
+    const [remote] = await Promise.all([owner.waitForEvent('popup'),
+      owner.getByRole('link',{name:'在新标签页查看传输',exact:true}).click()]);
+    await remote.waitForURL('**/admin/transfers');
     const remoteRow=remote.locator('[data-section="transfers"]').getByRole('listitem').filter({hasText:name});
     await remoteRow.waitFor();
     assert.equal(await remoteRow.getByRole('button',{name:/^(暂停|取消|继续)$/}).count(),0);
     assert.equal(await remote.evaluate(()=>window.KVaultTransferCenter.hasLocalActive()),false);
     await remote.close();
+    await owner.locator('[data-upload-return]').click();
+    await owner.locator('.toolbar-crumbs').getByText(folder,{exact:true}).waitFor();
+    const dock = owner.locator('.kv-bottom-dock:visible');
+    await dock.getByText('设置',{exact:true}).click();
+    await owner.locator('[data-section="system"]:visible').waitFor();
+    const hiddenUploadIntercepted=await owner.evaluate(()=>{
+      const clipboard=new DataTransfer();
+      clipboard.items.add(new File(['not submitted'],'nav-hidden-paste.txt',{type:'text/plain'}));
+      return !document.body.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:clipboard}));
+    });
+    assert.equal(hiddenUploadIntercepted,false,'hidden advanced view must not steal clipboard files from Settings');
+    await dock.getByText('首页',{exact:true}).click();
+    await owner.locator('#quickUploadBtn').waitFor();
+    assert.equal(await owner.evaluate(()=>performance.timeOrigin),stamp);
+    assert.equal(await owner.getByRole('dialog',{name:'本页还有传输任务'}).count(),0);
+    assert.equal(await owner.evaluate(()=>window.KVaultTransferCenter.hasLocalActive()),true);
+    // Return through browser history to the original upload URL, not a new workbench.
+    for (const part of ['/admin/system','/admin/files','/upload']) {
+      await owner.goBack(); await owner.waitForURL(url=>url.pathname===part);
+    }
+    await owner.locator('#upload-app .upload-zone').waitFor();
+    assert.equal(await owner.evaluate(()=>performance.timeOrigin),stamp);
+    assert.equal(new URL(owner.url()).searchParams.get('folder'),folder);
     const row=owner.locator('.task').filter({hasText:name});
     await row.getByRole('button',{name:'暂停',exact:true}).click();
     await row.getByRole('button',{name:'继续上传',exact:true}).waitFor();
@@ -283,12 +328,13 @@ async function chunkAndCancel(env) {
   } finally { await owner.close(); await rm(dir,{recursive:true,force:true}); }
 }
 /** Exercise matching product JS and server handlers without accessing hosted or production data. */
-export async function runUploadStage(env) {
+export async function runUploadStage(env, {narrow = false} = {}) {
+  env = {...env, viewport:{width:narrow ? 360 : 1100, height:narrow ? 780 : 800}};
   await env.activateD1();
   await env.adminContext.addInitScript(()=>{localStorage.setItem('kvChunkLaunchSeen:v1','1');localStorage.setItem('storageMode','r2');});
   return {...await homeAndFolder(env), ...await chunkAndCancel(env)};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const repo=resolve(process.argv[2] || '.');
-  console.log(JSON.stringify(await withNavigationFixture(repo, fixture=>fixture.withPages(runUploadStage)), null, 2));
+  console.log(JSON.stringify(await withNavigationFixture(repo, fixture=>fixture.withPages(env=>runUploadStage(env,{narrow:process.argv.includes('--narrow')}))), null, 2));
 }

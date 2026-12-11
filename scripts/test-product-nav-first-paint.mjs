@@ -1,8 +1,9 @@
+import { readPageSource, fixtureAsset } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const read = path => path.endsWith('.html') ? readPageSource(path) : readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 function section(html, opener, closer) {
   const start = html.indexOf(opener);
   assert.notEqual(start, -1, opener);
@@ -25,9 +26,12 @@ test('upload, portal and preview navigation use inline glyphs, not the font', ()
   const upload = read('upload.html');
   const queueTools = section(upload, '<div class="quick-actions upload-tools"', '</div>');
   assert.doesNotMatch(queueTools,/\bfa-|<i\b/);
-  assert.equal([...queueTools.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length,4);
+  assert.equal([...queueTools.matchAll(/<svg\b[^>]*aria-hidden="true"[^>]*focusable="false"/g)].length,5);
   assert.deepEqual([...queueTools.matchAll(/data-upload-tool="(\w+)"/g)].map(match => match[1]), ['options','history','menu']);
-  assert.match(queueTools, /href="\/admin\/transfers" target="_blank" rel="noopener"/);
+  const transferLink = queueTools.match(/<a\b[^>]*href="\/admin\/transfers"[^>]*>/)?.[0];
+  assert.ok(transferLink, 'genuine href supports browser open-in-new-tab');
+  assert.doesNotMatch(transferLink, /target="_blank"/, 'normal clicks stay in the same work and queue');
+  assert.match(queueTools, /href="\/admin\/transfers" target="_blank" rel="noopener"[^>]*aria-label="在新标签页查看传输"/, 'explicit independent viewer remains available');
   assert.doesNotMatch(upload, /class="dock kv-bottom-dock/);
   const portalDock = section(read('index2.html'), '<nav class="dock"', '</nav>');
   const reader = section(read('preview.html'), '<header class="ql-reader-bar">', '</header>');
@@ -49,8 +53,10 @@ test('upload, portal and preview navigation use inline glyphs, not the font', ()
 test('the portal keeps all three command glyphs ready without replacing them with font markup', () => {
   const html = read('index2.html');
   for (const name of ['search', 'airdrop', 'url']) assert.match(html, new RegExp('data-omni-icon="' + name + '"'));
-  assert.match(html, /\.dataset\.omniIcon !== det\.kind/);
-  assert.doesNotMatch(html, /ico\.innerHTML\s*=/);
+  assert.match(html, /src="\/assets\/js\/index2-page\.js"/);
+  const behavior = read('assets/js/index2-page.js');
+  assert.match(behavior, /\.dataset\.omniIcon !== det\.kind/);
+  assert.doesNotMatch(behavior, /ico\.innerHTML\s*=/);
 });
 
 test('browser: home and admin share the three-link dock; advanced upload tools stay beside the queue',
@@ -58,7 +64,7 @@ test('browser: home and admin share the three-link dock; advanced upload tools s
     const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin = 'http://127.0.0.1:49362';
-    const types = {html:'text/html',css:'text/css',js:'application/javascript',svg:'image/svg+xml',woff2:'font/woff2'};
+    const types = {html:'text/html',css:'text/css',js:'application/javascript',mjs:'application/javascript',svg:'image/svg+xml',woff2:'font/woff2'};
     const labels = ['首页','文件','设置'];
     try {
       for (const [width, theme] of [[1280,'light'],[390,'dark'],[320,'light']]) {
@@ -82,7 +88,7 @@ test('browser: home and admin share the three-link dock; advanced upload tools s
             if (!['index.html','admin.html','upload.html'].includes(file) && !file.startsWith('assets/')) return route.fulfill({status:404});
             try {
               const ext = file.split('.').pop();
-              return await route.fulfill({body:readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
+              return await route.fulfill({body:readFileSync(new URL('../' + fixtureAsset(file), import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
             } catch { return route.fulfill({status:404}); }
           });
           await Promise.all([page.goto(origin+'/'),admin.goto(origin+'/admin/files'),upload.goto(origin+'/upload.html')]);

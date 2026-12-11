@@ -1,3 +1,4 @@
+import { readPageSource } from './source-pages.mjs';
 import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
-const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+const read = path => path.endsWith('.html') ? readPageSource(path) : readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const code = read('assets/js/collect-admin.js');
 const markup = read('admin.html');
 const appSource = readAdminAppSource(markup);

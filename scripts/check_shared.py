@@ -61,7 +61,12 @@ EXPECTED_SCRIPT_ORDER = [
 ]
 
 
+from page_sources import read_page
+
+
 def read(path):
+    if path.endswith('.html'):
+        return read_page(path)
     return io.open(path, encoding='utf-8').read()
 
 
@@ -263,6 +268,13 @@ def main():
         html = read(p)
         if p == 'admin.html':
             html += '\n' + admin_code
+        if p == 'index.html':
+            html += '\n' + read('assets/js/single/home-behavior.js')
+        # Continue scanning the code moved out of legacy inline scripts. Don't
+        # scan shared helpers as if they were duplicate page implementations.
+        for src in re.findall(r'<script[^>]*src="/(assets/js/[^"]+)"', html):
+            if re.search(r'(?:-page|-startup|-fallback)\.js$', src):
+                html += '\n' + read(src)
         # 排除注释行，避免把「说明文字」当成违规代码
         code = '\n'.join(l for l in html.splitlines()
                          if not l.strip().startswith(('/*', '*', '//')))
@@ -307,7 +319,7 @@ def main():
         expect_js = [x for x in ref_js if x in js_cmp]
         if js_cmp != expect_js:
             probs.append('JS 共享层顺序 %s 与基准 %s 不一致' % (js_cmp, expect_js))
-        if p == 'admin.html' and css[-3:] != ['quick-look.css', 'admin.css', 'product-controls.css']:
+        if p == 'admin.html' and [item for item in css if item != 'workspace.css'][-3:] != ['quick-look.css', 'admin.css', 'product-controls.css']:
             probs.append('后台样式必须保留在 quick-look.css 与 product-controls.css 之间')
         # 未登记的覆盖层 = 新插了一层，必须显式登记（在下方 used_late 统一处理）
         if probs:

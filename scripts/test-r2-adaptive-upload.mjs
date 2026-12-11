@@ -138,7 +138,9 @@ test('upload console initializes with an older engine and retains the two-slot s
     reactive: value => value,
     createApp() { return { mount() { mounted += 1; } }; },
   } });
-  assert.equal(mounted, 1);
+  assert.equal(mounted, 0, 'registration must not create a second Vue root');
+  assert.equal(typeof window.KVaultUploadConsole.methods.buildFileUploadContext, 'function');
+  assert.equal(typeof window.KVaultUploadConsole.mounted, 'function');
   assert.deepEqual(requestedSlots, [2, 1]);
 });
 

@@ -999,7 +999,10 @@ body.home-body { background: var(--home-canvas); }
 .home-body:has(#dragMask.is-show) .home-hero { outline: 2px dashed var(--focus-ring); outline-offset: 3px; }
 .home-desktop-hint { display: none; color: var(--text-muted); font-size: var(--fs-xs); margin-top: 9px; }
 @media (min-width: 700px) and (pointer: fine) { .home-desktop-hint { display: block; } }
-.home-hero-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.home-hero-head { display: flex; flex-wrap:wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.home-upload-actions { display:flex; flex:0 0 auto; gap:8px; align-items:center; }
+.home-upload-console { display:inline-flex; align-items:center; min-height:44px; padding:0 4px; color:var(--primary-text); font-size:var(--fs-sm); font-weight:650; text-decoration:none; }
+.home-upload-console:hover, .home-upload-console:focus-visible { text-decoration:underline; }
 .home-eyebrow { color: var(--primary-text); font-weight: 650; font-size: var(--fs-xs); letter-spacing: .025em; margin: 0 0 3px; }
 .home-hero h1 {
   margin: 0; color: var(--text-main); letter-spacing: -.035em; font-size: clamp(28px, 5vw, 40px);

@@ -195,7 +195,7 @@ function mount({ fetch, location = '/upload.html', preference } = {}) {
   const context = {
     location: url, document: { location: url }, URL, URLSearchParams, performance,
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem(key, value) { preferences.set(key, value); } },
-    Vue: { reactive: obj => obj, createApp(options) { component = options; return { mount() {} }; } },
+    Vue: { reactive: obj => obj },
     async fetch(path, init) {
       assert.equal(init.credentials, 'include');
       calls.push(path);
@@ -204,6 +204,7 @@ function mount({ fetch, location = '/upload.html', preference } = {}) {
   };
   context.window = context;
   runInNewContext(readUploadAppSource({ engine: true }), context);
+  component = context.KVaultUploadConsole;
   const app = Object.assign(component.data(), component.methods, {
     showToast(...notice) { records.push(notice); }, pulseNodeSettle() {}, $nextTick(fn) { fn(); },
   });

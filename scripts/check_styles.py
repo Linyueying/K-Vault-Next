@@ -131,7 +131,12 @@ KNOWN_STYLELESS = {
 DYNAMIC_PREFIX = re.compile(r"""['"`]([a-zA-Z][\w-]*-)(?:['"],|\s*\+|\$\{)""")
 
 
+from page_sources import read_page
+
+
 def read(path):
+    if path.endswith('.html'):
+        return read_page(path)
     if not os.path.exists(path):
         return ''
     with open(path, encoding='utf-8') as fh:
@@ -308,15 +313,13 @@ def main():
     problems = {}
     for page in PAGES:
         html = read(page)
-        if not html:
-            continue
         inline = '\n'.join(STYLE_BLOCK.findall(with_page_styles(page, html)))
         defined = set(stylesheet_classes(css_files)) | set(
             STATIC_CLASS_NAME.findall(re.sub(r'/\*.*?\*/', '', inline, flags=re.S)))
 
-        # Give opt-in product components credit only when the page actually loads their stylesheet.
-        if 'href="/assets/css/product-controls.css"' in html:
-            defined.update(stylesheet_classes(['assets/css/product-controls.css']))
+        # Count only styles the real page actually loads, including formerly inline page CSS.
+        own_css = re.findall(r'<link[^>]+href="/(assets/css/[\w.-]+\.css)"', html)
+        defined.update(stylesheet_classes(own_css))
 
         # JS 里的动态前缀（本页内联脚本 + 可能的外部脚本）
         js_texts = [html]

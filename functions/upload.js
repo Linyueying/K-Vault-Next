@@ -1,3 +1,4 @@
+import { handlePageFallback } from './utils/page-entry.js';
 import { MAX_UPLOAD_FORM_BYTES, readUploadForm, UploadBodyTooLarge } from './utils/upload-body.js';
 import { sendTelegramFileStreaming } from './utils/telegram-transfer.js';
 import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './utils/telegram-cooldown.js';
@@ -40,32 +41,9 @@ const MB = 1024 * 1024;
 // 128MB isolate 上限 —— 宁可把大文件推去分片通道，也不冒 OOM 风险。
 const DIRECT_UPLOAD_MAX_BYTES = MAX_IN_MEMORY_ASSEMBLY;
 
-async function serveUploadPage(context, headOnly = false) {
-  const { request, env } = context;
-
-  if (env?.ASSETS?.fetch) {
-    const assetUrl = new URL("/upload.html", request.url);
-    const assetRequest = new Request(assetUrl.toString(), {
-      method: headOnly ? "HEAD" : "GET",
-      headers: request.headers,
-    });
-    return env.ASSETS.fetch(assetRequest);
-  }
-
-  if (typeof context.next === "function") {
-    return context.next();
-  }
-
-  return Response.redirect(new URL("/", request.url).toString(), 302);
-}
-
-export async function onRequestGet(context) {
-  return serveUploadPage(context);
-}
-
-export async function onRequestHead(context) {
-  return serveUploadPage(context, true);
-}
+// /upload is both a navigable workspace and the existing POST protocol.
+export const onRequestGet = handlePageFallback;
+export const onRequestHead = handlePageFallback;
 
 export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
 

@@ -1,3 +1,4 @@
+import { fixtureAsset } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ test('browser: targeted consistency stays honest, bounds batches, resumes and ca
   const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
   const origin = 'http://127.0.0.1:49533';
-  const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
+  const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
   const result = (fields = {}) => ({
     scope:'records',coverage:'complete',scanned:1,verified:1,notChecked:0,findings:{},
     skipReasons:{},examples:[],next:null,...fields,
@@ -59,7 +60,7 @@ test('browser: targeted consistency stays honest, bounds batches, resumes and ca
         if (u.pathname.startsWith('/api/')) return route.fulfill({json:{}});
         const filename = u.pathname.startsWith('/admin/') ? '/admin.html' : u.pathname;
         if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
-          try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
+          try { return await route.fulfill({body:readFileSync(path.join(ROOT,fixtureAsset(filename))),
             contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }
         return route.fulfill({status:404});

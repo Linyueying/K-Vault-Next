@@ -30,7 +30,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
     if (phase === 'init' || phase === 'complete' || phase === 'prepare') throw new TypeError('Failed to fetch');
     throw Object.assign(new Error('Network connection failed'), { networkError: true });
   };
-  let methods, readyAt = 0;
+  let readyAt = 0;
   runInNewContext(source, {
     window: browser, navigator, document: { hidden: false },
     Date, URLSearchParams, crypto, performance: { now: () => Date.now() }, AbortController, DOMException, FormData, TypeError, Error,
@@ -38,7 +38,6 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
     KVault: { errorMessage: (_, fallback) => fallback },
     Vue: {
       reactive: value => value, markRaw: value => value,
-      createApp(options) { methods = options.methods; return { mount() {} }; },
     },
     async fetch(url, options) {
       const phase = url.split('/').at(-1);
@@ -66,6 +65,7 @@ function setup(t, { mode = 'github', chunked = false, failAt = 'direct', httpErr
       return Response.json({ src: '/file/uploaded' });
     },
   });
+  const { methods } = browser.KVaultUploadConsole;
   const app = Object.assign({}, methods, {
     baseURL: 'https://vault.test', folderPath: '', uploadingFiles: [], uploadedFiles: [], uploadConfig: {},
     uploadEpoch: 0, concurrencyForPool: () => 1,

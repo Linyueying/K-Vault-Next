@@ -58,7 +58,12 @@ def strip_css_comments(t):
     return re.sub(r'/\*.*?\*/', '', t, flags=re.S)
 
 
+from page_sources import read_page
+
+
 def read(rel):
+    if rel.endswith('.html'):
+        return read_page(rel)
     with io.open(os.path.join(ROOT, rel), encoding='utf-8') as f:
         return f.read()
 

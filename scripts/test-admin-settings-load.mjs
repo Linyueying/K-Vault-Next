@@ -1,10 +1,10 @@
-import { readAdminAppSource } from './test-utils.mjs';
+import { readPageSource } from './source-pages.mjs';
+import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+const html = readPageSource('admin.html');
 const designCss = readFileSync(new URL('../assets/css/design-system.css', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
 
@@ -41,7 +41,7 @@ function createHarness({ reducedMotion = false, passkeyList } = {}) {
   let fetchHandler = async () => ({ ok: true, json: async () => ({}) });
   const requests = [];
 
-  runInNewContext(script, {
+  appOptions = readAdminOptions({
     window: {
       matchMedia: (q) => ({ matches: q.includes('prefers-reduced-motion') ? reducedMotion : false }),
       KVaultPasskey: { supported: () => false },
@@ -49,7 +49,6 @@ function createHarness({ reducedMotion = false, passkeyList } = {}) {
     KVaultPasskey: { supported: () => false, list: passkeyList },
     location: { pathname: '/admin/files', origin: 'http://localhost', search: '' },
     navigator: {},
-    Vue: { createApp(options) { appOptions = options; return { mount() {} }; } },
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
     fetch: (url, init) => {
@@ -57,7 +56,7 @@ function createHarness({ reducedMotion = false, passkeyList } = {}) {
       return fetchHandler(url, init);
     },
     KVault: { errorMessage: (d, fallback) => d?.error || fallback },
-  });
+  },script);
 
   const data = appOptions.data();
   const app = {

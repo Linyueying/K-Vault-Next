@@ -1,10 +1,11 @@
+import { readPageSource } from './source-pages.mjs';
 import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+const read = name => name.endsWith('.html') ? readPageSource(name) : readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const html = read('admin.html');
 const source = read('assets/js/admin-upload-ui.js');
 const wait = () => new Promise(resolve => setImmediate(resolve));
@@ -590,7 +591,7 @@ for (const width of [1100, 360]) {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       const path = url.pathname;
-      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: html });
+      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
       if (path === '/api/auth/check') return route.fulfill({ json: { authenticated: true, authRequired: true } });
       if (path === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
       if (path === '/api/manage/folders') return route.fulfill({ json: { folders: [] } });
