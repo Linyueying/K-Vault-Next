@@ -449,6 +449,11 @@ for (const width of [1100, 360, 320]) {
     await sortPanel.waitFor();
     if (width !== 320) {
       await page.waitForFunction(() => window.fileMotion.includes('picker-open'));
+      // Start the close check from a fully opened panel, not while Chromium can
+      // coalesce a just-started clip-path transition with its reversal.
+      await sortPanel.evaluate(async panel => {
+        await Promise.all(panel.getAnimations().filter(a => a.transitionProperty === 'clip-path').map(a => a.finished));
+      });
     }
 
     assert.ok(await sortPanel.evaluate(el => el.classList.contains('cfg-popover') && el.matches(':popover-open')));
