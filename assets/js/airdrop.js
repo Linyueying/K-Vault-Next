@@ -1086,7 +1086,7 @@
           this.cloudFiles = keys
             .map((x) => {
               const meta = x.metadata || {};
-              return { key: x.name, name: meta.fileName || x.name, size: Number(meta.fileSize) || 0 };
+              return { key: x.name, name: meta.fileName || x.name, size: Number(meta.fileSize) || 0, displayType: meta.fileType };
             })
             .filter((x) => x.name);
           if (!this.cloudFiles.length) {
@@ -1121,6 +1121,7 @@
           name: item.name,
           size: item.size,
           type: '',
+          displayType: item.displayType,
           url
         });
       },
@@ -1185,13 +1186,11 @@
               form.append('file', f.file, f.name);
               await this.xhrUpload(url, form, f.size, total, active);
             } else {
-              const res = await fetch(url, {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ source: 'cloud', url: f.url, fileName: f.name })
+              const {response: res, data} = await window.KVaultUploadEngine.fetchJson(url, {
+                request: {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify({source: 'cloud', url: f.url, fileName: f.name})},
+                parse: response => response.json().catch(() => ({})),
               });
-              const data = await res.json().catch(() => ({}));
               if (!active()) return;
               if (!res.ok) throw new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, '发送失败') : '发送失败');
               this.sentBytes += f.size;
@@ -1214,36 +1213,26 @@
        * 用 XHR 而不是 fetch：只有 XHR 能给出可靠的上传进度事件。
        * 云端文件是服务端自己拉的（不经过浏览器），所以那边没有进度可报。
        */
-      xhrUpload(url, form, fileSize, total, active) {
-        const self = this;
-        return new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', url);
-          xhr.withCredentials = true;
-          xhr.upload.onprogress = (e) => {
-            if (active() && e.lengthComputable && e.total) {
-              const fraction = Math.min(1, e.loaded / e.total);
-              const p = total ? (self.sentBytes + fileSize * fraction) / total : fraction;
-              self.uploadProgress = Math.min(0.99, p);
-            }
-          };
-          xhr.onload = () => {
-            let data = {};
-            try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { /* 非 JSON 忽略 */ }
-            if (xhr.status >= 200 && xhr.status < 300) {
-              if (active()) {
-                self.sentBytes += fileSize;
-                self.uploadProgress = total ? Math.min(1, self.sentBytes / total) : 1;
-              }
-              resolve(data);
-            } else {
-              const fb = '上传失败（HTTP ' + xhr.status + '）';
-              reject(new Error((window.KVault && KVault.errorMessage) ? KVault.errorMessage(data, fb) : fb));
-            }
-          };
-          xhr.onerror = () => reject(new Error('网络异常，上传失败。'));
-          xhr.send(form);
+      async xhrUpload(url, form, fileSize, total, active) {
+        // Sending to the relay isn't made idempotent by sharing a transport.
+        // A failed/ambiguous upload still follows the existing AirDrop flow.
+        const {status, ok, data} = await window.KVaultUploadEngine.xhrJson(url, {
+          body: form, withCredentials: true,
+          onProgress: (loaded, wireBytes) => {
+            if (!active() || !wireBytes) return;
+            const amount = window.KVaultUploadEngine.scaleProgress(loaded, wireBytes, fileSize);
+            this.uploadProgress = Math.min(0.99, (this.sentBytes + amount) / (total || fileSize || 1));
+          },
         });
+        if (!ok) {
+          const fallback = '上传失败（HTTP ' + status + '）';
+          throw new Error(window.KVault ? KVault.errorMessage(data, fallback) : fallback);
+        }
+        if (active()) {
+          this.sentBytes += fileSize;
+          this.uploadProgress = total ? Math.min(1, this.sentBytes / total) : 1;
+        }
+        return data || {};
       },
 
       // ── 接收（多文件，逐文件下载）────────────────────────
@@ -1258,25 +1247,7 @@
           this.showRiskReview();
           return;
         }
-        /* 微信 / QQ 内置浏览器：就算 fetch 把字节全拿到了，也基本没法落盘
-           （iOS 尤其如此，连「文件」App 都进不去）。与其让用户看着进度条
-           走完却什么都没收到，不如直接把他引到系统浏览器里重开本次投送
-           —— shareUrl 带 ?airdrop=CODE，打开即自动进入接收端。 */
-        const kv = (typeof window !== 'undefined') ? window.KVault : null;
-        if (kv && typeof kv.guardDownload === 'function' && kv.guardDownload(this.shareUrl || window.location.href, '')) {
-          /* guardDownload 命中说明：已弹「请用浏览器打开」引导，并已尝试
-             唤端到系统浏览器。此刻**必须停掉轮询**——
-             否则 phase 停在 'waiting-file'，而服务端状态已是 'uploaded'，
-             每一拍都会重新进 beginDownload 又立刻 return，形成每 1.1s
-             一次的空转（一直打到房间过期才由 404 收敛），白烧 D1，
-             而且界面永远停在"等对方发送"，与"对方其实早传完了"不符。 */
-          this.guardBlocked = true;
-          this.stopPolling();
-          this.phase = 'guard';
-          return;
-        }
         this.phase = 'downloading';
-        AdSound.play('recv');
         this.downloadProgress = 0;
         this.receivedBytes = 0;
         this.doneCount = 0;
@@ -1291,115 +1262,149 @@
             if (!active()) return;
             const meta = files[i];
             const url = downloadUrl + '&idx=' + i;
-            const chunks = [];
-            let received = 0;
-            let expectedLength = Number(meta.size) > 0 ? Number(meta.size) : null;
             let receipt = '';
-            let name = meta.name || ('airdrop-file-' + i);
-            const MAX_RECV_ATTEMPTS = 5;
-
-            for (let attempt = 1; attempt <= MAX_RECV_ATTEMPTS; attempt += 1) {
-              if (!active()) return;
-              const headers = this.riskAccepted ? { 'X-KVault-Accept-Risk': '1' } : {};
-              if (received > 0) headers.Range = 'bytes=' + received + '-';
-
-              const controller = typeof AbortController === 'function' ? new AbortController() : null;
-              let stallTimer = null;
-              const resetStall = () => {
-                if (!controller) return;
-                if (stallTimer) clearTimeout(stallTimer);
-                stallTimer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, 45000);
-              };
-
-              try {
-                resetStall();
-                const res = await fetch(url, {
-                  credentials: 'same-origin',
-                  headers,
-                  signal: controller ? controller.signal : undefined
-                });
-                if (!res.ok && res.status !== 206) {
-                  let msg = '接收失败。';
-                  try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
-                  const httpErr = new Error(msg);
-                  httpErr.status = res.status;
-                  httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
-                  throw httpErr;
-                }
-                const nextReceipt = res.headers.get('X-KVault-Download-Receipt');
-                if (nextReceipt) receipt = nextReceipt;
-                if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');
-
-                const headerName = fileNameFromHeader(res.headers.get('content-disposition'));
-                if (headerName) name = headerName;
-
-                if (res.status === 200) {
-                  if (received > 0) {
+            const handoff = await window.KVault.scheduleDownload({
+              guideUrl: this.shareUrl, quiet: true,
+              loadBlob: async () => {
+                if (i === 0) AdSound.play('recv');
+                const chunks = [];
+                // Only R2 accepts files larger than Telegram's 20 MiB limit.
+                // Sealed Blob parts let the browser compose the final file
+                // without keeping all network buffers until the last read.
+                const sealed = Number(meta.size) > 20 * 1024 * 1024 ? [] : null;
+                let pendingBytes = 0;
+                const append = (bytes) => {
+                  chunks.push(bytes);
+                  if (!sealed) return;
+                  pendingBytes += bytes.byteLength;
+                  if (pendingBytes >= 4 * 1024 * 1024) {
+                    sealed.push(new Blob(chunks));
                     chunks.length = 0;
-                    received = 0;
+                    pendingBytes = 0;
                   }
-                  const lenRaw = res.headers.get('Content-Length');
-                  if (lenRaw !== null && /^\d+$/.test(lenRaw)) expectedLength = Number(lenRaw);
-                } else if (res.status === 206) {
-                  const cr = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(res.headers.get('Content-Range') || '');
-                  if (cr) expectedLength = Number(cr[3]);
-                }
+                };
+                let received = 0;
+                let expectedLength = Number(meta.size) > 0 ? Number(meta.size) : null;
+                let name = meta.name || ('airdrop-file-' + i);
+                const MAX_RECV_ATTEMPTS = 5;
 
-                if (res.body && typeof res.body.getReader === 'function') {
-                  const reader = res.body.getReader();
-                  for (;;) {
+                for (let attempt = 1; attempt <= MAX_RECV_ATTEMPTS; attempt += 1) {
+                  if (!active()) return null;
+                  const headers = this.riskAccepted ? { 'X-KVault-Accept-Risk': '1' } : {};
+                  if (received > 0) headers.Range = 'bytes=' + received + '-';
+
+                  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                  let stallTimer = null;
+                  const resetStall = () => {
+                    if (!controller) return;
+                    if (stallTimer) clearTimeout(stallTimer);
+                    stallTimer = setTimeout(() => { try { controller.abort(); } catch (_) {} }, 45000);
+                  };
+
+                  try {
                     resetStall();
-                    const step = await reader.read();
-                    if (!active()) {
-                      await reader.cancel().catch(() => {});
-                      return;
+                    const res = await fetch(url, {
+                      credentials: 'same-origin',
+                      headers,
+                      signal: controller ? controller.signal : undefined
+                    });
+                    if (!res.ok && res.status !== 206) {
+                      let msg = '接收失败。';
+                      try { const d = await res.json(); msg = d.error || msg; } catch (e) { /* 忽略 */ }
+                      const httpErr = new Error(msg);
+                      httpErr.status = res.status;
+                      httpErr.retryAfterMs = (Number(res.headers.get('Retry-After')) || 0) * 1000;
+                      throw httpErr;
                     }
-                    if (step.done) break;
-                    chunks.push(step.value);
-                    received += step.value.byteLength;
-                    this.downloadProgress = total ? Math.min(1, (this.receivedBytes + received) / total) : Math.min(0.95, this.downloadProgress + 0.04);
+                    const nextReceipt = res.headers.get('X-KVault-Download-Receipt');
+                    if (nextReceipt) receipt = nextReceipt;
+                    if (!receipt) throw new Error('未收到下载回执，请重新开始投送。');
+
+                    const headerName = fileNameFromHeader(res.headers.get('content-disposition'));
+                    if (headerName) name = headerName;
+
+                    if (res.status === 200) {
+                      if (received > 0) {
+                        chunks.length = 0;
+                        if (sealed) sealed.length = 0;
+                        pendingBytes = 0;
+                        received = 0;
+                      }
+                      const lenRaw = res.headers.get('Content-Length');
+                      if (lenRaw !== null && /^\d+$/.test(lenRaw)) expectedLength = Number(lenRaw);
+                    } else if (res.status === 206) {
+                      const cr = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(res.headers.get('Content-Range') || '');
+                      if (cr) expectedLength = Number(cr[3]);
+                    }
+
+                    if (res.body && typeof res.body.getReader === 'function') {
+                      const reader = res.body.getReader();
+                      for (;;) {
+                        resetStall();
+                        const step = await reader.read();
+                        if (!active()) {
+                          await reader.cancel().catch(() => {});
+                          return null;
+                        }
+                        if (step.done) break;
+                        append(step.value);
+                        received += step.value.byteLength;
+                        this.downloadProgress = total ? Math.min(1, (this.receivedBytes + received) / total) : Math.min(0.95, this.downloadProgress + 0.04);
+                      }
+                    } else {
+                      const ab = await res.arrayBuffer();
+                      append(new Uint8Array(ab));
+                      received += ab.byteLength;
+                    }
+
+                    if (expectedLength !== null && received < expectedLength) {
+                      const truncErr = new Error('连接中断，正在尝试断点续传…');
+                      truncErr.transient = true;
+                      throw truncErr;
+                    }
+                    break;
+                  } catch (err) {
+                    if (!active()) return null;
+                    const status = Number(err && err.status);
+                    const retryable = !status || status === 408 || status === 429 || (status >= 500 && status <= 599) || Boolean(err && err.transient);
+                    if (!retryable || attempt >= MAX_RECV_ATTEMPTS) throw err;
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                      await new Promise((resolve) => {
+                        const onOnline = () => resolve();
+                        window.addEventListener('online', onOnline, { once: true });
+                        setTimeout(() => { window.removeEventListener('online', onOnline); resolve(); }, 30000);
+                      });
+                    }
+                    if (!active()) return null;
+                    const exp = Math.min(10000, 400 * Math.pow(2, attempt - 1));
+                    const wait = Math.max(Math.floor(150 + Math.random() * exp), Number(err && err.retryAfterMs) || 0);
+                    await new Promise((resolve) => setTimeout(resolve, wait));
+                  } finally {
+                    if (stallTimer) clearTimeout(stallTimer);
                   }
-                } else {
-                  const ab = await res.arrayBuffer();
-                  chunks.push(new Uint8Array(ab));
-                  received += ab.byteLength;
                 }
 
-                if (expectedLength !== null && received < expectedLength) {
-                  const truncErr = new Error('连接中断，正在尝试断点续传…');
-                  truncErr.transient = true;
-                  throw truncErr;
+                if (!active()) return null;
+                const blob = new Blob(sealed ? sealed.concat(chunks) : chunks, { type: meta.type || 'application/octet-stream' });
+                if (expectedLength !== null && blob.size !== expectedLength) {
+                  throw new Error('文件未完整接收，请重新开始投送。');
                 }
-                break;
-              } catch (err) {
-                if (!active()) return;
-                const status = Number(err && err.status);
-                const retryable = !status || status === 408 || status === 429 || (status >= 500 && status <= 599) || Boolean(err && err.transient);
-                if (!retryable || attempt >= MAX_RECV_ATTEMPTS) throw err;
-                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-                  await new Promise((resolve) => {
-                    const onOnline = () => resolve();
-                    window.addEventListener('online', onOnline, { once: true });
-                    setTimeout(() => { window.removeEventListener('online', onOnline); resolve(); }, 30000);
-                  });
-                }
-                if (!active()) return;
-                const exp = Math.min(10000, 400 * Math.pow(2, attempt - 1));
-                const wait = Math.max(Math.floor(150 + Math.random() * exp), Number(err && err.retryAfterMs) || 0);
-                await new Promise((resolve) => setTimeout(resolve, wait));
-              } finally {
-                if (stallTimer) clearTimeout(stallTimer);
-              }
-            }
-
+                return { blob, fileName: name };
+              },
+            });
             if (!active()) return;
-            const blob = new Blob(chunks, { type: meta.type || 'application/octet-stream' });
-            if (expectedLength !== null && blob.size !== expectedLength) {
-              throw new Error('文件未完整接收，请重新开始投送。');
+            if (handoff.kind === 'guided') {
+              // Don't keep polling a room whose next step belongs in another browser.
+              this.guardBlocked = true;
+              this.stopPolling();
+              this.phase = 'guard';
+              return;
             }
-            this.saveBlob(blob, name);
+            if (handoff.kind !== 'handed-off' || handoff.method !== 'blob') {
+              throw handoff.error || new Error('浏览器未能开始保存文件，请检查下载权限。');
+            }
             if (!await this.confirmDelivery(url, { headers: { 'X-KVault-Download-Receipt': receipt } }, active)) return;
-            this.receivedBytes += blob.size;
+            this.receivedBytes += handoff.size;
             this.doneCount += 1;
             this.downloadProgress = total ? Math.min(1, this.receivedBytes / total) : 1;
           }
@@ -1444,22 +1449,6 @@
         return false;
       },
 
-      saveBlob(blob, name) {
-        try {
-          const href = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = href;
-          a.download = name;
-          a.rel = 'noopener';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(href), 4000);
-        } catch (e) {
-          throw new Error('浏览器未能开始保存文件，请检查下载权限。');
-        }
-      },
-
       // ── 取消 / 重来 ───────────────────────────────────
       async cancelRoom(silent) {
         if (this.leaving) return;
@@ -1501,22 +1490,7 @@
         }
       },
 
-      /** 按文件名 / MIME 挑一个细颗粒图标，而不是清一色 fa-file-lines */
-      fileIcon(f) {
-        const name = String(f && f.name || '').toLowerCase();
-        const type = String(f && f.type || '').toLowerCase();
-        const ext = (name.match(/\.([a-z0-9]+)$/) || [])[1] || '';
-        if (type.startsWith('image/')) return { icon: 'fa-file-image', cls: 'is-image' };
-        if (type.startsWith('video/')) return { icon: 'fa-file-video', cls: 'is-video' };
-        if (type.startsWith('audio/')) return { icon: 'fa-file-audio', cls: 'is-audio' };
-        if (type === 'application/pdf' || ext === 'pdf') return { icon: 'fa-file-pdf', cls: 'is-pdf' };
-        if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return { icon: 'fa-file-zipper', cls: 'is-archive' };
-        if (['js', 'mjs', 'ts', 'py', 'java', 'go', 'rs', 'html', 'css', 'json', 'sh'].includes(ext)) return { icon: 'fa-file-code', cls: 'is-code' };
-        if (['doc', 'docx', 'md', 'txt'].includes(ext)) return { icon: 'fa-file-word', cls: 'is-doc' };
-        if (['xls', 'xlsx', 'csv'].includes(ext)) return { icon: 'fa-file-excel', cls: 'is-sheet' };
-        if (['ppt', 'pptx'].includes(ext)) return { icon: 'fa-file-powerpoint', cls: 'is-slide' };
-        return { icon: 'fa-file-lines', cls: '' };
-      },
+      fileIcon(f) { return window.KVault.fileIconClass(f?.name, f?.displayType || f?.type); },
 
     },
 
@@ -1576,12 +1550,13 @@
             <span class="ad-flow__bridge"><span class="ad-flow__signal"></span><i aria-hidden="true" class="fas" :class="phase === 'done' ? 'fa-check' : 'fa-link'"></i></span>
             <span class="ad-device"><span class="ad-device__icon"><i aria-hidden="true" class="fas" :class="paired ? 'fa-check' : 'fa-paper-plane'"></i></span>对方设备</span>
           </div>
-          <div v-if="transferring" class="ad-progress">
-            <div class="ad-progress__track">
-              <progress :value="activeProgress" max="1" :aria-label="role === 'send' ? '上传进度' : '接收进度'"></progress>
-              <span class="ad-progress__fill" :style="{ transform: 'scaleX(' + activeProgress + ')' }" aria-hidden="true"></span>
+          <div v-if="transferring" class="ad-progress kv-transfer-card">
+            <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas" :class="role === 'send' ? 'fa-upload' : 'fa-arrow-down'"></i></span>
+            <div class="kv-transfer-card__body">
+              <strong class="kv-transfer-card__name">{{ role === 'send' ? '正在发送文件' : '正在接收文件' }}</strong>
+              <div class="kv-transfer-card__meta"><span class="kv-transfer-card__status">{{ Math.round(activeProgress * 100) }}%</span></div>
+              <progress class="kv-transfer-progress" :value="activeProgress" max="1" :aria-label="role === 'send' ? '上传进度' : '接收进度'"></progress>
             </div>
-            <span aria-hidden="true">{{ Math.round(activeProgress * 100) }}%</span>
           </div>
         </div>
 
@@ -1662,14 +1637,14 @@
             <span v-if="totalSelectedSize">{{ formatSizeLabel(totalSelectedSize) }}</span>
           </div>
           <div class="ad-files__list">
-            <div class="ad-file" v-for="(f, i) in selectedFiles" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }">
-              <span class="ad-file__icon" :class="fileIcon(f).cls"><i aria-hidden="true" class="fas" :class="fileIcon(f).icon"></i></span>
-              <span class="ad-file__meta">
-                <span class="ad-file__name">{{ f.name }}</span>
-                <span class="ad-file__size">{{ formatSizeLabel(f.size) }} · 来自{{ f.kind === 'local' ? '本地' : '云端' }}</span>
+            <div class="ad-file kv-transfer-card" v-for="(f, i) in selectedFiles" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }">
+              <span class="ad-file__icon kv-transfer-card__icon" aria-hidden="true"><i :class="fileIcon(f)"></i></span>
+              <span class="kv-transfer-card__body">
+                <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
+                <span class="kv-transfer-card__meta">{{ formatSizeLabel(f.size) }} · 来自{{ f.kind === 'local' ? '本地' : '云端' }}</span>
               </span>
               <!-- 只有选文件阶段可移除；传输/完成后这颗 × 只是视觉噪音，直接不渲染 -->
-              <button class="btn btn--ghost btn--icon btn--sm" v-if="phase === 'picking'" @click="removeFile(i)" title="移除">
+              <button class="btn btn--ghost btn--icon btn--sm" v-if="phase === 'picking'" @click="removeFile(i)" title="移除" aria-label="移除文件">
                 <i aria-hidden="true" class="fas fa-xmark"></i>
               </button>
             </div>
@@ -1682,16 +1657,15 @@
             <span v-if="session.totalSize">{{ formatSizeLabel(session.totalSize) }}</span>
           </div>
           <div class="ad-files__list">
-            <div class="ad-file" v-for="(f, i) in session.files" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }"
+            <div class="ad-file kv-transfer-card" v-for="(f, i) in session.files" :key="i" :style="{ animationDelay: Math.min(i, 5) * 32 + 'ms' }"
                  :class="{ 'is-live': phase === 'downloading' && i === doneCount, 'is-done': phase === 'done' || f.status === 'downloaded' }">
-              <span class="ad-file__icon" :class="fileIcon(f).cls">
-                <i aria-hidden="true" class="fas" :class="(phase === 'done' || f.status === 'downloaded') ? 'fa-circle-check' : fileIcon(f).icon"></i>
-              </span>
-              <span class="ad-file__meta">
-                <span class="ad-file__name">{{ f.name }}</span>
-                <span class="ad-file__size">
+              <span class="ad-file__icon kv-transfer-card__icon" aria-hidden="true"><i :class="fileIcon(f)"></i></span>
+              <span class="kv-transfer-card__body">
+                <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
+                <span class="kv-transfer-card__meta">
                   {{ formatSizeLabel(f.size) }}
-                  <template v-if="phase === 'downloading' && i === doneCount"> · 接收中…</template>
+                  <template v-if="phase === 'done' || f.status === 'downloaded'"> · <i class="fas fa-circle-check" aria-hidden="true"></i> 已接收</template>
+                  <template v-else-if="phase === 'downloading' && i === doneCount"> · 接收中…</template>
                 </span>
               </span>
             </div>
@@ -1775,10 +1749,11 @@
             </div>
             <template v-else>
               <button class="ad-cloudwin__row" v-for="f in cloudFiles" :key="f.key"
-                      :class="{ 'is-picked': isCloudSelected(f) }" @click="selectCloudFile(f)">
-                <i aria-hidden="true" class="fas" :class="isCloudSelected(f) ? 'fa-check-circle' : 'fa-file'"></i>
+                      :class="{ 'is-picked': isCloudSelected(f) }" :aria-pressed="isCloudSelected(f)" @click="selectCloudFile(f)">
+                <i aria-hidden="true" :class="fileIcon(f)"></i>
                 <span class="ad-cloudwin__name">{{ f.name }}</span>
                 <span class="ad-cloudwin__size">{{ formatSizeLabel(f.size) }}</span>
+                <i v-if="isCloudSelected(f)" aria-hidden="true" class="fas fa-check-circle"></i>
               </button>
             </template>
           </div>

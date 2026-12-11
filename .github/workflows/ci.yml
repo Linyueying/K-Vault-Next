@@ -14,7 +14,7 @@ jobs:
   test-and-check:
     name: test-and-check
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -25,12 +25,98 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Check JavaScript types
+        shell: bash
+        env:
+          ARCHITECTURE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          tools_dir="$RUNNER_TEMP/kvault-typescript-tools"
+          mkdir -p "$tools_dir"
+          node --input-type=commonjs - "$tools_dir" <<'NODE'
+          const { readFileSync, writeFileSync } = require('node:fs');
+          const path = require('node:path');
+          const dir = process.argv[2];
+          const version = JSON.parse(readFileSync('package.json', 'utf8')).devDependencies?.typescript;
+          const pkg = JSON.parse(readFileSync('package-lock.json', 'utf8'))
+            .packages['node_modules/typescript'];
+          if (!/^\d+\.\d+\.\d+$/.test(version ?? '') || pkg?.version !== version ||
+              !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(pkg?.integrity ?? '')) {
+            throw new Error('Expected an exact TypeScript version matching the lockfile and SHA-512 integrity.');
+          }
+          const root = {name: 'kvault-typescript-tools', version: '1.0.0',
+            dependencies: {typescript: version}};
+          const locked = { ...pkg, resolved: 'https://registry.npmjs.org/typescript/-/typescript-' + version + '.tgz' };
+          delete locked.dev;
+          writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ ...root, private: true }));
+          writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({
+            name: root.name, version: root.version, lockfileVersion: 3, requires: true,
+            packages: {'': root, 'node_modules/typescript': locked},
+          }));
+          NODE
+          npm ci --prefix "$tools_dir" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund
+          PATH="$tools_dir/node_modules/.bin:$PATH" npm run check:types
+          NODE_PATH="$tools_dir/node_modules" npm run check:types:core
+          export NODE_PATH="$tools_dir/node_modules"
+          npm run test:architecture
+          if [[ -n "$ARCHITECTURE_BASE_SHA" && ! "$ARCHITECTURE_BASE_SHA" =~ ^0+$ ]]; then
+            [[ "$ARCHITECTURE_BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+            if ! git cat-file -e "${ARCHITECTURE_BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$ARCHITECTURE_BASE_SHA"
+            fi
+            npm run check:architecture -- --base "$ARCHITECTURE_BASE_SHA"
+          else
+            npm run check:architecture
+          fi
+          echo 'TypeScript check passed.'
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      # Both suites use platform APIs and vendored assets, not npm dependencies.
-      - name: Run tests
-        run: npm test
+      - name: Install pinned Playwright and Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools_dir="$RUNNER_TEMP/kvault-browser-tools"
+          mkdir -p "$tools_dir"
+          node --input-type=commonjs - "$tools_dir" <<'NODE'
+          const { readFileSync, writeFileSync } = require('node:fs');
+          const path = require('node:path');
+          const dir = process.argv[2];
+          const pkg = JSON.parse(readFileSync('package-lock.json', 'utf8'))
+            .packages['node_modules/playwright-core'];
+          if (!/^\d+\.\d+\.\d+$/.test(pkg?.version ?? '') ||
+              !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(pkg?.integrity ?? '')) {
+            throw new Error('Expected a pinned playwright-core version and SHA-512 integrity.');
+          }
+          const root = {name: 'kvault-browser-tools', version: '1.0.0',
+            dependencies: {'playwright-core': pkg.version}};
+          const locked = { ...pkg, resolved: 'https://registry.npmjs.org/playwright-core/-/playwright-core-' + pkg.version + '.tgz' };
+          delete locked.dev;
+          writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ ...root, private: true }));
+          writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({
+            name: root.name, version: root.version, lockfileVersion: 3, requires: true,
+            packages: {'': root, 'node_modules/playwright-core': locked},
+          }));
+          NODE
+          npm ci --prefix "$tools_dir" --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/kvault-playwright-browsers"
+          node "$tools_dir/node_modules/playwright-core/cli.js" install --with-deps chromium
+          printf 'PLAYWRIGHT_BROWSERS_PATH=%s\nKVAULT_PLAYWRIGHT_MODULE=%s\n' \
+            "$PLAYWRIGHT_BROWSERS_PATH" "$tools_dir/node_modules/playwright-core/index.mjs" >> "$GITHUB_ENV"
+      - name: Run tests with required Chromium first-paint regression
+        shell: bash
+        env:
+          KVAULT_FIRST_PAINT_BROWSER: '1'
+          FORCE_COLOR: '0'
+        run: |
+          set -euo pipefail
+          unset CHROME_PATH KVAULT_TEST_ROOT
+          log="$RUNNER_TEMP/kvault-npm-test.tap"
+          npm test | tee "$log"
+          if ! grep -Eq '^ok [0-9]+ - browser: private 401; valid auth \+ unknown storage; retries; collect, Show and WebDAV$' "$log"; then
+            echo '::error::Required Chromium first-paint regression did not pass.'
+            exit 1
+          fi
       - name: Run static checks
         run: npm run check

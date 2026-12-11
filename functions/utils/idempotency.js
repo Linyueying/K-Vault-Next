@@ -88,7 +88,7 @@ async function insertD1(env, tokenId, key, requestHash, now) {
   return changedCount(result) === 1;
 }
 
-async function beginD1(env, tokenId, key, requestHash, now) {
+async function beginD1(env, tokenId, key, requestHash, now, staleAfter = PROCESSING_STALE_MS) {
   // Each retry follows a lost conditional takeover/delete, never a blind retry.
   for (let attempt = 0; attempt < 4; attempt += 1) {
     if (await insertD1(env, tokenId, key, requestHash, now)) {
@@ -122,7 +122,7 @@ async function beginD1(env, tokenId, key, requestHash, now) {
     }
 
     const updatedAt = Number(row.updated_at) || 0;
-    if (now - updatedAt <= PROCESSING_STALE_MS) {
+    if (now - updatedAt <= staleAfter) {
       return { state: 'processing', backend: 'd1' };
     }
 

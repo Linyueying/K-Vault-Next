@@ -192,10 +192,8 @@
       .share-badge,
       .row-tag,
       .unconfigured,
-      .type-tab,
       .selection-bar__info,
-      .hist-stats__item,
-      .download-panel__pct {
+      .hist-stats__item {
         font-variant-numeric: tabular-nums;
         font-feature-settings: "tnum" 1;
       }
@@ -635,31 +633,6 @@
         flex-wrap: wrap; gap: var(--sp-2);
         min-width: 0; max-width: 100%;
       }
-      .url-mode-tabs {
-        display: inline-flex; align-items: center; gap: 2px;
-        max-width: 100%; min-width: 0;
-        padding: 3px;
-        border-radius: var(--r-pill);
-        background: var(--glass-subtle);
-        border: 1px solid var(--glass-border-ice);
-      }
-      .url-mode-tab {
-        display: inline-flex; align-items: center; gap: 6px;
-        padding: 5px 12px;
-        border: none; border-radius: var(--r-pill);
-        background: transparent;
-        color: var(--text-muted);
-        font-size: var(--fs-sm); font-weight: 600;
-        font-family: inherit; cursor: pointer;
-        white-space: nowrap;
-        transition: var(--transition);
-      }
-      .url-mode-tab:hover { color: var(--text-main); }
-      .url-mode-tab.is-active {
-        background: var(--glass-elevated);
-        color: var(--primary);
-        box-shadow: var(--shadow-sm);
-      }
       .url-mode-count {
         display: inline-flex; align-items: center; justify-content: center;
         min-width: 18px; height: 18px; padding: 0 5px;
@@ -911,9 +884,6 @@
         display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
         width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
         padding: var(--sp-3);
-        border-radius: var(--r-md);
-        background: var(--glass-surface-flat);
-        border: 1px solid var(--glass-border-ice);
         overflow: hidden;
         transition: border-color var(--dur-base) var(--ease-apple), box-shadow var(--dur-base) var(--ease-apple);
       }
@@ -921,14 +891,6 @@
       .url-task.is-failed { border-color: rgba(225, 29, 72, 0.35); background: var(--c-danger-soft); }
       .url-task.is-canceled { opacity: 0.78; }
       .url-task__top { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; max-width: 100%; }
-      .url-task__icon {
-        display: inline-flex; align-items: center; justify-content: center;
-        width: 34px; height: 34px; flex-shrink: 0;
-        border-radius: var(--r-sm);
-        background: rgba(var(--primary-rgb), 0.12);
-        color: var(--primary);
-        font-size: var(--fs-md);
-      }
       .url-task.is-done .url-task__icon { background: rgba(16, 185, 129, 0.14); color: var(--c-success); }
       .url-task.is-failed .url-task__icon { background: rgba(225, 29, 72, 0.14); color: var(--c-danger); }
       .url-task.is-canceled .url-task__icon,
@@ -1012,16 +974,11 @@
 
       /* 流光渐变进度条 */
       .url-progress { width: 100%; min-width: 0; }
-      .url-progress__track {
-        position: relative; width: 100%; height: 7px;
-        border-radius: var(--r-pill);
-        background: rgba(var(--primary-rgb), 0.12);
-        overflow: hidden;
-      }
+      .url-progress__track { position: relative; }
       .url-progress__fill {
         position: relative; height: 100%; width: 0%;
         border-radius: var(--r-pill);
-        background: linear-gradient(90deg, var(--primary), var(--primary-light));
+        background: linear-gradient(90deg, var(--primary-light), var(--primary));
         transition: width 0.25s var(--ease-fluid), background-color 0.25s var(--ease-fluid);
         overflow: hidden;
       }
@@ -1094,7 +1051,6 @@
       @media (max-width: 640px) {
         .url-transfer { padding: var(--sp-3); }
         .url-studio__hint { display: none; }
-        .url-mode-tab { padding: 4px 10px; font-size: var(--fs-xs); }
         .url-bar {
           flex-wrap: wrap; border-radius: var(--r-lg);
           padding: var(--sp-2) var(--sp-3);
@@ -1133,7 +1089,7 @@
 .list--lean .list-enter-active { animation: none; }
 .list--lean .list-move { transition: none; }
 
-.task { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: var(--glass-subtle); border: 1px solid var(--glass-border); margin-bottom: var(--sp-2); }
+.task { margin-bottom: var(--sp-2); }
 
 /* —— 大批量队列：屏幕外的卡片不参与渲染 ——
    100 个文件一次性入队时，主线程曾被单个任务独占 2.2 秒；浏览器侧的耗时分解
@@ -1149,7 +1105,6 @@
    ⚠️ 别顺手写成 contain: strict —— 卡片内部的 long 文件名展开、.task__subline
    的高度过渡都依赖元素真实参与布局；auto 跳过的只是「看不见的那部分」。 */
 .task { content-visibility: auto; contain-intrinsic-size: auto 89px; }
-.task__thumb { width: 42px; height: 42px; border-radius: var(--r-xs); object-fit: cover; background: var(--glass-surface); border: 1px solid var(--glass-border-ice); display: flex; align-items: center; justify-content: center; font-size: 1.2rem; color: var(--primary); flex-shrink: 0; }
 
 .task__info { --task-gap: 2px; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--task-gap); }
 .task__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
@@ -1246,18 +1201,18 @@ html[data-theme="dark"] .task__status--info { color: var(--primary-light); }
 .task__actions {
   display: flex; flex-direction: column;
   align-items: flex-end; justify-content: center; gap: var(--sp-1);
-  flex-shrink: 0; min-width: 94px;
+  flex-shrink: 0; min-width: 98px;
 }
 /* 上传队列行内的图标按钮采用紧凑尺寸（对齐设计体系 --h-ctrl-sm）。 */
 .task .btn--icon { width: var(--h-ctrl-sm); height: var(--h-ctrl-sm); }
 .task .btn--icon i { font-size: var(--fs-xs); }
 /* 操作按钮在「暂停 / 已暂停 / 出错」三组之间整体切换。
    关键：离场元素必须脱离文档流。
-   否则在出入场交叉的那 160ms 里，容器里会短暂同时存在「1 暂停 + 3 续传」
-   共 4 个按钮，把后面的任务行横向挤开、又缩回去 —— 就是那股弹动。
+   否则在出入场交叉的那 160ms 里，容器里会短暂同时存在「1 暂停 + 2/3 操作」
+   把后面的任务行横向挤开、又缩回去 —— 就是那股弹动。
    绝对定位让离场按钮不再参与布局，容器宽度恒定。
-   按钮间距收到 2px：3 个按钮合计 30×3 + 2×2 = 94px，恰好等于槽宽。 */
-.taskAct { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: 2px; min-width: 94px; }
+   按钮间距用 --sp-1（4px）：出错态 3 个按钮合计 30×3 + 4×2 = 98px，恰好等于槽宽。 */
+.taskAct { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-width: 98px; }
 /* 离场按钮绝对定位：切换瞬间「1 暂停 + 3 续传」不会同时占位，
    容器宽度恒定，左侧文件名不再被推来推去。容器高度恰等于按钮高，
    故 top:0 即垂直居中。 */
@@ -1570,14 +1525,8 @@ a.settings-row { text-decoration: none; color: inherit; }
 html[data-theme="dark"] .row-tag { background: rgba(167, 139, 250, 0.22); color: #c4b5fd; }
 .seg-value { flex: none; font-size: var(--fs-md); font-weight: 700; color: var(--text-muted); }
 
-/* 分段控件统一：并发选择 / 视图切换 / 类型过滤共用一套轨道与选项，只在尺寸上保留差异 */
-.segmented, .view-toggle { flex: none; display: inline-flex; gap: 2px; padding: 2px; background: var(--glass-subtle); border: 1px solid var(--glass-border-ice); border-radius: var(--r-xs); }
-.segmented button, .view-toggle button, .type-tab { border: none; background: transparent; color: var(--text-sub); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.28s var(--ease-apple), color 0.28s var(--ease-apple), border-color 0.28s var(--ease-apple), box-shadow 0.28s var(--ease-apple), transform 0.14s var(--ease-press); }
-.segmented button:hover:not(.active), .view-toggle button:hover:not(.active), .type-tab:hover { color: var(--primary); }
-.segmented button:active, .view-toggle button:active, .type-tab:active { transform: scale(0.94); }
-.segmented button.active, .view-toggle button.active, .type-tab.active { background: var(--primary); color: #fff; box-shadow: 0 2px 8px rgba(var(--primary-rgb), 0.3); }
-.segmented button { flex: 1; min-width: 32px; padding: 5px 11px; border-radius: 6px; font-size: var(--fs-sm); }
-.view-toggle button { width: 40px; height: 32px; border-radius: 6px; font-size: 0.76rem; display: inline-flex; align-items: center; justify-content: center; }
+
+
 
 
 /* 未配置标签 */
@@ -1645,14 +1594,10 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       html[data-theme="dark"] .hist-options { background: rgba(255, 255, 255, 0.035); }
       .hist-options__row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
       .hist-options__row > label { font-size: 0.74rem; font-weight: 800; color: var(--text-muted); letter-spacing: 0.02em; flex: none; }
-      .hist-options__row select { flex: 1; min-width: 0; max-width: 190px; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); border: 1px solid var(--glass-border); background: var(--glass-surface); color: var(--text-main); font-size: var(--fs-sm); font-weight: 600; font-family: inherit; cursor: pointer; outline: none; transition: border-color var(--dur-base) var(--ease-apple); }
+      .hist-options__row .kv-choice { max-width: 100%; }
 
       /* 类型过滤 tab：固定最小宽度，避免「全部 (3)」→「文档 (18)」宽度抖动 */
-      .type-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; margin-bottom: var(--sp-2); }
-      .type-tabs::-webkit-scrollbar { display: none; }
-      .type-tab { flex: none; min-width: 72px; text-align: center; padding: 6px var(--sp-3); border-radius: var(--r-pill); border: 1px solid var(--glass-border); background: var(--glass-surface); font-size: var(--fs-sm); }
-      .type-tab:hover { border-color: rgba(var(--primary-rgb), 0.4); }
-      .type-tab.active { border-color: var(--primary); box-shadow: var(--glow-primary); }
+      .type-tabs { font-variant-numeric: tabular-nums; margin-bottom: var(--sp-2); }
 
       .hist-group { margin-bottom: var(--sp-1); }
       .hist-group__label { margin: var(--sp-4) 0 var(--sp-2); }
@@ -1691,141 +1636,6 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
 
       /* 历史工具栏换行版（原内联 flex-wrap） */
       .hist-toolbar--wrap { flex-wrap: wrap; }
-
-      .hist-empty { padding: 38px var(--sp-4); text-align: center; color: var(--text-muted); font-size: var(--fs-sm); display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); line-height: 1.5; }
-      /* L5：floatSoft 无限浮动已删，空状态图标静止 */
-      .hist-empty i { font-size: 1.8rem; opacity: 0.4; }
-
-      /* =========================================================
-         底部 Dock
-         ========================================================= */
-      .dock {
-        position: fixed;
-        bottom: max(16px, env(safe-area-inset-bottom, 16px));
-        left: 50%; transform: translateX(-50%);
-        width: min(500px, calc(100% - 24px));
-        /* 几何令牌：指示器位移公式依赖它们，改这里即可整体调间距 */
-        --dock-pad: 6px;
-        --dock-gap: 6px;
-        /* 指示器位置真源（单位：格，可为小数）：静态默认 0。
-           点击 -> 整数落点；拖拽 -> 连续小数。
-           全站只有这一个位移变量，杜绝「索引 + 偏移」双表达叠加。 */
-        --dock-pos: 0;
-        /* 高透液态玻璃：由 .glass（glassfx）承担底/边/模糊/rim/bloom，
-           这里只覆盖令牌，不再声明 background / backdrop-filter / border
-           —— 内联样式优先级高于共享层 @import，重写规则会压掉 glassfx。 */
-        --glass-tint: 255, 255, 255;
-        --glass-alpha: 0.42;
-        --glass-blur: 20px;
-        --glass-saturate: 1.8;
-        --glass-sheen: 0.16;
-        --glass-rim: 0.55;
-        --glass-radius: 9999px;
-        padding: var(--dock-pad);
-        border-radius: var(--r-pill);
-        box-shadow: 0 16px 40px -10px rgba(2, 132, 199, 0.22), 0 4px 14px -3px rgba(0, 0, 0, 0.08);
-        z-index: 100;
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: var(--dock-gap);
-        /* iOS Safari：backdrop-filter + radius + overflow:hidden 同框会闪，
-           指示器自带圆角、无需裁切，故保持 visible */
-        overflow: visible;
-        touch-action: pan-y;          /* 横向交给指示器拖拽，纵向保留页面滚动 */
-        -webkit-user-select: none;
-        user-select: none;
-      }
-      .dock__btn {
-        position: relative; z-index: 1;   /* 抬到指示器之上，保证命中区不被盖 */
-        display: flex; flex-direction: column; align-items: center; justify-content: center;
-        gap: 3px; padding: var(--sp-2) var(--sp-1);
-        border-radius: var(--r-pill);
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--text-sub);
-        cursor: pointer;
-        transition: background 0.3s var(--ease-apple), color 0.3s var(--ease-apple),
-                    border-color 0.3s var(--ease-apple), box-shadow 0.3s var(--ease-apple),
-                    transform 0.1s var(--ease-press);
-        text-decoration: none;
-        user-select: none;
-        -webkit-tap-highlight-color: transparent;
-      }
-      .dock__btn i { font-size: 1.05rem; transition: transform 0.4s var(--ease-spring); }
-      .dock__btn span { font-size: 0.74rem; font-weight: 600; white-space: nowrap; }
-      .dock__btn:hover { color: var(--primary); background: rgba(2, 132, 199, 0.06); }
-      .dock__btn:hover i { transform: scale(1.14) translateY(-1px); }
-      .dock__btn:active { transform: scale(0.92); }
-      /* 选中态：背景由滑动指示器承担，这里只负责文字/图标变色
-         （原先是不透明浅蓝实心块，与「高透液态玻璃」冲突，已移除背景） */
-      .dock__btn.active { color: var(--primary-dark); background: transparent; border-color: transparent; box-shadow: none; }
-      html[data-theme="dark"] .dock__btn.active { color: #f0f9ff; background: transparent; border-color: transparent; }
-
-      /* =========================================================
-         滑动指示器（iOS 27 式液态玻璃胶囊）
-         ---------------------------------------------------------
-         独立绝对定位层，不参与 grid 轨道；由单一变量 --dock-pos 驱动位移：
-           translateX = pos * (自身宽 + gap)
-         translateX 里的 100% 指「指示器自身宽」= 槽宽 W，
-         故 100% + gap == W + gap，天然对齐 grid 间隙、无需知道 dock 像素宽。
-         pos=3 时右边缘 = 3*(W+gap) + W 恰好落到 dock 右内边缘。
-         pos 为浮点：点击 = 整数，拖拽 = 连续小数，两者同一公式，永不跳变。
-         ========================================================= */
-      .dock__indicator {
-        position: absolute;
-        top: var(--dock-pad);
-        bottom: var(--dock-pad);
-        left: var(--dock-pad);
-        /* 注意：absolute 元素的 % 参照**padding box**（含 dock 的 padding），
-           但按钮的实际槽宽基于**内容盒**。所以先减掉两侧 padding 还原内容盒宽，
-           再按 4 等分减 3 个 gap —— 否则会宽出 2*pad/4，且误差随索引累积放大。 */
-        width: calc((100% - 2 * var(--dock-pad) - 3 * var(--dock-gap)) / 4);
-        border-radius: var(--r-pill);
-        z-index: 0;
-        pointer-events: none;
-        /* 高透玻璃胶囊：顶部 inset 高光 + 柔和蓝色投影，模拟液体浮起 */
-        background: linear-gradient(
-          180deg,
-          rgba(255, 255, 255, 0.72),
-          rgba(255, 255, 255, 0.34) 42%,
-          rgba(255, 255, 255, 0.22)
-        );
-        box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.9),
-          inset 0 -1px 1px rgba(0, 0, 0, 0.06),
-          0 6px 16px -4px rgba(2, 132, 199, 0.28),
-          0 2px 6px -2px rgba(0, 0, 0, 0.12);
-        transform: translate3d(calc(var(--dock-pos, 0) * (100% + var(--dock-gap))), 0, 0)
-                   scale(var(--dock-scale, 1));
-        transition: transform 0.52s var(--ease-spring);
-        will-change: transform;
-        transform-origin: center;
-      }
-      /* 跟手拖拽：仅关掉过渡 + 轻微缩放。
-         transform 公式与常态**完全一致** —— 拖拽期间位移已由浮点 pos 连续表达，
-         再叠加像素偏移就会重复计算（这正是「瞬移」的根因）。 */
-      .dock.is-dragging .dock__indicator {
-        --dock-scale: 0.96;
-        transition: none;
-      }
-
-      /* 暗色：指示器转冷调半透，避免白胶囊过亮 */
-      html[data-theme="dark"] .dock { --glass-tint: 30, 38, 48; --glass-alpha: 0.42; --glass-rim: 0.32; --glass-sheen: 0.1; }
-      html[data-theme="dark"] .dock__indicator {
-        background: linear-gradient(
-          180deg,
-          rgba(255, 255, 255, 0.16),
-          rgba(255, 255, 255, 0.08) 45%,
-          rgba(56, 189, 248, 0.1)
-        );
-        box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.22),
-          inset 0 -1px 1px rgba(0, 0, 0, 0.3),
-          0 6px 16px -4px rgba(0, 0, 0, 0.5),
-          0 0 0 1px rgba(56, 189, 248, 0.12);
-      }
-      /* 「减弱动态效果」下指示器直接跳格：统一由 design-system.css 的
-         @media(prefers-reduced-motion) 兜底（见该文件同名字段）。 */
 
       /* =========================================================
          抽屉导航（tab 项）
@@ -1940,38 +1750,18 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         right: 16px; left: 16px;
         max-width: 380px;
         margin-left: auto;
-        padding: var(--sp-3) var(--sp-4);
-        border-radius: var(--r-md);
-        background: var(--glass-elevated);
         backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
         -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-        border: 1.5px solid var(--glass-border-ice);
-        box-shadow: var(--shadow-elevated);
         z-index: 2500;
       }
-      .download-panel__title { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 6px; }
-      /* L5：bounceDown 无限上下已删；箭头保持静态，颜色本身已指明位置 */
-      .download-panel__title i { color: var(--primary); }
-      .download-panel__name { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .download-panel__pct { font-size: 0.75rem; color: var(--primary); font-family: 'JetBrains Mono', monospace; font-weight: 700; flex-shrink: 0; }
-      .download-panel__meta { display: flex; justify-content: space-between; margin-top: 6px; font-size: var(--fs-xs); color: var(--text-muted); }
-      .download-panel__meta .speed { color: var(--primary); font-weight: 600; }
 
 
 
       /* =========================================================
          Apple 风格动效 · 应用层
          ========================================================= */
-      #app:not(.is-booted) .topbar         { animation: riseInSm 0.5s var(--ease-fluid) 0.02s backwards; }
       #app:not(.is-booted) .guest-banner   { animation: riseInSm 0.5s var(--ease-fluid) 0.06s backwards; }
       #app:not(.is-booted) .upload-zone    { animation: riseIn  0.62s var(--ease-fluid) 0.08s backwards; }
-      #app:not(.is-booted) .quick-actions > * { animation: riseInSm 0.5s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(1) { animation-delay: 0.14s; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(2) { animation-delay: 0.18s; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(3) { animation-delay: 0.22s; }
-      #app:not(.is-booted) .quick-actions > *:nth-child(4) { animation-delay: 0.26s; }
-      #app:not(.is-booted) .url-bar        { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      #app:not(.is-booted) .dock           { animation: dockIn 0.72s var(--ease-fluid) 0.1s backwards; }
 
       #app:not(.is-booted) .panel          { animation: riseIn 0.52s var(--ease-fluid) backwards; }
       #app:not(.is-booted) .selection-bar  { animation: riseIn 0.46s var(--ease-spring) backwards; }
@@ -1992,7 +1782,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
 
 
       .summary, .settings-list, .tree-panel, .list--card, .menu,
-      .dock, .hist-stats, .folder-current {
+      .hist-stats, .folder-current {
         transition: background-color 0.45s var(--ease-apple),
                     border-color 0.45s var(--ease-apple),
                     box-shadow 0.45s var(--ease-apple),
@@ -2023,8 +1813,8 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         .menu { min-width: 180px; }
         .hist-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
         .hist-options__row { flex-direction: column; align-items: stretch; gap: 7px; }
-        .hist-options__row select { max-width: none; }
-        .view-toggle { align-self: flex-start; }
+        .hist-options__row .kv-choice { align-self: flex-start; }
+
         .selection-bar { flex-wrap: wrap; }
         /* 窄屏：标签改用短名（R2 / TG / GH …）。
            完整名在 390px 屏上要 96px，会把操作列撑宽、反过来挤压文字区；
@@ -2033,13 +1823,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
         .task__node { padding: 1px 5px; gap: 3px; }
         .task__node-full { display: none; }
         .task__node-short { display: inline; }
-        /* Dock：小屏收紧间距并缩字号；指示器宽度用百分比，自动等分无需改公式。
-           blur 也要降级 —— .dock 内联的 --glass-blur 特异性高于共享层
-           @media(max-width:680px) 里的 :root，不显式覆盖就不会降。 */
-        .dock { --dock-pad: 5px; --dock-gap: 5px; --glass-blur: 14px; --glass-saturate: 1.5; }
-        .dock__btn { padding: var(--sp-1); gap: 2px; }
-        .dock__btn i { font-size: 0.98rem; }
-        .dock__btn span { font-size: 0.68rem; }
+
       }
 
 
@@ -2068,3 +1852,26 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
 .transfer-retry [role="alert"] {
   color: var(--c-danger);
 }
+
+/* Upload result actions use the admin file-row trigger and solid action sheet. */
+.result-more {
+  position: relative; flex: none; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-muted); cursor: pointer; font: inherit; font-size: .95rem;
+  transition: background .3s var(--ease-apple), color .3s var(--ease-apple), transform .34s var(--ease-spring);
+}
+.result-more::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+.result-more[aria-expanded="true"], .result-more:hover { background: rgba(var(--primary-rgb), .1); color: var(--primary); }
+@media (hover: hover) { .result-more:hover { transform: scale(1.1); } }
+.result-more:active { transform: scale(.88); transition-duration: .09s; }
+.result-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (pointer: coarse), (max-width: 680px) { .result-more { width: 44px; height: 44px; } }
+.list--card > .row.menu-open { z-index: 2; }
+.result-file-menu {
+  position: absolute; z-index: 60; top: calc(100% + 6px); right: 0;
+  width: min(196px, calc(100vw - 16px)); max-height: min(60vh, 360px);
+  overflow: auto; overscroll-behavior: contain; padding: 6px 0;
+  transform-origin: top right; animation: result-action-in .22s cubic-bezier(.22, 1, .36, 1);
+}
+.result-file-menu.menu--up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; }
+@keyframes result-action-in { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .result-file-menu { animation: none; } .result-more { transition: none; } }

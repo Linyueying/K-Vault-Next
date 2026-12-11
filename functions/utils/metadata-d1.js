@@ -1,3 +1,4 @@
+// @ts-check
 import { storageNode } from './storage-location.js';
 import { changedCount } from './d1-result.js';
 import { ensureSchema } from './schema.js';
@@ -31,6 +32,99 @@ import { inferFileType } from './file-type.js';
  *   - 详见各函数注释。
  */
 
+/**
+ * @typedef {object} D1FileRow
+ * @property {string} id
+ * @property {string|null} kv_key
+ * @property {string} storage
+ * @property {string|null} storage_key
+ * @property {string|null} storage_extra
+ * @property {string} file_name
+ * @property {number} file_size
+ * @property {string|null} mime
+ * @property {string|null} folder_path
+ * @property {number} uploaded_at
+ * @property {string} list_type
+ * @property {string} label
+ * @property {number} liked
+ * @property {string|null} share_slug
+ * @property {string|null} share_password_salt
+ * @property {string|null} share_password_hash
+ * @property {number|null} share_expires_at
+ * @property {number} share_max_downloads
+ * @property {string|null} share_title
+ * @property {string|null} share_description
+ * @property {number|null} [trashed_at] - Display-only projections need not select this column.
+ */
+
+/**
+ * Shared fields of the original KV metadata and reconstructed D1 records.
+ * Storage-specific fields in storage_extra are intentionally open.
+ * @typedef {object} KnownFileMetadata
+ * @property {string} [fileName]
+ * @property {string|number} [fileSize]
+ * @property {string|number} [TimeStamp]
+ * @property {string} [mime]
+ * @property {string} [contentType]
+ * @property {string} [storageType]
+ * @property {string} [storage]
+ * @property {string|null} [folderPath]
+ * @property {string|null} [parentPath]
+ * @property {boolean} [folderMarker]
+ * @property {string} [ListType]
+ * @property {string} [Label]
+ * @property {boolean} [liked]
+ * @property {string} [r2Key]
+ * @property {string} [s3Key]
+ * @property {string} [hfPath]
+ * @property {string} [webdavPath]
+ * @property {string} [githubStorageKey]
+ * @property {string} [discordMessageId]
+ * @property {string} [contentSha]
+ * @property {string} [sha256]
+ * @property {string|null} [shareSlug]
+ * @property {string|null} [sharePasswordSalt]
+ * @property {string|null} [sharePasswordHash]
+ * @property {number|null} [shareExpiresAt]
+ * @property {number|null} [shareMaxDownloads]
+ * @property {string|null} [shareTitle]
+ * @property {string|null} [shareDescription]
+ * @property {number} [trashedAt]
+ */
+/** @typedef {KnownFileMetadata & Record<string, unknown>} FileMetadata */
+
+/**
+ * @typedef {object} FileLocation
+ * @property {string|null} folderPath
+ * @property {string} fileName
+ * @property {string|null} storageKey
+ * @property {string|null} [storage]
+ * @property {string|null} [storageExtra]
+ */
+
+/**
+ * @typedef {object} FileWriteOptions
+ * @property {FileLocation} [expectedLocation]
+ * @property {string|null} [expectedMount]
+ * @property {string|null} [expectedParent]
+ * @property {boolean} [preserveShare]
+ * @property {boolean} [preserveContentSha]
+ * @property {boolean} [requireAbsent]
+ * @property {boolean} [atomic]
+ * @property {boolean} [insertOnly]
+ * @property {number|null} [initialTrash]
+ */
+
+/**
+ * The subset of a prepared D1 statement returned by this write builder.
+ * Some callers run it individually; others pass the same statement to DB.batch.
+ * @typedef {object} PreparedFileWrite
+ * @property {(...values: (string | number | null)[]) => PreparedFileWrite} bind
+ * @property {() => Promise<{meta?: {changes?: number}, changes?: number}>} run
+ */
+
+/** @typedef {{record: {metadata: FileMetadata}, kvKey: string, trashedAt?: number}} D1FileLookup */
+
 /** D1 是否可用（绑定名 DB，与 .env.example / wrangler 配置保持一致）。 */
 export function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
@@ -47,12 +141,13 @@ function now() {
  * 调用方看到的是 `{ metadata: {...}, ... }`，与 KV 返回结构一致，
  * 因此 `record.metadata.fileName` 这类访问无需改写。
  *
- * @param {object|null} row - D1 查询结果行
- * @returns {{metadata: object}|null}
+ * @param {D1FileRow|null} row - D1 查询结果行
+ * @returns {{metadata: FileMetadata}|null}
  */
 export function rowToRecord(row) {
   if (!row) return null;
 
+  /** @type {FileMetadata} */
   const metadata = {
     TimeStamp: row.uploaded_at,
     fileName: row.file_name,
@@ -106,9 +201,8 @@ export function rowToRecord(row) {
  *     —— 兜住"调用方只传 kvKey 没传 storageKey 字段"的情况，
  *        避免下载时定位不到对象。
  *
- * @param {object} metadata
+ * @param {FileMetadata} metadata
  * @param {string} [kvKey] - 实际 KV key，用于兜底推导存储键
- * @returns {object} 列名 → 值
  */
 export function metadataToColumns(metadata = {}, kvKey = '') {
   const folderMarker = metadata.folderMarker === true
@@ -143,7 +237,7 @@ export function metadataToColumns(metadata = {}, kvKey = '') {
     'discordUploadMode', 'discordWebhookId', 'discordSourceUrl', 'githubMode', 'githubPath', 'githubAssetId', 'githubReleaseId',
     'githubAssetName', 'githubRepo', 'githubSha', 'githubBranch', 'webdavEtag', 'contentVersion', 'storageNode', 's3VersionId',
     'telegramFileId', 'telegramMessageId', 'telegramChatId',
-    'telegramChunked', 'telegramChunkSize', 'telegramChunks', 'movedFromTelegram', 'completionSha256',
+    'telegramChunked', 'telegramChunkSize', 'telegramChunks', 'collectTelegram', 'movedFromTelegram', 'completionSha256',
   ]) {
     if (metadata[k] !== undefined && metadata[k] !== null) extra[k] = metadata[k];
   }
@@ -183,16 +277,14 @@ export function metadataToColumns(metadata = {}, kvKey = '') {
 }
 
 /**
- * 写入 / 更新一条文件记录（upsert）。
+ * 构造文件记录写入语句（upsert）；调用方选择单独执行或放进原子批次。
  *
- * 迁移期双写：本函数由调用方在「写完 KV 之后」调用，D1 写入失败不抛出，
- * 只告警 —— 绝不让元数据镜像拖垮主上传流程。
- *
- * @param {any} env
+ * @param {{DB: {prepare: (sql: string) => PreparedFileWrite}}} env
  * @param {string} id - 裸 ID（主键）
  * @param {string} kvKey - 原 KV key，兼容保留
- * @param {object} metadata - 与 KV metadata 同结构
- * @returns {Promise<{ok: boolean, error?: string}>}
+ * @param {FileMetadata} metadata - 与 KV metadata 同结构
+ * @param {FileWriteOptions} [options]
+ * @returns {PreparedFileWrite}
  */
 export function prepareFileRecord(env, id, kvKey, metadata, {
   expectedLocation, expectedMount, expectedParent, preserveShare = false, preserveContentSha = false,
@@ -290,6 +382,15 @@ export function prepareFileRecord(env, id, kvKey, metadata, {
     );
 }
 
+/**
+ * 执行文件记录写入，失败交由调用方处理，不抛出 D1 写入错误。
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} id
+ * @param {string} kvKey
+ * @param {FileMetadata} metadata
+ * @param {FileWriteOptions} [options]
+ * @returns {Promise<{ok: boolean, error?: string}>}
+ */
 export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !id) return { ok: false, error: 'd1-disabled' };
@@ -313,7 +414,8 @@ export async function putFileRecord(env, id, kvKey, metadata, options = {}) {
  * 按裸 ID 读取记录，返回与 file-record.js 同形状。
  * @param {any} env
  * @param {string} id
- * @returns {Promise<{record: {metadata: object}, kvKey: string}|null>}
+ * @param {{strict?: boolean}} [options]
+ * @returns {Promise<D1FileLookup|null>}
  */
 export async function getFileRecord(env, id, { strict = false } = {}) {
   const schema = await ensureSchema(env);
@@ -326,16 +428,39 @@ export async function getFileRecord(env, id, { strict = false } = {}) {
     ).bind(String(id)).first();
 
     if (!row) return null;
-    return {
-      record: rowToRecord(row),
-      kvKey: row.kv_key || String(id),
-      ...(row.trashed_at ? { trashedAt: Number(row.trashed_at) } : {}),
-    };
+    return fileLookupResult(row, id);
   } catch (error) {
     if (strict) throw error;
     console.warn('D1 getFileRecord failed:', error?.message || error);
     return null;
   }
+}
+
+/**
+ * @param {D1FileRow} row
+ * @param {string} id
+ * @returns {D1FileLookup}
+ */
+function fileLookupResult(row, id) {
+  return {
+    record: rowToRecord(row),
+    kvKey: row.kv_key || String(id),
+    ...(row.trashed_at ? { trashedAt: Number(row.trashed_at) } : {}),
+  };
+}
+
+// D1 allows 100 bound parameters per statement. The caller owns fallback.
+export async function getFileRecordsByIds(env, ids) {
+  if (!isD1Enabled(env) || !ids.length || ids.length > 100 || !(await ensureSchema(env))?.ok) {
+    throw new Error('File metadata batch unavailable');
+  }
+  const result = await env.DB.prepare(
+    `SELECT * FROM files WHERE id IN (${ids.map(() => '?').join(',')})`
+  ).bind(...ids).all();
+  if (result?.success === false || !Array.isArray(result?.results)) {
+    throw new Error('File metadata batch failed');
+  }
+  return new Map(result.results.map(row => [row.id, fileLookupResult(row, row.id)]));
 }
 
 /**
@@ -348,7 +473,7 @@ export async function getFileRecord(env, id, { strict = false } = {}) {
  * 10 万/天，D1 rows read 是 500 万/天** —— 短链是分享页的热路径，
  * 把它留在 KV 上等于拿最窄的那份额度去扛最高频的流量。
  *
- * 这里直接返回**整行记录**（而不是只返回 kvKey），调用方拿到后无需再
+ * 默认直接返回**整行记录**（而不是只返回 kvKey），调用方拿到后无需再
  * `getRecordWithKey()` 二次查询 —— 一次解析 = 一次 D1 读。
  *
  * ## 与 getFileRecord 的关系
@@ -358,18 +483,34 @@ export async function getFileRecord(env, id, { strict = false } = {}) {
  *
  * @param {any} env
  * @param {string} slug - 已归一化的短链
+ * @param {{strict?: boolean, omitTelegramManifest?: boolean}} options - 仅展示用的别名读取可省略 Telegram 分片清单。
  * @returns {Promise<{record: {metadata: object}, kvKey: string}|null>}
  *   未命中 / D1 未绑定 / 查询失败均返回 null —— 调用方据此回落 KV。
  */
-export async function getFileRecordByShareSlug(env, slug, { strict = false } = {}) {
+export async function getFileRecordByShareSlug(env, slug, { strict = false, omitTelegramManifest = false } = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !slug) return null;
 
   try {
-    const row = await env.DB.prepare(
-      'SELECT * FROM files WHERE share_slug = ? AND trashed_at IS NULL LIMIT 1'
-    ).bind(String(slug)).first();
-
+    const tail = ' FROM files WHERE share_slug = ? AND trashed_at IS NULL LIMIT 1';
+    if (omitTelegramManifest) {
+      try {
+        // Keep every column read by rowToRecord. Only the display-only alias
+        // lookup can omit the storage manifest; file delivery uses the full row.
+        const row = await env.DB.prepare(`SELECT id, kv_key, storage, storage_key, file_name, file_size, mime,
+          folder_path, uploaded_at, list_type, label, liked, share_slug, share_password_salt,
+          share_password_hash, share_expires_at, share_max_downloads, share_title, share_description,
+          CASE WHEN storage = 'telegram' AND length(storage_extra) >= 2048 AND json_valid(storage_extra)
+            THEN CASE WHEN json_type(storage_extra, '$.telegramChunks') = 'array'
+              THEN json_remove(storage_extra, '$.telegramChunks') ELSE storage_extra END
+            ELSE storage_extra END AS storage_extra` + tail).bind(String(slug)).first();
+        return row ? { record: rowToRecord(row), kvKey: row.kv_key || String(row.id || '') } : null;
+      } catch {
+        // Preserve existing metadata reads on databases lacking JSON support or
+        // the selected columns. The normal lookup still owns error handling.
+      }
+    }
+    const row = await env.DB.prepare('SELECT *' + tail).bind(String(slug)).first();
     if (!row) return null;
     return { record: rowToRecord(row), kvKey: row.kv_key || String(row.id || '') };
   } catch (error) {
@@ -416,11 +557,18 @@ export async function findFileOwnerBySlug(env, slug) {
 }
 
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} sha
+ * @param {{ttlSeconds?: string|number}} [options]
+ * @returns {Promise<D1FileLookup|null>}
+ */
 export async function findByContentSha(env, sha, options = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !sha) return null;
 
   const ttlMs = Number(options.ttlSeconds) > 0 ? Number(options.ttlSeconds) * 1000 : 0;
+  /** @type {(string|number)[]} */
   const params = [String(sha)];
   let sql = 'SELECT * FROM files WHERE content_sha = ? AND trashed_at IS NULL';
   if (ttlMs > 0) {
@@ -454,9 +602,9 @@ export async function findByContentSha(env, sha, options = {}) {
  *   folderPath?: string,
  *   limit?: number,
  *   offset?: number,
- *   sort?: 'timeasc'|'sizeasc'|'sizedesc'|'name'
- * }} options
- * @returns {Promise<{rows: object[], total: number, disabled?: boolean, error?: string}>}
+ *   sort?: string
+ * }} [options] - 未知排序键会回落到默认时间倒序。
+ * @returns {Promise<{rows: D1FileRow[], total: number, disabled?: boolean, error?: string}>}
  *   `rows` 为原始表行；调用方应经 file-record.js 的 d1FileToKey() 转换。
  */
 export async function listFileRecords(env, options = {}) {
@@ -603,6 +751,7 @@ export async function aggregateFileStats(env, options = {}) {
  * 删除一条文件记录。
  * @param {any} env
  * @param {string} id
+ * @param {{expectedLocation?: FileLocation}} [options]
  * @returns {Promise<boolean>}
  */
 export async function deleteFileRecord(env, id, { expectedLocation } = {}) {
@@ -694,7 +843,8 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
  *
  * @param {any} env
  * @param {string} id - 裸 ID（已剥离存储前缀）
- * @param {object} patch - 允许的键：fileName / folderPath
+ * @param {{fileName?: string, folderPath?: string|null}} [patch]
+ * @param {{expectedLocation?: FileLocation}} [options]
  * @returns {Promise<{ok: boolean, updated?: number, disabled?: boolean, error?: string}>}
  */
 export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation } = {}) {
@@ -751,7 +901,7 @@ export function folderMarkerId(path) {
 /**
  * 列出全部文件夹标记。
  * @param {any} env
- * @returns {Promise<{folders: Array<{id: string, path: string, kvKey: string}>, disabled?: boolean}>}
+ * @returns {Promise<{folders: Array<{id: string, path: string, kvKey: string}>, disabled?: boolean, error?: string}>}
  */
 export async function listFolderMarkers(env) {
   await ensureSchema(env);
@@ -803,7 +953,7 @@ export function normalizeStorageFilter(value) {
  *
  * @param {any} env
  * @param {{storage?: string}} [options] - 可选的存储类型筛选，下推到 SQL
- * @returns {Promise<{folders: object, disabled?: boolean}>}
+ * @returns {Promise<{folders: Record<string, {count: number, marker: boolean}>, disabled?: boolean, error?: string}>}
  */
 export async function folderFileCounts(env, options = {}) {
   await ensureSchema(env);
@@ -830,6 +980,7 @@ export async function folderFileCounts(env, options = {}) {
         GROUP BY folder_path`
     ).bind(...params).all();
 
+    /** @type {Record<string, {count: number, marker: boolean}>} */
     const folders = {};
     const touch = (path) => {
       if (!path) return null;

@@ -335,7 +335,7 @@ Error: Failed to publish your Function. Got error: binding R2_BUCKET of type r2_
 ### 部署步骤
 
 1. 确保站点已配好「管理员账密」（第 1 部分）与「至少一个存储后端」（第 2 部分）。
-2. 打开 **管理后台 → 存储 → WebDAV 服务端**，打开开关。
+2. 打开 **管理后台 → 设置 → 接入与服务 → WebDAV**，打开开关。
 3. 设置**独立的**用户名与密码，并选择落库后端。
 4. 到 `/webdav.html` 复制挂载地址，按页面上给出的分平台指引挂载。
 5. 页面内还有「连接自检」，可直接在浏览器里发一次 `PROPFIND` 验证账号密码是否正确。
@@ -353,7 +353,7 @@ Error: Failed to publish your Function. Got error: binding R2_BUCKET of type r2_
 
 ### 常见问题
 
-- **`404`**：服务端未开启。去后台「存储 → WebDAV 服务端」打开开关。
+- **`404`**：服务端未开启。去后台「设置 → 接入与服务 → WebDAV」打开开关。
 - **`401`**：账号或密码不正确。注意用的是 WebDAV 独立账密，不是站点 `BASIC_USER`。
 - **`403`**：开了「只读模式」还尝试写操作（PUT / DELETE / MKCOL / MOVE / COPY）。
 - **Windows 连不上 / 反复弹密码框**：必须用 HTTPS + `\\域名@SSL\dav`，

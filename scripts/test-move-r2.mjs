@@ -121,7 +121,7 @@ test('single move preserves links and controls, archives the source once, and se
 });
 
 test('multipart resumes from persisted parts and switches only after verified completion', async t => {
-  const { env, source, objects, row, reads, _db } = fixture(t);
+  const { env, source, objects, uploads, row, reads, _db } = fixture(t);
   const firstSize = 5 * 1024 * 1024;
   const id = 'movie.mp4';
   source.set('part-one', new Uint8Array(firstSize).fill(23));
@@ -130,19 +130,55 @@ test('multipart resumes from persisted parts and switches only after verified co
     fileName: id, fileSize: firstSize + 1, telegramChunked: true,
     telegramChunks: [{ i: 0, fileId: 'part-one', size: firstSize }, { i: 1, fileId: 'part-two', size: 1 }],
   });
+  const job = () => _db.prepare('SELECT * FROM file_r2_moves WHERE file_id=?').get(id);
+  const archives = () => _db.prepare('SELECT * FROM files WHERE trashed_at IS NOT NULL').all();
+  const sourceBefore = row(id);
+
   assert.equal((await (await request(env, id)).json()).bytes, firstSize);
   assert.equal(row(id).storage, 'telegram');
   assert.equal(objects.size, 0);
+  const checkpoint = job();
+  assert.equal(JSON.parse(checkpoint.parts).length, 1);
+  const upload = uploads.get(checkpoint.upload_id);
+  const writePart = upload.uploadPart;
+  upload.uploadPart = async (number, stream) => {
+    assert.equal(number, 2);
+    await new Response(stream).arrayBuffer();
+    throw new Error('fixture: interrupted before second part commit');
+  };
+  const interrupted = await request(env, id, { start: true });
+  assert.equal(interrupted.status, 502);
+  assert.equal((await interrupted.json()).success, false);
+  assert.deepEqual(row(id), sourceBefore);
+  assert.equal(job().object_key, checkpoint.object_key);
+  assert.equal(job().upload_id, checkpoint.upload_id);
+  assert.equal(job().parts, checkpoint.parts);
+  assert.equal(job().lease_until, 0);
+  assert.equal(objects.size, 0);
+  assert.deepEqual(archives(), []);
+
+  upload.uploadPart = writePart;
   assert.equal((await (await request(env, id, { start: true })).json()).bytes, firstSize + 1);
-  assert.deepEqual(reads, ['part-one', 'part-two']);
+  assert.deepEqual(reads, ['part-one', 'part-two', 'part-two']);
   _db.exec("CREATE TRIGGER inject BEFORE UPDATE OF storage ON files WHEN NEW.storage = 'r2' BEGIN SELECT RAISE(ABORT, 'test'); END");
   assert.equal((await request(env, id)).status, 502);
-  assert.equal(row(id).storage, 'telegram');
+  assert.deepEqual(row(id), sourceBefore);
   assert.equal(objects.size, 1);
+  assert.ok(objects.has(checkpoint.object_key));
+  assert.deepEqual(archives(), []);
+  assert.equal(job().lease_until, 0);
   _db.exec('DROP TRIGGER inject');
   assert.equal((await (await request(env, id)).json()).done, true);
+  assert.equal(row(id).storage, 'r2');
+  assert.equal(row(id).storage_key, checkpoint.object_key);
   assert.deepEqual(objects.get(row(id).storage_key), Buffer.concat([...source.values()]));
-  assert.deepEqual(reads, ['part-one', 'part-two']);
+  assert.equal(job(), undefined);
+  assert.equal((await (await request(env, id)).json()).done, true);
+  assert.equal(objects.size, 1);
+  assert.equal(archives().length, 1);
+  assert.equal(archives()[0].storage, 'telegram');
+  assert.equal(_db.prepare('SELECT count(*) AS n FROM files').get().n, 2);
+  assert.deepEqual(reads, ['part-one', 'part-two', 'part-two']);
 });
 
 test('configuration, stale source, and length failures leave the source active', async t => {
@@ -186,4 +222,63 @@ test('concurrent requests share one transfer and a rename survives the storage s
   assert.equal((await (await first).json()).done, true);
   assert.equal(row(id).file_name, 'renamed.txt');
   assert.equal(_db.prepare('SELECT count(*) AS n FROM files').get().n, 2);
+});
+
+test('ordinary Telegram move reuses an exact PUT receipt but retains HEAD recovery', async t => {
+  const { env, source, row, _db } = fixture(t);
+  const bucket = env.R2_BUCKET;
+  const originalHead = bucket.head;
+  const originalPut = bucket.put;
+  let heads = 0;
+  let puts = 0;
+  let receipt = object => object;
+  bucket.head = function (...args) { heads++; return originalHead.call(this, ...args); };
+  bucket.put = async function (key, body) {
+    puts++;
+    await originalPut.call(this, key, body);
+    return receipt({ key, size: 4, etag: 'etag', version: 'version' });
+  };
+  async function seed(name, storageType = 'telegram') {
+    const id = name + '.bin';
+    source.set(name, Uint8Array.of(4, 3, 2, 1));
+    await registerFileRecord(env, id, { storageType, fileName: id, fileSize: 4, telegramMessageId: 23 });
+    return id;
+  }
+  const normal = await seed('receipt-ok');
+  assert.equal((await (await request(env, normal)).json()).done, true);
+  assert.equal(row(normal).storage, 'r2');
+  assert.equal(heads, 1, 'the initial recovery HEAD is the only HEAD after a matching native PUT receipt');
+  assert.equal(puts, 1);
+
+  for (const degrade of [
+    () => null,
+    object => ({ ...object, key: 'different' }),
+    object => ({ ...object, size: 3 }),
+    object => ({ ...object, etag: ' ' }),
+  ]) {
+    receipt = degrade;
+    heads = puts = 0;
+    const id = await seed('receipt-degrade-' + crypto.randomUUID());
+    assert.equal((await (await request(env, id)).json()).done, true);
+    assert.equal(row(id).storage, 'r2');
+    assert.deepEqual([heads, puts], [2, 1]);
+  }
+
+  // A committed PUT whose response was lost is found by the next step's
+  // original preflight HEAD before another GET or PUT can be attempted.
+  receipt = () => { throw new TypeError('synthetic lost acknowledgement'); };
+  heads = puts = 0;
+  const retry = await seed('receipt-retry');
+  assert.equal((await request(env, retry)).status, 502);
+  assert.equal(row(retry).storage, 'telegram');
+  assert.deepEqual([heads, puts], [1, 1]);
+  assert.equal((await (await request(env, retry)).json()).done, true);
+  assert.deepEqual([heads, puts], [2, 1]);
+  assert.equal(_db.prepare('SELECT COUNT(*) AS n FROM files WHERE trashed_at IS NOT NULL').get().n, 6);
+
+  receipt = object => object;
+  heads = puts = 0;
+  const legacy = await seed('receipt-legacy', 'kv');
+  assert.equal((await (await request(env, legacy)).json()).done, true);
+  assert.deepEqual([heads, puts], [2, 1]);
 });

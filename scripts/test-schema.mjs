@@ -312,9 +312,9 @@ async function main() {
   {
     const { onRequest } = await import('../functions/api/admin/db-status.js');
 
-    const call = async (env, search = '', method = 'GET') => {
+    const call = async (env, search = '', method = 'GET', headers) => {
       const res = await onRequest({
-        request: new Request(`https://example.test/api/admin/db-status${search}`, { method }),
+        request: new Request(`https://example.test/api/admin/db-status${search}`, { method, headers }),
         env,
       });
       return { status: res.status, body: await res.json() };
@@ -329,7 +329,7 @@ async function main() {
       a.body.verdict);
 
     // 11b 空库：给出"迁移未跑完"的结论
-    const blank = emptyEnv();
+    const blank = { ...emptyEnv(), img_url: { async get() { return null; }, list() {}, put() {} } };
     const b = await call(blank);
     check('[11b] verdict 指明缺哪些迁移',
       b.body.verdict.includes('迁移未跑完'), b.body.verdict);
@@ -338,10 +338,20 @@ async function main() {
         "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'"
       ).get().n === 0);
 
-    // 11c ?apply=1 立即建表
+    // 11c 旧的 GET 仍不写入，只有显式、同源 JSON POST 才建表
     resetSchemaCache();
     const fresh = emptyEnv();
-    const c = await call(fresh, '?apply=1');
+    const oldGet = await call(fresh, '?apply=1', 'GET');
+    check('[11c] 旧 GET apply 返回 405 且不写入', oldGet.status === 405 && tables(fresh).length === 0);
+    const crossed = await call(fresh, '?apply=1', 'POST', {
+      'Content-Type': 'application/json', Origin: 'https://unrelated.example.test',
+    });
+    check('[11c] 拒绝跨站 apply', crossed.status === 403 && tables(fresh).length === 0);
+    const malformed = await call(fresh, '?apply=1', 'POST');
+    check('[11c] 拒绝非 JSON apply', malformed.status === 415 && tables(fresh).length === 0);
+    const c = await call(fresh, '?apply=1', 'POST', {
+      'Content-Type': 'application/json', Origin: 'https://example.test',
+    });
     check('[11c] apply 后 healthy=true', c.body.d1?.healthy === true, JSON.stringify(c.body.d1));
     check('[11c] appliedNow 列出本次执行的迁移',
       Array.isArray(c.body.migrations?.appliedNow) && c.body.migrations.appliedNow.length === MIGRATIONS.length,
@@ -364,6 +374,136 @@ async function main() {
     const dump = JSON.stringify(e.body);
     check('[11e] 不泄露文件名', !dump.includes('secret.png'), dump.slice(0, 200));
     check('[11e] 不泄露目录路径', !dump.includes('/private'));
+  }
+
+  console.log('[12] 独立 D1、读探针失败及 0037 修复');
+  {
+    const one = emptyEnv(), two = emptyEnv();
+    const [a, b] = await Promise.all([ensureSchema(one), ensureSchema(two)]);
+    check('[12a] 两个独立数据库均执行迁移', a.ok && b.ok && a !== b &&
+      tables(one).includes('collect_preferences') && tables(two).includes('collect_preferences'));
+    const older = partialEnv('0001_files');
+    const prepare = older.DB.prepare;
+    let once = true;
+    older.DB.prepare = sql => {
+      const statement = prepare(sql);
+      if (once && /PRAGMA table_info\(files\)/i.test(sql)) {
+        statement.all = async () => { once = false; return { success: false }; };
+      }
+      return statement;
+    };
+    const failed = await ensureSchema(older);
+    const mark = older._db.prepare('SELECT applied_at FROM schema_migrations WHERE version = ?');
+    check('[12b] 列探针失败不记录 0002', !failed.ok && !mark.get('0002_folder_markers'));
+    check('[12b] 同绑定的下一次调用恢复迁移', (await ensureSchema(older)).ok && Boolean(mark.get('0002_folder_markers')));
+
+    const partial = partialEnv('0036_file_request_multipart');
+    partial._db.exec(`
+      INSERT INTO collect_links(id,token_hash,title,folder_path,expires_at,created_at,max_files,max_file_bytes,max_total_bytes)
+        VALUES('col-1','fixture-hash','fixture','inbox',9000000000000,1,10,100,1000);
+      INSERT INTO collect_entries(id,link_id,retry_key,name,bytes,object_key,created_at,state)
+        VALUES('entry-1','col-1','retry-1','fixture.bin',2,'synthetic-fixture-key',1,'mp_open');
+      INSERT INTO collect_multipart(entry_id,upload_id,touched_at) VALUES('entry-1','fixture-upload',1);
+      INSERT INTO collect_multipart_parts(entry_id,number,attempt,bytes,sha256,etag)
+        VALUES('entry-1',1,1,2,'saved-sha','saved-etag');
+      ALTER TABLE collect_links ADD COLUMN backend TEXT NOT NULL DEFAULT 'r2';
+      ALTER TABLE collect_multipart_parts ADD COLUMN telegram_status TEXT;
+      CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, applied_at INTEGER);
+      INSERT INTO schema_migrations VALUES('0037_file_request_telegram',321);
+    `);
+    const before = await schemaStatus(partial, { counts: false });
+    check('[12c] 标记存在但收件结构缺损时不健康', before.missing.every(m => !m.startsWith('0037')) &&
+      !before.healthy && before.columns['collect_multipart_parts.telegram_file_id'] === false);
+    const repaired = await ensureSchema(partial);
+    const after = await schemaStatus(partial, { counts: false });
+    const link = partial._db.prepare('SELECT backend, telegram_bot_id FROM collect_links').get();
+    const part = partial._db.prepare('SELECT sha256, etag, telegram_cleanup_after FROM collect_multipart_parts').get();
+    check('[12c] 0037 只补缺失字段，不重写既有 R2 回执', repaired.ok && after.healthy && link.backend === 'r2' &&
+      link.telegram_bot_id === null && part.sha256 === 'saved-sha' && part.etag === 'saved-etag' && part.telegram_cleanup_after === 0);
+    check('[12c] 修复不覆盖已有版本记账时间', partial._db.prepare(
+      "SELECT applied_at FROM schema_migrations WHERE version = '0037_file_request_telegram'").get()?.applied_at === 321);
+    const originalPreference = partial._db.prepare("INSERT INTO collect_preferences(singleton,backend) VALUES(1,'telegram')");
+    originalPreference.run();
+    await ensureSchema(partial, { force: true });
+    check('[12c] 完整结构再次检查不覆盖现有 Telegram 设置',
+      partial._db.prepare('SELECT backend FROM collect_preferences').get()?.backend === 'telegram');
+
+    const drifted = partialEnv('0036_file_request_multipart');
+    drifted._db.exec("ALTER TABLE collect_links ADD COLUMN backend TEXT NOT NULL DEFAULT 'telegram'");
+    const invalid = await ensureSchema(drifted);
+    check('[12d] 原有列默认值不匹配时停止，不记录 0037',
+      !invalid.ok && /collect_links.backend/.test(invalid.error) &&
+      !drifted._db.prepare("SELECT 1 FROM schema_migrations WHERE version = '0037_file_request_telegram'").get());
+
+    const lostBatch = partialEnv('0036_file_request_multipart');
+    const batch = lostBatch.DB.batch;
+    const prepareBatch = lostBatch.DB.prepare;
+    lostBatch.DB.prepare = sql => Object.assign(prepareBatch(sql), { sql });
+    lostBatch.DB.batch = async statements => {
+      if (statements.some(statement => /ADD COLUMN backend TEXT/i.test(statement.sql || ''))) {
+        return statements.map(() => ({ success: false }));
+      }
+      return batch(statements);
+    };
+    const rejected = await ensureSchema(lostBatch);
+    check('[12e] D1 显式返回失败的批次不会缓存就绪或记录 0037', !rejected.ok && /0037/.test(rejected.error) &&
+      !lostBatch._db.prepare("SELECT 1 FROM schema_migrations WHERE version = '0037_file_request_telegram'").get() &&
+      !columns(lostBatch, 'collect_links').includes('backend'));
+    lostBatch.DB.batch = batch;
+    check('[12e] 批次失败后恢复运行', (await ensureSchema(lostBatch)).ok);
+
+    const triggerDb = emptyEnv();
+    await ensureSchema(triggerDb);
+    triggerDb._db.exec(`
+      DROP TRIGGER collect_folder_changed;
+      CREATE TRIGGER collect_folder_changed AFTER UPDATE ON files BEGIN SELECT 1; END;
+    `);
+    const triggerStatus = await schemaStatus(triggerDb, { counts: false });
+    check('[12f] 同名空触发器不算结构健康', !triggerStatus.healthy &&
+      triggerStatus.objects.collect_folder_changed === false && !(await ensureSchema(triggerDb)).ok);
+    for (const env of [one, two, older, partial, drifted, lostBatch, triggerDb]) env._db.close();
+  }
+
+  console.log('[13] 管理中间件 + GET 实际入口也不触发写入');
+  {
+    const { onRequest: handler } = await import('../functions/api/admin/db-status.js');
+    const { onRequest: middleware } = await import('../functions/api/admin/_middleware.js');
+    const { createSession } = await import('../functions/utils/auth-sessions.js');
+    const prior = partialEnv('0036_file_request_multipart');
+    const env = { ...prior, BASIC_USER: 'schema-test', BASIC_PASS: 'synthetic-only', img_url: {
+      async get() { return null; }, list() {}, put() { throw new Error('unexpected KV write'); },
+    } };
+    const full = { ...emptyEnv(), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS };
+    const token = await createSession(full.BASIC_USER, full, new Request('https://example.test'), { durationMs: 60_000 });
+    const row = full._db.prepare('SELECT * FROM auth_sessions').get();
+    const fields = Object.keys(row);
+    env._db.prepare(`INSERT INTO auth_sessions(${fields.join(',')}) VALUES(${fields.map(() => '?').join(',')})`)
+      .run(...Object.values(row));
+    const request = new Request('https://example.test/api/admin/db-status?counts=0', {
+      headers: { Cookie: 'k_vault_session=' + token },
+    });
+    const context = { request, env, next: () => handler({ request, env }) };
+    const response = await middleware(context);
+    const payload = await response.json();
+    check('[13] 原有 session 可读诊断，不改旧数据库', response.status === 200 && payload.d1?.healthy === false &&
+      payload.upgrade?.phase === 'unavailable' && !tables(prior).includes('collect_preferences') &&
+      !tables(prior).includes('schema_migrations'));
+    const basic = 'Basic ' + btoa(`${env.BASIC_USER}:${env.BASIC_PASS}`);
+    const old = { ...partialEnv('0001_files'), BASIC_USER: env.BASIC_USER, BASIC_PASS: env.BASIC_PASS, img_url: env.img_url };
+    const read = new Request('https://example.test/api/admin/db-status?counts=0', {
+      headers: { Authorization: basic },
+    });
+    const recovery = await middleware({ request: read, env: old, next: () => handler({ request: read, env: old }) });
+    check('[13] 缺少 session 表时 Basic 仍可诊断且不改库', recovery.status === 200 &&
+      (await recovery.json()).d1?.healthy === false && !tables(old).includes('schema_migrations'));
+    const post = new Request('https://example.test/api/admin/db-status?apply=1&counts=0', {
+      method: 'POST', headers: { Authorization: basic, 'Content-Type': 'application/json' },
+    });
+    const apply = await middleware({ request: post, env: old, next: () => handler({ request: post, env: old }) });
+    const applied = await apply.json();
+    check('[13] Basic 恢复入口只修表，不自动接管', apply.status === 200 && applied.d1?.healthy === true &&
+      applied.upgrade?.phase === 'idle' && !old._db.prepare('SELECT 1 FROM deployment_d1_upgrade').get());
+    for (const database of [full, prior, old]) database._db.close();
   }
 
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);

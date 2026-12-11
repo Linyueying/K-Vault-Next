@@ -1,3 +1,4 @@
+// @ts-check
 import { ensureSchema } from './schema.js';
 
 /**
@@ -21,13 +22,44 @@ function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
 
+/**
+ * @typedef {object} BundleRow
+ * @property {string} slug
+ * @property {string} type
+ * @property {string|null} folder_path
+ * @property {number} include_subfolders
+ * @property {number} expires_at
+ * @property {string|null} password_salt
+ * @property {string|null} password_hash
+ * @property {number} created_at
+ * @property {string|null} label
+ * @property {string|null} title
+ * @property {string|null} description
+ */
+
+/**
+ * @typedef {object} BundleRecord
+ * @property {string} slug
+ * @property {'folder'|'files'} type
+ * @property {string[]} fileIds
+ * @property {string} folderPath
+ * @property {boolean} includeSubfolders
+ * @property {number} expiresAt
+ * @property {string} passwordSalt
+ * @property {string} passwordHash
+ * @property {number} createdAt
+ * @property {string} label
+ * @property {string} title
+ * @property {string} description
+ */
+
 function now() {
   return Date.now();
 }
 
 /**
  * bundle_files 行 → 文件 ID 数组（保序）。
- * @param {Array} rows
+ * @param {Array<{file_id: string}>|undefined} rows
  * @returns {string[]}
  */
 function rowsToFileIds(rows) {
@@ -37,9 +69,9 @@ function rowsToFileIds(rows) {
 /**
  * 把 bundles 行（+ 成员）映射成 readBundle() 的同形对象。
  *
- * @param {object} row - bundles 表行
- * @param {string[]} fileIds - 成员文件 ID（快照型才有）
- * @returns {object|null}
+ * @param {BundleRow|null} row - bundles 表行
+ * @param {string[]} [fileIds] - 成员文件 ID（快照型才有）
+ * @returns {BundleRecord|null}
  */
 export function rowToBundle(row, fileIds = []) {
   if (!row) return null;
@@ -71,7 +103,8 @@ export function rowToBundle(row, fileIds = []) {
  * 读取一个合集（含快照型成员）。
  * @param {any} env
  * @param {string} slug
- * @returns {Promise<object|null>} D1 不可用时返回 null（调用方回落 KV）
+ * @param {{strict?: boolean}} [options]
+ * @returns {Promise<BundleRecord|null>} D1 不可用时返回 null（调用方回落 KV）
  */
 export async function readBundleRecord(env, slug, { strict = false } = {}) {
   await ensureSchema(env);
@@ -107,7 +140,7 @@ export async function readBundleRecord(env, slug, { strict = false } = {}) {
  * 编辑场景也总是整体覆盖，全量替换语义最简单、也不会残留旧成员。
  *
  * @param {any} env
- * @param {object} bundle - 与 writeBundle() 入参同形
+ * @param {Partial<BundleRecord>} bundle - 与 writeBundle() 入参同形
  * @returns {Promise<{ok: boolean, disabled?: boolean, error?: string}>}
  */
 export async function writeBundleRecord(env, bundle) {
@@ -182,7 +215,7 @@ export async function writeBundleRecord(env, bundle) {
  * 删除合集（成员随外键语义一并清理）。
  * @param {any} env
  * @param {string} slug
- * @returns {Promise<{ok: boolean, disabled?: boolean}>}
+ * @returns {Promise<{ok: boolean, disabled?: boolean, error?: string}>}
  */
 export async function deleteBundleRecord(env, slug) {
   await ensureSchema(env);
@@ -208,7 +241,7 @@ export async function deleteBundleRecord(env, slug) {
  * 一条取全部合集，一条取全部成员后按 slug 分组。
  *
  * @param {any} env
- * @returns {Promise<{bundles: object[], disabled?: boolean}>}
+ * @returns {Promise<{bundles: BundleRecord[], disabled?: boolean, error?: string}>}
  */
 export async function listBundleRecords(env) {
   await ensureSchema(env);
@@ -279,6 +312,26 @@ export async function bundleSlugExists(env, slug) {
   } catch (error) {
     console.warn('D1 bundleSlugExists failed:', error?.message || error);
     return { exists: false, disabled: true, error: error?.message };
+  }
+}
+
+// Only the shortlink redirect needs a kind, not the alias metadata. A
+// canonical alias row with a nonempty share_slug always has configured sharing.
+export async function readCanonicalShortlinkKind(env, slug) {
+  const schema = await ensureSchema(env);
+  if (!isD1Enabled(env) || !schema?.ok) return null;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT CASE
+         WHEN EXISTS (SELECT 1 FROM bundles WHERE slug = ?1) THEN 'bundle'
+         WHEN EXISTS (SELECT 1 FROM files WHERE share_slug = ?1 AND trashed_at IS NULL) THEN 'file'
+         ELSE 'unknown'
+       END AS kind`
+    ).bind(slug).first();
+    // A failed/unrecognized response must take the old lookup path.
+    return ['bundle', 'file', 'unknown'].includes(row?.kind) ? row.kind : null;
+  } catch {
+    return null;
   }
 }
 

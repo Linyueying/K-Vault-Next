@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 审计日志的 D1 数据访问层（对应 migrations/0005_tokens_pastes_audit.sql）。
  *
@@ -35,6 +36,19 @@
 
 import { ensureSchema } from './schema.js';
 
+/**
+ * writeAuditRecord 的入参：audit.js 的归一化记录（AuditEntry）或调用方
+ * 拼的部分记录；字段缺省时由写入逻辑补默认值。
+ * @typedef {object} AuditStoreEntry
+ * @property {string} [event]
+ * @property {string | null} [tokenId]
+ * @property {string | null} [operation]
+ * @property {boolean} [success]
+ * @property {string | null} [client]
+ * @property {string | null} [detail]
+ * @property {number} [timestamp]
+ */
+
 /** 与 utils/audit.js 保持一致：180 天保留期。 */
 export const AUDIT_RETENTION_SECONDS = 180 * 24 * 3600;
 
@@ -47,11 +61,19 @@ const MAX_LEN = {
   detail: 500,
 };
 
-/** D1 是否可用（与 metadata-d1.js 的判定保持一致，绑定名 DB）。 */
+/** D1 是否可用（与 metadata-d1.js 的判定保持一致，绑定名 DB）。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {boolean}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} length
+ * @returns {string | null}
+ */
 function truncate(value, length) {
   return value == null ? null : String(value).slice(0, length);
 }
@@ -73,7 +95,7 @@ function truncate(value, length) {
  * 成正比，与表总大小无关。
  *
  * @param {any} env
- * @param {object} entry - 见 utils/audit.js 的 writeAuditLog
+ * @param {AuditStoreEntry} [entry] - 见 utils/audit.js 的 writeAuditLog
  * @returns {Promise<{ok: boolean, disabled?: boolean, error?: string}>}
  */
 export async function writeAuditRecord(env, entry = {}) {
@@ -116,7 +138,7 @@ export async function writeAuditRecord(env, entry = {}) {
  *
  * @param {any} env
  * @param {{limit?: number, offset?: number, event?: string, tokenId?: string, since?: number}} options
- * @returns {Promise<{items: object[], total: number, disabled?: boolean}>}
+ * @returns {Promise<{items: (import('./audit.js').AuditEntry | null)[], total: number, disabled?: boolean, error?: string}>}
  */
 export async function listAuditRecords(env, options = {}) {
   await ensureSchema(env);
@@ -166,6 +188,7 @@ export async function listAuditRecords(env, options = {}) {
 /**
  * 行 → 记录形状（与 KV 版写入的 JSON 结构逐字段一致）。
  * @param {object} row
+ * @returns {import('./audit.js').AuditEntry | null}
  */
 export function rowToAuditEntry(row) {
   if (!row) return null;

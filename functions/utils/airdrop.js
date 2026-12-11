@@ -756,7 +756,7 @@ export async function cleanupExpired(env, now, onlyCode) {
 /** 写入中转节点。返回 { key, meta }。
  *  R2 走流式直传；Telegram 经由 Bot API 发到频道，
  *  meta 里带回 message_id 供完成后删除消息。 */
-export async function writeTempFile(env, code, backend, fileName, body, size, seq) {
+export async function writeTempFile(env, code, backend, fileName, body, size, seq, { cloudSource = false } = {}) {
   if (backend === 'r2') {
     const key = storageKeyFor(code, seq, fileName);
     try {
@@ -768,7 +768,7 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
     return { key, meta: null };
   }
   if (backend === 'telegram') {
-    return sendToTelegramTemp(env, fileName, body, size);
+    return sendToTelegramTemp(env, fileName, body, size, cloudSource);
   }
   throw new Error('不支持的存储节点：' + backend);
 }
@@ -780,21 +780,29 @@ export async function writeTempFile(env, code, backend, fileName, body, size, se
  * sendAudio/sendVideo，拿回 file_id（索引键）与 message_id（删除用）。
  * Telegram 的 20MB 上限在 API 层已经拦过，这里再兜底一次。
  */
-async function sendToTelegramTemp(env, fileName, body, size) {
+async function sendToTelegramTemp(env, fileName, body, size, cloudSource) {
   if (size && size > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
   }
-  const buf = await new Response(body).arrayBuffer();
-  if (buf.byteLength > TG_MAX_FILE_SIZE) {
+  const name = String(fileName || 'airdrop-file');
+  const contentType = guessContentType(fileName);
+  // 云端选取仍读到 EOF，但让运行时直接生成带目标 MIME 的 Blob，
+  // 避免先导出 ArrayBuffer，再把整份字节复制到 File。
+  const contents = body instanceof Blob ? body
+    : cloudSource ? await new Response(body, { headers: { 'Content-Type': contentType } }).blob()
+    : await new Response(body).arrayBuffer();
+  const reusable = contents instanceof Blob;
+  if ((reusable ? contents.size : contents.byteLength) > TG_MAX_FILE_SIZE) {
     throw new Error('文件超出 Telegram 节点上限');
   }
-  const contentType = guessContentType(fileName);
-  const file = new File([buf], String(fileName || 'airdrop-file'), { type: contentType });
+  const file = reusable && contents.type === contentType
+    ? contents
+    : new File([contents], name, { type: contentType });
   const { method, field } = getTelegramUploadMethodAndField(contentType);
   const form = new FormData();
   const chatId = envValue(env, 'TG_CHAT_ID');
   form.append('chat_id', chatId);
-  form.append(field, file, file.name);
+  form.append(field, file, name);
 
   const apiUrl = buildTelegramBotApiUrl(env, method);
   let response;

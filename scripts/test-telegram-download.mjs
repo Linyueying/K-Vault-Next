@@ -1,22 +1,28 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import vm from 'node:vm';
-import { clearTgFilePathMemoryCache, handleTelegramFile, onRequest } from '../functions/file/[[path]].js';
+import { clearTgFilePathMemoryCache, getTelegramFilePathCached, handleTelegramFile, onRequest, telegramDownloadPage } from '../functions/file/[[path]].js';
 
 import { registerFileRecord } from '../functions/utils/file-record.js';
-import { makeMigratedEnv } from './test-utils.mjs';
+import { makeMigratedEnv, readAdminOptions } from './test-utils.mjs';
 import { onRequest as shareInfo } from '../functions/api/share-info.js';
 import { writeBundle } from '../functions/utils/share-bundle.js';
+import { buildPasswordFields } from '../functions/utils/share-options.js';
+import { saveRuntimeConfig } from '../functions/utils/runtime-config.js';
 
 const appCore = readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
+const downloadEngine = readFileSync(new URL('../assets/js/download-engine.js', import.meta.url), 'utf8');
 const spoolWorker = readFileSync(new URL('../assets/telegram-download/stream.js', import.meta.url), 'utf8');
 
 function loadDownloader(fetch, globals = {}) {
   const window = globals.window || { location: { href: 'https://vault.test/' } };
-  vm.runInNewContext(appCore, {
-    window, fetch, URL, Blob, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
+  const ctx = vm.createContext({
+    window, fetch, URL, Blob, ReadableStream, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, ...globals,
   });
+  vm.runInContext(appCore, ctx);
+  vm.runInContext(downloadEngine, ctx);
   return window.KVault.downloadResumable;
 }
 
@@ -75,6 +81,56 @@ test('concurrent 429 responses share the latest cooldown before any lane makes a
   assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: 24 }, (_, i) => i));
 });
 
+test('Telegram memory lanes seal bounded Blob batches and discard sealed bytes on a short replay', async () => {
+  const MiB = 1024 * 1024, span = 5 * MiB, size = span * 2;
+  const rangeAttempts = new Map();
+  const rawSizes = [];
+  const headers = {
+    ETag: '"memory-v1"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
+    'X-KVault-Chunk-Size': String(span),
+  };
+
+  class TracedBlob extends Blob {
+    constructor(parts, options) {
+      super(parts, options);
+      const raw = parts.reduce((n, part) => n + (ArrayBuffer.isView(part) ? part.byteLength : 0), 0);
+      if (raw) rawSizes.push(raw);
+    }
+  }
+
+  const download = loadDownloader(async (_url, opts) => {
+    if (opts.method === 'HEAD') {
+      return new Response(null, { headers: { ...headers, 'Content-Length': String(size) } });
+    }
+    const range = opts.headers.Range;
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range).map(Number);
+    assert.equal(end + 1 - start, span);
+    const attempt = 1 + (rangeAttempts.get(range) || 0);
+    rangeAttempts.set(range, attempt);
+    const short = start === 0 && attempt === 1;
+    let i = 0;
+    const data = new ReadableStream({
+      pull(controller) {
+        if (i === (short ? 4 : 5)) return controller.close();
+        controller.enqueue(new Uint8Array(MiB).fill(short ? 255 : i + start / MiB));
+        i++;
+      },
+    });
+    return new Response(data, {
+      status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}` },
+    });
+  }, { Blob: TracedBlob });
+
+  const { blob } = await download('https://vault.test/file/sample', { autoSave: false }).promise;
+  assert.equal(rangeAttempts.get(`bytes=0-${span - 1}`), 2, 'resume the memory lane from its original starting byte');
+  assert.equal(rangeAttempts.get(`bytes=${span}-${size - 1}`), 1);
+  const expected = Buffer.alloc(size);
+  for (let i = 0; i < 10; i++) expected.fill(i, i * MiB, (i + 1) * MiB);
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), expected);
+  assert.ok(rawSizes.includes(4 * MiB));
+  assert.ok(rawSizes.every(n => n <= 4 * MiB), 'do not materialize a complete streamed memory lane all at once');
+});
+
 test('oversize Telegram downloads without disk support do not issue an unbounded GET', async () => {
   const download = loadDownloader(async (_url, options) => {
     assert.equal(options.method, 'HEAD');
@@ -83,8 +139,9 @@ test('oversize Telegram downloads without disk support do not issue an unbounded
   await assert.rejects(download('https://vault.test/file/sample', { maxBlobBytes: 4 }).promise, /无法暂存/);
 });
 
-function testSpool() {
-  const data = new Uint8Array(24);
+function testSpool(size = 24) {
+  const data = new Uint8Array(size);
+  const writes = [];
   const files = new Map();
   const removed = [];
   const listeners = new Map();
@@ -96,7 +153,13 @@ function testSpool() {
       return {
         async createWritable() {
           return {
-            async write({ position, data: part }) { data.set(new Uint8Array(await part.arrayBuffer()), position); },
+            async write({ position, data: part }) {
+              const isView = ArrayBuffer.isView(part);
+              const bytes = isView ? part : new Uint8Array(await part.arrayBuffer());
+              writes.push({ position, size: bytes.byteLength, isView });
+              await Promise.resolve(); // The caller must retain the backing through the write.
+              data.set(bytes, position);
+            },
             async truncate(size) { assert.equal(size, data.length); },
             async close() {},
             async abort() {},
@@ -138,7 +201,7 @@ function testSpool() {
       createElement() { return { remove() {} }; },
     },
   };
-  return { files, removed, globals, getSaved: () => saved };
+  return { files, removed, writes, globals, getSaved: () => saved };
 }
 
 test('OPFS stages bounded ranges, streams the attachment, and removes the spool on completion', async () => {
@@ -152,6 +215,76 @@ test('OPFS stages bounded ranges, streams the attachment, and removes the spool 
   assert.deepEqual([...new Uint8Array(await spool.getSaved())], Array.from({ length: 24 }, (_, i) => i));
   assert.equal(spool.files.size, 0);
   assert.ok(spool.removed.length > 0);
+});
+
+function spoolTestStream(bytes, byteMode) {
+  return new ReadableStream({
+    ...(byteMode ? { type: 'bytes' } : {}),
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 317810) {
+        controller.enqueue(bytes.slice(i, i + 317810));
+      }
+      controller.close();
+    },
+  });
+}
+
+test('OPFS uses exact BYOB batches with byte streams, retaining fallback and rejecting extra bytes before the final write', async () => {
+  const batch = 1024 * 1024, size = batch + 173;
+  const expected = Uint8Array.from({ length: size }, (_, i) => (i * 31) ^ (i >>> 8));
+  for (const [byteMode, extra] of [[true, 0], [false, 0], [true, 1]]) {
+    const spool = testSpool(size);
+    const download = loadDownloader(async (_url, options) => {
+      const headers = { ETag: '"v1"', 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+      if (options.method === 'HEAD') return new Response(null, { headers: {
+        ...headers, 'Content-Length': String(size), 'X-KVault-Chunk-Size': String(size),
+      } });
+      assert.equal(options.headers.Range, `bytes=0-${size - 1}`);
+      const output = new Uint8Array(size + extra);
+      output.set(expected);
+      return new Response(spoolTestStream(output, byteMode), { status: 206, headers: {
+        ...headers, 'Content-Range': `bytes 0-${size - 1}/${size}`,
+      } });
+    }, spool.globals);
+    const job = download('https://vault.test/file/sample', { maxBlobBytes: 4 });
+    if (extra) {
+      await assert.rejects(job.promise, /分段响应超出请求长度/);
+      assert.equal(spool.getSaved(), undefined);
+      assert.ok(spool.writes.every(write => write.position < batch));
+    } else {
+      await job.promise;
+      assert.deepEqual(new Uint8Array(await spool.getSaved()), expected);
+      assert.deepEqual(spool.writes, [
+        { position: 0, size: batch, isView: byteMode },
+        { position: batch, size: 173, isView: byteMode },
+      ]);
+    }
+    assert.equal(spool.files.size, 0);
+  }
+});
+
+test('cancelling an OPFS transfer releases its pending byte reader and removes the spool', async () => {
+  const spool = testSpool();
+  let startRead;
+  const reading = new Promise(resolve => { startRead = resolve; });
+  let cancelled = false;
+  const download = loadDownloader(async (_url, options) => {
+    if (options.method === 'HEAD') return telegramHead(24);
+    return new Response(new ReadableStream({
+      type: 'bytes',
+      pull() { startRead(); },
+      cancel() { cancelled = true; },
+    }), { status: 206, headers: { 'Content-Range': 'bytes 0-3/24' } });
+  }, spool.globals);
+  const job = download('https://vault.test/file/sample', { maxBlobBytes: 4 });
+  await reading;
+  job.cancel();
+  await assert.rejects(job.promise, /__CANCELLED__/);
+  assert.equal(cancelled, true);
+  assert.equal(spool.getSaved(), undefined);
+  assert.deepEqual(spool.writes, []);
+  assert.equal(spool.files.size, 0);
+  assert.equal(spool.removed.length, 1);
 });
 
 test('failure and cancellation discard partial OPFS files', async () => {
@@ -202,6 +335,48 @@ function fileRequest(headers = {}, count = 5) {
     fileSize: count * 4,
     telegramChunks: Array.from({ length: count }, (_, i) => ({ i, fileId: `sample-${i}`, size: 4 })),
   } });
+}
+
+for (const prefetch of [false, true]) {
+  test('sequential download resolves at most the next path while the first body is open, opt-in=' + prefetch, async t => {
+    clearTgFilePathMemoryCache();
+    const paths = [], files = [], backgroundTasks = [];
+    let finishFirst;
+    const env = { TG_BOT_TOKEN: '12345:TEST', TG_DOWNLOAD_PATH_PREFETCH: prefetch ? '1' : '0' };
+    const record = { metadata: { telegramChunked: true, fileSize: 12,
+      telegramChunks: [0, 1, 2].map(i => ({ i, size: 4, fileId: 'warm-' + i })),
+    } };
+    t.mock.method(console, 'info', () => {});
+    t.mock.method(globalThis, 'fetch', async url => {
+      const address = new URL(url);
+      if (address.pathname.endsWith('/getFile')) {
+        const id = address.searchParams.get('file_id');
+        paths.push(id);
+        return Response.json({ ok: true, result: { file_path: id } });
+      }
+      const id = address.pathname.split('/').pop();
+      files.push(id);
+      if (id !== 'warm-0') return new Response(Uint8Array.of(1, 2, 3, 4));
+      return new Response(new ReadableStream({ start(controller) {
+        finishFirst = () => { controller.enqueue(Uint8Array.of(1, 2, 3, 4)); controller.close(); };
+      } }));
+    });
+    const download = loadDownloader((url, init) => handleTelegramFile({
+      env, request: new Request(url, init), waitUntil(task) { backgroundTasks.push(task); },
+    }, 'warm', record));
+    const job = download('https://vault.test/file/warm', { autoSave: false, maxConcurrency: 1 });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(files, ['warm-0']);
+      assert.deepEqual(paths, prefetch ? ['warm-0', 'warm-1'] : ['warm-0']);
+      finishFirst();
+      const result = await job.promise;
+      assert.equal(result.blob.size, 12);
+      await Promise.all(backgroundTasks);
+      assert.deepEqual(files, ['warm-0', 'warm-1', 'warm-2']);
+      assert.deepEqual(paths, files);
+    } finally { job.cancel(); }
+  });
 }
 
 test('wide requests are rejected before Telegram and the suggested range remains downloadable', async t => {
@@ -324,6 +499,77 @@ function assertDownloadNavigationCache(response) {
   for (const header of ['accept', 'sec-fetch-dest', 'user-agent']) assert.ok(vary.includes(header), header);
 }
 
+test('only enabled Telegram landing pages advertise live downloads; a stale page cannot start after rollback', async t => {
+  const records = new Map();
+  const env = {
+    ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:LOCAL_TEST',
+    img_url: {
+      async get(k, options) {
+        const value = records.get(k)?.value;
+        return value && options?.type === 'json' ? JSON.parse(value) : (value ?? null);
+      },
+      async getWithMetadata(k) { return records.get(k) || { value: null, metadata: null }; },
+      async put(k, value, options) { records.set(k, { value, metadata: options?.metadata || null }); },
+    },
+  };
+  t.after(() => env._db.close());
+  const origin = t.mock.method(globalThis, 'fetch', async url => new URL(url).pathname.endsWith('/getFile')
+    ? Response.json({ ok: true, result: { file_path: 'fixture.bin' } })
+    : new Response(Uint8Array.of(0, 1, 2, 3)));
+  const key = 'telegram:live-gate.bin', credential = 'local-share-only';
+  const chunks = [0, 1].map(i => ({ i, fileId: 'fixture-live-' + i, size: 4 }));
+  await registerFileRecord(env, key, { fileName: '本地文件.bin', storageType: 'telegram', fileSize: 8,
+    telegramChunked: true, telegramChunks: chunks, ...await buildPasswordFields(credential) });
+  async function request(method, { authorized = true, live = false, range = false } = {}) {
+    const url = new URL('https://vault.test/file/' + encodeURIComponent(key));
+    if (authorized) url.searchParams.set('password', credential);
+    if (live) url.searchParams.set('downloadMode', 'tg-live');
+    const headers = range ? { Range: 'bytes=0-3' } : {
+      'User-Agent': 'Mozilla/5.0 (local fixture)', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
+    };
+    const background = [];
+    const response = await onRequest({ env, params: { path: key }, request: new Request(url, { method, headers }),
+      waitUntil(p) { background.push(p); } });
+    await Promise.all(background);
+    return response;
+  }
+  const liveControl = /id="download-live"/;
+  for (const enabled of [false, true]) {
+    await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: enabled });
+    const page = await request('GET');
+    assert.equal(page.status, 200);
+    assertDownloadNavigationCache(page);
+    const html = await page.text();
+    assert.equal(liveControl.test(html), enabled);
+    assert.equal(html.includes('/assets/js/telegram-live-session.js'), enabled);
+    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review|local-share-only/);
+    const head = await request('HEAD', { live: true });
+    assert.equal(head.status, enabled ? 200 : 409);
+    if (enabled) {
+      assert.match(head.headers.get('ETag'), /^"[^"]+"$/);
+      assert.equal(head.headers.get('X-KVault-Storage'), 'telegram-chunked');
+    }
+    const denied = await request('HEAD', { authorized: false, live: true });
+    assert.equal(denied.status, 401);
+    for (const k of ['X-KVault-Download-Error', 'ETag', 'X-KVault-Chunk-Lengths', 'X-KVault-Storage']) {
+      assert.equal(denied.headers.get(k), null, 'no setting or file metadata before authentication');
+    }
+  }
+  await saveRuntimeConfig(env, 'download', { telegramLiveEnabled: false });
+  const stale = await request('HEAD', { live: true });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.headers.get('X-KVault-Download-Error'), 'live-disabled');
+  assert.equal(stale.body, null);
+  assert.equal((await request('HEAD')).status, 200, 'an ordinary download remains available');
+  assert.equal(origin.mock.callCount(), 0, 'neither a landing nor a HEAD contacts the byte provider');
+  const range = await request('GET', { live: true, range: true });
+  assert.equal(range.status, 206, 'rollback does not break an in-flight session');
+  assert.equal((await range.arrayBuffer()).byteLength, 4);
+  const review = await telegramDownloadPage('review.bin', 8, { telegramLiveEnabled: true, adminReview: true }).text();
+  assert.doesNotMatch(review, liveControl);
+  assert.match(review, /data-admin-review="authenticated"/);
+});
+
 test('wide Telegram links serve HTML only for browser navigation and retain the binary paths', async t => {
   const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
   const key = 'telegram:direct-test.mp4';
@@ -381,7 +627,10 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
     assert.match(html, /data-kind="video"/);
     assert.match(html, /<span>24 B<\/span>\s*<span>MP4<\/span>/);
     assert.match(html, /\/assets\/css\/direct-download\.css/);
+    assert.match(html, /<html\b[^>]*\sdata-product-corners(?=[\s=>])/);
+    assert.match(html, /<script type="module" src="\/assets\/js\/product-corner-path\.js"><\/script>/);
     assert.doesNotMatch(html, /<script>alert/);
+    assert.doesNotMatch(html, /transfer-center\.js|data-admin-review/, 'a share landing does not open admin history');
   }
   assert.equal(env._db.prepare('SELECT share_download_count FROM files WHERE kv_key = ?').get(key).share_download_count, 1);
 
@@ -424,26 +673,147 @@ test('wide Telegram links serve HTML only for browser navigation and retain the 
   assert.equal((await direct.arrayBuffer()).byteLength, 4);
 });
 
-function mountDirectDownload(KVault, fileSize = 1024) {
+const directUrl = 'https://vault.test/file/video?dl=1&preview=1&password=secret&b=fixture';
+const downloadTick = () => new Promise(resolve => setImmediate(resolve));
+
+function schedulerPage(fetch, { href = directUrl, picker, navigator = {}, globals = {}, onHandoff = () => {} } = {}) {
+  const window = { location: new URL(href), showSaveFilePicker: picker };
+  const document = {
+    readyState: 'loading', addEventListener() {}, body: { appendChild() {} },
+    createElement() {
+      return { style: {}, setAttribute() {}, remove() {}, click() { onHandoff(this.href, this.download); } };
+    },
+  };
+  loadDownloader(fetch, {
+    window, document, navigator,
+    setTimeout(callback, delay) {
+      const timer = setTimeout(callback, delay);
+      if (delay === 60000 || delay === 1550) timer.unref();
+      return timer;
+    },
+    ...globals,
+  });
+  return window.KVault;
+}
+
+function mountDirectDownload(KVault, fileSize = 1024, windowOptions = {}, panelData = {}, advertiseLive = false) {
   const script = readFileSync(new URL('../assets/js/direct-download.js', import.meta.url), 'utf8');
+  const document = { body: {} };
   const elements = Object.fromEntries([
     'file-name', ...[
-      'progress', 'fill', 'percent', 'bytes', 'detail', 'status', 'start', 'start-label', 'pause', 'pause-label', 'cancel',
+      'progress', 'fill', 'percent', 'bytes', 'detail', 'status', 'start', 'start-label', 'browser-save', 'pause', 'pause-label', 'cancel',
       'feedback', 'feedback-title', 'feedback-message', 'reference', 'reference-id', 'copy', 'copy-status',
+      ...(advertiseLive ? ['live', 'live-note', 'live-counts'] : []),
     ].map(name => 'download-' + name),
   ].map(id => [id, {
-    style: {}, dataset: {}, addEventListener(_event, handler) { this.click = handler; },
+    style: {}, dataset: {}, focus() { document.activeElement = this; },
+    addEventListener(_event, handler) { this.click = () => { this.focus(); return handler(); }; },
   }]));
   elements['file-name'].textContent = 'video.mp4';
+  document.querySelector = () => ({ dataset: { fileSize: String(fileSize), ...panelData } });
+  document.getElementById = id => elements[id];
   vm.runInNewContext(script, {
-    URL, window: { KVault, location: { href: 'https://vault.test/file/video?dl=1&password=secret' } },
-    document: {
-      querySelector: () => ({ dataset: { fileSize: String(fileSize) } }),
-      getElementById: id => elements[id],
-    },
+    URL, window: { KVault, location: { href: directUrl }, ...windowOptions }, document,
   });
-  return (name) => elements['download-' + name];
+  return Object.assign((name) => elements['download-' + name], { document });
 }
+
+test('direct live control is a separate explicit choice, with delivered/verified/received counts and honest handoff text', async () => {
+  let options, finish; let starts = 0, pauses = 0, resumes = 0;
+  const ui = mountDirectDownload({
+    downloadBlobBudget: 8, detectInAppBrowser: () => null, canStageTelegramDownload: () => false,
+    canOfferTelegramLive: () => true,
+    scheduleDownload(input) {
+      options = input;
+      starts++;
+      input.onPrepare();
+      input.onJob({ cancel() {}, pause() { pauses++; input.onProgress({ ...counts, status: 'paused' }); },
+        resume() { resumes++; input.onProgress({ ...counts, status: 'downloading' }); } });
+      return new Promise(resolve => { finish = resolve; });
+    },
+  }, 12, {}, {}, true);
+  assert.equal(starts, 0);
+  assert.equal(ui('start').disabled, true, 'large legacy download requires a picker or staging');
+  assert.equal(ui('live').hidden, false, 'the experiment works independently of both');
+  assert.equal(ui('live-note').hidden, false);
+  const counts = { loaded: 9, total: 12, emittedBytes: 0, verifiedBytes: 4, receivedBytes: 9 };
+  const download = ui('live').click();
+  assert.equal(options.liveTelegram, true);
+  assert.equal(options.trackTransfer, false);
+  assert.equal(ui('status').textContent, '正在准备流式下载…');
+  assert.equal(ui('pause').hidden, true);
+  assert.equal(ui('cancel').disabled, false);
+  options.onProgress({ ...counts, status: 'downloading' });
+  assert.match(ui('status').textContent, /校验第 1 片/);
+  assert.equal(ui('percent').textContent, '0%', 'a later verified part cannot advance primary progress');
+  assert.equal(ui('bytes').textContent, '已交付 0 B / 12 B');
+  assert.equal(ui('live-counts').textContent, '已验证 4 B · 网络已接收 9 B（含重试）');
+  ui('pause').click();
+  assert.equal(ui('status').textContent, '已暂停');
+  ui('pause').click();
+  assert.deepEqual([pauses, resumes, starts], [1, 1, 1], 'resume reuses the same job');
+  options.onProgress({ ...counts, status: 'cooldown', cooldownSec: 7 });
+  assert.match(ui('detail').textContent, /7 秒/);
+  options.onProgress({ ...counts, status: 'offline' });
+  assert.match(ui('status').textContent, /等待网络恢复/);
+  options.onProgress({ status: 'saving', total: 12, emittedBytes: 12, verifiedBytes: 12, receivedBytes: 21, canCancel: true });
+  assert.equal(ui('status').textContent, '正在完成浏览器交付…');
+  assert.equal(ui('percent').textContent, '99%');
+  assert.equal(ui('cancel').disabled, false, 'waiting for worker EOF is still cancellable');
+  finish({ kind: 'handed-off', method: 'telegram-live', size: 12 });
+  await download;
+  assert.equal(ui('percent').textContent, '100%');
+  assert.match(ui('status').textContent, /已交付浏览器.*下载列表.*保存结果/);
+  assert.match(ui('feedback-message').textContent, /无法确认.*写入磁盘/);
+  assert.equal(starts, 1);
+});
+
+test('the live landing offers manual actions only after cancellation, rollback, or uncertain startup', async () => {
+  for (const [kind, attempted] of [['interrupted', true], ['cancelled', true], ['live-unavailable', false]]) {
+    let attempts = 0;
+    const ui = mountDirectDownload({
+      downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => false,
+      canOfferTelegramLive: () => true,
+      async scheduleDownload(input) {
+        attempts++;
+        input.onPrepare();
+        return { method: 'telegram-live', kind, attachmentAttempted: attempted, error: { reason: 'disabled' },
+          feedback: { message: kind === 'live-unavailable' ? '管理员已关闭流式下载实验' : undefined } };
+      },
+    }, 10, {}, {}, true);
+    await ui('live').click();
+    assert.equal(attempts, 1);
+    assert.equal(ui('start').disabled, false, 'old mode requires a fresh click');
+    if (attempted) {
+      assert.match(ui('feedback-title').textContent, /下载列表/);
+      assert.equal(ui('live').hidden, false, 'user may choose a fresh live session');
+    } else {
+      assert.equal(ui('live').hidden, true);
+      assert.match(ui('status').textContent, /管理员已关闭/);
+    }
+  }
+  for (const [supported, inApp] of [[false, null], [true, { name: '微信' }]]) {
+    const ui = mountDirectDownload({ downloadBlobBudget: 100, detectInAppBrowser: () => inApp,
+      canStageTelegramDownload: () => false, canOfferTelegramLive: () => supported,
+      scheduleDownload() { assert.fail('no automatic download'); } }, 10, {}, {}, true);
+    assert.equal(ui('live').hidden, true);
+    assert.equal(ui('live').disabled, true);
+  }
+});
+
+test('only a marked admin review enables shared transfer history, on an explicit download click', async () => {
+  for (const review of [false, true]) {
+    let enabled = 0, clicked = 0;
+    const ui = mountDirectDownload({
+      detectInAppBrowser: () => null, downloadBlobBudget: 10240, canStageTelegramDownload: () => false,
+      async scheduleDownload(input) { clicked++; assert.equal(input.trackTransfer, review); return { kind: 'guided' }; },
+    }, 10, { KVaultTransferCenter: { setHistoryEnabled(value) { assert.equal(value, true); enabled++; } } },
+    review ? { adminReview: 'authenticated' } : {});
+    assert.deepEqual([clicked, enabled], [0, 0]);
+    await ui('start').click();
+    assert.deepEqual([clicked, enabled], [1, review ? 1 : 0]);
+  }
+});
 
 test('the direct page starts on click, retains authentication, and shows progress and completion', async () => {
   let onProgress;
@@ -451,18 +821,18 @@ test('the direct page starts on click, retains authentication, and shows progres
   const size = 512 * 1024 * 1024;
   const ui = mountDirectDownload({
     downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
-    async prepareResumableDownload(url, name, bytes, source) {
-      assert.equal(new URL(url).searchParams.get('password'), 'secret');
-      assert.equal(new URL(url).searchParams.has('dl'), false);
-      assert.equal(name, 'video.mp4');
-      assert.equal(bytes, size);
-      assert.equal(source, 'direct');
-      return { url, writable: null };
-    },
-    downloadResumable(_url, options) {
-      assert.equal(options.requireTelegramChunks, true);
+    async scheduleDownload(options) {
+      assert.equal(new URL(options.url).searchParams.get('password'), 'secret');
+      assert.equal(options.fileName, 'video.mp4');
+      assert.equal(options.size, size);
+      assert.equal(options.source, 'direct');
+      assert.equal(options.telegram, true);
+      options.onPrepare(size);
+      await Promise.resolve();
       onProgress = options.onProgress;
-      return { promise: new Promise(resolve => { finish = resolve; }) };
+      const promise = new Promise(resolve => { finish = resolve; });
+      options.onJob({ cancel() {}, pause() {}, resume() {}, promise });
+      return promise;
     },
   }, size);
   assert.equal(onProgress, undefined);
@@ -471,6 +841,7 @@ test('the direct page starts on click, retains authentication, and shows progres
   await new Promise(setImmediate);
   assert.equal(ui('start').hidden, true);
   assert.equal(ui('cancel').hidden, false);
+  assert.equal(ui.document.activeElement, ui('pause'));
 
   onProgress({ status: 'downloading', loaded: size / 4, total: size });
   assert.equal(ui('percent').textContent, '25%');
@@ -482,12 +853,95 @@ test('the direct page starts on click, retains authentication, and shows progres
   assert.equal(ui('status').textContent, '正在保存到本地…');
   assert.equal(ui('percent').textContent, '99%');
 
-  finish({ ok: true, size });
+  finish({ kind: 'saved', size });
   await download;
   assert.equal(ui('percent').textContent, '100%');
   assert.equal(ui('feedback').dataset.tone, 'success');
   assert.equal(ui('start-label').textContent, '重新下载');
   assert.equal(ui('cancel').hidden, true);
+  assert.equal(ui.document.activeElement, ui('start'));
+});
+
+test('direct mocked picker interruption requires a separate browser-save click', async () => {
+  const size = 500 * 1024 * 1024;
+  let pickerCalls = 0;
+  const requests = [], downloads = [];
+  const picker = async () => { pickerCalls++; throw new DOMException('picker closed', 'AbortError'); };
+  const KVault = schedulerPage(async (url, options) => {
+    const query = new URL(url).searchParams;
+    assert.equal(query.get('password'), 'secret');
+    assert.equal(query.get('b'), 'fixture');
+    assert.equal(query.get('downloadSource'), 'direct');
+    assert.equal(query.has('dl'), false);
+    assert.equal(query.has('preview'), false);
+    assert.equal(options.credentials, 'include');
+    requests.push([options.method, options.headers.Range]);
+    return options.method === 'HEAD' ? telegramHead(8) : segmentResponse(options.headers.Range, 8);
+  }, {
+    picker, navigator: { storage: { getDirectory() {} }, serviceWorker: {} },
+    onHandoff: (url, name) => downloads.push([url, name]),
+  });
+  const ui = mountDirectDownload(KVault, size, { showSaveFilePicker: picker });
+  assert.equal(ui('browser-save').hidden, false);
+  const first = ui('start').click();
+  assert.equal(pickerCalls, 1, 'picker opens during the original click');
+  await first;
+  assert.equal(ui('status').textContent, '未选择保存位置，下载未开始');
+  assert.deepEqual(requests, [], 'dismissing the picker does not start a download');
+  await ui('browser-save').click();
+  assert.equal(pickerCalls, 1, 'explicit browser-save does not reopen the picker');
+  assert.equal(requests[0][0], 'HEAD');
+  assert.deepEqual(requests.slice(1).map(r => r[1]).sort(), ['bytes=0-3', 'bytes=4-7']);
+  assert.equal(downloads[0][1], 'video.mp4');
+  assert.equal(ui('status').textContent, '下载完成');
+});
+
+test('the direct page hides browser-save if staging is unavailable', async () => {
+  const size = 500 * 1024 * 1024;
+  const cancelled = new DOMException('picker closed', 'AbortError');
+  let requests = 0;
+  const picker = async () => { throw cancelled; };
+  const KVault = schedulerPage(async () => { requests++; throw new Error('unexpected request'); }, { picker });
+  const ui = mountDirectDownload(KVault, size, { showSaveFilePicker: picker });
+  assert.equal(ui('browser-save').hidden, true);
+  assert.equal(requests, 0, 'a cancelled chooser cannot start a job');
+  await ui('start').click();
+  assert.equal(ui('status').textContent, '未选择保存位置，下载未开始');
+  assert.equal(ui('browser-save').hidden, true);
+});
+
+test('the direct page offers one browser-save action when there is no native picker', async () => {
+  const size = 500 * 1024 * 1024;
+  let starts = 0;
+  const KVault = schedulerPage(async (_url, options) => {
+    if (options.method === 'HEAD') { starts++; return telegramHead(8); }
+    return segmentResponse(options.headers.Range, 8);
+  }, { navigator: { storage: { getDirectory() {} }, serviceWorker: {} } });
+  const ui = mountDirectDownload(KVault, size);
+  assert.equal(ui('start-label').textContent, '由浏览器保存');
+  assert.equal(ui('browser-save').hidden, true);
+  await ui('start').click();
+  assert.equal(starts, 1);
+  assert.equal(ui('status').textContent, '下载完成');
+});
+
+test('direct page preserves authentication on native handoff after a storage move', async () => {
+  const requests = [], handoffs = [];
+  const KVault = schedulerPage(async (url, options) => {
+    requests.push(options.method);
+    assert.equal(new URL(url).searchParams.get('password'), 'secret');
+    return new Response(null, { headers: { 'X-KVault-Storage': 'r2', 'Content-Length': '8' } });
+  }, { onHandoff: (url, name) => handoffs.push([new URL(url), name]) });
+  const ui = mountDirectDownload(KVault, 8);
+  await ui('start').click();
+  assert.deepEqual(requests, ['HEAD']);
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0][0].searchParams.get('dl'), '1');
+  assert.equal(handoffs[0][0].searchParams.get('password'), 'secret');
+  assert.equal(handoffs[0][0].searchParams.has('preview'), false);
+  assert.equal(handoffs[0][1], 'video.mp4');
+  assert.equal(ui('status').textContent, '已交给浏览器下载');
+  assert.equal(ui('feedback-title').textContent, '文件已不在 Telegram');
 });
 
 // Exercise the actual buttons, counter and scheduler; only the network and local writer are simulated.
@@ -496,57 +950,58 @@ for (const resumeImmediately of [false, true]) {
     const MiB = 1024 * 1024, block = 18 * MiB, size = 40 * MiB, recovered = MiB / 16;
     let now = 123456;
     const streams = [], ranges = [], writes = [];
-    const run = loadDownloader(async (_url, req) => {
+    const picker = async () => ({ async createWritable() { return {
+      write({ position, data }) { writes.push([position, data.size]); },
+      truncate() {}, close() {}, abort() {},
+    }; } });
+    const KVault = schedulerPage(async (_url, req) => {
       if (req.method === 'HEAD') return new Response(null, { headers: {
         'Content-Length': String(size), 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked',
         'X-KVault-Chunk-Size': String(block), ETag: '"v1"',
       } });
       const [_, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.Range).map(Number);
       ranges.push(start);
-      const body = start === block
+      const body = (start === block || start === block + 12 * MiB)
         ? new ReadableStream({ start(controller) { streams.push(controller); } })
         : new Uint8Array(end - start + 1);
       return new Response(body, { status: 206, headers: {
         'Content-Range': `bytes ${start}-${end}/${size}`, ETag: '"v1"',
       } });
-    }, { Date: class extends Date { static now() { return now; } } });
-    const ui = mountDirectDownload({
-      downloadBlobBudget: size, detectInAppBrowser: () => null,
-      prepareResumableDownload: async url => ({ url, writable: {
-        write({ position, data }) { writes.push([position, data.size]); },
-        truncate() {}, close() {}, abort() {},
-      } }),
-      downloadResumable: (url, options) => run(url, { ...options, maxConcurrency: 1 }),
-    }, size);
-    const tick = () => new Promise(resolve => setImmediate(resolve));
+    }, { picker, globals: { Date: class extends Date { static now() { return now; } } } });
+    const schedule = KVault.scheduleDownload;
+    KVault.scheduleDownload = input => schedule({ ...input, maxConcurrency: 1 });
+    // The displayed size opens the picker; the covered byte range and total
+    // are still controlled by the authenticated HEAD of this test object.
+    const ui = mountDirectDownload(KVault, 512 * MiB, { showSaveFilePicker: picker });
+    const tick = downloadTick;
     const transfer = ui('start').click();
     try {
       await tick();
       now += 1000;
-      streams[0].enqueue(new Uint8Array(12 * MiB));
+      streams[0].enqueue(new Uint8Array(12 * MiB + 128));
       await tick();
-      assert.equal(ui('progress').value, 30 * MiB);
+      assert.equal(ui('progress').value, 30 * MiB + 128);
       ui('pause').click();
       assert.equal(ui('pause-label').textContent, '继续下载');
       if (!resumeImmediately) {
         await tick();
-        assert.equal(ui('progress').value, block, 'only the completed first slice survives pause');
+        assert.equal(ui('progress').value, 30 * MiB, 'completed batches survive pause');
       }
       ui('pause').click();
       await tick();
-      assert.equal(ui('progress').value, block, 'a quick resume must still publish the asynchronous rollback');
+      assert.equal(ui('progress').value, 30 * MiB, 'a quick resume must still publish the asynchronous rollback');
       now += 1000;
       streams[1].enqueue(new Uint8Array(recovered));
       await tick();
-      assert.equal(ui('progress').value, block + recovered, 'first retried bytes move progress below the former high-water mark');
-      assert.equal(ui('fill').style.transform, `scaleX(${(block + recovered) / size})`);
+      assert.equal(ui('progress').value, 30 * MiB + recovered, 'the next range continues from the saved offset');
+      assert.equal(ui('fill').style.transform, `scaleX(${(30 * MiB + recovered) / size})`);
       assert.match(ui('detail').textContent, /KB\/s/);
-      streams[1].enqueue(new Uint8Array(block - recovered));
+      streams[1].enqueue(new Uint8Array(block - 12 * MiB - recovered));
       streams[1].close();
       await transfer;
       assert.equal(ui('percent').textContent, '100%');
-      assert.deepEqual(ranges, [0, block, block, 2 * block]);
-      assert.deepEqual(writes, [[0, block], [block, block], [2 * block, size - 2 * block]]);
+      assert.deepEqual(ranges, [0, block, 30 * MiB, 2 * block]);
+      assert.deepEqual(writes, Array.from({ length: 40 }, (_, i) => [i * MiB, MiB]));
     } finally {
       ui('cancel').click();
       await transfer;
@@ -555,17 +1010,70 @@ for (const resumeImmediately of [false, true]) {
 }
 
 function mountAdminDownload(KVault) {
-  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-  const start = html.indexOf('    async startTelegramDownload(');
-  const end = html.indexOf('    /* ================= 下载（交给浏览器原生下载栏）', start);
-  assert.ok(start >= 0 && end > start);
-  const methods = vm.runInNewContext('({' + html.slice(start, end) + '})', { KVault });
+  const { methods } = readAdminOptions({ KVault });
   const messages = [];
   return Object.assign(methods, {
-    telegramDownload: null, messages,
-    showToast(message, tone) { messages.push([message, tone]); },
+    baseURL: 'https://vault.test', telegramDownload: null, messages,
+    entryName(item) { return item.metadata.fileName; },
+    showToast(...args) { messages.push(args); },
   });
 }
+
+function adminTelegram(size) {
+  return { name: 'telegram:demo', metadata: { fileName: 'demo', fileSize: size,
+    storageType: 'telegram', telegramChunked: true } };
+}
+
+test('admin shows chooser interruption and browser-save only starts on its explicit action', async () => {
+  const size = 500 * 1024 * 1024;
+  const cancelled = new DOMException('picker closed', 'AbortError');
+  let picked = 0, started = 0;
+  const navigator = { storage: { getDirectory() {} }, serviceWorker: {} };
+  const KVault = schedulerPage(async (url, options) => {
+    assert.equal(new URL(url).searchParams.get('downloadSource'), 'admin');
+    if (options.method === 'HEAD') { started++; return telegramHead(8); }
+    return segmentResponse(options.headers.Range, 8);
+  }, {
+    href: 'https://vault.test/admin', navigator,
+    async picker() { picked++; throw cancelled; },
+  });
+  const admin = mountAdminDownload(KVault);
+  await admin.downloadEntry(adminTelegram(size));
+  assert.equal(admin.telegramDownload, null);
+  assert.equal(started, 0);
+  assert.match(admin.messages.at(-1)[0], /未选择保存位置/);
+  const action = admin.messages.at(-1)[2];
+  assert.equal(action.actionLabel, '由浏览器保存');
+  await action.action();
+  assert.equal(picked, 1);
+  assert.equal(started, 1);
+  assert.equal(admin.messages.at(-1)[1], 'success');
+
+  delete navigator.serviceWorker;
+  await admin.downloadEntry(adminTelegram(size));
+  assert.match(admin.messages.at(-1)[0], /未选择保存位置/);
+  assert.equal(admin.messages.at(-1)[2], undefined);
+  assert.equal(picked, 2);
+  assert.equal(started, 1);
+});
+
+test('admin reports interruption after a download starts without offering the picker alternative', async () => {
+  let aborted = 0;
+  const KVault = schedulerPage(async (_url, options) => options.method === 'HEAD'
+    ? telegramHead(8) : segmentResponse(options.headers.Range, 8), {
+    navigator: { storage: { getDirectory() {} }, serviceWorker: {} },
+    async picker() { return { async createWritable() { return {
+      write() {}, close() { throw new DOMException('interrupted', 'AbortError'); },
+      async abort() { aborted++; },
+    }; } }; },
+  });
+  const admin = mountAdminDownload(KVault);
+  await admin.downloadEntry(adminTelegram(500 * 1024 * 1024));
+  assert.deepEqual(admin.messages.at(-1).slice(0, 2), ['下载已中断，请重试', 'error']);
+  assert.equal(admin.telegramDownload, null);
+  assert.equal(aborted, 1);
+  assert.equal(admin.messages.at(-1)[2], undefined);
+});
 
 function holdDownloadProgressReport() {
   let sample;
@@ -579,7 +1087,11 @@ function holdDownloadProgressReport() {
     globals: {
       Date: class extends Date { static now() { return 500; } },
       setTimeout(callback, delay) {
-        if (delay !== 100) return setTimeout(callback, delay);
+        if (delay !== 100) {
+          const timer = setTimeout(callback, delay);
+          if (delay === 60000 || delay === 1550) timer.unref();
+          return timer;
+        }
         const token = {};
         sample = { token, callback };
         return token;
@@ -596,21 +1108,18 @@ test('admin download paints the latest bytes before the first Telegram slice fin
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const clock = holdDownloadProgressReport();
   let firstSlice;
-  const run = loadDownloader(async (_url, req) => {
+  const KVault = schedulerPage(async (_url, req) => {
     if (req.method === 'HEAD') return telegramHead(8);
     if (req.headers.Range === 'bytes=0-3') {
       const body = new ReadableStream({ start(controller) { firstSlice = controller; } });
       return new Response(body, { status: 206, headers: { 'Content-Range': 'bytes 0-3/8' } });
     }
     return segmentResponse(req.headers.Range, 8);
-  }, clock.globals);
-  const admin = mountAdminDownload({
-    guardDownload: () => false,
-    formatBytes: n => n + ' B',
-    prepareResumableDownload: async url => ({ url, writable: { write() {}, close() {}, async abort() {} } }),
-    downloadResumable: (url, options) => run(url, { ...options, maxConcurrency: 1 }),
-  });
-  const transfer = admin.startTelegramDownload('https://vault.test/file/demo', 'demo', 6);
+  }, { globals: clock.globals });
+  const schedule = KVault.scheduleDownload;
+  KVault.scheduleDownload = input => schedule({ ...input, maxConcurrency: 1 });
+  const admin = mountAdminDownload(KVault);
+  const transfer = admin.downloadEntry(adminTelegram(6));
   try {
     await tick();
     firstSlice.enqueue(Uint8Array.of(0));
@@ -670,15 +1179,16 @@ for (const action of ['pause', 'cancel']) {
 test('admin download clamps overreported bytes against the latest valid total', async () => {
   let report, finish;
   const admin = mountAdminDownload({
-    guardDownload: () => false,
     formatBytes: n => n + ' B',
-    prepareResumableDownload: async url => ({ url, writable: null }),
-    downloadResumable(_url, { onProgress }) {
+    async scheduleDownload({ onPrepare, onJob, onProgress, onSettled, file }) {
+      onPrepare(file.metadata.fileSize);
       report = onProgress;
-      return { promise: new Promise(resolve => { finish = resolve; }), cancel() {} };
+      const promise = new Promise(resolve => { finish = resolve; });
+      onJob({ promise, cancel() {} });
+      try { return await promise; } finally { onSettled(); }
     },
   });
-  const transfer = admin.startTelegramDownload('https://vault.test/file/demo', 'demo', 12);
+  const transfer = admin.downloadEntry(adminTelegram(12));
   await new Promise(resolve => setImmediate(resolve));
   try {
     report({ loaded: 15, total: 8 });
@@ -691,7 +1201,7 @@ test('admin download clamps overreported bytes against the latest valid total', 
     assert.equal(admin.telegramDownload.loaded, 0);
     assert.equal(admin.telegramDownload.total, 8);
   } finally {
-    finish({ ok: true });
+    finish({ kind: 'saved' });
     await transfer;
   }
 });
@@ -700,9 +1210,9 @@ test('the direct page displays the download error and reference separately', asy
   const id = '12345678-abcd-efab-1234-1234567890ab';
   const ui = mountDirectDownload({
     downloadBlobBudget: 100, detectInAppBrowser: () => null, canStageTelegramDownload: () => true,
-    async prepareResumableDownload(url) { return { url, writable: null }; },
-    downloadResumable() {
-      return { promise: Promise.reject(new Error('分段失败 (HTTP 503) · 下载编号 ' + id)) };
+    async scheduleDownload({ onPrepare }) {
+      onPrepare();
+      return { kind: 'failed', feedback: { message: '分段失败 (HTTP 503) · 下载编号 ' + id } };
     },
   });
   await ui('start').click();
@@ -716,16 +1226,22 @@ test('the direct page displays the download error and reference separately', asy
 test('the direct page offers system-browser guidance and copying in an in-app browser', async () => {
   let copied;
   let opened;
+  const { downloadGuideUrl } = schedulerPage(() => assert.fail('guidance must not transfer bytes'));
   const ui = mountDirectDownload({
     downloadBlobBudget: 100, detectInAppBrowser: () => ({ key: 'wechat' }), canStageTelegramDownload: () => false,
+    downloadGuideUrl,
     async copy(url) { copied = url; return true; },
-    guardDownload(url) { opened = url; },
+    async scheduleDownload({ guideUrl, url }) {
+      assert.equal(url, directUrl, 'transfer URL still retains authentication');
+      opened = downloadGuideUrl(guideUrl);
+      return { kind: 'guided' };
+    },
   });
   assert.equal(ui('feedback').dataset.tone, 'notice');
   assert.match(ui('feedback-message').textContent, /右上角菜单/);
   assert.equal(ui('copy').hidden, false);
   await ui('copy').click();
-  assert.match(copied, /password=secret/);
+  assert.equal(copied, 'https://vault.test/file/video?b=fixture', 'guidance never copies the password');
   assert.equal(ui('copy-status').textContent, '链接已复制');
   await ui('start').click();
   assert.equal(opened, copied);
@@ -777,8 +1293,9 @@ test('legacy KV shares and D1 bundles remain downloadable after their historical
 const fastRetryTimers = { setInterval: (callback) => setInterval(callback, 1) };
 const diagnosticId = '41e06ffa-487c-42cd-84f5-47fbd6eaffa0';
 
-test('a 503 retries the failed Telegram slice and keeps subsequent requests serial', async () => {
-  const size = 40;
+test('a 503 slows Telegram to one lane and recovers after four clean transfers', async () => {
+  const size = 68;
+  let cleanTransfers = 0;
   const initial = [];
   const calls = [];
   let active = 0;
@@ -800,16 +1317,18 @@ test('a 503 retries the failed Telegram slice and keeps subsequent requests seri
       });
     }
     active++;
+    if (cleanTransfers < 4) assert.equal(active, 1);
     peakRetries = Math.max(peakRetries, active);
     await new Promise(resolve => setTimeout(resolve, 15));
     active--;
+    cleanTransfers++;
     return segmentResponse(range, size);
   }, fastRetryTimers);
 
   const result = await download('https://vault.test/file/sample', { autoSave: false }).promise;
   assert.equal(calls.filter(range => range === initial[0].range).length, 2);
-  assert.equal(calls.length, 11);
-  assert.equal(peakRetries, 1, '503 must keep the remainder of the job serial');
+  assert.equal(calls.length, 18);
+  assert.ok(peakRetries >= 2 && peakRetries <= 3);
   assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: size }, (_, i) => i));
 });
 
@@ -849,6 +1368,213 @@ test('Telegram retries only the interrupted irregular slice at the original boun
   assert.deepEqual([...new Uint8Array(await result.blob.arrayBuffer())], Array.from({ length: 10 }, (_, i) => i));
 });
 
+for (const mode of ['resume', 'legacy', 'replace']) {
+  test('Telegram disk recovery after a near-complete slice: ' + mode, async () => {
+    const MiB = 1024 * 1024;
+    const size = 18 * MiB;
+    const first = Buffer.alloc(size, 0x43);
+    const replacement = Buffer.alloc(size - 19, 0x58);
+    const saved = Buffer.alloc(size);
+    const ranges = [];
+    let source = first;
+    let probes = 0;
+    let savedLength;
+    const tag = () => source === first ? '"v1"' : '"v2"';
+    const download = loadDownloader(async (_url, req) => {
+      if (req.method === 'HEAD') {
+        probes++;
+        const res = telegramHead(source.length);
+        res.headers.set('X-KVault-Chunk-Size', String(size));
+        if (mode !== 'legacy') res.headers.set('ETag', tag());
+        return res;
+      }
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.Range).map(Number);
+      ranges.push(start);
+      const responseHeaders = { 'Content-Range': `bytes ${start}-${end}/${source.length}` };
+      if (mode !== 'legacy') responseHeaders.ETag = tag();
+      if (ranges.length === 1) {
+        // A short body can end normally even though its Range promised a full slice.
+        return new Response(first.subarray(0, 17 * MiB + 53), { status: 206, headers: responseHeaders });
+      }
+      if (mode === 'replace' && ranges.length === 2) {
+        source = replacement;
+        return new Response(null, { status: 412, headers: { 'X-KVault-Download-Error': 'version-changed' } });
+      }
+      if (mode !== 'legacy') assert.equal(req.headers['If-Range'], tag());
+      return new Response(source.subarray(start, end + 1), { status: 206, headers: responseHeaders });
+    });
+    const result = await download('https://vault.test/file/large', { maxConcurrency: 1, writable: {
+      async write({ position, data }) {
+        assert.ok(data.size <= MiB);
+        Buffer.from(await data.arrayBuffer()).copy(saved, position);
+      },
+      async truncate(length) { savedLength = length; }, async close() {},
+    } }).promise;
+    assert.equal(probes, mode === 'replace' ? 2 : 1);
+    assert.deepEqual(ranges, mode === 'legacy' ? [0, 0] : mode === 'replace' ? [0, 17 * MiB, 0] : [0, 17 * MiB]);
+    assert.equal(savedLength, source.length);
+    const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+    assert.equal(hash(saved.subarray(0, savedLength)), hash(source));
+    assert.equal(result.metrics.receivedBytes - result.size, mode === 'resume' ? 53 : 17 * MiB + 53);
+    assert.equal(result.metrics.retries, 1);
+  });
+}
+
+test('replacing a same-size later part invalidates the previous If-Range before opening Telegram', async t => {
+  const env = { ...makeMigratedEnv(), TG_BOT_TOKEN: '12345:TEST' };
+  const key = 'telegram:changed.bin';
+  const metadata = { fileName: 'changed.bin', storageType: 'telegram', fileSize: 8,
+    telegramChunked: true, telegramFileId: 'first', uploadTime: 12345,
+    telegramChunks: [{ i: 0, fileId: 'first', size: 4 }, { i: 1, fileId: 'second', size: 4 }],
+  };
+  const request = (init) => onRequest({ env, params: { path: key },
+    request: new Request('https://vault.test/file/changed.bin', init), waitUntil() {},
+  });
+  const origin = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected fetch'); });
+  t.mock.method(console, 'warn', () => {});
+  await registerFileRecord(env, key, metadata);
+  const oldTag = (await request({ method: 'HEAD' })).headers.get('ETag');
+  assert.ok(oldTag);
+  metadata.telegramChunks[1].fileId = 'replacement';
+  await registerFileRecord(env, key, metadata);
+  const res = await request({ headers: { Range: 'bytes=6-7', 'If-Range': oldTag } });
+  assert.equal(res.status, 412);
+  assert.equal(res.headers.get('X-KVault-Download-Error'), 'version-changed');
+  assert.equal(origin.mock.callCount(), 0);
+});
+
+test('concurrent Telegram path fills belong to one flight, scope, binding and writer request', async t => {
+  clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
+  const getFile = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok:true, result:{ file_path:'docs/test.txt' } }));
+  const store = () => {
+    const puts = [];
+    return { puts, async get() { return null; }, async put(key, path, options) {
+      puts.push([key,path,options.expirationTtl]);
+    } };
+  };
+  const one = store(), two = store();
+  const resolve = (kv, scope, jobs) => getTelegramFilePathCached(
+    { img_url:kv, COLLECT_TELEGRAM_READ_SCOPE:scope }, 'cold-id',
+    jobs ? { waitUntil(job) { jobs.push(job); } } : null);
+  const jobs = Array.from({ length:5 }, () => []);
+  const results = await Promise.all([
+    resolve(one,'a',jobs[0]), resolve(two,'a',jobs[1]), resolve(one,'a',jobs[2]),
+    resolve(one,'b',jobs[3]), resolve(one,'b',jobs[4]),
+  ]);
+  assert.deepEqual(results,Array(5).fill('docs/test.txt'));
+  assert.equal(getFile.mock.callCount(),2,'each scope keeps its own getFile flight');
+  const entry = scope => ['tgpath:' + scope + ':cold-id','docs/test.txt',7*24*3600];
+  assert.deepEqual(one.puts,[entry('a'),entry('b')]);
+  assert.deepEqual(two.puts,[entry('a')]);
+  assert.deepEqual(jobs.map(j=>j.length),[1,1,0,1,0],'only writers own waitUntil jobs');
+  await Promise.all(jobs.flat());
+
+  clearTgFilePathMemoryCache();
+  const writes = [];
+  await Promise.all([resolve(one,'a',null), resolve(one,'a',writes)]);
+  await Promise.all(writes);
+  assert.equal(writes.length,1,'an untracked write cannot suppress a waitUntil-backed one');
+  assert.deepEqual(one.puts,[entry('a'),entry('b'),entry('a'),entry('a')]);
+  assert.equal(getFile.mock.callCount(),3,'a later cold lookup has independent fill state');
+});
+
+test('Telegram Range path fills are scoped to one cache key, writer request and cold flight', async t => {
+  clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  const writes = [];
+  let rejectNext = true;
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
+    async match() { return null; },
+    async put(key, entry) {
+      const fail = rejectNext;
+      rejectNext = false;
+      writes.push({ url: key.url, body: await entry.text(), ttl: entry.headers.get('Cache-Control') });
+      if (fail) throw new Error('local cache unavailable');
+    },
+  } } });
+  t.after(() => {
+    if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
+    else delete globalThis.caches;
+  });
+  t.mock.method(console, 'warn', () => {});
+  const getFile = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok: true, result: { file_path: 'docs/chunk.bin' } }));
+  const resolve = (origin, scope, jobs, prefetch = false) => getTelegramFilePathCached(
+    { COLLECT_TELEGRAM_READ_SCOPE: scope }, 'chunk-a',
+    { request: new Request(origin + '/file/example.bin'), ...(jobs && { waitUntil: p => jobs.push(p) }) },
+    { useKv: false, useEdgeCache: true, prefetch });
+  const a = 'https://vault-a.test', b = 'https://vault-b.test';
+  const jobs = Array.from({ length: 6 }, () => []);
+  assert.deepEqual(await Promise.all([
+    resolve(a, 'scope-a', jobs[0], true), resolve(a, 'scope-a', jobs[1]),
+    resolve(b, 'scope-a', jobs[2]), resolve(b, 'scope-a', jobs[3]),
+    resolve(a, 'scope-b', jobs[4]), resolve(a, 'scope-b', jobs[5]),
+  ]), Array(6).fill('docs/chunk.bin'));
+  assert.equal(getFile.mock.callCount(), 2);
+  assert.deepEqual(jobs.map(set => set.length), [1, 0, 1, 0, 1, 0]);
+  await Promise.all(jobs.flat());
+  const entry = (origin, scope) => ({
+    url: `${origin}/__kvault-tgpath/v1/${scope}%3Achunk-a`,
+    body: 'docs/chunk.bin', ttl: 'public, max-age=2700',
+  });
+  assert.deepEqual(writes, [entry(a, 'scope-a'), entry(b, 'scope-a'), entry(a, 'scope-b')]);
+
+  clearTgFilePathMemoryCache();
+  const tracked = [];
+  await Promise.all([resolve(a, 'scope-a'), resolve(a, 'scope-a'), resolve(a, 'scope-a', tracked)]);
+  await Promise.all(tracked);
+  assert.equal(tracked.length, 1, 'an untracked write cannot suppress a waitUntil-backed fill');
+  assert.deepEqual(writes.slice(3), Array(3).fill(entry(a, 'scope-a')));
+  assert.equal(getFile.mock.callCount(), 3, 'a subsequent cold flight can refill a failed write');
+});
+
+test('failed Telegram path persistence is best effort and is not remembered by a later flight', async t => {
+  clearTgFilePathMemoryCache(); t.after(clearTgFilePathMemoryCache);
+  const getFile = t.mock.method(globalThis,'fetch',async () =>
+    Response.json({ok:true,result:{file_path:'docs/test.txt'}}));
+  const jobs = [];
+  let puts = 0;
+  const env = {img_url:{async get(){ return null; }, async put() {
+    if (++puts === 1) throw new Error('fixture: path write unavailable');
+  }}};
+  const resolve = () => getTelegramFilePathCached(env,'retry-id',{waitUntil:p=>jobs.push(p)});
+  assert.deepEqual(await Promise.all([resolve(),resolve()]),['docs/test.txt','docs/test.txt']);
+  await Promise.all(jobs);
+  assert.equal(puts,1);
+  clearTgFilePathMemoryCache();
+  assert.equal(await resolve(),'docs/test.txt');
+  await Promise.all(jobs);
+  assert.equal(puts,2);
+  assert.equal(getFile.mock.callCount(),2);
+});
+
+test('ordinary Telegram files preserve Retry-After without refetching a valid path', async t => {
+  clearTgFilePathMemoryCache();
+  let fileCalls = 0, pathCalls = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).pathname.endsWith('/getFile')) {
+      pathCalls++;
+      if (pathCalls === 1) return Response.json({ parameters: { retry_after: 1 } }, { status: 429 });
+      return Response.json({ ok: true, result: { file_path: 'documents/test' } });
+    }
+    if (++fileCalls === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '6' } });
+    return new Response('ok');
+  });
+  const get = () => handleTelegramFile({ request: new Request('https://vault.test/file/test'),
+    env: { TG_BOT_TOKEN: '12345:TEST' } }, 'test');
+  const throttledPath = await get();
+  assert.equal(throttledPath.status, 429);
+  assert.equal(throttledPath.headers.get('Retry-After'), '1');
+  assert.equal(fileCalls, 0);
+  const throttledFile = await get();
+  assert.equal(throttledFile.status, 429);
+  assert.equal(throttledFile.headers.get('Retry-After'), '6');
+  assert.equal(await (await get()).text(), 'ok');
+  assert.equal(pathCalls, 2);
+  assert.equal(fileCalls, 2);
+});
+
 test('retry exhaustion identifies the failed slice and latest available download ID', async () => {
   let failures = 0;
   const download = loadDownloader(async (_url, options) => {
@@ -877,7 +1603,7 @@ test('Telegram refuses an unaligned fallback when the HEAD manifest boundaries a
   await assert.rejects(download('https://vault.test/file/sample', { autoSave: false }).promise, /无法确认 Telegram 分片边界/);
 });
 
-test('repeated body errors on one slice keep the job serial after recovery', async () => {
+test('repeated body errors recover within the existing concurrency cap', async () => {
   const size = 64;
   const initial = [];
   let failedReads = 0;
@@ -913,7 +1639,7 @@ test('repeated body errors on one slice keep the job serial after recovery', asy
 
   const result = await download('https://vault.test/file/sample', { autoSave: false }).promise;
   assert.equal(failedReads, 2);
-  assert.equal(peakAfterFailures, 1);
+  assert.ok(peakAfterFailures >= 1 && peakAfterFailures <= 3);
   assert.equal(result.blob.size, size);
 });
 
@@ -971,75 +1697,129 @@ test('a full 18 MiB Telegram slice passes the original body through the public r
 });
 
 test('admin list and preview both use the shared downloader for a large Telegram file', async () => {
-  const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-  function extract(begin, end) {
-    return html.slice(html.indexOf(begin), html.indexOf(end, html.indexOf(begin)));
-  }
-
-  const window = { location: { href: 'https://vault.test/admin', origin: 'https://vault.test' } };
-  loadDownloader(() => {}, { window });
-  const KVault = window.KVault;
   const size = 324 * 1024 * 1024;
   const large = { name: 'telegram:large.flac', metadata: {
     fileName: 'large.flac', fileSize: size, storageType: 'telegram', telegramChunked: true,
   } };
   const small = { name: 'small.flac', metadata: {
-    fileName: 'small.flac', fileSize: 1024, storageType: 'telegram',
+    fileName: 'small.flac', fileSize: 1024, storageType: 'telegram', telegramChunked: false,
   } };
-  const segmented = [];
-  const native = [];
-  const notices = [];
-  let previewFile;
-  let failDownload = false;
-  let finishDownload;
-  let aborted = false;
-  KVault.prepareResumableDownload = async (url, name, bytes, source) => {
-    assert.equal(name, large.metadata.fileName);
-    assert.equal(bytes, size);
-    assert.equal(source, 'admin');
-    return { url, writable: { async abort() { aborted = true; } } };
-  };
-  KVault.downloadResumable = (url, options) => {
-    segmented.push(url);
-    assert.equal(options.requireTelegramChunks, true);
-    options.onProgress({ loaded: size / 2, total: size });
-    return {
-      promise: failDownload ? Promise.reject(new Error('Telegram HTTP 503'))
-        : new Promise(resolve => { finishDownload = resolve; }),
-      cancel() {},
-    };
-  };
-  const admin = vm.runInNewContext('({' +
-    extract('    downloadEntry(item) {', '    /* ================= 下载（') +
-    extract('    openPreview(item, source) {', '    onSearchEscape(') +
-    '})', {
-      KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); } },
-    });
-  const menu = vm.runInNewContext('({' + extract('    fileActionGroups() {', '    allPageSelected() {') + '})');
-  Object.assign(admin, {
-    baseURL: 'https://vault.test', fileActionItem: large, pageEntries: [large, small],
-    entryName: file => file.metadata.fileName,
-    triggerDownload: (...args) => native.push(args),
-    showToast: (...args) => notices.push(args),
-    isShowMedia: () => false,
+  const shots = [], native = [], notices = [];
+  let previewFile, secondSlice, failDownload = false, aborted = false;
+  const clock = holdDownloadProgressReport();
+  const KVault = schedulerPage(async (url, options) => {
+    assert.equal(new URL(url).searchParams.get('downloadSource'), 'admin');
+    shots.push([options.method, options.headers.Range]);
+    if (options.method === 'HEAD') return failDownload ? new Response(null, { status: 404 }) : telegramHead(8);
+    if (options.headers.Range === 'bytes=0-3') return segmentResponse(options.headers.Range, 8);
+    assert.equal(options.headers.Range, 'bytes=4-7');
+    const body = new ReadableStream({ start(controller) { secondSlice = controller; } });
+    return new Response(body, { status: 206, headers: { 'Content-Range': 'bytes 4-7/8' } });
+  }, {
+    href: 'https://vault.test/admin', globals: clock.globals,
+    async picker(options) {
+      assert.equal(options.suggestedName, large.metadata.fileName);
+      return { async createWritable() { return { write() {}, close() {}, async abort() { aborted = true; } }; } };
+    },
+    onHandoff: (...args) => native.push(args),
   });
-
+  const schedule = KVault.scheduleDownload;
+  KVault.scheduleDownload = input => schedule({ ...input, maxConcurrency: 1 });
+  const { methods: { openPreview }, computed: menu } = readAdminOptions({
+    KVault, KVaultQuickLook: { open(files, index, _source, describe) { previewFile = describe(files[index]); }, close() {} },
+  });
+  const admin = Object.assign(mountAdminDownload(KVault), { openPreview,
+    fileActionItem: large, pageEntries: [large, small],
+    showToast: (...args) => notices.push(args), isShowMedia: () => false,
+  });
   const click = menu.fileActionGroups.call(admin).flat().find(action => action.id === 'download').run;
   const job = click();
-  await new Promise(setImmediate);
-  assert.equal(admin.telegramDownload.loaded, size / 2);
-  finishDownload();
-  await job;
+  try {
+    await downloadTick();
+    if (clock.pending) clock.flush();
+    assert.equal(admin.telegramDownload.loaded, 4);
+    assert.equal(admin.telegramDownload.total, 8);
+    secondSlice.enqueue(Uint8Array.of(4, 5, 6, 7));
+    secondSlice.close();
+    await job;
+  } finally {
+    admin.telegramDownload?.cancel();
+    await job;
+  }
   assert.equal(admin.telegramDownload, null);
-  assert.equal(segmented.length, 1);
+  assert.deepEqual(shots, [['HEAD', undefined], ['GET', 'bytes=0-3'], ['GET', 'bytes=4-7']]);
   assert.deepEqual(native, []);
 
   failDownload = true;
   admin.openPreview(large);
   await previewFile.download();
-  assert.equal(segmented.length, 2);
+  assert.deepEqual(shots.at(-1), ['HEAD', undefined]);
+  assert.equal(shots.length, 4);
   assert.ok(aborted);
-  assert.deepEqual(notices.at(-1), ['Telegram HTTP 503', 'error']);
-  admin.downloadEntry(small);
-  assert.deepEqual(native, [['https://vault.test/file/small.flac', 'small.flac']]);
+  assert.deepEqual(notices.at(-1).slice(0, 2), ['下载失败 (HTTP 404)', 'error']);
+  await admin.downloadEntry(small);
+  assert.deepEqual(native, [['https://vault.test/file/small.flac?dl=1', 'small.flac']]);
+});
+
+test('upload preview uses the real item-aware path during the click and preserves ordinary downloads', async () => {
+  const source = readFileSync(new URL('../assets/js/index.js', import.meta.url), 'utf8');
+  const section = source.slice(source.indexOf('      downloadRequest('), source.indexOf('      /* ===== 历史管理 ===== */'));
+  const size = 500 * 1024 * 1024;
+  const large = { url: 'https://vault.test/file/telegram%3Alarge.mp4', name: 'large.mp4',
+    metadata: { fileSize: size, storageType: 'telegram', telegramChunked: true } };
+  const ordinary = { url: 'https://vault.test/file/r2.mp4', name: 'r2.mp4', size, storageType: 'r2' };
+  const calls = [], notices = [];
+  let preview;
+  const KVault = schedulerPage(async (url, options) => {
+    const address = new URL(url);
+    if (address.pathname === '/file/r2.mp4') {
+      assert.equal(options.method, 'HEAD', 'ordinary attachment may only do the background history check');
+      return new Response(null, { status: 200 });
+    }
+    assert.equal(address.pathname, '/file/telegram%3Alarge.mp4');
+    assert.equal(address.searchParams.get('downloadSource'), 'home');
+    calls.push([options.method, options.headers.Range]);
+    return options.method === 'HEAD' ? telegramHead(8) : segmentResponse(options.headers.Range, 8);
+  }, {
+    href: 'https://vault.test/upload', navigator: { storage: { getDirectory() {} }, serviceWorker: {} },
+    async picker(options) {
+      calls.push(['picker', options.suggestedName]);
+      throw new DOMException('chooser closed', 'AbortError');
+    },
+    onHandoff: (url, name) => calls.push([url.startsWith('blob:') ? 'blob' : 'native', name]),
+  });
+  const app = Object.assign(vm.runInNewContext('({' + section + '})', {
+    KVault, KVaultQuickLook: {
+      open(files, index, _source, describe) { preview = describe(files[index]); },
+    },
+  }), {
+    uploadedFiles: [large, ordinary], downloadProgress: { active: false },
+    getCleanFileUrl: file => file.url, getDisplayName: file => file.name, markHistoryAsMissing() {},
+    showToast(...args) { notices.push(args); },
+  });
+  const quickLook = readFileSync(new URL('../assets/js/quick-look.js', import.meta.url), 'utf8');
+  const action = quickLook.slice(quickLook.indexOf('    function action(value) {'), quickLook.indexOf('    function destroy() {'));
+  function clickPreview() {
+    let outcome;
+    const click = vm.runInNewContext(action + '; action', {
+      KVault, current: { ...preview, download: () => { outcome = preview.download(); } }, closing: false,
+      safeUrl: () => null, destroy: () => calls.push(['close']),
+    });
+    assert.equal(click('download'), true);
+    return outcome;
+  }
+
+  app.openPreview(large);
+  const originalClick = clickPreview();
+  assert.deepEqual(calls, [['close'], ['picker', large.name]],
+    'close the modal and open the picker in the same click, not a later task');
+  await originalClick;
+  assert.match(notices.at(-1)[0], /未选择保存位置/);
+  assert.equal(calls.length, 2);
+  await notices.at(-1)[2].action();
+  assert.deepEqual(calls.slice(2), [['HEAD', undefined], ['GET', 'bytes=0-3'], ['GET', 'bytes=4-7'], ['blob', large.name]]);
+
+  app.openPreview(ordinary);
+  await clickPreview();
+  assert.deepEqual(calls.slice(-2), [['close'], ['native', ordinary.name]]);
 });

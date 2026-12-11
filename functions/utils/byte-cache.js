@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 字节缓存工具（下载延迟优化）
  *
@@ -70,6 +71,10 @@ const BYTE_CACHE_VERSION = 'v2';
  * 键里**刻意不带查询串**：带上 `?dl=1` 会让「预览」和「下载」各存一份同样的
  * 字节，白白翻倍回源与存储。两者的差异只有 Content-Disposition，而那是在
  * 缓存之外逐请求改写的。
+ * @param {string} requestUrl
+ * @param {string} fileId
+ * @param {string} [contentVersion]
+ * @returns {Request}
  */
 export function buildByteCacheKey(requestUrl, fileId, contentVersion) {
   const url = new URL(requestUrl);
@@ -92,7 +97,10 @@ const KNOWN_PREFIXES = [
   'r2:', 's3:', 'webdav:', 'hf:', 'github:', 'discord:', 'telegram:',
 ];
 
-/** 展开一个 ID 的所有等价缓存键形态。 */
+/** 展开一个 ID 的所有等价缓存键形态。
+ * @param {unknown} rawValue
+ * @returns {string[]}
+ */
 function equivalentIds(rawValue) {
   const item = String(rawValue || '');
   if (!item) return [];
@@ -123,7 +131,9 @@ function equivalentIds(rawValue) {
  */
 export async function purgeByteCache(origin, values) {
   if (!origin) return 0;
-  if (typeof caches === 'undefined' || !caches?.default) return 0;
+  // CacheStorage.default 是 workerd 的默认缓存，TS 5.9 的 DOM lib 未声明；
+  // 经 any 转换读同一属性，调用不变。
+  if (typeof caches === 'undefined' || !/** @type {any} */ (caches).default) return 0;
 
   const inputs = Array.isArray(values) ? values : [values];
   const ids = new Set();
@@ -135,7 +145,7 @@ export async function purgeByteCache(origin, values) {
   await Promise.all(
     [...ids].map(async (id) => {
       try {
-        const removed = await caches.default.delete(buildByteCacheKey(`${origin}/`, id));
+        const removed = await /** @type {any} */ (caches).default.delete(buildByteCacheKey(`${origin}/`, id));
         if (removed) purged += 1;
       } catch (error) {
         console.warn('byte cache purge failed:', error?.message || error);

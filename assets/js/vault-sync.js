@@ -191,6 +191,7 @@
         err.code = res.data?.code;
         throw err;
       }
+      if (typeof res.data.exists !== "boolean") throw new Error("无法确认云端密码库状态。");
       return {
         metaOnly: metaOnly,
         digest: res.data.digest,

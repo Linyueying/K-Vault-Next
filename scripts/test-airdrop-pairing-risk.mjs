@@ -6,7 +6,7 @@ import { onRequestPost as upload } from '../functions/api/airdrop/upload.js';
 import { onRequestGet as download } from '../functions/api/airdrop/download.js';
 import { onRequestPost as cancel } from '../functions/api/airdrop/cancel.js';
 import { assessAirdropFiles } from '../functions/utils/airdrop-risk.js';
-import { cleanupExpired } from '../functions/utils/airdrop.js';
+import { cleanupExpired, writeTempFile } from '../functions/utils/airdrop.js';
 import { makeMigratedEnv } from './test-utils.mjs';
 
 let reads = 0;
@@ -136,3 +136,75 @@ env._db.prepare("INSERT INTO airdrop_sessions (code, status, sender_token, recei
 const pending = await call(status, { code: pendingCode, token });
 assert.equal((await pending.json()).session.status, 'linked');
 console.log('✅ 6 位连接码直接配对、单收端、配对限流、交付宽限、风险下载门禁与取消');
+
+// Local multipart files and cloud streams share the same Telegram receipt contract.
+{
+  const tg = { TG_BOT_TOKEN: 'fixture', TG_CHAT_ID: 'test-chat', CUSTOM_BOT_API_URL: 'https://bot.invalid' };
+  const write = (name, body, size) => writeTempFile(tg, code, 'telegram', name, body, size, 0);
+  const calls = [];
+  const nativeFetch = globalThis.fetch;
+  const nativeRead = Response.prototype.arrayBuffer;
+  let explicitReads = 0;
+  try {
+    Response.prototype.arrayBuffer = function () {
+      explicitReads++;
+      return nativeRead.call(this);
+    };
+    globalThis.fetch = async (url, { method, body }) => {
+      const [[chatKey, chat], [field, part]] = [...body];
+      calls.push([String(url).split('/').pop(), method, chatKey, chat, field, part.name, part.type, await part.text()]);
+      return Response.json({ ok: true, result: { [field]: { file_id: 'receipt' }, message_id: 42 } });
+    };
+    const receipt = { key: 'receipt', meta: { messageId: 42, chatId: 'test-chat' } };
+    const local = new File(['music'], 'incoming.bin', { type: 'application/octet-stream' });
+    assert.deepEqual(await write('clip.mp3', local, local.size), receipt);
+    assert.deepEqual(await write('empty.txt', new Blob([], { type: 'text/plain' }), 0), receipt);
+    assert.equal(explicitReads, 0, 'local files must not be reread into an application ArrayBuffer');
+
+    assert.deepEqual(await write('cloud.mp4', new Response('video').body, 0), receipt);
+    assert.deepEqual(calls, [
+      ['sendAudio', 'POST', 'chat_id', 'test-chat', 'audio', 'clip.mp3', 'audio/mpeg', 'music'],
+      ['sendDocument', 'POST', 'chat_id', 'test-chat', 'document', 'empty.txt', 'text/plain', ''],
+      ['sendVideo', 'POST', 'chat_id', 'test-chat', 'video', 'cloud.mp4', 'video/mp4', 'video']
+    ]);
+    const oversized = new Blob([new Uint8Array(20 * 1024 * 1024 + 1)]);
+    await assert.rejects(write('too-big.bin', oversized, 1), /超出 Telegram 节点上限/);
+    await assert.rejects(write('unknown-size.bin', oversized.stream(), 0), /超出 Telegram 节点上限/);
+    assert.equal(calls.length, 3, 'oversized local and cloud payloads must never reach Telegram');
+  } finally {
+    Response.prototype.arrayBuffer = nativeRead;
+    globalThis.fetch = nativeFetch;
+  }
+  // Only the cloud selection route opts into the MIME-typed native Blob.
+  {
+    const source = new Response('selected bytes', { headers: { 'Content-Type': 'text/plain' } });
+    const responses = [];
+    const realBlob = Response.prototype.blob;
+    const realBuffer = Response.prototype.arrayBuffer;
+    try {
+      Response.prototype.blob = function () {
+        responses.push(this.headers.get('content-type'));
+        return realBlob.call(this);
+      };
+      Response.prototype.arrayBuffer = function () {
+        throw new Error('cloud selection must not create an application ArrayBuffer');
+      };
+      globalThis.fetch = async (url, { body }) => {
+        assert.match(String(url), /\/sendVideo$/);
+        const video = body.get('video');
+        assert.equal(video.name, 'from-cloud.mp4');
+        assert.equal(video.type, 'video/mp4');
+        assert.equal(await video.text(), 'selected bytes');
+        return Response.json({ ok: true, result: { video: { file_id: 'cloud-receipt' }, message_id: 43 } });
+      };
+      const result = await writeTempFile(tg, code, 'telegram', 'from-cloud.mp4', source.body, 0, 0, { cloudSource: true });
+      assert.deepEqual(responses, ['video/mp4']);
+      assert.deepEqual(result, { key: 'cloud-receipt', meta: { messageId: 43, chatId: 'test-chat' } });
+    } finally {
+      Response.prototype.blob = realBlob;
+      Response.prototype.arrayBuffer = realBuffer;
+      globalThis.fetch = nativeFetch;
+    }
+  }
+  console.log('✅ Telegram 本地投送不重读整文件，保持音视频路由、类型、空文件、实际大小上限及消息回执');
+}

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Secret redaction helpers (requirement #13).
  * Ensures full API Token secrets never leak into logs, error messages,
@@ -20,6 +21,14 @@
 const TOKEN_PATTERN = /kvault_[A-Za-z0-9-]+_[A-Za-z0-9_-]{16,}/g;
 const REDACTED = 'kvault_***REDACTED***';
 
+/**
+ * Replace any full `kvault_<tokenId>_<secret>` token in a string with a
+ * placeholder. Non-string input is returned unchanged.
+ *
+ * @template T
+ * @param {T} input - Text that may contain a token (or any other value)
+ * @returns {T | string} Redacted text for strings; non-strings pass through untouched
+ */
 export function redactSecrets(input) {
   if (typeof input !== 'string') return input;
   return input.replace(TOKEN_PATTERN, REDACTED);

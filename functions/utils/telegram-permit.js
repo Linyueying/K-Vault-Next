@@ -1,6 +1,13 @@
 import { ensureSchema } from './schema.js';
 import { envValue } from './env-config.js';
+import { isTelegramSessionId } from './upload-task.js';
 import { isChunkSha256 } from './upload-integrity.js';
+
+export const TELEGRAM_SEND_SPACING_MS = 3200;
+const RESERVATION_MS = 15000;
+// Local chunk XHRs time out after five minutes, including any buffered ingress.
+const LOCAL_INGRESS_DEADLINE_MS = 300000;
+const SENDING_LEASE_MS = 270000;
 
 export async function createTelegramSession(env, task) {
   if (!(await ensureSchema(env))?.ok) throw new Error('Telegram upload database unavailable');
@@ -10,22 +17,69 @@ export async function createTelegramSession(env, task) {
       task.chunkSize, task.totalChunks, JSON.stringify(task), Number(Boolean(task.remoteSourceId)), task.expiresAt).run();
 }
 
-// TG task ids use a dedicated namespace. Reading the immutable contract from
-// the same D1 database as prepare avoids KV propagation delays on a new session.
-export function isTelegramSessionId(id) {
-  return /^74[a-f0-9]{32}$/.test(id);
-}
-
-export async function readUploadTask(env, id) {
-  if (!isTelegramSessionId(id)) return env.img_url.get(`upload:${id}`, { type: 'json' });
-  const row = await env.DB.prepare('SELECT contract,expires_at FROM telegram_upload_sessions WHERE upload_id=?').bind(id).first();
-  return row ? { ...JSON.parse(row.contract), expiresAt: row.expires_at } : null;
-}
-
 // The terminal outcome is written by complete/abort under their existing task guard.
 // The same predicate fences both admission and receipt insertion against cancellation.
 const openSession = `s.expires_at > unixepoch() AND NOT EXISTS (
   SELECT 1 FROM telegram_upload_guards g WHERE g.guard_key=s.upload_id AND g.outcome IS NOT NULL)`;
+
+// A channel lease is deliberately reusable across tasks. This separate fence is
+// per upload (only next_index may send), not per channel, and never expires as a
+// license to repeat a send in the same live session. Reuse the existing D1
+// guard table, in a disjoint namespace. The sweep already removes old guards.
+const sendKey = id => 'tg-send:' + id;
+const SEND_RECOVERY_GRACE_SECONDS = 2 * 24 * 60 * 60;
+
+export function telegramResultUnknown(uploadId, chunkIndex, causeCode) {
+  return Response.json({
+    code: 'TG_RESULT_UNKNOWN', retryable: false, uploadId, chunkIndex, ...(causeCode ? { causeCode } : {}),
+    error: `Telegram 分片结果待核对，请检查目标频道中的 ${uploadId}.part${chunkIndex}，不要自动重发。`,
+  }, { status: 409 });
+}
+
+// Owner-bound witness survives an expired/missing task so a resume by its old
+// id cannot silently initialize a new send. No channel-wide wait is imposed.
+export async function readPendingTelegramSend(db, uploadId, ownerId) {
+  if (!isTelegramSessionId(uploadId)) return null;
+  // Both joins target primary keys; unrelated uploads must not scan the channel table.
+  const row = await db.prepare(`SELECT g.outcome,g.retain_until,p.until_ms FROM telegram_upload_guards g
+    LEFT JOIN telegram_channel_permits p ON p.chat_id=json_extract(g.outcome,'$.chatId')
+      AND p.upload_id=? AND p.ticket=g.lease_token AND p.sending=1
+    WHERE g.guard_key=? AND g.retain_until>=unixepoch()`).bind(uploadId, sendKey(uploadId)).first();
+  const pending = row?.outcome && JSON.parse(row.outcome);
+  return pending && pending.ownerId === ownerId
+    ? { chunkIndex: pending.chunkIndex, activeUntil: row.until_ms, retainUntil: row.retain_until }
+    : null;
+}
+
+export async function pendingTelegramSendResponse(db, uploadId, ownerId) {
+  const pending = await readPendingTelegramSend(db, uploadId, ownerId);
+  if (!pending) return null;
+  if (pending.activeUntil > Date.now()) {
+    return Response.json({ code: 'TG_TASK_BUSY', retryable: true, uploadId, chunkIndex: pending.chunkIndex,
+      error: 'Telegram 仍在确认该分片，请稍后重查原任务。' }, { status: 503, headers: { 'Retry-After': '3' } });
+  }
+  return telegramResultUnknown(uploadId, pending.chunkIndex);
+}
+
+// Reserve immediately before dispatch. Both this INSERT and the terminal task
+// guard use the same D1 primary. A lost acknowledgement cannot start a POST.
+export async function armTelegramSend(db, task, index, ticket) {
+  const result = await db.prepare(`INSERT INTO telegram_upload_guards(guard_key,lease_token,outcome,retain_until)
+    SELECT ?,?,?,MAX(s.expires_at,unixepoch())+? FROM telegram_upload_sessions s
+    JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
+    WHERE s.upload_id=? AND s.owner_id=? AND s.next_index=? AND ${openSession}
+      AND p.ticket=? AND p.chunk_index=? AND p.sending=1 AND p.until_ms>?
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_guards g WHERE g.guard_key=s.upload_id AND g.lease_until>unixepoch())
+    ON CONFLICT(guard_key) DO NOTHING`)
+    .bind(sendKey(task.uploadId), ticket, JSON.stringify({ ownerId: task.ownerId, chatId: task.telegramChatId, chunkIndex: index }),
+      SEND_RECOVERY_GRACE_SECONDS,
+      task.uploadId, task.ownerId, index, ticket, index, Date.now()).run();
+  return result.meta.changes === 1;
+}
+export function clearTelegramSend(db, id, ticket) {
+  return db.prepare('DELETE FROM telegram_upload_guards WHERE guard_key=? AND lease_token=?')
+    .bind(sendKey(id), ticket);
+}
 
 export async function prepareTelegramPart(env, owner, input) {
   const { uploadId, chunkIndex, attemptId, size, sha256 = '' } = input;
@@ -34,9 +88,19 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ error: '无效的发送申请' }, { status: 400 });
   }
   const db = env.DB;
-  const session = await db.prepare(`SELECT * FROM telegram_upload_sessions s
-    WHERE upload_id=? AND owner_id=? AND ${openSession}`).bind(uploadId, owner).first();
-  if (!session) return Response.json({ code: 'UPLOAD_EXPIRED' }, { status: 404 });
+  // Read only the scheduling fields. A replay can check its exact stored receipt
+  // from the same snapshot without another D1 round trip.
+  const session = await db.prepare(`SELECT s.chat_id,s.file_size,s.chunk_size,s.total_chunks,s.remote,s.next_index,
+      g.lease_token AS pending_ticket, active.until_ms AS active_until,
+      p.part_number AS receipt_number,p.etag AS receipt_etag,p.size AS receipt_size,p.sha256 AS receipt_sha
+    FROM telegram_upload_sessions s
+    LEFT JOIN upload_parts p ON p.upload_id=s.upload_id AND p.chunk_index=? AND p.chunk_index<s.next_index
+    LEFT JOIN telegram_upload_guards g ON g.guard_key=?
+    LEFT JOIN telegram_channel_permits active ON active.chat_id=s.chat_id AND active.ticket=g.lease_token AND active.sending=1
+    WHERE s.upload_id=? AND s.owner_id=? AND ${openSession}`).bind(chunkIndex, sendKey(uploadId), uploadId, owner).first();
+  if (!session) {
+    return await pendingTelegramSendResponse(db, uploadId, owner) || Response.json({ code: 'UPLOAD_EXPIRED' }, { status: 404 });
+  }
   const chat = session.chat_id;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
   if (chunkIndex >= session.total_chunks || size !== Math.min(session.chunk_size, session.file_size - chunkIndex * session.chunk_size)
@@ -44,45 +108,113 @@ export async function prepareTelegramPart(env, owner, input) {
     return Response.json({ error: '分片大小或摘要错误' }, { status: 400 });
   }
   if (chunkIndex < session.next_index) {
-    const receipt = await db.prepare(`SELECT part_number AS partNumber,etag,size,sha256 FROM upload_parts
-      WHERE upload_id=? AND chunk_index=?`).bind(uploadId, chunkIndex).first();
-    if (receipt?.size === size && (session.remote || receipt.sha256 === sha256)) {
-      return Response.json({ state: 'confirmed', ...receipt, success: true, reused: true });
+    if (session.receipt_size === size && (session.remote || session.receipt_sha === sha256)) {
+      return Response.json({ state: 'confirmed', partNumber: session.receipt_number,
+        etag: session.receipt_etag, size, sha256: session.receipt_sha, success: true, reused: true });
     }
     return Response.json({ code: 'UPLOAD_CONTENT_CHANGED' }, { status: 409 });
   }
   if (chunkIndex !== session.next_index) return Response.json({ code: 'TG_OUT_OF_ORDER' }, { status: 409 });
+  if (session.pending_ticket) {
+    // An in-flight sender can still commit a trusted receipt. Poll without
+    // superseding its lease, including after the browser signaled a pause.
+    const at = Date.now();
+    if (session.active_until > at) {
+      const retryAfterMs = Math.min(5000, session.active_until - at);
+      return Response.json({ state: 'wait', retryAt: at + retryAfterMs, retryAfterMs, reason: 'channel' });
+    }
+    return telegramResultUnknown(uploadId, chunkIndex);
+  }
+  const rawAborted = input?.abortedAttempt;
+  const abortedAttemptId = rawAborted && typeof rawAborted.attemptId === 'string' &&
+    /^[a-f0-9-]{36}$/i.test(rawAborted.attemptId) && rawAborted.attemptId !== attemptId
+    ? rawAborted.attemptId
+    : '';
+  const abortedChunkIndex = abortedAttemptId && Number.isInteger(rawAborted.chunkIndex) && rawAborted.chunkIndex >= 0
+    ? rawAborted.chunkIndex
+    : -1;
+  const allowReleaseSending = Boolean(abortedAttemptId && rawAborted.allowSending === true && !session.remote);
   const now = Date.now();
-  // One conditional write across the entire channel. Retry of a lost prepare response
-  // reads the same unconsumed ticket; an expired reservation always gets a new token.
-  await db.prepare(`INSERT INTO telegram_channel_permits
-    SELECT chat_id,upload_id,?,?,?,?,0,?,0 FROM telegram_upload_sessions s
-    WHERE upload_id=? AND next_index=? AND ${openSession}
-    AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND until_ms>?)
-    ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=excluded.chunk_index,
-    attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
-    WHERE until_ms<=? AND next_start_ms<=?`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
-      now + 15000, uploadId, chunkIndex, now, now, now).run();
-  const slot = await db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
-    (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
-    LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat).first();
+  // The write and its readback share one D1 round trip and transaction. A retry
+  // reads the same unconsumed ticket; consume still rechecks live channel state.
+  // A resumed run of the same upload may supersede its own unconsumed reservation
+  // (sending=0), or reclaim its own orphaned sending lease when the browser aborted
+  // mid-body before all chunk bytes were sent — still obeying channel pacing/cooldown.
+  const [reserved, slots] = await db.batch([
+    db.prepare(`INSERT INTO telegram_channel_permits
+      SELECT chat_id,upload_id,?,?,?,?,0,?,0 FROM telegram_upload_sessions s
+      WHERE upload_id=? AND next_index=? AND ${openSession}
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_guards WHERE guard_key=?)
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns c WHERE c.chat_id=s.chat_id AND until_ms>?)
+      ON CONFLICT(chat_id) DO UPDATE SET upload_id=excluded.upload_id,chunk_index=excluded.chunk_index,
+      attempt=excluded.attempt,ticket=excluded.ticket,sha256=excluded.sha256,sending=0,until_ms=excluded.until_ms
+      WHERE telegram_channel_permits.next_start_ms<=?
+      AND (
+        telegram_channel_permits.until_ms<=?
+        OR (
+          telegram_channel_permits.upload_id=excluded.upload_id
+          AND telegram_channel_permits.sending=0
+          AND (telegram_channel_permits.attempt<>excluded.attempt OR telegram_channel_permits.chunk_index<>excluded.chunk_index)
+        )
+        OR (
+          ?=1
+          AND telegram_channel_permits.upload_id=excluded.upload_id
+          AND telegram_channel_permits.chunk_index=?
+          AND telegram_channel_permits.attempt=?
+          AND telegram_channel_permits.sending=1
+        )
+      )`).bind(chunkIndex, attemptId, crypto.randomUUID(), sha256,
+        now + RESERVATION_MS, uploadId, chunkIndex, sendKey(uploadId), now, now, now,
+        Number(allowReleaseSending), abortedChunkIndex, abortedAttemptId),
+    db.prepare(`SELECT p.*,COALESCE(c.until_ms,0) AS cooldown FROM
+      (SELECT ? AS chat) target LEFT JOIN telegram_channel_permits p ON p.chat_id=target.chat
+      LEFT JOIN telegram_upload_cooldowns c ON c.chat_id=target.chat`).bind(chat),
+  ]);
+  const slot = slots?.results?.[0];
+  if (reserved?.success === false || slots?.success === false || !slot) {
+    throw new Error('Telegram permit batch unavailable');
+  }
   const at = Date.now();
   if (slot.cooldown <= at && slot.upload_id === uploadId && slot.chunk_index === chunkIndex &&
       slot.attempt === attemptId && slot.sha256 === sha256 && !slot.sending && slot.until_ms > at) {
     return Response.json({ state: 'send', ticket: slot.ticket, validForMs: slot.until_ms - at });
   }
-  const retryAt = Math.max(at + 500, slot.cooldown, slot.next_start_ms, Math.min(slot.until_ms, at + 5000));
-  return Response.json({ state: 'wait', retryAt, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
+  const canReclaim = slot.upload_id === uploadId && (
+    (!slot.sending && (slot.attempt !== attemptId || slot.chunk_index !== chunkIndex)) ||
+    (allowReleaseSending && Boolean(slot.sending) && slot.chunk_index === abortedChunkIndex && slot.attempt === abortedAttemptId)
+  );
+  const blockedUntil = Math.max(slot.cooldown, slot.next_start_ms, canReclaim ? 0 : Math.min(slot.until_ms, at + 5000));
+  const retryAt = blockedUntil > at ? blockedUntil : at + 500;
+  return Response.json({ state: 'wait', retryAt, retryAfterMs: retryAt - at, reason: slot.cooldown > at ? 'cooldown' : 'channel' });
 }
 
-export async function consumePermit(db, chat, uploadId, index, ticket, sha256) {
+// A proxy can finish receiving the local Blob before the Worker sees its headers.
+// The 15s reservation stays preemptible throughout ingress. For an authenticated
+// late request bound to the same unconsumed reservation AND prepare attempt,
+// issue a fresh ticket and consume it in one conditional write. Replacements,
+// replays, cancellation and cooldown all fail without reserving the channel.
+export async function consumePermit(db, task, index, ticket, sha256, attemptId) {
+  const { uploadId, telegramChatId: chat, ownerId } = task;
+  const lateAttempt = !task.remoteSourceId && typeof attemptId === 'string' &&
+    /^[a-f0-9-]{36}$/i.test(attemptId) ? attemptId : null;
   const now = Date.now();
-  const result = await db.prepare(`UPDATE telegram_channel_permits SET sending=1, until_ms=?, next_start_ms=?
-    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND until_ms>?
-    AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND next_index=? AND ${openSession})
-    AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
-    .bind(now + 270000, now + 3200, chat, uploadId, index, ticket, sha256, now, uploadId, index, chat, now).run();
-  return result.meta.changes === 1;
+  // Local ingress starts with the reservation. Recover its issue time from the
+  // old lease before replacing it, including for a ticket carried by a receipt.
+  // Remote range transfers start only when this Worker consumes the permit.
+  return db.prepare(`UPDATE telegram_channel_permits SET
+    ticket=CASE WHEN until_ms<=? THEN ? ELSE ticket END, sending=1, until_ms=?,
+    next_start_ms=(CASE WHEN ? THEN ? ELSE MIN(?, until_ms - ?) END) + ?
+    WHERE chat_id=? AND upload_id=? AND chunk_index=? AND ticket=? AND sha256=? AND sending=0 AND next_start_ms<=?
+    AND (until_ms>? OR (attempt=? AND until_ms>0 AND until_ms>?))
+    AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.chat_id=?
+      AND s.owner_id=? AND s.next_index=? AND ${openSession})
+    AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)
+    RETURNING ticket, next_start_ms AS nextStartAt`)
+    .bind(now, crypto.randomUUID(), now + SENDING_LEASE_MS,
+      Number(Boolean(task.remoteSourceId)), now, now, RESERVATION_MS, TELEGRAM_SEND_SPACING_MS,
+      chat, uploadId, index, ticket, sha256, now,
+      now, lateAttempt, now - (LOCAL_INGRESS_DEADLINE_MS - RESERVATION_MS),
+      uploadId, chat, ownerId, index, chat, now).first();
 }
 
 export function releasePermit(db, chat, ticket) {
@@ -90,23 +222,84 @@ export function releasePermit(db, chat, ticket) {
     .bind(chat, ticket);
 }
 
-export async function commitReceipt(db, task, index, ticket, receipt) {
+export function releaseUploadPermit(db, uploadId) {
+  return db.prepare('UPDATE telegram_channel_permits SET until_ms=0 WHERE upload_id=? AND until_ms>0')
+    .bind(uploadId);
+}
+
+async function writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt) {
   const { uploadId, telegramChatId: chat } = task;
   // D1 batch is transactional. A fenced INSERT produces zero rows; the cursor can
   // advance only for the exact Telegram message inserted by this operation.
-  const [insert] = await db.batch([
+  const statements = [
     db.prepare(`INSERT INTO upload_parts(upload_id,chunk_index,part_number,etag,size,uploaded_at,expires_at,sha256)
       SELECT s.upload_id,?,?,?,?,?,s.expires_at,? FROM telegram_upload_sessions s
       JOIN telegram_channel_permits p ON p.chat_id=s.chat_id AND p.upload_id=s.upload_id
       WHERE s.upload_id=? AND s.next_index=? AND ${openSession}
       AND p.chunk_index=? AND p.ticket=? AND p.sending=1 AND p.until_ms>?`)
-      .bind(index, index + 1, receipt.etag, receipt.size, Date.now(), receipt.sha256, uploadId, index, index, ticket, Date.now()),
+      .bind(index, index + 1, receipt.etag, receipt.size, uploadedAt, receipt.sha256, uploadId, index, index, ticket, Date.now()),
     db.prepare(`UPDATE telegram_upload_sessions SET next_index=next_index+1, expires_at=unixepoch()+86400 WHERE upload_id=? AND next_index=?
       AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)`)
       .bind(uploadId, index, uploadId, index, receipt.etag),
-    releasePermit(db, chat, ticket),
-  ]);
-  return insert.meta.changes === 1;
+  ];
+  // Only hand the channel back to a lone active upload. An abandoned
+  // session can disable this shortcut until expiry without blocking prepare.
+  const now = Date.now();
+  let nextTicket;
+  const expires = now + RESERVATION_MS;
+  const canOffer = index + 1 < task.totalChunks &&
+    (task.remoteSourceId ? nextSha === '' : isChunkSha256(nextSha));
+  if (canOffer) {
+    nextTicket = crypto.randomUUID();
+    statements.push(db.prepare(`UPDATE telegram_channel_permits
+      SET chunk_index=?,ticket=?,sha256=?,sending=0,until_ms=?
+      WHERE chat_id=? AND ticket=? AND sending=1 AND until_ms>? AND next_start_ms<=?
+      AND EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=? AND s.next_index=? AND ${openSession})
+      AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_sessions s WHERE s.chat_id=? AND s.upload_id<>?
+        AND s.next_index<s.total_chunks AND ${openSession})
+      AND NOT EXISTS (SELECT 1 FROM telegram_upload_cooldowns WHERE chat_id=? AND until_ms>?)`)
+      .bind(index + 1, nextTicket, nextSha, expires, chat, ticket, now, now, uploadId, index + 1,
+        uploadId, index, receipt.etag, chat, uploadId, chat, now));
+  }
+  // Cursor and receipt become authoritative atomically. A fenced/zero-row
+  // write MUST NOT clear the pending witness.
+  statements.push(db.prepare(`DELETE FROM telegram_upload_guards WHERE guard_key=? AND lease_token=?
+    AND EXISTS (SELECT 1 FROM upload_parts WHERE upload_id=? AND chunk_index=? AND etag=?)`)
+    .bind(sendKey(uploadId), ticket, uploadId, index, receipt.etag));
+  statements.push(releasePermit(db, chat, ticket));
+  const [insert, , handoff] = await db.batch(statements);
+  return {
+    saved: insert.meta.changes === 1,
+    nextPermit: canOffer && handoff.meta.changes === 1
+      ? { chunkIndex: index + 1, ticket: nextTicket, validForMs: Math.max(0, expires - Date.now()) }
+      : undefined,
+  };
+}
+
+// Recovery only, never on a normal successful commit. A lost D1 acknowledgement
+// is not proof that the transaction failed. Match this exact upstream message and
+// the advanced cursor before confirming a part without a batch acknowledgement.
+async function hasCommittedTelegramReceipt(db, task, index, receipt) {
+  return Boolean(await db.prepare(`SELECT 1 FROM upload_parts p
+    JOIN telegram_upload_sessions s ON s.upload_id=p.upload_id
+    WHERE s.upload_id=? AND s.owner_id=? AND s.chat_id=? AND s.next_index>? AND ${openSession}
+    AND p.chunk_index=? AND p.etag=? AND p.size=? AND p.sha256 IS ?`)
+    .bind(task.uploadId, task.ownerId, task.telegramChatId, index, index,
+      receipt.etag, receipt.size, receipt.sha256).first());
+}
+
+export async function commitReceipt(db, task, index, ticket, receipt, nextSha) {
+  const uploadedAt = Date.now();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await writeReceipt(db, task, index, ticket, receipt, nextSha, uploadedAt).catch(() => null);
+    if (result?.saved) return result;
+    if (await hasCommittedTelegramReceipt(db, task, index, receipt).catch(() => false)) return { saved: true };
+    // A completed batch with zero inserts was fenced. Only an ambiguous D1
+    // failure merits another write, which rechecks the live lease and session.
+    if (result) break;
+  }
+  return { saved: false };
 }
 
 export async function listTelegramReceipts(env, uploadId) {

@@ -1,13 +1,15 @@
 import { envValue } from '../../utils/env-config.js';
-import { createS3Client } from '../../utils/s3client.js';
-import { uploadToDiscord } from '../../utils/discord.js';
-import { hasHuggingFaceConfig, uploadToHuggingFace } from '../../utils/huggingface.js';
-import { hasWebDAVConfig, normalizeWebDAVPath, uploadToWebDAV } from '../../utils/webdav.js';
-import { hasGitHubConfig, normalizeGitHubStoragePath, uploadToGitHub } from '../../utils/github.js';
+import { BufferedProviderError, isBufferedUploadBackend, saveBufferedUpload } from '../../utils/buffered-upload.js';
+import { persistMirrorMetadata } from '../../utils/upload-record.js';
+import { isUploadBackendConfigured } from '../../utils/upload-capabilities.js';
+import { normalizeFolderPath } from '../../utils/file-list.js';
+import { ImportError, readImportImage } from '../../utils/import-image-body.js';
+import { DISCORD_UPLOAD_LIMIT, HUGGINGFACE_UPLOAD_LIMIT, GITHUB_CONTENTS_UPLOAD_LIMIT, MAX_V1_IMPORT_BYTES } from '../../utils/chunk-limits.js';
+import { getGitHubConfig } from '../../utils/github.js';
 import {
   buildTelegramBotApiUrl,
   buildTelegramDirectLink,
-  createSignedTelegramFileId,
+  buildTelegramDirectId,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
   sendTelegramUploadNotice,
@@ -18,7 +20,7 @@ import {
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 import { checkUploadPolicy } from '../../utils/policy-enforce.js';
 import { MAX_REDIRECTS, sniffImageMime, validateRedirectLocation, validateRemoteUrl } from '../../utils/ssrf-guard.js';
-import { deriveIndexId, putRecordIndex, putKvFileMetadata } from '../../utils/file-record.js';
+import { deriveIndexId, canDiscardUncommittedFile } from '../../utils/file-record.js';
 import { findDuplicate, recordDuplicate } from '../../utils/dedup-index.js';
 
 /**
@@ -28,41 +30,15 @@ import { findDuplicate, recordDuplicate } from '../../utils/dedup-index.js';
  * deduplication and storage routing. Requires "upload" scope (middleware).
  */
 
-const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30000;
 const MB = 1024 * 1024;
 const DEDUP_TTL_SECONDS = 90 * 24 * 3600;
 
 const STORAGE_LIMITS = {
-  discord: { maxBytes: 25 * MB, message: 'Discord uploads are capped at 25MB.' },
-  huggingface: { maxBytes: 35 * MB, message: 'HuggingFace uploads are capped at 35MB.' },
+  discord: { maxBytes: DISCORD_UPLOAD_LIMIT, message: 'Discord uploads are capped at 25MB.' },
+  huggingface: { maxBytes: HUGGINGFACE_UPLOAD_LIMIT, message: 'HuggingFace uploads are capped at 35MB.' },
   telegram: { maxBytes: 50 * MB, message: 'Telegram uploads are capped at 50MB.' },
 };
-
-class ImportError extends Error {
-  constructor(code, message, status = 400) {
-    super(message);
-    this.code = code;
-    this.status = status;
-  }
-}
-
-function normalizeFolderPath(value) {
-  const raw = String(value || '').replace(/\\/g, '/').trim();
-  const output = [];
-  for (const part of raw.split('/')) {
-    const piece = part.trim();
-    if (!piece || piece === '.') continue;
-    if (piece === '..') { output.pop(); continue; }
-    output.push(piece);
-  }
-  return output.join('/');
-}
-
-function joinStoragePath(folderPath, fileName) {
-  const base = normalizeFolderPath(folderPath);
-  return base ? `${base}/${fileName}` : fileName;
-}
 
 function getExtensionFromMime(mime) {
   const map = {
@@ -75,11 +51,6 @@ function getExtensionFromMime(mime) {
 
 function randomId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-}
-
-async function sha256HexBuffer(buffer) {
-  const digest = await crypto.subtle.digest('SHA-256', buffer);
-  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Strict remote fetch with SSRF checks on every redirect hop. */
@@ -107,6 +78,7 @@ async function fetchRemoteStrict(rawUrl, maxBytes) {
     }
 
     if ([301, 302, 303, 307, 308].includes(response.status)) {
+      void response.body?.cancel().catch(() => {});
       const location = response.headers.get('Location');
       if (!location) throw new ImportError('IMPORT_UPSTREAM_ERROR', 'Redirect response without Location header.', 502);
       const redirectCheck = validateRedirectLocation(location, currentUrl);
@@ -115,61 +87,21 @@ async function fetchRemoteStrict(rawUrl, maxBytes) {
       continue;
     }
 
-    if (!response.ok) {
+    if (!response.ok || response.status === 206 || response.headers.has('Content-Range')) {
+      void response.body?.cancel().catch(() => {});
       throw new ImportError('IMPORT_UPSTREAM_ERROR', `Upstream returned HTTP ${response.status}.`, 502);
     }
 
-    // Content-Length is a pre-check only; the stream cap below is authoritative.
-    const contentLength = Number(response.headers.get('Content-Length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      throw new ImportError('IMPORT_TOO_LARGE', `Remote file exceeds the ${maxBytes} byte limit.`, 413);
-    }
-
-    const reader = response.body?.getReader();
-    if (!reader) throw new ImportError('IMPORT_EMPTY', 'Remote response has no body.', 400);
-
-    const chunks = [];
-    let received = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        received += value.byteLength;
-        if (received > maxBytes) {
-          throw new ImportError('IMPORT_TOO_LARGE', `Remote file exceeds the ${maxBytes} byte limit.`, 413);
-        }
-        chunks.push(value);
-      }
-    } catch (error) {
-      try { await reader.cancel(); } catch { /* noop */ }
-      if (error instanceof ImportError) throw error;
-      throw new ImportError('IMPORT_UPSTREAM_ERROR', `Download interrupted: ${error?.message || 'stream error'}`, 502);
-    }
-
-    const buffer = concatChunks(chunks, received);
-    if (buffer.byteLength === 0) {
-      throw new ImportError('IMPORT_EMPTY', 'Remote file is empty.', 400);
-    }
-
-    return { buffer, contentType: response.headers.get('Content-Type') || '', finalUrl: currentUrl };
+    const image = await readImportImage(response, maxBytes);
+    return { image, contentType: response.headers.get('Content-Type') || '', finalUrl: currentUrl };
   }
 
   throw new ImportError('SSRF_BLOCKED', `Too many redirects (max ${MAX_REDIRECTS}).`, 400);
 }
 
-function concatChunks(chunks, totalLength) {
-  const output = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    output.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return output.buffer;
-}
-
 /** Decide the final MIME: sniffed magic bytes win; SVG is rejected by default. */
-function resolveImportMime(buffer, contentTypeHeader, fileName) {
-  const sniffed = sniffImageMime(new Uint8Array(buffer.slice(0, 32)));
+function resolveImportMime(headBytes, contentTypeHeader, fileName) {
+  const sniffed = sniffImageMime(headBytes);
   const header = String(contentTypeHeader || '').split(';')[0].trim().toLowerCase();
   const name = String(fileName || '').toLowerCase();
 
@@ -178,7 +110,7 @@ function resolveImportMime(buffer, contentTypeHeader, fileName) {
   }
   if (!sniffed) {
     // Text-based rejection: XML/SVG payloads sniff as null.
-    const head = new TextDecoder().decode(new Uint8Array(buffer.slice(0, 256))).trim().toLowerCase();
+    const head = new TextDecoder().decode(headBytes).trim().toLowerCase();
     if (head.startsWith('<?xml') || head.startsWith('<svg') || head.includes('<svg')) {
       throw new ImportError('IMPORT_MIME_BLOCKED', 'SVG imports are disabled by default (XSS risk).', 415);
     }
@@ -193,25 +125,18 @@ function resolveImportMime(buffer, contentTypeHeader, fileName) {
   return sniffed;
 }
 
-function checkStorageLimit(storage, sizeBytes) {
-  const limit = STORAGE_LIMITS[storage];
-  if (limit && sizeBytes > limit.maxBytes) {
-    throw new ImportError('IMPORT_TOO_LARGE', limit.message, 413);
-  }
-}
-
 /* ---------- storage dispatch (KV metadata layout matches upload-from-url) ---------- */
 
 function appendCommonMetadata(metadata, folderPath) {
   return folderPath ? { ...metadata, folderPath } : metadata;
 }
 
-async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  const file = new File([new Blob([bytes], { type: mime })], fileName, { type: mime });
+async function uploadToTelegramStorage(env, { image, mime, fileName, extension, fileSize, folderPath }) {
+  const file = image.toFile(fileName, mime);
   const { method: apiEndpoint, field } = getTelegramUploadMethodAndField(mime);
 
   const formData = new FormData();
-  formData.append('chat_id', envValue(env, 'TG_CHAT_ID') || envValue(env, 'TG_CHAT_ID'));
+  formData.append('chat_id', envValue(env, 'TG_CHAT_ID'));
   formData.append(field, file);
 
   let response = await fetch(buildTelegramBotApiUrl(env, apiEndpoint), { method: 'POST', body: formData });
@@ -219,7 +144,7 @@ async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, 
 
   if (!response.ok && apiEndpoint === 'sendAudio') {
     const docFormData = new FormData();
-    docFormData.append('chat_id', envValue(env, 'TG_CHAT_ID') || envValue(env, 'TG_CHAT_ID'));
+    docFormData.append('chat_id', envValue(env, 'TG_CHAT_ID'));
     docFormData.append('document', file);
     response = await fetch(buildTelegramBotApiUrl(env, 'sendDocument'), { method: 'POST', body: docFormData });
     data = await response.json().catch(() => ({}));
@@ -235,22 +160,8 @@ async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, 
   }
 
   const messageId = data?.result?.message_id;
-  let directId = `${telegramFileId}.${extension}`;
-  if (shouldUseSignedTelegramLinks(env)) {
-    const signedId = await createSignedTelegramFileId(
-      { fileId: telegramFileId, fileExtension: extension, fileName, mimeType: mime, fileSize, messageId },
-      env
-    );
-    // fail-closed：没有配置签名密钥时拒绝生成，而不是退化成「人人都可伪造」的内置常量
-    if (!signedId) {
-      throw new ImportError(
-        'SIGNED_LINK_SECRET_NOT_CONFIGURED',
-        SIGNED_LINK_SECRET_MISSING_MESSAGE,
-        503
-      );
-    }
-    directId = signedId;
-  }
+  const directId = await buildTelegramDirectId(telegramFileId, extension, fileName, mime, fileSize, messageId, env);
+  if (!directId) throw new ImportError('SIGNED_LINK_SECRET_NOT_CONFIGURED', SIGNED_LINK_SECRET_MISSING_MESSAGE, 503);
 
   if (env.img_url && shouldWriteTelegramMetadata(env)) {
     // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
@@ -267,13 +178,12 @@ async function uploadToTelegramStorage(env, { bytes, mime, fileName, extension, 
       telegramChatId: envValue(env, 'TG_CHAT_ID'),
       signedLink: shouldUseSignedTelegramLinks(env),
     }, folderPath);
-    await putKvFileMetadata(env, `${telegramFileId}.${extension}`, recordMetadata);
-    await putRecordIndex(env, `${telegramFileId}.${extension}`, { metadata: recordMetadata });
+    await persistMirrorMetadata(env, `${telegramFileId}.${extension}`, recordMetadata);
   }
 
   try {
     await sendTelegramUploadNotice({
-      chatId: envValue(env, 'TG_CHAT_ID') || envValue(env, 'TG_CHAT_ID'),
+      chatId: envValue(env, 'TG_CHAT_ID'),
       replyToMessageId: messageId || undefined,
       directLink: buildTelegramDirectLink(env, directId, ''),
       fileId: telegramFileId,
@@ -300,124 +210,37 @@ async function uploadToR2Storage(env, { bytes, mime, fileName, extension, fileSi
       TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
       fileName, fileSize, storageType: 'r2', r2Key: objectKey,
     }, folderPath);
-    await putKvFileMetadata(env, `r2:${objectKey}`, recordMetadata);
-    await putRecordIndex(env, `r2:${objectKey}`, { metadata: recordMetadata });
+    const key = `r2:${objectKey}`;
+    try {
+      await persistMirrorMetadata(env, key, recordMetadata);
+    } catch (error) {
+      if (await canDiscardUncommittedFile(env, key)) await env.R2_BUCKET.delete(objectKey).catch(() => {});
+      throw error;
+    }
   }
   return { fileId: objectKey, directId: `r2:${objectKey}` };
 }
 
-async function uploadToS3Storage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  if (!env.S3_ENDPOINT || !env.S3_ACCESS_KEY_ID) throw new ImportError('STORAGE_NOT_CONFIGURED', 'S3 is not configured.', 400);
-  const s3 = createS3Client(env);
-  const fileId = randomId('s3');
-  const objectKey = `${fileId}.${extension}`;
-  await s3.putObject(objectKey, bytes, {
-    contentType: mime,
-    metadata: { 'x-amz-meta-filename': fileName, 'x-amz-meta-uploadtime': Date.now().toString() },
-  });
-  if (env.img_url) {
-    // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-    const recordMetadata = appendCommonMetadata({
-      TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-      fileName, fileSize, storageType: 's3', s3Key: objectKey,
-    }, folderPath);
-    await putKvFileMetadata(env, `s3:${objectKey}`, recordMetadata);
-    await putRecordIndex(env, `s3:${objectKey}`, { metadata: recordMetadata });
+async function storeImage(env, storage, file) {
+  if (storage === 'r2') return uploadToR2Storage(env, { ...file, bytes: file.image.binaryBody() });
+  if (storage === 'telegram') return uploadToTelegramStorage(env, file);
+  if (!isUploadBackendConfigured(storage, env)) {
+    throw new ImportError('STORAGE_NOT_CONFIGURED', `${storage} is not configured.`, 400);
   }
-  return { fileId: objectKey, directId: `s3:${objectKey}` };
-}
-
-async function uploadToDiscordStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  if (!env.DISCORD_WEBHOOK_URL && !env.DISCORD_BOT_TOKEN) throw new ImportError('STORAGE_NOT_CONFIGURED', 'Discord is not configured.', 400);
-  const result = await uploadToDiscord(bytes, mime, env);
-  if (!result.success) throw new ImportError('UPLOAD_FAILED', `Discord upload failed: ${result.error}`, 502);
-  const fileId = randomId('discord');
-  const kvKey = `discord:${fileId}.${extension}`;
-  if (env.img_url) {
-    // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-    const recordMetadata = appendCommonMetadata({
-      TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-      fileName, fileSize, storageType: 'discord',
-      discordChannelId: result.channelId, discordMessageId: result.messageId,
-      discordAttachmentId: result.attachmentId, discordUploadMode: result.mode,
-      discordSourceUrl: result.sourceUrl,
-    }, folderPath);
-    await putKvFileMetadata(env, kvKey, recordMetadata);
-    await putRecordIndex(env, kvKey, { metadata: recordMetadata });
+  const contents = storage === 'github' && getGitHubConfig(env).mode === 'contents';
+  if (contents && file.fileSize > GITHUB_CONTENTS_UPLOAD_LIMIT) {
+    throw new ImportError('IMPORT_TOO_LARGE', 'GitHub Contents uploads are capped at 20 MiB.', 413);
   }
-  return { fileId: `${fileId}.${extension}`, directId: kvKey };
+  const binary = storage === 'webdav' || storage === 's3' || (storage === 'github' && !contents);
+  const bytes = binary ? file.image.binaryBody() : file.image.buffer();
+  const result = await saveBufferedUpload(env, storage, bytes, {
+    byteLength: file.fileSize, sha256: file.sha256,
+    fileName: file.fileName, extension: file.extension, folderPath: file.folderPath,
+    contentType: file.mime, maxBytes: MAX_V1_IMPORT_BYTES,
+  }, persistMirrorMetadata);
+  const directId = result.src.slice('/file/'.length);
+  return { fileId: deriveIndexId(directId), directId };
 }
-
-async function uploadToHuggingFaceStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  if (!hasHuggingFaceConfig(env)) throw new ImportError('STORAGE_NOT_CONFIGURED', 'HuggingFace is not configured.', 400);
-  const fileId = randomId('hf');
-  const hfPath = joinStoragePath(folderPath, `${fileId}.${extension}`);
-  const result = await uploadToHuggingFace(bytes, hfPath, fileName, env);
-  if (!result.success) throw new ImportError('UPLOAD_FAILED', `HuggingFace upload failed: ${result.error}`, 502);
-  const kvKey = `hf:${fileId}.${extension}`;
-  if (env.img_url) {
-    // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-    const recordMetadata = appendCommonMetadata({
-      TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-      fileName, fileSize, storageType: 'huggingface', hfPath,
-    }, folderPath);
-    await putKvFileMetadata(env, kvKey, recordMetadata);
-    await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-  }
-  return { fileId: `${fileId}.${extension}`, directId: kvKey };
-}
-
-async function uploadToWebDAVStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  if (!hasWebDAVConfig(env)) throw new ImportError('STORAGE_NOT_CONFIGURED', 'WebDAV is not configured.', 400);
-  const fileId = randomId('wd');
-  const publicId = `${fileId}.${extension}`;
-  const webdavPath = joinStoragePath(folderPath, publicId);
-  const result = await uploadToWebDAV(bytes, webdavPath, mime || 'application/octet-stream', env);
-  const kvKey = `webdav:${publicId}`;
-  if (env.img_url) {
-    // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-    const recordMetadata = appendCommonMetadata({
-      TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-      fileName, fileSize, storageType: 'webdav',
-      webdavPath: normalizeWebDAVPath(result.path || webdavPath),
-      webdavEtag: result.etag || undefined,
-    }, folderPath);
-    await putKvFileMetadata(env, kvKey, recordMetadata);
-    await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-  }
-  return { fileId: publicId, directId: kvKey };
-}
-
-async function uploadToGitHubStorage(env, { bytes, mime, fileName, extension, fileSize, folderPath }) {
-  if (!hasGitHubConfig(env)) throw new ImportError('STORAGE_NOT_CONFIGURED', 'GitHub is not configured.', 400);
-  const fileId = randomId('github');
-  const publicId = `${fileId}.${extension}`;
-  const githubStorageKey = joinStoragePath(folderPath, publicId);
-  const result = await uploadToGitHub(bytes, normalizeGitHubStoragePath(githubStorageKey), fileName, mime || 'application/octet-stream', env);
-  const kvKey = `github:${publicId}`;
-  if (env.img_url) {
-    // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-    const recordMetadata = appendCommonMetadata({
-      TimeStamp: Date.now(), ListType: 'None', Label: 'None', liked: false,
-      fileName, fileSize, storageType: 'github',
-      githubStorageKey: normalizeGitHubStoragePath(result.storagePath || githubStorageKey),
-      ...(result.metadata || {}),
-    }, folderPath);
-    await putKvFileMetadata(env, kvKey, recordMetadata);
-    await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-  }
-  return { fileId: publicId, directId: kvKey };
-}
-
-const STORAGE_DISPATCHERS = {
-  telegram: uploadToTelegramStorage,
-  r2: uploadToR2Storage,
-  s3: uploadToS3Storage,
-  discord: uploadToDiscordStorage,
-  huggingface: uploadToHuggingFaceStorage,
-  webdav: uploadToWebDAVStorage,
-  github: uploadToGitHubStorage,
-};
 
 /* ---------- route handler ---------- */
 
@@ -438,8 +261,8 @@ export async function onRequestPost(context) {
   }
 
   const storage = String(body?.storage || '').trim().toLowerCase() || 'telegram';
-  if (!STORAGE_DISPATCHERS[storage]) {
-    return apiError('VALIDATION_ERROR', `Unknown storage "${storage}". Valid: ${Object.keys(STORAGE_DISPATCHERS).join(', ')}.`, 400);
+  if (storage !== 'r2' && storage !== 'telegram' && !isBufferedUploadBackend(storage)) {
+    return apiError('VALIDATION_ERROR', `Unknown storage "${storage}". Valid: telegram, r2, s3, discord, huggingface, webdav, github.`, 400);
   }
 
   const folderPath = normalizeFolderPath(body?.folder || body?.folderPath || '');
@@ -447,7 +270,7 @@ export async function onRequestPost(context) {
   const customFileName = String(body?.fileName || '').trim().slice(0, 200);
 
   // Token size cap (policy) vs global cap.
-  const maxBytes = Math.min(token?.policies?.maxFileSize || MAX_FILE_SIZE, MAX_FILE_SIZE);
+  const maxBytes = Math.min(token?.policies?.maxFileSize || MAX_V1_IMPORT_BYTES, MAX_V1_IMPORT_BYTES);
 
   try {
     // Policy gate (requirement #10) — checked before any network activity.
@@ -482,11 +305,15 @@ export async function onRequestPost(context) {
     }
 
     // Strict remote fetch (SSRF hardening, streaming size cap).
-    const fetched = await fetchRemoteStrict(rawUrl, maxBytes);
-    const sizeBytes = fetched.buffer.byteLength;
+    // A cross-storage dedup hit performs no GitHub write, so retain the API's
+    // historical import limit for those lookups; cap a miss before storing.
+    const contentsWrite = storage === 'github' && !deduplicate && getGitHubConfig(env).mode === 'contents';
+    const storageMax = contentsWrite ? GITHUB_CONTENTS_UPLOAD_LIMIT : STORAGE_LIMITS[storage]?.maxBytes;
+    const fetched = await fetchRemoteStrict(rawUrl, Math.min(maxBytes, storageMax ?? maxBytes));
+    const sizeBytes = fetched.image.size;
 
     // MIME sniff (magic bytes win; SVG rejected by default).
-    const mime = resolveImportMime(fetched.buffer, fetched.contentType, new URL(fetched.finalUrl.href).pathname);
+    const mime = resolveImportMime(fetched.image.head, fetched.contentType, new URL(fetched.finalUrl.href).pathname);
 
     // Exact MIME policy check.
     const exactMimeCheck = checkUploadPolicy(token, { storage, mime, sizeBytes, folderPath, request });
@@ -494,9 +321,7 @@ export async function onRequestPost(context) {
       return apiError(exactMimeCheck.code, exactMimeCheck.message, exactMimeCheck.status);
     }
 
-    checkStorageLimit(storage, sizeBytes);
-
-    const sha256 = await sha256HexBuffer(fetched.buffer);
+    const sha256 = await fetched.image.sha256();
 
     // Content dedup (requirement #11).
     if (deduplicate) {
@@ -553,9 +378,8 @@ export async function onRequestPost(context) {
       fileName = `${fileName}.${getExtensionFromMime(mime)}`;
     }
 
-    const dispatcher = STORAGE_DISPATCHERS[storage];
-    const uploadResult = await dispatcher(env, {
-      bytes: new Uint8Array(fetched.buffer),
+    const uploadResult = await storeImage(env, storage, {
+      image: fetched.image, sha256,
       mime,
       fileName,
       extension: fileName.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin',
@@ -599,6 +423,7 @@ export async function onRequestPost(context) {
       },
     }, 201);
   } catch (error) {
+    if (error instanceof BufferedProviderError) return apiError('UPLOAD_FAILED', error.message, 502);
     if (error instanceof ImportError) {
       return apiError(error.code, error.message, error.status);
     }

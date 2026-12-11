@@ -189,29 +189,6 @@ html[data-theme='dark'] .ad-modal {
 .ad-flow__bridge { color: var(--ad-muted); }
 .ad-flow.is-paired .ad-flow__bridge, .ad-flow.is-done .ad-device__icon { color: var(--ad-success); }
 
-.ad-progress { display: flex; align-items: center; gap: var(--sp-2); color: var(--ad-blue); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
-.ad-progress > span { min-width: 4ch; text-align: right; }
-/* 原生进度条提供语义，显示层用缩放跟随真实字节数。 */
-.ad-progress__track {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 7px;
-  border-radius: var(--r-pill);
-  overflow: hidden;
-  background: var(--ad-soft);
-}
-.ad-progress progress { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
-.ad-progress__fill {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  transform-origin: left;
-  background: linear-gradient(90deg, var(--ad-accent), var(--ad-blue), var(--ad-accent));
-  transition: transform 0.2s var(--ease-fluid);
-}
-
 
 .ad-status { display: grid; gap: var(--sp-2); }
 .ad-status__title { margin: 0; color: var(--ad-ink); font-size: 1.15rem; line-height: 1.3; }
@@ -316,13 +293,8 @@ html[data-theme='dark'] .ad-modal {
 
 .ad-files { display: grid; gap: var(--sp-2); }
 .ad-files__head { display: flex; justify-content: space-between; gap: var(--sp-2); }
-.ad-files__list { overflow: auto; max-height: 28dvh; border: 1px solid var(--ad-line); border-radius: 15px; background: var(--ad-surface); }
-.ad-file { display: flex; align-items: center; gap: var(--sp-2); padding: 8px; }
-.ad-file + .ad-file { border-top: 1px solid var(--ad-line); }
-.ad-file__icon { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--ad-soft); color: var(--ad-blue); }
-.ad-file__meta { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.ad-file__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); font-weight: 700; }
-.ad-file__size { color: var(--ad-muted); font-size: var(--fs-sm); }
+.ad-files__list { display: grid; gap: var(--sp-2); overflow: auto; max-height: 28dvh; }
+.ad-file__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ad-file.is-done .ad-file__icon { color: var(--ad-success); }
 .ad-file.is-live { background: var(--ad-soft); }
 

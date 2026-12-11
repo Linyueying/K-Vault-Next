@@ -962,6 +962,12 @@ html[data-theme="dark"] .toast-stack {
 @keyframes taskIn  { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
 @keyframes taskOut { from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } to { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.98); } }
 
+/* Indeterminate transfer meter: 34% segment traveling across a clipped track. */
+@keyframes adminTransferPending {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(295%); }
+}
+
 /* 页签内容错峰 */
 @keyframes dropIn {
   from { opacity: 0; transform: translate3d(0, -12px, 0) scale(0.97); }
@@ -1268,6 +1274,26 @@ html[data-theme="dark"] .toast-stack {
   animation-name:vaultRowIn;
 }
 
+/* --------------------------------------------------------------------------
+   选项加载过渡（admin 设置区块）
+   --------------------------------------------------------------------------
+   参考上方文件删除离场的短促节奏（80ms 防闪屏延迟、var(--dur-fast) / var(--dur-base)）
+   与轻量反向位移（vaultRowOut -4px → 此处 +4px 淡入），仅用于中性载入语义，
+   不借用危险色。backwards 填充确保动画结束后恢复 transform:none，不残留合成层，
+   也不影响分组内 .cfg-popover 定位。
+   -------------------------------------------------------------------------- */
+@keyframes settingsLoadIn {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.settings-loading__text {
+  display: inline-block;
+  animation: settingsLoadIn var(--dur-fast) var(--ease-fluid) backwards;
+}
+.is-settings-entering {
+  animation: settingsLoadIn var(--dur-base) var(--ease-fluid) backwards;
+}
+
 /* 入场已纯 transform + opacity，无 filter：低性能档无需再单独撤 blur */
 
 /* --------------------------------------------------------------------------
@@ -1353,6 +1379,15 @@ html[data-theme="dark"] .toast-stack {
 :is(.sheet-enter-from, .sheet-leave-to) .modal { transform: translate3d(0, 100%, 0); }
 .dialog-enter-from :is(.modal, .dialog-panel, .modal-card) { transform: translateY(12px) scale(0.96); }
 .dialog-leave-to :is(.modal, .dialog-panel, .modal-card) { transform: translateY(8px) scale(0.98); }
+
+/* Native admin file modals use the same offsets; leave may interrupt enter. */
+@keyframes adminFileDialogIn{from{opacity:0;transform:translateY(12px) scale(.96)}}
+@keyframes adminFileDialogOut{
+  from{opacity:var(--file-dialog-exit-opacity,1);transform:var(--file-dialog-exit-transform,none)}
+  to{opacity:0;transform:translateY(8px) scale(.98)}
+}
+@keyframes adminFileBackdropIn{from{opacity:0}}
+@keyframes adminFileBackdropOut{from{opacity:var(--file-dialog-exit-backdrop,1)}to{opacity:0}}
 
 /* ==========================================================================
    13.9 模态面板基类
@@ -1650,6 +1685,8 @@ html[data-theme="dark"][data-perf="low"] {
   }
   /* Dock 滑动指示器：直接跳格，不做弹性滑动（页面内联不重复声明该媒体查询）。 */
   .dock__indicator { transition: none !important; }
+  .settings-loading__text,
+  .is-settings-entering { animation: none !important; }
 }
 
 /* ==========================================================================
@@ -2537,6 +2574,10 @@ html[data-show-style="gallery"] .kv-header-wrap {
     padding 380ms var(--kv-nav-ease),
     min-height 380ms var(--kv-nav-ease);
 }
+/* Product navigation is present without an entrance transition. The separate
+   promotional page does not declare data-product-corners. */
+html[data-product-corners] .kv-header { animation: none; }
+html[data-product-corners] .kv-nav:not(.is-pill-interacting) .kv-nav__pill { transition: none; }
 .kv-header::before {
   content: "";
   position: absolute;
@@ -3116,7 +3157,7 @@ html[data-theme="dark"] #homeHeader .kv-nav__pill {
   #homeHeader .kv-nav a { padding: 7px clamp(4px, 1.6vw, 11px); }
 }
 
-/* ===== Unified Footer (Promo-style) ===== */
+/* ===== Unified Footer (Promo-style, kept intact for promo.html) ===== */
 .kv-footer {
   --kv-foot-ink: #0B172A;
   --kv-foot-sub: #516178;
@@ -3218,4 +3259,339 @@ html[data-show-style="gallery"] .kv-footer {
   .kv-footer--dock { padding-bottom: 100px; }
   .kv-footer__meta { justify-content: center; }
   .kv-footer__links { justify-content: center; gap: 10px 18px; }
+}
+
+/* ===== Unified Project Footer (Admin Porcelain / Mist-Blue Baseline) ===== */
+.kv-site-footer {
+  --kv-foot-ink: var(--text-main);
+  --kv-foot-sub: #475569;
+  --kv-foot-line: rgba(15, 23, 42, 0.10);
+  --kv-foot-accent: var(--primary-dark);
+  --kv-foot-focus: var(--focus-ring);
+  --kv-foot-gutter: max(16px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-5);
+  width: min(var(--kv-header-max, 1220px), calc(100% - 2 * var(--kv-foot-gutter)));
+  margin: var(--sp-6) auto 0;
+  padding: var(--sp-4) 2px calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--kv-foot-line);
+  background: transparent;
+  color: var(--kv-foot-sub);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  position: relative;
+  z-index: 1;
+}
+.kv-site-footer--flush {
+  width: 100%;
+  margin-inline: 0;
+}
+html[data-theme="dark"] .kv-site-footer {
+  --kv-foot-ink: var(--text-main);
+  --kv-foot-sub: var(--text-muted);
+  --kv-foot-line: rgba(148, 163, 184, 0.18);
+  --kv-foot-accent: var(--primary);
+  --kv-foot-focus: var(--focus-ring);
+}
+html[data-show-style="gallery"] .kv-site-footer {
+  --kv-foot-ink: #f1f5f9;
+  --kv-foot-sub: #a8b3c4;
+  --kv-foot-line: rgba(241, 236, 226, 0.14);
+  --kv-foot-accent: #7dd3fc;
+  --kv-foot-focus: #a9d5f4;
+}
+.kv-site-footer__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+}
+.kv-site-footer__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--kv-foot-ink);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.kv-site-footer__dot {
+  color: var(--kv-foot-sub);
+  opacity: 0.55;
+  user-select: none;
+}
+.kv-site-footer__copy {
+  color: var(--kv-foot-sub);
+}
+.kv-site-footer__style {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--kv-foot-sub);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
+}
+.kv-site-footer__style:empty {
+  display: none;
+}
+.kv-site-footer__style::before {
+  content: "·";
+  opacity: 0.55;
+}
+.kv-site-footer__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-4);
+  min-width: 0;
+}
+.kv-site-footer .kv-site-footer__links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  border-radius: 4px;
+  color: var(--kv-foot-sub);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.kv-site-footer .kv-site-footer__links a:hover {
+  color: var(--kv-foot-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kv-site-footer .kv-site-footer__links a:focus-visible {
+  color: var(--kv-foot-ink);
+  outline: 2px solid var(--kv-foot-focus);
+  outline-offset: 3px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kv-site-footer__gh-ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+@media (max-width: 820px) {
+  .kv-site-footer {
+    --kv-foot-gutter: max(12px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  }
+}
+@media (max-width: 640px) {
+  .kv-site-footer {
+    gap: var(--sp-2) var(--sp-4);
+    padding: var(--sp-4) 0 calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  }
+  .kv-site-footer--flush {
+    width: 100%;
+  }
+  .kv-site-footer__links {
+    gap: var(--sp-1) var(--sp-3);
+  }
+}
+
+/* One shared curve; the SVG adapter paints only explicitly opted-in solid fills.
+   Prevent custom-property inheritance from opting in unrelated children. */
+:where(html[data-product-corners] *) { --kv-corner-fill: initial; }
+
+@media screen {
+  html[data-product-corners] [data-kv-corner-renderer="svg"] {
+    background-color: transparent !important;
+    border-image: var(--kv-corner-image) 0 fill / 0 / 0 stretch !important;
+  }
+}
+
+/* Product-only corner profile. Zero radii remain square; individual radii still
+   control which corners exist and how far they reach. No new clipping rule,
+   stacking context, wrapper, mask, or animation is introduced. */
+/* The CSS argument k is logarithmic: n = 2^k = 3. */
+@supports (corner-shape: superellipse(1.5849625)) {
+  :where(html[data-product-corners]) {
+    --product-corner-curve: superellipse(1.5849625);
+  }
+
+  :where(html[data-product-corners], html[data-product-corners] *),
+  :where(html[data-product-corners] *)::before,
+  :where(html[data-product-corners] *)::after,
+  :where(html[data-product-corners] *)::backdrop {
+    corner-shape: var(--product-corner-curve);
+  }
+
+  /* Keep the UA pseudo-element selector separate for parsing compatibility. */
+  :where(html[data-product-corners] *)::file-selector-button {
+    corner-shape: var(--product-corner-curve);
+  }
+
+  /* Round shapes are semantic, not merely components with a large radius.
+     Circles: status/selection, native round controls, icon affordances, and
+     circular illustration accents. Capsules: meters, tracks, badges and tags.
+     Other buttons, inputs, menus, docks and dividers follow the product curve. */
+  :where(html[data-product-corners]) :where(
+    [data-corner-profile="round"],
+    input[type="radio"], input[type="range"], progress, meter,
+    .btn--icon, .act, .ui-copy, .ui-sheet__close, .icon-btn,
+    .row-expand-btn, .result-more, .ui-sheet .token-row-actions .mini-icon-btn,
+    #homeHeader .kv-theme, #homeHeader .kv-nav-toggle,
+    .ad-mark, .ad-icon-btn, .ad-flow__bridge, .ad-flow__signal, .ad-orbit__ripple,
+    .ambient-orb, .seal-orbit, .seal-core, .spinner, .spinner-ring,
+    .check, .card-picked, .qtip__dot, .sync-dot, .sync-dot-btn, .vault-filter-dot, .home-dot, .dot,
+    .state-icon, .password-gate-icon, .deferred-gate .gate-icon, .kv-inapp__arrow,
+    .stack-card__play, .stack__arrow, .lightbox__button,
+    .switch__track, .switch__thumb, .ui-switch span,
+    .progress, .progress__val, .kv-transfer-progress, .kv-op-bar, .kv-op-bar-inner,
+    .url-progress__fill, .audio-wave span, .modal__handle,
+    .badge, .badge-count, .card-badge, .badge-beta, .badge-env, .token-badge, .ui-badge,
+    .cfg-pill, .kv-usage-date, .kv-plan-badge, .folder-tree-count, .row-meta .tag, .seg__count,
+    .home-pill, .home-node-pill, .bar__pill, .node-pill, .recent-chip, .mini-chip, .chip, .chip-sm,
+    .download-kicker, .ad-countdown, .show-style-tag, .rec-status, .share-status, .pill, .share-tag,
+    .chunk-launch__badge, .url-btn-badge, .url-mode-count, .url-pill, .url-task__cap,
+    .tree-row__count, .unconfigured, .task__node, .gateway-features span, .sync-trigger
+  ),
+  :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial)::before,
+  :where(html[data-product-corners]) :where([data-corner-profile="round"], .ad-orbit, .seal-dial, .ui-switch span, .kv-bottom-dock .dock__indicator)::after {
+    corner-shape: round;
+  }
+}
+
+/* File and folder silhouettes. Each variant is a local vector, not a font glyph.
+   The containing surface owns sizing, color and any thumbnail or status overlay. */
+.kv-file-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex: none;
+  vertical-align: -.125em;
+  background-color: currentColor;
+  -webkit-mask: var(--kv-file-icon-shape) center / contain no-repeat;
+  mask: var(--kv-file-icon-shape) center / contain no-repeat;
+}
+@media (forced-colors: active) {
+  .kv-file-icon { forced-color-adjust: none; color: CanvasText; }
+}
+.kv-file-icon--file { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6%22/%3E%3C/svg%3E"); }
+.kv-file-icon--folder { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M2 7V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z M2 10h20%22/%3E%3C/svg%3E"); }
+.kv-file-icon--pdf { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M7.5 17.3c2.5-.8 5-3.6 5-6 0-1.2-1.4-1.2-1.4 0 0 2.4 2.3 5.5 4.1 5.5 1.3 0 1.2-1.8 0-1.8-2.7 0-5.2 1.4-6 2.8-.6 1-2.2.4-1.7-.5Z%22/%3E%3C/svg%3E"); }
+.kv-file-icon--archive { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M9 3v2h2v2H9v2h2v2H9v2 M9 15h3v4H9Z%22/%3E%3C/svg%3E"); }
+.kv-file-icon--image { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 4h18v16H3Z M3 16l5-5 4 4 3-3 6 5 M15 8h.1%22/%3E%3C/svg%3E"); }
+.kv-file-icon--video { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 5h18v14H3Z M3 9h18 M9 5l-2 4 M16 5l-2 4 M10 12l5 2.5-5 2.5Z%22/%3E%3C/svg%3E"); }
+.kv-file-icon--audio { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M4 13v-1a8 8 0 0 1 16 0v1 M4 13h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a1 1 0 0 1-1-1Z M20 13h-3a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2a1 1 0 0 0 1-1Z%22/%3E%3C/svg%3E"); }
+.kv-file-icon--document { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M8 12h8 M8 15h8 M8 18h5%22/%3E%3C/svg%3E"); }
+.kv-file-icon--spreadsheet { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M8 11h8v7H8Z M12 11v7 M8 14.5h8%22/%3E%3C/svg%3E"); }
+.kv-file-icon--presentation { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 4h18v12H3Z M12 16v5 M8 21l4-3 4 3 M7 12V9 M12 12V7 M17 12v-2%22/%3E%3C/svg%3E"); }
+.kv-file-icon--text { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M8 12h8 M12 12v6 M10 18h4%22/%3E%3C/svg%3E"); }
+.kv-file-icon--code { --kv-file-icon-shape: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22black%22 stroke-width=%221.65%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M9.5 12L7 15l2.5 3 M14.5 12l2.5 3-2.5 3%22/%3E%3C/svg%3E"); }
+
+/* 固定导航的预留空间也供后台内容与传输提示复用。 */
+:root{
+  --kv-dock-control:48px;
+  --kv-dock-pad:var(--sp-1);
+  --kv-dock-height:calc(var(--kv-dock-control) + 2 * var(--kv-dock-pad) + 2px);
+  --kv-dock-inset:var(--sp-3);
+  --kv-dock-clearance:calc(var(--kv-dock-height) + var(--kv-dock-inset));
+}
+/* 产品底部导航：沿用管理后台的实底、细边与不弹跳的控件。 */
+.kv-bottom-dock{
+  --dock-gap:var(--sp-1);
+  --dock-count:4;
+  --dock-pos:0;
+  --kv-dock-border:rgba(60,60,67,.14);
+  --kv-dock-surface:#fff;
+  --kv-dock-accent:#0369a1;
+  --kv-dock-hover:rgba(15,23,42,.055);
+  --dock-edge-start:max(var(--sp-3),env(safe-area-inset-left,0px));
+  --dock-edge-end:max(var(--sp-3),env(safe-area-inset-right,0px));
+  box-sizing:border-box;
+  position:fixed;
+  bottom:calc(env(safe-area-inset-bottom,0px) + var(--kv-dock-inset));
+  /* 窄屏用固定左锚点，滚动条变化不会让导航在切目录时横向抖动。 */
+  left:var(--dock-edge-start);
+  width:min(416px,calc(100vw - var(--dock-edge-start) - var(--dock-edge-end)));
+  height:var(--kv-dock-height);
+  padding:var(--kv-dock-pad);
+  display:grid;
+  grid-template-columns:repeat(var(--dock-count),minmax(0,1fr));
+  gap:var(--dock-gap);
+  border:1px solid var(--kv-dock-border);
+  border-radius:var(--r-md);
+  background:var(--kv-dock-surface);
+  color:var(--text-sub);
+  box-shadow:0 4px 16px -4px rgba(15,23,42,.08),0 1px 3px rgba(15,23,42,.04);
+  z-index:100;
+  touch-action:pan-y;
+}
+html[data-theme="dark"] .kv-bottom-dock{
+  --kv-dock-border:rgba(148,163,184,.22);
+  --kv-dock-surface:rgba(51,65,85,.95);
+  --kv-dock-accent:#7dd3fc;
+  --kv-dock-hover:rgba(148,163,184,.14);
+  box-shadow:0 10px 28px -8px rgba(0,0,0,.48);
+}
+@media (min-width:524px){
+  .kv-bottom-dock{left:0;transform:translateX(calc((100vw - 100%) / 2))}
+}
+.kv-bottom-dock .dock__btn{
+  position:relative;
+  z-index:1;
+  min-width:0;
+  min-height:44px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  padding:0 var(--sp-1);
+  border:0;
+  border-radius:var(--r-sm);
+  background:transparent;
+  color:var(--text-sub);
+  font:inherit;
+  cursor:pointer;
+  user-select:none;
+  -webkit-tap-highlight-color:transparent;
+}
+.kv-bottom-dock .dock__btn span{font-size:.75rem;font-weight:600;line-height:1.2;white-space:nowrap}
+.kv-bottom-dock .dock__btn.active{color:var(--kv-dock-accent)}
+.kv-bottom-dock .dock__btn.active span{font-weight:700}
+.kv-bottom-dock .dock__btn:focus-visible{outline-offset:-2px}
+@media (hover:hover){
+  .kv-bottom-dock .dock__btn:not(.active):hover{background:var(--kv-dock-hover)}
+}
+@media (min-width:640px){
+  .kv-bottom-dock .dock__btn{flex-direction:row;gap:var(--sp-2)}
+  .kv-bottom-dock .dock__btn span{font-size:.8125rem}
+}
+.kv-bottom-dock .dock__indicator{
+  position:absolute;
+  inset:var(--kv-dock-pad) auto var(--kv-dock-pad) var(--kv-dock-pad);
+  width:calc((100% - 2 * var(--kv-dock-pad) - (var(--dock-count) - 1) * var(--dock-gap)) / var(--dock-count));
+  border-radius:var(--r-sm);
+  background:rgba(var(--primary-rgb),.10);
+  pointer-events:none;
+  transform:translateX(calc(var(--dock-pos) * (100% + var(--dock-gap))));
+  transition:transform .18s var(--ease-apple);
+}
+.kv-bottom-dock .dock__indicator::after{
+  content:"";
+  position:absolute;
+  bottom:3px;
+  left:calc(50% - 7px);
+  width:14px;
+  height:2px;
+  border-radius:var(--r-pill);
+  background:var(--kv-dock-accent);
+}
+.kv-bottom-dock.is-dragging .dock__indicator,
+html[data-perf="low"] .kv-bottom-dock .dock__indicator{transition:none}
+@media (prefers-reduced-motion:reduce){
+  .kv-bottom-dock .dock__indicator{transition:none}
+}
+@media (forced-colors:active){
+  .kv-bottom-dock,.kv-bottom-dock .dock__btn.active{border:1px solid ButtonText}
+  .kv-bottom-dock .dock__btn.active{color:Highlight}
 }

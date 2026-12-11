@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-show-style="journal">
+<html lang="zh-CN" data-product-corners data-show-style="journal">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,7 +39,10 @@
   <link rel="stylesheet" href="/assets/css/design-system.css">
   <link rel="stylesheet" href="/assets/css/show.css">
   <script defer src="/assets/js/app-core.js"></script>
+  <script defer src="/assets/js/download-engine.js"></script>
   <script defer src="/assets/js/show.js"></script>
+<link rel="stylesheet" href="/assets/css/product-controls.css">
+<script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
   <div class="kv-header-wrap">
@@ -81,7 +84,7 @@
       </div>
 
   <main class="wrap">
-    <div class="cover" id="show-cover">
+    <div class="cover" id="show-cover" hidden>
       <div id="show-cover-copy" class="cover__copy">
         <p class="cover__tag" id="show-eyebrow">影像手记</p>
         <div class="cover__wordmark" id="show-title-anchor">
@@ -91,18 +94,18 @@
         <dl class="cover__meta" id="show-cover-meta" aria-label="展厅统计">
           <div class="cover__stat">
             <dt>WORKS</dt>
-            <dd id="show-stat-works">00</dd>
+            <dd id="show-stat-works">—</dd>
           </div>
           <div class="cover__stat">
             <dt>SERIES</dt>
-            <dd id="show-stat-groups">00</dd>
+            <dd id="show-stat-groups">—</dd>
           </div>
         </dl>
       </div>
       <div class="cover__work" id="cover-work"></div>
     </div>
 
-    <nav class="show-filter" id="show-filter-bar" aria-label="按标签筛选作品" hidden></nav>
+    <div class="show-filter"><div class="kv-segment kv-segment--wrap" role="group" id="show-filter-bar" aria-label="按标签筛选作品" hidden></div></div>
 
     <section class="journal" aria-labelledby="journal-title" id="journal" hidden>
       <div class="journal__header">
@@ -118,29 +121,22 @@
     </div>
   </main>
 
-  <footer class="kv-footer">
-        <div class="kv-footer__meta">
-          <span class="kv-footer__brand">
-            <img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" />
-            <span data-brand-name>K-Vault-Next</span>
-          </span>
-          <span class="kv-footer__dot" aria-hidden="true">·</span>
-          <a class="kv-footer__license" href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/LICENSE" target="_blank" rel="noopener noreferrer">© 2026 Linyueying · AGPL-3.0 开源协议</a>
-          <span class="kv-footer__dot" aria-hidden="true">·</span>
-          <span id="show-footer-style"></span>
-        </div>
-        <nav class="kv-footer__links" aria-label="页脚导航">
-          <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener noreferrer">
-            <svg class="kv-footer__gh-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
-            <span>GitHub</span>
-          </a>
-          <a href="/promo.html">宣传页</a>
-          <a href="/show">Show</a>
-          <a href="/vault.html">密码库</a>
-          <a href="/webdav.html">WebDAV / MCP</a>
-          <a href="/admin/files">管理后台</a>
-        </nav>
-      </footer>
+  <footer class="kv-site-footer">
+    <div class="kv-site-footer__meta">
+      <span class="kv-site-footer__brand" data-brand-name>K-Vault-Next</span>
+      <span class="kv-site-footer__dot" aria-hidden="true">·</span>
+      <span class="kv-site-footer__copy">© 2026 Linyueying</span>
+      <span id="show-footer-style" class="kv-site-footer__style"></span>
+    </div>
+    <nav class="kv-site-footer__links" aria-label="项目链接">
+      <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener noreferrer">
+        <svg class="kv-site-footer__gh-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <a href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>
+      <a href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/NOTICE" target="_blank" rel="noopener noreferrer">署名声明</a>
+    </nav>
+  </footer>
 
   <template id="stack-template">
     <article class="photo-stack">
@@ -167,11 +163,11 @@
       <div class="lightbox__bar">
         <span class="lightbox__count"></span>
         <div class="lightbox__bar-actions">
-          <a class="lightbox__button lightbox__download" id="lightbox-download" aria-label="下载原文件" title="下载原文件" download hidden>
+          <button type="button" class="lightbox__button lightbox__download" id="lightbox-download" aria-label="下载原文件" title="下载原文件" hidden>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/>
             </svg>
-          </a>
+          </button>
           <button class="lightbox__button" type="button" aria-label="关闭放大预览" data-close autofocus>×</button>
         </div>
       </div>

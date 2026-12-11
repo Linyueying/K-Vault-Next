@@ -1,3 +1,10 @@
+// @ts-check
+
+/**
+ * 必应每日壁纸（代理 cn.bing.com 的 HPImageArchive，返回 5 张壁纸信息）。
+ * @param {any} context - Pages Functions 上下文（未使用）
+ * @returns {Promise<Response>} {status, message, data} JSON（data 为必应 images 数组）
+ */
 export async function onRequest(context) {
     // Contents of context object
     const {

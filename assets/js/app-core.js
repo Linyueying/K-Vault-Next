@@ -1,3 +1,4 @@
+// @ts-check
 /*!
  * app-core.js —— K-Vault-Next 跨页共享 JS 层
  *
@@ -28,6 +29,49 @@
     var k = 1024;
     var i = Math.min(SIZE_UNITS.length - 1, Math.floor(Math.log(n) / Math.log(k)));
     return SIZE_FMT.format(n / Math.pow(k, i)) + " " + SIZE_UNITS[i];
+  }
+
+  /* Presentation only: never use a filename/MIME icon as a preview or trust decision. */
+  var FILE_ICON_EXTENSIONS = {
+    pdf: "pdf",
+    archive: "zip rar 7z tar gz gzip tgz bz2 tbz tbz2 xz txz zst lz lzma",
+    image: "png jpg jpeg jfif gif webp avif svg bmp ico tif tiff heic heif",
+    video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts",
+    audio: "mp3 wav flac aac ogg opus m4a oga aiff wma",
+    document: "doc docx odt rtf pages",
+    spreadsheet: "xls xlsx ods csv tsv numbers",
+    presentation: "ppt pptx odp key",
+    text: "txt md markdown log",
+    code: "js mjs cjs jsx tsx ts css scss html htm json xml yml yaml py sh bash zsh sql go rs java c cpp h cs rb php swift toml ini vue svelte"
+  };
+  var FILE_ICON_FAMILY_BY_EXT = Object.create(null);
+  Object.keys(FILE_ICON_EXTENSIONS).forEach(function (family) {
+    FILE_ICON_EXTENSIONS[family].split(" ").forEach(function (ext) { FILE_ICON_FAMILY_BY_EXT[ext] = family; });
+  });
+  function fileIconFamily(name, mime, isFolder) {
+    if (isFolder === true) return "folder";
+    var leaf = String(name || "").trim().split(/[\\/]/).pop();
+    var dot = leaf.lastIndexOf(".");
+    var ext = dot > 0 ? leaf.slice(dot + 1).toLowerCase() : "";
+    var t = String(mime || "").split(";")[0].trim().toLowerCase();
+    // .ts can mean TypeScript or MPEG transport stream.
+    if (ext === "ts" && t.startsWith("video/")) return "video";
+    var known = FILE_ICON_FAMILY_BY_EXT[ext];
+    if (known) return known;
+    if (t === "application/pdf") return "pdf";
+    if (/^application\/(?:zip|gzip|zstd|vnd\.rar|x-(?:zip-compressed|7z-compressed|rar(?:-compressed)?|tar|gzip|bzip2?|xz))$/.test(t)) return "archive";
+    if (t.startsWith("image/")) return "image";
+    if (t.startsWith("video/")) return "video";
+    if (t.startsWith("audio/")) return "audio";
+    if (/(?:spreadsheet|ms-excel)/.test(t) || /^text\/(?:csv|tab-separated-values)$/.test(t)) return "spreadsheet";
+    if (/(?:presentation|ms-powerpoint)/.test(t)) return "presentation";
+    if (/(?:wordprocessingml|msword|opendocument\.text)/.test(t) || t === "application/rtf" || t === "text/rtf") return "document";
+    if (/^(?:text\/(?:html|css|javascript|xml)|application\/(?:json|ld\+json|xml|javascript|x-sh))$/.test(t)) return "code";
+    if (t.startsWith("text/")) return "text";
+    return "file";
+  }
+  function fileIconClass(name, mime, isFolder) {
+    return "kv-file-icon kv-file-icon--" + fileIconFamily(name, mime, isFolder);
   }
 
   /* ------------------------------------------------------------------ *
@@ -226,8 +270,18 @@
    * 带凭据的 JSON 请求
    *   统一 credentials:'include'、统一错误抛出、统一 401 语义
    * ------------------------------------------------------------------ */
+  /**
+   * @typedef {{ method?: string, headers?: Record<string, string>, body?: unknown, onUnauthorized?: boolean }} FetchJsonOptions
+   * @typedef {Error & { status?: number, data?: unknown }} FetchJsonError
+   */
+
+  /**
+   * @param {RequestInfo | URL} url
+   * @param {FetchJsonOptions} [options]
+   */
   function fetchJSON(url, options) {
     var opts = options || {};
+    /** @type {RequestInit & { headers: Record<string, string> }} */
     var init = {
       method: opts.method || "GET",
       credentials: "include",
@@ -245,6 +299,7 @@
     return fetch(url, init).then(function (res) {
       if (res.status === 401 && opts.onUnauthorized !== false) {
         // 未登录：交给调用方决定是否跳转（各页登录页路径不一致，默认不跳）
+        /** @type {FetchJsonError} */
         var err401 = new Error("未登录或会话已过期");
         err401.status = 401;
         throw err401;
@@ -254,6 +309,7 @@
       return parse.then(function (data) {
         if (!res.ok) {
           var msg = errorMessage(data, "请求失败（" + res.status + "）");
+          /** @type {FetchJsonError} */
           var err = new Error(msg);
           err.status = res.status;
           err.data = data;
@@ -285,19 +341,34 @@
   var SYNC_SETTLED_HOLD = 2200;
 
   /**
-   * 创建一个同步状态追踪器。
-   *
-   * @param {Object} opts
-   *   - maxRetries {number}   失败后的额外重试次数，默认 2（即最多尝试 3 次）
-   *   - backoff    {number[]} 每次重试前的等待毫秒数，默认 [600, 1500]
-   *   - holdMs     {number}   成功后绿点停留时长，默认 2200
-   *   - onChange   {Function} (state, detail) => void，状态变化时回调
-   * @returns {Object} tracker
-   *   - track(fn, meta)  {Function} 包住一个异步动作，返回其 Promise
-   *   - state            {string} 当前态：idle | syncing | synced | failed
-   *   - detail           {Object} 最近一次的结果细节（含 attempts / lastError）
-   *   - subscribe(fn)    {Function} 注册回调，返回取消函数
-   *   - reset()          {Function} 手动回到 idle（清掉红点）
+   * @typedef {"idle" | "syncing" | "synced" | "failed"} SyncState
+   * @typedef {{ attempts: number, lastError: unknown, at: number, label?: string, verifying?: boolean, timedOut?: boolean }} SyncDetail
+   * @typedef {(state: string, detail: SyncDetail) => void} SyncListener
+   * @typedef {{ maxRetries?: number, backoff?: number[], holdMs?: number, onChange?: SyncListener }} SyncTrackerOptions
+   * @typedef {{ label?: string, settle?: string }} SyncTrackMeta
+   */
+
+  /**
+   * @typedef {object} SyncTrackerActions
+   * @property {<T>(fn: () => T | PromiseLike<T>, meta?: SyncTrackMeta) => Promise<T>} track - 执行并重试同步动作，返回动作结果。
+   * @property {(fn: SyncListener) => () => void} subscribe - 立即回放当前状态，并返回取消订阅函数。
+   * @property {() => void} reset - 无待完成的动作时重置为空闲。
+   * @property {() => string} explain - 返回界面用的同步延迟说明。
+   * @property {(extra?: Partial<SyncDetail>) => void} holdPending - 保持同步中，等待验证证据。
+   * @property {() => boolean} confirmSynced - 没有动作仍在执行时确认同步完成，返回是否确认成功。
+   */
+
+  /**
+   * 同步操作及只读状态：state 为当前状态，detail 为最新详情，pending 为正在执行的动作数量。
+   * @typedef {SyncTrackerActions & Readonly<{state: SyncState, detail: SyncDetail, pending: number}> & {
+   *   STATE_IDLE: "idle", STATE_SYNCING: "syncing", STATE_SYNCED: "synced", STATE_FAILED: "failed"
+   * }} SyncTracker
+   */
+
+  /**
+   * 创建一个同步状态追踪器，提供 track、订阅、当前状态与手动重置。
+   * @param {SyncTrackerOptions} [opts]
+   * @returns {SyncTracker} 可执行同步动作、订阅变化和读取状态的追踪器。
    */
   function createSyncTracker(opts) {
     var o = opts || {};
@@ -305,10 +376,13 @@
     var backoff = o.backoff || SYNC_RETRY_BACKOFF;
     var holdMs = o.holdMs == null ? SYNC_SETTLED_HOLD : o.holdMs;
 
+    /** @type {SyncListener[]} */
     var listeners = [];
     // 并发计数：>0 视为「同步中」。用计数而非布尔，避免并发互相覆盖。
     var pending = 0;
+    /** @type {SyncState} */
     var state = "idle";
+    /** @type {SyncDetail} */
     var detail = { attempts: 0, lastError: null, at: 0 };
     var holdTimer = null;
 
@@ -338,12 +412,13 @@
     /**
      * 包住一个异步动作，自动处理「同步中 -> 已同步 / 失败 + 重试」。
      *
-     * @param {Function} fn    () => Promise，真正的网络动作
-     * @param {Object}   meta  可选，{ label: '目录列表', settle: 'evidence' }
+     * @template T
+     * @param {() => T | PromiseLike<T>} fn 真正的网络动作
+     * @param {SyncTrackMeta} [meta] 可选，{ label: '目录列表', settle: 'evidence' }
      *   - settle:'evidence'：请求成功只代表「云端已接受」，绿点改由验证管理器
      *     在拿到确切 KV 同步证据后点亮（confirmSynced）。KV 最终一致窗口内
      *     黄点会一直亮着 —— 刻意语义：绿点 = 亲眼确认到变更，不是 = 请求成功。
-     * @returns {Promise}      与 fn 同解；失败时抛出最后一次的错误
+     * @returns {Promise<T>} 与 fn 同解；失败时抛出最后一次的错误
      */
     function track(fn, meta) {
       var m = meta || {};
@@ -408,6 +483,7 @@
 
     /* 验证管理器专用：保持/回到黄点并更新说明字段。
        每次传入固定字段集合整体覆盖，避免残留上一轮的 timedOut 等标记。 */
+    /** @param {Partial<SyncDetail>} [extra] */
     function holdPending(extra) {
       clearHold();
       set("syncing", Object.assign({
@@ -428,6 +504,7 @@
       return true;
     }
 
+    /** @param {SyncListener} fn */
     function subscribe(fn) {
       if (typeof fn !== "function") return function () {};
       listeners.push(fn);
@@ -503,19 +580,30 @@
   var SYNC_VERIFY_SLOW_INTERVAL = 12000;
 
   /**
-   * 创建验证管理器。
-   *
-   * @param {Object} opts
-   *   - tracker   {Object}  createSyncTracker() 实例（状态点状态机）
-   *   - fetcher   {Function} () => Promise<{ folders: [...] }>，fresh 读回云端目录
-   *   - onApply   {Function} (folders) => void，证据数据应用到界面（可选）
-   *   - firstDelay/interval/timeout/slowInterval {number} 时序参数（默认见上方常量）
-   * @returns {Object}
-   *   - queueVerify(expected, label)  登记一组待验证的预期变更并启动验证
-   *       expected: [{ type:'create', path } | { type:'delete', path }
-   *                  | { type:'rename', path:旧, to:新 }]
+   * @typedef {{ path?: string }} SyncFolder
+   * @typedef {{ type: 'create' | 'delete', path: string } | { type: 'rename', path: string, to: string }} SyncExpectation
+   * @typedef {object} SyncVerifierOptions
+   * @property {SyncTracker} tracker - 状态点状态机
+   * @property {() => PromiseLike<{ folders?: SyncFolder[] }>} fetcher - fresh 读回云端目录
+   * @property {(folders: SyncFolder[]) => void} [onApply] - 把证据应用到界面
+   * @property {number} [firstDelay] - 首次验证延迟（毫秒）
+   * @property {number} [interval] - 验证轮询间隔（毫秒）
+   * @property {number} [timeout] - 高频验证持续时间（毫秒）
+   * @property {number} [slowInterval] - 低频验证间隔（毫秒）
+   */
+
+  /**
+   * @typedef {object} SyncVerifier
+   * @property {(expected: SyncExpectation[], label?: string) => void} queueVerify - 登记预期的目录变更，并启动或重启验证轮询；空数组不启动验证。
+   */
+
+  /**
+   * 创建目录同步验证管理器。
+   * @param {SyncVerifierOptions} opts
+   * @returns {SyncVerifier} 提供目录增删、重命名的验证登记接口；登记不代表验证完成。
    */
   function createSyncVerifier(opts) {
+    /** @type {Partial<SyncVerifierOptions>} */
     var o = opts || {};
     var tracker = o.tracker;
     var fetcher = o.fetcher;
@@ -534,6 +622,10 @@
       if (timer) { clearTimeout(timer); timer = null; }
     }
 
+    /**
+     * @param {SyncExpectation[]} expected
+     * @param {Set<string>} pathSet
+     */
     function expectedMet(expected, pathSet) {
       for (var i = 0; i < expected.length; i += 1) {
         var e = expected[i];
@@ -615,6 +707,10 @@
       });
     }
 
+    /**
+     * @param {SyncExpectation[]} expected
+     * @param {string} [label]
+     */
     function queueVerify(expected, label) {
       if (!expected || !expected.length) return;
       queue.push({ expected: expected, label: label || "", startedAt: Date.now(), tries: 0 });
@@ -821,18 +917,20 @@
     return true;
   }
 
+  /** @typedef {{ _p?: Promise<boolean> }} GlassInitCache */
+
   function glassInit() {
     if (typeof document === "undefined") return Promise.resolve(false);
-    if (glassInit._p) return glassInit._p; // 幂等：多页调用只加载一次
+    if ((/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p) return (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p; // 幂等：多页调用只加载一次
     if (!glassShouldLoad()) {
-      glassInit._p = Promise.resolve(false);
-      return glassInit._p;
+      (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p = Promise.resolve(false);
+      return (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p;
     }
 
-    glassInit._p = import("/assets/vendor/glassfx/index.js")
+    (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p = import("/assets/vendor/glassfx/index.js")
       .then(function () { return true; })
       .catch(function () { return false; }); // 增强失败不影响主流程
-    return glassInit._p;
+    return (/** @type {typeof glassInit & GlassInitCache} */ (glassInit))._p;
   }
 
   /* ------------------------------------------------------------------ *
@@ -868,1188 +966,8 @@
     return function () { io.disconnect(); };
   }
 
-  /* ------------------------------------------------------------------ *
-   * 内置浏览器（微信 / QQ 等）下载拦截
-   *
-   * 背景：微信、QQ 的内置 WebView 屏蔽了「附件下载」——
-   *   Content-Disposition: attachment 不生效、<a download> 被忽略，
-   *   iOS 上还无法把文件写进「文件」App。用户在这些环境点下载，
-   *   表现就是「点了没反应」，常被误判成后端坏了。
-   *
-   * 做法：检测 UA → 命中则拦下这次下载 → 尽力唤起系统浏览器 → 弹引导层兜底。
-   *
-   * 「自动跳转」的现实约束（写在这里，免得日后被当成 bug 改坏）：
-   *   - 微信 Android：通用 VIEW intent 有一定成功率，值得一试。
-   *   - QQ（Android）：X5 内核自 v8.4 起启用 Strict URL Scheme Whitelist，
-   *     只放行腾讯系协议；intent:// 等非白名单 scheme 会被
-   *     shouldOverrideUrlLoading() 静默丢弃，连 onReceivedError 都不回调
-   *     —— 实测无法唤起任何外部浏览器。这里不再做无谓尝试，直接引导。
-   *   - iOS：微信/QQ 的 WKWebView 不暴露任何跳转 Safari 的接口，
-   *     window.open 会被就地拦下。同理只能引导。
-   * 结论：QQ / iOS 上「自动跳转」是平台限制，不是实现缺陷。这两类环境
-   * 的唯一出路是把手动路径做短 —— 自动复制链接 + 精确指向右上角菜单项。
-   * ------------------------------------------------------------------ */
-
-  var INAPP_LIST = [
-    { key: "wechat", name: "微信", re: /micromessenger/i },
-    { key: "qq", name: "QQ", re: /(^|\s)qq\/\d/i },
-    { key: "qq", name: "QQ", re: /v1_(and|iph)_sq/i },
-    { key: "weibo", name: "微博", re: /weibo/i },
-    { key: "alipay", name: "支付宝", re: /alipayclient/i },
-    { key: "dingtalk", name: "钉钉", re: /dingtalk/i },
-    { key: "douyin", name: "抖音", re: /aweme/i }
-  ];
-
-  /** 命中则返回 { key, name }，否则 null */
-  function detectInAppBrowser() {
-    if (typeof navigator === "undefined") return null;
-    var ua = navigator.userAgent || "";
-    for (var i = 0; i < INAPP_LIST.length; i++) {
-      if (INAPP_LIST[i].re.test(ua)) {
-        return { key: INAPP_LIST[i].key, name: INAPP_LIST[i].name };
-      }
-    }
-    return null;
-  }
-
-  function isIOSDevice() {
-    if (typeof navigator === "undefined") return false;
-    var ua = navigator.userAgent || "";
-    return /iPad|iPhone|iPod/i.test(ua) ||
-      (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
-  }
-
-  function isAndroidDevice() {
-    if (typeof navigator === "undefined") return false;
-    return /Android/i.test(navigator.userAgent || "");
-  }
-
-  /**
-   * 尽力唤起系统浏览器。返回实际采用的手段：intent / open / none。
-   * iOS 上这一步基本无效（平台限制），调用方必须同时给出引导层。
-   */
-  /**
-   * Android 的 intent:// 唤起串。抽成纯函数是为了可测——
-   * 直接跑 openInDefaultBrowser 会真的把页面导航走，没法在测试里断言。
-   */
-  function buildBrowserIntentUrl(url) {
-    var pu;
-    try { pu = new URL(url, window.location.href); } catch (e) { return ""; }
-    if (pu.protocol !== "http:" && pu.protocol !== "https:") return "";
-    /* 不带 package=com.android.chrome：写死 Chrome 包名时，若用户没装 Chrome、
-       或 QQ 的 X5 内核拒绝解析该包名，整个 intent 会静默失效——这正是「QQ 内
-       点下载浏览器起不来」的主因。改成通用 VIEW+BROWSABLE intent，交给系统
-       自行选择默认浏览器或弹出选择器，兼容性最好。 */
-    return "intent://" + pu.host + pu.pathname + pu.search +
-      "#Intent;scheme=" + pu.protocol.replace(":", "") +
-      ";action=android.intent.action.VIEW" +
-      ";category=android.intent.category.BROWSABLE" +
-      ";S.browser_fallback_url=" + encodeURIComponent(pu.href) +
-      ";end";
-  }
-
-  /* 用隐藏 iframe 派发 intent。QQ 的 X5 内核常在「捕获阶段」把
-     window.location.href = intent 直接吞掉（表现为点了没反应），
-     而通过一个真实挂载到 DOM 的 iframe 去导航，X5 才会真正交给系统解析。 */
-  function tryIntentIframe(intent) {
-    try {
-      if (typeof document === "undefined" || !document.body) return false;
-      var ifr = document.createElement("iframe");
-      ifr.setAttribute("src", intent);
-      ifr.style.cssText = "display:none;width:0;height:0;border:0;position:absolute;";
-      document.body.appendChild(ifr);
-      setTimeout(function () {
-        if (ifr && ifr.parentNode) ifr.parentNode.removeChild(ifr);
-      }, 1500);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function openInDefaultBrowser(url) {
-    var target = url;
-    try { target = new URL(url, window.location.href).href; } catch (e) { /* 保持原样 */ }
-    if (!target) return "none";
-
-    if (isAndroidDevice()) {
-      var intent = buildBrowserIntentUrl(target);
-      if (intent) {
-        /* 优先隐藏 iframe（绕过 X5 对 location 的吞掉）；失败再退回 location。 */
-        if (!tryIntentIframe(intent)) {
-          try { window.location.href = intent; } catch (e) { /* 落到 window.open */ }
-        }
-        return "intent";
-      }
-    }
-    try {
-      window.open(target, "_blank", "noopener");
-      return "open";
-    } catch (e) {
-      return "none";
-    }
-  }
-
-  var inappEl = null;
-
-  function ensureInAppEl() {
-    if (inappEl) return inappEl;
-    if (typeof document === "undefined" || !document.body) return null;
-    var el = document.createElement("div");
-    el.className = "kv-inapp";
-    el.hidden = true;
-    /* 结构里没有拼接任何外部输入：URL 走 textContent 写入，避免注入 */
-    el.innerHTML =
-      '<div class="kv-inapp__mask" data-act="close"></div>' +
-      '<div class="kv-inapp__card" role="dialog" aria-modal="true" aria-label="请在浏览器中打开">' +
-      '  <div class="kv-inapp__arrow" aria-hidden="true">&#8599;</div>' +
-      '  <div class="kv-inapp__title">请在浏览器中打开</div>' +
-      '  <div class="kv-inapp__desc">检测到你正在 <b data-role="name">当前</b> 内置浏览器中。' +
-      '该环境不支持直接下载文件，请改用系统浏览器打开后再下载。</div>' +
-      '  <div class="kv-inapp__tip" data-role="tip"></div>' +
-      '  <div class="kv-inapp__url" data-role="url"></div>' +
-      '  <div class="kv-inapp__acts">' +
-      '    <button type="button" class="kv-inapp__btn kv-inapp__btn--primary" data-act="copy">复制链接</button>' +
-      '    <button type="button" class="kv-inapp__btn" data-act="open">再次尝试打开</button>' +
-      '  </div>' +
-      '  <button type="button" class="kv-inapp__close" data-act="close" aria-label="关闭">&times;</button>' +
-      '</div>';
-    document.body.appendChild(el);
-
-    el.addEventListener("click", function (e) {
-      var btn = e.target && e.target.closest ? e.target.closest("[data-act]") : null;
-      if (!btn) return;
-      var act = btn.getAttribute("data-act");
-      var url = el.getAttribute("data-open") || "";
-      if (act === "close") {
-        el.hidden = true;
-        el.classList.remove("is-open");
-      } else if (act === "copy") {
-        copy(url).then(function (ok) {
-          if (!ok) return;
-          var old = btn.getAttribute("data-label") || "复制链接";
-          btn.textContent = "已复制 ✓";
-          btn.disabled = true;
-          setTimeout(function () { btn.textContent = old; btn.disabled = false; }, 1600);
-        });
-      } else if (act === "open") {
-        openInDefaultBrowser(url);
-      }
-    });
-    inappEl = el;
-    return el;
-  }
-
-  /* 各容器「怎么手动出去」的文案。菜单项名字不一样，写错用户会翻半天：
-     QQ 叫「用浏览器打开」，微信叫「在浏览器打开」，iOS 则是「在 Safari 中打开」。 */
-  function guideTipHtml(env) {
-    var dots = "<b>&middot;&middot;&middot;</b>";
-    if (isIOSDevice()) {
-      return "请点击右上角 " + dots + " → 选择「在 Safari 中打开」";
-    }
-    if (env && env.key === "qq") {
-      /* QQ 内无法自动跳转（X5 scheme 白名单），把话说清楚，别让用户干等 */
-      return "QQ 不支持自动跳转，请点右上角 " + dots + " →「用浏览器打开」";
-    }
-    return "请点击右上角 " + dots + " → 选择「在浏览器中打开」";
-  }
-
-  /** 弹出引导层。url 是「应该在系统浏览器里打开的那个地址」 */
-  function showInAppGuide(url, env) {
-    var el = ensureInAppEl();
-    if (!el) return;
-    var nameEl = el.querySelector("[data-role='name']");
-    var urlEl = el.querySelector("[data-role='url']");
-    var tipEl = el.querySelector("[data-role='tip']");
-    if (nameEl) nameEl.textContent = (env && env.name) || "当前";
-    if (urlEl) urlEl.textContent = url;
-    if (tipEl) tipEl.innerHTML = guideTipHtml(env);
-    el.setAttribute("data-open", url);
-    el.hidden = false;
-    el.classList.add("is-open");
-
-    /* 主动把链接塞进剪贴板：用户切到浏览器后直接粘贴即可，省掉
-       「长按选中 → 复制」这一步（在 QQ/微信里这一步相当折磨人）。
-       必须在点击的同一个手势内调用，否则 iOS 会拒绝写剪贴板。 */
-    var btn = el.querySelector("[data-act='copy']");
-    if (url && btn) {
-      try {
-        copy(url).then(function (ok) {
-          if (ok && !el.hidden) btn.textContent = "已复制，去粘贴";
-        });
-      } catch (e) { /* 复制失败无所谓，手动按钮还在 */ }
-    }
-  }
-
-  /**
-   * 下载守卫：处于内置浏览器时拦下下载并引导；否则放行。
-   * 返回 true 表示已被拦截（调用方应当 return，不要再走原生下载）。
-   */
-  function guardDownload(url, fileName) {
-    var env = detectInAppBrowser();
-    if (!env) return false;
-    try {
-      /* QQ（Android）的 X5 白名单策略下唤端必失败且静默无反馈，
-         再去撞一次只会让用户盯着屏幕等一个永远不会来的跳转。 */
-      if (!(env.key === "qq" && isAndroidDevice())) {
-        openInDefaultBrowser(url);
-      }
-      showInAppGuide(url, env);
-    } catch (e) { /* 引导失败也不能让下载静默消失：至少别把页面搞崩 */ }
-    return true;
-  }
-
-  /** 这个 <a> 是不是一次「下载」而不是普通跳转 */
-  function isDownloadLink(a, href) {
-    if (!href) return false;
-    /* blob/data 是本地数据，不受内置浏览器下载限制影响，放行 */
-    if (/^(blob:|data:|javascript:|mailto:|tel:|about:|#)/i.test(href)) return false;
-    if (a && a.hasAttribute && a.hasAttribute("download")) return true;
-    if (/[?&]dl=1(&|$)/i.test(href)) return true;
-    if (/\/api\/[a-z0-9_\-\/]*download/i.test(href)) return true;
-    return false;
-  }
-
-  /**
-   * 全局兜底：在捕获阶段拦掉页面上任何「下载型」<a> 的点击。
-   * 这样 share / preview / gallery / admin / webdav 等页面无需各自改代码
-   * —— 它们原本就是 <a download> 或 createElement('a') + click()，
-   * 两种写法都会派发 click 事件并冒泡到 document。
-   */
-  function installDownloadGuard() {
-    if (typeof document === "undefined") return;
-    document.addEventListener("click", function (e) {
-      if (!detectInAppBrowser()) return;
-      var a = null;
-      try {
-        a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
-      } catch (err) { a = null; }
-      if (!a) return;
-      var href = a.getAttribute("href") || "";
-      if (!isDownloadLink(a, href)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      guardDownload(href, a.getAttribute("download") || "");
-    }, true);
-  }
-
-  /* ============================================================================
-   * 高速并发断点续传下载引擎（KVault.downloadResumable）
-   * ============================================================================
-   * HEAD 确认版本、大小及 Telegram 边界。普通文件无强 ETag 时使用单响应。
-   * 分段调度同时限制网络并发、保留字节和 Blob 乱序窗口；磁盘按位置写入。
-   * 暂停保留已完成的数据，版本变化最多重建一次。只有校验成功才提交文件。
-   */
-  var DL_MAX_CONCURRENCY = 6;
-  var DL_DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
-  var DL_MIN_SEGMENT_BYTES = 4 * 1024 * 1024;
-
-  function isChunkedTelegramDownload(file, url) {
-    if (!file || typeof file !== "object") return false;
-    var meta = (file.metadata && typeof file.metadata === "object") ? file.metadata : {};
-    /* 后端类型可能出现在条目顶层（列表 / share-info）或 metadata 里（本地历史）。
-       键名会骗人：从 Telegram 迁移到 R2 的对象仍以 telegram: 开头，所以只要
-       storage 明确且不是 Telegram，就必须直接否定，不能再看 URL 前缀。 */
-    var storages = [file.storageType, file.storageMode, file.storage, file.targetMode,
-      meta.storageType, meta.storageMode, meta.storage, meta.targetMode]
-      .filter(function (value) { return Boolean(value); })
-      .map(function (value) { return String(value).toLowerCase(); });
-    /* 任意一处明确写着非 Telegram 后端，就以它为准（历史条目可能保留旧的
-       storageMode=telegram，而文件其实已经迁移到 R2）。 */
-    if (storages.some(function (value) { return value !== "telegram" && value !== "telegram-chunked"; })) return false;
-    var storage = storages[0] || "";
-
-    /* 元数据写明的结论次之：telegramChunked 是上传/迁移时落库的事实 */
-    var chunked = file.telegramChunked !== undefined ? file.telegramChunked : meta.telegramChunked;
-    if (chunked === true) return true;
-    if (chunked === false) return false;
-
-    var size = Number(file.size || file.fileSize || meta.fileSize || meta.size) || 0;
-    return size > 20 * 1024 * 1024 && (storage === "telegram" || /\/file\/telegram(?::|%3a)/i.test(String(url || "")));
-  }
-
-  async function prepareResumableDownload(url, fileName, size, source) {
-    var target = new URL(url, window.location.href);
-    if (source) target.searchParams.set("downloadSource", source);
-    var writable = null;
-    if (size > DL_DEFAULT_MAX_BLOB_BYTES && typeof window.showSaveFilePicker === "function") {
-      try {
-        var handle = await window.showSaveFilePicker({ suggestedName: fileName || "download" });
-        writable = await handle.createWritable();
-      } catch (err) {
-        if (err && err.name === "AbortError") throw err;
-      }
-    }
-    return { url: target.href, writable: writable };
-  }
-
-  async function cleanTelegramDownloadSpools() {
-    try {
-      var root = await navigator.storage.getDirectory();
-      var folder = await root.getDirectoryHandle("kvault-telegram-downloads");
-      var cutoff = Date.now() - 24 * 60 * 60 * 1000;
-      for await (var [name, entry] of folder.entries()) {
-        if (entry.kind === "file" && /^\d{13}-[a-f0-9-]{36}$/.test(name) && Number(name.split("-")[0]) < cutoff) {
-          await folder.removeEntry(name).catch(function () {});
-        }
-      }
-    } catch (err) { /* Unsupported storage, or no download directory yet. */ }
-  }
-
-  async function telegramDownloadWorker() {
-    var registration = await navigator.serviceWorker.register("/assets/telegram-download/stream.js");
-    var worker = registration.active || registration.installing || registration.waiting;
-    if (worker && worker.state !== "activated") {
-      await new Promise(function (resolve, reject) {
-        var timer = setTimeout(function () { done(new Error("下载组件启动超时")); }, 10000);
-        function done(error) {
-          clearTimeout(timer);
-          worker.removeEventListener("statechange", onState);
-          if (error) reject(error);
-          else resolve();
-        }
-        function onState() {
-          if (worker.state === "activated") done();
-          else if (worker.state === "redundant") done(new Error("下载组件无法启动"));
-        }
-        worker.addEventListener("statechange", onState);
-        onState();
-      });
-    }
-    if (!worker) throw new Error("下载组件不可用");
-    return worker;
-  }
-
-  function canStageTelegramDownload() {
-    try {
-      return typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function" &&
-        Boolean(navigator.serviceWorker);
-    } catch (err) { return false; } // Storage access can be denied in a sandboxed iframe.
-  }
-
-  async function openTelegramDownloadSpool(totalBytes) {
-    if (!canStageTelegramDownload()) return null;
-    var storage = navigator.storage;
-    var folder;
-    var name;
-    try {
-      if (typeof storage.estimate === "function") {
-        var estimate = await storage.estimate().catch(function () { return {}; });
-        if (estimate.quota > 0 && estimate.quota - estimate.usage < totalBytes) return null;
-      }
-      var worker = await telegramDownloadWorker();
-      var root = await storage.getDirectory();
-      folder = await root.getDirectoryHandle("kvault-telegram-downloads", { create: true });
-      name = Date.now() + "-" + crypto.randomUUID();
-      var handle = await folder.getFileHandle(name, { create: true });
-      var writer = await handle.createWritable();
-      return {
-        name: name, worker: worker, writer: writer,
-        remove: function () { return folder.removeEntry(name).catch(function () {}); },
-      };
-    } catch (err) {
-      if (name) await folder.removeEntry(name).catch(function () {});
-      return null;
-    }
-  }
-
-  function saveTelegramDownloadSpool(spool, fileName, signal) {
-    return new Promise(function (resolve, reject) {
-      if (signal.aborted) { reject(new Error("__CANCELLED__")); return; }
-      var channel = new MessageChannel();
-      var port = channel.port1;
-      var frame;
-      var finished = false;
-      var timer = setTimeout(function () { finish(new Error("浏览器未启动保存")); }, 20000);
-      function finish(error) {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
-        signal.removeEventListener("abort", cancel);
-        spool.worker.removeEventListener?.("statechange", onWorkerState);
-        if (error) port.postMessage("cancel");
-        port.close();
-        if (frame) frame.remove();
-        if (error) reject(error);
-        else resolve();
-      }
-      function cancel() {
-        finish(new Error("__CANCELLED__"));
-      }
-      function onWorkerState() {
-        if (spool.worker.state === "redundant") finish(new Error("下载组件已停止"));
-      }
-      signal.addEventListener("abort", cancel, { once: true });
-      spool.worker.addEventListener?.("statechange", onWorkerState);
-      port.onmessageerror = function () { finish(new Error("下载组件通信失败")); };
-      port.onmessage = function (event) {
-        if (event.data === "ready" && !frame) {
-          frame = document.createElement("iframe");
-          frame.hidden = true;
-          frame.src = "/assets/telegram-download/" + spool.name;
-          document.body.appendChild(frame);
-        } else if (event.data === "started") {
-          clearTimeout(timer);
-        } else if (event.data === "done") {
-          finish();
-        } else if (event.data === "failed") {
-          finish(new Error("浏览器无法保存 Telegram 下载文件"));
-        }
-      };
-      try {
-        spool.worker.postMessage({ id: spool.name, fileName: fileName }, [channel.port2]);
-      } catch (error) {
-        channel.port2.close();
-        finish(error);
-      }
-    });
-  }
-
-  function resolveDownloadSegmentSize(totalBytes) {
-    var MB = 1024 * 1024;
-    var size = Number(totalBytes) || 0;
-    if (size <= 32 * MB) return 4 * MB;
-    if (size <= 256 * MB) return 8 * MB;
-    return 16 * MB;
-  }
-
-  function parseDownloadRetryAfter(headerVal) {
-    if (!headerVal) return 0;
-    var raw = String(headerVal).trim();
-    if (!raw) return 0;
-    var secs = Number(raw);
-    if (Number.isFinite(secs) && secs > 0) return Math.round(secs * 1000);
-    var ts = Date.parse(raw);
-    if (Number.isFinite(ts)) return Math.max(0, ts - Date.now());
-    return 0;
-  }
-
-  function computeDownloadBackoff(attempt, baseMs, maxMs, retryAfterMs) {
-    var exp = Math.min(maxMs || 15000, (baseMs || 400) * Math.pow(2, Math.max(0, (attempt || 1) - 1)));
-    var floor = Math.ceil(exp / 2);
-    var jittered = floor + Math.floor(Math.random() * Math.max(1, exp - floor));
-    var explicitMs = Number(retryAfterMs) || 0;
-    if (explicitMs > 0) {
-      return Math.max(jittered, explicitMs + 500 + Math.floor(Math.random() * 600));
-    }
-    return Math.min(30000, jittered);
-  }
-
-  function estimateDownloadTimeout(bytes, observedBps) {
-    var b = Number(bytes) || 0;
-    var bps = Number(observedBps) || 0;
-    if (bps > 0 && b > 0) {
-      return Math.min(300000, Math.max(30000, Math.round((b / bps) * 1000 * 3 + 20000)));
-    }
-    var mb = b / (1024 * 1024);
-    return Math.min(300000, Math.max(30000, Math.round(30000 + mb * 2000)));
-  }
-
-  function isTransientDownloadStatus(status) {
-    return status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
-  }
-
-  function triggerBlobSave(blob, fileName) {
-    if (typeof document === "undefined" || typeof URL === "undefined") return;
-    var href = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = href;
-    a.download = fileName || "download";
-    a.rel = "noopener";
-    a.style.display = "none";
-    try {
-      document.body.appendChild(a);
-      a.click();
-    } finally {
-      a.remove();
-      setTimeout(function () { URL.revokeObjectURL(href); }, 60000);
-    }
-  }
-
-  // A Retry-After applies to other downloads to the same origin in this page.
-  // Keep deadlines even if the throttled job is cancelled.
-  var downloadCooldowns = new Map();
-
-  function downloadError(message, kind) {
-    var error = new Error(message);
-    error.kind = kind;
-    return error;
-  }
-
-  function downloadLength(headers) {
-    var value = headers.get("Content-Length");
-    if (value === null) return null;
-    var length = Number(value);
-    if (!/^\d+$/.test(value) || !Number.isSafeInteger(length)) {
-      throw downloadError("无效的响应长度", "invalid");
-    }
-    return length;
-  }
-
-  function strongDownloadTag(tag) {
-    return /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag) ? tag : "";
-  }
-
-  function telegramDownloadLayout(meta) {
-    var maxSlice = 32 * 1024 * 1024;
-    var invalid = "无法确认 Telegram 分片边界，请刷新页面后重试。";
-    if (!meta.supportsRange || !meta.length) throw new Error(invalid);
-    if (meta.lengths === null) {
-      var chunkSize = Number(meta.chunkSize);
-      if (!/^\d+$/.test(meta.chunkSize) || chunkSize < 1 || chunkSize > maxSlice) throw new Error(invalid);
-      return { lengths: null, chunkSize: chunkSize };
-    }
-    // An explicit manifest is authoritative, even when a nominal size also exists.
-    var total = 0;
-    var lengths = meta.lengths.split(",").map(function (value) {
-      var size = Number(value);
-      if (!/^\d+$/.test(value) || size < 1 || size > maxSlice) throw new Error(invalid);
-      total += size;
-      return size;
-    });
-    if (total !== meta.length) throw new Error(invalid);
-    return { lengths: lengths, chunkSize: 0 };
-  }
-
-  function downloadResumable(url, options) {
-    var opts = options || {};
-    var maxConcurrency = Math.max(1, Math.min(DL_MAX_CONCURRENCY, Math.floor(Number(opts.maxConcurrency) || DL_MAX_CONCURRENCY)));
-    var blobBudget = Number(opts.maxBlobBytes);
-    var maxBlobBytes = Number.isFinite(blobBudget) && blobBudget > 0 ? blobBudget : DL_DEFAULT_MAX_BLOB_BYTES;
-    var baseHeaders = {};
-    if (opts.headers) {
-      var entries = typeof Headers === "function" ? new Headers(opts.headers).entries() : Object.entries(opts.headers);
-      for (var [key, value] of entries) {
-        if (!/^(range|if-range)$/i.test(key)) baseHeaders[key] = value;
-      }
-    }
-    var onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
-    var writable = opts.writable || null;
-    var highestWritten = 0;
-    var abortingWriter = null;
-    var spool = null;
-    var delivery = null;
-    var committing = false;
-    var settled = false;
-    var cancelled = false;
-    var paused = false;
-    var pauseEpoch = 0;
-    var controllers = new Set();
-    var wake = null;
-    var rateHits = 0;
-    var telegramSerial = false;
-    var origin = new URL(url, window.location.href).origin;
-    downloadCooldowns.forEach(function (until, key) {
-      if (until <= Date.now()) downloadCooldowns.delete(key);
-    });
-
-    var total = 0;
-    var loaded = 0;
-    var displayed = 0;
-    var active = 0;
-    var speed = 0;
-    var sampleAt = Date.now();
-    var sampleBytes = 0;
-    var lastReport = 0;
-    var lastStatus = "";
-    var progressTimer = null;
-
-    function clearProgressTimer() {
-      if (progressTimer !== null) clearTimeout(progressTimer);
-      progressTimer = null;
-    }
-
-    function progress(status, extra, flush) {
-      if (!onProgress || cancelled) return;
-      if (paused) status = "paused";
-      var now = Date.now();
-      // Speed counts network traffic; progress counts only bytes still retained by this job.
-      // An interrupted range loses its partial buffer. Publish that rollback even inside the throttle window.
-      var retained = Math.max(0, total ? Math.min(total, loaded) : loaded);
-      var delay = status === "downloading" ? 100 : status === "cooldown" ? 1000 : 0;
-      var elapsed = Math.max(0, now - lastReport);
-      if (!flush && retained >= displayed && status === lastStatus && elapsed < delay) {
-        if (retained > displayed && progressTimer === null) {
-          // Render the latest bytes even if no further response chunks arrive before the window ends.
-          progressTimer = setTimeout(function () {
-            progressTimer = null;
-            progress(cooldownUntil() > Date.now() ? "cooldown" : "downloading", null, true);
-          }, delay - elapsed);
-        }
-        return;
-      }
-      clearProgressTimer();
-      lastStatus = status;
-      lastReport = now;
-      displayed = retained;
-      var transferring = status === "downloading";
-      onProgress(Object.assign({
-        loaded: displayed, total: total || displayed,
-        percent: status === "done" ? 100 : total ? Math.min(99, Math.round(100 * displayed / total)) : 0,
-        speedBps: transferring ? speed : 0,
-        etaSeconds: transferring && total && speed > 0 ? Math.ceil((total - displayed) / speed) : 0,
-        cooldownSec: status === "cooldown" ? Math.max(1, Math.ceil((cooldownUntil() - now) / 1000)) : 0,
-        activeLanes: paused ? 0 : active, status: status,
-      }, extra));
-    }
-
-    function received(bytes) {
-      loaded += bytes;
-      sampleBytes += bytes;
-      var now = Date.now();
-      if (now - sampleAt >= 350) {
-        var rate = 1000 * sampleBytes / (now - sampleAt);
-        speed = speed ? 0.35 * rate + 0.65 * speed : rate;
-        sampleBytes = 0;
-        sampleAt = now;
-      }
-      progress(cooldownUntil() > now ? "cooldown" : "downloading");
-    }
-
-    function notify() { if (wake) wake(); }
-    // There is one dispatcher (or one serial request loop) waiting at a time.
-    function wait(ms) {
-      return new Promise(function (resolve) {
-        var timer;
-        function finish() {
-          clearTimeout(timer);
-          wake = null;
-          resolve();
-        }
-        wake = finish;
-        if (Number.isFinite(ms)) timer = setTimeout(finish, Math.min(2147483647, Math.max(0, ms)));
-      });
-    }
-    function checkCancelled() {
-      if (cancelled) throw new Error("__CANCELLED__");
-    }
-    function cooldownUntil() { return downloadCooldowns.get(origin) || 0; }
-    function offline() { return typeof navigator !== "undefined" && navigator.onLine === false; }
-    function blockedFor(now) {
-      if (paused) return Infinity;
-      if (offline()) return 30000; // Also recheck if a browser missed the online event.
-      var remaining = cooldownUntil() - now;
-      if (remaining > 0) {
-        progress("cooldown");
-        return Math.min(1000, remaining);
-      }
-      return 0;
-    }
-    function abortRequests() { controllers.forEach(function (ctrl) { ctrl.abort(); }); }
-    function abortWriter() {
-      if (!abortingWriter && writable && typeof writable.abort === "function") {
-        var writer = writable;
-        abortingWriter = Promise.resolve().then(function () { return writer.abort(); }).catch(function () {});
-      }
-      return abortingWriter;
-    }
-
-    function checkStatus(res) {
-      if (res.headers.get("X-KVault-Download-Error") === "version-changed") {
-        throw downloadError("下载期间文件版本已改变", "version");
-      }
-      if (res.ok) return;
-      var error = downloadError("下载失败 (HTTP " + res.status + ")", isTransientDownloadStatus(res.status) ? "retry" : "invalid");
-      error.status = res.status;
-      error.retryAfterMs = parseDownloadRetryAfter(res.headers.get("Retry-After"));
-      if (res.status === 429) {
-        var now = Date.now();
-        if (cooldownUntil() <= now) rateHits++;
-        var delay = computeDownloadBackoff(rateHits || 1, 1500, 30000, error.retryAfterMs || 3000 * Math.max(1, rateHits));
-        downloadCooldowns.set(origin, Math.max(cooldownUntil(), now + delay));
-      }
-      throw error;
-    }
-
-    // The controller owns both headers and body. A watchdog measures inactivity,
-    // and excludes time spent waiting for a local disk write.
-    async function request(method, headers, timeout, consume) {
-      var epoch = pauseEpoch;
-      var ctrl = new AbortController();
-      controllers.add(ctrl);
-      var deadline = Date.now() + timeout;
-      var timedOut = false;
-      var idleTimeout = Math.min(timeout, 120000);
-      var timer = setTimeout(tick, timeout);
-      var res;
-      function tick() {
-        if (deadline === Infinity) { timer = null; return; }
-        var remaining = deadline - Date.now();
-        if (remaining > 0) timer = setTimeout(tick, remaining);
-        else { timedOut = true; ctrl.abort(); }
-      }
-      function touch(writing) {
-        deadline = writing ? Infinity : Date.now() + idleTimeout;
-        if (timer === null && !writing) timer = setTimeout(tick, idleTimeout);
-      }
-      function check() {
-        checkCancelled();
-        if (epoch !== pauseEpoch) throw downloadError("__PAUSED__", "pause");
-        if (ctrl.signal.aborted) throw new Error(timedOut ? "下载请求超时" : "下载已中止");
-      }
-      try {
-        check();
-        var init = { method: method, credentials: opts.credentials || "include", headers: headers, signal: ctrl.signal };
-        if (method === "HEAD") init.cache = "no-store";
-        res = await fetch(url, init);
-        check();
-        clearTimeout(timer);
-        timer = null;
-        touch(false);
-        return await consume(res, touch, check, ctrl.signal);
-      } catch (err) {
-        ctrl.abort();
-        if (res?.body?.cancel && !res.body.locked) res.body.cancel().catch(function () {});
-        checkCancelled();
-        if (err.kind) throw err;
-        if (epoch !== pauseEpoch) throw downloadError("__PAUSED__", "pause");
-        if (timedOut) throw new Error("下载请求超时");
-        throw err;
-      } finally {
-        clearTimeout(timer);
-        controllers.delete(ctrl);
-      }
-    }
-
-    async function readBody(res, touch, check, signal, accept, streamingWrite, maxBuffered) {
-      if (!res.body?.getReader) {
-        // Older fetch implementations expose only arrayBuffer. Admit one framed,
-        // unencoded response within the byte reservation.
-        var length = downloadLength(res.headers);
-        if (length === null || length > maxBuffered || res.headers.has("Content-Encoding")) {
-          throw downloadError("浏览器无法流式读取下载响应", "no-stream");
-        }
-        var bytes = new Uint8Array(await res.arrayBuffer());
-        check();
-        checkLength(bytes.byteLength, length);
-        touch(streamingWrite);
-        if (length) await accept(bytes);
-        return;
-      }
-      var reader = res.body.getReader();
-      var finished = false;
-      function stop() { reader.cancel().catch(function () {}); }
-      signal.addEventListener("abort", stop, { once: true });
-      try {
-        for (;;) {
-          var step = await reader.read();
-          check();
-          if (step.done) { finished = true; return; }
-          if (!step.value.byteLength) continue;
-          touch(streamingWrite);
-          var written = accept(step.value);
-          if (streamingWrite) {
-            await written;
-            check();
-            touch(false);
-          }
-        }
-      } finally {
-        signal.removeEventListener("abort", stop);
-        if (!finished && !signal.aborted) stop();
-        reader.releaseLock();
-      }
-    }
-
-    async function retrySerial(operation, limit) {
-      var failures = 0;
-      var after = 0;
-      for (;;) {
-        checkCancelled();
-        var now = Date.now();
-        var delay = blockedFor(now) || (after - now);
-        if (delay > 0) {
-          await wait(delay);
-          continue;
-        }
-        try { return await operation(); }
-        catch (err) {
-          checkCancelled();
-          if (err.kind === "pause") continue;
-          if (err.kind && err.kind !== "retry") throw err;
-          if (!err.status && offline()) continue;
-          if (++failures >= limit) throw err;
-          after = Date.now() + computeDownloadBackoff(failures, 400, 15000, err.retryAfterMs);
-          progress(err.status === 429 ? "cooldown" : "retrying", { attempt: failures });
-        }
-      }
-    }
-
-    function probeTarget() {
-      return retrySerial(function () {
-        return request("HEAD", baseHeaders, 20000, function (res) {
-          checkStatus(res);
-          var headers = res.headers;
-          if (res.status !== 200 || headers.has("Content-Range")) throw downloadError("探测响应不是完整文件", "invalid");
-          var tag = headers.get("ETag");
-          return {
-            length: downloadLength(headers), tag: tag, etag: strongDownloadTag(tag), observedTag: tag !== null,
-            modified: headers.get("Last-Modified"),
-            supportsRange: (headers.get("Accept-Ranges") || "").toLowerCase() === "bytes",
-            contentType: headers.get("Content-Type") || "application/octet-stream",
-            storageHint: (headers.get("X-KVault-Storage") || "").toLowerCase(),
-            lengths: headers.get("X-KVault-Chunk-Lengths"), chunkSize: headers.get("X-KVault-Chunk-Size"),
-          };
-        });
-      }, 3);
-    }
-
-    function checkTag(res, meta) {
-      var tag = res.headers.get("ETag");
-      if (!meta.observedTag) {
-        // Some origins only supply the validator on GET. Pin the first response,
-        // including an absent tag, before any other lane consumes its body.
-        meta.observedTag = true;
-        meta.tag = tag;
-        meta.etag = strongDownloadTag(tag);
-        if (!meta.modified) meta.modified = res.headers.get("Last-Modified");
-      }
-      if (tag !== meta.tag || (!meta.etag && meta.modified && res.headers.get("Last-Modified") !== meta.modified)) {
-        throw downloadError("下载期间文件版本已改变", "version");
-      }
-    }
-    function checkRange(res, start, end, size) {
-      var expected = "bytes " + start + "-" + end + "/" + size;
-      if (res.status !== 206 || res.headers.get("Content-Range") !== expected) {
-        throw downloadError("分段响应的字节区间不符", "invalid");
-      }
-    }
-    function checkLength(actual, expected) {
-      if (actual !== null && expected !== null && actual !== expected) throw downloadError("响应长度与文件信息不符", "invalid");
-    }
-    async function writeAt(position, data) {
-      try {
-        await writable.write({ type: "write", position: position, data: data });
-        highestWritten = Math.max(highestWritten, position + (data.size ?? data.byteLength));
-      } catch (err) {
-        throw downloadError(err?.name === "QuotaExceededError" ? "浏览器可用存储不足，无法保存这个文件" : "无法写入下载文件", "disk");
-      }
-    }
-
-    async function downloadSingle(meta) {
-      var chunks = [];
-      var batch = [];
-      var batchBytes = 0;
-      var offset = 0;
-      var size = meta.length;
-      await retrySerial(async function () {
-        var resume = meta.supportsRange && meta.etag && offset > 0 && size !== null && offset < size;
-        var headers = Object.assign({}, baseHeaders);
-        if (resume) {
-          headers.Range = "bytes=" + offset + "-";
-          headers["If-Range"] = meta.etag;
-        }
-        active = 1;
-        try {
-          await request("GET", headers, estimateDownloadTimeout(size || DL_MIN_SEGMENT_BYTES, speed), async function (res, touch, check, signal) {
-            checkStatus(res);
-            checkTag(res, meta);
-            var length = downloadLength(res.headers);
-            if (resume && res.status === 206) {
-              checkRange(res, offset, size - 1, size);
-              checkLength(length, size - offset);
-            } else {
-              if (res.status !== 200 || res.headers.has("Content-Range")) throw downloadError("完整下载响应异常", "invalid");
-              checkLength(length, meta.length);
-              size = length ?? meta.length;
-              if (size !== null) total = size;
-              chunks.length = batch.length = batchBytes = 0;
-              loaded = offset = 0;
-              if (displayed) progress("downloading");
-            }
-            if (!writable && size > maxBlobBytes) throw downloadError("文件超过内存预算", "budget");
-            await readBody(res, touch, check, signal, function (bytes) {
-              var end = offset + bytes.byteLength;
-              if (size !== null && end > size) throw downloadError("下载响应超出请求长度", "invalid");
-              if (!writable && end > maxBlobBytes) throw downloadError("文件超过内存预算", "budget");
-              if (writable) return writeAt(offset, bytes).then(function () { offset = end; received(bytes.byteLength); });
-              batch.push(bytes);
-              batchBytes += bytes.byteLength;
-              if (batchBytes >= 1024 * 1024) {
-                chunks.push(new Blob(batch));
-                batch.length = batchBytes = 0;
-              }
-              offset = end;
-              received(bytes.byteLength);
-            }, Boolean(writable), Math.min(maxBlobBytes, 32 * 1024 * 1024));
-            if (size !== null && offset !== size) throw new Error("下载流提前中断");
-          });
-        } finally { active = 0; }
-      }, 5);
-      total = offset;
-      if (batch.length) chunks.push(new Blob(batch));
-      return { blob: writable ? null : new Blob(chunks, { type: meta.contentType }), lanes: 1 };
-    }
-
-    async function downloadRanges(meta, telegram, lengths, chunkSize) {
-      var count = lengths ? lengths.length : Math.ceil(total / chunkSize);
-      var lanes = Math.min(count, maxConcurrency, telegram ? (spool ? 2 : 3) : DL_MAX_CONCURRENCY);
-      var limit = spool || (telegram && telegramSerial) ? 1 : lanes;
-      var mobile = isIOSDevice() || isAndroidDevice() || (typeof navigator !== "undefined" && navigator.deviceMemory <= 4);
-      var budget = (mobile ? 32 : 64) * 1024 * 1024;
-      var reserved = 0;
-      var parts = writable ? null : [];
-      var prefix = 0, prefixBytes = 0;
-      var next = 0, offset = 0, completed = 0;
-      var pending = new Set();
-      var retries = [];
-      var fatal = null;
-      var epoch = 0, clean = 0, consecutiveErrors = 0;
-      var laneSpeed = 0;
-      var overlapWrite = false;
-      var windowAt = Date.now(), windowBytes = 0, previousRate = 0;
-
-      function scheduleRetry(seg, error, generation, discardedBytes) {
-        if (error.kind === "pause" || (!error.kind && offline())) {
-          seg.after = 0;
-          retries.push(seg);
-          if (discardedBytes) progress(error.kind === "pause" ? "downloading" : "retrying", { segment: seg.index + 1 });
-          return;
-        }
-        if (error.kind && error.kind !== "retry") throw error;
-        clean = 0;
-        consecutiveErrors = error.status ? 0 : consecutiveErrors + 1;
-        seg.networkErrors = error.status ? 0 : seg.networkErrors + 1;
-        if (telegram && (error.status === 503 || Math.max(consecutiveErrors, seg.networkErrors) >= 2)) telegramSerial = true;
-        if ((telegram && telegramSerial) || error.status === 429) limit = 1;
-        else if (generation === epoch) limit = Math.max(1, Math.floor(limit / 2));
-        if (generation === epoch) epoch++;
-        previousRate = windowBytes = 0;
-        windowAt = Date.now();
-        if (error.status === 429) {
-          if (++seg.rateWaits > (telegram ? 10 : 6)) throw error;
-          seg.after = cooldownUntil();
-          progress("cooldown");
-        } else {
-          if (++seg.errors >= (telegram ? 7 : 5)) throw error;
-          seg.after = Date.now() + computeDownloadBackoff(seg.errors, 450, 15000, error.retryAfterMs);
-          progress("retrying", { segment: seg.index + 1, attempt: seg.errors });
-        }
-        retries.push(seg);
-      }
-
-      async function transfer(seg) {
-        var generation = epoch;
-        var bytesRead = 0;
-        var started = Date.now();
-        var end = seg.start + seg.length - 1;
-        active++;
-        reserved += seg.length;
-        try {
-          var blob;
-          try {
-            var headers = Object.assign({}, baseHeaders, { Range: "bytes=" + seg.start + "-" + end });
-            if (meta.etag) headers["If-Range"] = meta.etag;
-            var timeout = Math.max(telegram ? 60000 : 30000, estimateDownloadTimeout(seg.length, laneSpeed));
-            blob = await request("GET", headers, timeout, async function (res, touch, check, signal) {
-              var id = res.headers.get("X-KVault-Download-Id");
-              if (/^[0-9a-f-]{36}$/i.test(id)) seg.id = id;
-              checkStatus(res);
-              checkTag(res, meta);
-              // Legacy Telegram routes can omit ETag throughout. Their manifest and
-              // lengths still validate framing, but cannot identify a same-size replacement.
-              if (telegram && meta.tag !== null && !meta.etag) throw downloadError("无法用弱或无效 ETag 校验 Telegram 分片", "invalid");
-              if (res.status === 200 && meta.etag) throw downloadError("服务器未接受分段续传", "version");
-              checkRange(res, seg.start, end, total);
-              checkLength(downloadLength(res.headers), seg.length);
-              var chunks = [];
-              await readBody(res, touch, check, signal, function (bytes) {
-                if (bytesRead + bytes.byteLength > seg.length) throw downloadError("分段响应超出请求长度", "invalid");
-                chunks.push(bytes);
-                bytesRead += bytes.byteLength;
-                received(bytes.byteLength);
-              }, false, seg.length);
-              if (bytesRead !== seg.length) throw new Error("分段下载提前中断");
-              return new Blob(chunks);
-            });
-          } finally { active--; }
-          var networkMs = Math.max(1, Date.now() - started);
-          var bps = 1000 * seg.length / networkMs;
-          laneSpeed = laneSpeed ? 0.75 * laneSpeed + 0.25 * bps : bps;
-          if (fatal || cancelled) return;
-          if (writable) {
-            var writeAtMs = Date.now();
-            if (overlapWrite) notify();
-            await writeAt(seg.start, blob);
-            // Permit one extra pending write only while disk keeps up with the lanes.
-            overlapWrite = (Date.now() - writeAtMs) * limit < networkMs;
-          } else {
-            parts[seg.index] = blob;
-            while (parts[prefix]) prefixBytes += parts[prefix++].size;
-          }
-          completed += seg.length;
-          consecutiveErrors = 0;
-          if (!(telegram && telegramSerial) && generation === epoch && limit < lanes) {
-            windowBytes += seg.length;
-            if (++clean >= Math.max(4, limit)) {
-              var now = Date.now();
-              var rate = 1000 * windowBytes / Math.max(1, now - windowAt);
-              if (rate >= previousRate * 0.85) limit++;
-              previousRate = rate;
-              windowAt = now;
-              clean = windowBytes = 0;
-            }
-          }
-        } catch (err) {
-          loaded -= bytesRead;
-          if (!fatal && !cancelled) {
-            try { scheduleRetry(seg, err, generation, bytesRead); }
-            catch (failure) {
-              fatal = failure;
-              if (telegram && !["version", "no-stream"].includes(fatal.kind)) {
-                var detail = " · 第 " + (seg.index + 1) + " 片" + (seg.id ? " · 下载编号 " + seg.id : "");
-                fatal = downloadError((failure.message || "分段下载失败") + detail, failure.kind);
-                fatal.status = failure.status;
-              }
-              abortRequests();
-              if (fatal.kind !== "version") abortWriter();
-            }
-          }
-        } finally { reserved -= seg.length; }
-      }
-
-      function dispatch(seg) {
-        var task = transfer(seg).finally(function () { pending.delete(task); notify(); });
-        pending.add(task);
-      }
-      function lengthAt(index) { return lengths ? lengths[index] : Math.min(chunkSize, total - offset); }
-      try {
-        while (completed < total && !fatal) {
-          checkCancelled();
-          var now = Date.now();
-          var blocked = blockedFor(now);
-          if (blocked > 0) {
-            await wait(blocked);
-            continue;
-          }
-          var retryAt = Infinity;
-          var selected = -1;
-          var capacity = active < limit && pending.size < limit + (overlapWrite ? 1 : 0);
-          if (capacity) {
-            for (var i = 0; i < retries.length; i++) {
-              var retry = retries[i];
-              if (retry.after > now) retryAt = Math.min(retryAt, retry.after);
-              else if (reserved + retry.length <= budget && (selected < 0 || retry.index < retries[selected].index)) selected = i;
-            }
-            if (selected >= 0) { dispatch(retries.splice(selected, 1)[0]); continue; }
-            if (next < count && retries.length < limit) {
-              var length = lengthAt(next);
-              // A missing leading Blob bounds both speculative bytes and tiny fragments.
-              if (reserved + length <= budget && (!parts || (offset + length - prefixBytes <= budget && next - prefix < lanes * 2))) {
-                dispatch({ index: next++, start: offset, length: length, errors: 0, networkErrors: 0, rateWaits: 0 });
-                offset += length;
-                continue;
-              }
-            }
-          }
-          await wait(retryAt - now);
-        }
-      } finally {
-        if (fatal || cancelled) abortRequests();
-        await Promise.allSettled(pending);
-      }
-      checkCancelled();
-      if (fatal) throw fatal;
-      if (completed !== total) throw downloadError("文件字节校验失败", "invalid");
-      return { blob: parts ? new Blob(parts, { type: meta.contentType }) : null, lanes: lanes, alignedChunkSize: telegram && !lengths ? chunkSize : 0 };
-    }
-
-    async function run() {
-      for (var version = 0; version < 2; version++) {
-        clearProgressTimer();
-        var meta = await probeTarget();
-        checkCancelled();
-        var telegram = meta.storageHint === "telegram-chunked";
-        total = meta.length || 0;
-        loaded = displayed = speed = sampleBytes = 0;
-        sampleAt = Date.now();
-        if (opts.requireTelegramChunks && !telegram) return fallback("storage-moved", meta);
-        var layout = telegram ? telegramDownloadLayout(meta) : { lengths: null, chunkSize: resolveDownloadSegmentSize(total) };
-        if (!writable && total > maxBlobBytes) {
-          if (!telegram) return fallback("exceeds-blob-budget", meta);
-          if (opts.autoSave !== false) spool = await openTelegramDownloadSpool(total);
-          if (!spool) throw new Error("设备无法暂存此 Telegram 大文件，请使用支持文件写入的浏览器或分段 Range 下载。");
-          writable = spool.writer;
-        }
-        checkCancelled();
-        try {
-          var ranges = telegram || (meta.supportsRange && meta.etag && total > DL_MIN_SEGMENT_BYTES);
-          var result = ranges ? await downloadRanges(meta, telegram, layout.lengths, layout.chunkSize) : await downloadSingle(meta);
-        } catch (err) {
-          checkCancelled();
-          if (err.kind === "version" && version === 0) continue;
-          if (err.kind === "budget") return fallback("exceeds-blob-budget", meta);
-          if (err.kind === "no-stream" && !telegram) return fallback("stream-unavailable", meta);
-          throw err;
-        }
-        if (writable) {
-          if (typeof writable.truncate === "function") await writable.truncate(total);
-          else if (highestWritten > total) throw downloadError("无法截断旧版本文件", "disk");
-        }
-        while (paused) await wait();
-        checkCancelled();
-        committing = true;
-        if (opts.reportSaving) progress("saving", { canCancel: Boolean(spool) });
-        if (writable) {
-          if (typeof writable.close === "function") await writable.close();
-          writable = null;
-          if (spool) {
-            checkCancelled();
-            delivery = new AbortController();
-            await saveTelegramDownloadSpool(spool, opts.fileName || "download", delivery.signal);
-          }
-        } else if (opts.autoSave !== false) triggerBlobSave(result.blob, opts.fileName || "download");
-        loaded = displayed = total;
-        progress("done");
-        return Object.assign({ ok: true, size: total, etag: meta.etag }, result);
-      }
-    }
-    function fallback(reason, meta) {
-      return { fallbackNative: true, reason: reason, totalBytes: total, storageHint: meta.storageHint };
-    }
-
-    if (window.addEventListener) window.addEventListener("online", notify);
-    var promise = Promise.resolve().then(run).catch(function (err) {
-      checkCancelled();
-      throw err;
-    }).finally(async function () {
-      settled = true;
-      clearProgressTimer();
-      if (window.removeEventListener) window.removeEventListener("online", notify);
-      await abortWriter();
-      if (spool) await spool.remove();
-      writable = spool = delivery = null;
-    });
-    return {
-      promise: promise,
-      pause: function () {
-        if (settled || cancelled || paused || committing) return;
-        paused = true;
-        pauseEpoch++;
-        abortRequests();
-        notify();
-        progress("paused");
-      },
-      resume: function () {
-        if (!paused) return;
-        paused = false;
-        sampleAt = Date.now();
-        sampleBytes = speed = 0;
-        notify();
-      },
-      cancel: function () {
-        if (settled || cancelled || (committing && !spool)) return;
-        cancelled = true;
-        paused = false;
-        clearProgressTimer();
-        abortRequests();
-        if (!committing) abortWriter();
-        if (delivery) delivery.abort();
-        notify();
-      },
-    };
-  }
-
+  /* 下载调度、内置浏览器拦截与分片续传引擎已拆分到 assets/js/download-engine.js
+     （window.KVaultDownloadEngine），加载后自动镜像到 window.KVault。 */
 
   /* ------------------------------------------------------------------ *
    * 统一液态玻璃导航栏（promo 同款）：
@@ -2112,6 +1030,8 @@
     var nav = headerEl.querySelector(".kv-nav");
     if (nav) {
       var links = Array.prototype.slice.call(nav.querySelectorAll("a"));
+      var quietIntro = nav.hasAttribute("data-kv-nav-no-intro") ||
+        headerEl.ownerDocument.documentElement.hasAttribute("data-product-corners");
       var hoveredLink = null;
       var focusedLink = null;
 
@@ -2123,7 +1043,10 @@
         return null;
       }
 
-      function positionPill() {
+      function positionPill(interacting) {
+        // Product navigation starts at the selected link even if the first measurement is late.
+        // Layout-only updates on that page must not look like a navigation gesture.
+        if (quietIntro) nav.classList.toggle("is-pill-interacting", interacting === true);
         var current = getCurrentLink();
         var target = hoveredLink || focusedLink || current;
         nav.style.setProperty("--pill-opacity", target ? "1" : "0");
@@ -2139,25 +1062,25 @@
         link.addEventListener("pointerenter", function (event) {
           if (event.pointerType === "touch") return;
           hoveredLink = link;
-          positionPill();
+          positionPill(true);
         });
         link.addEventListener("focus", function () {
           focusedLink = link;
-          positionPill();
+          positionPill(true);
         });
         link.addEventListener("blur", function () {
           focusedLink = null;
-          positionPill();
+          positionPill(true);
         });
       });
       nav.addEventListener("pointerleave", function () {
         hoveredLink = null;
-        positionPill();
+        positionPill(true);
       });
       if ("ResizeObserver" in window) {
         new ResizeObserver(positionPill).observe(nav);
       } else {
-        window.addEventListener("resize", positionPill);
+        /** @type {EventTarget} */ (window).addEventListener("resize", positionPill);
       }
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(positionPill).catch(function () {});
@@ -2205,11 +1128,55 @@
     }
   }
 
-  window.KVault = {
+  /** Read the same slot geometry used by the shared bottom dock indicator.
+   * @param {HTMLElement|null|undefined} dock
+   */
+  function measureBottomDock(dock) {
+    if (!dock) return null;
+    const r = dock.getBoundingClientRect();
+    const cs = getComputedStyle(dock);
+    const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0);
+    const padEnd = (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+    const gap = parseFloat(cs.columnGap) || 0;
+    const inner = r.width - pad - padEnd;
+    const count = dock.querySelectorAll('[data-dock-slot]').length || 1;
+    const slotW = (inner - gap * (count - 1)) / count;
+    return { r, pad, gap, slotW, inner, step: slotW + gap, count };
+  }
+
+  /** Move focus without selecting a tab; buttons still activate on Enter/Space.
+   * @param {KeyboardEvent} event
+   * @returns {void}
+   */
+  function focusBottomDock(event) {
+    if (!(event.currentTarget instanceof HTMLElement) || !(event.target instanceof HTMLElement) ||
+        !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    const slots = Array.from(/** @type {NodeListOf<HTMLElement>} */ (
+      event.currentTarget.querySelectorAll('[data-dock-slot]')));
+    const index = slots.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? slots.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : -1) + slots.length) % slots.length;
+    slots[next].focus();
+  }
+
+  /**
+   * Other page scripts can extend KVault after it is installed. Here only the
+   * download-engine attachment hook needs to be known to the shared core.
+   * @typedef {Window & {
+   *   KVault?: Record<string, unknown>,
+   *   KVaultDownloadEngine?: { attachToKVault?: (core: Record<string, unknown>) => void }
+   * }} KVaultWindow
+   */
+
+  (/** @type {KVaultWindow} */ (window)).KVault = {
     version: "1.4.0",
     formatBytes: formatBytes,
     formatSize: formatBytes, // 别名：多数页面用这个名字
     formatTime: formatTime,
+    fileIconFamily: fileIconFamily,
+    fileIconClass: fileIconClass,
     toastIcon: toastIcon,
     toastDuration: toastDuration,
     toastDelay: toastDelay,
@@ -2225,26 +1192,20 @@
     // 缩略图：浏览器端生成 + 直链→缩略图地址（服务端见 functions/thumb/）
     makeThumbnail: makeThumbnail,
     thumbUrl: thumbUrl,
-    // 高速并发断点续传下载引擎
-    resolveDownloadSegmentSize: resolveDownloadSegmentSize,
-    downloadResumable: downloadResumable,
-    prepareResumableDownload: prepareResumableDownload,
-    canStageTelegramDownload: canStageTelegramDownload,
-    downloadBlobBudget: DL_DEFAULT_MAX_BLOB_BYTES,
-    isChunkedTelegramDownload: isChunkedTelegramDownload,
     glassInit: glassInit,
     revealOnScroll: revealOnScroll,
     createSyncTracker: createSyncTracker,
     createSyncVerifier: createSyncVerifier,
-    // 内置浏览器（微信 / QQ 等）下载拦截
-    detectInAppBrowser: detectInAppBrowser,
-    guardDownload: guardDownload,
-    openInDefaultBrowser: openInDefaultBrowser,
-    buildBrowserIntentUrl: buildBrowserIntentUrl,
-    showInAppGuide: showInAppGuide,
-    installDownloadGuard: installDownloadGuard,
     initNavbar: initNavbar,
+    measureBottomDock: measureBottomDock,
+    focusBottomDock: focusBottomDock,
   };
+
+  // 若 download-engine.js 先于 app-core.js 加载，立刻把下载引擎 API 挂到 window.KVault；
+  // 正常顺序下 download-engine.js 会在加载时自动执行 attachToKVault(window.KVault)。
+  if ((/** @type {KVaultWindow} */ (window)).KVaultDownloadEngine && typeof (/** @type {KVaultWindow} */ (window)).KVaultDownloadEngine.attachToKVault === "function") {
+    (/** @type {KVaultWindow} */ (window)).KVaultDownloadEngine.attachToKVault((/** @type {KVaultWindow} */ (window)).KVault);
+  }
 
   /* 自动初始化：纯增强、可失败。
      - glassfx：DOM 就绪后加载一次（注入折射滤镜 + 启动指针 bloom 追踪）
@@ -2255,9 +1216,6 @@
       initToastStack();
       try { glassInit(); } catch (e) { /* noop */ }
       try { revealOnScroll(document); } catch (e) { /* noop */ }
-      if (/^\/(?:index\.html|(?:admin|share)(?:\.html)?)?$/.test(window.location.pathname) ||
-          document.querySelector?.("[data-direct-download]")) void cleanTelegramDownloadSpools();
-      try { installDownloadGuard(); } catch (e) { /* noop */ }
       try { initNavbar(document); } catch (e) { /* noop */ }
       setTimeout(function () { try { initNavbar(document); } catch (e) { /* noop */ } }, 250);
       if (typeof MutationObserver !== "undefined" && document.body) {

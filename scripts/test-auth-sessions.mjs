@@ -8,6 +8,11 @@ import { onRequestDelete as revoke, onRequestGet as list } from '../functions/ap
 import { onRequestPost as passkeyAction } from '../functions/api/auth/passkey.js';
 import { onRequestGet as check } from '../functions/api/auth/check.js';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
+import { onRequest as manageLogin } from '../functions/api/manage/login.js';
+import { onRequest as admin } from '../functions/api/admin/_middleware.js';
+import { onRequest as thumb } from '../functions/api/thumb/_middleware.js';
+import { onRequest as dav } from '../functions/dav/[[path]].js';
+import { authClientIp, authFailureGuard, manageAnonymousRetryAfter } from '../functions/utils/auth-failure-guard.js';
 import { onRequestPost as uploadChunk } from '../functions/api/chunked-upload/chunk.js';
 import {
   onRequestGet as getSettings,
@@ -46,6 +51,300 @@ async function signIn(env, userAgent, { remember, expectedMaxAge = 86400 } = {})
   }
   return cookie.split(';')[0];
 }
+
+test('protected password entries share a cooldown without blocking established sessions or DAV challenges', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => {
+    invalidateRuntimeConfigCache();
+    db.close();
+  });
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const records = new Map();
+  const env = {
+    DB: wrapAsD1(db),
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+    BASIC_USER: username, BASIC_PASS: password,
+    WEBDAV_SERVER_ENABLED: 'true', WEBDAV_SERVER_USERNAME: 'fixture-dav', WEBDAV_SERVER_PASSWORD: 'fixture-dav-secret',
+  };
+  const ip = '192.0.2.21';
+  const right = 'Basic ' + btoa(username + ':' + password);
+  const wrong = 'Basic ' + btoa(username + ':invalid-fixture');
+  const make = (path, options = {}) => context(env, path, options.cookie, {
+    ...options,
+    headers: { 'CF-Connecting-IP': ip, ...options.headers },
+  });
+  const sessionRequest = make('/api/manage/list', { headers: { 'User-Agent': 'Synthetic browser' } }).request;
+  const cookie = 'k_vault_session=' + await createSession(username, env, sessionRequest);
+  const loginForm = () => make('/api/auth/login', {
+    method: 'POST', body: JSON.stringify({ username: 'unknown-fixture', password: 'invalid-fixture' }),
+  });
+  const davWrong = () => make('/dav/', { method: 'OPTIONS', headers: { Authorization: wrong } });
+  const adminWrong = () => make('/api/admin/tokens', { headers: { Authorization: wrong } });
+  const goToManageLogin = (options = {}) => {
+    const helper = make('/api/manage/login', options);
+    helper.next = () => manageLogin(helper);
+    return manage[1](helper);
+  };
+  async function redirectTo(response, path) {
+    const res = await response;
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('Location'), origin + path);
+  }
+  await redirectTo(goToManageLogin(), '/login.html?redirect=%2Fadmin%2Ffiles');
+  await redirectTo(goToManageLogin({ headers: { Authorization: right } }), '/admin/files');
+  assert.equal((await manage[1](make('/api/manage/list', { headers: { Authorization: right } }))).status, 200);
+  assert.equal((await admin(make('/api/admin/d1-upgrade', { headers: { Authorization: right } }))).status, 200);
+
+  // Bring the deterministic rate-store fixture near its limit, then verify actual route behavior.
+  const fixture = authFailureGuard(sessionRequest, env);
+  for (let i = 0; i < 26; i++) assert.equal(await fixture.recordFailure(), 0);
+  assert.equal((await login(loginForm())).status, 401);
+  await redirectTo(goToManageLogin({ headers: { Authorization: wrong } }), '/login.html?redirect=%2Fadmin%2Ffiles');
+  assert.equal((await admin(adminWrong())).status, 401);
+  const finalDav = await dav(davWrong());
+  assert.equal(finalDav.status, 401);
+  assert.match(finalDav.headers.get('WWW-Authenticate'), /^Basic /);
+
+  for (const response of [
+    await login(loginForm()),
+    await manage[1](make('/api/manage/list', { headers: { Authorization: wrong } })),
+    await admin(adminWrong()),
+    await admin(make('/api/admin/d1-upgrade', {
+      cookie: 'k_vault_session=' + 'a'.repeat(64), headers: { Authorization: wrong },
+    })),
+    await goToManageLogin({ headers: { Authorization: wrong } }),
+    await dav(davWrong()),
+  ]) {
+    assert.equal(response.status, 429);
+    assert.match(response.headers.get('Retry-After'), /^[1-9]\d*$/);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('WWW-Authenticate'), null);
+  }
+  // A challenge-only request and established sessions remain usable during a password cooldown.
+  const challenge = await dav(make('/dav/', { method: 'OPTIONS' }));
+  assert.equal(challenge.status, 401);
+  assert.match(challenge.headers.get('WWW-Authenticate'), /^Basic /);
+  assert.equal((await manage[1](make('/api/manage/list', { cookie, headers: { 'User-Agent': 'Synthetic browser' } }))).status, 200);
+  await redirectTo(goToManageLogin(), '/login.html?redirect=%2Fadmin%2Ffiles');
+  await redirectTo(goToManageLogin({ cookie, headers: { 'User-Agent': 'Synthetic browser' } }), '/admin/files');
+  assert.equal((await admin(make('/api/admin/d1-upgrade', {
+    cookie, headers: { Authorization: wrong, 'User-Agent': 'Synthetic browser' },
+  }))).status, 200);
+  assert.equal((await admin(make('/api/admin/tokens', { method: 'OPTIONS' }))).status, 204);
+
+  const unavailableEnv = {
+    ...env, DB: undefined,
+    img_url: { ...env.img_url, get: async key => {
+      if (key.startsWith('session:v2:')) throw new Error('Synthetic session-store outage');
+      return null;
+    } },
+  };
+  const upgrade = make('/api/admin/d1-upgrade', { cookie, headers: { Authorization: wrong } });
+  const unavailable = await admin({ ...upgrade, env: unavailableEnv });
+  assert.equal(unavailable.status, 429);
+  assert.equal(unavailable.headers.get('Cache-Control'), 'no-store');
+  assert.match(unavailable.headers.get('Retry-After'), /^[1-9]\d*$/);
+  const ordinaryOutage = make('/api/admin/d1-upgrade', { cookie });
+  const sessionResult = await checkAuthentication(
+    { ...ordinaryOutage, env: unavailableEnv }, { guardBasic: true, recoveryBasic: true },
+  );
+  assert.equal(sessionResult.reason, 'session-unavailable');
+  assert.equal(sessionResult.retryAfterMs, 0);
+
+  for (const envOverrides of [
+    { WEBDAV_SERVER_ENABLED: 'false' },
+    { WEBDAV_SERVER_USERNAME: '', WEBDAV_SERVER_PASSWORD: '' },
+  ]) {
+    invalidateRuntimeConfigCache();
+    const hidden = await dav({ ...davWrong(), env: { ...env, ...envOverrides } });
+    assert.equal(hidden.status, 404);
+    assert.equal(hidden.headers.get('WWW-Authenticate'), null);
+    assert.equal(hidden.headers.get('Retry-After'), null);
+  }
+  invalidateRuntimeConfigCache();
+
+  // A successful password check must not be made during the same-IP cooldown.
+  assert.equal((await admin(make('/api/admin/db-status', { headers: { Authorization: right } }))).status, 429);
+  const otherIp = make('/api/admin/tokens', {
+    headers: { 'CF-Connecting-IP': '192.0.2.22', Authorization: right },
+  });
+  assert.equal((await admin(otherIp)).status, 200);
+  now += 60_001;
+  assert.equal((await admin(make('/api/admin/db-status', { headers: { Authorization: right } }))).status, 200);
+  const davValid = await dav(make('/dav/', {
+    method: 'OPTIONS', headers: { Authorization: 'Basic ' + btoa('fixture-dav:fixture-dav-secret') },
+  }));
+  assert.equal(davValid.status, 200);
+  assert.match(davValid.headers.get('DAV'), /^1, 2$/);
+});
+
+test('previously unguarded Basic entry points share the password-failure budget', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => {
+    invalidateRuntimeConfigCache();
+    db.close();
+  });
+  const records = new Map();
+  const env = {
+    DB: wrapAsD1(db),
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+    BASIC_USER: username, BASIC_PASS: password,
+  };
+  const ip = '192.0.2.41';
+  const wrong = 'Basic ' + btoa(username + ':invalid-fixture');
+  const make = (path, options = {}) => context(env, path, options.cookie, {
+    ...options,
+    headers: { 'CF-Connecting-IP': ip, ...options.headers },
+  });
+  // /api/auth/check and the thumbnail write middleware used to call
+  // checkAuthentication() without guardBasic, so wrong passwords there were
+  // verified but never counted. 15 failures on each entry point must consume
+  // the same shared budget...
+  for (let i = 0; i < 15; i++) {
+    const res = await check(make('/api/auth/check', { headers: { Authorization: wrong } }));
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).authenticated, false);
+  }
+  for (let i = 0; i < 15; i++) {
+    assert.equal((await thumb(make('/api/thumb/put', { method: 'POST', headers: { Authorization: wrong } }))).status, 401);
+  }
+  // ...so the next wrong attempt on a guarded route answers 429.
+  const limited = await manage[1](make('/api/manage/list', { headers: { Authorization: wrong } }));
+  assert.equal(limited.status, 429);
+  assert.match(limited.headers.get('Retry-After'), /^[1-9]\d*$/);
+  assert.equal(limited.headers.get('Cache-Control'), 'no-store');
+});
+
+test('a garbage session cookie cannot bypass Basic failure counting', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => {
+    invalidateRuntimeConfigCache();
+    db.close();
+  });
+  const records = new Map();
+  const env = {
+    DB: wrapAsD1(db),
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+    BASIC_USER: username, BASIC_PASS: password,
+  };
+  const ip = '192.0.2.42';
+  const garbage = 'k_vault_session=' + 'f'.repeat(64);
+  const right = 'Basic ' + btoa(username + ':' + password);
+  const wrong = 'Basic ' + btoa(username + ':invalid-fixture');
+  const make = (path, options = {}) => context(env, path, options.cookie, {
+    ...options,
+    headers: { 'CF-Connecting-IP': ip, ...options.headers },
+  });
+  // A garbage cookie alone still answers 401 SESSION_INVALID, unchanged.
+  assert.equal((await manage[1](make('/api/manage/list', { cookie: garbage }))).status, 401);
+  // ...but behind the same garbage cookie a valid Basic password authenticates.
+  assert.equal((await manage[1](make('/api/manage/list', { cookie: garbage, headers: { Authorization: right } }))).status, 200);
+  // 30 consecutive wrong passwords behind a garbage cookie are counted...
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await manage[1](make('/api/manage/list', { cookie: garbage, headers: { Authorization: wrong } }))).status, 401);
+  }
+  // ...so the 31st answers 429 with Retry-After + no-store.
+  const limited = await manage[1](make('/api/manage/list', { cookie: garbage, headers: { Authorization: wrong } }));
+  assert.equal(limited.status, 429);
+  assert.match(limited.headers.get('Retry-After'), /^[1-9]\d*$/);
+  assert.equal(limited.headers.get('Cache-Control'), 'no-store');
+});
+
+test('ordinary unauthorized management requests retain the separate fixed-window limit', async t => {
+  let now = 1_803_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const env = {
+    img_url: { get: async () => null, put: async () => {} },
+    BASIC_USER: username, BASIC_PASS: password,
+  };
+  const request = (path, headers = {}) => context(env, path, null, {
+    headers: { 'CF-Connecting-IP': '192.0.2.25', ...headers },
+  });
+  const manageList = request('/api/manage/list');
+  for (let i = 0; i < 28; i++) {
+    assert.equal(await manageAnonymousRetryAfter(manageList.request, env), 0);
+  }
+  assert.equal((await manage[1](manageList)).status, 401);
+  const nonBasic = () => request('/api/manage/list', { Authorization: 'Bearer synthetic-fixture' });
+  assert.equal((await manage[1](nonBasic())).status, 401);
+  const limited = await manage[1](nonBasic());
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('Retry-After'), '60');
+  assert.equal(limited.headers.get('Cache-Control'), 'no-store');
+
+  const helper = request('/api/manage/login');
+  helper.next = () => manageLogin(helper);
+  assert.equal((await manage[1](helper)).status, 302);
+  assert.equal(authFailureGuard(manageList.request, env).retryAfterMs(), 0);
+  const basic = request('/api/manage/list', {
+    Authorization: 'Basic ' + btoa(username + ':' + password),
+  });
+  assert.equal((await manage[1](basic)).status, 200);
+  now += 60_000;
+  assert.equal((await manage[1](nonBasic())).status, 401);
+});
+
+test('isolate password-failure budget still applies without a KV binding', async t => {
+  let now = 1_801_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const request = new Request(origin, { headers: { 'CF-Connecting-IP': '192.0.2.23' } });
+  const guard = authFailureGuard(request, {});
+  const results = await Promise.all(Array.from({ length: 31 }, () => guard.recordFailure()));
+  assert.equal(results.filter(delay => delay === 0).length, 30);
+  assert.equal(guard.retryAfterMs(), 60_000);
+  assert.equal(authFailureGuard(request, { DISABLE_RATE_LIMIT: 'true' }).retryAfterMs(), 0);
+  now += 60_000;
+  assert.equal(guard.retryAfterMs(), 0);
+});
+
+test('a cross-isolate KV cooldown hint is cached without further KV accesses', async t => {
+  let now = 1_802_000_040_000;
+  t.mock.method(Date, 'now', () => now);
+  let reads = 0;
+  let writes = 0;
+  const request = new Request(origin, { headers: { 'CF-Connecting-IP': '192.0.2.24' } });
+  const env = {
+    img_url: {
+      async get() { reads++; return { count: 30 }; },
+      async put() { writes++; },
+    },
+  };
+  const guard = authFailureGuard(request, env);
+  assert.equal(guard.retryAfterMs(), 0);
+  const delay = await guard.recordFailure();
+  assert.ok(delay > 0 && delay <= 60_000);
+  assert.equal(authFailureGuard(request, env).retryAfterMs(), delay);
+  assert.equal(await guard.recordFailure(), delay);
+  assert.equal(reads, 1);
+  assert.equal(writes, 0);
+  now += delay;
+  assert.equal(guard.retryAfterMs(), 0);
+});
+
+test('password-failure protection does not trust application-layer forwarded headers', () => {
+  const request = ip => new Request(origin, { headers: { 'X-Forwarded-For': ip } });
+  assert.equal(authClientIp(request('192.0.2.31')), 'unknown');
+  assert.equal(authClientIp(request('192.0.2.32')), 'unknown');
+  assert.equal(authClientIp(new Request(origin, {
+    headers: { 'CF-Connecting-IP': '2001:DB8::42', 'X-Forwarded-For': '192.0.2.31' },
+  })), '2001:db8::42');
+});
 
 test('D1 login, read-only verify, remember-me, configurable TTL, API denial and password rotation', async t => {
   invalidateRuntimeConfigCache();
@@ -168,7 +467,11 @@ test('D1 login, read-only verify, remember-me, configurable TTL, API denial and 
 
   const basic = { Authorization: 'Basic ' + btoa(username + ':' + password) };
   assert.equal((await manage[1](context(env, vault, null, { headers: basic }))).status, 200);
-  assert.equal((await manage[1](context(env, vault, phone, { headers: basic }))).status, 401);
+  // A revoked session cookie no longer blocks valid Basic credentials: the
+  // invalid-session fallback verifies Basic (see the bypass regression
+  // below), so the same password authenticates with or without the cookie.
+  // An attacker gains nothing from this — Basic alone already authenticates.
+  assert.equal((await manage[1](context(env, vault, phone, { headers: basic }))).status, 200);
 
   env.BASIC_PASS = 'new-synthetic-session-test-password';
   assert.equal((await protectedRequest(primary)).status, 401);

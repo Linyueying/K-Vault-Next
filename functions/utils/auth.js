@@ -1,18 +1,42 @@
+import { emitOperationalEvent } from './operational-events.js';
 /**
  * 认证工具模块
  * 支持 Cookie-based 会话认证和 Basic Auth
  */
 
 import { SESSION_DURATION, verifySession } from './auth-sessions.js';
+import { authFailureGuard, hasBasicAuthorization } from './auth-failure-guard.js';
 
 export { createSession, deleteSession, generateSessionToken, resolveSessionPolicy, verifySession } from './auth-sessions.js';
 
+/** @typedef {import('./auth-sessions.js').AuthEnv} AuthEnv */
+/** @typedef {{user: string, authenticated: true}} BasicIdentity */
+/** @typedef {{authenticated: true, reason: 'no-auth-required', user?: never, sessionId?: never, retryAfterMs?: never}} PublicAuthentication */
+/** @typedef {BasicIdentity & {reason: 'basic-auth', sessionId?: never, retryAfterMs?: never}} BasicAuthentication */
+/**
+ * KV-backed sessions intentionally leave the D1-only identifiers absent.
+ * @typedef {{
+ *   authenticated: true, reason: 'session', user: string,
+ *   sessionId: string|undefined, credentialTag: string|undefined,
+ *   method: string|undefined, passkeyId: string|null|undefined,
+ *   createdAt: number, retryAfterMs?: never
+ * }} SessionAuthentication
+ */
+/** @typedef {{authenticated: false, reason?: 'session-invalid'|'session-unavailable', retryAfterMs?: number, user?: never, sessionId?: never}} RejectedAuthentication */
+/** @typedef {PublicAuthentication|BasicAuthentication|SessionAuthentication|RejectedAuthentication} AuthenticationResult */
+/** @typedef {{readOnlySession?: boolean, guardBasic?: boolean, recoveryBasic?: boolean}} AuthenticationOptions */
+/** @typedef {{env: AuthEnv, readOnlySession: boolean, guardBasic: boolean, recoveryBasic: boolean, result: Promise<AuthenticationResult>}} AuthenticationCacheEntry */
+
 const SESSION_COOKIE_NAME = 'k_vault_session';
 const LEGACY_SESSION_COOKIE_NAME = 'katelya_session';
+/** @type {WeakMap<Request, AuthenticationCacheEntry>} */
 const requestAuthentication = new WeakMap();
 
 /**
  * 验证 Basic Auth 凭据
+ * @param {Request} request
+ * @param {AuthEnv} env
+ * @returns {BasicIdentity|null}
  */
 export function verifyBasicAuth(request, env) {
   const authorization = request.headers.get('Authorization');
@@ -34,14 +58,16 @@ export function verifyBasicAuth(request, env) {
     if (env.BASIC_USER === user && env.BASIC_PASS === pass) {
       return { user, authenticated: true };
     }
-  } catch (e) {
-    console.error('Basic auth decode error:', e);
+  } catch {
+    emitOperationalEvent('auth_error', 'basic_decode');
   }
   return null;
 }
 
 /**
  * 从 Cookie 获取会话
+ * @param {Request} request
+ * @returns {string|null}
  */
 export function getSessionFromCookie(request) {
   const cookieHeader = request.headers.get('Cookie');
@@ -61,6 +87,9 @@ export function getSessionFromCookie(request) {
 
 /**
  * 创建带会话 Cookie 的响应；maxAge 为 null/false 时签发浏览器会话 Cookie（关闭浏览器失效）
+ * @param {string} token
+ * @param {number|null|false} [maxAge]
+ * @returns {string}
  */
 export function createSessionCookieHeader(token, maxAge = SESSION_DURATION / 1000) {
   const base = `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict`;
@@ -70,11 +99,13 @@ export function createSessionCookieHeader(token, maxAge = SESSION_DURATION / 100
 
 /**
  * 创建清除会话 Cookie 的响应头
+ * @returns {string}
  */
 export function createClearSessionCookieHeader() {
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 }
 
+/** @returns {string} The expired compatibility cookie. */
 export function createLegacyClearSessionCookieHeader() {
   return `${LEGACY_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
 }
@@ -82,6 +113,8 @@ export function createLegacyClearSessionCookieHeader() {
 /**
  * 检查是否需要认证
  * 必须返回布尔值，避免因 JavaScript && 返回操作数本身而泄露密码
+ * @param {AuthEnv} env
+ * @returns {boolean}
  */
 export function isAuthRequired(env) {
   return Boolean(env.BASIC_USER && env.BASIC_PASS);
@@ -121,7 +154,7 @@ export function isAuthRequired(env) {
  * 自定义域名（生产为主）一律不当预览处理，避免误伤正式站点。
  *
  * @param {Request} request
- * @param {object} env
+ * @param {AuthEnv} env
  * @returns {boolean}
  */
 export function isPreviewDeployment(request, env) {
@@ -154,7 +187,7 @@ export function isPreviewDeployment(request, env) {
  * 逃生舱：确实需要公开预览（例如给外部做 UI 评审）时设置
  * `PREVIEW_DEPLOYMENT_PUBLIC=true`。默认不设 = 收紧。
  *
- * @param {object} env
+ * @param {AuthEnv} env
  * @returns {boolean}
  */
 function previewExplicitlyPublic(env) {
@@ -174,7 +207,7 @@ function previewExplicitlyPublic(env) {
  * 其余情况一律 fail-closed。
  *
  * @param {Request} request
- * @param {object} env
+ * @param {AuthEnv} env
  * @returns {Response|null}
  */
 export function previewAccessGuard(request, env) {
@@ -204,26 +237,72 @@ export function previewAccessGuard(request, env) {
 }
 
 /**
- * 综合认证检查
+ * 综合认证检查。Basic 失败保护默认启用：任何提交 Basic 凭据的调用方都共享
+ * 同一份失败预算；只有明确只需要会话检查的调用方才传 `guardBasic: false` opt-out。
+ * @param {{request: Request, env: AuthEnv}} context
+ * @param {AuthenticationOptions} [options]
+ * @returns {Promise<AuthenticationResult>}
  */
-export function checkAuthentication({ request, env }) {
+export function checkAuthentication({ request, env }, { readOnlySession = false, guardBasic = true, recoveryBasic = false } = {}) {
   const cached = requestAuthentication.get(request);
-  if (cached?.env === env) return cached.result;
+  if (cached?.env === env && cached.readOnlySession === readOnlySession &&
+      cached.recoveryBasic === recoveryBasic &&
+      // A later ordinary check may reuse the preceding guarded result, never the reverse.
+      (cached.guardBasic === guardBasic || cached.guardBasic && !guardBasic)) return cached.result;
 
-  const result = authenticate(request, env);
-  requestAuthentication.set(request, { env, result });
+  const result = authenticate(request, env, readOnlySession, guardBasic, recoveryBasic);
+  requestAuthentication.set(request, { env, readOnlySession, guardBasic, recoveryBasic, result });
   return result;
 }
 
-async function authenticate(request, env) {
+/**
+ * 在共享失败预算下验证一次 Basic 凭据。
+ *
+ * 冷却期内不验证直接返回剩余延迟；凭据错误时立即记一次失败。调用方一次
+ * 请求最多调一次，避免同一请求被重复计数。
+ * @param {Request} request
+ * @param {AuthEnv} env
+ * @returns {Promise<{basic: BasicIdentity|null, retryAfterMs: number}>}
+ */
+async function guardedBasicAttempt(request, env) {
+  const guard = authFailureGuard(request, env);
+  const delay = guard.retryAfterMs();
+  if (delay) return { basic: null, retryAfterMs: delay };
+  const basic = verifyBasicAuth(request, env);
+  if (basic) return { basic, retryAfterMs: 0 };
+  return { basic: null, retryAfterMs: await guard.recordFailure() };
+}
+
+/**
+ * @param {Request} request
+ * @param {AuthEnv} env
+ * @param {boolean} readOnlySession
+ * @param {boolean} guardBasic
+ * @param {boolean} recoveryBasic
+ * @returns {Promise<AuthenticationResult>}
+ */
+async function authenticate(request, env, readOnlySession, guardBasic, recoveryBasic) {
   if (!isAuthRequired(env)) {
     return { authenticated: true, reason: 'no-auth-required' };
   }
 
   const token = getSessionFromCookie(request);
+  const suppliedBasic = hasBasicAuthorization(request);
+  let retryAfterMs = 0;
+  // One request records at most one Basic failure, even when both the
+  // recovery path below and the invalid-session fallback apply.
+  let basicChecked = false;
+  if (guardBasic && suppliedBasic && (!token || recoveryBasic)) {
+    const attempt = await guardedBasicAttempt(request, env);
+    basicChecked = true;
+    retryAfterMs = attempt.retryAfterMs;
+    if (attempt.basic) return { authenticated: true, reason: 'basic-auth', user: attempt.basic.user };
+    if (!token) return { authenticated: false, retryAfterMs };
+    // The recovery endpoint may still use a valid existing session if Basic failed or is throttled.
+  }
   if (token) {
     try {
-      const session = await verifySession(token, env);
+      const session = await verifySession(token, env, { readOnly: readOnlySession });
       if (session) {
         return {
           authenticated: true,
@@ -236,10 +315,18 @@ async function authenticate(request, env) {
           createdAt: session.createdAt,
         };
       }
-      return { authenticated: false, reason: 'session-invalid' };
-    } catch (error) {
-      console.error('Session verification unavailable:', error);
-      return { authenticated: false, reason: 'session-unavailable' };
+      // A stale or garbage session cookie must not let a wrong Basic password
+      // skip the shared failure budget: fall back to verifying/counting Basic
+      // instead of answering session-invalid immediately.
+      if (guardBasic && suppliedBasic && !basicChecked) {
+        const attempt = await guardedBasicAttempt(request, env);
+        retryAfterMs = attempt.retryAfterMs;
+        if (attempt.basic) return { authenticated: true, reason: 'basic-auth', user: attempt.basic.user };
+      }
+      return { authenticated: false, reason: 'session-invalid', retryAfterMs };
+    } catch {
+      emitOperationalEvent('auth_error', 'session');
+      return { authenticated: false, reason: 'session-unavailable', retryAfterMs };
     }
   }
 
@@ -262,6 +349,9 @@ async function authenticate(request, env) {
  * 长度不同直接反映到 diff 并返回 false（不泄露「差多少」，只泄露「不相等」），
  * 调用方务必「总是执行两次比较、再用 && 组合」，避免短路泄露用户名是否存在
  * （见 functions/api/auth/login.js）。
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
  */
 export function safeStringEqual(a, b) {
   const sa = String(a ?? '');

@@ -1,8 +1,13 @@
+// @ts-check
 import { apiSuccess } from '../../utils/api-v1.js';
+
+/** @typedef {import('../../utils/api-token.js').ApiTokenRecord} ApiTokenRecord */
 
 /**
  * GET /api/v1/me (requirement #4) — Token introspection for any valid token.
  * Never returns tokenHash, tokenSalt or the full secret.
+ * @param {{data?: {apiToken?: ApiTokenRecord}}} context - Pages Function 上下文（v1/_middleware.js 已把验签通过的 token 注入 context.data）
+ * @returns {Promise<Response>}
  */
 export async function onRequestGet(context) {
   const token = context.data?.apiToken;

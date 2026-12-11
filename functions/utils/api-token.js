@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * API Token core (Cloudflare Pages / Workers).
  *
@@ -41,6 +42,7 @@
  * INVALID_SCOPE + invalidScopes[], never silently filtered.
  */
 
+import { STORAGE_MODES as VALID_STORAGES } from './storage-capabilities.js';
 import {
   insertTokenRecord,
   updateTokenRecord,
@@ -51,6 +53,61 @@ import {
   touchTokenStat,
   tokenIdExists,
 } from './api-token-d1.js';
+
+/**
+ * policy-enforce.js 的 TokenPolicies 是实际执行的策略字段子集；完整形状
+ * （含 rateLimit）见 normalizePolicies 的产出。
+ * @typedef {import('./policy-enforce.js').TokenPolicies & {rateLimit?: {windowMs: number, max: number}}} TokenPolicies
+ */
+
+/**
+ * @typedef {object} ApiTokenRecord
+ * @property {string} id
+ * @property {string} name
+ * @property {string[]} scopes
+ * @property {boolean} enabled
+ * @property {number | null} expiresAt
+ * @property {number} createdAt
+ * @property {string} tokenSalt
+ * @property {string} tokenHash
+ * @property {string} tokenSuffix
+ * @property {string} tokenPreview
+ * @property {TokenPolicies | null} policies
+ * @property {number | null} rotatedAt
+ * @property {number} [lastUsedAt] - 老 KV 记录可能把遥测写在凭据行上
+ */
+
+/**
+ * @typedef {object} TokenStat
+ * @property {number | null} [lastUsedAt]
+ * @property {number} [usageCount]
+ * @property {number | null} [lastSuccessAt]
+ * @property {number | null} [lastFailureAt]
+ * @property {string | null} [lastOperation]
+ * @property {string | null} [lastClient]
+ * @property {number} [lastTouchAt]
+ */
+
+/**
+ * @typedef {object} PublicTokenRecord
+ * @property {string} id
+ * @property {string} name
+ * @property {string[]} scopes
+ * @property {number | null} expiresAt
+ * @property {number} createdAt
+ * @property {number | null} lastUsedAt
+ * @property {number} usageCount
+ * @property {string | null} lastOperation
+ * @property {string | null} lastClient
+ * @property {boolean} enabled
+ * @property {TokenPolicies | null} policies
+ * @property {number | null} rotatedAt
+ * @property {string} tokenPreview
+ */
+
+/**
+ * @typedef {{ok: false, status: number, code: string, message: string} | {ok: true, token: ApiTokenRecord}} ApiTokenVerification
+ */
 
 export const TOKEN_PREFIX = 'kvault_';
 const TOKEN_KEY_PREFIX = 'api_token:';
@@ -72,7 +129,7 @@ const STAT_KEY_PREFIX = 'token_stat:';
  * fail-closed —— 宁可让人去后台勾一下，也不要默认把发布能力发给所有旧 Token。
  */
 const VALID_SCOPES = new Set(['upload', 'read', 'delete', 'paste', 'share']);
-export const VALID_STORAGES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'webdav', 'github'];
+export { VALID_STORAGES };
 const TOKEN_ID_LENGTH = 12;
 const TOKEN_SECRET_LENGTH = 40;
 const TOKEN_SALT_LENGTH = 16;
@@ -82,13 +139,24 @@ const STAT_DEBOUNCE_MS = 60 * 1000;
 const MIME_PATTERN = /^[\w.+-]+\/[\w.+-]+$/;
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\.?$/;
 
+/**
+ * @param {string} code
+ * @param {string} message
+ * @param {Record<string, unknown>} [extra]
+ * @returns {Error & {code: string}}
+ */
 function tokenError(code, message, extra = {}) {
-  const error = new Error(message);
+  const error = /** @type {Error & {code: string, [key: string]: unknown}} */ (new Error(message));
   error.code = code;
   Object.assign(error, extra);
   return error;
 }
 
+/**
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
 function timingSafeEqual(a, b) {
   if (a.length !== b.length) return false;
   let mismatch = 0;
@@ -98,12 +166,20 @@ function timingSafeEqual(a, b) {
   return mismatch === 0;
 }
 
+/**
+ * @param {unknown} [rawValue]
+ * @returns {string}
+ */
 function sanitizeTokenId(rawValue = '') {
   const value = String(rawValue || '').trim();
   if (!/^[A-Za-z0-9_-]{6,128}$/.test(value)) return '';
   return value;
 }
 
+/**
+ * @param {number} length
+ * @returns {string}
+ */
 function randomString(length) {
   const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   const bytes = new Uint8Array(length);
@@ -115,6 +191,10 @@ function randomString(length) {
   return output;
 }
 
+/**
+ * @param {unknown} [rawToken]
+ * @returns {{tokenId: string, secret: string, value: string} | null}
+ */
 function splitToken(rawToken = '') {
   const value = String(rawToken || '').trim();
   const match = /^kvault_([A-Za-z0-9_-]{6,128})_([A-Za-z0-9_-]{16,256})$/.exec(value);
@@ -122,7 +202,10 @@ function splitToken(rawToken = '') {
   return { tokenId: match[1], secret: match[2], value };
 }
 
-/** Internal: epoch-ms sanity check. */
+/** Internal: epoch-ms sanity check.
+ * @param {unknown} rawValue
+ * @returns {number | null}
+ */
 function normalizeExpiryMs(rawValue) {
   if (rawValue == null || rawValue === '') return null;
   const numeric = typeof rawValue === 'number' ? rawValue : Number(rawValue);
@@ -134,6 +217,8 @@ function normalizeExpiryMs(rawValue) {
  * Public API input parsing (requirement #8).
  * Accepts: ISO-8601 string | { expiresAtMs } explicit | null.
  * Rejects bare numbers (unit ambiguity) and unparseable strings.
+ * @param {unknown} rawValue
+ * @returns {number | null}
  */
 export function parseExpiryInput(rawValue) {
   if (rawValue == null || rawValue === '') return null;
@@ -143,8 +228,9 @@ export function parseExpiryInput(rawValue) {
   }
 
   if (typeof rawValue === 'object') {
-    if (Object.prototype.hasOwnProperty.call(rawValue, 'expiresAtMs')) {
-      const ms = normalizeExpiryMs(rawValue.expiresAtMs);
+    const obj = /** @type {Record<string, unknown>} */ (rawValue);
+    if (Object.prototype.hasOwnProperty.call(obj, 'expiresAtMs')) {
+      const ms = normalizeExpiryMs(obj.expiresAtMs);
       if (ms == null) {
         throw tokenError('INVALID_EXPIRY', 'expiresAtMs must be a positive epoch-milliseconds number.');
       }
@@ -168,10 +254,15 @@ export function parseExpiryInput(rawValue) {
   return parsed;
 }
 
-/** Strict scope parsing (requirement #9): never silently filter. */
+/** Strict scope parsing (requirement #9): never silently filter.
+ * @param {unknown} [rawScopes]
+ * @returns {string[]}
+ */
 export function parseScopesStrict(rawScopes = []) {
   const list = Array.isArray(rawScopes) ? rawScopes : [rawScopes];
+  /** @type {string[]} */
   const normalized = [];
+  /** @type {string[]} */
   const invalidScopes = [];
   list.forEach((item) => {
     const scope = String(item || '').trim().toLowerCase();
@@ -191,17 +282,22 @@ export function parseScopesStrict(rawScopes = []) {
   return normalized;
 }
 
-/** Per-token policies (requirement #10). Returns null when absent. */
+/** Per-token policies (requirement #10). Returns null when absent.
+ * @param {unknown} raw
+ * @returns {TokenPolicies | null}
+ */
 export function normalizePolicies(raw) {
   if (raw == null || raw === '') return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw tokenError('INVALID_POLICY', 'policies must be an object.');
   }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
 
+  /** @type {TokenPolicies} */
   const out = {};
 
-  if (raw.allowedStorages != null) {
-    const list = (Array.isArray(raw.allowedStorages) ? raw.allowedStorages : [raw.allowedStorages])
+  if (obj.allowedStorages != null) {
+    const list = (Array.isArray(obj.allowedStorages) ? obj.allowedStorages : [obj.allowedStorages])
       .map((item) => String(item || '').trim().toLowerCase())
       .filter(Boolean);
     const invalid = list.filter((item) => !VALID_STORAGES.includes(item));
@@ -212,8 +308,8 @@ export function normalizePolicies(raw) {
     if (unique.length > 0) out.allowedStorages = unique;
   }
 
-  if (raw.allowedMimeTypes != null) {
-    const list = (Array.isArray(raw.allowedMimeTypes) ? raw.allowedMimeTypes : [raw.allowedMimeTypes])
+  if (obj.allowedMimeTypes != null) {
+    const list = (Array.isArray(obj.allowedMimeTypes) ? obj.allowedMimeTypes : [obj.allowedMimeTypes])
       .map((item) => String(item || '').trim().toLowerCase())
       .filter(Boolean);
     const invalid = list.filter((item) => !MIME_PATTERN.test(item));
@@ -224,28 +320,29 @@ export function normalizePolicies(raw) {
     if (unique.length > 0) out.allowedMimeTypes = unique;
   }
 
-  if (raw.maxFileSize != null) {
-    const size = Number(raw.maxFileSize);
+  if (obj.maxFileSize != null) {
+    const size = Number(obj.maxFileSize);
     if (!Number.isFinite(size) || size <= 0 || size > 1024 * 1024 * 1024) {
       throw tokenError('INVALID_POLICY', 'maxFileSize must be a positive number of bytes (max 1GiB).');
     }
     out.maxFileSize = Math.floor(size);
   }
 
-  if (raw.folderPrefix != null) {
-    const prefix = String(raw.folderPrefix).replace(/\\/g, '/').trim().replace(/^\/+/, '');
+  if (obj.folderPrefix != null) {
+    const prefix = String(obj.folderPrefix).replace(/\\/g, '/').trim().replace(/^\/+/, '');
     if (prefix.includes('..')) {
       throw tokenError('INVALID_POLICY', 'folderPrefix must not contain path traversal.');
     }
     if (prefix) out.folderPrefix = prefix.replace(/\/+$/, '');
   }
 
-  if (raw.rateLimit != null) {
-    if (typeof raw.rateLimit !== 'object' || Array.isArray(raw.rateLimit)) {
+  if (obj.rateLimit != null) {
+    if (typeof obj.rateLimit !== 'object' || Array.isArray(obj.rateLimit)) {
       throw tokenError('INVALID_POLICY', 'rateLimit must be an object { windowMs, max }.');
     }
-    const windowMs = Number(raw.rateLimit.windowMs);
-    const max = Number(raw.rateLimit.max);
+    const rl = /** @type {Record<string, unknown>} */ (obj.rateLimit);
+    const windowMs = Number(rl.windowMs);
+    const max = Number(rl.max);
     if (!Number.isFinite(windowMs) || windowMs < 1000 || windowMs > 24 * 3600 * 1000) {
       throw tokenError('INVALID_POLICY', 'rateLimit.windowMs must be between 1000 and 86400000 ms.');
     }
@@ -255,8 +352,8 @@ export function normalizePolicies(raw) {
     out.rateLimit = { windowMs: Math.floor(windowMs), max: Math.floor(max) };
   }
 
-  if (raw.allowedSourceHosts != null) {
-    const list = (Array.isArray(raw.allowedSourceHosts) ? raw.allowedSourceHosts : [raw.allowedSourceHosts])
+  if (obj.allowedSourceHosts != null) {
+    const list = (Array.isArray(obj.allowedSourceHosts) ? obj.allowedSourceHosts : [obj.allowedSourceHosts])
       .map((item) => String(item || '').trim().toLowerCase().replace(/\.$/, ''))
       .filter(Boolean);
     const invalid = list.filter((item) => !HOST_PATTERN.test(item));
@@ -270,40 +367,71 @@ export function normalizePolicies(raw) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+/**
+ * @param {unknown} input
+ * @returns {Promise<string>}
+ */
 async function sha256Hex(input) {
   const bytes = new TextEncoder().encode(String(input || ''));
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * @param {string} secret
+ * @param {string} salt
+ * @returns {Promise<string>}
+ */
 async function hashTokenSecret(secret, salt) {
   return sha256Hex(`${salt}:${secret}`);
 }
 
+/**
+ * @param {unknown} [suffix]
+ * @returns {string}
+ */
 function maskTokenSuffix(suffix = '') {
   return `${MASK_PREFIX}${String(suffix || '')}`;
 }
 
+/**
+ * @param {any} env
+ * @returns {void}
+ */
 function ensureKvBinding(env) {
   if (!env?.img_url) {
     throw new Error('KV binding img_url is not configured.');
   }
 }
 
-/** D1 是否可用（绑定名 DB）。可用时全部读写走 D1。 */
+/** D1 是否可用（绑定名 DB）。可用时全部读写走 D1。
+ * @param {any} env
+ * @returns {boolean}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
 
-/** 降级态专用键名（D1 可用时不产生）。 */
+/** 降级态专用键名（D1 可用时不产生）。
+ * @param {string} tokenId
+ * @returns {string}
+ */
 function credentialKey(tokenId) {
   return `${TOKEN_KEY_PREFIX}${tokenId}`;
 }
 
+/**
+ * @param {string} tokenId
+ * @returns {string}
+ */
 function statKey(tokenId) {
   return `${STAT_KEY_PREFIX}${tokenId}`;
 }
 
+/**
+ * @param {any} record
+ * @returns {string[]}
+ */
 function normalizeRecordScopes(record) {
   // Legacy records may contain scopes only; strict parse would throw on old
   // garbage, so fall back to a filtered read for legacy data.
@@ -316,6 +444,9 @@ function normalizeRecordScopes(record) {
  *
  * 注意 `getStat` 在 D1 路径下**不**经过 getRecordById 的存在性检查 ——
  * 遥测可能先于凭据被读（列表场景），让它独立可用。
+ * @param {string} tokenId
+ * @param {any} env
+ * @returns {Promise<TokenStat | null>}
  */
 async function getStat(tokenId, env) {
   if (isD1Enabled(env)) {
@@ -337,6 +468,9 @@ async function getStat(tokenId, env) {
  *
  * D1 与 KV 的原始形状有差异（表里 scopes 是 JSON 文本、expiresAt 用 0 表示
  * 不过期），这里统一成同一份内存形状，使调用方完全感知不到存储介质。
+ * @param {any} value
+ * @param {string} id
+ * @returns {ApiTokenRecord}
  */
 function normalizeRecordShape(value, id) {
   return {
@@ -351,6 +485,11 @@ function normalizeRecordShape(value, id) {
   };
 }
 
+/**
+ * @param {string} tokenId
+ * @param {any} env
+ * @returns {Promise<ApiTokenRecord | null>}
+ */
 export async function getRecordById(tokenId, env) {
   const id = sanitizeTokenId(tokenId);
   if (!id) return null;
@@ -367,10 +506,14 @@ export async function getRecordById(tokenId, env) {
   return normalizeRecordShape(value, id);
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {TokenPolicies | null}
+ */
 function normalizeStoredPolicies(raw) {
   if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   // Stored policies were validated at write time; trust shape but copy.
-  return { ...raw };
+  return /** @type {TokenPolicies} */ ({ ...raw });
 }
 
 /**
@@ -378,6 +521,9 @@ function normalizeStoredPolicies(raw) {
  *
  * 刻意**不**用于 updateApiToken —— 那条路径必须用局部更新，
  * 否则并发写会互相回退（详见 api-token-d1.js 的模块头注释）。
+ * @param {ApiTokenRecord} record
+ * @param {any} env
+ * @returns {Promise<void>}
  */
 async function putRecord(record, env) {
   if (isD1Enabled(env)) {
@@ -417,6 +563,11 @@ async function putRecord(record, env) {
   await env.img_url.put(credentialKey(record.id), JSON.stringify(record));
 }
 
+/**
+ * @param {any} env
+ * @param {number} [maxAttempts]
+ * @returns {Promise<string>}
+ */
 async function generateUniqueTokenId(env, maxAttempts = 10) {
   for (let i = 0; i < maxAttempts; i += 1) {
     const candidate = randomString(TOKEN_ID_LENGTH);
@@ -435,10 +586,17 @@ async function generateUniqueTokenId(env, maxAttempts = 10) {
   throw new Error('Failed to generate a unique token id.');
 }
 
+/**
+ * @returns {string[]}
+ */
 export function getApiTokenScopes() {
   return [...VALID_SCOPES];
 }
 
+/**
+ * @param {Request} request
+ * @returns {string}
+ */
 export function parseBearerToken(request) {
   const authorization = String(request.headers.get('Authorization') || '').trim();
   if (!authorization) return '';
@@ -447,6 +605,11 @@ export function parseBearerToken(request) {
   return String(match[1] || '').trim();
 }
 
+/**
+ * @param {{name?: unknown, scopes?: unknown, expiresAt?: unknown, policies?: unknown, enabled?: boolean}} input
+ * @param {any} env
+ * @returns {Promise<{token: string, record: PublicTokenRecord}>}
+ */
 export async function createApiToken({ name, scopes, expiresAt, policies, enabled = true }, env) {
   if (!isD1Enabled(env)) ensureKvBinding(env);
 
@@ -490,6 +653,10 @@ export async function createApiToken({ name, scopes, expiresAt, policies, enable
   };
 }
 
+/**
+ * @param {any} env
+ * @returns {Promise<PublicTokenRecord[]>}
+ */
 export async function listApiTokens(env) {
   if (isD1Enabled(env)) {
     const { items, disabled } = await listTokenRecords(env);
@@ -501,7 +668,9 @@ export async function listApiTokens(env) {
 
   ensureKvBinding(env);
 
+  /** @type {string[]} */
   const keys = [];
+  /** @type {string | undefined} */
   let cursor;
   let guard = 0;
   do {
@@ -521,16 +690,24 @@ export async function listApiTokens(env) {
     })
   );
 
-  return records
+  // .filter(Boolean) 不收窄 null，这里整段转换：null 已被滤掉，转换是真的。
+  return /** @type {PublicTokenRecord[]} */ (records
     .filter(Boolean)
-    .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
+    .sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0)));
 }
 
+/**
+ * @param {string} tokenId
+ * @param {Record<string, unknown>} [patch]
+ * @param {any} [env] - 调用方总是传入；patch 带默认值在前，按 TS 规则 env 也须标可选
+ * @returns {Promise<{record: PublicTokenRecord, auditExtras: Record<string, unknown>} | null>}
+ */
 export async function updateApiToken(tokenId, patch = {}, env) {
   const record = await getRecordById(tokenId, env);
   if (!record) return null;
 
   const next = { ...record };
+  /** @type {Record<string, unknown>} */
   const auditExtras = {};
 
   if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
@@ -561,9 +738,13 @@ export async function updateApiToken(tokenId, patch = {}, env) {
   if (isD1Enabled(env)) {
     // 只把 patch 里出现过的字段交给 D1 —— 未提及的列保持原值，
     // 这样"禁用令牌"与"轮换密钥"并发时不会互相回退。
+    /** @type {Partial<ApiTokenRecord>} */
     const partial = {};
-    ['enabled', 'name', 'scopes', 'expiresAt', 'policies'].forEach((key) => {
-      if (Object.prototype.hasOwnProperty.call(patch, key)) partial[key] = next[key];
+    /** @type {Array<'enabled' | 'name' | 'scopes' | 'expiresAt' | 'policies'>} */
+    (['enabled', 'name', 'scopes', 'expiresAt', 'policies']).forEach((key) => {
+      // 同一个 key 两边是同一字段类型；TS 对联合键的索引赋值推断为 never，
+      // 连 any 也写不进去，从目标侧转换，调用不变。
+      if (Object.prototype.hasOwnProperty.call(patch, key)) /** @type {any} */ (partial)[key] = next[key];
     });
 
     const res = await updateTokenRecord(env, record.id, partial);
@@ -577,6 +758,11 @@ export async function updateApiToken(tokenId, patch = {}, env) {
   return { record: toPublicRecord(next, await getStat(record.id, env)), auditExtras };
 }
 
+/**
+ * @param {string} tokenId
+ * @param {any} env
+ * @returns {Promise<boolean>}
+ */
 export async function deleteApiToken(tokenId, env) {
   const id = sanitizeTokenId(tokenId);
   if (!id) return false;
@@ -599,6 +785,9 @@ export async function deleteApiToken(tokenId, env) {
 /**
  * Rotate a token (requirement #7): new secret, same identity/scopes/policies.
  * The old secret stops working immediately because the stored hash changes.
+ * @param {string} tokenId
+ * @param {any} env
+ * @returns {Promise<{token: string, record: PublicTokenRecord} | null>}
  */
 export async function rotateApiToken(tokenId, env) {
   const record = await getRecordById(tokenId, env);
@@ -646,6 +835,10 @@ export async function rotateApiToken(tokenId, env) {
  * D1 路径只用**一条**条件 UPSERT（采样判定下推到 SQL 的 WHERE），
  * 因此这是一条真正的高频路径也只花 1 次查询 —— 见 api-token-d1.js 的
  * touchTokenStat 注释。KV 路径保持原来的「先读再写」两跳。
+ * @param {string} tokenId
+ * @param {any} env
+ * @param {{success?: boolean, operation?: string, client?: string, minIntervalMs?: number}} [options]
+ * @returns {Promise<boolean>}
  */
 export async function touchApiTokenUsage(tokenId, env, { success = true, operation = '', client = '', minIntervalMs = 0 } = {}) {
   try {
@@ -664,6 +857,7 @@ export async function touchApiTokenUsage(tokenId, env, { success = true, operati
     }
 
     ensureKvBinding(env);
+    /** @type {TokenStat} */
     const stat = (await getStat(id, env)) || {};
     if (Number(stat.lastTouchAt || 0) > 0 && now - Number(stat.lastTouchAt || 0) < minInterval) {
       return false; // sampled: skip write inside the debounce window
@@ -691,6 +885,10 @@ export async function touchApiTokenUsage(tokenId, env, { success = true, operati
  * Verify a bearer token. Pure read: this function never writes KV, so it can
  * never resurrect a disabled token or stale scopes (requirement #2).
  * requiredScope === '@me' means "any valid token" (introspection endpoint).
+ * @param {unknown} tokenValue
+ * @param {any} env
+ * @param {string} [requiredScope]
+ * @returns {Promise<ApiTokenVerification>}
  */
 export async function verifyApiToken(tokenValue, env, requiredScope = '') {
   const split = splitToken(tokenValue);
@@ -729,6 +927,11 @@ export async function verifyApiToken(tokenValue, env, requiredScope = '') {
   return { ok: true, token: record };
 }
 
+/**
+ * @param {ApiTokenRecord} record
+ * @param {TokenStat | null} [stat]
+ * @returns {PublicTokenRecord}
+ */
 function toPublicRecord(record, stat = null) {
   const legacyLastUsed = record.lastUsedAt == null ? null : Number(record.lastUsedAt || 0);
   return {
@@ -752,6 +955,9 @@ function toPublicRecord(record, stat = null) {
  * Approximate per-token rate limit (requirement #10). KV has no atomic
  * counters, so counts can drift under races; acceptable for throttling.
  * Returns { allowed: true } or { allowed: false, retryAfterMs }.
+ * @param {ApiTokenRecord | null | undefined} record
+ * @param {any} env
+ * @returns {Promise<{allowed: boolean, retryAfterMs?: number}>}
  */
 export async function checkTokenRateLimit(record, env) {
   const policy = record?.policies?.rateLimit;

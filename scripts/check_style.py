@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
-"""校验页面内联 <style> 的合法性：花括号配平、CSS 变量引用完整性。
+"""校验页面自有样式的合法性：花括号配平、CSS 变量引用完整性。
 
 用法： python3 check_style.py [file ...]
 """
 import re, sys, io, os, glob
 
 
+def with_page_styles(path, html):
+    """在原位置展开后台专用样式，使原有逐页规则同样检查外置内容。"""
+    if os.path.basename(path) != 'admin.html':
+        return html
+    tag = '<link rel="stylesheet" href="/assets/css/admin.css">'
+    if html.partition('</head>')[0].count(tag) != 1:
+        raise SystemExit('[检查] admin.html 的 head 必须同步加载唯一的 admin.css')
+    css_path = os.path.join(os.path.dirname(path), 'assets/css/admin.css')
+    with io.open(css_path, encoding='utf-8') as f:
+        return html.replace(tag, '<style>' + f.read() + '</style>', 1)
+
+
 def check(path):
     with io.open(path, encoding='utf-8') as f:
-        html = f.read()
+        html = with_page_styles(path, f.read())
 
     problems = []
 
@@ -61,7 +73,20 @@ def check(path):
         problems.append('使用了 FontAwesome 图标（fa/fas/far/fab）但未引入 '
                         '/assets/vendor/fontawesome/css/all.min.css')
 
-    # 6) 引用的 CSS 变量是否在共享层里有定义
+    # 6) 原生圆角增强是产品页配置，宣传页仍保持独立几何。
+    filename = os.path.basename(path)
+    product_corners = bool(re.search(r'<html\b[^>]*\sdata-product-corners(?=[\s=>])', html))
+    if filename == 'promo.html' and product_corners:
+        problems.append('宣传页不得加入 data-product-corners')
+    if filename != 'promo.html' and not product_corners:
+        problems.append('产品页根元素未声明 data-product-corners')
+    corner_script = '/assets/js/product-corner-path.js' in html
+    if filename in ('promo.html', 'gallery.html') and corner_script:
+        problems.append('宣传或跳转页不得加载圆角路径增强')
+    if filename not in ('promo.html', 'gallery.html') and not corner_script:
+        problems.append('产品页未加载圆角路径增强')
+
+    # 7) 引用的 CSS 变量是否在共享层里有定义
     return problems
 
 

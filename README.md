@@ -36,12 +36,14 @@
 
 ---
 
+**收文件链接：** 打开后台的「分享」标签页，切换到「收文件链接」，可创建限时、限量的访客投递入口。D1 接管后可启用；默认复用现有 Bot 存入 Telegram 私有会话，也可在后台选私有 R2。支持分片上传，单文件最多 2 GiB。管理员审核接收前文件不会进入公开目录。[使用与恢复指南](docs/guides/file-requests.md)
+
 ## 快速部署
 
 第一次装？**用 Cloudflare Pages + R2 最省事**，不用服务器，也不用准备 Telegram Bot。顶部按钮只打开 Cloudflare 控制台，下面四步需要自己点。
 
-1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。Fork 好后，确认你的仓库里有 `main` 分支。
-2. **在 Cloudflare 建站。** [打开控制台](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选「创建应用 → Pages → 导入现有 Git 仓库」。选刚复制的仓库，生产分支选 `main`，框架选 `None`，**构建命令和输出目录留空**，然后点部署。
+1. **复制代码。** 点 [Fork 仓库](https://github.com/Linyueying/K-Vault-Next/fork)，把代码复制到自己的 GitHub。Fork 好后，确认你的仓库里有上游发布分支 `main`；不要把默认浏览的 `dev` 当成生产分支。
+2. **在 Cloudflare 建站。** [打开控制台](https://dash.cloudflare.com/?to=/:account/workers-and-pages)，选「创建应用 → Pages → 导入现有 Git 仓库」。选刚复制的仓库，生产分支选 `main`，框架选 `None`，**默认不填构建命令，发布仓库根目录**（如果界面要求填输出目录，就填 `.`），然后点部署。可选的版本标记设置见[部署与恢复手册](docs/guides/pages-deployment.md)。
 3. **接上存储，设置后台密码。** 在 Cloudflare 创建下表里的资源，再到 Pages 项目的「设置 → 绑定」把它们接上。绑定名照抄，不是资源本身的名字。
 
    | 创建什么 | 绑定名 | 用来做什么 |
@@ -55,13 +57,11 @@
 
 ## 稳定版与升级
 
-当前稳定版：[v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)。已部署的站点升级不需要再建一个 Pages 项目。
+生产部署跟随 `main`，`dev` 用于开发和隔离预览。稳定版本及其变更见 [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases)。已有站点可以使用原 Pages 项目升级，不必重建。
 
-- **之前只用 KV：** 可以不迁移，保留原来的 `img_url` 就能继续用。想启用 D1 时，再绑定 `DB` 并按指南迁移。
-- **之前已经绑定 D1 + KV：** 保留原绑定，先备份两边。在低峰时等上传任务结束，再从后台发起一次性迁移。提示有差异就先核对，不要强行导入。
-- **迁移完成后：** 文件还在原来的存储里。先试旧链接、目录和回收站；**别解绑 KV，旧副本也不用急着清理**。如果 D1 绑错了，恢复原绑定。只回退代码不会恢复数据。
+部署包含此功能的代码后，「系统设置 → 版本更新」按当前部署频道比较上游：`main` 对 `main`，`dev` 对 `dev`。若需要此卡片但它显示版本未知，可为 Git 集成部署启用可选的版本标记：构建命令 `npm run build`、输出目录 `.`。该命令不编译前端，更新检查也不会自动合并、部署或迁移数据。
 
-[迁移与恢复指南](docs/guides/d1-migration-checklist.md) · [版本说明](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+升级前先备份并记录旧部署和绑定；确认上线后仍能打开旧链接、目录及回收站。应用代码回退不会撤销 D1 迁移或恢复数据。详见[部署、升级与恢复手册](docs/guides/pages-deployment.md)和 [D1 迁移清单](docs/guides/d1-migration-checklist.md)。
 
 ### 设备与会话
 
@@ -81,11 +81,12 @@ D1（`DB`）接管后，可在后台「设置 → 设备与会话」查看当前
 
 ```bash
 npm install
-npm start          # 启动 wrangler pages dev (http://localhost:8080，默认账密 admin / 123)
+read -rs -p '设置本地开发密码: ' BASIC_PASS; echo
+[ -n "$BASIC_PASS" ] && npm --silent start -- --binding BASIC_USER=admin --binding "BASIC_PASS=$BASIC_PASS" --log-level warn
 npm run check      # 运行静态守卫与模板编译校验
 ```
 
-本地开发读取根目录 `.dev.vars` / `.env`；如需通过命令行直接发布到 Cloudflare Pages：
+打开 `http://localhost:8080`，用 `admin` 和刚输入的密码登录。仅用本地开发密码，不要复用线上密码。更多用法见[本地开发指南](docs/development.md)。如需通过命令行直接发布到 Cloudflare Pages，请先核对目标项目和环境；CLI 上传不提供后台更新卡片所需的 Git 构建元数据：
 
 ```bash
 npm run pages:deploy
@@ -99,7 +100,8 @@ npm run pages:deploy
 | :--- | :---: | :--- |
 | **Cloudflare R2** | **10GB** | 原生 Multipart 分片，大文件首选 |
 | **Telegram** | **2GB** | ≤20MB 直传，>20MB 自动走 18MB 虚拟分片直传（免费，需开启元数据持久化） |
-| **S3 兼容 / WebDAV** | 40MB | 支持 AWS S3 / MinIO / B2 / OSS 及 OpenList / NAS / 坚果云 |
+| **S3 兼容** | 默认 40 MiB；可选原生分片 256 MiB | 扩展上限仅适用于满足条件的本地文件，见[原生分片配置](docs/reference/s3-native-multipart.md) |
+| **WebDAV** | 40 MiB | OpenList / NAS / 坚果云等 |
 | **GitHub** | 40MB | Releases 模式 40MB，Contents 模式 20MB |
 | **HuggingFace** | 35MB | Dataset 仓库 |
 | **Discord** | 25MB | Bot Token 或 Webhook |
@@ -112,7 +114,13 @@ npm run pages:deploy
 
 Telegram 分片下载一次只读取一个分片并直接透传上游响应体，跨片由下载页按分片大小逐段 Range 请求完成。自建 Telegram 文件代理支持 HTTP Range 时，可设置 `TG_FILE_RANGE=1` 减少冷读取流量。
 
+**试用流式下载：** 管理后台 → 设置 → 下载 → **Telegram 分片流式下载（实验）**，默认关闭。打开后，用户可以在 Telegram 分片文件的单文件下载页选择「流式下载（实验）」，省去整份文件的中间暂存；普通下载、批量下载及其他存储的策略不变。下载期间请保持页面打开，最终保存结果以浏览器下载列表为准。关闭同一开关即可撤回新任务的选项，已启动的附件不会被中断。设置使用现有 KV，无需部署或迁移；不同边缘节点可能稍后才读到变更。
+
 ---
+
+## 在后台查看传输
+
+管理后台底部的 **传输**（`/admin/transfers`）可查看上传、下载和移动任务，按类型或状态筛选。在长目录底部开始操作时，无需回到页首：视口里的提醒可直接打开传输页。站内标签切换不打断当前页面的任务；关闭或刷新页面不保证任务继续。已交给浏览器的下载不会被标记为完成，最终结果请查看浏览器下载列表。历史仅在本浏览器已验证的管理会话中读取，其他页面的任务不能在此直接操作。
 
 ## 常用接入方式
 

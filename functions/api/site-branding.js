@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 站点品牌公开读取接口（无鉴权）
  *
@@ -17,10 +18,21 @@
  */
 import { getBrandingConfigResolved } from '../utils/runtime-config.js';
 
+/**
+ * 品牌配置（见 utils/runtime-config.js 的 branding 组）：环境变量基线
+ * siteName / siteTitle 恒为字符串；source 标记 KV 覆盖还是环境变量基线。
+ * @typedef {{siteName?: string, siteTitle?: string, source?: string}} BrandingConfig
+ */
+
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestGet(context) {
     const { env } = context;
     try {
-        const cfg = await getBrandingConfigResolved(env);
+        // getRuntimeConfig 声明返回 object；品牌组实际形状见上方 typedef。
+        const cfg = /** @type {BrandingConfig} */ (await getBrandingConfigResolved(env));
         return new Response(
             JSON.stringify({
                 siteName: cfg?.siteName || 'K-Vault-NEXT',

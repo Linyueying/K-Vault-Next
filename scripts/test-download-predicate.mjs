@@ -10,9 +10,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const source = fs.readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
-const sandbox = { window: {}, navigator: {}, console };
-vm.runInNewContext(source, sandbox);
+const coreSource = fs.readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
+const engineSource = fs.readFileSync(new URL('../assets/js/download-engine.js', import.meta.url), 'utf8');
+const sandbox = vm.createContext({ window: {}, navigator: {}, console });
+vm.runInContext(coreSource, sandbox);
+vm.runInContext(engineSource, sandbox);
 const KVault = sandbox.window.KVault;
 assert.ok(KVault && typeof KVault.isChunkedTelegramDownload === 'function', 'KVault.isChunkedTelegramDownload 必须存在');
 const isChunked = KVault.isChunkedTelegramDownload;

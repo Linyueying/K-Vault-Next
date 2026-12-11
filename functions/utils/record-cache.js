@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 记录快路径缓存（延迟优化 P0-2）
  *
@@ -45,7 +46,15 @@ const RECORD_CACHE_MAX_JSON_BYTES = 64 * 1024;
 /** L2 存活时长（秒）。同时也是「改名后最坏多久看到旧名」的上限。 */
 export const RECORD_CACHE_TTL_SECONDS = 60;
 
+/**
+ * L1 命中时返回的形态（与 lookupRecordCache / writeRecordCache 共用）。
+ * @typedef {object} CachedRecord
+ * @property {any} record - 文件记录（含 metadata）
+ * @property {string} kvKey
+ */
+
 /** fileId -> { payload, expiresAt } */
+/** @type {Map<string, {payload: CachedRecord, expiresAt: number}>} */
 const recordCache = new Map();
 
 
@@ -54,6 +63,8 @@ const recordCache = new Map();
  *
  * 密码或有效期字段存在有效值时跳过缓存。
  * `0` 与空字符串都表示「未设置」，不算保护属性。
+ * @param {any} metadata
+ * @returns {boolean}
  */
 export function isCacheableRecord(metadata) {
   if (!metadata || typeof metadata !== 'object') return false;
@@ -84,6 +95,8 @@ const KNOWN_PREFIXES = [
  *   `r2:c.png` → 也要清 `c.png`（带前缀的 kvKey → 裸 ID）
  *   `c.png`    → 也要清 `r2:c.png`（manage API 常拿裸 ID，而缓存可能是带前缀写入的）
  * 只做单向会在另一侧留下漏网的副本。
+ * @param {unknown} rawValue
+ * @returns {string[]}
  */
 function equivalentKeys(rawValue) {
   const item = String(rawValue || '');
@@ -143,7 +156,9 @@ export async function forgetRecordCache(env, value) {
 /**
  * 查找缓存：L1 → L2，命中 L2 时顺手提升到 L1。
  *
- * @returns {Promise<{record: any, kvKey: string}|null>}
+ * @param {any} env
+ * @param {string} value
+ * @returns {Promise<CachedRecord | null>}
  */
 export async function lookupRecordCache(env, value) {
   if (!value) return null;
@@ -168,7 +183,10 @@ export async function lookupRecordCache(env, value) {
   }
 }
 
-/** 写入 L1（含容量淘汰）。 */
+/** 写入 L1（含容量淘汰）。
+ * @param {string} key
+ * @param {CachedRecord} payload
+ */
 function rememberInMemory(key, payload) {
   if (recordCache.size >= RECORD_CACHE_MAX_ENTRIES) {
     const oldest = recordCache.keys().next().value;
@@ -185,8 +203,8 @@ function rememberInMemory(key, payload) {
  *
  * @param {any} env
  * @param {string} value - 查询时用的 fileId
- * @param {{record: any, kvKey: string}} result - 真实返回值
- * @param {Array<Promise>|null} background - 非空时把 KV 写入挂进去由调用方 waitUntil
+ * @param {CachedRecord} result - 真实返回值
+ * @param {Array<Promise<any>> | null} background - 非空时把 KV 写入挂进去由调用方 waitUntil
  */
 export async function writeRecordCache(env, value, result, background = null) {
   const key = String(value || '');
@@ -220,7 +238,9 @@ export async function writeRecordCache(env, value, result, background = null) {
   if (Array.isArray(background)) background.push(write);
 }
 
-/** 【测试辅助】清空 L1，避免用例之间互相污染。 */
+/** 【测试辅助】清空 L1，避免用例之间互相污染。
+ * @returns {void}
+ */
 export function clearRecordCacheMemory() {
   recordCache.clear();
 }

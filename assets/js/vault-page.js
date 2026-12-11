@@ -62,7 +62,7 @@ setTimeout(function () {
     render: VaultRender.page,
     data: function () {
       return {
-        phase: "loading",       // loading | setup | locked | unlocked | unsupported
+        phase: "loading",       // loading | read-error | setup | locked | unlocked | unsupported
         authenticated: false,
         sessionExpired: false,
         cryptoOk: READ ? READ.isWebCryptoAvailable() : false,
@@ -91,6 +91,9 @@ setTimeout(function () {
         editor: null,           // draft 或 null
         draft: null,
         menuNew: false,
+        menuMore: false,
+        menuFilter: false,
+        folderMenuId: null,
         returnFocus: null,
 
         // 过滤 / 搜索 / 排序
@@ -98,6 +101,7 @@ setTimeout(function () {
         sort: "edited",
         filterType: "all",
         filterFolder: null,
+        filterConflict: false,
         revealed: {},           // { key: true }
         clipboardTimer: null,
         clipboardRevision: 0,
@@ -165,9 +169,34 @@ setTimeout(function () {
 
     computed: {
       listTitle: function () {
+        if (this.filterConflict) return "同步冲突副本";
         return this.folderName(this.filterFolder) ||
           ({ all: "全部记录", favorites: "收藏", totp: "两步验证码", trash: "回收站" })[this.filterType] ||
           this.typeLabel(this.filterType);
+      },
+      conflictItems: function () {
+        if (!this.doc) return [];
+        return this.doc.items.filter(function (it) { return Boolean(it.conflictOf); });
+      },
+      hasActiveFilter: function () {
+        return Boolean(
+          this.filterFolder ||
+          this.filterConflict ||
+          ["login", "card", "identity", "note", "trash"].includes(this.filterType)
+        );
+      },
+      activeFilterLabel: function () {
+        if (this.filterConflict) return "同步冲突副本";
+        if (this.filterFolder) return "文件夹：" + (this.folderName(this.filterFolder) || "未知文件夹");
+        if (this.filterType === "trash") return "回收站";
+        if (["login", "card", "identity", "note"].includes(this.filterType)) return "类型：" + this.typeLabel(this.filterType);
+        return "";
+      },
+      activeFilterIcon: function () {
+        if (this.filterConflict) return "fa-triangle-exclamation";
+        if (this.filterFolder) return "fa-folder";
+        if (this.filterType === "trash") return "fa-trash-can";
+        return this.typeIcon(this.filterType);
       },
       displayedCount: function () {
         return this.filterType === "totp" ? this.visibleTotpItems.length : this.visibleItems.length;
@@ -189,6 +218,7 @@ setTimeout(function () {
         var q = this.search.trim().toLowerCase();
         var self = this;
         return list.filter(function (it) {
+          if (self.filterConflict && !it.conflictOf) return false;
           if (type === "favorites" && !it.favorite) return false;
           if (["login", "card", "identity", "note"].includes(type) && it.type !== type) return false;
           if (self.filterFolder && it.folderId !== self.filterFolder) return false;
@@ -238,8 +268,23 @@ setTimeout(function () {
         if (this.hasPendingLocalChanges) return "待同步…";
         return this.syncRevision > 0 ? ("已同步 v" + this.syncRevision) : "未同步到云端";
       },
+      syncShortText: function () {
+        if (!this.cloudWritable) return "仅本地";
+        if (this.syncState === "deleted") return "云端已删";
+        if (this.syncState === "syncing") return "同步中…";
+        if (this.syncState === "failed") return "同步失败";
+        if (this.hasPendingLocalChanges) return "待同步";
+        if (this.syncRevision > 0) return "已同步 v" + this.syncRevision;
+        return this.syncState === "synced" ? "已同步" : "未同步";
+      },
+      syncTriggerClass: function () {
+        return {
+          "is-error": this.syncState === "failed" || this.syncState === "deleted",
+          "is-warn": !this.cloudWritable || this.hasPendingLocalChanges
+        };
+      },
       syncDotClass: function () {
-        return "sync-dot is-" + (this.syncState === "synced" ? "synced" : this.syncState === "failed" ? "failed" : this.syncState === "syncing" ? "syncing" : "idle");
+        return "sync-dot is-" + (this.syncState === "synced" ? "synced" : (this.syncState === "failed" || this.syncState === "deleted") ? "failed" : this.syncState === "syncing" ? "syncing" : "idle");
       },
       genStrengthPct: function () {
         return [0, 25, 50, 75, 100][READ.estimateStrength(this.generatorResult)] || 0;
@@ -279,6 +324,8 @@ setTimeout(function () {
       this.init();
       document.addEventListener("click", function (event) {
         if (self.menuNew && !self.$refs.newMenu?.contains(event.target)) self.closeNewMenu();
+        if (self.menuMore && !self.$refs.moreMenu?.contains(event.target)) self.closeMoreMenu();
+        if (self.menuFilter && !self.$refs.filterMenu?.contains(event.target)) self.closeFilterMenu();
       });
       setInterval(function () { self.tick(); }, 1000);
       setInterval(function () {
@@ -484,6 +531,7 @@ setTimeout(function () {
 
       /* ---------------- 初始化 / 认证 ---------------- */
       init: async function () {
+        this.phase = "loading";
         await this.checkAuth();
         if (!this.authenticated) return;
         if (!this.cryptoOk || !SYNC) { this.phase = "unsupported"; return; }
@@ -521,11 +569,14 @@ setTimeout(function () {
           this.syncRevision = chosenRev;
           this.hasPendingLocalChanges = pending;
           this.phase = "locked";
-        } else {
+        } else if (cloud && cloud.exists === false) {
           this.envelope = null;
           this.syncRevision = 0;
           this.hasPendingLocalChanges = false;
           this.phase = "setup";
+        } else {
+          // A failed read (or an unreadable existing envelope) isn't proof of an empty vault.
+          this.phase = "read-error";
         }
       },
       refreshLockedFromCloud: async function () {
@@ -554,14 +605,15 @@ setTimeout(function () {
       checkAuth: async function () {
         try {
           var data = await KVault.fetchJSON("./api/auth/check");
-          this.authenticated = Boolean(data && data.authenticated) || !(data && data.authRequired);
+          if (!data || typeof data.authRequired !== "boolean") throw new Error("无法确认登录状态");
+          this.authenticated = data.authenticated === true || !data.authRequired;
           if (data && data.authRequired && !data.authenticated) {
             this.invalidateSession();
             location.href = "./login.html?redirect=" + encodeURIComponent("/vault.html");
           }
         } catch (e) {
           this.authenticated = false;
-          this.phase = "locked";
+          this.phase = "read-error";
         }
       },
 
@@ -928,6 +980,9 @@ setTimeout(function () {
         this.uiView = "list";
         this.returnFocus = null;
         this.closeNewMenu();
+        this.closeMoreMenu();
+        this.closeFilterMenu();
+        this.filterConflict = false;
         this.cancelAddFolder();
         this.search = "";
         this.closeGenerator();
@@ -1033,9 +1088,29 @@ setTimeout(function () {
       },
 
       /* ---------------- 列表交互 ---------------- */
-      clearSearch: function () { this.search = ""; this.$refs.searchInput.focus(); },
+      clearSearch: function () { this.search = ""; this.$refs.searchInput?.focus(); },
+      folderCount: function (id) {
+        if (!this.doc) return 0;
+        return this.doc.items.filter(function (it) { return it.folderId === id; }).length;
+      },
+      onMenuKeydown: function (event, refName) {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        var root = this.$refs[refName];
+        if (!root) return;
+        var items = Array.prototype.slice.call(root.querySelectorAll(".menu-item"));
+        if (!items.length) return;
+        event.preventDefault();
+        var idx = items.indexOf(document.activeElement);
+        if (event.key === "Home") { items[0].focus(); return; }
+        if (event.key === "End") { items[items.length - 1].focus(); return; }
+        var step = event.key === "ArrowDown" ? 1 : -1;
+        var next = idx < 0 ? (step > 0 ? 0 : items.length - 1) : (idx + step + items.length) % items.length;
+        items[next].focus();
+      },
       toggleNewMenu: function () {
         if (this.menuNew) { this.closeNewMenu(); return; }
+        this.closeMoreMenu();
+        this.closeFilterMenu();
         this.menuNew = true;
         this.$nextTick(function () { this.$refs.newMenu?.querySelector(".menu-item")?.focus(); });
       },
@@ -1044,12 +1119,96 @@ setTimeout(function () {
         this.menuNew = false;
         if (focus) this.$refs.newTrigger?.focus();
       },
+      toggleMoreMenu: function () {
+        if (this.menuMore) { this.closeMoreMenu(); return; }
+        this.closeNewMenu();
+        this.closeFilterMenu();
+        this.menuMore = true;
+        this.$nextTick(function () { this.$refs.moreMenu?.querySelector(".menu-item")?.focus(); });
+      },
+      closeMoreMenu: function (focus) {
+        if (!this.menuMore) return;
+        this.menuMore = false;
+        if (focus) this.$refs.moreTrigger?.focus();
+      },
+      runMoreAction: function (action) {
+        this.closeMoreMenu();
+        if (action === "generator") this.openGenerator();
+        else if (action === "security") this.openSecurity();
+        else if (action === "io") this.showIo = true;
+        else if (action === "settings") this.showSettings = true;
+      },
+      toggleFilterMenu: function () {
+        if (this.menuFilter) { this.closeFilterMenu(); return; }
+        this.closeNewMenu();
+        this.closeMoreMenu();
+        this.menuFilter = true;
+        this.$nextTick(function () { this.$refs.filterMenu?.querySelector(".filter-opt")?.focus(); });
+      },
+      closeFilterMenu: function (focus) {
+        if (!this.menuFilter) return;
+        this.menuFilter = false;
+        this.folderMenuId = null;
+        this.cancelAddFolder();
+        if (focus) this.$refs.filterTrigger?.focus();
+      },
+      onFilterEsc: function () {
+        if (this.addingFolder) { this.cancelAddFolder(); return; }
+        if (this.folderMenuId) {
+          var id = this.folderMenuId;
+          this.folderMenuId = null;
+          this.$nextTick(function () {
+            this.$refs.filterMenu?.querySelector('[data-folder-trigger="' + id + '"]')?.focus();
+          });
+          return;
+        }
+        this.closeFilterMenu(true);
+      },
+      toggleFolderMenu: function (id) {
+        this.folderMenuId = this.folderMenuId === id ? null : id;
+      },
+      onRenameFolder: function (f) {
+        this.folderMenuId = null;
+        this.renameFolder(f);
+      },
+      onDeleteFolder: function (f) {
+        this.folderMenuId = null;
+        this.deleteFolder(f);
+      },
+      selectFilter: function (key) {
+        this.closeFilterMenu();
+        this.setFilter(key);
+      },
+      selectFolder: function (id) {
+        this.closeFilterMenu();
+        this.setFolder(id);
+      },
+      viewConflicts: function () {
+        this.closeNewMenu();
+        this.closeMoreMenu();
+        this.closeFilterMenu();
+        this.filterConflict = true;
+        this.filterType = "all";
+        this.filterFolder = null;
+        this.search = "";
+        this.backToList(false);
+      },
+      clearFilters: function (focus) {
+        this.filterConflict = false;
+        this.filterType = "all";
+        this.filterFolder = null;
+        this.closeFilterMenu();
+        this.backToList(false);
+        if (focus) this.$nextTick(function () { this.$refs.filterTrigger?.focus(); });
+      },
       setFilter: function (key) {
+        this.filterConflict = false;
         this.filterType = key;
         this.filterFolder = null;
         this.backToList(false);
       },
       setFolder: function (id) {
+        this.filterConflict = false;
         this.filterType = "all";
         this.filterFolder = id;
         this.backToList(false);
@@ -1061,6 +1220,8 @@ setTimeout(function () {
         this.draft = null;
         this.revealed = {};
         this.closeNewMenu();
+        this.closeMoreMenu();
+        this.closeFilterMenu();
         var target = this.returnFocus;
         this.returnFocus = null;
         if (focus !== false) this.$nextTick(function () {
@@ -1080,12 +1241,13 @@ setTimeout(function () {
         this.closeSecurity();
         if (!this.doc) return;
         var it = this.doc.items.find(function (x) { return x.id === id; });
-        if (it) { this.filterType = "all"; this.filterFolder = null; this.search = ""; this.openItem(it); }
+        if (it) { this.filterConflict = false; this.filterType = "all"; this.filterFolder = null; this.search = ""; this.openItem(it); }
       },
 
       /* ---------------- CRUD ---------------- */
       newItem: function (type) {
         this.closeNewMenu();
+        this.filterConflict = false;
         this.returnFocus = this.$refs.newTrigger;
         var draft = buildEmptyDraft(type);
         draft.folderId = this.filterFolder;
@@ -1174,6 +1336,7 @@ setTimeout(function () {
         this.doc.items.unshift(it);
         this.markDirty();
         this.search = "";
+        this.filterConflict = false;
         this.filterType = "all";
         this.filterFolder = null;
         this.openItem(it);
@@ -1327,7 +1490,7 @@ setTimeout(function () {
             var sealed = await READ.sealVault(this.doc, this.backupPassword, READ.KDF_ITERATIONS,
               { purpose: "backup", id: READ.uuid(), generation: 1, revision: 0, parent: "" });
             if (this.unlockEpoch !== epoch || !this.showIo) return;
-            download("kvault-encrypted.json", JSON.stringify({ format: "kvault-encrypted", envelope: sealed.envelope }), "application/json");
+            await download("kvault-encrypted.json", JSON.stringify({ format: "kvault-encrypted", envelope: sealed.envelope }), "application/json");
             this.showToast("加密备份已导出", "success");
           } catch (error) {
             this.showToast("加密备份失败：" + error.message, "error");
@@ -1348,8 +1511,15 @@ setTimeout(function () {
           content = READ.nativeExport(this.doc);
           filename = "kvault-vault.json";
         }
-        download(filename, content, this.exportFormat === "bitwarden_csv" ? "text/csv" : "application/json");
-        this.showToast("导出完成", "success");
+        this.busy = true;
+        try {
+          await download(filename, content, this.exportFormat === "bitwarden_csv" ? "text/csv" : "application/json");
+          this.showToast("导出完成", "success");
+        } catch (error) {
+          this.showToast("导出失败：" + error.message, "error");
+        } finally {
+          this.busy = false;
+        }
       },
       doImport: async function () {
         if (!this.importFile) return;
@@ -1531,13 +1701,12 @@ setTimeout(function () {
     return it;
   }
 
-  function download(filename, content, mime) {
+  async function download(filename, content, mime) {
     var blob = new Blob([content], { type: (mime || "application/octet-stream") + ";charset=utf-8" });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = url; a.download = filename;
-    document.body.appendChild(a); a.click();
-    setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 1000);
+    var handoff = await window.KVault.scheduleDownload({ blob: blob, fileName: filename });
+    if (handoff.kind !== "handed-off" || handoff.method !== "blob") {
+      throw new Error(handoff.feedback?.message || "浏览器未能开始保存文件，请检查下载权限。");
+    }
   }
 
   vaultApp.component("vault-seal", {
@@ -1582,5 +1751,6 @@ setTimeout(function () {
     mounted: function (dialog) { dialog.showModal(); },
     beforeUnmount: function (dialog) { dialog.close(); }
   });
+  window.KVaultControls?.installVue(vaultApp);
   vaultApp.mount("#app");
 })();

@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 /**
  * D1 schema 定义与运行时自动迁移（**SQL 的唯一来源**）。
  *
@@ -30,14 +31,14 @@
  *   { id, guard: {type:'column', table:'files', column:'is_folder'}, statements: [...] }
  *
  * `column` 型 guard 用 `PRAGMA table_info()` 查列是否已存在，已存在则跳过。
- * 这样迁移表可以在任何状态下安全地重复执行。
+ * 结构检查失败时拒绝记账；0037 逐列检查，可恢复迁移标记与结构不一致的旧库。
  *
  * ============================================================================
  * 执行时机
  * ============================================================================
  *
  * 懒迁移：数据层首次访问 D1 时调用 `ensureSchema(env)`。
- *   · 同一次 isolate 内只真正跑一次（module-level 缓存）
+ *   · 同一次 isolate 内，同一 D1 绑定只真正跑一次（module-level 缓存）
  *   · isolate 被回收后重建会重新检查 —— 这正是我们想要的，
  *     因为新部署的代码可能带了新迁移
  *   · 失败不缓存，下次请求会重试
@@ -825,6 +826,79 @@ const M0034_TELEGRAM_UPLOAD_PERMITS = [
   )`,
 ];
 
+const M0035_FILE_REQUESTS = [
+  `CREATE TABLE IF NOT EXISTS collect_bucket (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), marker TEXT NOT NULL, bucket_nonce TEXT, ready INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS collect_links (
+    id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+    folder_path TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    max_files INTEGER NOT NULL, max_file_bytes INTEGER NOT NULL, max_total_bytes INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0, target_lost INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS collect_entries (
+    id TEXT PRIMARY KEY, link_id TEXT NOT NULL REFERENCES collect_links(id),
+    retry_key TEXT NOT NULL, name TEXT NOT NULL, bytes INTEGER NOT NULL,
+    object_key TEXT NOT NULL UNIQUE, r2_etag TEXT, created_at INTEGER NOT NULL, cleanup_after INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL,
+    UNIQUE(link_id,retry_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_collect_entries_link ON collect_entries(link_id, state, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_collect_cleanup ON collect_entries(state, cleanup_after, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_collect_target ON collect_links(folder_path) WHERE target_lost=0`,
+  `CREATE TRIGGER IF NOT EXISTS collect_folder_removed AFTER DELETE ON files
+    WHEN OLD.is_folder=1 BEGIN
+      UPDATE collect_links SET target_lost=1, revoked=1 WHERE folder_path=OLD.folder_path AND target_lost=0;
+    END`,
+  `CREATE TRIGGER IF NOT EXISTS collect_folder_changed AFTER UPDATE OF id, folder_path, trashed_at, is_folder ON files
+    WHEN OLD.is_folder=1 AND (OLD.id IS NOT NEW.id OR OLD.folder_path IS NOT NEW.folder_path OR NEW.trashed_at IS NOT NULL OR NEW.is_folder<>1)
+    BEGIN
+      UPDATE collect_links SET target_lost=1, revoked=1 WHERE folder_path=OLD.folder_path AND target_lost=0;
+    END`,
+];
+
+const M0036_FILE_REQUEST_MULTIPART = [
+  `CREATE TABLE IF NOT EXISTS collect_multipart (
+    entry_id TEXT PRIMARY KEY REFERENCES collect_entries(id),
+    upload_id TEXT, op_token TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+    touched_at INTEGER NOT NULL, init_attempts INTEGER NOT NULL DEFAULT 0,
+    complete_attempts INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_collect_multipart_touch ON collect_multipart(touched_at,entry_id)`,
+  `CREATE TABLE IF NOT EXISTS collect_multipart_parts (
+    entry_id TEXT NOT NULL REFERENCES collect_multipart(entry_id),
+    number INTEGER NOT NULL, attempt INTEGER NOT NULL, bytes INTEGER NOT NULL,
+    sha256 TEXT, etag TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(entry_id,number)
+  )`,
+];
+
+const COLLECT_TELEGRAM_MIGRATION = '0037_file_request_telegram';
+const M0037_FILE_REQUEST_TELEGRAM = [
+  `CREATE TABLE IF NOT EXISTS collect_preferences (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), backend TEXT NOT NULL CHECK(backend IN ('telegram','r2'))
+  )`,
+  `ALTER TABLE collect_links ADD COLUMN backend TEXT NOT NULL DEFAULT 'r2'`,
+  `ALTER TABLE collect_links ADD COLUMN telegram_bot_id TEXT`,
+  `ALTER TABLE collect_links ADD COLUMN telegram_chat_id TEXT`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_status TEXT`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_message_id INTEGER`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_file_id TEXT`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_sent_at INTEGER`,
+  `ALTER TABLE collect_multipart_parts ADD COLUMN telegram_cleanup_after INTEGER NOT NULL DEFAULT 0`,
+];
+
+// One row owns a newly opted-in staged upload. The phase transition and physical
+// receipt share a database so a cancel cannot erase an ambiguous write.
+const M0038_STAGED_UPLOAD_SESSIONS = [
+  `CREATE TABLE IF NOT EXISTS staged_upload_sessions (
+    upload_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, resume_key TEXT NOT NULL,
+    contract TEXT, phase TEXT NOT NULL CHECK(phase IN ('uploading','writing','stored','done','canceled')),
+    digest TEXT, receipt TEXT, outcome TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_staged_session_resume ON staged_upload_sessions(owner_id,resume_key,created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_staged_session_expiry ON staged_upload_sessions(expires_at)`,
+];
+
 export const MIGRATIONS = [
   { id: '0001_files', statements: M0001_FILES },
   {
@@ -916,50 +990,36 @@ export const MIGRATIONS = [
   },
   { id: '0033_telegram_upload_cooldowns', statements: M0033_TELEGRAM_UPLOAD_COOLDOWNS },
   { id: '0034_telegram_upload_permits', statements: M0034_TELEGRAM_UPLOAD_PERMITS },
+  { id: '0035_file_requests', atomic: true, statements: M0035_FILE_REQUESTS },
+  { id: '0036_file_request_multipart', atomic: true, statements: M0036_FILE_REQUEST_MULTIPART },
+  { id: '0037_file_request_telegram', atomic: true, statements: M0037_FILE_REQUEST_TELEGRAM },
+  { id: '0038_staged_upload_sessions', atomic: true, statements: M0038_STAGED_UPLOAD_SESSIONS },
 ];
 
 // ============================================================================
 // 运行时自动迁移
 // ============================================================================
 
-/**
- * module-level 缓存：同一次 isolate 内只真正跑一次。
- *
- * 注意缓存的是**这个 isolate 实例**的判断结果。isolate 被回收后重建时
- * 变量复位，会重新检查一遍 —— 这是期望行为，因为新部署可能带来新迁移。
- *
- * 失败时**不**缓存（置回 null），让下次请求重试。
- */
-let schemaReady = null;
+// Cache success and single-flight independently for each D1 binding. A failed
+// probe does not poison the next request or another database in this isolate.
+let schemaCache = new WeakMap();
 
-/** 并发去重：多个请求同时进来时只让一个真正执行。 */
-let schemaInFlight = null;
-
-/**
- * 确保 schema 已就绪。D1 未绑定时立即返回（调用方本就会回落 KV）。
- *
- * 这是**懒迁移**入口：应在数据层任何真实查询之前调用。
- *
- * @param {any} env
- * @returns {Promise<{ok: boolean, disabled?: boolean, applied?: string[], skipped?: boolean}>}
- */
-export async function ensureSchema(env) {
+export async function ensureSchema(env, { force = false } = {}) {
   if (!isD1Enabled(env)) return { ok: false, disabled: true };
-  if (schemaReady) return { ok: true, skipped: true };
+  const db = env.DB;
+  let cache = schemaCache.get(db);
+  if (!cache) schemaCache.set(db, cache = { ready: false, inFlight: null });
+  if (cache.inFlight) return cache.inFlight;
+  if (cache.ready && !force) return { ok: true, skipped: true };
 
-  // 并发去重：同 isolate 内多个请求同时触发时复用同一个 Promise
-  if (schemaInFlight) return schemaInFlight;
-
-  schemaInFlight = runMigrations(env)
+  cache.ready = false;
+  cache.inFlight = runMigrations(env)
     .then((result) => {
-      if (result.ok) schemaReady = true;
+      cache.ready = result.ok;
       return result;
     })
-    .finally(() => {
-      schemaInFlight = null;
-    });
-
-  return schemaInFlight;
+    .finally(() => { cache.inFlight = null; });
+  return cache.inFlight;
 }
 
 /**
@@ -978,17 +1038,21 @@ async function runMigrations(env) {
 
   try {
     // meta 表本身也要幂等创建（必须先于版本查询建好）
-    await env.DB.prepare(
+    requireWrite(await env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS ${META_TABLE} (
         version     TEXT    PRIMARY KEY,
         applied_at  INTEGER
       )`
-    ).run();
+    ).run(), META_TABLE);
 
     const done = await env.DB.prepare(`SELECT version FROM ${META_TABLE}`).all();
-    const doneSet = new Set((done?.results || []).map((r) => String(r.version)));
+    const doneSet = new Set(requireRows(done, META_TABLE).map((r) => String(r.version)));
 
     for (const migration of MIGRATIONS) {
+      if (migration.id === COLLECT_TELEGRAM_MIGRATION) {
+        if (await reconcileCollectTelegram(env, doneSet.has(migration.id))) applied.push(migration.id);
+        continue;
+      }
       if (doneSet.has(migration.id)) continue;
 
       // guard：不幂等的语句需先确认前置条件
@@ -999,13 +1063,10 @@ async function runMigrations(env) {
       }
 
       if (migration.atomic) {
-        await env.DB.batch([
-          ...migration.statements.map(sql => env.DB.prepare(sql)),
-          appliedStatement(env, migration.id),
-        ]);
+        await applyMigrationBatch(env, migration.id, migration.statements);
       } else {
         for (const sql of migration.statements) {
-          await env.DB.prepare(sql).run();
+          requireWrite(await env.DB.prepare(sql).run(), migration.id);
         }
         await markApplied(env, migration.id);
       }
@@ -1016,28 +1077,177 @@ async function runMigrations(env) {
   } catch (error) {
     // 迁移失败必须让调用方知道 —— 但数据层的调用方都会捕获并回落 KV，
     // 不会让整个请求 500。
-    console.error('[schema] migration failed:', error?.message || error);
+    emitOperationalEvent('migration_failure', 'schema');
     return { ok: false, error: error?.message || String(error), applied };
   }
 }
 
-/**
- * 判断 guard 是否允许执行（true = 需要执行）。
- *
- * `column` 型：列**不存在**才返回 true（因为要执行的正是 ADD COLUMN）。
- */
-async function guardAllows(env, guard) {
-  if (!guard || guard.type !== 'column') return true;
+function requireWrite(result, step) {
+  if (result?.success === false) throw new Error(`D1 schema write failed: ${step}`);
+}
 
-  try {
-    const rows = await env.DB.prepare(`PRAGMA table_info(${guard.table})`).all();
-    const names = (rows?.results || []).map((r) => String(r.name));
-    return !names.includes(guard.column);
-  } catch (error) {
-    console.warn('[schema] guard check failed:', error?.message || error);
-    // 查不到就保守跳过 —— 宁可漏加列也不要让迁移整体失败
-    return false;
+async function applyMigrationBatch(env, version, statements) {
+  const results = await env.DB.batch([
+    ...statements.map(sql => env.DB.prepare(sql)),
+    appliedStatement(env, version),
+  ]);
+  if (!Array.isArray(results) || results.length !== statements.length + 1) {
+    throw new Error(`D1 schema batch result invalid: ${version}`);
   }
+  for (const result of results) requireWrite(result, version);
+}
+
+function requireRows(response, probe) {
+  if (response?.success === false || !Array.isArray(response?.results)) {
+    throw new Error(`D1 schema probe failed: ${probe}`);
+  }
+  return response.results;
+}
+
+async function tableInfo(env, table) {
+  const result = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
+  return new Map(requireRows(result, table).map((row) => [String(row.name), row]));
+}
+
+async function guardAllows(env, guard) {
+  const columns = await tableInfo(env, guard.table);
+  if (!columns.size) throw new Error(`D1 migration guard table missing: ${guard.table}`);
+  return !columns.has(guard.column);
+}
+
+// The baseline collect tables must not be synthesized from scratch when their
+// migration marker already exists: an absent table could represent lost data.
+const COLLECT_BASE_COLUMNS = {
+  collect_bucket: ['singleton', 'marker', 'bucket_nonce', 'ready'],
+  collect_links: ['id', 'token_hash', 'title', 'folder_path', 'expires_at', 'created_at',
+    'max_files', 'max_file_bytes', 'max_total_bytes', 'revoked', 'target_lost'],
+  collect_entries: ['id', 'link_id', 'retry_key', 'name', 'bytes', 'object_key', 'r2_etag',
+    'created_at', 'cleanup_after', 'state'],
+  collect_multipart: ['entry_id', 'upload_id', 'op_token', 'lease_until', 'touched_at',
+    'init_attempts', 'complete_attempts'],
+  collect_multipart_parts: ['entry_id', 'number', 'attempt', 'bytes', 'sha256', 'etag', 'lease_until'],
+};
+
+const COLLECT_CONSTRAINTS = {
+  collect_bucket: ['singleton INTEGER PRIMARY KEY CHECK(singleton=1)', 'ready INTEGER NOT NULL DEFAULT 0'],
+  collect_links: ['id TEXT PRIMARY KEY', 'token_hash TEXT NOT NULL UNIQUE',
+    'revoked INTEGER NOT NULL DEFAULT 0', 'target_lost INTEGER NOT NULL DEFAULT 0'],
+  collect_entries: ['id TEXT PRIMARY KEY', 'link_id TEXT NOT NULL REFERENCES collect_links(id)',
+    'object_key TEXT NOT NULL UNIQUE', 'cleanup_after INTEGER NOT NULL DEFAULT 0', 'UNIQUE(link_id,retry_key)'],
+  collect_multipart: ['entry_id TEXT PRIMARY KEY REFERENCES collect_entries(id)',
+    'lease_until INTEGER NOT NULL DEFAULT 0', 'init_attempts INTEGER NOT NULL DEFAULT 0',
+    'complete_attempts INTEGER NOT NULL DEFAULT 0'],
+  collect_multipart_parts: ['entry_id TEXT NOT NULL REFERENCES collect_multipart(entry_id)',
+    'lease_until INTEGER NOT NULL DEFAULT 0', 'PRIMARY KEY(entry_id,number)'],
+  collect_preferences: ['singleton INTEGER PRIMARY KEY CHECK(singleton=1)',
+    "backend TEXT NOT NULL CHECK(backend IN ('telegram','r2'))"],
+};
+
+function normalizedDdl(sql) {
+  return String(sql || '').replace(/\bIF\s+NOT\s+EXISTS\b/gi, '').replace(/\s+/g, '').replace(/;$/, '').toLowerCase();
+}
+
+const COLLECT_OBJECTS = [...M0035_FILE_REQUESTS, ...M0036_FILE_REQUEST_MULTIPART].flatMap(sql => {
+  const match = /^CREATE (INDEX|TRIGGER) IF NOT EXISTS (\w+)/.exec(sql);
+  return match ? [{ kind: match[1].toLowerCase(), name: match[2], sql }] : [];
+});
+const COLLECT_TELEGRAM_COLUMNS = M0037_FILE_REQUEST_TELEGRAM.slice(1).map(sql => {
+  const [, table, column, type, defaultValue] =
+    /^ALTER TABLE (\w+) ADD COLUMN (\w+) (TEXT|INTEGER)(?: NOT NULL DEFAULT (.+))?$/.exec(sql);
+  return { table, column, type, defaultValue, sql };
+});
+
+function correctTelegramColumn(row, type, defaultValue) {
+  if (!row || row.type?.toUpperCase() !== type || Number(row.pk) !== 0) return false;
+  if (defaultValue === undefined) return Number(row.notnull) === 0 && row.dflt_value === null;
+  const value = String(row.dflt_value ?? '').trim().replace(/^\((.*)\)$/, '$1');
+  return Number(row.notnull) === 1 && (value === defaultValue ||
+    (defaultValue === "'r2'" && value === '"r2"'));
+}
+
+const COLLECT_TABLES = [...Object.keys(COLLECT_BASE_COLUMNS), 'collect_preferences'];
+async function inspectCollect(env) {
+  const [master, ...tableRows] = await Promise.all([
+    env.DB.prepare("SELECT name, type, sql FROM sqlite_master WHERE name LIKE 'collect_%' OR name LIKE 'idx_collect_%'").all(),
+    ...COLLECT_TABLES.map(table => tableInfo(env, table)),
+  ]);
+  const byName = new Map(requireRows(master, 'collect sqlite_master').map(row => [row.name, row]));
+  const tables = new Map(COLLECT_TABLES.map((table, i) => [table, tableRows[i]]));
+  const columns = {};
+  const objects = {};
+  const constraints = {};
+  for (const [table, names] of Object.entries(COLLECT_BASE_COLUMNS)) {
+    for (const column of names) columns[`${table}.${column}`] = tables.get(table).has(column);
+  }
+  for (const column of ['singleton', 'backend']) {
+    columns[`collect_preferences.${column}`] = tables.get('collect_preferences').has(column);
+  }
+  for (const { table, column, type, defaultValue } of COLLECT_TELEGRAM_COLUMNS) {
+    const info = tables.get(table).get(column);
+    columns[`${table}.${column}`] = Boolean(info);
+    constraints[`${table}.${column}`] = correctTelegramColumn(info, type, defaultValue);
+  }
+  for (const { kind, name, sql } of COLLECT_OBJECTS) {
+    const actual = byName.get(name);
+    objects[name] = actual?.type === kind && normalizedDdl(actual.sql) === normalizedDdl(sql);
+  }
+  for (const [table, requirements] of Object.entries(COLLECT_CONSTRAINTS)) {
+    const actual = byName.get(table);
+    constraints[table] = actual?.type === 'table' &&
+      requirements.every(requirement => normalizedDdl(actual.sql).includes(normalizedDdl(requirement)));
+  }
+  return { columns, objects, constraints, preferencesPresent: byName.has('collect_preferences') };
+}
+
+function collectRepairPlan(shape) {
+  const preferences = 'collect_preferences';
+  const errors = [
+    ...Object.keys(COLLECT_BASE_COLUMNS).filter(table => !shape.constraints[table]),
+    ...Object.entries(shape.objects).filter(([, ok]) => !ok).map(([name]) => name),
+  ];
+  for (const [table, columns] of Object.entries(COLLECT_BASE_COLUMNS)) {
+    for (const column of columns) {
+      if (!shape.columns[`${table}.${column}`]) errors.push(`${table}.${column}`);
+    }
+  }
+  const statements = [];
+  if (!shape.preferencesPresent) {
+    statements.push(M0037_FILE_REQUEST_TELEGRAM[0]);
+  } else if (!shape.constraints[preferences] || !shape.columns[`${preferences}.singleton`] ||
+      !shape.columns[`${preferences}.backend`]) {
+    errors.push(preferences);
+  }
+  for (const { table, column, sql } of COLLECT_TELEGRAM_COLUMNS) {
+    const name = `${table}.${column}`;
+    if (!shape.columns[name]) statements.push(sql);
+    else if (!shape.constraints[name]) errors.push(name);
+  }
+  if (errors.length) throw new Error(`D1 收件表结构不完整或约束不符：${errors.join(', ')}`);
+  return statements;
+}
+
+async function reconcileCollectTelegram(env, recorded) {
+  const id = COLLECT_TELEGRAM_MIGRATION;
+  let statements = collectRepairPlan(await inspectCollect(env));
+  if (!statements.length && recorded) return false;
+
+  // Every additive repair and its marker are a single D1 transaction. If
+  // another isolate adds a column first, re-probe and make one bounded retry.
+  try {
+    await applyMigrationBatch(env, id, statements);
+  } catch (error) {
+    if (!/duplicate column name/i.test(error?.message || '')) throw error;
+    statements = collectRepairPlan(await inspectCollect(env));
+    await applyMigrationBatch(env, id, statements);
+  }
+  const [shape, marker] = await Promise.all([
+    inspectCollect(env),
+    env.DB.prepare(`SELECT version FROM ${META_TABLE} WHERE version = ?`).bind(id).first(),
+  ]);
+  if (collectRepairPlan(shape).length || marker?.version !== id) {
+    throw new Error(`D1 migration ${id} missing schema or marker after apply`);
+  }
+  return statements.length > 0;
 }
 
 /** 记录某个迁移版本已应用。 */
@@ -1049,7 +1259,7 @@ function appliedStatement(env, version) {
 }
 
 async function markApplied(env, version) {
-  await appliedStatement(env, version).run();
+  requireWrite(await appliedStatement(env, version).run(), version);
 }
 
 // ============================================================================
@@ -1086,16 +1296,16 @@ const REQUIRED_COLUMNS = [
   { table: 'files', column: 'file_type' },
   // 分享文案：缺列不会报错，但用户填的标题/描述会被静默丢弃（写进 KV 却
   // 进不了 D1，而读侧 D1 优先 → 表现为"保存成功但刷新后没了"）。
-  // 每类实体各取一列做代表即可 —— 它们由同一批迁移引入，不会分家。
   { table: 'files', column: 'share_title' },
+  { table: 'files', column: 'share_description' },
   { table: 'bundles', column: 'title' },
+  { table: 'bundles', column: 'description' },
 ];
 
 async function columnExists(env, table, column) {
   try {
-    const rows = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
-    return (rows?.results || []).some((r) => String(r.name) === column);
-  } catch (error) {
+    return (await tableInfo(env, table)).has(column);
+  } catch {
     return null; // null = 查不了，区别于 false = 确实没有
   }
 }
@@ -1103,8 +1313,7 @@ async function columnExists(env, table, column) {
 /**
  * 只读地体检一次 D1，供运维端点 / 部署后验证使用。
  *
- * **不触发迁移**（不写任何东西）——想强制建表请用 `?apply=1` 走
- * `resetSchemaCache()` + `ensureSchema()`。
+ * **不触发迁移**（不写任何东西）——主动修复使用 `ensureSchema(env, { force: true })`。
  *
  * @param {any} env
  * @param {{counts?: boolean}} [options] counts=false 时跳过行数统计（大表更快）
@@ -1127,6 +1336,8 @@ export async function schemaStatus(env, options = {}) {
     missing: [],
     tables: {},
     columns: {},
+    objects: {},
+    constraints: {},
     counts: null,
     error: null,
   };
@@ -1136,7 +1347,7 @@ export async function schemaStatus(env, options = {}) {
     const res = await env.DB.prepare(
       `SELECT version, applied_at FROM ${META_TABLE} ORDER BY version`
     ).all();
-    result.applied = (res?.results || []).map((r) => ({
+    result.applied = requireRows(res, META_TABLE).map((r) => ({
       version: String(r.version),
       applied_at: r.applied_at ?? null,
     }));
@@ -1154,7 +1365,8 @@ export async function schemaStatus(env, options = {}) {
   // 2) 表是否存在（存在则记 true，不存在记 false）
   for (const table of TABLES) {
     try {
-      await env.DB.prepare(`SELECT 1 FROM ${table} LIMIT 1`).all();
+      const rows = await env.DB.prepare(`SELECT 1 FROM ${table} LIMIT 1`).all();
+      requireRows(rows, table);
       result.tables[table] = true;
     } catch (error) {
       result.tables[table] = false;
@@ -1166,7 +1378,17 @@ export async function schemaStatus(env, options = {}) {
     result.columns[`${table}.${column}`] = await columnExists(env, table, column);
   }
 
-  // 4) 行数（可选）
+  // 4) 收件表、列、约束、索引与撤销链接的触发器。
+  try {
+    const collection = await inspectCollect(env);
+    Object.assign(result.columns, collection.columns);
+    result.objects = collection.objects;
+    result.constraints = collection.constraints;
+  } catch (error) {
+    result.error ||= `无法读取收件结构: ${error?.message || String(error)}`;
+  }
+
+  // 5) 行数（可选）
   if (withCounts) {
     result.counts = {};
     for (const table of TABLES) {
@@ -1184,12 +1406,12 @@ export async function schemaStatus(env, options = {}) {
   }
 
   const allTablesExist = TABLES.every((t) => result.tables[t]);
-  const columnsOk = REQUIRED_COLUMNS.every(
-    ({ table, column }) => result.columns[`${table}.${column}`] !== false
-  );
+  const shapeOk = [result.columns, result.objects, result.constraints]
+    .every(fields => Object.values(fields).every(value => value === true));
 
-  result.healthy =
-    !result.error && result.missing.length === 0 && allTablesExist && columnsOk;
+  result.healthy = !result.error && result.missing.length === 0 && allTablesExist && shapeOk;
+  const cached = schemaCache.get(env.DB);
+  if (!result.healthy && cached) cached.ready = false;
 
   return result;
 }
@@ -1199,6 +1421,5 @@ export async function schemaStatus(env, options = {}) {
  * 正常运行时不需要调用。
  */
 export function resetSchemaCache() {
-  schemaReady = null;
-  schemaInFlight = null;
+  schemaCache = new WeakMap();
 }

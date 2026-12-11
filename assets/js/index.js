@@ -1,28 +1,7 @@
+;(function () {
+  "use strict";
 
-  /* ===== 统一自定义对话框：默认配置（替代 alert / confirm / prompt） ===== */
-  const DLG_DEFAULTS = {
-    visible: false,
-    mode: "confirm",      // confirm | prompt | alert | copy
-    tone: "info",         // info | danger | warn | success
-    icon: "",
-    title: "",
-    subtitle: "",
-    message: "",
-    note: "",
-    label: "请输入",
-    value: "",
-    placeholder: "",
-    hint: "",
-    error: "",
-    maxlength: null,
-    confirmText: "确定",
-    cancelText: "取消",
-    confirmIcon: "",
-    showCancel: true,
-    closable: true,
-    validate: null,
-    resolver: null,
-  };
+  const dialog = window.KVaultUploadDialog;
 
   /* ===== 超限自动回落候选优先级（按单文件容量降序） ===== */
   const OVERFLOW_FALLBACK_CANDIDATES = ["r2", "telegram", "s3", "github", "huggingface", "discord"];
@@ -156,14 +135,8 @@
     }
   }
 
-  /* 扩展名 → 图标类名 / 分类的记忆表（见 getFileIcon / getFileCategory） */
-  const FILE_ICON_CACHE = new Map();
+  /* 扩展名 → 上传台结果筛选分类的记忆表（见 getFileCategory） */
   const FILE_CATEGORY_CACHE = new Map();
-
-  /* 分片数硬上限，必须与后端 init.js / chunk.js 的 MAX_TOTAL_CHUNKS(256) 一致。 */
-  const MAX_TOTAL_CHUNKS = 256;
-  /* R2/S3 multipart 协议下限：除最后一片外每片不得小于 5MB。 */
-  const MIN_CHUNK_SIZE = 5 * 1024 * 1024;
 
   /* 单个任务的自动重试预算（不含首次尝试）。 */
   const AUTO_RETRY_BUDGET = 2;
@@ -184,343 +157,120 @@
     github:      { label: "GitHub",         short: "GH",   icon: "fab fa-github" },
   };
 
-  /* ===== 递归目录树组件 ===== */
-  const folderNodeComponent = {
-    name: "folder-node",
-    props: {
-      node: { type: Object, required: true },
-      depth: { type: Number, default: 0 },
-      currentPath: { type: String, default: "" },
-      expanded: { type: Object, default: () => ({}) },
-    },
-    computed: {
-      hasChildren() { return !!(this.node.children && this.node.children.length); },
-      isExpanded() { return !!this.expanded[this.node.path]; },
-    },
-    methods: {
-      onSelect() { this.$emit("select", this.node.path); },
-      onToggle(e) { e.stopPropagation(); if (!this.hasChildren) return; this.$emit("toggle", this.node.path); },
-      onRename(e) { e.stopPropagation(); this.$emit("rename", this.node); },
-      onDelete(e) { e.stopPropagation(); this.$emit("delete", this.node); },
-      onShare(e) { e.stopPropagation(); this.$emit("share", this.node); }
-    },
-    template: `
-      <div>
-        <div class="tree-row" :class="{ active: node.path === currentPath }"
-          :style="{ paddingLeft: (10 + depth * 18) + 'px' }" @click="onSelect">
-          <span class="tree-row__arrow" :class="{ empty: !hasChildren }" @click="onToggle">
-            <i v-if="hasChildren" class="fas fa-chevron-right"
-              :style="{ transform: !isExpanded ? 'none' : 'rotate(90deg)' }"></i>
-          </span>
-          <i class="fas tree-row__icon" :class="hasChildren && isExpanded ? 'fa-folder-open' : 'fa-folder'"></i>
-          <span class="tree-row__name">{{ node.name }}</span>
-          <!-- L2：这里原本包一层 <transition name="count">。folder-node 是递归组件，
-               每个目录节点一个 —— 目录一深就是上百个 Transition 实例。
-               改由 .tree-row__count 自身的 animation: countIn 承担进场。
-               （注意 index.html 里 selection-bar__count 仍在用 name="count"，
-                共享层的 .count-* 类因此保留不动。） -->
-          <span class="tree-row__count" v-if="node.fileCount > 0">{{ node.fileCount }} 文件</span>
-          <div class="tree-row__actions">
-            <button class="btn btn--ghost btn--icon btn--sm" @click="onShare" title="分享此目录"><i class="fas fa-share-nodes"></i></button>
-            <button class="btn btn--ghost btn--icon btn--sm" @click="onRename" title="重命名"><i class="fas fa-pen"></i></button>
-            <button class="btn btn--ghost btn--icon btn--sm" @click="onDelete" title="删除"><i class="fas fa-trash"></i></button>
-          </div>
-        </div>
-        <transition name="tree-children">
-          <div class="tree-children" v-if="hasChildren && isExpanded">
-            <div>
-              <folder-node v-for="child in node.children" :key="child.path" :node="child" :depth="depth + 1"
-                :current-path="currentPath" :expanded="expanded"
-                @select="$emit('select', $event)" @toggle="$emit('toggle', $event)"
-                @rename="$emit('rename', $event)" @delete="$emit('delete', $event)"
-                @share="$emit('share', $event)"></folder-node>
-            </div>
-          </div>
-        </transition>
-      </div>
-    `,
-  };
+  const uploadQueueComponent = window.KVaultUploadQueueView(uiPerf, QUEUE_LEAN_LIMIT);
 
-  /* ===== 上传队列组件 =====
-     为什么要把这块从主模板里拆出来：
-     整个页面原本是**一个**组件，模板有上千个节点。任何响应式变化（哪怕只是
-     某一个上传任务的 progress 从 41 变成 42）都会让这一个 render 函数从头跑到尾 ——
-     上传区、抽屉、历史面板、dock、交付面板全部重新生成一遍 vnode 再 diff。
-     队列是整页里变化最频繁的部分（进度每秒都在动），把它单独成组件之后：
-       - 任务字段变化 → 只重渲染这 90 行模板；
-       - 父组件的 render 不再读取 uploadingFiles 的内容，因此也不会被它带节奏。
-     要真正做到第二点，父组件往这里传的东西必须小心：
-       - files 只传引用（父 render 不读元素内容，故不建立内容依赖）；
-       - 三个计数（失败 / 进行中 / 已暂停）改为在子组件内基于 files 计算。
-         它们原本是父组件的 computed，父模板一读就等于把「队列内容」变成
-         父组件的依赖 —— 那这次拆分就白拆了。
-     另外 ui / actions 两个句柄对象必须是**稳定引用**（父组件用 computed +
-     markRaw 提供）：若每渲染一次就传一个新对象，子组件的 props 会一直"变化"，
-     父组件一渲染就会把子组件也拖下水。 */
-  /* 上传队列里的「单行」。
-     为什么连一行都要拆成组件：upload-queue 的 render 里如果直接铺开 100 个 .task，
-     任何一个 file.progress 变化都会让它整棵子树重新 patch —— 实测一次样式重算覆盖
-     ~578 个元素（CDP trace: UpdateLayoutTree elementCount 中位数 578、最大 740）。
-     拆成组件后 Vue 的 shouldUpdateComponent 会逐个比 props：file / ui / actions /
-     expanded 四个引用都没变的行整行跳过，一次进度更新就只剩那一行重渲染。
-
-     ⚠️ 这个跳过是有前提的 —— 行 vnode 上不能挂 transition。
-     Vue 的 shouldUpdateComponent 开头就是
-       if (nextVNode.dirs || nextVNode.transition) return true
-     而 <transition-group> 会给每个子 vnode 挂上 transition 钩子，所以哪怕写了
-     :css="false"（只是不检测 CSS 过渡时长），也会把 100 行全部放行重渲染。
-     因此 upload-queue 在 lean（> QUEUE_LEAN_LIMIT 行）时改用普通 <div class="list">：
-     超过 24 行时进场/位移动画本来就已经关掉了，这条路径没有视觉损失。 */
-  /* 任务行的「操作按钮组」，单独拆成组件。
-     为什么连按钮组都要拆：按钮组用的是 <transition-group>，而它的 render 会对每个
-     既有子节点调 getBoundingClientRect() 记录 FLIP 位置 —— 这段在 render 里、
-     不受 :css 影响（见下方 actionWrap 注释）。按钮组若留在行模板里，行每次因
-     「进度 / 字节数 / 速率」更新而重渲染时，都会顺带把按钮组重渲染一次；
-     队列 23 行做批量操作时，实测仅这一项就吃掉约 1.2s CPU、单帧尖峰 2.2s。
-     拆成组件后 props 只有 status / file / actions / lean —— 进度、字节数、速率这些
-     高频变化的字段都不在 props 里，于是进度更新时「行会重渲染、而本组件因 props
-     全等被 Vue 的 shouldUpdateComponent 整个跳过」，按钮组完全不动。
-     FLIP 只在 status 真的变化（按钮确实要换、动画确实该播）时才发生：
-     动效照旧，开销只在真正该付的时候付。
-     剩下的一种情况是「批量操作让几十行的 status 同时变」——那时该播的动画确实有
-     几十份，但代价是几十次 FLIP。这种由 uiPerf.batchOp 在批量期间降级掉（见
-     beginBatchOp），单行操作不受影响。 */
-  const taskActionsComponent = {
-    name: "task-actions",
-    props: {
-      /* 只传状态这一个字符串，而不是让本组件去读整个 file：
-         这样 file 上其他字段（进度 / 字节数 / 速率）再怎么变都不会牵动按钮组。 */
-      status: { type: String, required: true },
-      /* 任务对象只用于把 file 回传给操作回调 —— 回调不在 render 期求值，
-         因此不会形成响应式依赖 */
-      file: { type: Object, required: true },
-      actions: { type: Object, required: true },
-      lean: { type: Boolean, default: false },
-    },
-    computed: {
-      /* 什么时候还值得用 transition-group：只有当按钮切换动画真的会被看到、
-         而且只有少数几行在动的时候。
-           - lean：> QUEUE_LEAN_LIMIT 行，进场/位移动画本就全关了，按钮切换也
-             没有动画，却仍要付 FLIP 位置记录的开销 —— 换掉没有观感损失。
-           - 批量操作进行中：几十行同时换按钮，那种「一排按钮集体闪一下」本来就
-             是视觉噪音，而它要付几十次 FLIP 位置记录的代价（实测 22 行批量操作
-             下按钮组重渲染 73 次 ≈ 1.2s、单帧尖峰 2.2s）。
-         注意不能写 <component :is="'transition-group'"> —— 内置组件不在字符串
-         组件注册表里，那样只会渲染出一个名为 transition-group 的自定义元素，
-         这里直接取 Vue.TransitionGroup 这个组件对象。 */
-      animated() { return !this.lean && !uiPerf.batchOp; },
-      actionWrap() { return this.animated ? Vue.TransitionGroup : "div"; },
-    },
-    template: `
-    <component :is="actionWrap" class="taskAct" :name="animated ? 'taskAct' : undefined" :tag="animated ? 'div' : undefined">
-      <button v-if="status === 'uploading' || status === 'processing' || status === 'waiting'"
-        key="pause" class="btn btn--ghost btn--icon" @click="actions.pause(file)" title="暂停"><i class="fas fa-pause"></i></button>
-      <template v-if="status === 'paused'">
-        <button key="resume" class="btn btn--ghost btn--icon" @click="actions.resume(file)" title="继续上传"><i class="fas fa-play"></i></button>
-        <button key="paused-retry" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传"><i class="fas fa-rotate-left"></i></button>
-        <button key="paused-cancel" class="btn btn--ghost btn--icon" @click="actions.cancel(file)" title="取消上传"><i class="fas fa-xmark"></i></button>
-      </template>
-      <template v-if="status === 'error'">
-        <button key="err-resume" class="btn btn--ghost btn--icon" @click="actions.retry(file)" title="从断点续传"><i class="fas fa-rotate-right"></i></button>
-        <button key="err-retry" class="btn btn--ghost btn--icon" @click="actions.retryFromStart(file)" title="从头重传"><i class="fas fa-rotate-left"></i></button>
-        <button key="err-cancel" class="btn btn--ghost btn--icon" @click="actions.cancel(file)" title="取消上传"><i class="fas fa-xmark"></i></button>
-      </template>
-      <template v-if="status === 'blocked'">
-        <a v-if="file.requiresLogin" key="blocked-login" class="btn btn--ghost btn--icon" :href="actions.loginUrl" aria-label="去登录" title="去登录"><i class="fas fa-right-to-bracket" aria-hidden="true"></i></a>
-        <button key="blocked-cancel" class="btn btn--ghost btn--icon" @click="actions.cancel(file)" title="移除"><i class="fas fa-xmark"></i></button>
-      </template>
-    </component>
-    `,
-  };
-
-  const uploadTaskComponent = {
-    name: "upload-task",
-    components: { "task-actions": taskActionsComponent },
-    props: {
-      file: { type: Object, required: true },
-      ui: { type: Object, required: true },
-      actions: { type: Object, required: true },
-      /* 长文件名展开态：由父组件持有，避免把纯 UI 状态混进任务对象 */
-      expanded: { type: Boolean, default: false },
-      lean: { type: Boolean, default: false },
-    },
-    computed: {
-      /* 这些原本是模板里重复调用的纯展示函数，提成 computed 后一行内只算一次 */
-      icon() { return this.ui.getFileIcon(this.file.name); },
-      longName() { return this.ui.isLongFileName(this.file.name); },
-      nodeMode() { return this.ui.taskNodeMode(this.file); },
-      nodeLabel() { return this.nodeMode ? this.ui.storageLabel(this.nodeMode) : ""; },
-      nodeIcon() { return this.nodeMode ? this.ui.getStorageIcon(this.nodeMode) : ""; },
-      statusText() { return this.file.statusText || this.ui.getStatusText(this.file.status); },
-      /* 只在「已完成」时露出的一点点信息：这次用了虚拟分片。
-         上传前/上传中不再展示任何虚拟分片标识，避免变成功能宣传位。 */
-      chunkHint() {
-        return this.file.status === "success" && this.file.virtualChunk ? "· 虚拟分片" : "";
-      },
-      chunkHintTitle() {
-        const c = this.file.virtualChunk;
-        if (!c) return "";
-        return `已按 ${this.ui.formatSize(c.chunkSize)} 切片为 ${c.totalChunks} 片直传 Telegram`;
-      },
-      showProgress() {
-        const s = this.file.status;
-        return s === "uploading" || s === "processing" || (this.file.progress || 0) > 0;
-      },
-      progressScale() { return "scaleX(" + ((this.file.progress || 0) / 100) + ")"; },
-    },
-    methods: {
-      toggleName() {
-        if (!this.longName) return;
-        this.$emit("toggle-name", this.file);
-      },
-    },
-    template: `
-<div class="task">
-  <img v-if="file.preview" :src="file.preview" class="task__thumb" loading="lazy" decoding="async" alt="" />
-  <div v-else class="task__thumb" :data-task-uid="file.previewDeferred ? file.uid : null"><i :class="icon"></i></div>
-  <div class="task__info">
-    <div class="task__header">
-      <div class="task__name"
-           :class="{ 'task__name--long': longName, 'is-open': expanded }"
-           :title="file.name"
-           @click="toggleName">{{ file.name }}</div>
-    </div>
-    <div class="task__meta">
-      <span class="task__nowrap">{{ ui.formatSize(file.uploadedBytes || 0) }} / {{ ui.formatSize(file.size) }}</span>
-      <span class="task__status" :title="statusText" :class="{ 'task__status--warn': file.statusTone === 'warn', 'task__status--info': file.statusTone === 'info' }">• {{ statusText }}<span v-if="file.progress !== undefined" class="task__nowrap"> ({{ file.progress }}%)</span></span>
-      <span v-if="chunkHint" class="task__chunkhint" :title="chunkHintTitle">{{ chunkHint }}</span>
-    </div>
-    <div class="task__subline" :class="{ 'is-on': !!(file.speed || file.error || file.statusHint) }">
-      <span class="task__subline-inner">
-        <span v-if="file.speed" class="task__speed">• {{ file.speed }}</span>
-        <span v-else-if="file.error" class="task__err" :title="file.error">• {{ file.error }}</span>
-        <span v-else-if="file.statusHint" class="task__hint" :class="{ 'task__hint--warn': file.statusTone === 'warn' }" :title="file.statusHint">• {{ file.statusHint }}</span>
-      </span>
-    </div>
-    <div class="progress" v-if="showProgress">
-      <div class="progress__val" :class="{ 'progress__val--warn': file.statusTone === 'warn' }" :style="{ transform: progressScale }"></div>
-    </div>
-  </div>
-  <div class="task__actions">
-    <span class="task__node" v-if="nodeMode" :title="'储存位置：' + nodeLabel">
-      <i :class="nodeIcon"></i><span class="task__node-full">{{ nodeLabel }}</span><span class="task__node-short">{{ ui.storageShortLabel(nodeMode) }}</span>
-    </span>
-    <!-- 操作按钮组已抽成 <task-actions>，只依赖 status。
-         不要把它搬回行模板里：那样行每次因进度更新重渲染都会连带重渲染按钮组，
-         而按钮组是 <transition-group>，重渲染就要对每个子节点做一次 FLIP
-         位置记录（getBoundingClientRect）。详见该组件上方的注释。 -->
-    <task-actions :status="file.status" :file="file" :actions="actions" :lean="lean" />
-  </div>
-</div>
-    `,
-  };
-
-  /* 队列头部（标题计数 + 批量操作按钮）。
-     为什么连这块都要单独拆成组件：failedCount / activeCount / pausedCount 三个计数
-     都是「遍历 files 读每个任务的 status」算出来的。把它们留在 upload-queue 的
-     render 里，任何一个任务的 status 变化都会让 upload-queue 整棵重渲染 ——
-     连带把它内部的 <transition-group> 也重渲染一次，而 transition-group 的 render
-     会对每个既有子节点调 getBoundingClientRect() 记录 FLIP 位置（这段在 render 里、
-     不受 :css 影响，详见 uploadTaskComponent 里 taskAct 的注释）。
-     实测队列 23 项做批量操作时 getBoundingClientRect 独占约 1.3s、单帧尖峰 2.2s。
-     拆出去之后：status 变化只重渲染这个头部组件；upload-queue 只依赖 files.length，
-     于是 transition-group 只在真正增删时才重渲染 —— 入场/位移动画照旧，
-     而这份开销只在「真的有行进出、动画真的要播」的时候才付。 */
-  const queueHeaderComponent = {
-    name: "queue-header",
-    props: {
-      files: { type: Array, required: true },
-      /* 会改状态的操作：暂停全部 / 继续全部 / 续传失败 / 清空 */
-      actions: { type: Object, required: true },
-    },
-    computed: {
-      failedCount() { return this.files.filter((f) => f.status === "error").length; },
-      /* 队列里还有「想跑但没跑完」的任务（含等待中）→ 可以整体暂停 */
-      activeCount() { return this.files.filter((f) => f.status === "uploading" || f.status === "processing" || f.status === "waiting" || f.status === "error").length; },
-      pausedCount() { return this.files.filter((f) => f.status === "paused").length; },
-    },
-    template: `
-  <div class="panel__head">
-    <span class="panel__title">
-      <i class="fas fa-bars-progress"></i>
-      <span>上传队列 ({{ files.length }})</span>
-      <span v-if="failedCount > 0" style="color: var(--c-danger); font-size: var(--fs-sm);">({{ failedCount }} 失败)</span>
-    </span>
-    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-      <button v-if="activeCount > 0" class="btn btn--sm" @click="actions.pauseAll()"><i class="fas fa-pause"></i> 暂停</button>
-      <button v-if="pausedCount > 0" class="btn btn--sm btn--primary" @click="actions.resumeAll()"><i class="fas fa-play"></i> 继续</button>
-      <button v-if="failedCount > 0" class="btn btn--sm" @click="actions.retryAllFailed()"><i class="fas fa-rotate-right"></i> 续传失败</button>
-      <button class="btn btn--sm" @click="actions.clear()"><i class="fas fa-broom"></i> 清空</button>
-    </div>
-  </div>
-    `,
-  };
-
-  const uploadQueueComponent = {
-    name: "upload-queue",
-    components: { "upload-task": uploadTaskComponent, "queue-header": queueHeaderComponent },
-    props: {
-      files: { type: Array, required: true },
-      /* 展示型工具（无副作用）：图标、大小、状态文案、储存位置标签 */
-      ui: { type: Object, required: true },
-      /* 会改状态的操作：暂停 / 继续 / 重传 / 取消 / 清空 / 去登录 */
-      actions: { type: Object, required: true },
-      /* 长文件名的展开态：存在父组件，避免把纯 UI 状态混进任务对象 */
-      expandedNames: { type: Object, default: () => ({}) },
-    },
-    /* ⚠️ 这里的 computed 只能依赖 files.length，绝不能读任何任务的 status：
-       一旦读了，任何任务的状态变化都会让本组件重渲染，连带把下面的
-       <transition-group> 重渲染一次并触发整轮 FLIP 位置记录。
-       依赖 status 的计数已经全部移到 <queue-header> 子组件里。 */
-    computed: {
-      lean() { return this.files.length > QUEUE_LEAN_LIMIT; },
-    },
-    methods: {
-      /* 长文件名是否展开。判定放在这里而不是行内：展开态是父组件持有的纯 UI 状态，
-         行组件只收一个布尔 prop —— 这样展开/收起不会让整行的数据依赖变重。 */
-      isNameExpanded(file) { return !!this.expandedNames[file.uid]; },
-    },
-    template: `
-<transition name="collapse">
-<div class="collapse" v-if="files.length > 0">
-<div class="collapse__inner">
-<section class="card panel">
-  <queue-header :files="files" :actions="actions" />
-
-  <!-- 两套列表容器，二选一：
-       短队列（≤ QUEUE_LEAN_LIMIT）走 transition-group，进/出/位移都有动画；
-       长队列换普通 div —— 原因见 uploadTaskComponent 上方的注释：transition 会让
-       Vue 对所有行无条件重渲染，100 行时那点进场动画根本看不见，不值这个代价。 -->
-  <!-- appear：队列被外层 <transition name="collapse" v-if="files.length>0"> 包裹，
-       首个文件到达时整块首次挂载，transition-group 默认不给首挂子节点播 enter。
-       加 appear 后，空队列→第 1 个文件也能正常播放 taskIn 入场动画。 -->
-  <transition-group v-if="!lean" name="list" tag="div" class="list" appear>
-    <upload-task v-for="file in files" :key="file.uid || file.id"
-      :file="file" :ui="ui" :actions="actions" :lean="lean"
-      :expanded="isNameExpanded(file)" @toggle-name="$emit('toggle-name', $event)" />
-  </transition-group>
-  <div v-else class="list list--lean">
-    <upload-task v-for="file in files" :key="file.uid || file.id"
-      :file="file" :ui="ui" :actions="actions" :lean="lean"
-      :expanded="isNameExpanded(file)" @toggle-name="$emit('toggle-name', $event)" />
-  </div>
-</section>
-</div>
-</div>
-</transition>
-    `,
-  };
+  // Observe only the display fields of each admitted task, not the whole queue.
+  // The workbench still owns requests and user actions; never persist Files,
+  // private source/return URLs, destinations, raw errors or resume credentials here.
+  const workbenchRows = new WeakMap();
+  const settledUpload = new Set(["done", "failed", "cancelled", "unknown"]);
+  function workbenchSnapshot(task, url) {
+    const phase = url ? task.phase : task.status;
+    let status = "running", detail = url ? "URL 转存中" : "上传中";
+    if (task.cancelPending) detail = "正在确认取消结果";
+    else if (task.outcomeUnknown) { status = "unknown"; detail = "请先核对目标目录，避免重复上传。"; }
+    else if (phase === "success" || phase === "done") { status = "done"; detail = "文件已保存"; }
+    else if (phase === "canceled") { status = "cancelled"; detail = "已取消转存"; }
+    else if (phase === "failed" || phase === "blocked" || (phase === "error" && task.autoRetryExhausted)) {
+      status = "failed"; detail = phase === "blocked" ? "上传受限，请在上传台查看" : "请在上传台查看失败原因";
+    } else if (phase === "paused") { status = "paused"; detail = "已暂停，可在原上传台继续"; }
+    else if (phase === "waiting" || phase === "queued" || phase === "error") {
+      status = "queued"; detail = phase === "error" ? "等待自动重试" : "等待上传";
+    } else if (phase === "processing" || phase === "finalizing") detail = "正在确认保存结果";
+    else if (phase === "saving") detail = "正在写入存储";
+    else if (phase === "connecting") detail = "正在连接源站";
+    const total = (url ? task.totalBytes : task.size) || null;
+    const bytes = status === "done" && total ? total : (url ? task.receivedBytes : task.uploadedBytes) || 0;
+    const progress = status === "done" ? 100 : total ? Math.min(99.9, 100 * bytes / total) : null;
+    return { status, detail, total, bytes, progress };
+  }
+  function trackWorkbenchUpload(app, task, url = false) {
+    const center = window.KVaultTransferCenter;
+    if (!app.transferRecordsAllowed || !center) return;
+    const row = Vue.reactive(task);
+    if (workbenchRows.has(row)) return;
+    const initial = workbenchSnapshot(row, url);
+    // Server/probe "fileName" can be the private URL itself or an opaque object key.
+    // Only an explicit, simple user-entered URL filename may cross to the admin tab.
+    const candidate = url ? row.customFileName : row.name;
+    const name = typeof candidate === "string" && !/[\\/:?#&=]/.test(candidate) ? candidate : "";
+    const handle = center.begin({ id: row.transferId || undefined, kind: "upload",
+      name: name || (url ? "URL 转存" : "上传文件"), ...initial });
+    if (url) row.transferId = handle.id;
+    const entry = { handle, stop: null };
+    workbenchRows.set(row, entry);
+    entry.stop = Vue.watch(() => workbenchSnapshot(row, url), patch => {
+      if (!app.transferRecordsAllowed) { entry.stop(); workbenchRows.delete(row); return; }
+      if (settledUpload.has(patch.status)) finishWorkbenchUpload(row, patch);
+      else handle.update(patch);
+    });
+  }
+  function finishWorkbenchUpload(task, patch) {
+    const row = Vue.reactive(task), entry = workbenchRows.get(row);
+    if (!entry) return;
+    entry.stop?.();
+    workbenchRows.delete(row);
+    entry.handle.finish(patch);
+  }
+  function removedWorkbenchFile(task) {
+    const snapshot = workbenchSnapshot(task, false);
+    if (!settledUpload.has(snapshot.status)) {
+      // Stopping an in-flight direct write does not prove the provider rolled it back.
+      const unknown = !task.uploadId && (["uploading", "processing"].includes(task.status) ||
+        (task.status === "paused" && task.uploadedBytes > 0));
+      Object.assign(snapshot, unknown ? { status: "unknown", detail: "已停止等待，请核对目标目录。" }
+        : { status: "cancelled", detail: "已取消上传" });
+    }
+    finishWorkbenchUpload(task, snapshot);
+  }
 
   const transfers = window.KVaultTransferRecords;
-  const withR2RequestSlot = window.KVaultChunkScheduler.createRequestSemaphore(2);
-  const withTelegramSlot = window.KVaultChunkScheduler.createRequestSemaphore(1);
-  let partHashTail = Promise.resolve();
-  const retryParam = new URLSearchParams(window.location.search).get("retry");
+  const UploadEngine = window.KVaultUploadEngine;
+  const r2UploadWindow = UploadEngine.createR2UploadWindow?.();
+  const withR2RequestSlot = r2UploadWindow?.withSlot || UploadEngine.createRequestSemaphore(2);
+  const withTelegramSlot = UploadEngine.createRequestSemaphore(1);
+  const fileUploader = UploadEngine.createFileUploader?.({
+    r2UploadWindow,
+    withR2RequestSlot,
+    withTelegramSlot,
+    perfNow: () => performance.now(),
+    dateNow: () => Date.now(),
+    getMetrics: () => window.KVaultUploadMetrics,
+    fetch: (...args) => fetch(...args),
+    document: typeof document !== "undefined" ? document : undefined,
+    crypto: typeof crypto !== "undefined" ? crypto : undefined,
+    FormData: typeof FormData !== "undefined" ? FormData : undefined,
+    Blob: typeof Blob !== "undefined" ? Blob : undefined,
+    DOMException: typeof DOMException !== "undefined" ? DOMException : undefined,
+    kvault: typeof KVault !== "undefined" ? KVault : undefined,
+  });
+  const uploadParams = new URLSearchParams(window.location.search);
+  const retryParam = uploadParams.get("retry");
   const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
 
-  const app = Vue.createApp({
+  /* 后台文件工具栏传入目录：空字符串明确代表根目录；null 代表没有可用提示。
+     只接受与后台一致的规范目录，避免上传时重写点号、斜杠或空白段。 */
+  const folderParams = uploadParams.getAll("folder");
+  const requestedFolder = folderParams[0];
+  const uploadFolderHint = !transferRetryId && folderParams.length === 1 &&
+    requestedFolder.length <= 2048 && !/[\x00-\x1f\x7f\\]/.test(requestedFolder) &&
+    (requestedFolder === "" || requestedFolder.split("/").every(part =>
+      part && part === part.trim() && part !== "." && part !== ".."))
+    ? requestedFolder : null;
+  const { getThumbUrl, submitThumbnail, handleThumbError, ...thumbnailPreviewMethods } = window.KVaultUploadThumb;
+  const shareDomain = window.KVaultUploadShare;
+  const { formatShareDuration, ...shareMethods } = shareDomain.methods;
+  const historyDomain = window.KVaultUploadHistory({ transfers, STORAGE_META });
+  const { loginUrl, ...historyComputed } = historyDomain.computed;
+  const { formatHistoryTime, checkAuth, checkStorageTarget, setGuestUploadAccess, handleLogout, ...historyMethods } = historyDomain.methods;
+  const urlTransferDomain = window.KVaultUploadUrlTransfer({
+    UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
+    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
+  });
+  const { safeDecodeFileName, parseUrlFileName, ...urlTransferMethods } = urlTransferDomain.methods;
+  const uploadConsoleOptions = {
     components: {
-      "folder-node": folderNodeComponent,
+      ...window.KVaultUploadFolderComponents,
       "upload-queue": uploadQueueComponent,
       /* 隔空投送：实现在 assets/js/airdrop.js，index.html 保证它先于本文件加载。
          万一脚本没加载成功，退化成一个空组件 —— 宁可这个功能不出现，
@@ -533,7 +283,7 @@
         /* 顶栏品牌区版本标签：默认只显示版本号（拿不到提交号时的一致回退值），
            mounted 后由 /api/version 补全为「版本号 · 提交号」。
            发版时同步更新 functions/api/version.js 的 DEFAULT_VERSION。 */
-        versionLabel: "v0.1.0",
+        versionLabel: "v1.2.0",
         /* 隔空投送：面板显隐 + 后端下发的能力（是否开启 / 访客是否可发送 /
            访客是否可接收 / 可用中转节点列表）。能力由 /api/auth/check 下发，
            见 checkAuth。默认全关：在拿到后端答复之前，入口不应该是"看起来能用"的。
@@ -589,74 +339,10 @@
            就触发整条列表的依赖重收集与重渲染。 */
         expandedTaskNames: {},
         uploadedFiles: [],
-        uploadHistory: [],
-        transferRecordsAllowed: false,
-        transferRetryId,
-        transferRetryRecord: null,
-        transferRetryChecking: false,
-        transferRetryError: "",
+        ...historyDomain.records(transferRetryId),
         linkFormat: "url",
-
-        /* 交付结果 */
-        resultSelectMode: false,
-        /* 上一次模式切换的时刻。退场动画结束后，「完成」腾出的那个屏幕位置会被
-           「清空」接管，用它挡掉惯性/连点造成的误 arm —— 详见 handleClearResults。 */
-        lastSelectModeAt: 0,
-        resultMenuFor: null,
-        resultFormatMenuOpen: false,
-        resultLinksOpen: false,
-        clearArmed: false,
-        clearArmTimer: null,
-        /* 批量云端操作（删除 / 移动）进行中 —— 期间锁住选择条按钮，
-           避免同一次删除被连点触发两轮。 */
-        resultBatchBusy: false,
-        historyBatchBusy: false,
-
-        /* ---- 上传时注入分享参数的老通道 ----
-           shareEnabled / showSharePanel / shareShowPassword 曾经服务于
-           「上传前先配好分享」，但模板里从未有过对应控件，三个字段现在
-           恒为 false 且无人读取。保留字段会让人误以为存在这条路径。
-           shareExpiresIn 等其余字段仍在用（buildShareOptions / previewShareText
-           读取），因此只清掉确认无人消费的这几个。 */
-        shareEnabled: false,
-        shareExpiresIn: 0,
-        sharePassword: "",
-        shareSlug: "",
-
-        /* 分享弹窗 */
-        shareDialogVisible: false,
-        shareDialogItem: null,
-        /* 合集分享：本次弹窗要分享的条目列表。
-           长度 > 1 时走合集分支；长度 1 或 0 时沿用原有单文件路径。
-           用数组而非单值，是为了让「单文件」成为「多文件」的退化情形，
-           两条路径共用同一套表单与校验。 */
-        shareDialogItems: [],
-        shareDialogMode: "create",
-        shareDialogBusy: false,
-        /* 本次弹窗是否刚刚新建过分享。成功创建后 mode 会切到 manage
-           （便于"再改一次"走 update），结果面板要靠它区分
-           「分享链接已生成」与「分享设置已生效」两种文案。 */
-        shareDialogCreated: false,
-        shareDialogError: "",
-        shareDialogResult: null,
-        shareDialogRevoking: false,
-        shareDialogForm: { expiresIn: 0, password: "", slug: "", keepPassword: true, keepSlug: true, title: "", description: "" },
-        shareDialogShowPassword: false,
-        /* 分享目录模式：非空表示本次弹窗在分享某个 folderPath。
-           结构：{ path, name, fileCount, includeSubfolders }。
-           与 shareDialogItems 互斥 —— 目录分享走服务端按 folderPath 解析成员，
-           前端不需要预先收集文件 ID。 */
-        shareDialogFolder: null,
-        /* 合集 / 目录分享创建成功后回写的 slug。
-           有它才能把「再改一次短链 / 标题」变成一次 update，
-           而不是又建出一个新分享（旧实现里合集建完就没法改了）。 */
-        shareDialogSlug: "",
-
-        /* 统一自定义对话框状态与队列 */
-        dlg: Object.assign({}, DLG_DEFAULTS),
-        dlgQueue: [],
-        dlgBusy: false,
-
+        ...shareDomain.data(),
+        ...dialog.data(),
 
         /* 同步状态点（黄=同步中 / 绿=已同步 / 红=失败）
            状态机与重试逻辑在共享层 KVault.createSyncTracker()，本页只做绑定。
@@ -670,14 +356,12 @@
         PARALLEL_MAX_HEAVY,
         /* 模板里要用到的队列节流阀值（详见「队列合帧渲染」注释块） */
         QUEUE_LEAN_LIMIT,
-
-        isAuthenticated: false,
-        authRequired: false,
-        uploadAccessMessage: "",
+        ...historyDomain.authDefaults,
         rejectedUploads: [],
         folderPath: "",
+        useUploadFolderHint: uploadFolderHint !== null,
         uploadFolders: [],
-        uploadFoldersLoading: false,
+        uploadFoldersLoading: false, uploadFoldersError: "", uploadFolderReadSeq: 0,
         uploadFoldersFetched: false,
         showUploadFolderCreator: false,
         newUploadFolderPath: "",
@@ -685,9 +369,9 @@
         expandedFolders: {},
         storageMode: "telegram",
         storageTarget: STORAGE_META.telegram.label,
-        r2Available: false, s3Available: false, discordAvailable: false,
-        huggingfaceAvailable: false, githubAvailable: false,
-        authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false,
+        telegramAvailable: null, r2Available: false, s3Available: false, discordAvailable: false,
+        huggingfaceAvailable: false, githubAvailable: false, uploadNodeMessage: "",
+        ...historyDomain.accessDefaults,
         uploadConfig: { maxSize: 10 * 1024 * 1024 * 1024, chunkSize: 50 * 1024 * 1024, smallFileThreshold: 20 * 1024 * 1024 },
         uploadLimits: {},
         /* 「虚拟分片正式上线」公告：仅首次进入上传台展示一次（见 maybeShowChunkLaunch） */
@@ -699,8 +383,6 @@
         parallelLight: PARALLEL_DEFAULT_LIGHT,
 
         /* ===== 上传调度器状态（详见 uploadScheduler 区块注释） ===== */
-        uploadEpoch: 0,              // 调度代次：任何配置/意图变化都会 +1
-        uploadSchedulerRunning: false,
         uploadDrainTimer: null,
         schedulerDisposed: false,
         uploadTaskSeq: 0,
@@ -715,31 +397,8 @@
         nodeResolving: false,
         nodeResolveTimer: null,
 
-        downloadingUrls: {},
-        /* 「下载中」状态的延时清理句柄：与 downloadingUrls 同键。
-           放在这里而不是闭包里，是为了能在重复点击时被 clearTimeout
-           掉，避免上一个定时器把刚点开的下载状态提前清掉。 */
-        downloadStateTimers: {},
-        downloadProgress: { active: false, url: '', fileName: '', loaded: 0, total: 0, speed: '' },
-
-        historyCleanupRunning: false,
-        historyCleanupProgress: { checked: 0, total: 0 },
-
-        historySearch: "",
-        historySort: "time-desc",
-        historyView: "grid",
-        historyTypeFilter: "all",
-        historyOptionsOpen: false,
-        historyMaxItems: 500,
-        historyTypeTabs: [
-          { value: "all", label: "全部" },
-          { value: "image", label: "图片" },
-          { value: "video", label: "视频" },
-          { value: "audio", label: "音频" },
-          { value: "doc", label: "文档" },
-          { value: "other", label: "其他" },
-        ],
-
+        downloadProgress: { active: false, url: '', fileName: '', loaded: 0, total: 0, speed: '', cancel: null },
+        ...historyDomain.filters(),
         /* 抽屉导航项（数据驱动，替代硬编码按钮） */
         drawerTabs: [
           { key: 'storage', icon: 'fas fa-database', label: '存储节点' },
@@ -796,48 +455,9 @@
          Vue.TransitionGroup 是全局构建导出的组件对象，不能写 '<transition-group>'
          字符串 —— 内置组件不在字符串组件注册表里，那样只会渲染出一个自定义元素。 */
       resultListWrap() { return this.resultLean ? "div" : Vue.TransitionGroup; },
-
-      selectedCount() { return this.uploadedFiles.filter((f) => f.selected).length; },
-      selectedFiles() { return this.uploadedFiles.filter((f) => f.selected); },
-      isAllSelected() { return this.uploadedFiles.length > 0 && this.uploadedFiles.every((f) => f.selected); },
-      batchLinkCount() {
-        const targets = this.uploadedFiles.filter((f) => f.selected);
-        return (targets.length ? targets : this.uploadedFiles).length;
-      },
-      linkFormats() {
-        return [
-          { key: "url", label: "直链 URL" },
-          { key: "markdown", label: "Markdown" },
-          { key: "html", label: "HTML" },
-          { key: "bbcode", label: "BBCode" },
-          { key: "ubb", label: "UBB" },
-        ];
-      },
-      currentFormatLabel() {
-        const hit = this.linkFormats.find((f) => f.key === this.linkFormat);
-        return hit ? hit.label : "URL";
-      },
-      normalizedShareSlug() {
-        return String(this.shareSlug || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 64);
-      },
-      /* 分享弹窗里"当前生效的短链"——单文件取自条目，合集/目录取自创建结果。
-         模板用它判断是否展示「保留当前短链」勾选框：
-         没有短链可保留时，那个勾选框是纯噪音。 */
-      shareDialogCurrentSlug() {
-        if (this.shareDialogItem) return String(this.shareDialogItem.shareSlug || "").trim();
-        return String(this.shareDialogSlug || "").trim();
-      },
-      /* 分享二维码。内容就是分享链接本身，纯前端生成（vendor/qrcode.js），
-         不请求任何外部服务 —— 分享链接属于敏感信息，不该过第三方。 */
-      shareDialogQr() {
-        const url = this.shareDialogResult && this.shareDialogResult.url;
-        if (!url || typeof window === "undefined" || !window.QRCode) return "";
-        try {
-          return window.QRCode.toSvg(url, { ecl: "M", margin: 1, dark: "currentColor" });
-        } catch (err) {
-          return "";
-        }
-      },
+      ...shareDomain.selection,
+      ...dialog.computed,
+      ...shareDomain.identity,
       /* 队列的三个计数（失败 / 进行中 / 已暂停）已下放到 upload-queue 组件内部。
          放在这里会出问题：computed 一旦被父模板读取，父组件的 render 就变成了
          「队列内容」的依赖方 —— 于是每次进度推进都要把整页重算一遍，
@@ -850,7 +470,7 @@
          computed 里没有任何响应式依赖，所以只会求值一次，引用天然稳定。 */
       queueUi() {
         return Vue.markRaw({
-          getFileIcon: (name) => this.getFileIcon(name),
+          getFileIcon: (name, type) => this.getFileIcon(name, type),
           getStatusText: (status) => this.getStatusText(status),
           formatSize: (bytes) => this.formatSize(bytes),
           isLongFileName: (name) => this.isLongFileName(name),
@@ -933,19 +553,20 @@
       largeStorageOptions() {
         return [
           { value: "r2", label: "Cloudflare R2", desc: "最高 10GB 零流费 CDN 存储", icon: "fas fa-cloud", color: "#f6821f" },
-          { value: "s3", label: "Amazon S3", desc: "40MB 工业级对象存储", icon: "fas fa-database", color: "#10b981" },
+          { value: "s3", label: "Amazon S3", desc: "S3 兼容对象存储", icon: "fas fa-database", color: "#10b981" },
           { value: "discord", label: "Discord 频道", desc: "25MB 媒体托管节点", icon: "fab fa-discord", color: "#6366f1" },
           { value: "huggingface", label: "HuggingFace", desc: "35MB 开放模型与数据集", icon: "fas fa-robot", color: "#ec4899" },
           { value: "github", label: "GitHub Releases", desc: "40MB 仓库文件资产", icon: "fab fa-github", color: "#334155" },
         ];
       },
       storageNodeOptions() { return this.largeStorageOptions; },
-
-      loginUrl() {
-        const back = window.location.pathname + window.location.search;
-        return "/login.html?redirect=" + encodeURIComponent(back);
+      selectableStorageNodeOptions() {
+        if (!this.isGuest) return this.storageNodeOptions;
+        // Private guest responses deliberately hide owner nodes. An open
+        // instance may still explicitly choose its publicly listed R2.
+        return this.authRequired ? [] : this.storageNodeOptions.filter(node => node.value === "r2");
       },
-
+      loginUrl,
       currentUploadLimitLabel() {
         return this.formatSize(this.effectiveUploadLimit(this.storageMode));
       },
@@ -974,175 +595,9 @@
         return !this.isGuest && Boolean(this.overflowFallback) && Boolean(this.overflowFallbackMode);
       },
 
-      urlActiveCount() {
-        const active = new Set(["queued", "connecting", "transferring", "resuming", "saving", "finalizing"]);
-        return this.urlTasks.filter((t) => active.has(t.phase)).length;
-      },
-      urlUploading() {
-        return this.urlActiveCount > 0;
-      },
-      urlDoneCount() {
-        return this.urlTasks.filter((t) => t.phase === "done").length;
-      },
-      urlFailedCount() {
-        return this.urlTasks.filter((t) => t.phase === "failed" || t.phase === "canceled").length;
-      },
-      urlBatchParsed() {
-        return this.extractValidUrls(this.urlBatchText);
-      },
-      urlTransferLimitHint() {
-        const mode = this.storageMode;
-        const GB = 1024 * 1024 * 1024;
-        const MB = 1024 * 1024;
-        const capMap = {
-          r2: { bytes: 10 * GB, tag: "Range 分片 · 并发流式" },
-          telegram: { bytes: 2 * GB, tag: "Range 虚拟分片" },
-          s3: { bytes: 40 * MB, tag: "" },
-          webdav: { bytes: 40 * MB, tag: "" },
-          github: { bytes: 40 * MB, tag: "" },
-          huggingface: { bytes: 35 * MB, tag: "" },
-          discord: { bytes: 25 * MB, tag: "" },
-        };
-        if (mode === "auto") {
-          const guestCap = this.guestUploadConfig?.maxFileSize;
-          return guestCap
-            ? `${this.storageLabel(mode)}（访客限 ${this.formatSize(guestCap)}）`
-            : `${this.storageLabel(mode)}（支持 Range 最高 2~10 GB）`;
-        }
-        const meta = capMap[mode] || { bytes: 40 * MB, tag: "" };
-        const effective = this.guestUploadConfig?.maxFileSize
-          ? Math.min(meta.bytes, this.guestUploadConfig.maxFileSize)
-          : meta.bytes;
-        const sizeLabel = this.formatSize(effective);
-        const extra = meta.tag && !this.guestUploadConfig ? ` · ${meta.tag}` : "";
-        return `${this.storageLabel(mode)}（最高 ${sizeLabel}${extra}）`;
-      },
-      urlTransferLabel() {
-        return this.urlTaskPhaseLabel(this.urlTransfer);
-      },
-      urlTransferPercent() {
-        return this.urlTaskPercent(this.urlTransfer);
-      },
-
-      historyStats() {
-        const list = this.uploadHistory || [];
-        const totalSize = list.reduce((sum, it) => sum + (Number(it.size) || 0), 0);
-        return { count: list.length, totalSize };
-      },
-      historyTypeCounts() {
-        const counts = { all: this.uploadHistory.length, image: 0, video: 0, audio: 0, doc: 0, other: 0 };
-        this.uploadHistory.forEach((it) => {
-          const cat = this.getFileCategory(this.getDisplayName(it));
-          if (counts[cat] === undefined) counts[cat] = 0;
-          counts[cat]++;
-        });
-        return counts;
-      },
-      historyFiltered() {
-        const kw = (this.historySearch || "").trim().toLowerCase();
-        let list = this.uploadHistory.slice();
-        if (kw) {
-          list = list.filter((it) => {
-            const name = String(this.getDisplayName(it) || "").toLowerCase();
-            const url = String(it.url || "").toLowerCase();
-            return name.includes(kw) || url.includes(kw);
-          });
-        }
-        if (this.historyTypeFilter !== "all") list = list.filter((it) => this.getFileCategory(this.getDisplayName(it)) === this.historyTypeFilter);
-        return list;
-      },
-      /* 本地历史的精简双路，阈值比 QUEUE_LEAN_LIMIT 宽松一些：
-         历史列表一次性可见的条目本来就少（网格 4 列、滚动才看得见），
-         但它的规模可以到 historyMaxItems=500，而且**每个日期分组各一个
-         transition-group** —— 分组一多就是 FG 套：500 行每渲染一次就要
-         做 500 次 getBoundingClientRect，且 shouldUpdateComponent 全程放行。
-         超过阈值后换普通 <div>，与 resultListWrap 同套路。 */
-      historyLean() { return this.historySorted.length > 40; },
-      historyListWrap() { return this.historyLean ? "div" : Vue.TransitionGroup; },
-      historySorted() {
-        const arr = this.historyFiltered.slice();
-        switch (this.historySort) {
-          case "time-asc": arr.sort((a, b) => (a.uploadTime || 0) - (b.uploadTime || 0)); break;
-          case "name-asc": arr.sort((a, b) => String(this.getDisplayName(a)).localeCompare(String(this.getDisplayName(b)), "zh-CN")); break;
-          case "size-desc": arr.sort((a, b) => (b.size || 0) - (a.size || 0)); break;
-          default: arr.sort((a, b) => (b.uploadTime || 0) - (a.uploadTime || 0));
-        }
-        return arr;
-      },
-      historyGroups() {
-        const list = this.historySorted;
-        if (!this.historySort.startsWith("time")) return [{ label: "", items: list }];
-        const dayMs = 86400000;
-        const now = new Date();
-        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-        const defs = [
-          { label: "今天", from: startOfToday, to: Infinity },
-          { label: "昨天", from: startOfToday - dayMs, to: startOfToday },
-          { label: "最近 7 天", from: startOfToday - 7 * dayMs, to: startOfToday - dayMs },
-          { label: "最近 30 天", from: startOfToday - 30 * dayMs, to: startOfToday - 7 * dayMs },
-          { label: "更早", from: 0, to: startOfToday - 30 * dayMs },
-        ];
-        const groups = [];
-        defs.forEach((def) => {
-          const items = list.filter((it) => { const t = it.uploadTime || 0; return t >= def.from && t < def.to; });
-          if (items.length) groups.push({ label: def.label, items });
-        });
-        return groups;
-      },
-      historyAllSelected() { const list = this.historySorted; return list.length > 0 && list.every((it) => it.selected); },
-      historySelectedCount() { return this.historySorted.filter((it) => it.selected).length; },
-
-      /* 是否为合集分享（多选文件 或 分享整个目录）。单文件分享时全程为 false，
-         所有既有分支因此保持原样。 */
-      isShareDialogBundle() {
-        return this.shareDialogItems.length > 1 || !!this.shareDialogFolder;
-      },
-      shareDialogTitle() {
-        if (this.shareDialogFolder) return `分享目录「${this.shareDialogFolder.name}」`;
-        if (this.isShareDialogBundle) return `分享 ${this.shareDialogItems.length} 个文件`;
-        return this.shareDialogMode === "manage" ? "管理分享" : "分享文件";
-      },
-      /* 弹窗副标题：合集列出文件名预览，单文件显示完整名，目录显示路径。 */
-      shareDialogItemsLabel() {
-        if (this.shareDialogFolder) {
-          const path = this.shareDialogFolder.path || "根目录";
-          const count = this.shareDialogFolder.fileCount > 0 ? `（${this.shareDialogFolder.fileCount} 个文件）` : "";
-          return `目录：${path}${count}`;
-        }
-        if (this.isShareDialogBundle) {
-          const names = this.shareDialogItems.map((it) => this.getDisplayName(it));
-          const head = names.slice(0, 4).join("、");
-          return names.length > 4 ? `${head} 等 ${names.length} 个文件` : head;
-        }
-        return this.shareDialogItem ? this.getDisplayName(this.shareDialogItem) : "";
-      },
-      shareDialogExpiryHint() {
-        const expiresIn = Number(this.shareDialogForm.expiresIn) || 0;
-        if (this.shareDialogMode === "manage" && expiresIn === 0) return "保持不变。选择具体时长才会覆盖当前设置。";
-        if (expiresIn === 0) return "永久有效。";
-        return `从此刻起 ${this.formatShareDuration(expiresIn)}内可访问。`;
-      },
-      sharePasswordPlaceholder() {
-        if (this.shareDialogMode !== "manage") return "留空表示不加密";
-        if (!this.shareDialogForm.keepPassword) return "留空即清除密码";
-        return "留空则不修改";
-      },
-      shareSlugPlaceholder() {
-        if (this.shareDialogMode !== "manage") return "留空则自动生成";
-        if (!this.shareDialogForm.keepSlug) return "留空即取消自定义短链";
-        return "留空则不修改";
-      },
-      /* 标题 / 说明的占位文案：直接把"不填会显示什么"写在框里，
-         用户不用猜——这比另起一行小字说明更有效。 */
-      shareTitlePlaceholder() {
-        if (this.shareDialogFolder) return `留空则显示「${this.shareDialogFolder.name}」`;
-        if (this.isShareDialogBundle) return `留空则显示「${this.shareDialogItems.length} 个文件的合集」`;
-        if (this.shareDialogItem) return `留空则显示「${this.getDisplayName(this.shareDialogItem)}」`;
-        return "给这次分享起个名字";
-      },
-      shareDescriptionPlaceholder() {
-        return "选填。访客会在文件上方看到这句话（例如：原图未压缩，单张约 8MB）";
-      },
+      ...urlTransferDomain.computed,
+      ...historyComputed,
+      ...shareDomain.computed,
     },
     methods: {
       /* ===== 存储元信息 ===== */
@@ -1200,45 +655,10 @@
       formatSize(bytes) {
         return KVault.formatBytes(bytes);
       },
-      formatHistoryTime(ts) {
-        if (!ts) return "未知时间";
-        const d = new Date(ts);
-        if (isNaN(d.getTime())) return "未知时间";
-        const now = new Date();
-        const pad = (n) => String(n).padStart(2, "0");
-        const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-        if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
-        const y = new Date(now.getTime() - 86400000);
-        if (d.toDateString() === y.toDateString()) return `昨天 ${hm}`;
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
-      },
-      /* 单位是**秒**（下拉选项给的原始值），与 admin.html 的同名方法（毫秒）
-         不同 —— 两页各调各的，不会互相污染，但改的时候别抄错单位。 */
-      formatShareDuration(seconds) {
-        const map = { 3600: "1 小时", 86400: "1 天", 604800: "7 天", 2592000: "30 天", 31536000: "365 天" };
-        if (map[seconds]) return map[seconds];
-        const days = Math.round(seconds / 86400);
-        return days >= 1 ? `${days} 天` : "1 小时内";
-      },
-      safeDecodeFileName(str) {
-        if (!str) return "";
-        try {
-          let decoded = decodeURIComponent(str);
-          if (decoded.includes("%")) { try { decoded = decodeURIComponent(decoded); } catch (_) {} }
-          return decoded;
-        } catch (_) { return str; }
-      },
-      parseUrlFileName(rawUrl) {
-        try {
-          const u = new URL(rawUrl, window.location.origin);
-          const pathname = u.pathname;
-          const rawName = pathname.substring(pathname.lastIndexOf("/") + 1);
-          return this.safeDecodeFileName(rawName) || "remote_file";
-        } catch (_) {
-          const segment = (rawUrl || "").split("?")[0].split("#")[0].split("/").pop();
-          return this.safeDecodeFileName(segment) || "remote_file";
-        }
-      },
+      formatHistoryTime,
+      formatShareDuration,
+      safeDecodeFileName,
+      parseUrlFileName,
       getDisplayName(item) {
         let name = item.fileName || item.name || "未命名文件";
         if (typeof name === "string" && name.includes("%")) { try { name = decodeURIComponent(name); } catch (_) {} }
@@ -1249,27 +669,9 @@
         if (raw.startsWith("http")) return raw;
         return `${this.baseURL}${raw}`;
       },
-      /* 缩略图地址：在直链基础上换成 /thumb（走共享层，跨页唯一实现）。
-         缩略图缺失或文件受保护时服务端会 302 回原图，故这里无需回退分支。 */
-      getThumbUrl(item) {
-        return KVault.thumbUrl(this.getCleanFileUrl(item));
-      },
+      getThumbUrl,
       isImageFile(filename) { return /\.(jpe?g|png|webp|gif|svg|bmp|avif|ico)$/i.test(filename || ""); },
-      /* 图标 / 分类按扩展名查表。队列里每张卡片每渲染一次就要走一遍这几个
-         includes —— 100 个任务 × 每帧一次的话是每秒上千次数组扫描，故按扩展名
-         记忆化。只有短 key 才入缓存：无扩展名的文件名会整串变成 key，
-         不设门槛会让这张表随文件名无限膨胀。 */
-      getFileIcon(filename) {
-        const ext = (filename || "").split(".").pop().toLowerCase();
-        if (ext.length <= 8 && FILE_ICON_CACHE.has(ext)) return FILE_ICON_CACHE.get(ext);
-        let cls = "fas fa-file";
-        if (["mp4", "mkv", "avi", "mov", "webm"].includes(ext)) cls = "fas fa-video";
-        else if (["mp3", "wav", "flac", "aac", "ogg", "m4a"].includes(ext)) cls = "fas fa-music";
-        else if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) cls = "fas fa-file-zipper";
-        else if (["pdf", "doc", "docx", "txt", "md"].includes(ext)) cls = "fas fa-file-lines";
-        if (ext.length <= 8) FILE_ICON_CACHE.set(ext, cls);
-        return cls;
-      },
+      getFileIcon(filename, contentType) { return KVault.fileIconClass(filename, contentType); },
       getFileCategory(filename) {
         const ext = String(filename || "").split(".").pop().toLowerCase();
         if (ext.length <= 8 && FILE_CATEGORY_CACHE.has(ext)) return FILE_CATEGORY_CACHE.get(ext);
@@ -1306,30 +708,9 @@
         if (!key) return;
         this.expandedTaskNames[key] = !this.expandedTaskNames[key];
       },
-      copyToClipboard(text) {
-        /* 改走共享层：降级链路只有一份，返回 Promise 供调用方按需链式处理 */
-        return KVault.copy(text);
-      },
-      async copyLinkText(text, successMessage) {
-        if (await this.copyToClipboard(text)) {
-          this.showToast(successMessage, "success");
-          return true;
-        }
-        if (text) {
-          const trigger = document.activeElement;
-          await this.requestDialog({
-            mode: "copy", tone: "warn", title: "请手动复制链接",
-            message: "浏览器未能写入剪贴板。请复制下方已选中的内容。",
-            value: text, confirmText: "关闭", showCancel: false,
-          });
-          if (trigger?.isConnected && !this.dlgBusy && !this.dlgQueue.length) trigger.focus({ preventScroll: true });
-        } else {
-          this.showToast("没有可复制的链接", "error");
-        }
-        return false;
-      },
-      showToast(message, type = "info") {
-        KVault.showToast(message, type);
+      ...dialog.clipboard,
+      showToast(message, type = "info", options) {
+        KVault.showToast(message, type, options);
       },
 
       /* ===== 同步状态点 ===== */
@@ -1391,225 +772,67 @@
         }
         await this.alertDialog(head + base, { title: "关于同步与延迟" });
       },
+      ...dialog.dialogs,
 
-      /* =====================================================
-         统一自定义对话框 —— 全面替代 window.alert / confirm / prompt
-         全部 Promise 化，多个请求自动串行排队，不会互相覆盖。
-         ===================================================== */
+      fileUploadEndpoint(action) {
+        return this.baseURL + (action === "direct" ? "/upload" : "/api/chunked-upload/" + action);
+      },
 
-      /* 底层：提交一个对话框请求，返回 Promise */
-      requestDialog(options) {
-        return new Promise((resolve) => {
-          this.dlgQueue.push({ options: options || {}, resolve });
-          if (!this.dlgBusy) this.dlgDrain();
+      /* Application adapter: keep active XHRs out of Vue's proxy and keep
+         transport-byte metrics separate from server-confirmed file bytes. */
+      xhrUpload(url, body, onProgress, timeoutMs, task, contentType, sha256, ticket, headers) {
+        const uploadMetrics = window.KVaultUploadMetrics?.request(task, url, body?.size ?? task?.size);
+        let bodySent = false;
+        const request = UploadEngine.xhrJson(url, {
+          body, timeoutMs, withCredentials: true,
+          headers: { ...headers, "Content-Type": contentType, "X-Upload-Permit": ticket, "X-Chunk-SHA256": sha256 },
+          onProgress: (loaded, total) => {
+            if (total > 0 && loaded >= total) bodySent = true;
+            onProgress?.(loaded, total);
+          },
+          onBytes: bytes => uploadMetrics?.progress(bytes),
+          onSent: () => {
+            bodySent = true;
+            uploadMetrics?.sent();
+          },
+          onOpen: xhr => {
+            if (!task) return;
+            const raw = Vue.markRaw(xhr);
+            task.xhr = raw;
+            if (!task.activeXhrs) task.activeXhrs = Vue.markRaw(new Set());
+            task.activeXhrs.add(raw);
+          },
+          onSettled: xhr => {
+            uploadMetrics?.finish();
+            task?.activeXhrs?.delete(xhr);
+            if (task && task.xhr === xhr) task.xhr = null;
+          },
         });
-      },
-
-      /* 取出队列里的下一个请求并渲染 */
-      dlgDrain() {
-        if (this.dlgBusy || !this.dlgQueue.length) return;
-        this.dlgBusy = true;
-        const job = this.dlgQueue.shift();
-        const o = job.options || {};
-        const tone = o.tone || "info";
-        const mode = o.mode || "confirm";
-        const iconMap = {
-          danger: "fas fa-triangle-exclamation",
-          warn: "fas fa-triangle-exclamation",
-          success: "fas fa-circle-check",
-          info: mode === "prompt" ? "fas fa-pen" : "fas fa-circle-info",
-        };
-        this.dlg = Object.assign({}, DLG_DEFAULTS, o, {
-          mode, tone,
-          icon: o.icon || iconMap[tone] || iconMap.info,
-          value: o.value != null ? String(o.value) : "",
-          error: "",
-          visible: true,
-          resolver: job.resolve,
+        const result = request.then(({ ok, status, data, text, retryAfter }) => {
+          if (ok) return data || {};
+          if (status === 503 && !data?.code && !data?.error?.code) {
+            const edgeCode = /\b(?:1102|1019)\b/.exec(text)?.[0];
+            data = { ...data, code: edgeCode ? "EDGE_" + edgeCode : "HTTP_503_NO_CODE" };
+          }
+          throw this.uploadResponseError(status, data, "HTTP " + status, this.parseRetryAfterMs(retryAfter));
+        }).catch(error => {
+          if (bodySent) error.bodySent = true;
+          throw error;
         });
-        this.$nextTick(() => {
-          const el = ["prompt", "copy"].includes(this.dlg.mode) ? this.$refs.dlgInput : this.$refs.dlgConfirmBtn;
-          if (el && typeof el.focus === "function") {
-            el.focus();
-            if (typeof el.select === "function") el.select();
-          }
-        });
+        result._xhr = request._xhr;
+        return result;
       },
-
-      /* 关闭并把结果交给等待方 */
-      dlgClose(result) {
-        const resolve = this.dlg.resolver;
-        this.dlg.visible = false;
-        this.dlg.resolver = null;
-        this.dlgBusy = false;
-        if (typeof resolve === "function") resolve(result);
-        this.$nextTick(() => this.dlgDrain());
-      },
-
-      /* 点「确定」：prompt 先跑校验 */
-      dlgConfirm() {
-        if (!this.dlg.visible) return;
-        const d = this.dlg;
-        if (d.mode === "prompt") {
-          const val = String(d.value == null ? "" : d.value).trim();
-          if (typeof d.validate === "function") {
-            const msg = d.validate(val);
-            if (msg) {
-              d.error = msg;
-              const el = this.$refs.dlgInput;
-              if (el && typeof el.focus === "function") el.focus();
-              return;
-            }
-          }
-          this.dlgClose(val);
-          return;
-        }
-        this.dlgClose(true);
-      },
-
-      /* 取消 / 关闭 / 点遮罩 / Esc：prompt 返回 null，其余返回 false */
-      dlgDismiss() {
-        if (!this.dlg.visible || !this.dlg.closable) return;
-        this.dlgClose(this.dlg.mode === "prompt" ? null : false);
-      },
-
-      /* 语义化封装 —— 业务代码只调这三个 */
-      confirmDialog(message, options = {}) {
-        const o = (typeof options === "string") ? { title: options } : (options || {});
-        return this.requestDialog(Object.assign({
-          mode: "confirm", tone: "info",
-          title: "请确认", message: message || "",
-          confirmText: "确定", cancelText: "取消",
-        }, o));
-      },
-
-      /* 危险确认：红色主按钮 + 阻断感 */
-      confirmDanger(message, options = {}) {
-        const o = (typeof options === "string") ? { title: options } : (options || {});
-        return this.confirmDialog(message, Object.assign({
-          tone: "danger", confirmText: "确认删除", confirmIcon: "fas fa-trash",
-        }, o));
-      },
-
-      promptDialog(message, options = {}) {
-        const o = (typeof options === "string") ? { title: options } : (options || {});
-        return this.requestDialog(Object.assign({
-          mode: "prompt", tone: "info",
-          title: "请输入", message: message || "",
-          confirmText: "确定", cancelText: "取消",
-        }, o));
-      },
-
-      alertDialog(message, options = {}) {
-        const o = (typeof options === "string") ? { title: options } : (options || {});
-        return this.requestDialog(Object.assign({
-          mode: "alert", tone: "info",
-          title: "提示", message: message || "",
-          confirmText: "知道了", showCancel: false,
-        }, o));
-      },
-
-      /* 全局 Esc：即使焦点不在框内也能关闭当前对话框 */
-      dlgHandleGlobalKey(e) {
-        if (!this.dlg.visible) return;
-        if (e.key === "Escape" || e.key === "Esc") {
-          e.preventDefault();
-          this.dlgDismiss();
-        } else if (e.key === "Enter" && this.dlg.mode !== "prompt") {
-          e.preventDefault();
-          this.dlgConfirm();
-        }
-      },
-
-      /* ===== XHR 上传（保留所有断点续传能力） =====
-         task 传了就把当前 xhr 注册进 task.activeXhrs（同时保留 task.xhr 兼容），
-         暂停/取消时可一次性 abort 全部并发在飞请求，避免仅中断最后一路导致其余 5 路泄漏。
-         注意：abort 与 timeout 语义分开 —— abort 视为「用户主动暂停」，
-         timeout 视为「可续传的瞬态失败」，两者绝不能互相冒充。 */
-      /* contentType 非空时显式设置请求头：分片通道用原始字节（无需 multipart
-         边界），服务端据此在解析前就能校验 Content-Length。
-         FormData 上传必须让浏览器自己带 boundary，故不传该参数。 */
-      xhrUpload(url, formData, onProgress, timeoutMs, task, contentType, sha256, ticket) {
-        let xhrRef = null;
-        const uploadMetrics = window.KVaultUploadMetrics?.request(task, url, formData?.size ?? task?.size);
-        const p = new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhrRef = xhr;
-          if (task) {
-            const rawXhr = typeof Vue !== "undefined" && typeof Vue.markRaw === "function" ? Vue.markRaw(xhr) : xhr;
-            task.xhr = rawXhr;
-            if (!task.activeXhrs) {
-              const set = new Set();
-              task.activeXhrs = typeof Vue !== "undefined" && typeof Vue.markRaw === "function" ? Vue.markRaw(set) : set;
-            }
-            task.activeXhrs.add(rawXhr);
-          }
-          xhr.open("POST", url);
-          xhr.withCredentials = true;
-          if (contentType) xhr.setRequestHeader("Content-Type", contentType);
-          if (ticket) xhr.setRequestHeader("X-Upload-Permit", ticket);
-          if (sha256) xhr.setRequestHeader("X-Chunk-SHA256", sha256);
-          if (timeoutMs && timeoutMs > 0) xhr.timeout = timeoutMs;
-          if (xhr.upload) {
-            xhr.upload.onprogress = (e) => {
-              uploadMetrics?.progress(e.loaded);
-              if (e.lengthComputable) onProgress?.(e.loaded, e.total);
-            };
-            xhr.upload.onload = (e) => {
-              uploadMetrics?.progress(e.loaded);
-              uploadMetrics?.sent();
-              if (e.lengthComputable) onProgress?.(e.loaded, e.total);
-            };
-          }
-          xhr.onload = () => {
-            let data = null;
-            try { data = JSON.parse(xhr.responseText); } catch (_) {}
-            if (xhr.status >= 200 && xhr.status < 300) resolve(data || {});
-            else {
-              let retryAfterMs = 0;
-              try { retryAfterMs = this.parseRetryAfterMs(xhr.getResponseHeader("Retry-After")); } catch (_) {}
-              if (xhr.status === 503 && !data?.code && !data?.error?.code) {
-                const edgeCode = /\b(?:1102|1019)\b/.exec(xhr.responseText)?.[0];
-                data = { ...data, code: edgeCode ? `EDGE_${edgeCode}` : "HTTP_503_NO_CODE" };
-              }
-              reject(this.uploadResponseError(xhr.status, data, `HTTP ${xhr.status}`, retryAfterMs));
-            }
-          };
-          xhr.onerror = () => {
-            const err = new Error("网络连接失败，上传中断");
-            err.networkError = true;
-            reject(err);
-          };
-          xhr.ontimeout = () => {
-            const err = new Error("网络请求超时");
-            err.isTimeout = true;
-            reject(err);
-          };
-          xhr.onabort = () => reject(new Error("__ABORTED__"));
-          xhr.send(formData);
-        });
-        const settle = () => {
-          uploadMetrics?.finish();
-          if (task) {
-            if (task.activeXhrs) task.activeXhrs.delete(xhrRef);
-            if (task.xhr === xhrRef) task.xhr = null;
-          }
-        };
-        p._xhr = xhrRef;
-        p.then(settle, settle);
-        return p;
-      },
-      async withFileUploadSlot(mode, item, token, send) {
+      async withFileUploadSlot(mode, item, token, send, bytes = item.size, adaptiveR2 = false) {
         const slot = mode === "telegram" ? withTelegramSlot : mode === "r2" ? withR2RequestSlot : null;
         if (!slot) return send();
         const controller = Vue.markRaw(new AbortController());
         if (!item.abortControllers) item.abortControllers = Vue.markRaw(new Set());
         item.abortControllers.add(controller);
         try {
-          return await slot(controller.signal, () => {
+          return await slot(controller.signal, acknowledge => {
             this.assertTaskRunning(item, token);
-            return send(controller.signal);
-          });
+            return send(controller.signal, acknowledge);
+          }, bytes, adaptiveR2);
         } catch (error) {
           if (controller.signal.aborted) throw new Error("__ABORTED__");
           throw error;
@@ -1618,7 +841,7 @@
         }
       },
       /* 可随任务暂停/取消即时中断的 fetch 封装（用于 init / complete 等控制面请求） */
-      async fetchWithAbort(item, token, url, options = {}) {
+      async fetchWithAbort(item, token, url, options = {}, timeoutMs) {
         const rawCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         const controller = rawCtrl && typeof Vue !== "undefined" && typeof Vue.markRaw === "function"
           ? Vue.markRaw(rawCtrl)
@@ -1633,8 +856,7 @@
         try {
           const fetchOpts = Object.assign({ credentials: "include" }, options);
           if (controller && !fetchOpts.signal) fetchOpts.signal = controller.signal;
-          const res = await fetch(url, fetchOpts);
-          return res;
+          return await UploadEngine.fetchJson(url, { request: fetchOpts, fetcher: fetch, timeoutMs });
         } catch (err) {
           if (err && err.name === "AbortError") {
             if (!item || item.runToken !== token || item.want !== "run" || item.cancelRequested || this.schedulerDisposed) {
@@ -1644,7 +866,7 @@
             tErr.isTimeout = true;
             throw tErr;
           }
-          if (err instanceof Error && !err.networkError) err.networkError = true;
+          if (err instanceof Error && !err.retryable) err.networkError = true;
           throw err;
         } finally {
           if (item && controller && item.abortControllers) {
@@ -1652,69 +874,25 @@
           }
         }
       },
-      /* 动态分片超时：有实测 EWMA 速率时按 3× 预期传输时长 + 20s 裕量，
-         无实测速率时按默认基线（30s + 2s/MB），统一收敛在 minTimeoutMs(默认 30s) ~ 300s 之间。
-         Telegram 虚拟分片需二次转发到 Bot API，调用方可传入更高的 minTimeoutMs(90s) 防止误杀。 */
       estimateTimeout(bytes, observedBps, minTimeoutMs = 30000) {
-        const b = Number(bytes) || 0;
-        const bps = Number(observedBps) || 0;
-        const floorMs = Math.min(300000, Math.max(30000, Number(minTimeoutMs) || 30000));
-        if (bps > 16 * 1024 && b > 0) {
-          const expectedMs = (b / bps) * 1000;
-          return Math.min(300000, Math.max(floorMs, Math.round(expectedMs * 3 + 20000)));
-        }
-        const mb = b / (1024 * 1024);
-        return Math.min(300000, Math.max(floorMs, Math.round(30000 + mb * 2000)));
+        return UploadEngine.estimateTimeout(bytes, observedBps, minTimeoutMs);
       },
-      async hashFileBlob(blob) {
-        const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
-        return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+      hashFileBlob(blob) {
+        return UploadEngine.hashFileBlob(blob, crypto);
       },
-      async computeFileId(file) {
-        const sampleSize = 1024 * 1024;
-        const starts = file.size < 3 * sampleSize
-          ? [0]
-          : [0, Math.floor((file.size - sampleSize) / 2), file.size - sampleSize];
-        const samples = [];
-        for (const start of starts) {
-          const end = file.size < 3 * sampleSize ? file.size : start + sampleSize;
-          samples.push(await this.hashFileBlob(file.slice(start, end)));
-        }
-        const metadata = JSON.stringify([file.name, file.size, file.lastModified, samples]);
-        return `sha256-sample-v1-${await this.hashFileBlob(new Blob([metadata]))}`;
+      computeFileId(file) {
+        return UploadEngine.computeFileId(file, b => this.hashFileBlob(b), typeof Blob !== "undefined" ? Blob : undefined);
       },
       hashUploadPart(blob, item, token) {
-        const result = partHashTail.then(() => {
-          this.assertTaskRunning(item, token);
-          return this.hashFileBlob(blob);
-        });
-        partHashTail = result.catch(() => {});
-        return result;
+        return fileUploader.hashPart(blob, () => this.assertTaskRunning(item, token), b => this.hashFileBlob(b));
       },
-      resumeKey(fileId) { return `chunkResume:${fileId}`; },
-      readResumeState(fileId) {
-        if (!fileId) return null;
-        try {
-          const raw = localStorage.getItem(this.resumeKey(fileId));
-          if (!raw) return null;
-          const s = JSON.parse(raw);
-          if (!s || !s.uploadId || !s.ts || Date.now() - s.ts > 7 * 864e5) { localStorage.removeItem(this.resumeKey(fileId)); return null; }
-          return s;
-        } catch (_) { return null; }
+      resumeKey(fileId) { return (this.fileResumeNamespace || "chunkResume:") + fileId; },
+      resumeStore() {
+        return UploadEngine.createResumeStore(this.fileResumeNamespace || "chunkResume:", () => localStorage, () => Date.now());
       },
-      writeResumeState(fileId, state) {
-        if (!fileId) return;
-        try { localStorage.setItem(this.resumeKey(fileId), JSON.stringify(Object.assign({ ts: Date.now() }, state))); }
-        catch (e) {
-          try {
-            const keys = Object.keys(localStorage).filter((k) => k.startsWith("chunkResume:"));
-            keys.sort((a, b) => (JSON.parse(localStorage.getItem(a) || "{}").ts || 0) - (JSON.parse(localStorage.getItem(b) || "{}").ts || 0))
-              .slice(0, Math.ceil(keys.length / 2)).forEach((k) => localStorage.removeItem(k));
-            localStorage.setItem(this.resumeKey(fileId), JSON.stringify(Object.assign({ ts: Date.now() }, state)));
-          } catch (_) {}
-        }
-      },
-      clearResumeState(fileId) { if (!fileId) return; try { localStorage.removeItem(this.resumeKey(fileId)); } catch (_) {} },
+      readResumeState(fileId) { return this.resumeStore().read(fileId); },
+      writeResumeState(fileId, state) { this.resumeStore().write(fileId, state); },
+      clearResumeState(fileId) { this.resumeStore().clear(fileId); },
 
       /* ===== 超限自动回落 ===== */
       resolveStorageForFile(size) {
@@ -1729,40 +907,8 @@
         }
         return primary;
       },
-      /* 分片大小由前端自适应声明，并经 init.js 放行：
-         init.js 接受前端声明的 chunkSize，只做范围（5MB~后端上限）与
-         片数（≤256）校验，不再自己定死。
-         R2 原生 multipart 后端已切至 FixedLengthStream 流式写入，单路堆内存不再受
-         分片大小掣肘，可按文件体量分档选片：
-           - ≤64MB  → 8MB  （更细粒度并发，显著压低尾片延迟）
-           - ≤512MB → 10MB （均衡并发与请求数）
-           - ≤2GB   → 16MB （减少片数与控制面往返）
-           - ≤5GB   → 24MB （兼顾吞吐与重传粒度）
-           - >5GB   → max(32MB, ceil(size/256))，封顶 50MB
-         非 R2 目的地沿用 10MB 基准、KV 上限 20MB。 */
       resolveChunkSizeForMode(mode, fileSize) {
-        const MB = 1024 * 1024;
-        const CHUNK_SIZE_R2 = 50 * MB;
-        const CHUNK_SIZE_TELEGRAM = 18 * MB;
-        const CHUNK_SIZE_KV = 20 * MB;
-        const size = Number(fileSize) || 0;
-        const byChunkCount = size > 0 ? Math.ceil(size / MAX_TOTAL_CHUNKS) : 0;
-        if (mode === "r2") {
-          let preferred = 10 * MB;
-          if (size > 0 && size <= 64 * MB) preferred = 8 * MB;
-          else if (size <= 512 * MB) preferred = 10 * MB;
-          else if (size <= 2 * 1024 * MB) preferred = 16 * MB;
-          else if (size <= 5 * 1024 * MB) preferred = 24 * MB;
-          else preferred = 32 * MB;
-          const lower = Math.max(preferred, byChunkCount, MIN_CHUNK_SIZE);
-          return Math.min(CHUNK_SIZE_R2, lower);
-        }
-        if (mode === "telegram") {
-          return CHUNK_SIZE_TELEGRAM;
-        }
-        const PREFERRED_CHUNK_SIZE = 10 * MB;
-        const lower = Math.max(PREFERRED_CHUNK_SIZE, byChunkCount, MIN_CHUNK_SIZE);
-        return Math.min(CHUNK_SIZE_KV, lower);
+        return fileUploader.resolveChunkSizeForMode(mode, fileSize);
       },
 
       /* ===== 并行上传 ===== */
@@ -1841,21 +987,11 @@
          pos 为整数 -> 落停某格；为小数 -> 停在两格之间。
          拖拽只改 pos，**不再叠加任何像素偏移** —— 双变量叠加是「瞬移」根因。 */
       dockSlotRect() {
-        /* L7：拖拽进行中（_dockGeo 非空）直接复用 pointerdown 时缓存的几何，
-           不再每帧 getBoundingClientRect + getComputedStyle —— 那是 dock 拖拽
-           路径上唯一的强制布局点。缓存生命周期：pointerdown 建立，
-           pointerup / pointercancel / window resize 时销毁。 */
-        if (this._dockGeo) return this._dockGeo;
-        const dock = this.$refs.dockEl;
-        if (!dock) return null;
-        const r = dock.getBoundingClientRect();
-        const cs = getComputedStyle(dock);
-        const pad = parseFloat(cs.paddingLeft) || 6;
-        const gap = parseFloat(cs.columnGap || cs.gap) || 6;
-        const inner = r.width - pad * 2;
-        const slotW = (inner - gap * 3) / 4;
-        return (this._dockGeo = { r, pad, gap, slotW, inner, step: slotW + gap });
+        // Reuse the shell's box geometry once per drag; reset on up/cancel/resize.
+        return this._dockGeo || (this._dockGeo = KVault.measureBottomDock(this.$refs.dockEl));
       },
+      /** @param {KeyboardEvent} event */
+      onDockNavKey(event) { KVault.focusBottomDock(event); },
       /* 由 clientX 反推最近槽位（0-3），带边界夹取 */
       dockSlotFromX(clientX) {
         const g = this.dockSlotRect();
@@ -2024,7 +1160,7 @@
       /* ===== 存储节点 ===== */
       isStorageAvailable(mode) {
         if (mode === "auto") return true;
-        if (mode === "telegram") return true;
+        if (mode === "telegram") return this.telegramAvailable !== false;
         if (mode === "r2") return !!this.r2Available;
         if (mode === "s3") return !!this.s3Available;
         if (mode === "discord") return !!this.discordAvailable;
@@ -2032,16 +1168,22 @@
         if (mode === "github") return !!this.githubAvailable;
         return false;
       },
-      setStorageMode(mode, silent = false) {
+      setStorageMode(mode, silent = false, persist = true) {
         const labels = STORAGE_META;
         const target = mode === "auto" ? "telegram" : mode;
         if (this.isGuest && !["telegram", "r2"].includes(target)) { this.showToast("访客模式仅支持 Telegram 和 R2 存储", "error"); return; }
-        if (!this.isStorageAvailable(target) && target !== "telegram") { this.showToast(`${labels[target]?.label || target} 未配置或未启用`, "error"); return; }
+        if (!this.isStorageAvailable(target)) { this.showToast(`${labels[target]?.label || target} 未配置或未启用`, "error"); return; }
         if (silent && this.nodeResolving) this.beginNodeSettle();
         const changed = this.storageMode !== target;
         this.storageMode = target;
         this.storageTarget = labels[target]?.label || STORAGE_META.telegram.label;
-        try { localStorage.setItem("storageMode", target); } catch (e) {}
+        if (persist) {
+          try { localStorage.setItem("storageMode", target); } catch (e) {}
+        }
+        if (this.uploadNodeMessage) {
+          this.uploadNodeMessage = "";
+          if (!this.guestBlocked) this.storageState = "ready";
+        }
         this.loadFolderPathForMode(target);
         if (changed && !this.nodeResolving) this.pulseNodeSettle();
         if (!silent) this.showToast(`已切换至：${this.storageTarget}`, "success");
@@ -2137,18 +1279,7 @@
         this.applyPerfMode();
       },
       getUploadLimit(storageMode) {
-        const fallback = {
-          auto: { maxBytes: 10 * 1024 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          telegram: { maxBytes: 2 * 1024 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          r2: { maxBytes: 10 * 1024 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          s3: { maxBytes: 40 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          discord: { maxBytes: 25 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          huggingface: { maxBytes: 35 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-          github: { maxBytes: 40 * 1024 * 1024, directThreshold: 20 * 1024 * 1024, supportsChunkUpload: true },
-        };
-        const base = fallback[storageMode] || fallback.telegram;
-        const remote = this.uploadLimits?.[storageMode];
-        return { ...base, ...(remote || {}) };
+        return UploadEngine.getUploadLimit(storageMode, this.uploadLimits);
       },
       effectiveUploadLimit(mode) {
         const limit = this.getUploadLimit(mode).maxBytes || this.uploadConfig.maxSize;
@@ -2163,6 +1294,12 @@
         } catch (e) {}
       },
       loadFolderPathForMode(mode) {
+        // 从后台打开的目录在本页切换节点时仍然有效，不覆盖各节点原有目录偏好。
+        if (this.isAuthenticated && this.useUploadFolderHint) {
+          this.folderPath = uploadFolderHint;
+          if (this.folderPath) this.autoExpandAncestors(this.folderPath);
+          return;
+        }
         let stored = "";
         try { stored = localStorage.getItem(`uploadFolderPath:${mode}`) || ""; } catch (e) {}
         this.folderPath = this.normalizeFolderPath(stored);
@@ -2178,6 +1315,7 @@
       },
       folderPathUpTo(index) { return this.folderPathSegments.slice(0, index + 1).join("/"); },
       selectUploadFolder(p, silent = false) {
+        this.useUploadFolderHint = false;
         this.folderPath = this.normalizeFolderPath(p);
         this.persistFolderPath();
         if (this.folderPath) this.autoExpandAncestors(this.folderPath);
@@ -2373,7 +1511,9 @@
         if (this.isGuest) { this.uploadFoldersLoading = false; return; }
         if (this.uploadFoldersFetched && !force) return;
         /* silent：写后静默校正不转圈，不打扰用户 */
-        if (!opts.silent) this.uploadFoldersLoading = true;
+        const seq = ++this.uploadFolderReadSeq;
+        this.uploadFoldersLoading = true;
+        this.uploadFoldersError = "";
         try {
           /* 目录列表是读操作，【不】走同步状态点 —— 绿点只由用户写操作驱动。
              fresh=1：写后校正绕开后端 fstat: 快照直扫 KV（快照键在 KV
@@ -2385,13 +1525,15 @@
           const data = await res.json();
           /* 防回退：与「刚完成的乐观写操作」矛盾（刚删的目录复活/刚建的丢失）
              说明是过期数据，丢弃本次刷新，保持乐观状态 */
-          if (!this.folderDataIsStale(data.folders || [])) {
-            this.uploadFolders = data.folders || [];
+          if (seq !== this.uploadFolderReadSeq) return;
+          if (!Array.isArray(data?.folders)) throw new Error("目录列表格式无效");
+          if (!this.folderDataIsStale(data.folders)) {
+            this.uploadFolders = data.folders;
             this.uploadFoldersFetched = true;
             if (this.folderPath) this.autoExpandAncestors(this.folderPath);
           }
-        } catch (e) {}
-        finally { if (!opts.silent) this.uploadFoldersLoading = false; }
+        } catch (e) { if (seq === this.uploadFolderReadSeq) this.uploadFoldersError = "暂时无法读取云端目录。"; }
+        finally { if (seq === this.uploadFolderReadSeq) this.uploadFoldersLoading = false; }
       },
 
       /* ===== 上传入口 ===== */
@@ -2403,8 +1545,8 @@
           this.showToast("正在检查上传权限，请稍候", "info");
           return false;
         }
-        if (this.guestBlocked) {
-          this.showToast(this.uploadAccessMessage || "当前无法上传", "error");
+        if (this.guestBlocked || this.uploadNodeMessage) {
+          this.showToast(this.uploadAccessMessage || this.uploadNodeMessage || "当前无法上传", "error");
           return false;
         }
         return true;
@@ -2488,1056 +1630,10 @@
         e.preventDefault();
         try { e.dataTransfer.dropEffect = "copy"; } catch (_) {}
       },
-      extractValidUrls(rawText, maxCount = 20) {
-        const lines = String(rawText || "").split(/[\r\n\s]+/);
-        const seen = new Set();
-        const out = [];
-        for (const token of lines) {
-          const trimmed = token.trim();
-          if (!trimmed || !/^https?:\/\//i.test(trimmed)) continue;
-          try {
-            const parsed = new URL(trimmed);
-            if (!["http:", "https:"].includes(parsed.protocol)) continue;
-            if (seen.has(parsed.href)) continue;
-            seen.add(parsed.href);
-            out.push(parsed.href);
-            if (out.length >= maxCount) break;
-          } catch (_) {}
-        }
-        return out;
-      },
-      onUrlInputChange() {
-        if (this.urlProbeResult && this.urlProbeResult.inputUrl !== this.urlToUpload.trim()) {
-          this.urlProbeResult = null;
-        }
-        if (this.urlProbeError) this.urlProbeError = "";
-      },
-      onUrlSinglePaste(event) {
-        const text = event?.clipboardData?.getData("text") || "";
-        const urls = this.extractValidUrls(text);
-        if (urls.length >= 2) {
-          event.preventDefault();
-          this.urlBatchMode = true;
-          this.urlBatchText = urls.join("\n");
-          this.urlProbeResult = null;
-          this.urlProbeError = "";
-          this.showToast(`已识别 ${urls.length} 条链接，已切换到批量导入`, "success");
-        }
-      },
-      async pasteUrlFromClipboard() {
-        try {
-          const text = await navigator.clipboard.readText();
-          const urls = this.extractValidUrls(text);
-          if (!urls.length) {
-            this.showToast("剪贴板中未检测到有效的 HTTP/HTTPS 链接", "warning");
-            return;
-          }
-          if (urls.length >= 2) {
-            this.urlBatchMode = true;
-            this.urlBatchText = urls.join("\n");
-            this.urlProbeResult = null;
-            this.urlProbeError = "";
-            this.showToast(`已粘贴 ${urls.length} 条链接到批量列表`, "success");
-          } else {
-            this.urlBatchMode = false;
-            this.urlToUpload = urls[0];
-            this.onUrlInputChange();
-          }
-        } catch (_) {
-          this.showToast("无法读取剪贴板，请直接粘贴", "warning");
-        }
-      },
-      async probeUrl() {
-        const raw = this.urlToUpload.trim();
-        if (!raw || !this.guardUploadAllowed()) return;
-        const urls = this.extractValidUrls(raw, 1);
-        if (!urls.length) {
-          this.urlProbeError = "请输入有效的 HTTP/HTTPS 文件直链";
-          return;
-        }
-        if (this._urlProbeAbort) {
-          try { this._urlProbeAbort.abort(); } catch (_) {}
-        }
-        const controller = new AbortController();
-        this._urlProbeAbort = controller;
-        this.urlProbing = true;
-        this.urlProbeError = "";
-        this.urlProbeResult = null;
-        try {
-          const res = await fetch(`${this.baseURL}/api/upload-from-url`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
-            signal: controller.signal,
-            body: JSON.stringify({
-              action: "probe",
-              url: urls[0],
-              referer: this.urlReferer.trim() || undefined,
-              customFileName: this.urlCustomFileName.trim() || undefined,
-              fileName: this.parseUrlFileName(urls[0]),
-              storageMode: this.storageMode,
-              overflowFallback: this.overflowFallbackActive,
-              overflowFallbackMode: this.overflowFallbackMode,
-            }),
-          });
-          const data = await res.json().catch(() => null);
-          if (!res.ok || !data?.ok) {
-            throw this.uploadResponseError(res.status, data, "无法预检该链接");
-          }
-          this.urlProbeResult = { ...data, inputUrl: raw };
-        } catch (error) {
-          if (error?.name === "AbortError") return;
-          this.urlProbeError = this.recordUploadAccessError(error) || error.message || "预检失败";
-        } finally {
-          if (this._urlProbeAbort === controller) {
-            this._urlProbeAbort = null;
-            this.urlProbing = false;
-          }
-        }
-      },
-      async uploadFromUrl() {
-        const raw = this.urlToUpload.trim();
-        if (!raw || !this.guardUploadAllowed()) return;
-        const urls = this.extractValidUrls(raw, 20);
-        if (!urls.length) {
-          this.showToast("请输入有效的 HTTP/HTTPS 文件直链", "error");
-          return;
-        }
-        const customFileName = urls.length === 1 ? this.urlCustomFileName.trim() : "";
-        const referer = this.urlReferer.trim();
-        const cachedProbe =
-          urls.length === 1 &&
-          this.urlProbeResult &&
-          this.urlProbeResult.inputUrl === raw
-            ? this.urlProbeResult
-            : null;
-        const items = urls.map((url) => ({ url, customFileName, referer, probe: cachedProbe }));
-        this.enqueueUrlItems(items);
-        this.urlToUpload = "";
-        this.urlCustomFileName = "";
-        this.urlProbeResult = null;
-        this.urlProbeError = "";
-      },
-      uploadBatchUrls() {
-        if (!this.guardUploadAllowed()) return;
-        const urls = this.urlBatchParsed;
-        if (!urls.length) {
-          this.showToast("请粘贴至少一条有效的 HTTP/HTTPS 链接", "warning");
-          return;
-        }
-        const referer = this.urlReferer.trim();
-        this.enqueueUrlItems(urls.map((url) => ({ url, customFileName: "", referer })));
-        this.urlBatchText = "";
-        this.showToast(`已将 ${urls.length} 个链接加入转存队列`, "success");
-      },
-      enqueueUrlItems(items) {
-        if (!this._urlAborts) this._urlAborts = new Map();
-        const { folderPath, storageMode } = this;
-        const overflowFallback = this.overflowFallbackActive;
-        const overflowFallbackMode = this.overflowFallbackMode;
-        const shareOptions = this.buildShareOptions();
+      ...urlTransferMethods,
 
-        const created = [];
-        for (const item of items) {
-          let host = "";
-          try { host = new URL(item.url).hostname; } catch (_) {}
-          const fallbackName = this.parseUrlFileName(item.url);
-          const probe = item.probe || null;
-          const task = {
-            id: `url_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            url: item.url,
-            host: probe?.host || host,
-            fileName: item.customFileName || probe?.fileName || fallbackName || item.url,
-            fallbackName,
-            customFileName: item.customFileName || "",
-            referer: item.referer || "",
-            folderPath,
-            requestedStorage: storageMode,
-            overflowFallback,
-            overflowFallbackMode,
-            shareOptions,
-            storage: probe?.storage || (storageMode === "auto" ? "" : storageMode),
-            phase: "queued",
-            metricsQueuedAt: performance.now(),
-            receivedBytes: 0,
-            totalBytes: probe?.size || null,
-            uploadedBytes: 0,
-            chunkIndex: 0,
-            totalChunks: probe?.totalChunks || null,
-            chunkSize: probe?.chunkSize || 0,
-            uploadId: "",
-            validator: probe?.validator || "",
-            probeMeta: probe,
-            rangeChunked: Boolean(probe?.rangeChunked),
-            resumedChunks: 0,
-            cooldownSeconds: 0,
-            resumeAttempt: 0,
-            resumeMax: 0,
-            acceptRanges: Boolean(probe?.acceptRanges),
-            telegramChunked: Boolean(probe?.telegramChunked),
-            speedBps: 0,
-            etaSeconds: null,
-            startedAt: 0,
-            finishedAt: 0,
-            resultUrl: "",
-            resultItem: null,
-            message: "",
-            retryable: false,
-            _lastSampleBytes: 0,
-            _lastSampleAt: 0,
-          };
-          created.push(task);
-        }
-        this.urlTasks = [...created, ...this.urlTasks].slice(0, 30);
-        this.urlTransfer = this.urlTasks[0] || null;
-        this.ensureUrlTicker();
-        this.pumpUrlQueue();
-      },
-      pumpUrlQueue() {
-        const runningPhases = new Set(["connecting", "transferring", "resuming", "saving", "finalizing"]);
-        let running = this.urlTasks.filter((t) => runningPhases.has(t.phase)).length;
-        if (running >= this.urlMaxConcurrency) return;
-        // FIFO 调度：队列底部是最早加入的 queued 任务
-        const queued = this.urlTasks.filter((t) => t.phase === "queued").reverse();
-        for (const task of queued) {
-          if (running >= this.urlMaxConcurrency) break;
-          running += 1;
-          void this.runUrlTask(task);
-        }
-      },
-      async computeUrlRangeFileId(url, size, validator = "") {
-        const raw = `url-range:${url}|${size}|${validator}`;
-        try {
-          if (crypto?.subtle?.digest) {
-            const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
-            return Array.from(new Uint8Array(buf)).slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
-          }
-        } catch (_) {}
-        let h1 = 0x811c9dc5;
-        let h2 = 0x9e3779b9;
-        for (let i = 0; i < raw.length; i += 1) {
-          const c = raw.charCodeAt(i);
-          h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-          h2 = Math.imul(h2 ^ c, 0x85ebca6b) >>> 0;
-        }
-        return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}${String(size).padStart(16, "0").slice(-16)}`;
-      },
-      async sleepUrlWait(ms, signal, onTick = null) {
-        if (ms <= 0) return;
-        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const deadline = Date.now() + ms;
-        while (Date.now() < deadline) {
-          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-          const remainMs = deadline - Date.now();
-          if (typeof onTick === "function") onTick(Math.max(1, Math.ceil(remainMs / 1000)));
-          const step = Math.min(remainMs, 1000);
-          await new Promise((resolve, reject) => {
-            const onAbort = () => {
-              clearTimeout(timer);
-              reject(new DOMException("Aborted", "AbortError"));
-            };
-            const timer = setTimeout(() => {
-              if (signal) signal.removeEventListener("abort", onAbort);
-              resolve();
-            }, step);
-            if (signal) signal.addEventListener("abort", onAbort, { once: true });
-          });
-        }
-        if (typeof onTick === "function") onTick(0);
-      },
-      async abortUrlChunkSession(uploadId) {
-        if (!uploadId) return;
-        for (const wait of [0, 400, 1000]) {
-          if (wait) await this.sleepUrlWait(wait);
-          const response = await fetch(`${this.baseURL}/api/chunked-upload/abort`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
-            body: JSON.stringify({ uploadId }),
-          }).catch(() => null);
-          if (response && response.status < 500) return;
-        }
-      },
-      applyUrlTaskSuccess(task, item, targetStorage) {
-        const srcName = item.src.split("/").pop().split("?")[0];
-        const name = this.safeDecodeFileName(item.fileName || item.name || item.originalName || srcName || task.fallbackName);
-        const size = Number(item.size || item.fileSize) || task.totalBytes || task.receivedBytes || 0;
-        const target = targetStorage || task.storage || task.requestedStorage;
-        const fileUrl = `${this.baseURL}${item.src}`;
-        const file = { name, fileName: name, url: fileUrl, size, selected: false };
-        this.applyShareResult(file, item);
-        this.uploadedFiles.unshift(file);
-        this.addToHistory(file, target, task.folderPath);
-
-        task.phase = "done";
-        task.storage = target;
-        task.fileName = name;
-        task.receivedBytes = size;
-        task.totalBytes = size;
-        task.etaSeconds = 0;
-        task.cooldownSeconds = 0;
-        task.finishedAt = Date.now();
-        task.resultUrl = fileUrl;
-        task.resultItem = file;
-        task.uploadId = "";
-        if (item.telegramChunked) task.telegramChunked = true;
-        if (item.totalChunks) {
-          task.chunkIndex = item.totalChunks;
-          task.totalChunks = item.totalChunks;
-        }
-        if (this.urlActiveCount === 0 && this.urlTasks.length === 1) {
-          this.showToast("URL 转存成功", "success");
-        } else {
-          this.showToast(`已完成转存：${name}`, "success");
-        }
-      },
-      async runRangeChunkedUrlTask(task, probe, controller, allowRepair = true) {
-        const signal = controller.signal;
-        task.rangeChunked = true;
-        task.acceptRanges = true;
-        task.telegramChunked = Boolean(probe.telegramChunked || probe.storage === "telegram");
-        task.storage = probe.storage;
-        task.fileName = probe.fileName || task.fileName;
-        task.host = probe.host || task.host;
-        task.totalBytes = probe.size;
-        task.chunkSize = probe.chunkSize;
-        task.totalChunks = probe.totalChunks;
-        task.validator = probe.validator || "";
-        task.phase = "connecting";
-
-        const fileId = await this.computeUrlRangeFileId(probe.finalUrl || task.url, probe.size, probe.validator || "");
-        const initRes = await this.measureUpload(task, "initMs", () => fetch(`${this.baseURL}/api/chunked-upload/init`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          signal,
-          body: JSON.stringify({
-            uploadProtocol: 2, fileName: probe.fileName,
-            fileSize: probe.size,
-            fileType: probe.contentType || "application/octet-stream",
-            totalChunks: probe.totalChunks,
-            chunkSize: probe.chunkSize,
-            storageMode: probe.storage,
-            folderPath: task.folderPath,
-            shareOptions: task.shareOptions,
-            fileId,
-            uploadId: task.uploadId || undefined,
-            rangeSource: { url: probe.finalUrl || task.url, validator: probe.validator || "" },
-            recoverCompleted: Boolean(task.uploadId),
-          }),
-        }));
-        const initData = await initRes.json().catch(() => null);
-        if (initRes.ok && initData?.completed && initData.result?.src) {
-          this.applyUrlTaskSuccess(task, initData.result, probe.storage);
-          return { done: true };
-        }
-        if (!initRes.ok || !initData?.uploadId) {
-          throw this.uploadResponseError(initRes.status, initData, "初始化分片转存任务失败");
-        }
-
-        const uploadId = initData.uploadId;
-        const chunkSize = Number(initData.chunkSize) || probe.chunkSize;
-        const totalChunks = Number(initData.totalChunks) || probe.totalChunks;
-        task.uploadId = uploadId;
-        task.chunkSize = chunkSize;
-        task.totalChunks = totalChunks;
-        task.storage = initData.storageMode || probe.storage;
-        task.telegramChunked = Boolean(initData.telegramChunked || task.storage === "telegram");
-
-        const partsMap = new Map();
-        const uploadedSet = new Set(Array.isArray(initData.uploadedChunks) ? initData.uploadedChunks : []);
-        for (const p of (Array.isArray(initData.parts) ? initData.parts : [])) {
-          if (p && Number.isInteger(p.partNumber) && p.etag) {
-            partsMap.set(p.partNumber - 1, { partNumber: p.partNumber, etag: p.etag, size: p.size });
-            uploadedSet.add(p.partNumber - 1);
-          }
-        }
-
-        const chunkByteLen = (idx) => (idx === totalChunks - 1
-          ? probe.size - chunkSize * (totalChunks - 1)
-          : chunkSize);
-
-        let doneBytes = 0;
-        for (const idx of uploadedSet) doneBytes += chunkByteLen(idx);
-        task.resumedChunks = uploadedSet.size;
-        task.chunkIndex = uploadedSet.size;
-        task.receivedBytes = doneBytes;
-        task.uploadedBytes = doneBytes;
-        task._lastSampleBytes = doneBytes;
-        task._lastSampleAt = Date.now();
-        task.phase = "transferring";
-
-        const pending = [];
-        for (let i = 0; i < totalChunks; i += 1) {
-          if (!uploadedSet.has(i)) pending.push(i);
-        }
-
-        const concurrency = task.storage === "r2" ? 2 : 1;
-        let cursor = 0;
-        let fatalError = null;
-        let fallbackSingle = false;
-        let pausedByCooldown = false;
-
-        const worker = async () => {
-          while (!fatalError && !fallbackSingle && !pausedByCooldown && !signal.aborted) {
-            const pos = cursor;
-            cursor += 1;
-            if (pos >= pending.length) break;
-            const chunkIndex = pending[pos];
-            const expectedLen = chunkByteLen(chunkIndex);
-
-            let chunkOk = false;
-            const part = { uploadId, chunkIndex, size: expectedLen, attemptId: crypto.randomUUID() };
-            const maxUrlChunkAttempts = task.telegramChunked ? 8 : 5;
-            for (let attempt = 1; attempt <= maxUrlChunkAttempts; attempt += 1) {
-              if (signal.aborted || fatalError || pausedByCooldown) break;
-              try {
-                const send = ticket => this.measureUpload(task, "transferMs", async () => {
-                  const res = await fetch(`${this.baseURL}/api/chunked-upload/url-chunk`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json", ...(ticket ? { "X-Upload-Permit": ticket } : {}) },
-                    credentials: "include",
-                    signal,
-                    body: JSON.stringify({
-                      uploadId,
-                      chunkIndex,
-                      url: probe.finalUrl || task.url,
-                      referer: task.referer || undefined,
-                      validator: probe.validator || undefined,
-                    }),
-                  });
-                  return { res, data: await res.json().catch(() => null) };
-                });
-                const result = task.storage === "r2"
-                  ? await withR2RequestSlot(signal, () => fatalError || fallbackSingle ? null : send())
-                  : await withTelegramSlot(signal, async () => {
-                    const permit = await this.prepareTelegramSend(part, signal, sec => {
-                      task.phase = "resuming";
-                      task.cooldownSeconds = sec;
-                    });
-                    task.phase = "transferring";
-                    if (permit.state === "confirmed") return { res: { ok: true }, data: permit };
-                    return send(permit.ticket);
-                  });
-                if (!result) break;
-                const { res, data } = result;
-
-                if (res.ok && data?.success) {
-                  partsMap.set(chunkIndex, {
-                    partNumber: data.partNumber || chunkIndex + 1,
-                    etag: data.etag,
-                    size: data.size || expectedLen,
-                  });
-                  task.cooldownSeconds = 0;
-                  if (task.phase === "resuming") task.phase = "transferring";
-                  task.chunkIndex = partsMap.size;
-                  const nextBytes = Math.min(probe.size, task.receivedBytes + expectedLen);
-                  const now = Date.now();
-                  const dt = (now - (task._lastSampleAt || task.startedAt || now)) / 1000;
-                  const dBytes = nextBytes - (task._lastSampleBytes || 0);
-                  if (dt > 0.1 && dBytes > 0) {
-                    const inst = dBytes / dt;
-                    task.speedBps = task.speedBps > 0 ? task.speedBps * 0.6 + inst * 0.4 : inst;
-                    task._lastSampleBytes = nextBytes;
-                    task._lastSampleAt = now;
-                    if (probe.size > nextBytes && task.speedBps > 0) {
-                      task.etaSeconds = Math.max(1, Math.ceil((probe.size - nextBytes) / task.speedBps));
-                    }
-                  }
-                  if (!data.reused) window.KVaultUploadMetrics?.confirmed(task, expectedLen);
-                  task.receivedBytes = nextBytes;
-                  task.uploadedBytes = nextBytes;
-                  chunkOk = true;
-                  break;
-                }
-
-                if (data?.code === "TG_RATE_LIMITED" || (!task.telegramChunked && res.status === 429)) {
-                  const retryAfter = Math.max(
-                    1,
-                    Number(data?.retryAfter || res.headers.get("Retry-After") || 5)
-                  );
-                  if (retryAfter > 300) {
-                    pausedByCooldown = true;
-                    task.phase = "paused";
-                    task.cooldownSeconds = retryAfter;
-                    task.message = `Telegram 触发长限流（约 ${retryAfter} 秒），已保留 ${partsMap.size}/${totalChunks} 片进度，可稍后点击继续`;
-                    task.finishedAt = Date.now();
-                    try { controller.abort(); } catch (_) {}
-                    break;
-                  }
-                  task.phase = "resuming";
-                  task.resumeAttempt = attempt;
-                  task.resumeMax = maxUrlChunkAttempts;
-                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(retryAfter * 1000, signal, (sec) => {
-                    task.cooldownSeconds = sec;
-                  }));
-                  task.phase = "transferring";
-                  continue;
-                }
-
-                if (data?.code === "SOURCE_CHANGED") {
-                  task.uploadId = "";
-                  task.probeMeta = null;
-                  void this.abortUrlChunkSession(uploadId);
-                  throw this.uploadResponseError(res.status, {
-                    ...data, retryable: true,
-                  }, "源文件已更新，点击重试以重新探测");
-                }
-
-                if (res.status === 422 && data?.code === "RANGE_NOT_SUPPORTED" && partsMap.size === 0) {
-                  fallbackSingle = true;
-                  await this.abortUrlChunkSession(uploadId);
-                  task.uploadId = "";
-                  task.rangeChunked = false;
-                  break;
-                }
-
-                if (res.status === 404 && (data?.code === "UPLOAD_EXPIRED" || data?.code === "R2_UPLOAD_EXPIRED")) {
-                  task.uploadId = "";
-                  throw this.uploadResponseError(res.status, data, "分片会话已过期，请点击重试");
-                }
-
-                const retryable = Boolean(
-                  data?.retryable || [408, 429, 500, 502, 503, 504].includes(res.status)
-                );
-                if (retryable && attempt < maxUrlChunkAttempts) {
-                  const hintMs = this.parseRetryAfterMs(data?.retryAfter || res.headers.get("Retry-After"));
-                  const error = this.uploadResponseError(res.status, data, "分片待重试");
-                  const backoff = Math.min(30000, 2000 * Math.pow(2, attempt - 1));
-                  task.message = this.formatRetryReason(error);
-                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(Math.max(hintMs, backoff), signal));
-                  task.message = "";
-                  continue;
-                }
-                throw this.uploadResponseError(res.status, data, `分片 ${chunkIndex + 1}/${totalChunks} 转存失败`);
-              } catch (err) {
-                if (err?.name === "AbortError" || signal.aborted) break;
-                if (err.longCooldown) {
-                  pausedByCooldown = true;
-                  task.phase = "paused";
-                  task.cooldownSeconds = Math.ceil(err.retryAfterMs / 1000);
-                  task.message = "Telegram 长时间频控，已保存进度";
-                  controller.abort();
-                  break;
-                }
-                const isNet = err?.code !== "SOURCE_CHANGED" && (!err?.status || [408, 500, 502, 503, 504].includes(err?.status) || err?.retryable);
-                if (isNet && attempt < maxUrlChunkAttempts) {
-                  const backoffMs = Math.max(Number(err?.retryAfterMs) || 0, Math.min(12000, 1000 * Math.pow(2, attempt - 1)));
-                  await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(backoffMs, signal));
-                  continue;
-                }
-                fatalError = err;
-                try { controller.abort(); } catch (_) {}
-                break;
-              }
-            }
-            if (!chunkOk && !fatalError && !fallbackSingle && !pausedByCooldown && !signal.aborted) {
-              fatalError = new Error(`分片 ${chunkIndex + 1}/${totalChunks} 重试多次后仍失败`);
-              try { controller.abort(); } catch (_) {}
-              break;
-            }
-          }
-        };
-
-        await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, pending.length)) }, () => worker()));
-
-        if (fallbackSingle) return { fallbackSingle: true };
-        if (pausedByCooldown || task.phase === "paused") return { paused: true };
-        if (fatalError) throw fatalError;
-        if (signal.aborted || task.phase === "canceled") {
-          throw new DOMException("Aborted", "AbortError");
-        }
-
-        // 合并分片（Telegram 零拷贝写清单 / R2 multipart complete）
-        task.phase = "finalizing";
-        task.etaSeconds = null;
-        task.cooldownSeconds = 0;
-        const sortedParts = Array.from(partsMap.values()).sort((a, b) => a.partNumber - b.partNumber);
-
-        let completeData = null;
-        const maxCompleteAttempts = task.storage === "telegram" ? 3 : 2;
-        for (let attempt = 1; attempt <= maxCompleteAttempts; attempt += 1) {
-          try {
-            const response = await this.measureUpload(task, "completeMs", () => fetch(`${this.baseURL}/api/chunked-upload/complete`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              credentials: "include",
-              signal,
-              body: JSON.stringify({
-                uploadId,
-                parts: sortedParts,
-                shareOptions: task.shareOptions,
-              }),
-            }));
-            completeData = await response.json().catch(() => null);
-            if (response.ok && completeData) break;
-            if (task.storage === "telegram" && allowRepair && completeData?.code === "CHUNKS_INCOMPLETE") {
-              return this.runRangeChunkedUrlTask(task, probe, controller, false);
-            }
-            throw this.uploadResponseError(response.status, completeData, "合并分片失败");
-          } catch (error) {
-            const transient = task.storage === "telegram"
-              ? (!error.status || error.status >= 500)
-              : [503, 504].includes(error.status);
-            if (signal.aborted || !transient || attempt >= maxCompleteAttempts) throw error;
-            await this.measureUpload(task, "retryWaitMs", () => this.sleepUrlWait(1000 * attempt, signal));
-          }
-        }
-
-        const item = Array.isArray(completeData) ? completeData[0] : (completeData?.file || completeData);
-        if (!item?.src) {
-          throw new Error("服务器未返回文件直链，无法确认合并结果。");
-        }
-        this.applyUrlTaskSuccess(task, item, task.storage);
-        return { done: true };
-      },
-      async runUrlTask(task) {
-        if (!task || task.phase !== "queued") return;
-        if (!this._urlAborts) this._urlAborts = new Map();
-        const controller = new AbortController();
-        this._urlAborts.set(task.id, controller);
-
-        window.KVaultUploadMetrics?.start(task, "url");
-        const isResumingChunked = Boolean(task.uploadId && task.probeMeta?.rangeChunked);
-        task.phase = "connecting";
-        if (!isResumingChunked) {
-          task.receivedBytes = 0;
-          task.totalBytes = task.probeMeta?.size || null;
-          task.uploadedBytes = 0;
-          task.chunkIndex = 0;
-          task.totalChunks = task.probeMeta?.totalChunks || null;
-        }
-        task.resumeAttempt = 0;
-        task.resumeMax = 0;
-        task.cooldownSeconds = 0;
-        task.speedBps = 0;
-        task.etaSeconds = null;
-        task.message = "";
-        task.retryable = false;
-        if (!task.startedAt) task.startedAt = Date.now();
-        task.finishedAt = 0;
-        task._lastSampleBytes = task.receivedBytes || 0;
-        task._lastSampleAt = Date.now();
-        this.urlTransfer = task;
-        this.ensureUrlTicker();
-
-        try {
-          // 登录用户使用 Telegram / R2 / auto 时，先做轻量预检；若源站支持 Range 且超过单片阈值则走多请求 Range 分片模式（支持最高 2GB/10GB）
-          let probe = task.probeMeta;
-          const canTryRange =
-            !this.guestUploadConfig &&
-            ["telegram", "r2", "auto"].includes(task.requestedStorage);
-
-          if (canTryRange && !probe) {
-            try {
-              const probeRes = await this.measureUpload(task, "probeMs", () => fetch(`${this.baseURL}/api/upload-from-url`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                credentials: "include",
-                signal: controller.signal,
-                body: JSON.stringify({
-                  action: "probe",
-                  url: task.url,
-                  referer: task.referer || undefined,
-                  customFileName: task.customFileName || undefined,
-                  fileName: task.fallbackName,
-                  storageMode: task.requestedStorage,
-                  overflowFallback: task.overflowFallback,
-                  overflowFallbackMode: task.overflowFallbackMode,
-                }),
-              }));
-              const probeData = await probeRes.json().catch(() => null);
-              if (probeRes.ok && probeData?.ok) {
-                probe = probeData;
-                task.probeMeta = probeData;
-              }
-            } catch (probeErr) {
-              if (probeErr?.name === "AbortError") throw probeErr;
-              // 预检失败不阻断，继续尝试单请求直拉
-            }
-          }
-
-          if (probe?.exceedsLimit) {
-            throw new Error(probe.limitReason || "文件大小超出当前存储节点转存上限");
-          }
-
-          if (canTryRange && probe?.rangeChunked) {
-            const rangeOutcome = await this.runRangeChunkedUrlTask(task, probe, controller);
-            if (!rangeOutcome?.fallbackSingle) return;
-          }
-
-          const result = await this.measureUpload(task, "transferMs", async () => {
-            const res = await fetch(`${this.baseURL}/api/upload-from-url`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-              signal: controller.signal,
-              body: JSON.stringify({
-                url: task.url,
-                storageMode: task.requestedStorage,
-                overflowFallback: task.overflowFallback,
-                overflowFallbackMode: task.overflowFallbackMode,
-                folderPath: task.folderPath,
-                fileName: task.fallbackName,
-                customFileName: task.customFileName || undefined,
-                referer: task.referer || undefined,
-                shareOptions: task.shareOptions,
-              }),
-              credentials: "include",
-            });
-            return this.readUrlTransfer(res, task);
-          });
-          if (result.status < 200 || result.status >= 300) {
-            throw this.uploadResponseError(result.status, result.data, "转存失败");
-          }
-          const item = Array.isArray(result.data) ? result.data[0] : null;
-          if (!item?.src) throw new Error("服务器没有返回文件链接，无法确认转存结果。");
-          this.applyUrlTaskSuccess(task, item, result.storage || task.storage || task.requestedStorage);
-        } catch (error) {
-          if (task.phase === "paused") {
-            // 暂停态保留 uploadId 与已完成分片，等待用户点击继续
-          } else if (error?.name === "AbortError" || task.phase === "canceled") {
-            task.phase = "canceled";
-            task.message = "已手动取消转存";
-            task.retryable = true;
-            task.finishedAt = Date.now();
-          } else {
-            const message = this.recordUploadAccessError(error) || error.message || "URL 转存失败";
-            task.phase = "failed";
-            task.message = message;
-            task.retryable = Boolean(error?.retryable || [408, 429, 502, 503, 504].includes(error?.status));
-            task.finishedAt = Date.now();
-            this.showToast(`${task.fileName || "URL"}：${message}`, "error");
-          }
-        } finally {
-          const outcome = { done: "complete", canceled: "abort", failed: "failed" }[task.phase];
-          if (outcome) window.KVaultUploadMetrics?.finish(task, outcome);
-          this._urlAborts.delete(task.id);
-          this.pumpUrlQueue();
-          if (this.urlActiveCount === 0) this.stopUrlTicker();
-        }
-      },
-      async readUrlTransfer(response, task = null) {
-        if (!response.ok || !response.headers.get("Content-Type")?.includes("application/x-ndjson")) {
-          return { status: response.status, data: await response.json().catch(() => null) };
-        }
-        const reader = response.body?.getReader();
-        if (!reader) throw new Error("浏览器无法读取转存进度。");
-        const decoder = new TextDecoder();
-        let pending = "";
-        let result;
-        const target = task || this.urlTransfer;
-        const consume = (line) => {
-          if (!line.trim()) return;
-          let event;
-          try {
-            event = JSON.parse(line);
-          } catch {
-            throw new Error("转存流响应异常中断，请点击重试。");
-          }
-          if (event.type === "result") {
-            result = event;
-          } else if (event.type === "heartbeat") {
-            // 心跳保持流活跃，无需重置进度
-          } else if (event.type === "phase" || event.type === "progress") {
-            if (!target) return;
-            const now = Date.now();
-            if (event.phase) target.phase = event.phase;
-            if (event.storage) target.storage = event.storage;
-            if (event.fileName) target.fileName = event.fileName;
-            if (event.host) target.host = event.host;
-            if (event.acceptRanges !== undefined) target.acceptRanges = Boolean(event.acceptRanges);
-            if (event.telegramChunked !== undefined) target.telegramChunked = Boolean(event.telegramChunked);
-            if (event.totalBytes !== undefined) target.totalBytes = event.totalBytes;
-            if (event.uploadedBytes !== undefined) target.uploadedBytes = event.uploadedBytes;
-            if (event.chunkIndex !== undefined) target.chunkIndex = event.chunkIndex;
-            if (event.totalChunks !== undefined) target.totalChunks = event.totalChunks;
-            if (event.phase === "resuming") {
-              target.resumeAttempt = event.attempt || 1;
-              target.resumeMax = event.maxAttempts || 2;
-            }
-            if (event.receivedBytes !== undefined) {
-              const prevBytes = target._lastSampleBytes || 0;
-              const prevAt = target._lastSampleAt || target.startedAt || now;
-              const dt = (now - prevAt) / 1000;
-              const dBytes = event.receivedBytes - prevBytes;
-              if (dt >= 0.25 && dBytes > 0) {
-                const instSpeed = dBytes / dt;
-                target.speedBps = target.speedBps > 0
-                  ? target.speedBps * 0.65 + instSpeed * 0.35
-                  : instSpeed;
-                target._lastSampleBytes = event.receivedBytes;
-                target._lastSampleAt = now;
-                if (target.totalBytes && target.totalBytes > event.receivedBytes && target.speedBps > 0) {
-                  target.etaSeconds = Math.max(1, Math.ceil((target.totalBytes - event.receivedBytes) / target.speedBps));
-                }
-              }
-              target.receivedBytes = event.receivedBytes;
-            }
-            if (event.phase === "saving" || event.phase === "finalizing") {
-              target.etaSeconds = null;
-            }
-          }
-        };
-        try {
-          while (!result) {
-            const { done, value } = await reader.read();
-            pending += decoder.decode(value, { stream: !done });
-            const lines = pending.split("\n");
-            pending = lines.pop();
-            for (const line of lines) consume(line);
-            if (done) {
-              consume(pending);
-              break;
-            }
-          }
-          if (!result) throw new Error("转存连接已断开，无法确认文件是否已保存。");
-          return result;
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
-      },
-      pauseUrlTask(task) {
-        if (!task || !task.rangeChunked) return;
-        const controller = this._urlAborts?.get(task.id);
-        task.phase = "paused";
-        task.cooldownSeconds = 0;
-        task.message = task.totalChunks
-          ? `已暂停，已保留 ${task.chunkIndex}/${task.totalChunks} 片断点进度`
-          : "已暂停，可随时点击继续";
-        task.finishedAt = Date.now();
-        if (controller) {
-          this._urlAborts.delete(task.id);
-          try { controller.abort(); } catch (_) {}
-        }
-        this.pumpUrlQueue();
-        if (this.urlActiveCount === 0) this.stopUrlTicker();
-      },
-      resumeUrlTask(task) {
-        if (!task || !this.guardUploadAllowed()) return;
-        task.phase = "queued";
-        task.message = "";
-        task.cooldownSeconds = 0;
-        task.finishedAt = 0;
-        this.ensureUrlTicker();
-        this.pumpUrlQueue();
-      },
-      cancelUrlTask(task) {
-        if (!task) return;
-        const controller = this._urlAborts?.get(task.id);
-        const pendingUploadId = task.uploadId;
-        task.phase = "canceled";
-        task.message = "已手动取消转存";
-        task.retryable = true;
-        task.cooldownSeconds = 0;
-        task.uploadId = "";
-        task.finishedAt = Date.now();
-        if (!controller) window.KVaultUploadMetrics?.finish(task, "abort");
-        if (controller) {
-          this._urlAborts.delete(task.id);
-          try { controller.abort(); } catch (_) {}
-        }
-        if (pendingUploadId) {
-          void this.abortUrlChunkSession(pendingUploadId);
-        }
-        this.pumpUrlQueue();
-        if (this.urlActiveCount === 0) this.stopUrlTicker();
-      },
-      cancelAllUrlTasks() {
-        const active = new Set(["queued", "connecting", "transferring", "resuming", "saving", "finalizing", "paused"]);
-        for (const task of this.urlTasks) {
-          if (active.has(task.phase)) this.cancelUrlTask(task);
-        }
-      },
-      retryUrlTask(task) {
-        if (!task || !this.guardUploadAllowed()) return;
-        const keepChunkResume = Boolean(task.uploadId && task.probeMeta?.rangeChunked);
-        task.phase = "queued";
-        task.message = "";
-        task.error = "";
-        task.cooldownSeconds = 0;
-        if (!keepChunkResume) {
-          task.receivedBytes = 0;
-          task.uploadedBytes = 0;
-          task.chunkIndex = 0;
-          task.startedAt = 0;
-        }
-        task.speedBps = 0;
-        task.etaSeconds = null;
-        task.resumeAttempt = 0;
-        task.finishedAt = 0;
-        this.ensureUrlTicker();
-        this.pumpUrlQueue();
-      },
-      retryAllFailedUrlTasks() {
-        if (!this.guardUploadAllowed()) return;
-        let count = 0;
-        for (const task of this.urlTasks) {
-          if (task.phase === "failed" || task.phase === "canceled" || task.phase === "paused") {
-            const keepChunkResume = Boolean(task.uploadId && task.probeMeta?.rangeChunked);
-            task.phase = "queued";
-            task.message = "";
-            task.cooldownSeconds = 0;
-            if (!keepChunkResume) {
-              task.receivedBytes = 0;
-              task.uploadedBytes = 0;
-              task.chunkIndex = 0;
-              task.startedAt = 0;
-            }
-            task.speedBps = 0;
-            task.etaSeconds = null;
-            task.resumeAttempt = 0;
-            task.finishedAt = 0;
-            count += 1;
-          }
-        }
-        if (count > 0) {
-          this.ensureUrlTicker();
-          this.pumpUrlQueue();
-          this.showToast(`已重新加入 ${count} 个任务`, "success");
-        }
-      },
-      removeUrlTask(task) {
-        if (!task) return;
-        const controller = this._urlAborts?.get(task.id);
-        const pendingUploadId = task.uploadId;
-        if (controller) {
-          this._urlAborts.delete(task.id);
-          try { controller.abort(); } catch (_) {}
-        }
-        if (pendingUploadId) {
-          void this.abortUrlChunkSession(pendingUploadId);
-        }
-        this.urlTasks = this.urlTasks.filter((t) => t.id !== task.id);
-        this.urlTransfer = this.urlTasks[0] || null;
-        this.pumpUrlQueue();
-        if (this.urlActiveCount === 0) this.stopUrlTicker();
-      },
-      clearFinishedUrlTasks() {
-        this.urlTasks = this.urlTasks.filter((t) => t.phase !== "done" && t.phase !== "canceled");
-        this.urlTransfer = this.urlTasks[0] || null;
-      },
-      copyUrlTaskResult(task) {
-        if (!task?.resultUrl) return;
-        const text = task.resultItem ? this.formatLink(task.resultItem) : task.resultUrl;
-        return this.copyLinkText(text, "已复制转存链接");
-      },
-      ensureUrlTicker() {
-        if (this._urlTickTimer) return;
-        this.urlNowTick = Date.now();
-        this._urlTickTimer = setInterval(() => {
-          if (this.urlActiveCount <= 0) {
-            this.stopUrlTicker();
-            return;
-          }
-          this.urlNowTick = Date.now();
-        }, 1000);
-      },
-      stopUrlTicker() {
-        if (this._urlTickTimer) {
-          clearInterval(this._urlTickTimer);
-          this._urlTickTimer = null;
-        }
-      },
-      urlTaskPhaseLabel(task) {
-        if (!task) return "";
-        if (task.phase === "paused") {
-          return task.totalChunks
-            ? `已暂停 (${task.chunkIndex}/${task.totalChunks} 片)`
-            : "已暂停";
-        }
-        if (task.phase === "resuming") {
-          if (task.cooldownSeconds > 0) {
-            return `Telegram 限流等待 ${task.cooldownSeconds}s`;
-          }
-          return `断点续传 (${task.resumeAttempt || 1}/${task.resumeMax || 2})`;
-        }
-        if (task.phase === "saving" && task.chunkIndex > 0) {
-          return task.totalChunks
-            ? `写入分片 (${task.chunkIndex}/${task.totalChunks})`
-            : `写入分片 #${task.chunkIndex}`;
-        }
-        if (task.phase === "transferring" && task.rangeChunked) {
-          return `Range 分片传输 (${task.chunkIndex}/${task.totalChunks || "?"})`;
-        }
-        return {
-          queued: "等待队列调度",
-          connecting: "正在连接源站",
-          transferring: task.telegramChunked && task.chunkIndex > 0
-            ? `边拉边传 · 分片 ${task.chunkIndex}${task.totalChunks ? "/" + task.totalChunks : ""}`
-            : "正在读取源文件",
-          saving: "正在写入存储节点",
-          finalizing: "正在合并并生成直链",
-          done: "转存完成",
-          failed: "转存失败",
-          canceled: "已取消",
-        }[task.phase] || "";
-      },
-      urlTaskPercent(task) {
-        if (!task) return null;
-        if (task.phase === "done") return 100;
-        if (task.phase === "paused" && task.totalBytes > 0) {
-          return Math.min(99, Math.floor((task.receivedBytes / task.totalBytes) * 100));
-        }
-        if (task.phase === "saving") {
-          if (task.totalChunks && task.chunkIndex > 0) {
-            return Math.min(98, Math.max(85, Math.floor((task.chunkIndex / task.totalChunks) * 98)));
-          }
-          return task.totalBytes ? 95 : null;
-        }
-        if (task.phase === "finalizing") return 99;
-        if ((task.phase === "transferring" || task.phase === "resuming") && task.totalBytes > 0) {
-          const cap = task.rangeChunked ? 98 : 94;
-          return Math.min(cap, Math.floor((task.receivedBytes / task.totalBytes) * cap));
-        }
-        return null;
-      },
-      urlTaskStepIndex(task) {
-        if (!task) return 0;
-        switch (task.phase) {
-          case "queued": return 0;
-          case "connecting": return 1;
-          case "transferring":
-          case "resuming":
-          case "paused": return 2;
-          case "saving": return 3;
-          case "finalizing":
-          case "done": return 4;
-          default: {
-            if (task.receivedBytes > 0) return task.totalBytes && task.receivedBytes >= task.totalBytes ? 3 : 2;
-            return 1;
-          }
-        }
-      },
-      formatTransferSpeed(bps) {
-        const value = Number(bps) || 0;
-        if (value <= 0) return "";
-        if (value < 1024) return `${Math.round(value)} B/s`;
-        if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB/s`;
-        return `${(value / (1024 * 1024)).toFixed(2)} MB/s`;
-      },
-      formatTransferEta(seconds) {
-        const sec = Math.ceil(Number(seconds) || 0);
-        if (sec <= 0) return "";
-        if (sec < 60) return `约 ${sec}s`;
-        const min = Math.floor(sec / 60);
-        const rem = sec % 60;
-        return rem > 0 ? `约 ${min}分${rem}秒` : `约 ${min}分`;
-      },
-      urlTaskElapsedText(task) {
-        if (!task || !task.startedAt) return "";
-        const end = task.finishedAt || this.urlNowTick || Date.now();
-        const ms = Math.max(0, end - task.startedAt);
-        if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
-        const sec = ms / 1000;
-        if (sec < 60) return `${sec.toFixed(1)}s`;
-        const min = Math.floor(sec / 60);
-        const rem = Math.round(sec % 60);
-        return `${min}m${String(rem).padStart(2, "0")}s`;
-      },
-
-      recordTransfer(item, status, error = "") {
-        if (!item.transferId) return;
+      recordTransfer(item, status, error = "", outcomeUnknown = item.outcomeUnknown) {
+        if (!this.transferRecordsAllowed || !item.transferId) return;
         const record = {
           id: item.transferId,
           name: item.name,
@@ -3546,6 +1642,7 @@
           mode: item.targetMode,
           folderPath: item.folderPath,
           status,
+          outcomeUnknown: status === "failed" && Boolean(outcomeUnknown),
           error: String(error).slice(0, 500),
           updatedAt: Date.now(),
           uploadId: status === "failed" ? item.uploadId : null,
@@ -3566,7 +1663,7 @@
         const record = transfers.read(this.transferRetryId);
         this.transferRetryRecord = record;
         this.transferRetryError = "";
-        if (record?.status !== "failed") return;
+        if (record?.status !== "failed" || record.outcomeUnknown) return;
 
         this.transferRetryChecking = true;
         try {
@@ -3581,7 +1678,10 @@
             return;
           }
           const maxBytes = this.effectiveUploadLimit(record.mode);
-          if (maxBytes && file.size > maxBytes) {
+          const oversize = maxBytes && file.size > maxBytes;
+          if (oversize && !(this.isAuthenticated && UploadEngine.matchesNativeS3Resume({
+            uploadId: record.uploadId, mode: record.mode, fileName: record.name, size: record.size,
+          }, file, fileId))) {
             this.transferRetryError = "文件大小超过原存储节点的当前上限。";
             return;
           }
@@ -3593,8 +1693,10 @@
             fileId,
             uploadId: sampledRecord ? record.uploadId : null,
             chunkSize: record.chunkSize,
+            ...(oversize ? { reconcileOnly: true } : {}),
           });
           this.uploadingFiles.push(item);
+          trackWorkbenchUpload(this, item);
           this.requestUploadScheduling();
         } finally {
           this.transferRetryChecking = false;
@@ -3616,6 +1718,14 @@
           const targetMode = this.resolveStorageForFile(file.size);
           const maxBytes = this.effectiveUploadLimit(targetMode);
           if (maxBytes && file.size > maxBytes) {
+            if (this.isAuthenticated && targetMode === "s3") {
+              const fileId = await this.computeFileId(file);
+              const saved = this.readResumeState(fileId);
+              if (UploadEngine.matchesNativeS3Resume(saved, file, fileId)) {
+                accepted.push({ file, targetMode, original: { fileId, uploadId: saved.uploadId, chunkSize: saved.chunkSize, reconcileOnly: true } });
+                continue;
+              }
+            }
             rejected.push({ name: file.name, size: file.size, targetMode, maxBytes });
             continue;
           }
@@ -3631,7 +1741,9 @@
            远远补不回来。真正该做的是把「每次插入的边际成本」降下来，
            以及别让 100 个元素各自跑一遍 CSS 过渡检测（见模板里的 :css）。 */
         for (const entry of accepted) {
-          this.uploadingFiles.push(this.createUploadTask(entry.file, entry.targetMode));
+          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original);
+          this.uploadingFiles.push(item);
+          trackWorkbenchUpload(this, item);
         }
         this.requestUploadScheduling();
         if (this.$nextTick) this.$nextTick(() => this.scanDeferredThumbs());
@@ -3650,122 +1762,43 @@
             分片请求；在飞 XHR 一旦被 abort（onabort）或超时（ontimeout），
             必须换新令牌才能重新上传，避免迟到的回调污染新一轮进度。 */
       uploadResponseError(status, data, fallback, retryAfterMs = 0) {
-        const error = new Error(KVault.errorMessage(data, fallback));
-        error.status = status;
-        error.code = data?.code || data?.error?.code;
-        error.requireLogin = data?.requireLogin === true;
-        error.retryable = data?.retryable === true;
-        error.isTimeout = data?.timedOut === true;
-        if (Number.isInteger(data?.upstreamStatus)) error.upstreamStatus = data.upstreamStatus;
-        const bodyRetrySec = Number(data?.retryAfter);
-        const bodyRetryMs = Number.isFinite(bodyRetrySec) && bodyRetrySec > 0
-          ? Math.min(3600000, Math.round(bodyRetrySec * 1000))
-          : 0;
-        const effectiveRetryMs = Math.max(Number(retryAfterMs) || 0, bodyRetryMs);
-        if (Number.isFinite(effectiveRetryMs) && effectiveRetryMs > 0) error.retryAfterMs = effectiveRetryMs;
-        return error;
+        return UploadEngine.uploadResponseError(status, data, fallback, retryAfterMs, typeof KVault !== "undefined" ? KVault : undefined);
       },
       parseRetryAfterMs(headerVal, maxMs = 3600000) {
-        if (!headerVal) return 0;
-        const raw = String(headerVal).trim();
-        if (!raw) return 0;
-        const cap = Math.max(1000, Number(maxMs) || 3600000);
-        const secs = Number(raw);
-        if (Number.isFinite(secs) && secs > 0) return Math.min(cap, Math.round(secs * 1000));
-        const ts = Date.parse(raw);
-        if (Number.isFinite(ts)) return Math.min(cap, Math.max(0, ts - Date.now()));
-        return 0;
+        return UploadEngine.parseRetryAfterMs(headerVal, maxMs, () => Date.now());
       },
-      isRateLimitError(err) {
-        if (!err) return false;
-        return err.code === "TG_RATE_LIMITED" || Number(err.status) === 429;
-      },
-      formatRetryReason(err) {
-        if (!err) return "传输中断";
-        if (this.isRateLimitError(err)) return "触发频控";
-        if (err.code === "PREPARE_REQUIRED") return "发送许可已失效";
-        if (err.isTimeout) return "请求超时";
-        if (err.networkError) return "网络波动";
-        const status = Number(err.status);
-        if (Number.isFinite(status) && status >= 500) return "服务端繁忙";
-        return "传输中断";
-      },
-      describeChunkFailure(err) {
-        const details = [this.formatRetryReason(err)];
-        if (err?.status) details.push(`HTTP ${err.status}`);
-        if (err?.code) details.push(err.code);
-        if (err?.upstreamStatus) details.push(`上游 HTTP ${err.upstreamStatus}`);
-        return details.join(" · ");
-      },
-      isUploadExpiredError(err) {
-        if (!err) return false;
-        return err.code === "R2_UPLOAD_EXPIRED" || err.code === "UPLOAD_NOT_FOUND" || err.code === "UPLOAD_EXPIRED";
-      },
-      isTransientUploadError(err) {
-        if (!err) return false;
-        const msg = String(err.message || "");
-        if (msg === "__ABORTED__") return false;
-        if (this.isUploadExpiredError(err)) return false;
-        if (err.requireLogin) return false;
-        const code = String(err.code || "");
-        if (code.startsWith("GUEST_")) return false;
-        if (code === "DAILY_LIMIT_EXCEEDED" || code === "CONCURRENT_LIMIT_EXCEEDED" || code === "SLUG_CONFLICT") {
-          return false;
-        }
-        if (err.retryable === true || err.isTimeout === true || err.networkError === true) return true;
-        if (
-          code === "R2_PART_RETRY" ||
-          code === "R2_COMPLETE_RETRY" ||
-          code === "R2_HEAD_RETRY" ||
-          code === "TG_RATE_LIMITED" ||
-          code === "TG_PART_RETRY"
-        ) return true;
-        const status = Number(err.status);
-        if (Number.isFinite(status) && status > 0) {
-          return status === 408 || status === 425 || status === 429
-            || (status >= 500 && status <= 599);
-        }
-        return true;
-      },
+      isRateLimitError(err) { return UploadEngine.isRateLimitError(err); },
+      formatRetryReason(err) { return UploadEngine.formatRetryReason(err); },
+      describeChunkFailure(err) { return UploadEngine.describeChunkFailure(err); },
+      isUploadExpiredError(err) { return UploadEngine.isUploadExpiredError(err); },
+      isTransientUploadError(err) { return UploadEngine.isTransientUploadError(err); },
       computeRetryDelay(attempt, baseMs = 500, maxMs = 15000, retryAfterMs = 0) {
-        const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, (attempt || 1) - 1)));
-        const floor = Math.min(200, exp);
-        const jittered = floor + Math.floor(Math.random() * Math.max(1, exp - floor));
-        const explicitMs = Number(retryAfterMs) || 0;
-        if (explicitMs > 0) {
-          /* 显式 Retry-After（如 Telegram FloodWait 45~300s）不得截断到 30s，
-             并额外附加 0.6~1.5s 正向抖动，避免时钟偏差导致提前 1 秒撞墙。 */
-          const safeAfter = Math.min(300000, explicitMs) + 600 + Math.floor(Math.random() * 900);
-          return Math.min(305000, Math.max(jittered, safeAfter));
-        }
-        return Math.min(30000, jittered);
+        return UploadEngine.computeRetryDelay(attempt, baseMs, maxMs, retryAfterMs);
       },
-      async waitForOnlineWhileRunning(item, token, maxWaitMs = 60000, statusText = "网络已断开，等待恢复...") {
-        if (typeof navigator === "undefined" || navigator.onLine !== false) return;
-        item.statusText = statusText;
+      async waitForOnlineWhileRunning(item, token, err) {
+        if (err.status || !(err.networkError || err.isTimeout) || navigator.onLine !== false) return false;
+        item.statusText = "上传连接中断，等待网络恢复...";
+        item.statusTone = "warn";
+        /* 浏览器的离线状态可能滞后。等待 online，同时定期用原请求确认连接。 */
+        const probeAt = Date.now() + 10000;
         await new Promise((resolve) => {
-          let settled = false;
-          let elapsed = 0;
-          const step = 200;
           const finish = () => {
-            if (settled) return;
-            settled = true;
             clearInterval(timer);
-            if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
+            window.removeEventListener("online", finish);
             resolve();
           };
-          const onOnline = () => finish();
-          if (typeof window !== "undefined") window.addEventListener("online", onOnline, { once: true });
           const timer = setInterval(() => {
-            elapsed += step;
             if (
               this.schedulerDisposed || item.want !== "run" || item.runToken !== token
-              || item.cancelRequested || navigator.onLine !== false || elapsed >= maxWaitMs
+              || item.cancelRequested || navigator.onLine !== false || Date.now() >= probeAt
             ) {
               finish();
             }
-          }, step);
+          }, 200);
+          window.addEventListener("online", finish, { once: true });
         });
+        this.assertTaskRunning(item, token);
+        return true;
       },
       isBlockingError(err) {
         if (!err) return false;
@@ -3777,7 +1810,8 @@
         const guestDisabled = ["GUEST_UPLOAD_DISABLED", "GUEST_UPLOAD_FORBIDDEN"].includes(err?.code);
         if (err?.status !== 401 && !guestDisabled) return "";
         const sessionExpired = this.authRequired && (this.isAuthenticated || this.uploadAccessMessage.startsWith("登录已失效"));
-        this.isAuthenticated = false;
+        this.isAuthenticated = this.transferRecordsAllowed = false;
+        window.KVaultTransferCenter?.setHistoryEnabled(false);
         this.guestBlocked = true;
         this.uploadAccessMessage = sessionExpired ? "登录已失效，请重新登录后上传"
           : this.authRequired ? "访客上传已关闭，请登录后上传" : "访客上传已关闭";
@@ -3787,53 +1821,7 @@
         const msg = String((err && err.message) || "");
         return msg === "__ABORTED__" || msg === "网络请求超时" || err?.isTimeout === true;
       },
-      /* ===== 缩略图按需补建 =====
-         见 createUploadTask：大批量入队时预览图不再即时创建，而是先留占位。
-         这里用 IntersectionObserver 盯着所有占位节点，卡片滚到视口附近时才真正
-         生成 objectURL。挂着的 blob 数与 <img> 解码量因此收敛到「屏幕上看得见的
-         那十几个」，而不是队列长度（拖 100 张图时差别是两个数量级）。
-         扫描只在列表变化后跑一次（见 processFiles），不做轮询；某节点一旦有了预览
-         就会被 Vue 换成 <img> 分支，旧节点连同它的观察关系一并消失。 */
-      ensureThumbObserver() {
-        if (this._thumbIO !== undefined) return this._thumbIO;
-        if (typeof IntersectionObserver === "undefined") { this._thumbIO = null; return null; }
-        this._thumbIO = new IntersectionObserver((entries) => {
-          const hits = [];
-          for (const en of entries) {
-            if (!en.isIntersecting) continue;
-            this._thumbIO.unobserve(en.target);
-            const uid = en.target.getAttribute("data-task-uid");
-            if (uid) hits.push(uid);
-          }
-          if (hits.length) this.hydrateThumbs(hits);
-        }, { rootMargin: "260px 0px", threshold: 0 });
-        return this._thumbIO;
-      },
-      scanDeferredThumbs() {
-        const io = this.ensureThumbObserver();
-        if (!io) return;
-        const nodes = document.querySelectorAll(".task__thumb[data-task-uid]");
-        for (const el of nodes) {
-          if (el.dataset.thumbBound === "1") continue;
-          el.dataset.thumbBound = "1";
-          io.observe(el);
-        }
-      },
-      hydrateThumbs(uids) {
-        if (!uids || !uids.length) return;
-        /* 一次建索引，避免对每个命中都 find 一遍整个队列 */
-        const index = new Map();
-        for (const item of this.uploadingFiles) index.set(item.uid, item);
-        for (const uid of uids) {
-          const item = index.get(uid);
-          if (!item || item.preview || !item.previewDeferred || !item.file) continue;
-          item.previewDeferred = false;
-          item.preview = URL.createObjectURL(item.file);
-        }
-      },
-      releaseTaskThumb(item) {
-        if (item && item.preview) { try { URL.revokeObjectURL(item.preview); } catch (_) {} }
-      },
+      ...thumbnailPreviewMethods,
       createUploadTask(file, targetMode) {
         /* 缩略图不再「入队即建」。
            每个 objectURL 都强引用着 File，同时 <img> 还要解码一遍位图：
@@ -3854,7 +1842,7 @@
           preview: inlinePreview ? URL.createObjectURL(file) : null,
           /* 「是图但还没给 URL」的任务，由 scanDeferredThumbs 在滚进视口时补上 */
           previewDeferred: canThumb && !inlinePreview,
-          progress: 0, error: null,
+          progress: 0, error: null, outcomeUnknown: false,
           uploadId: null, chunkDone: [], fileId: null,
           /* 业务意图：用户想暂停 -> want !== "run"；想继续/重试 -> want === "run" */
           want: "run",
@@ -3898,141 +1886,89 @@
         }
       },
 
-      /* 唯一调度入口：任何状态变化都走这里，内部做合并与换代 */
       requestUploadScheduling() {
         if (this.schedulerDisposed) return;
-        this.uploadEpoch++;
-        if (this.$nextTick && typeof this.$nextTick === "function") this.$nextTick(() => this.dispatchUploads());
+        if (this.$nextTick) this.$nextTick(() => this.dispatchUploads());
         else this.dispatchUploads();
       },
-      /* 立即接管调度（用于「继续」「重试」，避免等待一帧） */
-      restartUploadNow() {
-        if (this.schedulerDisposed) return;
-        this.uploadEpoch++;
-        this.dispatchUploads();
-      },
+      restartUploadNow() { this.dispatchUploads(); },
       dispatchUploads() {
-        if (this.schedulerDisposed) return;
-        /* 调度器开跑期间置位，drain 收尾时复位，供外部判断「当前是否还有调度在进行」，
-           避免同一批任务被重复派发。 */
-        this.uploadSchedulerRunning = true;
-        if (this._drainActive) return;
-        if (!this.uploadDrainTimer) {
-          this.uploadDrainTimer = setTimeout(() => {
-            this.uploadDrainTimer = null;
-            this.drainUploadScheduler();
-          }, 0);
-        }
+        if (this.schedulerDisposed || this.uploadDrainTimer) return;
+        this.uploadDrainTimer = setTimeout(() => {
+          this.uploadDrainTimer = null;
+          this.drainUploadScheduler();
+        }, 0);
       },
-      async drainUploadScheduler() {
-        if (this.schedulerDisposed || this._drainActive) return;
-        this._drainActive = true;
-        /* 反复调度直到「没有新变化」且「确实派不出任务」为止。
-           每轮都重新统计在飞额度，上一轮跑完的任务会立刻腾出名额；
-           期间若用户改了意图/并发（epoch 变化），立刻按新配置再来一轮。 */
+      drainUploadScheduler() {
+        if (!this._pumpFileTasks) {
+          this._pumpFileTasks = UploadEngine.createTaskScheduler(active => this.pickNextUploadTask(active),
+            item => this.runFileTask(item));
+        }
+        return this._pumpFileTasks();
+      },
+      pickNextUploadTask(active) {
+        if (this.schedulerDisposed) return null;
+        const lightLimit = this.concurrencyForPool("light"), heavyLimit = this.concurrencyForPool("heavy");
+        // Serial mode shares one slot. Parallel mode retains the page-wide two-file cap.
+        if (active.size >= Math.max(lightLimit, heavyLimit)) return null;
+        let light = 0;
+        for (const item of active) if (this.isTelegramTask(item)) light++;
+        const heavy = active.size - light;
+        const eligible = item => !active.has(item) && item.want === "run" && !item.cancelRequested &&
+          !item.autoRetryExhausted && (item.status === "waiting" || item.status === "error");
+        if (light < lightLimit) {
+          const telegram = this.uploadingFiles.find(item => this.isTelegramTask(item) && eligible(item));
+          if (telegram) return telegram;
+        }
+        return heavy < heavyLimit && this.uploadingFiles.find(item => !this.isTelegramTask(item) && eligible(item));
+      },
+      async runFileTask(item) {
+        item.inFlight = true;
+        item.runToken = (item.runToken || 0) + 1;
+        const token = item.runToken;
         try {
-          for (;;) {
-            if (this.schedulerDisposed) return;
-            const epoch = this.uploadEpoch;
-            await this.runUploadPool(epoch);
-            if (this.schedulerDisposed) return;
-            if (this.uploadEpoch !== epoch) continue;
-            if (this.pickNextUploadTask(true) || this.pickNextUploadTask(false)) continue;
-            break;
-          }
-        } finally {
-          this._drainActive = false;
-          this.uploadSchedulerRunning = false;
-        }
-        if (!this.schedulerDisposed && (this.pickNextUploadTask(true) || this.pickNextUploadTask(false))) {
-          this.dispatchUploads();
-        }
-      },
-      /* 可派发任务：用户想跑、尚未开工、且没被标记取消 */
-      pickNextUploadTask(preferTelegram) {
-        const inFlight = { light: 0, heavy: 0 };
-        for (const f of this.uploadingFiles) {
-          if (f.inFlight) inFlight[this.isTelegramTask(f) ? "light" : "heavy"]++;
-        }
-        const lightN = this.concurrencyForPool("light");
-        const heavyN = this.concurrencyForPool("heavy");
-        const canRun = (item) => {
-          const blocked = this.isTelegramTask(item) ? inFlight.light >= lightN : inFlight.heavy >= heavyN;
-          return !item.inFlight && item.want === "run" && !item.cancelRequested && !item.autoRetryExhausted && (item.status === "waiting" || item.status === "error") && !blocked;
-        };
-        const preferred = this.uploadingFiles.find((f) => this.isTelegramTask(f) === preferTelegram && canRun(f));
-        if (preferred) return preferred;
-        return this.uploadingFiles.find(canRun) || null;
-      },
-      async runUploadPool(epoch) {
-        const worker = async (preferTelegram, pool) => {
-          const limit = this.concurrencyForPool(pool);
-          for (let i = 0; i < limit; i++) {
-            for (;;) {
-              if (this.schedulerDisposed) return;
-              const item = this.pickNextUploadTask(preferTelegram);
-              if (!item) {
-                /* 本代已过期：不再从这一代派发新任务，交回 drain 用新配置重排 */
-                if (this.uploadEpoch !== epoch) return;
-                return;
-              }
-              item.inFlight = true;
-              item.runToken = (item.runToken || 0) + 1;
-              const token = item.runToken;
-              try {
-                const run = async (locked) => {
-                  this.assertTaskRunning(item, token);
-                  if (!locked) {
-                    const message = "另一个页面正在处理此文件，请稍后再试。";
-                    item.status = "error";
-                    item.statusText = message;
-                    item.error = message;
-                    item.autoRetryExhausted = true;
-                    return;
-                  }
-                  if (item.transferId && transfers.read(item.transferId)?.status === "success") {
-                    this.finishUploadTask(item);
-                    return;
-                  }
-                  item.status = "uploading";
-                  item.statusText = "上传中";
-                  item.statusTone = "";
-                  item.statusHint = "";
-                  item.error = null;
-                  try {
-                    window.KVaultUploadMetrics?.start(item, "file");
-                    await this.uploadOne(item, token);
-                    window.KVaultUploadMetrics?.finish(item, "complete");
-                    this.finishUploadTask(item);
-                    this.recordTransfer(item, "success");
-                  } catch (err) {
-                    this.handleUploadError(item, err, token);
-                    if (item.runToken === token && (item.status === "blocked" ||
-                        (item.status === "error" && item.autoRetryExhausted))) {
-                      window.KVaultUploadMetrics?.finish(item, "failed");
-                      this.recordTransfer(item, "failed", item.error);
-                    }
-                  }
-                };
-                if (item.transferId) await transfers.withLock(item.transferId, run);
-                else await run(true);
-              } catch (err) {
-                this.handleUploadError(item, err, token);
-              } finally {
-                item.inFlight = false;
-                item.xhr = null;
-                if (!this.schedulerDisposed && item.want === "run" && !item.cancelRequested && item.status === "waiting") {
-                  this.uploadEpoch++;
-                }
-              }
-              if (this.uploadEpoch !== epoch) return;
+          const run = async (locked) => {
+            this.assertTaskRunning(item, token);
+            if (!locked) {
+              const message = "另一个页面正在处理此文件，请稍后再试。";
+              item.status = "error";
+              item.statusText = message;
+              item.error = message;
+              item.autoRetryExhausted = true;
+              return;
             }
-          }
-        };
-        const lightN = this.concurrencyForPool("light");
-        const heavyN = this.concurrencyForPool("heavy");
-        if (lightN <= 1 && heavyN <= 1) { await worker(true, "light"); return; }
-        await Promise.all([worker(true, "light"), worker(false, "heavy")]);
+            if (item.transferId && transfers.read(item.transferId)?.status === "success") {
+              this.finishUploadTask(item);
+              return;
+            }
+            item.status = "uploading";
+            item.statusText = "上传中";
+            item.statusTone = "";
+            item.statusHint = "";
+            item.error = null;
+            try {
+              window.KVaultUploadMetrics?.start(item, "file");
+              await this.uploadOne(item, token);
+              window.KVaultUploadMetrics?.finish(item, "complete");
+              this.finishUploadTask(item);
+              this.recordTransfer(item, "success");
+            } catch (err) {
+              this.handleUploadError(item, err, token);
+              if (item.runToken === token && (item.status === "blocked" ||
+                  (item.status === "error" && item.autoRetryExhausted))) {
+                window.KVaultUploadMetrics?.finish(item, item.outcomeUnknown ? "unknown" : "failed");
+                this.recordTransfer(item, "failed", item.error);
+              }
+            }
+          };
+          if (item.transferId) await transfers.withLock(item.transferId, run);
+          else await run(true);
+        } catch (err) {
+          this.handleUploadError(item, err, token);
+        } finally {
+          item.inFlight = false;
+          item.xhr = null;
+        }
       },
       finishUploadTask(item) {
         /* 终态前必须丢掉还没落地的进度 patch：那是一次比当前 round 更早的采样，
@@ -4073,17 +2009,26 @@
           this.showToast(item.error, "error");
           return;
         }
-        /* 超长频控（> 5 分钟，如 Telegram FloodWait 600s）：不再挂起页面空等或自动重派，
-           保留已完成分片断点并置 autoRetryExhausted，让用户稍后点击续传。 */
+        // A bulk action must not resend a potentially committed upload.
+        if (UploadEngine.isUnknownResult(err)) {
+          item.outcomeUnknown = true;
+          item.autoRetryExhausted = true;
+          item.status = "error";
+          item.statusText = "上传结果待确认";
+          item.error = msg;
+          return;
+        }
+        /* 超长频控（> 5 分钟）不在页面空等，保留断点供后续续传。 */
         if (err?.longCooldown) {
           item.autoRetryExhausted = true;
           item.status = "error";
           item.statusTone = "warn";
           const sec = Math.max(301, Math.ceil((Number(err.retryAfterMs) || 301000) / 1000));
           const mins = Math.max(5, Math.ceil(sec / 60));
-          item.statusText = "Telegram 长时间频控，已保存断点";
+          item.statusText = item.uploadId ? "Telegram 长时间频控，已保存断点" : "Telegram 长时间频控";
           item.statusHint = `需等待约 ${mins} 分钟，已完成分片已保留，请稍后点击续传`;
-          item.error = `Telegram 频控要求等待约 ${mins} 分钟，已完成分片已保留，请稍后点击续传`;
+          if (!item.uploadId) item.statusHint = `请在约 ${mins} 分钟后重试`;
+          item.error = item.statusHint;
           this.showToast(item.error, "warn");
           return;
         }
@@ -4117,15 +2062,8 @@
            之前只依赖 abort 回调里的 handleUploadError 去清，
            一旦 abort 回调没来（请求已收尾），速率行就会僵在展开态。 */
         item.speed = "";
-        if (item.uploadId && item.fileId && Array.isArray(item.chunkDone) && item.chunkDone.length) {
-          this.writeResumeState(item.fileId, {
-            uploadId: item.uploadId,
-            chunkSize: item.chunkSize || 0,
-            fileName: item.name,
-            size: item.size,
-            mode: item.targetMode || this.storageMode,
-          });
-        }
+        const checkpoint = fileUploader.pausedChunkCheckpoint(item, item.targetMode || this.storageMode);
+        if (checkpoint) this.writeResumeState(item.fileId, checkpoint);
       },
       scheduleQueueCleanup() {
         if (this.queueCleanupTimer) return;
@@ -4153,6 +2091,7 @@
             const f = this.uploadingFiles[i];
             if (!predicate(f)) continue;
             if (beforeRemove) beforeRemove(f);
+            removedWorkbenchFile(f);
             this.uploadingFiles.splice(i, 1);
             removed++;
           }
@@ -4160,157 +2099,109 @@
           await yieldToBrowser();
         }
       },
+      measureUploadRetry(task, cooldown, wait) {
+        return this.measureUpload(task, "retryWaitMs", () =>
+          cooldown ? this.measureUpload(task, "cooldownMs", wait) : wait());
+      },
       measureUpload(task, field, run) {
         const metrics = window.KVaultUploadMetrics;
         return metrics ? metrics.measure(task, field, run) : run();
       },
-      async uploadOne(item, token) {
+      buildFileUploadContext(item, token, onComplete) {
         const mode = item.targetMode || this.storageMode;
         const limit = this.getUploadLimit(mode);
-        const threshold = this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024;
-        if (item.uploadId || (item.file.size > threshold && limit.supportsChunkUpload)) {
-          await this.chunkedUpload(item, token);
-        }
-        else await this.directUpload(item, token);
-      },
-      async directUpload(item, token) {
-        const mode = item.targetMode || this.storageMode;
-        const shareOptions = this.buildShareOptions();
-        const buildFormData = () => {
-          const formData = new FormData();
-          formData.append("file", item.file);
-          formData.append("storageMode", mode);
-          formData.append("folderPath", item.folderPath ?? this.folderPath);
-          if (shareOptions) {
-            Object.entries(shareOptions).forEach(([key, value]) => {
-              if (value !== undefined && value !== null && value !== "") formData.append(key, String(value));
-            });
-          }
-          return formData;
+        return {
+          item,
+          mode,
+          folderPath: item.folderPath ?? this.folderPath,
+          shareOptions: this.buildShareOptions(),
+          limit,
+          directThreshold: this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024,
+          strictNoReplay: false,
+          disableResumeLookup: Boolean(this.transferRetryId),
+          endpoint: action => this.fileUploadEndpoint(action),
+          isActive: () => item.runToken === token,
+          assertActive: () => this.assertTaskRunning(item, token),
+          withSlot: (slotMode, send, bytes, adaptiveR2) => this.withFileUploadSlot(slotMode, item, token, send, bytes, adaptiveR2),
+          sendXhr: (url, body, onProgress, timeoutMs, contentType, sha256, ticket, headers) =>
+            this.xhrUpload(url, body, onProgress, timeoutMs, item, contentType, sha256, ticket, headers),
+          fetchControl: (url, options, timeoutMs) => this.fetchWithAbort(item, token, url, options, timeoutMs),
+          hashBlob: blob => this.hashFileBlob(blob),
+          computeFileId: file => this.computeFileId(file),
+          resolveChunkSize: (m, size) => this.resolveChunkSizeForMode(m, size),
+          readResume: id => this.readResumeState(id),
+          writeResume: (id, state) => this.writeResumeState(id, state),
+          clearResume: id => this.clearResumeState(id),
+          computeDelay: (attempt, baseMs, maxMs, retryAfterMs) => this.computeRetryDelay(attempt, baseMs, maxMs, retryAfterMs),
+          waitForOnline: err => this.waitForOnlineWhileRunning(item, token, err),
+          sleep: ms => this.sleepWhileRunning(item, ms, token),
+          sleepCountdown: (ms, onTick) => this.sleepWithCountdown(item, ms, token, onTick),
+          measure: (field, run) => this.measureUpload(item, field, run),
+          measureRetry: (cooldown, waitFn) => this.measureUploadRetry(item, cooldown, waitFn),
+          onStatus: (text, tone, hint) => {
+            if (item.runToken !== token) return;
+            if (text !== undefined) item.statusText = text;
+            if (tone !== undefined) item.statusTone = tone;
+            if (hint !== undefined) item.statusHint = hint;
+          },
+          onProgress: (bytes, speedBps) => {
+            const patch = { uploadedBytes: bytes, progress: UploadEngine.computeProgressPercent(bytes, item.size) };
+            if (speedBps !== undefined) patch.speed = this.formatSpeed(speedBps);
+            setQueueView(item, patch);
+          },
+          onPartProgress: bytes => setQueueView(item, {
+            uploadedBytes: bytes,
+            progress: UploadEngine.computeProgressPercent(bytes, item.file.size),
+          }),
+          onPartSpeed: (bps, remaining) => setQueueView(item, { speed: this.formatSpeedWithEta(bps, remaining) }),
+          onClearSpeed: () => setQueueView(item, { speed: "" }),
+          onResetProgress: () => setQueueView(item, { uploadedBytes: 0, progress: 0, speed: "" }),
+          onFreshSession: () => { item.progress = 0; item.uploadedBytes = 0; },
+          onBeforeParts: () => dropQueueView(item),
+          onCheckpoint: bytes => {
+            item.uploadedBytes = bytes;
+            item.progress = UploadEngine.computeProgressPercent(bytes, item.file.size);
+          },
+          onEnteringComplete: (bytes, statusText, statusHint) => {
+            dropQueueView(item);
+            item.status = "processing";
+            item.statusText = statusText;
+            item.statusTone = "info";
+            item.statusHint = statusHint;
+            item.speed = "";
+            item.uploadedBytes = bytes;
+            item.progress = UploadEngine.computeProgressPercent(bytes, item.file.size);
+          },
+          onComplete,
         };
-        const MAX_DIRECT_ATTEMPTS = 3;
-        let data = null;
-        for (let attempt = 1; attempt <= MAX_DIRECT_ATTEMPTS; attempt++) {
-          this.assertTaskRunning(item, token);
-          let lastTime = Date.now();
-          let lastLoaded = 0;
-          if (attempt === 1) item.statusText = "上传中";
-          try {
-            data = await this.withFileUploadSlot(mode, item, token, () => this.xhrUpload(`${this.baseURL}/upload`, buildFormData(), (loaded, total) => {
-              /* 过期令牌的进度一律丢弃，避免旧请求把新进度条拽回去 */
-              if (item.runToken !== token) return;
-              const now = Date.now();
-              const diff = (now - lastTime) / 1000;
-              /* 三个展示字段合成一次合帧写入：XHR 的 onprogress 约每 50ms 就来一次，
-                 逐个赋值会让每次回调都演变成一次全队列重渲染（见 setQueueView 注释） */
-              if (total > 0 && loaded >= total) {
-                item.statusText = "等待存储确认";
-                item.statusTone = "info";
-              }
-              const patch = { uploadedBytes: loaded, progress: Math.min(99, Math.round((loaded / total) * 100)) };
-              if (diff >= 0.4) {
-                patch.speed = this.formatSpeed((loaded - lastLoaded) / diff);
-                lastTime = now;
-                lastLoaded = loaded;
-              }
-              setQueueView(item, patch);
-            }, this.estimateTimeout(item.size), item));
-            break;
-          } catch (err) {
-            if (err?.message === "__ABORTED__") throw err;
-            this.assertTaskRunning(item, token);
-            if (!this.isTransientUploadError(err) || attempt >= MAX_DIRECT_ATTEMPTS) throw err;
-            setQueueView(item, { uploadedBytes: 0, progress: 0, speed: "" });
-            await this.waitForOnlineWhileRunning(item, token);
-            this.assertTaskRunning(item, token);
-            const wait = this.computeRetryDelay(attempt, 600, 8000, err.retryAfterMs);
-            item.statusText = `上传重试 (${attempt}/${MAX_DIRECT_ATTEMPTS - 1})...`;
-            await this.measureUpload(item, "retryWaitMs", () => this.sleepWhileRunning(item, wait, token));
-          }
-        }
-        if (item.runToken !== token) throw new Error("__ABORTED__");
-        if (Array.isArray(data) && data[0]?.error) throw new Error(KVault.errorMessage(data[0], "上传未成功"));
-        const src = data?.[0]?.src;
-        if (!src) throw new Error("上传未返回文件地址");
-        window.KVaultUploadMetrics?.confirmed(item, item.size);
-        const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${src}`, size: item.size, selected: false };
-        this.applyShareResult(uploadedObj, data[0]);
-        this.uploadedFiles.unshift(uploadedObj);
-        this.addToHistory(uploadedObj, mode, item.folderPath);
-        this.submitThumbnail(item.file, src);
       },
-      /* ===== 缩略图提交 =====
-         上传成功后，用浏览器把原图压成一张小图，再单独 PUT 给后端
-         （为什么不是随上传表单一起提交：直传与分片是两条独立落库路径，
-         只有「拿到 fileKey 后再传一次」能让它们共用同一段代码）。
-         纯增强：刻意不 await、不把异常抛给调用方 —— 失败只是这次没有缩略图，
-         列表里会 302 回原图，绝不能因此影响上传本身的成败。 */
-      async submitThumbnail(file, src) {
-        try {
-          const KV = window.KVault;
-          if (!KV || typeof KV.makeThumbnail !== "function") return;
-          const key = String(src || "").replace(/^\/?file\//, "");
-          if (!file || !key) return;
-          const thumb = await KV.makeThumbnail(file);
-          if (!thumb || !thumb.blob) return;
-          const res = await fetch(`${this.baseURL}/api/thumb/${encodeURIComponent(key)}`, {
-            method: "PUT",
-            headers: { "Content-Type": thumb.type || "image/webp" },
-            body: thumb.blob,
-            credentials: "include",
-          });
-          if (!res.ok) console.warn("thumbnail upload skipped:", res.status);
-        } catch (error) {
-          console.warn("thumbnail upload failed:", error && error.message);
-        }
+      uploadOne(item, token) {
+        return fileUploader.uploadFile(this.buildFileUploadContext(item, token,
+          (result, task, mode, protocol) => this.acceptFileUpload(task, result, mode, protocol)));
       },
-      async prepareTelegramSend(part, signal, onWait) {
-        while (true) {
-          signal.throwIfAborted();
-          if (document.hidden) {
-            await this.sleepUrlWait(1000, signal);
-            continue;
-          }
-          const started = Date.now();
-          const controller = new AbortController();
-          const abort = () => controller.abort();
-          signal.addEventListener("abort", abort, { once: true });
-          const timeout = setTimeout(abort, 15000);
-          let res, data;
-          try {
-            res = await fetch(`${this.baseURL}/api/chunked-upload/prepare`, {
-              method: "POST", credentials: "include", signal: controller.signal,
-              headers: { "Content-Type": "application/json" }, body: JSON.stringify(part),
-            });
-            data = await res.json().catch(() => null);
-          } catch (error) {
-            signal.throwIfAborted();
-            if (controller.signal.aborted) throw this.uploadResponseError(408, { timedOut: true }, "申请发送超时");
-            throw error;
-          } finally {
-            clearTimeout(timeout);
-            signal.removeEventListener("abort", abort);
-          }
-          signal.throwIfAborted();
-          if (!res.ok) throw this.uploadResponseError(res.status, data, "申请发送失败",
-            this.parseRetryAfterMs(res.headers.get("Retry-After")));
-          if (data?.state === "confirmed") return data;
-          if (data?.state === "send" && data.ticket) {
-            if (document.hidden) continue;
-            if (Date.now() - started + 250 >= data.validForMs || !Number.isFinite(data.validForMs)) {
-              throw this.uploadResponseError(409, { code: "PREPARE_REQUIRED", retryable: true }, "发送许可即将到期");
-            }
-            return data;
-          }
-          if (data?.state !== "wait" || !Number.isFinite(data.retryAt)) throw new Error("分片许可响应无效");
-          const delay = Math.max(250, data.retryAt - Date.now());
-          if (data.reason === "cooldown" && delay > 300000) {
-            const error = this.uploadResponseError(429, { code: "TG_RATE_LIMITED" }, "Telegram 长时间频控", delay);
-            error.longCooldown = true;
-            throw error;
-          }
-          await this.sleepUrlWait(delay, signal, onWait);
-        }
+      submitThumbnail,
+      startTelegramPart(task, pacing) {
+        UploadEngine.startTelegramPart(task, pacing, window.KVaultUploadMetrics, () => performance.now());
+      },
+      noteTelegramReceipt(pacing, receipt) {
+        UploadEngine.noteTelegramReceipt(pacing, receipt, () => performance.now());
+      },
+      prepareTelegramSend(part, signal, onWait, task, pacing) {
+        return UploadEngine.prepareTelegramSend(part, {
+          endpoint: this.fileUploadEndpoint("prepare"),
+          signal,
+          onWait,
+          task,
+          pacing,
+          doc: typeof document !== "undefined" ? document : undefined,
+          fetcher: (...args) => fetch(...args),
+          perfNow: () => performance.now(),
+          dateNow: () => Date.now(),
+          metrics: window.KVaultUploadMetrics,
+          measure: (field, run) => this.measureUpload(task, field, run),
+          sleep: (ms, sig, tick) => this.sleepUrlWait(ms, sig, tick),
+          kvault: typeof KVault !== "undefined" ? KVault : undefined,
+        });
       },
       /* 任务已不该继续跑时立刻中断当前调用栈 */
       assertTaskRunning(item, token) {
@@ -4357,348 +2248,18 @@
           }, Math.min(step, Math.max(1, totalMs)));
         });
       },
-      async chunkedUpload(item, token) {
-        const file = item.file;
-        const mode = item.targetMode || this.storageMode;
-        const ChunkScheduler = window.KVaultChunkScheduler;
-        const modeMinChunkSize = mode === "telegram" ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
-        if (!item.fileId) { item.statusText = "计算文件指纹..."; item.statusTone = "info"; item.statusHint = ""; item.fileId = await this.measureUpload(item, "fingerprintMs", () => this.computeFileId(file)); }
-        this.assertTaskRunning(item, token);
-
-        /* 恢复本地持久化断点（刷新页面/重选同一文件时直接带回 uploadId / chunkSize / parts） */
-        let savedChunkSize = 0;
-        if (!item.uploadId && !this.transferRetryId) {
-          const saved = this.readResumeState(item.fileId);
-          if (saved && saved.uploadId && saved.size === file.size && saved.mode === mode && saved.fileName === file.name) {
-            item.uploadId = saved.uploadId;
-            if (Number.isInteger(saved.chunkSize) && saved.chunkSize >= modeMinChunkSize) savedChunkSize = saved.chunkSize;
+      acceptFileUpload(item, result, mode, protocol) {
+        if (!result?.src) throw new Error("上传未返回文件地址");
+        let chunkedPart;
+        if (protocol === "chunked") {
+          if (mode === "telegram" && item.chunkSize > 0 && item.size > item.chunkSize) {
+            chunkedPart = { chunkSize: item.chunkSize, totalChunks: Math.ceil(item.size / item.chunkSize) };
           }
-        } else if (Number.isInteger(item.chunkSize) && item.chunkSize >= modeMinChunkSize) {
-          savedChunkSize = item.chunkSize;
+          item.virtualChunk = chunkedPart || null;
+          this.clearResumeState(item.fileId);
+          fileUploader.endChunkSession(item);
+          item.uploadedBytes = item.size;
         }
-
-        const MAX_SESSION_ATTEMPTS = 3;
-        const checksumsBySize = new Map();
-        let forceFreshSession = false;
-        let repairMissingChunks = null;
-        for (let sessionAttempt = 1; sessionAttempt <= MAX_SESSION_ATTEMPTS; sessionAttempt++) {
-          this.assertTaskRunning(item, token);
-          const defaultChunkSize = this.resolveChunkSizeForMode(mode, file.size);
-          const maxBackendChunk = mode === "r2" ? 50 * 1024 * 1024 : (mode === "telegram" ? 18 * 1024 * 1024 : 20 * 1024 * 1024);
-          const plannedChunkSize = (item.uploadId && savedChunkSize >= modeMinChunkSize && savedChunkSize <= maxBackendChunk && Math.ceil(file.size / savedChunkSize) <= MAX_TOTAL_CHUNKS)
-            ? savedChunkSize
-            : defaultChunkSize;
-          const plannedTotalChunks = Math.ceil(file.size / plannedChunkSize);
-          const isResume = Boolean(item.uploadId) && !forceFreshSession;
-          if (!isResume) { item.progress = 0; item.uploadedBytes = 0; }
-          item.statusText = repairMissingChunks
-            ? `补传缺失分片 (${repairMissingChunks.length} 片)...`
-            : isResume ? "恢复上传..." : "初始化任务...";
-          item.statusTone = "info";
-          item.statusHint = "";
-
-          /* init 控制面支持最多 3 次瞬态重试（含离线等待与 Retry-After） */
-          let initData = null;
-          const maxInitAttempts = 3;
-          for (let initAttempt = 1; initAttempt <= maxInitAttempts; initAttempt++) {
-            this.assertTaskRunning(item, token);
-            try {
-              const initRes = await this.measureUpload(item, "initMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/init`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  uploadProtocol: 2, fileName: file.name, fileSize: file.size, fileType: file.type,
-                  totalChunks: plannedTotalChunks, chunkSize: plannedChunkSize, storageMode: mode,
-                  folderPath: item.folderPath ?? this.folderPath,
-                  shareOptions: this.buildShareOptions(),
-                  fileId: item.fileId, resume: !forceFreshSession, uploadId: forceFreshSession ? undefined : (item.uploadId || undefined),
-                  recoverCompleted: Boolean(!forceFreshSession && item.uploadId && (mode === "telegram" || mode === "r2" || this.transferRetryId)),
-                }),
-              }));
-              initData = await initRes.json().catch(() => null);
-              if (initRes.ok && initData) break;
-              const retryAfterMs = this.parseRetryAfterMs(initRes.headers.get("Retry-After"));
-              throw this.uploadResponseError(initRes.status, initData, "初始化分片失败", retryAfterMs);
-            } catch (err) {
-              if (err?.message === "__ABORTED__") throw err;
-              this.assertTaskRunning(item, token);
-              if (!this.isTransientUploadError(err) || initAttempt >= maxInitAttempts) throw err;
-              await this.waitForOnlineWhileRunning(item, token);
-              this.assertTaskRunning(item, token);
-              const wait = this.computeRetryDelay(initAttempt, 500, 8000, err.retryAfterMs);
-              await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
-                item.statusText = `初始化重试 (${initAttempt}/${maxInitAttempts - 1})，${sec}s 后继续`;
-                item.statusTone = "warn";
-              }));
-            }
-          }
-          this.assertTaskRunning(item, token);
-          forceFreshSession = false;
-
-          if (initData.completed === true) {
-            if (initData.completionSha256) {
-              const hashes = [];
-              item.statusText = "正在核对已完成的上传...";
-              for (let start = 0; start < file.size; start += initData.chunkSize) {
-                hashes.push(await this.hashUploadPart(file.slice(start, start + initData.chunkSize), item, token));
-              }
-              const observed = await this.hashFileBlob(new Blob([hashes.join("")]));
-              this.assertTaskRunning(item, token);
-              if (observed !== initData.completionSha256) {
-                forceFreshSession = true;
-                item.uploadId = null;
-                item.chunkSize = 0;
-                item.chunkDone = [];
-                item.parts = null;
-                savedChunkSize = 0;
-                this.clearResumeState(item.fileId);
-                continue;
-              }
-            }
-            this.acceptChunkedUpload(item, initData.result, mode);
-            return;
-          }
-          const uploadId = initData.uploadId || item.uploadId;
-          const effectiveMode = initData.storageMode || mode;
-          const isR2Streaming = effectiveMode === "r2";
-          const isTelegramChunked = effectiveMode === "telegram" || initData.telegramChunked === true;
-          const effectiveMinChunk = isTelegramChunked ? 1 * 1024 * 1024 : MIN_CHUNK_SIZE;
-          const chunkSize = (Number.isInteger(initData.chunkSize) && initData.chunkSize >= effectiveMinChunk)
-            ? initData.chunkSize
-            : plannedChunkSize;
-          const totalChunks = (Number.isInteger(initData.totalChunks) && initData.totalChunks > 0)
-            ? initData.totalChunks
-            : Math.ceil(file.size / chunkSize);
-          const isFreshTask = !item.uploadId || uploadId !== item.uploadId;
-          if (isFreshTask && (item.chunkDone?.length || item.parts?.length)) this.clearResumeState(item.fileId);
-
-          const integrity = item.fileId.startsWith("sha256-sample-v1-");
-          const serverDone = initData.uploadedChunks || [];
-          let hashes = checksumsBySize.get(chunkSize);
-          if (!hashes) {
-            hashes = new Map();
-            checksumsBySize.set(chunkSize, hashes);
-          }
-          const getPartHash = (index, blob = file.slice(index * chunkSize, (index + 1) * chunkSize)) => {
-            if (!hashes.has(index)) hashes.set(index, this.hashUploadPart(blob, item, token));
-            return hashes.get(index);
-          };
-          const serverHashes = initData.partChecksums || {};
-          const candidates = integrity ? [...new Set(serverDone)].filter(index =>
-            index < totalChunks && !repairMissingChunks?.includes(index)
-          ).sort((a, b) => a - b) : [];
-          // Verify every persisted receipt before entering either network queue.
-          let verified = 0;
-          for (const index of candidates) {
-            this.assertTaskRunning(item, token);
-            item.statusText = `正在校验已传分片 (${verified}/${candidates.length})`;
-            if ((isTelegramChunked && index !== verified) || !serverHashes[index] ||
-                await getPartHash(index) !== serverHashes[index]) break;
-            verified++;
-            item.statusText = `正在校验已传分片 (${verified}/${candidates.length})`;
-          }
-          if (verified !== candidates.length) {
-            forceFreshSession = true;
-            repairMissingChunks = null;
-            item.uploadId = null;
-            savedChunkSize = 0;
-            this.clearResumeState(item.fileId);
-            if (sessionAttempt === MAX_SESSION_ATTEMPTS) throw new Error("续传分片与所选文件不匹配");
-            continue;
-          }
-
-          const doneSet = new Set(integrity ? candidates : serverDone);
-          const collectedParts = (initData.parts || []).filter(p => doneSet.has(p.partNumber - 1));
-          repairMissingChunks = null;
-          let uploadedBase = ChunkScheduler.computeUploadedBytes(doneSet, chunkSize, file.size);
-          item.uploadId = uploadId;
-          item.chunkSize = chunkSize;
-          const checkpoint = () => {
-            item.chunkDone = [...doneSet];
-            item.parts = collectedParts.slice();
-            this.writeResumeState(item.fileId, { uploadId, chunkSize, size: file.size, fileName: file.name, mode });
-            item.uploadedBytes = uploadedBase;
-            item.progress = ChunkScheduler.computeProgressPercent(uploadedBase, file.size);
-          };
-          dropQueueView(item);
-          checkpoint();
-
-          // The page semaphore is shared with URL imports. Each retry returns to
-          // prepare, even after a timeout, lost acknowledgement or expired ticket.
-          const pending = Array.from({ length: totalChunks }, (_, i) => i).filter(i => !doneSet.has(i));
-          let cursor = 0;
-          let failed;
-          const sendPart = async index => {
-            const blob = file.slice(index * chunkSize, (index + 1) * chunkSize);
-            const sha256 = integrity ? await getPartHash(index, blob) : undefined;
-            const part = { uploadId, chunkIndex: index, size: blob.size, sha256, attemptId: crypto.randomUUID() };
-            const url = `${this.baseURL}/api/chunked-upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${index}`;
-            for (let attempt = 1; ; attempt++) {
-              this.assertTaskRunning(item, token);
-              try {
-                const receipt = await this.withFileUploadSlot(effectiveMode, item, token, async signal => {
-                  let ticket;
-                  if (isTelegramChunked) {
-                    item.statusText = `正在申请发送第 ${index + 1} 片`;
-                    const permit = await this.prepareTelegramSend(part, signal, sec => {
-                      item.statusText = `等待频道可用 (${sec}s) · 已确认 ${doneSet.size}/${totalChunks} 片`;
-                    });
-                    if (permit.state === "confirmed") return permit;
-                    ticket = permit.ticket;
-                  }
-                  this.assertTaskRunning(item, token);
-                  item.statusText = `正在发送第 ${index + 1}/${totalChunks} 片`;
-                  const start = Date.now();
-                  return this.measureUpload(item, "transferMs", () => this.xhrUpload(url, blob, loaded => {
-                    if (item.runToken !== token) return;
-                    if (loaded === blob.size) item.statusText = `第 ${index + 1} 片已发送，等待存储确认`;
-                    setQueueView(item, { speed: this.formatSpeedWithEta(loaded * 1000 / Math.max(1, Date.now() - start),
-                      Math.max(0, file.size - uploadedBase - loaded)) });
-                  }, 300000, item, "application/octet-stream", sha256, ticket));
-                });
-                this.assertTaskRunning(item, token);
-                if (!receipt?.success || (sha256 && receipt.sha256 !== sha256) ||
-                    ((isTelegramChunked || isR2Streaming) && (receipt.partNumber !== index + 1 || !receipt.etag))) {
-                  throw new Error("存储回执与发送的分片不匹配");
-                }
-                if (receipt.etag) collectedParts.push({ partNumber: receipt.partNumber, etag: receipt.etag });
-                doneSet.add(index);
-                uploadedBase += blob.size;
-                if (!receipt.reused) window.KVaultUploadMetrics?.confirmed(item, blob.size);
-                checkpoint();
-                return;
-              } catch (err) {
-                this.assertTaskRunning(item, token);
-                err.chunkIndex = index;
-                setQueueView(item, { speed: "" });
-                if (err.code === "TG_RATE_LIMITED" && err.retryAfterMs > 300000) err.longCooldown = true;
-                if (err.longCooldown || this.isUploadExpiredError(err) || !this.isTransientUploadError(err) || attempt >= 5) {
-                  err.chunkRetryExhausted = !this.isUploadExpiredError(err);
-                  throw err;
-                }
-                await this.waitForOnlineWhileRunning(item, token);
-                const delay = Math.max(err.retryAfterMs || 0, this.computeRetryDelay(attempt, 2000, 30000));
-                await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, delay, token, sec => {
-                  item.statusText = `第 ${index + 1} 片等待恢复 (${sec}s)`;
-                }));
-              }
-            }
-          };
-          const runWorker = async () => {
-            while (!failed && cursor < pending.length) {
-              const index = pending[cursor++];
-              try { await sendPart(index); } catch (error) { failed ??= error; }
-            }
-          };
-          await Promise.all(Array.from({ length: isR2Streaming ? 2 : 1 }, runWorker));
-          if (failed) {
-            if (this.isUploadExpiredError(failed) && sessionAttempt < MAX_SESSION_ATTEMPTS) {
-              forceFreshSession = true;
-              item.uploadId = null;
-              continue;
-            }
-            throw failed;
-          }
-
-          this.assertTaskRunning(item, token);
-          dropQueueView(item);
-          item.status = "processing";
-          item.statusText = isTelegramChunked ? "正在生成文件清单..." : "校验与合并中...";
-          item.statusTone = "info";
-          item.statusHint = isTelegramChunked ? `全部分片（${totalChunks}/${totalChunks}）已写入 Telegram` : "";
-          item.speed = "";
-          item.uploadedBytes = uploadedBase;
-          item.progress = ChunkScheduler.computeProgressPercent(uploadedBase, file.size);
-
-          /* complete 阶段支持最多 5 次重试（覆盖网络抖动、5xx、R2_HEAD_RETRY、
-             R2_COMPLETE_RETRY 及 object_ready 下的可重试 METADATA_WRITE_FAILED） */
-          collectedParts.sort((a, b) => a.partNumber - b.partNumber);
-          const partChecksums = integrity
-            ? await Promise.all(Array.from({ length: totalChunks }, (_, index) => getPartHash(index)))
-            : undefined;
-          let completeData = null;
-          let sessionExpiredAtComplete = false;
-          let missingTelegramChunks = null;
-          const maxCompleteAttempts = 5;
-          for (let attempt = 1; attempt <= maxCompleteAttempts; attempt++) {
-            this.assertTaskRunning(item, token);
-            try {
-              const completeRes = await this.measureUpload(item, "completeMs", () => this.fetchWithAbort(item, token, `${this.baseURL}/api/chunked-upload/complete`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ uploadId, parts: collectedParts, partChecksums }),
-              }));
-              completeData = await completeRes.json().catch(() => null);
-              if ((integrity || isTelegramChunked) && completeData?.code === "CHUNKS_INCOMPLETE" &&
-                  sessionAttempt < MAX_SESSION_ATTEMPTS) {
-                missingTelegramChunks = Array.isArray(completeData.missingChunks) ? completeData.missingChunks : [];
-                break;
-              }
-              if (completeRes.ok && completeData) break;
-              const retryAfterMs = this.parseRetryAfterMs(completeRes.headers.get("Retry-After"));
-              throw this.uploadResponseError(completeRes.status, completeData, "合并分片失败", retryAfterMs);
-            } catch (err) {
-              if (err?.message === "__ABORTED__") throw err;
-              this.assertTaskRunning(item, token);
-              if ((this.isUploadExpiredError(err) || err?.code === "UPLOAD_CONTENT_CHANGED") && sessionAttempt < MAX_SESSION_ATTEMPTS) {
-                sessionExpiredAtComplete = true;
-                break;
-              }
-              const retryableComplete = this.isTransientUploadError(err)
-                || err.code === "R2_HEAD_RETRY"
-                || err.code === "R2_COMPLETE_RETRY"
-                || err.retryable === true;
-              if (!retryableComplete || attempt >= maxCompleteAttempts) throw err;
-              await this.waitForOnlineWhileRunning(item, token);
-              this.assertTaskRunning(item, token);
-              const wait = this.computeRetryDelay(attempt, 1000, 12000, err.retryAfterMs);
-              await this.measureUpload(item, "retryWaitMs", () => this.sleepWithCountdown(item, wait, token, (sec) => {
-                item.statusText = `云端校验合并重试 (${attempt}/${maxCompleteAttempts - 1})，${sec}s 后继续`;
-                item.statusTone = "warn";
-              }));
-            }
-          }
-
-          if (missingTelegramChunks !== null) {
-            repairMissingChunks = missingTelegramChunks;
-            forceFreshSession = false;
-            continue;
-          }
-
-          if (sessionExpiredAtComplete) {
-            forceFreshSession = true;
-            repairMissingChunks = null;
-            item.uploadId = null;
-            item.chunkSize = 0;
-            item.chunkDone = [];
-            item.parts = null;
-            savedChunkSize = 0;
-            this.clearResumeState(item.fileId);
-            item.statusText = "云端上传会话已过期，正在自动重建...";
-            item.statusTone = "warn";
-            item.statusHint = "";
-            continue;
-          }
-
-          this.assertTaskRunning(item, token);
-          this.acceptChunkedUpload(item, completeData, mode);
-          return;
-        }
-      },
-      acceptChunkedUpload(item, result, mode) {
-        if (!result?.src) throw new Error("合并分片未返回文件地址");
-        /* 是否真的用了虚拟分片，必须在下面把 chunkSize 清零之前记下来：
-           它只用于完成后的极小提示（队列行 + 上传结果行），不参与协议。 */
-        const chunkedPart = mode === "telegram" && item.chunkSize > 0 && item.size > item.chunkSize
-          ? { chunkSize: item.chunkSize, totalChunks: Math.ceil(item.size / item.chunkSize) }
-          : null;
-        item.virtualChunk = chunkedPart;
-        this.clearResumeState(item.fileId);
-        item.uploadId = null;
-        item.chunkSize = 0;
-        item.chunkDone = [];
-        item.parts = null;
-        item.uploadedBytes = item.size;
         const uploadedObj = { name: item.name, fileName: item.name, url: `${this.baseURL}${result.src}`, size: item.size, selected: false };
         if (chunkedPart) {
           uploadedObj.chunked = true;
@@ -4711,9 +2272,16 @@
         this.submitThumbnail(item.file, result.src);
       },
       /* ===== 暂停 / 继续 / 重试（统一走意图 + 令牌 + 重调度） ===== */
-      retryUpload(file, fromScratch = false) {
-        if (!file || file.status === "blocked") return;
+      async retryUpload(file, fromScratch = false) {
+        if (!file || file.status === "blocked" || file.cancelPending || (file.outcomeUnknown && !file.uploadId)) return;
         if (!this.guardUploadAllowed()) return;
+        if (file.pendingComplete || file.reconcileOnly) fromScratch = false;
+        if (fromScratch && file.uploadId) {
+          file.want = "pause";
+          this.invalidateTaskRun(file);
+          if (!await this.confirmFileCancel(file)) return;
+        }
+        file.outcomeUnknown = false;
         file.targetMode = file.targetMode || this.resolveStorageForFile(file.size);
         file.status = "waiting";
         file.statusText = fromScratch ? "重新上传" : "等待续传";
@@ -4728,22 +2296,19 @@
         this.invalidateTaskRun(file);
         if (fromScratch) {
           window.KVaultUploadMetrics?.finish(file, "abort");
-          const oldUploadId = file.uploadId;
-          file.uploadId = null;
-          file.chunkDone = [];
-          file.parts = null;
+          fileUploader.endChunkSession(file, { forRestart: true });
           file.progress = 0;
           file.uploadedBytes = 0;
           this.clearResumeState(file.fileId);
-          if (oldUploadId) this.abortServerUpload(oldUploadId);
         } else if (file.chunkDone && file.chunkDone.length) {
           file.statusText = `续传（已完成 ${file.chunkDone.length} 个分片）`;
         }
+        trackWorkbenchUpload(this, file);
         this.restartUploadNow();
       },
       async retryAllFailed() {
         /* blocked 任务（访客被拒 / 登录失效）不参与批量续传，否则又会形成循环 */
-        const failed = this.uploadingFiles.filter((f) => f.status === "error" && f.want !== "stop");
+        const failed = this.uploadingFiles.filter((f) => f.status === "error" && f.want !== "stop" && !f.outcomeUnknown);
         if (!failed.length) return;
         if (!this.guardUploadAllowed()) return;
         const endBatch = beginBatchOp(failed.length);
@@ -4759,6 +2324,7 @@
             f.autoRetries = 0;
             f.autoRetryExhausted = false;
             this.invalidateTaskRun(f);
+            trackWorkbenchUpload(this, f);
           });
           this.restartUploadNow();
         } finally { endBatch(); }
@@ -4786,7 +2352,7 @@
         this.restartUploadNow();
       },
       async pauseAllUploads() {
-        const targets = this.uploadingFiles.filter((f) => f.status === "uploading" || f.status === "processing" || f.status === "waiting" || f.status === "error");
+        const targets = this.uploadingFiles.filter((f) => ["uploading", "processing", "waiting"].includes(f.status) || (f.status === "error" && !f.outcomeUnknown));
         if (!targets.length) return;
         /* 每个目标都要作废令牌并 abort 在飞 XHR，几十个同步做会占住主线程
            （实测 50+ 任务单块 1.8s）。分帧让出，期间主线程仍能响应输入。 */
@@ -4816,7 +2382,30 @@
         } finally { endBatch(); }
       },
       abortServerUpload(uploadId) {
-        void this.abortUrlChunkSession(uploadId);
+        return this.abortUrlChunkSession(uploadId);
+      },
+      async confirmFileCancel(file) {
+        if (!file.uploadId) return true;
+        if (file.cancelPending) return false;
+        file.cancelPending = true;
+        const original = file.uploadId;
+        let result;
+        try { result = await this.abortServerUpload(original); }
+        catch { result = "unknown"; }
+        finally { file.cancelPending = false; }
+        if (file.uploadId !== original) return false;
+        if (result === "canceled") return true;
+        file.cancelRequested = false;
+        file.want = "pause";
+        file.reconcileOnly = file.outcomeUnknown = file.autoRetryExhausted = true;
+        file.status = "error";
+        file.statusText = result === "published" ? "文件已发布，请核对文件列表" : "取消结果待确认";
+        file.error = "已保留原上传断点，请先核对文件列表。";
+        // Preserve even a zero-receipt task if cancellation was inconclusive.
+        this.writeResumeState(file.fileId, { ...(this.readResumeState(file.fileId) || {}),
+          uploadId: original, chunkSize: file.chunkSize, size: file.size, fileName: file.name, mode: file.targetMode || this.storageMode,
+          reconcileOnly: true, ...(file.pendingComplete ? { pendingComplete: file.pendingComplete } : {}) });
+        return false;
       },
       async clearUploadQueue() {
         const all = this.uploadingFiles.slice();
@@ -4827,19 +2416,32 @@
         try {
           /* abort 在飞 XHR 是这里最贵的一步，分帧执行避免一次性占满主线程。
              同时通知服务端终止未完成的分片会话并清理本地断点，防止 R2 孤儿分片泄漏。 */
+          const outstanding = [];
+          const removable = new Set();
           await forEachChunked(all, (f) => {
             this.invalidateTaskRun(f);
             if (f.status !== "success") {
               window.KVaultUploadMetrics?.finish(f, "abort");
-              if (f.uploadId) this.abortServerUpload(f.uploadId);
+              if (f.uploadId) { outstanding.push(f); return; }
               if (f.fileId) this.clearResumeState(f.fileId);
             }
+            removable.add(f);
             this.releaseTaskThumb(f);
             dropQueueView(f);
           });
+          const pending = outstanding.values();
+          const drain = async () => {
+            for (const f of pending) if (await this.confirmFileCancel(f)) {
+              this.clearResumeState(f.fileId);
+              this.releaseTaskThumb(f);
+              dropQueueView(f);
+              removable.add(f);
+            }
+          };
+          await Promise.all([drain(), drain()]);
           if (this.queueCleanupTimer) { clearTimeout(this.queueCleanupTimer); this.queueCleanupTimer = null; }
           /* 分批摘除而不是直接赋空数组：一帧内清空几十行会在单帧里做几十次 DOM 卸载。 */
-          await this.removeUploadingFilesWhere(() => true);
+          await this.removeUploadingFilesWhere(f => removable.has(f));
           this.requestUploadScheduling();
         } finally { endBatch(); }
       },
@@ -4848,917 +2450,51 @@
         file.want = "pause";
         this.invalidateTaskRun(file);
         window.KVaultUploadMetrics?.finish(file, "abort");
-        if (file.uploadId) this.abortServerUpload(file.uploadId);
+        if (!await this.confirmFileCancel(file)) return;
         if (file.fileId) this.clearResumeState(file.fileId);
         this.releaseTaskThumb(file);
         dropQueueView(file);
+        removedWorkbenchFile(file);
         this.uploadingFiles = this.uploadingFiles.filter((f) => f !== file);
         this.requestUploadScheduling();
       },
-
-      /* ===== 分享 ===== */
-      buildShareOptions() {
-        if (!this.shareEnabled) return null;
-        const rawSlug = String(this.shareSlug || "").trim();
-        const slug = this.normalizedShareSlug;
-        if (rawSlug && !slug) { this.showToast("短链只能包含字母、数字、下划线或短横线。", "error"); return null; }
-        const password = String(this.sharePassword || "");
-        if (password.length > 200) { this.showToast("访问密码过长（最多 200 个字符）。", "error"); return null; }
-        const expiresIn = Number(this.shareExpiresIn) || 0;
-        if (!expiresIn && !slug && !password) return null;
-        return { expires_in: expiresIn || undefined, slug: slug || undefined, password: password || undefined };
-      },
-      resolveSharePath(item, explicitSlug) {
-        if (!item) return "";
-        const slug = String(explicitSlug || item.shareSlug || "").trim();
-        if (slug) return `/s/${slug}`;
-        const direct = String(item.sharePath || "").trim();
-        if (direct) return direct;
-        const fileName = String(item.fileName || item.name || "").trim();
-        if (!fileName) return "";
-        const folder = String(item.folderPath || this.folderPath || "").replace(/^\/+|\/+$/g, "");
-        return `/share/${folder ? `${folder}/` : ""}${encodeURIComponent(fileName)}`;
-      },
-      applyShareResult(target, payload, submittedSlug) {
-        if (!target || !payload) return target;
-        const slug = String(payload.shareSlug || "").trim() || String(submittedSlug || "").trim() || String(target.shareSlug || "").trim();
-        const incoming = payload.sharePath || (slug ? `/s/${slug}` : "");
-        const hasCustomSlug = Boolean(submittedSlug || target.shareSlug);
-        const nextPath = (hasCustomSlug && !payload.shareSlug) ? "" : incoming;
-        const hasShareData = Boolean(nextPath || payload.shareExpiresAt || payload.sharePasswordProtected || submittedSlug);
-        if (!hasShareData) return target;
-        const finalPath = nextPath || this.resolveSharePath(Object.assign({}, target, { shareSlug: slug }));
-        target.shareSlug = slug;
-        target.sharePath = finalPath;
-        target.shareExpiresAt = payload.shareExpiresAt || 0;
-        target.shareProtected = Boolean(payload.sharePasswordProtected);
-        /* 分享文案回写。payload 里没有这两个键时不改动（服务端未返回＝本次没碰），
-           显式空串才清除 —— 与 slug / password 的哨兵语义保持一致。 */
-        if (payload.shareTitle !== undefined) target.shareTitle = payload.shareTitle || "";
-        if (payload.shareDescription !== undefined) target.shareDescription = payload.shareDescription || "";
-        return target;
-      },
-      hasShare(item) {
-        if (!item) return false;
-        if (item.shareEnabled === false) return false;
-        return Boolean(String(item.shareSlug || "").trim() || String(item.sharePath || "").trim() || Number(item.shareExpiresAt) > 0 || item.shareProtected);
-      },
-      shareUrlOf(item) {
-        if (!item || !this.hasShare(item)) return "";
-        const raw = this.resolveSharePath(item);
-        if (!raw) return "";
-        if (/^https?:\/\//i.test(raw)) return raw;
-        return `${this.baseURL}${raw}`;
-      },
-      copyShareLink(item) {
-        const url = this.shareUrlOf(item);
-        if (!url) { this.showToast("该文件没有分享短链", "error"); return; }
-        return this.copyLinkText(url, "已复制分享短链");
-      },
-      shareBadgeText(item) {
-        if (!item || !this.hasShare(item)) return "";
-        const bits = [];
-        if (item.shareProtected) bits.push("加密");
-        if (Number(item.shareExpiresAt) > 0) bits.push(item.shareExpiresAt > Date.now() ? "限时" : "已过期");
-        return bits.length ? bits.join(" · ") : "分享中";
-      },
-
-      /* ===== 分享弹窗 ===== */
-      openShareDialog(item) {
-        if (!item) return;
-        if (!item.url && !item.path && !item.name) { this.showToast("无法识别该文件，请刷新后重试", "error"); return; }
-        const mode = this.hasShare(item) ? "manage" : "create";
-        this.shareDialogItem = item;
-        this.shareDialogItems = [item];
-        this.shareDialogMode = mode;
-        this.shareDialogError = "";
-        this.shareDialogResult = null;
-        this.shareDialogCreated = false;
-        this.shareDialogSlug = "";
-        this.shareDialogBusy = false;
-        this.shareDialogRevoking = false;
-        this.shareDialogShowPassword = false;
-        this.shareDialogForm = {
-          expiresIn: 0,
-          password: "",
-          slug: mode === "manage" ? "" : String(item.shareSlug || ""),
-          keepPassword: true,
-          keepSlug: true,
-          /* 标题 / 说明回填当前值 —— 所见即所得，清空＝删除。 */
-          title: String(item.shareTitle || ""),
-          description: String(item.shareDescription || ""),
-        };
-        this.shareDialogVisible = true;
-      },
-      /* 分享目录入口：把某个 folderPath 下的所有文件作为一个合集来分享。
-         与 shareSelected 平行 —— 后者聚合"已选中的文件"，这里聚合"目录里的文件"。
-         成员解析交给服务端（按 folderPath 扫 KV），前端只负责把目录上下文带过去，
-         因此不需要预先收集文件 ID，也不受前端加载分页的限制。 */
-      handleShareFolder(node) {
-        if (!node) return;
-        const folder = {
-          path: this.normalizeFolderPath(node.path || ""),
-          name: node.name || (node.path ? node.path : "根目录"),
-          fileCount: Number(node.fileCount) || 0,
-          includeSubfolders: false,
-        };
-        this.shareDialogItem = null;
-        this.shareDialogItems = [];
-        this.shareDialogFolder = folder;
-        this.shareDialogMode = "create";
-        this.shareDialogError = "";
-        this.shareDialogResult = null;
-        this.shareDialogCreated = false;
-        this.shareDialogSlug = "";
-        this.shareDialogBusy = false;
-        this.shareDialogRevoking = false;
-        this.shareDialogShowPassword = false;
-        this.shareDialogForm = {
-          expiresIn: 0,
-          password: "",
-          slug: "",
-          keepPassword: true,
-          keepSlug: true,
-          /* 目录名天然就是个好标题，但用户可能想换个说法，所以只做预填。 */
-          title: folder.name || "",
-          description: "",
-        };
-        this.shareDialogVisible = true;
-      },
-      /* 批量分享入口：把当前选中的文件作为一个合集来分享。
-         选中数 < 2 时退化为单文件分享，直接复用 openShareDialog，
-         避免出现「只有 1 个文件」的合集这种没有意义的形态。 */
-      shareSelected() {
-        const items = this.uploadedFiles.filter((f) => f.selected);
-        if (!items.length) { this.showToast("请先选择要分享的文件", "error"); return; }
-        if (items.length === 1) { this.openShareDialog(items[0]); return; }
-
-        this.shareDialogItems = items.slice();
-        this.shareDialogItem = null;
-        this.shareDialogFolder = null;
-        this.shareDialogMode = "create";
-        this.shareDialogError = "";
-        this.shareDialogResult = null;
-        this.shareDialogCreated = false;
-        this.shareDialogBusy = false;
-        this.shareDialogRevoking = false;
-        this.shareDialogShowPassword = false;
-        /* 合集统一套用一套参数，因此从空表单起步 ——
-           成员各自已有的分享设置不参与合并（那会产生"以谁为准"的歧义）。
-           短链、标题、说明现在与单文件完全一致：可自定义，留空由服务端生成。 */
-        this.shareDialogForm = {
-          expiresIn: 0,
-          password: "",
-          slug: "",
-          keepPassword: true,
-          keepSlug: true,
-          title: "",
-          description: "",
-        };
-        this.shareDialogSlug = "";
-        this.shareDialogVisible = true;
-      },
-      closeShareDialog() {
-        this.shareDialogVisible = false;
-        this.shareDialogItem = null;
-        this.shareDialogItems = [];
-        this.shareDialogFolder = null;
-        this.shareDialogResult = null;
-        this.shareDialogCreated = false;
-        this.shareDialogSlug = "";
-        this.shareDialogError = "";
-        this.shareDialogBusy = false;
-        this.shareDialogRevoking = false;
-      },
-      shareDialogTargetId() {
-        const item = this.shareDialogItem;
-        if (!item) return "";
-        if (item.rawId) return item.rawId;
-        let raw = String(item.url || item.path || item.name || "").trim();
-        if (!raw) return "";
-        if (/^https?:\/\//i.test(raw)) { try { raw = new URL(raw).pathname; } catch (e) {} }
-        raw = raw.replace(/^\/file\//, "").replace(/^\/+/, "");
-        raw = raw.split("?")[0].split("#")[0];
-        try { return decodeURIComponent(raw); } catch (e) { return raw; }
-      },
-      async submitShareDialog() {
-        const form = this.shareDialogForm;
-        const password = String(form.password || "");
-        if (password.length > 200) { this.shareDialogError = "访问密码过长（最多 200 个字符）。"; return; }
-        const expiresIn = Number(form.expiresIn) || 0;
-        const isManage = this.shareDialogMode === "manage";
-
-        /* 分享文案：标题 / 说明。留空表示"不设置"（分享页回退到默认标题、
-           不渲染说明块）—— 因此 manage 模式下清空输入框就是"删掉标题"，
-           不需要额外的「保留」勾选框：表单打开时已填入当前值，所见即所得。 */
-        const title = String(form.title || "").trim();
-        const description = String(form.description || "").trim();
-        if (title.length > 200) { this.shareDialogError = "分享标题最多 200 个字符。"; return; }
-        if (description.length > 2000) { this.shareDialogError = "分享说明最多 2000 个字符。"; return; }
-
-        const slugRaw = String(form.slug || "").trim();
-        const slug = slugRaw.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 64);
-        if (slugRaw && !slug) { this.shareDialogError = "短链只能包含字母、数字、下划线或短横线。"; return; }
-
-        /* 目录分享分支：按 folderPath 让服务端解析成员，前端无需收集文件 ID。
-           必须在下方「识别单文件」校验之前分流 —— 目录分享没有 item / targetId。 */
-        if (this.shareDialogFolder) {
-          await this.submitDirectoryShare({ expiresIn, password, slug, title, description, isManage });
-          return;
-        }
-
-        /* 合集分支：多选时走合集接口。必须在下方「识别单文件」校验之前分流 ——
-           批量分享时 shareDialogItem 为 null，若先校验 item 会被「无法识别该文件」误拦。 */
-        if (this.isShareDialogBundle) {
-          await this.submitBundleShare({ expiresIn, password, slug, title, description, isManage });
-          return;
-        }
-
-        const item = this.shareDialogItem;
-        const targetId = this.shareDialogTargetId();
-        if (!item || !targetId) { this.shareDialogError = "无法识别该文件，请刷新后重试。"; return; }
-
-        let submittedSlug = slug;
-        if (!slug && !isManage) {
-          /* 单文件分享没有"服务端生成短链"这条路径（接口把 slug 直接写进文件
-             元数据），所以前端补一个随机值 —— 否则 /s/<裸文件ID> 会很长。 */
-          const timestamp = Date.now().toString(36).slice(-4);
-          const random = Math.random().toString(36).substring(2, 6);
-          submittedSlug = timestamp + random;
-        }
-
-        const body = { action: isManage ? "update" : "create" };
-        if (isManage) {
-          body.expiresIn = Number(form.expiresIn) > 0 ? Number(form.expiresIn) : -1;
-          body.password = password === "" && form.keepPassword ? -1 : password;
-          body.slug = slugRaw === "" && form.keepSlug ? -1 : submittedSlug;
-        } else {
-          body.expiresIn = Number(form.expiresIn) || 0;
-          body.password = password;
-          body.slug = submittedSlug;
-        }
-        /* 标题 / 说明直接下发：空串即清除。与 slug / password 的 -1 哨兵不同，
-           这两个字段在表单里始终显示当前值，清空就是明确的删除动作。 */
-        body.title = title;
-        body.description = description;
-        this.shareDialogBusy = true;
-        this.shareDialogError = "";
-        try {
-          const res = await fetch(`${this.baseURL}/api/manage/share/${encodeURIComponent(targetId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify(body),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.success === false) {
-            const messages = Array.isArray(data.messages) ? data.messages : [];
-            this.shareDialogError = messages[0] || data.message || data.error || `请求失败（HTTP ${res.status}）`;
-            return;
-          }
-          this.applyShareResult(item, data, isManage ? "" : slug);
-          const resolvedPath = this.resolveSharePath(item, data.shareSlug);
-          this.shareDialogResult = {
-            path: resolvedPath,
-            url: resolvedPath ? (/^https?:\/\//i.test(resolvedPath) ? resolvedPath : `${this.baseURL}${resolvedPath}`) : "",
-            slug: data.shareSlug || item.shareSlug || "",
-            expiresAt: data.shareExpiresAt || 0,
-            passwordProtected: Boolean(data.sharePasswordProtected),
-            active: Boolean(data.active),
-            title: data.shareTitle || "",
-            description: data.shareDescription || "",
-          };
-          if (resolvedPath) item.sharePath = resolvedPath;
-          /* 创建成功后立刻切到 manage：表单里"当前值"就是刚提交的值，
-             再点一次「保存修改」是幂等的，而不是又建一个分享。 */
-          this.shareDialogCreated = !isManage;
-          this.shareDialogMode = "manage";
-          this.shareDialogForm.slug = "";
-          this.shareDialogForm.keepSlug = true;
-          this.shareDialogForm.keepPassword = true;
-          this.persistHistory();
-          this.showToast(isManage ? "分享设置已更新" : "分享已创建", "success");
-        } catch (err) {
-          console.error("分享配置失败:", err);
-          this.shareDialogError = "网络错误，请稍后重试。";
-        } finally { this.shareDialogBusy = false; }
-      },
-      /* 合集分享提交。
-         现在与单文件分享共用同一份表单语义：自定义短链、标题、说明都可用，
-         manage 模式下 `-1` 表示「保持不变」，空串表示「清除」。
-
-         这消除了旧实现里两条最刺眼的不一致：
-           · 旧版合集不能自定义短链 —— 只因为表单里挂了个 v-if；
-           · 旧版合集创建完就再也改不了 —— 没有回写 slug，第二次提交必然是新建。 */
-      async submitBundleShare({ expiresIn, password, slug, title, description, isManage }) {
-        const items = this.shareDialogItems;
-        const currentSlug = String(this.shareDialogSlug || "").trim();
-        const isUpdate = Boolean(isManage && currentSlug);
-
-        /* 新建必须带成员；update 不传 fileIds 即为「只改参数不动成员」。 */
-        let fileIds = [];
-        if (!isUpdate) {
-          fileIds = items.map((it) => this.shareTargetIdOf(it)).filter(Boolean);
-          if (!fileIds.length) { this.shareDialogError = "无法识别所选文件，请刷新后重试。"; return; }
-        }
-        const body = { action: isUpdate ? "update" : "create" };
-        if (isUpdate) {
-          /* ⚠️ slug 是「定位」用的，改名走 newSlug。服务端若把两者混用，
-             会拿新短链去查一个还不存在的合集，返回误导性的「短链不存在」。 */
-          body.slug = currentSlug;
-          body.newSlug = slug || currentSlug;
-          body.expiresIn = Number(expiresIn) > 0 ? Number(expiresIn) : -1;
-          body.password = String(password || "") === "" && this.shareDialogForm.keepPassword ? -1 : String(password || "");
-        } else {
-          if (slug) body.slug = slug;
-          body.fileIds = fileIds;
-          body.expiresIn = Number(expiresIn) || 0;
-          body.password = String(password || "");
-        }
-        body.title = title;
-        body.description = description;
-
-        this.shareDialogBusy = true;
-        this.shareDialogError = "";
-        try {
-          const res = await fetch(`${this.baseURL}/api/manage/share-bundle`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify(body),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.success === false) {
-            const messages = Array.isArray(data.messages) ? data.messages : [];
-            this.shareDialogError = messages[0] || data.message || data.error || `请求失败（HTTP ${res.status}）`;
-            return;
-          }
-
-          const path = data.sharePath || "";
-          const url = path ? (/^https?:\/\//i.test(path) ? path : `${this.baseURL}${path}`) : "";
-
-          /* 把失效文件名还原成人类可读的名字 —— 服务端只回传 ID，
-             用户看不懂 ID 代表哪一个文件。 */
-          const missingIds = Array.isArray(data.missing) ? data.missing : [];
-          const missingNames = missingIds.map((id) => {
-            const hit = items.find((it) => this.shareTargetIdOf(it) === id);
-            return hit ? this.getDisplayName(hit) : id;
-          });
-
-          this.shareDialogResult = {
-            path,
-            url,
-            slug: data.slug || "",
-            expiresAt: data.expiresAt || 0,
-            passwordProtected: Boolean(data.passwordProtected),
-            active: Boolean(data.active !== false),
-            title: data.title || "",
-            description: data.description || "",
-            bundle: true,
-            bundleCount: Number(data.fileCount) || Number(data.accepted) || 0,
-            bundleMissing: missingNames.length,
-            bundleMissingNames: missingNames,
-          };
-          /* 回写 slug 后，下一次提交就是 update 而不是又建一个分享。 */
-          this.shareDialogSlug = data.slug || currentSlug;
-          this.shareDialogCreated = !isUpdate;
-          this.shareDialogMode = "manage";
-          this.shareDialogForm.slug = "";
-          this.shareDialogForm.keepSlug = true;
-          this.shareDialogForm.keepPassword = true;
-          this.showToast(
-            isUpdate
-              ? "合集分享已更新"
-              : missingNames.length
-                ? `合集已创建，${missingNames.length} 个文件未加入`
-                : `已创建 ${data.fileCount || fileIds.length} 个文件的合集分享`,
-            "success"
-          );
-        } catch (err) {
-          console.error("合集分享提交失败:", err);
-          this.shareDialogError = "网络错误，请稍后重试。";
-        } finally { this.shareDialogBusy = false; }
-      },
-      /* 目录分享提交。
-         与 submitBundleShare 的唯一差别：成员来源不是前端的 fileIds，而是
-         请求体里的 folderPath —— 服务端会按目录自行解析出成员文件。其余的
-         参数、结果展示、错误回显逻辑完全复用合集的语义。 */
-      async submitDirectoryShare({ expiresIn, password, slug, title, description, isManage }) {
-        const folder = this.shareDialogFolder;
-        if (!folder) { this.shareDialogError = "未指定要分享的目录。"; return; }
-
-        const currentSlug = String(this.shareDialogSlug || "").trim();
-        const isUpdate = Boolean(isManage && currentSlug);
-        const body = { action: isUpdate ? "update" : "create" };
-        if (isUpdate) {
-          body.slug = currentSlug;
-          body.newSlug = slug || currentSlug;
-          body.expiresIn = Number(expiresIn) > 0 ? Number(expiresIn) : -1;
-          body.password = String(password || "") === "" && this.shareDialogForm.keepPassword ? -1 : String(password || "");
-        } else {
-          if (slug) body.slug = slug;
-          body.folderPath = folder.path;
-          body.includeSubfolders = folder.includeSubfolders;
-          // 目录分享默认「实时同步」：分享的是目录本身，而非创建时刻的文件快照。
-          // 之后往该目录上传/删除文件，分享页会自动反映最新内容。
-          body.live = true;
-          body.expiresIn = Number(expiresIn) || 0;
-          body.password = String(password || "");
-        }
-        body.title = title;
-        body.description = description;
-
-        this.shareDialogBusy = true;
-        this.shareDialogError = "";
-        try {
-          const res = await fetch(`${this.baseURL}/api/manage/share-bundle`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify(body),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.success === false) {
-            const messages = Array.isArray(data.messages) ? data.messages : [];
-            this.shareDialogError = messages[0] || data.message || data.error || `请求失败（HTTP ${res.status}）`;
-            return;
-          }
-
-          const path = data.sharePath || "";
-          const url = path ? (/^https?:\/\//i.test(path) ? path : `${this.baseURL}${path}`) : "";
-
-          this.shareDialogResult = {
-            path,
-            url,
-            slug: data.slug || "",
-            expiresAt: data.expiresAt || 0,
-            passwordProtected: Boolean(data.passwordProtected),
-            active: Boolean(data.active !== false),
-            title: data.title || "",
-            description: data.description || "",
-            bundle: true,
-            // 实时文件夹分享标记：template 据此提示"目录内容会实时同步"。
-            live: Boolean(data.live),
-            folder: Boolean(data.folder),
-            // 目录成员在服务端解析，没有"前端失效文件"，bundleMissing 恒为 0。
-            bundleCount: Number(data.fileCount) || 0,
-            bundleScanned: Number(data.scanned) || 0,
-            bundleMissing: 0,
-            bundleMissingNames: [],
-          };
-          this.shareDialogSlug = data.slug || currentSlug;
-          this.shareDialogCreated = !isUpdate;
-          this.shareDialogMode = "manage";
-          this.shareDialogForm.slug = "";
-          this.shareDialogForm.keepSlug = true;
-          this.shareDialogForm.keepPassword = true;
-          this.showToast(
-            isUpdate
-              ? `目录「${folder.name}」的分享已更新`
-              : `已创建目录「${folder.name}」的实时分享（当前 ${data.fileCount || 0} 个文件，后续上传会实时同步）`,
-            "success"
-          );
-        } catch (err) {
-          console.error("目录分享提交失败:", err);
-          this.shareDialogError = "网络错误，请稍后重试。";
-        } finally { this.shareDialogBusy = false; }
-      },
-      /* 从任意条目里解析出可用的文件 ID。与 shareDialogTargetId 同源逻辑，
-         但作用于传入的条目而非弹窗的当前条目 —— 合集要逐个解析。 */
-      shareTargetIdOf(item) {
-        if (!item) return "";
-        if (item.rawId) return String(item.rawId);
-        let raw = String(item.url || item.path || item.name || "").trim();
-        if (!raw) return "";
-        if (/^https?:\/\//i.test(raw)) { try { raw = new URL(raw).pathname; } catch (e) {} }
-        raw = raw.replace(/^\/file\//, "").replace(/^\/+/, "");
-        raw = raw.split("?")[0].split("#")[0];
-        try { return decodeURIComponent(raw); } catch (e) { return raw; }
-      },
-      async revokeShare() {
-        const item = this.shareDialogItem;
-        const targetId = this.shareDialogTargetId();
-        if (!item || !targetId) return;
-        this.shareDialogRevoking = true;
-        this.shareDialogError = "";
-        try {
-          const res = await fetch(`${this.baseURL}/api/manage/share/${encodeURIComponent(targetId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify({ action: "revoke" }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.success === false) { this.shareDialogError = data.message || data.error || `请求失败（HTTP ${res.status}）`; return; }
-          item.shareSlug = "";
-          item.sharePath = "";
-          item.shareExpiresAt = 0;
-          item.shareProtected = false;
-          this.persistHistory();
-          this.showToast("已取消分享", "success");
-          this.closeShareDialog();
-        } catch (err) {
-          console.error("取消分享失败:", err);
-          this.shareDialogError = "网络错误，请稍后重试。";
-        } finally { this.shareDialogRevoking = false; }
-      },
-      /* 取消合集 / 目录分享。与单文件 revoke 的差别只是端点与定位键：
-         合集没有"文件 ID"，slug 就是它的身份。 */
-      async revokeBundleShare() {
-        const slug = String(this.shareDialogSlug || (this.shareDialogResult && this.shareDialogResult.slug) || "").trim();
-        if (!slug) { this.shareDialogError = "无法定位该分享，请刷新后重试。"; return; }
-        this.shareDialogRevoking = true;
-        this.shareDialogError = "";
-        try {
-          const res = await fetch(`${this.baseURL}/api/manage/share-bundle`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
-            body: JSON.stringify({ action: "revoke", slug }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.success === false) { this.shareDialogError = data.message || data.error || `请求失败（HTTP ${res.status}）`; return; }
-          this.showToast("已取消分享", "success");
-          this.closeShareDialog();
-        } catch (err) {
-          console.error("取消合集分享失败:", err);
-          this.shareDialogError = "网络错误，请稍后重试。";
-        } finally { this.shareDialogRevoking = false; }
-      },
-      /* 「继续修改」：收起结果面板，把刚创建出来的分享重新变成可编辑表单。
-         前提是 shareDialogSlug 已回写且 mode 已切成 manage ——
-         否则下一次提交会再建一个分享，用户会以为"修改没生效"。 */
-      editShareAgain() {
-        this.shareDialogResult = null;
-        this.shareDialogCreated = false;
-        this.shareDialogError = "";
-        this.shareDialogMode = "manage";
-        this.shareDialogForm.slug = "";
-        this.shareDialogForm.keepSlug = true;
-        this.shareDialogForm.keepPassword = true;
-      },
-      copyShareDialogUrl() {
-        const url = this.shareDialogResult && this.shareDialogResult.url;
-        if (!url) return;
-        return this.copyLinkText(url, "已复制分享链接");
-      },
-
-      /* ===== 链接格式化 ===== */
-      formatLink(file) {
-        const url = this.getCleanFileUrl(file);
-        const name = this.getDisplayName(file);
-        if (this.linkFormat === "markdown") {
-          /* Markdown 图片语法里，alt 中的方括号会截断语法、URL 中的圆括号会截断链接，
-             所以分别转义：方括号前加反斜杠，圆括号做百分号编码。 */
-          const alt = name.replace(/[[\]]/g, "\\$&");
-          const href = url.replace(/\(/g, "%28").replace(/\)/g, "%29");
-          return `![${alt}](${href})`;
-        }
-        /* HTML 分支：文件名可能来自他人分享的内容，拼进属性前必须转义。
-           否则一个名为 x" onerror="... 的文件就能闭合 alt 属性注入任意 HTML，
-           受害者把复制出来的链接粘到第三方站点即会触发。 */
-        if (this.linkFormat === "html") {
-          return `<img src="${KVault.escapeHtml(url)}" alt="${KVault.escapeHtml(name)}">`;
-        }
-        if (this.linkFormat === "bbcode") return `[img]${url}[/img]`;
-        if (this.linkFormat === "ubb") return `[IMG]${url}[/IMG]`;
-        return url;
-      },
-      getBatchLinks() {
-        const targets = this.uploadedFiles.filter((f) => f.selected);
-        const list = targets.length ? targets : this.uploadedFiles;
-        return list.map((f) => this.formatLink(f)).join("\n");
-      },
-      getBatchTargets() {
-        const selected = this.uploadedFiles.filter((f) => f.selected);
-        return selected.length ? selected : this.uploadedFiles;
-      },
-      copyLink(file) { return this.copyLinkText(this.formatLink(file), "已复制链接"); },
-      copyBatchLinks() {
-        const count = this.getBatchTargets().length;
-        if (!count) return;
-        return this.copyLinkText(this.getBatchLinks(), `已复制 ${count} 个链接`);
-      },
-      selectAll() { const target = !this.isAllSelected; this.uploadedFiles.forEach((f) => (f.selected = target)); },
-      clearResults() { this.uploadedFiles = []; },
-      toggleSelectMode() {
-        this.lastSelectModeAt = Date.now();
-        this.resultSelectMode = !this.resultSelectMode;
-        this.resultMenuFor = null;
-        if (!this.resultSelectMode) this.uploadedFiles.forEach((f) => (f.selected = false));
-      },
-      onResultRowTap(file, source) {
-        if (this.resultSelectMode) file.selected = !file.selected;
-        else this.openPreview(file, source);
-      },
-      toggleFileMenu(idx) {
-        this.resultFormatMenuOpen = false;
-        this.resultMenuFor = this.resultMenuFor === idx ? null : idx;
-      },
-      toggleFormatMenu() { this.resultMenuFor = null; this.resultFormatMenuOpen = !this.resultFormatMenuOpen; },
-      pickFormat(key) { this.linkFormat = key; this.resultFormatMenuOpen = false; },
-      menuAct() { this.resultMenuFor = null; },
-      /* ===== 选中项的批量操作 =====
-         交付结果与历史记录共用同一套实现：两条列表里的条目都带 url
-         （形如 <origin>/file/<id>），而管理接口要的文件 ID 可以直接从
-         url 反解 —— 与分享弹窗撤销用的是同一套解析（shareTargetIdOf），
-         所以后端不必为上传结果额外回传 id。 */
-      async downloadItems(items) {
-        const list = (items || []).filter(Boolean);
-        if (!list.length) return;
-        this.showToast(`开始下载 ${list.length} 个文件，请查看浏览器下载栏`, "info");
-        for (let i = 0; i < list.length; i++) {
-          this.triggerDownload(this.getCleanFileUrl(list[i]), this.getDisplayName(list[i]));
-          /* 逐个触发之间必须留间隔：瞬间并发的多个下载会被浏览器判为
-             滥用而静默拦截，admin 的批量下载同样是这个处理。 */
-          if (i < list.length - 1) await new Promise((r) => setTimeout(r, 500));
-        }
-      },
-      downloadSelected() { this.downloadItems(this.selectedFiles); },
-      downloadHistorySelected() { this.downloadItems(this.historySorted.filter((it) => it.selected)); },
-
-      async moveItemsToFolder(items) {
-        const list = (items || []).filter(Boolean);
-        if (!list.length) return;
-        if (!this.isAuthenticated) { this.showToast("需要登录后才能移动云端文件", "error"); return; }
-        const target = await this.promptDialog(`把选中的 ${list.length} 个文件移动到哪个目录？\n留空表示根目录。`, {
-          title: "移动到目录",
-          label: "目标目录",
-          placeholder: "例如 photos/2026",
-          value: this.folderPath || "",
-          confirmText: "移动",
-        });
-        if (target == null) return;
-        /* 与后端 normalizeFolderPath 对齐：只去掉首尾斜杠，中间原样保留 */
-        const targetFolderPath = String(target || "").trim().replace(/^\/+|\/+$/g, "");
-        const ids = list.map((it) => this.shareTargetIdOf(it)).filter(Boolean);
-        if (!ids.length) { this.showToast("无法识别所选文件，请刷新后重试", "error"); return; }
-        try {
-          const res = await fetch(`${this.baseURL}/api/manage/files/move-folder`, {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ids, targetFolderPath }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.success === false) { this.showToast(data.error || data.message || `移动失败（HTTP ${res.status}）`, "error"); return; }
-          const moved = Number(data.moved) || 0;
-          if (!moved) { this.showToast("没有移动任何文件，所选文件可能已不在云端", "error"); return; }
-          this.showToast(`已移动 ${moved} 个文件到「${targetFolderPath || "根目录"}」`, "success");
-        } catch (e) {
-          this.showToast("移动失败，请稍后重试", "error");
-        }
-      },
-      async moveSelectedToFolder() {
-        if (this.resultBatchBusy) return;
-        this.resultBatchBusy = true;
-        try { await this.moveItemsToFolder(this.selectedFiles); }
-        finally { this.resultBatchBusy = false; }
-      },
-      async moveHistorySelectedToFolder() {
-        if (this.historyBatchBusy) return;
-        this.historyBatchBusy = true;
-        try { await this.moveItemsToFolder(this.historySorted.filter((it) => it.selected)); }
-        finally { this.historyBatchBusy = false; }
-      },
-
-      confirmDeleteFromCloud(count) {
-        return this.confirmDanger(
-          `将选中的 ${count} 个文件移入回收站，可在管理后台恢复。`,
-          {
-            title: "移入回收站",
-            confirmText: `移入 ${count} 个文件`,
-            cancelText: "取消",
-          }
-        );
-      },
-      async deleteItemsFromCloud(items, onRemoved) {
-        const list = (items || []).filter(Boolean);
-        if (!list.length) return 0;
-        if (!this.isAuthenticated) { this.showToast("需要登录后才能删除云端文件", "error"); return 0; }
-        let done = 0;
-        const failed = [];
-        for (const item of list) {
-          const id = this.shareTargetIdOf(item);
-          if (!id) { failed.push(this.getDisplayName(item)); continue; }
-          try {
-            const data = await KVault.fetchJSON("/api/manage/trash", {
-              method: "POST",
-              body: { id, action: "trash" },
-            });
-            if (!data?.success) throw new Error("无法移入回收站");
-          } catch (e) {
-            if (e.status !== 404) { failed.push(this.getDisplayName(item)); continue; }
-          }
-          done += 1;
-          if (typeof onRemoved === "function") onRemoved(item);
-        }
-        if (done) this.showToast(`已处理 ${done} 个文件，可在后台回收站查看`, "success");
-        if (failed.length) {
-          const preview = failed.slice(0, 3).join("、");
-          this.showToast(`${failed.length} 个文件移入回收站失败${preview ? `：${preview}${failed.length > 3 ? " 等" : ""}` : ""}`, "error");
-        }
-        return done;
-      },
-      async deleteSelected() {
-        const list = this.selectedFiles;
-        if (!list.length || this.resultBatchBusy) return;
-        if (!(await this.confirmDeleteFromCloud(list.length))) return;
-        this.resultBatchBusy = true;
-        try {
-          await this.deleteItemsFromCloud(list, (item) => {
-            this.uploadedFiles = this.uploadedFiles.filter((f) => f !== item);
-            /* 云端记录已删，历史里的同一条也应同时失效，否则会留下点开就 404 的死链 */
-            this.markHistoryAsMissing(this.getCleanFileUrl(item));
-          });
-        } finally { this.resultBatchBusy = false; }
-      },
-      handleClearResults() {
-        /* 「完成」退场的过程中，它原先占的屏幕位置会被刚进场的「清空」接管。
-           用户点完「完成」手指还没离势再落一下，点在同一个坐标上，命中的已经是
-           「清空」——实测 200~400ms 这个窗口内会把清空 armed（文案那一跳也很突兀，
-           再点一次还会真的清空整份交付结果）。这里是第二道保险：另一道是
-           design-system.css 里的 .ctrl-leave-active{pointer-events:none}，
-           负责退场节点本身；窗口期内干脆不接受 arm，真要清空就重新点一次。 */
-        if (Date.now() - (this.lastSelectModeAt || 0) < 450) return;
-        if (!this.clearArmed) {
-          this.clearArmed = true;
-          clearTimeout(this.clearArmTimer);
-          this.clearArmTimer = setTimeout(() => { this.clearArmed = false; }, 2600);
-          return;
-        }
-        clearTimeout(this.clearArmTimer);
-        this.clearArmed = false;
-        this.resultSelectMode = false;
-        this.clearResults();
-        this.showToast("已清空交付结果", "success");
-      },
-      closeResultMenus() { this.resultMenuFor = null; this.resultFormatMenuOpen = false; },
-
+      ...shareMethods,
+      ...dialog.links,
+      ...shareDomain.batch,
       /* ===== 下载 ===== */
       isDownloading(item) {
-        if (!item) return false;
-        const raw = item.url ? this.getCleanFileUrl(item) : (typeof item === "string" ? item : "");
-        if (!raw) return false;
-        /* 查表用的 key 必须和 triggerDownload 写入时是同一个 —— 都经过
-           buildDownloadUrl。之前这里查的是**未加** `dl=1` 的 clean url，
-           而写入用的是带参数的下载 URL，两边永远对不上：按钮的
-           spinner 与 disabled 从未生效过，用户点下去界面零反馈，
-           「点了没反应」有一半来自这里。 */
-        return !!this.downloadingUrls[this.buildDownloadUrl(raw)];
+        return this.downloadProgress.active && this.downloadProgress.url === this.getCleanFileUrl(item);
       },
-      /* 下载地址：在文件 URL 上追加 `dl=1`。
-         file 路由只有在看到 `dl=1` 时才把 Content-Disposition 从 inline
-         改成 attachment（见 functions/file/[[path]].js 的 isExplicitDownload）。
-         不追加这个参数时响应头是 inline —— 浏览器会「内联打开」而不是下载，
-         表现为点「下载」却跳进了预览页（docx 尤其明显，会外跳到 Office 预览）。
-         与 share.html 的 downloadUrl 保持同一约定：按「可能已有 query」拼接，
-         避免拼出 `?a=1?dl=1`。 */
-      buildDownloadUrl(url) {
-        if (!url) return url;
-        try {
-          const u = new URL(url, window.location.origin);
-          if (u.searchParams.get("dl") === "1") return url;
-          u.searchParams.set("dl", "1");
-          return u.toString();
-        } catch (e) {
-          /* 非法 URL 或非 http(s) 的边角情况：退回手工拼接，不阻断下载 */
-          return url + (url.includes("?") ? "&" : "?") + "dl=1";
-        }
-      },
-      triggerDownload(rawUrl, fileName) {
-        if (!rawUrl) return;
-        const url = this.buildDownloadUrl(rawUrl);
-        /* 微信 / QQ 内置浏览器会静默吞掉附件下载（点了没反应）。
-           命中时守卫会拦下本次下载、尽力唤起系统浏览器并弹引导层，
-           返回 true 表示已接管 —— 此时不能再往下走原生下载，否则会同时
-           弹一个「已开始下载」的 toast，把用户彻底带偏。 */
-        const kv = (typeof window !== "undefined") ? window.KVault : null;
-        if (kv && typeof kv.guardDownload === "function" && kv.guardDownload(url, fileName)) return;
-        if (this.downloadingUrls[url]) { this.showToast('下载已开始，请查看浏览器下载栏', 'info'); return; }
-        this.downloadingUrls[url] = true;
-        /* 关键：必须在这次点击的同一个同步任务里就把下载交出去。
-           旧实现先 await 一次 HEAD 探测（后端全链路，几百毫秒到数秒）
-           才触发下载 —— 那时用户手势早已耗尽，浏览器会把这次下载
-           静默排队甚至拦截，表现正是「点了没反应，刷新页面后才弹出
-           下载框」。探测的成本也不小：后端当时对 HEAD 同样会去 R2
-           把整个对象读出来。 */
-        this._doNativeDownload(url, fileName);
-        this.showToast(`已开始下载 [${fileName || '文件'}]，请查看浏览器下载栏`, 'success');
-        /* 失效探测挪到下载**之后**、完全不阻塞：它唯一的用处是把已被
-           删除的记录从历史里标出来，用户此刻已经拿到下载，不该再为它
-           等一个来回。后端对 HEAD 已短路（只取元数据），成本很低。 */
-        fetch(url, { method: 'HEAD', credentials: 'include' })
-          .then((res) => {
-            if (res.status === 404 || res.status === 410) this.markHistoryAsMissing(rawUrl);
-          })
-          .catch(() => {});
-      },
-      _doNativeDownload(url, fileName) {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName || '';
-        a.rel = 'noopener';
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
-        /* click() 是同步的：下载此刻已经交给浏览器排队，<a> 继续留在
-           DOM 里没有任何作用，可以立刻移除。旧实现固定挂 2 秒才移除，
-           只是历史遗留 —— 那 2 秒其实一直在客串「下载中」的计时器。 */
-        if (a.parentNode) a.parentNode.removeChild(a);
-        /* 「下载中」状态只服务于按钮反馈：留一小段让 spinner 看得见，
-           期间重复点击会落进上面的「已开始」提示，而不是连开两次。 */
-        clearTimeout(this.downloadStateTimers[url]);
-        this.downloadStateTimers[url] = setTimeout(() => {
-          delete this.downloadingUrls[url];
-          delete this.downloadStateTimers[url];
-        }, 1500);
-      },
-      async startResumableDownload(rawUrl, fileName, expectedSize = 0) {
-        if (!rawUrl) return;
-        const kv = window.KVault;
-        const nativeUrl = this.buildDownloadUrl(rawUrl);
-        if (this.downloadProgress.active) {
-          this.showToast("已有分片下载正在进行", "info");
-          return;
-        }
-
-        const size = Number(expectedSize) || 0;
-        let download;
-        try {
-          download = await kv.prepareResumableDownload(nativeUrl, fileName, size, "home");
-        } catch (err) {
-          if (err?.name !== "AbortError") this.showToast("无法准备文件下载", "error");
-          return;
-        }
-        const { url: dlUrl, writable } = download;
-
-        this.downloadProgress = {
-          active: true,
-          url: dlUrl,
-          fileName: fileName || "下载中",
-          loaded: 0,
-          total: size,
-          speed: "",
-        };
-
-        const job = kv.downloadResumable(dlUrl, {
-          fileName: fileName || "download",
-          maxConcurrency: 3,
-          writable,
+      downloadRequest(file) {
+        const url = this.getCleanFileUrl(file);
+        const fileName = this.getDisplayName(file);
+        return {
+          url, fileName, file, source: "home", maxConcurrency: 3, trackTransfer: this.isAuthenticated === true,
+          notify: (message, type, options) => this.showToast(message, type, options),
+          onMissing: () => this.markHistoryAsMissing(url),
+          onPrepare: (size) => {
+            this.downloadProgress = { active: true, url, fileName, loaded: 0, total: size, speed: "", cancel: null };
+          },
+          onJob: (job) => { this.downloadProgress.cancel = job.cancel; },
           onProgress: (p) => {
             const loaded = p.loaded || 0;
             const total = p.total || this.downloadProgress.total || 0;
-            let speedText = "";
-            if (p.status === "cooldown" && p.cooldownSec > 0) {
-              speedText = `频控等待 ${this.formatCountdownSec(p.cooldownSec)}`;
-            } else if (p.speedBps > 0) {
-              speedText = this.formatSpeedWithEta(p.speedBps, Math.max(0, total - loaded));
-            }
             this.downloadProgress.loaded = loaded;
             this.downloadProgress.total = total;
-            this.downloadProgress.speed = speedText;
+            this.downloadProgress.speed = p.status === "cooldown" && p.cooldownSec > 0
+              ? `频控等待 ${this.formatCountdownSec(p.cooldownSec)}`
+              : p.speedBps > 0 ? this.formatSpeedWithEta(p.speedBps, Math.max(0, total - loaded)) : "";
           },
-        });
-
-        try {
-          const res = await job.promise;
-          if (res && res.fallbackNative) {
-            if (kv.guardDownload(dlUrl, fileName)) return;
-            this.showToast(
-              res.reason === "storage-moved"
-                ? "文件已不在 Telegram，已切换浏览器原生下载"
-                : "超大 Telegram 文件已切换浏览器原生下载；若中途中断，建议用桌面 Chrome/Edge 或支持 Range 续传的下载器",
-              "info"
-            );
-            this._doNativeDownload(dlUrl, fileName);
-          } else {
-            this.showToast(`已下载 [${fileName || "文件"}]`, "success");
-          }
-        } catch (err) {
-          if (writable && typeof writable.abort === "function") {
-            try { await writable.abort(); } catch (_) {}
-          }
-          if (err && (err.status === 404 || err.status === 410)) {
-            this.markHistoryAsMissing(rawUrl);
-          }
-          if (!err || err.message !== "__CANCELLED__") {
-            this.showToast((err && err.message) || "分片下载失败，请稍后重试", "error");
-          }
-        } finally {
-          this.downloadProgress.active = false;
-          this.downloadProgress.speed = "";
-        }
+          onSettled: () => {
+            this.downloadProgress.active = false;
+            this.downloadProgress.speed = "";
+            this.downloadProgress.cancel = null;
+          },
+        };
       },
       downloadFile(file) {
-        const rawUrl = this.getCleanFileUrl(file);
-        const fileName = this.getDisplayName(file);
-        const kv = (typeof window !== "undefined") ? window.KVault : null;
-        if (kv?.isChunkedTelegramDownload?.(file, rawUrl)) {
-          this.startResumableDownload(rawUrl, fileName, Number(file?.size || file?.fileSize) || 0);
-          return;
-        }
-        this.triggerDownload(rawUrl, fileName);
+        if (!file || this.downloadProgress.active) return;
+        return KVault.scheduleDownload(this.downloadRequest(file));
       },
       openPreview(file, source, siblings = this.uploadedFiles) {
         const files = siblings.includes(file) ? siblings : [file];
@@ -5769,249 +2505,16 @@
             key: url, url, name, size: item.metadata?.fileSize || item.size,
             nativeImage: true,
             copyUrl: url,
-            download: () => this.triggerDownload(url, name),
+            download: () => this.downloadFile(item),
           };
         });
       },
 
       /* ===== 历史管理 ===== */
-      /* 历史落盘 = 一次全表 JSON.stringify + 一次同步的 localStorage.setItem。
-         单文件上传时写一次无所谓；批量上传时每完成一个文件都会各写一次 ——
-         100 个文件就是 100 次整表序列化，而 localStorage 是同步 API，每次都会把
-         主线程钉住若干毫秒。这里改成防抖写：窗口内的多次变更合并为一次落盘，
-         关页 / 卸载时再强制补写（见 flushHistoryNow 的调用方）。 */
-      persistHistory(options) {
-        if (options && options.immediate) {
-          if (this._historyFlushTimer) { clearTimeout(this._historyFlushTimer); this._historyFlushTimer = null; }
-          this.flushHistoryNow();
-          return;
-        }
-        if (this._historyFlushTimer) return;
-        this._historyFlushTimer = setTimeout(() => {
-          this._historyFlushTimer = null;
-          this.flushHistoryNow();
-        }, 800);
-      },
-      flushHistoryNow() {
-        try {
-          const serialized = this.uploadHistory.map((it) => ({
-            id: it.id, name: it.name, fileName: it.fileName, url: it.url,
-            size: it.size, storageMode: it.storageMode, folderPath: it.folderPath,
-            uploadTime: it.uploadTime,
-            shareSlug: it.shareSlug || "", sharePath: it.sharePath || "",
-            shareExpiresAt: Number(it.shareExpiresAt) || 0,
-            shareProtected: Boolean(it.shareProtected),
-          }));
-          localStorage.setItem("uploadHistory", JSON.stringify(serialized));
-        } catch (e) {
-          try {
-            this.uploadHistory = this.uploadHistory.slice(0, Math.max(50, Math.floor(this.uploadHistory.length / 2)));
-            localStorage.setItem("uploadHistory", JSON.stringify(this.uploadHistory));
-          } catch (_) {}
-        }
-      },
-      loadHistory() {
-        try {
-          const raw = localStorage.getItem("uploadHistory");
-          if (!raw) return;
-          const arr = JSON.parse(raw);
-          if (!Array.isArray(arr)) return;
-          this.uploadHistory = arr.map((it, i) => ({
-            id: it.id || `h_legacy_${i}_${Math.random().toString(36).slice(2, 6)}`,
-            name: it.name || "", fileName: it.fileName || it.name || "未命名文件",
-            url: it.url || it.path || "", size: Number(it.size) || 0,
-            storageMode: it.storageMode || "", folderPath: it.folderPath || "",
-            uploadTime: Number(it.uploadTime || it.time) || 0, selected: false,
-            shareSlug: it.shareSlug || "", sharePath: it.sharePath || "",
-            shareExpiresAt: Number(it.shareExpiresAt) || 0,
-            shareProtected: Boolean(it.shareProtected),
-          }));
-        } catch (e) { this.uploadHistory = []; }
-      },
-      addToHistory(file, modeOverride, folderPath = this.folderPath) {
-        const url = this.getCleanFileUrl(file);
-        const resolvedMode = modeOverride || file.storageMode || this.storageMode;
-        const entry = {
-          id: `h_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-          name: file.name || "", fileName: file.fileName || file.name || "未命名文件",
-          url: file.url || file.path || "", size: Number(file.size) || 0,
-          storageMode: resolvedMode, folderPath: folderPath || "",
-          uploadTime: Date.now(), selected: false,
-          shareSlug: file.shareSlug || "", sharePath: file.sharePath || "",
-          shareExpiresAt: Number(file.shareExpiresAt) || 0,
-          shareProtected: Boolean(file.shareProtected),
-        };
-        const dupIdx = this.uploadHistory.findIndex((it) => this.getCleanFileUrl(it) === url);
-        if (dupIdx > -1) this.uploadHistory.splice(dupIdx, 1);
-        this.uploadHistory.unshift(entry);
-        if (this.uploadHistory.length > this.historyMaxItems) this.uploadHistory = this.uploadHistory.slice(0, this.historyMaxItems);
-        this.persistHistory();
-      },
-      async clearHistory() {
-        if (!this.uploadHistory.length) return;
-        const clearOk = await this.confirmDanger(`将清空全部 ${this.uploadHistory.length} 条本地历史记录。\n\n清空后无法恢复。`, {
-          title: "清空历史",
-          subtitle: "危险操作",
-          confirmText: "全部清空",
-          cancelText: "再想想",
-          note: "仅影响本地记录，云端文件不受影响",
-        });
-        if (!clearOk) return;
-        this.uploadHistory = [];
-        try { localStorage.removeItem("uploadHistory"); } catch (e) {}
-        this.showToast("本地历史已清空", "success");
-      },
-      historyDelete(item) {
-        const idx = this.uploadHistory.findIndex((it) => it.id === item.id);
-        if (idx > -1) this.uploadHistory.splice(idx, 1);
-        this.persistHistory();
-        this.showToast("已删除该历史记录");
-      },
-      markHistoryAsMissing(url) {
-        const cleanUrl = (u) => { if (!u) return ''; return u.startsWith('http') ? u : `${this.baseURL}${u}`; };
-        const target = cleanUrl(url);
-        const hit = this.uploadHistory.filter((it) => cleanUrl(this.getCleanFileUrl(it)) === target);
-        if (!hit.length) return;
-        const ids = new Set(hit.map((it) => it.id));
-        this.uploadHistory = this.uploadHistory.filter((it) => !ids.has(it.id));
-        this.persistHistory();
-      },
-      async cleanupExpiredHistory() {
-        if (!this.uploadHistory.length) { this.showToast("历史记录为空"); return; }
-        if (this.historyCleanupRunning) return;
-        this.historyCleanupRunning = true;
-        this.historyCleanupProgress = { checked: 0, total: this.uploadHistory.length };
-        const items = [...this.uploadHistory];
-        const expiredIds = new Set();
-        let cursor = 0;
-        const CONCURRENCY = 5;
-        const worker = async () => {
-          while (true) {
-            const i = cursor++;
-            if (i >= items.length) return;
-            const item = items[i];
-            const url = this.getCleanFileUrl(item);
-            try {
-              const res = await fetch(url, { method: 'HEAD', credentials: 'include' });
-              if (res.status === 404 || res.status === 410) expiredIds.add(item.id);
-            } catch (e) {}
-            this.historyCleanupProgress.checked++;
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker()));
-        if (expiredIds.size > 0) {
-          this.uploadHistory = this.uploadHistory.filter((it) => !expiredIds.has(it.id));
-          this.persistHistory();
-          this.showToast(`已清理 ${expiredIds.size} 条失效记录`, "success");
-        } else {
-          this.showToast("没有发现失效记录", "info");
-        }
-        this.historyCleanupRunning = false;
-      },
-      async deleteHistorySelected() {
-        const list = this.historySorted.filter((it) => it.selected);
-        if (!list.length) return;
-        if (this.historyBatchBusy) return;
-        if (!(await this.confirmDeleteFromCloud(list.length))) return;
-        this.historyBatchBusy = true;
-        try {
-          await this.deleteItemsFromCloud(list, (item) => {
-            this.uploadHistory = this.uploadHistory.filter((it) => it !== item);
-            this.persistHistory();
-          });
-        } finally { this.historyBatchBusy = false; }
-      },
-      toggleHistorySelectAll() {
-        const target = !this.historyAllSelected;
-        this.historySorted.forEach((it) => { it.selected = target; });
-      },
-      historyCopyLink(item) { return this.copyLinkText(this.formatLink(item), "已复制链接"); },
-      copyHistorySelected() {
-        const list = this.historySorted.filter((it) => it.selected);
-        if (!list.length) return;
-        const text = list.map((it) => this.formatLink(it)).join("\n");
-        return this.copyLinkText(text, `已复制 ${list.length} 条链接`);
-      },
-      historyPreview(item, source) { this.openPreview(item, source, this.historySorted); },
-      historyDownload(item) { this.triggerDownload(this.getCleanFileUrl(item), this.getDisplayName(item)); },
-      addHistorySelectedToResults() {
-        const list = this.historySorted.filter((it) => it.selected);
-        if (!list.length) return;
-        let added = 0;
-        list.forEach((it) => {
-          const url = this.getCleanFileUrl(it);
-          if (this.uploadedFiles.some((f) => this.getCleanFileUrl(f) === url)) return;
-          this.uploadedFiles.unshift({
-            name: it.name, fileName: it.fileName, url: it.url, size: it.size, selected: false,
-            shareSlug: it.shareSlug || "", sharePath: it.sharePath || "",
-            shareExpiresAt: Number(it.shareExpiresAt) || 0,
-            shareProtected: Boolean(it.shareProtected),
-          });
-          added++;
-        });
-        if (added) this.showToast(`已加入 ${added} 条到交付结果`, "success");
-        else this.showToast("所选记录已存在于结果列表中");
-      },
-      exportHistory() {
-        const list = this.historySorted;
-        if (!list.length) return;
-        const lines = list.map((it) => `${this.getDisplayName(it)}\t${this.getCleanFileUrl(it)}\t${this.formatSize(it.size)}\t${this.formatHistoryTime(it.uploadTime)}`);
-        const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `upload-history-${new Date().toISOString().slice(0, 10)}.txt`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1200);
-        this.showToast(`已导出 ${list.length} 条记录`, "success");
-      },
-      /* 一次降级：缩略图失败先退回原图；原图也失败才隐藏图片、退到文件图标。 */
-      handleThumbError(e, item) {
-        if (item && !item._thumbFallback) {
-          item._thumbFallback = true;
-          e.target.src = this.getCleanFileUrl(item);
-          return;
-        }
-        if (item) item._imgError = true;
-        this.$forceUpdate();
-      },
-
+      ...historyMethods,
+      handleThumbError,
       /* ===== Auth ===== */
-      async checkAuth() {
-        this.authChecking = true;
-        this.transferRecordsAllowed = false;
-        try {
-          const res = await fetch("/api/auth/check", { credentials: "include" });
-          const data = await res.json();
-          // 隔空投送能力：无论后面走哪个分支（含访客早退），都要先落到 data 上。
-          // 未登录时后端也会下发一份「收端够用」的最小能力（见 auth/check.js），
-          // 否则扫码接收会被入口误判成"没有中转节点"。
-          if (data.airdrop) {
-            this.airdropCapability = data.airdrop;
-            this.airdropCapabilityLoaded = true;
-          }
-          if (!res.ok) throw new Error("上传权限检查失败");
-          this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
-          if (this.transferRecordsAllowed && this.transferRetryId) {
-            this.transferRetryRecord = transfers.read(this.transferRetryId);
-          }
-          this.authRequired = data.authRequired === true;
-          this.isAuthenticated = Boolean(data.authenticated) && data.authRequired !== false;
-          this.isGuest = !this.isAuthenticated;
-          this.guestBlocked = false;
-          this.uploadAccessMessage = "";
-          await this.checkStorageTarget(data.guestUpload);
-        } catch (e) {
-          this.guestBlocked = true;
-          this.uploadAccessMessage = "暂时无法检查上传权限，请刷新后重试";
-        } finally {
-          this.authChecking = false;
-          // 将探测期间的点击交给已确认的隔空投送能力处理。
-          if (this.pendingAirdropOpen) {
-            this.pendingAirdropOpen = false;
-            this.$nextTick(() => this.openAirdrop());
-          }
-        }
-      },
+      checkAuth,
       /* ── 隔空投送（Beta）─────────────────────────────────
          入口门禁放在这里而不是组件里：是否放行取决于整页的登录态
          （this.isGuest），组件不该自己去猜访问者是谁。
@@ -6066,73 +2569,13 @@
       pushAirdropToast(message, tone) {
         this.showToast(message, tone || "info");
       },
-      async checkStorageTarget(guestFromAuth) {
-        this.beginNodeSettle();
-        try {
-          const res = await fetch("/api/status", { credentials: "include" });
-          const st = await res.json();
-          if (this.isGuest) this.setGuestUploadAccess(st.guestUpload || guestFromAuth, res.status);
-          this.uploadLimits = st.uploadLimits || {};
-          const isEnabled = (backend) => !!(backend && (backend.connected || backend.configured || backend.enabled) && backend.enabled !== false);
-          this.r2Available = isEnabled(st.r2);
-          this.s3Available = isEnabled(st.s3);
-          this.discordAvailable = isEnabled(st.discord);
-          this.huggingfaceAvailable = isEnabled(st.huggingface);
-          this.githubAvailable = isEnabled(st.github);
-          if (Number.isFinite(st.smallFileThreshold) && st.smallFileThreshold > 0) this.uploadConfig.smallFileThreshold = st.smallFileThreshold;
-          try {
-            const savedFallback = localStorage.getItem("overflowFallback");
-            if (savedFallback === "0") this.overflowFallback = false;
-            else if (savedFallback === "1") this.overflowFallback = true;
-          } catch (e) {}
-          this.restoreParallelSettings();
-          const saved = localStorage.getItem("storageMode") || "telegram";
-          if (saved === "auto") {
-            // 兼容旧版「智能节点」：平滑迁移至 Telegram 主节点 + 超限自动回落开启
-            this.overflowFallback = true;
-            try { localStorage.setItem("overflowFallback", "1"); } catch (e) {}
-            this.setStorageMode("telegram", true);
-          } else if (this.isStorageAvailable(saved)) {
-            this.setStorageMode(saved, true);
-          } else {
-            this.setStorageMode("telegram", true);
-          }
-        } catch (e) {
-          if (this.isGuest) this.setGuestUploadAccess(guestFromAuth);
-          this.setStorageMode("telegram", true);
-          this.restoreParallelSettings();
-        }
-      },
-      setGuestUploadAccess(config, status) {
-        if (config?.enabled) {
-          this.guestUploadConfig = {
-            maxFileSize: config.maxFileSize || 5 * 1024 * 1024,
-            maxDailyUploads: config.dailyLimit || 10,
-          };
-          this.guestBlocked = false;
-          this.uploadAccessMessage = "";
-          return;
-        }
-        this.guestUploadConfig = null;
-        this.guestBlocked = true;
-        if (status === 401 || config?.enabled === false) {
-          this.uploadAccessMessage = this.authRequired ? "访客上传已关闭，请登录后上传" : "访客上传已关闭";
-        } else {
-          this.uploadAccessMessage = "暂时无法检查上传权限，请刷新后重试";
-        }
-      },
+      checkStorageTarget, setGuestUploadAccess,
       finishNodeSettle() {
         if (!this.nodeResolving) return;
         clearTimeout(this.nodeResolveTimer);
         this.nodeResolveTimer = setTimeout(() => { this.nodeResolving = false; this.nodeResolveTimer = null; }, 620);
       },
-      async handleLogout() {
-        try {
-          await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
-          window.location.href = "/login.html";
-        } catch (e) {}
-      },
-
+      handleLogout,
       markBooted() {
         const apply = () => {
           const el = document.getElementById("app");
@@ -6150,6 +2593,12 @@
       },
     },
     created() {
+      // Synchronous local state belongs before the first Vue render, independent of auth/network.
+      this.loadHistory();
+      try {
+        const expanded = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
+        if (expanded && typeof expanded === "object" && !Array.isArray(expanded)) this.expandedFolders = expanded;
+      } catch (_) {}
       /* 同步状态点：状态机在共享层，这里只创建 + 订阅。
          失败重试 2 次由 track() 内部完成（退避 600ms / 1500ms），
          重试期间保持「同步中」不闪红，只有真正耗尽才置红。 */
@@ -6210,7 +2659,7 @@
         for (const item of this.uploadingFiles) {
           if (item.cancelRequested || item.want !== "run") continue;
           if (["waiting", "uploading", "processing"].includes(item.status)) {
-            this.recordTransfer(item, "failed", "页面关闭前传输尚未完成。");
+            this.recordTransfer(item, "failed", "页面关闭前传输尚未完成。", item.status !== "waiting");
           }
         }
       };
@@ -6228,10 +2677,7 @@
         const th = localStorage.getItem("theme") || "light";
         this.currentTheme = th;
         document.documentElement.setAttribute("data-theme", th);
-        const ex = localStorage.getItem("folderTreeExpanded");
-        if (ex) this.expandedFolders = JSON.parse(ex) || {};
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
-        this.loadHistory();
       } catch (e) {}
 
       /* 「虚拟分片正式上线」公告：首次进入上传台弹一次，不阻塞任何初始化 */
@@ -6283,7 +2729,6 @@
         const r = this.dlg.resolver; this.dlg.resolver = null; r(false);
       }
       this.schedulerDisposed = true;
-      this.uploadEpoch++;
       /* 卸载即结算：防抖窗口里挂着的历史变更要在这里真正写下去 */
       this.persistHistory({ immediate: true });
       if (this._pageHideHandler) { window.removeEventListener("pagehide", this._pageHideHandler); this._pageHideHandler = null; }
@@ -6309,6 +2754,9 @@
         window.removeEventListener("drop", this.globalDragGuard);
       }
     },
-  });
+  };
 
+  const app = Vue.createApp(uploadConsoleOptions);
+  window.KVaultControls?.installVue(app);
   app.mount("#app");
+})();

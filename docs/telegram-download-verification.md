@@ -6,9 +6,63 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
 以一个 2 GiB 文件为例，按 18 MiB 分片会产生 114 片。冷路径通常每片调用一次 `getFile` 加一次文件 GET，旧的单次下载约有 228 次 Telegram 请求，重试还会增加调用数。
 
-本次修改对每次回源请求最多规划 4 片。多片流跳过路径的 Cache API 和 KV，并把每片的 `getFile`、文件 GET 和所有重试合计限制在 6 次，最多 24 次 Telegram 外部请求。公共文件的通用字节缓存另有少量 Cache API 操作。单片最多 8 次 Telegram 外部请求，另有路径缓存操作。Telegram fetch 不跟随重定向，使用自定义 Bot API 地址时应配置直达端点。HEAD 只读取清单和鉴权所需的元数据，Telegram 请求数为零。
+每个分片请求最多交付一片，打开文件、路径解析和重试共享 8 次 Telegram 外部请求预算，另有路径缓存操作。完整分片直接透传上游响应流。Telegram fetch 不跟随重定向，使用自定义 Bot API 地址时应配置直达端点。HEAD 只读取清单和鉴权所需的元数据，Telegram 请求数为零。
 
-超过 4 片的单文件直链在浏览器导航时显示下载页。点击开始后按分片下载。脚本和下载工具的完整 GET 在接触 Telegram 前返回 `422` 和 `X-KVault-Download-Error: range-required`。有效的开放式或过宽 Range 在第四片末尾截断，并返回实际区间的 `206`、`Content-Range` 和 `Content-Length`。客户端以实际区间末尾加一作为续拉起点。文件版本变化且整份重取会超限时返回 `412`，页面重新探测版本。
+含多个分片的单文件直链在浏览器导航时显示下载页。点击开始后按分片下载。脚本和下载工具的完整 GET 在接触 Telegram 前返回 `422` 和 `X-KVault-Download-Error: range-required`。有效的开放式或过宽 Range 在起始分片末尾截断，并返回实际区间的 `206`、`Content-Range` 和 `Content-Length`。客户端以实际区间末尾加一作为续拉起点。文件版本变化且整份重取会超限时返回 `412`，页面重新探测版本。
+
+## 单文件流式下载（实验）
+
+**默认关闭。** 管理后台 → 设置 → 下载 → **Telegram 分片流式下载（实验）**。开启后，符合条件的 Telegram 单文件直链下载页会多一个「流式下载（实验）」按钮；普通下载按钮、批量下载、分享权限和其他存储的交付方式不变。只在确认过下面验收项的环境试用。关闭同一开关即可撤回新任务，不会主动中断已开始的附件。
+
+实验模式要求安全上下文、可用的 Service Worker/可转移字节流，以及 HEAD 返回强 ETag、精确长度和可验证的物理分片布局。它先建立一次性浏览器附件，再下载、校验并顺序提交分片，不创建整份 OPFS 暂存。**请保持来源页打开。** 页面提示「已交付浏览器」不等于磁盘保存成功，最终结果以下载管理器为准。已尝试打开附件后不自动另起下载；中断后可由用户从头重试或改用普通下载。
+
+### 可重复的本机验收
+
+`npm run test:telegram-download` 包含原三种路径、分享鉴权、Worker 协议、分片调度、错误/暂停/取消和入口回归。有 CI 的现成 Chromium 环境时，此命令还会跑小文件的真实浏览器回归；没有启用浏览器时，这一项显示 **SKIP**。手动验收用以下命令，缺少浏览器或 Playwright 会直接报错，不会自动改用 mock：
+
+```sh
+# 配置已安装的 playwright-core 和 Chromium；使用 Playwright 已安装的 Chromium 可不设 CHROME_PATH。
+export KVAULT_PLAYWRIGHT_MODULE=/absolute/path/to/playwright-core/index.mjs
+export CHROME_PATH=/absolute/path/to/chromium
+export KVAULT_LIVE_SCRATCH=/absolute/path/to/existing/disk-backed/scratch
+npm run test:telegram-live-browser                   # 8 MiB + 37 B、停写、版本变化、下载器取消、关闭页面
+npm run test:telegram-live-browser -- --full         # 另加 256 MiB、2 GiB；至少预留 2.2 GiB 可用磁盘
+npm run test:telegram-live-browser -- --compare-opfs # 等条件对照，大小 256 MiB + 37 B，超过旧 Blob 阈值
+```
+
+脚本只监听回环地址；页面、Range 源和 Worker 都在本地，不访问 Telegram、生产数据或账户。每个用例创建独立浏览器配置，结束时清理。本地按偏移生成 AES-128-CTR（全零 key/IV、输入全零）的已知字节，不生成 2 GiB 源文件。脚本逐块读取**浏览器实际落盘的文件**计算 SHA-256，不使用额外的 `saveAs` 副本。可独立重算 2 GiB 参考值：
+
+```sh
+head -c 2147483648 /dev/zero | openssl enc -aes-128-ctr -nosalt \
+  -K 00000000000000000000000000000000 -iv 00000000000000000000000000000000 | sha256sum
+```
+
+### 已实测：Linux 桌面 Chromium
+
+2026-12-09，Debian GNU/Linux 13 x86_64，Linux 6.18.64，Chromium Headless **153.0.8010.0**。使用实际的直链页面、Service Worker 和原生下载管理器；只是 Telegram Range 源为本地可控数据，**不是线上吞吐或品牌浏览器/手机版认证**。
+
+| 文件大小 | 最终落盘 SHA-256 | 首次附件 / 落盘可读 | 峰值应用分片预留 |
+| --- | --- | --- | --- |
+| 8 MiB + 37 B | `cebe352d64a3dd7d23f0dbb42bcb03a4e14315d94e9e23af35a64ec097f41360` | 0.479 s / 0.623 s | 2 MiB，2 片 |
+| 256 MiB | `87ce2d77e0b6dd1326c473b66de288b27003c21c03a110cdb31323491ab28f44` | 0.691 s / 2.617 s | 36 MiB，2 片 |
+| 2 GiB（2,147,483,648 B） | `4307f3021c3663d132ea979a1cbe701feadb62c92a83d573c311954fa5a01daa` | 0.457 s / 10.250 s | 36 MiB，2 片 |
+
+- 三个文件均使用不等长清单和中文名「分片验收-云盘.bin」。每个任务只有一条原生附件，在允许发送末片**之前**已出现。首片故意只返回 64 KiB，整片重取一次，其他片未重取。2 GiB 一共 115 片、116 次 Range；落盘大小、散列和文件名均匹配；开始时、附件出现时和结束时 OPFS 文件总字节均为 0，页面未创建 OPFS 暂存文件。
+- 额外的停写测试仅挂起第一个真实 writer 调用，模拟下游背压；已校验窗口内的两片，此时已交付 0 B，网络只发出两个 Range，未派发第三个。释放后原生附件散列相同。停写点浏览器进程合计 PSS 采样为 188 MiB。它不是慢磁盘真机测试。PSS 是根据 Chromium CDP 进程列表对 Linux `smaps_rollup` 的实际采样，约每 500 ms 一次，不是分片逻辑上限或整机峰值。2 GiB 一次运行的 PSS 为起始 168 MiB、采样峰值 613 MiB、末尾 580 MiB（22 次采样，峰值时四个进程）。
+- 浏览器下载管理器取消：页面收到取消，两个在途 Range 均中止，没有新 Range 或第二个附件。关闭来源页同样中止两个在途 Range。已启动后注入 412：页面报告中断，浏览器附件失败，没有自动创建第二条；未把中断标为完成。
+- **强制停止 Worker 是已知例外。** 在两个 Range 被暂时阻塞时通过 DevTools 强停 Worker，浏览器取消了唯一附件，但页面没收到可识别的终态，5 秒后仍显示传输中。放开上游后又派发两个有界 Range，再等 5 秒仍未报告成功或失败；点页面「取消」即可结束，未出现第二个附件。若看到下载列表中断但页面仍显示传输中，应手动取消。不能把暂停、限流或暂时没进度当作 Worker 已死；不支持跨标签页或重载续传。
+- 真机后台/锁屏、长时间真实弱网、慢磁盘/磁盘写满、线上 Telegram 及其限流：**待验证**。同一桌面上的品牌 Chrome、Edge（Windows/macOS）、macOS Safari、Android Chrome、iOS Safari 和其他 Android 浏览器也均**待验证**，不因同内核或能力探测通过就声明支持。扩大开放或改为默认前，每个平台分别做小文件、256 MiB、2 GiB 散列和上述异常场景。错误、混入其他版本、重复下载或无法收尾时，先关闭新任务的实验开关。
+
+### 与旧 OPFS 暂存的对照
+
+以下仅为同一桌面 Chromium、同一回环源、相同非等长分片和两路并发、同一份 256 MiB + 37 B 文件的单次对照；未注入错误或阻塞末片。两次均发出 15 个 Range、无重试、核对同一落盘 SHA-256（`3fbbf1f480cf9ed2c847bde15c58e95b10b9d7a8f25d7728b636036dd5b8b52d`）。这能说明附件出现的阶段和暂存占用差异，不代表公网或其他设备提速比例。
+
+| 路径 | 首个附件 | 能读到落盘文件 | OPFS 暂存 |
+| --- | --- | --- | --- |
+| 普通「由浏览器保存」 | 2.842 s，末片之后 | 4.238 s | 268,435,493 B，交付后清理 |
+| 「流式下载（实验）」 | 0.105 s，末片之前 | 1.491 s | 0 B |
+
+两种路径从引擎启动到首个网络字节均为 32 ms；实验路径首批字节在 67 ms 时交给 writer，逻辑预留最高 36 MiB。旧路径不提供对应的顺序交付/预留计数，不能填成 0；表中最终文件的时间独立于 UI 成功回执。
 
 ## 发布
 
@@ -18,18 +72,15 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
    npm run test:telegram-download
    node scripts/test-telegram-chunked.mjs
    git diff --check
-   git add -A -- .
-   git commit -m "Bound Telegram download requests and recover segmented transfers"
-   git push origin dev
    ```
 
-2. 在 Cloudflare Pages 的 Git 集成里确认 `dev` 已启用预览部署。等对应提交显示部署成功后，检查预览环境沿用 Telegram 和元数据绑定，并在预览 URL 上测试。先确认 Pages 项目的生产分支，再把通过验证的提交合入生产分支。生产分支本身是 `dev` 时，使用独立分支做预览再合回 `dev`。项目提供的 GitHub Actions 工作流只显示部署说明，自动发布由 Pages 的 Git 集成完成。
+2. 通过功能分支向 `dev` 提交 PR，待 CI 通过后合入。在 Cloudflare Pages 的 Git 集成里确认 `dev` 已启用预览部署。等对应提交显示部署成功后，检查预览环境沿用 Telegram 和元数据绑定，并在预览 URL 上测试。先确认 Pages 项目的生产分支，再把通过验证的提交合入生产分支。生产分支本身是 `dev` 时，使用独立分支做预览再合回 `dev`。项目提供的 GitHub Actions 工作流只显示部署说明，自动发布由 Pages 的 Git 集成完成。
 
 ## 用真实文件验证
 
 1. 使用一个超过 256 MiB 的真实 Telegram 分片文件和一个接近 2 GiB 的文件。保留原文件 SHA-256。最好使用刚上传、尚未下载的测试文件测冷路径，再重复下载测热路径。
-2. 对测试文件的 /file URL 发送 HEAD，确认 `X-KVault-Storage: telegram-chunked`、`X-KVault-Max-Chunk-Span: 4`、总 `Content-Length` 和 ETag。用 `Range: bytes=0-1048575` 取首段，应返回 `206`、`Content-Range: bytes 0-1048575/<总大小>` 和恰好 1 MiB。对超过四片的文件验证 `Range: bytes=0-` 返回有界 `206` 并能按响应区间继续请求，再用 `curl` 发不带 Range 的 GET 确认收到 `422`。用浏览器地址栏打开同一链接，确认显示文件信息和下载按钮，点击后才请求文件区间。
-3. 在桌面和至少一台手机上，从首页、单文件分享页和直链下载页下载同一文件。也用原有的分享链接验证可重复下载。用浏览器网络面板确认请求为闭合 Range，每片返回 `206`。手机没有保存选择器时，确认浏览器能授权该站点使用私有存储且空间足够。临时断网后恢复，验证页面按原边界重试失败分片并下载完整。最终用 `sha256sum 文件名` 或 `shasum -a 256 文件名` 比对结果。
+2. 对测试文件的 /file URL 发送 HEAD，确认 `X-KVault-Storage: telegram-chunked`、`X-KVault-Max-Chunk-Span: 1`、总 `Content-Length` 和 ETag。用 `Range: bytes=0-1048575` 取首段，应返回 `206`、`Content-Range: bytes 0-1048575/<总大小>` 和恰好 1 MiB。对多片文件验证 `Range: bytes=0-` 返回有界 `206` 并能按响应区间继续请求，再用 `curl` 发不带 Range 的 GET 确认收到 `422`。用浏览器地址栏打开同一链接，确认显示文件信息和下载按钮，点击后才请求文件区间。
+3. 在桌面和至少一台手机上，从首页、单文件分享页和直链下载页下载同一文件。也用原有的分享链接验证可重复下载。用浏览器网络面板确认请求为闭合 Range，每片返回 `206`。手机没有保存选择器时，确认浏览器能授权该站点使用私有存储且空间足够。写盘下载时在分片接近结束时断网，恢复后检查 Range 起点是否等于最后一次成功写入的偏移。纯 Blob 下载和缺少强 ETag 的文件从失败分片的片头重试。最终用 `sha256sum 文件名` 或 `shasum -a 256 文件名` 比对结果。
 4. 在 Pages 对应部署的实时日志里筛选 `Telegram chunked download failed`。用响应头 `X-KVault-Download-Id` 或 Cloudflare Ray ID 关联故障。若用 Wrangler 导出，仅保留该应用日志对象，避免共享带有请求 URL 的完整平台事件。
 
    ```sh
@@ -39,8 +90,15 @@ Cloudflare Workers Free 每次调用允许 50 个外部子请求。Cache API 与
 
    `phase=range_span` 及 `originRequests=0` 说明过宽请求被拦截。首片收到上游 `429` 时应保留 `Retry-After`，收到确定的 `404` 应呈现 `404`。后续片失败会出现在 `stage=after_headers`，保留实际 `upstreamStatus` 和 `sentBytes`，客户端按 Range 重试。发布后用相同文件、入口和网络条件对照实际完成数、5xx 和流中断。额度问题的验收信号是大文件正常完成，同批完整单片 Range 没有平台级 `outcome: "exceededCpu"`、子请求超限异常或应用日志中的 `subrequestLimit: true`。在 Pages 实时日志中查看平台级结果，Worker 被终止时可能来不及写入应用错误日志。
 
+## 吞吐与恢复验证
+
+- 在同一浏览器、网络和并发上限下对比冷下载、重复下载、片尾短读和临时限流。记录成功文件数、SHA-256、完成时间中位数和 P95。用已校验文件大小除以下载至保存完成的时间计算有效吞吐。OPFS 的完成时间计至应用完成附件交付，系统下载管理器的最终写盘时间需另行记录。
+- `KVault.downloadResumable(...).promise` 的成功结果和最后一次进度回调均含 `metrics`。其中 `firstByteMs` 从任务启动计到首次收到字节，`betweenBodiesMs` 累计分片间没有响应体在消费的等待时间，`writeMs` 累计 Telegram 分批写入耗时（多路写入可重叠），`elapsedMs` 包含重试等待和保存。单版本成功任务可用 `receivedBytes - size` 计算浏览器额外接收的字节。限流次数见 `rateLimits`，重试计数见 `retries`。
+- 成功的分片响应在 `Server-Timing` 中报告路径解析耗时 `tgPath` 和打开字节流耗时 `tgOpen`。`X-KVault-TgPath` 给出路径来源，`X-KVault-Tg-Open-Requests` 是发出响应头前消耗的 Telegram 请求数。默认上游从物理片头取数据，客户端的片内恢复可节省浏览器重复接收的字节。支持精确 Range 的上游可设置 `TG_FILE_RANGE=1`，并通过上游日志验证其实际返回了对应区间的 206。
+- 路径预取实验默认关闭。在预览环境设置 `TG_DOWNLOAD_PATH_PREFETCH=1` 后，受支持的同源客户端下载连续整片、当前只有一路且尚未暂停或重试时，会提示服务端准备下一片路径。服务端从已鉴权文件的清单选取相邻片，至多额外发起一次 `getFile`，沿用当前请求预算。浏览器取消之前已经发出的路径查询可能完成。预取日志 `Telegram download path prefetch` 含下载编号、额外回源次数和结果状态。固定单路做开关对照，合并预取与前台的回源次数，比较片间等待、总耗时及 429 频率。
+
 ## 纯 Telegram 的边界
 
-- 文件上传上限为 2 GiB。每个请求的上限是实际 4 个分片，按默认分片约 72 MiB，实际边界以清单为准。外部下载器需要能控制每次发出的 Range 长度，大文件的任意开尾 Range 可能超过上限。
-- 当前页面的 Blob 内存预算为 256 MiB。更大的文件需要浏览器支持选文件写盘，或在 HTTPS 下支持本地下载 Worker、且有空间使用站点私有文件系统（OPFS）。OPFS 会用本机存储暂存一份文件。浏览器读完附件流，或下载失败、取消时，页面和本地下载 Worker 会清理暂存。首页、分享页和直链下载页初始化时会清理超过 24 小时的遗留文件。设备或内置浏览器缺少这些能力时，使用支持固定 Range 的下载器，或换可写盘的浏览器。
+- 文件上传上限为 2 GiB。每个请求最多交付一个物理分片，默认 18 MiB，实际边界以清单为准。外部下载器需要能控制每次发出的 Range 长度，大文件的任意开尾 Range 可能超过上限。
+- 未启用或未选择上述实验时，Blob 内存预算为 256 MiB。更大的文件需要浏览器支持选文件写盘，或在 HTTPS 下支持本地下载 Worker、且有空间使用站点私有文件系统（OPFS）。OPFS 会用本机存储暂存一份文件。浏览器读完附件流，或下载失败、取消时，页面和本地下载 Worker 会清理暂存。首页、分享页和直链下载页初始化时会清理超过 24 小时的遗留文件。设备或内置浏览器缺少这些能力时，使用支持固定 Range 的下载器，或换可写盘的浏览器。
 - Telegram 全面限流、文件永久缺片或平台自身故障仍可能导致失败。页面可以延迟重试或恢复区间，永久缺片需要从原文件补传。

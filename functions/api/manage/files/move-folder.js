@@ -1,3 +1,4 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 ﻿import {
   getRecordWithKey as findRecordWithKey,
@@ -8,7 +9,10 @@ import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 } from '../../../utils/file-record.js';
 import { updateFileMetadataFields, upsertFolderMarker } from '../../../utils/metadata-d1.js';
 
-/** D1 是否可用（绑定名 DB）。 */
+/** D1 是否可用（绑定名 DB）。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {boolean}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
@@ -17,6 +21,10 @@ const STORAGE_PREFIXES = SHARED_STORAGE_PREFIXES;
 
 const INVALID_PREFIXES = ['session:', 'chunk:', 'upload:', 'temp:', 'folder:', 'idxt:', 'dlc:'];
 
+/**
+ * @param {unknown} [value]
+ * @returns {string}
+ */
 function normalizeFolderPath(value = '') {
   const raw = String(value || '').replace(/\\/g, '/').trim();
   const output = [];
@@ -32,6 +40,10 @@ function normalizeFolderPath(value = '') {
   return output.join('/');
 }
 
+/**
+ * @param {unknown} [value]
+ * @returns {string}
+ */
 function normalizeFileIdentifier(value = '') {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -47,7 +59,14 @@ function normalizeFileIdentifier(value = '') {
     .trim();
 }
 
+/**
+ * 从请求体收集要移动的文件标识（ids 数组 + files 数组里的 id / name / key /
+ * fileId / metadata 字段），去重并规范化。
+ * @param {any} [body] - 请求 JSON 体
+ * @returns {string[]}
+ */
 function collectMoveIdentifiers(body = {}) {
+  /** @type {any[]} */
   const values = [];
   if (Array.isArray(body.ids)) values.push(...body.ids);
   if (Array.isArray(body.files)) {
@@ -67,6 +86,12 @@ function collectMoveIdentifiers(body = {}) {
   return Array.from(new Set(values.map(normalizeFileIdentifier).filter(Boolean)));
 }
 
+/**
+ * 按文件 ID 定位记录：先走公共索引加速探测，再按 D1 / KV 兜底。
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} fileId
+ * @returns {Promise<import('../../../utils/file-record.js').FileLookup>}
+ */
 async function getRecordWithKey(env, fileId) {
   const normalizedId = normalizeFileIdentifier(fileId);
 
@@ -117,6 +142,11 @@ async function getRecordWithKey(env, fileId) {
   return { record: null, kvKey: normalizedId };
 }
 
+/**
+ * POST /api/manage/files/move-folder —— 把一批文件移到目标目录（D1 优先，KV 兜底）。
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
@@ -134,6 +164,7 @@ export async function onRequestPost(context) {
 
   const required = await isD1Required(env);
   let moved = 0;
+  /** @type {string[]} */
   const notFound = [];
 
   for (const id of ids) {
@@ -219,6 +250,11 @@ export async function onRequestPost(context) {
   });
 }
 
+/**
+ * @param {object} body
+ * @param {number} [status]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

@@ -1,3 +1,4 @@
+// @ts-check
 import { tokenStepUpError } from '../../../../utils/step-up.js';
 import { rotateApiToken } from '../../../../utils/api-token.js';
 import { apiError, apiSuccess, decodePathParam, tokenErrorResponse } from '../../../../utils/api-v1.js';
@@ -7,6 +8,8 @@ import { writeAuditLog, AUDIT_EVENTS } from '../../../../utils/audit.js';
  * POST /api/admin/tokens/:id/rotate (requirement #7).
  * New secret is generated, old secret dies immediately. The full new secret
  * is returned exactly once and never again in list APIs.
+ * @param {{params?: {id?: string}, env: any, request: Request}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
  */
 export async function onRequestPost(context) {
   const { params, env, request } = context;
@@ -38,6 +41,11 @@ export async function onRequestPost(context) {
   }
 }
 
+/**
+ * 非 POST 方法一律拒绝（本路由只接受 POST）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   return apiError('METHOD_NOT_ALLOWED', 'Method not allowed.', 405);
 }

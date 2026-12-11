@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * 访客上传工具模块
  * 提供访客上传的权限检查和速率限制
@@ -9,10 +11,22 @@ import { getGuestConfigResolved } from './runtime-config.js';
 import { getClientIp } from './ratelimit.js';
 
 /**
+ * 解析后的访客上传配置（getRuntimeConfig 的 guest 组：fromEnv 与
+ * normalize 都产出这三个字段，另带 source 标记）。
+ * @typedef {object} GuestConfig
+ * @property {boolean} enabled
+ * @property {number} maxFileSize
+ * @property {number} dailyLimit
+ * @property {string} source
+ */
+
+/**
  * 获取客户端 IP。
  * 复用 ratelimit 的 getClientIp：优先 Cloudflare 注入的 CF-Connecting-IP
  * （在 CF 边缘不可伪造），仅在非 CF 环境（本地 / 直连源站）回退到 X-Forwarded-For。
  * 去掉原先可被客户端伪造的 X-Real-IP 回退，避免访客每日限额计数键被伪造绕过。
+ * @param {Request} request
+ * @returns {string}
  */
 function getClientIP(request) {
     return getClientIp(request);
@@ -20,6 +34,7 @@ function getClientIP(request) {
 
 /**
  * 获取今日日期字符串 (YYYY-MM-DD)
+ * @returns {string}
  */
 function getTodayKey() {
     return new Date().toISOString().split('T')[0];
@@ -32,9 +47,13 @@ function getTodayKey() {
  * 用于上传入口在解析 multipart 之前就短路被禁的访客；文件大小限制在读到
  * 文件对象之后再补一次。
  *
- * @returns {{ allowed: boolean, reason?: string, code?: string, status?: number, remaining?: number, maxFileSize?: number }}
+ * @param {Request} request
+ * @param {any} env - Pages 运行时绑定
+ * @param {number} fileSize
+ * @returns {Promise<{ allowed: boolean, reason?: string, code?: string, status?: number, remaining?: number, maxFileSize?: number }>}
  */
 export async function checkGuestUpload(request, env, fileSize) {
+    /** @type {GuestConfig} */
     const config = await getGuestConfigResolved(env);
 
     // 检查是否启用了访客上传。未开启 = 访客一律不允许上传，前端应引导登录。
@@ -99,9 +118,13 @@ export async function checkGuestUpload(request, env, fileSize) {
 
 /**
  * 增加访客上传计数
+ * @param {Request} request
+ * @param {any} env - Pages 运行时绑定
+ * @returns {Promise<void>}
  */
 export async function incrementGuestCount(request, env) {
     if (!env.img_url) return;
+    /** @type {GuestConfig} */
     const config = await getGuestConfigResolved(env);
     if (!config.enabled) return;
 
@@ -131,8 +154,11 @@ export async function incrementGuestCount(request, env) {
  * ⚠️ 此前这里的注释写的是「不做缓存以免后台改完开关前台不生效」，
  *    与代码实际行为不符（缓存一直存在）。已按真实行为改写，
  *    避免下一个人据此"修掉"缓存而重新引入读放大。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {Promise<{enabled: boolean, maxFileSize: number, dailyLimit: number}>}
  */
 export async function getGuestConfig(env) {
+    /** @type {GuestConfig} */
     const config = await getGuestConfigResolved(env);
     return {
         enabled: config.enabled,

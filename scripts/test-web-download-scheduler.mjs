@@ -1,0 +1,564 @@
+import { readAdminOptions } from './test-utils.mjs';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+const core = readFileSync(new URL('../assets/js/app-core.js', import.meta.url), 'utf8');
+const downloadEngine = readFileSync(new URL('../assets/js/download-engine.js', import.meta.url), 'utf8');
+const origin = 'https://vault.test';
+const password = 'synthetic + & 密码';
+const totalBytes = 9;
+const largeFile = 300 * 1024 * 1024;
+const etag = '"synthetic-v1"';
+
+function testPage({ respond, picker, path = '/share.html', center } = {}) {
+  const anchors = [], calls = [], objects = new Map();
+  class BrowserURL extends URL {
+    static createObjectURL(blob) {
+      const url = 'blob:' + origin + '/test-' + objects.size;
+      objects.set(url, blob);
+      return url;
+    }
+    static revokeObjectURL(url) { objects.delete(url); }
+  }
+  const window = { location: new URL(origin + path), showSaveFilePicker: picker, KVaultTransferCenter: center };
+  const document = {
+    readyState: 'loading', addEventListener() {}, body: { appendChild() {} },
+    createElement(tag) {
+      assert.equal(tag, 'a');
+      return {
+        style: {}, setAttribute() {}, remove() {},
+        click() { anchors.push({ href: this.href, download: this.download, target: this.target }); },
+      };
+    },
+  };
+  const ctx = vm.createContext({
+    window, document, navigator: {}, URL: BrowserURL, Blob, DOMException, AbortController, ReadableStream,
+    setTimeout(fn, delay) { return setTimeout(fn, delay).unref(); }, clearTimeout,
+    fetch(url, options) {
+      calls.push({ url: new URL(url), ...options });
+      return respond ? respond(calls.at(-1)) : assert.fail('download must not use fetch');
+    },
+  });
+  vm.runInContext(core, ctx);
+  vm.runInContext(downloadEngine, ctx);
+  const quiet = input => ({ quiet: true, ...input });
+  return { window, anchors, calls, objects, run: input => window.KVault.scheduleDownload(Array.isArray(input) ? input.map(quiet) : quiet(input)) };
+}
+
+function fileUrl() {
+  const url = new URL('/file/sample.bin', origin);
+  for (const [name, value] of Object.entries({ b: 'synthetic-bundle', password, preview: '1', dl: '1' })) {
+    url.searchParams.set(name, value);
+  }
+  return url.href;
+}
+
+function assertAuth(target) {
+  const url = new URL(target);
+  assert.equal(url.origin, origin);
+  assert.equal(url.pathname, '/file/sample.bin');
+  assert.equal(url.searchParams.get('b'), 'synthetic-bundle');
+  assert.equal(url.searchParams.get('password'), password);
+  assert.equal(url.searchParams.has('preview'), false);
+  return url;
+}
+
+function telegramResponse({ method, headers }) {
+  const common = { ETag: etag, 'Accept-Ranges': 'bytes', 'X-KVault-Storage': 'telegram-chunked' };
+  if (method === 'HEAD') return new Response(null, { headers: {
+    ...common, 'Content-Length': String(totalBytes), 'X-KVault-Chunk-Lengths': '2,4,3',
+  } });
+  assert.equal(method, 'GET');
+  assert.equal(headers['If-Range'], etag);
+  const range = /^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+  assert.ok(range, 'Telegram GET must use a bounded range');
+  const start = Number(range[1]), end = Number(range[2]);
+  const bytes = Uint8Array.from({ length: end - start + 1 }, (_, i) => start + i);
+  return new Response(bytes, { status: 206, headers: {
+    ...common, 'Content-Length': String(bytes.length), 'Content-Range': `bytes ${start}-${end}/${totalBytes}`,
+  } });
+}
+
+function oversizedTelegramProbe({ method }) {
+  assert.equal(method, 'HEAD');
+  return new Response(null, { headers: {
+    'X-KVault-Storage': 'telegram-chunked', 'Accept-Ranges': 'bytes',
+    'X-KVault-Chunk-Size': String(18 * 1024 * 1024), 'Content-Length': String(largeFile),
+  } });
+}
+
+function liveScheduler({ supported = true, job, path = '/file/sample.bin', center } = {}) {
+  const page = testPage({ path, center, picker: () => assert.fail('live mode must not open a picker') });
+  page.window.KVaultTelegramLiveSession = { supported: () => supported };
+  let prepared = 0;
+  const launches = [];
+  const scheduler = page.window.KVaultDownloadEngine.createScheduler({
+    prepareResumableDownload(url) { prepared++; return { url, writable: null }; },
+    downloadResumable(url, options) {
+      launches.push({ url, options });
+      return job?.(options) || { promise: Promise.resolve(options.liveTelegram
+        ? { liveStream: true, size: 9 } : { size: 9 }), cancel() {}, pause() {}, resume() {} };
+    },
+  });
+  const input = { url: fileUrl(), fileName: 'safe.bin', source: 'direct', telegram: true,
+    liveTelegram: true, quiet: true, size: largeFile, headers: { 'X-Test-Scope': 'local-only' }, credentials: 'same-origin' };
+  return { ...page, scheduler, input, launches, prepared: () => prepared };
+}
+
+test('explicit live single-file handoff skips legacy prepare/OPFS, deduplicates and waits for the job’s EOF', async () => {
+  let finish;
+  const center = downloadHistory();
+  const page = liveScheduler({ center, job: () => ({
+    cancel() {}, pause() {}, resume() {}, promise: new Promise(resolve => { finish = resolve; }),
+  }) });
+  const schedule = page.scheduler.scheduleDownload;
+  let settled = false;
+  const result = schedule({ ...page.input, trackTransfer: true }).then(outcome => { settled = true; return outcome; });
+  assert.equal(page.prepared(), 0);
+  assert.equal(page.launches.length, 1);
+  const { url, options } = page.launches[0];
+  assert.equal(assertAuth(url).searchParams.get('downloadMode'), 'tg-live');
+  assert.equal(new URL(url).searchParams.get('downloadSource'), 'direct');
+  assert.equal(options.writable, null);
+  assert.equal(options.liveTelegram, true);
+  assert.equal(options.headers, page.input.headers);
+  assert.equal(options.credentials, 'same-origin');
+  assert.equal((await schedule(page.input)).kind, 'duplicate');
+  assert.equal(settled, false);
+  finish({ liveStream: true, size: 9 });
+  const outcome = await result;
+  assert.deepEqual([outcome.kind, outcome.method, outcome.size], ['handed-off', 'telegram-live', 9]);
+  assert.deepEqual(center.events, [], 'even an authenticated share must not publish to admin history');
+  assert.deepEqual(page.anchors, [], 'the scheduler never hands off the authorized source URL');
+  assert.equal(page.launches.length, 1);
+  assert.equal(page.scheduler.getState().activeCount, 0);
+});
+
+test('live unsupported, aborted and uncertain attempts never automatically choose another method', async () => {
+  const id = '12345678-1234-1234-1234-123456789abc';
+  for (const [error, kind, attempted] of [
+    [{ code: 'LIVE_STREAM_UNAVAILABLE', attachmentAttempted: false, reason: 'disabled' }, 'live-unavailable', false],
+    [{ code: 'LIVE_STREAM_UNAVAILABLE', attachmentAttempted: true }, 'interrupted', true],
+    [{ name: 'AbortError', attachmentAttempted: true }, 'cancelled', true],
+    [{ kind: 'version', attachmentAttempted: true }, 'interrupted', true],
+    [{ status: 403, attachmentAttempted: false }, 'failed', false],
+  ]) {
+    const page = liveScheduler({ job: options => ({ cancel() {}, promise: options.liveTelegram
+      ? Promise.reject(Object.assign(new Error(fileUrl() + ' · 下载编号 ' + id), error))
+      : Promise.resolve({ size: 9 }) }) });
+    const result = await page.scheduler.scheduleDownload(page.input);
+    assert.equal(result.kind, kind);
+    assert.equal(result.attachmentAttempted, attempted);
+    assert.equal(result.feedback.id, id);
+    assert.doesNotMatch(result.feedback.message, /password|https?:|synthetic/i);
+    assert.deepEqual([page.prepared(), page.launches.length, page.anchors.length], [0, 1, 0]);
+    assert.equal(page.scheduler.getState().activeCount, 0);
+    // A separate click can use an old mode; a stale URL marker can't poison its HEAD.
+    const plain = await page.scheduler.scheduleDownload({ ...page.input, liveTelegram: false, url: fileUrl() + '&downloadMode=tg-live' });
+    assert.equal(plain.kind, 'saved');
+    assert.equal(page.prepared(), 1);
+    assert.equal(new URL(page.launches[1].url).searchParams.has('downloadMode'), false);
+  }
+  const noStream = liveScheduler({ supported: false });
+  assert.equal((await noStream.scheduler.scheduleDownload(noStream.input)).kind, 'live-unavailable');
+  assert.deepEqual([noStream.prepared(), noStream.launches.length], [0, 0]);
+  const invalidSuccess = liveScheduler({ job: () => ({ cancel() {}, promise: Promise.resolve({ fallbackNative: true }) }) });
+  assert.equal((await invalidSuccess.scheduler.scheduleDownload(invalidSuccess.input)).kind, 'interrupted');
+  assert.equal(invalidSuccess.anchors.length, 0);
+});
+
+test('ordinary buttons, review, non-landing pages and selections including one-element batches stay on legacy paths', async () => {
+  for (const [path, type] of [
+    ['/file/sample.bin', 'no-option'], ['/file/sample.bin', 'one-in-array'], ['/file/sample.bin', 'two-in-array'],
+    ['/share.html', 'not-landing'], ['/api/manage/collect', 'review'],
+  ]) {
+    const page = liveScheduler({ path });
+    const input = { ...page.input };
+    if (type === 'review') input.url = origin + '/api/manage/collect?download=fixture';
+    if (type === 'no-option') delete input.liveTelegram;
+    const selection = type === 'one-in-array' ? [input] : type === 'two-in-array' ? [input, input] : input;
+    await page.scheduler.scheduleDownload(selection);
+    assert.equal(page.prepared(), type === 'two-in-array' ? 2 : 1);
+    assert.ok(page.launches.every(entry => !entry.options.liveTelegram && !new URL(entry.url).searchParams.has('downloadMode')));
+  }
+});
+
+test('known ordinary storage is handed directly to the browser with authorization intact', async () => {
+  const page = testPage();
+  const result = await page.run({ url: fileUrl(), file: { metadata: { storageType: 'r2' } }, fileName: 'saved.bin' });
+  assert.equal(result.kind, 'handed-off');
+  assert.equal(result.method, 'native');
+  assert.equal(page.calls.length, 0);
+  assert.equal(page.anchors.length, 1);
+  assert.equal(page.anchors[0].download, 'saved.bin');
+  assert.equal(assertAuth(page.anchors[0].href).searchParams.get('dl'), '1');
+});
+
+test('unknown storage probes once and saves Telegram bytes using the manifest boundaries', async () => {
+  const page = testPage({ respond: telegramResponse });
+  const result = await page.run({ url: fileUrl(), source: 'share', fileName: 'complete.bin', maxConcurrency: 1 });
+  assert.equal(result.kind, 'saved');
+  assert.equal(result.size, totalBytes);
+  assert.deepEqual(page.calls.map(({ method, headers }) => [method, headers.Range]), [
+    ['HEAD', undefined], ['GET', 'bytes=0-1'], ['GET', 'bytes=2-5'], ['GET', 'bytes=6-8'],
+  ]);
+  for (const call of page.calls) {
+    const url = assertAuth(call.url);
+    assert.equal(url.searchParams.has('dl'), false);
+    assert.equal(url.searchParams.get('downloadSource'), 'share');
+    assert.equal(call.credentials, 'include');
+  }
+  assert.equal(page.anchors.length, 1);
+  assert.equal(page.anchors[0].download, 'complete.bin');
+  const blob = page.objects.get(page.anchors[0].href);
+  assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test('authorization failures during HEAD or Range GET never fall back to a native GET', async () => {
+  for (const deniedMethod of ['HEAD', 'GET']) {
+    const status = deniedMethod === 'HEAD' ? 401 : 403;
+    const page = testPage({ respond: request => request.method === deniedMethod
+      ? new Response(null, { status }) : telegramResponse(request) });
+    const result = await page.run({ url: fileUrl(), telegram: true, maxConcurrency: 1 });
+    assert.equal(result.kind, 'failed');
+    assert.equal(result.error.status, status);
+    assert.deepEqual(page.calls.map(({ method }) => method), deniedMethod === 'HEAD' ? ['HEAD'] : ['HEAD', 'GET']);
+    assert.equal(page.anchors.length, 0);
+    for (const call of page.calls) assertAuth(call.url);
+  }
+});
+
+test('a successful ordinary-storage probe allows fallback without dropping protected query fields', async () => {
+  const page = testPage({ respond: ({ method }) => {
+    assert.equal(method, 'HEAD');
+    return new Response(null, { headers: { 'X-KVault-Storage': 'r2', 'Content-Length': '9' } });
+  } });
+  const result = await page.run({ url: fileUrl(), telegram: true, source: 'preview' });
+  assert.equal(result.kind, 'handed-off');
+  assert.equal(result.reason, 'storage-moved');
+  assert.deepEqual(page.calls.map(({ method }) => method), ['HEAD']);
+  assert.equal(page.anchors.length, 1);
+  const url = assertAuth(page.anchors[0].href);
+  assert.equal(url.searchParams.get('dl'), '1');
+  assert.equal(url.searchParams.get('downloadSource'), 'preview');
+});
+
+test('oversized Telegram cannot fall back to an unbounded browser request', async () => {
+  const page = testPage({ respond: oversizedTelegramProbe });
+  const result = await page.run({ url: fileUrl() });
+  assert.equal(result.kind, 'needs-location');
+  assert.equal(result.retry, null);
+  assert.deepEqual(page.calls.map(({ method }) => method), ['HEAD']);
+  assert.equal(page.anchors.length, 0);
+});
+
+test('batch stops before the next file when the current Telegram file requires a save location', async () => {
+  const page = testPage({ respond: oversizedTelegramProbe });
+  const result = await page.run([
+    { url: fileUrl(), fileName: 'large.bin' },
+    { url: '/file/ordinary.bin', file: { storageType: 'r2' } },
+  ]);
+  assert.equal(result.kind, 'batch');
+  assert.equal(result.outcomes.length, 1);
+  assert.equal(result.outcomes[0].kind, 'needs-location');
+  assert.equal(result.notStarted, 1);
+  assert.deepEqual(page.calls.map(({ method }) => method), ['HEAD']);
+  assert.equal(page.anchors.length, 0, 'no later item or unsafe fallback is handed to the browser');
+});
+
+test('collect review handoff navigates once; its direct Telegram landing saves through bounded ranges', async () => {
+  const review = new URL('/api/manage/collect', origin);
+  review.searchParams.set('download', '0123456789abcdef0123456789abcdef');
+  const button = testPage();
+  const handoff = await button.run({ url: review.href, fileName: 'review.bin' });
+  assert.equal(handoff.kind, 'handed-off');
+  assert.equal(handoff.method, 'native');
+  assert.equal(button.calls.length, 0);
+  assert.deepEqual(button.anchors, [{ href: review.href, download: undefined, target: '_blank' }]);
+
+  const direct = testPage({ respond: telegramResponse });
+  const result = await direct.run({ url: button.anchors[0].href, source: 'direct', telegram: true,
+    fileName: 'review.bin', maxConcurrency: 1 });
+  assert.equal(result.kind, 'saved');
+  assert.equal(result.size, totalBytes);
+  assert.deepEqual(direct.calls.map(({ method, headers }) => [method, headers.Range]), [
+    ['HEAD', undefined], ['GET', 'bytes=0-1'], ['GET', 'bytes=2-5'], ['GET', 'bytes=6-8'],
+  ]);
+  for (const call of direct.calls) {
+    assert.equal(call.url.origin, origin);
+    assert.equal(call.url.pathname, review.pathname);
+    assert.equal(call.url.searchParams.get('download'), review.searchParams.get('download'));
+    assert.equal(call.url.searchParams.get('downloadSource'), 'direct');
+    assert.equal(call.credentials, 'include');
+  }
+  assert.equal(direct.anchors.length, 1);
+  assert.ok(direct.objects.has(direct.anchors[0].href), 'save a local blob rather than reopening review');
+
+  const denied = testPage({ respond: ({ method }) => {
+    assert.equal(method, 'HEAD');
+    return new Response(null, { status: 401 });
+  } });
+  const failure = await denied.run({ url: review.href, source: 'direct', telegram: true });
+  assert.equal(failure.kind, 'failed');
+  assert.equal(failure.error.status, 401);
+  assert.equal(denied.calls.length, 1);
+  assert.equal(denied.anchors.length, 0);
+});
+
+test('local blob and a cancelled picker never make a network request', async () => {
+  let picked = 0;
+  const page = testPage({ picker: async () => { picked++; throw new DOMException('closed', 'AbortError'); } });
+  const blob = new Blob(['fixture']);
+  const local = await page.run({ blob, fileName: 'local.bin' });
+  assert.equal(local.kind, 'handed-off');
+  assert.equal(local.method, 'blob');
+  assert.equal(page.anchors[0].download, 'local.bin');
+  assert.equal(page.objects.get(page.anchors[0].href), blob);
+  const transfer = page.run({ telegram: true, size: largeFile, url: fileUrl() });
+  assert.equal(picked, 1, 'picker begins in the initiating call, before any network probe');
+  const cancelled = await transfer;
+  assert.equal(cancelled.kind, 'save-cancelled');
+  assert.equal(page.calls.length, 0);
+  assert.equal(page.anchors.length, 1);
+});
+
+test('download-engine bridges onto KVault regardless of script load order and binds click guard once', () => {
+  let listeners = 0;
+  const document = {
+    readyState: 'complete',
+    body: { appendChild() {} },
+    createElement() { return { style: {}, setAttribute() {}, className: '' }; },
+    addEventListener(type) { if (type === 'click') listeners++; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+  };
+  const window = { location: new URL(origin + '/upload.html') };
+  const ctx = vm.createContext({ window, document, navigator: {}, URL, setTimeout: () => 0, clearTimeout() {} });
+  // Load download-engine.js BEFORE app-core.js to verify reverse load order.
+  vm.runInContext(downloadEngine, ctx);
+  vm.runInContext(core, ctx);
+  assert.equal(typeof window.KVaultDownloadEngine?.createScheduler, 'function');
+  assert.equal(window.KVault.scheduleDownload, window.KVaultDownloadEngine.scheduleDownload);
+  assert.equal(window.KVault.downloadResumable, window.KVaultDownloadEngine.downloadResumable);
+  assert.equal(window.KVault.guardDownload, window.KVaultDownloadEngine.guardDownload);
+  // Repeated installDownloadGuard calls on the same document must be idempotent.
+  window.KVault.installDownloadGuard(document);
+  window.KVaultDownloadEngine.installDownloadGuard(document);
+  assert.equal(listeners, 1, 'installDownloadGuard must bind click listener at most once per document');
+});
+
+test('createScheduler instances isolate active download state and expose clean getState/reset', async () => {
+  const window = { location: new URL(origin + '/admin.html') };
+  const document = { readyState: 'loading', addEventListener() {}, body: { appendChild() {} } };
+  const ctx = vm.createContext({ window, document, navigator: {}, URL, Blob, AbortController, setTimeout, clearTimeout });
+  vm.runInContext(downloadEngine, ctx);
+  let release;
+  const schedulerA = window.KVaultDownloadEngine.createScheduler({
+    prepareResumableDownload: async url => ({ url, writable: null }),
+    downloadResumable: () => ({ promise: new Promise(resolve => { release = resolve; }), cancel() {} }),
+    notify() {},
+  });
+  const schedulerB = window.KVaultDownloadEngine.createScheduler({
+    prepareResumableDownload: async url => ({ url, writable: null }),
+    downloadResumable: () => ({ promise: Promise.resolve({ ok: true, size: 1 }), cancel() {} }),
+    notify() {},
+  });
+  const pending = schedulerA.scheduleDownload({ url: '/file/telegram:a.bin', telegram: true, quiet: true });
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...schedulerA.getState() }, { activeCount: 1, batchActive: false });
+  assert.deepEqual({ ...schedulerB.getState() }, { activeCount: 0, batchActive: false });
+  assert.equal((await schedulerA.scheduleDownload({ url: '/file/telegram:b.bin', telegram: true, quiet: true })).kind, 'duplicate');
+  assert.equal((await schedulerB.scheduleDownload({ url: '/file/telegram:b.bin', telegram: true, quiet: true })).kind, 'saved');
+  release({ ok: true, size: 2 });
+  assert.equal((await pending).kind, 'saved');
+  assert.deepEqual({ ...schedulerA.getState() }, { activeCount: 0, batchActive: false });
+});
+
+// Observe the scheduler's public presentation contract, not an alternate transport.
+function downloadHistory() {
+  const rows = [], events = [];
+  return { rows, events, begin(seed) {
+    const row = { ...seed };
+    rows.push(row);
+    events.push({ type: 'begin', ...seed });
+    return { update(patch) { Object.assign(row, patch); events.push({ type: 'update', ...patch }); },
+      finish(patch) { Object.assign(row, patch); events.push({ type: 'finish', ...patch }); } };
+  } };
+}
+
+test('admin file and collection actions reuse the scheduler; native handoffs stay unconfirmed and deduplicated', async () => {
+  const center = downloadHistory();
+  const { window, calls, anchors } = testPage({ path: '/admin/files', center });
+  const notices = [];
+  const admin = Object.assign(readAdminOptions({ KVault: window.KVault }).methods, {
+    baseURL: origin, telegramDownload: null, entryName: f => f.metadata.fileName, showToast: msg => notices.push(msg),
+  });
+  const file = { name: 'storage-key', metadata: { storageType: 'r2', fileName: '目录清单.txt', fileSize: 42 } };
+  const promise = admin.downloadEntry(file);
+  assert.equal(anchors.length, 1, 'click is handed off synchronously without waiting for history');
+  assert.equal((await promise).kind, 'handed-off');
+  assert.equal(notices.length, 0, 'the center already announces the browser handoff');
+  assert.equal((await admin.downloadEntry(file)).kind, 'duplicate');
+  assert.equal(notices.length, 1, 'deduplicated attempts still explain why no new task was added');
+  vm.runInNewContext(readFileSync(new URL('../assets/js/collect-admin.js', import.meta.url), 'utf8'), { window });
+  assert.equal((await window.KVaultCollectAdmin.methods.downloadCollectEntry({ id: 'private-review-key', name: '审核.pdf' })).kind, 'handed-off');
+  assert.deepEqual(center.rows.map(r => [r.kind, r.name, r.status, r.progress]), [
+    ['download', '目录清单.txt', 'handed-off', null], ['download', '审核.pdf', 'handed-off', null],
+  ]);
+  assert.match(center.rows[1].detail, /检查.*新标签页/);
+  assert.deepEqual(center.events.map(e => e.type), ['begin', 'finish', 'begin', 'finish']);
+  assert.doesNotMatch(JSON.stringify(center.events), /storage-key|private-review-key|https?:|\/api\//);
+  assert.equal(calls.length, 0);
+  assert.equal(anchors.length, 2);
+});
+
+test('the admin card cannot finish until the file writer closes; switching sections sends no requests', async () => {
+  const center = downloadHistory();
+  let picked = 0, closing, release;
+  const atClose = new Promise(resolve => { closing = resolve; });
+  const canClose = new Promise(resolve => { release = resolve; });
+  const page = testPage({ path: '/admin', center, respond: telegramResponse, picker: () => {
+    picked++;
+    return { createWritable: () => ({ write() {}, truncate() {}, async close() { closing(); await canClose; } }) };
+  } });
+  const done = page.run({ url: fileUrl(), fileName: '带 空格.bin', size: largeFile, telegram: true, maxConcurrency: 1 });
+  assert.equal(picked, 1);
+  assert.equal(center.rows.length, 1);
+  await atClose;
+  const row = center.rows[0], requests = page.calls.length;
+  assert.equal(row.status, 'running');
+  assert.equal(row.total, totalBytes, 'the authoritative HEAD replaces the stale listing size');
+  assert.ok(row.progress < 100);
+  assert.equal(row.onCancel, null, 'do not offer an impossible cancellation during local commit');
+  page.window.location.pathname = '/admin/transfers';
+  await new Promise(setImmediate);
+  assert.equal(page.calls.length, requests);
+  release();
+  assert.equal((await done).kind, 'saved');
+  assert.equal(center.rows.length, 1);
+  assert.deepEqual([row.bytes, row.total, row.progress, row.status], [9, 9, 100, 'done']);
+  assert.match(row.detail, /已写入所选文件/);
+  assert.doesNotMatch(JSON.stringify(center.events), /synthetic-bundle|password|sample\.bin/i);
+  assert.deepEqual(page.calls.map(call => call.method), ['HEAD', 'GET', 'GET', 'GET']);
+});
+
+test('the admin card pauses, resumes and cancels the same Range job without falling back to a browser GET', async () => {
+  const center = downloadHistory();
+  let started;
+  const atRange = new Promise(resolve => { started = resolve; });
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    if (req.method === 'HEAD') return telegramResponse(req);
+    const response = telegramResponse(req);
+    return new Response(new ReadableStream({ start(c) { c.enqueue(Uint8Array.of(0)); started(); } }),
+      { status: response.status, headers: response.headers });
+  } });
+  const first = page.run({ url: fileUrl(), telegram: true, fileName: '控制.bin', maxConcurrency: 1 });
+  await atRange;
+  await new Promise(setImmediate);
+  const row = center.rows[0];
+  assert.equal(row.bytes, 1);
+  assert.equal(row.total, totalBytes);
+  row.onPause();
+  assert.equal(row.status, 'paused');
+  await new Promise(setImmediate);
+  row.onResume();
+  assert.equal(row.status, 'running');
+  row.onCancel();
+  assert.equal((await first).kind, 'cancelled');
+  assert.equal(row.status, 'cancelled');
+  assert.equal(center.rows.length, 1);
+  assert.equal(page.anchors.length, 0);
+  assert.equal(page.calls.filter(r => r.method === 'HEAD').length, 1);
+});
+
+test('an unknown length shows received bytes but never an invented total or completed progress', async () => {
+  const center = downloadHistory();
+  let accept;
+  const reader = new Promise(resolve => { accept = resolve; });
+  const page = testPage({ path: '/admin/files', center, respond: req => {
+    if (req.method === 'HEAD') return new Response(null);
+    return new Response(new ReadableStream({ start(c) { accept(c); } }));
+  } });
+  const transfer = page.run({ url: fileUrl(), accelerated: true, fileName: 'stream.bin' });
+  const source = await reader;
+  source.enqueue(Uint8Array.of(1, 2));
+  await new Promise(setImmediate);
+  const row = center.rows[0];
+  assert.deepEqual([row.bytes, row.total, row.progress, row.status], [2, null, null, 'running']);
+  source.close();
+  await transfer;
+  assert.deepEqual([row.bytes, row.total, row.progress, row.status], [2, 2, 100, 'done']);
+});
+
+test('bulk selections show queued downloads; removing one queued file never requests any of its bytes', async () => {
+  const center = downloadHistory();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const page = testPage({ path: '/admin/files', center, respond: async req => {
+    if (req.url.pathname === '/file/first' && req.method === 'HEAD') await gate;
+    return telegramResponse(req);
+  } });
+  const transfer = page.run(['first', 'second', 'third'].map(name => ({ url: '/file/' + name, fileName: name, telegram: true })));
+  assert.deepEqual(center.rows.map(r => r.status), ['running', 'queued', 'queued']);
+  center.rows[1].onCancel();
+  assert.equal(center.rows[1].status, 'cancelled');
+  release();
+  const result = await transfer;
+  assert.deepEqual(Array.from(result.outcomes, r => r.kind), ['saved', 'cancelled', 'saved']);
+  assert.deepEqual(center.rows.map(r => r.status), ['done', 'cancelled', 'done']);
+  assert.ok(page.calls.every(r => r.url.pathname !== '/file/second'));
+  assert.deepEqual(center.events.filter(e => e.type === 'begin').map(e => e.name), ['first', 'second', 'third']);
+});
+
+test('when a batch stops for a save location, untouched rows do not stay queued or claim completion', async () => {
+  const center = downloadHistory();
+  const page = testPage({ path: '/admin/files', center, respond: oversizedTelegramProbe });
+  const transfer = page.run([
+    { url: fileUrl(), telegram: true, fileName: 'large.bin' },
+    { url: '/file/later', file: { storage: 'r2' }, fileName: 'later' },
+  ]);
+  assert.equal((await transfer).notStarted, 1);
+  assert.deepEqual(center.rows.map(r => r.status), ['failed', 'cancelled']);
+  assert.match(center.rows[1].detail, /未开始/);
+  assert.equal(page.anchors.length, 0);
+  assert.equal(page.calls.length, 1);
+});
+
+test('failure has an explicit origin-page retry; the card neither replays requests nor stores access URLs', async () => {
+  const center = downloadHistory();
+  let allowed = false;
+  const page = testPage({ path: '/admin/transfers', center, respond: req => allowed
+    ? telegramResponse(req) : new Response(null, { status: 403 }) });
+  const opts = { url: fileUrl(), telegram: true, fileName: fileUrl(), maxConcurrency: 1 };
+  assert.equal((await page.run(opts)).kind, 'failed');
+  const row = center.rows[0];
+  assert.deepEqual([row.name, row.status], ['下载文件', 'failed']);
+  assert.match(row.detail, /权限/);
+  assert.equal(page.calls.length, 1);
+  allowed = true;
+  assert.equal((await row.onRetry()).kind, 'saved');
+  assert.equal(center.rows[1].status, 'done');
+  assert.equal(center.rows[1].bytes, totalBytes);
+  assert.match(center.rows[1].detail, /完整文件.*浏览器/);
+  assert.equal(page.anchors.length, 1);
+  assert.doesNotMatch(JSON.stringify(center.events), /synthetic-bundle|password|https?:/i);
+});
+
+test('only admin or explicitly authenticated workbench clicks enter transfer history; a broken history never blocks delivery', async () => {
+  const base = { url: fileUrl(), fileName: 'history.bin', file: { storage: 'r2' } };
+  for (const [path, trackTransfer, expected] of [
+    ['/share.html', true, 0], ['/preview.html', true, 0], ['/upload', false, 0],
+    ['/api/manage/collect', false, 0], ['/file/telegram-landing', true, 0],
+    ['/api/manage/collect', true, 1], ['/upload.html', true, 1], ['/admin.html', false, 1],
+  ]) {
+    const center = downloadHistory();
+    const page = testPage({ path, center });
+    assert.equal((await page.run({ ...base, trackTransfer, source: 'direct' })).kind, 'handed-off');
+    assert.equal(center.rows.length, expected);
+  }
+  const broken = testPage({ path: '/admin', center: { begin() { throw Error('storage unavailable'); } } });
+  assert.equal((await broken.run(base)).kind, 'handed-off');
+  assert.equal(broken.anchors.length, 1);
+});

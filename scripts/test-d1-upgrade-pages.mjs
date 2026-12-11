@@ -1,4 +1,4 @@
-// Optional local Pages/workerd rehearsal. Uses disposable bindings, no Cloudflare account.
+// Local Pages/workerd rehearsal. Uses disposable bindings, no Cloudflare account.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,7 +11,8 @@ import { prepareFileRecord } from '../functions/utils/metadata-d1.js';
 import { ensureSchema } from '../functions/utils/schema.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const cli = join(root, 'node_modules/wrangler/bin/wrangler.js');
+// CI installs the locked toolchain in an isolated directory outside the repo.
+const cli = process.env.KVAULT_WRANGLER_CLI || join(root, 'node_modules/wrangler/bin/wrangler.js');
 const localDir = await mkdtemp(join(tmpdir(), 'kvault-d1-pages-'));
 const buildDir = join(localDir, 'compiled');
 const bundle = join(buildDir, 'index.js');

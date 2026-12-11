@@ -95,6 +95,7 @@ function isBlocked(paths) {
   return false;
 }
 
+import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
 import { resolveCorsHeaders } from './utils/cors.js';
 import { getClientIp } from './utils/ratelimit.js';
@@ -153,6 +154,7 @@ const SECURITY_HEADERS = {
 const LOCAL_WINDOW_MS = 60_000;
 // 路径只用于选桶。各 IP 在桶内共享额度，媒体的 Range 和缩略图批量加载有独立额度。
 const rateBuckets = [
+  { matches: (path) => path === '/api/collect' || path === '/api/collect/', max: 384, public: false },
   { matches: (path) => path === '/api/share-info', max: 60, public: true },
   { matches: (path) => path === '/s' || path.startsWith('/s/'), max: 120, public: true },
   { matches: (path) => path === '/file' || path.startsWith('/file/'), max: 600, public: true, media: true },
@@ -182,6 +184,8 @@ function localRateLimit(bucket, ip) {
 function needsD1Authority(request) {
   if (request.method === 'OPTIONS') return false;
   const path = normalizePathname(new URL(request.url).pathname).replace(/\/+$/, '').toLowerCase();
+  // This handler checks the capability shape before its own stricter cutover guard.
+  if (path === '/api/collect') return false;
   if (['/api/status', '/api/admin/db-status', '/api/admin/d1-upgrade', '/api/manage/login'].includes(path) ||
       path.startsWith('/api/auth/')) return false;
   return ['/upload', '/file', '/thumb', '/s', '/mcp', '/dav', '/api'].some(base =>
@@ -242,6 +246,7 @@ export async function onRequest(context) {
 }
 
 function unavailableD1Response(context) {
+  emitOperationalEvent('d1_unavailable', 'request');
   return harden(Response.json({
     success: false, code: 'D1_UNAVAILABLE',
     error: '站点数据库暂不可用。请稍后重试，或在后台检查 D1 绑定。',
@@ -279,7 +284,12 @@ async function harden(response, context, hotlinkEnabled = false) {
   }
 
   const pathname = normalizePathname(new URL(context.request.url).pathname).replace(/\/+$/, '').toLowerCase();
-  if (pathname === '/vault' || pathname === '/vault.html') {
+  if (['/collect', '/collect.html', '/collect-admin', '/collect-admin.html'].includes(pathname)) {
+    extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'";
+    extra['Referrer-Policy'] = 'no-referrer';
+    extra['X-Frame-Options'] = 'DENY';
+    extra['Cache-Control'] = 'no-store';
+  } else if (pathname === '/vault' || pathname === '/vault.html') {
     extra['Content-Security-Policy'] = "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'";
     extra['X-Frame-Options'] = 'DENY';
     extra['Referrer-Policy'] = 'no-referrer';

@@ -1,6 +1,12 @@
+// @ts-check
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 ﻿import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
 
+/**
+ * 从路由参数取文件 id（解码失败时保留原值）。
+ * @param {string} raw - 原始路由参数
+ * @returns {string}
+ */
 function decodeFileId(raw) {
   try {
     return decodeURIComponent(raw || '');
@@ -10,10 +16,22 @@ function decodeFileId(raw) {
 }
 
 // 记录定位统一走 utils/file-record.js（索引加速，行为与原有本地实现一致）
+/**
+ * 定位文件记录（跳过缓存，读最新状态；返回 `{record, kvKey}`，record 为 null 表示未命中）。
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} fileId - 文件 id
+ * @returns {Promise<import('../../../utils/file-record.js').FileLookup>}
+ */
 function getRecordWithKey(env, fileId) {
   return findRecordWithKey(env, fileId, { fresh: true });
 }
 
+/**
+ * 统一的 JSON 响应。
+ * @param {any} body - 响应体
+ * @param {number} [status] - HTTP 状态码，默认 200
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -21,11 +39,19 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-/** D1 是否可用（绑定名 DB）。 */
+/** D1 是否可用（绑定名 DB）。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {boolean}
+ */
 function isD1Enabled(env) {
   return Boolean(env && env.DB && typeof env.DB.prepare === 'function');
 }
 
+/**
+ * POST /api/manage/toggleLike/:id → 切换一条文件的点赞状态（D1 优先，失败回落 KV）。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{success: true, liked, key}`；未找到 404，未绑 KV 500
+ */
 export async function onRequest(context) {
   const { params, env } = context;
 

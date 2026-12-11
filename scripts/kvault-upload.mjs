@@ -25,7 +25,7 @@
  * 流式编码器并不难，但会引入「boundary 生成 / 分块拼接 / 背压处理 / 错误回溯」
  * 一整套复杂度 —— 为了一个「零依赖小工具」不值得。
  *
- * 代价被显式地圈在 100MB：这是服务端 `capabilities.maxUploadSize` 的默认值，
+ * 代价被显式地圈在 40 MiB：这是服务端 `capabilities.maxUploadSize` 的默认值，
  * 也是本项目「小文件随手传」的定位上限。更大的文件请走网页端的**分片上传**
  * （R2 原生 multipart，最高 10GB）—— 那条链路需要 Cookie/Basic 会话，
  * 不接受 API Token，本 CLI 刻意不碰。
@@ -46,7 +46,7 @@
  *
  *   0  全部成功
  *   1  有文件上传失败（批量模式下只要有一个失败就是 1）
- *   2  用法 / 配置错误（参数非法、缺 Token、路径不存在、超过 100MB）
+ *   2  用法 / 配置错误（参数非法、缺 Token、路径不存在、超过 40 MiB）
  *
  * ============================================================================
  * 用法速查
@@ -72,10 +72,10 @@ import { parseArgs } from 'node:util';
 /**
  * 客户端预检上限。与服务端 `capabilities.maxUploadSize` 的默认值一致。
  *
- * 为什么在客户端就拦：服务端要等你把 100MB 传完才可能返回 413，白烧流量和时间。
+ * 提前检查已知文件长度，并在读取未知长度的输入时计数，不上传无法接受的文件。
  * 提前拒绝能立刻给出「改用网页端分片上传」的可执行建议。
  */
-export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
 
 /** 退出码。集中定义，避免各处散落魔法数字。 */
 export const EXIT_OK = 0;
@@ -922,22 +922,30 @@ export function renderResult(result, { json = false, quiet = false } = {}) {
  *
  * 目录 / glob 已在 expandInputs 阶段展开成具体文件，这里只剩「stdin」与「文件」。
  */
+class OversizedSource extends Error {}
+
 export async function readSource(entry, { stdin = process.stdin } = {}) {
-  if (entry.kind === 'stdin') {
-    const bytes = await readStdin(stdin);
-    return { name: entry.name, bytes, type: guessMime(entry.name), size: bytes.byteLength };
+  if (entry.kind !== 'stdin') {
+    const check = checkSizeLimit(entry.size);
+    if (!check.ok) throw new OversizedSource(check.error);
   }
-  const bytes = fs.readFileSync(entry.path);
+  const stream = entry.kind === 'stdin' ? stdin : fs.createReadStream(entry.path);
+  const bytes = await readStdin(stream);
   return { name: entry.name, bytes, type: guessMime(entry.name), size: bytes.byteLength };
 }
 
-/** 读干标准输入。`for await` 对管道与 TTY 都成立（TTY 下靠 Ctrl-D 结束）。 */
-export async function readStdin(stream) {
+/** Bound even input without a reliable size (pipes and files growing since stat). */
+export async function readStdin(stream, limit = MAX_UPLOAD_BYTES) {
   const chunks = [];
+  let size = 0;
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    const check = checkSizeLimit(size, limit);
+    if (!check.ok) throw new OversizedSource(check.error);
+    chunks.push(bytes);
   }
-  return Buffer.concat(chunks);
+  return Buffer.concat(chunks, size);
 }
 
 /**
@@ -962,32 +970,18 @@ export async function runUpload(entries, options, { fetchImpl = globalThis.fetch
     try {
       source = await readSource(entry);
     } catch (error) {
+      const tooLarge = error instanceof OversizedSource;
       const result = {
         ok: false,
         path: entry.path,
         status: 0,
         payload: null,
-        kind: 'read_error',
-        message: `读取文件失败：${error?.message || error}`,
+        kind: tooLarge ? 'oversized' : 'read_error',
+        message: tooLarge ? error.message : `读取文件失败：${error?.message || error}`,
       };
       results.push(result);
-      failed += 1;
-      if (onResult) onResult(result, results.length, entries.length);
-      continue;
-    }
-
-    const sizeCheck = checkSizeLimit(source.size);
-    if (!sizeCheck.ok) {
-      const result = {
-        ok: false,
-        path: entry.path,
-        status: 0,
-        payload: null,
-        kind: 'oversized',
-        message: sizeCheck.error,
-      };
-      results.push(result);
-      oversized += 1;
+      if (tooLarge) oversized += 1;
+      else failed += 1;
       if (onResult) onResult(result, results.length, entries.length);
       continue;
     }

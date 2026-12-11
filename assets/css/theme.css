@@ -133,11 +133,13 @@ html[data-theme="dark"] textarea::placeholder {
     transform 0.2s ease;
 }
 
-.theme-floating-toggle i {
+.theme-floating-toggle i,
+html[data-product-corners] .theme-floating-toggle svg[data-theme-icon] {
   color: #8a4bff;
   width: 14px;
   text-align: center;
 }
+html[data-product-corners] .theme-floating-toggle svg[data-theme-icon] { height: 14px; }
 
 .theme-floating-toggle:hover {
   transform: translateY(-2px);
@@ -289,6 +291,7 @@ html[data-theme="dark"] .gallery-theme-toggle {
 }
 
 html[data-theme="dark"] .theme-floating-toggle i,
+html[data-theme="dark"][data-product-corners] .theme-floating-toggle svg[data-theme-icon],
 html[data-theme="dark"] .gallery-theme-toggle i {
   color: #d0dcff !important;
 }

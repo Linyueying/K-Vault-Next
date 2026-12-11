@@ -16,9 +16,29 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(__dirname, '..');
+
+// Execute the synchronous page-specific scripts in the same order as the real admin entry.
+export function readAdminAppSource(html = readFileSync(join(ROOT, 'admin.html'), 'utf8'), root = ROOT) {
+  const footer = html.split('<script src="/assets/vendor/qrcode.js"></script>')[1] || '';
+  const files = [...footer.matchAll(/<script src="\/(assets\/js\/[\w-]+\.js)"><\/script>/g)].map(m => m[1]);
+  if (files.at(-1) !== 'assets/js/admin.js' || new Set(files).size !== files.length) {
+    throw new Error('Expected synchronous admin scripts followed by one admin.js after QRCode');
+  }
+  return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
+}
+
+// Capture the Vue options from the shipped entrypoint, not text between two adjacent methods.
+export function readAdminOptions(globals = {}) {
+  let options;
+  runInNewContext(readAdminAppSource(), { window: {}, ...globals,
+    Vue: { createApp(app) { options = app; return { mount() {} }; } },
+  });
+  return options;
+}
 
 /** 迁移目录（按文件名升序 = 执行顺序）。 */
 export function migrationFiles() {
@@ -115,4 +135,18 @@ export function installFixedLengthStream() {
       });
     }
   };
+}
+
+// The upload workbench's page modules are deferred classic scripts. Read their actual order.
+export function readUploadAppSource({ root = ROOT, engine = false } = {}) {
+  const html = readFileSync(join(root, 'upload.html'), 'utf8');
+  const tags = [...html.matchAll(/<script\b([^>]*?)\bsrc=["']\/(assets\/js\/index(?:-[\w-]+)?\.js)(?:\?[^"']*)?["']([^>]*)><\/script>/gi)];
+  const files = tags.map(([, before, file, after]) => {
+    const attrs = before + ' ' + after;
+    if (!/\bdefer\b/i.test(attrs) || /\basync\b|\btype\s*=\s*["']module["']/i.test(attrs)) throw new Error('Expected a deferred classic upload script: ' + file);
+    return file;
+  });
+  if (files.at(-1) !== 'assets/js/index.js' || new Set(files).size !== files.length) throw new Error('Expected upload modules followed by one index.js');
+  if (engine) files.unshift('assets/js/upload-engine.js');
+  return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
 }

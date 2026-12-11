@@ -105,9 +105,10 @@ export async function onRequestPost(context) {
   }
 
   const contentType = String(request.headers.get('content-type') || '');
+  const cloudSource = contentType.includes('application/json');
   let payload;
   try {
-    payload = contentType.includes('application/json')
+    payload = cloudSource
       ? await readCloudSource(request, env, info.maxBytes)
       : await readLocalSource(request, info.maxBytes);
   } catch (e) {
@@ -118,7 +119,7 @@ export async function onRequestPost(context) {
   const seq = parseManifest(session.files_json).length;
   let written;
   try {
-    written = await writeTempFile(env, code, node, payload.fileName, payload.body, payload.fileSize, seq);
+    written = await writeTempFile(env, code, node, payload.fileName, payload.body, payload.fileSize, seq, { cloudSource });
   } catch (error) {
     const failed = await markFailed(env, session, error?.message).catch(dbError => {
       console.error('Airdrop upload state error:', dbError);
@@ -205,7 +206,7 @@ async function readLocalSource(request, maxBytes) {
     fileName: String(file.name || 'airdrop-file'),
     fileSize: size,
     fileType: file.type || null,
-    // File 是 Blob 子类，R2 能直接吃；Telegram 路径在 writeTempFile 里转 ArrayBuffer
+    // 保留原生 File：R2 直接写，Telegram 按文件名确定 MIME 后组装表单。
     body: file
   };
 }

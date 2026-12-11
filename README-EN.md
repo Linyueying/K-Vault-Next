@@ -18,7 +18,7 @@
 
 </div>
 
-> No build step, no server, and no Docker. Cloudflare Pages runs the site straight from your GitHub repository.
+> No compilation or bundling, no server, and no Docker. Cloudflare Pages runs the site straight from your GitHub repository.
 
 ---
 
@@ -36,12 +36,14 @@
 
 ---
 
+**Upload-only file requests:** In Admin → Shares → File requests, create an expiring link with file-count and byte limits. Requires authoritative D1. The existing Telegram bot and private chat are the default, and admins can select private R2. Multipart upload supports up to 2 GiB per file. Submissions remain quarantined until explicitly accepted. [Usage and recovery guide (Chinese)](docs/guides/file-requests.md)
+
 ## Quick Deploy
 
 First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a server or a Telegram bot. The button opens the Cloudflare dashboard; it won't deploy anything for you.
 
-1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. After forking, check that your repository has a `main` branch.
-2. **Create your Pages site.** [Open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and choose **Create application → Pages → Import an existing Git repository**. Pick your fork, set the production branch to `main` and the framework to `None`, **leave the build command and output directory blank**, then deploy.
+1. **Copy the code.** [Fork this repository](https://github.com/Linyueying/K-Vault-Next/fork) on GitHub. After forking, check that your fork includes upstream’s `main` release branch. The default branch displayed on GitHub is not necessarily the production branch.
+2. **Create your Pages site.** [Open Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages) and choose **Create application → Pages → Import an existing Git repository**. Pick your fork, set the production branch to `main` and the framework to `None`, **leave the build command blank and publish the repository root** (enter `.` if an output directory is required), then deploy. For optional version metadata, see the [deployment and recovery guide](docs/guides/pages-deployment.md).
 3. **Connect storage and set your admin password.** Create the resources below in Cloudflare, then connect them under your Pages project's **Settings → Bindings**. Copy the binding names exactly; the resource names can be different.
 
    | Create | Binding name | What it does |
@@ -55,13 +57,11 @@ First install? **Cloudflare Pages + R2 is the simplest setup.** You don't need a
 
 ## Stable release and upgrades
 
-Current stable release: [v1.1.0](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0). If you already have a site, you don't need to create another Pages project.
+Deploy `main` to production. Use `dev` for development and previews with isolated resources. See [GitHub Releases](https://github.com/Linyueying/K-Vault-Next/releases) for tagged releases and release notes. An existing site can upgrade in place without a new Pages project.
 
-- **Already using only KV?** Keep your original `img_url` and continue running in compatibility mode. To move to D1, add a `DB` binding and follow the migration guide.
-- **Already using D1 and KV?** Keep both original bindings and back up both stores. Wait for uploads to finish and start the one-time migration during a quiet period. If the dashboard asks you to review differences, don't force the import.
-- **After migration:** Your files stay where they were. Test existing links, folders, and trash recovery first. **Keep KV bound and don't rush to clear old copies.** If the wrong D1 is attached, restore the original binding. Rolling back code won't restore your data.
+On deployments that include this feature, **System Settings → Version updates** checks the same branch upstream: `main` against `main`, and `dev` against `dev`. If you want the card to identify a Git-integrated deployment that shows an unknown version, enable the optional stamp: **Build command** `npm run build`, **Build output directory** `.`. This does not compile the front end. Checking for updates does not merge, deploy, or migrate data.
 
-[Migration and recovery guide](docs/guides/d1-migration-checklist.md) · [Release notes](https://github.com/Linyueying/K-Vault-Next/releases/tag/v1.1.0)
+Before upgrading, back up the data and record the current deployment and bindings. After upgrading, check existing links, folders, and trash. Rolling back code does not undo a D1 migration or restore data. See the [deployment, upgrade, and recovery guide (Chinese)](docs/guides/pages-deployment.md) and the [D1 migration checklist (Chinese)](docs/guides/d1-migration-checklist.md).
 
 ### Devices and sessions
 
@@ -81,11 +81,12 @@ Credential changes, signing out other sessions, D1-backed API token changes, and
 
 ```bash
 npm install
-npm start          # Starts wrangler pages dev at http://localhost:8080 (default login: admin / 123)
+read -rs -p 'Set a local development password: ' BASIC_PASS; echo
+[ -n "$BASIC_PASS" ] && npm --silent start -- --binding BASIC_USER=admin --binding "BASIC_PASS=$BASIC_PASS" --log-level warn
 npm run check      # Runs static guards and template verification
 ```
 
-Local development reads `.dev.vars` / `.env` in the repo root. To deploy via CLI:
+Open `http://localhost:8080` and sign in as `admin` with the password you just entered. Do not reuse your production password. See the [local development guide](docs/development.md) for details. To deploy via CLI, first verify the target project and environment. CLI uploads do not provide the Git build metadata used by the admin update card:
 
 ```bash
 npm run pages:deploy
@@ -99,7 +100,8 @@ npm run pages:deploy
 | :--- | :---: | :--- |
 | **Cloudflare R2** | **10GB** | Native multipart upload; best for large files |
 | **Telegram** | **2GB** | Direct upload ≤20MB; automatic 18MB virtual chunked upload >20MB (free; requires metadata persistence) |
-| **S3-Compatible / WebDAV** | 40MB | AWS S3, MinIO, Backblaze B2, OSS, OpenList, NAS, etc. |
+| **S3-Compatible** | 40 MiB by default; 256 MiB with opt-in multipart | Higher limit applies only to eligible local files; see [native multipart](docs/reference/s3-native-multipart.md). |
+| **WebDAV** | 40 MiB | OpenList, NAS, Nutstore, etc. |
 | **GitHub** | 40MB | 40MB via Releases mode; 20MB via Contents mode |
 | **HuggingFace** | 35MB | Dataset repository |
 | **Discord** | 25MB | Bot token or Webhook URL |
@@ -111,6 +113,8 @@ For cross-region uploads, enable [R2 Local Uploads](https://developers.cloudflar
 In the admin file list, open a Telegram file’s action menu and choose **Move to R2**. This uses the `DB` file index and the primary `R2_BUCKET` binding. The server copies the bytes and records multipart progress in D1 so you can resume by choosing the action again. New moves reclaim transfers that have been idle for more than a day. After verification, the existing links and sharing settings stay with the file. The Telegram copy goes to the recycle bin. Purging it there attempts to delete its channel messages.
 
 Telegram chunk downloads read one chunk per request and pass the upstream body straight through; the download page continues with per-chunk Range requests. For self-hosted Telegram proxies with Range support, set `TG_FILE_RANGE=1` to reduce upstream traffic on cold reads.
+
+**Try live streaming:** In the admin panel, open **Settings → Downloads → Telegram chunked streaming download (experimental)**. It is off by default. Enabling it offers a single-file download option that avoids staging a second full copy; it does not change the default, batch downloads, or other backends. Keep the download page open and check the browser’s download list for the final save result. Turning it off withdraws the option for new downloads without interrupting attachments already started. This uses the existing KV binding; changes can take time to reach every edge location. No migration or redeploy is needed to change the setting.
 
 ---
 

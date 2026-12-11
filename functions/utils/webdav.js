@@ -114,6 +114,7 @@ async function fetchDav(config, method, storagePath = '', { headers = {}, body =
     method,
     headers: buildAuthHeaders(config, headers),
     body,
+    ...(body instanceof ReadableStream ? { duplex: 'half', redirect: 'manual' } : {}),
   });
 }
 
@@ -193,7 +194,7 @@ async function ensureCollectionPath(config, storagePath) {
   }
 }
 
-export async function uploadToWebDAV(arrayBuffer, storagePath, contentType, env = {}) {
+export async function uploadToWebDAV(arrayBuffer, storagePath, contentType, env = {}, byteLength = arrayBuffer.byteLength) {
   const config = getWebDAVConfig(env);
   if (!config.baseUrl) {
     throw new Error('WebDAV base URL is not configured.');
@@ -207,7 +208,7 @@ export async function uploadToWebDAV(arrayBuffer, storagePath, contentType, env 
   const response = await fetchDav(config, 'PUT', storagePath, {
     headers: {
       'Content-Type': contentType || 'application/octet-stream',
-      'Content-Length': String(arrayBuffer.byteLength || 0),
+      'Content-Length': String(byteLength),
     },
     body: arrayBuffer,
   });
@@ -261,6 +262,30 @@ export async function headWebDAVFile(storagePath, env = {}) {
   throw new Error(`WebDAV HEAD failed (${firstFailure || 'unknown'})`);
 }
 
+/**
+ * Diagnostics HEAD against an already-configured HTTPS namespace. Unlike the
+ * download helper, never retries under alternate auth or follows a redirect.
+ * @param {string} storagePath - Exact canonical path from a persisted record.
+ * @param {Record<string, unknown>} env
+ * @param {AbortSignal} signal
+ * @returns {Promise<{status: number, headers: Headers}|null>}
+ */
+export async function headWebDAVMetadata(storagePath, env, signal) {
+  const config = getWebDAVConfig(env);
+  if (!config.baseUrl || authMode(config) === 'none' || !storagePath ||
+      storagePath !== normalizePath(storagePath) || /[%?#\u0000-\u001f\u007f]/u.test(storagePath)) return null;
+  const base = new URL(config.baseUrl);
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) return null;
+  const response = await fetch(buildUrl(config, storagePath), {
+    method: 'HEAD',
+    headers: buildAuthHeaders(config, { 'Accept-Encoding': 'identity' }),
+    redirect: 'manual',
+    signal,
+  });
+  void response.body?.cancel().catch(() => {});
+  return { status: response.status, headers: response.headers };
+}
+
 export async function getWebDAVFile(storagePath, env = {}, options = {}) {
   const config = getWebDAVConfig(env);
   if (!config.baseUrl) {
@@ -288,14 +313,21 @@ export async function getWebDAVFile(storagePath, env = {}, options = {}) {
       return null;
     }
 
+    if (![400, 401, 403].includes(response.status)) {
+      // A terminal status on the first attempt has always reported a generic
+      // error. Only a failure after auth fallback contributes an upstream detail.
+      let detail = '';
+      if (firstFailure) {
+        detail = await decodeErrorTextSafe(response);
+      } else {
+        await response.body?.cancel().catch(() => {});
+      }
+      throw new Error(`WebDAV download failed (${response.status}): ${detail || 'Unknown error'}`);
+    }
+
     if (!firstFailure) {
       const detail = await decodeErrorTextSafe(response);
       firstFailure = { status: response.status, detail };
-    }
-
-    if (![400, 401, 403].includes(response.status)) {
-      const detail = await decodeErrorTextSafe(response);
-      throw new Error(`WebDAV download failed (${response.status}): ${detail || 'Unknown error'}`);
     }
   }
 
@@ -313,7 +345,7 @@ export async function deleteWebDAVFile(storagePath, env = {}, { etag } = {}) {
   const response = await fetch(buildUrl(config, storagePath), {
     method: 'DELETE',
     headers: buildAuthHeaders(config, etag ? { 'If-Match': etag } : {}),
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(12_000),
   });
   if ([200, 204, 404].includes(response.status)) return true;

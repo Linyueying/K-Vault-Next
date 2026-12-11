@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * D1 执行结果的统一解读。
  *
@@ -31,9 +33,15 @@
  */
 
 /**
+ * @typedef {object} D1ChangeResult
+ * @property {{changes?: number}} [meta] - Current D1 metadata
+ * @property {number} [changes] - Compatibility field in legacy results and test doubles
+ */
+
+/**
  * 从 D1 `run()` 结果中取出受影响行数。
  *
- * @param {{ meta?: { changes?: number }, changes?: number }|null|undefined} res
+ * @param {D1ChangeResult|null} [res]
  * @returns {number} 受影响行数；无法判定时为 0
  */
 export function changedCount(res) {

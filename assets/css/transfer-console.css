@@ -1,0 +1,144 @@
+/* Transfer presentation shared by the upload console and other transfer surfaces.
+   State, permissions and transport are owned by the page using these styles. */
+.kv-transfer-card {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-md);
+  --kv-corner-fill: var(--glass-subtle);
+  background: var(--kv-corner-fill);
+  color: var(--text-main);
+}
+.kv-transfer-card--stack { flex-direction: column; align-items: stretch; }
+.kv-transfer-card--raised {
+  --kv-corner-fill: var(--glass-elevated);
+  background: var(--kv-corner-fill);
+  border-color: var(--glass-border-ice);
+  box-shadow: var(--shadow-elevated);
+}
+.kv-transfer-card[hidden] { display: none; }
+.kv-transfer-card__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  box-sizing: border-box;
+  border: 1px solid var(--glass-border-ice);
+  border-radius: var(--r-xs);
+  background: var(--glass-surface);
+  color: var(--primary);
+  object-fit: cover;
+  font-size: 1.2rem;
+}
+.kv-transfer-card__icon svg { width: 20px; height: 20px; }
+.kv-transfer-card__body { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.kv-transfer-card__name {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.kv-transfer-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.kv-transfer-card__status { font-weight: 600; font-variant-numeric: tabular-nums; }
+.kv-transfer-card__status--info { color: var(--primary-dark); }
+html[data-theme="dark"] .kv-transfer-card__status--info { color: var(--primary-light); }
+.kv-transfer-card__status--warn { color: var(--c-warn); }
+.kv-transfer-card__status--error { color: var(--c-danger-strong); }
+.kv-transfer-card__status--success { color: var(--c-success-text); }
+.kv-transfer-card__detail {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.kv-transfer-card__detail--speed { color: var(--primary-dark); font-weight: 600; font-variant-numeric: tabular-nums; }
+.kv-transfer-card__detail--error { color: var(--c-danger-strong); }
+html[data-theme="dark"] .kv-transfer-card__detail--speed { color: var(--primary-light); }
+.kv-transfer-card__actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+
+.kv-transfer-progress {
+  width: 100%;
+  height: 4px;
+  margin: 3px 0 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--primary);
+}
+progress.kv-transfer-progress { display: block; appearance: none; -webkit-appearance: none; }
+progress.kv-transfer-progress::-webkit-progress-bar { border-radius: inherit; background: transparent; }
+progress.kv-transfer-progress::-webkit-progress-value {
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--primary-light), var(--primary));
+}
+progress.kv-transfer-progress::-moz-progress-bar {
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--primary-light), var(--primary));
+}
+.kv-transfer-progress[hidden] { display: none; }
+
+.kv-transfer-drop {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--sp-6);
+  text-align: center;
+  border: 2px dashed rgba(var(--primary-rgb), 0.35);
+  border-radius: var(--r-md);
+  background: var(--glass-subtle);
+  color: var(--text-main);
+  transition: border-color var(--dur-base) var(--ease-apple), background var(--dur-base) var(--ease-apple);
+}
+.kv-transfer-drop:hover, .kv-transfer-drop:focus-within, .kv-transfer-drop.dragover {
+  border-color: var(--primary);
+  background: var(--glass-surface);
+}
+.kv-transfer-drop__icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto var(--sp-4);
+  border: 1px solid var(--glass-border-ice);
+  border-radius: var(--r-md);
+  background: linear-gradient(135deg, rgba(var(--primary-rgb), 0.08), rgba(var(--primary-rgb), 0.18));
+  color: var(--primary);
+  font-size: 1.8rem;
+  box-shadow: 0 6px 18px -3px rgba(var(--primary-rgb), 0.22);
+}
+.kv-transfer-drop__icon svg { width: 28px; height: 28px; }
+.kv-transfer-drop__title { margin: 0 0 var(--sp-1); font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.01em; }
+.kv-transfer-drop__hint { margin: 0 auto; max-width: 480px; font-size: var(--fs-md); color: var(--text-muted); line-height: 1.5; }
+
+@media (max-width: 540px) {
+  .kv-transfer-card { gap: var(--sp-2); padding: var(--sp-3); }
+  .kv-transfer-drop { padding: var(--sp-5) var(--sp-3); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kv-transfer-drop, .kv-transfer-card .progress__val { transition: none; }
+}
+progress.kv-transfer-progress.is-err::-webkit-progress-value { background: var(--c-danger); }
+progress.kv-transfer-progress.is-err::-moz-progress-bar { background: var(--c-danger); }
+progress.kv-transfer-progress.is-done::-webkit-progress-value { background: var(--c-success); }
+progress.kv-transfer-progress.is-done::-moz-progress-bar { background: var(--c-success); }

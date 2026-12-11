@@ -1,3 +1,4 @@
+import { getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRetryAfter } from './telegram-cooldown.js';
 import { envValue } from './env-config.js';
 const DEFAULT_TELEGRAM_API_BASE = "https://api.telegram.org";
 
@@ -266,7 +267,10 @@ async function postTelegramMessage(payload, env) {
     body: JSON.stringify(payload),
   });
   const data = await response.json().catch(() => ({}));
-  return { ok: response.ok && data?.ok, data };
+  if (response.status === 429) {
+    await recordTelegramCooldown(env, payload.chat_id, telegramRetryAfter(response, data));
+  }
+  return { ok: response.ok && data?.ok, status: response.status, data };
 }
 
 export async function sendTelegramUploadNotice(
@@ -313,8 +317,11 @@ export async function sendTelegramUploadNotice(
   }
 
   try {
+    if (await getTelegramCooldownRemainingSec(env, targetChatId)) {
+      return { ok: false, skipped: true, reason: "cooldown" };
+    }
     let result = await postTelegramMessage(payload, env);
-    if (!result.ok && payload.reply_to_message_id) {
+    if (result.status === 400 && payload.reply_to_message_id) {
       // Some channel configurations reject replies. Retry once without reply target.
       const fallbackPayload = {
         chat_id: targetChatId,
@@ -532,13 +539,14 @@ export function getTelegramFileFromMessage(message) {
 
 const TG_DELETE_BATCH_MAX = 100;
 
-async function postTelegramDelete(url, payload, signal) {
+async function postTelegramDelete(url, payload, signal, strict=false) {
   const body = JSON.stringify(payload);
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     if (signal?.aborted) return { ok: false, status: 0 };
     try {
       const response = await fetch(url, {
         method: "POST",
+        ...(strict ? { redirect:'manual' } : {}),
         headers: { "Content-Type": "application/json" },
         body,
         ...(signal ? { signal } : {}),
@@ -598,8 +606,9 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
 
   const pending = new Set(ids);
   const pendingResult = () => options.includePending ? { pendingMessageIds: [...pending] } : {};
-  const deletedOrMissing = (res) => res.ok || (
+  const deletedOrMissing = (res) => (res.ok && (!options.verifyDeletion || (res.data?.ok === true && res.data.result === true))) || (
     options.missingIsSuccess && res.status === 400 &&
+    (!options.verifyDeletion || (res.data?.ok === false && res.data.error_code === 400)) &&
     /message to delete not found/i.test(res.data?.description || '')
   );
   const singleUrl = buildTelegramBotApiUrl(env, "deleteMessage");
@@ -607,12 +616,22 @@ export async function deleteTelegramMessagesBatch(env, rawMessageIds, options = 
     const res = await postTelegramDelete(singleUrl, {
       chat_id: chatId,
       message_id: ids[0],
-    }, options.signal);
+    }, options.signal, Boolean(env.COLLECT_TELEGRAM_READ_SCOPE || options.verifyDeletion));
     if (deletedOrMissing(res)) pending.delete(ids[0]);
     else options.onSingleFailure?.(res.status, res.data?.description);
     return { deleted: 1 - pending.size, total: 1, method: "single", truncated: false, ...pendingResult() };
   }
 
+  if (options.requireSingleConfirmation) {
+    const limit=Math.min(24,Math.max(1,Number(options.maxFallbackMessages)||6));
+    for (const msgId of ids.slice(0,limit)) {
+      if(options.signal?.aborted)break;
+      const result=await postTelegramDelete(singleUrl,{chat_id:chatId,message_id:msgId},options.signal,Boolean(env.COLLECT_TELEGRAM_READ_SCOPE));
+      if(deletedOrMissing(result))pending.delete(msgId);
+      else options.onSingleFailure?.(result.status,result.data?.description);
+    }
+    return {deleted:ids.length-pending.size,total:ids.length,method:"single",truncated:ids.length>limit,...pendingResult()};
+  }
   const batchUrl = buildTelegramBotApiUrl(env, "deleteMessages");
   const maxFallback = Math.max(1, Number(options.maxFallbackMessages) || 36);
   let deleted = 0;
@@ -707,4 +726,9 @@ export function readTelegramManifest(metadata) {
     throw new Error('Telegram chunk manifest length mismatch');
   }
   return { chunks, totalSize };
+}
+
+export async function buildTelegramDirectId(fileId, fileExtension, fileName, mimeType, fileSize, messageId, env) {
+  if (!shouldUseSignedTelegramLinks(env)) return `${fileId}.${fileExtension}`;
+  return createSignedTelegramFileId({ fileId, fileExtension, fileName, mimeType, fileSize, messageId }, env);
 }

@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from './operational-events.js';
 import { changedCount } from './d1-result.js';
 import {
   beginD1Maintenance, endD1Maintenance, hasD1Binding, isD1Required, readD1Authority, recordD1Authority,
@@ -26,11 +27,13 @@ const TABLES = {
   audit: ['deployment_d1_imported', 'source_key'], tree: ['folder_trash', 'id'],
 };
 
-export async function d1UpgradeStatus(env) {
+export async function d1UpgradeStatus(env, { schemaHealthy } = {}) {
   const authority = await readD1Authority(env);
   if (!env?.img_url?.list || !env.img_url.put) return { phase: 'unavailable' };
   if (!hasD1Binding(env)) return { phase: await isD1Required(env) ? 'unavailable' : 'kv' };
-  if (!(await ensureSchema(env)).ok) return { phase: 'unavailable' };
+  // db-status already performed a read-only check. Only the upgrade workflow
+  // may create its tables when called without a supplied schema result.
+  if (!(schemaHealthy ?? (await ensureSchema(env)).ok)) return { phase: 'unavailable' };
   const row = await env.DB.prepare(STATE).first();
   if (authority && row?.database_id !== authority.databaseId) return { phase: 'binding_mismatch' };
   const state = row ? JSON.parse(row.state) : {};
@@ -571,8 +574,8 @@ async function cleanLegacyPage(env, state) {
         cleanup.retained = (cleanup.retained || 0) + 1;
       }
       processed += 1;
-    } catch (error) {
-      console.warn('D1 legacy cleanup paused:', error?.name || 'Error');
+    } catch {
+      emitOperationalEvent('migration_failure', 'legacy_cleanup');
       cleanup.paused = true;
       break;
     }

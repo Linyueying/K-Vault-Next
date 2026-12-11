@@ -1,17 +1,47 @@
+// @ts-check
 import { ensureSchema } from './schema.js';
 
 const MAX_RETRY_SECONDS = 3600;
 const CACHE_MS = 2000;
 const DEADLINE_CEILING = 9999999999999;
+/** @type {WeakMap<object, Map<string, CooldownEntry>>} */
 const caches = new WeakMap();
+/** @type {Map<string, CooldownEntry>} */
 const localCache = new Map();
 
+/**
+ * 一个聊天的频控缓存条目：已知的截止时间、下次刷新时间、进行中的刷新。
+ * @typedef {object} CooldownEntry
+ * @property {number} until
+ * @property {number} refreshAt
+ * @property {Promise<void> | null} pending
+ */
+
+/**
+ * 频控存储适配器：D1 表或 KV 任一实现同一契约。
+ * @typedef {object} TelegramCooldownStore
+ * @property {object} binding - 底层绑定（D1 的 DB 或 KV 的 img_url），仅用作缓存键
+ * @property {(chatId: string) => Promise<number>} readUntil
+ * @property {(chatId: string, deadline: number) => Promise<number>} extendUntil
+ * @property {(chatId: string) => Promise<unknown>} clear
+ */
+
+/**
+ * KV 侧的截止时间键前缀（键名按截止时间倒序排，最新的排最前）。
+ * @param {string} chatId
+ * @returns {string}
+ */
 function kvPrefix(chatId) {
   return `tg-cooldown:${encodeURIComponent(chatId)}:`;
 }
 
 // An adapter only needs readUntil and extendUntil; a chat-scoped Durable
 // Object can implement the same contract without changes to upload handlers.
+/**
+ * 按绑定选频控存储：有 D1 用表，无 D1 用 KV；两者皆无返回 null（仅用内存缓存）。
+ * @param {any} env - Pages 运行时绑定
+ * @returns {TelegramCooldownStore | null}
+ */
 function cooldownStore(env) {
   if (env.DB?.prepare) {
     return {
@@ -75,6 +105,11 @@ function cooldownStore(env) {
   };
 }
 
+/**
+ * 取该存储对应的内存缓存；无存储时共用进程内 localCache。
+ * @param {TelegramCooldownStore | null} store
+ * @returns {Map<string, CooldownEntry>}
+ */
 function cacheFor(store) {
   if (!store) return localCache;
   let cache = caches.get(store.binding);
@@ -85,6 +120,12 @@ function cacheFor(store) {
   return cache;
 }
 
+/**
+ * 取（或新建）一个聊天的缓存条目。
+ * @param {Map<string, CooldownEntry>} cache
+ * @param {string} chatId
+ * @returns {CooldownEntry}
+ */
 function entryFor(cache, chatId) {
   let entry = cache.get(chatId);
   if (!entry) {
@@ -94,6 +135,11 @@ function entryFor(cache, chatId) {
   return entry;
 }
 
+/**
+ * 把 retry_after 归一化为秒数：无效值取 5，上限 3600。
+ * @param {unknown} value
+ * @returns {number}
+ */
 function normalizeRetryAfter(value) {
   const seconds = Number(value);
   return Number.isFinite(seconds) && seconds > 0
@@ -101,6 +147,13 @@ function normalizeRetryAfter(value) {
     : 5;
 }
 
+/**
+ * 从 Bot API 响应里取 retry_after 秒数：优先 body 的 parameters.retry_after，
+ * 其次 Retry-After 头（数字秒或 HTTP 日期），都没有取默认 5 秒。
+ * @param {Response} response
+ * @param {any} body - 已解析的响应 JSON（可为空）
+ * @returns {number}
+ */
 export function telegramRetryAfter(response, body) {
   const supplied = Number(body?.parameters?.retry_after);
   if (Number.isFinite(supplied) && supplied > 0) return normalizeRetryAfter(supplied);
@@ -111,6 +164,13 @@ export function telegramRetryAfter(response, body) {
   return normalizeRetryAfter(header);
 }
 
+/**
+ * 该聊天剩余的频控等待秒数（0 表示不限流）。缓存 2 秒内不重复读存储；
+ * 存储异常不阻塞上传，返回内存里已知的截止时间。
+ * @param {any} env - Pages 运行时绑定
+ * @param {string | number} chatId
+ * @returns {Promise<number>}
+ */
 export async function getTelegramCooldownRemainingSec(env, chatId) {
   const id = String(chatId ?? '').trim();
   if (!id) return 0;
@@ -131,6 +191,14 @@ export async function getTelegramCooldownRemainingSec(env, chatId) {
 }
 
 // Call only after the Bot API itself returned HTTP 429.
+/**
+ * 记录一次 Telegram 429 频控：更新内存截止时间并持久化（只延不缩），
+ * 返回调用方应等待的秒数（至少为传入的 retry_after）。
+ * @param {any} env - Pages 运行时绑定
+ * @param {string | number} chatId
+ * @param {unknown} retryAfterSec
+ * @returns {Promise<number>}
+ */
 export async function recordTelegramCooldown(env, chatId, retryAfterSec) {
   const id = String(chatId ?? '').trim();
   const seconds = normalizeRetryAfter(retryAfterSec);
@@ -147,6 +215,12 @@ export async function recordTelegramCooldown(env, chatId, retryAfterSec) {
   return Math.max(seconds, Math.ceil((entry.until - Date.now()) / 1000));
 }
 
+/**
+ * 标准的 429 频控响应（带 Retry-After 头；shared 时注明是共享频控）。
+ * @param {unknown} retryAfterSec
+ * @param {boolean} [shared]
+ * @returns {Response}
+ */
 export function telegramRateLimitResponse(retryAfterSec, shared = false) {
   const retryAfter = normalizeRetryAfter(retryAfterSec);
   return Response.json({
@@ -158,7 +232,14 @@ export function telegramRateLimitResponse(retryAfterSec, shared = false) {
   }, { status: 429, headers: { 'Retry-After': String(retryAfter) } });
 }
 
-/** @internal Reset cooldowns used by isolated test bindings. */
+/**
+ * 清掉指定聊天（不传则清掉本缓存里全部聊天）的频控：内存缓存与持久化
+ * 存储一起清。仅供隔离测试绑定使用。
+ * @internal Reset cooldowns used by isolated test bindings.
+ * @param {any} env - Pages 运行时绑定
+ * @param {string | number | null} [chatId]
+ * @returns {Promise<void>}
+ */
 export async function clearTelegramCooldown(env, chatId = null) {
   const store = cooldownStore(env);
   const cache = cacheFor(store);

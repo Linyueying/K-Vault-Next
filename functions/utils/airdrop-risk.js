@@ -1,3 +1,4 @@
+// @ts-check
 // Metadata-based screening. A flag is a reason to ask the receiver, not a malware verdict.
 const ACTIVE_EXTENSIONS = new Set(
   'exe msi msp msix appx app apk aab ipa deb rpm pkg dmg iso img com scr cpl dll bat cmd ps1 vbs vbe js jse mjs cjs ws wsf wsh sh bash zsh fish command py rb pl jar hta html htm shtml svg lnk url reg desktop docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm doc xls ppt'.split(' ')
@@ -7,6 +8,23 @@ const ACTIVE_TYPES = /^(?:text\/(?:html|javascript|vbscript|x-shellscript|x-pyth
 const ARCHIVE_TYPES = /^(?:application\/(?:zip|x-zip-compressed|vnd\.rar|x-rar-compressed|x-7z-compressed|x-tar|gzip|x-gzip|x-bzip2|x-xz|zstd))$/i;
 const DIRECTION_OR_CONTROL = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
+/**
+ * A file as supplied by the airdrop sender.
+ * @typedef {Object} AirdropFileInput
+ * @property {unknown} [name]
+ * @property {unknown} [type]
+ */
+
+/**
+ * @typedef {Object} AirdropFileRisk
+ * @property {string} name
+ * @property {string[]} reasons
+ */
+
+/**
+ * @param {AirdropFileInput[]} files
+ * @returns {AirdropFileRisk[]}
+ */
 export function assessAirdropFiles(files) {
   return files.flatMap((file) => {
     const name = String(file?.name || '未命名文件');

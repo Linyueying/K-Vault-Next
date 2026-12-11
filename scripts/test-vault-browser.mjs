@@ -18,9 +18,12 @@ const backupPassword = 'local synthetic Vault backup passphrase';
 const executablePath = [
   process.env.KVAULT_CHROMIUM,
   process.env.CHROME_PATH,
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  '/usr/bin/google-chrome',
+  // In CI, Playwright owns the installed browser; don't pick system Chrome.
+  ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? [] : [
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ]),
 ].find((p) => p && fs.existsSync(p));
 const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : {}),
@@ -45,14 +48,59 @@ async function login(page) {
   await page.waitForURL(/\/vault(?:\.html)?$/);
 }
 
+async function openMoreTool(page, name) {
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
+async function restrictToFixture(context) {
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    return url.origin === origin ? route.continue() : route.abort();
+  });
+}
+
+async function completePasswordStepUp(page) {
+  const dialog = page.getByRole('dialog', { name: '二次认证' });
+  await dialog.getByLabel('站点登录密码').fill(sitePassword);
+  await dialog.getByRole('button', { name: '验证密码' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+}
+
+async function cloudRecord(context) {
+  const response = await context.request.get(origin + '/api/manage/vault', {
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+  assert.equal(response.status(), 200, await response.text());
+  const record = await response.json();
+  assert.equal(record.ok, true);
+  return record;
+}
+
+function waitForMutation(page, method) {
+  return page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === origin && url.pathname === '/api/manage/vault' &&
+      response.request().method() === method;
+  });
+}
+
+async function assertMutationOk(response) {
+  assert.equal(response.status(), 200, await response.text());
+  const result = await response.json();
+  assert.equal(result.ok, true);
+  return result;
+}
+
 async function unlock(page) {
   await page.locator('#unlock-master').fill(vaultPassword);
   await page.getByRole('button', { name: '解锁', exact: true }).click();
-  await page.getByRole('button', { name: '导入导出' }).waitFor();
+  await page.getByRole('button', { name: '更多', exact: true }).waitFor();
 }
 
 try {
   const desktop = await browser.newContext({ acceptDownloads: true });
+  await restrictToFixture(desktop);
   const page = await desktop.newPage();
   await login(page);
   const headers = (await desktop.request.get(origin + '/vault.html')).headers();
@@ -63,6 +111,12 @@ try {
   const cookies = await desktop.cookies();
   const session = cookies.find(cookie => cookie.name === 'k_vault_session');
   assert.ok(session?.httpOnly && session.secure && session.sameSite === 'Strict');
+  // This suite deliberately deletes the cloud vault it creates. Refuse any
+  // pre-existing vault or tombstone, even when pointed at a loopback URL.
+  const initialCloud = await cloudRecord(desktop);
+  assert.equal(initialCloud.revision, 0, 'Vault browser tests require fresh disposable D1 state');
+  assert.equal(initialCloud.exists, false);
+  assert.equal(initialCloud.envelope, null);
   const uploaded = await desktop.request.post(origin + '/upload', { multipart: {
     storageMode: 'r2',
     file: { name: 'synthetic-isolation.html', mimeType: 'text/html', buffer: Buffer.from('<p>synthetic isolation fixture</p>') },
@@ -81,12 +135,12 @@ try {
     await page.locator('#setup-master').fill(vaultPassword);
     await page.locator('#setup-confirm').fill(vaultPassword);
     await page.getByRole('button', { name: '创建密码库' }).click();
-    await page.getByRole('button', { name: '导入导出' }).waitFor();
+    await page.getByRole('button', { name: '更多', exact: true }).waitFor();
   } else {
     await unlock(page);
   }
 
-  await page.getByRole('button', { name: '导入导出' }).click();
+  await openMoreTool(page, '导入导出');
   await page.getByRole('button', { name: '导入', exact: true }).click();
   await page.locator('input[type=file]').setInputFiles({
     name: 'synthetic.csv', mimeType: 'text/csv',
@@ -95,7 +149,7 @@ try {
   await page.getByRole('button', { name: '导入', exact: true }).last().click();
   await page.getByText('Synthetic browser entry', { exact: true }).first().waitFor();
 
-  await page.getByRole('button', { name: '导入导出' }).click();
+  await openMoreTool(page, '导入导出');
   await page.getByRole('button', { name: '导出', exact: true }).click();
   await page.locator('#vault-backup-export').fill(backupPassword);
   const [download] = await Promise.all([
@@ -129,11 +183,12 @@ try {
   await second.locator('#unlock-master').waitFor();
 
   const mobile = await browser.newContext({ ...devices['iPhone 13'], defaultBrowserType: 'chromium' });
+  await restrictToFixture(mobile);
   const phone = await mobile.newPage();
   await login(phone);
   await unlock(phone);
   await phone.getByText('Synthetic browser entry', { exact: true }).first().waitFor();
-  await phone.getByRole('button', { name: '导入导出' }).click();
+  await openMoreTool(phone, '导入导出');
   await phone.getByRole('button', { name: '导入', exact: true }).click();
   await phone.locator('input[type=file]').setInputFiles({
     name: 'synthetic-encrypted.json', mimeType: 'application/json', buffer: Buffer.from(backupText),
@@ -142,12 +197,84 @@ try {
   await phone.getByRole('button', { name: '导入', exact: true }).last().click();
   await phone.getByText(/已导入 \d+ 条记录/).waitFor();
   await phone.clock.install();
-  await phone.getByRole('button', { name: '设置', exact: true }).click();
-  await phone.getByLabel('自动锁定', { exact: true }).selectOption('1');
+  await openMoreTool(phone, '设置');
+  const picker = phone.getByRole('button', { name: /^自动锁定：/ });
+  await picker.press('Enter');
+  await phone.keyboard.press('Home');
+  await phone.keyboard.press('Enter');
+  assert.equal(await picker.getAttribute('aria-label'), '自动锁定：1 分钟');
   await phone.clock.fastForward(61_000);
   await phone.locator('#unlock-master').waitFor();
+
+  // A real, step-up-protected cloud delete establishes a durable tombstone.
+  // Use the second desktop tab without a virtual clock for the authenticated actions.
+  await unlock(second);
+  const beforeDelete = await cloudRecord(desktop);
+  assert.equal(beforeDelete.exists, true);
+  assert.ok(beforeDelete.revision > 0);
+  assert.equal(beforeDelete.envelope.context.purpose, 'sync');
+  assert.doesNotMatch(JSON.stringify(beforeDelete), /synthetic-entry-secret/);
+  await openMoreTool(second, '设置');
+  const deleting = waitForMutation(second, 'DELETE');
+  second.once('dialog', async dialog => {
+    assert.match(dialog.message(), /确认删除云端密码库/);
+    await dialog.accept();
+  });
+  await second.getByRole('button', { name: '删除云端密码库' }).click();
+  await completePasswordStepUp(second);
+  assert.equal((await assertMutationOk(await deleting)).deleted, true);
+  await second.getByText('云端密码库已删除，当前仅保留本地加密副本。', { exact: true }).waitFor();
+  const tombstone = await cloudRecord(desktop);
+  assert.equal(tombstone.deleted, true);
+  assert.equal(tombstone.exists, false);
+  assert.equal(tombstone.envelope, null);
+  assert.equal(tombstone.revision, beforeDelete.revision + 1);
+
+  // Create a new vault chained to the tombstone, then restore the encrypted backup.
+  await second.keyboard.press('Escape');
+  await second.getByRole('button', { name: '新建云端密码库' }).click();
+  await second.locator('#setup-master').fill(vaultPassword);
+  await second.locator('#setup-confirm').fill(vaultPassword);
+  const recreating = waitForMutation(second, 'PUT');
+  second.once('dialog', async dialog => {
+    assert.match(dialog.message(), /确认创建新的云端密码库/);
+    await dialog.accept();
+  });
+  await second.getByRole('button', { name: '创建密码库' }).click();
+  await completePasswordStepUp(second);
+  assert.equal((await assertMutationOk(await recreating)).revision, tombstone.revision + 1);
+  await second.getByText('密码库已创建并同步至云端', { exact: true }).waitFor();
+  const recreated = await cloudRecord(desktop);
+  assert.notEqual(recreated.envelope.context.id, beforeDelete.envelope.context.id);
+  assert.equal(recreated.envelope.context.generation, 1);
+  assert.equal(recreated.envelope.context.parent, await second.evaluate(
+    revision => window.VaultEnvelope.tombstoneDigest(revision), tombstone.revision));
+  await second.getByText('暂无记录，点击「新建」添加第一条。', { exact: true }).waitFor();
+
+  await openMoreTool(second, '导入导出');
+  await second.getByRole('button', { name: '导入', exact: true }).click();
+  await second.locator('input[type=file]').setInputFiles({
+    name: 'synthetic-encrypted.json', mimeType: 'application/json', buffer: Buffer.from(backupText),
+  });
+  await second.locator('#vault-backup-import').fill(backupPassword);
+  const restoring = waitForMutation(second, 'PUT');
+  await second.getByRole('button', { name: '导入', exact: true }).last().click();
+  await second.getByText('已从加密备份恢复密码库', { exact: true }).waitFor();
+  assert.equal((await assertMutationOk(await restoring)).revision, recreated.revision + 1);
+  const restored = await cloudRecord(desktop);
+  assert.equal(restored.revision, recreated.revision + 1);
+  assert.equal(restored.envelope.context.id, recreated.envelope.context.id);
+  assert.doesNotMatch(JSON.stringify(restored), /synthetic-entry-secret/);
+
+  const fresh = await browser.newContext({ ...devices['iPhone 13'], defaultBrowserType: 'chromium' });
+  await restrictToFixture(fresh);
+  const restoredPhone = await fresh.newPage();
+  await login(restoredPhone);
+  await unlock(restoredPhone);
+  await restoredPhone.getByText('Synthetic browser entry', { exact: true }).first().waitFor();
+
   assert.deepEqual(errors, []);
-  console.log('Local Pages preview: desktop and mobile-emulated Chromium Vault flow passed.');
+  console.log('Local Pages preview: Chromium Vault sync, cloud delete, and encrypted backup recovery passed.');
 } finally {
   await browser.close();
 }

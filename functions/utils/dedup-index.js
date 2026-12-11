@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * 内容去重索引（`sha_dup:` → D1 `content_sha`）。
  *

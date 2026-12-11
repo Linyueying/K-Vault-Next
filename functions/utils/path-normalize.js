@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 路径规范化工具 —— 专治「中间件拿原始 pathname 做前缀判断」这一类绕过。
  *
@@ -54,6 +55,7 @@ export function normalizePathname(pathname) {
 
   // 解析 `.` 与 `..` 段（修复 `/assets/../wrangler.toml` 这类穿越）
   const segments = input.split('/');
+  /** @type {string[]} */
   const resolved = [];
   for (const segment of segments) {
     if (segment === '' || segment === '.') continue;
@@ -99,6 +101,7 @@ function stripNoise(normalized) {
  * @returns {Set<string>} 小写候选集合，含保留尾斜杠与去除尾斜杠两种形态
  */
 export function collectNormalizedCandidates(pathname) {
+  /** @type {Set<string>} */
   const candidates = new Set();
 
   let current = String(pathname == null ? '/' : pathname);

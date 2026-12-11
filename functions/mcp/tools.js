@@ -98,9 +98,9 @@ export const TOOL_DEFINITIONS = [
       '上传一个小文件（内容以 base64 传递）。**仅适合 ≤512KB** 的图片或文本。'
       + '⚠️ 三种大文件通道，按场景选：'
       + '（1）远程 URL → 用 kvault_import_url（服务端抓取，不经模型上下文）；'
-      + '（2）本地大文件 → 用命令行 `node scripts/kvault-upload.mjs upload <路径>`'
+      + '（2）本地文件（直传最高 40 MiB，节点可能更低）→ 用命令行 `node scripts/kvault-upload.mjs upload <路径>`'
       + '（把本地路径直接换成直链，支持目录/glob/多文件）；'
-      + '（3）超大文件（>100MB）→ 用网页端的分片上传（R2 原生 multipart，最高 10GB）。'
+      + '（3）超过直传上限→ 用网页端的分片上传（R2 原生 multipart，最高 10GB）。'
       + 'base64 会使体积膨胀约 33%，且本端点请求体上限 1MiB，超过会直接失败。'
       + '支持可选的分享控制（slug / 有效期 / 密码）。',
     inputSchema: {
@@ -200,6 +200,7 @@ export const TOOL_DEFINITIONS = [
     requiredScope: 'read',
     description:
       '获取文件的下载链接与状态（**不内联二进制内容**）。'
+      + '文件（包括 JSON）不超过 4096 字节时可返回文本预览。'
       + '若文件带访问密码，请通过 password 参数提供。',
     inputSchema: {
       type: 'object',

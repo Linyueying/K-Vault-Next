@@ -23,6 +23,8 @@
  *
  * 运行：node scripts/test-shortlink-d1.mjs
  */
+import assert from 'node:assert/strict';
+import { ensureSchema } from '../functions/utils/schema.js';
 import { bundleSlugExists, writeBundleRecord, deleteBundleRecord } from '../functions/utils/bundle-store.js';
 import { getFileRecordByShareSlug } from '../functions/utils/metadata-d1.js';
 import { putRecordIndex } from '../functions/utils/file-record.js';
@@ -104,17 +106,14 @@ const dataReads = (env) =>
 function countedEnv(base, extra = {}) {
   const stats = { queries: 0 };
   const env = { ...base, ...extra };
-  env.DB = {
+  const db = env.DB;
+  if (db) env.DB = {
     prepare(sql) {
       stats.queries += 1;
-      return base.DB.prepare(sql);
+      return db.prepare(sql);
     },
-    // 迁移里的 atomic 条目走 batch；缺这一层会让 ensureSchema 静默失败，
-    // 后续断言就全跑在「表还没建」的假象上。
-    batch(statements) {
-      stats.queries += statements.length;
-      return base.DB.batch(statements);
-    },
+    // 事务里的语句已在 prepare 计数；保留原绑定的 batch 能力。
+    batch(statements) { return db.batch(statements); },
   };
   env._d1Stats = stats;
   return env;
@@ -158,9 +157,11 @@ async function seedBundle(env, slug) {
   });
 }
 
-/** 让 ensureSchema 的模块级缓存生效，避免迁移查询污染后续计数。 */
+/** 先预热被测的 D1 绑定，再统计热路径。包装后的绑定与 base.DB 缓存独立。 */
 async function warmSchema(env) {
-  await bundleSlugExists(env, '__warm__');
+  const result = await ensureSchema(env);
+  assert.equal(result.ok, true, result.error || 'D1 schema not ready');
+  env._d1Stats.queries = 0;
 }
 
 /* ============================================================
@@ -230,10 +231,10 @@ console.log('[3] /s/:slug 重定向');
   const base = makeMigratedEnv();
   await seedBundle(base, 'team2024');
   await seedFile(base, 'r2:photo.png', { shareSlug: 'holiday' });
-  await warmSchema(base);
 
   const open = async (slug, kvOptions = {}, kvSeed = {}) => {
     const env = countedEnv(base, { img_url: makeKv(kvSeed, kvOptions) });
+    await warmSchema(env);
     const request = new Request(`https://x.dev/s/${slug}`);
     const res = await shortLinkRequest({ request, params: { slug }, env });
     const location = res.headers.get('location') || '';
@@ -250,6 +251,42 @@ console.log('[3] /s/:slug 重定向');
   check('文件短链 → ?s=', file.location.includes('?s=holiday'), file.location);
   check('★ D1 判为「非合集」时不读 KV（文件数据）', dataReads(file.env) === 0,
     `实际读 ${dataReads(file.env)} 次`);
+  check('规范文件短链 → 只用一次窄 D1 查询', file.env._d1Stats.queries === 1);
+  check('规范文件短链 → 保持缓存期限',
+    file.res.headers.get('cache-control') === 'public, max-age=0, s-maxage=60');
+
+  // Existing alias authority read failure must not make a redirect cacheable.
+  const authorityDown = await open('holiday', { failPrefixes: ['config:d1-authority'] });
+  check('规范文件短链的权威来源不可读 → 仍跳转，不缓存',
+    authorityDown.location.includes('?s=holiday') &&
+    authorityDown.res.headers.get('cache-control') === 'no-store');
+
+  await seedFile(base, 'r2:bareid', { shareExpiresAt: 4102444800000 });
+  const directId = await open('bareid');
+  check('规范短链无别名时仍支持裸 ID',
+    directId.location.includes('?s=bareid') &&
+    directId.res.headers.get('cache-control') === 'public, max-age=0, s-maxage=60');
+
+  const unknownCanonical = await open('just-missing');
+  check('规范未知短链不缓存', unknownCanonical.res.headers.get('cache-control') === 'no-store');
+
+  await seedBundle(base, 'holiday');
+  check('重复旧记录仍由合集优先', (await open('holiday')).location.includes('?b=holiday'));
+  await deleteBundleRecord(base, 'holiday');
+
+  const combinedDown = countedEnv(base);
+  const originalPrepare = combinedDown.DB.prepare;
+  combinedDown.DB.prepare = (sql) => {
+    if (sql.startsWith('SELECT CASE')) throw new Error('fixture combined lookup unavailable');
+    return originalPrepare(sql);
+  };
+  await warmSchema(combinedDown);
+  const combinedDownResponse = await shortLinkRequest({
+    request: new Request('https://x.dev/s/holiday'), params: { slug: 'holiday' }, env: combinedDown,
+  });
+  check('合并查询失败 → 使用原查找并保持跳转和缓存',
+    combinedDownResponse.headers.get('location')?.includes('?s=holiday') &&
+    combinedDownResponse.headers.get('cache-control') === 'public, max-age=0, s-maxage=60');
 
   const unknown = await open('ghost');
   check('未知 slug → ?s=', unknown.location.includes('?s=ghost'), unknown.location);
@@ -298,10 +335,10 @@ console.log('[4] /api/share-info 短链解析');
   await seedFile(base, 'r2:plain.png', { fileName: 'plain.png', shareExpiresAt: 4102444800000 });
   // 存在但从未开过分享：按 ID 访问也必须是 404
   await seedFile(base, 'r2:noslug.png', {});
-  await warmSchema(base);
 
   const ask = async (query, kvSeed = {}, kvOptions = {}) => {
     const env = countedEnv(base, { img_url: makeKv(kvSeed, kvOptions) });
+    await warmSchema(env);
     const request = new Request(`https://x.dev/api/share-info?${query}`);
     const res = await shareInfoRequest({ request, env });
     let body = null;
@@ -366,13 +403,75 @@ console.log('[4] /api/share-info 短链解析');
     shareSlug: 'oldlink',
     shareExpiresAt: 1000,
   });
-  await warmSchema(expiredBase);
   const expiredEnv = countedEnv(expiredBase, { img_url: makeKv() });
+  await warmSchema(expiredEnv);
   const expiredRes = await shareInfoRequest({
     request: new Request('https://x.dev/api/share-info?s=oldlink'),
     env: expiredEnv,
   });
   check('过期短链 → 410（不是 404）', expiredRes.status === 410, `实际 ${expiredRes.status}`);
+}
+
+console.log('[5] Telegram 分享信息只读取展示所需数据');
+{
+  const base = makeMigratedEnv();
+  const parts = Array.from({ length: 32 }, (_, i) => ({
+    i, size: 1024 * 1024, fileId: 'BAACAgQAAyEFAASGZ8-DsZV-lYtKj7CDxWpM7X9uQ96Gkp5T0hiRxgGAgH0A6yRgDq5N' + i,
+  }));
+  const extras = { telegramChunked: true, telegramChunks: parts, fileType: 'archive', shareTitle: 'Share preview' };
+  await putRecordIndex(base, 'telegram-bundle.bin', {
+    metadata: { fileName: 'telegram-bundle.bin', fileSize: parts.length * parts[0].size,
+      storage: 'telegram', TimeStamp: 1700000000000, shareSlug: 'telegram-bundle' },
+  });
+  const update = base.DB.prepare("UPDATE files SET storage_extra = ? WHERE share_slug = 'telegram-bundle'");
+  await update.bind(JSON.stringify(extras)).run();
+  const tracked = [];
+  let projectionUnavailable = false;
+  const env = { ...base, img_url: makeKv(), DB: {
+    batch: statements => base.DB.batch(statements),
+    prepare(sql) {
+      const st = base.DB.prepare(sql);
+      if (!sql.includes('FROM files WHERE share_slug = ?')) return st;
+      if (projectionUnavailable && sql.includes('json_remove(')) throw new Error('fixture projection failure');
+      return { bind(...args) {
+        const bound = st.bind(...args);
+        return { async first() {
+          const row = await bound.first();
+          tracked.push(row?.storage_extra);
+          return row;
+        } };
+      } };
+    },
+  } };
+  await ensureSchema(env);
+  const info = async query => shareInfoRequest({ env, request: new Request(`https://x.dev/api/share-info?${query}`) });
+  const canonical = await info('s=telegram-bundle');
+  const slim = JSON.parse(tracked.at(-1));
+  check('展示型别名读取只省去 Telegram 分片数组', !Object.hasOwn(slim, 'telegramChunks') &&
+    slim.telegramChunked === true && slim.fileType === extras.fileType && slim.shareTitle === extras.shareTitle);
+  const legacyParameter = await info('slug=telegram-bundle');
+  check('展示响应与既有入口逐字节相同', canonical.status === 200 && legacyParameter.status === 200 &&
+    await canonical.text() === await legacyParameter.text());
+  check('旧入口仍读取完整分片清单', JSON.parse(tracked.at(-1)).telegramChunks.length === parts.length);
+  const full = await getFileRecordByShareSlug(env, 'telegram-bundle');
+  check('默认别名读取仍返回完整分片清单', full?.record.metadata.telegramChunks.length === parts.length);
+
+  projectionUnavailable = true;
+  const fallback = await info('s=telegram-bundle');
+  check('投影读取失败时回退原查询', fallback.status === 200 && (await fallback.json()).telegramChunked &&
+    JSON.parse(tracked.at(-1)).telegramChunks.length === parts.length);
+  projectionUnavailable = false;
+
+  const broken = JSON.stringify(extras).slice(0, -1);
+  await update.bind(broken).run();
+  const damaged = await info('s=telegram-bundle');
+  check('无效 JSON 保留原有处理', damaged.status === 200 && !(await damaged.json()).telegramChunked &&
+    tracked.at(-1) === broken);
+
+  await base.DB.prepare("UPDATE files SET storage = 'r2', storage_extra = ? WHERE share_slug = 'telegram-bundle'")
+    .bind(JSON.stringify(extras)).run();
+  await info('s=telegram-bundle');
+  check('非 Telegram 存储不裁剪附加字段', JSON.parse(tracked.at(-1)).telegramChunks.length === parts.length);
 }
 
 console.log(`\n===== ${pass} 通过 / ${fail} 失败 =====`);

@@ -20,6 +20,7 @@
  *
  * 运行：node scripts/test-error-message.mjs
  */
+import { readAdminAppSource } from './test-utils.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -117,7 +118,7 @@ console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
     const bad = src.match(/new Error\([^)\n]*?\.error(\s*\|\||\s*\))/g) || [];
     check(`${rel} 无 new Error(*.error) 残留`, bad.length === 0, bad.join(', '));
   }
-  const admin = fs.readFileSync(path.join(root, 'admin.html'), 'utf8');
+  const admin = readAdminAppSource();
   check('admin.html 已改用 KVault.errorMessage',
     admin.includes('KVault.errorMessage'), '未找到调用');
 }

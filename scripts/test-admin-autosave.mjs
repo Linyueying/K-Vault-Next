@@ -1,11 +1,15 @@
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-const start = html.indexOf('    applySettingsView(data, group) {');
-const end = html.indexOf('    selectShowStyle(style)', start);
-const settings = runInNewContext('({' + html.slice(start, end) + '})', { setTimeout, clearTimeout });
+const admin = readAdminAppSource(html);
+let saveExperimental, settings;
+runInNewContext(admin, {
+  window: {}, Vue: { createApp(options) { settings = { ...options.methods }; return { mount() {} }; } },
+  setTimeout, clearTimeout, KVault: { fetchJSON: (...args) => saveExperimental(...args) },
+});
 Object.assign(settings, { cfgSnapshots: {}, cfgSaveFailed: {} });
 
 for (const key of ['branding', 'show']) {
@@ -56,3 +60,40 @@ assert.equal(server.show.title, 'Show draft');
 assert.equal(settings.cfgSaveFailed.show, false);
 assert.equal(settings.showDirty, false);
 console.log('Admin autosave preserves in-flight drafts, isolates groups, and retries failed writes.');
+
+const messages = [];
+settings.showToast = (message, type) => messages.push({ message, type });
+const saves = [];
+let finishSave;
+saveExperimental = (url, init) => {
+  saves.push({ url, method: init.method, body: JSON.parse(JSON.stringify(init.body)) });
+  return new Promise(resolve => { finishSave = resolve; });
+};
+assert.match(html, /aria-labelledby="telegram-live-label" aria-describedby="telegram-live-help"/);
+assert.equal(settings.telegramLiveEnabled, null, 'missing flag on old backend must not permit edits');
+await settings.saveTelegramLive(true);
+assert.equal(saves.length, 0);
+settings.applySettingsView({ download: { telegramLiveEnabled: false } }, 'download');
+const firstSave = settings.saveTelegramLive(true);
+assert.equal(settings.telegramLiveSaving, true);
+settings.applySettingsView({ download: { telegramLiveEnabled: false } }, 'download');
+assert.equal(settings.telegramLiveEnabled, true, 'pending edit remains visible');
+await settings.saveTelegramLive(false);
+assert.deepEqual(saves, [{
+  url: '/api/manage/settings', method: 'POST', body: { download: { telegramLiveEnabled: true } },
+}]);
+finishSave({ success: true, download: { telegramLiveEnabled: true } });
+await firstSave;
+assert.equal(messages.at(-1).type, 'success');
+const failedSave = settings.saveTelegramLive(false);
+finishSave({ success: true, download: { telegramLiveEnabled: 'false' } });
+await failedSave;
+assert.equal(settings.telegramLiveSaving, false);
+assert.equal(settings.telegramLiveEnabled, true, 'unconfirmed change restores last known setting');
+assert.equal(messages.at(-1).type, 'error');
+const off = settings.saveTelegramLive(false);
+finishSave({ success: true, download: { telegramLiveEnabled: false } });
+await off;
+assert.equal(settings.telegramLiveEnabled, false);
+assert.equal(messages.at(-1).type, 'success');
+console.log('Experimental download setting requires a supported server, serializes edits, and rolls back unconfirmed writes.');

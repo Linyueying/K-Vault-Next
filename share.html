@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-own-theme-toggle>
+<html lang="zh-CN" data-product-corners data-own-theme-toggle>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -14,8 +14,10 @@
 <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
 <link rel="stylesheet" href="/assets/css/design-system.css">
 <link rel="stylesheet" href="/assets/css/theme.css">
+<link rel="stylesheet" href="/assets/css/transfer-console.css">
 <script src="/assets/js/theme.js?v=20260305"></script>
 <script src="/assets/js/app-core.js"></script>
+<script src="/assets/js/download-engine.js"></script>
   <link rel="stylesheet" href="/assets/css/quick-look.css">
   <script defer src="/assets/js/preview-gestures.js"></script>
   <script defer src="/assets/js/quick-look.js"></script>
@@ -129,13 +131,11 @@
   .card { overflow: hidden; }
 
   /* ===== 首屏入场编排（与 index / admin / paste / webdav 同一套 riseIn / riseInSm / pop） ===== */
-  .topbar { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
   .state-box,
   .password-gate { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
-  .layout .card { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
+  .layout .card:not(.share-primary-card) { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
   .layout .side .card { animation-delay: 0.12s; }
   .hero { animation: riseInSm 0.44s var(--ease-fluid) 0.1s backwards; }
-  .toolbar { animation: riseInSm 0.44s var(--ease-fluid) 0.14s backwards; }
   .bitem { animation: riseInSm 0.4s var(--ease-fluid) backwards; }
 
   /* ===== 类型配色 =====
@@ -238,12 +238,13 @@
   }
   /* 折行之后搜索框应该吃掉剩余的整行，而不是缩成一条缝 */
   .search { position: relative; flex: 1 1 150px; min-width: 0; }
-  .search > i {
+  .search > .lucide-ico {
     position: absolute;
     left: 11px;
     top: 50%;
     transform: translateY(-50%);
-    font-size: var(--fs-xs);
+    width: 14px;
+    height: 14px;
     color: var(--text-muted);
     pointer-events: none;
   }
@@ -261,6 +262,11 @@
     font-size: var(--fs-xs);
   }
   .toolbar .btn--icon { flex: none; }
+  .pickline .check .lucide-ico {
+    width: 12px; height: 12px; pointer-events: none;
+    transform: scale(.5); transition: transform var(--dur-base) var(--ease-spring);
+  }
+  .pickline .check.on .lucide-ico { transform: scale(1); animation: pop .32s var(--ease-spring); }
   .toolbar__stat {
     margin-left: auto;
     font-size: var(--fs-xs);
@@ -352,12 +358,6 @@
     color: var(--text-muted);
   }
   .bitem__acts { display: flex; gap: 4px; flex: none; }
-  .blist-empty {
-    padding: 28px 12px;
-    text-align: center;
-    font-size: var(--fs-sm);
-    color: var(--text-muted);
-  }
   /* ===== 分享说明（分享者自定义的一句话）=====
      没有它，分享者想说一句"原图未压缩"都无处可写，只能靠文件名挤字。
      留白换行（pre-wrap）：有人会写多行，压成一行就白写了。 */
@@ -532,6 +532,9 @@
     padding: 0 var(--sp-3);
   }
   .side__actions .btn i { flex: none; font-size: 0.82rem; }
+  .side__actions .kv-transfer-card__actions .btn { width: auto; flex: 1; min-height: var(--h-ctrl-lg); }
+  .side__actions .kv-transfer-card__actions { margin-top: var(--sp-2); }
+  .share-transfer--paused .progress__val { background: var(--c-warn); }
   .side__hint {
     font-size: var(--fs-xs);
     color: var(--text-muted);
@@ -653,6 +656,7 @@
     .meta__row { grid-template-columns: 64px minmax(0, 1fr); }
   }
 </style>
+<script type="module" src="/assets/js/product-corner-path.js"></script>
 </head>
 <body>
 <div id="app" v-cloak>
@@ -742,11 +746,11 @@
       <div class="layout">
 
         <!-- ---------- 左：主体 ---------- -->
-        <section class="card">
+        <section class="card share-primary-card">
           <!-- 单文件 -->
           <template v-if="!isBundle">
             <div class="hero" :class="toneClass">
-              <div class="hero__thumb"><i :class="iconClass"></i></div>
+              <div class="hero__thumb" aria-hidden="true"><i :class="iconOf(info)"></i></div>
               <div class="hero__text">
                 <!-- 标题优先用分享者自定义的名字，没有才回退真实文件名。
                      下载用的始终是真实文件名 —— 展示名只是展示名。 -->
@@ -779,7 +783,7 @@
           <!-- 合集 -->
           <template v-else>
             <div class="hero tone-bundle">
-              <div class="hero__thumb"><i class="fas fa-boxes-stacked"></i></div>
+              <div class="hero__thumb" aria-hidden="true"><i :class="folderShare ? iconOf(info, true) : 'fas fa-boxes-stacked'"></i></div>
               <div class="hero__text">
                 <h1 class="hero__name" :title="displayTitle" v-text="displayTitle"></h1>
                 <div class="hero__sub">
@@ -806,7 +810,7 @@
 
             <div class="toolbar">
               <div class="search">
-                <i class="fas fa-magnifying-glass"></i>
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
                 <input class="input" type="search" v-model="bundleQuery" placeholder="搜索文件名" />
               </div>
               <select class="select" v-model="bundleSort" aria-label="排序方式">
@@ -816,22 +820,24 @@
               </select>
               <button class="btn btn--sm btn--icon" type="button" @click="toggleSortDir"
                       :title="bundleSortDir === 'asc' ? '当前升序，点击改降序' : '当前降序，点击改升序'">
-                <i :class="bundleSortDir === 'asc' ? 'fas fa-arrow-up-short-wide' : 'fas fa-arrow-down-wide-short'"></i>
+                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path :d="bundleSortDir === 'asc' ? 'M3 14V5m-2 2 2-2 2 2m5 1h4m-4 4h7m-7 4h10' : 'M3 5v9m-2-2 2 2 2-2m5-4h10m-10 4h7m-7 4h4'"/>
+                </svg>
               </button>
               <!-- 列表 / 网格切换：图片类合集用网格挑图比读文件名快得多，
                    但文档类合集用列表能看清完整文件名 —— 两种都得有。 -->
               <div class="viewswitch" role="group" aria-label="视图切换">
                 <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'list' }"
-                        @click="bundleView = 'list'" title="列表视图"><i class="fas fa-list"></i></button>
+                        @click="bundleView = 'list'" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
                 <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'grid' }"
-                        @click="bundleView = 'grid'" title="网格视图"><i class="fas fa-grip"></i></button>
+                        @click="bundleView = 'grid'" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
               </div>
             </div>
 
             <div class="toolbar toolbar--split">
               <span class="pickline" @click="toggleSelectAllFiltered" style="cursor: pointer;">
                 <span class="check" :class="{ on: allFilteredPicked }">
-                  <i class="fas fa-check"></i>
+                  <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
                 </span>
                 <span>全选</span>
               </span>
@@ -841,6 +847,7 @@
               </span>
             </div>
 
+            <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新暂时失败，仍显示上次读取的文件。</p>
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
             <ul class="blist" v-if="bundleView === 'list'">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem" :class="{ 'is-picked': f.selected }">
@@ -848,8 +855,8 @@
                   <i class="fas fa-check"></i>
                 </span>
                 <!-- 图片直接上缩略图：读文件名挑图是反人类的 -->
-                <img v-if="isImage(f)" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError($event, f)" />
-                <span v-else class="bitem__icon" :class="toneOf(f)"><i :class="iconOf(f)"></i></span>
+                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bitem__thumb" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <span v-else class="bitem__icon" :class="toneOf(f)" aria-hidden="true"><i :class="iconOf(f)"></i></span>
                 <span class="bitem__main">
                   <span class="bitem__name" :title="f.fileName" v-text="f.fileName"></span>
                   <span class="bitem__sub">
@@ -863,28 +870,24 @@
                           title="预览" :aria-label="'预览 ' + f.fileName">
                     <i class="fas fa-eye" aria-hidden="true"></i>
                   </button>
-                  <a class="btn btn--ghost btn--icon btn--sm"
-                     :href="fileDownloadUrl(f)"
-                     :download="f.telegramChunked ? null : f.fileName"
-                     :target="f.telegramChunked ? '_blank' : null" rel="noopener noreferrer"
-
-                     title="下载">
+                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载">
                     <i class="fas fa-arrow-down"></i>
-                  </a>
+                  </button>
                 </span>
 
               </li>
-              <li v-if="!filteredFiles.length" class="blist-empty">
-                <i class="fas fa-magnifying-glass" style="opacity: .6;"></i>
-                没有匹配「{{ bundleQuery }}」的文件
+              <li v-if="!filteredFiles.length" class="empty-state empty-state--sm">
+                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
               </li>
             </ul>
 
             <ul class="bgrid" v-else>
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
                   class="bcell" :class="[toneOf(f), { 'is-picked': f.selected }]">
-                <img v-if="isImage(f)" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError($event, f)" />
-                <div v-else class="bcell__ph"><i :class="iconOf(f)"></i></div>
+                <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
+                <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
                 <span class="check bcell__check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
@@ -893,19 +896,17 @@
                           @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览">
                     <i class="fas fa-eye"></i>
                   </button>
-                  <a class="btn btn--ghost btn--icon btn--sm"
-                     :href="fileDownloadUrl(f)" :download="f.telegramChunked ? null : f.fileName"
-                     :target="f.telegramChunked ? '_blank' : null" rel="noopener noreferrer"
-                     title="下载">
+                  <button class="btn btn--ghost btn--icon btn--sm" type="button"
+                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载">
                     <i class="fas fa-arrow-down"></i>
-                  </a>
+                  </button>
                 </span>
                 <span class="bcell__name" :title="f.fileName" v-text="f.fileName"></span>
                 <span class="bcell__meta" v-text="formatSize(f.fileSize)"></span>
               </li>
-              <li v-if="!filteredFiles.length" class="blist-empty" style="grid-column: 1 / -1;">
-                <i class="fas fa-magnifying-glass" style="opacity: .6;"></i>
-                没有匹配「{{ bundleQuery }}」的文件
+              <li v-if="!filteredFiles.length" class="empty-state empty-state--sm" style="grid-column: 1 / -1;">
+                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
               </li>
             </ul>
 
@@ -923,46 +924,22 @@
                   <i class="fas fa-ban"></i> 无法下载
                 </button>
                 <button
-                  v-else-if="canFastDownload && preferResumableDownload"
+                  v-else
                   class="btn btn--primary btn--lg"
                   type="button"
                   :disabled="fastDl.active || fastDl.preparing"
-                  @click="startFastDownload"
+                  @click="downloadShareFile(info)"
                 >
                   <i class="fas fa-arrow-down"></i> 下载文件
                 </button>
-                <a
-                  v-else
-                  class="btn btn--primary btn--lg"
-                  :href="downloadUrl"
-                  :download="info.fileName"
-
-                >
-                  <i class="fas fa-arrow-down"></i> 下载文件
-                </a>
                 <button
                   v-if="canFastDownload && !preferResumableDownload && !fastDl.active"
                   class="btn btn--lg"
                   type="button"
-                  @click="startFastDownload"
+                  @click="startFastDownload()"
                 >
                   <i class="fas fa-bolt"></i> 多路断点加速下载
                 </button>
-                <div v-if="fastDl.active" class="meta__meter">
-                  <div class="progress">
-                    <div class="progress__val" :style="{ transform: 'scaleX(' + (fastDl.percent / 100) + ')' }"></div>
-                  </div>
-                  <p class="side__hint" v-text="fastDlSummary"></p>
-                  <div class="side__linkrow">
-                    <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
-                      <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'"></i>
-                      <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
-                    </button>
-                    <button class="btn btn--sm" type="button" @click="cancelFastDownload">
-                      <i class="fas fa-xmark"></i> 取消
-                    </button>
-                  </div>
-                </div>
                 <div class="side__linkrow">
                   <button class="btn btn--sm" type="button" @click="copyShareLink">
                     <i class="fas fa-link"></i> 复制链接
@@ -973,11 +950,11 @@
                 </div>
               </template>
               <template v-else>
-                <button class="btn btn--primary btn--lg" type="button" @click="downloadPicked" :disabled="!pickedCount">
+                <button class="btn btn--primary btn--lg" type="button" @click="downloadPicked" :disabled="!pickedCount || fastDl.active || fastDl.preparing || fastDlBatch">
                   <i class="fas fa-arrow-down"></i>
                   <span v-text="pickedCount ? '下载所选（' + pickedCount + '）' : '下载所选'"></span>
                 </button>
-                <button class="btn btn--lg" type="button" @click="downloadAll">
+                <button class="btn btn--lg" type="button" @click="downloadAll" :disabled="fastDl.active || fastDl.preparing || fastDlBatch">
                   <i class="fas fa-layer-group"></i> 下载全部（{{ bundleFiles.length }}）
                 </button>
                 <p class="side__hint" v-if="pickedCount">
@@ -995,6 +972,26 @@
                   </button>
                 </div>
               </template>
+                <div v-if="fastDl.active" class="kv-transfer-card" :class="{ 'share-transfer--paused': fastDl.paused }">
+                  <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
+                  <div class="kv-transfer-card__body">
+                    <p class="kv-transfer-card__name">文件下载</p>
+                    <p class="kv-transfer-card__meta" v-if="fastDl.total > 0">{{ formatSize(fastDl.loaded) }} / {{ formatSize(fastDl.total) }}</p>
+                    <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="fastDl.percent">
+                      <div class="progress__val" :style="{ transform: 'scaleX(' + (fastDl.percent / 100) + ')' }"></div>
+                    </div>
+                    <p class="kv-transfer-card__detail" v-text="fastDlSummary"></p>
+                    <div class="kv-transfer-card__actions">
+                      <button class="btn btn--sm" type="button" @click="toggleFastDownloadPause">
+                        <i class="fas" :class="fastDl.paused ? 'fa-play' : 'fa-pause'" aria-hidden="true"></i>
+                        <span v-text="fastDl.paused ? '继续' : '暂停'"></span>
+                      </button>
+                      <button class="btn btn--sm btn--ghost" type="button" @click="cancelFastDownload">
+                        <i class="fas fa-xmark" aria-hidden="true"></i> 取消
+                      </button>
+                    </div>
+                  </div>
+                </div>
             </div>
 
             <div class="meta">
@@ -1085,27 +1082,21 @@
     </transition>
 
   </main>
-  <footer class="kv-footer">
-        <div class="kv-footer__meta">
-          <span class="kv-footer__brand">
-            <img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" />
-            <span data-brand-name>K-Vault-Next</span>
-          </span>
-          <span class="kv-footer__dot" aria-hidden="true">·</span>
-          <a class="kv-footer__license" href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/LICENSE" target="_blank" rel="noopener noreferrer">© 2026 Linyueying · AGPL-3.0 开源协议</a>
-        </div>
-        <nav class="kv-footer__links" aria-label="页脚导航">
-          <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener noreferrer">
-            <svg class="kv-footer__gh-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
-            <span>GitHub</span>
-          </a>
-          <a href="/promo.html">宣传页</a>
-          <a href="/show">Show</a>
-          <a href="/vault.html">密码库</a>
-          <a href="/webdav.html">WebDAV / MCP</a>
-          <a href="/admin/files">管理后台</a>
-        </nav>
-      </footer>
+  <footer class="kv-site-footer">
+    <div class="kv-site-footer__meta">
+      <span class="kv-site-footer__brand" data-brand-name>K-Vault-Next</span>
+      <span class="kv-site-footer__dot" aria-hidden="true">·</span>
+      <span class="kv-site-footer__copy">© 2026 Linyueying</span>
+    </div>
+    <nav class="kv-site-footer__links" aria-label="项目链接">
+      <a href="https://github.com/Linyueying/K-Vault-Next" target="_blank" rel="noopener noreferrer">
+        <svg class="kv-site-footer__gh-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <a href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>
+      <a href="https://github.com/Linyueying/K-Vault-Next/blob/HEAD/NOTICE" target="_blank" rel="noopener noreferrer">署名声明</a>
+    </nav>
+  </footer>
 </div>
 
 <!-- Vue 3 全局构建（含模板编译器）。与 index.html 同一套运行时，不引 @vue/compat。 -->
@@ -1138,26 +1129,25 @@ setTimeout(function () {
 
   var THEME_KEY = 'k-vault-share-theme';
 
-  /* 文件类型 → 图标 / 中文名 / 配色。
-     与 index.html 的 getFileIcon 用同一套 FontAwesome 命名，全站观感一致；
-     配色走页面内的 --tone / --tone-soft 局部令牌（见 <style> 的 .tone-*）。 */
+  /* 保留分享列表现有类型排序、标签与配色；文件图标使用共享的扩展名 / MIME 规则。 */
+  var TYPE_ICON_MIME = { image: 'image/*', video: 'video/*', audio: 'audio/*' };
   var TYPE_META = {
-    image:    { icon: 'fas fa-image',      label: '图片', tone: 'tone-image' },
-    video:    { icon: 'fas fa-video',      label: '视频', tone: 'tone-video' },
-    audio:    { icon: 'fas fa-music',      label: '音频', tone: 'tone-audio' },
-    document: { icon: 'fas fa-file-lines', label: '文档', tone: 'tone-doc' }
+    image:    { label: '图片', tone: 'tone-image' },
+    video:    { label: '视频', tone: 'tone-video' },
+    audio:    { label: '音频', tone: 'tone-audio' },
+    document: { label: '文档', tone: 'tone-doc' }
   };
 
   /* 压缩包 / PDF / 表格等在服务端只归到 document，这里按扩展名再细分一层，
      让清单里一眼能分出「文档」和「压缩包」。 */
   var EXT_META = [
-    { ext: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2'], icon: 'fas fa-file-zipper', label: '压缩包', tone: 'tone-archive' },
-    { ext: ['pdf'], icon: 'fas fa-file-pdf', label: 'PDF', tone: 'tone-doc' },
-    { ext: ['doc', 'docx'], icon: 'fas fa-file-word', label: 'Word', tone: 'tone-doc' },
-    { ext: ['xls', 'xlsx', 'csv'], icon: 'fas fa-file-excel', label: '表格', tone: 'tone-doc' },
-    { ext: ['ppt', 'pptx'], icon: 'fas fa-file-powerpoint', label: '演示稿', tone: 'tone-doc' },
-    { ext: ['txt', 'md', 'log'], icon: 'fas fa-file-lines', label: '文本', tone: 'tone-doc' },
-    { ext: ['json', 'xml', 'yml', 'yaml', 'html', 'css', 'js'], icon: 'fas fa-file-code', label: '代码', tone: 'tone-doc' }
+    { ext: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2'], label: '压缩包', tone: 'tone-archive' },
+    { ext: ['pdf'], label: 'PDF', tone: 'tone-doc' },
+    { ext: ['doc', 'docx'], label: 'Word', tone: 'tone-doc' },
+    { ext: ['xls', 'xlsx', 'csv'], label: '表格', tone: 'tone-doc' },
+    { ext: ['ppt', 'pptx'], label: '演示稿', tone: 'tone-doc' },
+    { ext: ['txt', 'md', 'log'], label: '文本', tone: 'tone-doc' },
+    { ext: ['json', 'xml', 'yml', 'yaml', 'html', 'css', 'js'], label: '代码', tone: 'tone-doc' }
   ];
 
   function extOf(name) {
@@ -1172,7 +1162,7 @@ setTimeout(function () {
     for (var i = 0; i < EXT_META.length; i++) {
       if (EXT_META[i].ext.indexOf(ext) !== -1) return EXT_META[i];
     }
-    return TYPE_META[fileType] || { icon: 'fas fa-file', label: '文件', tone: 'tone-doc' };
+    return TYPE_META[fileType] || { label: '文件', tone: 'tone-doc' };
   }
 
   var shareApp = Vue.createApp({
@@ -1190,6 +1180,7 @@ setTimeout(function () {
         bundleFiles: [],
         // 服务端声明的成员总数，与 bundleFiles.length 的差额即失效文件数
         bundleExpectedCount: 0,
+        bundleRefreshFailed: false,
         // 合集清单的筛选 / 排序（纯前端，不回服务端）
         bundleQuery: '',
         bundleSort: 'name',
@@ -1242,6 +1233,7 @@ setTimeout(function () {
         now: Date.now(),
         tickTimer: null,
         // 多路断点加速下载状态
+        fastDlBatch: false,
         fastDl: {
           preparing: false,
           active: false,
@@ -1259,7 +1251,6 @@ setTimeout(function () {
     },
 
     computed: {
-      iconClass: function () { return metaOf(this.info.fileType, this.info.fileName).icon; },
       toneClass: function () { return metaOf(this.info.fileType, this.info.fileName).tone; },
       typeLabel: function () { return metaOf(this.info.fileType, this.info.fileName).label; },
 
@@ -1397,19 +1388,6 @@ setTimeout(function () {
         return parts.join(' · ');
       },
 
-      /**
-       * 下载地址：在 fileUrl 上追加 dl=1。
-       *
-       * file 路由只有在看到 dl=1 时才把 Content-Disposition 切成 attachment
-       * 。
-       *
-       * fileUrl 是服务端给的 `/file/<kvKey>`，本身不带查询串，但仍按
-       * 「可能已有 query」处理，避免将来拼接出 `?a=1?dl=1`。
-       */
-      downloadUrl: function () {
-        return this.fileDownloadUrl(this.info);
-      },
-
       /** 有效期：绝对时间 + 剩余时长 + 已用比例（用于进度条）。 */
       expiryInfo: function () {
         var exp = Number(this.info.expiresAt) || 0;
@@ -1436,7 +1414,7 @@ setTimeout(function () {
       },
       canFastDownload: function () {
         if (this.isBundle || this.blockReason) return false;
-        if (typeof KVault === 'undefined' || typeof KVault.downloadResumable !== 'function') return false;
+        if (typeof KVault === 'undefined' || typeof KVault.scheduleDownload !== 'function') return false;
         if (this.preferResumableDownload) return true;
         if (typeof KVault.detectInAppBrowser === 'function' && KVault.detectInAppBrowser()) return false;
         return Number(this.info.fileSize) >= 8 * 1024 * 1024;
@@ -1563,6 +1541,7 @@ setTimeout(function () {
           })
           .catch(function (err) {
             self.verifying = false;
+            if (self.retainBundleOnError(opts)) return;
             self.showError(
               '加载失败',
               '无法连接到服务器，请检查网络后重试。',
@@ -1572,13 +1551,25 @@ setTimeout(function () {
           });
       },
 
+      retainBundleOnError: function (opts) {
+        if (!opts || !opts.silent || this.state !== 'ready' || !this.isBundle) return false;
+        this.bundleRefreshFailed = true;
+        return true;
+      },
+
       handleInfoResult: function (status, body, opts) {
         var data = body || {};
 
         if (status === 200) {
           // 合集与单文件共用 info 中的有效期/次数/密码字段，
           // 只在文件清单上分叉。
-          var files = Array.isArray(data.files) ? data.files : [];
+          if (Boolean(data.bundle) !== this.isBundle || (data.bundle ? !Array.isArray(data.files) : !data.fileUrl)) {
+            if (this.retainBundleOnError(opts)) return;
+            this.showError('加载失败', '分享数据不完整，请重试。');
+            return;
+          }
+          this.bundleRefreshFailed = false;
+          var files = data.bundle ? data.files : [];
 
           /* 展示文案先落位，再拼 info ——
              displayTitle 依赖 shareTitle / folderName，晚一步赋值会让首帧
@@ -1679,6 +1670,7 @@ setTimeout(function () {
           return;
         }
 
+        if ((status >= 500 || status === 408 || status === 429) && this.retainBundleOnError(opts)) return;
         this.showError(
           '暂时无法访问',
           (data && data.message) ? String(data.message) : '服务器返回了意外状态，请稍后重试。',
@@ -1711,7 +1703,7 @@ setTimeout(function () {
           key: item.fileUrl, url: this.fileStreamUrl(item), name: item.fileName, size: item.fileSize,
           nativeImage: !this.isBundle && !this.info.filePasswordRequired,
           useStoredThumbnail: !this.isBundle && !this.info.filePasswordRequired,
-          downloadUrl: this.fileDownloadUrl(item),
+          download: () => this.downloadShareFile(item),
         }));
       },
 
@@ -1737,27 +1729,17 @@ setTimeout(function () {
       /**
        * 缩略图地址：在流地址基础上把 /file/ 换成 /thumb/，并**保留 query**
        * （密码随 302 透传给 /file/，受保护的文件因此仍走原本的鉴权）。
-       * 缩略图缺失时服务端 302 回原图，所以这里不需要回退分支。
+       * 若缩略图确实加载失败，切换视图时保留原图回退。
        */
       thumbOf: function (file) {
-        return KVault.thumbUrl(this.fileStreamUrl(file));
-      },
-
-      /** 一次降级：缩略图失败先退回原图流地址（含 password）。 */
-      onThumbError: function (event, file) {
-        if (!event || !event.target || !file) return;
-        if (!file._thumbFallback) {
-          file._thumbFallback = true;
-          event.target.src = this.fileStreamUrl(file);
-        }
-      },
-
-      /** 单品下载地址：文件流地址 + dl=1（file 路由据此切 attachment ）。 */
-      fileDownloadUrl: function (file) {
-        if (!file || !file.fileUrl) return '#';
         var url = this.fileStreamUrl(file);
-        var sep = url.indexOf('?') === -1 ? '?' : '&';
-        return url + sep + 'dl=1';
+        return file._thumbFallback ? url : KVault.thumbUrl(url);
+      },
+
+      /** 缩略图先回退原图流地址（含 password）；都不可用时使用图片图标。 */
+      onThumbError: function (file) {
+        if (this.thumbOf(file) !== this.fileStreamUrl(file)) file._thumbFallback = true;
+        else file._thumbUnavailable = true;
       },
 
       /**
@@ -1792,88 +1774,42 @@ setTimeout(function () {
         });
       },
 
-      startFastDownload: async function () {
-        if (this.fastDl.active || this.fastDl.preparing || !this.canFastDownload) return;
+      shareDownloadRequest: function (file, accelerated) {
+        var guide = new URL('/share.html', window.location.href);
+        guide.searchParams.set(this.isBundle ? 'b' : 's', this.shareId);
         var self = this;
-        var streamUrl = this.fileStreamUrl(this.info);
-        if (!streamUrl) return;
-
-        var download;
-        this.fastDl.preparing = true;
-        try {
-          download = await KVault.prepareResumableDownload(streamUrl, this.info.fileName, this.info.fileSize, 'share');
-        } catch (err) {
-          if (err && err.name !== 'AbortError') this.toast('无法准备文件下载', 'error');
-          return;
-        } finally {
-          this.fastDl.preparing = false;
-        }
-        var writable = download.writable;
-
-        this.fastDl.active = true;
-        this.fastDl.paused = false;
-        this.fastDl.percent = 0;
-        this.fastDl.loaded = 0;
-        this.fastDl.total = Number(this.info.fileSize) || 0;
-        this.fastDl.speedBps = 0;
-        this.fastDl.etaSeconds = 0;
-        this.fastDl.cooldownSec = 0;
-        this.fastDl.lanes = 0;
-
-        var job = KVault.downloadResumable(download.url, {
-          fileName: this.info.fileName || 'download',
-          maxConcurrency: 6,
-          writable: writable,
+        return {
+          url: this.fileStreamUrl(file), fileName: file.fileName, file: file,
+          guideUrl: guide.href, source: 'share', maxConcurrency: 6, accelerated,
+          notify: (message, type, options) => self.toast(message, type, options),
+          onPrepare: function (size) {
+            Object.assign(self.fastDl, { preparing: true, paused: false, percent: 0,
+              loaded: 0, total: size, speedBps: 0, etaSeconds: 0, cooldownSec: 0, lanes: 0 });
+          },
+          onJob: function (job) {
+            self.fastDl.preparing = false;
+            self.fastDl.active = true;
+            self.fastDl.controller = typeof Vue.markRaw === 'function' ? Vue.markRaw(job) : job;
+          },
           onProgress: function (p) {
-            self.fastDl.loaded = p.loaded || 0;
-            self.fastDl.total = p.total || self.fastDl.total;
-            self.fastDl.percent = p.percent || 0;
-            self.fastDl.speedBps = p.speedBps || 0;
-            self.fastDl.etaSeconds = p.etaSeconds || 0;
-            self.fastDl.cooldownSec = p.status === 'cooldown' ? (p.cooldownSec || 0) : 0;
-            self.fastDl.lanes = p.activeLanes || 0;
-            self.fastDl.paused = p.status === 'paused';
-          }
-        });
-        this.fastDl.controller = typeof Vue !== 'undefined' && typeof Vue.markRaw === 'function' ? Vue.markRaw(job) : job;
+            Object.assign(self.fastDl, { loaded: p.loaded || 0, total: p.total || self.fastDl.total || 0,
+              percent: p.percent || 0, speedBps: p.speedBps || 0, etaSeconds: p.etaSeconds || 0,
+              cooldownSec: p.status === 'cooldown' ? (p.cooldownSec || 0) : 0,
+              lanes: p.activeLanes || 0, paused: p.status === 'paused' });
+          },
+          onSettled: function () {
+            Object.assign(self.fastDl, { preparing: false, active: false, paused: false, controller: null });
+          },
+        };
+      },
 
-        try {
-          var res = await job.promise;
-          if (res && res.fallbackNative) {
-            var isLargeTg = res.storageHint === 'telegram-chunked' || Number(this.info.fileSize) > 400 * 1024 * 1024;
-            if (KVault.guardDownload(this.downloadUrl, this.info.fileName)) return;
-            this.toast(
-              isLargeTg
-                ? '已切换浏览器原生下载；超大 Telegram 文件若中途中断，建议用桌面 Chrome/Edge 加速下载或支持 Range 续传的下载器'
-                : '文件较大，已切换为浏览器原生下载',
-              'info'
-            );
-            var a = document.createElement('a');
-            var nativeUrl = new URL(this.downloadUrl, window.location.href);
-            nativeUrl.searchParams.set('downloadSource', 'share');
-            a.href = nativeUrl.href;
-            a.download = this.info.fileName || '';
-            a.style.display = 'none';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-          } else {
-            this.toast('下载完成', 'success');
-          }
-        } catch (err) {
-          if (writable && typeof writable.abort === 'function') {
-            try { await writable.abort(); } catch (e) {}
-          }
-          if (!err || err.message !== '__CANCELLED__') {
-            this.toast((err && err.message) || '加速下载失败，请使用普通下载', 'error');
-          }
-        } finally {
-          this.fastDl.active = false;
-          this.fastDl.paused = false;
-          this.fastDl.etaSeconds = 0;
-          this.fastDl.cooldownSec = 0;
-          this.fastDl.controller = null;
-        }
+      downloadShareFile: function (file, accelerated = false) {
+        if (!file || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
+        return KVault.scheduleDownload(this.shareDownloadRequest(file, accelerated));
+      },
+
+      startFastDownload: function () {
+        if (this.canFastDownload) return this.downloadShareFile(this.info, true);
       },
 
       toggleFastDownloadPause: function () {
@@ -1891,47 +1827,17 @@ setTimeout(function () {
       cancelFastDownload: function () {
         var ctrl = this.fastDl.controller;
         if (ctrl) ctrl.cancel();
-        this.fastDl.active = false;
-        this.fastDl.paused = false;
-        this.fastDl.controller = null;
-        this.toast('已取消下载', 'info');
+        // Keep the task guarded until its promise finishes cleaning up.
       },
 
-      /**
-       * 串行下载一串文件，每个之间留 500ms。
-       *
-       * 为什么串行带间隔而不是同时点：
-       *   · 浏览器对同一站点的并发下载数有限制，一次性触发会被丢弃一部分；
-       *   · 部分浏览器/扩展会把「多文件瞬时下载」判定为异常行为并弹窗拦截。
-       * 每次间隔 500ms 是实践上较稳的节奏。
-       *
-       *
-       * @param {Array} files - 要下载的文件条目（合集成员）。
-       */
-      downloadFiles: function (files) {
-        var list = (files || []).slice();
-        if (!list.length) return;
-        var self = this;
-        var index = 0;
-
-        var step = function () {
-          if (index >= list.length) {
-            self.toast('已触发 ' + list.length + ' 个文件的下载', 'success');
-            return;
-          }
-          var a = document.createElement('a');
-          a.href = self.fileDownloadUrl(list[index]);
-          a.download = list[index].fileName;
-          a.style.display = 'none';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          index += 1;
-          setTimeout(step, 500);
-        };
-
-        this.toast('开始下载 ' + list.length + ' 个文件…', 'success');
-        step();
+      downloadFiles: async function (files) {
+        if (!files?.length || this.blockReason || this.fastDl.active || this.fastDl.preparing || this.fastDlBatch) return;
+        this.fastDlBatch = true;
+        try {
+          return await KVault.scheduleDownload(files.map(file => this.shareDownloadRequest(file, false)));
+        } finally {
+          this.fastDlBatch = false;
+        }
       },
 
       downloadAll: function () { this.downloadFiles(this.bundleFiles); },
@@ -1953,7 +1859,9 @@ setTimeout(function () {
       },
 
       // ---------- 图标 ----------
-      iconOf: function (file) { return metaOf(file.fileType, file.fileName).icon; },
+      iconOf: function (file, folder) {
+        return KVault.fileIconClass(file.fileName, TYPE_ICON_MIME[file.fileType], folder);
+      },
       toneOf: function (file) { return metaOf(file.fileType, file.fileName).tone; },
       labelOf: function (file) { return metaOf(file.fileType, file.fileName).label; },
 
@@ -2003,8 +1911,8 @@ setTimeout(function () {
         return Math.floor(months / 12) + ' 年前';
       },
 
-      toast: function (text, type) {
-        KVault.showToast(text, type);
+      toast: function (text, type, options) {
+        KVault.showToast(text, type, options);
       }
     }
   });

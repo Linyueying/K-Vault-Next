@@ -40,8 +40,8 @@ import { isD1Required } from '../utils/d1-authority.js';
  */
 
 import { BUNDLE_SLUG_KEY_PREFIX } from '../utils/share-bundle.js';
-import { bundleSlugExists } from '../utils/bundle-store.js';
-import { hasActiveShare, resolveSharedFile } from '../utils/share-options.js';
+import { bundleSlugExists, readCanonicalShortlinkKind } from '../utils/bundle-store.js';
+import { hasActiveShare, resolveSharedFile, sanitizeShareSlug } from '../utils/share-options.js';
 
 /** 分享页路径。集中在此便于未来调整。 */
 const SHARE_PAGE_PATH = '/share.html';
@@ -127,11 +127,19 @@ export async function onRequest(context) {
 
   let valid = false;
   if (target) {
-    const bundle = await isBundleSlug(env, target.toLowerCase());
+    const kind = cacheableMethod && sanitizeShareSlug(target) === target
+      ? await readCanonicalShortlinkKind(env, target) : null;
+    const bundle = kind === null ? await isBundleSlug(env, target.toLowerCase()) : kind === 'bundle';
     redirectUrl.searchParams.set(bundle ? 'b' : 's', target);
     if (cacheableMethod) {
-      valid = bundle;
-      if (!valid && target.trim()) {
+      if (bundle) valid = true;
+      else if (kind === 'file') {
+        // The existing file resolver verifies the D1 authority control read
+        // before considering an alias; on failure the redirect stays uncached.
+        valid = await isD1Required(env).then(() => true, () => false);
+      } else if (target.trim()) {
+        // A canonical miss can still be a bare file ID or a compatibility
+        // record. Only reuse the definitive "not a bundle" result.
         const file = await resolveSharedFile(env, target.trim()).catch(() => null);
         valid = hasActiveShare(file?.record?.metadata);
       }

@@ -1,3 +1,4 @@
+// @ts-check
 // ============================================================
 // 分片大小（按分片暂存后端能力区分）
 // ============================================================
@@ -30,9 +31,15 @@ export function resolveChunkSizeForBackend(hasR2Backend) {
 // 全局上限
 // ============================================================
 
-// 非 R2 原生 multipart 分支需要在 Worker 内存中拼装，
-// 该值为内存拼装安全上限。
+// 暂存/整文件拼装路径的 Worker 内存安全上限；不用于原生 multipart。
 export const MAX_IN_MEMORY_ASSEMBLY = 40 * 1024 * 1024; // 40MB
+
+// Application budgets, independent of staging. Unknown completion can require
+// one signed Range per part, so keep the count conservative.
+export const MAX_FILE_SIZE_S3_NATIVE = 256 * 1024 * 1024;
+export const MIN_PART_SIZE_S3_NATIVE = 5 * 1024 * 1024;
+export const MAX_PART_SIZE_S3_NATIVE = 20 * 1024 * 1024;
+export const MAX_PARTS_S3_NATIVE = 32;
 
 // R2 原生 multipart 单任务最大文件大小
 export const MAX_FILE_SIZE_R2 = 10 * 1024 * 1024 * 1024; // 10GB
@@ -54,3 +61,5 @@ export const TELEGRAM_CHUNKED_MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
 export const DISCORD_UPLOAD_LIMIT = 25 * 1024 * 1024;         // 25MB
 export const HUGGINGFACE_UPLOAD_LIMIT = 35 * 1024 * 1024;     // 35MB
 export const GITHUB_UPLOAD_LIMIT = 100 * 1024 * 1024;         // 100MB
+export const GITHUB_CONTENTS_UPLOAD_LIMIT = 20 * 1024 * 1024; // K-Vault Contents adapter budget
+export const MAX_V1_IMPORT_BYTES = 100 * 1024 * 1024; // v1 remote image import, not multipart

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 隔空投送 —— 发端创建房间
  * POST /api/airdrop/create
@@ -21,6 +22,10 @@ import {
 } from '../../utils/airdrop.js';
 import { getClientIp, fixedWindowRateLimit } from '../../utils/ratelimit.js';
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 

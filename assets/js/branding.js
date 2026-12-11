@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * branding.js —— 站点品牌动态注入（轻量、无依赖）
  *
@@ -16,11 +17,23 @@
  *   · 接口读取失败或返回空 → 不改动页面（保持原硬编码值），绝不抛错中断渲染。
  *   · 用 ?force 或 window.__brandForce 可跳过缓存（调试用）。
  */
+
+/**
+ * 站点品牌（/api/site-branding 的返回；未配置的字段缺省）。
+ * @typedef {{siteName?: string, siteTitle?: string}} SiteBranding
+ */
+
 (function () {
   'use strict';
 
+  /** @type {SiteBranding|null} */
   var cache = null; // { siteName, siteTitle }
 
+  /**
+   * 把品牌配置应用到当前页面（只改已配置的字段）。
+   * @param {SiteBranding|null} data - 品牌配置；为空时不改动页面
+   * @returns {void}
+   */
   function applyBranding(data) {
     if (!data) return;
     var name = (data.siteName || '').trim();
@@ -57,6 +70,11 @@
     } catch (e) { /* ignore */ }
   }
 
+  /**
+   * 拉取品牌配置（命中缓存时不发请求；失败返回 null，不抛错）。
+   * @param {boolean} [force] - 为真时跳过缓存重新拉取
+   * @returns {Promise<SiteBranding|null>} 品牌配置；失败或未配置时为 null
+   */
   function loadBranding(force) {
     if (cache && !force) {
       applyBranding(cache);
@@ -75,7 +93,7 @@
   }
 
   // 暴露给需要手动触发的场景（如 SPA 路由切换后）
-  window.applySiteBranding = function (force) { return loadBranding(!!force); };
+  (/** @type {Window & {applySiteBranding?: (force?: boolean) => Promise<SiteBranding|null>}} */ (window)).applySiteBranding = function (force) { return loadBranding(!!force); };
 
   // 自动应用：DOM 就绪即拉取；若 Vue 还没挂载（defer 顺序原因），
   // 等 DOMContentLoaded 再补一次，确保 [data-brand-name] 已存在。

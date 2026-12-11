@@ -3,19 +3,21 @@ info:
   title: K-Vault API
   version: '1.0'
   description: |
-    K-Vault machine-facing API. Identical behavior on Docker and Cloudflare Pages
-    deployments (parity contract).
+    K-Vault on Cloudflare Pages. The REST v1 contract is separate from the
+    Workbench upload endpoints below; those do not accept a v1 token.
 
-    Authentication uses long-lived API Tokens (`kvault_<id>_<secret>`) via the
+    REST v1 authentication uses long-lived API Tokens (`kvault_<id>_<secret>`) via the
     `Authorization: Bearer` header. Tokens carry scopes (upload/read/delete/paste/share)
     and optional policies (allowedStorages / allowedMimeTypes / maxFileSize /
     folderPrefix / allowedSourceHosts).
 
     Conventions:
-    - Idempotency: send an `Idempotency-Key` header (<= 200 chars) on upload/import;
-      repeated requests with the same key replay the original response for 24h.
-    - Small uploads (<= 25MB) are content-deduplicated by SHA-256 (90-day window).
-    - Errors return `{ "success": false, "error": { "code", "message", ... } }`.
+    - On /api/v1/upload, Idempotency-Key (<= 200 chars) can replay a recorded
+      result for 24 hours for the same token and request. Not an exactly-once
+      provider guarantee; /api/v1/import does not implement this request key.
+    - Content deduplication is opt-in (deduplicate=true) and separate from
+      request replay. Inline pre-upload dedup is limited to files <= 25 MiB.
+    - REST v1 errors return `{ "success": false, "error": { "code", "message", ... } }`.
 servers:
   - url: '{baseUrl}'
     variables:
@@ -24,6 +26,8 @@ servers:
 security:
   - bearerAuth: []
 tags:
+  - name: Workbench uploads
+    description: Site session or Basic authentication; distinct from bearer-authenticated REST v1.
   - name: Assets
   - name: Account
   - name: Admin
@@ -48,7 +52,9 @@ paths:
                       apiVersion: { type: string, example: 'v1' }
                       upload: { type: boolean }
                       importFromUrl: { type: boolean }
-                      maxUploadSize: { type: integer }
+                      maxUploadSize: { type: integer, description: Global direct-file ceiling in bytes; the selected storage or token can impose a lower limit., example: 41943040 }
+                      maxUploadFormBytes: { type: integer, description: Maximum bytes in the entire multipart request., example: 42991616 }
+                      maxImportSize: { type: integer, description: Maximum source image bytes before token and provider limits., example: 104857600 }
                       storages:
                         type: array
                         items: { type: string }
@@ -68,6 +74,11 @@ paths:
     post:
       tags: [Assets]
       summary: 'Upload a file (scope: upload)'
+      description: |
+        Multipart direct upload, not a chunked-upload session. The shared
+        form reader caps the entire body (including fields and boundaries) at
+        41 MiB / 42,991,616 bytes, even without Content-Length. The file itself
+        is limited to at most 40 MiB; storage and token policies can lower it.
       requestBody:
         required: true
         content:
@@ -93,7 +104,7 @@ paths:
                   type: string
                 deduplicate:
                   type: boolean
-                  default: true
+                  default: false
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
@@ -104,16 +115,22 @@ paths:
             existing file's links are returned.
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
+        '409':
+          description: Conflicting/in-flight idempotency key, share conflict, or TG_RESULT_UNKNOWN. Check the target before another send.
         '413': { $ref: '#/components/responses/TooLarge' }
   /api/v1/import:
     post:
       tags: [Assets]
       summary: 'Import an image from a remote URL (scope: upload)'
       description: |
-        Server-side fetch with full SSRF protection: every redirect hop is
-        re-validated (private ranges, link-local, CGNAT, metadata hosts are
-        blocked), size is enforced while streaming, Content-Type is sniffed and
-        matched, SVG is rejected.
+        Only allowed remote HTTP(S) sources, rechecked at redirects; actual
+        bytes are limited to at most 100 MiB before lower token and provider
+        caps. Image format is sniffed; SVG is rejected. This JSON endpoint
+        supports content deduplication, not Idempotency-Key replay. GitHub
+        Contents writes are capped at 20 MiB: requests opting into dedup can
+        look for an existing file up to the effective import ceiling, but a
+        miss still cannot write an oversized object. Inconsistent unencoded
+        source length is a 502, not a successful partial import.
       requestBody:
         required: true
         content:
@@ -131,21 +148,280 @@ paths:
                   type: string
                 deduplicate:
                   type: boolean
-                  default: true
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+                  default: false
       responses:
         '200':
           description: |
             `{ success, data: { file: { id, name, size, mime, sha256, storage },
             links: { download, share }, source: { url }, deduplicated } }`
-        '400': { $ref: '#/components/responses/ValidationError' }
+        '400': { description: 'Missing or invalid source, including a blocked redirect.' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/PolicyDenied' }
         '413': { $ref: '#/components/responses/TooLarge' }
         '415':
           description: Unsupported media type (e.g. SVG) or MIME mismatch
         '502':
-          description: Remote fetch failed or SSRF guard blocked the target
+          description: Upstream transfer failed or source response was unusable
+  /upload:
+    post:
+      tags: [Workbench uploads]
+      summary: Upload a file from the workbench
+      description: |
+        The normal direct transport is multipart, not the raw v2 chunk route.
+        Site administrators can request share protection. An unauthenticated
+        guest requires the site's guest upload policy and quota. The official
+        frontend may negotiate raw Telegram or authenticated R2 direct transport.
+        For R2 require uploadLimits.r2.streamDirect, a known positive file
+        length (at most 40 MiB), and the X-R2-File descriptor. This still
+        proxies the bytes through the Worker. Passwords and unsupported share
+        options stay in multipart; multipart remains the public default.
+      security: [{siteSession: []}, {siteBasic: []}, {}]
+      parameters:
+        - name: X-R2-File
+          in: header
+          required: false
+          description: >-
+            R2 only. URI-encoded JSON {name,size,type,fields}; size is the
+            exact Content-Length. Fields may contain folderPath, expiresIn
+            (or expires_in) and slug (or shareSlug). Never put credentials or
+            passwords here. Do not combine with X-Telegram-File.
+          schema: {type: string, maxLength: 8192}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                storageMode: {$ref: '#/components/schemas/UploadStorage'}
+                folderPath: {type: string}
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {description: 'An array containing the published item and its src.'}
+        '403': {description: 'Guest upload disabled or restricted.'}
+        '409': {description: 'Share conflict, or UPLOAD_RESULT_UNKNOWN after an unconfirmed write. Do not replay or switch to multipart on an unknown result.'}
+        '413': {description: 'File exceeds the selected limit or multipart body exceeds 41 MiB including framing.'}
+        '415': {description: 'Unsupported representation. Only a pre-write USE_MULTIPART code authorizes resending as multipart.'}
+        '429': {description: 'Rate or guest quota limit.'}
+  /api/chunked-upload/init:
+    get:
+      tags: [Workbench uploads]
+      summary: Inspect the authenticated owner's task
+      security: [{siteSession: []}, {siteBasic: []}]
+      parameters:
+        - {name: uploadId, in: query, required: true, schema: {$ref: '#/components/schemas/UploadId'}}
+      responses:
+        '200': {description: Current task plan and progress.}
+        '401': {description: A site identity is required.}
+        '403': {description: Owner mismatch.}
+        '404': {description: Task missing or expired.}
+        '409': {description: Telegram TG_RESULT_UNKNOWN; retain the uploadId and reconcile the part before retrying.}
+        '503': {description: Telegram TG_TASK_BUSY; only recheck the original task.}
+    post:
+      tags: [Workbench uploads]
+      summary: Create or recover a v2 upload plan
+      security: [{siteSession: []}, {siteBasic: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadProtocol, fileName, fileSize, totalChunks]
+              properties:
+                uploadProtocol: {type: integer, enum: [2]}
+                fileName: {type: string, maxLength: 512}
+                fileSize: {type: integer, format: int64, minimum: 1}
+                totalChunks: {type: integer, minimum: 1, maximum: 256}
+                chunkSize: {type: integer, minimum: 1, description: 'Requested width; accepted bounds depend on backend.'}
+                storageMode: {$ref: '#/components/schemas/UploadStorage'}
+                folderPath: {type: string}
+                fileId: {type: string, description: 'Client file fingerprint; required in sampled form for local Telegram chunks.'}
+                uploadId: {$ref: '#/components/schemas/UploadId'}
+                rangeSource:
+                  type: object
+                  required: [url, validator]
+                  properties:
+                    url: {type: string, format: uri}
+                    validator: {type: string, description: 'Strong ETag obtained for the final source URL.'}
+      responses:
+        '200': {description: 'New/resumed plan or a previously verified completion. Follow the server''s plan.'}
+        '400': {description: 'Invalid size, number of chunks or fingerprint contract.'}
+        '401': {description: 'A site identity is required.'}
+        '409': {description: 'Outdated protocol, share conflict, incompatible selection, or TG_RESULT_UNKNOWN on a Telegram resume. Do not create a replacement upload for an unknown send.'}
+        '413': {description: 'File exceeds the selected route''s budget.'}
+  /api/chunked-upload/chunk:
+    post:
+      tags: [Workbench uploads]
+      summary: Submit one local part as raw bytes
+      security: [{siteSession: []}, {siteBasic: []}]
+      parameters:
+        - {name: uploadId, in: query, required: true, schema: {$ref: '#/components/schemas/UploadId'}}
+        - {name: chunkIndex, in: query, required: true, schema: {type: integer, minimum: 0}}
+        - {name: Content-Length, in: header, required: true, schema: {type: integer, minimum: 1}, description: 'Exact planned bytes for this part; send a known-size body.'}
+        - {name: X-Chunk-SHA256, in: header, schema: {$ref: '#/components/schemas/ChunkSha256'}, description: 'Required for a local sampled-file task.'}
+        - {name: X-Upload-Permit, in: header, schema: {type: string}, description: 'Telegram only; never log a permit.'}
+        - {name: X-Telegram-Upload-Attempt, in: header, schema: {type: string}, description: 'Telegram attempt identifier matching prepare.'}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200': {description: 'Part acknowledged; retain applicable ETag/partNumber and integrity evidence. This is not file publication.'}
+        '400': {description: 'Missing coordinates, invalid length (CHUNK_LENGTH_MISSING or CHUNK_SIZE_MISMATCH), or invalid checksum.'}
+        '401': {description: 'A site identity is required.'}
+        '403': {description: 'Owner mismatch.'}
+        '404': {description: 'Unknown or expired upload.'}
+        '409': {description: 'Source-bound session requires url-chunk, or Telegram permission required. TG_RESULT_UNKNOWN means a part may already be at Telegram; stop automatic sends.'}
+        '413': {description: 'Part exceeds the route or staging limit.'}
+        '415': {description: 'multipart/form-data is not a v2 part encoding.'}
+        '503': {description: 'A required provider part receipt could not be confirmed.'}
+  /api/chunked-upload/complete:
+    post:
+      tags: [Workbench uploads]
+      summary: Publish from the original plan and receipts
+      description: |
+        Keep the same owner, uploadId and ordered checksums when recovering.
+        A staged claim with no verified physical receipt is not permission to
+        send the file again. D1 can serialize competing claims; KV-only
+        cannot guarantee exactly-once cross-isolate writes.
+      security: [{siteSession: []}, {siteBasic: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadId]
+              properties:
+                uploadId: {$ref: '#/components/schemas/UploadId'}
+                partChecksums:
+                  type: array
+                  maxItems: 256
+                  items: {$ref: '#/components/schemas/ChunkSha256'}
+                  description: One lowercase SHA-256 per part in upload order for a sampled file.
+                parts:
+                  type: array
+                  description: Ordered R2 part receipts where applicable.
+                  items:
+                    type: object
+                    required: [partNumber, etag]
+                    properties:
+                      partNumber: {type: integer, minimum: 1}
+                      etag: {type: string}
+      responses:
+        '200': {description: 'Verified publication or authorized replay; src is the published file link.'}
+        '400': {description: 'Invalid request or checksum list.'}
+        '401': {description: 'A site identity is required.'}
+        '403': {description: 'Owner mismatch.'}
+        '404': {description: 'UPLOAD_EXPIRED; not proof that the provider has no object.'}
+        '409':
+          description: |
+            CHUNKS_INCOMPLETE may list missingChunks to repair in this session.
+            UPLOAD_RESULT_UNKNOWN and Telegram TG_RESULT_UNKNOWN require reconciliation, not an automatic
+            resend; a different file/checksum or share slug may also conflict.
+        '500': {description: 'METADATA_WRITE_FAILED can mean that the object exists but is not yet published; inspect retryable.'}
+        '503': {description: 'STAGED_COMMIT_UNAVAILABLE: restore the original binding and retry only this uploadId. Native providers also have retryable verification states.'}
+  /api/upload-from-url:
+    post:
+      tags: [Workbench uploads]
+      summary: Probe a remote file or mirror it with one request
+      description: |
+        The default response is JSON. When requesting application/x-ndjson
+        progress for a mirror, check the terminal result event's status/data;
+        the stream's HTTP 200 or its heartbeat does not mean publication.
+      security: [{siteSession: []}, {siteBasic: []}, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: {type: string, format: uri}
+                action: {type: string, example: probe, description: Set to probe to inspect without mirroring.}
+                storageMode: {type: string}
+                folderPath: {type: string}
+      responses:
+        '200': {description: Probe result or mirror result (or an NDJSON stream; inspect the terminal event).}
+        '403': {description: Guest access or protected sharing denied.}
+        '413': {description: Source exceeds the policy or target limit.}
+        '500': {description: 'UPLOAD_RESULT_UNKNOWN: an unconfirmed buffered target write must not be resent automatically.'}
+  /api/chunked-upload/url-chunk:
+    post:
+      tags: [Workbench uploads]
+      summary: Fetch one range from the remote source bound to this task
+      security: [{siteSession: []}, {siteBasic: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadId, chunkIndex, url, validator]
+              properties:
+                uploadId: {$ref: '#/components/schemas/UploadId'}
+                chunkIndex: {type: integer, minimum: 0}
+                url: {type: string, format: uri, description: Bound final URL from probe.}
+                validator: {type: string, description: Strong quoted ETag bound at init.}
+      responses:
+        '200': {description: Confirmed range part; no final file link yet.}
+        '400': {description: Invalid plan or unsupported storage.}
+        '401': {description: A site identity is required.}
+        '403': {description: Owner mismatch.}
+        '404': {description: Unknown or expired upload.}
+        '408': {description: Range source timed out during fetch/read; distinguish source retries from target writes.}
+        '409': {description: 'Source version or range mismatch, or TG_RESULT_UNKNOWN after Telegram dispatch. Do not splice revisions or resend an unconfirmed part.'}
+  /api/chunked-upload/prepare:
+    post:
+      tags: [Workbench uploads]
+      summary: Request permission for the next Telegram chunk
+      security: [{siteSession: []}, {siteBasic: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadId, chunkIndex, attemptId, size]
+              properties:
+                uploadId: {$ref: '#/components/schemas/UploadId'}
+                chunkIndex: {type: integer, minimum: 0}
+                attemptId: {type: string, format: uuid}
+                size: {type: integer, minimum: 1}
+                sha256: {type: string, description: Local tasks require a lowercase SHA-256; omit for the bound remote source.}
+      responses:
+        '200': {description: 'send (ticket), wait (retryAt/retryAfterMs), or confirmed (receipt).'}
+        '400': {description: Invalid attempt or part contract.}
+        '401': {description: A site identity is required.}
+        '404': {description: Session not found for this owner.}
+        '409': {description: 'Order/content/channel conflict, or TG_RESULT_UNKNOWN. Keep the original uploadId; never send a replacement part solely because the channel lease expired.'}
+        '503': {description: State unavailable; observe Retry-After.}
+  /api/chunked-upload/abort:
+    post:
+      tags: [Workbench uploads]
+      summary: Cancel an owned session; not a substitute for reconciling an unknown final write
+      security: [{siteSession: []}, {siteBasic: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadId]
+              properties:
+                uploadId: {$ref: '#/components/schemas/UploadId'}
+      responses:
+        '200': {description: Cancellation/cleanup status or an already completed task.}
+        '401': {description: A site identity is required.}
+        '403': {description: Owner mismatch.}
+        '409': {description: 'Finalization/cleanup prevents cancellation, or Telegram TG_RESULT_UNKNOWN: the physical message may exist and is not reported as canceled.'}
+        '503': {description: Task or provider state cannot be safely confirmed.}
   /api/v1/files:
     get:
       tags: [Assets]
@@ -159,7 +435,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/FileId'
       responses:
-        '200': { description: File bytes or metadata }
+        '200': { description: File bytes; metadata has its own /info route. }
+        '206': { description: Requested byte range. }
         '404': { $ref: '#/components/responses/NotFound' }
     delete:
       tags: [Assets]
@@ -167,7 +444,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/FileId'
       responses:
-        '200': { description: Deleted }
+        '200': { description: 'Deleted, or safely retained because another record shares the payload.' }
+        '202': { description: Moved to trash; physical purge is not yet confirmed. }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/file/{id}/share:
     get:
@@ -266,6 +544,7 @@ paths:
   /mcp:
     post:
       tags: [Account]
+      security: [{bearerAuth: []}, {}]
       summary: 'MCP (Model Context Protocol) endpoint — JSON-RPC 2.0 over Streamable HTTP (stateless)'
       description: |
         Native MCP endpoint. Requires `MCP_ENABLED=true`; when disabled the
@@ -324,15 +603,110 @@ paths:
       responses:
         '405':
           description: "Method Not Allowed (Allow: POST, OPTIONS)"
+  /api/admin/db-status:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Read a bounded data consistency report
+      description: Same-origin only, never applies schema changes or repairs records. This operation describes the consistency report mode.
+      parameters:
+        - name: check
+          in: query
+          required: true
+          schema: { type: string, enum: [consistency] }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [all, records, sessions, parts, objects], default: all }
+        - name: target
+          in: query
+          description: Omit for a broad sample. File, folder and global targets use the records scope. Global checks active file records only.
+          schema: { type: string, enum: [file, folder, global] }
+        - name: fileId
+          in: query
+          description: Exact D1 file identifier; required only for target=file.
+          schema: { type: string, maxLength: 1024 }
+        - name: folderPath
+          in: query
+          description: Canonical non-root directory path; checks the directory and its descendants. Required only for target=folder.
+          schema: { type: string, maxLength: 1024 }
+        - name: after
+          in: query
+          description: Use the preceding report's next token with the same scope and target. Send 0 only to resume an opted-in global check before its first row, with the original through value. Not accepted for a single file.
+          schema: { type: string, maxLength: 4096 }
+        - name: through
+          in: query
+          description: Global-only D1 rowid upper bound. Omit with after on the first page, then use the preceding report's unchanged through value together with after.
+          schema: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        - name: telegram
+          in: query
+          description: Set to 1 to opt into Telegram checks of folder or global targets; carry the same choice across pages. Single file checks do not need this parameter.
+          schema: { type: integer, enum: [1] }
+      responses:
+        '200':
+          description: Report; each category describes only the scanned page and supported sources.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, checkedAt, target, status, checks]
+                properties:
+                  success: { type: boolean }
+                  checkedAt: { type: integer, description: Unix time in milliseconds }
+                  target: { type: string, enum: [sample, file, folder, global] }
+                  through: { type: integer, minimum: 0, description: Global-only rowid upper bound reused by the next page. }
+                  status: { type: string, enum: [issues_found, partially_checked, not_checked, empty, no_issues_found] }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      required: [scope, coverage, scanned, verified, notChecked, skipReasons, findings, examples, next]
+                      properties:
+                        scope: { type: string, enum: [records, sessions, parts, objects] }
+                        coverage: { type: string, enum: [complete, partial, not_checked, unavailable] }
+                        scanned: { type: integer, minimum: 0 }
+                        verified: { type: integer, minimum: 0 }
+                        notChecked: { type: integer, minimum: 0 }
+                        sampled: { type: integer, minimum: 0, description: Records only. A subset of notChecked with successful first/last Telegram part checks but no proof of the whole file. }
+                        retryAfter: { type: integer, minimum: 1, maximum: 3600, description: Seconds to wait when Telegram pauses this targeted check. Resume at next if set; otherwise retry the same page. For a first global page with no progress send after=0 and the returned through. }
+                        problemFiles:
+                          type: array
+                          description: Records only. File records with a confirmed finding in this page.
+                          items: { $ref: '#/components/schemas/ConsistencyFileFinding' }
+                        reviewFiles:
+                          type: array
+                          description: Records only. Telegram files that were attempted but could not be verified in this page.
+                          items: { $ref: '#/components/schemas/ConsistencyFileFinding' }
+                        skipReasons:
+                          type: object
+                          additionalProperties: { type: integer, minimum: 1 }
+                        findings:
+                          type: object
+                          additionalProperties: { type: integer, minimum: 1 }
+                        examples:
+                          type: array
+                          items:
+                            type: object
+                            required: [kind, locator]
+                            properties:
+                              kind: { type: string }
+                              locator: { type: string, pattern: '^[a-f0-9]{16}$' }
+                        next: { type: string, nullable: true }
+                        reason: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { description: Admin authentication required }
+        '403': { description: Cross-origin request rejected }
+        '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
   /api/admin/tokens:
     get:
       tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
       summary: List API tokens (admin session or Basic auth)
       responses:
         '200': { description: Token list with redacted records }
         '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
     post:
       tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
       summary: Create an API token
       requestBody:
         required: true
@@ -365,6 +739,7 @@ paths:
   /api/admin/tokens/{id}:
     patch:
       tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
       summary: Update enabled / name / scopes / expiry / policies
       parameters:
         - $ref: '#/components/parameters/TokenId'
@@ -389,6 +764,7 @@ paths:
         '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
     delete:
       tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
       summary: Delete a token and its telemetry
       parameters:
         - $ref: '#/components/parameters/TokenId'
@@ -399,6 +775,7 @@ paths:
   /api/admin/tokens/{id}/rotate:
     post:
       tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
       summary: Rotate the token secret (requirement #7)
       description: |
         Issues a new secret for the same identity/scopes/policies. The old
@@ -410,9 +787,58 @@ paths:
         '200': { description: New secret + updated record }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
+  /api/manage/settings:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Read grouped site settings
+      responses:
+        '200':
+          description: Includes download.telegramLiveEnabled (boolean, default false) and download.source (kv or env).
+        '401': { description: Admin authentication required }
+        '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
+    post:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Save one or more site settings groups
+      description: Enabling the download experiment offers an explicit choice for new Telegram chunked single-file downloads. It does not change the default strategy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                download:
+                  type: object
+                  required: [telegramLiveEnabled]
+                  properties:
+                    telegramLiveEnabled: { type: boolean, default: false }
+            example: { download: { telegramLiveEnabled: true } }
+      responses:
+        '200': { description: Saved settings view }
+        '400': { description: Missing group or invalid setting value }
+        '401': { description: Admin authentication required }
+        '503': { description: Admin credentials or the KV binding are not configured }
+    delete:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Remove one settings override
+      parameters:
+        - in: query
+          name: group
+          schema: { type: string, default: guest }
+          description: Set to download to restore the experiment to off. Omitting the group resets guest instead.
+      responses:
+        '200': { description: Reset settings view }
+        '400': { description: Unknown group }
+        '401': { description: Admin authentication required }
+        '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
   /api/admin/audit-logs:
     get:
       tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
       summary: Query the security audit log (180-day retention)
       parameters:
         - name: limit
@@ -424,6 +850,15 @@ paths:
         '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
 components:
   securitySchemes:
+    siteSession:
+      type: apiKey
+      in: cookie
+      name: k_vault_session
+      description: Authenticated site session for workbench operations.
+    siteBasic:
+      type: http
+      scheme: basic
+      description: Site credentials over HTTPS; not an API token.
     bearerAuth:
       type: http
       scheme: bearer
@@ -445,6 +880,25 @@ components:
       required: true
       schema: { type: string }
   schemas:
+    ConsistencyFileFinding:
+      type: object
+      required: [locator, name, folderPath, kinds]
+      properties:
+        locator: { type: string, pattern: '^[a-f0-9]{16}$' }
+        name: { type: string, maxLength: 512, description: Empty when the file name cannot be displayed. }
+        folderPath: { type: string, nullable: true, maxLength: 1024, description: Empty only for the root; null when the directory cannot be displayed. }
+        kinds:
+          type: array
+          items: { type: string }
+    UploadStorage:
+      type: string
+      enum: [telegram, r2, s3, discord, huggingface, webdav, github]
+    UploadId:
+      type: string
+      pattern: '^[a-fA-F0-9]{16,64}$'
+    ChunkSha256:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
     TokenPolicies:
       type: object
       nullable: true
@@ -575,7 +1029,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     TooLarge:
-      description: File exceeds the storage/token limit (FILE_TOO_LARGE / POLICY_FILE_TOO_LARGE)
+      description: File, entire multipart body, import source or policy limit exceeded (FILE_TOO_LARGE, IMPORT_TOO_LARGE or POLICY_FILE_TOO_LARGE).
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

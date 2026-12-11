@@ -1,3 +1,5 @@
+// @ts-check
+import { emitOperationalEvent } from './operational-events.js';
 import { isChunkSha256 } from './upload-integrity.js';
 import { isD1Required } from './d1-authority.js';
 /**
@@ -41,26 +43,77 @@ import { isD1Required } from './d1-authority.js';
 import { ensureSchema } from './schema.js';
 import { MAX_TOTAL_CHUNKS } from './chunk-limits.js';
 
+/**
+ * 写入 part 记录的输入（全部可选；缺失按 0 / 空处理）。
+ * @typedef {object} UploadedPartInfo
+ * @property {number} [partNumber]
+ * @property {string} [etag]
+ * @property {number} [size]
+ * @property {number} [uploadedAt]
+ * @property {string} [sha256]
+ */
+
+/**
+ * 持久化的 part 记录（getUploadedPart 的返回）。
+ * @typedef {object} UploadedPartRecord
+ * @property {number} partNumber
+ * @property {string} etag
+ * @property {number} size
+ * @property {number} uploadedAt
+ * @property {string} [sha256]
+ * @property {'d1' | 'kv'} store
+ */
+
+/**
+ * listUploadedParts 的返回项；size 只有 > 0 时才带（老 KV 记录可能没有）。
+ * @typedef {object} PartReceipt
+ * @property {number} partNumber
+ * @property {string} etag
+ * @property {number} [size]
+ * @property {string} [sha256]
+ */
+
+/**
+ * @typedef {object} PartStoreResult
+ * @property {boolean} ok
+ * @property {'d1' | 'kv' | 'none'} store
+ */
+
 export const LEGACY_CHUNK_TTL_SECONDS = 90 * 60;
 export const R2_MULTIPART_TTL_SECONDS = 24 * 60 * 60;
 
 const KV_BATCH_CONCURRENCY = 16;
 
+/**
+ * @param {any} env
+ * @returns {boolean}
+ */
 function isD1Available(env) {
   return Boolean(env?.DB && typeof env.DB.prepare === 'function');
 }
 
+/**
+ * @param {any} env
+ * @returns {Promise<boolean>}
+ */
 async function ensurePartsTable(env) {
   if (!isD1Available(env)) return false;
   try {
     const res = await ensureSchema(env);
     return Boolean(res?.ok);
-  } catch (err) {
-    console.warn('ensurePartsTable failed, falling back to KV:', err?.message || err);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_table');
     return false;
   }
 }
 
+/**
+ * @template T
+ * @param {T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number) => Promise<any>} fn
+ * @returns {Promise<any[]>}
+ */
 async function mapBatched(items, concurrency, fn) {
   const results = new Array(items.length);
   let cursor = 0;
@@ -79,12 +132,21 @@ async function mapBatched(items, concurrency, fn) {
 }
 
 // New R2 tasks use one absolute deadline for task, fingerprint and part records.
+/**
+ * @param {any} task
+ * @returns {{expiration: number} | {expirationTtl: number}}
+ */
 export function chunkTaskExpiration(task) {
   return Number.isInteger(task?.expiresAt)
     ? { expiration: task.expiresAt }
     : { expirationTtl: LEGACY_CHUNK_TTL_SECONDS };
 }
 
+/**
+ * @param {any} task
+ * @param {number} [now]
+ * @returns {boolean}
+ */
 export function isChunkTaskExpired(task, now = Date.now()) {
   return Number.isInteger(task?.expiresAt) && now >= task.expiresAt * 1000;
 }
@@ -95,6 +157,10 @@ const LEGACY_R2_CHUNK_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Only old builds write standalone R2 chunk objects. Scan one page per call
 // and leave active tasks and unrelated objects in the bucket alone.
+/**
+ * @param {any} env
+ * @returns {Promise<void>}
+ */
 export async function cleanupLegacyR2Chunks(env) {
   const { img_url: kv, R2_BUCKET: bucket } = env;
   if (!kv || !bucket) return;
@@ -137,6 +203,8 @@ export async function cleanupLegacyR2Chunks(env) {
 
 /**
  * 清理 D1 upload_parts 中已过期的孤儿记录（由 init 后台触发）。
+ * @param {any} env
+ * @returns {Promise<number>}
  */
 export async function cleanupExpiredUploadParts(env) {
   if (!await ensurePartsTable(env)) return 0;
@@ -148,36 +216,70 @@ export async function cleanupExpiredUploadParts(env) {
          SELECT 1 FROM telegram_upload_sessions s WHERE s.upload_id=upload_parts.upload_id)))`
     ).bind(nowSec, nowSec - 2 * 24 * 60 * 60).run();
     return Number(res?.meta?.changes || 0);
-  } catch (err) {
-    console.warn('cleanupExpiredUploadParts failed:', err?.message || err);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_cleanup_d1');
     return 0;
   }
 }
 
+// A persisted selection survives a binding change. Only older tasks infer it.
+/**
+ * @param {any} task
+ * @param {any} env
+ * @returns {string}
+ */
+export function resolveChunkBackend(task, env) {
+  return task?.chunkBackend || (env.R2_BUCKET ? 'r2' : 'kv');
+}
+
 // 分片数据（KV 暂存后端）
+/**
+ * @param {string} uploadId
+ * @param {number} chunkIndex
+ * @returns {string}
+ */
 export function chunkDataKey(uploadId, chunkIndex) {
   return `chunk:${uploadId}:${chunkIndex}`;
 }
 
 // 分片对象（R2 暂存后端）
+/**
+ * @param {string} uploadId
+ * @param {number} chunkIndex
+ * @returns {string}
+ */
 export function chunkObjectKey(uploadId, chunkIndex) {
   return `chunk-upload/${uploadId}/${chunkIndex}`;
 }
 
 // R2 原生 multipart 的 part 元信息（无 D1 时回落 KV）
+/**
+ * @param {string} uploadId
+ * @param {number} chunkIndex
+ * @returns {string}
+ */
 export function partStateKey(uploadId, chunkIndex) {
   return `part-state:${uploadId}:${chunkIndex}`;
 }
 
 // 文件指纹 → uploadId 的映射
+/**
+ * @param {string} ownerId
+ * @param {string} fileId
+ * @returns {string}
+ */
 export function resumeMapKey(ownerId, fileId) {
   return `resume-map:${ownerId}:${fileId}`;
 }
 
 /**
  * 编码 Telegram 虚拟分片句柄，复用 upload_parts.etag 列存储（零额外建表）。
+ * @param {string} fileId
+ * @param {string | number | null} [messageId]
+ * @returns {string}
  */
 export function encodeTelegramPartRef(fileId, messageId = null) {
+  /** @type {{f: string, m?: string | number}} */
   const payload = { f: String(fileId || '') };
   if (messageId !== undefined && messageId !== null && messageId !== '') {
     payload.m = messageId;
@@ -187,6 +289,8 @@ export function encodeTelegramPartRef(fileId, messageId = null) {
 
 /**
  * 解码 Telegram 虚拟分片句柄 → { fileId, msgId } | null。
+ * @param {unknown} etag
+ * @returns {{fileId: string, msgId?: string | number} | null}
  */
 export function decodeTelegramPartRef(etag) {
   const raw = String(etag || '');
@@ -205,6 +309,12 @@ export function decodeTelegramPartRef(etag) {
 
 /**
  * 持久化单个 R2 multipart / Telegram 虚拟分片的 part 元信息（D1 优先，失败或未绑 D1 时回落 KV）。
+ * @param {any} env
+ * @param {string} uploadId
+ * @param {number} chunkIndex
+ * @param {UploadedPartInfo | null | undefined} partInfo
+ * @param {any} taskData
+ * @returns {Promise<PartStoreResult>}
  */
 export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, taskData) {
   const partNumber = Number(partInfo?.partNumber);
@@ -229,8 +339,8 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
       ).bind(uploadId, chunkIndex, partNumber, etag, size, uploadedAt, expiresAt, sha256).run();
       if (result?.success === false) throw new Error('D1 part write failed');
       return { ok: true, store: 'd1' };
-    } catch (err) {
-      console.warn(`D1 recordUploadedPart failed (uploadId=${uploadId}, part=${partNumber}), falling back to KV:`, err?.message || err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_write_d1');
     }
   }
 
@@ -246,8 +356,8 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
           : chunkTaskExpiration(taskData)
       );
       return { ok: true, store: 'kv' };
-    } catch (err) {
-      console.error(`KV recordUploadedPart failed (uploadId=${uploadId}, part=${partNumber}):`, err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_write_kv');
     }
   }
 
@@ -259,6 +369,11 @@ export async function recordUploadedPart(env, uploadId, chunkIndex, partInfo, ta
  *
  * 用于 Telegram 虚拟分片服务端幂等复用：若客户端因响应丢失/超时重发同一分片，
  * 命中后直接返回已有 etag，避免重复消耗 18MB 内存与 Telegram 频道发信配额。
+ * @param {any} env
+ * @param {string} uploadId
+ * @param {number} chunkIndex
+ * @param {{strict?: boolean}} [options]
+ * @returns {Promise<UploadedPartRecord | null>}
  */
 export async function getUploadedPart(env, uploadId, chunkIndex, { strict = false } = {}) {
   if (!uploadId || !Number.isInteger(chunkIndex) || chunkIndex < 0) return null;
@@ -291,7 +406,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
       }
     } catch (err) {
       if (strict) throw err;
-      console.warn(`D1 getUploadedPart failed (uploadId=${uploadId}, idx=${chunkIndex}), falling back to KV:`, err?.message || err);
+      emitOperationalEvent('chunk_failure', 'part_read_d1');
     }
   }
 
@@ -313,7 +428,7 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
       }
     } catch (err) {
       if (strict) throw err;
-      console.warn(`KV getUploadedPart failed (uploadId=${uploadId}, idx=${chunkIndex}):`, err?.message || err);
+      emitOperationalEvent('chunk_failure', 'part_read_kv');
     }
   }
 
@@ -322,10 +437,16 @@ export async function getUploadedPart(env, uploadId, chunkIndex, { strict = fals
 
 /**
  * KV prefix list 的完整遍历（处理 cursor 分页）。
+ * @param {any} kv
+ * @param {string} prefix
+ * @param {number} [limit]
+ * @returns {Promise<string[]>}
  */
 async function listAllKeys(kv, prefix, limit = 1000) {
   if (!kv || typeof kv.list !== 'function') return [];
+  /** @type {string[]} */
   const keys = [];
+  /** @type {string | undefined} */
   let cursor = undefined;
 
   do {
@@ -339,6 +460,10 @@ async function listAllKeys(kv, prefix, limit = 1000) {
   return keys;
 }
 
+/**
+ * @param {unknown} key
+ * @returns {number | null}
+ */
 function parseChunkIndex(key) {
   const parts = String(key || "").split(":");
   const idx = Number(parts[parts.length - 1]);
@@ -351,13 +476,24 @@ function parseChunkIndex(key) {
  * 优先从 D1 `upload_parts` 单次 SQL 查询获取（O(1) 往返）；
  * D1 未绑定或未命中（兼容升级前仍在进行的 KV 任务）时回落 KV 并采用
  * 16 路并发批量读取，彻底消除旧版 N 次串行 KV get 延迟。
+ * @param {any} env
+ * @param {string} uploadId
+ * @param {{mergeKv?: boolean, includeDuplicates?: boolean, strict?: boolean, totalChunks?: number}} [options]
+ * @returns {Promise<PartReceipt[]>}
  */
 export async function listUploadedParts(env, uploadId, { mergeKv = false, includeDuplicates = false, strict = false, totalChunks = 0 } = {}) {
   if (!uploadId) return [];
 
+  /** @type {PartReceipt[]} */
   const parts = [];
   const seen = new Set();
   const seenPartNumbers = new Set();
+  /**
+   * @param {number} partNumber
+   * @param {any} etag
+   * @param {number} size
+   * @param {any} sha256
+   */
   const add = (partNumber, etag, size, sha256) => {
     if (!Number.isInteger(partNumber) || partNumber <= 0 || !etag) return;
     const key = includeDuplicates ? etag : partNumber;
@@ -392,7 +528,7 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
       }
     } catch (err) {
       if (strict) throw err;
-      console.warn('listUploadedParts (D1) failed, falling back to KV:', err?.message || err);
+      emitOperationalEvent('chunk_failure', 'part_list_d1');
     }
   }
 
@@ -426,7 +562,7 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
       }
     } catch (err) {
       if (strict) throw err;
-      console.error('listUploadedParts (KV) error:', err);
+      emitOperationalEvent('chunk_failure', 'part_list_kv');
     }
   }
   return parts.sort((a, b) => a.partNumber - b.partNumber);
@@ -438,6 +574,10 @@ export async function listUploadedParts(env, uploadId, { mergeKv = false, includ
  * - R2 原生 multipart / Telegram 虚拟分片：优先查 D1 `upload_parts`，无记录或未绑 D1 时查 KV `part-state:`
  * - R2 暂存后端：列举 chunk-upload/<uploadId>/ 下的对象
  * - KV 暂存后端：列举 chunk:<uploadId>: 前缀
+ * @param {any} env
+ * @param {string} uploadId
+ * @param {any} taskData
+ * @returns {Promise<number[]>}
  */
 export async function listUploadedChunkIndices(env, uploadId, taskData) {
   const isPartTracked =
@@ -459,8 +599,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
             .map((r) => Number(r?.chunk_index))
             .filter((idx) => Number.isInteger(idx) && idx >= 0);
         }
-      } catch (err) {
-        console.warn("listUploadedChunkIndices (D1) error, falling back to KV:", err?.message || err);
+      } catch {
+        emitOperationalEvent('chunk_failure', 'part_list_d1');
       }
     }
 
@@ -472,16 +612,16 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
         if (idx !== null) indices.add(idx);
       }
       return Array.from(indices).sort((a, b) => a - b);
-    } catch (err) {
-      console.error("listUploadedChunkIndices (part-state) error:", err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_list_kv');
       return [];
     }
   }
 
-  const chunkBackend =
-    taskData?.chunkBackend || (env.R2_BUCKET ? "r2" : "kv");
+  const chunkBackend = resolveChunkBackend(taskData, env);
 
-  if (chunkBackend === "r2" && env.R2_BUCKET) {
+  if (chunkBackend === "r2") {
+    if (!env.R2_BUCKET) return [];
     try {
       const listed = await env.R2_BUCKET.list({
         prefix: `chunk-upload/${uploadId}/`,
@@ -493,8 +633,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
         if (Number.isInteger(idx) && idx >= 0) indices.add(idx);
       }
       return Array.from(indices).sort((a, b) => a - b);
-    } catch (err) {
-      console.error("listUploadedChunkIndices (R2) error:", err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_list_r2');
       return [];
     }
   }
@@ -507,8 +647,8 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
       if (idx !== null) indices.add(idx);
     }
     return Array.from(indices).sort((a, b) => a - b);
-  } catch (err) {
-    console.error("listUploadedChunkIndices (KV) error:", err);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_list_kv');
     return [];
   }
 }
@@ -519,10 +659,14 @@ export async function listUploadedChunkIndices(env, uploadId, taskData) {
  * 覆盖：D1 upload_parts / KV part-state / KV 分片数据 / R2 暂存分片对象。
  * R2 原生 multipart 与 Telegram 虚拟分片均不产生 KV/R2 暂存分片对象，
  * 清理完 part 状态后直接返回。
+ * @param {any} env
+ * @param {string} uploadId
+ * @param {number} totalChunks
+ * @param {any} taskData
+ * @returns {Promise<void>}
  */
 export async function cleanupTaskState(env, uploadId, totalChunks, taskData) {
-  const chunkBackend =
-    taskData?.chunkBackend || (env.R2_BUCKET ? "r2" : "kv");
+  const chunkBackend = resolveChunkBackend(taskData, env);
   const isPartOnly =
     (taskData?.storageMode === "r2" && Boolean(taskData?.r2Multipart?.uploadId)) ||
     chunkBackend === "telegram";
@@ -550,13 +694,18 @@ export async function cleanupTaskState(env, uploadId, totalChunks, taskData) {
       }
       await Promise.allSettled(jobs);
     }
-  } catch (error) {
-    console.error("cleanupTaskState error:", error);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'task_cleanup');
   }
 }
 
 /**
  * 删除任务的 part 状态（D1 单条 SQL 优先；无 D1 时按索引分批并发删除 KV）。
+ * @param {any} env
+ * @param {string} uploadId
+ * @param {number} [totalChunks]
+ * @param {{mergeKv?: boolean}} [options]
+ * @returns {Promise<void>}
  */
 export async function deletePartStates(env, uploadId, totalChunks = 0, { mergeKv = false } = {}) {
   if (!uploadId) return;
@@ -570,8 +719,8 @@ export async function deletePartStates(env, uploadId, totalChunks = 0, { mergeKv
       ).bind(uploadId).run();
       deletedFromD1 = Number(res?.meta?.changes || 0);
       d1Handled = true;
-    } catch (err) {
-      console.warn("deletePartStates (D1) failed:", err?.message || err);
+    } catch {
+      emitOperationalEvent('chunk_failure', 'part_cleanup_d1');
     }
   }
 
@@ -600,13 +749,18 @@ export async function deletePartStates(env, uploadId, totalChunks = 0, { mergeKv
         await mapBatched(keys, KV_BATCH_CONCURRENCY, (key) => env.img_url.delete(key));
       }
     }
-  } catch (error) {
-    console.error("deletePartStates (KV) error:", error);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'part_cleanup_kv');
   }
 }
 
 /**
  * 清理文件指纹映射。fileId 为空时静默跳过（老客户端不传 fileId）。
+ * @param {any} env
+ * @param {string} ownerId
+ * @param {string} fileId
+ * @param {string} [expectedUploadId]
+ * @returns {Promise<void>}
  */
 export async function deleteResumeMap(env, ownerId, fileId, expectedUploadId) {
   if (!env?.img_url || !ownerId || !fileId) return;
@@ -614,15 +768,24 @@ export async function deleteResumeMap(env, ownerId, fileId, expectedUploadId) {
     const key = resumeMapKey(ownerId, fileId);
     if (expectedUploadId && await env.img_url.get(key) !== expectedUploadId) return;
     await env.img_url.delete(key);
-  } catch (error) {
-    console.error("deleteResumeMap error:", error);
+  } catch {
+    emitOperationalEvent('chunk_failure', 'resume_cleanup');
   }
 }
 
+/**
+ * @param {string} uploadId
+ * @returns {string}
+ */
 export function r2CompletionKey(uploadId) {
   return `__kvault_internal/upload-completions/${uploadId}.json`;
 }
 
+/**
+ * @param {any} env
+ * @param {string} uploadId
+ * @returns {Promise<any>}
+ */
 export async function readR2Completion(env, uploadId) {
   const object = await env.R2_BUCKET?.get?.(r2CompletionKey(uploadId));
   return object ? object.json() : null;

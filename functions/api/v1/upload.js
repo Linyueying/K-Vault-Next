@@ -1,3 +1,5 @@
+import { STORAGE_MODES } from '../../utils/storage-capabilities.js';
+import { readUploadForm, UploadBodyTooLarge } from '../../utils/upload-body.js';
 import { onRequestPost as uploadInternal } from '../../upload.js';
 import { parseSignedTelegramFileId, shouldWriteTelegramMetadata } from '../../utils/telegram.js';
 import { checkUploadPolicy } from '../../utils/policy-enforce.js';
@@ -20,7 +22,6 @@ const STORAGE_PREFIXES = ['r2:', 's3:', 'discord:', 'hf:', 'webdav:', 'github:',
 const SHARE_SLUG_KEY_PREFIX = 'share_slug:';
 const DEDUP_TTL_SECONDS = 90 * 24 * 3600;
 const DEDUP_MAX_INLINE_BYTES = 25 * 1024 * 1024; // pre-upload dedup only for small files
-const STORAGE_MODES = ['telegram', 'r2', 's3', 'discord', 'huggingface', 'webdav', 'github'];
 
 async function sha256HexBuffer(buffer) {
   const digest = await crypto.subtle.digest('SHA-256', buffer);
@@ -202,7 +203,6 @@ export async function applyApiUploadMetadata(env, key, originalMetadata, options
     nextMetadata.shareExpiresAt = Date.now() + expiresIn * 1000;
   }
 
-
   const slug = sanitizeSlug(options.slug);
   if (slug) {
     nextMetadata.shareSlug = slug;
@@ -311,8 +311,9 @@ export async function onRequestPost(context) {
 
   let formData;
   try {
-    formData = await request.formData();
-  } catch {
+    formData = await readUploadForm(request);
+  } catch (error) {
+    if (error instanceof UploadBodyTooLarge) return apiError('FILE_TOO_LARGE', '上传体积超过直传上限。', 413);
     return apiError('BAD_REQUEST', '请求必须使用 multipart/form-data 格式。', 400);
   }
 
@@ -369,7 +370,7 @@ export async function onRequestPost(context) {
     : '';
 
   // ==========================================================================
-  // 内容指纹：算一次，两处用
+  // 内容指纹：用于去重和元数据；S3 也可用它为同一个 File 的正文签名
   // ==========================================================================
   //
   // 此前 SHA-256 只在「需要去重预检」时才计算，且算完即弃。这带来两个后果：
@@ -388,11 +389,18 @@ export async function onRequestPost(context) {
   // 内存才能算哈希，对大文件做这件事会吃掉 Worker 的内存预算，收益（省一次
   // 上传）也远不如小文件场景明显。
   let contentSha256 = '';
+  let s3Body;
   // The content index is unique. A file with new share settings needs an independent record.
   if (!hasShareSettings && file.size > 0 && file.size <= DEDUP_MAX_INLINE_BYTES && env?.img_url) {
     try {
       const bytes = await file.arrayBuffer();
       contentSha256 = await sha256HexBuffer(bytes);
+      // Reuse the bytes we just hashed only for the same native multipart File.
+      if (storage === 's3' && typeof File === 'function' && file instanceof File &&
+          file.arrayBuffer === File.prototype.arrayBuffer &&
+          bytes instanceof ArrayBuffer && bytes.byteLength === file.size) {
+        s3Body = bytes;
+      }
     } catch {
       contentSha256 = '';
     }
@@ -479,6 +487,7 @@ export async function onRequestPost(context) {
     let metadataError;
     const uploadResponse = await uploadInternal(context, {
       parsedForm: formData,
+      s3Fingerprint: storage === 's3' && contentSha256 ? { file, sha256: contentSha256, body: s3Body } : undefined,
       writeMetadata: hasShareSettings ? async (targetEnv, key, originalMetadata) => {
         try {
           const metadata = await applyApiUploadMetadata(targetEnv, key, originalMetadata, shareOptions);
@@ -506,6 +515,19 @@ export async function onRequestPost(context) {
     if (!uploadResponse.ok) {
       const message = uploadPayload?.error || uploadPayload?.message || '上传失败。';
       const status = resolveUploadErrorStatus(uploadResponse.status || 500, message);
+      if (uploadPayload?.code === 'TG_RATE_LIMITED') {
+        return apiError('TG_RATE_LIMITED', message, 429, { retryAfter: uploadPayload.retryAfter },
+          { 'Retry-After': String(uploadPayload.retryAfter) });
+      }
+      if (uploadPayload?.code === 'TG_RESULT_UNKNOWN') {
+        const response = apiError('TG_RESULT_UNKNOWN', message, 409);
+        if (idempotency?.state === 'acquired') {
+          await completeIdempotency(env, { ...idempotencyContext, lease: idempotency.lease,
+            status: response.status, body: await response.clone().json() });
+          idempotencySettled = true;
+        }
+        return response;
+      }
       const code = status === 413 ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED';
       return apiError(code, message, status);
     }

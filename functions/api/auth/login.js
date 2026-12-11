@@ -1,3 +1,5 @@
+// @ts-check
+import { emitOperationalEvent } from '../../utils/operational-events.js';
 /**
  * 登录 API
  * POST /api/auth/login
@@ -10,12 +12,12 @@ import {
   safeStringEqual,
 } from '../../utils/auth.js';
 import {
-  getClientIp,
   fixedWindowRateLimit,
   getAccountLockState,
   applyFailure,
   resetFailures,
 } from '../../utils/ratelimit.js';
+import { authClientIp, authFailureGuard, authFailureHeaders } from '../../utils/auth-failure-guard.js';
 
 // 登录限流参数（可按实例调整）
 const LOGIN_IP_WINDOW_MS = 60 * 1000;          // 1 分钟窗口
@@ -25,7 +27,25 @@ const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;    // 失败计数在 15 分钟内�
 const LOGIN_LOCK_MS = 15 * 60 * 1000;           // 锁定 15 分钟
 
 /**
+ * @param {number} milliseconds
+ * @param {Record<string,string>} [headers]
+ * @returns {Response}
+ */
+function rateLimited(milliseconds, headers = {}) {
+  return new Response(JSON.stringify({
+    success: false,
+    code: 'RATE_LIMITED',
+    message: '登录尝试过于频繁，请稍后再试。',
+    retryAfterMs: milliseconds,
+  }), {
+    status: 429,
+    headers: { 'Content-Type': 'application/json', ...authFailureHeaders(milliseconds), ...headers },
+  });
+}
+
+/**
  * 显式拒绝 GET，防止任何方法混淆或意外执行
+ * @returns {Response}
  */
 export function onRequestGet() {
   return new Response(JSON.stringify({
@@ -40,6 +60,11 @@ export function onRequestGet() {
   });
 }
 
+/**
+ * POST /api/auth/login —— IP 节流 + 密码失败保护 + 账户级失败锁定 + 会话创建。
+ * @param {{request: Request, env: any}} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request, env } = context;
 
@@ -55,29 +80,19 @@ export async function onRequestPost(context) {
       });
     }
 
-    const ip = getClientIp(request);
+    const ip = authClientIp(request);
 
     // 1) IP 级节流：防止单 IP 高频扫号 / 分布式爆破的总闸门。
     //    成功与失败都计入，避免攻击者用成功请求探测窗口边缘。
     const ipRl = await fixedWindowRateLimit({
       env, key: ip, namespace: 'login-ip',
-      windowMs: LOGIN_IP_WINDOW_MS, max: LOGIN_IP_MAX,
+      windowMs: LOGIN_IP_WINDOW_MS, max: LOGIN_IP_MAX, localFallback: true,
     });
     if (!ipRl.allowed) {
-      const retryAfter = Math.ceil(ipRl.retryAfterMs / 1000);
-      return new Response(JSON.stringify({
-        success: false,
-        code: 'RATE_LIMITED',
-        message: '登录尝试过于频繁，请稍后再试。',
-        retryAfterMs: ipRl.retryAfterMs,
-      }), {
-        status: 429,
-        headers: {
-          'Content-Type': 'application/json',
-          'Retry-After': String(retryAfter),
-          'X-RateLimit-Limit': String(ipRl.limit),
-          'X-RateLimit-Remaining': String(ipRl.remaining),
-        },
+      emitOperationalEvent('auth_throttled', 'login_ip');
+      return rateLimited(ipRl.retryAfterMs, {
+        'X-RateLimit-Limit': String(ipRl.limit),
+        'X-RateLimit-Remaining': String(ipRl.remaining),
       });
     }
 
@@ -96,9 +111,23 @@ export async function onRequestPost(context) {
       });
     }
 
+    const passwordFailures = authFailureGuard(request, env);
+    const blockedFor = passwordFailures.retryAfterMs();
+    if (blockedFor) {
+      emitOperationalEvent('auth_throttled', 'login_password');
+      return rateLimited(blockedFor);
+    }
+
     // 2) 恒定时间比较：两次比较总是执行（无短路），避免时序泄露用户名是否存在。
     const userMatch = safeStringEqual(username, env.BASIC_USER);
     const passMatch = safeStringEqual(password, env.BASIC_PASS);
+    if (!(userMatch && passMatch)) {
+      const retryAfterMs = await passwordFailures.recordFailure();
+      if (retryAfterMs) {
+        emitOperationalEvent('auth_throttled', 'login_password');
+        return rateLimited(retryAfterMs);
+      }
+    }
 
     if (userMatch) {
       // 3) 账户级失败锁定（仅对存在的用户名维度生效，跨 IP —— 防针对某账户的定向爆破）。
@@ -107,6 +136,7 @@ export async function onRequestPost(context) {
         lockMs: LOGIN_LOCK_MS,
       });
       if (lock.locked) {
+        emitOperationalEvent('auth_throttled', 'login_account');
         const retryAfter = Math.ceil(lock.retryAfterMs / 1000);
         return new Response(JSON.stringify({
           success: false,
@@ -147,6 +177,7 @@ export async function onRequestPost(context) {
         lockMs: LOGIN_LOCK_MS,
       });
       if (failRes.locked) {
+        emitOperationalEvent('auth_throttled', 'login_account');
         const retryAfter = Math.ceil(failRes.retryAfterMs / 1000);
         return new Response(JSON.stringify({
           success: false,
@@ -174,8 +205,8 @@ export async function onRequestPost(context) {
       headers: { 'Content-Type': 'application/json' }
     });
 
-  } catch (error) {
-    console.error('Login error:', error);
+  } catch {
+    emitOperationalEvent('auth_error', 'login');
     return new Response(JSON.stringify({
       success: false,
       message: '登录失败，请稍后重试。'

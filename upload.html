@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-own-theme-toggle>
+<html lang="zh-CN" data-product-corners data-theme="light" data-own-theme-toggle>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -20,14 +20,19 @@
     <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css" />
     <link rel="stylesheet" href="/assets/css/design-system.css" />
     <link rel="stylesheet" href="/assets/css/theme.css" />
-    <link rel="stylesheet" href="/assets/css/index.css?v=chunk-launch-1" />
+    <link rel="stylesheet" href="/assets/css/transfer-console.css" />
+    <link rel="stylesheet" href="/assets/css/index.css?v=result-file-menu-1" />
     <link rel="stylesheet" href="/assets/css/airdrop.css" />
     <script src="/assets/js/theme.js?v=20260305"></script>
     <script defer src="/assets/js/app-core.js"></script>
+    <script defer src="/assets/js/download-engine.js"></script>
     <link rel="stylesheet" href="/assets/css/quick-look.css">
     <script defer src="/assets/js/preview-gestures.js"></script>
     <script defer src="/assets/js/quick-look.js"></script>
-  </head>
+  <link rel="stylesheet" href="/assets/css/product-controls.css">
+<script src="/assets/js/product-controls.js"></script>
+<script type="module" src="/assets/js/product-corner-path.js"></script>
+</head>
   <body>
     <div class="ambient-glow">
       <div class="ambient-orb orb-1"></div>
@@ -88,7 +93,7 @@
           <section class="card panel" aria-labelledby="transfer-retry-title">
             <div class="panel__head">
               <h1 class="panel__title" id="transfer-retry-title">重试传输</h1>
-              <a class="btn btn--sm" href="/admin/transfers">返回传输记录</a>
+              <a class="btn btn--sm" href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看传输</a>
             </div>
             <p v-if="authChecking" role="status">正在检查上传权限…</p>
             <p v-else-if="!transferRecordsAllowed" role="status">
@@ -100,6 +105,7 @@
               <p class="transfer-retry__name">{{ transferRetryRecord.name }}</p>
               <p>{{ formatSize(transferRetryRecord.size) }} · {{ storageLabel(transferRetryRecord.mode) }} · {{ transferRetryRecord.folderPath || '根目录' }}</p>
               <p v-if="transferRetryRecord.status === 'success'" role="status">文件已上传成功。</p>
+              <p v-else-if="transferRetryRecord.outcomeUnknown" role="status">保存结果待确认。请先核对目标目录，不要重复上传。</p>
               <template v-else-if="!uploadingFiles.length">
                 <p>请选择原文件。仍有效的分片会话会跳过已确认的分片。</p>
                 <button type="button" class="btn btn--primary" :disabled="transferRetryChecking || guestBlocked" @click="$refs.transferRetryInput.click()">
@@ -114,22 +120,23 @@
             :expanded-names="expandedTaskNames" @toggle-name="toggleNameExpanded"></upload-queue>
         </template>
         <template v-else>
-        <section class="card upload-zone"
+        <section class="card upload-zone kv-transfer-drop"
           @click="!guestBlocked && triggerUpload()"
           @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver"
           @dragleave.prevent="onDragLeave" @drop.prevent="onDrop"
           :class="{ dragover: isDragging && !guestBlocked, 'is-settling': nodeResolving, 'is-blocked': guestBlocked }">
-          <div class="upload-zone__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up" :class="{ 'is-settling': nodeResolving }"></i></div>
-          <h2 class="upload-zone__title">{{ uploadAccessMessage || '上传文件' }}</h2>
-          <a v-if="guestBlocked && authRequired" class="btn btn--primary upload-zone__cta" :href="loginUrl">去登录</a>
-          <p v-else-if="guestBlocked && uploadAccessMessage === '访客上传已关闭'" class="upload-zone__sub">请联系站点管理员开启访客上传。</p>
+          <div class="upload-zone__icon kv-transfer-drop__icon" aria-hidden="true"><i class="fas fa-cloud-arrow-up" :class="{ 'is-settling': nodeResolving }"></i></div>
+          <h2 class="upload-zone__title kv-transfer-drop__title">{{ uploadAccessMessage || uploadNodeMessage || '上传文件' }}</h2>
+          <a v-if="guestBlocked && authRequired && storageState !== 'error'" class="btn btn--primary upload-zone__cta" :href="loginUrl">去登录</a>
+          <p v-else-if="guestBlocked && uploadAccessMessage === '访客上传已关闭'" class="upload-zone__sub kv-transfer-drop__hint">请联系站点管理员开启访客上传。</p>
           <button v-else-if="guestBlocked" class="btn upload-zone__cta" type="button" :disabled="authChecking" @click.stop="checkAuth">重新检查</button>
+          <button v-else-if="uploadNodeMessage" class="btn upload-zone__cta" type="button" @click.stop="openDrawer('storage')">查看存储节点</button>
           <template v-else>
-            <p class="upload-zone__sub">支持拖拽文件或粘贴剪贴板中的文件。</p>
+            <p class="upload-zone__sub kv-transfer-drop__hint">支持拖拽文件或粘贴剪贴板中的文件。</p>
             <button class="btn btn--primary upload-zone__cta" type="button" :disabled="authChecking" @click.stop="triggerUpload">
               <i class="fas fa-folder-open" aria-hidden="true"></i> 选择文件
             </button>
-            <p v-if="authChecking" class="upload-zone__sub" role="status">正在检查权限和存储设置…</p>
+            <p v-if="authChecking" class="upload-zone__sub kv-transfer-drop__hint" role="status">正在检查权限和存储设置…</p>
             <div v-else class="upload-destination">
               <span class="upload-destination__folder" :title="folderPath">目录 <strong>{{ folderPath || '根目录' }}</strong></span>
               <span>
@@ -144,15 +151,15 @@
         </section>
 
         <div class="quick-actions">
-          <a v-if="isAuthenticated" href="/admin/files" class="btn"><i class="fas fa-folder-tree" aria-hidden="true"></i><span>我的文件</span></a>
-          <a href="/show" class="btn"><i class="fas fa-images" aria-hidden="true"></i><span>Show</span></a>
+          <a v-if="isAuthenticated" href="/admin/files" class="btn"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg><span>我的文件</span></a>
+          <a href="/show" class="btn"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.5"/><path d="m5 15 4-4 3 3 3-3 6 5M3 7v13a1 1 0 0 0 1 1h13"/></svg><span>Show</span></a>
           <button v-if="!guestBlocked" class="btn" :class="{ 'is-url-active': urlActiveCount > 0 || showUrlInput }" @click="showUrlInput = !showUrlInput" :aria-expanded="showUrlInput" aria-controls="url-transfer">
-            <i class="fas fa-link" aria-hidden="true"></i>
+            <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17H7a5 5 0 0 1 0-10h2m6 0h2a5 5 0 0 1 0 10h-2m-7-5h8"/></svg>
             <span>URL 转存</span>
             <span v-if="urlActiveCount > 0" class="url-btn-badge">{{ urlActiveCount }}</span>
           </button>
           <button class="btn" @click="openAirdrop" :class="{ 'is-airdrop': airdropCapability.enabled }">
-            <i class="fas fa-paper-plane" aria-hidden="true"></i><span>隔空投送</span>
+            <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m22 2-7 20-4-9-9-4Zm-11 11L22 2"/></svg><span>隔空投送</span>
           </button>
         </div>
 
@@ -160,12 +167,12 @@
         <transition name="drop">
           <section class="card url-transfer" id="url-transfer" v-if="showUrlInput" aria-label="URL 转存工作台">
             <div class="url-studio__head">
-              <div class="url-mode-tabs" role="tablist" aria-label="转存模式">
-                <button type="button" role="tab" class="url-mode-tab" :class="{ 'is-active': !urlBatchMode }" :aria-selected="!urlBatchMode" @click="urlBatchMode = false">
+              <div class="kv-segment" role="group" aria-label="转存模式">
+                <button type="button" class="kv-segment__item" :class="{ 'is-active': !urlBatchMode }" :aria-pressed="!urlBatchMode" @click="urlBatchMode = false">
                   <i class="fas fa-link" aria-hidden="true"></i>
                   <span>单条直链</span>
                 </button>
-                <button type="button" role="tab" class="url-mode-tab" :class="{ 'is-active': urlBatchMode }" :aria-selected="urlBatchMode" @click="urlBatchMode = true">
+                <button type="button" class="kv-segment__item" :class="{ 'is-active': urlBatchMode }" :aria-pressed="urlBatchMode" @click="urlBatchMode = true">
                   <i class="fas fa-layer-group" aria-hidden="true"></i>
                   <span>批量导入</span>
                   <span v-if="urlBatchParsed.length > 0" class="url-mode-count">{{ urlBatchParsed.length }}</span>
@@ -212,7 +219,7 @@
               </div>
               <div v-else-if="urlProbeResult" class="url-probe" :class="{ 'is-warn': urlProbeResult.exceedsLimit }" role="status">
                 <div class="url-probe__main">
-                  <span class="url-probe__icon"><i :class="getFileIcon(urlProbeResult.fileName)" aria-hidden="true"></i></span>
+                  <span class="url-probe__icon"><i :class="getFileIcon(urlProbeResult.fileName, urlProbeResult.contentType)" aria-hidden="true"></i></span>
                   <div class="url-probe__body">
                     <div class="url-probe__title" :title="urlProbeResult.fileName">{{ urlProbeResult.fileName }}</div>
                     <div class="url-probe__tags">
@@ -280,7 +287,7 @@
                   <span v-if="urlFailedCount > 0" class="url-pill url-pill--danger">未完成 {{ urlFailedCount }}</span>
                 </div>
                 <div class="url-queue__actions">
-                  <button v-if="urlFailedCount > 0" type="button" class="url-mini-btn" @click="retryAllFailedUrlTasks">
+                  <button v-if="urlRetryableFailedCount > 0" type="button" class="url-mini-btn" @click="retryAllFailedUrlTasks">
                     <i class="fas fa-rotate-right" aria-hidden="true"></i><span>重试失败</span>
                   </button>
                   <button v-if="urlActiveCount > 0" type="button" class="url-mini-btn url-mini-btn--danger" @click="cancelAllUrlTasks">
@@ -293,22 +300,24 @@
               </div>
 
               <div class="url-queue__list">
-                <div class="url-task" v-for="task in urlTasks" :key="task.id" :class="'is-' + task.phase">
+                <div class="url-task kv-transfer-card" v-for="task in urlTasks" :key="task.id" :class="'is-' + task.phase">
                   <div class="url-task__top">
-                    <span class="url-task__icon" aria-hidden="true">
-                      <i v-if="task.phase === 'done'" class="fas fa-circle-check"></i>
-                      <i v-else-if="task.phase === 'failed'" class="fas fa-circle-exclamation"></i>
-                      <i v-else-if="task.phase === 'canceled'" class="fas fa-ban"></i>
-                      <i v-else-if="task.phase === 'paused'" class="fas fa-hourglass-half"></i>
-                      <i v-else-if="task.phase === 'queued'" class="fas fa-clock"></i>
-                      <i v-else :class="getFileIcon(task.fileName)"></i>
+                    <span class="url-task__icon kv-transfer-card__icon" aria-hidden="true">
+                      <i :class="getFileIcon(task.fileName, task.probeMeta?.contentType)"></i>
                     </span>
-                    <div class="url-task__info">
+                    <div class="url-task__info kv-transfer-card__body">
                       <div class="url-task__title-row">
-                        <span class="url-task__name" :title="task.fileName">{{ task.fileName }}</span>
+                        <span class="url-task__name kv-transfer-card__name" :title="task.fileName">{{ task.fileName }}</span>
                       </div>
                       <div class="url-task__sub">
-                        <strong role="status">{{ urlTaskPhaseLabel(task) }}</strong>
+                        <strong role="status">
+                          <i v-if="task.phase === 'done'" class="fas fa-circle-check" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'failed'" class="fas fa-circle-exclamation" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'canceled'" class="fas fa-ban" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'paused'" class="fas fa-hourglass-half" aria-hidden="true"></i>
+                          <i v-else-if="task.phase === 'queued'" class="fas fa-clock" aria-hidden="true"></i>
+                          {{ urlTaskPhaseLabel(task) }}
+                        </strong>
                         <span v-if="task.storage" class="url-pill url-pill--primary">{{ storageLabel(task.storage) }}</span>
                         <span v-if="task.rangeChunked" class="url-pill url-pill--info">Range 分片</span>
                         <span v-if="task.telegramChunked && task.phase === 'done'" class="url-task__chunkhint" title="已按 18 MB 切片直传 Telegram">· 虚拟分片</span>
@@ -337,7 +346,7 @@
                         </button>
                       </template>
                       <template v-else-if="task.phase === 'failed' || task.phase === 'canceled'">
-                        <button type="button" class="url-op-btn url-op-btn--primary" @click="retryUrlTask(task)" title="重试转存" aria-label="重试转存">
+                        <button v-if="!task.outcomeUnknown || task.uploadId" :disabled="task.cancelPending" type="button" class="url-op-btn url-op-btn--primary" @click="retryUrlTask(task)" :title="task.outcomeUnknown ? '核对原任务' : '重试转存'" :aria-label="task.outcomeUnknown ? '核对原任务' : '重试转存'">
                           <i class="fas fa-rotate-right" aria-hidden="true"></i>
                         </button>
                         <button type="button" class="url-op-btn" @click="removeUrlTask(task)" title="移除任务" aria-label="移除任务">
@@ -365,7 +374,7 @@
 
                   <!-- 流光渐变进度条 -->
                   <div v-if="task.phase !== 'failed' && task.phase !== 'canceled'" class="url-progress">
-                    <div class="url-progress__track">
+                    <div class="url-progress__track kv-transfer-progress" role="progressbar" aria-label="转存进度" :aria-valuenow="urlTaskPercent(task)">
                       <div class="url-progress__fill"
                         :class="{ 'is-indeterminate': urlTaskPercent(task) === null && task.phase !== 'queued' && task.phase !== 'paused', 'is-saving': task.phase === 'saving' || task.phase === 'finalizing', 'is-done': task.phase === 'done', 'is-queued': task.phase === 'queued', 'is-paused': task.phase === 'paused' }"
                         :style="urlTaskPercent(task) !== null ? { width: urlTaskPercent(task) + '%' } : null"></div>
@@ -394,6 +403,10 @@
             </div>
           </section>
         </transition>
+
+        <p v-if="transferRecordsAllowed && (uploadingFiles.length || urlTasks.length)" class="kv-transfer-card__detail">
+          <a href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看全部传输</a>。上传期间请保留本页，暂停和继续仍在本页操作。
+        </p>
 
 <!-- 上传队列 —— 独立组件（见 index.js 的 uploadQueueComponent）。
      队列是整页里变化最频繁的部分（进度每秒都在动），单独成组件之后它的更新
@@ -441,13 +454,13 @@
                普通 <div>，省掉 FLIP 的每子节点 getBoundingClientRect 与全量重渲染。
                详见 index.js 里 resultLean / resultListWrap 的注释。 -->
           <component :is="resultListWrap" class="list list--card" :class="{ 'list--lean': resultLean, 'is-selecting': resultSelectMode }" :name="resultLean ? undefined : 'list'" :tag="resultLean ? undefined : 'div'">
-            <div class="row" :class="{ 'is-selected': resultSelectMode && file.selected, 'menu-open': resultMenuFor === index }"
+            <div class="row" :class="{ 'is-selected': resultSelectMode && file.selected, 'menu-open': resultMenuFor === file }"
               v-for="(file, index) in uploadedFiles" :key="getCleanFileUrl(file) || file.name || index" tabindex="0" :data-ql-key="getCleanFileUrl(file)" @click="onResultRowTap(file, $event.currentTarget)"
               @keydown.enter.self.prevent="onResultRowTap(file, $event.currentTarget)">
               <div class="row__media">
                 <span class="row__thumb">
                   <img v-if="isImageFile(getDisplayName(file)) && !file._imgError" :src="getThumbUrl(file)" alt="" loading="lazy" decoding="async" @error="handleThumbError($event, file)" />
-                  <i v-else :class="getFileIcon(getDisplayName(file))"></i>
+                  <i v-else :class="getFileIcon(getDisplayName(file), file.type)" aria-hidden="true"></i>
                 </span>
                 <button type="button" role="checkbox" class="row__pick" :inert="!resultSelectMode" :aria-hidden="!resultSelectMode"
                   :aria-label="getDisplayName(file)" :aria-checked="Boolean(file.selected)" @click.stop="onResultRowTap(file)">
@@ -466,11 +479,21 @@
                 <div class="row__actions" :inert="resultSelectMode" :aria-hidden="resultSelectMode">
                   <button class="btn btn--ghost btn--sm" @click.stop="copyLink(file)"><i class="fas fa-copy" aria-hidden="true"></i><span>复制{{ linkFormat === 'url' ? '直链' : currentFormatLabel }}</span></button>
                   <button v-if="isAuthenticated" class="btn btn--ghost btn--sm" @click.stop="menuAct(openShareDialog(file))"><i class="fas fa-share-nodes" aria-hidden="true"></i><span>{{ hasShare(file) ? '管理分享' : '创建分享' }}</span></button>
-                  <button class="btn btn--ghost btn--icon" :class="{ open: resultMenuFor === index }" @click.stop="toggleFileMenu(index)" title="更多操作" aria-label="更多操作" :aria-expanded="resultMenuFor === index"><i class="fas fa-ellipsis" aria-hidden="true"></i></button>
-                  <div v-if="resultMenuFor === index" class="menu glass menu--anim" :class="{ 'menu--up': index === uploadedFiles.length - 1 }" @click.stop>
-                      <button class="menu__item" @click="menuAct(openPreview(file))"><i class="fas fa-eye"></i><span>预览</span></button>
-                      <button class="menu__item" @click="menuAct(downloadFile(file))"><i class="fas fa-download"></i><span>下载</span></button>
-                      <button v-if="hasShare(file)" class="menu__item" @click="menuAct(copyShareLink(file))"><i class="fas fa-link"></i><span>复制分享短链</span></button>
+                  <button type="button" class="result-more" aria-haspopup="menu" title="更多操作"
+                    :aria-label="getDisplayName(file) + '的更多操作'" :aria-expanded="resultMenuFor === file" :aria-controls="resultMenuFor === file ? 'upload-file-actions' : undefined"
+                    @click.stop="toggleFileMenu(index, $event.currentTarget)" @keydown.down.stop.prevent="toggleFileMenu(index, $event.currentTarget)">
+                    <i class="fas fa-ellipsis" aria-hidden="true"></i>
+                  </button>
+                  <div v-if="resultMenuFor === file" id="upload-file-actions" class="result-file-menu kv-command-surface" role="menu" :aria-label="getDisplayName(file) + '的操作'" @click.stop @keydown="resultMenuKey" @focusout="resultMenuBlur">
+                    <button type="button" role="menuitem" tabindex="-1" class="kv-command-item" @click="runResultMenuAction('preview', file)">
+                      <span>预览</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/></svg>
+                    </button>
+                    <button type="button" role="menuitem" tabindex="-1" class="kv-command-item" @click="runResultMenuAction('download', file)">
+                      <span>下载</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+                    </button>
+                    <button v-if="hasShare(file)" type="button" role="menuitem" tabindex="-1" class="kv-command-item result-menu-share" @click="runResultMenuAction('copy', file)">
+                      <span>复制分享短链</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 1 1 0 10h-2M8 12h8"/></svg>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -501,11 +524,12 @@
         </template>
       </main>
 
-      <!-- 底部 Dock：iOS 27 式高透液态玻璃 + 滑动指示器 + 跟手拖拽 -->
-      <nav v-if="!transferRetryId" class="dock glass glass-refract"
+      <!-- 底部 Dock：复用后台的产品导航，只保留上传台入口 -->
+      <nav v-if="!transferRetryId" class="dock kv-bottom-dock" aria-label="上传台导航"
            ref="dockEl"
            :class="{ 'is-dragging': dockDragActive }"
            :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
+           @keydown="onDockNavKey"
            @pointerdown="onDockPointerDown"
            @pointermove="onDockPointerMove"
            @pointerup="onDockPointerUp"
@@ -513,17 +537,17 @@
         <!-- 滑动指示器：独立绝对定位层，位于按钮之下 -->
         <span class="dock__indicator" aria-hidden="true"></span>
 
-        <button class="dock__btn" data-dock-slot="0" :class="{ active: !showDrawer }" @click="onDockClick(0, () => (showDrawer = false))">
-          <i class="fas fa-cloud-arrow-up"></i><span>上传</span>
+        <button type="button" class="dock__btn" data-dock-slot="0" :class="{ active: !showDrawer }" :aria-current="!showDrawer ? 'page' : null" @click="onDockClick(0, () => (showDrawer = false))">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg><span>上传</span>
         </button>
-        <button class="dock__btn" data-dock-slot="1" @click="onDockClick(1, () => openDrawer('storage'))" :class="{ active: showDrawer && dockIndicatorIndex === 1 }">
-          <i class="fas fa-sliders" aria-hidden="true"></i><span>上传设置</span>
+        <button type="button" class="dock__btn" data-dock-slot="1" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 1 ? 'true' : null" @click="onDockClick(1, () => openDrawer('storage'))" :class="{ active: showDrawer && dockIndicatorIndex === 1 }">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>上传设置</span>
         </button>
-        <button class="dock__btn" data-dock-slot="2" @click="onDockClick(2, () => openDrawer('history'))" :class="{ active: showDrawer && activeDrawerTab === 'history' }">
-          <i class="fas fa-clock-rotate-left" aria-hidden="true"></i><span>本地历史</span>
+        <button type="button" class="dock__btn" data-dock-slot="2" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 2 ? 'true' : null" @click="onDockClick(2, () => openDrawer('history'))" :class="{ active: showDrawer && activeDrawerTab === 'history' }">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>本地历史</span>
         </button>
-        <button class="dock__btn" data-dock-slot="3" @click="onDockClick(3, () => openDrawer('menu'))" :class="{ active: showDrawer && activeDrawerTab === 'menu' }">
-          <i class="fas fa-layer-group"></i><span>更多功能</span>
+        <button type="button" class="dock__btn" data-dock-slot="3" aria-haspopup="dialog" :aria-current="showDrawer && dockIndicatorIndex === 3 ? 'true' : null" @click="onDockClick(3, () => openDrawer('menu'))" :class="{ active: showDrawer && activeDrawerTab === 'menu' }">
+          <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>更多功能</span>
         </button>
       </nav>
 
@@ -550,6 +574,10 @@
           <!-- Tab 1: 存储节点 -->
           <div v-if="activeDrawerTab === 'storage'" key="storage" class="drawer-pane"
                :class="{ 'drawer-pane--dragging': drawerPaneDragging }" :style="drawerPaneStyle">
+            <p v-if="authChecking" role="status">正在读取存储节点…</p>
+            <div v-else-if="storageState === 'error'" role="alert">{{ uploadAccessMessage }} <button type="button" class="btn btn--sm" @click="checkAuth">重试</button></div>
+            <p v-else-if="guestBlocked" role="status">{{ uploadAccessMessage }}</p>
+            <template v-else>
             <div class="summary">
               <span class="summary__label">当前存储单文件上限</span>
               <transition name="label" mode="out-in">
@@ -560,17 +588,19 @@
             <div class="settings-group">
               <div class="settings-group__header">存储节点</div>
               <div class="settings-list">
-                <button class="settings-row" :class="{ selected: storageMode === 'telegram' }" @click="setStorageMode('telegram')">
+                <button class="settings-row" :class="{ selected: storageMode === 'telegram', locked: !isStorageAvailable('telegram') }"
+                  :disabled="!isStorageAvailable('telegram')" @click="setStorageMode('telegram')">
                   <span class="settings-row__icon ico--blue"><i class="fab fa-telegram"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">Telegram 频道</span>
-                    <span class="settings-row__sub">≤20MB 直传 · 最大 {{ formatSize(effectiveUploadLimit('telegram')) }}</span>
+                    <span class="settings-row__sub" v-if="isStorageAvailable('telegram')">≤20MB 直传 · 最大 {{ formatSize(effectiveUploadLimit('telegram')) }}</span>
+                    <span class="unconfigured" v-else>未配置</span>
                   </span>
                   <span class="settings-row__check" v-if="storageMode === 'telegram'"><i class="fas fa-check"></i></span>
                 </button>
 
-                <template v-if="!isGuest">
-                  <button class="settings-row" v-for="opt in storageNodeOptions" :key="opt.value"
+                <template v-if="selectableStorageNodeOptions.length">
+                  <button class="settings-row" v-for="opt in selectableStorageNodeOptions" :key="opt.value"
                     :class="{ selected: storageMode === opt.value, locked: !isStorageAvailable(opt.value) }"
                     :disabled="!isStorageAvailable(opt.value)"
                     @click="isStorageAvailable(opt.value) && setStorageMode(opt.value)">
@@ -620,6 +650,7 @@
               </div>
             </div>
 
+            </template>
           </div>
 
           <!-- Tab 2: 上传目录 -->
@@ -672,7 +703,7 @@
             <div class="section-label">
               <i class="fas fa-sitemap"></i>
               <span>云端目录结构</span>
-              <span class="count">{{ uploadFolderOptions.length }} 个目录</span>
+              <span class="count" v-if="uploadFoldersFetched">{{ uploadFolderOptions.length }} 个目录</span>
             </div>
 
             <div class="tree-panel">
@@ -691,10 +722,13 @@
                 @rename="handleRenameFolder" @delete="handleDeleteFolder" @share="handleShareFolder"></folder-node>
 
               <transition name="fade" mode="out-in">
-              <div class="tree-empty" v-if="uploadFoldersLoading && !uploadFolderTree.children.length" key="loading">
+              <div class="tree-empty" role="status" v-if="!uploadFoldersFetched && !uploadFoldersError" key="loading">
                 <i class="fas fa-spinner fa-spin"></i><span>正在读取目录结构...</span>
               </div>
-              <div class="tree-empty" v-else-if="!uploadFolderTree.children.length" key="empty">
+              <div class="tree-empty" v-else-if="uploadFoldersError" key="error" role="alert">
+                <span>{{ uploadFoldersError }}</span><button type="button" class="btn btn--sm" @click="fetchUploadFolders(true)">重试</button>
+              </div>
+              <div class="tree-empty" v-else-if="uploadFoldersFetched && !uploadFolderTree.children.length" key="empty">
                 <i class="fas fa-folder-open"></i><span>暂无子目录，可在上方直接输入路径或新建</span>
               </div>
               </transition>
@@ -730,25 +764,25 @@
             <div class="hist-options" v-if="historyOptionsOpen">
               <div class="hist-options__row">
                 <label>排序</label>
-                <select v-model="historySort">
+                <span class="kv-choice"><select class="select" v-product-choice aria-label="历史排序" v-model="historySort">
                   <option value="time-desc">最新优先</option>
                   <option value="time-asc">最早优先</option>
                   <option value="name-asc">名称 A → Z</option>
                   <option value="size-desc">体积由大到小</option>
-                </select>
+                </select></span>
               </div>
               <div class="hist-options__row">
                 <label>视图</label>
-                <div class="view-toggle">
-                  <button :class="{ active: historyView === 'grid' }" @click="historyView = 'grid'" title="网格视图"><i class="fas fa-grip"></i></button>
-                  <button :class="{ active: historyView === 'list' }" @click="historyView = 'list'" title="列表视图"><i class="fas fa-list"></i></button>
+                <div class="kv-segment" role="group" aria-label="历史视图">
+                  <button type="button" class="kv-segment__item" :aria-pressed="historyView === 'grid'" @click="historyView = 'grid'" title="网格视图"><i class="fas fa-grip"></i></button>
+                  <button type="button" class="kv-segment__item" :aria-pressed="historyView === 'list'" @click="historyView = 'list'" title="列表视图"><i class="fas fa-list"></i></button>
                 </div>
               </div>
             </div>
             </transition>
 
-            <div class="type-tabs">
-              <button class="type-tab" v-for="tab in historyTypeTabs" :key="tab.value" :class="{ active: historyTypeFilter === tab.value }" @click="historyTypeFilter = tab.value">
+            <div class="type-tabs kv-segment kv-segment--scroll" role="group" aria-label="按文件类型筛选">
+              <button type="button" class="kv-segment__item" v-for="tab in historyTypeTabs" :key="tab.value" :aria-pressed="historyTypeFilter === tab.value" @click="historyTypeFilter = tab.value">
                 {{ tab.label }} ({{ historyTypeCounts[tab.value] }})
               </button>
             </div>
@@ -799,7 +833,7 @@
                     <input type="checkbox" class="hist-card__check" v-model="item.selected" @click.stop />
                     <div class="hist-card__thumb">
                       <img v-if="isImageFile(getDisplayName(item)) && !item._imgError" :src="getThumbUrl(item)" @error="handleThumbError($event, item)" />
-                      <i v-else :class="getFileIcon(getDisplayName(item))"></i>
+                      <i v-else :class="getFileIcon(getDisplayName(item), item.type)" aria-hidden="true"></i>
                     </div>
                     <div class="hist-card__name" :title="getDisplayName(item)">{{ getDisplayName(item) }}</div>
                     <div class="hist-card__actions">
@@ -824,7 +858,7 @@
                     <div class="row__thumb" tabindex="0" :data-ql-key="getCleanFileUrl(item)" @click="historyPreview(item, $event.currentTarget)"
                        @keydown.enter.self.prevent="historyPreview(item, $event.currentTarget)">
                       <img v-if="isImageFile(getDisplayName(item)) && !item._imgError" :src="getThumbUrl(item)" @error="handleThumbError($event, item)" />
-                      <i v-else :class="getFileIcon(getDisplayName(item))"></i>
+                      <i v-else :class="getFileIcon(getDisplayName(item), item.type)" aria-hidden="true"></i>
                     </div>
                     <div class="row__main">
                       <div class="row__title" :title="getDisplayName(item)">{{ getDisplayName(item) }}</div>
@@ -851,7 +885,7 @@
               </div>
             </div>
 
-            <div class="hist-empty" v-else key="empty">
+            <div class="empty-state empty-state--sm" v-else key="empty">
               <i class="fas fa-clock-rotate-left"></i>
               <span v-if="uploadHistory.length">没有匹配的历史记录，试试调整搜索关键词或筛选条件</span>
               <span v-else>暂无本地上传历史，上传文件后将自动记录在此</span>
@@ -1174,18 +1208,21 @@
 
       <!-- 下载进度 -->
       <transition name="pop">
-      <div class="download-panel" v-if="downloadProgress.active">
-        <div class="download-panel__title">
-          <i class="fas fa-download"></i>
-          <span class="download-panel__name">{{ downloadProgress.fileName || '下载中' }}</span>
-          <span class="download-panel__pct">{{ downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) + '%' : '' }}</span>
-        </div>
-        <div class="progress" style="margin-top: 0;">
-          <div class="progress__val" :style="{ transform: 'scaleX(' + (downloadProgress.total > 0 ? (downloadProgress.loaded / downloadProgress.total) : 0) + ')' }"></div>
-        </div>
-        <div class="download-panel__meta">
-          <span>{{ formatSize(downloadProgress.loaded) }} / {{ downloadProgress.total > 0 ? formatSize(downloadProgress.total) : '未知大小' }}</span>
-          <span class="speed" v-if="downloadProgress.speed">{{ downloadProgress.speed }}</span>
+      <div class="download-panel kv-transfer-card kv-transfer-card--raised" v-if="downloadProgress.active">
+        <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-download"></i></span>
+        <div class="kv-transfer-card__body">
+          <div class="kv-transfer-card__name">{{ downloadProgress.fileName || '下载中' }}</div>
+          <div class="kv-transfer-card__meta">
+            <span>{{ formatSize(downloadProgress.loaded) }} / {{ downloadProgress.total > 0 ? formatSize(downloadProgress.total) : '未知大小' }}</span>
+            <span class="kv-transfer-card__status kv-transfer-card__status--info">{{ downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) + '%' : '下载中' }}</span>
+            <span class="kv-transfer-card__detail--speed" v-if="downloadProgress.speed">{{ downloadProgress.speed }}</span>
+          </div>
+          <div class="progress kv-transfer-progress" role="progressbar" aria-label="下载进度" :aria-valuenow="downloadProgress.total > 0 ? Math.round((downloadProgress.loaded / downloadProgress.total) * 100) : null">
+            <div class="progress__val" :style="{ transform: 'scaleX(' + (downloadProgress.total > 0 ? (downloadProgress.loaded / downloadProgress.total) : 0) + ')' }"></div>
+          </div>
+          <div v-if="downloadProgress.cancel" class="kv-transfer-card__actions">
+            <button class="btn btn--ghost btn--sm" type="button" @click="downloadProgress.cancel()">取消</button>
+          </div>
         </div>
       </div>
       </transition>
@@ -1250,11 +1287,19 @@
     <script defer src="/assets/vendor/qrcode.js"></script>
     <!-- 隔空投送组件。必须在 index.js 之前加载：index.js 创建 app 时就要
          把它注册进 components，晚于它加载会拿到 undefined。 -->
+    <script defer src="/assets/js/upload-engine.js?v=4"></script>
     <script defer src="/assets/js/airdrop.js"></script>
     <script defer src="/assets/js/transfer-records.js"></script>
-    <script defer src="/assets/js/chunk-scheduler.js?v=permit-1"></script>
+    <script defer src="/assets/js/transfer-center.js"></script>
     <script defer src="/assets/js/upload-metrics.js"></script>
-    <script defer src="/assets/js/index.js?v=chunk-launch-1"></script>
+    <script defer src="/assets/js/index-folder-node.js"></script>
+    <script defer src="/assets/js/index-dialog.js"></script>
+    <script defer src="/assets/js/index-history.js"></script>
+    <script defer src="/assets/js/index-share.js"></script>
+    <script defer src="/assets/js/index-thumb.js"></script>
+    <script defer src="/assets/js/index-url-transfer.js"></script>
+    <script defer src="/assets/js/index-queue-view.js"></script>
+    <script defer src="/assets/js/index.js?v=transfer-center-1"></script>
     <script defer src="/assets/js/branding.js?v=20260927"></script>
   </body>
 </html>

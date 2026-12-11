@@ -279,10 +279,13 @@
     return media;
   }
 
-  function attachMedia(container, media) {
+  function attachMedia(container, media, item) {
     const notice = document.createElement('span');
     notice.className = 'media-unavailable';
-    notice.textContent = '当前浏览器暂时无法显示这份作品。';
+    const icon = document.createElement('i');
+    icon.className = window.KVault.fileIconClass(item.fileName, item.kind === 'video' ? 'video/*' : 'image/*');
+    icon.setAttribute('aria-hidden', 'true');
+    notice.append(icon, '当前浏览器暂时无法显示这份作品。');
     notice.hidden = true;
     if (media.tagName === 'IMG') {
       const reveal = () => { media.dataset.ready = 'true'; };
@@ -317,7 +320,7 @@
     const frame = document.createElement('span');
     frame.className = 'stack-card__media';
     const media = createMedia(item, false);
-    attachMedia(frame, media);
+    attachMedia(frame, media, item);
     const warmNeighbor = () => {
       if (stack.items[stack.index] === item) warmGroup(stack, stack.drag?.direction || 1);
     };
@@ -462,7 +465,7 @@
     const mediaBox = document.createElement('span');
     mediaBox.className = 'gallery-tile__media';
     const media = createMedia(item, false, isHero);
-    attachMedia(mediaBox, media);
+    attachMedia(mediaBox, media, item);
     if (isHero) startMedia(media, 'high');
     addPlayBadgeIfVideo(mediaBox, item);
 
@@ -509,7 +512,7 @@
     const mediaBox = document.createElement('span');
     mediaBox.className = 'film-frame__media';
     const media = createMedia(item, false, isHero);
-    attachMedia(mediaBox, media);
+    attachMedia(mediaBox, media, item);
     if (isHero) startMedia(media, 'high');
     addPlayBadgeIfVideo(mediaBox, item);
 
@@ -582,15 +585,16 @@
     }
 
     filterBar.hidden = false;
+    const restoreFocus = filterBar.contains(document.activeElement);
     const buttons = [];
     const makeBtn = (key, text, count) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'show-filter__btn' + (activeTagFilter === key ? ' is-active' : '');
+      btn.className = 'kv-segment__item';
       btn.setAttribute('aria-pressed', String(activeTagFilter === key));
       btn.append(document.createTextNode(text));
       const c = document.createElement('span');
-      c.className = 'show-filter__count';
+      c.className = 'kv-segment__count';
       c.textContent = String(count);
       btn.append(c);
       btn.addEventListener('click', () => {
@@ -605,6 +609,7 @@
       buttons.push(makeBtn(key, stack.label, stack.items.length));
     }
     filterBar.replaceChildren(...buttons);
+    if (restoreFocus) filterBar.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
   }
 
   function applyTagFilter() {
@@ -994,7 +999,7 @@
     zoomMedia.replaceChildren();
     updateRatio();
     if (borrowedImage) zoomMedia.append(media);
-    else attachMedia(zoomMedia, media);
+    else attachMedia(zoomMedia, media, item);
 
     dialog.querySelector('h2').textContent = item.title;
     const caption = dialog.querySelector('.lightbox__text p');
@@ -1002,17 +1007,15 @@
     caption.hidden = !item.caption;
     dialog.querySelector('.lightbox__count').textContent = (viewing.index + 1) + ' / ' + viewing.items.length;
     dialog.querySelector('.lightbox__controls').hidden = viewing.items.length < 2;
-    if (downloadBtn) {
-      if (settings.allowDownload && item.src) {
-        downloadBtn.href = item.src + (item.src.includes('?') ? '&' : '?') + 'dl=1';
-        downloadBtn.setAttribute('download', item.fileName || item.title || '');
-        downloadBtn.hidden = false;
-      } else {
-        downloadBtn.hidden = true;
-        downloadBtn.removeAttribute('href');
-      }
-    }
+    if (downloadBtn) downloadBtn.hidden = !(settings.allowDownload && item.src);
   }
+
+  downloadBtn?.addEventListener('click', () => {
+    const item = viewing?.items[viewing.index];
+    if (closing || downloadBtn.hidden || !settings.allowDownload || !item?.src) return;
+    void closeViewer();
+    window.KVault.scheduleDownload({ url: item.src, fileName: item.fileName || item.title, source: 'show' });
+  });
 
   function openViewer(stack, itemIndex = stack.index, clickedMediaBox = null, fromHero = false) {
     if (dialog.open) return;
@@ -1203,8 +1206,9 @@
           cursor = null;
           break;
         }
+        if (!Array.isArray(data.items)) throw new Error("invalid works response");
         cursor = data.next;
-        appendItems(data.items || []);
+        appendItems(data.items);
         if ((data.items && data.items.length) || !cursor) break;
       }
       if (isDisabled) {

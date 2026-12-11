@@ -95,12 +95,6 @@
     const close = button("close", "关闭预览");
     const copy = button("copy", "复制直链", true);
     const download = button("download", "下载", true);
-    const downloadLink = document.createElement("a");
-    downloadLink.className = "ql-button ql-button--primary";
-    downloadLink.dataset.action = "download-link";
-    downloadLink.setAttribute("aria-label", "下载");
-    downloadLink.title = "下载";
-    downloadLink.append(...Array.from(download.children, child => child.cloneNode(true)));
     const zoomOut = button("out", "缩小");
     const zoomReset = button("reset", "还原缩放");
     const zoomIn = button("in", "放大");
@@ -110,7 +104,7 @@
     bar.insertBefore(previous, title.parentElement);
     bar.append(next, close);
     download.classList.add("ql-button--primary");
-    footer.append(copy, download, downloadLink);
+    footer.append(copy, download);
     previous.hidden = next.hidden = items.length < 2;
 
     let closing = false, content, frame, image, thumbnail, zoom, current, flight, painted, dragFrame = 0;
@@ -201,16 +195,8 @@
       clearTimeout(feedbackTimer);
       feedback.hidden = true;
       copy.hidden = !current.copyUrl;
-      const directDownload = safeUrl(current.downloadUrl);
-      download.hidden = !current.download || Boolean(directDownload);
-      downloadLink.hidden = !directDownload;
-      if (directDownload) {
-        downloadLink.href = directDownload.href;
-        downloadLink.download = current.name;
-      } else {
-        downloadLink.removeAttribute("href");
-      }
-      const noActions = copy.hidden && download.hidden && downloadLink.hidden;
+      download.hidden = typeof current.download !== "function" && !safeUrl(current.downloadUrl);
+      const noActions = copy.hidden && download.hidden;
       zoomTools.hidden = true;
       zoomOut.disabled = zoomReset.disabled = true;
       zoomIn.disabled = false;
@@ -322,10 +308,15 @@
           clearTimeout(feedbackTimer);
           feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 1800);
         });
-      } else if (value === "download" || value === "download-link") {
-        if (value === "download") current.download?.();
-        else current.onDownload?.();
-        if (KVault.detectInAppBrowser?.()) dismiss();
+      } else if (value === "download") {
+        const item = current;
+        const target = safeUrl(item.downloadUrl);
+        if (typeof item.download !== "function" && !target) return false;
+        // Dismiss synchronously so feedback and picker remain tied to the same
+        // gesture. A legacy URL must never override the supplied adapter.
+        destroy();
+        if (typeof item.download === "function") item.download();
+        else KVault.scheduleDownload({ url: target.href, fileName: item.name, size: item.size });
       } else {
         return false;
       }

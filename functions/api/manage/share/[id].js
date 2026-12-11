@@ -30,6 +30,8 @@
  * @module api/manage/share
  */
 
+// @ts-check
+
 import { getRecordWithKey } from '../../../utils/file-record.js';
 import { purgeByteCache } from '../../../utils/byte-cache.js';
 import {
@@ -45,6 +47,9 @@ import {
 import { shouldWriteTelegramMetadata } from '../../../utils/telegram.js';
 import { handleApiPreflight } from '../../../utils/cors.js';
 
+/** @typedef {import('../../../utils/metadata-d1.js').FileMetadata} FileMetadata */
+/** @typedef {import('../../../utils/share-options.js').SharePatch} SharePatch */
+
 /** 与 `share-options.js` 的上限保持一致，避免两处漂移。 */
 const MAX_EXPIRES_IN_SECONDS = 3650 * 24 * 3600;
 
@@ -53,6 +58,10 @@ const KEEP = -1;
 
 const VALID_ACTIONS = new Set(['create', 'update', 'revoke']);
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   const { request, env, params } = context;
 
@@ -133,8 +142,8 @@ export async function onRequest(context) {
     }
 
     // ---------- 4. 解析并校验参数 ----------
-    const errors = [];
-    const patch = {};
+    const errors = /** @type {string[]} */ ([]);
+    const patch = /** @type {SharePatch} */ ({});
 
     if (hasField(body, 'expiresIn')) {
       const parsed = resolvePositive(body.expiresIn, {
@@ -242,19 +251,28 @@ export async function onRequest(context) {
   }
 }
 
-/** 字段是否出现在请求体里（`null` 也算出现 —— 表示「清除」）。 */
+/** 字段是否出现在请求体里（`null` 也算出现 —— 表示「清除」）。
+ * @param {any} body - 已解析的请求体
+ * @param {string} name - 字段名
+ * @returns {boolean}
+ */
 function hasField(body, name) {
   return Object.prototype.hasOwnProperty.call(body, name);
 }
 
-/** 是否为「保持不变」哨兵。 */
+/** 是否为「保持不变」哨兵。
+ * @param {unknown} raw - 请求体里的原始值
+ * @returns {boolean}
+ */
 function isKeep(raw) {
   return raw === KEEP || raw === '-1';
 }
 
 /**
  * 归一化一个「非负整数」字段。
- * @returns 归一化后的数值，或 `KEEP`（表示保持不变 / 校验失败）。
+ * @param {unknown} raw - 请求体里的原始值
+ * @param {{label: string, unitHint?: string, max: number, errors: string[]}} options
+ * @returns {number} 归一化后的数值，或 `KEEP`（表示保持不变 / 校验失败）。
  */
 function resolvePositive(raw, { label, unitHint = '', max, errors }) {
   if (isKeep(raw)) return KEEP;
@@ -277,6 +295,11 @@ function resolvePositive(raw, { label, unitHint = '', max, errors }) {
 }
 
 
+/**
+ * @param {unknown} body - 响应体（会 JSON 序列化）
+ * @param {number} [status]
+ * @returns {Response}
+ */
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,

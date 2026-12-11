@@ -1,87 +1,163 @@
-import { consumePermit, releasePermit, commitReceipt } from './telegram-permit.js';
+import {
+  consumePermit, releasePermit, commitReceipt, armTelegramSend, clearTelegramSend, pendingTelegramSendResponse, telegramResultUnknown,
+  TELEGRAM_SEND_SPACING_MS,
+} from './telegram-permit.js';
 import { encodeTelegramPartRef } from './chunk-state.js';
-import { buildTelegramBotApiUrl, pickTelegramFileId } from './telegram.js';
-import { telegramRetryAfter, telegramRateLimitResponse } from './telegram-cooldown.js';
+import { buildTelegramBotApiUrl } from './telegram.js';
+import { recordTelegramCooldown, telegramRetryAfter, telegramRateLimitResponse } from './telegram-cooldown.js';
 import { discardUnconfirmedTelegramPart } from './telegram-upload-state.js';
 import { envValue } from './env-config.js';
 
+// The send permit lasts 270s. Allow up to 240s for the transfer and leave
+// the remaining time for teardown and recording the receipt in D1.
+const TRANSFER_TIMEOUT_MS = 240_000;
+const REPLY_TIMEOUT_MS = 45_000;
+
 export async function transferTelegramPart(context, task, index, size, sha256, getSource, timing) {
   const { request, env } = context;
-  timing.uploadId = task.uploadId;
-  timing.chunkIndex = index;
-  const ticket = request.headers.get('X-Upload-Permit');
+  const offered = request.headers.get('X-Upload-Permit');
   const chat = task.telegramChatId;
   if (chat !== envValue(env, 'TG_CHAT_ID')) return Response.json({ code: 'TG_CHAT_CHANGED' }, { status: 409 });
-  if (!ticket || !await consumePermit(env.DB, chat, task.uploadId, index, ticket, sha256 || '')) {
-    return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
-  }
+  const permit = offered ? await consumePermit(env.DB, task, index, offered, sha256 || '',
+    request.headers.get('X-Telegram-Upload-Attempt')) : null;
+  const prepareRequired = async () => await pendingTelegramSendResponse(env.DB, task.uploadId, task.ownerId) ||
+    Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
+  if (!permit) return prepareRequired();
+  const { ticket, nextStartAt } = permit;
+  // Pre-register waitUntil before streaming so Cloudflare Workers keeps the
+  // isolate alive to release the D1 permit even when the client aborts mid-chunk.
+  let finishTransfer;
+  const transferLifecycle = new Promise((resolve) => { finishTransfer = resolve; });
+  context.waitUntil?.(transferLifecycle);
 
   const ctrl = new AbortController();
   const abort = () => ctrl.abort();
   request.signal.addEventListener('abort', abort, { once: true });
-  // 单次分片发送硬超时 120s：原生 pipeTo 没有逐块进度回调，因此不再维护
-  // 40s 空闲计时；中途断流由固定上限兜底，客户端断连由 request.signal 联动。
   let timedOut = false;
-  const deadline = setTimeout(() => { timedOut = true; abort(); }, 120000);
-  let saved = false, messageId;
+  const timeout = () => { timedOut = true; abort(); };
+  const endsAt = Date.now() + TRANSFER_TIMEOUT_MS;
+  let timer = setTimeout(timeout, TRANSFER_TIMEOUT_MS);
+  let awaitingReply = false;
+  const startReplyTimeout = () => {
+    if (awaitingReply || ctrl.signal.aborted) return;
+    awaitingReply = true;
+    timing?.phase('telegramReply');
+    clearTimeout(timer);
+    timer = setTimeout(timeout, Math.min(REPLY_TIMEOUT_MS, Math.max(0, endsAt - Date.now())));
+  };
+  let saved = false, messageId, source;
+  let arming = false, dispatched = false, rejected = false;
+  async function beforeDispatch() {
+    arming = true;
+    if (!await armTelegramSend(env.DB, task, index, ticket)) {
+      arming = false; // Zero rows: this invocation never owned the existing fence.
+      const stale = new Error('Re-check Telegram permit');
+      stale.code = 'PREPARE_REQUIRED';
+      throw stale;
+    }
+    ctrl.signal.throwIfAborted();
+    dispatched = true;
+  }
+  const unknown = () => telegramResultUnknown(task.uploadId, index);
   try {
     if (request.signal.aborted) abort();
     ctrl.signal.throwIfAborted();
-    const source = await getSource(ctrl.signal);
+    source = await getSource(ctrl.signal);
     ctrl.signal.throwIfAborted();
     // 单路原生流式转发：正文只经过一次 FixedLengthStream（multipart 包装），
     // 由 pipeTo 在运行时内部完成搬运，字节不进入 JS 堆。X-Chunk-SHA256 仅作为
     // 回执写入 D1，供 complete 阶段比对；长度由 FixedLengthStream 精确约束，
     // 传输完整性由 HTTPS + Telegram 侧 file_size 保障。
     timing?.phase('storage');
-    const response = await sendTelegramDocumentStreaming(buildTelegramBotApiUrl(env, 'sendDocument'),
-      chat, task.uploadId + '.part' + index, source, size, ctrl);
-    const data = await response.json().catch(() => null);
-    if (response.status === 429) {
-      const seconds = telegramRetryAfter(response, data);
-      await env.DB.prepare(`INSERT INTO telegram_upload_cooldowns(chat_id,until_ms) VALUES (?,?)
-        ON CONFLICT(chat_id) DO UPDATE SET until_ms=MAX(until_ms,excluded.until_ms)`)
-        .bind(chat, Date.now() + seconds * 1000).run();
-      return telegramRateLimitResponse(seconds);
+    const { response, data } = await sendTelegramFileStreaming(buildTelegramBotApiUrl(env, 'sendDocument'),
+      chat, task.uploadId + '.part' + index, source, size, ctrl, startReplyTimeout,
+      'document', 'application/octet-stream', beforeDispatch);
+    // A verified client rejection is different from an upstream gateway
+    // timeout/5xx, an invalid 2xx, or a broken response body.
+    if (data?.ok === false && data.result == null && response.status >= 400 && response.status < 500 && response.status !== 408 &&
+        (data.error_code === undefined || data.error_code === response.status)) {
+      rejected = true;
+      if (response.status === 429) {
+        const seconds = await recordTelegramCooldown(env, chat, telegramRetryAfter(response, data));
+        return telegramRateLimitResponse(seconds);
+      }
+      return Response.json({ code: 'TG_PART_FAILED', upstreamStatus: response.status, retryable: false }, { status: 422 });
     }
-    messageId = data?.result?.message_id;
-    const fileId = pickTelegramFileId(data);
-    if (!response.ok || !data?.ok || !fileId || !messageId) {
-      const transient = response.status >= 500 || response.ok || response.status === 408;
-      return Response.json({ code: transient ? 'TG_PART_RETRY' : 'TG_PART_FAILED',
-        upstreamStatus: response.status, retryable: transient }, { status: transient ? 503 : 422 });
+    const upstream = data?.result;
+    // Only use a message locator from an affirmative Bot API reply for
+    // compensation. A malformed/error response is not authorization to delete.
+    if (response.ok && data?.ok === true && Number.isSafeInteger(upstream?.message_id) && upstream.message_id > 0 &&
+        (upstream.chat?.id == null || String(upstream.chat.id) === chat || chat.startsWith('@') &&
+          ('@' + String(upstream.chat.username || '')).toLowerCase() === chat.toLowerCase())) {
+      messageId = upstream.message_id;
+    }
+    const fileId = upstream?.document?.file_id;
+    const actualSize = upstream?.document?.file_size;
+    if (!messageId || typeof fileId !== 'string' || !fileId.trim() || (actualSize != null && actualSize !== size)) {
+      timing.failure = 'transfer_unknown';
+      return unknown();
     }
     const receipt = { etag: encodeTelegramPartRef(fileId, messageId), size, sha256: sha256 || null };
     timing?.phase('receipt');
-    saved = await commitReceipt(env.DB, task, index, ticket, receipt);
-    if (!saved) return Response.json({ code: 'PREPARE_REQUIRED', retryable: true }, { status: 409 });
-    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt });
+    const nextHeader = request.headers.get('X-Telegram-Next-Part');
+    const nextSha = task.remoteSourceId && nextHeader === 'range' ? '' : nextHeader;
+    const committed = await commitReceipt(env.DB, task, index, ticket, receipt, nextSha);
+    saved = committed.saved;
+    if (!saved) {
+      timing.failure = 'receipt_unconfirmed';
+      return unknown();
+    }
+    // Report the remaining part of the pacing window already written.
+    // This is not a reservation: the next prepare still enforces live channel state.
+    const nextPrepareWaitMs = Math.max(0, Math.min(TELEGRAM_SEND_SPACING_MS, nextStartAt - Date.now()));
+    return Response.json({ success: true, partNumber: index + 1, chunkIndex: index, ...receipt, nextPermit: committed.nextPermit,
+      ...(index + 1 < task.totalChunks ? { nextPrepareWaitMs } : {}),
+    });
   } catch (error) {
+    if (error.code === 'PREPARE_REQUIRED' && !dispatched) {
+      return prepareRequired();
+    }
     if (error.code === 'CHUNK_BYTES_MISMATCH') {
+      if (dispatched) return telegramResultUnknown(task.uploadId, index, error.code);
       return Response.json(
         { error: '分片实际字节数与 Content-Length 不一致', code: 'CHUNK_BYTES_MISMATCH' },
         { status: 400 }
       );
     }
-    if (error.status) throw error; // Preserve Range source validation errors.
+    if (!dispatched && error.status) throw error; // Preserve Range source validation errors.
     timing.failure = timedOut
       ? 'transfer_timeout'
       : ctrl.signal.aborted ? 'transfer_interrupted' : 'transfer_unknown';
-    return Response.json({ code: 'TG_PART_RETRY', retryable: true }, { status: 503 });
+    if (dispatched) return unknown();
+    return Response.json({ code: 'TG_PART_RETRY', retryable: true, ...(timedOut ? { timedOut: true } : {}) }, { status: 503 });
   } finally {
-    clearTimeout(deadline);
-    request.signal.removeEventListener('abort', abort);
-    abort();
-    if (!saved) {
-      const cleanup = releasePermit(env.DB, chat, ticket).run();
-      context.waitUntil?.(cleanup);
-      try { await cleanup; } finally {
+    try {
+      clearTimeout(timer);
+      request.signal.removeEventListener('abort', abort);
+      abort();
+      // The bytes may have reached Telegram even when fetch rejected. Never
+      // unlock that part on timeout, disconnect or receipt persistence failure.
+      // Releasing the channel is independent: other uploads must still run.
+      if (!dispatched && source) void source.cancel().catch(() => {});
+      if (arming && (!dispatched || rejected)) {
+        await clearTelegramSend(env.DB, task.uploadId, ticket).run().catch(() => {
+          console.warn('Telegram part send fence release unconfirmed');
+        });
+      }
+      if (!saved) {
+        const cleanup = Promise.resolve().then(() => releasePermit(env.DB, chat, ticket).run()).catch(() => {
+          console.warn('Telegram send permit release failed');
+        });
+        context.waitUntil?.(cleanup);
+        await cleanup;
         if (messageId) {
-          const job = discardUnconfirmedTelegramPart(env, task.uploadId, index, task, chat, messageId);
+          const job = discardUnconfirmedTelegramPart(env, task.uploadId, index, task, chat, messageId, { sendTicket: ticket });
           if (context.waitUntil) context.waitUntil(job);
           else await job;
         }
       }
+    } finally {
+      finishTransfer();
     }
   }
 }
@@ -105,7 +181,8 @@ function ignoreRejection(promise) {
   return promise;
 }
 
-async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller) {
+export async function sendTelegramFileStreaming(sendUrl, tgChatId, partName, bodyStream, contentLength, controller,
+  startReplyTimeout, field = 'document', contentType = 'application/octet-stream', beforeDispatch) {
   const signal = controller?.signal;
   const boundary = `----kvaulttg${crypto.randomUUID().replace(/-/g, '')}`;
   const safePartName = String(partName || 'chunk.bin').replace(/["\\\r\n]/g, '_');
@@ -115,8 +192,8 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
     `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
     `${tgChatId}\r\n` +
     `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="document"; filename="${safePartName}"\r\n` +
-    `Content-Type: application/octet-stream\r\n\r\n`
+    `Content-Disposition: form-data; name="${field}"; filename="${safePartName}"\r\n` +
+    `Content-Type: ${contentType}\r\n\r\n`
   );
   const footerBytes = encoder.encode(`\r\n--${boundary}--\r\n`);
   const totalBytes = headerBytes.byteLength + contentLength + footerBytes.byteLength;
@@ -125,8 +202,10 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
   const fixedStream = new FixedLengthStream(totalBytes);
 
   // 先发起 fetch，让 readable 立即有消费者；否则头部小写入可能因背压等待。
+  if (beforeDispatch) await beforeDispatch();
   const requestSettled = ignoreRejection(fetch(sendUrl, {
     method: 'POST',
+    ...(beforeDispatch ? { redirect: 'manual' } : {}), // Don't replay a fenced POST on a 307/308.
     headers: {
       'Content-Type': `multipart/form-data; boundary=${boundary}`,
       'Content-Length': String(totalBytes),
@@ -138,9 +217,9 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
   // 正文用原生 pipeTo 搬运：字节停留在底层流，不进入 JS 堆。
   // preventClose 保留 writable，正文结束后继续写 multipart 尾并 close。
   // 长度由 FixedLengthStream 校验：超量会在 write() 侧抛
-  // "Attempt to write too many bytes..."，可在此捕获并映射 400；不足时
+  // "Attempt to write too many bytes..."，可在此捕获长度错误；不足时
   // close() 不抛错，错误只落在 readable（fetch）一侧且被运行时折叠成
-  // "Network connection lost"，零拷贝下无法与真正的断连区分，按 503 重试。
+  // "Network connection lost"，无法与真正的断连区分；已发起的分片保留待核对记录。
   let pipeError = null;
   const pipeWork = (async () => {
     const head = fixedStream.writable.getWriter();
@@ -161,6 +240,7 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
     try {
       await tail.write(footerBytes);
       await tail.close();
+      startReplyTimeout();
     } catch (error) {
       throw asBytesMismatch(error);
     } finally {
@@ -168,9 +248,20 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
     }
   })();
   const pipeSettled = ignoreRejection(pipeWork);
+  let headersReceived = false;
+  requestSettled.then(() => { headersReceived = true; }, () => {});
   // 长度不足时 close() 本身不抛错，错误只会出现在 readable（即 fetch）一侧，
   // 因此两边的 rejection 都要留档，优先采信带 CHUNK_BYTES_MISMATCH 的那一侧。
-  pipeWork.catch((error) => { pipeError = error; });
+  // 客户端断开导致入站流异常时，若上游响应头尚未到达则立刻 abort 出站请求，
+  // 避免在 request.signal 未触发的边缘场景下一直挂到 TRANSFER_TIMEOUT_MS。
+  pipeWork.catch((error) => {
+    pipeError = error;
+    queueMicrotask(() => {
+      if (!headersReceived) {
+        try { controller?.abort(); } catch { /* 已 abort */ }
+      }
+    });
+  });
 
   // 任一侧失败、超时或上游提前返回：abort 出站请求，并尝试取消两端流以
   // 解除背压等待。已加锁的一侧 cancel 会 reject，用 allSettled 统一吸收。
@@ -178,15 +269,16 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
   // 抛进请求体管道并记为 Uncaught，改用平台标准 DOMException 更干净。
   const teardown = async () => {
     try { controller?.abort(); } catch { /* 已 abort */ }
-    await Promise.allSettled([
+    const draining = Promise.allSettled([
       Promise.resolve().then(() => bodyStream.cancel()),
       Promise.resolve().then(() => fixedStream.readable.cancel()),
+      pipeSettled,
     ]);
     // 管道若仍未结算，最多再等 2s；其 rejection 已被 ignoreRejection 吸收。
     let timer;
     const grace = new Promise((resolve) => { timer = setTimeout(resolve, 2000); });
     try {
-      await Promise.race([pipeSettled.catch(() => {}), grace]);
+      await Promise.race([draining, grace]);
     } finally {
       clearTimeout(timer);
     }
@@ -194,14 +286,15 @@ async function sendTelegramDocumentStreaming(sendUrl, tgChatId, partName, bodySt
 
   try {
     const response = await requestSettled;
-    if (!response.ok) {
-      // 429/5xx 可能在正文仍在写入时提前返回：拆掉管道再交还响应。
-      await teardown();
-      return response;
-    }
     // 2xx 也必须等正文完整写入并关闭，避免回执早于实际落盘。
-    await pipeSettled;
-    return response;
+    if (response.ok) await pipeSettled;
+    else startReplyTimeout();
+    // 429 can arrive before Telegram consumes the body. Read retry_after
+    // before aborting the request, which would also cancel the response stream.
+    const data = await response.json().catch(() => null);
+    if (!response.ok) await teardown();
+    else if (!data) signal.throwIfAborted();
+    return { response, data };
   } catch (error) {
     await teardown();
     const fromPipe = asBytesMismatch(pipeError);

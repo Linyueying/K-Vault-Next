@@ -44,6 +44,7 @@
 import os
 import re
 import sys
+from check_style import with_page_styles
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
@@ -52,10 +53,11 @@ PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html'
 COMMON_CSS = ['assets/css/design-system.css', 'assets/css/theme.css', 'assets/css/passkey.css', 'assets/css/quick-look.css',
               'assets/css/mobile-refactor.css', 'assets/css/index.css', 'assets/css/show.css',
               'assets/css/vault.css', 'assets/css/airdrop.css', 'assets/css/direct-download.css',
+              'assets/css/transfer-console.css',
               'assets/vendor/glassfx/glass.css']
 
 # 共享 JS 层。类名可能由 JS 动态拼接（'prefix-' + x），必须一并扫描。
-SHARED_JS = ['assets/js/app-core.js', 'assets/js/theme.js']
+SHARED_JS = ['assets/js/app-core.js', 'assets/js/download-engine.js', 'assets/js/theme.js']
 
 # 这些类名一定来自外部或框架，不要求本仓库提供定义。
 GLOBAL_ALLOW = [
@@ -308,9 +310,13 @@ def main():
         html = read(page)
         if not html:
             continue
-        inline = '\n'.join(STYLE_BLOCK.findall(html))
+        inline = '\n'.join(STYLE_BLOCK.findall(with_page_styles(page, html)))
         defined = set(stylesheet_classes(css_files)) | set(
             STATIC_CLASS_NAME.findall(re.sub(r'/\*.*?\*/', '', inline, flags=re.S)))
+
+        # Give opt-in product components credit only when the page actually loads their stylesheet.
+        if 'href="/assets/css/product-controls.css"' in html:
+            defined.update(stylesheet_classes(['assets/css/product-controls.css']))
 
         # JS 里的动态前缀（本页内联脚本 + 可能的外部脚本）
         js_texts = [html]

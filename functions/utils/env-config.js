@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 统一环境变量读取层
  *
@@ -12,7 +13,8 @@
  * 未登记在 ALIASES 里的变量名按原样读取（透传），因此可安全用于任意变量。
  */
 
-/** 逻辑变量名 → 可接受的写法（按优先级取第一个非空值） */
+/** 逻辑变量名 → 可接受的写法（按优先级取第一个非空值）
+ * @type {Record<string, string[]>} */
 const ALIASES = {
   // Telegram 主用名是混合大小写，大写是历史别名
   TG_BOT_TOKEN: ['TG_Bot_Token', 'TG_BOT_TOKEN'],
@@ -31,7 +33,7 @@ const ALIASES = {
 /**
  * 读取一个环境变量（自动兼容大小写 / 历史别名）。
  *
- * @param {object} env - Pages 环境
+ * @param {Record<string, unknown> | null | undefined} env - Pages 环境
  * @param {string} name - 逻辑变量名（见 ALIASES；未登记则按原样读）
  * @returns {string} 去空白后的值；全都没配则返回空字符串
  */
@@ -46,7 +48,13 @@ export function envValue(env, name) {
   return '';
 }
 
-/** 该变量是否已配置（非空） */
+/**
+ * 该变量是否已配置（非空）。
+ *
+ * @param {Record<string, unknown> | null | undefined} env - Pages 环境
+ * @param {string} name - 逻辑变量名（见 ALIASES；未登记则按原样读）
+ * @returns {boolean} 任一写法有非空值时为 true
+ */
 export function envHas(env, name) {
   return Boolean(envValue(env, name));
 }

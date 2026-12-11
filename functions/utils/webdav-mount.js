@@ -1,23 +1,46 @@
+// @ts-check
 import { ensureSchema } from './schema.js';
 import { isD1Enabled } from './metadata-d1.js';
 
 const UNAVAILABLE = 'WebDAV mount settings are temporarily unavailable.';
 
-/** Validate one decoded path segment before handing it to the mounted DAV namespace. */
+/**
+ * WebDAV 挂载点状态。
+ * @typedef {object} WebdavMountState
+ * @property {'unsupported' | 'library' | 'ready' | 'missing'} status
+ * @property {string} rootPath
+ */
+
+/** Validate one decoded path segment before handing it to the mounted DAV namespace.
+ * @param {unknown} segment
+ * @returns {boolean}
+ */
 export function isDavSegment(segment) {
   return typeof segment === 'string' && Boolean(segment) && segment.trim() === segment &&
     segment !== '.' && segment !== '..' && !/[/\\\x00-\x1f\x7f]/.test(segment);
 }
 
+/**
+ * @param {unknown} path
+ * @returns {boolean}
+ */
 export function isDavFolderPath(path) {
   return typeof path === 'string' && Boolean(path) && path.split('/').every(isDavSegment);
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @returns {Promise<any>}
+ */
 async function mountDb(env) {
   if (!(await ensureSchema(env)).ok) throw new Error(UNAVAILABLE);
   return env.DB;
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @returns {Promise<WebdavMountState>}
+ */
 export async function readWebdavMount(env) {
   if (!isD1Enabled(env)) return { status: 'unsupported', rootPath: '' };
   const db = await mountDb(env);
@@ -34,6 +57,10 @@ export async function readWebdavMount(env) {
   return { status: available ? 'ready' : 'missing', rootPath: row.root_path };
 }
 
+/**
+ * @param {any} env - Pages 运行时绑定
+ * @returns {Promise<string[]>}
+ */
 export async function listWebdavMountFolders(env) {
   if (!isD1Enabled(env)) return [];
   const db = await mountDb(env);
@@ -45,7 +72,11 @@ export async function listWebdavMountFolders(env) {
   return (rows.results || []).map(row => row.folder_path).filter(isDavFolderPath);
 }
 
-/** Validate and select the marker atomically. The old selection survives a rejected save. */
+/** Validate and select the marker atomically. The old selection survives a rejected save.
+ * @param {any} env - Pages 运行时绑定
+ * @param {string} rootPath
+ * @returns {Promise<boolean>}
+ */
 export async function saveWebdavMount(env, rootPath) {
   const db = await mountDb(env);
   if (rootPath === '') {

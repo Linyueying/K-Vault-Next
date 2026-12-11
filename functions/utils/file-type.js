@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * 文件大类判定（image / video / audio / document）。
  *
@@ -17,7 +19,12 @@ export const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', '
 export const VIDEO_EXTS = new Set(['mp4', 'webm', 'ogg', 'avi', 'mov', 'wmv', 'flv', 'mkv', 'm4v', '3gp', 'ts']);
 export const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'wma', 'ape', 'opus']);
 
-/** 四大类的合法取值（与后台 stats.byType 的键一一对应）。 */
+/** @typedef {'image' | 'video' | 'audio' | 'document'} FileType */
+
+/**
+ * 四大类的合法取值（与后台 stats.byType 的键一一对应）。
+ * @type {FileType[]}
+ */
 export const FILE_TYPES = ['image', 'video', 'audio', 'document'];
 
 /**
@@ -27,8 +34,8 @@ export const FILE_TYPES = ['image', 'video', 'audio', 'document'];
  * 无法识别的一律归为 `document`，与旧行为一致。
  *
  * @param {string} name - KV key / 存储对象名（作为文件名缺失时的兜底）
- * @param {object} metadata - 记录元数据
- * @returns {'image'|'video'|'audio'|'document'}
+ * @param {{fileName?: string|null}} [metadata] - 仅需元数据中的真实文件名
+ * @returns {FileType}
  */
 export function inferFileType(name, metadata = {}) {
   const sourceName = metadata.fileName || name || '';

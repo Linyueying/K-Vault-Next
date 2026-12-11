@@ -1,3 +1,5 @@
+// @ts-check
+
 import { handleTelegramFile } from '../../../file/[[path]].js';
 import { deriveIndexId, invalidateFileLookup, putKvFileMetadata } from '../../../utils/file-record.js';
 import { invalidateFileList } from '../../../utils/file-list.js';
@@ -6,13 +8,36 @@ import { ensureSchema } from '../../../utils/schema.js';
 import { readTelegramManifest } from '../../../utils/telegram.js';
 import { CHUNK_SIZE_TELEGRAM } from '../../../utils/chunk-limits.js';
 
+/** @typedef {import('../../../utils/metadata-d1.js').D1FileRow} D1FileRow */
+/** @typedef {import('../../../utils/metadata-d1.js').FileMetadata} FileMetadata */
+
+/**
+ * file_r2_moves 行（迁移任务租约）。
+ * @typedef {{
+ *   file_id: string, object_key: string, upload_id: string|null, lease: string|null,
+ *   lease_until: number, updated_at: number, source_hash: string, parts: string
+ * }} R2MoveJob
+ */
+
+/**
+ * Telegram 分片清单里的单个分片（见 telegram.js 的 readTelegramManifest）。
+ * @typedef {{i: unknown, fileId?: unknown, size: unknown}} TelegramChunkPart
+ */
+
 const PREFIX = '__kvault_internal/moved/';
 const DAY = 86400000;
 const leaseTime = 5 * 60000;
+/** @param {unknown} body @param {number} [status] @returns {Response} */
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+/** @param {string} message @param {number} status @returns {Response} */
 const fail = (message, status) => json({ success: false, error: message }, status);
+/** @param {any} result @returns {boolean} */
 const changed = result => result.meta?.changes > 0;
 
+/**
+ * @param {D1FileRow} row - files 表行
+ * @returns {Promise<string>}
+ */
 async function sourceHash(row) {
   const snapshot = [row.kv_key, row.storage, row.storage_key, row.storage_extra, row.uploaded_at, row.file_size];
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(snapshot)));
@@ -20,6 +45,11 @@ async function sourceHash(row) {
 }
 
 // Cleanup only while holding this job's lease. Its private object key is never reused.
+/**
+ * @param {any} env - Pages 环境
+ * @param {R2MoveJob} job - 迁移任务
+ * @returns {Promise<void>}
+ */
 async function discard(env, job) {
   const db = env.DB;
   const used = await db.prepare("SELECT 1 FROM files WHERE storage = 'r2' AND storage_key = ? LIMIT 1")
@@ -39,10 +69,19 @@ async function discard(env, job) {
     .bind(job.object_key, job.lease).run();
 }
 
+/**
+ * @param {any} error - 抛出的任意值
+ * @returns {boolean}
+ */
 function isMissingUpload(error) {
   return /NoSuchUpload|specified multipart upload does not exist|10024/i.test(String(error?.message || error));
 }
 
+/**
+ * @param {any} db - D1 绑定
+ * @param {string} fileId
+ * @returns {Promise<R2MoveJob|null>}
+ */
 async function claim(db, fileId) {
   const now = Date.now();
   return db.prepare(`UPDATE file_r2_moves SET lease = ?, lease_until = ?
@@ -50,6 +89,10 @@ async function claim(db, fileId) {
     .bind(crypto.randomUUID(), now + leaseTime, fileId, now).first();
 }
 
+/**
+ * @param {any} env - Pages 环境
+ * @returns {Promise<void>}
+ */
 async function reapOne(env) {
   const old = await env.DB.prepare(`SELECT file_id FROM file_r2_moves
     WHERE updated_at < ? AND lease_until <= ? ORDER BY updated_at LIMIT 1`)
@@ -70,6 +113,11 @@ async function reapOne(env) {
   }
 }
 
+/**
+ * @param {any} db - D1 绑定
+ * @param {R2MoveJob} job - 迁移任务
+ * @returns {Promise<unknown>}
+ */
 function release(db, job) {
   return db.prepare('UPDATE file_r2_moves SET lease = NULL, lease_until = 0 WHERE object_key = ? AND lease = ?')
     .bind(job.object_key, job.lease).run();
@@ -77,9 +125,17 @@ function release(db, job) {
 
 // R2 requires a known byte length for synthetic streams. FixedLengthStream also
 // rejects a truncated or overlong Telegram response before a part can be committed.
+/**
+ * @param {Response} response - Telegram 源响应
+ * @param {number} size - 已声明的字节数
+ * @param {(stream: ReadableStream) => Promise<any>} write - 接收定长流的写入方
+ * @returns {Promise<any>} write 的返回值
+ */
 async function writeStream(response, size, write) {
   if (!response.body || !Number.isSafeInteger(size) || size < 0) throw new Error('Invalid source length');
-  const stream = new FixedLengthStream(size);
+  // FixedLengthStream 是 workerd 全局，TS 5.9 的 DOM lib 未声明；经 globalThis
+  // 在调用时读取，同一全局（第 6 批做法）。
+  const stream = new (/** @type {any} */ (globalThis).FixedLengthStream)(size);
   const abort = new AbortController();
   const pipe = response.body.pipeTo(stream.writable, { signal: abort.signal });
   try {
@@ -90,12 +146,24 @@ async function writeStream(response, size, write) {
   }
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @param {D1FileRow} row - files 表行
+ * @param {R2MoveJob} job - 迁移任务
+ * @param {{metadata: FileMetadata}} record - 行转出的文件记录
+ * @param {number} total - 源文件总字节数
+ * @param {boolean} chunked - 是否走 Telegram 分片
+ * @returns {Promise<{object: any}|Response|null>}
+ */
 async function copyStep(context, row, job, record, total, chunked) {
   const { env } = context;
   const bucket = env.R2_BUCKET;
   const options = { httpMetadata: { contentType: row.mime || 'application/octet-stream' } };
   const parts = JSON.parse(job.parts);
-  const firstSize = Number(record.metadata.telegramChunks?.find(part => Number(part.i) === 0)?.size);
+  // telegramChunks 在 FileMetadata 里经 Record 索引读出是 unknown；按
+  // readTelegramManifest 的真实形状（分片数组）转换。
+  const chunks = /** @type {TelegramChunkPart[]|undefined} */ (record.metadata.telegramChunks);
+  const firstSize = Number(chunks?.find(part => Number(part.i) === 0)?.size);
   const partSize = firstSize >= 5 * 1024 * 1024 && firstSize <= CHUNK_SIZE_TELEGRAM ? firstSize : CHUNK_SIZE_TELEGRAM;
   const offset = parts.length * partSize;
   const end = Math.min(total, offset + partSize) - 1;
@@ -109,8 +177,14 @@ async function copyStep(context, row, job, record, total, chunked) {
       await source.body?.cancel();
       throw new Error('Unexpected Telegram response');
     }
-    await writeStream(source, size, stream => bucket.put(job.object_key, stream, options));
-    return null;
+    const receipt = await writeStream(source, size, stream => bucket.put(job.object_key, stream, options));
+    // The fixed-length pipe has finished and this private key is only used
+    // by this job. A successful native PUT already confirms its object size.
+    const object = row.storage === 'telegram' && !record.metadata.collectTelegram &&
+      total === size && size > 0 && receipt?.key === job.object_key && receipt.size === size &&
+      typeof receipt.etag === 'string' && receipt.etag.trim() &&
+      typeof receipt.version === 'string' && receipt.version.trim() ? receipt : null;
+    return { object };
   }
 
   if (!job.upload_id) {
@@ -141,6 +215,14 @@ async function copyStep(context, row, job, record, total, chunked) {
   return json({ success: true, done: false, bytes: end + 1, total });
 }
 
+/**
+ * @param {any} env - Pages 环境
+ * @param {D1FileRow} row - files 表行
+ * @param {R2MoveJob} job - 迁移任务
+ * @param {number} size - R2 对象字节数
+ * @param {{metadata: FileMetadata}} record - 行转出的文件记录
+ * @returns {Promise<boolean>}
+ */
 async function switchStorage(env, row, job, size, record) {
   const db = env.DB;
   const now = Date.now();
@@ -169,19 +251,31 @@ async function switchStorage(env, row, job, size, record) {
   return changed(switched);
 }
 
+/**
+ * @param {any} env - Pages 环境
+ * @param {D1FileRow} row - files 表行
+ * @returns {Promise<Response>}
+ */
 async function finish(env, row) {
   const key = row.kv_key || row.id;
   invalidateFileList();
   await invalidateFileLookup(env, key);
   let warning;
   try {
-    await putKvFileMetadata(env, key, rowToRecord(row).metadata);
+    // rowToRecord 只在行本身为 null 时返回 null；这里行已确认存在。
+    await putKvFileMetadata(env, key, /** @type {{metadata: FileMetadata}} */ (rowToRecord(row)).metadata);
   } catch {
     warning = '文件已移动到 R2，旧版 KV 索引同步失败。Telegram 源副本保留在回收站。';
   }
   return json({ success: true, done: true, bytes: row.file_size, total: row.file_size, warning });
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @param {string} id - 文件 id 或 kvKey
+ * @param {boolean} start - 是否先回收过期任务
+ * @returns {Promise<Response>}
+ */
 async function step(context, id, start) {
   const { env } = context;
   if (!env.R2_BUCKET) return fail('请先绑定用于保存文件的 R2_BUCKET。', 503);
@@ -195,7 +289,7 @@ async function step(context, id, start) {
   if (row.storage === 'r2' && row.storage_key?.startsWith(PREFIX)) return finish(env, row);
   if (!['telegram', 'kv'].includes(row.storage)) return fail('只能移动 Telegram 文件。', 409);
 
-  const record = rowToRecord(row);
+  const record = /** @type {{metadata: FileMetadata}} */ (rowToRecord(row));
   const chunked = record.metadata.telegramChunked === true;
   const total = chunked ? readTelegramManifest(record.metadata).totalSize : row.file_size;
   const hash = await sourceHash(row);
@@ -211,9 +305,9 @@ async function step(context, id, start) {
     // A previous request may have committed the object and lost its response.
     let object = await env.R2_BUCKET.head(job.object_key);
     if (!object) {
-      const progress = await copyStep(context, row, job, record, total, chunked);
-      if (progress) return progress;
-      object = await env.R2_BUCKET.head(job.object_key);
+      const result = await copyStep(context, row, job, record, total, chunked);
+      if (result instanceof Response) return result;
+      object = result?.object ?? await env.R2_BUCKET.head(job.object_key);
     }
     if (!object) throw new Error('R2 object unavailable');
     if (total && object.size !== total) {
@@ -232,6 +326,10 @@ async function step(context, id, start) {
   }
 }
 
+/**
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequestPost(context) {
   const { request } = context;
   const origin = request.headers.get('Origin');

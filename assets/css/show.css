@@ -72,13 +72,13 @@ a { color: inherit; }
   white-space: nowrap;
 }
 .show-header.has-title .show-header__title { opacity: 1; }
-.home-link, .show-footer a {
+.home-link {
   font: 600 1.15rem var(--serif);
   letter-spacing: -.035em;
   text-decoration: none;
+  justify-self: start;
 }
-.home-link { justify-self: start; }
-.home-link:hover, .show-footer a:hover { color: var(--accent); }
+.home-link:hover { color: var(--accent); }
 .share-tools { position: relative; justify-self: end; }
 .pill {
   display: inline-flex;
@@ -189,42 +189,13 @@ a { color: inherit; }
 }
 
 /* ── 标签快速筛选栏（三套样式共用，外观随主题自适应） ── */
+.show-filter:has(> [hidden]) { display: none; }
 .show-filter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: .55rem;
   padding-block: 0 1.8rem;
-}
-.show-filter__btn {
-  display: inline-flex;
-  align-items: center;
-  gap: .4rem;
-  min-height: 36px;
-  padding: .4rem .9rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--control);
-  color: var(--quiet);
-  font: 500 .82rem/1.1 inherit;
-  cursor: pointer;
-  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms var(--ease-print);
-}
-.show-filter__btn:hover {
-  border-color: var(--accent);
-  color: var(--ink);
-  background: var(--paper);
-}
-.show-filter__btn:active { transform: scale(.96); }
-.show-filter__btn.is-active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-.show-filter__count {
-  font: 500 .72rem/1 var(--mono);
-  opacity: .72;
-  font-variant-numeric: tabular-nums;
 }
 
 /* ── 默认样式主体（纸感手记 · 照片叠） ── */
@@ -398,6 +369,8 @@ a { color: inherit; }
   color: inherit;
   text-align: center;
   font-size: .88rem;
+  align-content: center;
+  gap: .45rem;
 }
 .stack__details { align-items: flex-start; min-height: 44px; gap: .75rem; }
 .stack__controls {
@@ -500,23 +473,6 @@ html[data-show-style="gallery"] .show-filter {
   padding-block: .2rem 2rem;
   border-bottom: 1px solid var(--line);
   margin-bottom: 2.2rem;
-}
-html[data-show-style="gallery"] .show-filter__btn {
-  border-radius: 4px;
-  background: transparent;
-  border-color: transparent;
-  padding: .45rem .8rem;
-  letter-spacing: .04em;
-}
-html[data-show-style="gallery"] .show-filter__btn:hover {
-  background: #ffffff0a;
-  border-color: var(--line);
-  color: var(--ink);
-}
-html[data-show-style="gallery"] .show-filter__btn.is-active {
-  background: #c9a66b1a;
-  border-color: #c9a66b66;
-  color: var(--accent);
 }
 html[data-show-style="gallery"] .journal__header {
   display: none;
@@ -675,8 +631,7 @@ html[data-show-style="filmstrip"] .show-header__title {
   letter-spacing: -.03em;
   text-transform: uppercase;
 }
-html[data-show-style="filmstrip"] .home-link,
-html[data-show-style="filmstrip"] .show-footer a {
+html[data-show-style="filmstrip"] .home-link {
   font: 600 .88rem/1 var(--mono);
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -745,17 +700,6 @@ html[data-show-style="filmstrip"] .cover__work:empty::before {
 }
 html[data-show-style="filmstrip"] .show-filter {
   padding-block: 0 2rem;
-}
-html[data-show-style="filmstrip"] .show-filter__btn {
-  border-radius: 2px;
-  font-family: var(--mono);
-  font-size: .76rem;
-  letter-spacing: .04em;
-}
-html[data-show-style="filmstrip"] .show-filter__btn.is-active {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: #fff;
 }
 html[data-show-style="filmstrip"] .journal__header {
   display: none;
@@ -1055,26 +999,10 @@ html[data-show-style="filmstrip"] .lightbox__media {
 .lightbox__text { max-height: 15dvh; overflow: auto; }
 .lightbox__text h2 { margin: 0; font: normal clamp(1.12rem, 3vw, 1.65rem)/1.25 var(--serif); }
 
-/* ── 状态区与页脚 ── */
+/* ── 状态区 ── */
 .show-status { display: grid; justify-items: center; text-align: center; padding: 0 0 3rem; color: var(--quiet); }
 .show-status p { margin: 0 0 .75rem; }
 .show-status p:empty { display: none; }
-.show-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 1rem;
-  min-height: 78px;
-  border-top: 1px solid var(--line);
-  color: var(--quiet);
-  font-size: .82rem;
-}
-.show-footer__style {
-  font: 500 .74rem/1 var(--mono);
-  letter-spacing: .08em;
-  opacity: .72;
-}
-.show-footer__style:empty { display: none; }
 
 @media (max-width: 960px) {
   .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1111,7 +1039,7 @@ html[data-show-style="filmstrip"] .lightbox__media {
   .stack__count { min-width: 2.25rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pill, .show-header, .stack__arrow, .lightbox__button, .show-filter__btn,
+  .pill, .show-header, .stack__arrow, .lightbox__button,
   .gallery-tile, .film-frame, .film-chapter__btn { transition: none; }
   .cover h1, .stack__pile { transform: none; }
   .cover__tag { opacity: 1; }

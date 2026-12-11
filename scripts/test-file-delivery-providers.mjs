@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { onRequest } from '../functions/file/[[path]].js';
+import { STORAGE_CAPABILITIES, STORAGE_MODES } from '../functions/utils/storage-capabilities.js';
+
+// Exercise the public entry and the real adapter. Only KV and the provider's
+// network transport are synthetic. Keep specialized R2 and Telegram cases in
+// their separate suites as well, especially Telegram virtual multipart.
+const file = 'report.txt';
+const bytes = '0123456789';
+const updatedAt = Date.UTC(2025, 1, 3);
+const cases = [
+  {
+    store: 'telegram', key: 'provider-contract-tg.txt', fields: { telegramFileId: 'provider-contract-tg' },
+    env: { TG_BOT_TOKEN: '123456:fixture', CUSTOM_BOT_API_URL: 'https://telegram.test' },
+    metadataUrl: 'https://telegram.test/bot123456:fixture/getFile?file_id=provider-contract-tg',
+    metadataResult: { ok: true, result: { file_id: 'provider-contract-tg', file_path: file } },
+    objectUrl: 'https://telegram.test/file/bot123456:fixture/' + file,
+  },
+  {
+    store: 'r2', key: 'r2:' + file, fields: { r2Key: file }, env: {},
+  },
+  {
+    store: 's3', key: 's3:' + file, fields: { s3Key: file },
+    env: { S3_ENDPOINT: 'https://s3.test', S3_BUCKET: 'fixture', S3_ACCESS_KEY_ID: 'local', S3_SECRET_ACCESS_KEY: 'local' },
+    objectUrl: 'https://s3.test/fixture/' + file,
+  },
+  {
+    store: 'discord', key: 'discord:' + file,
+    fields: { discordChannelId: '10', discordMessageId: '20' }, env: { DISCORD_BOT_TOKEN: 'fixture' },
+    metadataUrl: 'https://discord.com/api/v10/channels/10/messages/20',
+    objectUrl: 'https://attachments.test/' + file,
+  },
+  {
+    store: 'huggingface', key: 'hf:' + file, fields: { hfPath: file }, env: { HF_REPO: 'local/fixture' },
+    objectUrl: 'https://huggingface.co/datasets/local/fixture/resolve/main/' + file,
+  },
+  {
+    store: 'webdav', key: 'webdav:' + file, fields: { webdavPath: file },
+    env: { WEBDAV_BASE_URL: 'https://dav.test/files', WEBDAV_BEARER_TOKEN: 'fixture' },
+    objectUrl: 'https://dav.test/files/' + file,
+  },
+  {
+    store: 'github', key: 'github:' + file, fields: { githubPath: file, githubMode: 'contents' },
+    env: { GITHUB_API_BASE: 'https://git.test', GITHUB_REPO: 'local/fixture', GITHUB_TOKEN: 'fixture' },
+    objectUrl: 'https://git.test/repos/local/fixture/contents/' + file,
+  },
+];
+
+test('the common adapter suite covers all seven advertised backends', () => {
+  assert.deepEqual(cases.map(c => c.store), STORAGE_MODES);
+});
+
+for (const c of cases) {
+  test(c.store + ': public route serves named bytes, metadata, and a bounded Range', async t => {
+    const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };
+    const env = { ...c.env, img_url: {
+      async get() { return null; },
+      async put() {},
+      async getWithMetadata(key) { return key === c.key ? { value: '', metadata } : { value: null, metadata: null }; },
+    } };
+    const serve = (method = 'GET', headers = {}, query = '') => onRequest({
+      request: new Request('https://vault.test/file/' + c.key + query, { method, headers }),
+      params: { path: c.key }, env,
+    });
+
+    const reads = [];
+    let honorRange = true;
+    if (c.store === 'r2') env.R2_BUCKET = {
+      async head(key) {
+        assert.equal(key, file);
+        reads.push(['HEAD', null]);
+        return { size: bytes.length };
+      },
+      async get(key, options) {
+        assert.equal(key, file);
+        const range = options?.range;
+        if (range) assert.deepEqual(range, { offset: 2, length: 4 });
+        reads.push(['GET', range ? 'bytes=2-5' : null]);
+        return { size: bytes.length, body: new Blob([range ? bytes.slice(2, 6) : bytes]).stream() };
+      },
+    };
+    const fetchMock = t.mock.method(globalThis, 'fetch', async (input, init = {}) => {
+      const req = new Request(input, init);
+      if (c.metadataUrl && req.url === c.metadataUrl) {
+        return Response.json(c.metadataResult || { attachments: [{ url: c.objectUrl, filename: file, size: bytes.length }] });
+      }
+      assert.equal(req.url, c.objectUrl);
+      const range = req.headers.get('Range');
+      reads.push([req.method, range]);
+      assert.ok(range === null || range === 'bytes=2-5');
+      const partial = range && honorRange;
+      const body = partial ? bytes.slice(2, 6) : bytes;
+      return new Response(req.method === 'HEAD' ? null : body, { status: partial ? 206 : 200, headers: {
+        'Content-Length': String(body.length), ...(partial ? { 'Content-Range': 'bytes 2-5/10' } : {}),
+      } });
+    });
+
+    const full = await serve('GET', {}, '?dl=1');
+    assert.equal(full.status, 200);
+    assert.match(full.headers.get('Content-Disposition'), /^attachment; filename="report\.txt"/);
+    assert.equal(full.headers.get('Content-Length'), '10');
+    assert.equal(full.headers.get('Content-Type'), 'text/plain');
+    assert.equal(full.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(full.headers.get('Last-Modified'), new Date(updatedAt).toUTCString());
+    const tag = full.headers.get('ETag');
+    assert.match(tag, /^"[0-9a-f]{16}"$/);
+    assert.equal(await full.text(), bytes);
+    assert.deepEqual(reads, [['GET', null]]);
+
+    const partial = await serve('GET', { Range: 'bytes=2-5', 'If-Range': tag });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get('Content-Range'), 'bytes 2-5/10');
+    assert.equal(partial.headers.get('Content-Length'), '4');
+    assert.match(partial.headers.get('Content-Disposition'), /^inline;/);
+    assert.equal(await partial.text(), '2345');
+    assert.deepEqual(reads.at(-1), ['GET', 'bytes=2-5']);
+
+    const head = await serve('HEAD');
+    assert.equal(head.status, 200);
+    assert.equal(head.body, null);
+    assert.equal(head.headers.get('Content-Length'), '10');
+    assert.equal(head.headers.get('ETag'), tag);
+    // GitHub Contents provides a GET body; the outer route still strips it for HEAD.
+    if (c.store !== 'github') assert.deepEqual(reads.at(-1), ['HEAD', null]);
+
+    const before = fetchMock.mock.callCount();
+    const beforeReads = reads.length;
+    const unchanged = await serve('GET', { 'If-None-Match': tag });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.body, null);
+    assert.equal(unchanged.headers.get('ETag'), tag);
+    assert.equal(fetchMock.mock.callCount(), before, '304 makes no provider request');
+    assert.equal(reads.length, beforeReads, '304 also avoids native R2 reads');
+
+    if (STORAGE_CAPABILITIES[c.store].downloadRange.startsWith('upstream')) {
+      honorRange = false;
+      const fallback = await serve('GET', { Range: 'bytes=2-5' });
+      assert.equal(fallback.status, 200, 'upstream 200 is not a fabricated 206');
+      assert.equal(fallback.headers.get('Content-Range'), null);
+      assert.equal(await fallback.text(), bytes);
+      assert.deepEqual(reads.at(-1), ['GET', 'bytes=2-5']);
+    }
+
+  });
+}
+
+test('WebDAV GET: a first terminal error is cancelled, but a failure after auth fallback still supplies the diagnostic', async t => {
+  const c = cases.find(row => row.store === 'webdav');
+  const metadata = { storageType: c.store, fileName: file, fileSize: bytes.length, updatedAt, ...c.fields };
+  const env = { ...c.env, WEBDAV_USERNAME: 'fixture', WEBDAV_PASSWORD: 'fixture', img_url: {
+    async getWithMetadata(key) { return key === c.key ? { value: '', metadata } : { value: null, metadata: null }; },
+  } };
+  const serve = () => onRequest({
+    request: new Request('https://vault.test/file/' + c.key), params: { path: c.key }, env,
+  });
+  const auth = [];
+  let serveError;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const req = new Request(input, init);
+    assert.equal(req.url, c.objectUrl);
+    assert.equal(req.method, 'GET');
+    auth.push(req.headers.get('Authorization')?.split(' ')[0] || 'none');
+    return serveError();
+  });
+  for (const status of [429, 500, 502]) {
+    auth.length = 0;
+    let pulls = 0, cancels = 0;
+    serveError = () => new Response(new ReadableStream({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(new TextEncoder().encode('Too many subrequests'));
+        controller.close();
+      },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 }), { status });
+    const response = await serve();
+    assert.equal(response.status, 502);
+    assert.equal(await response.text(), 'File proxy error');
+    assert.equal(response.headers.get('Retry-After'), null);
+    assert.match(response.headers.get('Cache-Control'), /no-store/);
+    assert.deepEqual(auth, ['Bearer']);
+    assert.equal(pulls, 0, 'do not drain an unused terminal error body');
+    assert.equal(cancels, 1);
+  }
+
+  auth.length = 0;
+  serveError = () => auth.length === 1
+    ? new Response('not authorized', { status: 401 })
+    : new Response('Too many subrequests', { status: 500 });
+  const budget = await serve();
+  assert.equal(budget.status, 503);
+  assert.equal(await budget.text(), 'Worker request budget exhausted');
+  assert.equal(budget.headers.get('Retry-After'), '2');
+  assert.match(budget.headers.get('Cache-Control'), /no-store/);
+  assert.deepEqual(auth, ['Bearer', 'Basic']);
+});

@@ -1,3 +1,4 @@
+import { emitOperationalEvent } from '../utils/operational-events.js';
 /**
  * WebDAV **服务端** 路由（`/dav/*`）。
  *
@@ -37,7 +38,6 @@
  */
 
 import {
-  authenticateWebdav,
   buildMultiStatus,
   davCopyDirectory,
   davCopyFile,
@@ -55,6 +55,8 @@ import {
 } from '../utils/webdav-server.js';
 import { onRequest as fileHandler } from '../file/[[path]].js';
 import { isDavSegment, readWebdavMount } from '../utils/webdav-mount.js';
+import { authFailureHeaders } from '../utils/auth-failure-guard.js';
+import { authenticateIncomingWebdav } from '../utils/webdav-auth.js';
 
 /** WebDAV 挂载前缀。 */
 const MOUNT = '/dav';
@@ -131,7 +133,7 @@ function errorResponse(error) {
   if (code === 'PAYLOAD_TOO_LARGE') return textResponse(message, 413);
   if (code === 'MOUNT_UNAVAILABLE') return textResponse(message, 503, { 'X-WebDAV-Mount': 'unavailable' });
   if (code === 'BAD_REQUEST') return textResponse(message, 400);
-  console.error('WebDAV error:', message);
+  console.error('WebDAV request failed');
   return textResponse(message, 500);
 }
 
@@ -144,11 +146,17 @@ export async function onRequest(context) {
   const method = String(request.method || 'GET').toUpperCase();
 
   try {
-    const auth = await authenticateWebdav(request, env);
+    const auth = await authenticateIncomingWebdav(request, env);
 
     // 未启用 → 一律 404（连 OPTIONS 也不放行，彻底隐藏）
     if (auth.disabled) {
       return notFound();
+    }
+    if (auth.retryAfterMs) {
+      emitOperationalEvent('auth_throttled', 'webdav');
+      // No fresh challenge on 429: clients should back off instead of re-prompting.
+      return textResponse('Too many authentication attempts. Try again later.', 429,
+        authFailureHeaders(auth.retryAfterMs));
     }
     if (auth.unauthorized) {
       return unauthorized();
@@ -327,7 +335,7 @@ async function handleGet(context, davPath, scoped) {
   const { env, request } = context;
   if (!davPath) return notFound('根目录不可下载。');
 
-  const stat = await statDavPath(env, davPath, scoped);
+  const stat = await statDavPath(env, davPath, scoped, { downloadLocator: true });
   if (stat.type === 'none') return notFound('文件不存在。');
   if (stat.type === 'folder') return notFound('目标是目录。');
 

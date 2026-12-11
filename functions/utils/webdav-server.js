@@ -1,3 +1,4 @@
+import { collectTelegramEnv } from './collect-telegram-storage.js';
 import { deleteTelegramMessagesBatch, readTelegramManifest } from './telegram.js';
 /**
  * WebDAV **服务端** 核心逻辑。
@@ -68,6 +69,9 @@ import {
 } from './telegram.js';
 
 const MB = 1024 * 1024;
+// Only optimize the measured COPY window; other sizes keep the original path.
+const MIN_STREAMED_R2_COPY_BYTES = 24 * MB;
+const MAX_STREAMED_R2_COPY_BYTES = 40 * MB;
 
 /**
  * WebDAV PUT 的单文件上限。
@@ -376,9 +380,11 @@ export async function listDavChildren(env, folderPath, scoped = false) {
  *
  * @param {object} env
  * @param {string} davPath
+ * @param {boolean|string} scoped
+ * @param {{downloadLocator?: boolean}} options - 仅挂载 GET/HEAD 可省去整行元数据。
  * @returns {Promise<{type:'file'|'folder'|'none', record?:object, kvKey?:string}>}
  */
-export async function statDavPath(env, davPath, scoped = false) {
+export async function statDavPath(env, davPath, scoped = false, { downloadLocator = false } = {}) {
   const normalized = scoped ? davPath : normalizeDavPath(davPath, '');
   if (!normalized) return { type: 'folder' };
 
@@ -391,13 +397,16 @@ export async function statDavPath(env, davPath, scoped = false) {
 
   if (isD1Enabled(env)) {
     const { folderPath, name } = splitDavPath(normalized, scoped);
+    // /file 会重新权威读取整行并校验权限；挂载下载在这里只需要稳定键和类型。
+    const locateOnly = scoped && downloadLocator;
     const row = await env.DB.prepare(`
-      SELECT * FROM files WHERE trashed_at IS NULL AND (
+      SELECT ${locateOnly ? 'id, kv_key, is_folder' : '*'} FROM files WHERE trashed_at IS NULL AND (
         (is_folder = 1 AND id = ? AND folder_path = ?) OR
         (is_folder = 0 AND (folder_path = ? OR (? = '' AND folder_path IS NULL)) AND file_name = ?)
       ) ORDER BY is_folder DESC, uploaded_at DESC, id LIMIT 1
     `).bind('folder:' + normalized, normalized, folderPath, folderPath, name).first();
     if (row?.is_folder) return { type: 'folder' };
+    if (row && locateOnly) return { type: 'file', kvKey: row.kv_key || row.id };
     if (row) return {
       type: 'file', record: rowToRecord(row), kvKey: row.kv_key || row.id, id: row.id,
       location: {
@@ -441,20 +450,24 @@ function normalizeExtension(fileName) {
 /**
  * 把文件写进 Telegram（sendDocument 支持流式上传）。
  *
- * @param {ArrayBuffer} buffer
+ * @param {ArrayBuffer|Blob} body
  * @param {string} fileName
  * @param {string} mime
  * @param {object} env
  * @returns {Promise<{storageKey:string, extra:object}>}
  */
-async function putToTelegram(buffer, fileName, mime, env) {
+async function putToTelegram(body, fileName, mime, env) {
   const chatId = envValue(env, 'TG_CHAT_ID');
   if (!chatId) throw new Error('Telegram 未配置（缺少 TG_CHAT_ID）。');
 
+  // PUT 和 Telegram COPY 可复用不可变 Blob；仅在 MIME 不同时改标签。
+  const type = mime || 'application/octet-stream';
+  if (body instanceof Blob && body.type !== type) body = body.slice(0, body.size, type);
+  const filePart = () => body instanceof Blob ? body : new Blob([body], { type });
   const form = new FormData();
   form.append('chat_id', chatId);
   const { method, field } = getTelegramUploadMethodAndField(mime);
-  form.append(field, new Blob([buffer], { type: mime || 'application/octet-stream' }), fileName);
+  form.append(field, filePart(), fileName);
 
   const response = await fetch(buildTelegramBotApiUrl(env, method), {
     method: 'POST',
@@ -469,7 +482,7 @@ async function putToTelegram(buffer, fileName, mime, env) {
   if (method === 'sendAudio' && !pickTelegramFileId(data)) {
     const retry = new FormData();
     retry.append('chat_id', chatId);
-    retry.append('document', new Blob([buffer], { type: mime || 'application/octet-stream' }), fileName);
+    retry.append('document', filePart(), fileName);
     const retryRes = await fetch(buildTelegramBotApiUrl(env, 'sendDocument'), {
       method: 'POST',
       body: retry,
@@ -499,37 +512,98 @@ async function putToTelegram(buffer, fileName, mime, env) {
  *
  * @returns {Promise<{storageKey:string, extra:object}>}
  */
-async function putToR2(buffer, fileName, mime, env) {
+async function putToR2(buffer, fileName, mime, env, copySize) {
   if (!env?.R2_BUCKET) throw new Error('R2 未配置（缺少 R2_BUCKET 绑定）。');
   const objectKey = `${randomId('r2')}.${normalizeExtension(fileName)}`;
-  await env.R2_BUCKET.put(objectKey, buffer, {
+  const options = {
     httpMetadata: { contentType: mime || 'application/octet-stream' },
     customMetadata: { fileName, uploadTime: String(Date.now()) },
-  });
+  };
+  if (copySize === undefined) await env.R2_BUCKET.put(objectKey, buffer, options);
+  else await putFixedR2Copy(buffer, copySize, stream => env.R2_BUCKET.put(objectKey, stream, options));
   return {
     storageKey: objectKey,
     extra: { r2Key: objectKey },
   };
 }
 
+const davCopySizeError = () => new Error('读取源文件失败或长度不匹配。');
+
+async function putFixedR2Copy(reader, size, write) {
+  const fixed = new FixedLengthStream(size);
+  const writer = fixed.writable.getWriter();
+  let sourceError, stopping = false;
+  async function readStep(read) {
+    try { return await read(); }
+    catch (error) { if (!stopping) sourceError = error; throw error; }
+  }
+  function mismatch() {
+    const error = davCopySizeError();
+    if (!stopping) sourceError = error;
+    throw error;
+  }
+  const pump = (async () => {
+    for (let received = 0; received < size;) {
+      const count = Math.min(1024 * 1024, size - received);
+      const { value } = await readStep(() => reader.readAtLeast(count, new Uint8Array(count)));
+      if (value?.byteLength !== count) mismatch();
+      received += count;
+      if (received === size) {
+        // Keep the final bytes out of R2 until the source has really ended.
+        const tail = await readStep(() => reader.read(new Uint8Array(1)));
+        if (!tail.done) mismatch();
+      }
+      await writer.write(value);
+    }
+    await writer.close();
+  })();
+  const put = Promise.resolve().then(() => write(fixed.readable));
+  try {
+    await Promise.all([pump, put]);
+  } catch (error) {
+    stopping = true;
+    void reader.cancel(error).catch(() => {});
+    void writer.abort(error).catch(() => {});
+    await Promise.allSettled([pump, put]);
+    throw sourceError || error;
+  } finally {
+    reader.releaseLock();
+    writer.releaseLock();
+  }
+}
+
+function tryDavR2CopyReader(body) {
+  if (typeof ReadableStreamBYOBReader !== 'function' ||
+      typeof ReadableStreamBYOBReader.prototype.readAtLeast !== 'function') return null;
+  try {
+    const reader = body.getReader({ mode: 'byob' });
+    if (typeof reader.readAtLeast === 'function') return reader;
+    reader.releaseLock();
+    return null;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return null;
+  }
+}
+
 /**
  * 统一的后端写入入口。
  *
- * @param {ArrayBuffer} buffer
+ * @param {ArrayBuffer|Blob} body - Telegram 可传入不可变 Blob
  * @param {string} fileName
  * @param {string} mime
  * @param {string} backend - telegram / r2（其他后端暂不支持 WebDAV 写入）
  * @param {object} env
  */
-async function putToBackend(buffer, fileName, mime, backend, env) {
+async function putToBackend(body, fileName, mime, backend, env) {
   const mode = normalizeWebdavBackend(backend);
-  if (mode === 'r2') return { ...(await putToR2(buffer, fileName, mime, env)), backend: 'r2' };
+  if (mode === 'r2') return { ...(await putToR2(body, fileName, mime, env)), backend: 'r2' };
   if (mode !== 'telegram') {
     throw new Error(
       `WebDAV 服务端当前仅支持 telegram / r2 作为写入后端（当前为 ${mode}）。请在后台存储设置中切换。`
     );
   }
-  return { ...(await putToTelegram(buffer, fileName, mime, env)), backend: 'telegram' };
+  return { ...(await putToTelegram(body, fileName, mime, env)), backend: 'telegram' };
 }
 
 /**
@@ -573,12 +647,13 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
   const { folderPath, name } = splitDavPath(normalized, scoped);
   if (!name) throw new Error('缺少文件名。');
 
-  const buffer = await request.arrayBuffer();
-  if (!buffer || buffer.byteLength === 0) {
+  const body = normalizeWebdavBackend(backend) === 'telegram' ? await request.blob() : await request.arrayBuffer();
+  const fileSize = body instanceof Blob ? body.size : body.byteLength;
+  if (fileSize === 0) {
     // 允许 0 字节文件（有些客户端会用它占位），但要在日志里留痕
     console.warn('WebDAV PUT: 收到 0 字节文件', normalized);
   }
-  if (buffer.byteLength > WEBDAV_MAX_FILE_SIZE) {
+  if (fileSize > WEBDAV_MAX_FILE_SIZE) {
     const limitMb = Math.round(WEBDAV_MAX_FILE_SIZE / MB);
     const err = new Error(`文件超过 WebDAV 单文件上限（${limitMb}MB）。`);
     err.code = 'PAYLOAD_TOO_LARGE';
@@ -596,7 +671,7 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
   }
   const existed = existing.type === 'file';
 
-  const stored = await putToBackend(buffer, name, mime, backend, env);
+  const stored = await putToBackend(body, name, mime, backend, env);
 
   const metadata = {
     TimeStamp: Date.now(),
@@ -604,7 +679,7 @@ export async function davPutFile(env, davPath, request, backend, scoped = false)
     Label: 'None',
     liked: false,
     fileName: name,
-    fileSize: buffer.byteLength,
+    fileSize,
     storageType: stored.backend,
     mime,
     ...(folderPath ? { folderPath } : {}),
@@ -954,11 +1029,14 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
   let stored, fileSize;
   if (sourceMetadata.telegramChunked && Array.isArray(sourceMetadata.telegramChunks)) {
     const manifest = readTelegramManifest(sourceMetadata);
+    if(sourceMetadata.collectTelegram && manifest.chunks.length>8)throw new Error('较大的 Telegram 收件请先下载或移动到 R2，再进行 WebDAV 复制。');
+    const sourceEnv=sourceMetadata.collectTelegram?collectTelegramEnv(env,sourceMetadata.collectTelegram):env;
+    if(!sourceEnv)throw new Error('Telegram intake source unavailable');
     const telegramChunks = [];
     try {
       for (const chunk of manifest.chunks) {
-        const bytes = await readTelegramBytes(env, chunk.fileId);
-        if (!bytes || bytes.byteLength !== chunk.size) throw new Error('Telegram 分片长度不匹配。');
+        const bytes = await readTelegramBody(sourceEnv, chunk.fileId, true);
+        if (!bytes || bytes.size !== chunk.size) throw new Error('Telegram 分片长度不匹配。');
         const part = await putToTelegram(bytes, name + '.part', 'application/octet-stream', env);
         telegramChunks.push({ i: chunk.i, size: chunk.size, fileId: part.extra.telegramFileId,
           msgId: part.extra.telegramMessageId });
@@ -974,12 +1052,20 @@ async function prepareDavCopy(env, srcStat, dest, scoped) {
       telegramChatId: envValue(env, 'TG_CHAT_ID'),
     } };
   } else {
-    const buffer = await readBackendBytes(env, srcStat);
-    if (!buffer || (sourceMetadata.fileSize != null && buffer.byteLength !== Number(sourceMetadata.fileSize))) {
-      throw new Error('读取源文件失败或长度不匹配。');
+    const backend = sourceMetadata.storageType || 'telegram';
+    const mode = normalizeWebdavBackend(backend);
+    const body = await readBackendBytes(env, srcStat, mode === 'telegram', scoped && mode === 'r2');
+    if (body?.r2CopyReader) {
+      fileSize = body.size;
+      stored = { ...(await putToR2(body.r2CopyReader, name, mime, env, fileSize)), backend: 'r2' };
+    } else {
+      const length = body instanceof Blob ? body.size : body?.byteLength;
+      if (!body || (sourceMetadata.fileSize != null && length !== Number(sourceMetadata.fileSize))) {
+        throw davCopySizeError();
+      }
+      fileSize = length;
+      stored = await putToBackend(body, name, mime, backend, env);
     }
-    fileSize = buffer.byteLength;
-    stored = await putToBackend(buffer, name, mime, sourceMetadata.storageType || 'telegram', env);
   }
   return {
     TimeStamp: Date.now(),
@@ -1127,7 +1213,7 @@ async function storeDavFile(env, path, metadata, existing, scoped) {
  * 读取某文件在后端的字节（用于 COPY）。
  * 仅支持 r2 与 telegram（WebDAV 可写后端）。
  */
-async function readBackendBytes(env, stat) {
+async function readBackendBytes(env, stat, telegramBlob, streamR2Copy) {
   const metadata = stat.record?.metadata || {};
   const storage = String(metadata.storageType || metadata.storage || '').toLowerCase();
 
@@ -1140,25 +1226,38 @@ async function readBackendBytes(env, stat) {
       maxDelayMs: 800,
     });
     if (!obj) return null;
+    if (streamR2Copy && typeof FixedLengthStream === 'function' &&
+        obj.key === key && Number.isSafeInteger(obj.size) &&
+        obj.size >= MIN_STREAMED_R2_COPY_BYTES && obj.size <= MAX_STREAMED_R2_COPY_BYTES &&
+        metadata.fileSize != null && obj.size === Number(metadata.fileSize) &&
+        obj.bodyUsed === false && obj.body instanceof ReadableStream && !obj.body.locked) {
+      const reader = tryDavR2CopyReader(obj.body);
+      if (reader) return { r2CopyReader: reader, size: obj.size };
+    }
     return await obj.arrayBuffer();
   }
 
   if (storage === 'telegram') {
     const fileId = metadata.telegramFileId || String(stat.kvKey).split('.')[0];
-    return readTelegramBytes(env, fileId);
+    const scoped=metadata.collectTelegram?collectTelegramEnv(env,metadata.collectTelegram):env;
+    // The private collect source and transfers to other backends keep their read contract.
+    return scoped ? readTelegramBody(scoped, fileId, telegramBlob && !metadata.collectTelegram) : null;
   }
 
   return null;
 }
 
-async function readTelegramBytes(env, fileId) {
-  const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`);
+async function readTelegramBody(env, fileId, asBlob = false) {
+  const options=env.COLLECT_TELEGRAM_READ_SCOPE?{redirect:'manual'}:{};
+  const res = await fetch(`${buildTelegramBotApiUrl(env, 'getFile')}?file_id=${encodeURIComponent(fileId)}`,options);
   const data = await res.json().catch(() => null);
   const filePath = data?.result?.file_path;
   if (!res.ok || !filePath) return null;
+  if(env.COLLECT_TELEGRAM_READ_SCOPE && !/^[A-Za-z0-9_/-]+\.[A-Za-z0-9]+$/.test(filePath))return null;
   const origin = envValue(env, 'TG_API_BASE') || 'https://api.telegram.org';
-  const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`);
-  return binRes.ok ? binRes.arrayBuffer() : null;
+  const binRes = await fetch(`${origin.replace(/\/+$/, '')}/file/bot${envValue(env, 'TG_BOT_TOKEN')}/${filePath}`,options);
+  if (!binRes.ok) return null;
+  return asBlob ? binRes.blob() : binRes.arrayBuffer();
 }
 
 export { MB };

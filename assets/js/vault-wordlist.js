@@ -1,3 +1,4 @@
+// @ts-check
 /*!
  * vault-wordlist.js —— 口令短语（passphrase）词表
  *
@@ -13,6 +14,12 @@
  */
 (function (global) {
   "use strict";
+
+  /**
+   * 口令短语词表（vault-core.js 的 generatePassphrase 用 words 取词，
+   * count 为词数；调用方缺词表时自行回退，见 vault-core.js 的 defaultWordlist）。
+   * @typedef {{words: string[], count: number}} VaultWordlistApi
+   */
 
   var WORDS = (
     "able acid acorn actor acute adapt admit adopt adult after again agent agile agree ahead alarm album alert alien align alike alive alley allow almond alone alpha altar amber amend among ample anchor ancient angel anger angle angry animal ankle answer antenna anthem apple april apron arbor arch arctic arena argue arise armor aroma around arrow artist ascot ashen aside asked asset atlas atom attic audio august aunt author autumn avenue awake award aware awning axis azure " +
@@ -42,7 +49,7 @@
     "zebra zen zero zest zigzag zinc zipper zone zoo zoom"
   ).split(/\s+/).filter(Boolean);
 
-  global.VaultWordlist = {
+  (/** @type {typeof globalThis & {VaultWordlist?: VaultWordlistApi}} */ (global)).VaultWordlist = {
     words: WORDS,
     count: WORDS.length,
   };

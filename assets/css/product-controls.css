@@ -1,0 +1,113 @@
+/* Opt-in product controls, based on admin Share and Settings. Marketing never loads this file. */
+.kv-segment {
+  display: inline-flex; align-items: center; gap: 2px; max-width: 100%;
+  padding: 2px; border-radius: 9px; background: rgba(15,23,42,.055);
+}
+.kv-segment__item {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  flex: none; min-height: 30px; padding: 0 11px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-muted); font: 560 .8rem/1.25 var(--font-sans, sans-serif);
+  cursor: pointer; white-space: nowrap; transition: var(--transition);
+}
+.kv-segment__item:hover { color: var(--text-main); }
+.kv-segment__item:is([aria-selected="true"], [aria-pressed="true"]) {
+  background: white; color: var(--text-main); font-weight: 620;
+  box-shadow: 0 1px 2px rgba(15,23,42,.10), 0 0 0 .5px rgba(15,23,42,.04);
+}
+.kv-segment__item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.kv-segment__item:disabled { opacity: .45; cursor: not-allowed; }
+html[data-show-style="gallery"] .kv-segment { --text-main: #f1f5f9; --text-muted: #cbd5e1; }
+.kv-segment__count { font-size: .72rem; opacity: .7; font-variant-numeric: tabular-nums; }
+.kv-segment--fill { display: flex; }
+.kv-segment--fill > .kv-segment__item { flex: 1 0 auto; }
+.kv-segment--wrap { flex-wrap: wrap; }
+.kv-segment--scroll { overflow-x: auto; scrollbar-width: thin; }
+:is(html[data-theme="dark"], html[data-show-style="gallery"]) .kv-segment { background: rgba(255,255,255,.08); }
+:is(html[data-theme="dark"], html[data-show-style="gallery"]) .kv-segment__item:is([aria-selected="true"], [aria-pressed="true"]) {
+  background: rgba(255,255,255,.16); box-shadow: 0 1px 2px rgba(0,0,0,.3);
+}
+@media (pointer: coarse) {
+  .kv-segment__item { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kv-segment__item { transition: none; }
+}
+
+/* Only the surface + command row are common: a modal and an anchored menu keep their own geometry, focus and permissions. */
+.kv-command-surface, .cfg-popover {
+  border-radius: 22px; --kv-corner-fill: #fff; background: var(--kv-corner-fill); color: var(--text-main);
+  box-shadow: 0 16px 48px -8px rgba(15,23,42,.18), 0 4px 14px -4px rgba(15,23,42,.06);
+  --command-hover: rgba(15,23,42,.06); --command-active: rgba(15,23,42,.09); --command-line: rgba(15,23,42,.07);
+}
+html[data-theme="dark"] :is(.kv-command-surface, .cfg-popover) {
+  --kv-corner-fill: #1e293b; background: var(--kv-corner-fill); box-shadow: 0 18px 48px -6px rgba(0,0,0,.55), 0 0 0 1px rgba(148,163,184,.16);
+  --command-hover: rgba(255,255,255,.09); --command-active: rgba(255,255,255,.1); --command-line: rgba(148,163,184,.14);
+}
+.kv-command-surface .kv-command-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; min-height: 46px; padding: 11px 20px; border: 0;
+  background: transparent; color: var(--text-main); font: inherit; font-size: .95rem; font-weight: 480;
+  text-align: start; cursor: pointer;
+}
+.kv-command-item > svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--text-muted); opacity: .72; }
+.kv-command-surface .kv-command-item:hover, .kv-command-surface .kv-command-item:focus-visible { background: var(--command-hover); }
+.kv-command-surface .kv-command-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.kv-command-surface .kv-command-item:active { background: var(--command-active); }
+.kv-command-surface .result-menu-share, .file-action-group + .file-action-group { border-top: 1px solid var(--command-line); margin-top: 4px; }
+.file-action-group + .file-action-group { padding-top: 4px; }
+
+.cfg-picker-val{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;padding:4px 0;color:var(--text-muted);font-family:inherit;font-size:.9rem;font-weight:450;cursor:pointer;white-space:nowrap}
+.cfg-picker-val:focus-visible{outline:2px solid var(--primary);outline-offset:3px;border-radius:6px}
+.cfg-picker-arrows{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;opacity:.8;flex:none}
+.cfg-picker-inline{position:relative;display:inline-flex;align-items:center}
+.cfg-picker-inline.is-picker-open{z-index:40}
+.cfg-popover{
+  position:absolute;top:4px;right:12px;
+  min-width:196px;max-width:min(264px,calc(100vw - 36px));
+  max-height:min(60vh,360px);overflow-y:auto;
+  padding:6px 0;
+  z-index:220;transform-origin:top right;
+}
+.cfg-picker-inline .cfg-popover{right:0;top:calc(100% + 6px);min-width:160px}
+.cfg-popover.is-up{top:auto;bottom:4px;transform-origin:bottom right}
+.cfg-picker-inline .cfg-popover.is-up{bottom:calc(100% + 6px)}
+.cfg-popover__opt{
+  width:100%;min-height:48px;padding:12px 20px;border:0;background:transparent;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  font-family:inherit;font-size:.96rem;font-weight:480;color:var(--text-main);
+  text-align:left;cursor:pointer;transition:background-color .14s ease,color .14s ease;
+}
+.cfg-popover__opt:hover{background:rgba(15,23,42,.04)}
+.cfg-popover__opt:active{background:rgba(15,23,42,.07)}
+html[data-theme="dark"] .cfg-popover__opt:hover{background:rgba(255,255,255,.06)}
+html[data-theme="dark"] .cfg-popover__opt:active{background:rgba(255,255,255,.1)}
+.cfg-popover__opt.is-selected{color:var(--primary);font-weight:560}
+.cfg-popover__check{width:18px;height:18px;fill:none;stroke:var(--primary);stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.cfg-pop-enter-active{transition:opacity 200ms cubic-bezier(.22,1,.36,1),transform 340ms cubic-bezier(.22,1.18,.36,1)}
+.cfg-pop-leave-active{transition:opacity 140ms cubic-bezier(.4,0,1,1),transform 160ms cubic-bezier(.4,0,1,1)}
+.cfg-pop-enter-from{opacity:0;transform:scale(.84) translate3d(0,-8px,0)}
+.cfg-pop-leave-to{opacity:0;transform:scale(.92) translate3d(0,-4px,0)}
+.cfg-popover.is-up.cfg-pop-enter-from{opacity:0;transform:scale(.84) translate3d(0,8px,0)}
+.cfg-popover.is-up.cfg-pop-leave-to{opacity:0;transform:scale(.92) translate3d(0,4px,0)}
+
+/* Setting adapters: on a supporting browser a native popover lives in the dialog's top layer.
+   The original select remains the form value; keyboard focus and a real radio expose each option. */
+.kv-choice { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 0; }
+.kv-choice > select[hidden] { display: none; }
+.kv-choice-trigger { max-width: 100%; min-height: 44px; }
+.kv-choice-trigger span { overflow: hidden; text-overflow: ellipsis; }
+.kv-choice-trigger:disabled, .kv-choice-row:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+.cfg-popover.kv-choice-panel {
+  position: fixed; inset: auto; margin: 0; border: 0; min-width: min(196px, calc(100vw - 16px));
+  max-width: min(300px, calc(100vw - 16px)); overscroll-behavior: contain; box-sizing: border-box;
+}
+.kv-choice-row { position: relative; box-sizing: border-box; overflow-wrap: anywhere; }
+.kv-choice-row input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.kv-choice-row .cfg-popover__check { visibility: hidden; }
+.kv-choice-row input:checked ~ .cfg-popover__check { visibility: visible; }
+.kv-choice-row:has(input:checked) { color: var(--primary); font-weight: 560; }
+.kv-choice-row:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* Access-panel actions share button roles; only the row distributes available width. */
+.ui-actions > .btn, .ui-sheet__foot > .btn { flex: 1 1 auto; }
+.ui-field > .kv-choice { margin-inline-start: auto; }

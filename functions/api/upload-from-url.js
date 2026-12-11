@@ -1,18 +1,21 @@
+import { emitOperationalEvent } from '../utils/operational-events.js';
+import {
+  RemoteUploadError, parseRemoteInputUrl, fetchRemote, readRemoteChunks, bufferRemoteFile,
+  sleepWithSignal, guestSizeError, remoteSizeError,
+} from '../utils/remote-upload-source.js';
 import {
   getTelegramCooldownRemainingSec, recordTelegramCooldown, telegramRateLimitResponse, telegramRetryAfter,
 } from '../utils/telegram-cooldown.js';
-import { recordStorageNode } from '../utils/storage-location.js';
-import { normalizeRangeValidator } from '../utils/range-upload-source.js';
+import { normalizeRangeValidator, parseContentRange, sanitizeReferer, RangeFetchError } from '../utils/range-upload-source.js';
 import { envValue } from '../utils/env-config.js';
-import { createS3Client } from "../utils/s3client.js";
-import { uploadToDiscord } from "../utils/discord.js";
-import { hasHuggingFaceConfig, uploadToHuggingFace } from "../utils/huggingface.js";
-import { hasWebDAVConfig, normalizeWebDAVPath, uploadToWebDAV } from "../utils/webdav.js";
-import { getGitHubConfig, hasGitHubConfig, normalizeGitHubStoragePath, uploadToGitHub } from "../utils/github.js";
+import { persistMirrorMetadata, uploadRecordWriter, UploadShareError } from "../utils/upload-record.js";
+import { saveBufferedUpload } from '../utils/buffered-upload.js';
+import { canUseTelegramUrlChunking, getRangeChunkedConfig, getRemoteUploadLimit, isUploadBackendConfigured } from '../utils/upload-capabilities.js';
+import { normalizeFolderPath } from '../utils/file-list.js';
 import {
   buildTelegramDirectLink,
   buildTelegramBotApiUrl,
-  createSignedTelegramFileId,
+  buildTelegramDirectId,
   deleteTelegramMessagesBatch,
   getTelegramUploadMethodAndField,
   pickTelegramFileId,
@@ -23,59 +26,34 @@ import {
 } from "../utils/telegram.js";
 import { checkAuthentication, isAuthRequired } from "../utils/auth.js";
 import { checkGuestUpload, incrementGuestCount } from "../utils/guest.js";
-import { canDiscardUncommittedFile, getRecordWithKey, putRecordIndex, putKvFileMetadata } from "../utils/file-record.js";
+import { canDiscardUncommittedFile } from "../utils/file-record.js";
 import {
-  applyShareOptions,
-  attachShareSummary,
   buildShareSummary,
-  extractUploadKey,
   findShareSlugOwner,
   hasShareOptions,
   parseShareOptions,
   validateShareOptions,
 } from "../utils/share-options.js";
 import {
-  CHUNK_SIZE_R2,
   CHUNK_SIZE_TELEGRAM,
-  DISCORD_UPLOAD_LIMIT,
-  HUGGINGFACE_UPLOAD_LIMIT,
-  MAX_FILE_SIZE_R2,
-  MAX_IN_MEMORY_ASSEMBLY,
   MAX_TOTAL_CHUNKS,
-  TELEGRAM_CHUNKED_MAX_FILE_SIZE,
   TELEGRAM_WEB_UPLOAD_LIMIT,
 } from "../utils/chunk-limits.js";
 import { parseByteLength } from "../utils/download-length.js";
-import { MAX_REDIRECTS, validateRedirectLocation, validateRemoteUrl } from "../utils/ssrf-guard.js";
+
+import { findR2Publication, matchesMirrorAttempt } from "../utils/r2-publication.js";
 import { retryR2Op } from "../utils/r2-retry.js";
 
 const MB = 1024 * 1024;
-const R2_URL_UPLOAD_LIMIT = 250 * MB;
 const R2_URL_PART_SIZE = 8 * MB;
 const R2_URL_UPLOAD_CONCURRENCY = 2;
-const TELEGRAM_URL_CHUNKED_LIMIT = 180 * MB;
 const SOURCE_IDLE_TIMEOUT = 45_000;
 const SOURCE_MAX_DURATION = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 12_000;
-const EOF_GRACE_TIMEOUT_MS = 1_500;
 const STREAM_HEARTBEAT_MS = 8_000;
-const FETCH_MAX_RETRIES = 2;
-const MAX_RESUME_ATTEMPTS = 2;
 const TELEGRAM_UPLOAD_TIMEOUT_MS = 55_000;
-const TELEGRAM_RETRY_DELAY_MS = 600;
-const BACKEND_RETRY_DELAY_MS = 500;
 const PROGRESS_TYPE = "application/x-ndjson";
 const AUTO_STORAGE_ORDER = ["r2", "s3", "github", "discord", "huggingface", "webdav", "telegram"];
-
-class RemoteUploadError extends Error {
-  constructor(status, message, extra = null) {
-    super(message);
-    this.status = status;
-    if (extra && typeof extra === "object") {
-      Object.assign(this, extra);
-    }
-  }
-}
 
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -110,7 +88,7 @@ export async function onRequestPost(context) {
     return probeRemoteUrl(context, body, {
       signal: request.signal,
       guestLimit,
-      isAuthenticated: Boolean(auth?.authenticated),
+      isAuthenticated: isAdmin,
     });
   }
 
@@ -180,8 +158,8 @@ function streamMirror(requestSignal, run) {
           const response = await run(abort.signal, report);
           const data = await response.json();
           if (!closed) emit({ type: "result", status: response.status, data, storage });
-        } catch (error) {
-          console.error("URL mirror stream error:", error);
+        } catch {
+          emitOperationalEvent('upstream_failure', 'url_stream');
           if (!closed) emit({ type: "result", status: 500, data: { error: "转存未能完成" } });
         } finally {
           clearHeartbeat();
@@ -202,51 +180,6 @@ function streamMirror(requestSignal, run) {
       "Cache-Control": "no-store, no-transform",
       "Vary": "Accept",
     },
-  });
-}
-
-/**
- * Apply the requested share settings to a file that was just mirrored.
- *
- * The backend has registered the file. Apply share settings before returning success.
- */
-async function attachShareOptionsToResponse(response, env, shareOptions) {
-  let payload = null;
-  try {
-    payload = await response.clone().json();
-  } catch {
-    payload = null;
-  }
-
-  const key = extractUploadKey(payload);
-  if (!key) {
-    return jsonResponse({ error: "无法定位刚转存的文件，分享设置未生效。" }, 502);
-  }
-
-  const lookup = await getRecordWithKey(env, key, { forceAll: true });
-  const record = lookup?.record;
-  if (!record?.metadata) {
-    return jsonResponse(
-      { error: "该存储未写入元数据（可能启用了低 KV 写入模式），无法设置有效期 / 密码 / 短链。" },
-      409
-    );
-  }
-
-  let metadata;
-  try {
-    metadata = await applyShareOptions(env, lookup.kvKey || key, record.metadata, shareOptions);
-  } catch (error) {
-    return jsonResponse({ error: error?.message || "写入分享设置失败。" }, 409);
-  }
-
-  const summary = buildShareSummary(metadata, lookup.kvKey || key);
-  if (!summary) return response;
-
-  attachShareSummary(payload, summary);
-  return new Response(JSON.stringify(payload), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
   });
 }
 
@@ -276,80 +209,16 @@ function readShareOptionsFromRequest(body) {
   return hasShareOptions(options) ? options : null;
 }
 
-function sanitizeReferer(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
-  if (trimmed.length > 2048 || /[\r\n]/.test(trimmed)) {
-    throw new RemoteUploadError(400, "Referer 格式无效");
-  }
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new RemoteUploadError(400, "Referer 必须是有效的 HTTP/HTTPS 地址");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new RemoteUploadError(400, "Referer 仅支持 HTTP/HTTPS 协议");
-  }
-  return parsed.href;
-}
-
-function parseContentRange(header) {
-  const match = String(header || "").trim().match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
-  if (!match) return null;
-  const start = Number(match[1]);
-  const end = Number(match[2]);
-  const total = match[3] === "*" ? null : Number(match[3]);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
-  if (total !== null && (!Number.isSafeInteger(total) || total <= end)) return null;
-  return { start, end, total };
-}
-
-function canUseTelegramUrlChunking(env) {
-  const hasMetadataStore = Boolean(env?.img_url || (env?.DB && typeof env.DB.prepare === "function"));
-  return hasMetadataStore && shouldWriteTelegramMetadata(env);
-}
-
-function parseRemoteInputUrl(rawUrl) {
-  const trimmed = String(rawUrl || "").trim();
-  let url;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw new RemoteUploadError(400, trimmed ? "URL 格式无效" : "请输入 URL");
-  }
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new RemoteUploadError(400, "仅支持 HTTP/HTTPS URL");
-  }
-  return url;
-}
-
-function getRangeChunkedConfig(storageMode, env) {
-  if (!env?.img_url) return null;
-  if (storageMode === "telegram" && canUseTelegramUrlChunking(env)) {
-    return {
-      chunkSize: CHUNK_SIZE_TELEGRAM,
-      minBytes: TELEGRAM_WEB_UPLOAD_LIMIT + 1,
-      maxBytes: TELEGRAM_CHUNKED_MAX_FILE_SIZE,
-    };
-  }
-  if (storageMode === "r2" && env.R2_BUCKET) {
-    return {
-      chunkSize: CHUNK_SIZE_R2,
-      minBytes: CHUNK_SIZE_R2 + 1,
-      maxBytes: Math.min(MAX_FILE_SIZE_R2, MAX_TOTAL_CHUNKS * CHUNK_SIZE_R2),
-    };
-  }
-  return null;
-}
-
 async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticated = false }) {
   const { env } = context;
   const probeController = new AbortController();
   const onParentAbort = () => probeController.abort();
   signal.addEventListener("abort", onParentAbort, { once: true });
   if (signal.aborted) onParentAbort();
-  const timer = setTimeout(() => probeController.abort(), PROBE_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    if (!probeController.signal.aborted) emitOperationalEvent('upstream_timeout', 'url_probe');
+    probeController.abort();
+  }, PROBE_TIMEOUT_MS);
 
   try {
     const url = parseRemoteInputUrl(body?.url);
@@ -436,7 +305,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
             ? [fallbackPref, ...AUTO_STORAGE_ORDER.filter((m) => m !== fallbackPref)]
             : AUTO_STORAGE_ORDER;
           const picked = candidates.find((mode) => {
-            if (mode === primary || !isRemoteStorageConfigured(mode, env)) return false;
+            if (mode === primary || !isUploadBackendConfigured(mode, env)) return false;
             const cfg = getRangeChunkedConfig(mode, env);
             const cap = cfg ? Math.max(getRemoteUploadLimit(mode, env), cfg.maxBytes) : getRemoteUploadLimit(mode, env);
             return totalBytes <= cap;
@@ -446,7 +315,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
           storage = primary;
         }
       } else if (canRangeChunk && requested === "auto") {
-        const available = AUTO_STORAGE_ORDER.filter((mode) => isRemoteStorageConfigured(mode, env));
+        const available = AUTO_STORAGE_ORDER.filter((mode) => isUploadBackendConfigured(mode, env));
         if (!available.length) throw new RemoteUploadError(400, "没有可用的转存节点");
         const smallLimit = Math.min(TELEGRAM_WEB_UPLOAD_LIMIT, parseByteLength(body?.smartThreshold) || TELEGRAM_WEB_UPLOAD_LIMIT);
         if (totalBytes <= smallLimit && available.includes("telegram")) {
@@ -501,7 +370,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
       } else if (totalBytes !== null && totalBytes > maxBytes) {
         exceedsLimit = true;
         limitReason = remoteSizeError(maxBytes).message;
-      } else if (storage !== "telegram" && !isRemoteStorageConfigured(storage, env)) {
+      } else if (!isUploadBackendConfigured(storage, env)) {
         exceedsLimit = true;
         limitReason = `${storage} 未配置`;
       }
@@ -535,7 +404,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
       limitReason,
     });
   } catch (error) {
-    if (error instanceof RemoteUploadError) {
+    if (error instanceof RemoteUploadError || error instanceof RangeFetchError) {
       return jsonResponse(
         {
           error: error.message,
@@ -548,7 +417,7 @@ async function probeRemoteUrl(context, body, { signal, guestLimit, isAuthenticat
     if (probeController.signal.aborted) {
       return jsonResponse({ error: "预检超时，可直接尝试开始转存", retryable: true }, 408);
     }
-    console.error("URL probe error:", error);
+    emitOperationalEvent('upstream_failure', 'url_probe');
     return jsonResponse({ error: "无法预检该链接" }, 502);
   } finally {
     clearTimeout(timer);
@@ -560,9 +429,13 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
   const { request, env } = context;
   const source = new AbortController();
   const onDisconnect = () => source.abort();
+  const onSourceTimeout = () => {
+    if (!source.signal.aborted) emitOperationalEvent('upstream_timeout', 'url_origin');
+    source.abort();
+  };
   let deadline;
   const withinIdleLimit = async (operation) => {
-    const idle = setTimeout(() => source.abort(), SOURCE_IDLE_TIMEOUT);
+    const idle = setTimeout(onSourceTimeout, SOURCE_IDLE_TIMEOUT);
     try {
       source.signal.throwIfAborted();
       return await operation();
@@ -586,7 +459,7 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     if (requested === "r2" && !env.R2_BUCKET) throw new RemoteUploadError(400, "R2 未配置");
 
     report({ type: "phase", phase: "connecting", host: url.hostname });
-    deadline = setTimeout(() => source.abort(), SOURCE_MAX_DURATION);
+    deadline = setTimeout(onSourceTimeout, SOURCE_MAX_DURATION);
     const { response: remote, finalUrl, effectiveReferer } = await withinIdleLimit(() =>
       fetchRemote(url, source.signal, { referer })
     );
@@ -612,7 +485,10 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       );
       maxBytes = getRemoteUploadLimit(storage, env);
       if (totalBytes > maxBytes) throw remoteSizeError(maxBytes);
-      if (storage !== "telegram" && !isRemoteStorageConfigured(storage, env)) {
+      if (storage === 'telegram' && shareOptions && !shouldWriteTelegramMetadata(env)) {
+        throw new RemoteUploadError(409, '当前 Telegram 元数据写入已关闭，无法设置分享保护。');
+      }
+      if (!isUploadBackendConfigured(storage, env)) {
         throw new RemoteUploadError(400, `${storage} 未配置`);
       }
     } catch (error) {
@@ -620,6 +496,13 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       throw error;
     }
 
+    if (storage === "telegram") {
+      const remaining = await getTelegramCooldownRemainingSec(env, envValue(env, 'TG_CHAT_ID'));
+      if (remaining) {
+        void remote.body?.cancel().catch(() => {});
+        return telegramRateLimitResponse(remaining, true);
+      }
+    }
     const contentType = remote.headers.get("Content-Type") || "application/octet-stream";
     const fileName = resolveFileName(
       finalUrl,
@@ -643,7 +526,10 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
     };
     report({ type: "phase", phase: "transferring", receivedBytes: 0, ...details });
     let lastUpdate = 0;
+    const wholeBody = totalBytes !== null && !acceptRanges &&
+      (storage === "webdav" || (storage === "r2" && totalBytes <= R2_URL_PART_SIZE)) ? {} : null;
     const chunks = readRemoteChunks(remote, {
+      wholeBody,
       maxBytes,
       guestLimit,
       totalBytes,
@@ -675,12 +561,13 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
       },
     });
 
+    const commit = uploadRecordWriter(shareOptions, persistMirrorMetadata);
     let response;
     if (storage === "r2") {
-      response = await uploadToR2(chunks, fileName, extension, contentType, env, folderPath, signal, {
+      response = await uploadToR2(chunks, fileName, extension, contentType, totalBytes, env, folderPath, signal, commit, {
         report,
         details,
-      });
+      }, wholeBody);
     } else if (useTelegramChunked) {
       response = await uploadToTelegramChunked(
         chunks,
@@ -693,30 +580,38 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
         folderPath,
         context,
         signal,
-        { report, details }
+        commit, { report, details }
       );
     } else {
-      const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes);
+      const content = await bufferRemoteFile(chunks, Math.min(maxBytes, guestLimit), totalBytes, {
+        growInPlace: totalBytes === null && (storage === "s3" || storage === "webdav"),
+        wholeBody,
+      });
       signal.throwIfAborted();
-      const args = [content, fileName, extension, contentType, content.byteLength, env];
-      switch (storage) {
-        case "s3": response = await uploadToS3(...args, folderPath, signal); break;
-        case "discord": response = await uploadToDiscordStorage(...args, folderPath, signal); break;
-        case "huggingface": response = await uploadToHFStorage(...args, folderPath, signal); break;
-        case "webdav": response = await uploadToWebDAVStorage(...args, folderPath, signal); break;
-        case "github": response = await uploadToGitHubStorage(...args, folderPath, signal); break;
-        default: response = await uploadToTelegram(...args, new URL(request.url).origin, folderPath, context, signal);
+      if (storage === 'telegram') {
+        response = await uploadToTelegram(content, fileName, extension, contentType, content.byteLength,
+          env, new URL(request.url).origin, folderPath, context, signal, commit);
+      } else {
+        // A missed response can hide a successful message, commit or versioned PUT.
+        // Keep retry of the source GET independent from the destination write.
+        try {
+          const item = await saveBufferedUpload(env, storage, content, { fileName, extension, contentType, folderPath }, commit);
+          response = jsonResponse([{ ...item, fileName, name: fileName, size: content.byteLength }]);
+        } catch (error) {
+          if (error instanceof UploadShareError) throw error;
+          response = jsonResponse({ code: "UPLOAD_RESULT_UNKNOWN", error: "未能确认存储是否已保存文件，请先核对文件列表和目标。"}, 500);
+        }
       }
     }
 
     if (response.ok) {
       report({ type: "phase", phase: "finalizing", ...details });
-      if (shareOptions) response = await attachShareOptionsToResponse(response, env, shareOptions);
       if (response.ok && !isAdmin) await incrementGuestCount(request, env);
     }
     return response;
   } catch (error) {
-    if (error instanceof RemoteUploadError) {
+    if (error instanceof UploadShareError) return jsonResponse({ error: error.message }, 409);
+    if (error instanceof RemoteUploadError || error instanceof RangeFetchError) {
       if (error.code === 'TG_RATE_LIMITED') {
         return telegramRateLimitResponse(error.retryAfter, error.cooldownSource === 'shared');
       }
@@ -725,30 +620,19 @@ async function mirrorUrl(context, body, { signal, report, guestLimit, shareOptio
           error: error.message,
           ...(error.timedOut ? { timedOut: true } : {}),
           ...(error.code ? { code: error.code } : {}),
-          ...(error.retryable ? { retryable: true } : {}),
+          ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
+          ...(error.reference ? { reference: error.reference } : {}),
         },
         error.status
       );
     }
     if (signal.aborted) return jsonResponse({ error: "转存连接已断开", retryable: true }, 408);
-    console.error("URL upload error:", error);
+    emitOperationalEvent('upstream_failure', 'url_mirror');
     return jsonResponse({ error: "服务器错误" }, 500);
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", onDisconnect);
     source.abort();
-  }
-}
-
-function isRemoteStorageConfigured(mode, env) {
-  switch (mode) {
-    case "r2": return Boolean(env.R2_BUCKET);
-    case "s3": return Boolean(env.S3_ENDPOINT && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY && env.S3_BUCKET);
-    case "discord": return Boolean(env.DISCORD_WEBHOOK_URL || env.DISCORD_BOT_TOKEN);
-    case "huggingface": return hasHuggingFaceConfig(env);
-    case "webdav": return hasWebDAVConfig(env);
-    case "github": return hasGitHubConfig(env);
-    default: return Boolean(envValue(env, "TG_BOT_TOKEN") && envValue(env, "TG_CHAT_ID"));
   }
 }
 
@@ -773,7 +657,7 @@ function selectRemoteStorage(
         normalizedPreferred &&
         normalizedPreferred !== primary &&
         AUTO_STORAGE_ORDER.includes(normalizedPreferred) &&
-        isRemoteStorageConfigured(normalizedPreferred, env) &&
+        isUploadBackendConfigured(normalizedPreferred, env) &&
         size <= getRemoteUploadLimit(normalizedPreferred, env)
       ) {
         return normalizedPreferred;
@@ -781,14 +665,14 @@ function selectRemoteStorage(
       const candidate = AUTO_STORAGE_ORDER.find(
         (mode) =>
           mode !== primary &&
-          isRemoteStorageConfigured(mode, env) &&
+          isUploadBackendConfigured(mode, env) &&
           size <= getRemoteUploadLimit(mode, env)
       );
       if (candidate) return candidate;
     }
     return primary;
   }
-  const available = AUTO_STORAGE_ORDER.filter(mode => isRemoteStorageConfigured(mode, env));
+  const available = AUTO_STORAGE_ORDER.filter(mode => isUploadBackendConfigured(mode, env));
   if (!available.length) throw new RemoteUploadError(400, "没有可用的转存节点");
   // auto 模式下仅 20MB 以内默认优先走 Telegram 单消息直传，大文件仍优先分配给 R2/S3 等对象存储
   const smallLimit = Math.min(TELEGRAM_WEB_UPLOAD_LIMIT, parseByteLength(threshold) || TELEGRAM_WEB_UPLOAD_LIMIT);
@@ -802,378 +686,11 @@ function selectRemoteStorage(
   throw remoteSizeError(Math.max(...available.map(mode => getRemoteUploadLimit(mode, env))));
 }
 
-async function sleepWithSignal(ms, signal) {
-  if (ms <= 0) return;
-  if (signal?.aborted) throw new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true });
-  await new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true }));
-    };
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    if (signal) signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-async function fetchRemote(initialUrl, signal, options = {}) {
-  const {
-    method = "GET",
-    referer = "",
-    range = "",
-    ifRange = "",
-    allowPartial = false,
-    retries = FETCH_MAX_RETRIES,
-  } = options;
-  let currentUrl = initialUrl;
-  let effectiveReferer = referer;
-  let triedSameOriginReferer = false;
-
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const check = validateRemoteUrl(currentUrl.href);
-    if (!check.ok) {
-      throw new RemoteUploadError(400, `SSRF 防护：${check.message}`);
-    }
-
-    const headers = {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 K-Vault URL Uploader",
-      Accept: "image/*,video/*,audio/*,application/*,*/*",
-      "Accept-Encoding": "identity",
-    };
-    if (effectiveReferer) headers.Referer = effectiveReferer;
-    if (range) headers.Range = range;
-    if (ifRange) headers["If-Range"] = ifRange;
-
-    let response;
-    for (let attempt = 0; attempt <= retries; attempt += 1) {
-      try {
-        response = await fetch(currentUrl.href, {
-          method,
-          redirect: "manual",
-          signal,
-          headers,
-        });
-      } catch (error) {
-        if (signal.aborted) {
-          throw new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true });
-        }
-        if (attempt < retries) {
-          await sleepWithSignal(400 * (attempt + 1), signal);
-          continue;
-        }
-        console.error("Remote fetch failed:", error);
-        throw new RemoteUploadError(502, "无法获取远程 URL", { retryable: true });
-      }
-
-      if (
-        [408, 429, 500, 502, 503, 504].includes(response.status) &&
-        attempt < retries &&
-        !signal.aborted
-      ) {
-        void response.body?.cancel().catch(() => {});
-        const retryAfterSec = Number(response.headers.get("Retry-After") || 0);
-        const waitMs =
-          response.status === 429 && Number.isFinite(retryAfterSec) && retryAfterSec > 0
-            ? Math.min(5_000, Math.round(retryAfterSec * 1000))
-            : 400 * Math.pow(3, attempt);
-        await sleepWithSignal(waitMs, signal);
-        continue;
-      }
-      break;
-    }
-
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      void response.body?.cancel().catch(() => {});
-      const location = response.headers.get("Location");
-      if (!location) {
-        throw new RemoteUploadError(502, "远程 URL 重定向缺少 Location 头");
-      }
-      const redirectCheck = validateRedirectLocation(location, currentUrl);
-      if (!redirectCheck.ok) {
-        throw new RemoteUploadError(400, `SSRF 防护：${redirectCheck.message}`);
-      }
-      currentUrl = redirectCheck.url;
-      continue;
-    }
-
-    // 针对基础防盗链（403）：未指定自定义 Referer 时自动携带同源 Referer 重试 1 次
-    if (response.status === 403 && !effectiveReferer && !triedSameOriginReferer && !signal.aborted) {
-      void response.body?.cancel().catch(() => {});
-      triedSameOriginReferer = true;
-      effectiveReferer = `${currentUrl.origin}/`;
-      hop -= 1;
-      continue;
-    }
-
-    if (!allowPartial && (response.status === 206 || response.headers.has("Content-Range"))) {
-      void response.body?.cancel().catch(() => {});
-      throw new RemoteUploadError(502, "源站只返回了部分文件");
-    }
-
-    if (!response.ok && !(allowPartial && response.status === 206)) {
-      void response.body?.cancel().catch(() => {});
-      if (response.status === 403) {
-        throw new RemoteUploadError(
-          403,
-          "源站拒绝访问（HTTP 403，可能开启了防盗链，可在高级选项中填写 Referer 后重试）",
-          { upstreamStatus: 403 }
-        );
-      }
-      if (response.status === 404) {
-        throw new RemoteUploadError(404, "远程文件不存在（HTTP 404）", { upstreamStatus: 404 });
-      }
-      throw new RemoteUploadError(
-        502,
-        `远程 URL 响应异常：${response.status} ${response.statusText}`,
-        {
-          upstreamStatus: response.status,
-          retryable: [408, 429, 500, 502, 503, 504].includes(response.status),
-        }
-      );
-    }
-    return { response, finalUrl: currentUrl, effectiveReferer };
-  }
-
-  throw new RemoteUploadError(400, `重定向次数过多（最多 ${MAX_REDIRECTS} 次）`);
-}
-
-async function* readRemoteChunks(response, options) {
-  const maxBytes = options.maxBytes;
-  const guestLimit = options.guestLimit;
-  const totalBytes = options.totalBytes;
-  const signal = options.signal;
-  const withinIdleLimit = options.withinIdleLimit;
-  const progressCallback = options.onProgress;
-  const finishCallback = options.onEnd;
-  const acceptRanges = Boolean(options.acceptRanges);
-  const resumeUrl = options.resumeUrl || null;
-  const resumeReferer = options.resumeReferer || "";
-  const validator = options.validator || "";
-  const resumeCallback = options.onResume || null;
-  let reader = response.body?.getReader();
-  if (!reader) throw new RemoteUploadError(400, "源文件为空");
-
-  const onAbort = () => { void reader?.cancel().catch(() => {}); };
-  signal.addEventListener("abort", onAbort, { once: true });
-  let received = 0;
-  let finished = false;
-  let resumeAttempts = 0;
-
-  const tryAutoResume = async () => {
-    if (
-      !acceptRanges ||
-      !validator ||
-      !resumeUrl ||
-      totalBytes === null ||
-      received <= 0 ||
-      received >= totalBytes ||
-      resumeAttempts >= MAX_RESUME_ATTEMPTS ||
-      signal.aborted
-    ) {
-      return false;
-    }
-    resumeAttempts += 1;
-    if (typeof resumeCallback === "function") {
-      resumeCallback({ attempt: resumeAttempts, maxAttempts: MAX_RESUME_ATTEMPTS, receivedBytes: received, totalBytes });
-    }
-    try {
-      await Promise.race([
-        reader.cancel().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 100)),
-      ]);
-      reader.releaseLock();
-    } catch {
-      // ignore release failure on broken reader
-    }
-    try {
-      await sleepWithSignal(350 * resumeAttempts, signal);
-      const resumed = await withinIdleLimit(() =>
-        fetchRemote(resumeUrl, signal, {
-          referer: resumeReferer,
-          range: `bytes=${received}-`,
-          ifRange: validator,
-          allowPartial: true,
-          retries: 1,
-        })
-      );
-      if (resumed.response.status !== 206 || resumed.finalUrl !== resumeUrl ||
-          normalizeRangeValidator(resumed.response.headers.get("ETag")) !== validator) {
-        void resumed.response.body?.cancel().catch(() => {});
-        return false;
-      }
-      const rangeInfo = parseContentRange(resumed.response.headers.get("Content-Range"));
-      if (!rangeInfo || rangeInfo.start !== received || (rangeInfo.total !== null && rangeInfo.total !== totalBytes)) {
-        void resumed.response.body?.cancel().catch(() => {});
-        return false;
-      }
-      const nextReader = resumed.response.body?.getReader();
-      if (!nextReader) return false;
-      reader = nextReader;
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  try {
-    while (true) {
-      let chunk;
-      // 已收齐 Content-Length 声明的全部字节后，若源站延迟关闭 keep-alive 连接，
-      // 仅给 1.5s 宽限期确认是否还有多余字节，超时则直接视为正常收尾，不再苦等 45s 误报 408 超时。
-      if (totalBytes !== null && received === totalBytes) {
-        let graceTimer = null;
-        try {
-          signal.throwIfAborted();
-          const readPromise = reader.read();
-          // 防止宽限期胜出后 reader.cancel() 触发的 readPromise rejection 成为未捕获异常
-          readPromise.catch(() => {});
-          const graceResult = await Promise.race([
-            readPromise,
-            new Promise((resolve) => {
-              graceTimer = setTimeout(() => resolve({ __eofGrace: true }), EOF_GRACE_TIMEOUT_MS);
-            }),
-          ]);
-          if (graceTimer !== null) clearTimeout(graceTimer);
-          signal.throwIfAborted();
-          if (graceResult?.__eofGrace) {
-            finished = true;
-            await Promise.race([
-              reader.cancel().catch(() => {}),
-              new Promise((resolve) => setTimeout(resolve, 100)),
-            ]);
-            finishCallback(received);
-            return;
-          }
-          chunk = graceResult;
-        } catch {
-          if (graceTimer !== null) clearTimeout(graceTimer);
-          if (signal.aborted) throw new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true });
-          // 已拿到 100% 声明字节且仅在等待 EOF 时源站断连：视为完整接收
-          finished = true;
-          finishCallback(received);
-          return;
-        }
-      } else {
-        try {
-          signal.throwIfAborted();
-          chunk = await withinIdleLimit(() => reader.read());
-          signal.throwIfAborted();
-        } catch {
-          if (signal.aborted) throw new RemoteUploadError(408, "远程 URL 请求超时", { retryable: true });
-          if (await tryAutoResume()) continue;
-          throw new RemoteUploadError(502, "远程文件读取中断", { retryable: true });
-        }
-      }
-
-      if (chunk.done) {
-        if (!received) {
-          finished = true;
-          throw new RemoteUploadError(400, "源文件为空");
-        }
-        if (totalBytes !== null && received < totalBytes) {
-          if (await tryAutoResume()) continue;
-          finished = true;
-          throw new RemoteUploadError(502, "源文件实际大小与响应头不一致", { retryable: true });
-        }
-        if (totalBytes !== null && totalBytes !== received) {
-          finished = true;
-          throw new RemoteUploadError(502, "源文件实际大小与响应头不一致");
-        }
-        finished = true;
-        finishCallback(received);
-        return;
-      }
-
-      received += chunk.value.byteLength;
-      if (received > guestLimit) throw guestSizeError(guestLimit);
-      if (received > maxBytes) throw remoteSizeError(maxBytes);
-      if (totalBytes !== null && received > totalBytes) {
-        throw new RemoteUploadError(502, "源文件实际大小与响应头不一致");
-      }
-      if (chunk.value.byteLength) {
-        progressCallback(received);
-        yield chunk.value;
-      }
-    }
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-    if (!finished) onAbort();
-    try {
-      reader?.releaseLock();
-    } catch {
-      // ignore if stream is already errored/cancelled with pending read
-    }
-  }
-}
-
-async function bufferRemoteFile(chunks, maxBytes, totalBytes) {
-  let file = new Uint8Array(totalBytes ?? 0);
-  let size = 0;
-  for await (const chunk of chunks) {
-    const required = size + chunk.byteLength;
-    if (required > file.byteLength) {
-      const next = new Uint8Array(Math.min(maxBytes, Math.max(required, file.byteLength * 2)));
-      next.set(file.subarray(0, size));
-      file = next;
-    }
-    file.set(chunk, size);
-    size = required;
-  }
-  return size === file.byteLength ? file.buffer : file.buffer.slice(0, size);
-}
-
-function remoteSizeError(maxBytes) {
-  return new RemoteUploadError(413, `远程文件超过当前存储后端的 ${formatSize(maxBytes)} 转存上限。`);
-}
-
-function guestSizeError(limit) {
-  const error = new RemoteUploadError(413, `访客转存的文件不能超过 ${formatSize(limit)}。`);
-  error.code = "GUEST_FILE_TOO_LARGE";
-  return error;
-}
-
-function getRemoteUploadLimit(storageMode, env) {
-  switch (storageMode) {
-    case "r2": return R2_URL_UPLOAD_LIMIT;
-    case "telegram":
-      return canUseTelegramUrlChunking(env) ? TELEGRAM_URL_CHUNKED_LIMIT : TELEGRAM_WEB_UPLOAD_LIMIT;
-    case "discord": return DISCORD_UPLOAD_LIMIT;
-    case "huggingface": return HUGGINGFACE_UPLOAD_LIMIT;
-    case "github":
-      // Contents API also holds a Base64 copy and an encoded JSON request.
-      return getGitHubConfig(env).mode === "contents" ? 25 * MB : MAX_IN_MEMORY_ASSEMBLY;
-    default: return MAX_IN_MEMORY_ASSEMBLY;
-  }
-}
-
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8" },
   });
-}
-
-function normalizeFolderPath(value) {
-  const raw = String(value || "").replace(/\\/g, "/").trim();
-  const output = [];
-  for (const part of raw.split("/")) {
-    const piece = part.trim();
-    if (!piece || piece === ".") continue;
-    if (piece === "..") {
-      output.pop();
-      continue;
-    }
-    output.push(piece);
-  }
-  return output.join("/");
-}
-
-function joinStoragePath(folderPath, fileName) {
-  const base = normalizeFolderPath(folderPath);
-  if (!base) return fileName;
-  return `${base}/${fileName}`;
 }
 
 function getFileExtension(fileName) {
@@ -1183,13 +700,6 @@ function getFileExtension(fileName) {
     ?.toLowerCase()
     ?.replace(/[^a-z0-9]/g, "");
   return ext || "bin";
-}
-
-function formatSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function getExtensionFromMimeType(mimeType) {
@@ -1381,23 +891,16 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
         }
         return { response: telegramRateLimitResponse(retryAfter) };
       }
-      if (response.status >= 500 && attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
-        await new Promise((resolve) => setTimeout(resolve, TELEGRAM_RETRY_DELAY_MS));
-        continue;
-      }
       return { response, data };
     } catch (error) {
       if (signal?.aborted) {
         throw new RemoteUploadError(408, "转存连接已断开");
       }
       if (timedOut) {
+        emitOperationalEvent('upstream_timeout', 'url_telegram');
         console.log(JSON.stringify({ event: 'upload_request', operation: 'url-transfer', backend: 'telegram',
           status: 504, failure: 'transfer_timeout' }));
         return { timedOut: true, error };
-      }
-      if (attempt === 0 && !signal?.aborted && Date.now() - startedAt < 25_000) {
-        await new Promise((resolve) => setTimeout(resolve, TELEGRAM_RETRY_DELAY_MS));
-        continue;
       }
       return { networkError: error };
     } finally {
@@ -1409,20 +912,17 @@ async function postTelegramUpload(env, chatId, apiUrl, buildFormData, signal) {
 }
 
 function formatTelegramUploadFailure(result) {
-  if (result?.timedOut) {
-    return jsonResponse({ error: "Telegram 上传超时，请稍后重试", retryable: true, timedOut: true }, 504);
-  }
-  if (result?.networkError) {
-    return jsonResponse({ error: `Telegram request failed: ${result.networkError.message}` }, 502);
-  }
   const status = result?.response?.status || 500;
+  if (result?.timedOut || result?.networkError || status >= 500 || status === 408) {
+    return jsonResponse({ code: 'TG_RESULT_UNKNOWN', error: '未收到 Telegram 的有效确认，请先检查频道再决定是否重传。' }, 409);
+  }
   if (status === 429) return result.response;
   const description = result?.data?.description || `Telegram upload failed (HTTP ${status})`;
   return jsonResponse({ error: description }, status >= 500 ? 502 : 500);
 }
 
-async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin = "", folderPath = "", context = null, signal = null) {
-  const blob = new Blob([arrayBuffer], { type: contentType });
+async function uploadToTelegram(bytes, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin = "", folderPath, context, signal, commit) {
+  const blob = new Blob([bytes], { type: contentType });
   const file = new File([blob], fileName, { type: contentType });
   const chatId = envValue(env, 'TG_CHAT_ID');
 
@@ -1443,10 +943,10 @@ async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentTyp
   );
 
   if (primary.response?.ok) {
-    return processTelegramSuccess(primary.data, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin, folderPath, context);
+    return processTelegramSuccess(primary.data, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin, folderPath, context, commit);
   }
 
-  if (apiEndpoint === "sendAudio" && !primary.timedOut && !primary.networkError && primary.response?.status !== 429) {
+  if (apiEndpoint === "sendAudio" && primary.response?.status === 400 && primary.data?.ok === false) {
     const fallback = await postTelegramUpload(
       env,
       chatId,
@@ -1460,7 +960,7 @@ async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentTyp
       signal
     );
     if (fallback.response?.ok) {
-      return processTelegramSuccess(fallback.data, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin, folderPath, context);
+      return processTelegramSuccess(fallback.data, fileName, fileExtension, contentType, fileSize, env, fallbackOrigin, folderPath, context, commit);
     }
     return formatTelegramUploadFailure(fallback);
   }
@@ -1468,12 +968,12 @@ async function uploadToTelegram(arrayBuffer, fileName, fileExtension, contentTyp
   return formatTelegramUploadFailure(primary);
 }
 
-async function processTelegramSuccess(responseData, fileName, fileExtension, mimeType, fileSize, env, fallbackOrigin = "", folderPath = "", context = null) {
+async function processTelegramSuccess(responseData, fileName, fileExtension, mimeType, fileSize, env, fallbackOrigin = "", folderPath, context, commit) {
   const fileId = pickTelegramFileId(responseData);
   const messageId = responseData?.result?.message_id;
 
   if (!fileId) {
-    return jsonResponse({ error: "Telegram 已接收文件，但未返回可用的文件 ID" }, 500);
+    return jsonResponse({ code: "TG_RESULT_UNKNOWN", error: "Telegram 未返回可用的文件 ID，请先检查频道再决定是否重传。" }, 409);
   }
 
   const directId = await buildTelegramDirectId(fileId, fileExtension, fileName, mimeType, fileSize, messageId, env);
@@ -1489,6 +989,7 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
     );
   }
 
+  let share;
   if (env.img_url && shouldWriteTelegramMetadata(env)) {
     const telegramKvKey = `${fileId}.${fileExtension}`;
     // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
@@ -1503,13 +1004,12 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
         storageType: "telegram",
         telegramFileId: fileId,
         telegramMessageId: messageId || undefined,
-        telegramChatId: chatId,
+        telegramChatId: envValue(env, "TG_CHAT_ID"),
         signedLink: shouldUseSignedTelegramLinks(env),
       },
       folderPath
     );
-    await putKvFileMetadata(env, telegramKvKey, recordMetadata);
-    await putRecordIndex(env, telegramKvKey, { metadata: recordMetadata });
+    share = await commit(env, telegramKvKey, recordMetadata);
   }
 
   const directLink = buildTelegramDirectLink(env, directId, fallbackOrigin);
@@ -1530,13 +1030,10 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
         env
       );
       if (!noticeResult?.ok && !noticeResult?.skipped) {
-        console.warn(
-          "Telegram upload notice failed:",
-          noticeResult?.data?.description || noticeResult?.error || "unknown error"
-        );
+        emitOperationalEvent('upstream_failure', 'url_telegram_notice');
       }
-    } catch (error) {
-      console.warn("Telegram upload notice error:", error.message);
+    } catch {
+      emitOperationalEvent('upstream_failure', 'url_telegram_notice');
     }
   })();
 
@@ -1548,7 +1045,7 @@ async function processTelegramSuccess(responseData, fileName, fileExtension, mim
 
   // 关键修复：把正确的真实文件名与体积返回给前端
   return jsonResponse([{
-    src: `/file/${directId}`,
+    src: `/file/${directId}`, ...share,
     fileName,
     name: fileName,
     size: fileSize,
@@ -1566,6 +1063,7 @@ async function uploadToTelegramChunked(
   folderPath = "",
   context = null,
   signal = null,
+  commit,
   progressCtx = null
 ) {
   const chatId = envValue(env, "TG_CHAT_ID");
@@ -1581,11 +1079,12 @@ async function uploadToTelegramChunked(
   let uploadedBytes = 0;
   const telegramChunks = [];
   const uploadedMsgIds = [];
+  let metadataKey;
 
   const rollbackUploadedChunks = async () => {
     if (!uploadedMsgIds.length) return;
-    await deleteTelegramMessagesBatch(env, uploadedMsgIds).catch((err) => {
-      console.warn("Telegram chunked URL upload rollback failed:", err?.message || err);
+    await deleteTelegramMessagesBatch(env, uploadedMsgIds).catch(() => {
+      emitOperationalEvent('chunk_failure', 'url_telegram_rollback');
     });
   };
 
@@ -1623,8 +1122,8 @@ async function uploadToTelegramChunked(
     const fileId = pickTelegramFileId(res.data);
     const msgId = res.data?.result?.message_id;
     if (!fileId) {
-      throw new RemoteUploadError(502, `Telegram 分片 ${partIndex + 1} 未返回可用的文件 ID`, {
-        retryable: true,
+      throw new RemoteUploadError(409, `Telegram 分片 ${partIndex + 1} 未返回可用的文件 ID，请检查频道。`, {
+        code: "TG_RESULT_UNKNOWN",
       });
     }
     if (msgId) uploadedMsgIds.push(msgId);
@@ -1670,9 +1169,9 @@ async function uploadToTelegramChunked(
 
     // 未知总长度且实际体积 <= 18MB：退回普通单消息上传，保持签名直链与单跳下载体验
     if (telegramChunks.length === 0) {
-      const singleBuf = buffer.slice(0, buffered).buffer;
+      // Blob snapshots only the view; passing buffer.buffer would include unused capacity.
       return await uploadToTelegram(
-        singleBuf,
+        buffer.subarray(0, buffered),
         fileName,
         fileExtension,
         contentType,
@@ -1681,7 +1180,7 @@ async function uploadToTelegramChunked(
         fallbackOrigin,
         folderPath,
         context,
-        signal
+        signal, commit
       );
     }
 
@@ -1714,10 +1213,8 @@ async function uploadToTelegramChunked(
       folderPath
     );
 
-    const { telegramChunks: _omitChunks, ...compactMeta } = fullMetadata;
-    const fullJson = JSON.stringify(fullMetadata);
-    await putKvFileMetadata(env, kvKey, compactMeta, fullJson);
-    await putRecordIndex(env, kvKey, { metadata: fullMetadata });
+    metadataKey = kvKey;
+    const share = await commit(env, kvKey, fullMetadata);
 
     const directLink = buildTelegramDirectLink(env, kvKey, fallbackOrigin);
     const noticeTask = (async () => {
@@ -1735,13 +1232,10 @@ async function uploadToTelegramChunked(
           env
         );
         if (!noticeResult?.ok && !noticeResult?.skipped) {
-          console.warn(
-            "Telegram chunked URL upload notice failed:",
-            noticeResult?.data?.description || noticeResult?.error || "unknown error"
-          );
+          emitOperationalEvent('upstream_failure', 'url_telegram_notice');
         }
-      } catch (error) {
-        console.warn("Telegram chunked URL upload notice error:", error.message);
+      } catch {
+        emitOperationalEvent('upstream_failure', 'url_telegram_notice');
       }
     })();
 
@@ -1752,7 +1246,7 @@ async function uploadToTelegramChunked(
     }
 
     return jsonResponse([{
-      src: `/file/${kvKey}`,
+      src: `/file/${kvKey}`, ...share,
       fileName,
       name: fileName,
       size,
@@ -1760,20 +1254,27 @@ async function uploadToTelegramChunked(
       totalChunks: telegramChunks.length,
     }]);
   } catch (error) {
-    await rollbackUploadedChunks();
+    if (!metadataKey || await canDiscardUncommittedFile(env, metadataKey)) await rollbackUploadedChunks();
+    if (error instanceof UploadShareError) throw error;
     if (error instanceof RemoteUploadError) throw error;
     if (signal?.aborted) throw new RemoteUploadError(408, "转存连接已断开", { retryable: true });
-    console.error("Telegram chunked URL upload error:", error);
+    emitOperationalEvent('chunk_failure', 'url_telegram');
     return jsonResponse({ error: `Telegram 分片转存失败: ${error.message}`, retryable: true }, 502);
   }
 }
 
-async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, progressCtx = null) {
+async function writeRemoteR2Object(bucket, objectKey, chunks, options, totalBytes, signal, progressCtx, wholeBody) {
+  // readRemoteChunks rejects excess identity bytes before yielding them. Other
+  // sources have no trustworthy remaining length, so keep the full part buffer.
+  const allocatePart = (start) => new Uint8Array(
+    totalBytes === null ? R2_URL_PART_SIZE : Math.min(R2_URL_PART_SIZE, totalBytes - start)
+  );
   let buffer;
   let buffered = 0;
   let size = 0;
   let uploadedBytes = 0;
   let multipart;
+  let completionDispatched = false;
   let nextPartNumber = 1;
   const parts = [];
   const inFlight = new Set();
@@ -1797,8 +1298,8 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
           receivedBytes: size,
           uploadedBytes,
           chunkIndex: parts.length,
-          totalChunks: progressCtx.details?.totalBytes
-            ? Math.ceil(progressCtx.details.totalBytes / R2_URL_PART_SIZE)
+          totalChunks: totalBytes
+            ? Math.ceil(totalBytes / R2_URL_PART_SIZE)
             : null,
         });
       }
@@ -1810,7 +1311,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
   try {
     for await (const chunk of chunks) {
       // R2 requires all non-final parts to have the same size.
-      buffer ??= new Uint8Array(R2_URL_PART_SIZE);
+      buffer ??= allocatePart(size);
       let offset = 0;
       while (offset < chunk.byteLength) {
         if (buffered === buffer.byteLength) {
@@ -1821,7 +1322,7 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
           );
           const partNumber = nextPartNumber++;
           await enqueuePartUpload(partNumber, buffer);
-          buffer = new Uint8Array(R2_URL_PART_SIZE);
+          buffer = allocatePart(size + offset);
           buffered = 0;
         }
         const length = Math.min(buffer.byteLength - buffered, chunk.byteLength - offset);
@@ -1833,6 +1334,12 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
     }
 
     signal.throwIfAborted();
+    // A native reader provided the already assembled body only after the
+    // same size/EOF checks. The default and multipart readers still yield chunks.
+    if (wholeBody?.bytes) {
+      buffer = wholeBody.bytes;
+      size = buffered = buffer.byteLength;
+    }
     const lastPart = buffer.subarray(0, buffered);
     if (multipart) {
       if (buffered > 0) await enqueuePartUpload(nextPartNumber++, lastPart);
@@ -1840,43 +1347,62 @@ async function writeRemoteR2Object(bucket, objectKey, chunks, options, signal, p
       if (partError) throw partError;
       parts.sort((a, b) => a.partNumber - b.partNumber);
       signal.throwIfAborted();
-      await retryR2Op(
-        () => multipart.complete(parts),
-        { maxAttempts: 2, baseDelayMs: 250, maxDelayMs: 1000, signal }
-      );
+      completionDispatched = true;
+      await confirmR2MirrorWrite(bucket, objectKey, size, options.customMetadata.transferId, () => multipart.complete(parts));
     } else {
-      await retryR2Op(
-        () => bucket.put(objectKey, lastPart, options),
-        { maxAttempts: 3, baseDelayMs: 200, maxDelayMs: 1200, signal }
-      );
+      await confirmR2MirrorWrite(bucket, objectKey, size, options.customMetadata.transferId, () => bucket.put(objectKey, lastPart, options));
     }
     return size;
   } catch (error) {
     await Promise.allSettled(inFlight);
-    if (multipart) await multipart.abort().catch((err) => console.warn("R2 URL upload abort failed:", err));
+    if (multipart && !completionDispatched) await multipart.abort().catch(() => emitOperationalEvent('upstream_failure', 'url_r2_abort'));
     throw error;
   }
 }
 
-async function uploadToR2(chunks, fileName, fileExtension, contentType, env, folderPath, signal, progressCtx = null) {
+// A timeout can follow a successful write. The URL entry has no client-side
+// resumable session, so never imply that replaying the source POST is safe.
+async function confirmR2MirrorWrite(bucket, key, size, attempt, write) {
+  try { await write(); }
+  catch {
+    let object;
+    try { object = await retryR2Op(() => bucket.head(key), { maxAttempts: 2, baseDelayMs: 150 }); } catch { /* unresolved */ }
+    if (!matchesMirrorAttempt(object, key, size, attempt)) throw unknownR2Mirror(key, attempt);
+  }
+}
+
+function unknownR2Mirror(key, reference) {
+  // Key is kept in operator logs only, never returned as an unpublished link.
+  console.warn('R2 mirror requires reconciliation:', JSON.stringify({ reference, key }));
+  return new RemoteUploadError(409, `无法确认 R2 转存结果；请保留核对编号 ${reference}，不要重新发起转存。`, {
+    code: 'UPLOAD_RESULT_UNKNOWN', retryable: false, reference,
+  });
+}
+
+async function uploadToR2(chunks, fileName, fileExtension, contentType, totalBytes, env, folderPath, signal, commit, progressCtx, wholeBody) {
   let objectKey = null;
   let objectWritten = false;
+  let fileSize;
+  const reference = crypto.randomUUID();
   try {
     const fileId = randomId("r2");
     objectKey = `${fileId}.${fileExtension}`;
-    const fileSize = await writeRemoteR2Object(
+    fileSize = await writeRemoteR2Object(
       env.R2_BUCKET,
       objectKey,
       chunks,
       {
         httpMetadata: { contentType },
-        customMetadata: { fileName: encodeURIComponent(fileName), uploadTime: Date.now().toString() },
+        customMetadata: { fileName: encodeURIComponent(fileName), uploadTime: Date.now().toString(), transferId: reference },
       },
+      totalBytes,
       signal,
-      progressCtx
+      progressCtx,
+      wholeBody
     );
     objectWritten = true;
 
+    let share;
     if (env.img_url) {
       // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
       const recordMetadata = appendCommonMetadata(
@@ -1892,315 +1418,36 @@ async function uploadToR2(chunks, fileName, fileExtension, contentType, env, fol
         },
         folderPath
       );
-      await putKvFileMetadata(env, `r2:${objectKey}`, recordMetadata);
-      await putRecordIndex(env, `r2:${objectKey}`, { metadata: recordMetadata });
+      share = await commit(env, `r2:${objectKey}`, recordMetadata);
     }
 
     return jsonResponse([{
-      src: `/file/r2:${objectKey}`,
+      src: `/file/r2:${objectKey}`, ...share,
       fileName,
       name: fileName,
       size: fileSize,
     }]);
   } catch (error) {
-    if (objectWritten && objectKey && typeof env.R2_BUCKET?.delete === "function" &&
-        await canDiscardUncommittedFile(env, `r2:${objectKey}`)) {
-      await env.R2_BUCKET.delete(objectKey).catch((delErr) => {
-        console.warn(`R2 URL upload rollback delete failed (${objectKey}):`, delErr?.message || delErr);
-      });
+    if (objectWritten && objectKey) {
+      // The index write can also succeed and lose its response. Reuse the
+      // current record (including protection) instead of deleting or rewriting it.
+      let published;
+      try {
+        published = await findR2Publication(env, { storageMode: 'r2', fileSize, r2Multipart: { key: objectKey } });
+      } catch { throw unknownR2Mirror(objectKey, reference); }
+      if (published.metadata) {
+        const meta = published.metadata, key = `r2:${objectKey}`;
+        return jsonResponse([{ src: '/file/' + key, ...buildShareSummary(meta, key),
+          fileName: meta.fileName, name: meta.fileName, size: fileSize }]);
+      }
+      // Registration was dispatched. An absent record (notably a cached
+      // KV negative) or a conflicting record is not proof that it failed.
+      // Keep the only copy of the object and return a private audit reference.
+      throw unknownR2Mirror(objectKey, reference);
     }
     if (error instanceof RemoteUploadError) throw error;
-    console.error("R2 upload error:", error);
+    if (error instanceof UploadShareError) throw error;
+    emitOperationalEvent('upstream_failure', 'url_r2_write');
     return jsonResponse({ error: `R2 upload failed: ${error.message}`, retryable: true }, 500);
   }
-}
-
-async function retryBackendUpload(operation, signal) {
-  const startedAt = Date.now();
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (signal?.aborted) throw new RemoteUploadError(408, "转存连接已断开", { retryable: true });
-    try {
-      return await operation();
-    } catch (error) {
-      if (signal?.aborted) throw new RemoteUploadError(408, "转存连接已断开", { retryable: true });
-      const msg = String(error?.message || "");
-      const looksClientError = /\b(400|401|403|404|409|413|422)\b/.test(msg);
-      if (attempt === 0 && !looksClientError && Date.now() - startedAt < 25_000) {
-        await sleepWithSignal(BACKEND_RETRY_DELAY_MS, signal);
-        continue;
-      }
-      throw error;
-    }
-  }
-}
-
-async function uploadToS3(arrayBuffer, fileName, fileExtension, contentType, fileSize, env, folderPath = "", signal = null) {
-  try {
-    const s3 = createS3Client(env);
-    const fileId = randomId("s3");
-    const objectKey = `${fileId}.${fileExtension}`;
-
-    const uploaded = await retryBackendUpload(
-      () =>
-        s3.putObject(objectKey, arrayBuffer, {
-          contentType,
-          metadata: {
-            "x-amz-meta-filename": encodeURIComponent(fileName),
-            "x-amz-meta-uploadtime": Date.now().toString(),
-          },
-        }),
-      signal
-    );
-
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize,
-          storageType: "s3",
-          s3Key: objectKey,
-          s3VersionId: uploaded.versionId || undefined,
-        },
-        folderPath
-      );
-      recordStorageNode(env, recordMetadata);
-      await putKvFileMetadata(env, `s3:${objectKey}`, recordMetadata);
-      await putRecordIndex(env, `s3:${objectKey}`, { metadata: recordMetadata });
-    }
-
-    return jsonResponse([{
-      src: `/file/s3:${objectKey}`,
-      fileName,
-      name: fileName,
-      size: fileSize,
-    }]);
-  } catch (error) {
-    if (error instanceof RemoteUploadError) throw error;
-    console.error("S3 upload error:", error);
-    return jsonResponse({ error: `S3 upload failed: ${error.message}`, retryable: true }, 500);
-  }
-}
-
-async function uploadToDiscordStorage(arrayBuffer, fileName, fileExtension, contentType, fileSize, env, folderPath = "", signal = null) {
-  try {
-    const result = await retryBackendUpload(
-      async () => {
-        const res = await uploadToDiscord(arrayBuffer, fileName, contentType, env);
-        if (!res.success) throw new Error(res.error || "unknown error");
-        return res;
-      },
-      signal
-    );
-
-    const fileId = randomId("discord");
-    const kvKey = `discord:${fileId}.${fileExtension}`;
-
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize,
-          storageType: "discord",
-          discordChannelId: result.channelId,
-          discordMessageId: result.messageId,
-          discordAttachmentId: result.attachmentId,
-          discordUploadMode: result.mode,
-          discordWebhookId: result.webhookId || undefined,
-          discordSourceUrl: result.sourceUrl,
-        },
-        folderPath
-      );
-      recordStorageNode(env, recordMetadata);
-      await putKvFileMetadata(env, kvKey, recordMetadata);
-      await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-    }
-
-    return jsonResponse([{
-      src: `/file/${kvKey}`,
-      fileName,
-      name: fileName,
-      size: fileSize,
-    }]);
-  } catch (error) {
-    if (error instanceof RemoteUploadError) throw error;
-    console.error("Discord upload error:", error);
-    return jsonResponse({ error: `Discord upload failed: ${error.message}`, retryable: true }, 500);
-  }
-}
-
-async function uploadToHFStorage(arrayBuffer, fileName, fileExtension, _contentType, fileSize, env, folderPath = "", signal = null) {
-  try {
-    const fileId = randomId("hf");
-    const hfPath = joinStoragePath(folderPath, `${fileId}.${fileExtension}`);
-
-    const result = await retryBackendUpload(
-      async () => {
-        const res = await uploadToHuggingFace(arrayBuffer, hfPath, fileName, env);
-        if (!res.success) throw new Error(res.error || "unknown error");
-        return res;
-      },
-      signal
-    );
-
-    const kvKey = `hf:${fileId}.${fileExtension}`;
-
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize,
-          storageType: "huggingface",
-          hfPath,
-        },
-        folderPath
-      );
-      recordStorageNode(env, recordMetadata);
-      await putKvFileMetadata(env, kvKey, recordMetadata);
-      await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-    }
-
-    return jsonResponse([{
-      src: `/file/${kvKey}`,
-      fileName,
-      name: fileName,
-      size: fileSize,
-    }]);
-  } catch (error) {
-    if (error instanceof RemoteUploadError) throw error;
-    console.error("HuggingFace upload error:", error);
-    return jsonResponse({ error: `HuggingFace upload failed: ${error.message}`, retryable: true }, 500);
-  }
-}
-
-async function uploadToWebDAVStorage(arrayBuffer, fileName, fileExtension, contentType, fileSize, env, folderPath = "", signal = null) {
-  try {
-    const fileId = randomId("wd");
-    const publicId = `${fileId}.${fileExtension}`;
-    const webdavPath = joinStoragePath(folderPath, publicId);
-
-    const result = await retryBackendUpload(
-      () => uploadToWebDAV(arrayBuffer, webdavPath, contentType || "application/octet-stream", env),
-      signal
-    );
-
-    const kvKey = `webdav:${publicId}`;
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize,
-          storageType: "webdav",
-          webdavPath: normalizeWebDAVPath(result.path || webdavPath),
-          webdavEtag: result.etag || undefined,
-        },
-        folderPath
-      );
-      recordStorageNode(env, recordMetadata);
-      await putKvFileMetadata(env, kvKey, recordMetadata);
-      await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-    }
-
-    return jsonResponse([{
-      src: `/file/${kvKey}`,
-      fileName,
-      name: fileName,
-      size: fileSize,
-    }]);
-  } catch (error) {
-    if (error instanceof RemoteUploadError) throw error;
-    console.error("WebDAV upload error:", error);
-    return jsonResponse({ error: `WebDAV upload failed: ${error.message}`, retryable: true }, 500);
-  }
-}
-
-async function uploadToGitHubStorage(arrayBuffer, fileName, fileExtension, contentType, fileSize, env, folderPath = "", signal = null) {
-  try {
-    const fileId = randomId("github");
-    const publicId = `${fileId}.${fileExtension}`;
-    const githubStorageKey = joinStoragePath(folderPath, publicId);
-
-    const result = await retryBackendUpload(
-      () =>
-        uploadToGitHub(
-          arrayBuffer,
-          normalizeGitHubStoragePath(githubStorageKey),
-          fileName,
-          contentType || "application/octet-stream",
-          env
-        ),
-      signal
-    );
-
-    const kvKey = `github:${publicId}`;
-    if (env.img_url) {
-      // 先算出 metadata 再写：KV 与 D1 共用同一份，省掉 D1 登记时的 KV 回读
-      const recordMetadata = appendCommonMetadata(
-        {
-          TimeStamp: Date.now(),
-          ListType: "None",
-          Label: "None",
-          liked: false,
-          fileName,
-          fileSize,
-          storageType: "github",
-          githubStorageKey: normalizeGitHubStoragePath(result.storagePath || githubStorageKey),
-          ...(result.metadata || {}),
-        },
-        folderPath
-      );
-      recordStorageNode(env, recordMetadata);
-      await putKvFileMetadata(env, kvKey, recordMetadata);
-      await putRecordIndex(env, kvKey, { metadata: recordMetadata });
-    }
-
-    return jsonResponse([{
-      src: `/file/${kvKey}`,
-      fileName,
-      name: fileName,
-      size: fileSize,
-    }]);
-  } catch (error) {
-    if (error instanceof RemoteUploadError) throw error;
-    console.error("GitHub upload error:", error);
-    return jsonResponse({ error: `GitHub upload failed: ${error.message}`, retryable: true }, 500);
-  }
-}
-
-async function buildTelegramDirectId(fileId, fileExtension, fileName, mimeType, fileSize, messageId, env) {
-  if (!shouldUseSignedTelegramLinks(env)) {
-    return `${fileId}.${fileExtension}`;
-  }
-  // 未配置密钥时 createSignedTelegramFileId 返回 null（fail-closed），
-  // 这里原样传回，由调用点判定并给出明确错误，避免把 `null` 当成直链 ID。
-  return await createSignedTelegramFileId(
-    {
-      fileId,
-      fileExtension,
-      fileName,
-      mimeType,
-      fileSize,
-      messageId,
-    },
-    env
-  );
 }

@@ -38,7 +38,7 @@
  * @module api/share-info
  */
 
-import { getRecordWithKey } from '../utils/file-record.js';
+import { getRecordWithKey, tryReadAuthoritativeBundleMembers } from '../utils/file-record.js';
 import {
   buildShareRecord,
   hasActiveShare,
@@ -88,7 +88,9 @@ export async function onRequest(context) {
 
   try {
     // ---------- 1. 定位记录 ----------
-    const { record, kvKey } = await resolveSharedFile(env, rawValue);
+    const { record, kvKey } = await resolveSharedFile(env, rawValue, {
+      omitTelegramManifest: url.searchParams.get('s') === rawValue && sanitizeShareSlug(rawValue) === rawValue,
+    });
     if (!record?.metadata) {
       return jsonResponse({ error: 'SHARE_NOT_FOUND', message: '分享链接不存在。' }, 404);
     }
@@ -273,9 +275,10 @@ async function respondBundle(env, slug, url, request) {
         });
       }
     } else {
-      for (const fileId of bundle.fileIds) {
+      const batch = await tryReadAuthoritativeBundleMembers(env, bundle.fileIds);
+      for (const [index, fileId] of bundle.fileIds.entries()) {
         try {
-          const { record, kvKey } = await getRecordWithKey(env, fileId, { fresh: true });
+          const { record, kvKey } = batch ? batch[index] : await getRecordWithKey(env, fileId, { fresh: true });
           if (!record?.metadata) continue;
           files.push({
             fileName: record.metadata.fileName || String(kvKey || fileId),
