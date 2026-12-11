@@ -245,11 +245,11 @@
       </div>
 
       <div class="file-view-options" role="group" aria-label="显示选项">
-        <label class="file-sort">
-          <select aria-label="排序方式" :value="sort" @change="setSort($event.target.value)">
+        <span class="kv-choice file-sort">
+          <select v-product-choice aria-label="排序方式" :value="sort" @change="setSort($event.target.value)">
             <option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
-        </label>
+        </span>
         <button class="tool-btn tool-ghost-btn filter-trigger" :class="{active: filterSheetOpen || activeFilterCount}"
                 @click.stop="filterSheetOpen = !filterSheetOpen" title="筛选" aria-label="筛选" :aria-expanded="filterSheetOpen" aria-controls="file-filters">
           <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">

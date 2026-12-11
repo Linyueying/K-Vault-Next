@@ -356,6 +356,55 @@ for (const width of [1100, 360, 320]) {
     await files.getByRole('alert').filter({ hasText: '文件列表加载失败' }).waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件列表"]')?.disabled === false);
     assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
+    const sortButton = files.getByRole('button', { name: /^排序方式：/ });
+    const sortPanel = files.getByRole('radiogroup', { name: '排序方式' });
+    const sortBox = await sortButton.boundingBox({ timeout: 2500 });
+    assert.ok(sortBox.height >= 44 && sortBox.x >= 0 && sortBox.x + sortBox.width <= width);
+    assert.ok(await files.locator('.toolbar-tools').evaluate(el => {
+      const bar = el.getBoundingClientRect();
+      return [...el.querySelectorAll('button')].every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= bar.left - 1 && rect.right <= bar.right + 1;
+      });
+    }), 'all file toolbar buttons fit inside the bar');
+    assert.equal(await files.locator('select[aria-label="排序方式"]').isVisible(), false);
+    if (width === 1100) await sortButton.press('ArrowDown');
+    else await sortButton.tap();
+    await sortPanel.waitFor();
+    assert.ok(await sortPanel.evaluate(el => el.classList.contains('cfg-popover') && el.matches(':popover-open')));
+    const panelBox = await sortPanel.boundingBox();
+    assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= width && panelBox.y >= 0 && panelBox.y + panelBox.height <= 760);
+    assert.equal(await sortPanel.getByRole('radio').count(), 6);
+    const marked = sortPanel.locator('.kv-choice-row:has(input:checked)');
+    assert.match(await marked.textContent(), /按时间倒序/);
+    assert.equal(await marked.locator('.cfg-popover__check').evaluate(el => getComputedStyle(el).visibility), 'visible');
+    await page.keyboard.press('Home');
+    assert.equal(await sortPanel.getByRole('radio', { name: '按名称降序' }).evaluate(el => document.activeElement === el), true);
+    assert.match(await marked.textContent(), /按时间倒序/, 'direction keys do not commit');
+    await page.keyboard.press('Escape');
+    await sortPanel.waitFor({ state: 'hidden' });
+    assert.equal(await sortButton.evaluate(el => document.activeElement === el), true);
+    assert.equal(await sortButton.getAttribute('aria-expanded'), 'false');
+    await sortButton.click();
+    await sortPanel.waitFor();
+    const before = await list.locator('.vault-row:not(.is-folder) .row-name').allTextContents();
+    if (width === 1100) {
+      await page.keyboard.press('Home');
+      await page.keyboard.press('Enter');
+    } else {
+      await sortPanel.locator('.kv-choice-row').filter({ hasText: '按名称降序' }).tap();
+    }
+    await sortPanel.waitFor({ state: 'hidden' });
+    await files.getByRole('button', { name: '排序方式：按名称降序' }).waitFor();
+    assert.deepEqual(await list.locator('.vault-row:not(.is-folder) .row-name').allTextContents(), before.reverse());
+    assert.equal(await page.evaluate(() => localStorage.getItem('sort')), 'nameDesc');
+    await sortButton.click();
+    await sortPanel.waitFor();
+    await search.click();
+    await sortPanel.waitFor({ state: 'hidden' });
+    assert.equal(await search.inputValue(), '报告');
+    assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
+
     const rows = list.getByRole('listitem');
     const layout = await list.evaluate(el => {
       const items = [...el.querySelectorAll('.vault-row')];

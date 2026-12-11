@@ -152,7 +152,7 @@ html[data-theme="dark"] .icon-round:hover{background:rgba(255,255,255,.08)}
 .file-workspace-error{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);color:var(--c-danger);font-size:var(--fs-sm)}
 .file-result-count{font-size:var(--fs-xs);color:var(--text-muted)}
 .file-view-options{display:inline-flex;align-items:center;gap:8px;flex:none;flex-wrap:nowrap}
-.file-sort{display:inline-flex;align-items:center;margin:0}
+.file-sort .kv-choice-trigger{max-width:132px;font-size:.82rem}
 .file-sort select{
   appearance:none;-webkit-appearance:none;
   height:34px;max-width:132px;padding:0 22px 0 8px;
@@ -1167,6 +1167,8 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .file-new-folder__short{display:inline}
   .tool-ghost-btn{padding:0 8px;font-size:.8rem}
   .file-view-options{gap:4px}
+  .file-sort .kv-choice-trigger{max-width:96px;font-size:.78rem}
+  .file-sort .cfg-picker-arrows{width:13px;height:13px}
   .file-sort select{max-width:92px;padding:0 18px 0 6px;font-size:.78rem}
   .view-toggle button{width:28px;height:30px}
   .vault-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -1190,7 +1192,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .dir-actions{gap:4px}
   .tool-ghost-btn{padding:0 6px;font-size:.78rem}
 }
-@media (max-width:350px){.toolbar-tools{flex-wrap:wrap}}
+@media (max-width:380px){.toolbar-tools{flex-wrap:wrap}}
 
 /* 加载指示器保留慢速转动，避免在减弱动效下看起来像卡死。 */
 @media (prefers-reduced-motion: reduce){

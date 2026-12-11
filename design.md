@@ -92,7 +92,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | 文件、队列、拖放、进度 | [admin.html](admin.html) 的文件页与 `adminUploadDialog`；[assets/css/transfer-console.css](assets/css/transfer-console.css) 的 `.kv-transfer-*`。 | 不为上传、收文件、下载分别发明进度条；视觉复用不意味着放宽鉴权。 |
 | 文件预览、下载与操作反馈 | [assets/js/quick-look.js](assets/js/quick-look.js)、[assets/js/download-engine.js](assets/js/download-engine.js)、[assets/js/app-core.js](assets/js/app-core.js)：`KVaultQuickLook`、`KVault.scheduleDownload`、`KVault.showToast`。 | 不用自制 iframe、Toast 或伪进度替代现有预览、待办错误与控制流程。 |
 
-这不是禁止原生控件：文件选择继续用 `<input type="file">`，模态可用原生 `<dialog>`；文件页紧凑排序栏的原生 `<select>` 是既有场景。**不能拿这个例外替代后台设置行 picker。**
+这不是禁止原生控件：文件选择继续用 `<input type="file">`，模态可用原生 `<dialog>`；文件页排序和设置项优先用共享单选浮层，旧浏览器保留可用的原生回退。
 
 ## 4. 必看示例：Show 展示样式与上传存储位置
 
@@ -184,7 +184,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | 场景 | 首选模板及约定 | 已迁移入口 / 刻意保留 |
 | --- | --- | --- |
 | 互斥的模式、布局、标签页 | `.kv-segment` + 直接子元素 `.kv-segment__item`。真实面板用 `tablist/tab/tabpanel` 与 `aria-selected`；仅改同一列表视图时用按钮 + `aria-pressed`。计数用 `.kv-segment__count`；按空间选 `--fill`、`--wrap` 或容器内 `--scroll`，不用固定宽度硬撑。 | 首页隔空投送、后台分享视图、上传历史/模式、Show 筛选与 WebDAV 的切换。已自带键盘逻辑的不重复绑定；静态真实标签可单独加 `data-kv-tabkeys`。筛选与只读徽章不是标签页。 |
-| 设置级单选 | 后台既有 `.cfg-picker-val`、`.cfg-popover` 和选中勾是白卡基准。原表单已有 `select` 时用 `.kv-choice` 包住有名称的原控件，再由 `KVaultControls.mountChoice(select)` 或 Vue `v-product-choice` 增强。选项的实际值仍由原表单持有；方向键只移动焦点，Enter/空格或点击才确认，Esc 关闭并归还焦点；值未变化不重复保存。 | 上传历史排序、后台 WebDAV 存储、Vault 自动锁与剪贴板设置复用白卡。浏览器不支持 Popover 时保留可用的原生选择；紧凑的文件排序、自由输入、多选及开关各保留自身语义。 |
+| 设置级单选 | 后台既有 `.cfg-picker-val`、`.cfg-popover` 和选中勾是白卡基准。原表单已有 `select` 时用 `.kv-choice` 包住有名称的原控件，再由 `KVaultControls.mountChoice(select)` 或 Vue `v-product-choice` 增强。选项的实际值仍由原表单持有；方向键只移动焦点，Enter/空格或点击才确认，Esc 关闭并归还焦点；值未变化不重复保存。 | 后台文件排序、上传历史排序、后台 WebDAV 存储、Vault 自动锁与剪贴板设置复用白卡。浏览器不支持 Popover 时保留可用的原生选择；自由输入、多选及开关各保留自身语义。 |
 | 三点命令菜单 | `.kv-command-surface` + `.kv-command-item`，共用实心白卡、暗色、焦点、分组线。定位、是否原生 `dialog` 以及关闭后的焦点交给入口。保持命令名称、危险项和二次确认，不把动作写成选项勾选。 | 后台文件菜单和上传结果菜单共用表面与命令项。嵌在其他浮层里的文件夹操作、全屏预览和需要额外确认的流程不强行改成同一个实现。 |
 | 目录名称与移动目标 | 新建和重命名复用后台同一个原生目录名称弹窗，单名称编辑沿用设置「站点名称」的标签—值行（`.cfg-row` / `.cfg-input`），唯一的编辑边界是输入自身，取文件区搜索框的细边线、圆角和底色，聚焦只增强这条边线。不在单个输入外另套灰色分组卡；移动时就地新建同样适用。移动窗口沿用相同表面与文件区面包屑，逐层呈现当前目录的直接子目录，深路径避免挤出窄屏。 | 点击行只进入该目录；返回上级、就地筛选、创建子目录都不移动源项目。目标有效且用户明确点击「移动到此处」才提交。禁止把整棵树平铺或让用户输入任意目标路径。 |
 | 按钮、表单与短反馈 | `.btn` / `.btn--primary` / `.btn--danger-solid` 分清主次和确认；普通表单用共享输入及焦点样式。轻量操作提示统一 `KVault.showToast(text, type)`；错误、权限阻断及可重试状态留在操作附近。 | 后台/WebDAV 接入按钮、登录与收件页相关控件、备用首页 Toast 已归并。原生危险确认仍保留原有阻断和后续验证，本轮不改成异步。 |
