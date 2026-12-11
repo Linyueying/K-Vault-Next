@@ -826,8 +826,8 @@ window.KVaultAdminFiles = {
          见 preSettleStage 的机理说明 */
       this.$nextTick(() => this.preSettleStage());
     },
-    /* 新分支挂载即平滑修正越界的 scrollY，让内容在视口内完成入场，而不是过渡后再滚动。
-       期间 min-height 不变，避免旧分支裁剪和 dock 重排；位置合法后解锁无需二次动画。 */
+    /* 新分支挂载就修正越界的 scrollY。列表底板在首帧开始收起；
+       平铺仍保持锁高，避免换场带动滚动和 dock。 */
     preSettleStage() {
       const el = this.$refs.viewStage;
       const lockH = this._stageLockH;
@@ -847,23 +847,19 @@ window.KVaultAdminFiles = {
          （实测 534→475，−59px）。下一帧读到的才是 anchoring 后的真值。 */
       this._stagePreRaf = requestAnimationFrame(() => {
         this._stagePreRaf = 0;
-        const y0 = window.scrollY;
-        /* 内容没变矮、或位置本就合法（桌面端 sy=0 常见）→ 无需收敛 */
-        if (!(hNatural && hNatural < lockH) || y0 <= y1) return;
-        /* 一帧到位，不做逐帧滚动动画。
-           ── 为什么放弃 420ms 缓动（2026-12-05 实测）──
-           逐帧 window.scrollTo() 会在 420ms 内持续派发 scroll 事件，移动端
-           浏览器据此判定「用户正在向下滚动」→ 地址栏收起，动画结束后又
-           展开。布局视口高度随之变化，position:fixed 的底部 dock 就在这段
-           时间里先下沉再回弹，dock 内的指示器胶囊同步位移 —— 这正是用户
-           报的「进入文件夹时导航栏和提示胶囊移动抽搐」。
-           越界的 scrollY 本来就必须让位（新内容更矮，不滚也会被浏览器
-           clamp），区别只在于「跳一次」还是「抖 420ms」。这里选择跳一次：
-           位置在转场第一帧就落到终态，此后画面完全静止，地址栏不会再被
-           反复触发的 scroll 事件推来推去。
-           min-height 仍保持锁定（见 lockStageHeight），新内容更长时不会有
-           高度塌陷；这里只处理「变矮且越界」这一种必须让位的情况。 */
-        window.scrollTo(0, y1);
+        if (!(hNatural && hNatural < lockH)) return;
+        // 越界只校正一次，不用逐帧滚动触发移动浏览器的地址栏伸缩。
+        if (window.scrollY > y1) window.scrollTo(0, y1);
+        const y = window.scrollY;
+        if (this.viewMode !== 'list' || lockH <= hNatural + 2 ||
+            y > y1 || this._prefersReducedMotion()) return;
+        // 两个分支仍在切换，先把锁高交给现有的沉降动画。离场分支脱离文档流，
+        // 舞台从旧高度连续过渡，不用等到原锁高定时器结束才开始收白底。
+        clearTimeout(this._stageLockTimer);
+        this._stageLockTimer = null;
+        this._stageLockH = 0;
+        this.stageLocking = false;
+        this._settleStageHeightAfterReflow(lockH, hNatural, 260, y);
       });
     },
     unlockStageHeight() {

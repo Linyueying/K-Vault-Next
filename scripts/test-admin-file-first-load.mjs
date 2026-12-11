@@ -388,6 +388,16 @@ for (const width of [1100, 360, 320]) {
     const stage = files.locator('.view-stage');
     const folder = rows.filter({ hasText: '报告归档' });
     const oldStage = await stage.evaluate(el => Math.round(el.getBoundingClientRect().height));
+    await stage.evaluate(el => {
+      window.shrankWithOutgoing = false;
+      const observer = new MutationObserver(() => {
+        if (!el.classList.contains('is-settling')) return;
+        window.shrankWithOutgoing = !!el.querySelector(':scope > .view-forward-leave-active');
+        observer.disconnect();
+      });
+      observer.observe(el, { attributes: true, attributeFilter: ['class'] });
+      setTimeout(() => observer.disconnect(), 1200);
+    });
     await folder.click();
     await list.getByText('报告子项.txt', { exact: true }).waitFor();
     const motion = await stage.evaluate(async (el, oldHeight) => {
@@ -406,6 +416,8 @@ for (const width of [1100, 360, 320]) {
     assert.ok(motion.last < oldStage, 'a smaller folder finishes at its actual height');
     assert.notEqual(motion.surface, 'rgba(0, 0, 0, 0)', 'the white surface must stay on the stationary stage');
     assert.equal(motion.between, width !== 320, 'shrink gradually unless reduced motion is requested');
+    assert.equal(await page.evaluate(() => window.shrankWithOutgoing), width !== 320,
+      'the surface starts shrinking together with the folder transition, not after it');
     assert.equal(motion.scroll, 0, 'do not scroll if the current position is already valid');
     await files.getByRole('navigation', { name: '当前目录路径' }).getByRole('button', { name: '资料', exact: true }).click();
     await list.getByText('报告新.txt', { exact: true }).waitFor();
