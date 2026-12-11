@@ -34,6 +34,7 @@
   /* Presentation only: never use a filename/MIME icon as a preview or trust decision. */
   var FILE_ICON_EXTENSIONS = {
     pdf: "pdf",
+    apk: "apk",
     archive: "zip rar 7z tar gz gzip tgz bz2 tbz tbz2 xz txz zst lz lzma",
     image: "png jpg jpeg jfif gif webp avif svg bmp ico tif tiff heic heif",
     video: "mp4 webm mov mkv avi m4v mpeg mpg m2ts",
@@ -59,6 +60,7 @@
     var known = FILE_ICON_FAMILY_BY_EXT[ext];
     if (known) return known;
     if (t === "application/pdf") return "pdf";
+    if (t === "application/vnd.android.package-archive") return "apk";
     if (/^application\/(?:zip|gzip|zstd|vnd\.rar|x-(?:zip-compressed|7z-compressed|rar(?:-compressed)?|tar|gzip|bzip2?|xz))$/.test(t)) return "archive";
     if (t.startsWith("image/")) return "image";
     if (t.startsWith("video/")) return "video";

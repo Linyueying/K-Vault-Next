@@ -26,6 +26,10 @@ test('shared presentation uses distinct, safe file families', () => {
   assert.equal(cls('reports.ZIP', 'application/octet-stream'), 'kv-file-icon kv-file-icon--archive');
   assert.equal(cls('说明.PDF'), 'kv-file-icon kv-file-icon--pdf');
   assert.equal(cls('无扩展名', 'application/pdf; charset=utf-8'), 'kv-file-icon kv-file-icon--pdf');
+  assert.equal(cls('Android 客户端.APK', 'application/zip'), 'kv-file-icon kv-file-icon--apk');
+  assert.equal(cls('安装包', ' Application/Vnd.Android.Package-Archive; charset=utf-8'), 'kv-file-icon kv-file-icon--apk');
+  assert.equal(cls('安卓.apk', '', true), 'kv-file-icon kv-file-icon--folder');
+  assert.equal(cls('安卓.apk.zip'), 'kv-file-icon kv-file-icon--archive');
   assert.equal(cls('unknown.__proto__'), 'kv-file-icon kv-file-icon--file');
   assert.equal(cls('"><img src=x>'), 'kv-file-icon kv-file-icon--file');
 });

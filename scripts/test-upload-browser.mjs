@@ -381,6 +381,7 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
   const samples = [
     {name:'说明.PDF', mimeType:'application/octet-stream', family:'pdf'},
     {name:'备份.TAR.GZ', mimeType:'', family:'archive'},
+    {name:'安卓客户端.APK', mimeType:'application/octet-stream', family:'apk'},
     {name:'下载文件', mimeType:'application/octet-stream', family:'file'},
   ];
   const inputs = samples.map(({name,mimeType}) => ({name,mimeType,buffer:Buffer.from('icon fixture')}));
@@ -451,7 +452,7 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       await assertIcons(page.locator('.task'));
       receipt.resolve();
       await assertIcons(page.locator('.list--card .row'));
-      assert.equal(uploads,3);
+      assert.equal(uploads,samples.length);
       await page.getByRole('button',{name:'隔空投送',exact:true}).click();
       await page.getByRole('button',{name:/发送.*创建连接/}).click();
       await page.getByRole('button',{name:'从云端选取',exact:true}).click();
