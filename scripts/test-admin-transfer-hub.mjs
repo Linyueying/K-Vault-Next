@@ -11,7 +11,6 @@ import { runInNewContext } from 'node:vm';
 const root = new URL('../', import.meta.url);
 const html = readFileSync(new URL('admin.html', root), 'utf8');
 const src = readAdminAppSource(html);
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function harness(options = {}) {
   const events = [], requests = [];
@@ -80,27 +79,28 @@ test('live and legacy rows dedupe by upload ID; active/uncertain results never s
   assert.equal(app.transferActiveCount,1);
 });
 
-test('only local lifecycle changes announce; sync, read-only history and progress ticks are silent', async () => {
-  const {app,emit,events}=harness();
-  app.subscribeTransfers();
+test('only local lifecycle changes announce; sync, read-only history and progress ticks are silent', t => {
+  const {app,emit,events,flushBatch}=notificationHarness(t);
   const r = row('mock.txt','running');
   emit([r],{type:'sync',local:false,row:r}); emit([r],{type:'update',local:true,row:r});
   assert.equal(app._transferNoteDelay,undefined);
   emit([r],{type:'begin',local:true,row:r});
-  await wait(150);
+  flushBatch();
   assert.match(app.transferNotice,/下载已开始：mock.txt/);
   emit([r],{type:'finish',local:true,row:{...r,status:'handed-off'}});
-  await wait(150);
+  flushBatch();
   assert.equal(app.transferNotice,'下载已交给浏览器：mock.txt');
   assert.equal(app.transferUnseen,true);
   assert.equal(app.activeSection,'files');
   app.activeSection='transfers';
   app.onSectionEnter('transfers');
+  assert.equal(app.transferNotice,'下载已交给浏览器：mock.txt', 'before admission the transfer view is not initialized');
+  app.fileWorkspaceAuth='ready';
+  app.onSectionEnter('transfers');
   assert.equal(app.transferNotice,'');
   assert.equal(app.transferUnseen,false);
   app.runTransferAction('cancel','id');
   assert.ok(events.some(([action,id])=>action==='cancel' && id==='id'));
-  app._unsubscribeTransfers();
 });
 
 function notificationHarness(t) {

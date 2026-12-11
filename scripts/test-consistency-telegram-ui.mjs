@@ -96,7 +96,7 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
         const targeted = page.getByRole('region',{name:'数据一致性检查'});
         const green = panel => panel.locator('.consistency-health__summary--ok');
         const globalTelegram = global.getByRole('switch',{name:'核对 Telegram 文件'});
-        await page.goto(origin+'/admin/system');
+        await page.goto(origin+'/admin/system#maintenance-settings');
         await global.getByText('核对 Telegram 文件',{exact:true}).waitFor();
         assert.equal(await globalTelegram.isChecked(),false);
         await global.getByRole('button',{name:'运行全局检查'}).click();

@@ -28,6 +28,7 @@ CSS 清单从各页的 <link> 标签里**实时解析**，加新样式表无需�
 """
 import re
 import sys
+from check_style import with_workspace_home
 import io
 import os
 
@@ -141,7 +142,7 @@ def main():
     bad = 0
 
     for p in PAGES:
-        html = read(p)
+        html = with_workspace_home(p, read(p))
         inline = style_blocks(html)
 
         # 该页可见的样式来源：内联 + 引入的外置 CSS（共享层单独并入）

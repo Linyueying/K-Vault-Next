@@ -55,7 +55,7 @@ const TELEGRAM_UPLOAD_TIMEOUT_MS = 55_000;
 const PROGRESS_TYPE = "application/x-ndjson";
 const AUTO_STORAGE_ORDER = ["r2", "s3", "github", "discord", "huggingface", "webdav", "telegram"];
 
-export async function onRequestPost(context) {
+export async function onRequestPost(context, { adminOnly = false } = {}) {
   const { request, env } = context;
 
   const auth = await checkAuthentication(context);
@@ -63,6 +63,10 @@ export async function onRequestPost(context) {
   // 匿名访客应走普通访客上传流程（受每日限额约束、禁止抢占 slug / 发布受保护链接），
   // 而非被当成管理员绕过一切限制。
   const isAdmin = Boolean(auth?.authenticated) && isAuthRequired(env);
+
+  if (adminOnly && !isAdmin) {
+    return jsonResponse({ error: "请重新登录后转存", code: "LOGIN_REQUIRED", requireLogin: true }, 401);
+  }
 
   let guestLimit = Infinity;
   if (!isAdmin) {

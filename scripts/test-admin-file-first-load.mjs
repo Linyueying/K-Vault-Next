@@ -30,6 +30,7 @@ function setup(localStorage = { getItem() { return null; } }, path = '/admin/fil
     localStorage,
     window: { KVaultPasskey: { supported: () => false } },
     URLSearchParams,
+    setTimeout, clearTimeout,
     Vue: { createApp(options) { component = options; return { mount() {} }; } },
     KVault: { fetchJSON: url => request('files', new URL(url, location.origin).search) },
     fetch(url) {
@@ -78,6 +79,35 @@ test('first paint shows only the loader through auth, pagination and both feeds'
   assert.equal(app.fileWorkspaceLoading, false);
   assert.equal(app.visibleFileEntries.length, 3);
   assert.equal(app.fileWorkspaceError, '');
+});
+
+test('explicit scoped query never drains a sparse cursor and stale responses cannot replace the edited search', async () => {
+  const {app, response, take, requests, location} = setup();
+  location.search = '?q=first&scope=all';
+  const boot = app.initializeFileWorkspace();
+  response('auth',authenticated);
+  await tick();
+  response('folders',emptyFolders);
+  const older = take('files');
+  assert.equal(new URLSearchParams(older.query).get('q'),'first');
+  app.search='current';
+  app.queueScopedFileList();
+  const fresh=app.loadList();
+  const latest=take('files');
+  assert.equal(new URLSearchParams(latest.query).get('q'),'current');
+  latest.resolve({keys:[],after:'d:next'});
+  await fresh;
+  older.resolve({keys:[{name:'stale.txt'}],after:'d:old'});
+  await boot;
+  assert.deepEqual([...app.files],[]);
+  assert.equal(app.nextCursor,'d:next');
+  assert.equal(requests.length,0,'do not read subsequent sparse pages until the person requests them');
+  const append=app.loadNextScopedFilePage();
+  const next=take('files');
+  assert.equal(new URLSearchParams(next.query).get('after'),'d:next');
+  next.resolve({keys:[{name:'current.txt'}],after:null});
+  await append;
+  assert.deepEqual([...app.files.map(row=>row.name)],['current.txt']);
 });
 
 test('a genuine empty list appears only after both successful responses', async () => {
@@ -385,6 +415,11 @@ for (const width of [1100, 360, 320]) {
     await sortPanel.waitFor();
     if (width !== 320) {
       await page.waitForFunction(() => window.fileMotion.includes('picker-open'));
+      // Start the close check from a fully opened panel, not while Chromium can
+      // coalesce a just-started clip-path transition with its reversal.
+      await sortPanel.evaluate(async panel => {
+        await Promise.all(panel.getAnimations().filter(a => a.transitionProperty === 'clip-path').map(a => a.finished));
+      });
     }
 
     assert.ok(await sortPanel.evaluate(el => el.classList.contains('cfg-popover') && el.matches(':popover-open')));

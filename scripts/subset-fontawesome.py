@@ -50,7 +50,7 @@ CSS_FULL = CSS_MIN + ".full"          # 原始完整版（首次运行时备份�
 WEBFONTS = os.path.join(ASSETS_VENDOR, "webfonts")
 
 # 需要扫描的页面与脚本（新增页面或共享脚本目录时补到这里）
-PAGE_GLOBS = ["*.html", "assets/js/*.js"]
+PAGE_GLOBS = ["*.html", "assets/js/*.js", "assets/js/workspace/*.js"]
 CSS_GLOBS = ["*.html", "assets/css/*.css"]
 
 # 族前缀 -> 字体文件

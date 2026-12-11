@@ -16,7 +16,7 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
     const cooldown={coverage:'partial',retryAfter:5,reason:'provider_throttled',scanned:0,verified:0};
     const checkpoint='kvault:consistency-global:v1';
     try {
-      for(const width of [1280,360]) {
+      for(const width of [1280,360,320]) {
         const page=await browser.newPage({viewport:{width,height:850}});
         page.setDefaultTimeout(7500);
         let fixed=Date.UTC(2026,11,10,1,0);
@@ -70,11 +70,25 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
             await new Promise(resolve=>setTimeout(resolve,240));
             assert.equal(seen.length,count);
           };
-          await page.goto(origin+'/admin/system');
+          await page.goto(origin+'/admin/system#maintenance-settings');
           await global.getByRole('switch',{name:'核对 Telegram 文件'}).locator('..').click();
           await global.getByRole('button',{name:'运行全局检查'}).click();
           await pause(global);
-          await global.getByText('已核对 0 条',{exact:true}).waitFor();
+          const count = global.getByText('已核对 0 条',{exact:true});
+          await count.waitFor();
+          const layout = await count.evaluate(el => {
+            const row = el.closest('.cfg-row');
+            const pill = row.querySelector('[role="status"]');
+            const box = el.getBoundingClientRect();
+            const bounds = row.getBoundingClientRect();
+            const status = pill.getBoundingClientRect();
+            return {
+              width: box.width,
+              containsStatus: status.left >= bounds.left && status.right <= bounds.right,
+            };
+          });
+          assert.ok(layout.width >= 80, `global count is squeezed at ${width}px: ${layout.width}px`);
+          assert.equal(layout.containsStatus,true,`global status overflows at ${width}px`);
           assert.deepEqual(await page.evaluate(key=>{
             const {after,through,pages}=JSON.parse(sessionStorage.getItem(key));
             return [after,through,pages];

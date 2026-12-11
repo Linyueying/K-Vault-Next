@@ -562,10 +562,16 @@ for (const page of ['index.html', 'index2.html']) {
       }
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
-    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const html = source(page);
+    const adapter = page === 'index.html' ? source('assets/js/workspace/home.js') : '';
+    const homeAsset = adapter.match(/'\/(assets\/js\/home-workbench\.js)'/)?.[1];
+    if (page === 'index.html') assert.ok(homeAsset, 'the index entry must load the workbench script');
+    const actualSource = homeAsset ? source(homeAsset) : html;
+    const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
     const fileStatus = page === 'index.html'
-      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
-    const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
+      ? section(actualSource, '    function setFileStatusText(', '    function absUrl(') : '';
+    const wire = page === 'index.html' ? source('assets/js/airdrop-wire.js') + '\n' : '';
+    const receive = h.run(wire + fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
       document: { createElement: () => ({setAttribute(){}}), createTextNode: text => text },
@@ -586,7 +592,9 @@ test('review and browser actions do not reintroduce executable download bypasses
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
   const javascript = readdirSync(new URL('assets/js/', root))
     .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
-  for (const path of [...pages, ...javascript]) {
+  const workspace = readdirSync(new URL('assets/js/workspace/', root))
+    .filter(name => name.endsWith('.js')).map(name => 'assets/js/workspace/' + name);
+  for (const path of [...pages, ...javascript, ...workspace]) {
     const code = source(path);
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
       path + ' must delegate file delivery to the shared web entry');
@@ -598,7 +606,8 @@ test('review and browser actions do not reintroduce executable download bypasses
   // Check what the browser receives instead of assuming the template lives in the route source.
   const { telegramDownloadPage } = await import('../functions/file/[[path]].js');
   const generated = await telegramDownloadPage('sample.bin', 42).text();
-  for (const [pagePath, html] of [...requiredPages.map(path => [path, source(path)]), ['/file (Telegram page)', generated]]) {
+  for (const [pagePath, html] of [...requiredPages.map(path => [path,
+    path === 'index.html' ? source('assets/js/workspace/home.js') : source(path)]), ['/file (Telegram page)', generated]]) {
     const corePos = html.indexOf('/assets/js/app-core.js');
     const enginePos = html.indexOf('/assets/js/download-engine.js');
     assert.ok(corePos >= 0 && enginePos > corePos, pagePath + ' must load download-engine.js after app-core.js');

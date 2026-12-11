@@ -1,4 +1,5 @@
 import { onRequestPost as directUpload } from '../../../upload.js';
+import { onRequestPost as urlUpload } from '../../upload-from-url.js';
 import { onRequestPost as init } from '../../chunked-upload/init.js';
 import { onRequestPost as prepare } from '../../chunked-upload/prepare.js';
 import { onRequestPost as chunk } from '../../chunked-upload/chunk.js';
@@ -15,6 +16,7 @@ const operations = new Map([
   // Recheck inside direct upload too: do not fall back to guest privileges
   // if the original session can no longer be verified.
   ['direct', context => directUpload(context, { adminOnly: true })],
+  ['url', context => urlUpload(context, { adminOnly: true })],
   ['init', init], ['prepare', prepare], ['chunk', chunk], ['complete', complete], ['abort', abort],
 ]);
 

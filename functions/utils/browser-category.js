@@ -1,0 +1,75 @@
+// @ts-check
+import { FILE_TYPES } from './file-type.js';
+import { d1FileToKey } from './file-record.js';
+import { isD1Required } from './d1-authority.js';
+import { isD1Enabled } from './metadata-d1.js';
+import { ensureSchema } from './schema.js';
+import { normalizeFolderPath, normalizeKey, shouldIncludeKey } from './file-list.js';
+
+const PAGE_SIZE = 200;
+const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' };
+/** @typedef {{type:string, term:string, folder:string|null}} FileQuery */
+
+/** Only explicit scoped queries take this path. The existing unscoped /list API stays compatible.
+ * @param {URLSearchParams} params @returns {FileQuery|null} */
+export function browserFileQuery(params) {
+  const type = params.get('type') || '';
+  const raw = params.get('q') || '';
+  const term = raw.trim().toLowerCase();
+  const scope = params.get('scope');
+  if (scope !== 'all' && scope !== 'folder') return null;
+  return {type, term, folder: scope === 'folder' ? normalizeFolderPath(params.get('folder') || '') : null};
+}
+
+/** Apply exactly the display-name and normalized metadata rules, including non-ASCII lowercasing.
+ * @param {{name:string,metadata?:any}} entry @param {FileQuery} query */
+function matchEntry(entry, {type, term, folder}) {
+  const data = entry.metadata || {};
+  return (folder === null || data.folderPath === folder)
+    && (!type || type === 'all' || type === data.fileType)
+    && (!term || String(data.fileName || entry.name).toLowerCase().includes(term) || entry.name.toLowerCase().includes(term));
+}
+
+/** Return one bounded scan page, never a global count. A sparse query may return zero
+ * matches alongside a continuation; clients must not mistake it for a complete result.
+ * @param {any} env @param {FileQuery} query @param {string} after @returns {Promise<Response>} */
+export async function listBrowserQuery(env, query, after) {
+  /** @param {object} data @param {number} [status] */
+  const json = (data, status = 200) => Response.json(data, {status, headers:noStore});
+  if ((query.type && query.type !== 'all' && !FILE_TYPES.some(value => value === query.type))
+      || [...query.term].length > 240 || /[\x00-\x1f\x7f]/.test(query.term)
+      || after.length > 4096 || (after && !/^[dk]:.+$/u.test(after))) {
+    return json({error:'查询或分页参数无效。'}, 400);
+  }
+  const loadKV = async () => {
+    if (after && !after.startsWith('k:')) return json({error:'分页游标已失效，请刷新。'},400);
+    if (await isD1Required(env)) return json({error:'文件索引暂时不可用，请刷新后重试。'},503);
+    const page = await env.img_url.list({limit:PAGE_SIZE, ...(after ? {cursor:after.slice(2)} : {})});
+    const next = page.list_complete ? null : page.cursor;
+    if (!page.list_complete && (!next || next === after.slice(2))) throw Error();
+    const keys = page.keys.filter(shouldIncludeKey).map(normalizeKey)
+      .filter((/** @type {{name:string,metadata?:any}} */ key) => matchEntry(key, query));
+    return json({keys, after:next ? 'k:' + next : null});
+  };
+  if (after.startsWith('k:') || !isD1Enabled(env)) {
+    try { return await loadKV(); } catch { return json({error:'文件列表暂时不可用，请刷新后重试。'},503); }
+  }
+  try {
+    if (!(await ensureSchema(env)).ok) throw Error();
+    // Bound the inspected candidate rows as well as the response. Using the existing
+    // ID keyset and the shared matcher avoids COUNT(*) or changing the D1 schema.
+    const rows = (await env.DB.prepare(
+      'SELECT * FROM files WHERE id > ? AND trashed_at IS NULL AND is_folder = 0 AND file_name != \'\' ORDER BY id LIMIT ?'
+    ).bind(after.slice(2), PAGE_SIZE + 1).all()).results || [];
+    const keys = rows.slice(0,PAGE_SIZE).map((/** @type {import('./metadata-d1.js').D1FileRow} */ row) => normalizeKey(d1FileToKey(row)))
+      .filter((/** @type {{name:string,metadata?:any}} */ key) => matchEntry(key, query));
+    return json({keys, after:rows.length > PAGE_SIZE ? 'd:' + rows[PAGE_SIZE - 1].id : null});
+  } catch {
+    // Source changes must restart, never replay a D1 cursor against KV or return
+    // a successful partial result if D1 is the authoritative index.
+    if (!after) {
+      try { return await loadKV(); } catch { /* Return the same bounded failure below. */ }
+    }
+    return json({error:'文件索引暂时不可用，请刷新后重试。'},503);
+  }
+}

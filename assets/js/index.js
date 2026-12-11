@@ -244,19 +244,21 @@
     DOMException: typeof DOMException !== "undefined" ? DOMException : undefined,
     kvault: typeof KVault !== "undefined" ? KVault : undefined,
   });
-  const uploadParams = new URLSearchParams(window.location.search);
-  const retryParam = uploadParams.get("retry");
-  const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
-
-  /* 后台文件工具栏传入目录：空字符串明确代表根目录；null 代表没有可用提示。
-     只接受与后台一致的规范目录，避免上传时重写点号、斜杠或空白段。 */
-  const folderParams = uploadParams.getAll("folder");
-  const requestedFolder = folderParams[0];
-  const uploadFolderHint = !transferRetryId && folderParams.length === 1 &&
-    requestedFolder.length <= 2048 && !/[\x00-\x1f\x7f\\]/.test(requestedFolder) &&
-    (requestedFolder === "" || requestedFolder.split("/").every(part =>
-      part && part === part.trim() && part !== "." && part !== ".."))
-    ? requestedFolder : null;
+  // Only known parameters become upload admission state. An invalid explicit
+  // destination must not silently send a task to the root.
+  function readUploadLocation(search) {
+    const params = new URLSearchParams(search);
+    const retryParam = params.get("retry");
+    const retry = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
+    const folders = params.getAll("folder"), requested = folders[0];
+    const folder = !retry && folders.length === 1 && requested.length <= 2048 &&
+      !/[\x00-\x1f\x7f\\]/.test(requested) && (requested === "" || requested.split("/").every(
+        part => part && part === part.trim() && part !== "." && part !== "..")) ? requested : null;
+    return { retry, folder, invalid: !retry && folders.length > 0 && folder === null };
+  }
+  function uploadLocation(href) {
+    return readUploadLocation(href ? new URL(href, window.location.origin).search : window.location.search);
+  }
   const { getThumbUrl, submitThumbnail, handleThumbError, ...thumbnailPreviewMethods } = window.KVaultUploadThumb;
   const shareDomain = window.KVaultUploadShare;
   const { formatShareDuration, ...shareMethods } = shareDomain.methods;
@@ -269,6 +271,11 @@
   });
   const { safeDecodeFileName, parseUrlFileName, ...urlTransferMethods } = urlTransferDomain.methods;
   const uploadConsoleOptions = {
+    props: {
+      routeHref: { type: String, default: "" },
+      workspaceRole: { type: String, default: "" },
+      workspaceActive: { type: Boolean, default: true },
+    },
     components: {
       ...window.KVaultUploadFolderComponents,
       "upload-queue": uploadQueueComponent,
@@ -278,6 +285,7 @@
       "airdrop-panel": window.AirdropPanel || { template: "<div hidden></div>" },
     },
     data() {
+      const route = uploadLocation(this.routeHref);
       return {
         currentTheme: "light",
         /* 顶栏品牌区版本标签：默认只显示版本号（拿不到提交号时的一致回退值），
@@ -339,7 +347,7 @@
            就触发整条列表的依赖重收集与重渲染。 */
         expandedTaskNames: {},
         uploadedFiles: [],
-        ...historyDomain.records(transferRetryId),
+        ...historyDomain.records(route.retry),
         linkFormat: "url",
         ...shareDomain.data(),
         ...dialog.data(),
@@ -359,7 +367,9 @@
         ...historyDomain.authDefaults,
         rejectedUploads: [],
         folderPath: "",
-        useUploadFolderHint: uploadFolderHint !== null,
+        useUploadFolderHint: route.folder !== null,
+        uploadFolderHint: route.folder, uploadFolderHintInvalid: route.invalid,
+        uploadAdmissionEpoch: 0, workspaceSessionExpired: false, workspaceAccessUnknown: false,
         uploadFolders: [],
         uploadFoldersLoading: false, uploadFoldersError: "", uploadFolderReadSeq: 0,
         uploadFoldersFetched: false,
@@ -596,8 +606,51 @@
       },
 
       ...urlTransferDomain.computed,
+      retryQueue() { return this.uploadingFiles.filter(task => task.transferId === this.transferRetryId); },
+      uploadDestinationMessage() {
+        if (!this.workspaceRole) return "";
+        if (this.uploadFolderHintInvalid) return "上传链接的目录无效，请选择目录";
+        if (!this.useUploadFolderHint || !this.uploadFolderHint) return "";
+        if (!this.uploadFoldersFetched) return this.uploadFoldersError || "正在确认上传目录…";
+        return this.uploadFolders.some(f => this.normalizeFolderPath(f.path) === this.uploadFolderHint)
+          ? "" : "找不到上传目录，请重新确认或选择根目录";
+      },
       ...historyComputed,
       ...shareDomain.computed,
+    },
+    watch: {
+      routeHref(href) {
+        if (!this.workspaceRole || !href || this.workspaceSessionExpired) return;
+        const route = uploadLocation(href);
+        if (route.retry === this.transferRetryId && route.folder === this.uploadFolderHint &&
+            route.invalid === this.uploadFolderHintInvalid) return;
+        ++this.uploadAdmissionEpoch;
+        ++this.uploadFolderReadSeq;
+        this.authChecking = true;
+        this.useUploadFolderHint = route.folder !== null;
+        this.uploadFolderHint = route.folder;
+        this.uploadFolderHintInvalid = route.invalid;
+        this.uploadFoldersFetched = false;
+        this.folderPath = "";
+        this.transferRetryId = route.retry;
+        this.transferRetryRecord = null;
+        this.transferRetryError = "";
+        this.refreshUploadAccess();
+      },
+      workspaceActive(active) {
+        if (!this.workspaceRole) return;
+        if (!active) {
+          ++this.uploadAdmissionEpoch;
+          this.closeResultMenus();
+          this.dragDepth = 0;
+          this.isDragging = false;
+          return;
+        }
+        for (const key of ["parallelUpload", "overflowFallback", "liveEngine", "theme", "storageMode"]) {
+          this.refreshUploadPreference(key);
+        }
+        this.refreshUploadAccess();
+      },
     },
     methods: {
       /* ===== 存储元信息 ===== */
@@ -774,13 +827,21 @@
       },
       ...dialog.dialogs,
 
+      workspaceFileHref() { return this.workspaceRole ? "/?view=files" : "/admin/files"; },
+      requireWorkspaceOwner() {
+        if (this.workspaceSessionExpired) {
+          throw Object.assign(new Error("登录已失效，请重新登录后上传"), { status: 401, requireLogin: true });
+        }
+      },
       fileUploadEndpoint(action) {
+        if (this.workspaceRole === "admin") return this.baseURL + "/api/manage/upload/" + action;
         return this.baseURL + (action === "direct" ? "/upload" : "/api/chunked-upload/" + action);
       },
 
       /* Application adapter: keep active XHRs out of Vue's proxy and keep
          transport-byte metrics separate from server-confirmed file bytes. */
       xhrUpload(url, body, onProgress, timeoutMs, task, contentType, sha256, ticket, headers) {
+        if (this.workspaceRole) this.requireWorkspaceOwner();
         const uploadMetrics = window.KVaultUploadMetrics?.request(task, url, body?.size ?? task?.size);
         let bodySent = false;
         const request = UploadEngine.xhrJson(url, {
@@ -842,6 +903,7 @@
       },
       /* 可随任务暂停/取消即时中断的 fetch 封装（用于 init / complete 等控制面请求） */
       async fetchWithAbort(item, token, url, options = {}, timeoutMs) {
+        if (this.workspaceRole) this.requireWorkspaceOwner();
         const rawCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
         const controller = rawCtrl && typeof Vue !== "undefined" && typeof Vue.markRaw === "function"
           ? Vue.markRaw(rawCtrl)
@@ -1288,15 +1350,17 @@
       /* ===== 目录管理 ===== */
       normalizeFolderPath(val) { return String(val || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""); },
       persistFolderPath() {
+        if (this.workspaceRole && !this.isAuthenticated) return;
         try {
           localStorage.setItem("uploadFolderPath", this.folderPath);
           localStorage.setItem(`uploadFolderPath:${this.storageMode}`, this.folderPath);
         } catch (e) {}
       },
       loadFolderPathForMode(mode) {
+        if (this.workspaceRole && !this.isAuthenticated) { this.folderPath = ""; return; }
         // 从后台打开的目录在本页切换节点时仍然有效，不覆盖各节点原有目录偏好。
         if (this.isAuthenticated && this.useUploadFolderHint) {
-          this.folderPath = uploadFolderHint;
+          this.folderPath = this.uploadFolderHint;
           if (this.folderPath) this.autoExpandAncestors(this.folderPath);
           return;
         }
@@ -1316,6 +1380,8 @@
       folderPathUpTo(index) { return this.folderPathSegments.slice(0, index + 1).join("/"); },
       selectUploadFolder(p, silent = false) {
         this.useUploadFolderHint = false;
+        this.uploadFolderHintInvalid = false;
+        if (this.workspaceRole) ++this.uploadAdmissionEpoch;
         this.folderPath = this.normalizeFolderPath(p);
         this.persistFolderPath();
         if (this.folderPath) this.autoExpandAncestors(this.folderPath);
@@ -1508,7 +1574,10 @@
       },
       async fetchUploadFolders(force = false, opts = {}) {
         if (force && !this.isGuest) this.pulseNodeSettle();
-        if (this.isGuest) { this.uploadFoldersLoading = false; return; }
+        if (this.isGuest || (this.workspaceRole && (!this.isAuthenticated || this.authChecking || this.workspaceSessionExpired))) {
+          this.uploadFoldersLoading = false;
+          return;
+        }
         if (this.uploadFoldersFetched && !force) return;
         /* silent：写后静默校正不转圈，不打扰用户 */
         const seq = ++this.uploadFolderReadSeq;
@@ -1521,6 +1590,8 @@
           const p = new URLSearchParams({ _t: String(Date.now()) });
           if (opts.fresh) p.set("fresh", "1");
           const res = await fetch("/api/manage/folders?" + p, { credentials: "include" });
+          if (seq !== this.uploadFolderReadSeq) return;
+          if (this.workspaceRole && res.status === 401) this.invalidateWorkspaceSession();
           if (!res.ok) throw new Error(`目录列表获取失败（HTTP ${res.status}）`);
           const data = await res.json();
           /* 防回退：与「刚完成的乐观写操作」矛盾（刚删的目录复活/刚建的丢失）
@@ -1541,6 +1612,7 @@
          必须在「生成任务 / 发送请求 / 读取文件体」之前短路，否则被拒的访客
          会不断重排上传任务，形成无限循环并反复打满后端。 */
       guardUploadAllowed() {
+        if (this.workspaceRole && (!this.workspaceActive || this.workspaceSessionExpired)) return false;
         if (this.authChecking) {
           this.showToast("正在检查上传权限，请稍候", "info");
           return false;
@@ -1551,8 +1623,25 @@
         }
         return true;
       },
-      triggerUpload() { if (!this.guardUploadAllowed()) return; this.$refs.fileInput.click(); },
-      handleFileSelect(e) { const files = Array.from(e.target.files || []); this.processFiles(files); e.target.value = ""; },
+      guardNewUpload() {
+        if (!this.guardUploadAllowed()) return false;
+        if (!this.uploadDestinationMessage) return true;
+        this.showToast(this.uploadDestinationMessage, "info");
+        return false;
+      },
+      triggerUpload() {
+        if (!this.guardNewUpload()) return;
+        this._pickerUploadEpoch = this.uploadAdmissionEpoch;
+        this.$refs.fileInput.click();
+      },
+      handleFileSelect(e) {
+        const files = Array.from(e.target.files || []);
+        e.target.value = "";
+        const epoch = this._pickerUploadEpoch;
+        this._pickerUploadEpoch = undefined;
+        if (this.workspaceRole && epoch !== undefined && epoch !== this.uploadAdmissionEpoch) return;
+        this.processFiles(files);
+      },
       onDragOver(e) { if (e) e.preventDefault(); this.isDragging = true; },
       onDragEnter(e) { if (e) e.preventDefault(); this.dragDepth++; this.isDragging = true; },
       onDragLeave(e) { if (e) e.preventDefault(); this.dragDepth = Math.max(0, this.dragDepth - 1); if (this.dragDepth === 0) this.isDragging = false; },
@@ -1561,8 +1650,10 @@
         e.preventDefault();
         this.dragDepth = 0;
         this.isDragging = false;
-        if (!this.guardUploadAllowed()) return;
+        if (!this.guardNewUpload()) return;
+        const epoch = this.uploadAdmissionEpoch;
         const files = await this.collectFilesFromDataTransfer(e.dataTransfer);
+        if (this.workspaceRole && epoch !== this.uploadAdmissionEpoch) return;
         this.processFiles(files);
       },
       async collectFilesFromDataTransfer(dataTransfer) {
@@ -1633,7 +1724,9 @@
       ...urlTransferMethods,
 
       recordTransfer(item, status, error = "", outcomeUnknown = item.outcomeUnknown) {
-        if (!this.transferRecordsAllowed || !item.transferId) return;
+        // A receipt for a previously verified owner is still authoritative if
+        // session expiry arrived before its response. Save only the owner record.
+        if ((!this.transferRecordsAllowed && !(item.ownerHistory === "uploadHistory" && this.workspaceRole)) || !item.transferId) return;
         const record = {
           id: item.transferId,
           name: item.name,
@@ -1650,14 +1743,14 @@
           fileId: status === "failed" ? item.fileId : null,
         };
         const saved = transfers.save(record);
-        if (item.transferId === this.transferRetryId) {
+        if (this.transferRecordsAllowed && item.transferId === this.transferRetryId) {
           this.transferRetryRecord = saved ? transfers.read(record.id) : record;
         }
       },
       async selectTransferRetryFile(event) {
         const file = event.target.files[0];
         event.target.value = "";
-        if (!file || this.transferRetryChecking || this.uploadingFiles.length || !this.transferRecordsAllowed) return;
+        if (!file || this.transferRetryChecking || (this.workspaceRole ? this.retryQueue.length : this.uploadingFiles.length) || !this.transferRecordsAllowed) return;
         if (!this.guardUploadAllowed()) return;
 
         const record = transfers.read(this.transferRetryId);
@@ -1665,6 +1758,7 @@
         this.transferRetryError = "";
         if (record?.status !== "failed" || record.outcomeUnknown) return;
 
+        const admission = this.uploadAdmissionEpoch;
         this.transferRetryChecking = true;
         try {
           if (file.name !== record.name || file.size !== record.size || file.lastModified !== record.lastModified) {
@@ -1672,6 +1766,7 @@
             return;
           }
           const fileId = record.uploadId ? await this.computeFileId(file) : null;
+          if (this.workspaceRole && (admission !== this.uploadAdmissionEpoch || !this.guardUploadAllowed())) return;
           const sampledRecord = record.fileId?.startsWith("sha256-sample-v1-");
           if (sampledRecord && fileId && fileId !== record.fileId) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
@@ -1688,7 +1783,7 @@
 
           const item = this.createUploadTask(file, record.mode);
           Object.assign(item, {
-            transferId: record.id,
+            transferId: record.id, retryFromRecord: true,
             folderPath: record.folderPath,
             fileId,
             uploadId: sampledRecord ? record.uploadId : null,
@@ -1708,7 +1803,8 @@
         if (this.transferRetryId || !files || !files.length) return;
         /* 兜底门禁：任何调用方（拖拽 / 粘贴 / 文件夹 / 选择）都不得绕过。
            访客被禁时直接拦下，不入队、不调度、不发请求。 */
-        if (!this.guardUploadAllowed()) return;
+        if (!(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
+        const admission = this.uploadAdmissionEpoch, destination = this.folderPath;
         /* 准入校验先整批跑完（纯计算，不碰 DOM），再一次性入队。
            拆开是必须的：一旦开始 push，每插入一个任务就会连锁触发一次渲染，
            这时候再穿插「弹 toast 说某文件超限」就会变成几十次额外的重渲染。 */
@@ -1731,6 +1827,7 @@
           }
           accepted.push({ file, targetMode });
         }
+        if (this.workspaceRole && (admission !== this.uploadAdmissionEpoch || !this.workspaceActive)) return;
         if (rejected.length) this.rejectedUploads = this.rejectedUploads.concat(rejected);
         if (!accepted.length) return;
         /* 一次性整批 push，不做「每帧切一片」。
@@ -1741,7 +1838,8 @@
            远远补不回来。真正该做的是把「每次插入的边际成本」降下来，
            以及别让 100 个元素各自跑一遍 CSS 过渡检测（见模板里的 :css）。 */
         for (const entry of accepted) {
-          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original);
+          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode),
+            this.workspaceRole ? { folderPath: destination } : {}, entry.original);
           this.uploadingFiles.push(item);
           trackWorkbenchUpload(this, item);
         }
@@ -1810,6 +1908,10 @@
         const guestDisabled = ["GUEST_UPLOAD_DISABLED", "GUEST_UPLOAD_FORBIDDEN"].includes(err?.code);
         if (err?.status !== 401 && !guestDisabled) return "";
         const sessionExpired = this.authRequired && (this.isAuthenticated || this.uploadAccessMessage.startsWith("登录已失效"));
+        if (sessionExpired && this.workspaceRole === "admin") {
+          this.invalidateWorkspaceSession();
+          return this.uploadAccessMessage;
+        }
         this.isAuthenticated = this.transferRecordsAllowed = false;
         window.KVaultTransferCenter?.setHistoryEnabled(false);
         this.guestBlocked = true;
@@ -1836,6 +1938,7 @@
           transferId: this.transferRecordsAllowed && transfers
             ? (globalThis.crypto?.randomUUID?.() || `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
             : null,
+          ownerHistory: this.historyScope,
           name: file.name, size: file.size, file: file, targetMode, folderPath: this.folderPath,
           metricsQueuedAt: performance.now(),
           status: "waiting", statusText: "等待中", statusTone: "", statusHint: "", speed: "", uploadedBytes: 0,
@@ -1907,7 +2010,7 @@
         return this._pumpFileTasks();
       },
       pickNextUploadTask(active) {
-        if (this.schedulerDisposed) return null;
+        if (this.schedulerDisposed || this.workspaceSessionExpired) return null;
         const lightLimit = this.concurrencyForPool("light"), heavyLimit = this.concurrencyForPool("heavy");
         // Serial mode shares one slot. Parallel mode retains the page-wide two-file cap.
         if (active.size >= Math.max(lightLimit, heavyLimit)) return null;
@@ -2118,7 +2221,7 @@
           limit,
           directThreshold: this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024,
           strictNoReplay: false,
-          disableResumeLookup: Boolean(this.transferRetryId),
+          disableResumeLookup: this.workspaceRole ? item.retryFromRecord === true : Boolean(this.transferRetryId),
           endpoint: action => this.fileUploadEndpoint(action),
           isActive: () => item.runToken === token,
           assertActive: () => this.assertTaskRunning(item, token),
@@ -2187,6 +2290,7 @@
         UploadEngine.noteTelegramReceipt(pacing, receipt, () => performance.now());
       },
       prepareTelegramSend(part, signal, onWait, task, pacing) {
+        if (this.workspaceRole) this.requireWorkspaceOwner();
         return UploadEngine.prepareTelegramSend(part, {
           endpoint: this.fileUploadEndpoint("prepare"),
           signal,
@@ -2267,9 +2371,12 @@
           uploadedObj.totalChunks = chunkedPart.totalChunks;
         }
         this.applyShareResult(uploadedObj, result);
-        this.uploadedFiles.unshift(uploadedObj);
-        this.addToHistory(uploadedObj, mode, item.folderPath);
-        this.submitThumbnail(item.file, result.src);
+        if (!this.workspaceSessionExpired) {
+          this.uploadedFiles.unshift(uploadedObj);
+          this.addToHistory(uploadedObj, mode, item.folderPath, item.ownerHistory);
+          this.submitThumbnail(item.file, result.src);
+        }
+        this.notifyUploadReceipt();
       },
       /* ===== 暂停 / 继续 / 重试（统一走意图 + 令牌 + 重调度） ===== */
       async retryUpload(file, fromScratch = false) {
@@ -2514,7 +2621,7 @@
       ...historyMethods,
       handleThumbError,
       /* ===== Auth ===== */
-      checkAuth,
+      checkAuth() { return this.workspaceRole ? this.refreshUploadAccess() : checkAuth.call(this); },
       /* ── 隔空投送（Beta）─────────────────────────────────
          入口门禁放在这里而不是组件里：是否放行取决于整页的登录态
          （this.isGuest），组件不该自己去猜访问者是谁。
@@ -2569,6 +2676,59 @@
       pushAirdropToast(message, tone) {
         this.showToast(message, tone || "info");
       },
+      invalidateWorkspaceSession() {
+        if (this.workspaceSessionExpired || this.workspaceRole !== "admin") return;
+        this.workspaceSessionExpired = true;
+        ++this.uploadAdmissionEpoch;
+        ++this.uploadFolderReadSeq;
+        this.selectHistoryScope("");
+        this.isAuthenticated = this.transferRecordsAllowed = false;
+        this.guestBlocked = true;
+        this.storageState = "unavailable";
+        this.uploadAccessMessage = "登录已失效，请重新登录后上传";
+        this.transferRetryRecord = null;
+        this.uploadFolders = [];
+        this.expandedFolders = {};
+        this.folderPath = "";
+        window.KVaultTransferCenter?.setHistoryEnabled(false);
+        window.dispatchEvent(new Event("kvault:session-lost"));
+      },
+      rememberExpiredUrlReceipt(task, size, mode) {
+        if (!this.workspaceSessionExpired || task.ownerHistory !== "uploadHistory" || !task.transferId) return;
+        const enteredName = task.customFileName || "";
+        const name = enteredName && !/[\\/:?#&=]/.test(enteredName) ? enteredName : "URL 转存";
+        transfers?.save({ id: task.transferId, status: "success", name, size, mode,
+          folderPath: task.folderPath, updatedAt: Date.now() });
+      },
+      notifyUploadReceipt() {
+        if (this.workspaceRole && !this.workspaceSessionExpired) {
+          try { window.dispatchEvent(new Event("kvault:upload-published")); } catch (_) {}
+        }
+      },
+      refreshUploadPreference(key) {
+        if (key === "parallelUpload") this.restoreParallelSettings();
+        if (key === "overflowFallback") this.overflowFallback = localStorage.getItem("overflowFallback") !== "0";
+        if (key === "theme") this.currentTheme = localStorage.getItem("theme") || "light";
+        if (key === "liveEngine") this.syncLiveEngineFromPerf();
+        if (key === "storageMode" && !this.authChecking && this.storageState === "ready") {
+          const mode = localStorage.getItem("storageMode");
+          if (mode && this.isStorageAvailable(mode)) this.setStorageMode(mode, true, false);
+        }
+      },
+      async refreshUploadAccess() {
+        if (this.workspaceSessionExpired) return;
+        if (this._uploadAuthRun) { this._uploadAuthDirty = true; return this._uploadAuthRun; }
+        this.authChecking = true;
+        this._uploadAuthRun = (async () => {
+          do {
+            this._uploadAuthDirty = false;
+            await checkAuth.call(this);
+          } while (this._uploadAuthDirty && !this.workspaceSessionExpired && !this.schedulerDisposed);
+          this.authChecking = false;
+          if (!this.schedulerDisposed) this.fetchUploadFolders();
+        })();
+        try { await this._uploadAuthRun; } finally { this._uploadAuthRun = null; }
+      },
       checkStorageTarget, setGuestUploadAccess,
       finishNodeSettle() {
         if (!this.nodeResolving) return;
@@ -2578,7 +2738,7 @@
       handleLogout,
       markBooted() {
         const apply = () => {
-          const el = document.getElementById("app");
+          const el = this.workspaceRole ? this.$el : document.getElementById("app");
           if (el) el.classList.add("is-booted");
         };
         /* 弱动效偏好下入场动画被全局冻到 0.01ms（design-system.css），
@@ -2594,8 +2754,8 @@
     },
     created() {
       // Synchronous local state belongs before the first Vue render, independent of auth/network.
-      this.loadHistory();
-      try {
+      if (!this.workspaceRole) this.loadHistory();
+      if (!this.workspaceRole) try {
         const expanded = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
         if (expanded && typeof expanded === "object" && !Array.isArray(expanded)) this.expandedFolders = expanded;
       } catch (_) {}
@@ -2649,7 +2809,20 @@
         })
         .catch(() => {});
       /* 统一对话框：全局键盘接管（Esc 取消 / Enter 确认） */
-      this._dlgKeyHandler = (e) => this.dlgHandleGlobalKey(e);
+      const ownsInput = () => !this.workspaceRole ||
+        (this.workspaceActive && this.$el.closest?.("[data-upload-module-host]")?.hasAttribute("data-upload-active") &&
+          !this.workspaceSessionExpired && !this.workspaceAccessUnknown);
+      this._dlgKeyHandler = (e) => { if (ownsInput()) this.dlgHandleGlobalKey(e); };
+      if (this.workspaceRole) {
+        this._workspaceSessionLost = () => this.invalidateWorkspaceSession();
+        window.addEventListener("kvault:session-lost", this._workspaceSessionLost);
+        this._workspacePreferenceChanged = e => {
+          const key = e.key ?? e.detail?.key;
+          try { if (ownsInput()) this.refreshUploadPreference(key); } catch (_) {}
+        };
+        window.addEventListener("storage", this._workspacePreferenceChanged);
+        window.addEventListener("kvault:device-preference", this._workspacePreferenceChanged);
+      }
       window.addEventListener("keydown", this._dlgKeyHandler, true);
       /* 页面隐藏 / 关闭时把防抖中的历史记录立刻落盘，
          否则「最后 800ms 内完成的上传」会从历史里凭空消失。 */
@@ -2692,28 +2865,33 @@
 
       this.beginNodeSettle();
 
-      await this.checkAuth();
+      if (this.workspaceRole) await this.refreshUploadAccess();
+      else { await this.checkAuth(); this.fetchUploadFolders(); }
       this.finishNodeSettle();
-      this.fetchUploadFolders();
 
       this.globalPasteHandler = (e) => {
-        if (["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
+        if (!ownsInput() || e.defaultPrevented || e.target?.isContentEditable || ["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
         const files = Array.from(e.clipboardData?.files || []);
         if (files.length) {
           e.preventDefault();
-          if (!this.guardUploadAllowed()) return;
+          if (!(this.workspaceRole ? this.guardNewUpload() : this.guardUploadAllowed())) return;
           this.processFiles(files);
           this.showToast(`已捕获 ${files.length} 个剪贴板文件并加入上传`, "success");
         }
       };
       document.addEventListener("paste", this.globalPasteHandler);
-      this.globalDragGuard = this.preventWindowFileNav;
+      this.globalDragGuard = (e) => { if (ownsInput()) this.preventWindowFileNav(e); };
       window.addEventListener("dragover", this.globalDragGuard);
       window.addEventListener("drop", this.globalDragGuard);
-      this.resultMenuCloseHandler = () => this.closeResultMenus();
+      this.resultMenuCloseHandler = () => { if (ownsInput()) this.closeResultMenus(); };
       document.addEventListener("click", this.resultMenuCloseHandler);
     },
     beforeUnmount() {
+      if (this._workspaceSessionLost) window.removeEventListener("kvault:session-lost", this._workspaceSessionLost);
+      if (this._workspacePreferenceChanged) {
+        window.removeEventListener("storage", this._workspacePreferenceChanged);
+        window.removeEventListener("kvault:device-preference", this._workspacePreferenceChanged);
+      }
       if (this._dlgKeyHandler) {
         window.removeEventListener("keydown", this._dlgKeyHandler, true);
         this._dlgKeyHandler = null;
@@ -2756,6 +2934,8 @@
     },
   };
 
+  window.KVaultUploadConsole = uploadConsoleOptions;
+  if (typeof document !== "undefined" && document.querySelector?.("[data-upload-module-host]")) return;
   const app = Vue.createApp(uploadConsoleOptions);
   window.KVaultControls?.installVue(app);
   app.mount("#app");
