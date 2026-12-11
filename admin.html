@@ -230,7 +230,8 @@
         </button>
         <button ref="fileSelectionToggle" type="button" class="tool-btn tool-ghost-btn" :class="{active:longPressActive}" :aria-pressed="longPressActive" @click="toggleSelectionMode">选择</button>
         <button class="tool-btn tool-ghost-btn file-upload-trigger" type="button"
-                @click="openAdminUpload()" aria-haspopup="dialog" title="上传到当前目录">
+                @click="openAdminUpload()" aria-haspopup="dialog" :disabled="adminUploadWaitsForLocation"
+                :title="adminUploadLocationHint">
           <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
             <path v-for="path in transferIconPaths('upload')" :key="path" :d="path"/>
           </svg>

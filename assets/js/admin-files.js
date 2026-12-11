@@ -59,7 +59,7 @@ window.KVaultAdminFiles = {
     trashingNames: [], deletingNames: [], restoringNames: [],
     loadError: '', folderLoadError: '',
     fileWorkspaceAuth: 'pending', fileListReady: false, folderListReady: false,
-    fileWorkspaceRevealed: false,
+    fileWorkspaceRevealed: false, fileUploadRouteState: '',
   }; },
   queryState() { return {
     libraryCategory: '', search: '', searchScope: 'folder', currentPage: 1, pageSize: 24,
@@ -1078,6 +1078,7 @@ window.KVaultAdminFiles = {
     /** Apply only explicit URL state; plain admin searches are never written to the URL.
      * @param {AdminFileRoute} route @returns {void} */
     applyFileRoute({target, category, query, scope}) {
+      this.fileUploadRouteState = target ? 'waiting' : '';
       const changed = this.libraryCategory !== category;
       if (target || changed || scope) this.applyLibraryCategory(category);
       if (scope || this._scopedFileSearch) this.searchScope = scope || 'folder';
@@ -1254,6 +1255,12 @@ window.KVaultAdminFiles = {
     async refresh() {
       if (this.fileWorkspaceAuth !== 'ready') return this.initializeFileWorkspace();
       await Promise.all([this.loadFolders(), this.loadList()]);
+      // Resolve the *current* destination (never a superseded route). Manual refresh
+      // can retry a missing folder or a failed first load without reloading the page.
+      if (this.activeSection === 'files' && this.fileUploadRouteState) {
+        const target = this.readUploadResultLocation();
+        if (target) await this.showUploadResultLocation(target);
+      }
     },
   },
   treeMethods: {
@@ -1385,6 +1392,7 @@ window.KVaultAdminFiles = {
       const leaveCategory = Boolean(this.libraryCategory);
       const leaveSearch = Boolean(this._scopedFileSearch);
       if (next === this.folderPath && !leaveCategory && !leaveSearch) return;
+      this.fileUploadRouteState = ''; // an explicit folder selection supersedes the original deep link
       if (recordHistory) {
         recordFolderStep(this.folderPath, next);
         this.rememberFileHref();

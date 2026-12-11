@@ -361,6 +361,8 @@ const __kvApp = Vue.createApp({
   },
 
   created() {
+    // Vue renders the toolbar before the authenticated directory requests finish.
+    if (this.activeSection === 'files' && this.readUploadResultLocation()) this.fileUploadRouteState = 'waiting';
     /* 实例级（非响应式）状态 */
     const dragPointer = matchMedia('(any-hover: hover) and (any-pointer: fine)');
     this._updateDragPointer = () => { this.desktopDrag = dragPointer.matches; };
@@ -641,16 +643,22 @@ const __kvApp = Vue.createApp({
     },
     /** @param {{key: string, folder: string|null}} target @returns {Promise<void>} */
     async showUploadResultLocation({key, folder}) {
-      if (!this.fileListReady || (folder !== null && !this.folderListReady)) return;
+      if (this.loadError || (folder !== null && this.folderLoadError)) {
+        this.fileUploadRouteState = 'failed';
+        return;
+      }
+      if (!this.fileListReady || this.loadingMore || (folder !== null && (!this.folderListReady || this.folderLoading))) return;
       const file = key ? this.files.find(item => item.name === key) : null;
       const destination = file ? this.entryParent(file) : folder;
       if (destination === null || (!file && destination &&
           !this.folderTreeNodes.some(node => node.path === destination || node.path.startsWith(destination + '/')) &&
           !this.files.some(item => this.entryParent(item) === destination))) {
+        this.fileUploadRouteState = 'missing';
         this.showToast(key ? '暂未找到该文件，可刷新页面后再试。' : '暂未找到该文件夹。', 'info');
         return;
       }
       this.folderPath = destination;
+      this.fileUploadRouteState = '';
       this.currentPage = 1;
       if (destination) this.autoExpandAncestors(destination);
       if (!file) return;
@@ -715,7 +723,6 @@ const __kvApp = Vue.createApp({
       this._fileListingStarted = true;
       this.checkD1Upgrade();
 
-      const initialFileHref = location.href;
       const route = this.readFileRoute();
       /* 显式定位、分类和全盘搜索不继承可能遮住结果的设备筛选。 */
       try {
@@ -735,8 +742,6 @@ const __kvApp = Vue.createApp({
       if (this.folderPath) this.autoExpandAncestors(this.folderPath);
 
       await this.refresh();
-      if (route.target && this.activeSection === 'files' && location.href === initialFileHref) await this.showUploadResultLocation(route.target);
-
     },
     ...window.KVaultAdminFiles.treeMethods,
     ...window.KVaultAdminStorage.usage,
@@ -841,7 +846,8 @@ const __kvApp = Vue.createApp({
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       if (this._dockSuppressClick) return;
-      if (section === 'files' && (this.libraryCategory || this._scopedFileSearch) && event.currentTarget.hasAttribute('data-file-root')) {
+      if (section === 'files' && (this.libraryCategory || this._scopedFileSearch || this.fileUploadRouteState) && event.currentTarget.hasAttribute('data-file-root')) {
+        this.fileUploadRouteState = '';
         const reload = Boolean(this.libraryCategory);
         this.leaveRoutedFileSearch();
         this.applyLibraryCategory('');
@@ -888,6 +894,12 @@ const __kvApp = Vue.createApp({
       this.closeAccessSheet();
       this._clearSettingsEntering();
       window.scrollTo(0, 0);
+      // A cold deep link may finish loading while the user is in Settings. Only
+      // revisit it here for an in-page tab return; popstate applies its own new route first.
+      if (name === 'files' && this._fileListingStarted && this.fileUploadRouteState) {
+        const target = this.readUploadResultLocation();
+        if (target) this.showUploadResultLocation(target);
+      }
       this.onSectionEnter(name);
     },
     /* 进入板块时的按需加载：每个板块只在进入时拉自己的数据，

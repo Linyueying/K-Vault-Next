@@ -87,6 +87,25 @@ test('admin toolbar opens a native settings modal with explicit storage/file UI,
   assert.match(readAdminAppSource(html), /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
 });
 
+test('an unresolved file route blocks new queues, but an active queue keeps its verified destination', () => {
+  const h = setup(), existing = h.app.adminUpload;
+  h.app.fileUploadRouteState = 'waiting';
+  h.app.openAdminUpload([file('early.txt')]);
+  assert.equal(h.dialog.open,false);
+  assert.equal(h.reads,0);
+  assert.deepEqual(h.writes,[]);
+  h.app.fileUploadRouteState = 'missing';
+  h.app.openAdminUpload();
+  assert.equal(h.dialog.open,false);
+  existing.folderPath = 'confirmed-destination';
+  existing.busy = true;
+  h.app.openAdminUpload();
+  assert.equal(h.dialog.open,true);
+  assert.equal(h.app.adminUpload,existing);
+  assert.equal(h.app.adminUpload.folderPath,'confirmed-destination');
+  assert.equal(h.reads,0);
+});
+
 test('opening/picking never writes, validates node limits and keeps the original destination', async () => {
   const h = setup();
   h.app.openAdminUpload();

@@ -81,6 +81,55 @@ async function homeDropWhileSearching(env, page) {
   } finally { gate.resolve(); await page.unroute('**/upload', hold); }
 }
 
+// Hold only the real directory read. A visible toolbar must not capture the provisional
+// root before ?folder= has been verified. This reproduces the original race without sleeps.
+async function openVerifiedFolder(page, origin, folder) {
+  const gate = Promise.withResolvers();
+  const held = page.waitForRequest(r => pathname(r)==='/api/manage/folders');
+  const folderRead = url => url.pathname==='/api/manage/folders';
+  const defer = async route => { await gate.promise; await route.continue(); };
+  await page.route(folderRead, defer);
+  try {
+    await page.goto(origin+'/admin/files?folder='+encodeURIComponent(folder));
+    await held;
+    const trigger = page.locator('.file-upload-trigger');
+    await trigger.waitFor();
+    assert.equal(await trigger.isDisabled(), true, 'explicit destination not resolved yet');
+    const stayed = await page.locator('[data-section="files"]').evaluate(section => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['not submitted'], 'not-queued.txt', {type:'text/plain'}));
+      const blocked = !section.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:transfer}));
+      return blocked && !document.querySelector('dialog[open]');
+    });
+    assert.equal(stayed, true, 'early drop neither opens a queue nor navigates to the local file');
+    gate.resolve();
+    await page.locator('.toolbar-crumbs').getByText(folder,{exact:true}).waitFor();
+    assert.equal(await trigger.isEnabled(), true);
+  } finally { gate.resolve(); await page.unroute(folderRead, defer); }
+}
+
+async function missingUploadLocation(env, ctx) {
+  const page = await ctx.newPage();
+  try {
+    const folder = 'nav-not-created-yet', trigger = page.locator('.file-upload-trigger');
+    const unavailable = page.getByTitle('未找到上传目标，请选择目录或刷新');
+    await page.goto(env.origin+'/admin/files?folder='+folder);
+    await unavailable.waitFor();
+    assert.equal(await trigger.isDisabled(),true,'a missing folder never enables uploading to root');
+    await json(await ctx.request.post('/api/manage/folders',{data:{path:folder}}));
+    await page.getByRole('button',{name:'刷新文件列表'}).click();
+    await page.locator('.toolbar-crumbs').getByText(folder,{exact:true}).waitFor();
+    assert.equal(await trigger.isEnabled(),true,'refresh resolved the new folder');
+
+    await page.goto(env.origin+'/admin/files?locate=missing-synthetic-id');
+    await unavailable.waitFor();
+    assert.equal(await trigger.isDisabled(),true);
+    await page.getByRole('navigation',{name:'文件工具'}).getByRole('link',{name:'全部文件',exact:true}).click();
+    await page.waitForURL(url=>url.pathname==='/admin/files' && !url.search);
+    assert.equal(await trigger.isEnabled(),true,'user explicitly chose root');
+  } finally { await page.close(); }
+}
+
 async function homeAndFolder(env) {
   const {adminContext: ctx, origin} = env, page = await ctx.newPage();
   try {
@@ -101,7 +150,7 @@ async function homeAndFolder(env) {
     const dropped = await homeDropWhileSearching(env,page);
 
     await json(await ctx.request.post(origin+'/api/manage/folders',{data:{path:folder}}));
-    await page.goto(origin+'/admin/files?folder='+folder);
+    await openVerifiedFolder(page,origin,folder);
     const options = page.waitForResponse(r=>pathname(r)==='/api/manage/upload/options');
     await page.locator('.file-upload-trigger').click();
     assert.equal((await options).status(),200);
@@ -148,6 +197,7 @@ async function homeAndFolder(env) {
     assert.equal(await page.evaluate(()=>performance.timeOrigin),stamp);
     assert.equal(sends,1);
 
+    await missingUploadLocation(env,ctx);
     return {home, dropped, folder:await readFile(env,accepted.src,name,folder,bytes)};
   } finally { await page.close(); }
 }
