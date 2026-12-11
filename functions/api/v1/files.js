@@ -1,6 +1,43 @@
+// @ts-check
 import { onRequest as listFilesInternal } from '../manage/list.js';
 import { apiError, apiSuccess } from '../../utils/api-v1.js';
 
+/**
+ * 列表项元数据（manage/list.js 经 listFilesPage 取回的 keys 项；mapFileItem 读 fileName/fileSize/TimeStamp/folderPath，
+ * normalizeStorageType 另读 storageType/storage）。
+ * 复用 D1 / KV 共有元数据字段，保留 fileSize / TimeStamp 的数字字符串及 nullable folderPath。
+ * @typedef {Pick<import('../../utils/metadata-d1.js').FileMetadata,
+ *   'fileName'|'fileSize'|'TimeStamp'|'folderPath'|'storageType'|'storage'>} FileListMetadata
+ */
+
+/**
+ * manage/list.js 返回的 keys 项（输入契约型：字段全可选，mapFileItem 防御性读取）。
+ * @typedef {{ name?: string, metadata?: FileListMetadata }} FileListItem
+ */
+
+/**
+ * manage/list.js 返回的列表载荷（v1/files.js 只读 keys / cursor / list_complete / pageCount / stats.total）。
+ * @typedef {{
+ *   keys?: Array<FileListItem>, cursor?: string|null, list_complete?: boolean,
+ *   pageCount?: string|number, stats?: { total?: number }
+ * }} FileListPayload
+ */
+
+/**
+ * 对外映射后的文件项（v1 的 files 数组元素）。
+ * @typedef {{
+ *   id: string, name: string, size: number, type: string, storage: string,
+ *   uploadedAt: string|null, folderPath: string
+ * }} MappedFileItem
+ */
+
+/**
+ * 显式元数据优先，其次识别 key 前缀，均未命中才回落 telegram。
+ * 显式字段可保留旧标签或扩展后端，因此返回 string，不收窄为新上传后端枚举。
+ * @param {string} [name] - 文件 key
+ * @param {FileListMetadata} [metadata] - 文件元数据
+ * @returns {string}
+ */
 function normalizeStorageType(name = '', metadata = {}) {
   const explicit = metadata.storageType || metadata.storage;
   if (explicit) return String(explicit).toLowerCase();
@@ -14,6 +51,11 @@ function normalizeStorageType(name = '', metadata = {}) {
   return 'telegram';
 }
 
+/**
+ * 按扩展名归一化 MIME 类型（未知扩展回落 application/octet-stream）。
+ * @param {string} [name] - 文件名
+ * @returns {string}
+ */
 function normalizeMimeType(name = '') {
   const extension = String(name || '').split('.').pop()?.toLowerCase() || '';
   const map = {
@@ -40,6 +82,11 @@ function normalizeMimeType(name = '') {
   return map[extension] || 'application/octet-stream';
 }
 
+/**
+ * 把内部列表项映射为 v1 对外形状（缺字段时回落空串 / 0 / null）。
+ * @param {FileListItem|undefined} item - 内部列表项
+ * @returns {MappedFileItem}
+ */
 function mapFileItem(item) {
   const metadata = item?.metadata || {};
   const uploadTimestamp = Number(metadata.TimeStamp || 0);
@@ -54,6 +101,12 @@ function mapFileItem(item) {
   };
 }
 
+/**
+ * GET /api/v1/files → 分页列出文件（委托给内部 manage/list 端点再映射）。
+ * total 取合法的 stats.total，否则回落 pageCount / keys.length；保留未读取顶层 total 的现有语义。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>} 成功返回 `{files, pagination}`；内部失败按内部状态码回 FILES_LIST_FAILED
+ */
 export async function onRequestGet(context) {
   const response = await listFilesInternal(context);
 
@@ -68,6 +121,7 @@ export async function onRequestGet(context) {
     return apiError('FILES_LIST_FAILED', message, response.status || 500);
   }
 
+  /** @type {FileListPayload} */
   let payload;
   try {
     payload = await response.json();
@@ -89,6 +143,11 @@ export async function onRequestGet(context) {
   });
 }
 
+/**
+ * /api/v1/files 的入口：只接受 GET，其余方法 405。
+ * @param {any} context - Pages Function 上下文
+ * @returns {Promise<Response>}
+ */
 export async function onRequest(context) {
   if (context.request.method !== 'GET') {
     return apiError('METHOD_NOT_ALLOWED', 'Method not allowed.', 405);
