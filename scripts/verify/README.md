@@ -4,6 +4,8 @@
 
 ---
 
+导航改版的真实浏览器基线、同条件接口计数及隔离环境重跑命令见[阶段 0 验收记录](../../docs/reference/navigation-migration-baseline.md)。
+
 ## 前置准备
 
 ```bash
