@@ -321,6 +321,21 @@ test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保�
   assert.deepEqual(missingIcons, [], `存在子集 FontAwesome 未包含的图标: ${missingIcons.join(', ')}`);
 });
 
+test('首页自有资源按原层叠位置与同步执行顺序装载', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const script = '<script src="/assets/js/home-workbench.js"></script>';
+  const style = '<link rel="stylesheet" href="/assets/css/home-workbench.css">';
+  assert.equal(html.split(script).length, 2);
+  assert.equal(html.split(style).length, 2);
+  assert.doesNotMatch(html, /<style[\s>]|<script>/);
+  assert.ok(html.indexOf('href="/assets/css/product-controls.css"') < html.indexOf(style));
+  assert.ok(html.indexOf(style) < html.indexOf('</head>'));
+  assert.ok(html.indexOf('id="retryInitBtn"') < html.indexOf(script));
+  assert.ok(html.indexOf(script) < html.indexOf('</body>'));
+  assert.match(fs.readFileSync(path.join(ROOT, 'assets/js/home-workbench.js'), 'utf8'), /loadWorkspaceStatus\(\);/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'assets/css/home-workbench.css'), 'utf8'), /\.home-workspace/);
+});
+
 test('file icon families separate real folders and formats without interpreting names as markup', () => {
   const src = fs.readFileSync(path.join(ROOT, 'assets/js/app-core.js'), 'utf8');
   const win = {};
@@ -499,12 +514,16 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
 
     const brandAndErr = await cdp.eval(`(() => ({
       title: document.title,
+      headerBrand: document.querySelector('.kv-brand__name[data-brand-name]')?.textContent.trim(),
+      footerBrand: document.querySelector('.kv-site-footer__brand[data-brand-name]')?.textContent.trim(),
       brands: [...document.querySelectorAll('[data-brand-name]')].map(el => el.textContent.trim()),
       alertVisible: !document.getElementById('statusAlert').hidden,
       uploadBadge: document.getElementById('uploadLimitBadge').textContent.trim()
     }))()`);
     assert.equal(brandAndErr.title, '青瓷云台 · 工作台');
-    assert.ok(brandAndErr.brands.length >= 3 && brandAndErr.brands.every((b) => b === '青瓷云台'));
+    assert.equal(brandAndErr.headerBrand, '青瓷云台');
+    assert.equal(brandAndErr.footerBrand, '青瓷云台');
+    assert.ok(brandAndErr.brands.every((b) => b === '青瓷云台'));
     assert.equal(brandAndErr.alertVisible, true);
     assert.equal(brandAndErr.uploadBadge, '状态暂不可用');
 

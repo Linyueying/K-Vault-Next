@@ -562,9 +562,13 @@ for (const page of ['index.html', 'index2.html']) {
       }
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
-    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const html = source(page);
+    const homeAsset = page === 'index.html' && html.match(/<script src="\/(assets\/js\/home-workbench\.js)"><\/script>/)?.[1];
+    if (page === 'index.html') assert.ok(homeAsset, 'the index entry must load the workbench script');
+    const actualSource = homeAsset ? source(homeAsset) : html;
+    const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
     const fileStatus = page === 'index.html'
-      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
+      ? section(actualSource, '    function setFileStatusText(', '    function absUrl(') : '';
     const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
