@@ -900,13 +900,15 @@ window.KVaultAdminFiles = {
       const newSH = document.documentElement.scrollHeight - lockH + hNatural;
       const y1 = Math.max(0, newSH - window.innerHeight);   /* 终态合法滚动上限 */
       if (hNatural && hNatural < lockH) {
-        /* 只有「滚动位置需要收敛」（y0 > y1）才值得做渐变。位置本就合法时
-           （桌面端 sy 恒 0、移动端已在顶部，都极常见），渐变毫无意义 ——
-           它只是在缓慢收起一大片空白（实测桌面端 stage 476→183 耗时
-           600ms，观感像页面在塌陷），纯视觉噪音。此时直接移除锁高：
-           终态 maxScroll = y1 ≥ y0，scrollTop 一步到位仍合法，不触发 clamp。 */
+        /* 列表舞台本身就是可见底板，滚动位置合法时也要让它平滑收起。
+           复用文件移除后的高度收敛；位置合法时不发出滚动事件。平铺舞台没有
+           可见底板，仍直接解锁，不让一块无形的空白拖慢切换。 */
         if (y0 <= y1) {
-          el.style.removeProperty('--stage-lock-h');
+          if (this.viewMode === 'list' && lockH > hNatural + 2 && !this._prefersReducedMotion()) {
+            this._settleStageHeightAfterReflow(lockH, hNatural, 260, y0);
+          } else {
+            el.style.removeProperty('--stage-lock-h');
+          }
           return;
         }
         /* min-height 与 scrollY 并行双动画（JS rAF 驱动，smoothstep 缓动）：

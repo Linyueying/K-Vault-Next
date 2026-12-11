@@ -302,11 +302,11 @@ for (const width of [1100, 360, 320]) {
         if (++counts.files > 1) await held;
         if (failed) return route.fulfill({ status: 503, json: { error: 'temporary outage' } });
         const record = name => ({ name, metadata: { fileName: name, folderPath: '资料' } });
-        return route.fulfill({ json: { keys: [record('报告旧.txt'), ...(published ? [record('报告新.txt')] : [])], after: null } });
+        return route.fulfill({ json: { keys: [record('报告旧.txt'), ...(published ? [record('报告新.txt'), { name: '报告子项.txt', metadata: { folderPath: '资料/报告归档' } }] : [])], after: null } });
       }
       if (path === '/api/manage/folders') {
         if (++counts.folders > 1) await held;
-        return route.fulfill({ json: { folders: [{ path: '资料' }, ...(published ? [{ path: '资料/报告归档' }] : [])] } });
+        return route.fulfill({ json: { folders: [{ path: '资料' }, ...(published ? [{ path: '资料/报告归档' }, { path: '资料/报告空目录' }] : [])] } });
       }
       if (path.startsWith('/api/')) return route.fulfill({ json: { success: true, phase: 'ready' } });
       if (path.startsWith('/assets/')) {
@@ -353,11 +353,13 @@ for (const width of [1100, 360, 320]) {
     assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
     const rows = list.getByRole('listitem');
     const layout = await list.evaluate(el => {
-      const [first, second, last] = [...el.querySelectorAll('.vault-row')];
-      const style = getComputedStyle(el), a = getComputedStyle(first), b = getComputedStyle(second);
+      const items = [...el.querySelectorAll('.vault-row')];
+      const [first, second] = items, last = items.at(-1);
+      const style = getComputedStyle(el), backdrop = getComputedStyle(el.parentElement);
+      const a = getComputedStyle(first), b = getComputedStyle(second);
       const thumb = getComputedStyle(first.querySelector('.row-thumb'));
       return {
-        panel: [style.backgroundColor, style.borderTopWidth, style.rowGap],
+        panel: [backdrop.backgroundColor, style.borderTopWidth, style.rowGap],
         first: [a.backgroundColor, a.borderTopWidth, a.borderTopLeftRadius, a.borderBottomLeftRadius],
         next: [b.borderTopWidth, b.borderLeftWidth],
         lastRadius: getComputedStyle(last).borderBottomLeftRadius,
@@ -382,6 +384,39 @@ for (const width of [1100, 360, 320]) {
     await dialog.waitFor();
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
+
+    const stage = files.locator('.view-stage');
+    const folder = rows.filter({ hasText: '报告归档' });
+    const oldStage = await stage.evaluate(el => Math.round(el.getBoundingClientRect().height));
+    await folder.click();
+    await list.getByText('报告子项.txt', { exact: true }).waitFor();
+    const motion = await stage.evaluate(async (el, oldHeight) => {
+      const samples = [];
+      const end = performance.now() + 1200;
+      do {
+        const height = Math.round(el.getBoundingClientRect().height);
+        samples.push(height);
+        if (samples.length > 1 && !el.classList.contains('is-locking') && !el.classList.contains('is-settling')) break;
+        await new Promise(requestAnimationFrame);
+      } while (performance.now() < end);
+      const last = samples.at(-1);
+      return { last, between: samples.some(h => h < oldHeight - 2 && h > last + 2),
+        surface: getComputedStyle(el).backgroundColor, scroll: window.scrollY };
+    }, oldStage);
+    assert.ok(motion.last < oldStage, 'a smaller folder finishes at its actual height');
+    assert.notEqual(motion.surface, 'rgba(0, 0, 0, 0)', 'the white surface must stay on the stationary stage');
+    assert.equal(motion.between, width !== 320, 'shrink gradually unless reduced motion is requested');
+    assert.equal(motion.scroll, 0, 'do not scroll if the current position is already valid');
+    await files.getByRole('navigation', { name: '当前目录路径' }).getByRole('button', { name: '资料', exact: true }).click();
+    await list.getByText('报告新.txt', { exact: true }).waitFor();
+    await search.fill('');
+    await rows.filter({ hasText: '报告空目录' }).click();
+    const empty = stage.locator('.vault-list > .empty-state').getByText('此文件夹为空', { exact: true });
+    await empty.waitFor();
+    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), motion.surface);
+    assert.equal(await empty.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), 'rgba(0, 0, 0, 0)');
+    await files.getByRole('navigation', { name: '当前目录路径' }).getByRole('button', { name: '资料', exact: true }).click();
+    await list.getByText('报告新.txt', { exact: true }).waitFor();
 
     await files.getByRole('button', { name: '平铺视图' }).click();
     const grid = files.locator('.vault-grid');

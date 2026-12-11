@@ -506,9 +506,15 @@ html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
   box-shadow:0 0 0 2px rgba(34,197,94,.28);
   --kv-corner-fill:rgba(34,197,94,.06);background:var(--kv-corner-fill);
 }
-/* 列表共用一张底板；行保留独立的选中、聚焦与拖放反馈。空态沿用自己的卡片。 */
+/* 列表底板固定在舞台上，换目录时只过渡内容，不跟着离场分支一起消失。 */
 .vault-list{display:flex;flex-direction:column;gap:0;width:100%;flex:1}
 .vault-list[role="list"]{--file-list-radius:var(--r-md);border:1px solid var(--hairline);border-radius:var(--file-list-radius);background:var(--group-bg)}
+.view-stage.has-list-surface{border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
+.has-list-surface>.vault-list[role="list"]{background:transparent;border-color:transparent}
+.has-list-surface>.vault-list>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
+@media(forced-colors:active){
+  .view-stage.has-list-surface{outline:1px solid CanvasText;outline-offset:-1px}
+}
 .vault-row{min-height:64px;padding:var(--sp-2) var(--sp-3);border:0;background:transparent;transition:background-color .18s ease;width:100%;box-sizing:border-box;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .vault-row+.vault-row{border-top:1px solid var(--hairline)}
 .vault-row:first-child{border-start-start-radius:calc(var(--file-list-radius) - 1px);border-start-end-radius:calc(var(--file-list-radius) - 1px)}
@@ -1135,7 +1141,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   :root{--text-muted:#334155;--glass-border:rgba(15,23,42,.28);--glass-border-ice:rgba(2,132,199,.5)}
   .liquid-card,.dropdown-panel,.dialog-panel,.batch-dock{background:#fff}
   .vault-card{--kv-corner-fill:#fff;background:var(--kv-corner-fill)}
-  .vault-list[role="list"]{background:var(--group-bg-elevated)}
+  .view-stage.has-list-surface,.view-stage:not(.has-list-surface)>.vault-list[role="list"]{background:var(--group-bg-elevated)}
 }
 /* L5：settleBreathe 已删。改一次性过渡到静态值，保留「正在收敛」的状态语义，
    不再常驻循环（理由同 index.css .upload-zone__icon.is-settling）。 */
