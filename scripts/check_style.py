@@ -6,20 +6,24 @@
 import re, sys, io, os, glob
 
 
+# 页面自有外置样式继续使用与原内联样式相同的逐页检查。
+PAGE_STYLES = {
+    'admin.html': ('<link rel="stylesheet" href="/assets/css/admin.css">', 'assets/css/admin.css'),
+    'index.html': ('<link rel="stylesheet" href="/assets/css/home-workbench.css">', 'assets/css/home-workbench.css'),
+    'promo.html': ('<link rel="stylesheet" href="./assets/css/promo.css" />', 'assets/css/promo.css'),
+}
+
+
 def with_page_styles(path, html):
     """在原位置展开页面专用样式，使原有逐页规则同样检查外置内容。"""
     page = os.path.basename(path)
-    stylesheets = {
-        'admin.html': 'assets/css/admin.css',
-        'index.html': 'assets/css/home-workbench.css',
-    }
-    relative = stylesheets.get(page)
-    if relative is None:
+    linked = PAGE_STYLES.get(page)
+    if not linked:
         return html
-    tag = f'<link rel="stylesheet" href="/{relative}">'
+    tag, css = linked
     if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit(f'[检查] {page} 的 head 必须同步加载唯一的 {relative}')
-    css_path = os.path.join(os.path.dirname(path), relative)
+        raise SystemExit('[检查] %s 的 head 必须同步加载唯一的 %s' % (page, os.path.basename(css)))
+    css_path = os.path.join(os.path.dirname(path), css)
     with io.open(css_path, encoding='utf-8') as f:
         return html.replace(tag, '<style>' + f.read() + '</style>', 1)
 
