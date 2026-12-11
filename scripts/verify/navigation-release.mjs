@@ -18,6 +18,7 @@ const {values: args} = parseArgs({options:{
 assert.match(args.baseline || '', /^[0-9a-f]{40}$/, 'supply --baseline <full commit SHA>');
 const revision = ref => execFileSync('git', ['rev-parse','--verify','--end-of-options',ref + '^{commit}'], {cwd:root,encoding:'utf8'}).trim();
 const base = revision(args.baseline), candidate = revision(args.candidate);
+assert.notEqual(base,candidate,'choose distinct baseline and candidate commits');
 const samples = Number(args.samples);
 assert.ok(Number.isInteger(samples) && samples > 0 && samples <= 5, 'samples must be 1–5');
 const outputParent = resolve(args.evidence || tmpdir());
@@ -27,7 +28,8 @@ const publicBytes = Buffer.from('K-Vault legacy public share / compatibility\n')
 const bodyHash = buffer => createHash('sha256').update(buffer).digest('hex');
 const expectStatus = (response, expected, what) => assert.equal(response.status(), expected, what);
 const report = {baseline:base, candidate, localFunctions:'Wrangler Pages/workerd',
-  bindings:'Disposable D1, KV and R2. No hosted service or external provider.', samples, checks:[], measurements:{}};
+  bindings:'Disposable D1, KV and R2. No hosted service or external provider.',node:process.version,chromium:null,
+  samples, checks:[], measurements:{}};
 
 /** Export only tracked product code at this exact SHA. No cwd secrets, CI checkout mutations or cloud config. */
 async function exportCode(dir, sha) {
@@ -79,13 +81,13 @@ async function readRetention(env) {
   const response = await env.adminContext.request.get('/api/manage/settings');
   expectStatus(response,200,'settings independent read');
   const body = await response.json();
-  return body.session.rememberHours;
+  return {hours:body.session.rememberHours, source:body.session.source};
 }
 
 async function writeRetention(env,value) {
   const result = await env.adminContext.request.post('/api/manage/settings',{data:{session:{rememberHours:value}}});
   expectStatus(result,200,'change synthetic session retention');
-  assert.equal(await readRetention(env),value);
+  assert.equal((await readRetention(env)).hours,value);
 }
 
 /** Confirm the independent document policies and fragment contract with same-origin real responses. */
@@ -211,9 +213,10 @@ function compare(measurements) {
     assert.equal(after.length,samples);
     const count = rows => median(rows.map(r=>r.requests));
     const api = rows => median(rows.map(r=>Object.values(r.apiRequests).reduce((n,v)=>n+v,0)));
-    const t = rows => rows.every(r=>Number.isFinite(r.fileReadyMs)) ? median(rows.map(r=>r.fileReadyMs)) : null;
+    const observation = (rows,metric) => rows.every(r=>Number.isFinite(r[metric])) ? median(rows.map(r=>r[metric])) : null;
     result.push({profile:key,requestsBefore:count(before),requestsAfter:count(after),apiBefore:api(before),apiAfter:api(after),
-      fileReadyMsBefore:t(before),fileReadyMsAfter:t(after)});
+      fileReadyMsBefore:observation(before,'fileReadyMs'),fileReadyMsAfter:observation(after,'fileReadyMs'),
+      stepsBefore:observation(before,'stepsHomeToFolder'),stepsAfter:observation(after,'stepsHomeToFolder')});
   }
   return result;
 }
@@ -225,6 +228,7 @@ try {
     const newSite = base === candidate ? oldSite : await exportCode(fixture.dir,candidate);
     let historic, written, initialRetention, changedRetention;
     await fixture.withPages(async env => {
+      report.chromium = env.browser.version();
       await env.activateD1();
       historic = await seedBaseline(env,'baseline');
       await publicLegacy(env,true);
@@ -241,8 +245,8 @@ try {
       await independentDocuments(env);
       await routes(env);
       check('Candidate: old public/protected links and bytes, dedicated document policies, deep links, keyboard/touch and history.');
-      assert.equal(await readRetention(env),initialRetention);
-      changedRetention = initialRetention === 36 ? 48 : 36;
+      assert.deepEqual(await readRetention(env),initialRetention);
+      changedRetention = initialRetention.hours === 36 ? 48 : 36;
       await writeRetention(env,changedRetention);
       written = await seedBaseline(env,'candidate');
       await verifyBaseline(env,written);
@@ -252,8 +256,14 @@ try {
       await verifyBaseline(env,historic);
       await publicLegacy(env,false);
       await verifyBaseline(env,written);
-      assert.equal(await readRetention(env),changedRetention);
-      await writeRetention(env,initialRetention);
+      assert.deepEqual(await readRetention(env),{hours:changedRetention,source:'kv'});
+      if (initialRetention.source === 'env') {
+        const reset = await env.adminContext.request.delete('/api/manage/settings?group=session');
+        expectStatus(reset,200,'restore original fixture source');
+      } else {
+        await writeRetention(env,initialRetention.hours);
+      }
+      assert.deepEqual(await readRetention(env),initialRetention);
       check('Rollback: fresh login reads candidate settings; old frontend and Functions read both old and candidate data/short links on precisely the same bindings.');
     },{source:oldSite});
     // Reconcile an in-flight native R2 upload across actual old/new Functions in both
