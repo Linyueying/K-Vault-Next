@@ -111,6 +111,7 @@ const __kvApp = Vue.createApp({
        （见 goSection / mounted）。
        dockDrag 是滑动指示器的跟手拖拽状态，pos 以「格」为单位（可为小数）。 */
     activeSection: adminSectionFromPath(location.pathname),
+    animateSectionSwitch: false,
     deploymentVersionReady: false,
     deploymentVersionPilot: null,
     deploymentVersionModuleLoading: false,
@@ -842,6 +843,7 @@ const __kvApp = Vue.createApp({
       if (!FILE_SUB_SECTIONS.includes(name) && !SECTION_ORDER.includes(name)) name = 'files';
       if (this.activeSection === name) return;
       if (this.activeSection === 'shares') this.clearCollectSecret();
+      this.animateSectionSwitch = true;
       this.activeSection = name;
       try { history.pushState(null, '', href || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name)); }
       catch (e) { /* 极端环境下 pushState 不可用：状态照切，只是地址栏不同步 */ }
@@ -1341,6 +1343,7 @@ const __kvApp = Vue.createApp({
       if (s === 'shares') this.readCollectShareRoute();
       else if (this.activeSection === 'shares') this.clearCollectSecret();
       if (s !== this.activeSection) {
+        this.animateSectionSwitch = false;
         this.activeSection = s;
         KVaultQuickLook.close();
         this.openMenu = null;

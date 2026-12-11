@@ -130,6 +130,49 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
           await page.mouse.up();
           await page.getByRole('dialog',{name:'上传台菜单'}).waitFor();
           assert.equal(await dock.getByRole('button',{name:'上传设置'}).getAttribute('aria-current'),'true');
+          await admin.bringToFront();
+          await admin.emulateMedia({ reducedMotion: width === 320 ? 'reduce' : 'no-preference' });
+          await admin.waitForFunction(() => document.querySelector('#app').classList.contains('is-booted'));
+          const panel = name => admin.locator('main.section-host > [data-section="' + name + '"]');
+          const slots = reference.getByRole('button');
+          const search = panel('files').getByRole('searchbox');
+          assert.equal(await panel('files').evaluate(el => getComputedStyle(el).animationName), 'none', 'direct entry stays static');
+          await search.fill('保留搜索');
+          const motion = width === 320 ? 'none' : 'fadeIn';
+          await admin.locator('main.section-host').evaluate(host => {
+            host.addEventListener('animationstart', e => {
+              if (e.target.parentElement === host && e.animationName === 'fadeIn') {
+                host.dataset.fadeCount = String(Number(host.dataset.fadeCount || 0) + 1);
+              }
+            });
+          });
+          let expectedFades = 0;
+          for (const [index, name] of [[1,'shares'],[2,'system'],[3,'transfers'],[0,'files']]) {
+            await slots.nth(index).click();
+            await panel(name).waitFor();
+            assert.equal(await panel(name).evaluate(el => getComputedStyle(el).animationName), motion);
+            if (motion !== 'none') await admin.waitForFunction(count =>
+              Number(document.querySelector('main.section-host').dataset.fadeCount || 0) === count, ++expectedFades);
+            assert.equal(await slots.nth(index).getAttribute('aria-current'), 'page');
+            assert.deepEqual((await measure(reference)).box, expected.box, 'the dock never moves with the content');
+          }
+          assert.equal(await search.inputValue(), '保留搜索', 'switching does not remount the file panel');
+
+          await slots.nth(1).focus();
+          await admin.keyboard.press('Enter');
+          await panel('shares').waitFor();
+          assert.equal(await panel('shares').evaluate(el => getComputedStyle(el).animationName), motion);
+          await admin.evaluate(() => {
+            document.querySelector('[data-dock-slot="2"]').click();
+            document.querySelector('[data-dock-slot="3"]').click();
+          });
+          await panel('transfers').waitFor();
+          assert.equal(await admin.locator('main.section-host > [data-section]:visible').count(), 1);
+          assert.equal(await panel('transfers').evaluate(el => getComputedStyle(el).transform), 'none');
+          await admin.goBack();
+          await panel('system').waitFor();
+          assert.equal(await panel('system').evaluate(el => getComputedStyle(el).animationName), 'none');
+          if (motion === 'none') assert.equal(await admin.locator('main.section-host').getAttribute('data-fade-count'), null);
         } finally { await context.close(); }
       }
     } finally { await browser.close(); }

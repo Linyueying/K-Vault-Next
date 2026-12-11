@@ -1255,10 +1255,13 @@ Apple 风格动效 · 应用层（首屏错峰入场）
    板块分页容器
    ---------------------------------------------------------
    四个主板块（文件 / 分享 / 设置 / 传输）同处一页，
-   由 v-show 控制显隐 —— 切板块不重挂载，保留搜索词、列表与滚动位置，
-   也不会重播首屏动画（与「切目录不抽搐」的既有理念一致）。
+   由 v-show 控制显隐，保留搜索词和列表，不重挂载或重播首屏。
+   主动切换只淡入新内容：不叠放旧页，不位移或改变浮层定位。
    ========================================================= */
 .section-host{display:block}
+@media(prefers-reduced-motion:no-preference){
+  html:not([data-perf="low"]) .section-host.has-section-motion>.section{animation:fadeIn var(--dur-fast) var(--ease-fluid)}
+}
 /* 批量栏浮在主导航上方，额外留出双行空间，使文件列表最后一行仍能滚到操作栏上方。 */
 .section-host.has-batch-dock{padding-bottom:96px}
 .section,.storage-settings{display:flex;flex-direction:column;gap:var(--sp-4)}

@@ -139,7 +139,7 @@
             type="button" @click="goSection('system')">查看迁移</button>
   </aside>
 
-  <main class="section-host" :class="{'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
+  <main class="section-host" :class="{'has-section-motion': animateSectionSwitch, 'has-batch-dock': activeSection==='files' && (longPressActive || selectedCount)}">
 
   <!-- ① 文件浏览：工具栏 + 文件列表（面包屑 / 网格 / 列表 / 分页） -->
   <section class="section" data-section="files" v-show="activeSection==='files'">
