@@ -127,6 +127,53 @@ test('valid signed-out response keeps the loader while redirecting', async () =>
   assert.equal(requests.length, 0);
 });
 
+test('global search uses the authorized full listing without inheriting device filters', async () => {
+  const old = { adminFolderPath:'旧目录', filter:'favorites', fileType:'audio', storage:'telegram', sort:'nameAsc' };
+  const { app, requests, take, response, location } = setup({ getItem: k => old[k] || null });
+  location.search = '?' + new URLSearchParams({ q:'中文 + #.pdf', scope:'all' });
+  const boot = app.initializeFileWorkspace();
+  assert.deepEqual(requests.map(r => r.kind), ['auth']);
+  response('auth', authenticated);
+  await tick();
+  assert.equal(app.search, '中文 + #.pdf');
+  assert.equal(app.searchScope, 'all');
+  assert.deepEqual([app.folderPath, app.filter, app.fileType, app.storage, app.sort], ['', 'all', 'all', 'all', 'nameAsc']);
+  const first = take('files');
+  assert.equal(first.query, '?view=browser', 'reuse the full authorized feed, not the previous media category');
+  first.resolve({ keys:[{name:'root.pdf'}], after:'page-two' });
+  response('folders', emptyFolders);
+  await tick();
+  const second = take('files');
+  assert.equal(new URLSearchParams(second.query).get('after'), 'page-two');
+  second.resolve({ keys:[{name:'nested.pdf', metadata:{folderPath:'资料/项目', fileName:app.search}}], after:null });
+  await boot;
+  assert.equal(app.files[1].metadata.fileName, app.search);
+});
+
+test('bare or empty search URLs retain ordinary folder and filter preferences', async () => {
+  const prefs = { adminFolderPath:'旧目录', filter:'favorites', storage:'telegram', fileType:'audio' };
+  for (const params of [{q:'旧文件'}, {q:'  ', scope:'all'}, {scope:'all'}, {q:'旧文件', scope:'unknown'}]) {
+    const { app, take, response, location } = setup({ getItem:k => prefs[k] || null });
+    location.search = '?' + new URLSearchParams(params);
+    const boot = app.initializeFileWorkspace();
+    response('auth', authenticated); await tick();
+    assert.equal(app.search, params.q || '');
+    assert.deepEqual([app.folderPath, app.filter, app.storage, app.fileType, app.searchScope],
+      ['旧目录', 'favorites', 'telegram', 'audio', 'folder']);
+    take('files').resolve(emptyFiles); response('folders', emptyFolders); await boot;
+  }
+});
+
+test('signed-out global search redirects with the original query and never loads private data', async () => {
+  const { app, requests, response, location } = setup();
+  location.search = '?' + new URLSearchParams({ q:'中文 + #.pdf', scope:'all' });
+  const boot = app.initializeFileWorkspace();
+  response('auth', { authRequired:true, authenticated:false });
+  await boot;
+  assert.equal(new URL(location.href, location.origin).searchParams.get('redirect'), '/admin/files' + location.search);
+  assert.deepEqual(requests, []);
+});
+
 test('only allowlisted settings fragments are passed through login', async () => {
   for (const [path, hash, expected] of [
     ['/admin/system','#storage-settings','#storage-settings'],

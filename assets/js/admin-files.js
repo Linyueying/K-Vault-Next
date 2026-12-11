@@ -4,16 +4,19 @@
 const fileDialogExits = new WeakMap();
 /** @type {WeakMap<object, {id: number, x: number, y: number, path: string, seq: number}>} */
 const folderSwipes = new WeakMap();
+/** @typedef {{target:{key:string,folder:string|null}|null, category:string, query:string|null, scope:string}} AdminFileRoute */
 
 /** @returns {URL} */
 function fileFolderHistoryUrl(path = '') {
   const url = new URL(location.href);
   // Upload-location links are one-time entry points, not the next folder's URL.
   url.searchParams.delete('locate');
-  if (url.searchParams.get('scope') === 'all') url.searchParams.delete('q');
+  const scopedQuery = url.searchParams.has('q') && ['all', 'folder'].includes(url.searchParams.get('scope'));
+  if (scopedQuery) url.searchParams.delete('q');
   url.searchParams.delete('scope');
   url.searchParams.delete('type');
-  if (path) url.searchParams.set('folder', path);
+  // Even the root is an explicit destination when revealing a search hit.
+  if (path || scopedQuery) url.searchParams.set('folder', path);
   else url.searchParams.delete('folder');
   return url;
 }
@@ -1061,6 +1064,52 @@ window.KVaultAdminFiles = {
       const type = params.get('type');
       return params.get('scope') === 'all' && type !== 'all' && this.typeOptions.some(o => o.value === type) ? type : '';
     },
+    /** Decode a file entry point without reading the library or changing device preferences.
+     * @returns {AdminFileRoute} */
+    readFileRoute() {
+      const params = new URLSearchParams(location.search);
+      const target = this.readUploadResultLocation(params);
+      const category = target ? '' : this.readLibraryCategory(params);
+      const query = params.get('q');
+      const scope = params.get('scope');
+      return {target, category, query, scope: !target && !category && query?.trim() &&
+        (scope === 'all' || scope === 'folder') ? scope : ''};
+    },
+    /** Apply only explicit URL state; plain admin searches are never written to the URL.
+     * @param {AdminFileRoute} route @returns {void} */
+    applyFileRoute({target, category, query, scope}) {
+      const changed = this.libraryCategory !== category;
+      if (target || changed || scope) this.applyLibraryCategory(category);
+      if (scope || this._scopedFileSearch) this.searchScope = scope || 'folder';
+      if (target || changed || query !== null || this._fileRouteHadSearch) this.search = target ? '' : query || '';
+      this._scopedFileSearch = Boolean(scope);
+      this._fileRouteHadSearch = query !== null;
+    },
+    /** A new folder or root entry is independent of the scoped URL it came from. @returns {void} */
+    leaveRoutedFileSearch() {
+      this._scopedFileSearch = this._fileRouteHadSearch = false;
+      this.search = '';
+      this.searchScope = 'folder';
+    },
+    /** Keep edits to a scoped search on the same history entry, so Back restores the actual query.
+     * @returns {void} */
+    syncScopedFileSearch() {
+      if (!this._scopedFileSearch || this.activeSection !== 'files') return;
+      try {
+        const url = new URL(location.href);
+        if (this.search.trim()) {
+          url.searchParams.set('q', this.search);
+          url.searchParams.set('scope', this.searchScope);
+        } else {
+          url.searchParams.delete('q');
+          url.searchParams.delete('scope');
+          this._scopedFileSearch = this._fileRouteHadSearch = false;
+        }
+        if (url.search === location.search) return;
+        history.replaceState(history.state, '', url);
+        this.rememberFileHref();
+      } catch { /* Filtering still works when the History API is unavailable. */ }
+    },
     /** @param {string} type @returns {void} */
     applyLibraryCategory(type) {
       this._routeFilterOverride = true;
@@ -1334,12 +1383,14 @@ window.KVaultAdminFiles = {
     selectFolder(path, recordHistory = false) {
       const next = this.normalizeFolderPath(path);
       const leaveCategory = Boolean(this.libraryCategory);
-      if (next === this.folderPath && !leaveCategory) return;
+      const leaveSearch = Boolean(this._scopedFileSearch);
+      if (next === this.folderPath && !leaveCategory && !leaveSearch) return;
       if (recordHistory) {
         recordFolderStep(this.folderPath, next);
         this.rememberFileHref();
       }
       if (leaveCategory) this.applyLibraryCategory('');
+      if (leaveSearch) this.leaveRoutedFileSearch();
       /* 方向感知转场：进入子目录（路径深度增加）→ view-forward，新目录从右侧
          推入、旧目录向左退出；返回上级/根目录（深度减少）→ view-back，方向相反。
          复用视图切换那套 .view-forward/back（design-system.css）：非线性

@@ -13,7 +13,7 @@ function dataset() {
   return [...Array.from({length:201},(_,i)=>['note-'+i+'.txt',i===1?'docs/nested':'docs','document']),
     ['gallery-first.HEIF','album/a','image'],['gallery-second.AVIF','album/b','image'],
     ['hidden.jpg','album/a','image',true],['','docs','document'],['clip.OGG','videos','video'],
-    ...Array.from({length:204},(_,i)=>['sound-'+i+'.opus','music','audio'])]
+    ...Array.from({length:204},(_,i)=>['sound-'+i+'.opus','music','audio']), ['根目录 + #.pdf','','document']]
     .map(([name,folder,type,trash],i)=>({id:'nav-'+String(i).padStart(4,'0'), name, folder, type, trash:!!trash}));
 }
 
@@ -59,6 +59,82 @@ async function readLibrary(env, type) {
   } while (after);
   assert.equal(new Set(rows.map(r=>r.name)).size,rows.length);
   return {rows,bytes,requests,elapsedMs:Math.round(performance.now()-start)};
+}
+
+// Exercise the same GET entry point a homepage form submits, using the real login
+// UI and unmodified Pages Functions. No data is taken from browser upload history.
+async function exerciseGlobalSearch(env, d1) {
+  const page = await env.adminContext.newPage(), guest = await env.guestContext.newPage();
+  const route = '/admin/files?' + new URLSearchParams({q:'gallery-', scope:'all'});
+  const prefs = {adminViewMode:'list', adminFolderPath:'music', storage:'telegram', fileType:'audio', filter:'favorites'};
+  try {
+    const guestReads = [];
+    guest.on('request', req => { if (new URL(req.url()).pathname.startsWith('/api/manage/')) guestReads.push(req.url()); });
+    await guest.goto(env.origin + route);
+    await guest.waitForURL(url => /^\/login(?:\.html)?$/.test(url.pathname));
+    const returnTo = new URL(guest.url()).searchParams.get('redirect');
+    assert.equal(returnTo, route);
+    assert.deepEqual(guestReads, [], 'the search cannot query file data before login');
+    const signedOutPrivateReads = guestReads.length;
+    await env.login(guest, returnTo);
+    await guest.getByRole('listitem', {name:'gallery-first.HEIF',exact:true}).waitFor();
+    assert.equal(new URL(guest.url()).search, new URL(route, env.origin).search);
+
+    await page.setViewportSize({width:d1 ? 1100 : 360,height:780});
+    await page.addInitScript(values => {
+      for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
+    }, prefs);
+    await page.goto(env.origin + route);
+    const section = page.locator('[data-section="files"]'), search = section.getByRole('searchbox');
+    const scopes = section.getByRole('combobox', {name:'搜索范围'}), item = name => section.getByRole('listitem', {name,exact:true});
+    await item('gallery-first.HEIF').waitFor(); await item('gallery-second.AVIF').waitFor();
+    assert.equal(await scopes.inputValue(), 'all');
+    assert.equal(await page.evaluate(() => localStorage.getItem('adminFolderPath')), 'music');
+    assert.deepEqual(await page.evaluate(() => ['filter','storage','fileType'].map(k => localStorage.getItem(k))), ['favorites','telegram','audio']);
+
+    const reads = [];
+    page.on('request', req => { if (new URL(req.url()).pathname === '/api/manage/list') reads.push(req.url()); });
+    await search.fill('gallery-first');
+    await page.waitForURL(u => u.searchParams.get('q') === 'gallery-first' && u.searchParams.get('scope') === 'all');
+    assert.equal(await item('gallery-second.AVIF').count(), 0);
+    await item('gallery-first.HEIF').getByRole('button', {name:'album/a',exact:true}).click();
+    await page.waitForURL(u => u.searchParams.get('folder') === 'album/a' && !u.searchParams.has('q') && !u.searchParams.has('scope'));
+    await item('gallery-first.HEIF，已选中').waitFor();
+    await page.goBack();
+    await item('gallery-first.HEIF').waitFor();
+    assert.equal(await search.inputValue(), 'gallery-first');
+    assert.equal(await scopes.inputValue(), 'all');
+    await scopes.selectOption('folder');
+    await page.waitForURL(u => u.searchParams.get('scope') === 'folder');
+    assert.equal(await item('gallery-first.HEIF').count(), 0);
+    assert.deepEqual(reads, [], 'editing search, revealing a folder, and Back reuse the authorized index');
+
+    const postReadySearchListRequests = reads.length;
+    await page.reload();
+    await section.locator('.empty-state').getByText('没有符合条件的项目', {exact:true}).waitFor();
+    assert.equal(await scopes.inputValue(), 'folder');
+    await scopes.selectOption('all'); await item('gallery-first.HEIF').waitFor();
+    // Native clear/Escape cancels only this query and never overwrites device filters.
+    await search.press('Escape');
+    await page.waitForURL(u => !u.searchParams.has('q') && !u.searchParams.has('scope'));
+    await item('docs，文件夹').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('filter')), 'favorites');
+    // A folder locator keeps its established precedence even when a query is present.
+    await page.goto(env.origin + route + '&folder=videos');
+    await item('clip.OGG').waitFor();
+    assert.equal(await search.inputValue(), '');
+    // Root hits also get a real location: reload must not re-apply the old storage
+    // filter and hide the file; Back restores the literal UTF-8 query (+ and #).
+    const name = '根目录 + #.pdf';
+    await page.goto(env.origin + '/admin/files?' + new URLSearchParams({q:name,scope:'all'}));
+    await item(name).getByRole('button', {name:'根目录',exact:true}).click();
+    await page.waitForURL(u => u.searchParams.get('folder') === '' && !u.searchParams.has('q'));
+    await item(name + '，已选中').waitFor();
+    await page.reload(); await item(name).waitFor();
+    await page.goBack(); await item(name).getByRole('button', {name:'根目录',exact:true}).waitFor();
+    assert.equal(await search.inputValue(), name);
+    return {viewport:d1 ? 1100 : 360, signedOutPrivateReads, postReadySearchListRequests};
+  } finally { await guest.close(); await page.close(); }
 }
 
 async function exercise(env,d1) {
@@ -151,6 +227,7 @@ async function exercise(env,d1) {
         assert.equal(await page.locator('[data-workspace-dock] [aria-current="page"]').innerText(),'文件');
       }
     }
+    metrics.globalSearch = await exerciseGlobalSearch(env, d1);
     return metrics;
   } finally {await guest.close();await page.close();}
 }
