@@ -73,6 +73,11 @@ async function publicLegacy(env, create) {
     const download = await env.guestContext.request.get(file.href);
     expectStatus(download,200,'public bytes');
     assert.equal(bodyHash(await download.body()),bodyHash(publicBytes));
+    // Drive the real share → quick-look → embedded preview; checking only CSP
+    // headers would miss a viewer that rendered nothing.
+    await page.getByRole('button',{name:'预览',exact:true}).click();
+    await page.frameLocator('iframe.ql-frame').locator('#viewer')
+      .getByText(publicBytes.toString().trim(),{exact:true}).first().waitFor();
   } finally {await page.close();}
 }
 
@@ -116,7 +121,7 @@ async function independentDocuments(env) {
     await page.goto(env.origin + '/collect#' + marker);
     const gate = await checked;
     assert.ok([401,403,404,410].includes(gate.status()), 'unissued collection capability denied');
-    assert.equal((await gate.request().allHeaders()).authorization,'Collect ' + marker);
+    assert.ok((await gate.request().allHeaders()).authorization === 'Collect ' + marker,'capability reaches only the intended request header');
     assert.ok(seen.every(r => !r.url.includes(marker) && !r.referer.includes(marker)), 'collect fragment must stay out of request URLs and referrers');
     assert.ok(await page.locator('#pick').isDisabled());
     const asset = await guest.request.head('/upload');
@@ -124,6 +129,19 @@ async function independentDocuments(env) {
     assert.match(asset.headers()['content-type'],/text\/html/);
     assert.equal((await asset.body()).length,0);
   } finally { await page.close(); }
+  const legacy = await env.adminContext.newPage();
+  try {
+    await legacy.goto(env.origin+'/gallery.html',{waitUntil:'commit'});
+    await legacy.waitForURL(url=>url.pathname==='/show');
+    await legacy.goto(env.origin+'/paste.html?from=fixture#anchor',{waitUntil:'commit'});
+    await legacy.waitForURL(url=>/^\/vault(?:\.html)?$/.test(url.pathname));
+    const vault = new URL(legacy.url());
+    assert.equal(vault.searchParams.get('from'),'fixture');
+    assert.equal(vault.hash,'#anchor');
+    await legacy.locator('#setup-master').waitFor();
+    await legacy.goto(env.origin+'/index2.html',{waitUntil:'commit'});
+    await legacy.locator('#omniInput').waitFor();
+  } finally { await legacy.close(); }
 }
 
 /** Signed-out deep links, legacy aliases and keyboard/touch navigation; isolated page and session per profile. */
@@ -233,6 +251,10 @@ try {
       historic = await seedBaseline(env,'baseline');
       await publicLegacy(env,true);
       initialRetention = await readRetention(env);
+    },{source:oldSite});
+    // Restart after the expensive fixture writes: both measured runtimes start
+    // cold and perform the same successful preflight in the same order.
+    await fixture.withPages(async env => {
       await verifyBaseline(env,historic);
       await publicLegacy(env,false);
       await measure(env,historic,'baseline');
