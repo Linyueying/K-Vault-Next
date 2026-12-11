@@ -2,7 +2,7 @@
   "use strict";
   // 私有上传历史与访问状态；不在加载脚本时读取会话或存储。
   window.KVaultUploadHistory = ({ transfers, STORAGE_META }) => ({
-    records(transferRetryId) { return { uploadHistory: [], historyScope: "", transferRecordsAllowed: false, transferRetryId,
+    records(transferRetryId) { return { uploadHistory: [], transferRecordsAllowed: false, transferRetryId,
         transferRetryRecord: null, transferRetryChecking: false, transferRetryError: "" }; },
     authDefaults: { isAuthenticated: false, authRequired: false, uploadAccessMessage: "" },
     accessDefaults: { storageState: "pending", authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false },
@@ -15,9 +15,8 @@
       ] }; },
     computed: {
       loginUrl() {
-        const back = this.routeHref ? new URL(this.routeHref, window.location.origin) : window.location;
-        const target = back.pathname + back.search;
-        return "/login.html?redirect=" + encodeURIComponent(target);
+        const back = window.location.pathname + window.location.search;
+        return "/login.html?redirect=" + encodeURIComponent(back);
       },
       historyStats() {
         const list = this.uploadHistory || [];
@@ -117,16 +116,7 @@
           this.flushHistoryNow();
         }, 800);
       },
-      /** @param {string} key Authorized browser history bucket, or empty while identity is unknown. */
-      selectHistoryScope(key) {
-        if (this.historyScope === key) return;
-        if (this._historyFlushTimer) this.persistHistory({ immediate: true });
-        this.uploadHistory = [];
-        this.historyScope = key;
-        if (key) this.loadHistory();
-      },
       flushHistoryNow() {
-        if (!this.historyScope) return;
         try {
           const serialized = this.uploadHistory.map((it) => ({
             id: it.id, name: it.name, fileName: it.fileName, url: it.url,
@@ -136,17 +126,17 @@
             shareExpiresAt: Number(it.shareExpiresAt) || 0,
             shareProtected: Boolean(it.shareProtected),
           }));
-          localStorage.setItem(this.historyScope, JSON.stringify(serialized));
+          localStorage.setItem("uploadHistory", JSON.stringify(serialized));
         } catch (e) {
           try {
             this.uploadHistory = this.uploadHistory.slice(0, Math.max(50, Math.floor(this.uploadHistory.length / 2)));
-            localStorage.setItem(this.historyScope, JSON.stringify(this.uploadHistory));
+            localStorage.setItem("uploadHistory", JSON.stringify(this.uploadHistory));
           } catch (_) {}
         }
       },
       loadHistory() {
         try {
-          const raw = localStorage.getItem(this.historyScope);
+          const raw = localStorage.getItem("uploadHistory");
           if (!raw) return;
           const arr = JSON.parse(raw);
           if (!Array.isArray(arr)) return;
@@ -162,10 +152,9 @@
           }));
         } catch (e) { this.uploadHistory = []; }
       },
-      addToHistory(file, modeOverride, folderPath = this.folderPath, ownerScope = this.historyScope) {
+      addToHistory(file, modeOverride, folderPath = this.folderPath) {
         // Capture the completed task's destination on the result, not the current picker.
         file.folderPath = folderPath ?? "";
-        if (!this.historyScope || ownerScope !== this.historyScope) return;
         const url = this.getCleanFileUrl(file);
         const resolvedMode = modeOverride || file.storageMode || this.storageMode;
         const entry = {
@@ -195,7 +184,7 @@
         });
         if (!clearOk) return;
         this.uploadHistory = [];
-        try { localStorage.removeItem(this.historyScope); } catch (e) {}
+        try { localStorage.removeItem("uploadHistory"); } catch (e) {}
         this.showToast("本地历史已清空", "success");
       },
       historyDelete(item) {
@@ -298,23 +287,13 @@
         if (outcome.kind === "handed-off") this.showToast(`已交给浏览器保存 ${list.length} 条记录`, "success");
       },
       async checkAuth() {
-        const epoch = this.uploadAccessEpoch;
         this.authChecking = true;
-        // During a new, gated route check keep already-authenticated owners and their outstanding
-        // receipts; toggling the shared history off here would destroy the admin uploader's handles.
-        const keepingOwner = Boolean(window.KVaultWorkspace && this.transferRecordsAllowed);
-        if (!keepingOwner) this.selectHistoryScope("");
-        this.transferRetryRecord = null;
-        ++this.uploadFolderReadSeq; // ignore late directory responses from a previous identity
-        this.uploadFolders = []; this.uploadFoldersFetched = false; this.expandedFolders = {};
-        this.folderPath = "";
         this.uploadNodeMessage = "";
-        if (!keepingOwner) this.isAuthenticated = this.transferRecordsAllowed = false;
-        if (!window.KVaultWorkspace) window.KVaultTransferCenter?.setHistoryEnabled(false);
+        this.transferRecordsAllowed = false;
+        window.KVaultTransferCenter?.setHistoryEnabled(false);
         try {
           const res = await fetch("/api/auth/check?upload=1", { credentials: "include" });
           const data = await res.json();
-          if (epoch !== this.uploadAccessEpoch) return;
           if (!res.ok || typeof data?.authRequired !== "boolean" || typeof data?.authenticated !== "boolean") throw new Error("上传权限检查失败");
           // 隔空投送能力：无论后面走哪个分支（含访客早退），都要先落到 data 上。
           // 未登录时后端也会下发一份「收端够用」的最小能力（见 auth/check.js），
@@ -322,11 +301,6 @@
           if (data.airdrop) {
             this.airdropCapability = data.airdrop;
             this.airdropCapabilityLoaded = true;
-          }
-          if (keepingOwner && !(data.authenticated === true && data.authRequired !== false)) {
-            this.invalidateWorkspaceSession();
-            window.dispatchEvent(new Event("kvault:session-lost"));
-            return;
           }
           this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
           window.KVaultTransferCenter?.setHistoryEnabled(this.transferRecordsAllowed);
@@ -336,13 +310,6 @@
           this.authRequired = data.authRequired === true;
           this.isAuthenticated = Boolean(data.authenticated) && data.authRequired !== false;
           this.isGuest = !this.isAuthenticated;
-          if (this.isAuthenticated) {
-            try {
-              const saved = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
-              if (saved && typeof saved === "object" && !Array.isArray(saved)) this.expandedFolders = saved;
-            } catch (_) {}
-          }
-          this.selectHistoryScope(this.transferRecordsAllowed ? "uploadHistory" : "kvault:guest-upload-history:v1");
           // 私有目录入口不能在会话过期时退化成投递到其他目录的访客上传。
           if (this.authRequired && this.isGuest && this.useUploadFolderHint) {
             this.guestUploadConfig = null;
@@ -353,19 +320,13 @@
           }
           this.guestBlocked = false;
           this.uploadAccessMessage = "";
-          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap, epoch);
+          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap);
         } catch (e) {
-          if (epoch !== this.uploadAccessEpoch) return;
-          this.selectHistoryScope("");
-          this.isAuthenticated = this.transferRecordsAllowed = false;
-          // An inconclusive bootstrap cannot authorize private history; don't destroy another
-          // independently authenticated view's active transfers on a transient network failure.
-          if (!window.KVaultWorkspace) window.KVaultTransferCenter?.setHistoryEnabled(false);
           this.storageState = "error";
           this.guestBlocked = true;
           this.uploadAccessMessage = "暂时无法检查上传权限，请重试";
         } finally {
-          this.authChecking = Boolean(this._uploadRouteDirty);
+          this.authChecking = false;
           // 将探测期间的点击交给已确认的隔空投送能力处理。
           if (this.pendingAirdropOpen) {
             this.pendingAirdropOpen = false;
@@ -373,7 +334,7 @@
           }
         }
       },
-      async checkStorageTarget(guestFromAuth, bootstrap, epoch = this.uploadAccessEpoch) {
+      async checkStorageTarget(guestFromAuth, bootstrap) {
         const modes = ["telegram", "r2", "s3", "discord", "huggingface", "github"];
         const hasBootstrap = bootstrap !== undefined;
         this.storageState = "pending";
@@ -385,7 +346,6 @@
             // failed, refused or malformed new response is not a downgrade.
             const response = await fetch("/api/status", { credentials: "include" });
             st = await response.json();
-            if (epoch !== this.uploadAccessEpoch) return;
             status = response.status;
             if (!response.ok && !(status === 401 && this.isGuest)) throw new Error("暂时无法读取存储状态");
           } else {
@@ -427,13 +387,13 @@
           this.githubAvailable = isEnabled(st.github);
           if (Number.isFinite(st.smallFileThreshold) && st.smallFileThreshold > 0) this.uploadConfig.smallFileThreshold = st.smallFileThreshold;
           try {
-            const savedFallback = window.KVaultDevicePrefs.get("overflowFallback");
+            const savedFallback = localStorage.getItem("overflowFallback");
             if (savedFallback === "0") this.overflowFallback = false;
             else if (savedFallback === "1") this.overflowFallback = true;
           } catch (e) {}
           this.restoreParallelSettings();
           let preference;
-          try { preference = window.KVaultDevicePrefs.get("storageMode"); } catch (_) {}
+          try { preference = localStorage.getItem("storageMode"); } catch (_) {}
           if (hasBootstrap) {
             if (this.guestBlocked) {
               this.storageState = "unavailable";
@@ -452,7 +412,7 @@
             }
             if (preference === "auto") {
               this.overflowFallback = true;
-              try { window.KVaultDevicePrefs.set("overflowFallback", "1"); } catch (e) {}
+              try { localStorage.setItem("overflowFallback", "1"); } catch (e) {}
             }
             // No saved destination: use the first configured node without
             // making the inferred default a permanent explicit preference.
@@ -467,7 +427,7 @@
           if (saved === "auto") {
             // 兼容旧版「智能节点」：平滑迁移至 Telegram 主节点 + 超限自动回落开启
             this.overflowFallback = true;
-            try { window.KVaultDevicePrefs.set("overflowFallback", "1"); } catch (e) {}
+            try { localStorage.setItem("overflowFallback", "1"); } catch (e) {}
             this.setStorageMode("telegram", true);
           } else if (this.isStorageAvailable(saved)) {
             this.setStorageMode(saved, true);
@@ -476,7 +436,6 @@
           }
           this.storageState = "ready";
         } catch (e) {
-          if (epoch !== this.uploadAccessEpoch) return;
           // Do not replace a user's saved R2/etc. destination with Telegram on a failed probe.
           this.storageState = "error";
           this.guestBlocked = true;
@@ -506,7 +465,6 @@
         try {
           await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
           this.isAuthenticated = this.transferRecordsAllowed = false;
-          this.selectHistoryScope("");
           window.KVaultTransferCenter?.setHistoryEnabled(false);
           window.location.href = "/login.html";
         } catch (e) {}

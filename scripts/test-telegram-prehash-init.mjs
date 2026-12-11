@@ -18,13 +18,15 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
     name: 'fixture.bin', size: 12 * MiB, type: 'application/octet-stream',
     slice(start, end) { return { start, end: Math.min(this.size, end), size: Math.min(this.size, end) - start }; },
   };
+  let methods;
   const window = Object.assign(new EventTarget(), { KVaultUploadEngine: uploadEngine, location: { search: '' } });
   runInNewContext(source, {
     window, navigator: { onLine: true }, document: { hidden: false }, Date, URLSearchParams,
     performance, crypto, AbortController, DOMException, FormData, TypeError, Error,
     setInterval, clearInterval, setTimeout, clearTimeout, requestAnimationFrame: callback => callback(),
     KVault: { errorMessage: (_, text) => text },
-    Vue: { reactive: value => value, markRaw: value => value },
+    Vue: { reactive: value => value, markRaw: value => value,
+      createApp(options) { methods = options.methods; return { mount() {} }; } },
     async fetch(url, options) {
       const phase = url.split('/').at(-1);
       const payload = JSON.parse(options.body);
@@ -38,7 +40,7 @@ function setup({ read, chunkSize = planned, mode = 'telegram', resume = false } 
       return Response.json({ src: '/file/fixture' });
     },
   });
-  const app = Object.assign({}, window.KVaultUploadConsole.methods, {
+  const app = Object.assign({}, methods, {
     baseURL: 'https://vault.test', folderPath: '', uploadingFiles: [], uploadedFiles: [], uploadConfig: {}, getUploadLimit: () => ({ supportsChunkUpload: true, directThreshold: planned }),
     uploadEpoch: 0, concurrencyForPool: () => 1, resolveChunkSizeForMode: () => planned,
     buildShareOptions: () => null, readResumeState: () => null, writeResumeState() {}, clearResumeState() {},

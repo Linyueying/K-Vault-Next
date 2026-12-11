@@ -1,11 +1,10 @@
-import { readPageSource } from './source-pages.mjs';
 import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const read = name => name.endsWith('.html') ? readPageSource(name) : readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const html = read('admin.html');
 const source = read('assets/js/admin-upload-ui.js');
 const wait = () => new Promise(resolve => setImmediate(resolve));
@@ -86,25 +85,6 @@ test('admin toolbar opens a native settings modal with explicit storage/file UI,
   assert.match(modal, /<div v-if="item.state === 'uploading'" class="admin-transfer-meter"[\s\S]*?<progress class="kv-transfer-progress admin-transfer-meter__value" :value="item.percent" max="100"/);
   assert.match(html, /<script src="\/assets\/js\/upload-engine\.js"><\/script>[\s\S]*?admin-upload-ui\.js/);
   assert.match(readAdminAppSource(html), /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
-});
-
-test('an unresolved file route blocks new queues, but an active queue keeps its verified destination', () => {
-  const h = setup(), existing = h.app.adminUpload;
-  h.app.fileUploadRouteState = 'waiting';
-  h.app.openAdminUpload([file('early.txt')]);
-  assert.equal(h.dialog.open,false);
-  assert.equal(h.reads,0);
-  assert.deepEqual(h.writes,[]);
-  h.app.fileUploadRouteState = 'missing';
-  h.app.openAdminUpload();
-  assert.equal(h.dialog.open,false);
-  existing.folderPath = 'confirmed-destination';
-  existing.busy = true;
-  h.app.openAdminUpload();
-  assert.equal(h.dialog.open,true);
-  assert.equal(h.app.adminUpload,existing);
-  assert.equal(h.app.adminUpload.folderPath,'confirmed-destination');
-  assert.equal(h.reads,0);
 });
 
 test('opening/picking never writes, validates node limits and keeps the original destination', async () => {
@@ -591,7 +571,7 @@ for (const width of [1100, 360]) {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       const path = url.pathname;
-      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
+      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: html });
       if (path === '/api/auth/check') return route.fulfill({ json: { authenticated: true, authRequired: true } });
       if (path === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
       if (path === '/api/manage/folders') return route.fulfill({ json: { folders: [] } });
@@ -628,7 +608,7 @@ for (const width of [1100, 360]) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
 
-    await page.locator('[data-workspace-section="transfers"]').click();
+    await page.locator('[data-dock-slot="3"]').click();
     const hub = page.locator('[data-section="transfers"]');
     await hub.getByText('暂无传输任务').waitFor();
     assert.equal(await animation(hub.locator('.rec-empty')), 'settingsLoadIn');
@@ -728,7 +708,7 @@ for (const width of [1100, 360]) {
     await hub.getByRole('button', { name: '查看全部' }).click();
     await row.waitFor();
 
-    await page.locator('[data-dock-slot="1"]').click();
+    await page.locator('[data-dock-slot="0"]').click();
     await page.evaluate(() => { window.KVaultTransferCenter.begin({ kind: 'move', name: 'pending.txt' }); });
     const notice = page.locator('.transfer-notice');
     await notice.getByText(/pending\.txt/).waitFor();
@@ -758,7 +738,7 @@ for (const width of [1100, 360]) {
     assert.equal(await transition(fill), 'none');
     assert.equal(await animation(hub.locator('.admin-transfer-records')), 'none');
     assert.equal(await pending.getByRole('progressbar').getAttribute('value'), null);
-    await page.locator('[data-dock-slot="1"]').click();
+    await page.locator('[data-dock-slot="0"]').click();
     await page.locator('.file-upload-trigger').click();
     await dialog.waitFor();
     assert.equal(await animation(dialog), 'none');

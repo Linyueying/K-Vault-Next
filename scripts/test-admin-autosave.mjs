@@ -1,13 +1,15 @@
-import { readPageSource } from './source-pages.mjs';
-import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
-const html = readPageSource('admin.html');
+const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const admin = readAdminAppSource(html);
-let saveExperimental;
-const settings = { ...readAdminOptions({
+let saveExperimental, settings;
+runInNewContext(admin, {
+  window: {}, Vue: { createApp(options) { settings = { ...options.methods }; return { mount() {} }; } },
   setTimeout, clearTimeout, KVault: { fetchJSON: (...args) => saveExperimental(...args) },
-},admin).methods };
+});
 Object.assign(settings, { cfgSnapshots: {}, cfgSaveFailed: {} });
 
 for (const key of ['branding', 'show']) {
@@ -95,30 +97,3 @@ await off;
 assert.equal(settings.telegramLiveEnabled, false);
 assert.equal(messages.at(-1).type, 'success');
 console.log('Experimental download setting requires a supported server, serializes edits, and rolls back unconfirmed writes.');
-
-// The same aggregate response may complete after another group has opened. It must
-// never write the old group's forms, nor update the loading flag for a newer visit.
-const seen = [];
-let finishOld;
-const host = {
-  ...settings, _settingsLoadSeq: { settings: 0 }, _groupVisit: 1,
-  _beginSettingsLoad() { return ++this._settingsLoadSeq.settings; },
-  _endSettingsLoad() {}, applySettingsView(_, key) { seen.push(key); },
-  applyAirdropView() { seen.push('airdrop'); }, applyThumbView() { seen.push('thumb'); }
-};
-const old = host.loadSettings(new Promise(done => { finishOld = done; }), 'security', 1);
-host._groupVisit++;
-const fresh = host.loadSettings(Promise.resolve({ok: true, data: server}), 'services', 2);
-assert.equal(await fresh, true);
-finishOld({ok: true, data: server});
-assert.equal(await old, false);
-assert.deepEqual(seen, ['webdav', 'mcp'], 'late permission read cannot clobber another group');
-seen.length = 0;
-host.airdropDirty = true;
-await host.loadSettings(Promise.resolve({ok: true, data: server}), 'security', 2);
-assert.deepEqual(seen, ['guest', 'session', 'hotlink'], 'a fresh read must preserve a pending policy edit');
-seen.length = 0;
-host.webdavSaving = true;
-await host.loadSettings(Promise.resolve({ok:true,data:server}), 'services', 2);
-assert.deepEqual(seen, ['mcp'], 're-entering services cannot replace the fields currently being saved manually');
-console.log('Settings visits reject stale reads and hydrate only their own untouched forms.');

@@ -1,10 +1,10 @@
-import { readPageSource } from './source-pages.mjs';
-import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
-const html = readPageSource('admin.html');
+const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../assets/css/admin.css', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -25,11 +25,12 @@ function setup(localStorage = { getItem() { return null; } }, path = '/admin/fil
   function response(kind, body, status = 200) {
     take(kind).resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
   }
-  component = readAdminOptions({
+  runInNewContext(script, {
     location,
     localStorage,
     window: { KVaultPasskey: { supported: () => false } },
     URLSearchParams,
+    Vue: { createApp(options) { component = options; return { mount() {} }; } },
     KVault: { fetchJSON: url => request('files', new URL(url, location.origin).search) },
     fetch(url) {
       if (url.startsWith('/api/auth/check')) return request('auth');
@@ -37,7 +38,7 @@ function setup(localStorage = { getItem() { return null; } }, path = '/admin/fil
       if (url.startsWith('/api/status')) return request('status');
       throw Error('unexpected request: ' + url);
     },
-  },script);
+  });
   const app = {
     ...component.data(), ...component.methods,
     collectAdmin: {}, checkD1Upgrade() {}, pruneExpanded() {},
@@ -124,70 +125,6 @@ test('valid signed-out response keeps the loader while redirecting', async () =>
   assert.equal(app.fileWorkspaceError, '');
   assert.equal(location.href, '/login.html?redirect=%2Fadmin%2Ffiles%3Fq%3Dtest');
   assert.equal(requests.length, 0);
-});
-
-test('global search uses the authorized full listing without inheriting device filters', async () => {
-  const old = { adminFolderPath:'旧目录', filter:'favorites', fileType:'audio', storage:'telegram', sort:'nameAsc' };
-  const { app, requests, take, response, location } = setup({ getItem: k => old[k] || null });
-  location.search = '?' + new URLSearchParams({ q:'中文 + #.pdf', scope:'all' });
-  const boot = app.initializeFileWorkspace();
-  assert.deepEqual(requests.map(r => r.kind), ['auth']);
-  response('auth', authenticated);
-  await tick();
-  assert.equal(app.search, '中文 + #.pdf');
-  assert.equal(app.searchScope, 'all');
-  assert.deepEqual([app.folderPath, app.filter, app.fileType, app.storage, app.sort], ['', 'all', 'all', 'all', 'nameAsc']);
-  const first = take('files');
-  assert.equal(first.query, '?view=browser', 'reuse the full authorized feed, not the previous media category');
-  first.resolve({ keys:[{name:'root.pdf'}], after:'page-two' });
-  response('folders', emptyFolders);
-  await tick();
-  const second = take('files');
-  assert.equal(new URLSearchParams(second.query).get('after'), 'page-two');
-  second.resolve({ keys:[{name:'nested.pdf', metadata:{folderPath:'资料/项目', fileName:app.search}}], after:null });
-  await boot;
-  assert.equal(app.files[1].metadata.fileName, app.search);
-});
-
-test('bare or empty search URLs retain ordinary folder and filter preferences', async () => {
-  const prefs = { adminFolderPath:'旧目录', filter:'favorites', storage:'telegram', fileType:'audio' };
-  for (const params of [{q:'旧文件'}, {q:'  ', scope:'all'}, {scope:'all'}, {q:'旧文件', scope:'unknown'}]) {
-    const { app, take, response, location } = setup({ getItem:k => prefs[k] || null });
-    location.search = '?' + new URLSearchParams(params);
-    const boot = app.initializeFileWorkspace();
-    response('auth', authenticated); await tick();
-    assert.equal(app.search, params.q || '');
-    assert.deepEqual([app.folderPath, app.filter, app.storage, app.fileType, app.searchScope],
-      ['旧目录', 'favorites', 'telegram', 'audio', 'folder']);
-    take('files').resolve(emptyFiles); response('folders', emptyFolders); await boot;
-  }
-});
-
-test('signed-out global search redirects with the original query and never loads private data', async () => {
-  const { app, requests, response, location } = setup();
-  location.search = '?' + new URLSearchParams({ q:'中文 + #.pdf', scope:'all' });
-  const boot = app.initializeFileWorkspace();
-  response('auth', { authRequired:true, authenticated:false });
-  await boot;
-  assert.equal(new URL(location.href, location.origin).searchParams.get('redirect'), '/admin/files' + location.search);
-  assert.deepEqual(requests, []);
-});
-
-test('only allowlisted settings fragments are passed through login', async () => {
-  for (const [path, hash, expected] of [
-    ['/admin/system','#storage-settings','#storage-settings'],
-    ['/admin/system','#security-settings','#security-settings'],
-    ['/admin/system','#unrecognized',''],
-    ['/admin/files','#storage-settings',''],
-  ]) {
-    const { app, location, response, requests } = setup(undefined,path);
-    location.hash = hash;
-    const boot = app.initializeFileWorkspace();
-    response('auth', {authRequired:true,authenticated:false});
-    await boot;
-    assert.equal(new URL(location.href, location.origin).searchParams.get('redirect'), path + location.search + expected);
-    assert.equal(requests.length,0);
-  }
 });
 
 test('a bad folders response shows an error with usable files, preserved during retry', async () => {
@@ -280,9 +217,9 @@ test('unknown, missing and inaccessible view preferences default to grid', () =>
 
 test('the dock renders its real starting section before the app mounts', () => {
   for (const [path, section, dock] of [
-    ['/admin/files', 'files', 1], ['/admin/shares', 'shares', 1], ['/admin/system', 'system', 2],
-    ['/admin/trash', 'trash', 1], ['/admin/transfers', 'transfers', 1], ['/admin/storage', 'system', 2],
-    ['/admin.html', 'files', 1],
+    ['/admin/files', 'files', 0], ['/admin/shares', 'shares', 1], ['/admin/system', 'system', 2],
+    ['/admin/trash', 'trash', 0], ['/admin/transfers', 'transfers', 3], ['/admin/storage', 'system', 2],
+    ['/admin.html', 'files', 0],
   ]) {
     const { app } = setup(undefined, path);
     assert.equal(app.activeSection, section);
@@ -294,11 +231,11 @@ test('the dock renders its real starting section before the app mounts', () => {
 
 test('admin navigation is static on entry and bottom icons are inline', () => {
   assert.match(css, /\.admin-header-wrap\s+\.kv-header\s*\{animation:none\}/);
-  assert.doesNotMatch(html, /<nav class="kv-nav"/);
+  assert.match(html, /<nav class="kv-nav"[^>]+data-kv-nav-no-intro/);
   const dock = html.match(/<nav class="dock kv-bottom-dock"[\s\S]*?<\/nav>/)?.[0];
   assert.ok(dock);
   assert.doesNotMatch(dock, /<i\b|\bfa-/);
-  assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 3);
+  assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 4);
 });
 
 
@@ -358,7 +295,7 @@ for (const width of [1100, 360, 320]) {
       if (host !== origin) return route.abort();
       if (path === '/admin/files') {
         counts.documents++;
-        return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
+        return route.fulfill({ contentType: 'text/html', body: html });
       }
       if (path === '/api/auth/check') return route.fulfill({ json: authenticated });
       if (path === '/api/manage/list') {
@@ -448,11 +385,6 @@ for (const width of [1100, 360, 320]) {
     await sortPanel.waitFor();
     if (width !== 320) {
       await page.waitForFunction(() => window.fileMotion.includes('picker-open'));
-      // Start the close check from a fully opened panel, not while Chromium can
-      // coalesce a just-started clip-path transition with its reversal.
-      await sortPanel.evaluate(async panel => {
-        await Promise.all(panel.getAnimations().filter(a => a.transitionProperty === 'clip-path').map(a => a.finished));
-      });
     }
 
     assert.ok(await sortPanel.evaluate(el => el.classList.contains('cfg-popover') && el.matches(':popover-open')));
@@ -700,7 +632,7 @@ test('browser: overlapping individual deletes and undo are processed once in ord
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
-    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
     if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
     if (url.pathname === '/api/manage/list') return route.fulfill({
       json: { keys: [...visible].map(name => ({ name, metadata: { fileName: name } })), after: null },
@@ -782,7 +714,7 @@ test('browser: mobile swipes and browser Back return through file folders', {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/outside') return route.fulfill({ contentType: 'text/html', body: '<a href="/admin/files">Files</a>' });
-    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: readFileSync(new URL('../index.html',import.meta.url)) });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
     if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
     if (url.pathname === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
     if (url.pathname === '/api/manage/folders') return route.fulfill({ json: { folders: [
@@ -863,33 +795,4 @@ test('browser: mobile swipes and browser Back return through file folders', {
   await swipe(110, 0);
   await expectFolder('根目录');
   assert.deepEqual(errors, []);
-});
-
-test('a departed source-folder reveal cannot select or focus a row in a newer view', async () => {
-  const { app } = setup();
-  const item = { name:'r2:sample.bin', metadata:{folderPath:'album/a'}, selected:false };
-  let complete;
-  let focusCount = 0;
-  const pending = new Promise(resolve => { complete = resolve; });
-  app.activeSection = 'files';
-  app.libraryCategory = 'image';
-  app.currentEntries = [item];
-  app.$nextTick = () => Promise.resolve();
-  app.focusFileEntry = () => { focusCount++; };
-  app.selectFolder = path => {
-    app.folderPath = path;
-    app.libraryCategory = '';
-    app._fileLoadSeq = 1;
-    return pending;
-  };
-  const reveal = app.revealEntryFolder(item);
-  // The user went Back to a category containing the same item before the folder
-  // read finished. Even if the previous read settles, the new view owns focus.
-  app.libraryCategory = 'image';
-  app.folderPath = '';
-  app._fileLoadSeq++;
-  complete();
-  await reveal;
-  assert.equal(item.selected, false);
-  assert.equal(focusCount, 0);
 });

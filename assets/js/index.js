@@ -12,6 +12,9 @@
   /* 「虚拟分片正式上线」公告的已读标记：只弹一次，改版时换 key 即可重新提示 */
   const CHUNK_LAUNCH_STORAGE_KEY = "kvChunkLaunchSeen:v1";
 
+  // 存储和目录共用「上传设置」入口。
+  const DOCK_SLOT_BY_TAB = { storage: 1, folder: 1, history: 2, menu: 3 };
+
   /* ===== 并行上传常量 ===== */
   const PARALLEL_DEFAULT_HEAVY = 2;
   const PARALLEL_DEFAULT_LIGHT = 1;
@@ -241,44 +244,31 @@
     DOMException: typeof DOMException !== "undefined" ? DOMException : undefined,
     kvault: typeof KVault !== "undefined" ? KVault : undefined,
   });
-  /** Parse only the known parameters; an empty folder is a real, explicit root target.
-   * @param {string} search @returns {{retry:string,folder:string|null,from:string}} */
-  function readUploadLocation(search) {
-    const params = new URLSearchParams(search);
-    const retryParam = params.get("retry");
-    const retry = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
-    const folders = params.getAll("folder"), candidate = folders[0];
-    const folder = !retry && folders.length === 1 && candidate.length <= 2048 &&
-      !/[\x00-\x1f\x7f\\]/.test(candidate) && (candidate === "" || candidate.split("/").every(part =>
-        part && part === part.trim() && part !== "." && part !== "..")) ? candidate : null;
-    return { retry, folder, from: params.get("from") || "" };
-  }
-  /** @param {string} href @returns {string} Query from the workbench's own route, not the foreground tab. */
-  function uploadSearch(href) {
-    const path = href.split("#")[0], offset = path.indexOf("?");
-    return offset < 0 ? "" : path.slice(offset);
-  }
+  const uploadParams = new URLSearchParams(window.location.search);
+  const retryParam = uploadParams.get("retry");
+  const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
+
+  /* 后台文件工具栏传入目录：空字符串明确代表根目录；null 代表没有可用提示。
+     只接受与后台一致的规范目录，避免上传时重写点号、斜杠或空白段。 */
+  const folderParams = uploadParams.getAll("folder");
+  const requestedFolder = folderParams[0];
+  const uploadFolderHint = !transferRetryId && folderParams.length === 1 &&
+    requestedFolder.length <= 2048 && !/[\x00-\x1f\x7f\\]/.test(requestedFolder) &&
+    (requestedFolder === "" || requestedFolder.split("/").every(part =>
+      part && part === part.trim() && part !== "." && part !== ".."))
+    ? requestedFolder : null;
   const { getThumbUrl, submitThumbnail, handleThumbError, ...thumbnailPreviewMethods } = window.KVaultUploadThumb;
   const shareDomain = window.KVaultUploadShare;
   const { formatShareDuration, ...shareMethods } = shareDomain.methods;
   const historyDomain = window.KVaultUploadHistory({ transfers, STORAGE_META });
   const { loginUrl, ...historyComputed } = historyDomain.computed;
   const { formatHistoryTime, checkAuth, checkStorageTarget, setGuestUploadAccess, handleLogout, ...historyMethods } = historyDomain.methods;
-  // Revalidating an already mounted file list is a UI notification, not part of the
-  // write protocol. A view error after the receipt must never trigger another publication.
-  function notifyWorkspaceReceipt() {
-    try { window.KVaultWorkspace?.filePublished?.(); } catch { /* The receipt is authoritative. */ }
-  }
   const urlTransferDomain = window.KVaultUploadUrlTransfer({
     UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
-    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload, notifyWorkspaceReceipt,
+    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
   });
   const { safeDecodeFileName, parseUrlFileName, ...urlTransferMethods } = urlTransferDomain.methods;
   const uploadConsoleOptions = {
-    props: {
-      routeHref: { type: String, default: "" },
-      workspaceActive: { type: Boolean, default: true },
-    },
     components: {
       ...window.KVaultUploadFolderComponents,
       "upload-queue": uploadQueueComponent,
@@ -288,7 +278,6 @@
       "airdrop-panel": window.AirdropPanel || { template: "<div hidden></div>" },
     },
     data() {
-      const route = readUploadLocation(this.routeHref ? uploadSearch(this.routeHref) : window.location.search);
       return {
         currentTheme: "light",
         /* 顶栏品牌区版本标签：默认只显示版本号（拿不到提交号时的一致回退值），
@@ -325,6 +314,9 @@
         drawerNavDir: "forward",
         /* 抽屉横向滑动切页的手势状态 */
         drawerSwipe: { active: false, lock: "", x0: 0, y0: 0, dx: 0, t0: 0 },
+        /* Dock 滑动指示器 + 跟手拖拽状态。
+           pos 是「格」为单位的浮点位置 —— 全流程唯一位移真源。 */
+        dockDrag: { active: false, lock: "", x0: 0, y0: 0, pos0: 0, pos: 0, from: -1, to: -1, moved: false, pointerId: -1, el: null },
         baseURL: document.location.origin,
         isDragging: false,
         dragDepth: 0,
@@ -347,7 +339,7 @@
            就触发整条列表的依赖重收集与重渲染。 */
         expandedTaskNames: {},
         uploadedFiles: [],
-        ...historyDomain.records(route.retry),
+        ...historyDomain.records(transferRetryId),
         linkFormat: "url",
         ...shareDomain.data(),
         ...dialog.data(),
@@ -367,11 +359,7 @@
         ...historyDomain.authDefaults,
         rejectedUploads: [],
         folderPath: "",
-        useUploadFolderHint: route.folder !== null,
-        uploadFolderHint: route.folder,
-        uploadRouteFrom: route.from,
-        workspaceReturnHref: window.KVaultWorkspace?.returnHref?.() || "",
-        uploadAccessEpoch: 0, workspaceSessionExpired: false,
+        useUploadFolderHint: uploadFolderHint !== null,
         uploadFolders: [],
         uploadFoldersLoading: false, uploadFoldersError: "", uploadFolderReadSeq: 0,
         uploadFoldersFetched: false,
@@ -416,7 +404,7 @@
           { key: 'storage', icon: 'fas fa-database', label: '存储节点' },
           { key: 'folder', icon: 'fas fa-folder', label: '上传目录' },
           { key: 'history', icon: 'fas fa-clock-rotate-left', label: '本地历史' },
-          { key: 'menu', icon: 'fas fa-sliders', label: '更多工具' },
+          { key: 'menu', icon: 'fas fa-sliders', label: '系统导航' },
         ],
       };
     },
@@ -507,20 +495,15 @@
         });
       },
 
-      retryQueue() { return this.uploadingFiles.filter(task => task.transferId === this.transferRetryId); },
-      uploadReturn() {
-        const home = { href: "/", label: "返回首页" };
-        if (!this.isAuthenticated || this.uploadRouteFrom === "home") return home;
-        if (this.uploadRouteFrom === "files" || this.uploadFolderHint !== null) {
-          return { href: "/admin/files" + (this.uploadFolderHint ? "?" + new URLSearchParams({ folder: this.uploadFolderHint }) : ""), label: "返回文件" };
-        }
-        // Only the workspace itself supplies a return location. Never follow a query-supplied URL.
-        const from = this.workspaceReturnHref;
-        if (!from) return home;
-        const url = new URL(from, window.location.origin);
-        if (url.origin !== window.location.origin || !/^\/admin\/(files|shares|trash|transfers|system)$/.test(url.pathname)) return home;
-        return { href: url.pathname + url.search + url.hash, label: url.pathname === "/admin/system" ? "返回设置" : "返回文件" };
+      /* ===== Dock 指示器落点（0-3） =====
+         主控台 = !showDrawer → 0；其余查槽位映射。 */
+      dockIndicatorIndex() {
+        if (!this.showDrawer) return 0;
+        const slot = DOCK_SLOT_BY_TAB[this.activeDrawerTab];
+        return typeof slot === "number" ? slot : 0;
       },
+      /* 拖拽中（仅横向锁定）：指示器改由浮点 pos 驱动 */
+      dockDragActive() { return this.dockDrag.active && this.dockDrag.lock === "x"; },
 
       /* 手势拖拽中：跟手位移，首尾页做阻尼 */
       drawerPaneDragging() {
@@ -615,35 +598,6 @@
       ...urlTransferDomain.computed,
       ...historyComputed,
       ...shareDomain.computed,
-    },
-    watch: {
-      routeHref(href, previous) {
-        if (!href || href === previous || this.workspaceSessionExpired) return;
-        const route = readUploadLocation(uploadSearch(href));
-        const changedTarget = route.folder !== this.uploadFolderHint || route.retry !== this.transferRetryId;
-        this.uploadRouteFrom = route.from;
-        if (!changedTarget) return;
-        this.uploadFolderHint = route.folder;
-        this.useUploadFolderHint = route.folder !== null;
-        this.transferRetryId = route.retry;
-        this.transferRetryRecord = null;
-        this.transferRetryError = "";
-        // Changing the route changes only the next admission. Existing tasks keep the destination,
-        // retry policy, local File and control handles captured when they entered the scheduler.
-        this.checkAuth().then(() => this.fetchUploadFolders());
-      },
-      workspaceActive(active) {
-        if (!active) {
-          this.closeResultMenus();
-          this.dragDepth = 0; this.isDragging = false;
-          return;
-        }
-        this.workspaceReturnHref = window.KVaultWorkspace?.returnHref?.() || "";
-        // StorageEvent is cross-document only. A same-document Settings edit must be visible too.
-        for (const key of ["parallelUpload", "overflowFallback", "liveEngine", "theme", "storageMode"]) {
-          this._deviceStorageHandler?.({ key });
-        }
-      },
     },
     methods: {
       /* ===== 存储元信息 ===== */
@@ -975,14 +929,14 @@
         this.parallelUpload = Boolean(on);
         this.parallelHeavy = this.parallelUpload ? PARALLEL_MAX_HEAVY : PARALLEL_OFF_CONCURRENCY;
         this.parallelLight = PARALLEL_DEFAULT_LIGHT;
-        window.KVaultDevicePrefs.set("parallelUpload", this.parallelUpload ? "1" : "0");
+        try { localStorage.setItem("parallelUpload", this.parallelUpload ? "1" : "0"); } catch (e) {}
         this.showToast(this.parallelUpload
           ? `已开启并行上传（大文件 ×${this.concurrencyForPool("heavy")}）`
           : "已关闭并行上传，改为依次上传", "success");
         this.restartUploadNow();
       },
       restoreParallelSettings() {
-        this.parallelUpload = window.KVaultDevicePrefs.get("parallelUpload") === "1";
+        try { this.parallelUpload = localStorage.getItem("parallelUpload") === "1"; } catch (e) { this.parallelUpload = false; }
         if (this.isGuest) this.parallelUpload = false;
         /* 并发数由开关派生，不再读取历史遗留的 parallelHeavy / parallelLight */
         this.parallelHeavy = this.parallelUpload ? PARALLEL_MAX_HEAVY : PARALLEL_OFF_CONCURRENCY;
@@ -1020,6 +974,124 @@
           if (!el || !el.focus) return;
           try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
         });
+      },
+
+      /* ===== Dock 滑动指示器：点击 / 跟手拖拽 =====
+         用 Pointer Events 单通道覆盖 鼠标 + 触摸；setPointerCapture 让指针
+         移出 dock 后仍能收到 move/up。touch-action:pan-y 把纵向留给页面滚动，
+         只在横向占优时锁定手势。与 .modal--sheet 上的 drawerSwipe 不冲突
+         （dock 在抽屉之外，DOM 不同子树）。
+
+         位移模型（借鉴 AndroidLiquidGlass / DampedDragAnimation）：
+           位置 = 单一浮点 pos（单位：格）× 步长
+         pos 为整数 -> 落停某格；为小数 -> 停在两格之间。
+         拖拽只改 pos，**不再叠加任何像素偏移** —— 双变量叠加是「瞬移」根因。 */
+      dockSlotRect() {
+        // Reuse the shell's box geometry once per drag; reset on up/cancel/resize.
+        return this._dockGeo || (this._dockGeo = KVault.measureBottomDock(this.$refs.dockEl));
+      },
+      /** @param {KeyboardEvent} event */
+      onDockNavKey(event) { KVault.focusBottomDock(event); },
+      /* 由 clientX 反推最近槽位（0-3），带边界夹取 */
+      dockSlotFromX(clientX) {
+        const g = this.dockSlotRect();
+        if (!g || !g.slotW) return -1;
+        const rel = clientX - g.r.left - g.pad;
+        return Math.max(0, Math.min(3, Math.round(rel / g.step)));
+      },
+      /* 把连续格位置直接写到 DOM（不走响应式，避免每帧 setState 掉帧） */
+      setDockPos(v) {
+        const el = this.$refs.dockEl;
+        if (el) el.style.setProperty("--dock-pos", String(v));
+      },
+      /* 移除内联值，回落到模板 :style 的整数落点，让 CSS 弹簧接手吸附 */
+      clearDockPos() {
+        const el = this.$refs.dockEl;
+        if (el) el.style.removeProperty("--dock-pos");
+      },
+      onDockPointerDown(e) {
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+        const btn = e.target && e.target.closest ? e.target.closest("[data-dock-slot]") : null;
+        const slot = btn ? Number(btn.dataset.dockSlot) : this.dockSlotFromX(e.clientX);
+        const d = this.dockDrag;
+        d.active = true; d.lock = "";
+        d.x0 = e.clientX; d.y0 = e.clientY;
+        /* 从「当前指示器所在格」起步，而不是手指下的格 —— 这样轻拖
+           不会先把胶囊弹到手指格再跟手。 */
+        d.pos0 = this.dockIndicatorIndex;
+        d.pos = d.pos0;
+        d.from = slot; d.to = slot; d.moved = false;
+        d.pointerId = e.pointerId;
+        d.el = e.currentTarget;
+        /* L7：按下时就地建立几何缓存（见 dockSlotRect），拖拽全程复用 */
+        this._dockGeo = this.dockSlotRect();
+        /* 注意：此处**不** setPointerCapture —— 一旦捕获，后续 click 会被
+           重定向到本容器，按钮的原生 click 就再也收不到（点击被吃掉）。
+           只在真正锁定为横向拖拽后才捕获（见 onDockPointerMove）。 */
+      },
+      onDockPointerMove(e) {
+        const d = this.dockDrag;
+        if (!d.active) return;
+        const dx = e.clientX - d.x0;
+        const dy = e.clientY - d.y0;
+        if (!d.lock) {
+          /* 6px 死区；横向需明显占优才抢，否则让给页面纵向滚动 */
+          if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+          d.lock = Math.abs(dx) >= Math.abs(dy) * 1.2 ? "x" : "y";
+          if (d.lock === "y") { d.active = false; return; }
+          /* 确认是横向拖拽了，此时才捕获指针：移出 dock 也能收到 move/up */
+          if (d.el && d.el.setPointerCapture) {
+            try { d.el.setPointerCapture(d.pointerId); } catch (err) { /* noop */ }
+          }
+          /* 锁定瞬间把锚点归零：死区内已移动的那几像素不计入，
+             免得刚锁定就跳一下。 */
+          d.x0 = e.clientX;
+          d.y0 = e.clientY;
+        }
+        if (d.lock !== "x") return;
+        const g = this.dockSlotRect();
+        if (!g || !g.step) return;
+        /* 唯一公式：格位置 = 起始格 + 像素位移 / 步长。
+           不做任何 round —— 连续小数才能跟手且永不跳变。 */
+        const raw = d.pos0 + (e.clientX - d.x0) / g.step;
+        d.pos = Math.max(0, Math.min(3, raw));
+        if (Math.abs(e.clientX - d.x0) > 3) d.moved = true;
+        d.to = Math.max(0, Math.min(3, Math.round(d.pos)));
+        this.setDockPos(d.pos);
+      },
+      onDockPointerUp() {
+        const d = this.dockDrag;
+        if (!d.active) return;
+        const wasDrag = d.lock === "x" && d.moved;
+        const target = d.to;
+        d.active = false; d.lock = "";
+        this._dockGeo = null;  /* L7：拖拽结束，几何缓存失效 */
+        if (!wasDrag) { this.clearDockPos(); return; }  /* 没拖动 → 交给按钮自己的 click */
+        /* 拖拽已生效：撤掉内联 --dock-pos 与 is-dragging，
+           由模板整数落点 + CSS 弹簧平滑吸附回弹。 */
+        this.clearDockPos();
+        /* 抑制浏览器补发的合成 click，并执行落点槽位行为 */
+        this._dockSuppressClick = true;
+        setTimeout(() => { this._dockSuppressClick = false; }, 350);
+        this.dockActivate(target);
+      },
+      onDockPointerCancel() {
+        const d = this.dockDrag;
+        d.active = false; d.lock = "";
+        this._dockGeo = null;  /* L7：同 pointerup，缓存失效 */
+        this.clearDockPos();
+      },
+      /* 统一入口：拖拽后的合成 click 直接吞掉 */
+      onDockClick(slot, fn) {
+        if (this._dockSuppressClick) return;
+        if (typeof fn === "function") fn();
+      },
+      /* 执行某个 dock 槽位对应的行为 */
+      dockActivate(slot) {
+        if (slot === 0) this.showDrawer = false;
+        else if (slot === 1) this.openDrawer("storage");
+        else if (slot === 2) this.openDrawer("history");
+        else if (slot === 3) this.openDrawer("menu");
       },
 
       /* ===== 抽屉横向滑动切页 =====
@@ -1085,13 +1157,6 @@
         }
       },
 
-      /* Only guests keep their old local chooser; admin chooses this visit's destination here. */
-      /** @param {string} mode @returns {void} */
-      setTaskStorageMode(mode) {
-        if (!this.isStorageAvailable(mode)) return;
-        this._taskNodeSelected = true;
-        this.setStorageMode(mode, false, this.isGuest);
-      },
       /* ===== 存储节点 ===== */
       isStorageAvailable(mode) {
         if (mode === "auto") return true;
@@ -1113,7 +1178,7 @@
         this.storageMode = target;
         this.storageTarget = labels[target]?.label || STORAGE_META.telegram.label;
         if (persist) {
-          window.KVaultDevicePrefs.set("storageMode", target);
+          try { localStorage.setItem("storageMode", target); } catch (e) {}
         }
         if (this.uploadNodeMessage) {
           this.uploadNodeMessage = "";
@@ -1133,7 +1198,7 @@
         const next = Boolean(enabled);
         if (this.overflowFallback === next) return;
         this.overflowFallback = next;
-        window.KVaultDevicePrefs.set("overflowFallback", next ? "1" : "0");
+        try { localStorage.setItem("overflowFallback", next ? "1" : "0"); } catch (e) {}
         if (!silent) {
           this.showToast(
             next
@@ -1164,7 +1229,9 @@
       },
       /* 把开关状态落到 <html data-perf>：关 = low（去模糊 + 停动画） */
       applyPerfMode() {
-        window.KVaultDevicePrefs.applyMotion(this.liveEngine);
+        const root = document.documentElement;
+        if (this.liveEngine) root.removeAttribute("data-perf");
+        else root.setAttribute("data-perf", "low");
       },
       async setLiveEngine(on) {
         const next = Boolean(on);
@@ -1174,7 +1241,7 @@
         if (next) {
           this.liveEngine = true;
           this.applyPerfMode();
-          window.KVaultDevicePrefs.set("liveEngine", "1");
+          try { localStorage.setItem("liveEngine", "1"); } catch (e) {}
           this.showToast("灵动引擎已开启", "success");
           return;
         }
@@ -1199,14 +1266,15 @@
 
         this.liveEngine = false;
         this.applyPerfMode();
-        window.KVaultDevicePrefs.set("liveEngine", "0");
+        try { localStorage.setItem("liveEngine", "0"); } catch (e) {}
         this.showToast("已切换到低性能模式", "success");
       },
       /* 初始化：只认用户的显式设置。
          没设置过一律按「开」—— 已不再做硬件自动检测，data-perf 不会在
          用户未表态的情况下被写上，所以默认值不该再去读它。 */
       syncLiveEngineFromPerf() {
-        const saved = window.KVaultDevicePrefs.get("liveEngine");
+        let saved = null;
+        try { saved = localStorage.getItem("liveEngine"); } catch (e) {}
         this.liveEngine = (saved === "0") ? false : true;
         this.applyPerfMode();
       },
@@ -1220,17 +1288,15 @@
       /* ===== 目录管理 ===== */
       normalizeFolderPath(val) { return String(val || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""); },
       persistFolderPath() {
-        if (!this.isAuthenticated) return;
         try {
           localStorage.setItem("uploadFolderPath", this.folderPath);
           localStorage.setItem(`uploadFolderPath:${this.storageMode}`, this.folderPath);
         } catch (e) {}
       },
       loadFolderPathForMode(mode) {
-        if (!this.isAuthenticated) { this.folderPath = ""; return; }
         // 从后台打开的目录在本页切换节点时仍然有效，不覆盖各节点原有目录偏好。
         if (this.isAuthenticated && this.useUploadFolderHint) {
-          this.folderPath = this.uploadFolderHint;
+          this.folderPath = uploadFolderHint;
           if (this.folderPath) this.autoExpandAncestors(this.folderPath);
           return;
         }
@@ -1441,8 +1507,8 @@
         });
       },
       async fetchUploadFolders(force = false, opts = {}) {
-        if (!this.isAuthenticated || this.authChecking) { this.uploadFoldersLoading = false; return; }
-        if (force) this.pulseNodeSettle();
+        if (force && !this.isGuest) this.pulseNodeSettle();
+        if (this.isGuest) { this.uploadFoldersLoading = false; return; }
         if (this.uploadFoldersFetched && !force) return;
         /* silent：写后静默校正不转圈，不打扰用户 */
         const seq = ++this.uploadFolderReadSeq;
@@ -1475,7 +1541,6 @@
          必须在「生成任务 / 发送请求 / 读取文件体」之前短路，否则被拒的访客
          会不断重排上传任务，形成无限循环并反复打满后端。 */
       guardUploadAllowed() {
-        if (this.workspaceSessionExpired) return false;
         if (this.authChecking) {
           this.showToast("正在检查上传权限，请稍候", "info");
           return false;
@@ -1592,7 +1657,7 @@
       async selectTransferRetryFile(event) {
         const file = event.target.files[0];
         event.target.value = "";
-        if (!file || this.transferRetryChecking || this.uploadingFiles.some(task => task.transferId === this.transferRetryId) || !this.transferRecordsAllowed) return;
+        if (!file || this.transferRetryChecking || this.uploadingFiles.length || !this.transferRecordsAllowed) return;
         if (!this.guardUploadAllowed()) return;
 
         const record = transfers.read(this.transferRetryId);
@@ -1601,14 +1666,12 @@
         if (record?.status !== "failed" || record.outcomeUnknown) return;
 
         this.transferRetryChecking = true;
-        const retryId = this.transferRetryId, accessEpoch = this.uploadAccessEpoch;
         try {
           if (file.name !== record.name || file.size !== record.size || file.lastModified !== record.lastModified) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
             return;
           }
           const fileId = record.uploadId ? await this.computeFileId(file) : null;
-          if (this.transferRetryId !== retryId || this.uploadAccessEpoch !== accessEpoch || !this.transferRecordsAllowed) return;
           const sampledRecord = record.fileId?.startsWith("sha256-sample-v1-");
           if (sampledRecord && fileId && fileId !== record.fileId) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
@@ -1625,7 +1688,7 @@
 
           const item = this.createUploadTask(file, record.mode);
           Object.assign(item, {
-            transferId: record.id, retryFromRecord: true,
+            transferId: record.id,
             folderPath: record.folderPath,
             fileId,
             uploadId: sampledRecord ? record.uploadId : null,
@@ -1651,7 +1714,6 @@
            这时候再穿插「弹 toast 说某文件超限」就会变成几十次额外的重渲染。 */
         const accepted = [];
         const rejected = [];
-        const destination = this.folderPath, scope = this.historyScope, accessEpoch = this.uploadAccessEpoch;
         for (const file of files) {
           const targetMode = this.resolveStorageForFile(file.size);
           const maxBytes = this.effectiveUploadLimit(targetMode);
@@ -1669,7 +1731,6 @@
           }
           accepted.push({ file, targetMode });
         }
-        if (accessEpoch !== this.uploadAccessEpoch || scope !== this.historyScope) return;
         if (rejected.length) this.rejectedUploads = this.rejectedUploads.concat(rejected);
         if (!accepted.length) return;
         /* 一次性整批 push，不做「每帧切一片」。
@@ -1680,7 +1741,7 @@
            远远补不回来。真正该做的是把「每次插入的边际成本」降下来，
            以及别让 100 个元素各自跑一遍 CSS 过渡检测（见模板里的 :css）。 */
         for (const entry of accepted) {
-          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), { folderPath: destination }, entry.original);
+          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original);
           this.uploadingFiles.push(item);
           trackWorkbenchUpload(this, item);
         }
@@ -1749,11 +1810,7 @@
         const guestDisabled = ["GUEST_UPLOAD_DISABLED", "GUEST_UPLOAD_FORBIDDEN"].includes(err?.code);
         if (err?.status !== 401 && !guestDisabled) return "";
         const sessionExpired = this.authRequired && (this.isAuthenticated || this.uploadAccessMessage.startsWith("登录已失效"));
-        if (sessionExpired && this.transferRecordsAllowed && window.KVaultWorkspace) {
-          window.dispatchEvent(new Event("kvault:session-lost"));
-        }
         this.isAuthenticated = this.transferRecordsAllowed = false;
-        this.selectHistoryScope("");
         window.KVaultTransferCenter?.setHistoryEnabled(false);
         this.guestBlocked = true;
         this.uploadAccessMessage = sessionExpired ? "登录已失效，请重新登录后上传"
@@ -1779,7 +1836,7 @@
           transferId: this.transferRecordsAllowed && transfers
             ? (globalThis.crypto?.randomUUID?.() || `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
             : null,
-          name: file.name, size: file.size, file: file, targetMode, folderPath: this.folderPath, historyScope: this.historyScope,
+          name: file.name, size: file.size, file: file, targetMode, folderPath: this.folderPath,
           metricsQueuedAt: performance.now(),
           status: "waiting", statusText: "等待中", statusTone: "", statusHint: "", speed: "", uploadedBytes: 0,
           preview: inlinePreview ? URL.createObjectURL(file) : null,
@@ -1850,7 +1907,7 @@
         return this._pumpFileTasks();
       },
       pickNextUploadTask(active) {
-        if (this.schedulerDisposed || this.workspaceSessionExpired) return null;
+        if (this.schedulerDisposed) return null;
         const lightLimit = this.concurrencyForPool("light"), heavyLimit = this.concurrencyForPool("heavy");
         // Serial mode shares one slot. Parallel mode retains the page-wide two-file cap.
         if (active.size >= Math.max(lightLimit, heavyLimit)) return null;
@@ -2061,7 +2118,7 @@
           limit,
           directThreshold: this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024,
           strictNoReplay: false,
-          disableResumeLookup: item.retryFromRecord === true,
+          disableResumeLookup: Boolean(this.transferRetryId),
           endpoint: action => this.fileUploadEndpoint(action),
           isActive: () => item.runToken === token,
           assertActive: () => this.assertTaskRunning(item, token),
@@ -2148,7 +2205,7 @@
       },
       /* 任务已不该继续跑时立刻中断当前调用栈 */
       assertTaskRunning(item, token) {
-        if (this.schedulerDisposed || this.workspaceSessionExpired) throw new Error("__ABORTED__");
+        if (this.schedulerDisposed) throw new Error("__ABORTED__");
         if (item.cancelRequested) throw new Error("__ABORTED__");
         if (item.want !== "run") throw new Error("__ABORTED__");
         if (item.runToken !== token) throw new Error("__ABORTED__");
@@ -2211,9 +2268,8 @@
         }
         this.applyShareResult(uploadedObj, result);
         this.uploadedFiles.unshift(uploadedObj);
-        this.addToHistory(uploadedObj, mode, item.folderPath, item.historyScope);
+        this.addToHistory(uploadedObj, mode, item.folderPath);
         this.submitThumbnail(item.file, result.src);
-        notifyWorkspaceReceipt();
       },
       /* ===== 暂停 / 继续 / 重试（统一走意图 + 令牌 + 重调度） ===== */
       async retryUpload(file, fromScratch = false) {
@@ -2458,41 +2514,7 @@
       ...historyMethods,
       handleThumbError,
       /* ===== Auth ===== */
-      /** A known expired owner must not be recast as a guest. Retain original transfer
-       * state in memory for reconciliation; never admit new work or expose private UI.
-       * @returns {void} */
-      invalidateWorkspaceSession() {
-        if (!this.transferRecordsAllowed && !this.isAuthenticated) return;
-        // Revocation is different from hiding a tab. Do not let a cached owner queue or a
-        // delayed authoritative read become a guest session in this same component.
-        this.workspaceSessionExpired = true;
-        ++this.uploadAccessEpoch; ++this.uploadFolderReadSeq;
-        this.selectHistoryScope("");
-        this.isAuthenticated = this.transferRecordsAllowed = false;
-        this.transferRetryRecord = null;
-        this.uploadFolders = []; this.expandedFolders = {}; this.folderPath = "";
-        this.uploadFoldersFetched = false;
-        this.guestBlocked = true; this.isGuest = true;
-        this.storageState = "unavailable"; this.uploadAccessMessage = "登录已失效，请重新登录后上传";
-        this.showDrawer = false;
-      },
-      /** Serialize bootstrap reads so a late response to an earlier route cannot reopen admission.
-       * @returns {Promise<void>} */
-      async checkAuth() {
-        ++this.uploadAccessEpoch;
-        if (this._uploadAuthRun) {
-          this._uploadRouteDirty = true;
-          return this._uploadAuthRun;
-        }
-        if (this.workspaceSessionExpired) return;
-        this._uploadAuthRun = (async () => {
-          do {
-            this._uploadRouteDirty = false;
-            await checkAuth.call(this);
-          } while (this._uploadRouteDirty && !this.schedulerDisposed && !this.workspaceSessionExpired);
-        })();
-        try { await this._uploadAuthRun; } finally { this._uploadAuthRun = null; }
-      },
+      checkAuth,
       /* ── 隔空投送（Beta）─────────────────────────────────
          入口门禁放在这里而不是组件里：是否放行取决于整页的登录态
          （this.isGuest），组件不该自己去猜访问者是谁。
@@ -2556,7 +2578,7 @@
       handleLogout,
       markBooted() {
         const apply = () => {
-          const el = window.KVaultWorkspace ? this.$el : document.getElementById("app");
+          const el = document.getElementById("app");
           if (el) el.classList.add("is-booted");
         };
         /* 弱动效偏好下入场动画被全局冻到 0.01ms（design-system.css），
@@ -2571,6 +2593,12 @@
       },
     },
     created() {
+      // Synchronous local state belongs before the first Vue render, independent of auth/network.
+      this.loadHistory();
+      try {
+        const expanded = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
+        if (expanded && typeof expanded === "object" && !Array.isArray(expanded)) this.expandedFolders = expanded;
+      } catch (_) {}
       /* 同步状态点：状态机在共享层，这里只创建 + 订阅。
          失败重试 2 次由 track() 内部完成（退避 600ms / 1500ms），
          重试期间保持「同步中」不闪红，只有真正耗尽才置红。 */
@@ -2621,13 +2649,10 @@
         })
         .catch(() => {});
       /* 统一对话框：全局键盘接管（Esc 取消 / Enter 确认） */
-      const ownsInput = () => this.workspaceActive !== false && (!window.KVaultWorkspace || window.KVaultWorkspace.activeView() === "upload");
-      this._dlgKeyHandler = (e) => { if (ownsInput()) this.dlgHandleGlobalKey(e); };
+      this._dlgKeyHandler = (e) => this.dlgHandleGlobalKey(e);
       window.addEventListener("keydown", this._dlgKeyHandler, true);
       /* 页面隐藏 / 关闭时把防抖中的历史记录立刻落盘，
          否则「最后 800ms 内完成的上传」会从历史里凭空消失。 */
-      this._workspaceSessionLost = () => this.invalidateWorkspaceSession();
-      window.addEventListener("kvault:session-lost", this._workspaceSessionLost);
       this._pageHideHandler = (event) => {
         this.persistHistory({ immediate: true });
         if (event.persisted) return;
@@ -2639,30 +2664,17 @@
         }
       };
       window.addEventListener("pagehide", this._pageHideHandler);
-      this._deviceStorageHandler = event => {
-        // Existing uploads keep their resolved target. Only future tasks inherit changed defaults.
-        if (event.key === "parallelUpload") this.restoreParallelSettings();
-        if (event.key === "overflowFallback") this.overflowFallback = window.KVaultDevicePrefs.get("overflowFallback") !== "0";
-        if (event.key === "theme") this.currentTheme = window.ThemeManager?.getTheme() || "light";
-        if (event.key === "liveEngine") this.syncLiveEngineFromPerf();
-        if (event.key === "storageMode" && !this.authChecking && !this._taskNodeSelected && !this.isGuest && this.storageState === "ready") {
-          const preferred = window.KVaultDevicePrefs.get("storageMode") || window.KVaultDevicePrefs.nodes.find(n => this.isStorageAvailable(n));
-          if (preferred && this.isStorageAvailable(preferred)) this.setStorageMode(preferred, true, false);
-        }
-      };
-      window.addEventListener("storage", this._deviceStorageHandler);
-      // Guest uploads intentionally do not enter shared administrative transfer history.
-      this._unwatchNavigation = window.KVaultTransferNavigation?.watch(() =>
-        this.uploadingFiles.some(task => !settledUpload.has(workbenchSnapshot(task, false).status)) ||
-        this.urlTasks.some(task => !settledUpload.has(workbenchSnapshot(task, true).status)) ||
-        Boolean(this.$refs.airdropPanel?.inFlight));
+      /* L7：窗口尺寸变化时让 dock 拖拽的几何缓存失效（正常拖拽中途不会 resize，
+         这条只是兜底，防止极端时序下拿到过期槽位宽度） */
+      this._dockGeoHandler = () => { this._dockGeo = null; };
+      window.addEventListener("resize", this._dockGeoHandler, { passive: true });
       /* 不再按硬件自动降级（原 hardwareConcurrency / deviceMemory / saveData
          判据误判率高，会让中端设备被动失去全部动效）。
          现在 data-perf 只由 applyPerfMode() 写入 —— 即用户主动关掉「灵动引擎」时。 */
       this.syncLiveEngineFromPerf();
 
       try {
-        const th = window.ThemeManager?.getTheme() || "light";
+        const th = localStorage.getItem("theme") || "light";
         this.currentTheme = th;
         document.documentElement.setAttribute("data-theme", th);
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
@@ -2685,7 +2697,7 @@
       this.fetchUploadFolders();
 
       this.globalPasteHandler = (e) => {
-        if (!ownsInput() || e.defaultPrevented || ["INPUT", "TEXTAREA"].includes(e.target?.tagName) || e.target?.isContentEditable) return;
+        if (["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
         const files = Array.from(e.clipboardData?.files || []);
         if (files.length) {
           e.preventDefault();
@@ -2695,16 +2707,13 @@
         }
       };
       document.addEventListener("paste", this.globalPasteHandler);
-      this.globalDragGuard = (event) => { if (ownsInput()) this.preventWindowFileNav(event); };
+      this.globalDragGuard = this.preventWindowFileNav;
       window.addEventListener("dragover", this.globalDragGuard);
       window.addEventListener("drop", this.globalDragGuard);
-      this.resultMenuCloseHandler = () => { if (ownsInput()) this.closeResultMenus(); };
+      this.resultMenuCloseHandler = () => this.closeResultMenus();
       document.addEventListener("click", this.resultMenuCloseHandler);
     },
     beforeUnmount() {
-      window.removeEventListener("storage", this._deviceStorageHandler);
-      window.removeEventListener("kvault:session-lost", this._workspaceSessionLost);
-      this._thumbIO?.disconnect();
       if (this._dlgKeyHandler) {
         window.removeEventListener("keydown", this._dlgKeyHandler, true);
         this._dlgKeyHandler = null;
@@ -2723,7 +2732,7 @@
       /* 卸载即结算：防抖窗口里挂着的历史变更要在这里真正写下去 */
       this.persistHistory({ immediate: true });
       if (this._pageHideHandler) { window.removeEventListener("pagehide", this._pageHideHandler); this._pageHideHandler = null; }
-      this._unwatchNavigation?.();
+      if (this._dockGeoHandler) { window.removeEventListener("resize", this._dockGeoHandler); this._dockGeoHandler = null; this._dockGeo = null; }
       if (this.uploadDrainTimer) { clearTimeout(this.uploadDrainTimer); this.uploadDrainTimer = null; }
       if (this.queueCleanupTimer) { clearTimeout(this.queueCleanupTimer); this.queueCleanupTimer = null; }
       for (const f of this.uploadingFiles) {
@@ -2747,7 +2756,7 @@
     },
   };
 
-  // Registration has no DOM side effects. Only the root workspace (or the transitional
-  // old upload.html bootstrap) mounts this owner, once per document.
-  window.KVaultUploadConsole = uploadConsoleOptions;
+  const app = Vue.createApp(uploadConsoleOptions);
+  window.KVaultControls?.installVue(app);
+  app.mount("#app");
 })();

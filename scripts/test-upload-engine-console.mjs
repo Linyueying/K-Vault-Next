@@ -16,7 +16,7 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
     location:{search:''},document:{hidden:false},navigator:{onLine:true},Date,URL,URLSearchParams,crypto,performance,AbortController,FormData,TypeError,Error,Blob,
     setInterval,clearInterval,setTimeout,clearTimeout,requestAnimationFrame:fn=>fn(),
     KVault:{errorMessage:(_, fallback)=>fallback},
-    Vue:{reactive:x=>x,markRaw:x=>x},
+    Vue:{reactive:x=>x,markRaw:x=>x,createApp(opts){methods=opts.methods;return {mount(){}}}},
     fetch:async(url,options)=>{
       const action=url.split('/').at(-1);
       const body=JSON.parse(options.body);
@@ -56,7 +56,6 @@ test('upload console uses shared XHR and only finalizes after out-of-order R2 re
   });
   ctx.window=ctx;
   runInNewContext(readUploadAppSource({ engine: true }),ctx);
-  methods = ctx.KVaultUploadConsole.methods;
   const app=Object.assign({},methods,{
     baseURL:'https://vault.example',folderPath:'',uploadingFiles:[],uploadedFiles:[],uploadConfig:{},uploadEpoch:0,
     concurrencyForPool:()=>1,getUploadLimit:()=>({supportsChunkUpload:true,directThreshold:partSize}),
@@ -103,7 +102,7 @@ for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wr
     const ctx = {
       location: { search: '' }, document: { hidden: false }, URLSearchParams,
       Date, crypto, AbortController, DOMException, setTimeout, clearTimeout, performance:{now:()=>Date.now()},
-      Vue: { reactive: value => value, markRaw: value => value },
+      Vue: { reactive: value => value, markRaw: value => value, createApp(opts) { methods = opts.methods; return { mount() {} }; } },
       async fetch(url, options) {
         const action = url.split('/').at(-1);
         const body = JSON.parse(options.body);
@@ -145,7 +144,6 @@ for (const scenario of ['resume', 'index without receipt', 'range fallback', 'wr
     };
     ctx.window = ctx;
     runInNewContext(readUploadAppSource({ engine: true }), ctx);
-    methods = ctx.KVaultUploadConsole.methods;
     const app = Object.assign({}, methods, {
       baseURL: 'https://vault.example',
       computeUrlRangeFileId: async () => 'source-fixture',
@@ -194,7 +192,7 @@ function legacyFolderUploadLink(folderPath) {
   return '/upload?' + new URLSearchParams({ folder: folderPath });
 }
 
-async function uploadDirectoryFixture(href, authenticated, handlers = {}, center = null, workspace = null) {
+async function uploadDirectoryFixture(href, authenticated, handlers = {}, center = null) {
   let options;
   const calls = [];
   const location = new URL(href, 'https://vault.example');
@@ -206,7 +204,7 @@ async function uploadDirectoryFixture(href, authenticated, handlers = {}, center
   const ctx = {
     location, document: { location }, URL, URLSearchParams, performance, AbortController, TextDecoder, setTimeout, clearTimeout,
     localStorage: { getItem: key => preferences.get(key) ?? null, setItem: (key, value) => preferences.set(key, value) },
-    Vue: { reactive: value => value },
+    Vue: { reactive: value => value, createApp(value) { options = value; return { mount() {} }; } },
     KVaultTransferRecords: { idPattern: /^retry-fixture$/, read: () => ({ folderPath: 'retry-original' }) },
     async fetch(path, init) {
       calls.push(path);
@@ -218,11 +216,6 @@ async function uploadDirectoryFixture(href, authenticated, handlers = {}, center
       return Response.json({ r2: { connected: true }, guestUpload: { enabled: true } });
     },
   };
-  if (workspace) {
-    ctx.KVaultWorkspace = workspace;
-    ctx.Event = Event;
-    ctx.dispatchEvent = () => true;
-  }
   if (center) {
     // Real Vue dependency tracking and microtask batching, without a browser or network.
     const vendor = {};
@@ -233,7 +226,6 @@ async function uploadDirectoryFixture(href, authenticated, handlers = {}, center
   }
   ctx.window = ctx;
   runInNewContext(readUploadAppSource({ engine: true }), ctx);
-  options = ctx.KVaultUploadConsole;
   const app = ctx.Vue.reactive(Object.assign(options.data(), options.methods, { showToast() {}, pulseNodeSettle() {} }));
   await app.checkAuth();
   return { app, calls, options, preferences };
@@ -472,7 +464,7 @@ test('URL completing task rechecks original init with resumeOnly and never refet
   const calls = []; let methods;
   const ctx = {
     location:{search:''}, document:{hidden:false}, URLSearchParams, Date, crypto, AbortController, DOMException, setTimeout, clearTimeout, performance,
-    Vue:{reactive:v=>v,markRaw:v=>v},
+    Vue:{reactive:v=>v,markRaw:v=>v,createApp(opts){methods=opts.methods;return {mount(){}};}},
     async fetch(path, opts) {
       const action = path.split('/').at(-1), body = JSON.parse(opts.body);
       calls.push(action); assert.equal(body.uploadId, uploadId);
@@ -487,7 +479,6 @@ test('URL completing task rechecks original init with resumeOnly and never refet
   };
   ctx.window = ctx;
   runInNewContext(readUploadAppSource({ engine: true }),ctx);
-  methods = ctx.KVaultUploadConsole.methods;
   const app=Object.assign({}, methods, {baseURL:'https://vault.example',computeUrlRangeFileId:async()=>fileId, applyUrlTaskSuccess(){}});
   const task={url,uploadId,pendingUrlComplete:{uploadId,fileId,chunkSize:9,parts}};
   await app.runRangeChunkedUrlTask(task,probe,new AbortController());
@@ -702,90 +693,4 @@ test('guest uploads and guest URL tasks never get published to the admin center'
   assert.equal(app.urlTasks.length,1);
   assert.equal(center.attempts.length,0);
   assert.equal(app.downloadRequest({name:'a',url:'https://fixture.invalid/file/a'}).trackTransfer,false);
-});
-
-test('a persistent upload route keeps admitted file and retry policy separate for every owner', async () => {
-  const center = workbenchCenter(), gate = Promise.withResolvers();
-  const ctx = {returnHref: () => '/admin/files?q=latest', activeView:()=>'upload'};
-  const {app, options} = await uploadDirectoryFixture('/upload?from=files&folder=one', true, {}, center, ctx);
-  Object.assign(app,{requestUploadScheduling(){},fetchUploadFolders(){}});
-  const original = new File(['abc'], 'normal.txt', {lastModified:42});
-  await app.processFiles([original]);
-  const first = app.uploadingFiles[0], retryId = 'private-retry-record';
-  center.legacy.save({id:retryId, status:'failed',name:'retry.bin',size:4,lastModified:100,mode:'r2',folderPath:'two',uploadId:'original-session',fileId:'sha256-sample-v1-known'});
-  const shift = href => options.watch.routeHref.call(app,href,'/upload');
-  shift('/upload?retry='+retryId);
-  await app._uploadAuthRun;
-  assert.equal(app.transferRetryId,retryId);
-  assert.equal(app.transferRetryRecord.folderPath,'two');
-  assert.equal(app.uploadingFiles.length,1);
-  assert.equal(first.folderPath,'one');
-  assert.equal(options.computed.retryQueue.call(app).length,0,'unrelated running files do not block selecting a failed transfer');
-  assert.equal(app.buildFileUploadContext(first,0,()=>{}).disableResumeLookup,false);
-  assert.ok(!center.modes.includes(false),'rechecking upload identity in the workspace does not discard admin task ownership');
-  const file = new File(['abcd'],'retry.bin',{lastModified:100});
-  app.computeFileId = () => gate.promise;
-  const obsolete = app.selectTransferRetryFile({target:{files:[file],value:'x'}});
-  shift('/upload?folder=three');
-  await app._uploadAuthRun;
-  gate.resolve('sha256-sample-v1-known');
-  await obsolete;
-  assert.equal(app.uploadingFiles.length,1,'a digest arriving after its retry route changed never submits');
-  assert.equal(app.createUploadTask(file,'r2').folderPath,'three');
-  shift('/upload?retry='+retryId);
-  await app._uploadAuthRun;
-  await app.selectTransferRetryFile({target:{files:[file],value:'x'}});
-  const retried = options.computed.retryQueue.call(app)[0];
-  assert.equal(retried.folderPath,'two');
-  assert.equal(retried.uploadId,'original-session');
-  shift('/upload?folder=four');
-  await app._uploadAuthRun;
-  assert.equal(app.buildFileUploadContext(retried,0,()=>{}).disableResumeLookup,true);
-  assert.equal(first.folderPath,'one');
-});
-
-test('a stale identity response or an expired workspace owner never grants a guest access to cached task history', async () => {
-  const center=workbenchCenter(), first=Promise.withResolvers();
-  let sequence=0, role=true;
-  const {app,options} = await uploadDirectoryFixture('/upload?folder=before',true,{
-    '/api/auth/check?upload=1':()=>{
-      if (++sequence === 2) return first.promise;
-      return Response.json({authenticated:role,authRequired:true,guestUpload:{enabled:true}});
-    },
-  },center,{activeView:()=>'upload'});
-  Object.assign(app,{requestUploadScheduling(){},fetchUploadFolders(){}});
-  const change = href => options.watch.routeHref.call(app,href,'/upload');
-  change('/upload?folder=pending');
-  assert.equal(app.authChecking,true);
-  change('/upload?folder=latest');
-  first.resolve(Response.json({authenticated:false,authRequired:true,guestUpload:{enabled:true}}));
-  await app._uploadAuthRun;
-  assert.equal(app.folderPath,'latest');
-  assert.equal(app.isAuthenticated,true);
-  assert.equal(app.workspaceSessionExpired,false);
-  role=false;
-  change('/upload?retry=private-retry-record');
-  await app._uploadAuthRun;
-  assert.equal(app.workspaceSessionExpired,true);
-  assert.equal(app.transferRetryRecord,null);
-  assert.equal(app.pickNextUploadTask(new Set()),null);
-  assert.equal(app.guardUploadAllowed(),false);
-  assert.equal(app.historyScope,'');
-  assert.deepEqual(Array.from(app.uploadFolders),[]);
-});
-
-test('an unrelated view error after a confirmed file or URL receipt cannot turn publication into a retry', async () => {
-  let notifications=0;
-  const {app}=await uploadDirectoryFixture('/upload',true,{},workbenchCenter(),{
-    filePublished(){ ++notifications; throw Error('file list no longer mounted'); },
-  });
-  Object.assign(app,{addToHistory(){},applyShareResult(){},submitThumbnail(){}});
-  const file=new File(['abc'],'one.txt');
-  const item=app.createUploadTask(file,'r2');
-  app.acceptFileUpload(item,{src:'/file/one'},'r2','direct');
-  const task={id:'url-one',phase:'saving',totalBytes:4};
-  app.applyUrlTaskSuccess(task,{src:'/file/two',fileName:'two.txt'},'r2');
-  assert.equal(task.phase,'done');
-  assert.equal(app.uploadedFiles.length,2);
-  assert.equal(notifications,2);
 });

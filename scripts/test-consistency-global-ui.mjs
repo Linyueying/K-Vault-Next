@@ -1,4 +1,3 @@
-import { fixtureAsset } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -10,7 +9,7 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
   const {chromium} = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
   const origin = 'http://127.0.0.1:49534';
-  const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
+  const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
   const key = 'kvault:consistency-global:v1';
   const data = (through, fields = {}) => ({
     success:true,target:'global',through,checks:[{
@@ -75,13 +74,13 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
         if (u.pathname.startsWith('/api/')) return route.fulfill({json:{}});
         const filename = u.pathname.startsWith('/admin/') ? '/admin.html' : u.pathname;
         if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
-          try { return await route.fulfill({body:readFileSync(path.join(ROOT,fixtureAsset(filename))),
+          try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
             contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }
         return route.fulfill({status:404});
       });
       try {
-        await page.goto(origin + '/admin/system#maintenance-settings');
+        await page.goto(origin + '/admin/system');
         const panel = page.getByRole('region',{name:'全局检查',exact:true});
         const green = panel.locator('.consistency-health__summary--ok');
         const continueButton = panel.getByRole('button',{name:'继续全局检查'});

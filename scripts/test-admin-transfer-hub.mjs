@@ -1,15 +1,15 @@
-import { readPageSource } from './source-pages.mjs';
 // Admin-only view tests. Browser cases use the real admin page, registry and scheduler;
 // all requests are intercepted, and no storage provider or real file is involved.
-import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 const root = new URL('../', import.meta.url);
-const html = readPageSource('admin.html');
+const html = readFileSync(new URL('admin.html', root), 'utf8');
 const src = readAdminAppSource(html);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -26,13 +26,13 @@ function harness(options = {}) {
     setHistoryEnabled: flag => events.push(['auth',flag]),
   };
   const win = {KVaultTransferCenter:center, KVaultPasskey:{supported:() => false}, KVaultTransferRecords:options.history};
-  component = readAdminOptions({
+  runInNewContext(src, {
     location:{pathname:'/admin/files',origin:'https://unit.test'}, localStorage:{getItem:() => null,setItem(){}},
-    window:win, URLSearchParams,
+    window:win, Vue:{createApp(o) { component=o; return {mount(){}}; }}, URLSearchParams,
     setTimeout:options.setTimeout ?? setTimeout, clearTimeout:options.clearTimeout ?? clearTimeout,
     KVault:{escapeHtml:s=>s,errorMessage:(r, fallback) => r?.error || fallback},
     fetch: async (url, init) => { requests.push([url,init]); return options.fetch?.(url, init); },
-  },src);
+  });
   const app = {...component.data(), ...component.methods, clearSelection(){}, refresh:async()=>{}, showToast(){},
     entryName:file => file.metadata?.fileName || file.name, askConfirm:async()=>true,
     normalizeFolderPath:path=>path};
@@ -45,11 +45,11 @@ const ok = value => ({ok:true,status:200,json:async()=>value});
 const file = (name='hello.txt') => ({name, metadata:{fileName:name,fileSize:12}});
 const row = (id, status, kind='download') => ({id,kind,status,name:id,local:true});
 
-test('file workspace transfer tool has its own route, keyboard target and viewport feedback', () => {
+test('top-level transfer dock has its own route, keyboard target and viewport feedback', () => {
   const dock = html.match(/<nav class="dock kv-bottom-dock"[\s\S]*?<\/nav>/)[0];
-  assert.equal([...dock.matchAll(/data-dock-slot="/g)].length,3);
-  assert.match(html, /href="\/admin\/transfers" data-workspace-section="transfers"[\s\S]*?transferDockLabel/);
-  assert.doesNotMatch(dock, /\/admin\/transfers/);
+  assert.equal([...dock.matchAll(/data-dock-slot="/g)].length,4);
+  assert.match(dock,/data-dock-slot="3"[\s\S]*?activeSection==='transfers'[\s\S]*?goSection\('transfers'\)/);
+  assert.doesNotMatch(dock.split('data-dock-slot="1"')[0],/transfers/);
   const sheet = html.match(/<link rel="stylesheet" href="(\/assets\/css\/admin\.css)">/);
   assert.ok(sheet, 'admin loads its own stylesheet');
   assert.match(readFileSync(new URL('.' + sheet[1], root), 'utf8'),/\.transfer-notice\{position:fixed/);
@@ -95,7 +95,6 @@ test('only local lifecycle changes announce; sync, read-only history and progres
   assert.equal(app.transferUnseen,true);
   assert.equal(app.activeSection,'files');
   app.activeSection='transfers';
-  app.fileWorkspaceAuth = 'ready';
   app.onSectionEnter('transfers');
   assert.equal(app.transferNotice,'');
   assert.equal(app.transferUnseen,false);
@@ -177,7 +176,7 @@ for (const [width, dark] of [[320, true], [1440, false]]) {
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), path = url.pathname;
       if (url.origin !== origin) return route.abort();
-      if (path === '/admin/transfers') return route.fulfill({contentType:'text/html', body: readFileSync(new URL('../index.html',import.meta.url))});
+      if (path === '/admin/transfers') return route.fulfill({contentType:'text/html', body:html});
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true, authRequired:true}});
       if (path.startsWith('/api/')) return route.fulfill({json:{success:true, keys:[], folders:[]}});
       if (path.startsWith('/assets/')) {
@@ -283,7 +282,7 @@ for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
     await page.route('**/*', async route => {
       const {origin:where,pathname:path} = new URL(route.request().url());
       if (where !== origin) return route.abort();
-      if (/^\/admin\/(files|trash|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body: readFileSync(new URL('../index.html',import.meta.url))});
+      if (/^\/admin\/(files|trash|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
@@ -398,7 +397,7 @@ for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
     await archive.waitFor({state:'hidden'});
     assert.deepEqual(trashWrites, [{action:'restore', kind:'file', id:'f1', trashedAt:1734083910000}]);
 
-    await page.locator('[data-workspace-section="transfers"]').click();
+    await page.locator('[data-dock-slot="3"]').click();
     await page.evaluate(() => {
       const c=window.KVaultTransferCenter;
       c.begin({kind:'move',name:'目录.pdf',isFolder:true}).finish({status:'done'});
@@ -471,7 +470,7 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await page.route('**/*', async route=>{
       const u=new URL(route.request().url()), path=u.pathname;
       if (u.origin!==origin) return route.abort();
-      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body: readFileSync(new URL('../index.html',import.meta.url))});
+      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({contentType:'text/html',body:html});
       if (path==='/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path==='/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
       if (path==='/api/manage/folders') return route.fulfill({json:{folders:[]}});
@@ -513,20 +512,21 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await hub.getByText(title,{exact:true}).waitFor();
     assert.equal(await hub.locator('li').count(),1);
     assert.equal(await hub.locator('li .kv-transfer-card__status').textContent(),'已交给浏览器');
-    assert.equal(await page.locator('[data-workspace-section="transfers"]').getAttribute('aria-current'),'page');
+    assert.equal(await page.locator('[data-dock-slot="3"]').getAttribute('aria-current'),'page');
     assert.equal(await page.locator('[data-dock-slot="0"]').getAttribute('aria-current'),null);
     await hub.getByRole('button',{name:'上传',exact:true}).click();
     await hub.getByText('没有符合条件的任务').waitFor();
     await page.goBack();
     await page.locator('[data-section="files"]').waitFor();
     assert.equal(new URL(page.url()).pathname,'/admin/files');
-    await page.locator('[data-workspace-section="transfers"]').focus();
+    await page.locator('[data-dock-slot="2"]').focus();
+    await page.keyboard.press('End');
     await page.keyboard.press('Enter');
     await hub.waitFor();
     await page.reload();
     await hub.locator('li').getByText(title,{exact:true}).waitFor();
 
-    await page.locator('[data-dock-slot="1"]').click();
+    await page.locator('[data-dock-slot="0"]').click();
     const uploadButton=page.getByRole('button',{name:'上传',exact:true});
     const toolbarIcon=await uploadButton.locator('svg').boundingBox();
     const toolbarFits=await uploadButton.evaluate(el => {

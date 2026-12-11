@@ -1,4 +1,3 @@
-import { fixtureAsset } from './source-pages.mjs';
 // Exercise the real preview, share and Show entries with loopback-only synthetic files.
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
@@ -105,7 +104,7 @@ async function serveFixtures() {
         return res.end(bytes.subarray(0, length));
       }
       if (!['/preview.html', '/share.html', '/show.html'].includes(pathname) && !pathname.startsWith('/assets/')) return res.writeHead(404).end();
-      const body = await readFile(new URL(fixtureAsset(pathname), root));
+      const body = await readFile(new URL('.' + pathname, root));
       res.writeHead(200, { 'Content-Type': types[extname(pathname)] || 'application/octet-stream' }).end(body);
     } catch {
       res.writeHead(404).end();

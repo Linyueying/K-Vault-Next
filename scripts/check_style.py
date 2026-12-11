@@ -3,28 +3,24 @@
 
 用法： python3 check_style.py [file ...]
 """
-import re, sys, io, os
-from page_sources import pages, read_page
+import re, sys, io, os, glob
 
 
 def with_page_styles(path, html):
-    """在原位置展开页面专用样式，让逐页规则检查实际加载的 CSS。"""
-    page = os.path.basename(path)
-    # Page-owned styles that used to be in the HTML remain subject to the same rules.
-    # Public and dedicated pages still carry their own original inline styles.
-    sheet = {'admin.html':'admin.css','index.html':'home.css'}.get(page)
-    if not sheet:
+    """在原位置展开后台专用样式，使原有逐页规则同样检查外置内容。"""
+    if os.path.basename(path) != 'admin.html':
         return html
-    tag = '<link rel="stylesheet" href="/assets/css/%s">' % sheet
+    tag = '<link rel="stylesheet" href="/assets/css/admin.css">'
     if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit('[检查] %s 的 head 必须同步加载唯一的 %s' % (page, sheet))
-    css_path = os.path.join(os.path.dirname(path), 'assets/css', sheet)
+        raise SystemExit('[检查] admin.html 的 head 必须同步加载唯一的 admin.css')
+    css_path = os.path.join(os.path.dirname(path), 'assets/css/admin.css')
     with io.open(css_path, encoding='utf-8') as f:
         return html.replace(tag, '<style>' + f.read() + '</style>', 1)
 
 
 def check(path):
-    html = with_page_styles(path, read_page(os.path.basename(path)))
+    with io.open(path, encoding='utf-8') as f:
+        html = with_page_styles(path, f.read())
 
     problems = []
 
@@ -110,5 +106,5 @@ def main(paths):
 
 
 if __name__ == '__main__':
-    args = sys.argv[1:] or sorted(pages())
+    args = sys.argv[1:] or sorted(glob.glob('*.html'))
     sys.exit(1 if main(args) else 0)

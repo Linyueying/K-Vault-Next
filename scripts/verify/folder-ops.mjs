@@ -119,7 +119,7 @@ async function waitFolderVisible(page, name, want, timeoutMs = 12000) {
 
 // 打开 upload.html 的「上传目录」抽屉页签（slot 1 上传设置 → 上传目录 tab）
 async function openUploadFolderTab(page) {
-  await page.locator('[data-upload-tool="options"]').first().click({ force: true });
+  await page.locator('[data-dock-slot="1"]').first().click({ force: true });
   await page.waitForTimeout(450);
   const tab = page.locator('.drawer-tab', { hasText: '上传目录' }).first();
   if (await tab.count()) {

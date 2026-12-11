@@ -1,23 +1,25 @@
-import { readPageSource } from './source-pages.mjs';
-import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
-const html = readPageSource('admin.html');
+const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
 
 function setup(folderPath = '', fail = false) {
   const requests = [];
   const toasts = [];
   let methods, computed;
-  ({ methods, computed } = readAdminOptions({
+  runInNewContext(script, {
     window: {},
+    Vue: { createApp(options) { methods = options.methods; computed = options.computed; return { mount() {} }; } },
     KVault: { errorMessage(body, fallback) { return body.error || fallback; } },
     async fetch(url, request) {
       requests.push([url, request.method, request.credentials, JSON.parse(request.body)]);
       return { ok: !fail, async json() { return fail ? { error: '写入失败' } : { success: true }; } };
     },
-  },script));
+  });
   const dialog = {
     open: false,
     showModal() { this.open = true; },

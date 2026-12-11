@@ -33,7 +33,6 @@
    *   releaseTaskThumb: (item: UploadThumbItem) => void,
    *   submitThumbnail: (file: File, src: string) => Promise<void>,
    *   handleThumbError: (e: Event, item: UploadThumbItem) => void,
-   *   $el?: Element,
    *   $forceUpdate: () => void
    * }} UploadThumbInstance
    */
@@ -93,7 +92,7 @@
       scanDeferredThumbs() {
         const io = this.ensureThumbObserver();
         if (!io) return;
-        const nodes = (this.$el?.querySelectorAll ? this.$el : document).querySelectorAll(".task__thumb[data-task-uid]");
+        const nodes = document.querySelectorAll(".task__thumb[data-task-uid]");
         for (const el of nodes) {
           // querySelectorAll 返回 Element；缩略图占位是 HTML 元素，按实际类型转换。
           const target = /** @type {HTMLElement} */ (el);

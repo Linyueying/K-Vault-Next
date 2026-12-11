@@ -1,5 +1,5 @@
 // @ts-check
-/* 隔空投送（Beta）管理后台 fragment：访客权限与使用统计。只在进入访问与安全设置时加载。 */
+/* 隔空投送（Beta）管理后台 fragment：访客权限与使用统计。只在进入分享板块时加载。 */
 
 // app-core.js 已先行加载并安装 window.KVault（admin.html 里 app-core.js 在本文件之前执行）。
 // 两个来源二选一：浏览器里 globalThis 即 window，两者同值；vm 沙箱里两者可能各只有一个
@@ -112,7 +112,7 @@ const KVaultAirdrop = /** @type {KVaultAirdropApi} */ ((/** @type {any} */ (glob
    *   airdropStatsLoading: boolean, airdropStats: AirdropStats|null, airdropStatsError: string}}
    */
   data() { return {
-    /* 隔空投送（Beta）：访客权限与使用统计。只在进入访问与安全设置时加载。 */
+    /* 隔空投送（Beta）：访客权限与使用统计。只在进入分享板块时加载。 */
     airdropLoading: false, airdropSaving: false,
     /* 配置来源：kv = 已在后台保存过；env = 取自环境变量 */
     airdropSource: 'env',
@@ -201,6 +201,28 @@ const KVaultAirdrop = /** @type {KVaultAirdropApi} */ ((/** @type {any} */ (glob
       this.loadAirdropStats();
     },
   methods: {
+    /**
+     * 加载隔空投送设置（失败时 toast，不抛错）。
+     * @this {AdminAirdropInstance}
+     * @returns {Promise<void>}
+     */
+    async loadAirdropSettings() {
+      const loadSeq = this._beginSettingsLoad('airdrop');
+      this.airdropLoading = true;
+      let loadedOk = false;
+      try {
+        const res = await fetch('/api/manage/settings', { credentials: 'include' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(KVaultAirdrop.errorMessage(data, '读取设置失败'));
+        this.applyAirdropView(data);
+        loadedOk = true;
+      } catch (e) {
+        this.showToast(e.message || '读取隔空投送设置失败', 'error');
+      } finally {
+        if ((this._settingsLoadSeq?.airdrop || 0) === loadSeq) this.airdropLoading = false;
+        this._endSettingsLoad('airdrop', loadSeq, loadedOk);
+      }
+    },
     /**
      * 按后台返回回填表单与快照（缺省规则见各字段注释；环境基线有则覆盖）。
      * @this {AdminAirdropInstance}
@@ -307,7 +329,6 @@ const KVaultAirdrop = /** @type {KVaultAirdropApi} */ ((/** @type {any} */ (glob
         });
         const data = await res.json();
         if (!res.ok) throw new Error(KVaultAirdrop.errorMessage(data, '读取统计失败'));
-        if (this._settingsLoadSeq?.airdropStats !== loadSeq) return;
         this.airdropStats = data.stats || null;
         // 统计与节点探测彼此独立：统计失败时后端仍会返回 backend / config，
         // 这里照常应用 —— 避免把「统计读不到」误显示成「没有中转节点」。
@@ -315,11 +336,10 @@ const KVaultAirdrop = /** @type {KVaultAirdropApi} */ ((/** @type {any} */ (glob
         // 只要接口成功返回过（哪怕 backend.name 是 null），就说明"探测已完成"，
         // 此时再显示缺节点警告才是真实结论。
         this.airdropBackendLoaded = true;
-        // Statistics never own editable configuration; a late response must not roll back a draft.
+        if (data.config) this.applyAirdropView({ airdrop: data.config });
         if (data.statsError) this.airdropStatsError = data.statsError;
         loadedOk = Boolean(this.airdropStats);
       } catch (e) {
-        if (this._settingsLoadSeq?.airdropStats !== loadSeq) return;
         this.airdropStats = null;
         this.airdropStatsError = e.message || '读取统计失败';
       } finally {

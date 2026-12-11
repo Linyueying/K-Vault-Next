@@ -26,7 +26,7 @@ const browser = await chromium.launch({
 });
 const user = process.env.KVAULT_TEST_USER || process.env.BASIC_USER || 'vault-test';
 const password = process.env.KVAULT_TEST_PASS || process.env.BASIC_PASS || 'synthetic-site-password';
-const admin = '/admin/system#security-settings';
+const admin = '/admin/system';
 const login = '/login?redirect=' + encodeURIComponent(admin);
 
 try {
@@ -45,8 +45,8 @@ try {
     hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
   } });
 
-  async function passwordLogin(followExistingRedirect = false) {
-    if (!followExistingRedirect) await page.goto(origin + login);
+  async function passwordLogin() {
+    await page.goto(origin + login);
     await page.locator('#username').fill(user);
     await page.locator('#password').fill(password);
     await page.locator('#loginBtn').click();
@@ -72,8 +72,7 @@ try {
   await dialog.getByRole('button', { name: '使用 Passkey', exact: true }).click();
   await page.waitForURL(url => url.pathname === '/login' || url.pathname === '/login.html');
 
-  assert.equal(new URL(page.url()).searchParams.get('redirect'), admin);
-  await passwordLogin(true);
+  await passwordLogin();
   await panel.getByText('此域名尚未登记 Passkey。', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Local Wrangler/D1 and Chromium virtual authenticator: registration, Passkey login, step-up, revocation and password recovery passed.');

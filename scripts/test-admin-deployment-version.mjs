@@ -1,4 +1,3 @@
-import { fixtureAsset } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -59,7 +58,7 @@ test('browser: version module stays off the files and auth path, then works on d
     const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin = 'http://127.0.0.1:49532';
-    const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml'};
+    const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml'};
     try {
       for (const width of [1280,360]) {
         const page = await browser.newPage({viewport:{width,height:850}});
@@ -90,7 +89,7 @@ test('browser: version module stays off the files and auth path, then works on d
           }
           const filename = u.pathname.startsWith('/admin/') ? '/admin.html' : u.pathname;
           if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
-            try { return await route.fulfill({body:readFileSync(path.join(ROOT,fixtureAsset(filename))),
+            try { return await route.fulfill({body:readFileSync(path.join(ROOT, filename)),
               contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
           }
           return route.fulfill({status:404});
@@ -103,9 +102,9 @@ test('browser: version module stays off the files and auth path, then works on d
           await page.locator('#app.is-booted').waitFor();
           assert.deepEqual([modules,versionCalls],[0,0]);
           authenticate = false;
-          await page.goto(origin + '/admin/system#maintenance-settings');
-          await page.getByRole('alert').filter({hasText:'尚未配置管理员'}).waitFor();
-          assert.equal(await button.count(), 0);
+          await page.goto(origin + '/admin/system');
+          await panel.getByText('等待检查', {exact:true}).waitFor();
+          assert.equal(await button.isDisabled(), true);
           assert.deepEqual([modules,versionCalls],[0,0]);
           authenticate = true;
           holdModule = true;

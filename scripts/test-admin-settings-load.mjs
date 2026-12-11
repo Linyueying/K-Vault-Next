@@ -1,14 +1,14 @@
-import { readPageSource } from './source-pages.mjs';
-import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
+import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
-const html = readPageSource('admin.html');
+const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
 const designCss = readFileSync(new URL('../assets/css/design-system.css', import.meta.url), 'utf8');
 const script = readAdminAppSource(html);
 
-function createHarness({ reducedMotion = false, passkeyList } = {}) {
+function createHarness({ reducedMotion = false } = {}) {
   let now = 0;
   let nextId = 1;
   const timers = new Map();
@@ -41,14 +41,15 @@ function createHarness({ reducedMotion = false, passkeyList } = {}) {
   let fetchHandler = async () => ({ ok: true, json: async () => ({}) });
   const requests = [];
 
-  appOptions = readAdminOptions({
+  runInNewContext(script, {
     window: {
       matchMedia: (q) => ({ matches: q.includes('prefers-reduced-motion') ? reducedMotion : false }),
       KVaultPasskey: { supported: () => false },
     },
-    KVaultPasskey: { supported: () => false, list: passkeyList },
+    KVaultPasskey: { supported: () => false },
     location: { pathname: '/admin/files', origin: 'http://localhost', search: '' },
     navigator: {},
+    Vue: { createApp(options) { appOptions = options; return { mount() {} }; } },
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
     fetch: (url, init) => {
@@ -56,7 +57,7 @@ function createHarness({ reducedMotion = false, passkeyList } = {}) {
       return fetchHandler(url, init);
     },
     KVault: { errorMessage: (d, fallback) => d?.error || fallback },
-  },script);
+  });
 
   const data = appOptions.data();
   const app = {
@@ -212,39 +213,4 @@ test('CSS reuses shared motion tokens, defines reduced-motion fallback, and stay
   assert.match(script, /const SETTINGS_HINT_DELAY_MS = TRASH_PENDING_DELAY_MS;/);
   assert.match(script, /const SETTINGS_ENTER_ANIM_MS = DELETE_ANIM_MS;/);
   assert.match(html, /class="settings-loading" role="status" aria-live="polite"/);
-});
-
-
-test('overlapping Passkey reads cannot erase the latest authorized view or clear its busy state early', async () => {
-  const [first, second, third] = [deferred(), deferred(), deferred()];
-  const pending = [first, second, third];
-  const { app } = createHarness({passkeyList: () => pending.shift().promise});
-  const older = app.loadPasskeys(), newer = app.loadPasskeys();
-  first.resolve({credentials:[{label:'old'}],rpID:'old'});
-  await older;
-  assert.equal(app.passkeyBusy,true);
-  second.resolve({credentials:[{label:'latest'}],rpID:'latest'});
-  await newer;
-  assert.equal(app.passkeys[0].label,'latest');
-  assert.equal(app.passkeyBusy,false);
-  const thirdRead = app.loadPasskeys();
-  third.resolve({});
-  await thirdRead;
-  assert.ok(app.passkeyError);
-  assert.equal(app.passkeys[0].label,'latest');
-});
-
-test('a late WebDAV folder refresh cannot overwrite the current view or a newer error', async () => {
-  const { app, setFetch } = createHarness();
-  const first = deferred(), second = deferred();
-  const pending = [first,second];
-  setFetch(() => pending.shift().promise);
-  const older = app.loadWebdavMountRoot(), newer = app.loadWebdavMountRoot();
-  second.resolve({ok:true,json:async()=>({status:'ready',rootPath:'latest',folders:[]})});
-  await newer;
-  first.resolve({ok:false,json:async()=>({error:'outdated read'})});
-  await older;
-  assert.equal(app.webdavMount.rootPath,'latest');
-  assert.equal(app.webdavMountError,'');
-  assert.equal(app.webdavMountLoading,false);
 });

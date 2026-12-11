@@ -39,7 +39,6 @@ import re
 import sys
 import glob
 import shutil
-from page_sources import pages
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 字体与 CSS 实际位于 assets/vendor/ 下（顶层无 vendor/ 目录）。
@@ -51,8 +50,8 @@ CSS_FULL = CSS_MIN + ".full"          # 原始完整版（首次运行时备份�
 WEBFONTS = os.path.join(ASSETS_VENDOR, "webfonts")
 
 # 需要扫描的页面与脚本（新增页面或共享脚本目录时补到这里）
-PAGE_GLOBS = ["assets/js/**/*.js"]
-CSS_GLOBS = ["assets/css/*.css"]
+PAGE_GLOBS = ["*.html", "assets/js/*.js"]
+CSS_GLOBS = ["*.html", "assets/css/*.css"]
 
 # 族前缀 -> 字体文件
 FAMILY_FONTS = {
@@ -117,8 +116,8 @@ def collect_used_icons(codepoints=None):
     used = {"fas": set(), "far": set(), "fab": set()}
     files = []
     for pattern in PAGE_GLOBS:
-        files.extend(sorted(glob.glob(os.path.join(ROOT, pattern), recursive=True)))
-    sources = list(pages().items()) + [(path, open(path, encoding="utf-8").read()) for path in files]
+        files.extend(sorted(glob.glob(os.path.join(ROOT, pattern))))
+    sources = [(path, open(path, encoding="utf-8").read()) for path in files]
     for _, src in sources:
         # 形如 "fas fa-cloud"、"fab fa-github"，也可能是 JS 里拼接的字符串
         for m in re.finditer(r"\b(fas|far|fab|fa-solid|fa-regular|fa-brands)\s+fa-([\w-]+)", src):
@@ -136,9 +135,9 @@ def collect_used_icons(codepoints=None):
             by_cp.setdefault(cp.lower(), name)
         css_files = []
         for pattern in CSS_GLOBS:
-            css_files.extend(sorted(glob.glob(os.path.join(ROOT, pattern), recursive=True)))
-        css_sources = [open(path, encoding="utf-8").read() for path in css_files]
-        for src in list(pages().values()) + css_sources:
+            css_files.extend(sorted(glob.glob(os.path.join(ROOT, pattern))))
+        for path in css_files:
+            src = open(path, encoding="utf-8").read()
             for m in re.finditer(r"content\s*:\s*['\"]\\([0-9a-fA-F]{4})['\"][^}]*Font Awesome", src):
                 name = by_cp.get(m.group(1).lower())
                 if name:

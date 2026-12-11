@@ -250,7 +250,7 @@ async function testUpload() {
   console.log('\n=== upload.html ===');
 
   const openFolderTab = async (page) => {
-    await page.locator('[data-upload-tool="options"]').first().click({ force: true });
+    await page.locator('[data-dock-slot="1"]').first().click({ force: true });
     await page.waitForTimeout(450);
     const tab = page.locator('.drawer-tab', { hasText: '上传目录' }).first();
     if (await tab.count()) {

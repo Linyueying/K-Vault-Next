@@ -142,15 +142,3 @@ progress.kv-transfer-progress.is-err::-webkit-progress-value { background: var(-
 progress.kv-transfer-progress.is-err::-moz-progress-bar { background: var(--c-danger); }
 progress.kv-transfer-progress.is-done::-webkit-progress-value { background: var(--c-success); }
 progress.kv-transfer-progress.is-done::-moz-progress-bar { background: var(--c-success); }
-
-/* The owner document stays alive; native modal semantics keep keyboard focus inside. */
-.kv-transfer-leave {
-  width: min(25rem, calc(100% - 2rem)); box-sizing: border-box;
-  padding: var(--sp-5); color: var(--text-main); background: var(--bg-body, Canvas);
-  border: 1px solid var(--glass-border); border-radius: var(--r-lg); box-shadow: var(--shadow-elevated);
-}
-.kv-transfer-leave::backdrop { background: rgba(15, 23, 42, .45); }
-.kv-transfer-leave h2 { margin: 0; font-size: 1.1rem; }
-.kv-transfer-leave p { margin: var(--sp-3) 0 var(--sp-4); line-height: 1.6; }
-.kv-transfer-leave div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); }
-.kv-transfer-leave .btn { min-height: 44px; }

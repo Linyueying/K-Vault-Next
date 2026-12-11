@@ -4,8 +4,6 @@
 
 ---
 
-导航改版的真实浏览器基线、同条件接口计数及隔离环境重跑命令见[阶段 0 验收记录](../../docs/reference/navigation-migration-baseline.md)。
-
 ## 前置准备
 
 ```bash
@@ -67,10 +65,8 @@ npx playwright install chromium
 | `queue-collapse.mjs` | `upload.html` 上传队列与交付结果面板 `.collapse` 展开/收起高度插值曲线（真实 R2 上传）。 |
 | `queue-node-badge.mjs` | `upload.html` 上传队列存储节点标签在 5 档视口 × `r2`/`telegram` 下的右侧操作列落位与短名切换。 |
 | `overflow-x.mjs` | `upload.html` 390px 移动视口真实上传长文件名后的横向溢出检查（`scrollWidth <= clientWidth` 及在流元素右边界）。 |
-| `navigation-upload.mjs` | 隔离 Pages / D1 / KV / R2：真实首页上传、目录上传切换设置、分片暂停／恢复与取消、下载摘要与跨标签所有者。 |
-| `navigation-upload-services.mjs` | 本地 Pages Functions 与隔离源站、Telegram 协议替身：高级 URL 转存入 R2、访客历史隔离、一次成功后限额 429。无需访问外部服务。 |
-| `dock-indicator.mjs` | 上传台队列上下文工具、键盘焦点、返回来源和独立传输标签页；桌面及窄屏检查。旧脚本名保留，不再假设工具拥有主导航。 |
-| `glass-fx.mjs` | `upload.html` 桌面端 `#glassfx-refract` 滤镜注入、`.glass` 材质与光标 `--glass-mx` 追踪、移动端玻璃控件模糊降级（≤14px）。 |
+| `dock-indicator.mjs` | `upload.html` 底部 Dock 液态玻璃、点击 0→3 滑块位移、`storage`/`folder` 共槽映射、2px 步长跟手拖拽无瞬移及移动端 blur 降级。 |
+| `glass-fx.mjs` | `upload.html` 桌面端 `#glassfx-refract` 滤镜注入、`.glass` 材质与光标 `--glass-mx` 追踪、移动端 `.dock.glass` 模糊降级（≤14px）。 |
 | `share-bundle.mjs` | 合集分享与目录分享全链路：创建、`/s/:slug` 跳转、密码 401/403、过期 410、撤销 404、动态空目录允许（200）与快照空目录拒绝（400）、单文件分享无回归。 |
 | `share-page.mjs` | `share.html` 双栏骨架、单文件 5 行元信息与过期阻断、合集图片缩略图 + 非图片图标分色、搜索、排序、全选范围、静默刷新保勾选、密码门与失效态（支持 `BREAK_TONE=1` / `BREAK_ALLPICK=1` 故障注入）。 |
 

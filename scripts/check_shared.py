@@ -61,12 +61,7 @@ EXPECTED_SCRIPT_ORDER = [
 ]
 
 
-from page_sources import read_page
-
-
 def read(path):
-    if path.endswith('.html'):
-        return read_page(path)
     return io.open(path, encoding='utf-8').read()
 
 
@@ -268,13 +263,6 @@ def main():
         html = read(p)
         if p == 'admin.html':
             html += '\n' + admin_code
-        if p == 'index.html':
-            html += '\n' + read('assets/js/single/home-behavior.js')
-        # Continue scanning the code moved out of legacy inline scripts. Don't
-        # scan shared helpers as if they were duplicate page implementations.
-        for src in re.findall(r'<script[^>]*src="/(assets/js/[^"]+)"', html):
-            if re.search(r'(?:-page|-startup|-fallback)\.js$', src):
-                html += '\n' + read(src)
         # 排除注释行，避免把「说明文字」当成违规代码
         code = '\n'.join(l for l in html.splitlines()
                          if not l.strip().startswith(('/*', '*', '//')))
@@ -319,7 +307,7 @@ def main():
         expect_js = [x for x in ref_js if x in js_cmp]
         if js_cmp != expect_js:
             probs.append('JS 共享层顺序 %s 与基准 %s 不一致' % (js_cmp, expect_js))
-        if p == 'admin.html' and [item for item in css if item != 'workspace.css'][-3:] != ['quick-look.css', 'admin.css', 'product-controls.css']:
+        if p == 'admin.html' and css[-3:] != ['quick-look.css', 'admin.css', 'product-controls.css']:
             probs.append('后台样式必须保留在 quick-look.css 与 product-controls.css 之间')
         # 未登记的覆盖层 = 新插了一层，必须显式登记（在下方 used_late 统一处理）
         if probs:
@@ -573,22 +561,53 @@ def main():
     f_bad = 0
     print('  [检查] 分区内卡片的数据加载函数是否挂在对应分区分支')
 
-    # This group is intentionally lazy. Check the actual template boundary, routing owner and
-    # read methods, not an arbitrary character window across adjacent sections.
-    security = re.search(r'<template v-if="settingsGroup===\'security\' && groupReady">(.*?)'
-                         r'(?=<template v-if="settingsGroup===|</main>)', admin, flags=re.S)
-    shares = re.search(r'data-section="shares"(.*?)(?=data-section=")', admin, flags=re.S)
-    activate = re.search(r"if \(id === 'security'\) \{(.*?)\} else if", admin_code, flags=re.S)
-    if (not security or 'class="cfg-group-title">隔空投送<' not in security[1]
-            or not shares or 'class="cfg-group-title">隔空投送<' in shares[1]
-            or not activate or 'loadAirdropStats()' not in activate[1]
-            or not re.search(r"security:\[[^\]]*'airdrop'", admin_code)
-            or not re.search(r"else if \(name === 'system'\) \{\s*return this.enterSettingsGroup\(", admin_code)):
-        print('  [错误] 隔空投送控件、设置分组或数据加载归属不一致')
+    # 每个条目：卡片标题文本 → 期望所在 data-section → 必须出现在该分支块里的加载函数
+    SECTION_ENTRY_LOADERS = [
+        ('隔空投送', 'shares', ['loadAirdropSettings', 'loadAirdropStats']),
+    ]
+
+    # 切出 onSectionEnter 的函数体，再按 `name === 'xxx'` 切成各分支块
+    enter = re.search(r'onSectionEnter\s*\([^)]*\)\s*\{(.*?)\n    \},',
+                      admin_code, flags=re.S)
+    if not enter:
         f_bad += 1
+        print('  [检查] 未找到 onSectionEnter，无法检查分区加载归属')
     else:
-        print('  [OK]   隔空投送配置和用量按需归属访问与安全')
-    bad += f_bad
+        body = enter.group(1)
+        # 以 `} else if (name === 'x') {` / `if (name === 'x') {` 为界切块
+        marks = [(m.start(), m.group(1))
+                 for m in re.finditer(r"name\s*===\s*'([a-z-]+)'", body)]
+        blocks = {}
+        for i, (pos, name) in enumerate(marks):
+            end = marks[i + 1][0] if i + 1 < len(marks) else len(body)
+            blocks[name] = body[pos:end]
+
+        for title, section, loaders in SECTION_ENTRY_LOADERS:
+            # 先确认标题确实在某个 data-section 里
+            sec_pos = admin.find('data-section="%s"' % section)
+            has_title = sec_pos != -1 and title in admin[sec_pos:sec_pos + 60000]
+            if not has_title:
+                print('  [跳过] 「%s」不在 data-section="%s" 内（可能又搬走了）'
+                      % (title, section))
+                continue
+            block = blocks.get(section, '')
+            missing = [fn for fn in loaders if fn not in block]
+            # 反向：这些加载函数不应仍留在别的分支里（重复加载 = 无意义请求）
+            strayed = [fn for fn in loaders
+                       for other, blk in blocks.items()
+                       if other != section and fn in blk]
+            if missing:
+                f_bad += 1
+                print('  [检查] 「%s」在 %s 分区，但其加载函数未挂在该分支：%s'
+                      % (title, section, ', '.join(missing)))
+            if strayed:
+                f_bad += 1
+                print('  [检查] 以下加载函数仍留在其他分区分支（搬迁残留）：%s'
+                      % ', '.join(sorted(set(strayed))))
+            if not missing and not strayed:
+                print('  [OK]   「%s」的加载函数正确挂在 %s 分支'
+                      % (title, section))
+        bad += f_bad
 
     print('\n' + '=' * 74)
     if bad:

@@ -43,9 +43,7 @@ const mime = {
  * @returns {Promise<Response>}
  */
 async function fixtureAssets(request) {
-  // ASSETS.fetch('/') reads the actual homepage, as on Pages; unknown paths remain 404.
-  const original = new URL(request.url).pathname;
-  const pathname = original === '/' ? '/index.html' : original;
+  const pathname = new URL(request.url).pathname;
   if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
   let path;
   try { path = resolve(root, '.' + decodeURIComponent(pathname)); }

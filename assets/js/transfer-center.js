@@ -46,7 +46,6 @@
  * @typedef {object} TransferRegistry
  * @property {(options: TransferStart) => TransferOwner} begin
  * @property {() => TransferView[]} list
- * @property {() => boolean} hasLocalActive True only while this document owns unfinished work.
  * @property {(fn: TransferObserver) => () => void} subscribe
  * @property {(allowed: boolean) => void} setHistoryEnabled Enables opt-in history only after auth.
  * @property {() => void} clearFinished
@@ -373,11 +372,6 @@
     if (shared) for (const row of history.values()) if (terminal.has(row.status) && row.status !== 'unknown') removeSaved(row.id);
     emit('clear');
   }
-  /** @returns {boolean} */
-  function hasLocalActive() {
-    for (const row of local.values()) if (active.has(row.status)) return true;
-    return false;
-  }
-  win.KVaultTransferCenter = { begin, list, hasLocalActive, subscribe, setHistoryEnabled, clearFinished,
+  win.KVaultTransferCenter = { begin, list, subscribe, setHistoryEnabled, clearFinished,
     cancel: id => invoke(id, 'Cancel'), retry: id => invoke(id, 'Retry'), pause: id => invoke(id, 'Pause'), resume: id => invoke(id, 'Resume') };
 })(/** @type {Window & {KVaultTransferCenter?: TransferRegistry}} */ (window));

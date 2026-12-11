@@ -28,8 +28,6 @@
 
   /** @type {SiteBranding|null} */
   var cache = null; // { siteName, siteTitle }
-  /** @type {Promise<SiteBranding|null>|null} */
-  var pending = null;
 
   /**
    * 把品牌配置应用到当前页面（只改已配置的字段）。
@@ -82,8 +80,7 @@
       applyBranding(cache);
       return Promise.resolve(cache);
     }
-    if (pending && !force) return pending;
-    return pending = fetch('/api/site-branding', { headers: { 'Accept': 'application/json' } })
+    return fetch('/api/site-branding', { headers: { 'Accept': 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (data && (data.siteName || data.siteTitle)) {
@@ -92,8 +89,7 @@
         }
         return data;
       })
-      .catch(function () { return null; })
-      .finally(function () { pending = null; });
+      .catch(function () { return null; });
   }
 
   // 暴露给需要手动触发的场景（如 SPA 路由切换后）

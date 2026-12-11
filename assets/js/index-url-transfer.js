@@ -4,7 +4,7 @@
   // URL 转存与本地文件共用入口创建的请求窗口及进度记录；不要在这里另建一套。
   window.KVaultUploadUrlTransfer = ({
     UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
-    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload, notifyWorkspaceReceipt,
+    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
   }) => ({
     computed: {
       urlActiveCount() {
@@ -228,7 +228,6 @@
             customFileName: item.customFileName || "",
             referer: item.referer || "",
             folderPath,
-            historyScope: this.historyScope,
             requestedStorage: storageMode,
             overflowFallback,
             overflowFallbackMode,
@@ -277,7 +276,7 @@
       pumpUrlQueue() {
         if (!this._pumpUrlTasks) {
           this._pumpUrlTasks = UploadEngine.createTaskScheduler(active => {
-            if (this.schedulerDisposed || this.workspaceSessionExpired || active.size >= this.urlMaxConcurrency) return null;
+            if (this.schedulerDisposed || active.size >= this.urlMaxConcurrency) return null;
             // New rows appear at the top. Dispatch the oldest eligible row first.
             for (let i = this.urlTasks.length - 1; i >= 0; i--) {
               const task = this.urlTasks[i];
@@ -333,8 +332,7 @@
         const file = { name, fileName: name, url: fileUrl, size, selected: false };
         this.applyShareResult(file, item);
         this.uploadedFiles.unshift(file);
-        this.addToHistory(file, target, task.folderPath, task.historyScope);
-        notifyWorkspaceReceipt?.();
+        this.addToHistory(file, target, task.folderPath);
 
         task.phase = "done";
         task.storage = target;

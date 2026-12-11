@@ -1,8 +1,0 @@
-/* Persist task owners without exposing two views or allowing hidden controls to take input. */
-[data-workspace-view][hidden], [data-workspace-dock][hidden] { display:none !important; }
-.workspace-status { max-width:32rem; margin:clamp(5rem,18vh,11rem) auto; padding:1.5rem; text-align:center; font:inherit; }
-.workspace-status h1 { margin:0 0 .75rem; font-size:1.35rem; }
-.workspace-status button { margin:.8rem .3rem 0; }
-
-/* q-tip is teleported to body to escape modal scroll clipping. Never reveal it in another tab. */
-html[data-workspace]:not([data-workspace="admin"]) .qtip__pop { display:none !important; }

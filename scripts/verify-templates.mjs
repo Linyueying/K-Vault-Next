@@ -137,19 +137,16 @@ if (process.argv.includes('--write-vault') || process.argv.includes('--check-vau
   process.exit(0);
 }
 
-const {default: admin} = await import('../assets/js/single/admin-template.js');
-const {uploadTemplate: upload} = await import('../assets/js/single/upload-template.js');
-const {default: dock} = await import('../assets/js/single/dock-template.js');
-const sources = [['admin workspace',admin],['upload workspace',upload],['workspace dock',dock]];
-// The legacy public and dedicated Vue pages still compile from their real HTML.
-for (const file of PAGES.filter(name => name !== 'upload.html' && name !== 'admin.html')) {
-  const tpl = appTemplate(fs.readFileSync(file, 'utf-8'));
-  if (tpl !== null) sources.push([file,tpl]);
-}
 let failed = 0;
 let checked = 0;
-for (const [file,tpl] of sources) {
-  if (typeof tpl !== 'string' || !tpl.trim()) throw new Error(file + ': empty Vue template');
+for (const file of PAGES) {
+  if (!fs.existsSync(file)) continue;
+  const src = fs.readFileSync(file, 'utf-8');
+  const tpl = appTemplate(src);
+  if (tpl === null) {
+    // 不是所有页面都用 #app 作为 Vue 根，跳过即可
+    continue;
+  }
   checked += 1;
   const warns = [];
   try {

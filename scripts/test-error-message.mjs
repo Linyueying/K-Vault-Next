@@ -1,4 +1,3 @@
-import { readPageSource } from './source-pages.mjs';
 /**
  * 共享层 `KVault.errorMessage` 的契约测试。
  *
@@ -108,13 +107,13 @@ console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
     'show.html', 'promo.html',
   ];
   const jsDir = path.join(root, 'assets/js');
-  const jsFiles = fs.readdirSync(jsDir, { recursive: true })
+  const jsFiles = fs.readdirSync(jsDir)
     .filter((f) => f.endsWith('.js') && f !== 'app-core.js')
     .sort()
     .map((f) => path.join('assets/js', f));
 
   for (const rel of [...htmlFiles, ...jsFiles]) {
-    const src = rel.endsWith('.html') ? readPageSource(rel,root) : fs.readFileSync(path.join(root, rel), 'utf8');
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
     // 匹配 new Error(xxx.error) / new Error(a[0]?.error || ...) —— 都应改走 helper
     const bad = src.match(/new Error\([^)\n]*?\.error(\s*\|\||\s*\))/g) || [];
     check(`${rel} 无 new Error(*.error) 残留`, bad.length === 0, bad.join(', '));

@@ -381,7 +381,7 @@
       /* =========================================================
          App 布局
          ========================================================= */
-      :is(#upload-app, #app) {
+      #app {
         position: relative;
         z-index: 2;
       }
@@ -390,7 +390,7 @@
         margin: 0 auto;
         padding: 0 var(--sp-5) 30px;
       }
-      .upload-content:first-child, #upload-app .ambient-glow + .upload-content { padding-top: var(--sp-4); }
+      .upload-content:first-child { padding-top: var(--sp-4); }
 
       /* 顶栏 */
       .topbar {
@@ -604,14 +604,6 @@
         gap: var(--sp-2);
         margin-bottom: var(--sp-4);
       }
-
-      .upload-tools .btn, [data-upload-return] { min-height: 44px; }
-      /* The read-only observer belongs to “查看传输”, not a fifth, unlabeled grid row. */
-      .upload-transfers-links { display: flex; min-width: 0; gap: 2px; }
-      .upload-transfers-links > .btn:first-child { flex: 1; min-width: 0; padding-inline: var(--sp-1); }
-      .upload-transfers-links:has(.upload-transfers-peer) > .btn:first-child { border-start-end-radius: var(--r-xs); border-end-end-radius: var(--r-xs); }
-      .upload-transfers-links > .upload-transfers-peer { flex: 0 0 44px; padding-inline: 0; border-start-start-radius: var(--r-xs); border-end-start-radius: var(--r-xs); }
-
 
       /* URL 转存工作台（单条 / 批量 / 预检 / 并发队列 / 实时遥测） */
       .quick-actions .btn.is-url-active {
@@ -1768,25 +1760,25 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
       /* =========================================================
          Apple 风格动效 · 应用层
          ========================================================= */
-      :is(#upload-app, #app):not(.is-booted) .guest-banner   { animation: riseInSm 0.5s var(--ease-fluid) 0.06s backwards; }
-      :is(#upload-app, #app):not(.is-booted) .upload-zone    { animation: riseIn  0.62s var(--ease-fluid) 0.08s backwards; }
+      #app:not(.is-booted) .guest-banner   { animation: riseInSm 0.5s var(--ease-fluid) 0.06s backwards; }
+      #app:not(.is-booted) .upload-zone    { animation: riseIn  0.62s var(--ease-fluid) 0.08s backwards; }
 
-      :is(#upload-app, #app):not(.is-booted) .panel          { animation: riseIn 0.52s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .selection-bar  { animation: riseIn 0.46s var(--ease-spring) backwards; }
+      #app:not(.is-booted) .panel          { animation: riseIn 0.52s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .selection-bar  { animation: riseIn 0.46s var(--ease-spring) backwards; }
 
-      :is(#upload-app, #app):not(.is-booted) .drawer-tabs    { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .summary        { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .settings-row   { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .folder-current { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .folder-new     { animation: riseInSm 0.42s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .tree-panel     { animation: riseInSm 0.46s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .tree-row       { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .drawer-tabs    { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .summary        { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .settings-row   { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .folder-current { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .folder-new     { animation: riseInSm 0.42s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .tree-panel     { animation: riseInSm 0.46s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .tree-row       { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
 
-      :is(#upload-app, #app):not(.is-booted) .hist-stats     { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
-      :is(#upload-app, #app):not(.is-booted) .hist-toolbar   { animation: riseInSm 0.44s var(--ease-fluid) 0.04s backwards; }
-      :is(#upload-app, #app):not(.is-booted) .hist-options   { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .hist-stats     { animation: riseInSm 0.44s var(--ease-fluid) backwards; }
+      #app:not(.is-booted) .hist-toolbar   { animation: riseInSm 0.44s var(--ease-fluid) 0.04s backwards; }
+      #app:not(.is-booted) .hist-options   { animation: riseInSm 0.4s  var(--ease-fluid) backwards; }
 
-      :is(#upload-app, #app):not(.is-booted) .share-result   { animation: scaleIn 0.46s var(--ease-spring) backwards; }
+      #app:not(.is-booted) .share-result   { animation: scaleIn 0.46s var(--ease-spring) backwards; }
 
 
       .summary, .settings-list, .tree-panel, .list--card, .menu,
@@ -1803,8 +1795,8 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
          Responsive
          ========================================================= */
       @media (max-width: 680px) {
-        .upload-content { padding: 0 var(--sp-3) max(var(--sp-5), env(safe-area-inset-bottom)); }
-        .upload-content:first-child, #upload-app .ambient-glow + .upload-content { padding-top: var(--sp-3); }
+        .upload-content { padding: 0 var(--sp-3) 100px; }
+        .upload-content:first-child { padding-top: var(--sp-3); }
         .upload-zone { padding: var(--sp-6) var(--sp-4); }
         .quick-actions { grid-template-columns: repeat(2, 1fr); gap: var(--sp-2); }
         .row { padding: var(--sp-3) var(--sp-3); --row-gap: var(--sp-2); }

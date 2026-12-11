@@ -129,7 +129,3 @@ R2 读取当前绑定的原生对象元数据。S3 仅核对同一已记录节�
 - **`dev`**：仓库默认分支，也是日常开发和隔离预览分支。新功能与修复先通过 PR 到 `dev`；生产由维护者按发布流程从通过验证的改动发布，不直接改写 `main`。Pages 配置及升级见[部署与恢复手册](guides/pages-deployment.md)。
 - **提交前缀**：遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `perf:` / `docs:` / `chore:`）。
 - **开源协议**：本项目遵循 **GNU AGPL-3.0**（详见 [`LICENSE`](../LICENSE) 与 [`NOTICE`](../NOTICE)）。
-
-### 管理文件分类查询
-
-已认证的 `GET /api/manage/list?view=browser&scope=all&type=image` 跨目录读取当前类别。允许的类型为 `image`、`video`、`audio` 和 `document`（其他文件）；分类采用显示文件名的后缀，与索引统计的类型规则相同。显示名与存储键可以不同，旧数据无需升级。D1 返回至多 200 条匹配记录，使用主键翻页；KV 每次检查至多 200 个键并过滤，某页没有匹配项也可能返回下一页。继续请求时原样传回不透明的 `after`，直到为 `null`；不要跨类型或数据源复用游标。未传类别或类别未知时，既有浏览接口及响应不变。此只读变更不改表、不写文件，可与旧客户端兼容并直接回退。
