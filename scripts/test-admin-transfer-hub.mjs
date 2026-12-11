@@ -28,7 +28,8 @@ function harness(options = {}) {
   const win = {KVaultTransferCenter:center, KVaultPasskey:{supported:() => false}, KVaultTransferRecords:options.history};
   runInNewContext(src, {
     location:{pathname:'/admin/files',origin:'https://unit.test'}, localStorage:{getItem:() => null,setItem(){}},
-    window:win, Vue:{createApp(o) { component=o; return {mount(){}}; }}, URLSearchParams,setTimeout,clearTimeout,
+    window:win, Vue:{createApp(o) { component=o; return {mount(){}}; }}, URLSearchParams,
+    setTimeout:options.setTimeout ?? setTimeout, clearTimeout:options.clearTimeout ?? clearTimeout,
     KVault:{escapeHtml:s=>s,errorMessage:(r, fallback) => r?.error || fallback},
     fetch: async (url, init) => { requests.push([url,init]); return options.fetch?.(url, init); },
   });
@@ -100,6 +101,63 @@ test('only local lifecycle changes announce; sync, read-only history and progres
   app.runTransferAction('cancel','id');
   assert.ok(events.some(([action,id])=>action==='cancel' && id==='id'));
   app._unsubscribeTransfers();
+});
+
+function notificationHarness(t) {
+  let nextId = 0;
+  const timers = new Map();
+  const h = harness({
+    setTimeout(callback, delay) {
+      const id = ++nextId;
+      timers.set(id, {callback, delay});
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  h.app.subscribeTransfers();
+  t.after(() => h.app._unsubscribeTransfers());
+  return {...h, flushBatch() {
+    const batches = [...timers].filter(([, timer]) => timer.delay === 120);
+    assert.equal(batches.length, 1, 'only one notification timer per batch');
+    const [id, timer] = batches[0];
+    timers.delete(id);
+    timer.callback();
+  }};
+}
+
+test('transfer notice summarizes distinct tasks in a shared batch', t => {
+  const {app, emit, flushBatch} = notificationHarness(t);
+  const motion = row('motion.txt', 'done');
+  const pending = row('pending.txt', 'running', 'move');
+
+  app.activeSection = 'transfers';
+  emit([motion], {type:'finish', local:true, row:motion});
+  app.activeSection = 'files';
+  emit([motion, pending], {type:'begin', local:true, row:pending});
+  flushBatch();
+
+  assert.equal(app.transferNotice, '1 项已完成，1 项已开始');
+  assert.equal(app.transferAnnouncement, app.transferNotice);
+  assert.deepEqual(app.transferLiveRows, [motion, pending]);
+});
+
+test('transfer notice includes the filename when the prior batch has flushed', t => {
+  const {app, emit, flushBatch} = notificationHarness(t);
+  const motion = row('motion.txt', 'done');
+  const pending = row('pending.txt', 'running', 'move');
+
+  app.activeSection = 'transfers';
+  emit([motion], {type:'finish', local:true, row:motion});
+  flushBatch();
+  assert.equal(app.transferAnnouncement, '下载已完成：motion.txt');
+  assert.equal(app.transferNotice, '');
+
+  app.activeSection = 'files';
+  emit([motion, pending], {type:'begin', local:true, row:pending});
+  flushBatch();
+  assert.equal(app.transferNotice, '移动已开始：pending.txt');
+  assert.equal(app.transferAnnouncement, app.transferNotice);
+  assert.deepEqual(app.transferLiveRows, [motion, pending]);
 });
 
 for (const [width, dark] of [[320, true], [1440, false]]) {

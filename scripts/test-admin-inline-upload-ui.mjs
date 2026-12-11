@@ -697,6 +697,10 @@ for (const width of [1100, 360]) {
     await row.getByText('已完成').waitFor();
     assert.equal(await progress.getAttribute('value'), '100');
     assert.equal(await animation(fill), 'none');
+    // The row renders before its announcement batch necessarily flushes.
+    // Wait for completion to be announced before expecting a single-task notice.
+    await page.waitForFunction(() =>
+      document.querySelector('.transfer-sr-only')?.textContent.trim() === '下载已完成：motion.txt');
     const filter = hub.getByRole('button', { name: '需查看' });
     await filter.click();
     await hub.getByText('没有符合条件的任务').waitFor();
