@@ -53,10 +53,8 @@ test('upload, portal and preview navigation use inline glyphs, not the font', ()
 test('the portal keeps all three command glyphs ready without replacing them with font markup', () => {
   const html = read('index2.html');
   for (const name of ['search', 'airdrop', 'url']) assert.match(html, new RegExp('data-omni-icon="' + name + '"'));
-  assert.match(html, /src="\/assets\/js\/index2-page\.js"/);
-  const behavior = read('assets/js/index2-page.js');
-  assert.match(behavior, /\.dataset\.omniIcon !== det\.kind/);
-  assert.doesNotMatch(behavior, /ico\.innerHTML\s*=/);
+  assert.match(html, /\.dataset\.omniIcon !== det\.kind/);
+  assert.doesNotMatch(html, /ico\.innerHTML\s*=/);
 });
 
 test('browser: home and admin share the three-link dock; advanced upload tools stay beside the queue',

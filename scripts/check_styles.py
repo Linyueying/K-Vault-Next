@@ -354,7 +354,7 @@ def main():
         return 1
 
     print('  [OK] %d 页模板中的类名均有样式来源（共享层 %d 个定义）'
-          % (len([p for p in PAGES if os.path.exists(p)]), len(shared)))
+          % (len(PAGES), len(shared)))
     print('\n样式完整性：全部通过')
     return 0
 
