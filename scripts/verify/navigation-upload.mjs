@@ -23,6 +23,64 @@ async function readFile(env, path, name, folder, bytes) {
   return {bytes:actual.length, sha256:hash(actual)};
 }
 async function json(res) { assert.equal(res.status(),200,pathname(res)); return res.json(); }
+// Drag from the visible hero, keep its real request pending, and submit the new native
+// search. The guard must preserve the upload owner, encoded query and single receipt.
+async function homeDropWhileSearching(env, page) {
+  const name = 'nav-dropped.txt', bytes = Buffer.from('one drop, one receipt');
+  const gate = Promise.withResolvers();
+  let requests = 0;
+  const hold = async route => {
+    if (route.request().method() === 'POST') { requests++; await gate.promise; }
+    await route.continue();
+  };
+  await page.route('**/upload', hold);
+  try {
+    const selection = page.locator('.home-hero');
+    await page.waitForFunction(() => !document.getElementById('quickUploadBtn').disabled);
+    const receipt = page.waitForResponse(r => pathname(r) === '/upload' && r.request().method() === 'POST');
+    const started = page.waitForRequest(req => pathname(req) === '/upload' && req.method() === 'POST');
+    const cue = await selection.evaluate((hero, sample) => {
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array(sample.bytes)], sample.name, { type: 'text/plain' }));
+      const send = type => hero.dispatchEvent(new DragEvent(type, {dataTransfer:files, bubbles:true, cancelable:true}));
+      const accepted = !send('dragenter') && !send('dragover');
+      const visible = getComputedStyle(document.getElementById('dragMask')).display !== 'none';
+      send('drop');
+      return {accepted, visible};
+    }, {name, bytes:[...bytes]});
+    assert.deepEqual(cue, {accepted:true, visible:true});
+    await started;
+
+    const input = page.getByRole('searchbox', {name:'搜索全盘文件'});
+    const query = '图 & 音 + 100%';
+    await input.fill(' ' + query + ' ');
+    await input.press('Enter');
+    const modal = page.getByRole('dialog', {name:'本页还有传输任务'});
+    const destination = modal.getByRole('link', {name:'在新标签页打开'});
+    await destination.waitFor();
+    const intended = new URL(await destination.getAttribute('href'));
+    assert.equal(intended.origin, env.origin);
+    assert.equal(intended.pathname, '/admin/files');
+    assert.deepEqual([...intended.searchParams], [['q',query], ['scope','all']]);
+    await modal.getByRole('button', {name:'留在本页'}).click();
+    await modal.waitFor({state:'hidden'});
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#homeSearch input[name="q"]'));
+    await input.press('Enter');
+    const [other] = await Promise.all([page.waitForEvent('popup'), destination.click()]);
+    try {
+      await other.waitForURL(intended.href);
+      assert.equal(await other.evaluate(() => window.opener), null);
+      assert.equal(new URL(page.url()).pathname, '/');
+    } finally { await other.close(); }
+    gate.resolve();
+    const [published] = await json(await receipt);
+    await page.locator('#recentList').getByText(name, {exact:true}).waitFor();
+    const verified = await readFile(env, published.src, name, '', bytes);
+    assert.equal(requests, 1);
+    return verified;
+  } finally { gate.resolve(); await page.unroute('**/upload', hold); }
+}
+
 async function homeAndFolder(env) {
   const {adminContext: ctx, origin} = env, page = await ctx.newPage();
   try {
@@ -40,6 +98,7 @@ async function homeAndFolder(env) {
     await chooser.setFiles({name:'nav-home-upload.txt',mimeType:'text/plain',buffer:homeBytes});
     const [receipt] = await json(await homeResponse);
     const home = await readFile(env,receipt.src,'nav-home-upload.txt','',homeBytes);
+    const dropped = await homeDropWhileSearching(env,page);
 
     await json(await ctx.request.post(origin+'/api/manage/folders',{data:{path:folder}}));
     await page.goto(origin+'/admin/files?folder='+folder);
@@ -89,7 +148,7 @@ async function homeAndFolder(env) {
     assert.equal(await page.evaluate(()=>performance.timeOrigin),stamp);
     assert.equal(sends,1);
 
-    return {home, folder:await readFile(env,accepted.src,name,folder,bytes)};
+    return {home, dropped, folder:await readFile(env,accepted.src,name,folder,bytes)};
   } finally { await page.close(); }
 }
 async function chunkAndCancel(env) {

@@ -709,5 +709,51 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.doesNotMatch(recvErr, /\[object Object\]/);
   });
 
+  await t.test('首页模板：快捷入口跟随权限和服务，最近直链只指向本浏览器', async () => {
+    api.reset();
+    await cdp.setViewport(390, 844);
+    await cdp.goto(base + '/');
+    await cdp.waitFor("() => !document.getElementById('workspaceMain').hidden");
+    const shape = await cdp.eval(`(() => {
+      const rows = [...document.querySelectorAll('.home-shortcut-row')];
+      const active = row => [...row.querySelectorAll('.home-shortcut')].filter(el => el.getClientRects().length > 0);
+      const rendered = rows.map(row => active(row).map(el => el.getBoundingClientRect()));
+      const form = document.querySelector('#homeSearch');
+      return {labels: rows.map(row => active(row).map(el => el.textContent.trim())),
+        twoRows: rendered.every(rr => rr.length === 4 && rr.every(r => Math.abs(r.top - rr[0].top) < 1)) &&
+          rendered[0][3].bottom <= rendered[1][0].top,
+        hero: [...document.querySelectorAll('.home-hero h1')].map(el => el.textContent),
+        actualSubmit: [form.method, new URL(form.action).pathname, form.elements.namedItem('scope').value],
+        label: document.querySelector('#recentSection .home-section-desc').textContent,
+        transfer: document.querySelector('.home-transfers').getAttribute('href')};
+    })()`);
+    assert.deepEqual(shape.labels, [['图片','视频','音频','其他文件'],['隔空投送','分享与收件','密码库','外部接入']]);
+    assert.equal(shape.twoRows, true);
+    assert.deepEqual(shape.hero, ['我的云盘']);
+    assert.deepEqual(shape.actualSubmit, ['get','/admin/files','all']);
+    assert.match(shape.label, /仅此浏览器/);
+    assert.equal(shape.transfer, '/admin/transfers');
+
+    const blank = await cdp.eval(`(() => {
+      const form = document.getElementById('homeSearch'), q = form.elements.namedItem('q');
+      q.value = '  '; form.requestSubmit();
+      const invalid = !q.validity.valid;
+      q.value = '年末 计划'; q.dispatchEvent(new Event('input', {bubbles:true}));
+      return {invalid, recovered:q.validity.valid, path:location.pathname};
+    })()`);
+    assert.deepEqual(blank, {invalid:true, recovered:true, path:'/'});
+
+    api.authBody = {authenticated:false, authRequired:false, airdrop:{enabled:false, nodes:[]}};
+    await cdp.goto(base + '/');
+    await cdp.waitFor("() => !document.getElementById('workspaceMain').hidden");
+    const publicView = await cdp.eval(`(() => {
+      const visible = el => Boolean(el.getClientRects().length);
+      return {privateElements:[...document.querySelectorAll('[data-auth-only]')].some(visible),
+        tools:[...document.querySelectorAll('.home-shortcut')].filter(visible).map(el => el.textContent.trim()),
+        upload:visible(document.getElementById('quickUploadBtn'))};
+    })()`);
+    assert.deepEqual(publicView, {privateElements:false, tools:['上传台','公开展示','密码库','外部接入'], upload:true});
+  });
+
   assert.equal(pageErrors.length, 0, `页面存在未捕获 JS 异常: ${pageErrors.join(' | ')}`);
 });

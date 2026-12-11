@@ -7,7 +7,8 @@
   /** @type {Set<() => boolean>} */
   const checks = new Set();
   /** @type {HTMLDialogElement} */ let dialog;
-  /** @type {HTMLAnchorElement} */ let next, opener;
+  /** @type {HTMLAnchorElement} */ let next;
+  /** @type {HTMLElement} */ let opener;
   /** Register additional task ownership that only this document can observe (e.g. guest uploads).
    * @param {() => boolean} check @returns {() => void} */
   function watch(check) {
@@ -44,6 +45,20 @@
     doc.body.append(dialog);
     return dialog;
   }
+  /** Preserve the owning document until this navigation can open in a separate tab.
+   * @param {Event} event @param {URL} url @param {HTMLElement} trigger @returns {void} */
+  function guard(event, url, trigger) {
+    if (!active()) return;
+    event.preventDefault();
+    const modal = getDialog();
+    if (typeof modal.showModal !== 'function') {
+      if (win.confirm('本页还有传输任务。在新标签页打开目标？')) win.open(url.href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    opener = trigger;
+    next.href = url.href;
+    if (!modal.open) modal.showModal();
+  }
   // Bubble after page/SPA handlers: the Files ⇄ Settings route already prevented its native navigation.
   doc.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -51,16 +66,27 @@
     if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || (link.target && link.target.toLowerCase() !== '_self')) return;
     const url = new URL(link.href, win.location.href);
     if (!['http:', 'https:'].includes(url.protocol) || (link.hash && url.origin === win.location.origin &&
-      url.pathname === win.location.pathname && url.search === win.location.search) || !active()) return;
-    event.preventDefault();
-    const modal = getDialog();
-    if (typeof modal.showModal !== 'function') {
-      if (win.confirm('本页还有传输任务。在新标签页打开目标？')) win.open(url.href, '_blank', 'noopener,noreferrer');
-      return;
+      url.pathname === win.location.pathname && url.search === win.location.search)) return;
+    guard(event, url, link);
+  });
+  // Only opted-in, same-origin GET search forms. Never replay a POST or serialize a file.
+  doc.addEventListener('submit', event => {
+    const form = event.target;
+    if (event.defaultPrevented || !(form instanceof HTMLFormElement) || !form.hasAttribute('data-transfer-guard') ||
+      form.method !== 'get' || (form.target && form.target.toLowerCase() !== '_self')) return;
+    const submitter = event.submitter;
+    // A button that overrides the form's action/method/target isn't this simple GET.
+    if (submitter && ['formaction', 'formmethod', 'formtarget', 'formenctype'].some(name => submitter.hasAttribute(name))) return;
+    const url = new URL(form.action, win.location.href);
+    if (url.origin !== win.location.origin || !['http:', 'https:'].includes(url.protocol)) return;
+    url.search = '';
+    for (const [name, value] of new FormData(form, submitter)) {
+      if (typeof value !== 'string') return;
+      url.searchParams.append(name, value);
     }
-    opener = link;
-    next.href = url.href;
-    if (!modal.open) modal.showModal();
+    const trigger = doc.activeElement instanceof HTMLElement && form.contains(doc.activeElement) ?
+      doc.activeElement : form.querySelector('button[type="submit"]');
+    if (trigger instanceof HTMLElement) guard(event, url, trigger);
   });
   win.KVaultTransferNavigation = { watch };
 })(/** @type {Window & {KVaultTransferCenter?: TransferRegistry, KVaultTransferNavigation?: TransferNavigation}} */ (window), document);

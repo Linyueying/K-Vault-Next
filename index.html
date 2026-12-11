@@ -28,22 +28,17 @@
   <link rel="stylesheet" href="/assets/css/home.css">
 </head>
 <body class="home-body">
-  <div class="ambient-glow" aria-hidden="true">
-    <div class="ambient-orb home-orb-1"></div>
-    <div class="ambient-orb home-orb-2"></div>
-  </div>
-
   <!-- 统一顶栏 -->
   <div class="kv-header-wrap kv-header-wrap--static wb-header-wrap">
     <header class="kv-header" data-kv-header>
       <a class="kv-brand" href="/">
         <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="" width="24" height="24"></span>
         <span class="kv-brand__name" data-brand-name>K-Vault-NEXT</span>
-        <span class="kv-brand__tag">工作台</span>
+
       </a>
       <div class="kv-actions">
         <a class="kv-pill-btn kv-pill-btn--primary" id="loginNavBtn" href="/login.html?redirect=%2F" hidden>登录</a>
-        <button type="button" class="kv-pill-btn" id="logoutNavBtn" hidden>退出</button>
+        <a class="kv-pill-btn home-transfers" href="/admin/transfers" data-auth-only hidden><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7.5 19V5m-4 4 4-4 4 4m5-4v14m-4-4 4 4 4-4"/></svg>传输</a>
         <button class="kv-theme" type="button" data-theme-toggle aria-label="切换主题">
           <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
@@ -57,23 +52,7 @@
     </header>
   </div>
 
-  <main class="home-main">
-    <!-- 顶部标题与状态 -->
-    <section class="home-head home-head--compact" aria-labelledby="workbenchHeading">
-      <h1 class="home-head__title home-head__title--sr" id="workbenchHeading">云盘工作台</h1>
-      <div class="home-telemetry-tray">
-        <div class="home-status-strip" id="statusStrip" aria-live="polite">
-          <span class="home-pill"><span class="home-dot" aria-hidden="true"></span>正在连接…</span>
-        </div>
-        <button type="button" class="home-telemetry-refresh" id="refreshTelemetryBtn" aria-label="刷新状态" title="刷新状态">
-          <svg class="lucide-ico lucide-ico--xs" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-            <path d="M21 3v6h-6" />
-          </svg>
-        </button>
-      </div>
-    </section>
-
+  <main class="home-main" aria-label="云盘工作台">
     <!-- 首次读取状态 -->
     <section class="home-state-card" id="workspaceLoading" data-smoothed-surface role="status" aria-live="polite">
       <div class="spinner spinner--sm" aria-hidden="true"></div>
@@ -101,7 +80,7 @@
         <div class="home-gate__head">
           <div class="home-gate__icon" aria-hidden="true"><i class="fas fa-shield-halved"></i></div>
           <div class="home-gate__heading">
-            <h2 id="privateGateHeading">需要登录</h2>
+            <h1 id="privateGateHeading">需要登录</h1>
             <p id="privateGateDesc">请登录后使用工作台。</p>
           </div>
         </div>
@@ -154,43 +133,23 @@
         <button type="button" class="btn home-btn btn--sm" id="retryStatusBtn"><i class="fas fa-rotate-right" aria-hidden="true"></i>重试</button>
       </div>
 
-      <!-- 主工作区：左侧上传 + 右侧文件管理与隔空投送 -->
-      <div class="home-primary-grid">
-        <!-- 左：上传 -->
-        <article class="home-work-card home-work-card--upload">
-          <div class="home-work-card__top">
-            <div class="home-work-card__lead">
-              <div class="home-work-card__icon" aria-hidden="true">
-                <svg class="lucide-ico" viewBox="0 0 24 24">
-                  <path d="M12 13v8" />
-                  <path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2" />
-                  <path d="m8 17 4-4 4 4" />
-                </svg>
-              </div>
-              <div class="home-work-card__titles">
-                <h2>上传</h2>
-              </div>
-            </div>
-            <span class="home-pill home-pill--primary" id="uploadLimitBadge">检测中…</span>
+      <section class="home-hero" data-smoothed-surface aria-labelledby="workbenchHeading">
+        <div class="home-hero-head">
+          <div>
+            <p class="home-eyebrow" id="workspaceEyebrow">个人存储空间</p>
+            <h1 id="workbenchHeading">我的云盘</h1>
           </div>
-
-          <div class="home-nodes-row">
-            <span class="home-nodes-row__label">存储</span>
-            <div class="home-node-tags" id="nodeTags" role="group" aria-label="存储节点"></div>
-          </div>
-
-          <div class="home-dropzone" id="quickDropZone" role="button" tabindex="0" aria-label="点击选择文件、拖入或粘贴上传">
-            <div class="home-dropzone__aperture" aria-hidden="true">
-              <svg class="lucide-ico" viewBox="0 0 24 24">
-                <path d="M12 3v12" />
-                <path d="m7 8 5-5 5 5" />
-                <path d="M4 16v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2" />
-              </svg>
-            </div>
-            <div class="home-dropzone__title">拖入、粘贴或点击上传</div>
-            <div class="home-dropzone__hint">≤ 20 MB 直接上传，大文件或批量进入上传台</div>
-          </div>
-
+          <button type="button" class="btn btn--primary home-upload" id="quickUploadBtn"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>上传</button>
+          <input type="file" id="quickUploadInput" hidden>
+        </div>
+        <form class="home-search" id="homeSearch" data-smoothed-surface action="/admin/files" method="get" role="search" aria-label="搜索全盘文件" data-transfer-guard data-auth-only hidden>
+          <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+          <input type="search" name="q" placeholder="搜索全盘文件" aria-label="搜索全盘文件" inputmode="search" enterkeyhint="search" maxlength="200" required autocomplete="off">
+          <input type="hidden" name="scope" value="all">
+          <button type="submit">搜索</button>
+        </form>
+        <p class="home-desktop-hint" data-auth-only hidden>也可以直接拖入文件或粘贴截图，快速生成直链。</p>
+        <p class="home-guest-tip" id="guestUploadTip" hidden>选择一个小文件生成直链，也可以拖入文件或粘贴截图。</p>
           <div class="kv-transfer-card" id="quickUploadStatus" role="status" hidden>
             <span class="kv-transfer-card__icon" id="quickUploadStatusIcon" aria-hidden="true"><i class="fas fa-bolt"></i></span>
             <div class="kv-transfer-card__body">
@@ -202,168 +161,96 @@
               <button type="button" class="btn home-btn btn--sm" id="quickUploadCopyBtn"><i class="fas fa-copy" aria-hidden="true"></i>复制</button>
             </div>
           </div>
+      </section>
 
-          <div class="home-work-card__actions">
-            <a class="btn home-btn" href="/upload" id="openUploadBtn">
-              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg>
-              <span>打开上传台</span>
-            </a>
-            <button type="button" class="btn btn--primary" id="quickUploadBtn">
-              <i class="fas fa-bolt" aria-hidden="true"></i>
-              <span>选择文件</span>
-            </button>
-            <input type="file" id="quickUploadInput" hidden>
+      <div class="home-shortcuts">
+        <nav class="home-shortcut-row" id="adminPartitionLinks" aria-label="文件分类" data-auth-only hidden>
+          <a class="home-shortcut" href="/admin/files?type=image&amp;scope=all"><span class="home-shortcut-icon home-tone--image" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><circle cx="9" cy="8.5" r="1.25"/><path d="m4 16 4.5-4.5 3.5 3.5 3-3 5 5"/></svg></span><span>图片</span></a>
+          <a class="home-shortcut" href="/admin/files?type=video&amp;scope=all"><span class="home-shortcut-icon home-tone--video" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5.5" width="12.5" height="13" rx="2"/><path d="m15.5 10 5-3v10l-5-3"/></svg></span><span>视频</span></a>
+          <a class="home-shortcut" href="/admin/files?type=audio&amp;scope=all"><span class="home-shortcut-icon home-tone--audio" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 17.5V5.5l11-2v12M9 8.5l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="17" cy="16" rx="3" ry="2.5"/></svg></span><span>音频</span></a>
+          <a class="home-shortcut" href="/admin/files?type=document&amp;scope=all"><span class="home-shortcut-icon home-tone--document" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 2.5H6a1.5 1.5 0 0 0-1.5 1.5v16A1.5 1.5 0 0 0 6 21.5h12a1.5 1.5 0 0 0 1.5-1.5V8Zm0 0V8h5.5M8 12h8m-8 4h6"/></svg></span><span>其他文件</span></a>
+        </nav>
+        <nav class="home-shortcut-row" aria-label="常用工具">
+          <div id="airdropTile" hidden>
+            <button class="home-shortcut" type="button" id="openAirdropSend" aria-haspopup="dialog"><span class="home-shortcut-icon home-tone--send" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m21.5 2.5-6.8 19-3.6-8.6-8.6-3.6Zm-10.4 10.4L21.5 2.5"/></svg></span><span>隔空投送</span></button>
+            <button class="home-shortcut" type="button" id="openAirdropRecv" aria-haspopup="dialog" hidden><span class="home-shortcut-icon home-tone--recv" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5l2-10ZM2 14h6l2 3h4l2-3h6"/></svg></span><span>取件码接收</span></button>
           </div>
-        </article>
+          <a class="home-shortcut" href="/upload" id="uploadShortcut" hidden><span class="home-shortcut-icon home-tone--cloud" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 17H6a4.5 4.5 0 1 1 .6-9 6 6 0 0 1 11.7 1.6A3.8 3.8 0 0 1 18 17h-2m-4 4V11m-3.5 3.5L12 11l3.5 3.5"/></svg></span><span>上传台</span></a>
+          <a class="home-shortcut" href="/admin/shares" data-auth-only hidden><span class="home-shortcut-icon home-tone--shares" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m10 14 4-4m-4.5-.5 2-2 2.3-2.3a4.3 4.3 0 0 1 6 6l-2.5 2.5a4.4 4.4 0 0 1-6.2 0m3.4.8-2.1 2.1-2.3 2.3a4.3 4.3 0 0 1-6-6l2.5-2.5a4.4 4.4 0 0 1 6.2 0"/></svg></span><span>分享与收件</span></a>
+          <a class="home-shortcut" href="/show.html" id="guestShowShortcut" hidden><span class="home-shortcut-icon home-tone--show" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.3"/><path d="m5 14 4-4 3.5 3.5 2.5-2.5 5.5 5M2 7v13a1 1 0 0 0 1 1h14"/></svg></span><span>公开展示</span></a>
+          <a class="home-shortcut" href="/vault.html"><span class="home-shortcut-icon home-tone--vault" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg></span><span>密码库</span></a>
+          <a class="home-shortcut" href="/webdav.html"><span class="home-shortcut-icon home-tone--connect" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8.5 3v4m7-4v4M6 7h12v3.5a6 6 0 0 1-12 0Zm6 9.5v5"/></svg></span><span>外部接入</span></a>
+        </nav>
+      </div>
 
-        <!-- 右：文件管理 + 隔空投送 -->
-        <div class="home-side-stack">
-          <article class="home-work-card home-work-card--files" data-auth-only hidden>
-            <div class="home-work-card__top">
-              <div class="home-work-card__lead">
-                <div class="home-work-card__icon" aria-hidden="true">
-                  <svg class="lucide-ico" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg>
-                </div>
-                <div class="home-work-card__titles">
-                  <h2>文件管理</h2>
-                  <p>按类型查看各个目录里的文件</p>
-                </div>
-              </div>
-              <span class="home-pill home-pill--soft" id="adminBadge" hidden></span>
+      <section class="home-section" id="recentSection" aria-labelledby="recentSectionTitle">
+        <div class="home-section-head">
+          <div>
+            <h2 class="home-section-title" id="recentSectionTitle">最近直链</h2>
+            <p class="home-section-desc">仅此浏览器的快速上传记录</p>
+          </div>
+          <a class="home-view-all" id="adminTile" href="/admin/files" title="查看云盘全部文件" data-auth-only hidden>全部文件<svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+        <div class="home-group" data-smoothed-surface>
+          <div class="home-recent-list" id="recentList" hidden></div>
+          <div class="home-recent-empty" id="recentEmpty"><span class="home-shortcut-icon home-tone--clock" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></span>
+            <span><strong>还没有直链</strong><small>快速上传后，就能在这里复制链接。</small></span>
+          </div>
+        </div>
+        <div class="home-section-ops" id="recentTools" hidden>
+          <div class="kv-segment" id="recentFormatSeg" role="group" aria-label="复制格式" hidden>
+            <button type="button" class="kv-segment__item" data-link-fmt="url" aria-pressed="true">URL</button>
+            <button type="button" class="kv-segment__item" data-link-fmt="md" aria-pressed="false">Markdown</button>
+            <button type="button" class="kv-segment__item" data-link-fmt="html" aria-pressed="false">HTML</button>
+          </div>
+          <button type="button" class="home-text-btn" id="clearRecentBtn" hidden>清空记录</button>
+        </div>
+      </section>
+
+      <details class="home-details">
+        <summary><span class="home-shortcut-icon home-tone--tools" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span><strong>工作台工具</strong><small>上传、公开展示与接入地址</small></span><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <div class="home-detail-content">
+          <div class="home-tool-links">
+            <a class="home-tool-link" href="/upload" id="openUploadBtn"><span class="home-shortcut-icon home-tone--cloud" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 17H6a4.5 4.5 0 1 1 .6-9 6 6 0 0 1 11.7 1.6A3.8 3.8 0 0 1 18 17h-2m-4 4V11m-3.5 3.5L12 11l3.5 3.5"/></svg></span><span><strong>上传台</strong><small>批量、大文件与 URL 转存</small></span><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 7 7-7 7"/></svg></a>
+            <a class="home-tool-link" href="/show.html"><span class="home-shortcut-icon home-tone--show" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.3"/><path d="m5 14 4-4 3.5 3.5 2.5-2.5 5.5 5M2 7v13a1 1 0 0 0 1 1h14"/></svg></span><span><strong>Show 公开展示</strong><small>浏览公开图片与作品</small></span><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 7 7-7 7"/></svg></a>
+            <a class="home-tool-link" href="/admin/shares?tab=collect" data-auth-only hidden><span class="home-shortcut-icon home-tone--recv" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5l2-10ZM2 14h6l2 3h4l2-3h6"/></svg></span><span><strong>收文件</strong><small>管理收件链接与提交记录</small></span><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 7 7-7 7"/></svg></a>
+          </div>
+          <div class="home-tool-group">
+            <div class="home-group-heading"><h3>快速上传</h3><span class="home-pill" id="uploadLimitBadge">检测中…</span></div>
+            <div class="home-nodes-row"><span class="home-nodes-row__label">存储节点</span><div class="home-node-tags" id="nodeTags" role="group" aria-label="存储节点"></div></div>
+            <div class="home-dropzone" id="quickDropZone" role="button" tabindex="0" aria-label="点击选择文件、拖入或粘贴上传">
+              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 17H6a4.5 4.5 0 1 1 .6-9 6 6 0 0 1 11.7 1.6A3.8 3.8 0 0 1 18 17h-2m-4 4V11m-3.5 3.5L12 11l3.5 3.5"/></svg><span>拖入、粘贴或选择文件</span><small>单文件 ≤ 20 MB 在首页上传</small>
             </div>
-
-            <nav class="home-partition-links" id="adminPartitionLinks" aria-label="文件分类">
-              <a class="home-partition-chip" href="/admin/files?type=image&amp;scope=all"><i class="kv-file-icon kv-file-icon--image" aria-hidden="true"></i>图片</a>
-              <a class="home-partition-chip" href="/admin/files?type=video&amp;scope=all"><i class="kv-file-icon kv-file-icon--video" aria-hidden="true"></i>视频</a>
-              <a class="home-partition-chip" href="/admin/files?type=audio&amp;scope=all"><i class="kv-file-icon kv-file-icon--audio" aria-hidden="true"></i>音频</a>
-              <a class="home-partition-chip" href="/admin/files?type=document&amp;scope=all"><i class="kv-file-icon kv-file-icon--file" aria-hidden="true"></i>其他文件</a>
-            </nav>
-
-            <div class="home-work-card__actions">
-              <a class="btn home-btn" href="/admin/files" id="adminTile">
-                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg>
-                <span>全部文件</span>
-              </a>
-              <a class="btn home-btn" href="/admin/shares?tab=collect">收文件</a>
-            </div>
-          </article>
-
-          <article class="home-work-card home-work-card--airdrop" id="airdropTile">
-            <div class="home-work-card__top">
-              <div class="home-work-card__lead">
-                <div class="home-work-card__icon" aria-hidden="true">
-                  <svg class="lucide-ico" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Zm-11 11L22 2"/></svg>
-                </div>
-                <div class="home-work-card__titles">
-                  <h2>隔空投送</h2>
-                  <p>扫码或 6 位码临时传文件</p>
-                </div>
-              </div>
-              <span class="home-pill home-pill--soft" id="airdropBadge">传完即焚</span>
-            </div>
-
-            <div class="home-airdrop-actions">
-              <button type="button" class="btn btn--primary" id="openAirdropSend">
-                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M5 16v4h14v-4"/></svg>
-                <span>发送文件</span>
-              </button>
-              <button type="button" class="btn home-btn" id="openAirdropRecv">
-                <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5l2-10ZM2 14h6l2 3h4l2-3h6"/></svg>
-                <span>接收文件</span>
-              </button>
-            </div>
-
+          </div>
+          <div class="home-tool-group" id="airdropTools" hidden>
+            <div class="home-group-heading"><h3>取件码接收</h3><span class="home-pill" id="airdropBadge"></span></div>
             <div class="home-airdrop-inline">
               <input type="text" class="home-airdrop-inline__input" id="inlineAirdropCode" inputmode="numeric" maxlength="6" placeholder="输入 6 位取件码" autocomplete="off" aria-label="输入 6 位取件码">
               <button type="button" class="home-airdrop-inline__btn" id="inlineAirdropGo">取件</button>
             </div>
-          </article>
-        </div>
-      </div>
-
-      <!-- 更多入口：密码库 · 外部接入 · 公开展示 -->
-      <div class="home-bento-trio">
-        <article class="home-module-card" data-smoothed-surface>
-          <div class="home-module-card__head">
-            <div class="home-module-card__lead">
-              <span class="home-module-card__icon" aria-hidden="true">
-                <svg class="lucide-ico" viewBox="0 0 24 24"><path d="m15.5 7.5 2 2M21 7a5 5 0 0 1-6.8 4.7L7 19H3v-4l7.3-7.2A5 5 0 1 1 21 7Z"/></svg>
-              </span>
-              <a class="home-module-card__link" href="/vault.html">
-                <span>密码库</span>
-                <svg class="lucide-ico home-module-card__arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
-              </a>
+          </div>
+          <div class="home-tool-group">
+            <div class="home-group-heading"><h3>接入地址</h3><span class="home-pill" id="webdavBadge" hidden></span></div>
+            <div class="home-ep-bar" role="group" aria-label="复制接入地址">
+              <button type="button" class="home-ep-chip" data-copy-ep="/dav" title="复制 WebDAV 地址">WebDAV <span>/dav</span> · 复制</button>
+              <button type="button" class="home-ep-chip" data-copy-ep="/mcp" title="复制 MCP 地址">MCP <span>/mcp</span> · 复制</button>
             </div>
-          </div>
-          <p class="home-module-card__desc">本地加密保存密码与笔记</p>
-        </article>
-
-        <article class="home-module-card" data-smoothed-surface>
-          <div class="home-module-card__head">
-            <div class="home-module-card__lead">
-              <span class="home-module-card__icon" aria-hidden="true">
-                <svg class="lucide-ico" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="5" rx="1.5"/><rect x="16" y="16" width="6" height="5" rx="1.5"/><path d="M12 8v4m-7 4v-4h14v4"/></svg>
-              </span>
-              <a class="home-module-card__link" href="/webdav.html">
-                <span>外部接入</span>
-                <svg class="lucide-ico home-module-card__arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
-              </a>
-            </div>
-            <span class="home-pill home-pill--soft" id="webdavBadge" hidden></span>
-          </div>
-          <div class="home-ep-bar" role="group" aria-label="复制接入地址">
-            <button type="button" class="home-ep-chip" data-copy-ep="/dav" title="复制 WebDAV 地址">
-              <span>/dav</span>
-              <span class="home-ep-chip__hint">复制</span>
-            </button>
-            <button type="button" class="home-ep-chip" data-copy-ep="/mcp" title="复制 MCP 地址">
-              <span>/mcp</span>
-              <span class="home-ep-chip__hint">复制</span>
-            </button>
-          </div>
-        </article>
-
-        <article class="home-module-card" data-smoothed-surface>
-          <div class="home-module-card__head">
-            <div class="home-module-card__lead">
-              <span class="home-module-card__icon" aria-hidden="true">
-                <svg class="lucide-ico" viewBox="0 0 24 24"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.5"/><path d="m5 15 4-4 3 3 3-3 6 5M3 7v13a1 1 0 0 0 1 1h13"/></svg>
-              </span>
-              <a class="home-module-card__link" href="/show.html">
-                <span>Show 公开展示</span>
-                <svg class="lucide-ico home-module-card__arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
-              </a>
-            </div>
-          </div>
-          <p class="home-module-card__desc">公开图片与精选画廊</p>
-        </article>
-      </div>
-
-      <!-- 最近直链 -->
-      <section class="home-section" id="recentSection" aria-labelledby="recentSectionTitle">
-        <div class="home-section-head">
-          <div class="home-section-head__left">
-            <h2 class="home-section-title" id="recentSectionTitle">最近直链</h2>
-            <span class="home-pill home-pill--soft" id="recentCountBadge" hidden>0</span>
-          </div>
-          <div class="home-section-ops">
-            <div class="kv-segment" id="recentFormatSeg" role="group" aria-label="复制格式" hidden>
-              <button type="button" class="kv-segment__item" data-link-fmt="url" aria-pressed="true">URL</button>
-              <button type="button" class="kv-segment__item" data-link-fmt="md" aria-pressed="false">Markdown</button>
-              <button type="button" class="kv-segment__item" data-link-fmt="html" aria-pressed="false">HTML</button>
-            </div>
-            <button type="button" class="btn btn--ghost btn--sm" id="clearRecentBtn" hidden>清空</button>
           </div>
         </div>
-        <div class="home-group" data-smoothed-surface>
-          <div class="home-recent-list" id="recentList" hidden></div>
-          <div class="home-recent-empty" id="recentEmpty">
-            <i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
-            <span>暂无记录，快速上传后的链接会显示在这里。</span>
-          </div>
-        </div>
-      </section>
+      </details>
     </div>
+    <details class="home-details home-details--status">
+      <summary><span class="home-shortcut-icon home-tone--status" aria-hidden="true"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg></span><span><strong>空间状态</strong></span><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></summary>
+      <div class="home-detail-content">
+        <div class="home-telemetry-tray">
+          <div class="home-status-strip" id="statusStrip" aria-live="polite"><span class="home-pill">正在连接…</span></div>
+          <button type="button" class="home-telemetry-refresh" id="refreshTelemetryBtn" aria-label="刷新状态" title="刷新状态"><svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
+        </div>
+        <div class="home-account-line"><span class="home-pill home-pill--soft" id="adminBadge" hidden></span>
+          <button type="button" class="home-text-btn" id="logoutNavBtn" hidden>退出登录</button>
+        </div>
+      </div>
+    </details>
   </main>
 
   <nav class="dock kv-bottom-dock" aria-label="主导航" data-workspace-dock>
@@ -645,6 +532,18 @@
       });
     }
 
+    // Native GET keeps a bookmarkable Files route. Trim the term before both normal and guarded navigation.
+    var homeSearchInput = $('homeSearch').elements.namedItem('q');
+    homeSearchInput.addEventListener('input', function () { this.setCustomValidity(''); });
+    $('homeSearch').addEventListener('submit', function (event) {
+      homeSearchInput.value = homeSearchInput.value.trim();
+      if (!homeSearchInput.value) {
+        event.preventDefault();
+        homeSearchInput.setCustomValidity('请输入要搜索的文件名');
+        homeSearchInput.reportValidity();
+      }
+    });
+
     /* ================= 退出登录 ================= */
     $('logoutNavBtn').addEventListener('click', async function () {
       var btn = this;
@@ -712,8 +611,7 @@
       $('recentEmpty').hidden = hasItems;
       $('clearRecentBtn').hidden = !hasItems;
       $('recentFormatSeg').hidden = !hasItems;
-      $('recentCountBadge').hidden = !hasItems;
-      $('recentCountBadge').textContent = String(list.length);
+      $('recentTools').hidden = !hasItems;
       listEl.setAttribute('data-count', String(list.length));
 
       if (!hasItems) {
@@ -889,7 +787,12 @@
       $('logoutNavBtn').hidden = !(auth.authRequired && auth.authenticated);
       $('privateGate').hidden = !locked;
       $('workspaceMain').hidden = locked;
-      setAuthOnlyVisible(auth.authRequired === true && auth.authenticated === true);
+      var adminAccess = auth.authRequired === true && auth.authenticated === true;
+      setAuthOnlyVisible(adminAccess);
+      $('guestShowShortcut').hidden = adminAccess;
+      $('guestUploadTip').hidden = adminAccess;
+      $('workbenchHeading').textContent = adminAccess ? '我的云盘' : '文件工作台';
+      $('workspaceEyebrow').textContent = adminAccess ? '个人存储空间' : (auth.authRequired ? '访客上传空间' : '开放存储空间');
 
       var pills = [];
       if (!auth.authRequired) {
@@ -968,9 +871,6 @@
       $('adminBadge').textContent = adminNeedsLogin ? '需登录' : '';
       $('adminBadge').className = adminNeedsLogin ? 'home-pill home-pill--warn' : 'home-pill home-pill--soft';
       $('adminBadge').hidden = !adminNeedsLogin;
-      if ($('adminPartitionLinks')) {
-        $('adminPartitionLinks').hidden = adminNeedsLogin;
-      }
 
       $('statusStrip').innerHTML = pills.join('');
 
@@ -981,6 +881,10 @@
     function syncAirdropControls(canSend, canRecv) {
       var ad = state.airdrop || {};
       $('airdropTile').hidden = !canSend && !canRecv;
+      $('uploadShortcut').hidden = canSend || canRecv;
+      $('openAirdropSend').hidden = !canSend;
+      $('openAirdropRecv').hidden = canSend || !canRecv;
+      $('airdropTools').hidden = !canRecv;
       $('openAirdropSend').disabled = !canSend;
       $('openAirdropRecv').disabled = !canRecv;
       $('openAirdropSend').title = canSend ? '选择文件发送' : (ad.enabled ? '登录后可发送' : '隔空投送未启用');
