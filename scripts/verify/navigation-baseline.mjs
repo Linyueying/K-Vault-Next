@@ -184,12 +184,38 @@ export async function measureBaseline({origin,browser,adminContext},record,outDi
           });
           const path = screen === 'files' ? '/admin/files?folder=' + encodeURIComponent(record.folder) :
             screen === 'settings' ? '/admin/system' : '/';
-          const start = performance.now();
+          // Timestamp in the browser: measuring until Playwright's host-side
+          // locator polling returns can add an entire polling interval.
+          if (screen === 'files') await page.addInitScript(name => {
+            const selector = '[data-section="files"] [data-file-entry][role="listitem"][aria-label="' + CSS.escape(name) + '"]';
+            const checkFrame = () => {
+              const row = document.querySelector(selector);
+              if (row && row.getClientRects().length && !row.closest('[hidden],[inert],[v-cloak],[aria-hidden="true"]') &&
+                  getComputedStyle(row).visibility === 'visible') {
+                performance.mark('kvault-fixture-file-row-visible');
+              } else requestAnimationFrame(checkFrame);
+            };
+            requestAnimationFrame(checkFrame);
+          }, record.name);
           await page.goto(origin + path,{waitUntil:'commit'});
           const surface = screen === 'files' ? fileRow(page,record.name) :
             screen === 'settings' ? page.locator('[data-section="system"]') : page.locator('main');
           await surface.waitFor();
-          const readyMs = Math.round(performance.now() - start);
+          let fileTiming = {};
+          if (screen === 'files') {
+            await page.waitForFunction(() => performance.getEntriesByName('kvault-fixture-file-row-visible', 'mark').length > 0);
+            fileTiming = await page.evaluate(() => {
+              const resources = performance.getEntriesByType('resource');
+              const indexReads = resources.filter(entry => ['/api/manage/list','/api/manage/folders'].includes(new URL(entry.name).pathname));
+              const navigation = performance.getEntriesByType('navigation')[0];
+              return {
+                fileReadyMetric: 'navigation-to-visible-row-frame-v1',
+                fileReadyMs: Math.round(performance.getEntriesByName('kvault-fixture-file-row-visible', 'mark')[0].startTime),
+                documentResponseEndMs: Math.round(navigation.responseEnd),
+                indexReadCompleteMs: indexReads.length ? Math.round(Math.max(...indexReads.map(entry => entry.responseEnd))) : null,
+              };
+            });
+          }
           // Counts stop after the document's own requests. Role probes below use the
           // APIRequestContext and are not attributed to the page.
           await page.waitForLoadState('networkidle',{timeout:15000});
@@ -208,7 +234,7 @@ export async function measureBaseline({origin,browser,adminContext},record,outDi
             stepsHomeToFolder = 2;
           }
           rows.push({viewport,width:w,theme,role,page:screen,requests,apiRequests:apis,
-            ...(screen === 'files' && {fileReadyMs:readyMs}),stepsHomeToFolder,screenshot:filename});
+            ...fileTiming,stepsHomeToFolder,screenshot:filename});
         } finally { await context.close(); }
       }
     }
