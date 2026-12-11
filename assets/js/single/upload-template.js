@@ -1,51 +1,18 @@
-<!doctype html>
-<html lang="zh-CN" data-product-corners data-theme="light" data-own-theme-toggle>
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>上传 · K-Vault-NEXT</title>
-    <meta name="description" content="K-Vault-NEXT 上传台：上传图片或文件，获取直链、分享短链与 Markdown 链接。" />
-    <meta name="theme-color" content="#F7FAFD" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#080d16" media="(prefers-color-scheme: dark)" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="上传 · K-Vault-NEXT" />
-    <meta property="og:description" content="上传图片或文件，获取直链、分享短链与 Markdown 链接。" />
-    <!-- og:image 用相对路径时部分平台抓不到，部署后建议换成 https://你的域名/logo-180.png -->
-    <meta property="og:image" content="/assets/img/logo-180.png" />
-    <meta name="twitter:card" content="summary" />
-    <link rel="icon" type="image/x-icon" href="/assets/img/favicon.ico">
-    <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
-    <link rel="shortcut icon" href="/assets/img/favicon.ico">
-    <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css" />
-    <link rel="stylesheet" href="/assets/vendor/glassfx/glass.css" />
-    <link rel="stylesheet" href="/assets/css/design-system.css" />
-    <link rel="stylesheet" href="/assets/css/theme.css" />
-    <link rel="stylesheet" href="/assets/css/transfer-console.css" />
-    <link rel="stylesheet" href="/assets/css/index.css?v=result-file-menu-1" />
-    <link rel="stylesheet" href="/assets/css/airdrop.css" />
-    <script src="/assets/js/device-preferences.js"></script>
-<script src="/assets/js/theme.js?v=20260305"></script>
-    <script defer src="/assets/js/app-core.js"></script>
-    <script defer src="/assets/js/download-engine.js"></script>
-    <link rel="stylesheet" href="/assets/css/quick-look.css">
-    <script defer src="/assets/js/preview-gestures.js"></script>
-    <script defer src="/assets/js/quick-look.js"></script>
-  <link rel="stylesheet" href="/assets/css/product-controls.css">
-<script src="/assets/js/product-controls.js"></script>
-<script type="module" src="/assets/js/product-corner-path.js"></script>
-</head>
-  <body>
-    <div class="ambient-glow">
-      <div class="ambient-orb orb-1"></div>
-      <div class="ambient-orb orb-2"></div>
-    </div>
-
-    <div id="app" v-cloak>
+// @ts-check
+// Advanced upload is mounted once inside the workspace, not a separate Vue application.
+export const uploadTemplate = `<div id="upload-app">
+      <div class="ambient-glow" aria-hidden="true"><div class="ambient-orb orb-1"></div><div class="ambient-orb orb-2"></div></div>
+      <section v-if="workspaceSessionExpired" class="card panel" role="status" aria-label="上传身份已失效">
+        <h1 class="panel__title">请重新验证上传身份</h1>
+        <p>原账户的队列和历史不会在访客界面显示。可在新标签页打开上传台，查看当前可用的操作。</p>
+        <a class="btn" href="/upload" target="_blank" rel="noopener">在新标签页打开上传台</a>
+      </section>
+      <template v-else>
       <!-- 顶栏 -->
       <div class="kv-header-wrap kv-header-wrap--static" v-if="!transferRetryId">
         <header class="kv-header" data-kv-header>
           <a class="kv-brand" href="/">
-            <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
+            <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" /></span>
             <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
             <span class="kv-brand__tag">上传台 · {{ versionLabel }}</span>
           </a>
@@ -77,9 +44,10 @@
       <main :class="{ 'transfer-retry': transferRetryId }">
         <template v-if="transferRetryId">
           <section class="card panel" aria-labelledby="transfer-retry-title">
+            <a :href="uploadReturn.href" class="text-btn" data-upload-return>{{ uploadReturn.label }}</a>
             <div class="panel__head">
               <h1 class="panel__title" id="transfer-retry-title">重试传输</h1>
-              <a v-if="transferRecordsAllowed" class="btn btn--sm" href="/admin/transfers" target="_blank" rel="noopener">在新标签页查看传输</a>
+              <a v-if="transferRecordsAllowed" class="btn btn--sm" href="/admin/transfers">查看传输</a>
             </div>
             <p v-if="authChecking" role="status">正在检查上传权限…</p>
             <p v-else-if="!transferRecordsAllowed" role="status">
@@ -92,7 +60,7 @@
               <p>{{ formatSize(transferRetryRecord.size) }} · {{ storageLabel(transferRetryRecord.mode) }} · {{ transferRetryRecord.folderPath || '根目录' }}</p>
               <p v-if="transferRetryRecord.status === 'success'" role="status">文件已上传成功。</p>
               <p v-else-if="transferRetryRecord.outcomeUnknown" role="status">保存结果待确认。请先核对目标目录，不要重复上传。</p>
-              <template v-else-if="!uploadingFiles.length">
+              <template v-else-if="!retryQueue.length">
                 <p>请选择原文件。仍有效的分片会话会跳过已确认的分片。</p>
                 <button type="button" class="btn btn--primary" :disabled="transferRetryChecking || guestBlocked" @click="$refs.transferRetryInput.click()">
                   {{ transferRetryChecking ? '正在校验文件…' : '选择原文件并重试' }}
@@ -102,7 +70,7 @@
               <p v-if="transferRetryError" role="alert">{{ transferRetryError }}</p>
             </template>
           </section>
-          <upload-queue :files="uploadingFiles" :ui="queueUi" :actions="queueActions"
+          <upload-queue :files="retryQueue" :ui="queueUi" :actions="queueActions"
             :expanded-names="expandedTaskNames" @toggle-name="toggleNameExpanded"></upload-queue>
         </template>
         <template v-else>
@@ -394,9 +362,15 @@
           <button type="button" class="btn" data-upload-tool="options" aria-haspopup="dialog" @click="openDrawer('storage')"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>上传选项</span></button>
           <button type="button" class="btn" data-upload-tool="history" aria-haspopup="dialog" :disabled="authChecking" @click="openDrawer('history')"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>本地历史</span></button>
           <button type="button" class="btn" data-upload-tool="menu" aria-haspopup="dialog" @click="openDrawer('menu')"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>更多工具</span></button>
-          <a v-if="transferRecordsAllowed" class="btn" href="/admin/transfers" target="_blank" rel="noopener" title="在新标签页查看，不中断本页任务"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3v16m-4-4 4 4 4-4M17 21V5m-4 4 4-4 4 4"/></svg><span>查看传输</span></a>
+          <div v-if="transferRecordsAllowed" class="upload-transfers-links" role="group" aria-label="查看传输的方式">
+            <a class="btn" href="/admin/transfers" title="查看传输；任务会在当前工作区继续"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3v16m-4-4 4 4 4-4M17 21V5m-4 4 4-4 4 4"/></svg><span>查看传输</span></a>
+            <a v-if="uploadingFiles.length || urlActiveCount" class="btn upload-transfers-peer"
+              href="/admin/transfers" target="_blank" rel="noopener" aria-label="在新标签页查看传输" title="在新标签页查看传输">
+              <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 4h6v6m0-6L10 14M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5"/></svg>
+            </a>
+          </div>
         </div>
-        <p v-if="uploadingFiles.length || urlTasks.length" class="kv-transfer-card__detail">请保留此上传台，暂停、继续和取消都在这里操作。</p>
+        <p v-if="uploadingFiles.length || urlTasks.length" class="kv-transfer-card__detail">可以切换到首页、文件或设置，任务会继续。暂停、继续和取消请回到这个上传台。</p>
 
 <!-- 上传队列 —— 独立组件（见 index.js 的 uploadQueueComponent）。
      队列是整页里变化最频繁的部分（进度每秒都在动），单独成组件之后它的更新
@@ -466,7 +440,7 @@
                 <div class="row__title" :title="getDisplayName(file)">{{ getDisplayName(file) }}</div>
                 <div class="row__sub">
                   <span v-if="file.size">{{ formatSize(file.size) }}</span>
-                  <span v-if="file.chunked" class="row__chunkhint" :title="`已按 ${formatSize(file.chunkSize)} 切片为 ${file.totalChunks} 片直传 Telegram`">· 虚拟分片</span>
+                  <span v-if="file.chunked" class="row__chunkhint" :title="\`已按 \${formatSize(file.chunkSize)} 切片为 \${file.totalChunks} 片直传 Telegram\`">· 虚拟分片</span>
                   <span v-if="hasShare(file)" class="share-badge"><i class="fas fa-link"></i> 已分享</span>
                 </div>
               </div>
@@ -508,7 +482,7 @@
               <div class="selection-bar__actions">
                 <button class="btn btn--sm" @click="downloadSelected" :disabled="selectedCount === 0" title="逐个下载所选文件"><i class="fas fa-download"></i> 下载</button>
                 <button v-if="isAuthenticated" class="btn btn--sm" @click="shareSelected" :disabled="selectedCount === 0" title="把所选文件合成一个分享链接"><i class="fas fa-share-nodes"></i> 分享</button>
-                <button class="btn btn--sm" @click="copyBatchLinks" :disabled="selectedCount === 0" :title="`按「${currentFormatLabel}」格式复制所选文件的直链`"><i class="fas fa-copy"></i> 复制链接</button>
+                <button class="btn btn--sm" @click="copyBatchLinks" :disabled="selectedCount === 0" :title="\`按「\${currentFormatLabel}」格式复制所选文件的直链\`"><i class="fas fa-copy"></i> 复制链接</button>
                 <button class="btn btn--sm" @click="moveSelectedToFolder" :disabled="selectedCount === 0 || !isAuthenticated || resultBatchBusy" :title="isAuthenticated ? '把所选文件移动到其它目录' : '需要登录后才能移动云端文件'"><i class="fas fa-folder-tree"></i> 移动到</button>
                 <button class="btn btn--sm btn--danger" @click="deleteSelected" :disabled="selectedCount === 0 || !isAuthenticated || resultBatchBusy" :title="isAuthenticated ? '将所选文件移入回收站' : '需要登录后才能删除云端文件'"><i class="fas fa-trash-can"></i> 删除</button>
               </div>
@@ -588,7 +562,7 @@
               </div>
             </div>
 
-            <a v-if="isAuthenticated" class="settings-row" href="/admin/system#device-settings" target="_blank" rel="noopener">
+            <a v-if="isAuthenticated" class="settings-row" href="/admin/system#device-settings">
               <span class="settings-row__text"><span class="settings-row__title">本机上传偏好</span>
               <span class="settings-row__sub">设置默认节点、并行与超限回落</span></span>
             </a>
@@ -737,7 +711,7 @@
               <span class="selection-bar__info"><i class="fas fa-check-circle"></i> 已选 {{ historySelectedCount }}</span>
               <div class="selection-bar__actions">
                 <button class="btn btn--sm" @click="downloadHistorySelected" title="逐个下载所选文件"><i class="fas fa-download"></i> 下载</button>
-                <button class="btn btn--sm" @click="copyHistorySelected" :title="`按「${currentFormatLabel}」格式复制所选文件的直链`"><i class="fas fa-copy"></i> 复制链接</button>
+                <button class="btn btn--sm" @click="copyHistorySelected" :title="\`按「\${currentFormatLabel}」格式复制所选文件的直链\`"><i class="fas fa-copy"></i> 复制链接</button>
                 <button class="btn btn--sm" @click="addHistorySelectedToResults" title="把所选记录加回交付结果"><i class="fas fa-plus"></i> 加入结果</button>
                 <button class="btn btn--sm" @click="moveHistorySelectedToFolder" :disabled="!isAuthenticated || historyBatchBusy" :title="isAuthenticated ? '把所选文件移动到其它目录' : '需要登录后才能移动云端文件'"><i class="fas fa-folder-tree"></i> 移动到</button>
                 <button class="btn btn--sm btn--danger" @click="deleteHistorySelected" :disabled="!isAuthenticated || historyBatchBusy" :title="isAuthenticated ? '将所选文件移入回收站' : '需要登录后才能删除云端文件'"><i class="fas fa-trash"></i> 删除</button>
@@ -756,7 +730,7 @@
               <button class="btn btn--sm" @click="exportHistory"><i class="fas fa-file-export"></i> 导出</button>
               <button class="btn btn--sm" @click="cleanupExpiredHistory" :disabled="!uploadHistory.length || historyCleanupRunning">
                 <i :class="historyCleanupRunning ? 'fas fa-spinner fa-spin' : 'fas fa-magnifying-glass-chart'"></i>
-                {{ historyCleanupRunning ? `检查 ${historyCleanupProgress.checked}/${historyCleanupProgress.total}` : '清理失效' }}
+                {{ historyCleanupRunning ? \`检查 \${historyCleanupProgress.checked}/\${historyCleanupProgress.total}\` : '清理失效' }}
               </button>
               <span class="grow"></span>
               <button class="btn btn--sm btn--danger" @click="clearHistory" :disabled="!uploadHistory.length"><i class="fas fa-broom"></i> 清空</button>
@@ -850,7 +824,7 @@
                   </span>
                   <span class="settings-row__go"><i class="fas fa-chevron-right"></i></span>
                 </a>
-                <a href="./vault.html" class="settings-row">
+                <a href="/vault.html" class="settings-row">
                   <span class="settings-row__icon ico--sky"><i class="fas fa-shield-halved"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">密码库</span>
@@ -866,7 +840,7 @@
                   </span>
                   <span class="settings-row__go"><i class="fas fa-chevron-right"></i></span>
                 </a>
-                <a href="./webdav.html" class="settings-row">
+                <a href="/webdav.html" class="settings-row">
                   <span class="settings-row__icon ico--blue"><i class="fas fa-hard-drive"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">WebDAV 服务</span>
@@ -1222,28 +1196,5 @@
         </div>
       </transition>
       </div>
-    </div>
-
-    <script defer src="/assets/vendor/vue.global.prod.min.js"></script>
-    <!-- 二维码生成器（零依赖，分享结果面板用）。必须在 index.js 之前加载：
-         它在 index.js 的 computed 里被同步调用。 -->
-    <script defer src="/assets/vendor/qrcode.js"></script>
-    <!-- 隔空投送组件。必须在 index.js 之前加载：index.js 创建 app 时就要
-         把它注册进 components，晚于它加载会拿到 undefined。 -->
-    <script defer src="/assets/js/upload-engine.js?v=4"></script>
-    <script defer src="/assets/js/airdrop.js"></script>
-    <script defer src="/assets/js/transfer-records.js"></script>
-    <script defer src="/assets/js/transfer-center.js"></script>
-    <script defer src="/assets/js/transfer-navigation.js"></script>
-    <script defer src="/assets/js/upload-metrics.js"></script>
-    <script defer src="/assets/js/index-folder-node.js"></script>
-    <script defer src="/assets/js/index-dialog.js"></script>
-    <script defer src="/assets/js/index-history.js"></script>
-    <script defer src="/assets/js/index-share.js"></script>
-    <script defer src="/assets/js/index-thumb.js"></script>
-    <script defer src="/assets/js/index-url-transfer.js"></script>
-    <script defer src="/assets/js/index-queue-view.js"></script>
-    <script defer src="/assets/js/index.js?v=transfer-center-1"></script>
-    <script defer src="/assets/js/branding.js?v=20260927"></script>
-  </body>
-</html>
+      </template>
+</div>`;

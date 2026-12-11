@@ -1,3 +1,4 @@
+import { readPageSource, fixtureAsset } from './source-pages.mjs';
 // All data is synthetic. Chromium fixtures use in-process responses or disposable local Pages state.
 import './test-data-consistency.mjs';
 import './test-consistency-providers.mjs';
@@ -18,7 +19,7 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 const ROOT = path.resolve(process.env.KVAULT_TEST_ROOT || path.join(import.meta.dirname, '..'));
-const read = name => readFileSync(path.join(ROOT, name), 'utf8');
+const read = name => name.endsWith('.html') ? readPageSource(name,ROOT) : readFileSync(path.join(ROOT, name), 'utf8');
 const later = () => Promise.withResolvers();
 function fixture(file, env = {}) {
   let component;
@@ -37,6 +38,8 @@ function fixture(file, env = {}) {
   }
   if (file === 'assets/js/index.js') code = readUploadAppSource({ root: ROOT, engine: true });
   runInNewContext(code, ctx);
+  if (file === 'admin.html') component = ctx.KVaultAdminView;
+  if (file === 'assets/js/index.js') component = ctx.KVaultUploadConsole;
   return {component, ctx};
 }
 for (const [method, stem, field] of [['loadShares','shares','shares'],['loadShareBundles','shareBundles','bundles'],['loadTokens','token','tokens']]) {
@@ -136,7 +139,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const origin = 'http://127.0.0.1:49383';
     let auth = [503,{}], status = [503,{}], show = [503,{}], limits = [503,{}], mount = [503,{}];
-    const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
+    const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.svg':'image/svg+xml'};
     const writes = [];
     const uploadReads = [], uploadPosts = [], uploadMetrics = [];
     let uploadAuthReply;
@@ -162,7 +165,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
         : uploadAuthReply && name==='/api/manage/folders' ? [200,{folders:[]}] : null;
       if (pair) return route.fulfill({status:pair[0],json:pair[1]});
       if (!name.includes('..') && (/^\/assets\//.test(name)||/^\/\w+\.html$/.test(name))) {
-        try { return await route.fulfill({body: readFileSync(path.join(ROOT,name)),contentType:types[path.extname(name)]||'application/octet-stream'}); } catch {}
+        try { return await route.fulfill({body: readFileSync(path.join(ROOT,fixtureAsset(name))),contentType:types[path.extname(name)]||'application/octet-stream'}); } catch {}
       }
       return route.fulfill({status:404,json:{}});
     });

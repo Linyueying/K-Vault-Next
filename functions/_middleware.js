@@ -95,6 +95,7 @@ function isBlocked(paths) {
   return false;
 }
 
+import { serveStaticOr404 } from './utils/page-entry.js';
 import { emitOperationalEvent } from './utils/operational-events.js';
 import { requireOperationalD1 } from './utils/d1-authority.js';
 import { resolveCorsHeaders } from './utils/cors.js';
@@ -208,6 +209,13 @@ export async function onRequest(context) {
         'Cache-Control': 'no-store',
       },
     });
+  }
+
+  // The hottest exact assets bypass Functions via _routes.json. Keep remaining
+  // static responses on the same asset service (no database, CORS rewrite or
+  // page CSP borrowed from '/'); only strip the native HTML-on-miss fallback.
+  if (new URL(context.request.url).pathname.startsWith('/assets/')) {
+    return serveStaticOr404(context);
   }
 
   const bucket = rateBuckets.find(({ matches }) => paths.some(matches));

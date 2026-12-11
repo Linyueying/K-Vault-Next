@@ -1,3 +1,4 @@
+import { fixtureAsset } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -58,7 +59,7 @@ test('browser: version module stays off the files and auth path, then works on d
     const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({executablePath:process.env.CHROME_PATH, args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin = 'http://127.0.0.1:49532';
-    const types = {'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml'};
+    const types = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml'};
     try {
       for (const width of [1280,360]) {
         const page = await browser.newPage({viewport:{width,height:850}});
@@ -89,7 +90,7 @@ test('browser: version module stays off the files and auth path, then works on d
           }
           const filename = u.pathname.startsWith('/admin/') ? '/admin.html' : u.pathname;
           if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
-            try { return await route.fulfill({body:readFileSync(path.join(ROOT, filename)),
+            try { return await route.fulfill({body:readFileSync(path.join(ROOT,fixtureAsset(filename))),
               contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
           }
           return route.fulfill({status:404});

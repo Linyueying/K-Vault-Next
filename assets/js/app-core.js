@@ -31,6 +31,23 @@
     return SIZE_FMT.format(n / Math.pow(k, i)) + " " + SIZE_UNITS[i];
   }
 
+  /**
+   * Read sender node keys from the public Airdrop capability payload. Older
+   * sites sent strings, newer ones send {key, label, maxBytes}. This only picks
+   * from the returned list; /api/airdrop/upload still enforces availability.
+   * @param {unknown} nodes
+   * @returns {string[]} Distinct recognized node keys, in server order.
+   */
+  function airdropNodeKeys(nodes) {
+    if (!Array.isArray(nodes)) return [];
+    const keys = new Set();
+    for (const node of nodes) {
+      const key = typeof node === 'string' ? node : node?.key;
+      if (key === 'r2' || key === 'telegram') keys.add(key);
+    }
+    return Array.from(keys);
+  }
+
   /* Presentation only: never use a filename/MIME icon as a preview or trust decision. */
   var FILE_ICON_EXTENSIONS = {
     pdf: "pdf",
@@ -1179,6 +1196,7 @@
     formatTime: formatTime,
     fileIconFamily: fileIconFamily,
     fileIconClass: fileIconClass,
+    airdropNodeKeys: airdropNodeKeys,
     toastIcon: toastIcon,
     toastDuration: toastDuration,
     toastDelay: toastDelay,

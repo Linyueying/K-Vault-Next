@@ -44,8 +44,18 @@ export async function verifySettings({origin,adminContext,guestContext,activateD
     await page.getByRole('option',{name:/R2/}).click();
     assert.equal(await page.evaluate(()=>localStorage.getItem('storageMode')),'r2');
     const consolePage = await adminContext.newPage();
-    await consolePage.goto('/upload'); await consolePage.waitForFunction(()=>window.app?.storageMode==='r2' || document.querySelector('#app')?.__vue_app__?._instance?.proxy?.storageMode==='r2' || document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy?.storageMode==='r2');
-    await consolePage.close();
+    try {
+      await consolePage.goto('/upload');
+      const upload = consolePage.locator('#upload-app');
+      await upload.locator('.upload-destination').getByText('Cloudflare R2',{exact:true}).waitFor();
+      const announcement = upload.locator('.chunk-launch').getByRole('button',{name:'开始上传',exact:true});
+      if (await announcement.isVisible()) await announcement.click();
+      await upload.getByRole('button',{name:'上传选项',exact:true}).click();
+      const selectedNode = upload.locator('button.settings-row.selected');
+      await selectedNode.getByText('Cloudflare R2',{exact:true}).waitFor();
+      assert.equal(await selectedNode.count(),1,'one selected task node');
+      assert.equal(await selectedNode.isEnabled(),true,'the saved R2 is available and actually selected');
+    } finally { await consolePage.close(); }
     await page.goBack(); await menu.waitFor();
     await menu.getByRole('link',{name:/访问与安全/}).click();
     const control = page.getByRole('switch',{name:'允许访客发起投送',exact:true});

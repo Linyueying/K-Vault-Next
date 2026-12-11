@@ -1,3 +1,4 @@
+import { fixtureAsset } from './source-pages.mjs';
 import './test-consistency-telegram-api.mjs';
 import './test-consistency-targets.mjs';
 import assert from 'node:assert/strict';
@@ -245,7 +246,7 @@ test('browser: real admin read-only report handles retry, coverage and paging on
   const { chromium } = await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const origin = 'http://127.0.0.1:49531';
-  const types = { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
+  const types = { '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.html': 'text/html', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
   const empty = scope => ({ scope, coverage:'complete', scanned: 0, notChecked: 0, findings: {}, examples: [], next: null });
   const pending = {...empty('records'), coverage:'partial', scanned:12, notChecked:2,
     findings:{ indexed_r2_object_missing:1 }, examples:[{kind:'indexed_r2_object_missing',locator:'0123456789abcdef'}], next:'12'};
@@ -269,7 +270,7 @@ test('browser: real admin read-only report handles retry, coverage and paging on
         if (u.pathname.startsWith('/api/')) return request.fulfill({status:404, json:{}});
         const filename = u.pathname === '/admin/system' ? '/admin.html' : u.pathname;
         if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/admin.html')) {
-          try { return await request.fulfill({body:readFileSync(path.join(ROOT, filename)),
+          try { return await request.fulfill({body:readFileSync(path.join(ROOT, fixtureAsset(filename))),
             contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }
         return request.fulfill({status:404});

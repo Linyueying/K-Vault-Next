@@ -1,16 +1,11 @@
-import { readAdminAppSource } from './test-utils.mjs';
+import { readPageSource } from './source-pages.mjs';
+import { readAdminAppSource, readAdminOptions } from './test-utils.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+const html = readPageSource('admin.html');
 const script = readAdminAppSource(html);
-let methods, components;
-runInNewContext(script, {
-  window: {},
-  Vue: { createApp(options) { ({ methods, components } = options); return { mount() {} }; } },
-});
+const { methods, components } = readAdminOptions({},script);
 
 function setup() {
   const file = { name: 'paper.pdf', selected: false };

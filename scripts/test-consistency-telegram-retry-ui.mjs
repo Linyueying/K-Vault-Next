@@ -1,3 +1,4 @@
+import { fixtureAsset } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
     const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
     const origin='http://127.0.0.1:49538';
-    const mime={'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
+    const mime={'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
     const report=(target,fields={},through=13)=>({target,success:true,checkedAt:1,...(target==='global'?{through}:{}),checks:[{
       scope:'records',coverage:'complete',scanned:1,verified:1,notChecked:0,findings:{},skipReasons:{},examples:[],next:null,...fields,
     }]});
@@ -54,7 +55,7 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
           if(url.pathname.startsWith('/api/')) return route.fulfill({json:{}});
           const filename=url.pathname.startsWith('/admin/')?'/admin.html':url.pathname;
           if(!filename.includes('..') && (filename.startsWith('/assets/') || filename==='/admin.html')) {
-            try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
+            try { return await route.fulfill({body:readFileSync(path.join(ROOT,fixtureAsset(filename))),
               contentType:mime[path.extname(filename)]||'application/octet-stream'}); } catch {}
           }
           return route.fulfill({status:404});

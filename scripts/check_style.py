@@ -3,13 +3,16 @@
 
 用法： python3 check_style.py [file ...]
 """
-import re, sys, io, os, glob
+import re, sys, io, os
+from page_sources import pages, read_page
 
 
 def with_page_styles(path, html):
     """在原位置展开页面专用样式，让逐页规则检查实际加载的 CSS。"""
     page = os.path.basename(path)
-    sheet = {'admin.html': 'admin.css', 'index.html': 'home.css'}.get(page)
+    # Page-owned styles that used to be in the HTML remain subject to the same rules.
+    # Public and dedicated pages still carry their own original inline styles.
+    sheet = {'admin.html':'admin.css','index.html':'home.css'}.get(page)
     if not sheet:
         return html
     tag = '<link rel="stylesheet" href="/assets/css/%s">' % sheet
@@ -21,8 +24,7 @@ def with_page_styles(path, html):
 
 
 def check(path):
-    with io.open(path, encoding='utf-8') as f:
-        html = with_page_styles(path, f.read())
+    html = with_page_styles(path, read_page(os.path.basename(path)))
 
     problems = []
 
@@ -108,5 +110,5 @@ def main(paths):
 
 
 if __name__ == '__main__':
-    args = sys.argv[1:] or sorted(glob.glob('*.html'))
+    args = sys.argv[1:] or sorted(pages())
     sys.exit(1 if main(args) else 0)
