@@ -826,8 +826,7 @@ window.KVaultAdminFiles = {
          见 preSettleStage 的机理说明 */
       this.$nextTick(() => this.preSettleStage());
     },
-    /* 新分支挂载就修正越界的 scrollY。列表底板在首帧开始收起；
-       平铺仍保持锁高，避免换场带动滚动和 dock。 */
+    /* 新分支挂载就修正越界的 scrollY；平铺与列表的共用底板在首帧开始收起。 */
     preSettleStage() {
       const el = this.$refs.viewStage;
       const lockH = this._stageLockH;
@@ -851,8 +850,7 @@ window.KVaultAdminFiles = {
         // 越界只校正一次，不用逐帧滚动触发移动浏览器的地址栏伸缩。
         if (window.scrollY > y1) window.scrollTo(0, y1);
         const y = window.scrollY;
-        if (this.viewMode !== 'list' || lockH <= hNatural + 2 ||
-            y > y1 || this._prefersReducedMotion()) return;
+        if (lockH <= hNatural + 2 || y > y1 || this._prefersReducedMotion()) return;
         // 两个分支仍在切换，先把锁高交给现有的沉降动画。离场分支脱离文档流，
         // 舞台从旧高度连续过渡，不用等到原锁高定时器结束才开始收白底。
         clearTimeout(this._stageLockTimer);
@@ -896,11 +894,10 @@ window.KVaultAdminFiles = {
       const newSH = document.documentElement.scrollHeight - lockH + hNatural;
       const y1 = Math.max(0, newSH - window.innerHeight);   /* 终态合法滚动上限 */
       if (hNatural && hNatural < lockH) {
-        /* 列表舞台本身就是可见底板，滚动位置合法时也要让它平滑收起。
-           复用文件移除后的高度收敛；位置合法时不发出滚动事件。平铺舞台没有
-           可见底板，仍直接解锁，不让一块无形的空白拖慢切换。 */
+        /* 舞台底板可见；若未在首帧开始收起，位置合法时复用文件移除的高度收敛，
+           不发出额外滚动事件。 */
         if (y0 <= y1) {
-          if (this.viewMode === 'list' && lockH > hNatural + 2 && !this._prefersReducedMotion()) {
+          if (lockH > hNatural + 2 && !this._prefersReducedMotion()) {
             this._settleStageHeightAfterReflow(lockH, hNatural, 260, y0);
           } else {
             el.style.removeProperty('--stage-lock-h');

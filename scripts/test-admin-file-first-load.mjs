@@ -302,8 +302,13 @@ for (const width of [1100, 360, 320]) {
         if (++counts.files > 1) await held;
         if (failed) return route.fulfill({ status: 503, json: { error: 'temporary outage' } });
         const record = name => ({ name, metadata: { fileName: name, folderPath: '资料' } });
-        return route.fulfill({ json: { keys: [record('报告旧.txt'), ...(published ? [record('报告新.txt'), { name: '报告子项.txt', metadata: { folderPath: '资料/报告归档' } }] : [])], after: null } });
+        return route.fulfill({ json: { keys: [record('报告旧.txt'), ...(published ? [
+          record('报告新.txt'), record('报告封面.jpg'), record('报告客户端.apk'),
+          { name: '报告子项.txt', metadata: { folderPath: '资料/报告归档' } },
+        ] : [])], after: null } });
       }
+      if (path.startsWith('/thumb/')) return route.fulfill({ contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="44"><path fill="#1276a0" d="M0 0h64v44H0z"/></svg>' });
       if (path === '/api/manage/folders') {
         if (++counts.folders > 1) await held;
         return route.fulfill({ json: { folders: [{ path: '资料' }, ...(published ? [{ path: '资料/报告归档' }, { path: '资料/报告空目录' }] : [])] } });
@@ -434,8 +439,32 @@ for (const width of [1100, 360, 320]) {
     const grid = files.locator('.vault-grid');
     const gridCard = grid.getByRole('listitem').filter({ hasText: '报告新.txt' });
     await gridCard.waitFor();
-    assert.equal(await gridCard.evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
+    const gridStyle = await grid.evaluate(el => {
+      const cell = el.querySelector('.vault-card'), thumb = cell.querySelector('.card-thumb');
+      return [getComputedStyle(el).gap, getComputedStyle(cell).backgroundColor,
+        getComputedStyle(cell).borderTopWidth, getComputedStyle(thumb).backgroundColor,
+        getComputedStyle(thumb).height, getComputedStyle(cell).boxShadow];
+    });
+    assert.deepEqual(gridStyle.slice(0, 4), ['0px', 'rgba(0, 0, 0, 0)', '0px', 'rgba(0, 0, 0, 0)']);
+    assert.ok(parseFloat(gridStyle[4]) <= 52 && gridStyle[5] !== 'none', 'small icons and shared dividers');
+    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), motion.surface);
     assert.equal(await grid.locator('.row-thumb').count(), 0);
+    const image = grid.getByRole('listitem', { name: '报告封面.jpg', exact: true }).locator('.card-thumb img');
+    await image.waitFor();
+    assert.ok(await image.evaluate(async el => { await el.decode(); return el.naturalWidth > 0; }));
+    assert.equal(await grid.getByRole('listitem', { name: '报告客户端.apk', exact: true }).locator('.kv-file-icon--apk').count(), 1);
+
+    const gridAction = gridCard.getByRole('button', { name: '报告新.txt的更多操作' });
+    await grid.and(page.locator('.view-forward-enter-active, .view-back-enter-active')).waitFor({ state: 'hidden' });
+    const actionBox = await gridAction.boundingBox();
+    assert.ok(actionBox.width >= 44 && actionBox.height >= 44 && actionBox.x + actionBox.width <= width);
+    await gridAction.click();
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await grid.getByRole('listitem', { name: /报告归档/ }).click();
+    await grid.getByRole('listitem', { name: '报告子项.txt', exact: true }).waitFor();
+    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), motion.surface);
     assert.deepEqual(errors, []);
   });
 }

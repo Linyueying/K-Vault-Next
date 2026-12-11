@@ -425,74 +425,27 @@ html[data-theme="dark"] .folder-tree-row.active{background:linear-gradient(135de
 .folder-crumb.entry-location:hover{background:rgba(15,23,42,.05);color:var(--text-main);text-decoration:none}
 html[data-theme="dark"] .folder-crumb.entry-location:hover{background:rgba(255,255,255,.07)}
 .folder-crumb-sep{color:var(--text-muted);opacity:.55;flex:none}
-/* 卡片网格 */
-.vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:var(--sp-3)}
-/* 空态并入 grid/list 分支内部后（切目录零转场，见视图分支注释）：
-   网格里的空态必须横跨整行，否则只占 178px 的一列、缩在左上角。
-   列表分支是 flex 列，空态自然撑满，无需规则。 */
+/* 平铺与列表共用舞台底板；每格只画细分隔线，不再画独立卡片。 */
+.vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));align-content:start;gap:0}
+.vault-grid[role="list"]{border-radius:var(--r-md);overflow:clip}
 .vault-grid>.empty-state{grid-column:1/-1}
-/* 注意：卡片不能设 overflow:hidden —— 它会把「更多操作」弹出菜单整块裁掉。
-   圆角裁剪改由 .card-thumb 自己负责。 */
-/* 默认不带 backdrop-filter：卡片数量 = 列表长度，每张都模糊等于每帧重算 N 层，
-   hover 的 transform 又会为每张卡再建一次合成层 —— admin 列表是本项目最大单项开销。
-   底色改用 --glass-surface-flat（不透明度高一档，补偿没有 blur 时的对比度损失）。 */
-.vault-card{position:relative;--kv-corner-fill:var(--group-bg);background:var(--kv-corner-fill);border:1px solid var(--hairline);border-radius:var(--r-md);transition:border-color .18s ease,transform .2s var(--ease-apple),box-shadow .18s ease,background-color .18s ease;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
-@media(hover:hover){.vault-card:hover{border-color:rgba(var(--primary-rgb),.34);--kv-corner-fill:var(--group-bg-elevated);background:var(--kv-corner-fill);box-shadow:0 4px 12px -4px rgba(15,23,42,.08)}}
-html[data-theme="dark"] .vault-card:hover{border-color:rgba(148,163,184,.34);box-shadow:none}
-.vault-card:active{transform:scale(.99);transition-duration:.1s}
-.vault-card.selected{border-color:var(--primary);--kv-corner-fill:var(--primary-surface);background:var(--kv-corner-fill);box-shadow:0 0 0 1px rgba(var(--primary-rgb),.12)}
+.vault-card{position:relative;display:flex;flex-direction:column;text-align:center;min-width:0;min-height:104px;background:transparent;box-shadow:inset -1px 0 0 var(--hairline),inset 0 -1px 0 var(--hairline);transition:background-color .18s ease;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .vault-card.dragging,.vault-row.dragging{opacity:.45}
-.vault-card.drop-target{border-color:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,.28)}
-/* 卡片右上角下载按钮（原 .card-fav 是收藏遗留类名，语义已归位） */
-/* 卡片选中角标：替换原先常显的圆形勾选框。
-   只在选中时出现，因此不占位、不影响未选中卡片的排版密度。 */
-/* L2：`<transition name="pop">` 已从 admin.html 的行模板里移除 —— 它在 v-for 内，
-   N 个 item 就是 N 个 Transition 实例 + N 份 .transition 标记。挂载时由这条
-   animation 直接播同一个 pop，代价是失去离场（取消选中时角标直接消失）。 */
+.vault-card:focus-visible{outline-offset:-2px}
+/* 选中角标只有选中时才展示，不改变图标布局。 */
 .card-picked{position:absolute;top:10px;left:10px;z-index:4;width:24px;height:24px;border-radius:50%;background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;font-size:.68rem;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);animation:pop .26s var(--ease-spring) both}
-.card-thumb{height:132px;display:flex;align-items:center;justify-content:center;background:var(--fill-secondary);cursor:pointer;overflow:hidden;position:relative;border-bottom:1px solid var(--hairline);border-radius:calc(var(--r-md) - 1px) calc(var(--r-md) - 1px) 0 0;}
-.card-thumb img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .28s var(--ease-apple)}
-.vault-card:hover .card-thumb img{transform:scale(1.02)}
-.card-thumb>i{font-size:2.4rem;color:var(--primary);opacity:.55}
-.card-badge{position:absolute;bottom:7px;right:7px;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:2px var(--sp-2);border-radius:var(--r-pill);background:rgba(15,23,42,.55);color:#fff;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:pop .28s var(--ease-apple) backwards}
-.card-body{padding:var(--sp-2) var(--sp-3) var(--sp-3);flex:1;min-width:0}
-.card-name{font-size:.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card-meta{display:flex;gap:var(--sp-2);font-size:var(--fs-xs);color:var(--text-muted);margin-top:var(--sp-1);font-weight:600}
-.card-meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card-meta i{font-size:.66rem}
-.card-meta .push{margin-left:auto}
-/* =========================================================
-文件夹条目（与文件卡片 / 行混排在同一内容区，对齐百度网盘）
-========================================================= 
-   文件夹不是文件：没有下载 / 预览 / 大小 / 存储后端，因此单独一套视觉：
-     · 缩略图区用文件夹图标 + 品牌色底，而不是图片占位
-     · 角标写「文件夹」，替换掉文件类型角标
-     · 整块可点进入，箭头提示「进入」语义
-   尺寸、圆角、间距完全复用卡片 / 行的既有变量，保证两种条目并排时不跳脱。 */
-.card-thumb--folder{
-  background:rgba(245,158,11,.08);
-  cursor:pointer;
-}
-html[data-theme="dark"] .card-thumb--folder{
-  background:rgba(245,158,11,.09);
-}
-.card-thumb--folder>i{
-  font-size:2.6rem;color:#f59e0b;opacity:.88;
-  transition:transform .24s var(--ease-apple);
-}
-@media(hover:hover){.vault-card:hover .card-thumb--folder>i{transform:scale(1.03)}}
-/* 文件夹角标：与文件角标同位置同尺寸，只换配色，避免并排时错位 */
-.card-thumb--folder .card-badge{background:rgba(245,158,11,.86)}
-/* 文件夹专属：进入箭头（hover 时从卡片右侧滑入，给出「可进入」的动势） */
-.card-thumb--folder::after{
-  content:'\f105';font-family:'Font Awesome 6 Free';font-weight:900;
-  position:absolute;top:50%;right:12px;transform:translate(10px,-50%);
-  font-size:.9rem;color:#f59e0b;opacity:0;
-  transition:opacity .22s var(--ease-apple),transform .26s var(--ease-apple);
-}
-@media(hover:hover){.vault-card:hover .card-thumb--folder::after{opacity:.8;transform:translate(0,-50%)}}
-/* 文件夹卡片有操作按钮，hover 位移比文件卡片更克制（避免顶到邻格） */
-.vault-card.is-folder:active{transform:scale(.99)}
+.card-thumb{height:44px;margin-top:10px;display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer;color:var(--primary-text)}
+.card-thumb img{width:64px;height:100%;object-fit:cover;display:block;border-radius:var(--r-sm)}
+.card-thumb>i{font-size:1.95rem}
+.card-thumb--folder{color:#b45309}
+html[data-theme="dark"] .card-thumb--folder{color:#fcd34d}
+.file-entry-primary .kv-file-icon--apk{color:var(--c-success-text)}
+.vault-card.is-folder{cursor:pointer}
+.vault-card.is-folder .card-name{color:var(--primary-text)}
+.card-body{padding:var(--sp-1) var(--sp-3) var(--sp-3);min-width:0}
+.card-name{font-size:.86rem;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vault-card .entry-location{margin-inline:auto}
+
 /* 文件夹行：整行可点进入 */
 .vault-row.is-folder{cursor:pointer}
 .vault-row.is-folder .row-name{color:var(--primary-text)}
@@ -500,29 +453,24 @@ html[data-theme="dark"] .card-thumb--folder{
   background:rgba(245,158,11,.14);color:#b45309;
 }
 html[data-theme="dark"] .vault-row.is-folder .row-meta .tag{color:#fcd34d}
-/* 拖拽到文件夹上：卡片 / 行都要有明确的落点反馈 */
-.vault-card.is-folder.drop-target{
-  border-color:#22c55e;
-  box-shadow:0 0 0 2px rgba(34,197,94,.28);
-  --kv-corner-fill:rgba(34,197,94,.06);background:var(--kv-corner-fill);
-}
-/* 列表底板固定在舞台上，换目录时只过渡内容，不跟着离场分支一起消失。 */
+/* 让底板在切换期间留在舞台上，不跟着离场分支消失。 */
 .vault-list{display:flex;flex-direction:column;gap:0;width:100%;flex:1}
-.vault-list[role="list"]{--file-list-radius:var(--r-md);border:1px solid var(--hairline);border-radius:var(--file-list-radius);background:var(--group-bg)}
-.view-stage.has-list-surface{border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
-.has-list-surface>.vault-list[role="list"]{background:transparent;border-color:transparent}
-.has-list-surface>.vault-list>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
+.vault-list[role="list"]{--file-list-radius:var(--r-md);border:1px solid transparent;border-radius:var(--file-list-radius)}
+.view-stage{border-radius:var(--r-md);background:var(--group-bg);box-shadow:inset 0 0 0 1px var(--hairline)}
+.view-stage :is(.vault-list,.vault-grid)>.empty-state{background:transparent;border-color:transparent;box-shadow:none;backdrop-filter:none}
 @media(forced-colors:active){
-  .view-stage.has-list-surface{outline:1px solid CanvasText;outline-offset:-1px}
+  .view-stage{outline:1px solid CanvasText;outline-offset:-1px}
+  .vault-card{outline:1px solid CanvasText;outline-offset:-1px}
+  .vault-card:focus-visible{outline:2px solid Highlight;outline-offset:-2px}
 }
 .vault-row{min-height:64px;padding:var(--sp-2) var(--sp-3);border:0;background:transparent;transition:background-color .18s ease;width:100%;box-sizing:border-box;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .vault-row+.vault-row{border-top:1px solid var(--hairline)}
 .vault-row:first-child{border-start-start-radius:calc(var(--file-list-radius) - 1px);border-start-end-radius:calc(var(--file-list-radius) - 1px)}
 .vault-row:last-child{border-end-start-radius:calc(var(--file-list-radius) - 1px);border-end-end-radius:calc(var(--file-list-radius) - 1px)}
-@media(hover:hover){.vault-row:where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--fill-secondary)}}
+@media(hover:hover){:is(.vault-row,.vault-card):where(:not(.selected,.drop-target,.is-menu-open)):hover{background:var(--fill-secondary)}}
 .vault-row:focus-visible{outline-offset:-2px}
-.vault-row.selected{background:var(--primary-surface)}
-.vault-row.is-folder.drop-target{background:rgba(34,197,94,.10);outline:2px solid #22c55e;outline-offset:-2px}
+.vault-row.selected,.vault-card.selected{background:var(--primary-surface)}
+.vault-row.is-folder.drop-target,.vault-card.is-folder.drop-target{background:rgba(34,197,94,.10);outline:2px solid #22c55e;outline-offset:-2px}
 .row-thumb{position:relative;width:34px;height:34px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--primary-text);font-size:1.15rem;cursor:pointer}
 .row-thumb--folder{color:#b45309}
 html[data-theme="dark"] .row-thumb--folder{color:#fcd34d}
@@ -535,8 +483,8 @@ html[data-theme="dark"] .row-thumb--folder{color:#fcd34d}
 /* 行/卡片操作区：40px 触控目标，热区撑到 44px（HIG） */
 .row-actions,.card-actions{display:flex;align-items:center;gap:2px;flex:none;flex-wrap:nowrap;justify-content:flex-end}
 /* 卡片操作区不再贴边 */
-.card-actions{position:absolute;inset:6px 6px auto auto}
-.card-actions .act{background:var(--group-bg-elevated);border:1px solid var(--hairline);color:var(--text-main)}
+.card-actions{position:absolute;inset:3px 4px auto auto}
+.card-actions .act{width:44px;height:44px;border-radius:var(--r-sm)}
 .file-entry-primary{min-width:0}
 .vault-row .file-entry-primary{display:flex;align-items:center;gap:var(--sp-2)}
 .file-entry-subtitle{min-width:0;font-size:var(--fs-xs);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -562,7 +510,6 @@ html[data-theme="dark"] .row-thumb--folder{color:#fcd34d}
 /* 卡片内浮动勾选 */
 /* 长按多选进行中：给可选项一点"可点"的提示（光标/轻微内缩） */
 .vault-card.picking,.vault-row.picking{cursor:pointer}
-.vault-card.picking:active{transform:scale(.985)}
 .act.liked{color:#b45309}
 /* 分页 */
 .pager{display:flex;align-items:center;justify-content:center;gap:var(--sp-3);flex-wrap:wrap;margin-top:6px}
@@ -1140,8 +1087,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
 @media (prefers-contrast: more){
   :root{--text-muted:#334155;--glass-border:rgba(15,23,42,.28);--glass-border-ice:rgba(2,132,199,.5)}
   .liquid-card,.dropdown-panel,.dialog-panel,.batch-dock{background:#fff}
-  .vault-card{--kv-corner-fill:#fff;background:var(--kv-corner-fill)}
-  .view-stage.has-list-surface,.view-stage:not(.has-list-surface)>.vault-list[role="list"]{background:var(--group-bg-elevated)}
+  .view-stage{background:var(--group-bg-elevated)}
 }
 /* L5：settleBreathe 已删。改一次性过渡到静态值，保留「正在收敛」的状态语义，
    不再常驻循环（理由同 index.css .upload-zone__icon.is-settling）。 */
@@ -1216,9 +1162,7 @@ Apple 风格动效 · 应用层（首屏错峰入场）
   .file-view-options{gap:4px}
   .file-sort select{max-width:92px;padding:0 18px 0 6px;font-size:.78rem}
   .view-toggle button{width:28px;height:30px}
-  .vault-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
-  .card-thumb{height:118px}
-  .card-body{padding:var(--sp-2) var(--sp-3)}
+  .vault-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .row-actions{flex-wrap:nowrap}
   .kv-ops-grid{grid-template-columns:repeat(2,1fr)}
   .filter-sheet{grid-template-columns:1fr;padding:10px;gap:10px}
@@ -1725,9 +1669,7 @@ html[data-theme="dark"] .rec-empty{border:1px solid rgba(148,163,184,.12);box-sh
 html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:hover{background:var(--c-danger-soft)}
 .file-action-dialog .file-action-opt.is-danger:active,
 html[data-theme="dark"] .file-action-dialog .file-action-opt.is-danger:active{background:rgba(244,63,94,.18)}
-.vault-row.is-menu-open:where(:not(.selected,.drop-target)){background:var(--fill-secondary)}
-.vault-card.is-menu-open:not(.selected){--kv-corner-fill:rgba(15,23,42,.055);background:var(--kv-corner-fill);border-color:rgba(15,23,42,.08)}
-html[data-theme="dark"] .vault-card.is-menu-open:not(.selected){--kv-corner-fill:rgba(255,255,255,.07);background:var(--kv-corner-fill);border-color:rgba(148,163,184,.22)}
+:is(.vault-row,.vault-card).is-menu-open:where(:not(.selected,.drop-target)){background:var(--fill-secondary)}
 /* =========================================================
    极简设置选项样式（分组圆角卡片 + 精致弹出选择框）
    ========================================================= */
