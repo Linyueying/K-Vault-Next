@@ -408,6 +408,11 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      * @returns {void}
      */
     onDockNavKey(event) { KVaultBrand.focusBottomDock(event); },
+    /** Guard the native mouse click following a drag, not an intentional keyboard/programmatic link.
+     * @this {AdminBrandInstance} @param {MouseEvent} event @returns {void} */
+    guardDockHomeClick(event) {
+      if (event.detail && this._dockSuppressClick) event.preventDefault();
+    },
     /* 统一入口：拖拽后的合成 click 直接吞掉 */
     /**
      * @this {AdminBrandInstance}

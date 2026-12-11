@@ -3482,7 +3482,7 @@
     <span class="dock__indicator" aria-hidden="true"></span>
 
 
-    <a class="dock__btn" draggable="false" href="/" data-dock-slot="0" @click="if ($event.detail && _dockSuppressClick) $event.preventDefault()">
+    <a class="dock__btn" draggable="false" href="/" data-dock-slot="0" @click="guardDockHomeClick($event)">
       <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></svg><span>首页</span>
     </a>
     <a class="dock__btn" draggable="false" href="/admin/files" data-dock-slot="1" data-workspace-section="files" :class="{active: dockIndicatorIndex===1}" :aria-current="dockIndicatorIndex===1 ? 'page' : null" @click="followWorkspaceLink($event, 'files')">
