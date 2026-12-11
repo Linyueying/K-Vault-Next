@@ -813,3 +813,32 @@ test('browser: mobile swipes and browser Back return through file folders', {
   await expectFolder('根目录');
   assert.deepEqual(errors, []);
 });
+
+test('a departed source-folder reveal cannot select or focus a row in a newer view', async () => {
+  const { app } = setup();
+  const item = { name:'r2:sample.bin', metadata:{folderPath:'album/a'}, selected:false };
+  let complete;
+  let focusCount = 0;
+  const pending = new Promise(resolve => { complete = resolve; });
+  app.activeSection = 'files';
+  app.libraryCategory = 'image';
+  app.currentEntries = [item];
+  app.$nextTick = () => Promise.resolve();
+  app.focusFileEntry = () => { focusCount++; };
+  app.selectFolder = path => {
+    app.folderPath = path;
+    app.libraryCategory = '';
+    app._fileLoadSeq = 1;
+    return pending;
+  };
+  const reveal = app.revealEntryFolder(item);
+  // The user went Back to a category containing the same item before the folder
+  // read finished. Even if the previous read settles, the new view owns focus.
+  app.libraryCategory = 'image';
+  app.folderPath = '';
+  app._fileLoadSeq++;
+  complete();
+  await reveal;
+  assert.equal(item.selected, false);
+  assert.equal(focusCount, 0);
+});

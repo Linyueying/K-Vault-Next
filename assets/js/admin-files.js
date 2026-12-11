@@ -511,9 +511,18 @@ window.KVaultAdminFiles = {
     async revealEntryFolder(item) {
       const key = this.entryKey(item);
       this.search = '';
-      const reload = this.selectFolder(this.entryParent(item), true);
+      const destination = this.entryParent(item);
+      const reload = this.selectFolder(destination, true);
+      const listSequence = this._fileLoadSeq;
+      const navSequence = this.navSeq;
+      // A later navigation/read owns the UI even when both views contain the
+      // exact same file. Never select a stale row or steal focus after Back.
+      const stillThere = () => this.activeSection === 'files' && this.folderPath === destination &&
+        !this.libraryCategory && !this.search && !this.loadError &&
+        this._fileLoadSeq === listSequence && this.navSeq === navSequence;
       if (reload) await reload;
       await this.$nextTick();
+      if (!stillThere()) return;
       const index = this.currentEntries.findIndex(entry => this.entryKey(entry) === key);
       if (index < 0) return;
       const entry = this.currentEntries[index];
@@ -521,7 +530,7 @@ window.KVaultAdminFiles = {
       this.selectionAnchor = key;
       this.currentPage = Math.floor(index / this.pageSize) + 1;
       await this.$nextTick();
-      this.focusFileEntry(index % this.pageSize);
+      if (stillThere()) this.focusFileEntry(index % this.pageSize);
     },
     selectEntry(item, event) {
       const additive = event.metaKey || event.ctrlKey || event.key === ' ' || this.longPressActive;
