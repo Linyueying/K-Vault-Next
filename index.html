@@ -676,18 +676,20 @@
 
     /* 文件管理快捷入口 */
     .home-partition-links {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 6px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--sp-1);
       min-width: 0;
     }
     .home-partition-chip {
-      display: inline-flex;
+      display: flex;
       align-items: center;
-      height: 28px;
-      padding: 0 10px;
-      border-radius: 8px;
+      justify-content: center;
+      flex-direction: column;
+      gap: 3px;
+      min-height: 52px;
+      padding: var(--sp-1) 0;
+      border-radius: var(--r-sm);
       background: var(--fill-secondary);
       border: 1px solid var(--hairline);
       color: var(--text-sub);
@@ -697,6 +699,7 @@
       white-space: nowrap;
       transition: var(--transition);
     }
+    .home-partition-chip .kv-file-icon { font-size: 1rem; }
     .home-partition-chip:hover {
       border-color: rgba(var(--primary-rgb), 0.38);
       color: var(--primary-text);
@@ -1570,10 +1573,10 @@
             </div>
 
             <nav class="home-partition-links" id="adminPartitionLinks" aria-label="文件分类">
-              <a class="home-partition-chip" href="/admin/files?type=image&amp;scope=all">图片</a>
-              <a class="home-partition-chip" href="/admin/files?type=video&amp;scope=all">视频</a>
-              <a class="home-partition-chip" href="/admin/files?type=audio&amp;scope=all">音频</a>
-              <a class="home-partition-chip" href="/admin/files?type=document&amp;scope=all">其他文件</a>
+              <a class="home-partition-chip" href="/admin/files?type=image&amp;scope=all"><i class="kv-file-icon kv-file-icon--image" aria-hidden="true"></i>图片</a>
+              <a class="home-partition-chip" href="/admin/files?type=video&amp;scope=all"><i class="kv-file-icon kv-file-icon--video" aria-hidden="true"></i>视频</a>
+              <a class="home-partition-chip" href="/admin/files?type=audio&amp;scope=all"><i class="kv-file-icon kv-file-icon--audio" aria-hidden="true"></i>音频</a>
+              <a class="home-partition-chip" href="/admin/files?type=document&amp;scope=all"><i class="kv-file-icon kv-file-icon--file" aria-hidden="true"></i>其他文件</a>
             </nav>
 
             <div class="home-work-card__actions">

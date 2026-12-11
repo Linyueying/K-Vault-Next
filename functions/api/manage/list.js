@@ -1,6 +1,6 @@
 import { browserCategory, listBrowserCategory } from '../../utils/browser-category.js';
 import { isD1Required } from '../../utils/d1-authority.js';
-﻿import { d1FileToKey } from '../../utils/file-record.js';
+import { d1FileToKey } from '../../utils/file-record.js';
 import { isD1Enabled } from '../../utils/metadata-d1.js';
 import { ensureSchema } from '../../utils/schema.js';
 import {

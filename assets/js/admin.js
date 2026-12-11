@@ -850,7 +850,7 @@ const __kvApp = Vue.createApp({
         this.applyLibraryCategory('');
         this.search = '';
         if (this.activeSection === 'files') {
-          try { history.pushState(null, '', '/admin/files'); } catch { /* History is optional. */ }
+          try { history.pushState(null, '', '/admin/files'); this.rememberFileHref(); } catch { /* History is optional. */ }
         } else this.goSection('files', '/admin/files');
         this.loadList();
         return;
@@ -880,12 +880,13 @@ const __kvApp = Vue.createApp({
       if (name === 'access') name = 'system';
       if (name !== 'system' && !FILE_SUB_SECTIONS.includes(name)) name = 'files';
       if (this.activeSection === name) return;
-      if (this.activeSection === 'files') this._fileHref = location.pathname + location.search;
+      if (this.activeSection === 'files') this.rememberFileHref();
       if (this.activeSection === 'shares') this.clearCollectSecret();
       this.animateSectionSwitch = true;
       this.activeSection = name;
       try { history.pushState(null, '', href || (name === 'files' && this._fileHref) || (name === 'shares' ? this.collectTabHref(this.shareTab) : '/admin/' + name)); }
       catch (e) { /* 极端环境下 pushState 不可用：状态照切，只是地址栏不同步 */ }
+      if (name === 'files') this.rememberFileHref();
       KVaultQuickLook.close();
       this.openMenu = null;
       this.closeAccessSheet();
@@ -1387,7 +1388,7 @@ const __kvApp = Vue.createApp({
         // keep an ordinary in-document search unless we're leaving a URL search.
         if (target || changed || query !== null || this._fileRouteHadSearch) this.search = target ? '' : query || '';
         this._fileRouteHadSearch = query !== null;
-        if (category) this._fileHref = location.pathname + location.search;
+        this.rememberFileHref();
         const href = location.href;
         const list = changed && this.fileWorkspaceAuth === 'ready' ? this.loadList() : null;
         if (target && this.fileWorkspaceAuth === 'ready') {

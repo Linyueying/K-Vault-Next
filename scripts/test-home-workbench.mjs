@@ -504,7 +504,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       uploadBadge: document.getElementById('uploadLimitBadge').textContent.trim()
     }))()`);
     assert.equal(brandAndErr.title, '青瓷云台 · 工作台');
-    assert.ok(brandAndErr.brands.length >= 3 && brandAndErr.brands.every((b) => b === '青瓷云台'));
+    assert.deepEqual(brandAndErr.brands, ['青瓷云台','青瓷云台'], 'header and footer follow the saved brand; no third hero wordmark');
     assert.equal(brandAndErr.alertVisible, true);
     assert.equal(brandAndErr.uploadBadge, '状态暂不可用');
 
@@ -619,7 +619,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
       await new Promise((r) => setTimeout(r, 320));
       // 校验主按钮链接文字与背景色区分清晰，不被全局 a 样式覆盖
       const primaryBtnColors = await cdp.eval(`(() => {
-        const el = document.getElementById('openUploadBtn');
+        const el = document.getElementById('quickUploadBtn');
         const cs = getComputedStyle(el);
         return { color: cs.color, bg: cs.backgroundColor };
       })()`);

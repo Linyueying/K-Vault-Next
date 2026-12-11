@@ -1041,6 +1041,11 @@ window.KVaultAdminFiles = {
     },
   },
   listMethods: {
+    /** Keep the file tab's return link in sync after in-document history changes.
+     * Browser Back can leave this view without invoking goSection(). @returns {void} */
+    rememberFileHref() {
+      this._fileHref = location.pathname + location.search;
+    },
     /** Non-persistent category state; explicit file/folder locators always take priority.
      * @param {URLSearchParams} params @returns {string} */
     readLibraryCategory(params) {
@@ -1066,6 +1071,7 @@ window.KVaultAdminFiles = {
         if (type) url.searchParams.set('type', type);
         else { url.searchParams.delete('type'); url.searchParams.delete('scope'); }
         history.replaceState(history.state, '', url);
+        this.rememberFileHref();
       } catch { /* Filtering still works without history. */ }
       void this.loadList();
     },
@@ -1320,7 +1326,10 @@ window.KVaultAdminFiles = {
       const next = this.normalizeFolderPath(path);
       const leaveCategory = Boolean(this.libraryCategory);
       if (next === this.folderPath && !leaveCategory) return;
-      if (recordHistory) recordFolderStep(this.folderPath, next);
+      if (recordHistory) {
+        recordFolderStep(this.folderPath, next);
+        this.rememberFileHref();
+      }
       if (leaveCategory) this.applyLibraryCategory('');
       /* 方向感知转场：进入子目录（路径深度增加）→ view-forward，新目录从右侧
          推入、旧目录向左退出；返回上级/根目录（深度减少）→ view-back，方向相反。

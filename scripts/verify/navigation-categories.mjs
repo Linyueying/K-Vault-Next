@@ -10,9 +10,9 @@ import { withNavigationFixture } from './navigation-pages-fixture.mjs';
 
 // IDs deliberately sort the sparse images after a completely unrelated first page.
 function dataset() {
-  return [...Array.from({length:201},(_,i)=>['note-'+i+'.txt','docs','document']),
+  return [...Array.from({length:201},(_,i)=>['note-'+i+'.txt',i===1?'docs/nested':'docs','document']),
     ['gallery-first.HEIF','album/a','image'],['gallery-second.AVIF','album/b','image'],
-    ['hidden.jpg','album/a','image',true],['clip.OGG','videos','video'],
+    ['hidden.jpg','album/a','image',true],['','docs','document'],['clip.OGG','videos','video'],
     ...Array.from({length:204},(_,i)=>['sound-'+i+'.opus','music','audio'])]
     .map(([name,folder,type,trash],i)=>({id:'nav-'+String(i).padStart(4,'0'), name, folder, type, trash:!!trash}));
 }
@@ -62,7 +62,7 @@ async function readLibrary(env, type) {
 }
 
 async function exercise(env,d1) {
-  const expected=dataset().filter(r=>!r.trash);
+  const expected=dataset().filter(r=>!r.trash && r.name);
   const wanted=type=>expected.filter(r=>!type || r.type===type).map(r=>r.name).sort();
   const metrics={};
   for(const type of [null,'image','video','audio','document']) {
@@ -84,11 +84,17 @@ async function exercise(env,d1) {
     assert.deepEqual(privateReads,[]);
     assert.equal((await env.guestContext.request.get('/api/manage/list?view=browser&scope=all&type=image')).status(),401);
     await page.addInitScript(()=>{localStorage.setItem('adminViewMode','list');localStorage.setItem('fileType','audio');localStorage.setItem('adminFolderPath','music')});
+    const homeReads=[];
+    const onHomeRequest=req=>{if(new URL(req.url()).pathname.startsWith('/api/manage/'))homeReads.push(req.url());};
+    page.on('request',onHomeRequest);
     await page.goto(env.origin+'/');
     const category=page.getByRole('navigation',{name:'文件分类'}).getByRole('link',{name:'图片',exact:true});
     const seenResponses=[];
     page.on('response',r=>{const u=new URL(r.url());if(u.pathname==='/api/manage/list' && u.searchParams.get('type')==='image')seenResponses.push(r.status())});
     const start=performance.now();
+    await category.waitFor();
+    page.off('request',onHomeRequest);
+    assert.deepEqual(homeReads,[],'home category links do not prefetch private listings');
     await category.click(); const section=page.locator('[data-section="files"]');
     const row=section.getByRole('listitem',{name:'gallery-second.AVIF',exact:true}); await row.waitFor();
     metrics.uiReadyMs=Math.round(performance.now()-start);
@@ -104,10 +110,38 @@ async function exercise(env,d1) {
     await page.goForward(); await section.locator('.toolbar-crumbs').getByText('b',{exact:true}).waitFor();
     await page.reload(); await row.waitFor();
     // A real explicit locate beats the category and the stored folder/type.
-    const text=expected[0];
+    const text=expected.find(r=>r.name==='note-200.txt'); // Same rendered page as the child folder.
     await page.goto(env.origin+'/admin/files?type=image&scope=all&locate='+encodeURIComponent('r2:'+text.id+'.bin'));
     await section.getByRole('listitem',{name:text.name,exact:true}).waitFor();
     await section.locator('.toolbar-crumbs').getByText('docs',{exact:true}).waitFor();
+    await section.getByRole('listitem',{name:'nested，文件夹',exact:true}).click();
+    await section.locator('.toolbar-crumbs').getByText('nested',{exact:true}).waitFor();
+    await page.goBack();
+    const focused=section.getByRole('listitem',{name:text.name,exact:true});
+    await focused.waitFor();
+    await page.waitForFunction(key => document.activeElement?.getAttribute('data-entry-key')===key,'file:r2:'+text.id+'.bin');
+    // Explicit q survives independently of locating a file or restoring a device preference.
+    await page.goto(env.origin+'/admin/files?type=image&scope=all&q=gallery-first');
+    await section.getByRole('listitem',{name:'gallery-first.HEIF',exact:true}).getByRole('button',{name:'album/a',exact:true}).click();
+    await page.goBack();
+    assert.equal(await section.getByRole('searchbox').inputValue(),'gallery-first');
+    await section.locator('.toolbar-crumbs').getByText('图片 · 全部目录',{exact:true}).waitFor();
+    assert.equal(await section.getByRole('combobox',{name:'搜索范围'}).count(),0,'no conflicting current-folder selector in an all-library category');
+    await section.getByRole('listitem',{name:'gallery-first.HEIF',exact:true}).waitFor();
+    assert.equal(await section.getByRole('listitem',{name:'gallery-second.AVIF',exact:true}).count(),0);
+    // Clearing a category from a different file tool must also replace the remembered
+    // URL, even if Back leaves its new root view before an in-app section switch.
+    const dock=page.getByRole('navigation',{name:'主导航'});
+    const fileTools=page.getByRole('navigation',{name:'文件工具'});
+    await fileTools.getByRole('link',{name:'回收站',exact:true}).click();
+    await fileTools.getByRole('link',{name:'全部文件',exact:true}).click();
+    await page.waitForURL(u=>u.pathname==='/admin/files' && !u.search);
+    await section.getByRole('listitem',{name:'docs，文件夹',exact:true}).waitFor();
+    await page.goBack();
+    await page.waitForURL(u=>u.pathname==='/admin/trash');
+    await dock.getByRole('link',{name:'文件',exact:true}).click();
+    await section.getByRole('listitem',{name:'docs，文件夹',exact:true}).waitFor();
+    assert.equal(new URL(page.url()).search,'','File tab URL and root results agree after Back');
     if(d1){
       const tools=page.getByRole('navigation',{name:'文件工具'});
       for (const [name,path,fragment] of [['分享与合集','/admin/shares','/api/manage/shares'],['收文件','/admin/shares','/api/manage/collect'],['回收站','/admin/trash','/api/manage/trash']]) {

@@ -204,7 +204,7 @@
         </svg>
         <input ref="searchInput" type="search" v-model="search" placeholder="搜索文件和文件夹"
                aria-label="搜索文件和文件夹" @keydown.esc="onSearchEscape">
-        <select v-if="search.trim()" v-model="searchScope" aria-label="搜索范围">
+        <select v-if="search.trim() && !libraryCategory" v-model="searchScope" aria-label="搜索范围">
           <option value="folder">当前目录</option>
           <option value="all">全部目录</option>
         </select>
