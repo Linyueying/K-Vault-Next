@@ -1,3 +1,5 @@
+// @ts-check
+
 import { deletePartStates, deleteResumeMap, readR2Completion } from '../chunk-state.js';
 import { isR2PublicationClaim, reconcileR2Publication } from '../r2-publication.js';
 import { isSampledUpload } from '../upload-integrity.js';
@@ -7,8 +9,36 @@ import { unresolvedStagedWrite } from '../staged-upload-commit.js';
 import { removePendingMultipart } from './cleanup.js';
 import { contentChangedResponse, jsonResponse, replyToCompletionReceipt } from './contract.js';
 
-// Reconcile a durable R2 receipt before considering the live KV task. An
-// in-progress publication may return a pending response instead of a result.
+/** @typedef {import('./cleanup.js').CompletionCleanupKv} CompletionCleanupKv */
+/** @typedef {import('./contract.js').CompletionReceipt & {ownerId?: string, expiresAt?: number|string}} CompletionSnapshot */
+
+/**
+ * Replay reads an R2 receipt and may reconcile a publication claim. It does
+ * not delete R2 objects; cleanup's delete-only bucket is not this capability.
+ * @typedef {object} CompletionReplayR2
+ * @property {(key: string) => Promise<{json: () => Promise<unknown>}|null>} get
+ * @property {(key: string) => Promise<import('../r2-publication.js').R2ObjectHead|null>} head
+ * @property {(key: string, value: string, options: {httpMetadata: {contentType: string}}) => Promise<unknown>} put
+ */
+
+/** @typedef {{img_url: Pick<CompletionCleanupKv, 'get'>, DB?: unknown}} CompletionReplayBindings */
+/**
+ * Publication recovery also reads the exact legacy KV metadata record.
+ * DB remains a delegated runtime binding; this is not a full Pages Env type.
+ * @typedef {CompletionReplayBindings & {img_url: CompletionCleanupKv & {getWithMetadata: (key: string) => Promise<import('../file-record.js').RawKvFileRecord|null>}, R2_BUCKET?: CompletionReplayR2}} CompletionR2ReplayBindings
+ */
+/** @typedef {{env: CompletionR2ReplayBindings, waitUntil?: (operation: Promise<unknown>) => void}} CompletionReplayContext */
+
+/**
+ * Reconcile a durable R2 receipt before considering the live KV task. An
+ * in-progress publication may return a pending response instead of a result.
+ * @param {CompletionReplayContext} context
+ * @param {string} uploadId
+ * @param {{totalChunks?: number}|null} taskData
+ * @param {string} ownerId
+ * @param {string|null} completionSha256
+ * @returns {Promise<Response|null>} Null lets the handler proceed with the live task.
+ */
 export async function replayR2Completion(context, uploadId, taskData, ownerId, completionSha256) {
   const { env } = context;
   const receipt = await readR2Completion(env, uploadId);
@@ -32,16 +62,24 @@ export async function replayR2Completion(context, uploadId, taskData, ownerId, c
   return null;
 }
 
-// Missing task state need not mean a missing result. Honor saved results and
-// outstanding provider writes before reporting expiry.
+/**
+ * Missing task state need not mean a missing result. Honor saved results and
+ * outstanding provider writes before reporting expiry.
+ * @param {CompletionReplayBindings} env Telegram session IDs require the existing D1 binding.
+ * @param {string} uploadId
+ * @param {string} ownerId
+ * @param {boolean} nativeS3Id Whether the ID belongs to the native S3 flow.
+ * @param {string|null} completionSha256
+ * @returns {Promise<Response>} A saved/pending result, an ownership error, or expiry.
+ */
 export async function replayExpiredTask(env, uploadId, ownerId, nativeS3Id, completionSha256) {
   if (nativeS3Id) return jsonResponse({ error: '上传任务不存在或已过期', code: 'UPLOAD_EXPIRED' }, 404);
   // 任务已删除 ≠ 一定失败：成功完成后的 10 分钟内留有响应快照。
   // 网络抖动导致客户端没收到首次响应而重发 complete 时，
   // 这里重放同一结果，而不是让用户面对「任务不存在」去全量重传。
-  const doneSnapshot = await env.img_url.get(`upload-done:${uploadId}`, {
+  const doneSnapshot = /** @type {CompletionSnapshot|null} */ (await env.img_url.get(`upload-done:${uploadId}`, {
     type: 'json',
-  });
+  }));
   if (doneSnapshot && Number.isFinite(Number(doneSnapshot.expiresAt)) &&
       Date.now() < Number(doneSnapshot.expiresAt)) {
     if (doneSnapshot.ownerId !== ownerId) {
