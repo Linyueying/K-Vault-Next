@@ -40,8 +40,9 @@ async function outbound(req) {
   bad.push(req.method+' '+url.hostname);return new Response(null,{status:404});
 }
 async function assets(request) {
-  const {pathname:path}=new URL(request.url);
-  if(!/^\/(?:upload\.html|assets\/[A-Za-z0-9_./-]+)$/.test(path) || path.includes('..')) return new Response(null,{status:404});
+  const pathname=new URL(request.url).pathname;
+  const path=pathname==='/' ? '/index.html' : pathname;
+  if(!/^\/(?:index\.html|assets\/[A-Za-z0-9_./-]+)$/.test(path) || path.includes('..')) return new Response(null,{status:404});
   const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.woff2':'font/woff2','.png':'image/png'};
   try {return new Response(await readFile(join(repo,path)),{headers:{'Content-Type':types[extname(path)]||mime}});}
   catch { return new Response(null,{status:404}); }

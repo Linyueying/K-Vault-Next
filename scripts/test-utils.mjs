@@ -1,3 +1,4 @@
+import { readPageSource } from './source-pages.mjs';
 /**
  * 测试共用工具：在内存 SQLite 上按顺序应用全部迁移。
  *
@@ -13,6 +14,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import { uploadScripts } from '../assets/js/single/upload-assets.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -22,7 +24,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = join(__dirname, '..');
 
 // Execute the synchronous page-specific scripts in the same order as the real admin entry.
-export function readAdminAppSource(html = readFileSync(join(ROOT, 'admin.html'), 'utf8'), root = ROOT) {
+export function readAdminAppSource(html = readPageSource('admin.html'), root = ROOT) {
   const footer = html.split('<script src="/assets/vendor/qrcode.js"></script>')[1] || '';
   const files = [...footer.matchAll(/<script src="\/(assets\/js\/[\w-]+\.js)"><\/script>/g)].map(m => m[1]);
   if (files.at(-1) !== 'assets/js/admin.js' || new Set(files).size !== files.length) {
@@ -31,13 +33,16 @@ export function readAdminAppSource(html = readFileSync(join(ROOT, 'admin.html'),
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
 }
 
-// Capture the Vue options from the shipped entrypoint, not text between two adjacent methods.
-export function readAdminOptions(globals = {}) {
-  let options;
-  runInNewContext(readAdminAppSource(), { window: {}, ...globals,
-    Vue: { createApp(app) { options = app; return { mount() {} }; } },
-  });
-  return options;
+/** Read the real workspace child options using the same ordered registration scripts.
+ * @param {object} [globals] Synthetic dependencies.
+ * @param {string} [source] Actual registration scripts.
+ * @returns {any} The component installed by the admin view.
+ */
+export function readAdminOptions(globals = {}, source = readAdminAppSource()) {
+  const context = { window: {}, ...globals };
+  runInNewContext(source, context);
+  if (!context.window.KVaultAdminView) throw Error('Admin scripts did not export their workspace component');
+  return context.window.KVaultAdminView;
 }
 
 /** 迁移目录（按文件名升序 = 执行顺序）。 */
@@ -137,17 +142,11 @@ export function installFixedLengthStream() {
   };
 }
 
-// The upload workbench's page modules are deferred classic scripts. Read their actual order.
+// VM transport tests execute the same workbench modules and order used by the real child.
 export function readUploadAppSource({ root = ROOT, engine = false } = {}) {
-  const html = readFileSync(join(root, 'upload.html'), 'utf8');
-  const tags = [...html.matchAll(/<script\b([^>]*?)\bsrc=["']\/(assets\/js\/index(?:-[\w-]+)?\.js)(?:\?[^"']*)?["']([^>]*)><\/script>/gi)];
-  const files = tags.map(([, before, file, after]) => {
-    const attrs = before + ' ' + after;
-    if (!/\bdefer\b/i.test(attrs) || /\basync\b|\btype\s*=\s*["']module["']/i.test(attrs)) throw new Error('Expected a deferred classic upload script: ' + file);
-    return file;
-  });
-  if (files.at(-1) !== 'assets/js/index.js' || new Set(files).size !== files.length) throw new Error('Expected upload modules followed by one index.js');
-  if (engine) files.unshift('assets/js/upload-engine.js');
-  if (html.includes('/assets/js/device-preferences.js')) files.unshift('assets/js/device-preferences.js');
-  return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
+  const files = uploadScripts.filter(url => /^\/assets\/js\/index(?:-[\w-]+)?\.js$/.test(url));
+  if (files.at(-1) !== '/assets/js/index.js' || new Set(files).size !== files.length) throw new Error('Expected one upload component registration');
+  if (engine) files.unshift('/assets/js/upload-engine.js');
+  files.unshift('/assets/js/device-preferences.js');
+  return files.map(url => readFileSync(join(root, url.slice(1)), 'utf8')).join('\n');
 }

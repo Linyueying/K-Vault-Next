@@ -1,59 +1,8 @@
-<!DOCTYPE html>
-<html lang="zh-CN" data-default-system-theme data-product-corners data-theme="light" data-own-theme-toggle>
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>K-Vault · 管理后台</title>
-<link rel="icon" type="image/x-icon" href="/assets/img/favicon.ico">
-<link rel="apple-touch-icon" href="/assets/img/logo-180.png">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f0f7ff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#070d19" media="(prefers-color-scheme: dark)">
-<link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
-<link rel="stylesheet" href="/assets/vendor/glassfx/glass.css">
-<link rel="stylesheet" href="/assets/css/design-system.css">
-<link rel="stylesheet" href="/assets/css/theme.css">
-<link rel="stylesheet" href="/assets/css/transfer-console.css">
-<script src="/assets/js/device-preferences.js"></script>
-<script src="/assets/js/theme.js?v=20260305"></script>
-<link rel="stylesheet" href="/assets/css/passkey.css">
-<script src="/assets/js/app-core.js"></script>
-<script src="/assets/js/transfer-center.js"></script>
-<script defer src="/assets/js/transfer-navigation.js"></script>
-<script src="/assets/js/download-engine.js"></script>
-  <link rel="stylesheet" href="/assets/css/quick-look.css">
-  <script defer src="/assets/js/preview-gestures.js"></script>
-  <script defer src="/assets/js/quick-look.js"></script>
-<script src="/assets/vendor/webauthn/browser.js"></script>
-<script src="/assets/js/passkey.js"></script>
-<script src="/assets/js/transfer-records.js"></script>
-<script src="/assets/js/collect-admin.js"></script>
-<script src="/assets/js/upload-metrics.js"></script>
-<script src="/assets/js/upload-engine.js"></script>
-<script src="/assets/js/admin-upload-ui.js"></script>
-<link rel="stylesheet" href="/assets/css/admin.css">
-<link rel="stylesheet" href="/assets/css/product-controls.css">
-<script src="/assets/js/product-controls.js"></script>
-<script type="module" src="/assets/js/product-corner-path.js"></script>
-</head>
-<body>
+// @ts-check
+// Authored, inert markup. Data and event handlers belong to the view, never the document shell.
+export default `<div id="app" :class="{'is-booted': booted}">
 
-<div class="ambient-glow">
-  <div class="ambient-orb orb-1"></div>
-  <div class="ambient-orb orb-2"></div>
-</div>
-
-<noscript>
-  <div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
-    <p style="font-size:1.15rem;font-weight:800;color:#0f172a">需要启用 JavaScript</p>
-    <p style="margin-top:10px;color:#475569;line-height:1.7;font-size:.9rem">
-      管理后台依赖 JavaScript 运行。请在浏览器设置中开启后刷新本页。
-    </p>
-  </div>
-</noscript>
-
-<div id="app" v-cloak :class="{'is-booted': booted}">
-
+  <div class="ambient-glow" aria-hidden="true"><div class="ambient-orb orb-1"></div><div class="ambient-orb orb-2"></div></div>
   <!-- ===== 顶栏 ===== -->
   <div class="kv-header-wrap kv-header-wrap--static admin-header-wrap">
     <header class="kv-header" data-kv-header>
@@ -1104,7 +1053,7 @@
           </ul>
           <div v-if="collectAdmin.locators" class="rec-notice">
             <div class="rec-notice__head"><strong>Telegram 定位名</strong><button type="button" class="rec-act" @click="collectAdmin.locators = null">收起</button></div>
-            <pre v-if="collectAdmin.locators.length" class="collect-manage__locators">{{ collectAdmin.locators.map(item => item.name).join('\n') }}</pre>
+            <pre v-if="collectAdmin.locators.length" class="collect-manage__locators">{{ collectAdmin.locators.map(item => item.name).join('\\n') }}</pre>
             <p v-else>暂无待核对的 Telegram 消息。</p>
           </div>
           <div v-if="collectAdmin.hasMoreEntries" class="rec-toolbar">
@@ -2626,7 +2575,7 @@
         </div>
 
         <!-- 提交按钮。
-             必须显式放一个按钮：此前 `submitTokenForm` 只挂在名称输入框的
+             必须显式放一个按钮：此前 \`submitTokenForm\` 只挂在名称输入框的
              @keyup.enter 上，桌面端按回车能提交，**移动端没有回车键就无路可走**
              —— 表单填完却找不到任何可点的提交入口。
              桌面端按回车仍然照旧可用（未移除原快捷键）。 -->
@@ -2953,7 +2902,7 @@
   <!-- /.section-host -->
 
   <dialog ref="fileActionDialog" class="file-action-dialog kv-command-surface"
-          :aria-label="fileActionItem ? (fileActionItem.trashEntry ? fileActionItem.name : entryName(fileActionItem)) + '的操作' : `已选 ${selectedCount} 项的操作`"
+          :aria-label="fileActionItem ? (fileActionItem.trashEntry ? fileActionItem.name : entryName(fileActionItem)) + '的操作' : \`已选 \${selectedCount} 项的操作\`"
           @click.self="closeFileActions()" @cancel.prevent="closeFileActions()" @close="restoreFileActionFocus">
     <div class="file-action-body" role="menu">
       <div v-for="group in fileActionGroups" :key="group[0].id" class="file-action-group">
@@ -3327,7 +3276,7 @@
            后者在 admin 里完全没有样式来源（.share-keep 定义在 index.css，
            而 admin 不引那个文件），会渲染成浏览器默认的方形复选框，
            和整页的圆角胶囊风格对不上。
-           真 input 放在 .check 内部 —— .check 自带 `input{opacity:0;width:0}`
+           真 input 放在 .check 内部 —— .check 自带 \`input{opacity:0;width:0}\`
            把它藏起来，只保留 v-model 的可访问性与键盘操作。 -->
       <label class="share-keep-check" v-if="bundleMode === 'folder'">
         <span class="check" :class="{ on: bundleFolder.includeSubfolders }">
@@ -3472,63 +3421,6 @@
   </aside>
 
   <!-- ===== 底部 Dock：板块分页导航 ===== -->
-  <nav class="dock kv-bottom-dock" aria-label="主导航" data-workspace-dock
-       ref="dockEl"
-       :class="{ 'is-dragging': dockDragActive }"
-       :style="{ '--dock-pos': dockDragActive ? dockDrag.pos : dockIndicatorIndex }"
-       @keydown="onDockNavKey"
-       @pointerdown="onDockPointerDown"
-       @pointermove="onDockPointerMove"
-       @pointerup="onDockPointerUp"
-       @pointercancel="onDockPointerCancel">
-    <span class="dock__indicator" aria-hidden="true"></span>
 
-
-    <a class="dock__btn" draggable="false" href="/" data-dock-slot="0" @click="guardDockHomeClick($event)">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2z"/></svg><span>首页</span>
-    </a>
-    <a class="dock__btn" draggable="false" href="/admin/files" data-dock-slot="1" data-workspace-section="files" :class="{active: dockIndicatorIndex===1}" :aria-current="dockIndicatorIndex===1 ? 'page' : null" @click="followWorkspaceLink($event, 'files')">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg><span>文件</span>
-    </a>
-    <a class="dock__btn" draggable="false" href="/admin/system" data-dock-slot="2" data-workspace-section="system" :class="{active: dockIndicatorIndex===2}" :aria-current="dockIndicatorIndex===2 ? 'page' : null" @click="followWorkspaceLink($event, 'system')">
-      <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h5m4 0h9M3 12h9m4 0h5M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>设置</span>
-    </a>
-  </nav>
   </div>
-</div>
-
-<!-- Vue 3 全局构建（含模板编译器）。与 index.html 同一套运行时，不引 @vue/compat。 -->
-<script src="/assets/vendor/vue.global.prod.min.js"></script>
-<!-- 二维码生成器（零依赖，分享结果面板与分享管理列表用）。
-     顺序与 index.html 一致：排在 Vue 之后、业务脚本之前。它只挂 window.QRCode，
-     由 computed 同步调用，只要在 mount 之前就绪即可。 -->
-<script src="/assets/vendor/qrcode.js"></script>
-<script>
-/* 启动兜底：CDN 被拦截 / 网络异常时，#app 会永远带着 v-cloak 保持空白。
-   8 秒后仍未挂载就渲染一个可操作的错误页。 */
-setTimeout(function () {
-  var el = document.getElementById('app');
-  if (el && el.hasAttribute('v-cloak')) {
-    el.removeAttribute('v-cloak');
-    el.innerHTML =
-      '<div style="max-width:520px;margin:80px auto;padding:0 24px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif">' +
-        '<p style="font-size:1.15rem;font-weight:800;color:#0f172a">脚本加载失败</p>' +
-        '<p style="margin-top:10px;color:#475569;line-height:1.7;font-size:.9rem">请检查网络连接后重试。</p>' +
-        '<button onclick="location.reload()" style="margin-top:18px;padding:12px 26px;border-radius:999px;border:0;' +
-        'background:#0284c7;color:#fff;font-size:.9rem;font-weight:700;cursor:pointer">重新加载</button>' +
-      '</div>';
-  }
-}, 8000);
-</script>
-<script src="/assets/js/admin-format.js"></script>
-<script src="/assets/js/admin-settings-groups.js"></script>
-<script src="/assets/js/admin-settings-access.js"></script>
-<script src="/assets/js/admin-settings-storage.js"></script>
-<script src="/assets/js/admin-settings-brand.js"></script>
-<script src="/assets/js/admin-airdrop.js"></script>
-<script src="/assets/js/admin-shares.js"></script>
-<script src="/assets/js/admin-folder-node.js"></script>
-<script src="/assets/js/admin-files.js"></script>
-<script src="/assets/js/admin.js"></script>
-</body>
-</html>
+</div>`;

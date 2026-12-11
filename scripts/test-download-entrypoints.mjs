@@ -1,3 +1,4 @@
+import { readPageSource } from './source-pages.mjs';
 import { readAdminOptions } from './test-utils.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -10,6 +11,7 @@ const source = name => readFileSync(new URL('../' + name, import.meta.url), 'utf
 const coreSource = source('assets/js/app-core.js');
 const downloadEngineSource = source('assets/js/download-engine.js');
 const shareSource = source('share.html');
+const shareTemplate = readPageSource('share.html');
 const homeSource = source('assets/js/index.js');
 const directSource = source('assets/js/direct-download.js');
 const BIG = 500 * 1024 * 1024;
@@ -32,6 +34,15 @@ test('shared presentation uses distinct, safe file families', () => {
   assert.equal(cls('安卓.apk.zip'), 'kv-file-icon kv-file-icon--archive');
   assert.equal(cls('unknown.__proto__'), 'kv-file-icon kv-file-icon--file');
   assert.equal(cls('"><img src=x>'), 'kv-file-icon kv-file-icon--file');
+});
+
+test('legacy and structured public Airdrop capabilities supply only known node keys to home senders', () => {
+  const window = {};
+  vm.runInNewContext(coreSource, {window});
+  for (const [input,expected] of [[null,[]], [[null,{key:'r2'},'unknown','r2',{key:'telegram'}],['r2','telegram']],
+    [['telegram','r2'],['telegram','r2']], [[{label:'R2'},{}],[]]]) {
+    assert.deepEqual([...window.KVault.airdropNodeKeys(input)],expected);
+  }
 });
 
 function section(text, first, last) {
@@ -414,8 +425,8 @@ test('share native fallback also hands the real guard a credential-free page', a
 });
 
 test('share click binding and MouseEvent cannot accidentally opt into browser storage', async () => {
-  assert.equal((shareSource.match(/@click="startFastDownload\(\)"/g) || []).length, 1);
-  assert.match(shareSource, /@click="downloadShareFile\(info\)"/);
+  assert.equal((shareTemplate.match(/@click="startFastDownload\(\)"/g) || []).length, 1);
+  assert.match(shareTemplate, /@click="downloadShareFile\(info\)"/);
   let picked = 0;
   const h = mount('share', {
     picker: async () => { picked++; throw new DOMException('picker closed', 'AbortError'); },
@@ -511,7 +522,7 @@ test('home continues marking 404/410 files missing instead of falling back', asy
 test('standalone preview button routes its protected URL through HEAD and three finite ranges', async () => {
   const requests = [];
   const entry = 'assets/js/preview-page.js';
-  assert.ok(source('preview.html').includes(`<script src="/${entry}"></script>`));
+  assert.ok(readPageSource('preview.html').includes(`src="/${entry}"`));
   const preview = source(entry);
   assert.match(preview, /els\.downloadBtn\.addEventListener\("click", downloadFile\)/);
   const h = mount('home', { size: 12, fetch: async (input, options) => {
@@ -562,9 +573,11 @@ for (const page of ['index.html', 'index2.html']) {
       }
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
-    const body = section(source(page), '    async function downloadAirdropFiles(files)', '\n    }\n');
+    const owner = source(page === 'index.html' ? 'assets/js/single/home-behavior.js' : 'index2.html');
+    const indent = owner.match(/^( *)async function downloadAirdropFiles\(files\)/m)[1];
+    const body = section(owner, indent + 'async function downloadAirdropFiles(files)', '\n' + indent + '}\n');
     const fileStatus = page === 'index.html'
-      ? section(source(page), '    function setFileStatusText(', '    function absUrl(') : '';
+      ? section(owner, 'function setFileStatusText(', 'function absUrl(') : '';
     const receive = h.run(fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
@@ -584,8 +597,8 @@ for (const page of ['index.html', 'index2.html']) {
 test('review and browser actions do not reintroduce executable download bypasses', async () => {
   const root = new URL('../', import.meta.url);
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
-  const javascript = readdirSync(new URL('assets/js/', root))
-    .filter(name => name.endsWith('.js') && name !== 'download-engine.js').map(name => 'assets/js/' + name);
+  const javascript = readdirSync(new URL('assets/js/', root), {recursive: true})
+    .filter(name => /\.m?js$/.test(name) && name !== 'download-engine.js').map(name => 'assets/js/' + name);
   for (const path of [...pages, ...javascript]) {
     const code = source(path);
     assert.doesNotMatch(code, /<a\b[^>]*\s(?::?download)(?:[\s=>])|\.download\s*=(?!=)|setAttribute\(\s*['"]download['"]|\b(?:downloadResumable|prepareResumableDownload)\s*\(/,
@@ -598,7 +611,7 @@ test('review and browser actions do not reintroduce executable download bypasses
   // Check what the browser receives instead of assuming the template lives in the route source.
   const { telegramDownloadPage } = await import('../functions/file/[[path]].js');
   const generated = await telegramDownloadPage('sample.bin', 42).text();
-  for (const [pagePath, html] of [...requiredPages.map(path => [path, source(path)]), ['/file (Telegram page)', generated]]) {
+  for (const [pagePath, html] of [...requiredPages.map(path => [path, readPageSource(path)]), ['/file (Telegram page)', generated]]) {
     const corePos = html.indexOf('/assets/js/app-core.js');
     const enginePos = html.indexOf('/assets/js/download-engine.js');
     assert.ok(corePos >= 0 && enginePos > corePos, pagePath + ' must load download-engine.js after app-core.js');

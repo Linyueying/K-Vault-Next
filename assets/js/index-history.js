@@ -15,8 +15,9 @@
       ] }; },
     computed: {
       loginUrl() {
-        const back = window.location.pathname + window.location.search;
-        return "/login.html?redirect=" + encodeURIComponent(back);
+        const back = this.routeHref ? new URL(this.routeHref, window.location.origin) : window.location;
+        const target = back.pathname + back.search;
+        return "/login.html?redirect=" + encodeURIComponent(target);
       },
       historyStats() {
         const list = this.uploadHistory || [];
@@ -297,18 +298,23 @@
         if (outcome.kind === "handed-off") this.showToast(`已交给浏览器保存 ${list.length} 条记录`, "success");
       },
       async checkAuth() {
+        const epoch = this.uploadAccessEpoch;
         this.authChecking = true;
-        this.selectHistoryScope("");
+        // During a new, gated route check keep already-authenticated owners and their outstanding
+        // receipts; toggling the shared history off here would destroy the admin uploader's handles.
+        const keepingOwner = Boolean(window.KVaultWorkspace && this.transferRecordsAllowed);
+        if (!keepingOwner) this.selectHistoryScope("");
         this.transferRetryRecord = null;
         ++this.uploadFolderReadSeq; // ignore late directory responses from a previous identity
         this.uploadFolders = []; this.uploadFoldersFetched = false; this.expandedFolders = {};
         this.folderPath = "";
         this.uploadNodeMessage = "";
-        this.isAuthenticated = this.transferRecordsAllowed = false;
-        window.KVaultTransferCenter?.setHistoryEnabled(false);
+        if (!keepingOwner) this.isAuthenticated = this.transferRecordsAllowed = false;
+        if (!window.KVaultWorkspace) window.KVaultTransferCenter?.setHistoryEnabled(false);
         try {
           const res = await fetch("/api/auth/check?upload=1", { credentials: "include" });
           const data = await res.json();
+          if (epoch !== this.uploadAccessEpoch) return;
           if (!res.ok || typeof data?.authRequired !== "boolean" || typeof data?.authenticated !== "boolean") throw new Error("上传权限检查失败");
           // 隔空投送能力：无论后面走哪个分支（含访客早退），都要先落到 data 上。
           // 未登录时后端也会下发一份「收端够用」的最小能力（见 auth/check.js），
@@ -316,6 +322,11 @@
           if (data.airdrop) {
             this.airdropCapability = data.airdrop;
             this.airdropCapabilityLoaded = true;
+          }
+          if (keepingOwner && !(data.authenticated === true && data.authRequired !== false)) {
+            this.invalidateWorkspaceSession();
+            window.dispatchEvent(new Event("kvault:session-lost"));
+            return;
           }
           this.transferRecordsAllowed = data.authenticated === true && data.authRequired !== false;
           window.KVaultTransferCenter?.setHistoryEnabled(this.transferRecordsAllowed);
@@ -342,13 +353,19 @@
           }
           this.guestBlocked = false;
           this.uploadAccessMessage = "";
-          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap);
+          await this.checkStorageTarget(data.guestUpload, data.uploadBootstrap, epoch);
         } catch (e) {
+          if (epoch !== this.uploadAccessEpoch) return;
+          this.selectHistoryScope("");
+          this.isAuthenticated = this.transferRecordsAllowed = false;
+          // An inconclusive bootstrap cannot authorize private history; don't destroy another
+          // independently authenticated view's active transfers on a transient network failure.
+          if (!window.KVaultWorkspace) window.KVaultTransferCenter?.setHistoryEnabled(false);
           this.storageState = "error";
           this.guestBlocked = true;
           this.uploadAccessMessage = "暂时无法检查上传权限，请重试";
         } finally {
-          this.authChecking = false;
+          this.authChecking = Boolean(this._uploadRouteDirty);
           // 将探测期间的点击交给已确认的隔空投送能力处理。
           if (this.pendingAirdropOpen) {
             this.pendingAirdropOpen = false;
@@ -356,7 +373,7 @@
           }
         }
       },
-      async checkStorageTarget(guestFromAuth, bootstrap) {
+      async checkStorageTarget(guestFromAuth, bootstrap, epoch = this.uploadAccessEpoch) {
         const modes = ["telegram", "r2", "s3", "discord", "huggingface", "github"];
         const hasBootstrap = bootstrap !== undefined;
         this.storageState = "pending";
@@ -368,6 +385,7 @@
             // failed, refused or malformed new response is not a downgrade.
             const response = await fetch("/api/status", { credentials: "include" });
             st = await response.json();
+            if (epoch !== this.uploadAccessEpoch) return;
             status = response.status;
             if (!response.ok && !(status === 401 && this.isGuest)) throw new Error("暂时无法读取存储状态");
           } else {
@@ -458,6 +476,7 @@
           }
           this.storageState = "ready";
         } catch (e) {
+          if (epoch !== this.uploadAccessEpoch) return;
           // Do not replace a user's saved R2/etc. destination with Telegram on a failed probe.
           this.storageState = "error";
           this.guestBlocked = true;

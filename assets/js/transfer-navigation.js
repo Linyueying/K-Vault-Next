@@ -1,5 +1,5 @@
 // @ts-check
-/** @typedef {{ watch: (check: () => boolean) => () => void }} TransferNavigation */
+/** @typedef {{ watch: (check: () => boolean) => () => void, hasActive: () => boolean, offerLogin: (href: string) => boolean }} TransferNavigation */
 // Leave in-document work running; shared history in another tab never owns a task.
 (function (win, doc) {
   'use strict';
@@ -46,10 +46,10 @@
     return dialog;
   }
   /** Preserve the owning document until this navigation can open in a separate tab.
-   * @param {Event} event @param {URL} url @param {HTMLElement} trigger @returns {void} */
+   * @param {Event|null} event @param {URL} url @param {HTMLElement} trigger @returns {void} */
   function guard(event, url, trigger) {
     if (!active()) return;
-    event.preventDefault();
+    event?.preventDefault();
     const modal = getDialog();
     if (typeof modal.showModal !== 'function') {
       if (win.confirm('本页还有传输任务。在新标签页打开目标？')) win.open(url.href, '_blank', 'noopener,noreferrer');
@@ -88,5 +88,13 @@
       doc.activeElement : form.querySelector('button[type="submit"]');
     if (trigger instanceof HTMLElement) guard(event, url, trigger);
   });
-  win.KVaultTransferNavigation = { watch };
+  /** A workspace link may need a whole-document login. Don't abandon its guest upload.
+   * @param {string} href @returns {boolean} True when the owning document was retained. */
+  function offerLogin(href) {
+    const url = new URL(href, win.location.href);
+    if (!active() || url.origin !== win.location.origin || url.pathname !== '/login.html') return false;
+    guard(null, url, doc.activeElement instanceof HTMLElement ? doc.activeElement : doc.body);
+    return true;
+  }
+  win.KVaultTransferNavigation = { watch, hasActive:active, offerLogin };
 })(/** @type {Window & {KVaultTransferCenter?: TransferRegistry, KVaultTransferNavigation?: TransferNavigation}} */ (window), document);

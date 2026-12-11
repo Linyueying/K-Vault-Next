@@ -17,7 +17,9 @@
    * @typedef {{
    *   getTheme: () => string,
    *   setTheme: (theme: string) => string,
-   *   toggleTheme: () => string
+   *   toggleTheme: () => string,
+   *   bindControls: () => void,
+   *   refreshDefault: () => void
    * }} ThemeManagerApi
    */
 
@@ -226,6 +228,11 @@
   /** @type {ThemeManagerApi} */
   var ThemeManager = {
     getTheme: getCurrentTheme,
+    bindControls: initDom,
+    refreshDefault: function () {
+      const theme = getStoredTheme();
+      if (getCurrentTheme() !== theme) applyTheme(theme, {persist:false});
+    },
     setTheme: function (theme) {
       return applyTheme(theme, { persist: true, broadcast: true });
     },
@@ -238,7 +245,7 @@
   (/** @type {Window & {ThemeManager?: ThemeManagerApi}} */ (window)).ThemeManager = ThemeManager;
 
   // Admin historically follows the OS until the person chooses a theme; other pages keep their light default.
-  if (root.hasAttribute("data-default-system-theme")) {
+  if (root.hasAttribute("data-default-system-theme") || root.hasAttribute("data-workspace")) {
     window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", function () {
       const theme = getStoredTheme();
       if (getCurrentTheme() !== theme) applyTheme(theme, { persist: false });

@@ -241,31 +241,44 @@
     DOMException: typeof DOMException !== "undefined" ? DOMException : undefined,
     kvault: typeof KVault !== "undefined" ? KVault : undefined,
   });
-  const uploadParams = new URLSearchParams(window.location.search);
-  const retryParam = uploadParams.get("retry");
-  const transferRetryId = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
-
-  /* 后台文件工具栏传入目录：空字符串明确代表根目录；null 代表没有可用提示。
-     只接受与后台一致的规范目录，避免上传时重写点号、斜杠或空白段。 */
-  const folderParams = uploadParams.getAll("folder");
-  const requestedFolder = folderParams[0];
-  const uploadFolderHint = !transferRetryId && folderParams.length === 1 &&
-    requestedFolder.length <= 2048 && !/[\x00-\x1f\x7f\\]/.test(requestedFolder) &&
-    (requestedFolder === "" || requestedFolder.split("/").every(part =>
-      part && part === part.trim() && part !== "." && part !== ".."))
-    ? requestedFolder : null;
+  /** Parse only the known parameters; an empty folder is a real, explicit root target.
+   * @param {string} search @returns {{retry:string,folder:string|null,from:string}} */
+  function readUploadLocation(search) {
+    const params = new URLSearchParams(search);
+    const retryParam = params.get("retry");
+    const retry = transfers?.idPattern.test(retryParam || "") ? retryParam : "";
+    const folders = params.getAll("folder"), candidate = folders[0];
+    const folder = !retry && folders.length === 1 && candidate.length <= 2048 &&
+      !/[\x00-\x1f\x7f\\]/.test(candidate) && (candidate === "" || candidate.split("/").every(part =>
+        part && part === part.trim() && part !== "." && part !== "..")) ? candidate : null;
+    return { retry, folder, from: params.get("from") || "" };
+  }
+  /** @param {string} href @returns {string} Query from the workbench's own route, not the foreground tab. */
+  function uploadSearch(href) {
+    const path = href.split("#")[0], offset = path.indexOf("?");
+    return offset < 0 ? "" : path.slice(offset);
+  }
   const { getThumbUrl, submitThumbnail, handleThumbError, ...thumbnailPreviewMethods } = window.KVaultUploadThumb;
   const shareDomain = window.KVaultUploadShare;
   const { formatShareDuration, ...shareMethods } = shareDomain.methods;
   const historyDomain = window.KVaultUploadHistory({ transfers, STORAGE_META });
   const { loginUrl, ...historyComputed } = historyDomain.computed;
   const { formatHistoryTime, checkAuth, checkStorageTarget, setGuestUploadAccess, handleLogout, ...historyMethods } = historyDomain.methods;
+  // Revalidating an already mounted file list is a UI notification, not part of the
+  // write protocol. A view error after the receipt must never trigger another publication.
+  function notifyWorkspaceReceipt() {
+    try { window.KVaultWorkspace?.filePublished?.(); } catch { /* The receipt is authoritative. */ }
+  }
   const urlTransferDomain = window.KVaultUploadUrlTransfer({
     UploadEngine, r2UploadWindow, withR2RequestSlot, withTelegramSlot,
-    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload,
+    workbenchSnapshot, settledUpload, trackWorkbenchUpload, finishWorkbenchUpload, notifyWorkspaceReceipt,
   });
   const { safeDecodeFileName, parseUrlFileName, ...urlTransferMethods } = urlTransferDomain.methods;
   const uploadConsoleOptions = {
+    props: {
+      routeHref: { type: String, default: "" },
+      workspaceActive: { type: Boolean, default: true },
+    },
     components: {
       ...window.KVaultUploadFolderComponents,
       "upload-queue": uploadQueueComponent,
@@ -275,6 +288,7 @@
       "airdrop-panel": window.AirdropPanel || { template: "<div hidden></div>" },
     },
     data() {
+      const route = readUploadLocation(this.routeHref ? uploadSearch(this.routeHref) : window.location.search);
       return {
         currentTheme: "light",
         /* 顶栏品牌区版本标签：默认只显示版本号（拿不到提交号时的一致回退值），
@@ -333,7 +347,7 @@
            就触发整条列表的依赖重收集与重渲染。 */
         expandedTaskNames: {},
         uploadedFiles: [],
-        ...historyDomain.records(transferRetryId),
+        ...historyDomain.records(route.retry),
         linkFormat: "url",
         ...shareDomain.data(),
         ...dialog.data(),
@@ -353,7 +367,11 @@
         ...historyDomain.authDefaults,
         rejectedUploads: [],
         folderPath: "",
-        useUploadFolderHint: uploadFolderHint !== null,
+        useUploadFolderHint: route.folder !== null,
+        uploadFolderHint: route.folder,
+        uploadRouteFrom: route.from,
+        workspaceReturnHref: window.KVaultWorkspace?.returnHref?.() || "",
+        uploadAccessEpoch: 0, workspaceSessionExpired: false,
         uploadFolders: [],
         uploadFoldersLoading: false, uploadFoldersError: "", uploadFolderReadSeq: 0,
         uploadFoldersFetched: false,
@@ -489,11 +507,19 @@
         });
       },
 
+      retryQueue() { return this.uploadingFiles.filter(task => task.transferId === this.transferRetryId); },
       uploadReturn() {
-        // Never follow a raw return URL. Reconstruct only the original known workspace route.
-        const fromFiles = uploadParams.get("from") === "files" || uploadFolderHint !== null;
-        if (!this.isAuthenticated || !fromFiles) return { href: "/", label: "返回首页" };
-        return { href: "/admin/files" + (uploadFolderHint ? "?" + new URLSearchParams({ folder: uploadFolderHint }) : ""), label: "返回文件" };
+        const home = { href: "/", label: "返回首页" };
+        if (!this.isAuthenticated || this.uploadRouteFrom === "home") return home;
+        if (this.uploadRouteFrom === "files" || this.uploadFolderHint !== null) {
+          return { href: "/admin/files" + (this.uploadFolderHint ? "?" + new URLSearchParams({ folder: this.uploadFolderHint }) : ""), label: "返回文件" };
+        }
+        // Only the workspace itself supplies a return location. Never follow a query-supplied URL.
+        const from = this.workspaceReturnHref;
+        if (!from) return home;
+        const url = new URL(from, window.location.origin);
+        if (url.origin !== window.location.origin || !/^\/admin\/(files|shares|trash|transfers|system)$/.test(url.pathname)) return home;
+        return { href: url.pathname + url.search + url.hash, label: url.pathname === "/admin/system" ? "返回设置" : "返回文件" };
       },
 
       /* 手势拖拽中：跟手位移，首尾页做阻尼 */
@@ -589,6 +615,35 @@
       ...urlTransferDomain.computed,
       ...historyComputed,
       ...shareDomain.computed,
+    },
+    watch: {
+      routeHref(href, previous) {
+        if (!href || href === previous || this.workspaceSessionExpired) return;
+        const route = readUploadLocation(uploadSearch(href));
+        const changedTarget = route.folder !== this.uploadFolderHint || route.retry !== this.transferRetryId;
+        this.uploadRouteFrom = route.from;
+        if (!changedTarget) return;
+        this.uploadFolderHint = route.folder;
+        this.useUploadFolderHint = route.folder !== null;
+        this.transferRetryId = route.retry;
+        this.transferRetryRecord = null;
+        this.transferRetryError = "";
+        // Changing the route changes only the next admission. Existing tasks keep the destination,
+        // retry policy, local File and control handles captured when they entered the scheduler.
+        this.checkAuth().then(() => this.fetchUploadFolders());
+      },
+      workspaceActive(active) {
+        if (!active) {
+          this.closeResultMenus();
+          this.dragDepth = 0; this.isDragging = false;
+          return;
+        }
+        this.workspaceReturnHref = window.KVaultWorkspace?.returnHref?.() || "";
+        // StorageEvent is cross-document only. A same-document Settings edit must be visible too.
+        for (const key of ["parallelUpload", "overflowFallback", "liveEngine", "theme", "storageMode"]) {
+          this._deviceStorageHandler?.({ key });
+        }
+      },
     },
     methods: {
       /* ===== 存储元信息 ===== */
@@ -1175,7 +1230,7 @@
         if (!this.isAuthenticated) { this.folderPath = ""; return; }
         // 从后台打开的目录在本页切换节点时仍然有效，不覆盖各节点原有目录偏好。
         if (this.isAuthenticated && this.useUploadFolderHint) {
-          this.folderPath = uploadFolderHint;
+          this.folderPath = this.uploadFolderHint;
           if (this.folderPath) this.autoExpandAncestors(this.folderPath);
           return;
         }
@@ -1420,6 +1475,7 @@
          必须在「生成任务 / 发送请求 / 读取文件体」之前短路，否则被拒的访客
          会不断重排上传任务，形成无限循环并反复打满后端。 */
       guardUploadAllowed() {
+        if (this.workspaceSessionExpired) return false;
         if (this.authChecking) {
           this.showToast("正在检查上传权限，请稍候", "info");
           return false;
@@ -1536,7 +1592,7 @@
       async selectTransferRetryFile(event) {
         const file = event.target.files[0];
         event.target.value = "";
-        if (!file || this.transferRetryChecking || this.uploadingFiles.length || !this.transferRecordsAllowed) return;
+        if (!file || this.transferRetryChecking || this.uploadingFiles.some(task => task.transferId === this.transferRetryId) || !this.transferRecordsAllowed) return;
         if (!this.guardUploadAllowed()) return;
 
         const record = transfers.read(this.transferRetryId);
@@ -1545,12 +1601,14 @@
         if (record?.status !== "failed" || record.outcomeUnknown) return;
 
         this.transferRetryChecking = true;
+        const retryId = this.transferRetryId, accessEpoch = this.uploadAccessEpoch;
         try {
           if (file.name !== record.name || file.size !== record.size || file.lastModified !== record.lastModified) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
             return;
           }
           const fileId = record.uploadId ? await this.computeFileId(file) : null;
+          if (this.transferRetryId !== retryId || this.uploadAccessEpoch !== accessEpoch || !this.transferRecordsAllowed) return;
           const sampledRecord = record.fileId?.startsWith("sha256-sample-v1-");
           if (sampledRecord && fileId && fileId !== record.fileId) {
             this.transferRetryError = "文件与原记录不匹配，请重新选择。";
@@ -1567,7 +1625,7 @@
 
           const item = this.createUploadTask(file, record.mode);
           Object.assign(item, {
-            transferId: record.id,
+            transferId: record.id, retryFromRecord: true,
             folderPath: record.folderPath,
             fileId,
             uploadId: sampledRecord ? record.uploadId : null,
@@ -1593,6 +1651,7 @@
            这时候再穿插「弹 toast 说某文件超限」就会变成几十次额外的重渲染。 */
         const accepted = [];
         const rejected = [];
+        const destination = this.folderPath, scope = this.historyScope, accessEpoch = this.uploadAccessEpoch;
         for (const file of files) {
           const targetMode = this.resolveStorageForFile(file.size);
           const maxBytes = this.effectiveUploadLimit(targetMode);
@@ -1610,6 +1669,7 @@
           }
           accepted.push({ file, targetMode });
         }
+        if (accessEpoch !== this.uploadAccessEpoch || scope !== this.historyScope) return;
         if (rejected.length) this.rejectedUploads = this.rejectedUploads.concat(rejected);
         if (!accepted.length) return;
         /* 一次性整批 push，不做「每帧切一片」。
@@ -1620,7 +1680,7 @@
            远远补不回来。真正该做的是把「每次插入的边际成本」降下来，
            以及别让 100 个元素各自跑一遍 CSS 过渡检测（见模板里的 :css）。 */
         for (const entry of accepted) {
-          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), entry.original);
+          const item = Object.assign(this.createUploadTask(entry.file, entry.targetMode), { folderPath: destination }, entry.original);
           this.uploadingFiles.push(item);
           trackWorkbenchUpload(this, item);
         }
@@ -1689,6 +1749,9 @@
         const guestDisabled = ["GUEST_UPLOAD_DISABLED", "GUEST_UPLOAD_FORBIDDEN"].includes(err?.code);
         if (err?.status !== 401 && !guestDisabled) return "";
         const sessionExpired = this.authRequired && (this.isAuthenticated || this.uploadAccessMessage.startsWith("登录已失效"));
+        if (sessionExpired && this.transferRecordsAllowed && window.KVaultWorkspace) {
+          window.dispatchEvent(new Event("kvault:session-lost"));
+        }
         this.isAuthenticated = this.transferRecordsAllowed = false;
         this.selectHistoryScope("");
         window.KVaultTransferCenter?.setHistoryEnabled(false);
@@ -1787,7 +1850,7 @@
         return this._pumpFileTasks();
       },
       pickNextUploadTask(active) {
-        if (this.schedulerDisposed) return null;
+        if (this.schedulerDisposed || this.workspaceSessionExpired) return null;
         const lightLimit = this.concurrencyForPool("light"), heavyLimit = this.concurrencyForPool("heavy");
         // Serial mode shares one slot. Parallel mode retains the page-wide two-file cap.
         if (active.size >= Math.max(lightLimit, heavyLimit)) return null;
@@ -1998,7 +2061,7 @@
           limit,
           directThreshold: this.uploadConfig.smallFileThreshold || limit.directThreshold || 20 * 1024 * 1024,
           strictNoReplay: false,
-          disableResumeLookup: Boolean(this.transferRetryId),
+          disableResumeLookup: item.retryFromRecord === true,
           endpoint: action => this.fileUploadEndpoint(action),
           isActive: () => item.runToken === token,
           assertActive: () => this.assertTaskRunning(item, token),
@@ -2085,7 +2148,7 @@
       },
       /* 任务已不该继续跑时立刻中断当前调用栈 */
       assertTaskRunning(item, token) {
-        if (this.schedulerDisposed) throw new Error("__ABORTED__");
+        if (this.schedulerDisposed || this.workspaceSessionExpired) throw new Error("__ABORTED__");
         if (item.cancelRequested) throw new Error("__ABORTED__");
         if (item.want !== "run") throw new Error("__ABORTED__");
         if (item.runToken !== token) throw new Error("__ABORTED__");
@@ -2150,6 +2213,7 @@
         this.uploadedFiles.unshift(uploadedObj);
         this.addToHistory(uploadedObj, mode, item.folderPath, item.historyScope);
         this.submitThumbnail(item.file, result.src);
+        notifyWorkspaceReceipt();
       },
       /* ===== 暂停 / 继续 / 重试（统一走意图 + 令牌 + 重调度） ===== */
       async retryUpload(file, fromScratch = false) {
@@ -2394,7 +2458,41 @@
       ...historyMethods,
       handleThumbError,
       /* ===== Auth ===== */
-      checkAuth,
+      /** A known expired owner must not be recast as a guest. Retain original transfer
+       * state in memory for reconciliation; never admit new work or expose private UI.
+       * @returns {void} */
+      invalidateWorkspaceSession() {
+        if (!this.transferRecordsAllowed && !this.isAuthenticated) return;
+        // Revocation is different from hiding a tab. Do not let a cached owner queue or a
+        // delayed authoritative read become a guest session in this same component.
+        this.workspaceSessionExpired = true;
+        ++this.uploadAccessEpoch; ++this.uploadFolderReadSeq;
+        this.selectHistoryScope("");
+        this.isAuthenticated = this.transferRecordsAllowed = false;
+        this.transferRetryRecord = null;
+        this.uploadFolders = []; this.expandedFolders = {}; this.folderPath = "";
+        this.uploadFoldersFetched = false;
+        this.guestBlocked = true; this.isGuest = true;
+        this.storageState = "unavailable"; this.uploadAccessMessage = "登录已失效，请重新登录后上传";
+        this.showDrawer = false;
+      },
+      /** Serialize bootstrap reads so a late response to an earlier route cannot reopen admission.
+       * @returns {Promise<void>} */
+      async checkAuth() {
+        ++this.uploadAccessEpoch;
+        if (this._uploadAuthRun) {
+          this._uploadRouteDirty = true;
+          return this._uploadAuthRun;
+        }
+        if (this.workspaceSessionExpired) return;
+        this._uploadAuthRun = (async () => {
+          do {
+            this._uploadRouteDirty = false;
+            await checkAuth.call(this);
+          } while (this._uploadRouteDirty && !this.schedulerDisposed && !this.workspaceSessionExpired);
+        })();
+        try { await this._uploadAuthRun; } finally { this._uploadAuthRun = null; }
+      },
       /* ── 隔空投送（Beta）─────────────────────────────────
          入口门禁放在这里而不是组件里：是否放行取决于整页的登录态
          （this.isGuest），组件不该自己去猜访问者是谁。
@@ -2458,7 +2556,7 @@
       handleLogout,
       markBooted() {
         const apply = () => {
-          const el = document.getElementById("app");
+          const el = window.KVaultWorkspace ? this.$el : document.getElementById("app");
           if (el) el.classList.add("is-booted");
         };
         /* 弱动效偏好下入场动画被全局冻到 0.01ms（design-system.css），
@@ -2523,10 +2621,13 @@
         })
         .catch(() => {});
       /* 统一对话框：全局键盘接管（Esc 取消 / Enter 确认） */
-      this._dlgKeyHandler = (e) => this.dlgHandleGlobalKey(e);
+      const ownsInput = () => this.workspaceActive !== false && (!window.KVaultWorkspace || window.KVaultWorkspace.activeView() === "upload");
+      this._dlgKeyHandler = (e) => { if (ownsInput()) this.dlgHandleGlobalKey(e); };
       window.addEventListener("keydown", this._dlgKeyHandler, true);
       /* 页面隐藏 / 关闭时把防抖中的历史记录立刻落盘，
          否则「最后 800ms 内完成的上传」会从历史里凭空消失。 */
+      this._workspaceSessionLost = () => this.invalidateWorkspaceSession();
+      window.addEventListener("kvault:session-lost", this._workspaceSessionLost);
       this._pageHideHandler = (event) => {
         this.persistHistory({ immediate: true });
         if (event.persisted) return;
@@ -2544,7 +2645,7 @@
         if (event.key === "overflowFallback") this.overflowFallback = window.KVaultDevicePrefs.get("overflowFallback") !== "0";
         if (event.key === "theme") this.currentTheme = window.ThemeManager?.getTheme() || "light";
         if (event.key === "liveEngine") this.syncLiveEngineFromPerf();
-        if (event.key === "storageMode" && !this._taskNodeSelected && !this.isGuest && this.storageState === "ready") {
+        if (event.key === "storageMode" && !this.authChecking && !this._taskNodeSelected && !this.isGuest && this.storageState === "ready") {
           const preferred = window.KVaultDevicePrefs.get("storageMode") || window.KVaultDevicePrefs.nodes.find(n => this.isStorageAvailable(n));
           if (preferred && this.isStorageAvailable(preferred)) this.setStorageMode(preferred, true, false);
         }
@@ -2584,7 +2685,7 @@
       this.fetchUploadFolders();
 
       this.globalPasteHandler = (e) => {
-        if (["INPUT", "TEXTAREA"].includes(e.target?.tagName)) return;
+        if (!ownsInput() || e.defaultPrevented || ["INPUT", "TEXTAREA"].includes(e.target?.tagName) || e.target?.isContentEditable) return;
         const files = Array.from(e.clipboardData?.files || []);
         if (files.length) {
           e.preventDefault();
@@ -2594,14 +2695,16 @@
         }
       };
       document.addEventListener("paste", this.globalPasteHandler);
-      this.globalDragGuard = this.preventWindowFileNav;
+      this.globalDragGuard = (event) => { if (ownsInput()) this.preventWindowFileNav(event); };
       window.addEventListener("dragover", this.globalDragGuard);
       window.addEventListener("drop", this.globalDragGuard);
-      this.resultMenuCloseHandler = () => this.closeResultMenus();
+      this.resultMenuCloseHandler = () => { if (ownsInput()) this.closeResultMenus(); };
       document.addEventListener("click", this.resultMenuCloseHandler);
     },
     beforeUnmount() {
       window.removeEventListener("storage", this._deviceStorageHandler);
+      window.removeEventListener("kvault:session-lost", this._workspaceSessionLost);
+      this._thumbIO?.disconnect();
       if (this._dlgKeyHandler) {
         window.removeEventListener("keydown", this._dlgKeyHandler, true);
         this._dlgKeyHandler = null;
@@ -2644,7 +2747,7 @@
     },
   };
 
-  const app = Vue.createApp(uploadConsoleOptions);
-  window.KVaultControls?.installVue(app);
-  app.mount("#app");
+  // Registration has no DOM side effects. Only the root workspace (or the transitional
+  // old upload.html bootstrap) mounts this owner, once per document.
+  window.KVaultUploadConsole = uploadConsoleOptions;
 })();
