@@ -286,6 +286,7 @@ for (const width of [1100, 360, 320]) {
     t.after(release);
     await page.addInitScript(dark => {
       localStorage.setItem('adminFolderPath', '资料');
+      localStorage.setItem('adminViewMode', 'list');
       localStorage.setItem('theme', dark ? 'dark' : 'light');
     }, width === 360);
     page.on('pageerror', error => errors.push(error.message));
@@ -350,6 +351,44 @@ for (const width of [1100, 360, 320]) {
     await files.getByRole('alert').filter({ hasText: '文件列表加载失败' }).waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.querySelector('[aria-label="刷新文件列表"]')?.disabled === false);
     assert.deepEqual(counts, { documents: 1, files: 4, folders: 4 });
+    const rows = list.getByRole('listitem');
+    const layout = await list.evaluate(el => {
+      const [first, second, last] = [...el.querySelectorAll('.vault-row')];
+      const style = getComputedStyle(el), a = getComputedStyle(first), b = getComputedStyle(second);
+      const thumb = getComputedStyle(first.querySelector('.row-thumb'));
+      return {
+        panel: [style.backgroundColor, style.borderTopWidth, style.rowGap],
+        first: [a.backgroundColor, a.borderTopWidth, a.borderTopLeftRadius, a.borderBottomLeftRadius],
+        next: [b.borderTopWidth, b.borderLeftWidth],
+        lastRadius: getComputedStyle(last).borderBottomLeftRadius,
+        thumb: [thumb.width, thumb.backgroundColor, thumb.borderTopWidth],
+      };
+    });
+    assert.notEqual(layout.panel[0], 'rgba(0, 0, 0, 0)', 'the list owns the shared surface');
+    assert.deepEqual(layout.panel.slice(1), ['1px', '0px']);
+    assert.deepEqual(layout.first.slice(0, 2), ['rgba(0, 0, 0, 0)', '0px']);
+    assert.ok(parseFloat(layout.first[2]) > 0 && layout.first[3] === '0px');
+    assert.deepEqual(layout.next, ['1px', '0px']);
+    assert.ok(parseFloat(layout.lastRadius) > 0);
+    assert.deepEqual(layout.thumb, ['34px', 'rgba(0, 0, 0, 0)', '0px']);
+
+    const file = rows.filter({ hasText: '报告新.txt' });
+    await file.focus();
+    await page.keyboard.press('Space');
+    assert.match(await file.getAttribute('class'), /\bselected\b/);
+    const menu = file.getByRole('button', { name: '报告新.txt的更多操作' });
+    await menu.click();
+    const dialog = page.getByRole('dialog', { name: '报告新.txt的操作' });
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+
+    await files.getByRole('button', { name: '平铺视图' }).click();
+    const grid = files.locator('.vault-grid');
+    const gridCard = grid.getByRole('listitem').filter({ hasText: '报告新.txt' });
+    await gridCard.waitFor();
+    assert.equal(await gridCard.evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
+    assert.equal(await grid.locator('.row-thumb').count(), 0);
     assert.deepEqual(errors, []);
   });
 }

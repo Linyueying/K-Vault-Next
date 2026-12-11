@@ -398,6 +398,7 @@
                    }
                  ]"
                  role="listitem" :tabindex="fileTabIndex(item)" data-file-entry :data-entry-key="entryKey(item)"
+                 :data-corner-profile="viewMode==='list' ? 'round' : null"
                  @focusin="focusedEntryKey = entryKey(item)"
                  :aria-label="entryName(item) + (item.__isFolder ? '，文件夹' : '') + (item.selected ? '，已选中' : '')"
                  :data-ql-key="item.__isFolder ? null : item.name"
