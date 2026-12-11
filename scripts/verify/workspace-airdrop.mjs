@@ -26,6 +26,22 @@ async function homeSender(page, origin, file) {
   }};
 }
 
+async function index2Sender(page, origin, file) {
+  await page.goto(origin+'/index2.html');
+  await page.locator('#dockAirdrop').click();
+  await page.locator('#adChooseBtn').waitFor();
+  const create = page.waitForResponse(r=>pathOf(r)===air+'create');
+  await page.locator('#airdropFileInput').setInputFiles(file);
+  const response=await create;
+  assert.equal(response.status(),200);
+  const room=await response.json();
+  assert.equal(room.ok,true); assert.match(room.code,/^\d{6}$/);
+  await page.locator('.code-digits').waitFor();
+  return { room, async send() {}, async done() {
+    await page.locator('#adSendStatus').getByText('对方已全部接收，临时文件已销毁。').waitFor();
+  }};
+}
+
 async function advancedSender(page, origin, file) {
   await page.goto(origin+'/?view=uploads');
   await page.getByRole('button',{name:'隔空投送',exact:true}).click();
@@ -57,6 +73,14 @@ async function homeReceiver(page, origin, code, guest) {
   return { async done() { await page.locator('#airdropRecvInfo').getByText('已接收 1 个文件。').waitFor(); }};
 }
 
+async function index2Receiver(page, origin, code) {
+  await page.goto(origin+'/index2.html?airdrop='+code);
+  await page.locator('#adRecvStatus').getByText(/已配对|发送方正在上传/).waitFor();
+  return { async done() {
+    await page.locator('#adRecvStatus').getByText('已接收全部 1 个文件，临时文件已销毁。').waitFor();
+  }};
+}
+
 async function advancedReceiver(page, origin, code) {
   await page.goto(origin+'/?view=uploads');
   await page.getByRole('button',{name:'隔空投送',exact:true}).click();
@@ -73,6 +97,7 @@ async function scenario(env, {send, receive, guest=false, fault='', width=1100})
   const operations=[], errors=[], realFaults=[], responses=[];
   let receiverDownloads=0;
   const name='airdrop-'+(fault||send)+'-fixture.txt', bytes=Buffer.from('isolated relay bytes '+name);
+  const receiverInfo=receive==='index2'?'#adRecvStatus':'#airdropRecvInfo';
   try {
     sender.on('pageerror',error=>errors.push(error.message));
     receiver.on('pageerror',error=>errors.push(error.message));
@@ -104,15 +129,15 @@ async function scenario(env, {send, receive, guest=false, fault='', width=1100})
       realFaults.push('completion denied before server execution');
       await route.fulfill({status:409,json:{error:'测试：还有文件未确认。'}});
     });
-    const sent=await (send==='home'?homeSender:advancedSender)(sender,env.origin,{name,mimeType:'text/plain',buffer:bytes});
+    const sent=await ({home:homeSender,advanced:advancedSender,index2:index2Sender}[send])(sender,env.origin,{name,mimeType:'text/plain',buffer:bytes});
     const downloaded=fault==='missing receipt'?null:receiver.waitForEvent('download');
     void downloaded?.catch(() => {});
-    const got=await (receive==='home'?homeReceiver:advancedReceiver)(receiver,env.origin,sent.room.code,guest);
+    const got=await ({home:homeReceiver,advanced:advancedReceiver,index2:index2Receiver}[receive])(receiver,env.origin,sent.room.code,guest);
     await sent.send();
     if(fault) {
       const expected=fault==='missing receipt'?/未收到下载回执/:/还有文件未确认/;
-      await receiver.locator('#airdropRecvInfo').getByText(expected).waitFor();
-      assert.equal(await receiver.locator('#airdropRecvInfo').getByText(/已接收 .*个文件/).count(),0);
+      await receiver.locator(receiverInfo).getByText(expected).waitFor();
+      assert.equal(await receiver.locator(receiverInfo).getByText(/已接收(?:全部)? .*个文件/).count(),0);
       assert.equal(realFaults.length,1);
       if(fault==='missing receipt') {
         assert.deepEqual(operations.map(a=>a.method),['GET']);
@@ -125,7 +150,7 @@ async function scenario(env, {send, receive, guest=false, fault='', width=1100})
       const response=await env.adminContext.request.get(roomStatus(sent.room.code,sent.room.senderToken));
       assert.equal(response.status(),200);
       assert.equal((await response.json()).session.status,'uploaded');
-      return {fault,operations:operations.map(x=>x.method),cloudNotCompleted:true};
+      return {receive,fault,operations:operations.map(x=>x.method),cloudNotCompleted:true};
     }
     const download=await downloaded;
     assert.equal(download.suggestedFilename(),name);
@@ -140,32 +165,43 @@ async function scenario(env, {send, receive, guest=false, fault='', width=1100})
     return {send,receive,guest,width,bytes:bytes.length,sha256:digest(bytes),serverConfirmed:true};
   } catch (error) {
     console.error('Airdrop fixture failure', {send,receive,guest,fault,responses,errors,
-      sender:await sender.locator('#airdropSendInfo,.ad-status__title,.ad-notice').allTextContents(),
-      receiver:await receiver.locator('#airdropRecvInfo,.ad-status__title,.ad-notice').allTextContents()});
+      sender:await sender.locator('#airdropSendInfo,#adSendStatus,.ad-status__title,.ad-notice').allTextContents(),
+      receiver:await receiver.locator('#airdropRecvInfo,#adRecvStatus,.ad-status__title,.ad-notice').allTextContents()});
     throw error;
   } finally { await receiver.close(); await sender.close(); }
 }
 
 const repo=resolve(process.argv[2]||'.');
-await withNavigationFixture(repo, fixture=>fixture.withPages(async env=>{
-  await env.activateD1();
-  const changed=await env.adminContext.request.post('/api/manage/settings',{data:{
-    airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true,maxFileSize:64*1024,dailyLimit:10},
-  }});
-  assert.equal(changed.status(),200);
-  const checked=await env.adminContext.request.get('/api/manage/settings');
-  const {airdrop}=await checked.json();
-  assert.deepEqual([airdrop.enabled,airdrop.guestAllowed,airdrop.guestReceiveAllowed],[true,false,true]);
-  assert.equal((await env.guestContext.request.post(air+'create')).status(),401);
-  assert.equal((await env.guestContext.request.get('/api/manage/settings')).status(),401);
-  const results=[];
-  for(const caseOf of [
-    {send:'home',receive:'advanced',width:1100},
-    {send:'advanced',receive:'home',guest:true,width:360},
-    {send:'home',receive:'home',guest:true,fault:'missing receipt',width:360},
-    {send:'home',receive:'home',guest:true,fault:'unconfirmed completion',width:360},
-  ]) {
-    results.push(await scenario(env,caseOf));
-    console.log(JSON.stringify(results.at(-1)));
-  }
-}));
+const workbenchCases=[
+  {send:'home',receive:'advanced',width:1100},
+  {send:'advanced',receive:'home',guest:true,width:360},
+  {send:'home',receive:'home',guest:true,fault:'missing receipt',width:360},
+  {send:'home',receive:'home',guest:true,fault:'unconfirmed completion',width:360},
+];
+const compatibilityCases=[
+  {send:'index2',receive:'home',guest:true,width:1100},
+  {send:'advanced',receive:'index2',guest:true,width:360},
+  {send:'home',receive:'index2',guest:true,fault:'missing receipt',width:360},
+  {send:'home',receive:'index2',guest:true,fault:'unconfirmed completion',width:360},
+];
+async function run(cases) {
+  return withNavigationFixture(repo, fixture=>fixture.withPages(async env=>{
+    await env.activateD1();
+    const changed=await env.adminContext.request.post('/api/manage/settings',{data:{
+      airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true,maxFileSize:64*1024,dailyLimit:10},
+    }});
+    assert.equal(changed.status(),200);
+    const checked=await env.adminContext.request.get('/api/manage/settings');
+    const {airdrop}=await checked.json();
+    assert.deepEqual([airdrop.enabled,airdrop.guestAllowed,airdrop.guestReceiveAllowed],[true,false,true]);
+    assert.equal((await env.guestContext.request.post(air+'create')).status(),401);
+    assert.equal((await env.guestContext.request.get('/api/manage/settings')).status(),401);
+    const results=[];
+    for(const caseOf of cases) {
+      results.push(await scenario(env,caseOf));
+      console.log(JSON.stringify(results.at(-1)));
+    }
+  }));
+}
+if (process.env.KVAULT_AIRDROP_SURFACE !== 'index2') await run(workbenchCases);
+if (process.env.KVAULT_AIRDROP_SURFACE !== 'workbench') await run(compatibilityCases);

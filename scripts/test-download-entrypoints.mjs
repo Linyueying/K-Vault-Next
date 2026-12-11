@@ -573,7 +573,8 @@ for (const page of ['index.html', 'index2.html']) {
     const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
     const fileStatus = page === 'index.html'
       ? section(actualSource, '    function setFileStatusText(', '    function absUrl(') : '';
-    const wire = page === 'index.html' ? source('assets/js/airdrop-wire.js') + '\n' : '';
+    if (page === 'index2.html') assert.match(html, /<script src="\/assets\/js\/airdrop-wire\.js"><\/script>/);
+    const wire = source('assets/js/airdrop-wire.js') + '\n';
     const receive = h.run(wire + fileStatus + body + '\n    }\ndownloadAirdropFiles', {
       airdropRecv: { code: '123456', token: 'synthetic-secret' },
       $: () => ({ textContent: '', value: '', replaceChildren() {} }),
