@@ -194,6 +194,8 @@ const __kvApp = Vue.createApp({
 
     ...window.KVaultAdminAccess.tokenData(),
     /* ---------- 访客上传设置 ---------- */
+    ...window.KVaultSettingsGroups.data(),
+    workspaceAuthMessage: '认证检查失败，请重试',
     settingsLoading: false,
     settingsLoadState: {
       settings:     { loaded: false, hintVisible: false, entering: false },
@@ -402,6 +404,7 @@ const __kvApp = Vue.createApp({
   },
 
   methods: {
+    ...window.KVaultSettingsGroups.methods,
     ...window.KVaultAdminFormat.methods,
     ...window.KVaultAdminFiles.thumbnailMethods,
     ...window.KVaultAdminStorage.consistencyMethods,
@@ -676,26 +679,38 @@ const __kvApp = Vue.createApp({
         }
       } catch {
         this.fileWorkspaceAuth = 'failed';
+        this.workspaceAuthMessage = '认证检查失败，请重试';
         if (this.activeSection !== 'files') this.showToast('认证检查失败', 'error');
         return;
       }
       if (a.authRequired && !a.authenticated) {
         this.fileWorkspaceAuth = 'redirecting';
-        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
+        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search + (location.hash || ''));
         return;
       }
 
+      if (!a.authRequired) {
+        this.fileWorkspaceAuth = 'failed';
+        this.workspaceAuthMessage = '此站点尚未配置管理员登录';
+        return;
+      }
       this.fileWorkspaceAuth = 'ready';
       this.passkeyAvailable = a.passkeyAvailable === true;
-      if (this.passkeyAvailable && this.activeSection === 'system') this.loadPasskeys();
       this.collectAdmin.authReady = true;
       this.deploymentVersionReady = a.authenticated === true && a.authRequired === true;
       this.transferHistoryEnabled = a.authenticated === true && a.authRequired === true;
       window.KVaultTransferCenter?.setHistoryEnabled(this.transferHistoryEnabled);
       this.loadTransferRecords();
-      if (this.activeSection === 'system') this.loadDeploymentVersion();
-      if (this.activeSection === 'shares' && this.shareTab === 'collect') this.activateCollectPanel();
-
+      fetch('/api/status', { credentials: 'include' })
+        .then(r => r.json())
+        .then(r => { this.status = Object.assign({}, this.status, r, { github: r.github || this.status.github }); })
+        .catch(() => {});
+      await this.onSectionEnter(this.activeSection);
+    },
+    /** Load the file workspace on its first authenticated visit, not on settings or shares startup. @returns {Promise<void>} */
+    async initializeFileListing() {
+      if (this._fileListingStarted || this.activeSection !== 'files' || this.fileWorkspaceAuth !== 'ready') return;
+      this._fileListingStarted = true;
       this.checkD1Upgrade();
 
       const initialFileHref = location.href;
@@ -724,10 +739,6 @@ const __kvApp = Vue.createApp({
       await this.refresh();
       if (locationTarget && this.activeSection === 'files' && location.href === initialFileHref) await this.showUploadResultLocation(locationTarget);
 
-      fetch('/api/status', { credentials: 'include' })
-        .then(r => r.json())
-        .then(r => { this.status = Object.assign({}, this.status, r, { github: r.github || this.status.github }); })
-        .catch(() => {});
     },
     ...window.KVaultAdminFiles.treeMethods,
     ...window.KVaultAdminStorage.usage,
@@ -847,8 +858,9 @@ const __kvApp = Vue.createApp({
     sectionFromPath(path = location.pathname) {
       return adminSectionFromPath(path);
     },
-    isLegacyStorageRoute(path = location.pathname) {
-      return /^\/admin\/storage\/?$/.test(path);
+    /** @param {string} [path] @returns {string} Original aliases still lead directly to the associated settings group. */
+    legacySettingsHash(path = location.pathname) {
+      return /^\/admin\/(storage|access)\/?$/.test(path) ? '#'+window.KVaultSettingsGroups.fromRoute(path,'')+'-settings' : '';
     },
     revealStorageSettings() {
       if (this.activeSection !== 'system' || location.hash !== STORAGE_SETTINGS_HASH) return;
@@ -881,6 +893,8 @@ const __kvApp = Vue.createApp({
     /* 进入板块时的按需加载：每个板块只在进入时拉自己的数据，
        避免首屏把各板块的接口一次性打满。 */
     onSectionEnter(name) {
+      if (this.fileWorkspaceAuth !== 'ready') return;
+      if (name === 'files') return this.initializeFileListing();
       if (name === 'shares') {
         this.shareFilter = 'all';
         this.shareSearch = '';
@@ -888,12 +902,6 @@ const __kvApp = Vue.createApp({
         this.loadShares();
         this.loadShareBundles();
         if (this.shareTab === 'collect') this.activateCollectPanel();
-        // 隔空投送的设置卡片已迁到「分享」分区，数据也必须在这里加载。
-        // 之前挂在 storage 分支下是搬迁时漏改的：进「分享」不加载 → airdropBackend
-        // 保持初始 { name: null } → 误显示"未检测到 R2"；手动切天数走 @change
-        // 才拉到数据，于是出现"一进来报错、点一下就好"的怪象。
-        this.loadAirdropSettings();
-        this.loadAirdropStats();
       } else if (name === 'trash') {
         this.loadTrash();
       } else if (name === 'transfers') {
@@ -901,16 +909,7 @@ const __kvApp = Vue.createApp({
         this.dismissTransferNotice();
         this.loadTransferRecords();
       } else if (name === 'system') {
-        this.loadDeploymentVersion();
-        if (this.d1Upgrade && !this.d1UpgradeBusy) this.checkD1Upgrade();
-        if (this.passkeyAvailable) this.loadPasskeys();
-        const settingsRead = this.readSettingsForView();
-        this.loadSettings(settingsRead);
-        this.loadThumbSettings(settingsRead);
-        this.loadWebdavMountRoot();
-        this.tokenSecret = null;
-        this.resetTokenForm();
-        this.loadTokens();
+        return this.enterSettingsGroup();
       }
     },
     ...window.KVaultAdminBrand.dockMethods,
@@ -924,7 +923,7 @@ const __kvApp = Vue.createApp({
     /* ================= 上传设置（访客上传） ================= */
     _isSettingsGroupVisible(key) {
       if (key === 'settings' || key === 'thumb') return this.activeSection === 'system';
-      if (key === 'airdrop' || key === 'airdropStats') return this.activeSection === 'shares';
+      if (key === 'airdrop' || key === 'airdropStats') return this.activeSection === 'system' && this.settingsGroup === 'security';
       return false;
     },
     _clearSettingsEntering() {
@@ -1006,21 +1005,35 @@ const __kvApp = Vue.createApp({
       return { ok: res.ok, data: await res.json() };
     },
 
-    async loadSettings(read = this.readSettingsForView()) {
+    /** Apply only a visible group's portion of the aggregated response; a departed group's read cannot write over new edits.
+     * @param {Promise<{ok:boolean,data:object}>} [read] @param {string} [id] @param {number} [visit] @returns {Promise<boolean>} */
+    async loadSettings(read = this.readSettingsForView(), id, visit) {
       const loadSeq = this._beginSettingsLoad('settings');
       this.settingsLoading = true;
       let loadedOk = false;
       try {
         const { ok, data } = await read;
         if (!ok) throw new Error(KVault.errorMessage(data, '读取设置失败'));
-        this.applySettingsView(data);
+        if ((this._settingsLoadSeq?.settings || 0) !== loadSeq || (visit !== undefined && this._groupVisit !== visit)) return false;
+        if (!id) this.applySettingsView(data);
+        else for (const key of ({
+          security:['guest','session','hotlink','airdrop'], storage:['thumb','download'],
+          services:['webdav','mcp'], site:['branding','show','office'], maintenance:['storage']
+        })[id] || []) {
+          // Never overwrite an unsaved draft or an in-flight save, including edits made just before a group switch.
+          if (this[key+'Dirty'] || this._cfgSaveInFlight?.[key]) continue;
+          if (key === 'airdrop') this.applyAirdropView(data);
+          else if (key === 'thumb') this.applyThumbView(data);
+          else this.applySettingsView(data, key);
+        }
         loadedOk = true;
       } catch (e) {
-        this.showToast(e.message || '读取设置失败', 'error');
+        if (visit === undefined || this._groupVisit === visit) this.showToast(e.message || '读取设置失败', 'error');
       } finally {
         if ((this._settingsLoadSeq?.settings || 0) === loadSeq) this.settingsLoading = false;
         this._endSettingsLoad('settings', loadSeq, loadedOk);
       }
+      return loadedOk;
     },
 
     /* 把后端返回的视图铺进表单：字节 → MB 便于填写 */
@@ -1280,35 +1293,14 @@ const __kvApp = Vue.createApp({
       session: JSON.stringify(this.sessionForm)
     });
 
-    /* 主题：无显式偏好时跟随系统（HIG 要求） */
-    try {
-      const saved = localStorage.getItem('theme');
-      const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      this.currentTheme = saved || (mq.matches ? 'dark' : 'light');
-    } catch (e) {
-      this.currentTheme = 'light';
-    }
-    document.documentElement.setAttribute('data-theme', this.currentTheme);
-
-    /* 系统深浅色切换时同步（仅在用户未手动覆盖时） */
-    try {
-      const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      this._schemeHandler = (e) => {
-        let hasPref = false;
-        try { hasPref = !!localStorage.getItem('theme'); } catch (err) {}
-        if (hasPref) return;
-        this.currentTheme = e.matches ? 'dark' : 'light';
-        document.documentElement.setAttribute('data-theme', this.currentTheme);
-      };
-      mq.addEventListener('change', this._schemeHandler);
-    } catch (e) {}
-
-    /* 性能分级说明：不再做硬件自动检测。
-       原先这里按 hardwareConcurrency / deviceMemory / saveData 自动打上
-       data-perf="low"，但那套判据误判率很高（deviceMemory 只有 Chromium 支持，
-       cores <= 2 在中端机上也会命中），结果是不少设备被动失去全部动效。
-       现在一律不降级 —— 只有用户在设置里主动关掉「灵动引擎」时才切到低性能模式，
-       即 data-perf 的写入点只保留 index.html 的 applyPerfMode()。 */
+    this.currentTheme = window.ThemeManager?.getTheme() || 'light';
+    this._themeChanged = () => { this.currentTheme = window.ThemeManager?.getTheme() || 'light'; };
+    window.addEventListener('theme:change', this._themeChanged);
+    this._deviceStorageHandler = event => {
+      if (event.key === 'theme' || event.key === null) this.currentTheme = window.ThemeManager?.getTheme() || 'light';
+      if (this.activeSection === 'system' && this.settingsGroup === 'device') this.readDevicePrefs();
+    };
+    window.addEventListener('storage', this._deviceStorageHandler);
 
     /* ==== 首屏入场编排 ==== */
     const bootDelay = (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 60 : 780;
@@ -1358,15 +1350,14 @@ const __kvApp = Vue.createApp({
       this.search = query || '';
     }
     if (this.activeSection === 'shares') this.readCollectShareRoute();
-    const initialHash = this.isLegacyStorageRoute() ? STORAGE_SETTINGS_HASH : location.hash;
+    const initialHash = this.legacySettingsHash() || location.hash;
     try { history.replaceState(null, '', '/admin/' + this.activeSection + location.search + initialHash); } catch (e) { /* noop */ }
-    this.onSectionEnter(this.activeSection);
-    this.revealStorageSettings();
+    // Do not read privileged section data until initializeFileWorkspace confirms the session.
     /* pushState 不触发 hashchange，历史回退走 popstate */
     this._popHandler = (event) => {
       const s = this.sectionFromPath();
-      if (this.isLegacyStorageRoute()) {
-        try { history.replaceState(null, '', '/admin/system' + location.search + STORAGE_SETTINGS_HASH); } catch (e) { /* noop */ }
+      if (this.legacySettingsHash()) {
+        try { history.replaceState(null, '', '/admin/system' + location.search + this.legacySettingsHash()); } catch (e) { /* noop */ }
       }
       if (s === 'shares') this.readCollectShareRoute();
       else if (this.activeSection === 'shares') this.clearCollectSecret();
@@ -1379,7 +1370,7 @@ const __kvApp = Vue.createApp({
         this._clearSettingsEntering();
         window.scrollTo(0, 0);
         this.onSectionEnter(s);
-      }
+      } else if (s === 'system') this.enterSettingsGroup();
       if (s === 'files') {
         const target = this.readUploadResultLocation();
         const params = new URLSearchParams(location.search);
@@ -1434,18 +1425,15 @@ const __kvApp = Vue.createApp({
     }
     this._clearSettingsEntering();
     this.stageSettling = false;
-    try {
-      if (this._schemeHandler) {
-        window.matchMedia('(prefers-color-scheme: dark)').removeEventListener('change', this._schemeHandler);
-      }
-    } catch (e) {}
+    window.removeEventListener('storage', this._deviceStorageHandler);
+    window.removeEventListener('theme:change', this._themeChanged);
     /* 解除同步状态订阅，避免组件销毁后回调仍改已卸载的响应式状态 */
     try { if (this._syncUnsub) this._syncUnsub(); } catch (e) {}
   },
 
   watch: {
     activeSection(next) {
-      if (next !== 'system') { this.pauseGlobalConsistency(); this.cancelConsistency(); }
+      if (next !== 'system' && this.settingsGroup) this.leaveSettingsGroup();
     },
     search() { this.resetFileQuerySelection(); },
     searchScope() { this.resetFileQuerySelection(); },

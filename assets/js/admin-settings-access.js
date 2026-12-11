@@ -403,10 +403,7 @@ window.KVaultAdminAccess = {
   },
   tokenMethods: {
     openTokenPanel() {
-      this.goSection('system');
-      this.tokenSecret = null;
-      this.resetTokenForm();
-      this.loadTokens();
+      this.openSettingsGroup('services');
       this.$nextTick(() => this.openAccessSheet('token'));
     },
     closeTokenPanel() {

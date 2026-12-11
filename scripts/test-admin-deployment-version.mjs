@@ -102,9 +102,9 @@ test('browser: version module stays off the files and auth path, then works on d
           await page.locator('#app.is-booted').waitFor();
           assert.deepEqual([modules,versionCalls],[0,0]);
           authenticate = false;
-          await page.goto(origin + '/admin/system');
-          await panel.getByText('等待检查', {exact:true}).waitFor();
-          assert.equal(await button.isDisabled(), true);
+          await page.goto(origin + '/admin/system#maintenance-settings');
+          await page.getByRole('alert').filter({hasText:'尚未配置管理员'}).waitFor();
+          assert.equal(await button.count(), 0);
           assert.deepEqual([modules,versionCalls],[0,0]);
           authenticate = true;
           holdModule = true;

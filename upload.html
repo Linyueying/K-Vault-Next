@@ -23,7 +23,8 @@
     <link rel="stylesheet" href="/assets/css/transfer-console.css" />
     <link rel="stylesheet" href="/assets/css/index.css?v=result-file-menu-1" />
     <link rel="stylesheet" href="/assets/css/airdrop.css" />
-    <script src="/assets/js/theme.js?v=20260305"></script>
+    <script src="/assets/js/device-preferences.js"></script>
+<script src="/assets/js/theme.js?v=20260305"></script>
     <script defer src="/assets/js/app-core.js"></script>
     <script defer src="/assets/js/download-engine.js"></script>
     <link rel="stylesheet" href="/assets/css/quick-look.css">
@@ -595,10 +596,10 @@
             </div>
 
             <div class="settings-group">
-              <div class="settings-group__header">存储节点</div>
+              <div class="settings-group__header">{{ isGuest ? '存储节点' : '本次上传节点' }}</div>
               <div class="settings-list">
                 <button class="settings-row" :class="{ selected: storageMode === 'telegram', locked: !isStorageAvailable('telegram') }"
-                  :disabled="!isStorageAvailable('telegram')" @click="setStorageMode('telegram')">
+                  :disabled="!isStorageAvailable('telegram')" @click="setTaskStorageMode('telegram')">
                   <span class="settings-row__icon ico--blue"><i class="fab fa-telegram"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">Telegram 频道</span>
@@ -612,7 +613,7 @@
                   <button class="settings-row" v-for="opt in selectableStorageNodeOptions" :key="opt.value"
                     :class="{ selected: storageMode === opt.value, locked: !isStorageAvailable(opt.value) }"
                     :disabled="!isStorageAvailable(opt.value)"
-                    @click="isStorageAvailable(opt.value) && setStorageMode(opt.value)">
+                    @click="isStorageAvailable(opt.value) && setTaskStorageMode(opt.value)">
                     <span class="settings-row__icon" :style="{ '--icon-bg': opt.color + '22', '--icon-fg': opt.color }"><i :class="opt.icon"></i></span>
                     <span class="settings-row__text">
                       <span class="settings-row__title">{{ opt.label }}</span>
@@ -625,39 +626,10 @@
               </div>
             </div>
 
-            <div class="settings-group" v-if="!isGuest">
-              <div class="settings-group__header">上传</div>
-              <div class="settings-list">
-                <div class="settings-row settings-row--static" v-if="hasAnyOtherStorage">
-                  <span class="settings-row__icon ico--sky"><i class="fas fa-shuffle"></i></span>
-                  <span class="settings-row__text">
-                    <span class="settings-row__title">超限自动回落 <span class="row-tag" v-if="overflowFallbackActive">ON</span></span>
-                    <span class="settings-row__sub" v-if="overflowFallbackActive">超过 {{ currentUploadLimitLabel }} 自动切换至 {{ storageLabel(overflowFallbackMode) }}（上限 {{ formatSize(effectiveUploadLimit(overflowFallbackMode)) }}）</span>
-                    <span class="settings-row__sub" v-else-if="overflowFallback">当前节点已是最大容量上限，无需回落</span>
-                    <span class="settings-row__sub" v-else>文件超出当前节点上限时直接拦截，不自动切换</span>
-                  </span>
-                  <label class="switch" title="开启后，当文件超出当前存储节点单文件上限时，自动切换至已配置的更大容量节点">
-                    <input type="checkbox" :checked="overflowFallback" @change="setOverflowFallback($event.target.checked)" />
-                    <span class="switch__track"></span><span class="switch__thumb"></span>
-                  </label>
-                </div>
-
-                <div class="settings-row settings-row--static">
-                  <span class="settings-row__icon ico--violet"><i class="fas fa-bolt"></i></span>
-                  <span class="settings-row__text">
-                    <span class="settings-row__title">并行上传 <span class="row-tag" v-if="isParallelActive()">ON</span></span>
-                    <span class="settings-row__sub">{{ isParallelActive() ? '大文件 2 路并发；Telegram 受自身限流逐条发送' : '关闭时逐个上传，网络不稳时更稳妥' }}</span>
-                  </span>
-                  <label class="switch" title="开启后大文件最多 2 路并发（受 Cloudflare 单实例 128MB 内存与后端并发配额限制）">
-                    <input type="checkbox" :checked="parallelUpload" @change="setParallelUpload($event.target.checked)" />
-                    <span class="switch__track"></span><span class="switch__thumb"></span>
-                  </label>
-                </div>
-              </div>
-              <div class="settings-group__footer">
-                开启并行上传后大文件按 2 路并发；开启超限自动回落可在文件超出主节点上限时自动兜底到更大容量节点。
-              </div>
-            </div>
+            <a v-if="isAuthenticated" class="settings-row" href="/admin/system#device-settings" target="_blank" rel="noopener">
+              <span class="settings-row__text"><span class="settings-row__title">本机上传偏好</span>
+              <span class="settings-row__sub">设置默认节点、并行与超限回落</span></span>
+            </a>
 
             </template>
           </div>
@@ -946,7 +918,7 @@
             <div class="settings-group">
               <div class="settings-group__header">偏好</div>
               <div class="settings-list">
-                <button class="settings-row" @click="toggleLiquidTheme">
+                <button v-if="isGuest" class="settings-row" @click="toggleLiquidTheme">
                   <span class="settings-row__icon ico--violet"><i :class="currentTheme === 'dark' ? 'fas fa-sun' : 'fas fa-moon'"></i></span>
                   <span class="settings-row__text">
                     <span class="settings-row__title">外观主题</span>
@@ -964,7 +936,7 @@
               </div>
             </div>
 
-            <div class="settings-group">
+            <div v-if="isGuest" class="settings-group">
               <div class="settings-list">
                 <div class="settings-row" role="button" tabindex="0"
                   :class="{ 'row-is-open': devOptionsExpanded }"

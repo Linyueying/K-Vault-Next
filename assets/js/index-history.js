@@ -387,13 +387,13 @@
           this.githubAvailable = isEnabled(st.github);
           if (Number.isFinite(st.smallFileThreshold) && st.smallFileThreshold > 0) this.uploadConfig.smallFileThreshold = st.smallFileThreshold;
           try {
-            const savedFallback = localStorage.getItem("overflowFallback");
+            const savedFallback = window.KVaultDevicePrefs.get("overflowFallback");
             if (savedFallback === "0") this.overflowFallback = false;
             else if (savedFallback === "1") this.overflowFallback = true;
           } catch (e) {}
           this.restoreParallelSettings();
           let preference;
-          try { preference = localStorage.getItem("storageMode"); } catch (_) {}
+          try { preference = window.KVaultDevicePrefs.get("storageMode"); } catch (_) {}
           if (hasBootstrap) {
             if (this.guestBlocked) {
               this.storageState = "unavailable";
@@ -412,7 +412,7 @@
             }
             if (preference === "auto") {
               this.overflowFallback = true;
-              try { localStorage.setItem("overflowFallback", "1"); } catch (e) {}
+              try { window.KVaultDevicePrefs.set("overflowFallback", "1"); } catch (e) {}
             }
             // No saved destination: use the first configured node without
             // making the inferred default a permanent explicit preference.
@@ -427,7 +427,7 @@
           if (saved === "auto") {
             // 兼容旧版「智能节点」：平滑迁移至 Telegram 主节点 + 超限自动回落开启
             this.overflowFallback = true;
-            try { localStorage.setItem("overflowFallback", "1"); } catch (e) {}
+            try { window.KVaultDevicePrefs.set("overflowFallback", "1"); } catch (e) {}
             this.setStorageMode("telegram", true);
           } else if (this.isStorageAvailable(saved)) {
             this.setStorageMode(saved, true);

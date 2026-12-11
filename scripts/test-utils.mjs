@@ -148,5 +148,6 @@ export function readUploadAppSource({ root = ROOT, engine = false } = {}) {
   });
   if (files.at(-1) !== 'assets/js/index.js' || new Set(files).size !== files.length) throw new Error('Expected upload modules followed by one index.js');
   if (engine) files.unshift('assets/js/upload-engine.js');
+  if (html.includes('/assets/js/device-preferences.js')) files.unshift('assets/js/device-preferences.js');
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
 }

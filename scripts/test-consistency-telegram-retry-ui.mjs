@@ -70,7 +70,7 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
             await new Promise(resolve=>setTimeout(resolve,240));
             assert.equal(seen.length,count);
           };
-          await page.goto(origin+'/admin/system');
+          await page.goto(origin+'/admin/system#maintenance-settings');
           await global.getByRole('switch',{name:'核对 Telegram 文件'}).locator('..').click();
           await global.getByRole('button',{name:'运行全局检查'}).click();
           await pause(global);

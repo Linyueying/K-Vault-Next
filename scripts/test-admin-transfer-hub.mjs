@@ -95,6 +95,7 @@ test('only local lifecycle changes announce; sync, read-only history and progres
   assert.equal(app.transferUnseen,true);
   assert.equal(app.activeSection,'files');
   app.activeSection='transfers';
+  app.fileWorkspaceAuth = 'ready';
   app.onSectionEnter('transfers');
   assert.equal(app.transferNotice,'');
   assert.equal(app.transferUnseen,false);

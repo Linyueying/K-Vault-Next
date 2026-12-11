@@ -217,7 +217,7 @@ window.KVaultAdminFiles = {
       return this.fileWorkspaceInitialLoading ? [] : this.pageEntries;
     },
     fileWorkspaceError() {
-      if (this.fileWorkspaceAuth === 'failed') return '认证检查失败，请重试';
+      if (this.fileWorkspaceAuth === 'failed') return this.workspaceAuthMessage;
       return [this.loadError, this.folderLoadError].filter(Boolean).join('。');
     },
     fileTabStopKey() {

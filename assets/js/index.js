@@ -929,14 +929,14 @@
         this.parallelUpload = Boolean(on);
         this.parallelHeavy = this.parallelUpload ? PARALLEL_MAX_HEAVY : PARALLEL_OFF_CONCURRENCY;
         this.parallelLight = PARALLEL_DEFAULT_LIGHT;
-        try { localStorage.setItem("parallelUpload", this.parallelUpload ? "1" : "0"); } catch (e) {}
+        window.KVaultDevicePrefs.set("parallelUpload", this.parallelUpload ? "1" : "0");
         this.showToast(this.parallelUpload
           ? `已开启并行上传（大文件 ×${this.concurrencyForPool("heavy")}）`
           : "已关闭并行上传，改为依次上传", "success");
         this.restartUploadNow();
       },
       restoreParallelSettings() {
-        try { this.parallelUpload = localStorage.getItem("parallelUpload") === "1"; } catch (e) { this.parallelUpload = false; }
+        this.parallelUpload = window.KVaultDevicePrefs.get("parallelUpload") === "1";
         if (this.isGuest) this.parallelUpload = false;
         /* 并发数由开关派生，不再读取历史遗留的 parallelHeavy / parallelLight */
         this.parallelHeavy = this.parallelUpload ? PARALLEL_MAX_HEAVY : PARALLEL_OFF_CONCURRENCY;
@@ -1157,6 +1157,13 @@
         }
       },
 
+      /* Only guests keep their old local chooser; admin chooses this visit's destination here. */
+      /** @param {string} mode @returns {void} */
+      setTaskStorageMode(mode) {
+        if (!this.isStorageAvailable(mode)) return;
+        this._taskNodeSelected = true;
+        this.setStorageMode(mode, false, this.isGuest);
+      },
       /* ===== 存储节点 ===== */
       isStorageAvailable(mode) {
         if (mode === "auto") return true;
@@ -1178,7 +1185,7 @@
         this.storageMode = target;
         this.storageTarget = labels[target]?.label || STORAGE_META.telegram.label;
         if (persist) {
-          try { localStorage.setItem("storageMode", target); } catch (e) {}
+          window.KVaultDevicePrefs.set("storageMode", target);
         }
         if (this.uploadNodeMessage) {
           this.uploadNodeMessage = "";
@@ -1198,7 +1205,7 @@
         const next = Boolean(enabled);
         if (this.overflowFallback === next) return;
         this.overflowFallback = next;
-        try { localStorage.setItem("overflowFallback", next ? "1" : "0"); } catch (e) {}
+        window.KVaultDevicePrefs.set("overflowFallback", next ? "1" : "0");
         if (!silent) {
           this.showToast(
             next
@@ -1229,9 +1236,7 @@
       },
       /* 把开关状态落到 <html data-perf>：关 = low（去模糊 + 停动画） */
       applyPerfMode() {
-        const root = document.documentElement;
-        if (this.liveEngine) root.removeAttribute("data-perf");
-        else root.setAttribute("data-perf", "low");
+        window.KVaultDevicePrefs.applyMotion(this.liveEngine);
       },
       async setLiveEngine(on) {
         const next = Boolean(on);
@@ -1241,7 +1246,7 @@
         if (next) {
           this.liveEngine = true;
           this.applyPerfMode();
-          try { localStorage.setItem("liveEngine", "1"); } catch (e) {}
+          window.KVaultDevicePrefs.set("liveEngine", "1");
           this.showToast("灵动引擎已开启", "success");
           return;
         }
@@ -1266,15 +1271,14 @@
 
         this.liveEngine = false;
         this.applyPerfMode();
-        try { localStorage.setItem("liveEngine", "0"); } catch (e) {}
+        window.KVaultDevicePrefs.set("liveEngine", "0");
         this.showToast("已切换到低性能模式", "success");
       },
       /* 初始化：只认用户的显式设置。
          没设置过一律按「开」—— 已不再做硬件自动检测，data-perf 不会在
          用户未表态的情况下被写上，所以默认值不该再去读它。 */
       syncLiveEngineFromPerf() {
-        let saved = null;
-        try { saved = localStorage.getItem("liveEngine"); } catch (e) {}
+        const saved = window.KVaultDevicePrefs.get("liveEngine");
         this.liveEngine = (saved === "0") ? false : true;
         this.applyPerfMode();
       },
@@ -2664,6 +2668,18 @@
         }
       };
       window.addEventListener("pagehide", this._pageHideHandler);
+      this._deviceStorageHandler = event => {
+        // Existing uploads keep their resolved target. Only future tasks inherit changed defaults.
+        if (event.key === "parallelUpload") this.restoreParallelSettings();
+        if (event.key === "overflowFallback") this.overflowFallback = window.KVaultDevicePrefs.get("overflowFallback") !== "0";
+        if (event.key === "theme") this.currentTheme = window.ThemeManager?.getTheme() || "light";
+        if (event.key === "liveEngine") this.syncLiveEngineFromPerf();
+        if (event.key === "storageMode" && !this._taskNodeSelected && !this.isGuest && this.storageState === "ready") {
+          const preferred = window.KVaultDevicePrefs.get("storageMode") || window.KVaultDevicePrefs.nodes.find(n => this.isStorageAvailable(n));
+          if (preferred && this.isStorageAvailable(preferred)) this.setStorageMode(preferred, true, false);
+        }
+      };
+      window.addEventListener("storage", this._deviceStorageHandler);
       /* L7：窗口尺寸变化时让 dock 拖拽的几何缓存失效（正常拖拽中途不会 resize，
          这条只是兜底，防止极端时序下拿到过期槽位宽度） */
       this._dockGeoHandler = () => { this._dockGeo = null; };
@@ -2674,7 +2690,7 @@
       this.syncLiveEngineFromPerf();
 
       try {
-        const th = localStorage.getItem("theme") || "light";
+        const th = window.ThemeManager?.getTheme() || "light";
         this.currentTheme = th;
         document.documentElement.setAttribute("data-theme", th);
         try { localStorage.removeItem("imageCompressSettings"); } catch (e) {}
@@ -2714,6 +2730,7 @@
       document.addEventListener("click", this.resultMenuCloseHandler);
     },
     beforeUnmount() {
+      window.removeEventListener("storage", this._deviceStorageHandler);
       if (this._dlgKeyHandler) {
         window.removeEventListener("keydown", this._dlgKeyHandler, true);
         this._dlgKeyHandler = null;

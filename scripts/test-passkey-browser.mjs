@@ -26,7 +26,7 @@ const browser = await chromium.launch({
 });
 const user = process.env.KVAULT_TEST_USER || process.env.BASIC_USER || 'vault-test';
 const password = process.env.KVAULT_TEST_PASS || process.env.BASIC_PASS || 'synthetic-site-password';
-const admin = '/admin/system';
+const admin = '/admin/system#security-settings';
 const login = '/login?redirect=' + encodeURIComponent(admin);
 
 try {

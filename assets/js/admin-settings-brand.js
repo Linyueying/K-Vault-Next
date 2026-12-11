@@ -439,7 +439,7 @@ const KVaultBrand = /** @type {KVaultBrandApi} */ (/** @type {any} */ (globalThi
      * @this {AdminBrandInstance}
      * @returns {void}
      */
-    openBrandingPanel() { this.goSection('system'); },
+    openBrandingPanel() { this.openSettingsGroup('site'); },
     /**
      * 关闭品牌面板（内联后无关闭语义）。
      * @this {AdminBrandInstance}
