@@ -1,4 +1,4 @@
-  (function () {
+  window.KVaultHomeWorkbench = function (session, isActive) {
     'use strict';
 
     var MB = 1024 * 1024;
@@ -140,7 +140,7 @@
     function getLoginHref() {
       var p = location.pathname || '/';
       if (p === '/index.html') p = '/';
-      var target = p + (location.search || '');
+      var target = p + (location.search || '') + (location.hash || '');
       if (!target || target.charAt(0) !== '/') target = '/';
       return '/login.html?redirect=' + encodeURIComponent(target);
     }
@@ -419,7 +419,7 @@
       $('logoutNavBtn').hidden = !(auth.authRequired && auth.authenticated);
       $('privateGate').hidden = !locked;
       $('workspaceMain').hidden = locked;
-      setAuthOnlyVisible(!locked);
+      setAuthOnlyVisible(auth.authRequired && auth.authenticated);
 
       var pills = [];
       if (!auth.authRequired) {
@@ -1010,7 +1010,7 @@
 
     function canQuickDrop() {
       var noNodes = !state.statusFailed && state.statusLoaded && state.enabledNodes.length === 0;
-      return state.phase === 'ready' && !isPrivateLocked() && !$('airdropModal').open && !state.quickUploading && !noNodes;
+      return isActive() && state.phase === 'ready' && !isPrivateLocked() && !$('airdropModal').open && !state.quickUploading && !noNodes;
     }
 
     function normalizePastedFile(file) {
@@ -1126,6 +1126,7 @@
     });
 
     async function quickUpload(file) {
+      var transfer = window.KVaultTransferCenter?.begin({kind: 'upload', status: 'running', name: file.name, total: file.size});
       state.quickUploading = true;
       state.lastUploadedUrl = '';
       $('quickUploadBtn').disabled = true;
@@ -1163,6 +1164,7 @@
         if (!res.ok || !src) {
           throw new Error(errorMessage(data, res.status === 401 ? '请先登录后再上传' : 'HTTP ' + res.status));
         }
+        transfer?.finish({status: 'done', bytes: file.size, total: file.size, progress: 100});
         var entry = { name: file.name, src: src, type: file.type, size: file.size, node: state.defaultUploadNode, ts: Date.now() };
         state.lastUploadedUrl = formatLinkOutput(entry, state.linkFormat);
         pushRecent(entry);
@@ -1183,6 +1185,7 @@
         var code = data && (data.code || (data.error && data.error.code) || (data[0] && data[0].code));
         var unknown = !res || (res.ok && !src) || res.status === 408 || res.status >= 500 ||
           KVaultUploadEngine.isUnknownResult({code: code});
+        transfer?.finish({status: unknown ? 'unknown' : 'failed'});
         titleEl.textContent = (unknown ? '上传结果待确认：' : '上传失败：') + file.name;
         detailEl.textContent = unknown ? '尚未收到确认回执，请先查看文件列表，勿直接重传。' : msg;
         detailEl.className = 'kv-transfer-card__detail kv-transfer-card__detail--error';
@@ -1197,7 +1200,7 @@
     }
 
     /* ================= 初始化与状态加载 ================= */
-    async function loadWorkspaceStatus() {
+    async function loadWorkspaceStatus(initialAuth) {
       var seq = ++loadSeq;
       if (state.phase !== 'ready') {
         state.phase = 'loading';
@@ -1213,23 +1216,28 @@
         refreshBtn.classList.add('is-spinning');
       }
 
-      var authP = fetch('/api/auth/check', { credentials: 'same-origin' })
-        .then(function (r) {
-          return r.json().catch(function () { return null; }).then(function (data) {
-            return { ok: r.ok, status: r.status, data: data };
-          });
-        })
-        .catch(function () { return { ok: false, status: 0, data: null }; });
+      function fetchState(path) {
+        return fetch(path, { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (data) {
+              return { ok: r.ok, status: r.status, data: data };
+            });
+          })
+          .catch(function () { return { ok: false, status: 0, data: null }; });
+      }
 
-      var statusP = fetch('/api/status', { credentials: 'same-origin' })
-        .then(function (r) {
-          return r.json().catch(function () { return null; }).then(function (data) {
-            return { ok: r.ok, status: r.status, data: data };
-          });
-        })
-        .catch(function () { return { ok: false, status: 0, data: null }; });
-
-      var results = await Promise.all([authP, statusP]);
+      var authRes = initialAuth
+        ? {ok: true, status: 200, data: initialAuth}
+        : await fetchState('/api/auth/check?upload=1');
+      var authData = authRes.data;
+      var authValid = authRes.ok && typeof authData?.authenticated === 'boolean' &&
+        typeof authData?.authRequired === 'boolean' && (authData.authRequired || authData.authenticated);
+      var upload = authData?.uploadBootstrap;
+      var guestUpload = upload?.version === 1 && upload.status === 200
+        ? upload.storage?.guestUpload : null;
+      var admitted = session.mode !== 'guest-airdrop' && authValid &&
+        (authData.authenticated || guestUpload?.enabled === true);
+      var statusRes = admitted ? await fetchState('/api/status') : {ok: false, status: 0, data: null};
       if (seq !== loadSeq) return;
       if (retryBtn) retryBtn.disabled = false;
       if (statusRetryBtn) statusRetryBtn.disabled = false;
@@ -1238,10 +1246,7 @@
         refreshBtn.classList.remove('is-spinning');
       }
 
-      var authRes = results[0];
-      var statusRes = results[1];
-
-      if (!authRes.ok || !authRes.data || typeof authRes.data !== 'object') {
+      if (!authValid) {
         state.phase = 'auth-error';
         $('workspaceErrorText').textContent = authRes.status
           ? errorMessage(authRes.data, '认证服务异常（HTTP ' + authRes.status + '），请稍后重试。')
@@ -1250,13 +1255,16 @@
         return;
       }
 
-      var authData = authRes.data;
       state.auth = {
-        authenticated: Boolean(authData.authenticated),
-        authRequired: Boolean(authData.authRequired)
+        authenticated: session.mode !== 'guest-airdrop' && Boolean(authData.authenticated),
+        authRequired: session.mode === 'guest-airdrop' || Boolean(authData.authRequired)
       };
-      state.guestUpload = authData.guestUpload || null;
+      state.guestUpload = session.mode === 'guest-airdrop' ? null
+        : guestUpload || (authData.authenticated ? authData.guestUpload : null) || null;
       state.airdrop = authData.airdrop || { enabled: false, guestAllowed: false, guestReceiveAllowed: true, nodes: [] };
+      if (session.mode === 'guest-airdrop' && !authData.authRequired) {
+        state.airdrop = Object.assign({}, state.airdrop, {guestReceiveAllowed: true});
+      }
 
       var statusData = statusRes.ok && statusRes.data && typeof statusRes.data === 'object' ? statusRes.data : null;
       if (statusData && statusData.guestUpload) {
@@ -1297,19 +1305,32 @@
       state.phase = 'ready';
       renderWorkspace();
 
-      if (!airdropHandledFromUrl) {
+      maybeOpenAirdrop();
+    }
+
+    function maybeOpenAirdrop() {
+      if (state.phase !== 'ready' || !isActive() || !canRecvAirdrop() || airdropHandledFromUrl) return;
+      var query = new URLSearchParams(location.search);
+      var code = (query.get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
+      if (code.length === 6 || query.get('receive') === '1') {
         airdropHandledFromUrl = true;
-        var code = (new URLSearchParams(location.search).get('airdrop') || '').replace(/\D/g, '').slice(0, 6);
-        if (code.length === 6) {
-          $('airdropCodeInput').value = code;
-          openAirdrop('recv');
-        }
+        $('airdropCodeInput').value = code;
+        openAirdrop('recv');
       }
     }
 
-    $('retryInitBtn').addEventListener('click', loadWorkspaceStatus);
-    $('retryStatusBtn').addEventListener('click', loadWorkspaceStatus);
-    $('refreshTelemetryBtn').addEventListener('click', loadWorkspaceStatus);
+    $('retryInitBtn').addEventListener('click', function () { loadWorkspaceStatus(); });
+    $('retryStatusBtn').addEventListener('click', function () { loadWorkspaceStatus(); });
+    $('refreshTelemetryBtn').addEventListener('click', function () { loadWorkspaceStatus(); });
 
-    loadWorkspaceStatus();
-  })();
+    loadWorkspaceStatus(session.auth);
+    return {
+      onRoute: function () { syncLoginLinks(); maybeOpenAirdrop(); },
+      deactivate: function () {
+        closeAirdrop();
+        dragDepth = 0;
+        $('dragMask').classList.remove('is-show');
+        $('quickDropZone').classList.remove('is-dragover');
+      }
+    };
+  };

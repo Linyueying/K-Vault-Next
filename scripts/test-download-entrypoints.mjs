@@ -563,7 +563,8 @@ for (const page of ['index.html', 'index2.html']) {
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'X-KVault-Download-Receipt': 'fixture-receipt' } });
     } });
     const html = source(page);
-    const homeAsset = page === 'index.html' && html.match(/<script src="\/(assets\/js\/home-workbench\.js)"><\/script>/)?.[1];
+    const adapter = page === 'index.html' ? source('assets/js/workspace/home.js') : '';
+    const homeAsset = adapter.match(/loadClassic\('\/(assets\/js\/home-workbench\.js)'\)/)?.[1];
     if (page === 'index.html') assert.ok(homeAsset, 'the index entry must load the workbench script');
     const actualSource = homeAsset ? source(homeAsset) : html;
     const body = section(actualSource, '    async function downloadAirdropFiles(files)', '\n    }\n');
@@ -602,7 +603,8 @@ test('review and browser actions do not reintroduce executable download bypasses
   // Check what the browser receives instead of assuming the template lives in the route source.
   const { telegramDownloadPage } = await import('../functions/file/[[path]].js');
   const generated = await telegramDownloadPage('sample.bin', 42).text();
-  for (const [pagePath, html] of [...requiredPages.map(path => [path, source(path)]), ['/file (Telegram page)', generated]]) {
+  for (const [pagePath, html] of [...requiredPages.map(path => [path,
+    path === 'index.html' ? source('assets/js/workspace/home.js') : source(path)]), ['/file (Telegram page)', generated]]) {
     const corePos = html.indexOf('/assets/js/app-core.js');
     const enginePos = html.indexOf('/assets/js/download-engine.js');
     assert.ok(corePos >= 0 && enginePos > corePos, pagePath + ' must load download-engine.js after app-core.js');

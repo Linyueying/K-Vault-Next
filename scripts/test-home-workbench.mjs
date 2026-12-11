@@ -33,6 +33,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -87,6 +88,7 @@ class MockApiState {
       body: { ok: false, error: { code: 'ROOM_NOT_FOUND', message: '取件码不存在或已过期' } },
     });
     this.logoutCalls = 0;
+    this.requests = [];
   }
 }
 
@@ -94,6 +96,7 @@ function startTestServer(apiState) {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     const p = u.pathname;
+    apiState.requests.push(p);
 
     const sendJson = (code, body) => {
       res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -300,40 +303,34 @@ async function launchBrowser() {
   };
 }
 
-test('index.html 静态契约：无外部 CDN、无硬编码品牌死锁、保留核心入口', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  assert.match(html, /data-own-theme-toggle/, '必须声明 data-own-theme-toggle');
-  assert.match(html, /data-theme-toggle/, '必须提供主题切换按钮');
-  assert.match(html, /data-brand-name/, '必须保留动态品牌标记');
-  assert.match(html, /\/assets\/js\/branding\.js/, '必须加载 branding.js');
-  assert.match(html, /\/assets\/js\/theme\.js/, '必须加载 theme.js');
-  assert.match(html, /\/assets\/js\/app-core\.js/, '必须加载 app-core.js');
-  assert.match(html, /\/assets\/js\/upload-engine\.js/, '必须加载 upload-engine.js');
-  assert.match(html, /data-kv-header/, '必须复用统一顶栏 data-kv-header');
-  assert.match(html, /data-kv-nav-toggle/, '必须保留移动菜单按钮');
-  assert.doesNotMatch(html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i, '不得引入外部 CDN');
+test('index shell lazy-loads existing home markup, CSS cascade and engine order', () => {
+  const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8');
+  const shell = read('index.html');
+  const loader = read('assets/js/workspace/workspace.js');
+  const view = read('assets/js/workspace/home.js');
+  const html = read('assets/js/workspace/home-template.js');
+  assert.match(shell, /data-own-theme-toggle/);
+  assert.match(shell, /src="\/assets\/js\/workspace\/workspace\.js"/);
+  assert.doesNotMatch(shell, /<style[\s>]|<script>|home-workbench|admin\.js|upload-engine/);
+  assert.match(loader, /home: \(\) => import\('\.\/home\.js'\)/);
+  assert.match(loader, /loadClassic\('\/assets\/js\/theme\.js/);
+  for (const mark of ['data-theme-toggle', 'data-brand-name', 'data-kv-header', 'data-kv-nav-toggle']) {
+    assert.ok(html.includes(mark), mark);
+  }
   for (const href of ['/upload.html', '/admin.html', '/vault.html', '/webdav.html', '/show.html', '/login.html?redirect=%2F']) {
     assert.ok(html.includes(href), `缺少真实入口链接 ${href}`);
   }
-  const faCss = fs.readFileSync(path.join(ROOT, 'assets/vendor/fontawesome/css/all.min.css'), 'utf8');
-  const usedIcons = [...new Set([...html.matchAll(/\bfa-([a-z0-9-]+)\b/g)].map((m) => m[1]))];
-  const missingIcons = usedIcons.filter((name) => !faCss.includes(`.fa-${name}:`));
-  assert.deepEqual(missingIcons, [], `存在子集 FontAwesome 未包含的图标: ${missingIcons.join(', ')}`);
-});
-
-test('首页自有资源按原层叠位置与同步执行顺序装载', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const script = '<script src="/assets/js/home-workbench.js"></script>';
-  const style = '<link rel="stylesheet" href="/assets/css/home-workbench.css">';
-  assert.equal(html.split(script).length, 2);
-  assert.equal(html.split(style).length, 2);
-  assert.doesNotMatch(html, /<style[\s>]|<script>/);
-  assert.ok(html.indexOf('href="/assets/css/product-controls.css"') < html.indexOf(style));
-  assert.ok(html.indexOf(style) < html.indexOf('</head>'));
-  assert.ok(html.indexOf('id="retryInitBtn"') < html.indexOf(script));
-  assert.ok(html.indexOf(script) < html.indexOf('</body>'));
-  assert.match(fs.readFileSync(path.join(ROOT, 'assets/js/home-workbench.js'), 'utf8'), /loadWorkspaceStatus\(\);/);
-  assert.match(fs.readFileSync(path.join(ROOT, 'assets/css/home-workbench.css'), 'utf8'), /\.home-workspace/);
+  assert.doesNotMatch(shell + loader + view + html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i);
+  const requiredOrder = ['/assets/css/product-controls.css', '/assets/css/home-workbench.css',
+    'host.innerHTML = homeTemplate', '/assets/js/app-core.js', '/assets/js/download-engine.js',
+    '/assets/js/upload-engine.js', '/assets/js/branding.js', '/assets/js/home-workbench.js'];
+  assert.deepEqual(requiredOrder.map(x => view.indexOf(x)), requiredOrder.map(x => view.indexOf(x)).sort((a, b) => a - b));
+  for (const asset of requiredOrder) assert.ok(view.includes(asset), asset);
+  assert.match(read('assets/js/home-workbench.js'), /loadWorkspaceStatus\(session\.auth\)/);
+  assert.match(read('assets/css/home-workbench.css'), /\.home-workspace/);
+  const faCss = read('assets/vendor/fontawesome/css/all.min.css');
+  const usedIcons = [...new Set([...html.matchAll(/\bfa-([a-z0-9-]+)\b/g)].map(m => m[1]))];
+  assert.deepEqual(usedIcons.filter(name => !faCss.includes(`.fa-${name}:`)), []);
 });
 
 test('file icon families separate real folders and formats without interpreting names as markup', () => {
@@ -366,6 +363,7 @@ test('file icon families separate real folders and formats without interpreting 
 });
 
 const chromeAvailable = Boolean(findChrome());
+if (process.env.KVAULT_FIRST_PAINT_BROWSER && !chromeAvailable) throw new Error("Chromium required for workbench acceptance");
 
 test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、响应式溢出、移动菜单与隔空投送', { skip: !chromeAvailable }, async (t) => {
   const api = new MockApiState();
@@ -390,78 +388,70 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     await cdp.setViewport(1440, 900);
     const navP = cdp.goto(`${base}/`);
     await navP;
-    const loadingState = await cdp.eval(`(() => ({
-      loadingVisible: !document.getElementById('workspaceLoading').hidden,
-      mainHidden: document.getElementById('workspaceMain').hidden,
-      gateHidden: document.getElementById('privateGate').hidden,
-      authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length
-    }))()`);
-    assert.equal(loadingState.loadingVisible, true);
-    assert.equal(loadingState.mainHidden, true);
-    assert.equal(loadingState.gateHidden, true);
-    assert.equal(loadingState.authNavVisible, 0);
-
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    assert.deepEqual(await cdp.eval(`({
+      loading: !!document.getElementById('workspace-bootstrap'),
+      home: !!document.getElementById('workspaceMain'),
+      authNav: !!document.querySelector('[data-auth-only]'),
+    })`), {loading:true,home:false,authNav:false});
+    assert.equal(api.requests.includes('/api/status'), false);
+    assert.equal(api.requests.some(p => p.includes('home-workbench') || p.includes('vue.global')), false);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
   });
 
-  // 2. 认证失败 fail-closed + 重试恢复
-  await t.test('失败态：认证服务异常时 fail-closed 且可重试恢复', async () => {
+  await t.test('鉴权失败默认拒绝且能重试恢复', async () => {
     api.reset();
     api.authStatus = 503;
     api.authBody = { authenticated: false, authRequired: true, error: 'Session verification unavailable' };
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceError').hidden`);
-
-    const errSnap = await cdp.eval(`(() => ({
-      errorVisible: !document.getElementById('workspaceError').hidden,
-      errorText: document.getElementById('workspaceErrorText').textContent,
-      mainHidden: document.getElementById('workspaceMain').hidden,
-      authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length
-    }))()`);
-    assert.equal(errSnap.errorVisible, true);
-    assert.match(errSnap.errorText, /Session verification unavailable/);
-    assert.equal(errSnap.mainHidden, true);
-    assert.equal(errSnap.authNavVisible, 0);
-
-    // 恢复服务并点击重试
+    await cdp.waitFor(`() => document.getElementById('workspace-bootstrap-retry')?.hidden === false`);
+    assert.equal(await cdp.eval(`!!document.getElementById('workspaceMain')`), false);
+    assert.equal(await cdp.eval(`document.getElementById('workspace-bootstrap').getAttribute('role')`), 'alert');
+    assert.equal(api.requests.includes('/api/status'), false);
     api.reset();
-    await cdp.eval(`document.getElementById('retryInitBtn').click()`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.eval(`document.getElementById('workspace-bootstrap-retry').click()`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
   });
 
-  // 3. 私有空间访问保护、登录返回与移动菜单受限导航隐藏
-  await t.test('私有访问保护：门面可见、登录保留回跳、移动菜单隐藏受限链接', async () => {
+  await t.test('私有访问只进 promo，登录返回与手动收件入口保留', async () => {
     api.reset();
-    api.authBody = {
-      authenticated: false,
-      authRequired: true,
-      airdrop: { enabled: true, guestAllowed: false, guestReceiveAllowed: true, nodes: ['r2'] },
-    };
+    api.authBody = { authenticated:false, authRequired:true,
+      airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true,nodes:['r2']} };
     api.statusCode = 401;
-    api.statusBody = { error: 'LOGIN_REQUIRED', authenticated: false, requireLogin: true };
-
     await cdp.setViewport(390, 844);
-    await cdp.goto(`${base}/?from=test`);
-    await cdp.waitFor(`() => !document.getElementById('privateGate').hidden`);
+    await cdp.goto(`${base}/?view=settings&folder=fixture#storage`);
+    await cdp.waitFor(`() => location.pathname.startsWith('/promo') && document.querySelector('[data-promo-login]')?.href.includes('view%3Dsettings')`);
+    assert.equal(await cdp.eval(`!!document.getElementById('workspaceMain')`), false);
+    assert.equal(await cdp.eval(`new URL(document.querySelector('[data-promo-login]').href).searchParams.get('redirect')`),
+      '/?view=settings&folder=fixture#storage');
+    assert.equal(api.requests.includes('/api/status'), false);
+    assert.equal(api.requests.some(p => p.includes('home-workbench')), false);
+    assert.equal(await cdp.eval(`document.querySelector('a[href="/?receive=1"]')?.offsetWidth > 0`), true);
+    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'promo-390.png'));
 
-    const gateSnap = await cdp.eval(`(() => ({
-      gateVisible: !document.getElementById('privateGate').hidden,
-      mainHidden: document.getElementById('workspaceMain').hidden,
-      loginHref: document.getElementById('loginNavBtn').getAttribute('href'),
-      gateLoginHref: document.getElementById('gateLoginBtn').getAttribute('href'),
-      gateAirdropVisible: !document.getElementById('gateAirdropBtn').hidden,
-      authNavVisible: [...document.querySelectorAll('[data-auth-only]')].filter(el => !el.hidden).length,
-      navLinks: [...document.querySelectorAll('.kv-nav a')].filter(a => !a.hidden).map(a => a.getAttribute('href'))
-    }))()`);
-    assert.equal(gateSnap.gateVisible, true);
-    assert.equal(gateSnap.mainHidden, true);
-    assert.equal(gateSnap.loginHref, '/login.html?redirect=%2F%3Ffrom%3Dtest');
-    assert.equal(gateSnap.gateLoginHref, '/login.html?redirect=%2F%3Ffrom%3Dtest');
-    assert.equal(gateSnap.gateAirdropVisible, true);
-    assert.equal(gateSnap.authNavVisible, 0);
-    assert.deepEqual(gateSnap.navLinks, ['/', '/vault.html', '/show.html']);
+    await cdp.goto(`${base}/?airdrop=12-34-56`);
+    await cdp.waitFor(`() => document.getElementById('airdropModal')?.open`);
+    assert.equal(await cdp.eval(`document.getElementById('airdropCodeInput').value`), '123456');
+    assert.equal(await cdp.eval(`document.getElementById('workspaceMain').hidden`), true);
+    assert.equal(api.requests.includes('/api/status'), false);
+  });
 
-    if (CAPTURE_DIR) await cdp.screenshot(path.join(CAPTURE_DIR, 'private-gate-390.png'));
+  await t.test('直达设置无首页/私有文件请求，前进后退不重建文档', async () => {
+    api.reset();
+    await cdp.goto(`${base}/?view=settings&q=fixture&folder=d#device`);
+    await cdp.waitFor(`() => Boolean(document.querySelector('[data-workspace-legacy]'))`);
+    assert.equal(await cdp.eval(`document.querySelector('[data-workspace-legacy]').getAttribute('href')`),
+      '/admin/settings?q=fixture&folder=d#device');
+    assert.equal(api.requests.some(p => p.includes('home-workbench') || p.includes('/api/manage') || p === '/api/status'), false);
+    await cdp.eval(`window.workspaceIdentity = document.body; document.querySelector('.workspace-shell__nav a[href="/"]').click()`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
+    await cdp.eval(`history.back()`);
+    await cdp.waitFor(`() => location.search.includes('view=settings') && Boolean(document.querySelector('[data-workspace-legacy]'))`);
+    assert.equal(await cdp.eval(`document.body === workspaceIdentity`), true);
+    assert.equal(await cdp.eval(`document.querySelector('[data-workspace-view="home"]').hidden`), true);
+    await cdp.eval(`history.forward()`);
+    await cdp.waitFor(`() => location.search === '' && document.querySelector('[data-workspace-view="home"]')?.hidden === false`);
+    assert.equal(await cdp.eval(`document.body === workspaceIdentity`), true);
+    assert.equal(api.requests.filter(p => p === '/api/auth/check').length, 1);
   });
 
   // 4. 访客模式权限边界
@@ -470,7 +460,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.authBody = {
       authenticated: false,
       authRequired: true,
-      guestUpload: { enabled: true, maxDailyUploads: 8 },
+      uploadBootstrap: { version: 1, status: 200, storage:{ guestUpload:{ enabled:true, maxDailyUploads:8 } } },
       airdrop: { enabled: true, guestAllowed: false, guestReceiveAllowed: true, nodes: ['r2'] },
     };
     api.statusBody = {
@@ -480,7 +470,10 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     };
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => location.pathname.startsWith('/promo') && Boolean(document.querySelector('a[href="/?upload=1"]'))`);
+    assert.equal(api.requests.includes('/api/status'), false);
+    await cdp.goto(`${base}/?upload=1`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
 
     const guestSnap = await cdp.eval(`(() => ({
       loginVisible: !document.getElementById('loginNavBtn').hidden,
@@ -501,6 +494,19 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     assert.match(guestSnap.stripText, /每日上限 8 次/);
   });
 
+  await t.test('无管理员认证站点普通访问仍为 promo，主动公开上传不能打开管理视图', async () => {
+    api.reset();
+    api.authBody = {authenticated:true,authRequired:false};
+    await cdp.goto(`${base}/`);
+    await cdp.waitFor(`() => document.querySelector('[data-promo-login]')?.textContent === '进入公开上传'`);
+    assert.equal(api.requests.includes('/api/status'), false);
+    await cdp.goto(`${base}/?upload=1`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
+    assert.equal(await cdp.eval(`document.querySelector('[data-workspace-mode]').getAttribute('data-workspace-mode')`), 'open');
+    assert.equal(await cdp.eval(`document.querySelectorAll('.workspace-shell__nav a[href*="view=settings"]').length`), 0);
+    assert.equal(await cdp.eval(`[...document.querySelectorAll('[data-auth-only]')].filter(e => !e.hidden).length`), 0);
+  });
+
   // 5. 管理员已登录 + 动态品牌 + 状态失败重试 + 空存储节点
   await t.test('动态品牌、状态异常重试与空存储节点提示', async () => {
     api.reset();
@@ -509,7 +515,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.statusBody = { error: 'status unavailable' };
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
     await cdp.waitFor(`() => document.title === '青瓷云台 · 工作台'`);
 
     const brandAndErr = await cdp.eval(`(() => ({
@@ -553,7 +559,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.reset();
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
 
     // 确认主题开关唯一且未注入浮动按钮
     const themeAudit = await cdp.eval(`(() => ({
@@ -701,10 +707,10 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     api.reset();
     await cdp.setViewport(1440, 900);
     await cdp.goto(`${base}/`);
-    await cdp.waitFor(`() => !document.getElementById('workspaceMain').hidden`);
+    await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
 
     await cdp.eval(`document.getElementById('openAirdropSend').focus(); document.getElementById('openAirdropSend').click();`);
-    await cdp.waitFor(`() => document.getElementById('airdropModal').open`);
+    await cdp.waitFor(`() => document.getElementById('airdropModal')?.open`);
     await new Promise((r) => setTimeout(r, 80));
 
     // 用 ArrowRight 在 tablist 内切换到接收页签
@@ -732,7 +738,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
 
     // ?airdrop=123456 自动打开接收页签并可读展示错误（非 [object Object]）
     await cdp.goto(`${base}/?airdrop=123456`);
-    await cdp.waitFor(`() => document.getElementById('airdropModal').open`);
+    await cdp.waitFor(`() => document.getElementById('airdropModal')?.open`);
     const prefilled = await cdp.eval(`document.getElementById('airdropCodeInput').value`);
     assert.equal(prefilled, '123456');
 

@@ -187,7 +187,9 @@
               </span>
             </h1>
             <div class="hero__buttons">
-              <a class="button-primary" href="./upload.html">打开上传台 <i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+              <a class="button-primary" data-promo-login href="/login.html?redirect=%2F">登录工作台 <i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+              <template data-promo-upload><a class="button-secondary" href="/?upload=1">访客上传</a></template>
+              <template data-promo-receive><a class="button-secondary" href="/?receive=1">通过取件码接收</a></template>
               <a class="button-secondary" href="/show">浏览 Show <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
             </div>
 
@@ -646,5 +648,6 @@
     </div>
 
     <script src="./assets/js/promo.js"></script>
+    <script type="module" src="/assets/js/workspace/promo-login.js"></script>
   </body>
 </html>

@@ -6,26 +6,61 @@
 import re, sys, io, os, glob
 
 
-# 页面自有外置样式继续使用与原内联样式相同的逐页检查。
-PAGE_STYLES = {
-    'admin.html': ('<link rel="stylesheet" href="/assets/css/admin.css">', 'assets/css/admin.css'),
-    'index.html': ('<link rel="stylesheet" href="/assets/css/home-workbench.css">', 'assets/css/home-workbench.css'),
-    'promo.html': ('<link rel="stylesheet" href="./assets/css/promo.css" />', 'assets/css/promo.css'),
-}
+def with_workspace_home(path, html):
+    """Expand the static home view and its real module asset declarations for checks."""
+    if os.path.basename(path) != 'index.html':
+        return html
+    entry = '<script type="module" src="/assets/js/workspace/workspace.js"></script>'
+    if html.partition('</head>')[0].count(entry) != 1:
+        raise SystemExit('[检查] index.html 必须装载唯一的工作台壳')
+    root = os.path.dirname(path)
+    workspace = os.path.join(root, 'assets/js/workspace')
+    with io.open(os.path.join(workspace, 'workspace.js'), encoding='utf-8') as f:
+        router = f.read()
+    with io.open(os.path.join(workspace, 'home.js'), encoding='utf-8') as f:
+        adapter = f.read()
+    with io.open(os.path.join(workspace, 'home-template.js'), encoding='utf-8') as f:
+        view = re.search(r'export const homeTemplate = `(.*?)`;\s*$', f.read(), re.S)
+    if not view or "home: () => import('./home.js')" not in router or "import { homeTemplate } from './home-template.js'" not in adapter:
+        raise SystemExit('[检查] 工作台未装载可静态核验的首页模板')
+    css = re.findall(r"'(/assets/[\w./-]+\.css)'", adapter)
+    if css.count('/assets/css/home-workbench.css') != 1:
+        raise SystemExit('[检查] 首页装配器必须加载唯一的 home-workbench.css')
+    scripts = re.findall(r"loadClassic\('(/assets/[\w./?=-]+)'\)", router + adapter)
+    if "import('../product-corner-path.js')" in adapter:
+        scripts.append('/assets/js/product-corner-path.js')
+    declarations = ''.join(f'<link rel="stylesheet" href="{url}">' for url in css)
+    declarations += ''.join(f'<script src="{url}"></script>' for url in scripts)
+    return html.replace('</head>', declarations + '</head>', 1).replace('</body>', view[1] + '</body>', 1)
 
 
 def with_page_styles(path, html):
     """在原位置展开页面专用样式，使原有逐页规则同样检查外置内容。"""
     page = os.path.basename(path)
-    linked = PAGE_STYLES.get(page)
-    if not linked:
+    html = with_workspace_home(path, html)
+    stylesheets = {
+        'admin.html': 'assets/css/admin.css',
+        'index.html': 'assets/css/home-workbench.css',
+        'promo.html': 'assets/css/promo.css',
+    }
+    relative = stylesheets.get(page)
+    if relative is None:
         return html
-    tag, css = linked
+    tag = (f'<link rel="stylesheet" href="./{relative}" />' if page == 'promo.html'
+           else f'<link rel="stylesheet" href="/{relative}">')
     if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit('[检查] %s 的 head 必须同步加载唯一的 %s' % (page, os.path.basename(css)))
-    css_path = os.path.join(os.path.dirname(path), css)
+        raise SystemExit(f'[检查] {page} 的 head 必须同步加载唯一的 {relative}')
+    css_path = os.path.join(os.path.dirname(path), relative)
     with io.open(css_path, encoding='utf-8') as f:
-        return html.replace(tag, '<style>' + f.read() + '</style>', 1)
+        html = html.replace(tag, '<style>' + f.read() + '</style>', 1)
+    if page == 'index.html':
+        shell = 'assets/css/workspace-shell.css'
+        tag = f'<link rel="stylesheet" href="/{shell}">'
+        if html.partition('</head>')[0].count(tag) != 1:
+            raise SystemExit('[检查] index.html 缺工作台壳样式')
+        with io.open(os.path.join(os.path.dirname(path), shell), encoding='utf-8') as f:
+            html = html.replace(tag, '<style>' + f.read() + '</style>', 1)
+    return html
 
 
 def check(path):

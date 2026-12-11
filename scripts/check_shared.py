@@ -22,7 +22,7 @@ import os
 import re
 import sys
 from collections import defaultdict
-from check_style import with_page_styles
+from check_style import with_page_styles, with_workspace_home
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
@@ -260,9 +260,11 @@ def main():
     print('\n[A] 页面禁用：已收敛到 app-core.js 的能力')
     a_bad = 0
     for p in PAGES:
-        html = read(p)
+        html = with_workspace_home(p, read(p))
         if p == 'admin.html':
             html += '\n' + admin_code
+        if p == 'index.html':
+            html += '\n' + read('assets/js/home-workbench.js')
         if p == 'promo.html':
             script = '<script src="./assets/js/promo.js"></script>'
             if html.count(script) != 1 or html.find(script) < html.find('</main>'):
@@ -289,7 +291,7 @@ def main():
     print('\n[B] 样式表与脚本加载顺序一致性')
     orders = {}
     for p in PAGES:
-        html = read(p)
+        html = with_workspace_home(p, read(p))
         orders[p] = (css_loaded_order(html), script_loaded_order(html))
 
     # 只校验「共享层」的相对顺序，不要求每页都加载全套。

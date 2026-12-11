@@ -44,7 +44,7 @@
 import os
 import re
 import sys
-from check_style import with_page_styles
+from check_style import with_page_styles, with_workspace_home
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
@@ -311,6 +311,7 @@ def main():
         if not html:
             continue
         inline = '\n'.join(STYLE_BLOCK.findall(with_page_styles(page, html)))
+        html = with_workspace_home(page, html)
         defined = set(stylesheet_classes(css_files)) | set(
             STATIC_CLASS_NAME.findall(re.sub(r'/\*.*?\*/', '', inline, flags=re.S)))
 
