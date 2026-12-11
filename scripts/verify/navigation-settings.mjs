@@ -52,7 +52,8 @@ export async function verifySettings({origin,adminContext,guestContext,activateD
     await control.waitFor({state:'attached'});
     assert.equal(requests.some(([m,p])=>m!=='GET' && p.startsWith('/api/')),false,'entering or changing a device preference never writes the server');
     assert.equal(requests.filter(([,p])=>p===api).length,1,'one shared settings read for security group');
-    assert.equal(requests.some(([,p])=>['/api/manage/list','/api/manage/folders','/api/manage/tokens'].includes(p)),false);
+    assert.equal(requests.some(([,p])=>['/api/manage/list','/api/manage/folders','/api/admin/tokens'].includes(p)),false);
+    assert.ok(requests.some(([,p])=>p==='/api/manage/airdrop-stats'),'the security group loads its own usage statistics');
     await setPolicy(true);
     await page.reload(); await control.waitFor({state:'attached'});
     assert.equal(await control.isChecked(),true);
@@ -94,8 +95,28 @@ export async function verifySettings({origin,adminContext,guestContext,activateD
     assert.equal(await page.evaluate(()=>performance.timeOrigin),navCount);
     await page.goBack(); await control.waitFor({state:'attached'});
     assert.equal(new URL(page.url()).hash,'#security-settings');
+    // Inspect the remaining groups and legacy service/storage aliases through real controls.
+    await page.setViewportSize({width:1100,height:800});
+    const noWriteStart = requests.length;
+    for (const [name, heading] of [['存储与传输','存储与上传'],['站点与展示','网站信息'],['系统维护','数据库状态']]) {
+      await page.getByRole('link',{name:'返回全部设置'}).click();
+      await menu.getByRole('link',{name:new RegExp(name)}).press('Enter');
+      await page.getByRole('heading',{name:heading,exact:true}).waitFor();
+    }
+    const tokenLoad = page.waitForResponse(r=>new URL(r.url()).pathname==='/api/admin/tokens');
+    await page.goto('/admin/access');
+    await page.getByRole('heading',{name:'接入服务',exact:true}).waitFor();
+    assert.equal((await tokenLoad).status(),200);
+    assert.equal(requests.slice(noWriteStart).some(([,p])=>p==='/api/manage/webdav-root'),false);
+    const mount = page.waitForResponse(r=>new URL(r.url()).pathname==='/api/manage/webdav-root');
+    await page.getByRole('button',{name:/WebDAV/}).click();
+    assert.equal((await mount).status(),200);
+    await page.getByRole('dialog',{name:'WebDAV 设置'}).getByRole('button',{name:'关闭'}).click();
+    await page.goto('/admin/storage');
+    await page.getByRole('heading',{name:'存储与上传',exact:true}).waitFor();
+    assert.equal(requests.slice(noWriteStart).some(([m,p])=>p.startsWith('/api/') && (m!=='GET' || ['/api/manage/list','/api/manage/folders'].includes(p))),false);
     assert.deepEqual(errors,[]);
-    return {overviewPrivateReads:0,settingsFileListReads:0,initialSaves:0,securityGroupReads:1,deviceCrossPage:true,
+    return {overviewPrivateReads:0,settingsFileListReads:0,initialSaves:0,securityGroupReads:1,deviceCrossPage:true,allSixGroups:true,legacyAliases:2,
       guestSend:'created-and-cancelled',guestDenied:denied.status(),invalidInput:invalid,expiredSession:401};
   } finally {
     // A restore of an env default is DELETE, not storing a lookalike override.

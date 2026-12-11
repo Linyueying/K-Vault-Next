@@ -61,7 +61,7 @@ window.KVaultAdminAccess = {
     mcpAddrCopied: false,
   }; },
   tokenComputed: {
-    tokenPanelVisible()     { return this.activeSection === 'access'; },
+    tokenPanelVisible()     { return this.activeSection === 'system' && this.settingsGroup === 'services'; },
     tokenListLean()  { return (this.tokens || []).length > 40; },
     tokenListWrap()  { return this.tokenListLean  ? 'div' : Vue.TransitionGroup; },
   },
@@ -268,17 +268,19 @@ window.KVaultAdminAccess = {
       this.webdavMountError = '';
     },
     async loadWebdavMountRoot() {
+      const seq = this._mountRootReadSeq = (this._mountRootReadSeq || 0) + 1;
       this.webdavMountLoading = true;
       this.webdavMountError = '';
       try {
         const res = await fetch('/api/manage/webdav-root', { credentials: 'include', cache: 'no-store' });
         const data = await res.json().catch(() => ({}));
+        if (this._mountRootReadSeq !== seq) return;
         if (!res.ok) throw new Error(KVault.errorMessage(data, '暂时无法读取挂载根目录，请刷新重试。'));
         this.applyWebdavMountView(data);
       } catch (e) {
-        this.webdavMountError = e.message || '暂时无法读取挂载根目录，请刷新重试。';
+        if (this._mountRootReadSeq === seq) this.webdavMountError = e.message || '暂时无法读取挂载根目录，请刷新重试。';
       } finally {
-        this.webdavMountLoading = false;
+        if (this._mountRootReadSeq === seq) this.webdavMountLoading = false;
       }
     },
     async saveWebdavMountRoot() {

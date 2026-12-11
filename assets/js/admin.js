@@ -685,7 +685,10 @@ const __kvApp = Vue.createApp({
       }
       if (a.authRequired && !a.authenticated) {
         this.fileWorkspaceAuth = 'redirecting';
-        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search + (location.hash || ''));
+        // Only public settings anchors may move from a client-only fragment into the login query.
+        const hash = this.activeSection === 'system' && window.KVaultSettingsGroups.fromRoute('',location.hash)
+          ? location.hash : '';
+        location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search + hash);
         return;
       }
 
@@ -1021,7 +1024,7 @@ const __kvApp = Vue.createApp({
           services:['webdav','mcp'], site:['branding','show','office'], maintenance:['storage']
         })[id] || []) {
           // Never overwrite an unsaved draft or an in-flight save, including edits made just before a group switch.
-          if (this[key+'Dirty'] || this._cfgSaveInFlight?.[key]) continue;
+          if (this[key+'Dirty'] || this[key+'Saving'] || this._cfgSaveInFlight?.[key]) continue;
           if (key === 'airdrop') this.applyAirdropView(data);
           else if (key === 'thumb') this.applyThumbView(data);
           else this.applySettingsView(data, key);
@@ -1214,18 +1217,20 @@ const __kvApp = Vue.createApp({
     goHome() { location.href = '/'; },
 
     async loadPasskeys() {
+      const seq = this._passkeyReadSeq = (this._passkeyReadSeq || 0) + 1;
       this.passkeyBusy = true;
       this.passkeyError = '';
       try {
         const data = await KVaultPasskey.list();
+        if (this._passkeyReadSeq !== seq) return;
         if (!Array.isArray(data.credentials)) throw new Error('Passkey 列表格式无效');
         this.passkeys = data.credentials;
         this.passkeysLoaded = true;
         this.passkeyRp = data.rpID;
       } catch (error) {
-        this.passkeyError = error.message;
+        if (this._passkeyReadSeq === seq) this.passkeyError = error.message;
       } finally {
-        this.passkeyBusy = false;
+        if (this._passkeyReadSeq === seq) this.passkeyBusy = false;
       }
     },
 
@@ -1251,7 +1256,7 @@ const __kvApp = Vue.createApp({
       try {
         const result = await KVaultPasskey.revoke(id);
         if (result.signedOut) {
-          location.replace('/login.html?redirect=%2Fadmin%2Fsystem');
+          location.replace('/login.html?redirect=' + encodeURIComponent(this.settingsHref('security')));
           return;
         }
         await this.loadPasskeys();

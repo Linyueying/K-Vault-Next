@@ -45,8 +45,8 @@ try {
     hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
   } });
 
-  async function passwordLogin() {
-    await page.goto(origin + login);
+  async function passwordLogin(followExistingRedirect = false) {
+    if (!followExistingRedirect) await page.goto(origin + login);
     await page.locator('#username').fill(user);
     await page.locator('#password').fill(password);
     await page.locator('#loginBtn').click();
@@ -72,7 +72,8 @@ try {
   await dialog.getByRole('button', { name: '使用 Passkey', exact: true }).click();
   await page.waitForURL(url => url.pathname === '/login' || url.pathname === '/login.html');
 
-  await passwordLogin();
+  assert.equal(new URL(page.url()).searchParams.get('redirect'), admin);
+  await passwordLogin(true);
   await panel.getByText('此域名尚未登记 Passkey。', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Local Wrangler/D1 and Chromium virtual authenticator: registration, Passkey login, step-up, revocation and password recovery passed.');

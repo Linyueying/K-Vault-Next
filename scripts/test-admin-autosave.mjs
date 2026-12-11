@@ -119,4 +119,8 @@ seen.length = 0;
 host.airdropDirty = true;
 await host.loadSettings(Promise.resolve({ok: true, data: server}), 'security', 2);
 assert.deepEqual(seen, ['guest', 'session', 'hotlink'], 'a fresh read must preserve a pending policy edit');
+seen.length = 0;
+host.webdavSaving = true;
+await host.loadSettings(Promise.resolve({ok:true,data:server}), 'services', 2);
+assert.deepEqual(seen, ['mcp'], 're-entering services cannot replace the fields currently being saved manually');
 console.log('Settings visits reject stale reads and hydrate only their own untouched forms.');

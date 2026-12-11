@@ -127,6 +127,23 @@ test('valid signed-out response keeps the loader while redirecting', async () =>
   assert.equal(requests.length, 0);
 });
 
+test('only allowlisted settings fragments are passed through login', async () => {
+  for (const [path, hash, expected] of [
+    ['/admin/system','#storage-settings','#storage-settings'],
+    ['/admin/system','#security-settings','#security-settings'],
+    ['/admin/system','#unrecognized',''],
+    ['/admin/files','#storage-settings',''],
+  ]) {
+    const { app, location, response, requests } = setup(undefined,path);
+    location.hash = hash;
+    const boot = app.initializeFileWorkspace();
+    response('auth', {authRequired:true,authenticated:false});
+    await boot;
+    assert.equal(new URL(location.href, location.origin).searchParams.get('redirect'), path + location.search + expected);
+    assert.equal(requests.length,0);
+  }
+});
+
 test('a bad folders response shows an error with usable files, preserved during retry', async () => {
   const { app, take, response } = setup();
   const boot = app.initializeFileWorkspace();
