@@ -7,13 +7,15 @@ import re, sys, io, os, glob
 
 
 def with_page_styles(path, html):
-    """在原位置展开后台专用样式，使原有逐页规则同样检查外置内容。"""
-    if os.path.basename(path) != 'admin.html':
+    """在原位置展开页面专用样式，使逐页规则检查外置内容。"""
+    page = os.path.basename(path)
+    css = {'admin.html': 'admin.css', 'index.html': 'workbench.css'}.get(page)
+    if not css:
         return html
-    tag = '<link rel="stylesheet" href="/assets/css/admin.css">'
+    tag = f'<link rel="stylesheet" href="/assets/css/{css}">'
     if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit('[检查] admin.html 的 head 必须同步加载唯一的 admin.css')
-    css_path = os.path.join(os.path.dirname(path), 'assets/css/admin.css')
+        raise SystemExit(f'[检查] {page} 的 head 必须同步加载唯一的 {css}')
+    css_path = os.path.join(os.path.dirname(path), 'assets/css', css)
     with io.open(css_path, encoding='utf-8') as f:
         return html.replace(tag, '<style>' + f.read() + '</style>', 1)
 
