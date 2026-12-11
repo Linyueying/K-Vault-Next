@@ -47,6 +47,18 @@ function browser() {
   return { open, advance, values, get now() { return now; } };
 }
 
+test('only a live owner prompts when leaving; read-only snapshots and terminal outcomes never do', () => {
+  const b = browser(), owner = b.open(), viewer = b.open();
+  owner.center.setHistoryEnabled(true); viewer.center.setHistoryEnabled(true);
+  assert.equal(owner.center.hasLocalActive(), false);
+  const task = owner.center.begin({kind:'upload',name:'owned.bin'});
+  assert.equal(owner.center.hasLocalActive(), true);
+  assert.equal(viewer.center.list().some(row => row.name === 'owned.bin' && !row.local), true);
+  assert.equal(viewer.center.hasLocalActive(), false);
+  task.update({status:'paused'}); assert.equal(owner.center.hasLocalActive(), true);
+  task.finish({status:'unknown'}); assert.equal(owner.center.hasLocalActive(), false);
+});
+
 test('in-memory tasks have detached snapshots, bounded progress and only begin/end lifecycle notices', () => {
   const b = browser(), tab = b.open(), c = tab.center, events = [];
   const unsubscribe = c.subscribe((rows, e) => events.push([e.type, e.local, e.row?.status, rows.length]));

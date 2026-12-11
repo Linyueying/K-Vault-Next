@@ -19,6 +19,7 @@
   <script src="/assets/js/device-preferences.js"></script>
 <script src="/assets/js/theme.js?v=20260305"></script>
   <script src="/assets/js/app-core.js"></script>
+  <script defer src="/assets/js/transfer-navigation.js"></script>
   <script src="/assets/js/download-engine.js"></script>
   <script src="/assets/js/upload-engine.js?v=4"></script>
   <script defer src="/assets/js/branding.js"></script>
@@ -2353,6 +2354,9 @@
     var airdropSend = { code: '', token: '', files: [], node: '', timer: null, uploading: false };
     var airdropRecv = { code: '', token: '', timer: null, downloading: false };
     document.querySelector('[data-workspace-dock]').addEventListener('keydown', KVault.focusBottomDock);
+    document.addEventListener('DOMContentLoaded', function () {
+      window.KVaultTransferNavigation?.watch(function () { return state.quickUploading || !!airdropSend.code || !!airdropRecv.code; });
+    }, { once: true });
 
     function renderAirdropNodes() {
       var nodes = (state.airdrop && state.airdrop.nodes) || [];

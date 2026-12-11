@@ -62,23 +62,36 @@ for (const [method, stem, field] of [['loadShares','shares','shares'],['loadShar
     assert.equal(freshApp[stem+'Loaded'], true); assert.equal(freshApp[stem+'ReadError'],'');
   });
 }
-test('upload restores local history/expanded folders before mounting; failed probes never overwrite the saved destination', async () => {
+test('upload restores non-private preferences immediately and scopes history to confirmed identity without overwriting the saved destination', async () => {
   const values = new Map([['storageMode','r2'],['folderTreeExpanded','{"notes":true}'],['uploadHistory','[{"name":"sample","url":"/file/test"}]']]);
   let next = () => Response.json({error:'temporary'}, {status:503});
-  const {component} = fixture('assets/js/index.js', {localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)},fetch: (...a)=>next(...a)});
+  const reads = [];
+  const {component} = fixture('assets/js/index.js', {localStorage:{getItem:k=>{reads.push(k);return values.get(k);},setItem:(k,v)=>values.set(k,v)},fetch: (...a)=>next(...a)});
   const app = {...component.data(), ...component.methods, pulseNodeSettle() {}};
   component.created.call(app);
-  assert.equal(app.uploadHistory[0].name, 'sample'); assert.equal(app.expandedFolders.notes,true);
+  assert.equal(app.uploadHistory.length, 0); assert.ok(!reads.includes('uploadHistory')); assert.ok(!reads.includes('folderTreeExpanded')); assert.equal(app.expandedFolders.notes,undefined);
   await app.checkStorageTarget();
   assert.equal(app.storageState,'error'); assert.equal(values.get('storageMode'),'r2'); assert.equal(app.guestBlocked,true);
-  await app.fetchUploadFolders(); assert.ok(app.uploadFoldersError); assert.equal(app.uploadFoldersFetched,false);
-  next = () => Response.json({folders:[]});
-  await app.fetchUploadFolders(true); assert.equal(app.uploadFoldersError,''); assert.equal(app.uploadFoldersFetched,true);
+  let unauthorizedFetches = 0;
+  next = () => { ++unauthorizedFetches; return Response.json({folders:[]}); };
+  await app.fetchUploadFolders(); assert.equal(unauthorizedFetches,0);
   next = () => Response.json({r2:{configured:true},uploadLimits:{}});
   await app.checkAuth().catch(()=>{}); // An invalid auth response must stay blocked.
   assert.equal(app.guestBlocked,true);
   next = url => Response.json(url.includes('/auth/') ? {authRequired:true,authenticated:true} : {r2:{configured:true}});
   await app.checkAuth(); assert.equal(app.storageState,'ready'); assert.equal(app.storageMode,'r2'); assert.equal(app.guestBlocked,false);
+  assert.equal(app.uploadHistory[0].name, 'sample'); assert.equal(reads.filter(k=>k==='uploadHistory').length,1);
+  assert.equal(app.expandedFolders.notes,true);
+  next = () => Response.json({error:'temporary'},{status:503});
+  await app.fetchUploadFolders(); assert.ok(app.uploadFoldersError); assert.equal(app.uploadFoldersFetched,false);
+  next = () => Response.json({folders:[]});
+  await app.fetchUploadFolders(true); assert.equal(app.uploadFoldersError,''); assert.equal(app.uploadFoldersFetched,true);
+  const legacy = values.get('uploadHistory');
+  values.set('kvault:guest-upload-history:v1', '[{"name":"visitor","url":"/file/visitor"}]');
+  next = url => Response.json(url.includes('/auth/') ? {authRequired:true,authenticated:false} : {guestUpload:{enabled:true}});
+  await app.checkAuth(); assert.equal(app.uploadHistory[0].name, 'visitor');
+  app.persistHistory({immediate:true}); assert.equal(values.get('uploadHistory'),legacy);
+  assert.equal(reads.filter(k=>k==='uploadHistory').length,1,'anonymous revisit never reads prior owner entries');
 });
 test('Vault allows setup only on confirmed empty; cloud failure preserves available local unlock', async () => {
   let local = null, remote;

@@ -2,7 +2,7 @@
   "use strict";
   // 私有上传历史与访问状态；不在加载脚本时读取会话或存储。
   window.KVaultUploadHistory = ({ transfers, STORAGE_META }) => ({
-    records(transferRetryId) { return { uploadHistory: [], transferRecordsAllowed: false, transferRetryId,
+    records(transferRetryId) { return { uploadHistory: [], historyScope: "", transferRecordsAllowed: false, transferRetryId,
         transferRetryRecord: null, transferRetryChecking: false, transferRetryError: "" }; },
     authDefaults: { isAuthenticated: false, authRequired: false, uploadAccessMessage: "" },
     accessDefaults: { storageState: "pending", authChecking: true, isGuest: false, guestUploadConfig: null, guestBlocked: false },
@@ -116,7 +116,16 @@
           this.flushHistoryNow();
         }, 800);
       },
+      /** @param {string} key Authorized browser history bucket, or empty while identity is unknown. */
+      selectHistoryScope(key) {
+        if (this.historyScope === key) return;
+        if (this._historyFlushTimer) this.persistHistory({ immediate: true });
+        this.uploadHistory = [];
+        this.historyScope = key;
+        if (key) this.loadHistory();
+      },
       flushHistoryNow() {
+        if (!this.historyScope) return;
         try {
           const serialized = this.uploadHistory.map((it) => ({
             id: it.id, name: it.name, fileName: it.fileName, url: it.url,
@@ -126,17 +135,17 @@
             shareExpiresAt: Number(it.shareExpiresAt) || 0,
             shareProtected: Boolean(it.shareProtected),
           }));
-          localStorage.setItem("uploadHistory", JSON.stringify(serialized));
+          localStorage.setItem(this.historyScope, JSON.stringify(serialized));
         } catch (e) {
           try {
             this.uploadHistory = this.uploadHistory.slice(0, Math.max(50, Math.floor(this.uploadHistory.length / 2)));
-            localStorage.setItem("uploadHistory", JSON.stringify(this.uploadHistory));
+            localStorage.setItem(this.historyScope, JSON.stringify(this.uploadHistory));
           } catch (_) {}
         }
       },
       loadHistory() {
         try {
-          const raw = localStorage.getItem("uploadHistory");
+          const raw = localStorage.getItem(this.historyScope);
           if (!raw) return;
           const arr = JSON.parse(raw);
           if (!Array.isArray(arr)) return;
@@ -152,9 +161,10 @@
           }));
         } catch (e) { this.uploadHistory = []; }
       },
-      addToHistory(file, modeOverride, folderPath = this.folderPath) {
+      addToHistory(file, modeOverride, folderPath = this.folderPath, ownerScope = this.historyScope) {
         // Capture the completed task's destination on the result, not the current picker.
         file.folderPath = folderPath ?? "";
+        if (!this.historyScope || ownerScope !== this.historyScope) return;
         const url = this.getCleanFileUrl(file);
         const resolvedMode = modeOverride || file.storageMode || this.storageMode;
         const entry = {
@@ -184,7 +194,7 @@
         });
         if (!clearOk) return;
         this.uploadHistory = [];
-        try { localStorage.removeItem("uploadHistory"); } catch (e) {}
+        try { localStorage.removeItem(this.historyScope); } catch (e) {}
         this.showToast("本地历史已清空", "success");
       },
       historyDelete(item) {
@@ -288,8 +298,13 @@
       },
       async checkAuth() {
         this.authChecking = true;
+        this.selectHistoryScope("");
+        this.transferRetryRecord = null;
+        ++this.uploadFolderReadSeq; // ignore late directory responses from a previous identity
+        this.uploadFolders = []; this.uploadFoldersFetched = false; this.expandedFolders = {};
+        this.folderPath = "";
         this.uploadNodeMessage = "";
-        this.transferRecordsAllowed = false;
+        this.isAuthenticated = this.transferRecordsAllowed = false;
         window.KVaultTransferCenter?.setHistoryEnabled(false);
         try {
           const res = await fetch("/api/auth/check?upload=1", { credentials: "include" });
@@ -310,6 +325,13 @@
           this.authRequired = data.authRequired === true;
           this.isAuthenticated = Boolean(data.authenticated) && data.authRequired !== false;
           this.isGuest = !this.isAuthenticated;
+          if (this.isAuthenticated) {
+            try {
+              const saved = JSON.parse(localStorage.getItem("folderTreeExpanded") || "{}");
+              if (saved && typeof saved === "object" && !Array.isArray(saved)) this.expandedFolders = saved;
+            } catch (_) {}
+          }
+          this.selectHistoryScope(this.transferRecordsAllowed ? "uploadHistory" : "kvault:guest-upload-history:v1");
           // 私有目录入口不能在会话过期时退化成投递到其他目录的访客上传。
           if (this.authRequired && this.isGuest && this.useUploadFolderHint) {
             this.guestUploadConfig = null;
@@ -465,6 +487,7 @@
         try {
           await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
           this.isAuthenticated = this.transferRecordsAllowed = false;
+          this.selectHistoryScope("");
           window.KVaultTransferCenter?.setHistoryEnabled(false);
           window.location.href = "/login.html";
         } catch (e) {}

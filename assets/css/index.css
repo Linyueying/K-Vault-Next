@@ -605,6 +605,8 @@
         margin-bottom: var(--sp-4);
       }
 
+      .upload-tools .btn, [data-upload-return] { min-height: 44px; }
+
       /* URL 转存工作台（单条 / 批量 / 预检 / 并发队列 / 实时遥测） */
       .quick-actions .btn.is-url-active {
         border-color: rgba(var(--primary-rgb), 0.42);
@@ -1795,7 +1797,7 @@ html[data-theme="dark"] .task__node { color: #c4b5fd; background: rgba(139, 92, 
          Responsive
          ========================================================= */
       @media (max-width: 680px) {
-        .upload-content { padding: 0 var(--sp-3) 100px; }
+        .upload-content { padding: 0 var(--sp-3) max(var(--sp-5), env(safe-area-inset-bottom)); }
         .upload-content:first-child { padding-top: var(--sp-3); }
         .upload-zone { padding: var(--sp-6) var(--sp-4); }
         .quick-actions { grid-template-columns: repeat(2, 1fr); gap: var(--sp-2); }

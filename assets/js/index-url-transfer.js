@@ -228,6 +228,7 @@
             customFileName: item.customFileName || "",
             referer: item.referer || "",
             folderPath,
+            historyScope: this.historyScope,
             requestedStorage: storageMode,
             overflowFallback,
             overflowFallbackMode,
@@ -332,7 +333,7 @@
         const file = { name, fileName: name, url: fileUrl, size, selected: false };
         this.applyShareResult(file, item);
         this.uploadedFiles.unshift(file);
-        this.addToHistory(file, target, task.folderPath);
+        this.addToHistory(file, target, task.folderPath, task.historyScope);
 
         task.phase = "done";
         task.storage = target;
