@@ -209,6 +209,18 @@
       animation: spin 0.75s linear infinite;
     }
 
+    .home-head__title--sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .home-head--compact { padding-bottom: 0; }
+    .home-head--compact .home-telemetry-tray { width: 100%; flex-wrap: nowrap; }
+    .home-head--compact .home-telemetry-refresh { margin-inline-start: auto; }
     /* 状态胶囊 */
     .home-pill {
       display: inline-flex;
@@ -1398,8 +1410,8 @@
 
   <main class="home-main">
     <!-- 顶部标题与状态 -->
-    <section class="home-head" aria-labelledby="workbenchHeading">
-      <h1 class="home-head__title" id="workbenchHeading" data-brand-name>K-Vault-NEXT</h1>
+    <section class="home-head home-head--compact" aria-labelledby="workbenchHeading">
+      <h1 class="home-head__title home-head__title--sr" id="workbenchHeading">云盘工作台</h1>
       <div class="home-telemetry-tray">
         <div class="home-status-strip" id="statusStrip" aria-live="polite">
           <span class="home-pill"><span class="home-dot" aria-hidden="true"></span>正在连接…</span>
