@@ -92,13 +92,13 @@ const evidence = await withNavigationFixture(root, async fixture => {
       await files.waitFor();
       const dock=view.getByRole('navigation',{name:'后台板块',exact:true});
       await dock.getByRole('button',{name:'分享',exact:true}).press('Enter');
-      await page.waitForURL(u=>u.searchParams.get('section')==='shares');
+      await page.waitForURL(u=>u.pathname==='/admin/shares');
       const shares = view.locator('[data-section="shares"]');
       await shares.waitFor();
       await shares.getByRole('tab',{name:/收文件/}).first().click();
       await page.waitForURL(u=>u.searchParams.get('tab')==='collect');
       await view.getByRole('button',{name:'回收站',exact:true}).first().click();
-      await page.waitForURL(u=>u.searchParams.get('section')==='trash');
+      await page.waitForURL(u=>u.pathname==='/admin/trash');
       await view.locator('[data-section="trash"]').waitFor();
       await page.reload();
       await view.locator('[data-section="trash"]').waitFor();

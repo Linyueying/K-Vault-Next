@@ -1,4 +1,11 @@
 // @ts-check
+// Ordered bootstrap prerequisites, also consumed by the source-only checks.
+export const workspaceBootScripts = [
+  '/assets/vendor/vue.global.prod.min.js',
+  '/assets/js/theme.js?v=20260305',
+  '/assets/js/transfer-center.js',
+];
+
 /** @type {Map<string,Promise<void>>} */
 const pending = new Map();
 

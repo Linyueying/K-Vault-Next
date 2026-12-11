@@ -1,10 +1,10 @@
 import { readAdminAppSource } from './test-utils.mjs';
+import { readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
-const admin = readAdminAppSource(html);
+const html = await readWorkspaceTemplate('admin.html');
+const admin = readAdminAppSource();
 let saveExperimental, settings;
 runInNewContext(admin, {
   window: {}, Vue: { createApp(options) { settings = { ...options.methods }; return { mount() {} }; } },

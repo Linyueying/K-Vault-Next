@@ -1,12 +1,14 @@
 import { readAdminAppSource } from './test-utils.mjs';
+import { readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-const html = readFileSync(new URL('../admin.html', import.meta.url), 'utf8');
+const html = await readWorkspaceTemplate('admin.html');
+const shell = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../assets/css/admin.css', import.meta.url), 'utf8');
-const script = readAdminAppSource(html);
+const script = readAdminAppSource();
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(localStorage = { getItem() { return null; } }, path = '/admin/files') {
@@ -29,8 +31,7 @@ function setup(localStorage = { getItem() { return null; } }, path = '/admin/fil
     location,
     localStorage,
     window: { KVaultPasskey: { supported: () => false } },
-    URLSearchParams,
-    setTimeout, clearTimeout,
+    URLSearchParams, setTimeout, clearTimeout,
     Vue: { createApp(options) { component = options; return { mount() {} }; } },
     KVault: { fetchJSON: url => request('files', new URL(url, location.origin).search) },
     fetch(url) {
@@ -256,7 +257,7 @@ test('the dock renders its real starting section before the app mounts', () => {
     assert.equal(app.dockIndicatorIndex, dock);
     assert.equal(app.sectionFromPath(path), section);
   }
-  assert.doesNotMatch(html + css, /#app:not\(\.is-booted\)\s+\.toolbar-card[^{}]*\{[^}]*animation\s*:/);
+  assert.doesNotMatch(html + css, /#(?:app|admin-app):not\(\.is-booted\)\s+\.toolbar-card[^{}]*\{[^}]*animation\s*:/);
 });
 
 test('admin navigation is static on entry and bottom icons are inline', () => {
@@ -268,6 +269,42 @@ test('admin navigation is static on entry and bottom icons are inline', () => {
   assert.equal([...dock.matchAll(/<svg[^>]+aria-hidden="true"[^>]+focusable="false"/g)].length, 4);
 });
 
+
+test('same-URL browser history restores a different initialized folder without resetting explicit search', async () => {
+  let component;
+  const host = { id: 'admin-app' };
+  const url = new URL('https://vault.test/admin/files?q=report&scope=folder');
+  const history = { state: { kvaultFileFolder: '父目录' } };
+  const context = {
+    history, window: {},
+    // Capture actual workspace Vue options without invoking lifecycle hooks.
+    document: { getElementById: id => id === 'workspace-entry' ? {} : null },
+    Vue: {
+      createApp(options) {
+        component = options;
+        return { mount(target) { assert.equal(target, host); } };
+      },
+    },
+  };
+  runInNewContext(script, context);
+  context.window.KVaultAdminWorkspace.mount(host, { sectionOf: () => 'files' });
+  const restored = [];
+  const app = {
+    _workspaceAdminRoute: url.pathname + url.search,
+    _workspaceAdminInactive: false, _fileListingStarted: true,
+    activeSection: 'files', folderPath: '父目录/子目录', search: 'report',
+    restoreFileFolderHistory(folder) { restored.push(folder); this.folderPath = folder; },
+    applyScopedFileRoute() { assert.fail('must not clear or reinitialize the current scoped query'); },
+    loadList() { assert.fail('the route adapter must not issue an extra list request'); },
+    onSectionEnter() { assert.fail('the already active files view must not restart'); },
+  };
+  await component.methods.activateWorkspaceAdmin.call(app, { url });
+  assert.deepEqual(restored, ['父目录']);
+  assert.equal(app.search, 'report');
+  assert.equal(url.search, '?q=report&scope=folder');
+  await component.methods.activateWorkspaceAdmin.call(app, { url });
+  assert.deepEqual(restored, ['父目录'], 'unchanged folder state must not issue a duplicate restore');
+});
 
 test('upload destination only consumes an exact folder or file key', () => {
   const {app, location} = setup();
@@ -309,7 +346,7 @@ for (const width of [1100, 360, 320]) {
     const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width < 400,
       reducedMotion: width === 320 ? 'reduce' : 'no-preference' });
     const origin = 'http://127.0.0.1:49224';
-    const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
+    const mime = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
     const errors = [], counts = { documents: 0, files: 0, folders: 0 };
     let release, published = false, failed = false;
     const held = new Promise(resolve => { release = resolve; });
@@ -325,7 +362,7 @@ for (const width of [1100, 360, 320]) {
       if (host !== origin) return route.abort();
       if (path === '/admin/files') {
         counts.documents++;
-        return route.fulfill({ contentType: 'text/html', body: html });
+        return route.fulfill({ contentType: 'text/html', body: shell });
       }
       if (path === '/api/auth/check') return route.fulfill({ json: authenticated });
       if (path === '/api/manage/list') {
@@ -658,7 +695,7 @@ test('browser: overlapping individual deletes and undo are processed once in ord
   const page = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true });
   page.setDefaultTimeout(4000);
   const origin = 'http://127.0.0.1:49226';
-  const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' };
+  const mime = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' };
   const visible = new Set(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
   const calls = [], errors = [];
   const controls = new Map([...visible].map(name => [name, Promise.withResolvers()]));
@@ -667,7 +704,7 @@ test('browser: overlapping individual deletes and undo are processed once in ord
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
-    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: shell });
     if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
     if (url.pathname === '/api/manage/list') return route.fulfill({
       json: { keys: [...visible].map(name => ({ name, metadata: { fileName: name } })), after: null },
@@ -749,7 +786,7 @@ test('browser: mobile swipes and browser Back return through file folders', {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/outside') return route.fulfill({ contentType: 'text/html', body: '<a href="/admin/files">Files</a>' });
-    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/admin/files') return route.fulfill({ contentType: 'text/html', body: shell });
     if (url.pathname === '/api/auth/check') return route.fulfill({ json: authenticated });
     if (url.pathname === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
     if (url.pathname === '/api/manage/folders') return route.fulfill({ json: { folders: [

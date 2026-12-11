@@ -21,6 +21,7 @@
  * 运行：node scripts/test-error-message.mjs
  */
 import { readAdminAppSource } from './test-utils.mjs';
+import { readWorkspaceTemplate } from './source-pages.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -102,27 +103,26 @@ console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
 {
   const root = path.join(import.meta.dirname, '..');
   const htmlFiles = [
-    'index.html', 'upload.html', 'admin.html', 'vault.html',
+    'index.html', 'vault.html',
     'share.html', 'preview.html', 'webdav.html', 'login.html',
     'show.html', 'promo.html',
   ];
   const jsDir = path.join(root, 'assets/js');
-  const jsFiles = fs.readdirSync(jsDir)
-    .filter((f) => f.endsWith('.js') && f !== 'app-core.js')
-    .sort()
-    .map((f) => path.join('assets/js', f));
-
-  const workspaceFiles = fs.readdirSync(path.join(jsDir, 'workspace'))
-    .filter(name => name.endsWith('.js')).map(name => path.join('assets/js/workspace', name));
-
-  for (const rel of [...htmlFiles, ...jsFiles, ...workspaceFiles]) {
-    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+  const jsFiles = fs.readdirSync(jsDir, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.js') && entry.name !== 'app-core.js')
+    .map(entry => path.relative(root, path.join(entry.parentPath, entry.name)))
+    .sort();
+  const code = [...htmlFiles, ...jsFiles].map(rel => [rel, fs.readFileSync(path.join(root, rel), 'utf8')]);
+  for (const name of ['index.html', 'upload.html', 'admin.html']) {
+    code.push([name + ' 对应模板', await readWorkspaceTemplate(name)]);
+  }
+  for (const [rel, src] of code) {
     // 匹配 new Error(xxx.error) / new Error(a[0]?.error || ...) —— 都应改走 helper
     const bad = src.match(/new Error\([^)\n]*?\.error(\s*\|\||\s*\))/g) || [];
     check(`${rel} 无 new Error(*.error) 残留`, bad.length === 0, bad.join(', '));
   }
   const admin = readAdminAppSource();
-  check('admin.html 已改用 KVault.errorMessage',
+  check('管理工作区已改用 KVault.errorMessage',
     admin.includes('KVault.errorMessage'), '未找到调用');
 }
 

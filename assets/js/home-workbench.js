@@ -1,4 +1,4 @@
-  window.KVaultHomeWorkbench = function (session, isActive, firstStatus) {
+  window.KVaultHomeWorkbench = function (session, isActive, firstStatus, goUploads) {
     'use strict';
 
     var MB = 1024 * 1024;
@@ -1041,7 +1041,7 @@
       if (!files.length) return;
       if (files.length > 1 || files[0].size > QUICK_UPLOAD_MAX) {
         toast('正在进入上传台…', 'info');
-        setTimeout(function () { location.href = '/upload.html'; }, 550);
+        setTimeout(function () { if (isActive()) goUploads(); }, 550);
         return;
       }
       quickUpload(files[0]);

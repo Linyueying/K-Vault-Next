@@ -491,8 +491,15 @@
   if (from && from[0] === '/' && from[1] !== '/' && !from.includes('\\')) {
     try {
       const url = new URL(from, location.origin);
-      if (url.origin === location.origin && ['/', '/index', '/index.html'].includes(url.pathname)) {
-        target = '/' + url.search + url.hash;
+      if (url.origin === location.origin) {
+        const path = url.pathname.replace(/\/+$/, '');
+        if (['', '/index', '/index.html'].includes(path)) {
+          target = '/' + url.search + url.hash;
+        } else if (['/admin', '/admin.html', '/upload', '/upload.html'].includes(path) ||
+          (path.startsWith('/admin/') && !/\.[a-z0-9]+$/i.test(decodeURIComponent(path)))) {
+          // These addresses enter the same workspace after authentication.
+          target = url.pathname + url.search + url.hash;
+        }
       }
     } catch { /* Fallback to the workspace root. */ }
   }

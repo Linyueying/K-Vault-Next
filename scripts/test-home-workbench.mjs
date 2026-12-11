@@ -313,7 +313,8 @@ test('index shell lazy-loads existing home markup, CSS cascade and engine order'
   assert.match(shell, /src="\/assets\/js\/workspace\/workspace\.js"/);
   assert.doesNotMatch(shell, /<style[\s>]|<script>|home-workbench|admin\.js|upload-engine/);
   assert.match(loader, /home: \(\) => import\('\.\/home\.js'\)/);
-  assert.match(loader, /loadClassic\('\/assets\/js\/theme\.js/);
+  assert.match(loader, /workspaceBootScripts\.map\(loadClassic\)/);
+  assert.match(read('assets/js/workspace/assets.js'), /'\/assets\/js\/theme\.js\?[^']+'/);
   for (const mark of ['data-theme-toggle', 'data-brand-name', 'data-kv-header', 'data-kv-nav-toggle']) {
     assert.ok(html.includes(mark), mark);
   }
@@ -323,7 +324,7 @@ test('index shell lazy-loads existing home markup, CSS cascade and engine order'
   assert.doesNotMatch(shell + loader + view + html, /https?:\/\/(cdn\.|unpkg\.|cdnjs\.|fonts\.googleapis\.com)/i);
   const requiredOrder = ['/assets/css/product-controls.css', '/assets/css/home-workbench.css',
     '/assets/js/app-core.js', '/assets/js/download-engine.js', '/assets/js/upload-engine.js',
-    '/assets/js/home-workbench.js', 'host.innerHTML = homeTemplate', '/assets/js/branding.js'];
+    '/assets/js/home-workbench.js', 'host.innerHTML = homeTemplate', 'loadClassic(brandingScript)'];
   assert.deepEqual(requiredOrder.map(x => view.indexOf(x)), requiredOrder.map(x => view.indexOf(x)).sort((a, b) => a - b));
   for (const asset of requiredOrder) assert.ok(view.includes(asset), asset);
   assert.match(read('assets/js/home-workbench.js'), /loadWorkspaceStatus\(session\.auth, firstStatus\)/);
@@ -445,7 +446,7 @@ test('浏览器端到端验收：状态、鉴权可见性、品牌、主题、�
     await cdp.waitFor(settingsReady);
     assert.equal(await cdp.eval(`location.hash`), '#device');
     const unexpected = api.requests.filter(p => p.includes('home-workbench') || p === '/api/manage/list' || p === '/api/manage/folders');
-    assert.deepEqual(unexpected, [], 'Cold Settings does not prefetch the Home module or files');
+    assert.deepEqual(unexpected, [], 'Cold Settings does not fetch the Home module or file/folder listing');
     await cdp.eval(`window.workspaceIdentity = document.body; document.querySelector('.workspace-shell__nav a[href="/"]').click()`);
     await cdp.waitFor(`() => document.getElementById('workspaceMain')?.hidden === false`);
     await cdp.eval(`history.back()`);

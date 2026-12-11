@@ -1,11 +1,13 @@
 import { readAdminAppSource } from './test-utils.mjs';
+import { readWorkspaceTemplate, readWorkspaceAssets } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
-const html = read('admin.html');
+const html = await readWorkspaceTemplate('admin.html');
+const shell = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const source = read('assets/js/admin-upload-ui.js');
 const wait = () => new Promise(resolve => setImmediate(resolve));
 const file = (name, size = 50) => ({ name, size });
@@ -72,7 +74,7 @@ function dragEvent(type, transfer, relatedTarget = null) {
   };
 }
 
-test('admin toolbar opens a native settings modal with explicit storage/file UI, not a link', () => {
+test('admin toolbar opens a native settings modal with explicit storage/file UI, not a link', async () => {
   assert.match(html, /<button class="tool-btn tool-ghost-btn file-upload-trigger"[\s\S]*?@click="openAdminUpload\(\)"/);
   assert.match(html, /<dialog ref="adminUploadDialog"[\s\S]*?aria-describedby="admin-upload-location"/);
   assert.match(html, /<form class="admin-upload-form" @submit\.prevent="startAdminUpload">/);
@@ -83,8 +85,11 @@ test('admin toolbar opens a native settings modal with explicit storage/file UI,
   assert.match(modal, /id="admin-upload-node" type="button" class="cfg-picker-val"/);
   assert.match(modal, /class="cfg-popover__opt"[\s\S]*?role="option"[\s\S]*?class="cfg-popover__check"/);
   assert.match(modal, /<div v-if="item.state === 'uploading'" class="admin-transfer-meter"[\s\S]*?<progress class="kv-transfer-progress admin-transfer-meter__value" :value="item.percent" max="100"/);
-  assert.match(html, /<script src="\/assets\/js\/upload-engine\.js"><\/script>[\s\S]*?admin-upload-ui\.js/);
-  assert.match(readAdminAppSource(html), /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
+  const { viewClassicScripts } = await readWorkspaceAssets('admin.html');
+  const engine = viewClassicScripts.findIndex(asset => asset.split('?')[0] === '/assets/js/upload-engine.js');
+  const upload = viewClassicScripts.findIndex(asset => asset.split('?')[0] === '/assets/js/admin-upload-ui.js');
+  assert.ok(engine >= 0 && upload > engine, 'load the real upload engine before admin upload UI');
+  assert.match(readAdminAppSource(), /mixins: \[window\.KVaultCollectAdmin, window\.KVaultAdminUpload\]/);
 });
 
 test('an unresolved file route blocks new queues, but an active queue keeps its verified destination', () => {
@@ -583,14 +588,30 @@ for (const width of [1100, 360]) {
     let acknowledgeUpload;
     const uploadReceipt = new Promise(resolve => { acknowledgeUpload = resolve; });
     t.after(acknowledgeUpload);
-    await page.addInitScript(dark => localStorage.setItem('theme', dark ? 'dark' : 'light'), width < 400);
-    const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
+    await page.addInitScript(dark => {
+      localStorage.setItem('theme', dark ? 'dark' : 'light');
+      // Capture the genuine mounted proxy only so the presentation test can
+      // inject data normally rejected by the registry. No product test global.
+      Object.defineProperty(window, 'KVaultAdminWorkspace', {
+        configurable: true,
+        set(workspace) {
+          const mount = workspace.mount;
+          workspace.mount = function (...args) {
+            return window.fixtureAdminView = mount.apply(this, args);
+          };
+          Object.defineProperty(window, 'KVaultAdminWorkspace', {
+            value: workspace, writable: true, configurable: true,
+          });
+        },
+      });
+    }, width < 400);
+    const mime = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
       const path = url.pathname;
-      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: html });
+      if (/^\/admin\/(files|transfers)$/.test(path)) return route.fulfill({ contentType: 'text/html', body: shell });
       if (path === '/api/auth/check') return route.fulfill({ json: { authenticated: true, authRequired: true } });
       if (path === '/api/manage/list') return route.fulfill({ json: { keys: [], after: null } });
       if (path === '/api/manage/folders') return route.fulfill({ json: { folders: [] } });
@@ -661,12 +682,12 @@ for (const width of [1100, 360]) {
     // Exercise the presentation boundary with malformed producer data; the
     // normal registry already sanitizes such values before publishing them.
     await page.evaluate(() => {
-      const app = window.kvApp;
+      const app = window.fixtureAdminView;
       app.transferLiveRows = app.transferLiveRows.map(item => item.name === 'motion.txt'
         ? { ...item, progress: NaN } : item);
     });
     assert.equal(await meterRatio(), '0', 'a non-finite value must not reach the CSS custom property');
-    await page.evaluate(() => { window.kvApp.transferLiveRows = window.KVaultTransferCenter.list(); });
+    await page.evaluate(() => { window.fixtureAdminView.transferLiveRows = window.KVaultTransferCenter.list(); });
     assert.equal(await animation(fill), 'adminTransferPending');
     await row.getByRole('button', { name: '暂停 motion.txt' }).click();
     await row.getByText('已暂停').waitFor();

@@ -1,7 +1,7 @@
 // @ts-check
-import { legacyHref, readWorkspaceRoute, workspaceHref, workspaceLogin, workspaceReturn } from './routes.js';
+import { legacyDocument, legacyHref, readWorkspaceRoute, workspaceHref, workspaceLogin, workspaceReturn } from './routes.js';
 import { loadWorkspaceSession } from './session.js';
-import { loadClassic } from './assets.js';
+import { loadClassic, workspaceBootScripts } from './assets.js';
 
 /** @typedef {import('./routes.js').WorkspaceView} WorkspaceView */
 /** @typedef {import('./routes.js').WorkspaceRoute} WorkspaceRoute */
@@ -162,6 +162,18 @@ function mountWorkspace(root, session, initial) {
     ]);
   }
   createApp({ render }).mount(root);
+  // Existing internal links keep real hrefs for bookmarks, native new tabs and
+  // standalone pages. Only plain self navigation between workspace regions uses
+  // the retained document; the original URL is written to browser history.
+  root.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    if (!(target instanceof HTMLAnchorElement) || (target.target && target.target !== '_self') || target.hasAttribute('download')) return;
+    const url = new URL(target.href, location.href);
+    if (url.origin !== location.origin || !legacyDocument(url.pathname)) return;
+    event.preventDefault();
+    navigate(url.pathname + url.search + url.hash);
+  });
   window.addEventListener('popstate', () => activate(readWorkspaceRoute(location.href)));
   void activate(initial);
 }
@@ -182,11 +194,7 @@ async function start() {
       // Only after the scoped session has admitted a cold home visit.
       void mounts.home().then(view => view.prepare?.(session)).catch(() => {});
     }
-    await Promise.all([
-      loadClassic('/assets/vendor/vue.global.prod.min.js'),
-      loadClassic('/assets/js/theme.js?v=20260305'),
-      loadClassic('/assets/js/transfer-center.js'),
-    ]);
+    await Promise.all(workspaceBootScripts.map(loadClassic));
     mountWorkspace(entry, session, route);
   } catch {
     boot.setAttribute('role', 'alert');

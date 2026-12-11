@@ -8,13 +8,13 @@ const adminStyles = [
   '/assets/vendor/glassfx/glass.css', '/assets/css/passkey.css',
   '/assets/css/quick-look.css', '/assets/css/admin.css',
 ];
-const styleOrder = [
+export const styleOrder = [
   '/assets/vendor/fontawesome/css/all.min.css', '/assets/vendor/glassfx/glass.css',
   '/assets/css/design-system.css', '/assets/css/theme.css', '/assets/css/transfer-console.css',
   '/assets/css/passkey.css', '/assets/css/quick-look.css', '/assets/css/admin.css',
   '/assets/css/product-controls.css',
 ];
-const adminScripts = [
+export const adminScripts = [
   '/assets/js/theme.js', '/assets/js/app-core.js', '/assets/js/download-engine.js',
   '/assets/js/preview-gestures.js', '/assets/js/quick-look.js',
   '/assets/vendor/webauthn/browser.js', '/assets/js/passkey.js',
@@ -26,6 +26,8 @@ const adminScripts = [
   '/assets/js/admin-shares.js', '/assets/js/admin-folder-node.js', '/assets/js/admin-files.js',
   '/assets/js/admin.js',
 ];
+
+export function loadTemplate() { return import('./admin-template.js'); }
 
 /** @param {Route} route @returns {string} */
 function sectionOf(route) {
@@ -52,7 +54,7 @@ export async function mount(host, context) {
     throw Error('管理员权限未确认');
   }
   // Static, repository-owned template only. No personalized remote document or scripts are parsed.
-  const {default: template} = await import('./admin-template.js');
+  const {default: template} = await loadTemplate();
   const styles = Promise.all(styleOrder.map(loadStyle));
   try {
     // async=false preserves evaluation order while fetching all static assets together.

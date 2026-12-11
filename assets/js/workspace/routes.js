@@ -8,16 +8,37 @@ const workspacePaths = new Set(['/', '/index.html', '/index']);
 const legacyPaths = { home: '/', files: '/admin/files', settings: '/admin/system', uploads: '/upload' };
 
 /**
- * The root workbench has an opt-in query router until the original routes are cut over.
+ * Legacy document destinations are resolved locally without converting public
+ * pages, static assets or API endpoints into workspace routes.
+ * @param {string} path
+ * @returns {{view: WorkspaceView, section?: 'files'|'shares'|'trash'|'transfers'}|null}
+ */
+export function legacyDocument(path) {
+  const pathname = path.replace(/\/+$/, '');
+  if (pathname === '/upload' || pathname === '/upload.html') return { view: 'uploads' };
+  if (pathname === '/admin' || pathname === '/admin.html') return { view: 'files', section: 'files' };
+  if (!pathname.startsWith('/admin/')) return null;
+  let segment;
+  try { segment = decodeURIComponent(pathname.split('/').pop() || ''); }
+  catch { return null; }
+  if (/\.[a-z0-9]+$/i.test(segment)) return null;
+  if (segment === 'system' || segment === 'settings' || segment === 'storage' || segment === 'access') return { view: 'settings' };
+  if (segment === 'shares' || segment === 'trash' || segment === 'transfers') return { view: 'files', section: segment };
+  return { view: 'files', section: 'files' };
+}
+
+/**
  * @param {URL|string} source
  * @returns {WorkspaceRoute}
  */
 export function readWorkspaceRoute(source) {
   const url = new URL(source);
   const params = new URLSearchParams(url.search);
+  const legacy = legacyDocument(url.pathname);
   const candidate = params.get('view');
-  const view = /** @type {WorkspaceView} */ (views.has(candidate) ? candidate : 'home');
+  const view = legacy?.view || /** @type {WorkspaceView} */ (views.has(candidate) ? candidate : 'home');
   params.delete('view');
+  if (legacy?.section) params.set('section', legacy.section);
   return { view, url, params };
 }
 
@@ -30,8 +51,13 @@ export function readWorkspaceRoute(source) {
 export function workspaceHref(view, params, hash = '') {
   const query = new URLSearchParams(params);
   query.delete('view');
-  if (view !== 'home') query.set('view', view);
-  return '/' + (query.size ? '?' + query : '') + (hash.startsWith('#') ? hash : '');
+  let path = legacyPaths[view];
+  if (view === 'files') {
+    const section = query.get('section');
+    if (['shares', 'trash', 'transfers'].includes(section || '')) path = '/admin/' + section;
+    query.delete('section');
+  }
+  return path + (query.size ? '?' + query : '') + (hash.startsWith('#') ? hash : '');
 }
 
 /** @param {WorkspaceRoute} route @returns {string} */
@@ -50,8 +76,9 @@ export function workspaceReturn(value, origin) {
   if (!value || value[0] !== '/' || value[1] === '/' || value.includes('\\')) return '/';
   try {
     const url = new URL(value, origin);
-    if (url.origin === origin && workspacePaths.has(url.pathname)) {
-      return '/' + url.search + url.hash;
+    if (url.origin === origin) {
+      if (workspacePaths.has(url.pathname)) return '/' + url.search + url.hash;
+      if (legacyDocument(url.pathname)) return url.pathname + url.search + url.hash;
     }
   } catch { /* Malformed tracking link. */ }
   return '/';

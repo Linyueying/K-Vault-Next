@@ -22,7 +22,8 @@ import os
 import re
 import sys
 from collections import defaultdict
-from check_style import with_page_styles, with_workspace_home
+from check_style import with_page_styles
+from page_sources import read_page
 
 PAGES = ['index.html', 'promo.html', 'upload.html', 'admin.html', 'gallery.html', 'show.html', 'paste.html',
          'vault.html', 'share.html', 'preview.html', 'webdav.html', 'login.html']
@@ -247,7 +248,7 @@ def main():
             print('   - %s' % p)
         return 1
 
-    admin = read('admin.html')
+    admin = read_page('admin.html')
     # Vue 与 QRCode 之后的同步页面脚本原先内联；拆出后仍需受 A 和 F 规则约束。
     footer = admin.partition('<script src="/assets/vendor/qrcode.js"></script>')[2]
     modules = re.findall(r'<script src="/(assets/js/[\w-]+\.js)"></script>', footer)
@@ -260,7 +261,7 @@ def main():
     print('\n[A] 页面禁用：已收敛到 app-core.js 的能力')
     a_bad = 0
     for p in PAGES:
-        html = with_workspace_home(p, read(p))
+        html = read_page(p)
         if p == 'admin.html':
             html += '\n' + admin_code
         if p == 'index.html':
@@ -291,13 +292,12 @@ def main():
     print('\n[B] 样式表与脚本加载顺序一致性')
     orders = {}
     for p in PAGES:
-        html = with_workspace_home(p, read(p))
+        html = read_page(p)
         orders[p] = (css_loaded_order(html), script_loaded_order(html))
 
     # 只校验「共享层」的相对顺序，不要求每页都加载全套。
-    # 原因：首页已拆成「轻量入口页 + upload.html 控制台」，入口页不再加载
-    # Vue / 页面主脚本；paste.html 是纯跳转页，只引 design-system.css。
-    # 若仍拿 index.html 当超集，会把「页面更轻」误判成顺序漂移。
+    # 工作区冷加载时，不同分区拥有不同的资源。独立的 paste.html 也只引
+    # design-system.css。若拿某一页当超集，会把「页面更轻」误判成顺序漂移。
     # 真正要守的是：共享层出现时必须按既定顺序，页面专属脚本/样式不参与比较。
     ref_css = EXPECTED_CSS_ORDER
     ref_js = EXPECTED_SCRIPT_ORDER
@@ -348,7 +348,7 @@ def main():
 
     # ---------------------------------------------- C. 跨页重复的 CSS 类定义
     print('\n[C] 跨页重复定义的 CSS 类（应上收到 design-system.css）')
-    page_styles = {p: style_blocks(with_page_styles(p, read(p))) for p in PAGES}
+    page_styles = {p: style_blocks(with_page_styles(p, read_page(p))) for p in PAGES}
     per_page = {p: css_classes(css) for p, css in page_styles.items()}
 
     owner = defaultdict(list)
@@ -538,7 +538,7 @@ def main():
         # 附加提示（不影响结果）：仍然指向「当前无页面使用」的类
         used = set()
         for html_path in PAGES:
-            src = read(html_path)
+            src = read_page(html_path)
             for m in re.finditer(r'''class\s*=\s*["']([^"']*)["']''', src):
                 for t in m.group(1).split():
                     if re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_-]*', t):
@@ -562,60 +562,49 @@ def main():
                      + (' …' if len(idle) > 12 else '')))
         bad += e_bad
 
-    # ---------------------------------------------------------------- F. 分区加载归属
-    # 标题里搜得到、却挂在别的分区分支下 —— 这类"搬迁漏改"不会报错、不会白屏，
-    # 只表现为"一进页面提示未配置，手动点一下才好"，极难在测试里发现。
-    # 这里用「卡片所在的 data-section」与「onSectionEnter 里的分支块」做静态对齐。
-    f_bad = 0
-    print('  [检查] 分区内卡片的数据加载函数是否挂在对应分区分支')
+    # F. Airdrop's card moved from shares to Settings → security. Verify the
+    # actual mounted card, routing and the narrower ownership of stats/config.
+    f_errors = []
+    heading = '<span class="cfg-group-title">隔空投送</span>'
+    marks = list(re.finditer(r'data-section="([^"]+)"', admin))
+    sections = {m[1]: admin[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(admin)]
+                for i, m in enumerate(marks)}
+    system = sections.get('system', '')
+    groups = list(re.finditer(r'<template v-if="settingsGroup\s*===\s*\'([\w-]+)\'', system))
+    settings = {m[1]: system[m.end():groups[i + 1].start() if i + 1 < len(groups) else len(system)]
+                for i, m in enumerate(groups)}
+    if admin.count(heading) != 1 or heading not in settings.get('security', ''):
+        f_errors.append('隔空投送卡片必须且只能位于 system → security')
 
-    # 每个条目：卡片标题文本 → 期望所在 data-section → 必须出现在该分支块里的加载函数
-    SECTION_ENTRY_LOADERS = [
-        ('隔空投送', 'shares', ['loadAirdropSettings', 'loadAirdropStats']),
-    ]
-
-    # 切出 onSectionEnter 的函数体，再按 `name === 'xxx'` 切成各分支块
-    enter = re.search(r'onSectionEnter\s*\([^)]*\)\s*\{(.*?)\n    \},',
-                      admin_code, flags=re.S)
-    if not enter:
-        f_bad += 1
-        print('  [检查] 未找到 onSectionEnter，无法检查分区加载归属')
+    enter = re.search(r'onSectionEnter\s*\([^)]*\)\s*\{(.*?)\n    \},', admin_code, re.S)
+    loaders = r'\b(?:loadAirdropSettings|loadAirdropStats|applyAirdropView)\s*\('
+    if (not enter or not re.search(r"name\s*===\s*'system'\)\s*\{\s*return this\.enterSettingsGroup\(", enter[1])
+            or re.search(loaders, enter[1])):
+        f_errors.append('系统分区必须交给设置分组，其他分区不得直接读取隔空投送')
+    settings_enter = re.search(r'async enterSettingsGroup\s*\([^)]*\)\s*\{(.*?)\n      \},',
+                               admin_code, re.S)
+    if settings_enter:
+        group_body = settings_enter[1]
+        security = re.search(r"if \(id === 'security'\) \{([^}]+)\}", group_body, re.S)
+        if not security or 'this.loadAirdropStats()' not in security[1] or len(re.findall(loaders, group_body)) != 1:
+            f_errors.append('隔空投送统计只能从安全设置组加载一次')
+        if ('this.readSettingsForView()' not in group_body or 'this.loadSettings(read, id, visit)' not in group_body
+                or "this.fileWorkspaceAuth !== 'ready' || this.activeSection !== 'system'" not in group_body):
+            f_errors.append('设置组必须在管理员认证确认后读取并应用该组配置')
     else:
-        body = enter.group(1)
-        # 以 `} else if (name === 'x') {` / `if (name === 'x') {` 为界切块
-        marks = [(m.start(), m.group(1))
-                 for m in re.finditer(r"name\s*===\s*'([a-z-]+)'", body)]
-        blocks = {}
-        for i, (pos, name) in enumerate(marks):
-            end = marks[i + 1][0] if i + 1 < len(marks) else len(body)
-            blocks[name] = body[pos:end]
+        f_errors.append('未找到已装载的设置分组入口')
+    group_keys = re.search(r'for \(const key of \(\{(.*?)\}\)\[id\]', admin_code, re.S)
+    grant = re.search(r"security:\s*\[[^\]]*'airdrop'", group_keys[1]) if group_keys else None
+    if (not grant or group_keys[1].count("'airdrop'") != 1
+            or not re.search(r"if \(key === 'airdrop'\) this\.applyAirdropView\(data\)", admin_code)):
+        f_errors.append('设置聚合读取的隔空投送配置必须归安全组并应用到对应表单')
 
-        for title, section, loaders in SECTION_ENTRY_LOADERS:
-            # 先确认标题确实在某个 data-section 里
-            sec_pos = admin.find('data-section="%s"' % section)
-            has_title = sec_pos != -1 and title in admin[sec_pos:sec_pos + 60000]
-            if not has_title:
-                print('  [跳过] 「%s」不在 data-section="%s" 内（可能又搬走了）'
-                      % (title, section))
-                continue
-            block = blocks.get(section, '')
-            missing = [fn for fn in loaders if fn not in block]
-            # 反向：这些加载函数不应仍留在别的分支里（重复加载 = 无意义请求）
-            strayed = [fn for fn in loaders
-                       for other, blk in blocks.items()
-                       if other != section and fn in blk]
-            if missing:
-                f_bad += 1
-                print('  [检查] 「%s」在 %s 分区，但其加载函数未挂在该分支：%s'
-                      % (title, section, ', '.join(missing)))
-            if strayed:
-                f_bad += 1
-                print('  [检查] 以下加载函数仍留在其他分区分支（搬迁残留）：%s'
-                      % ', '.join(sorted(set(strayed))))
-            if not missing and not strayed:
-                print('  [OK]   「%s」的加载函数正确挂在 %s 分支'
-                      % (title, section))
-        bad += f_bad
+    print('  [检查] 分区内卡片的数据加载函数是否挂在对应分区分支')
+    for error in f_errors:
+        print('  [检查] ' + error)
+    if not f_errors:
+        print('  [OK]   隔空投送卡片、统计和配置均由系统设置的安全组管理')
+    bad += len(f_errors)
 
     print('\n' + '=' * 74)
     if bad:

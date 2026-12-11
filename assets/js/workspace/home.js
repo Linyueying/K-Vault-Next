@@ -7,7 +7,8 @@ import { homeTemplate } from './home-template.js';
 /** @typedef {import('./session.js').Session} Session */
 /** @typedef {import('./routes.js').WorkspaceRoute} WorkspaceRoute */
 /** @typedef {{ok:boolean,status:number,data:object|null}} HomeStatus */
-const styles = [
+export { homeTemplate };
+export const styles = [
   '/assets/vendor/fontawesome/css/all.min.css',
   '/assets/css/design-system.css',
   '/assets/css/theme.css',
@@ -17,7 +18,7 @@ const styles = [
 ];
 // Dynamic classic script elements with async=false execute in append order
 // but fetch concurrently. Keep the exact core/engine/helper dependency order.
-const classicScripts = [
+export const classicScripts = [
   '/assets/js/app-core.js',
   '/assets/js/download-engine.js',
   '/assets/js/upload-engine.js?v=4',
@@ -25,6 +26,7 @@ const classicScripts = [
   '/assets/js/airdrop-wire.js',
   '/assets/js/home-workbench.js',
 ];
+export const brandingScript = '/assets/js/branding.js';
 /** @type {Promise<HomeStatus>|undefined} */
 let firstStatus;
 
@@ -55,11 +57,11 @@ export function prepare(session) {
 export async function mount(host, context) {
   host.innerHTML = homeTemplate;
   const win = /** @type {Window & {
-    KVaultHomeWorkbench?: (session:Session, active:()=>boolean,status?:Promise<HomeStatus>) => {onRoute:(route:WorkspaceRoute)=>void,deactivate:()=>void},
+    KVaultHomeWorkbench?: (session:Session, active:()=>boolean,status:Promise<HomeStatus>|undefined,goUploads:()=>void) => {onRoute:(route:WorkspaceRoute)=>void,deactivate:()=>void},
     KVault?: {initNavbar?:(host:HTMLElement)=>void}, ThemeManager?:{refreshToggles?:()=>void}
   }} */ (window);
   try {
-    await Promise.all([prepare(context.session), loadClassic('/assets/js/branding.js')]);
+    await Promise.all([prepare(context.session), loadClassic(brandingScript)]);
   } catch (error) {
     host.replaceChildren();
     firstStatus = undefined;
@@ -73,7 +75,8 @@ export async function mount(host, context) {
   return {
     activate(route) {
       document.body.classList.add('home-body');
-      view ||= win.KVaultHomeWorkbench(context.session, () => context.getRoute().view === 'home', firstStatus);
+      view ||= win.KVaultHomeWorkbench(context.session, () => context.getRoute().view === 'home', firstStatus,
+        () => context.navigate(context.href('uploads')));
       view.onRoute(route);
     },
     deactivate() {

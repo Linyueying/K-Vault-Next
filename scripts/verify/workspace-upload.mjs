@@ -106,7 +106,7 @@ async function localScenario(env, width, theme) {
       assert.equal((await hold.promise).status(), 200);
       const documentTime=await page.evaluate(() => performance.timeOrigin);
       await nav(page,'设置').click();
-      await page.waitForURL(url => url.searchParams.get('view')==='settings');
+      await page.waitForURL(url => url.pathname==='/admin/system');
       const clipboardCaught=await page.evaluate(() => {
         const data=new DataTransfer();
         data.items.add(new File(['do not send'],'hidden-upload-paste.txt',{type:'text/plain'}));

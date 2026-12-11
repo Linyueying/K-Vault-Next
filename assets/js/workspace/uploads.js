@@ -4,19 +4,18 @@ import { uploadTemplate } from './upload-template.js';
 
 /** @typedef {import('./routes.js').WorkspaceRoute} Route */
 /** @typedef {{getRoute(): Route, session:{role:string}, navigate(href:string): void}} UploadContext */
-/** @type {Window & {Vue?:any, KVaultUploadConsole?:object, KVaultControls?:{installVue(app:any):void}, KVaultQuickLook?:{close(): void}}} */
-const win = window;
+export { uploadTemplate };
 
 // An advanced upload lives in this document until the document is genuinely
 // left. In particular an observer/new tab may inspect the receipt, not inherit
 // the original File, controllers, resume state or existing handles.
-const styles = [
+export const styles = [
   '/assets/vendor/fontawesome/css/all.min.css', '/assets/vendor/glassfx/glass.css',
   '/assets/css/design-system.css', '/assets/css/theme.css', '/assets/css/transfer-console.css',
   '/assets/css/index.css?v=result-file-menu-1', '/assets/css/airdrop.css', '/assets/css/quick-look.css',
   '/assets/css/product-controls.css',
 ];
-const scripts = [
+export const scripts = [
   '/assets/js/product-controls.js', '/assets/js/app-core.js', '/assets/js/download-engine.js',
   '/assets/js/preview-gestures.js', '/assets/js/quick-look.js', '/assets/vendor/qrcode.js',
   '/assets/js/upload-engine.js?v=4', '/assets/js/airdrop-wire.js', '/assets/js/airdrop.js',
@@ -32,6 +31,8 @@ const scripts = [
  * @param {UploadContext} context
  */
 export async function mount(host, context) {
+  /** @type {Window & {Vue?:any, KVaultUploadConsole?:object, KVaultControls?:{installVue(app:any):void}, KVaultQuickLook?:{close(): void}}} */
+  const win = window;
   host.setAttribute('data-upload-module-host', '');
   host.setAttribute('data-upload-root', '');
   try {

@@ -902,7 +902,15 @@ const __kvApp = Vue.createApp({
       const section = workspace.sectionOf(route), previousRoute = this._workspaceAdminRoute;
       const targetKey = route.url.pathname + route.url.search + route.url.hash;
       const changing = this.activeSection !== section;
-      if (previousRoute === targetKey && !this._workspaceAdminInactive) return;
+      if (previousRoute === targetKey && !this._workspaceAdminInactive) {
+        // Folder steps may return to the same last shell URL with different
+        // native history state; restore the folder without restarting the view.
+        const folder = history.state?.kvaultFileFolder;
+        if (section === 'files' && this._fileListingStarted && typeof folder === 'string' && folder !== this.folderPath) {
+          this.restoreFileFolderHistory(folder);
+        }
+        return;
+      }
       this._workspaceAdminRoute = targetKey;
       this._workspaceAdminInactive = false;
       if (this.activeSection === 'system' && changing) this.leaveSettingsGroup();
