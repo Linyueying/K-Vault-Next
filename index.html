@@ -20,16 +20,11 @@
   <script defer src="/assets/js/transfer-center.js"></script>
   <script defer src="/assets/js/branding.js"></script>
   <script type="module" src="/assets/js/product-corner-path.js"></script>
-  <script type="module" src="/assets/js/workbench/app.js"></script>
+  <script defer src="/assets/vendor/vue.global.prod.min.js"></script>
+  <script defer src="/assets/workbench-build/index.js"></script>
 </head>
 <body class="wb">
-  <header class="wb-top"><div class="wb-top-inner">
-    <a class="wb-brand" href="/"><img src="/assets/img/logo-64.png" alt="" width="27" height="27"><span data-brand-name>K-Vault-Next</span></a>
-    <a class="wb-btn wb-quiet" href="/workbench-home.html">旧首页</a>
-  </div></header>
-  <p id="workbench-status" class="wb-loading" role="status">正在打开工作台…</p>
-  <div id="workbench-panels"></div>
-  <nav id="workbench-dock" class="wb-dock" aria-label="主导航"></nav>
+  <div id="workbench-root"><p class="wb-loading" role="status">正在打开工作台…</p></div>
   <noscript>需要启用 JavaScript 才能使用工作台。</noscript>
 </body>
 </html>

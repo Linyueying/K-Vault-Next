@@ -114,6 +114,8 @@ for (const width of [390, 1100]) {
   test('workbench: current-folder upload and byte-for-byte download at ' + width + 'px', browserOnly, async t => {
     const { page, origin, calls, faults, errors, uploads } = await scenario(t, width);
     await page.goto(origin + '/');
+    await page.locator('#workbench-root[data-v-app]').waitFor({ state: 'attached' });
+    assert.equal(calls.filter(c => c.path === '/assets/workbench-build/index.js').length, 1);
     if (width === 390) {
       const quick = page.getByRole('link', { name: '上传文件', exact: true });
       await quick.waitFor();
@@ -131,6 +133,7 @@ for (const width of [390, 1100]) {
     await folder.click();
     await entries(page).getByText('目录原有.txt', { exact: true }).waitFor();
     assert.equal(await page.locator('iframe').count(), 0);
+    assert.equal(calls.filter(c => c.path === '/assets/vendor/vue.global.prod.min.js').length, 1, 'share one Vue runtime with the old file page');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await capture(page, width, 'files');
 
