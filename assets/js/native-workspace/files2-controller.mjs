@@ -1,6 +1,6 @@
 // @ts-check
 /** @typedef {{section:string, path:string, category:string, q:string, scope?:string}} FilesRoute */
-/** @typedef {{auth:{status:string,epoch:number}, route:FilesRoute, verifiedFetch:(url:string, init?:RequestInit)=>Promise<Response>, navigate:(section:string, patch:object, options?:object)=>void, uploadTo:(path:string)=>void}} FilesWorkspace */
+/** @typedef {{auth:{status:string,epoch:number,checking?:boolean,covered?:boolean}, route:FilesRoute, verifiedFetch:(url:string, init?:RequestInit)=>Promise<Response>, navigate:(section:string, patch:object, options?:object)=>void, uploadTo:(path:string)=>void}} FilesWorkspace */
 /** @typedef {{name:string, metadata:Record<string,any>}} FileEntry */
 /** @typedef {{path:string,name:string,parent:string,count:number|null}} FolderEntry */
 export const fileCategories = Object.freeze({image:'图片',video:'视频',audio:'音频',document:'其他'});

@@ -53,6 +53,8 @@ export const FilesView = {
     const endDownload = () => { const job = downloadJob; downloadJob = null; transfer.value = null; job?.cancel?.(); };
     let ownsPreview = false;
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
+    const previewCovered = () => workspace.auth.checking || workspace.auth.covered || workspace.auth.status !== 'admin';
+    watch(previewCovered, covered => { if (covered) closePreview(); },{flush:'sync'});
     const cleanControls = () => { menu.value = ''; treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
     watch(() => [workspace.auth.status,workspace.auth.epoch], () => {
       io.resetAuth(); cleanControls(); endDownload(); seen.value = false; route.value = emptyRoute(); draft.value = ''; scope.value = 'folder';
@@ -111,7 +113,7 @@ export const FilesView = {
       });
     };
     const preview = (row,event) => {
-      if (!io.mayOpen(row)) { event.preventDefault(); return; }
+      if (previewCovered() || !io.mayOpen(row)) { event.preventDefault(); return; }
       const quick = browser.KVaultQuickLook;
       if (!quick || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; // Native standalone preview link is the fallback.
       event.preventDefault(); const files = entries.value.slice(0,cap.value).filter(item => 'metadata' in item);

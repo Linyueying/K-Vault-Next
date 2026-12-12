@@ -7,7 +7,9 @@
   --nv-blue:#82cbf6; --nv-mint:#79d9b2; --nv-violet:#c1a6ef; --nv-amber:#e7c58e; }
 .nv-body *, .nv-body *::before, .nv-body *::after { box-sizing:border-box }
 .nv-body [v-cloak], .nv-icons { display:none }
-[data-native-covered] [data-protected], [data-native-covered] .nv-account-menu { visibility:hidden; pointer-events:none }
+[data-native-covered] [data-protected], [data-native-covered] .nv-account-menu,
+[data-native-covered] .ql-dialog { visibility:hidden; pointer-events:none }
+[data-native-covered] .ql-dialog::backdrop { background:var(--bg-body); backdrop-filter:none }
 .nv-body :where(button,input,summary,a):focus-visible { outline:3px solid var(--focus-ring); outline-offset:3px }
 .nv-body button,.nv-body input { font:inherit }
 .nv-body button:not(:disabled), .nv-body summary { cursor:pointer }

@@ -131,3 +131,46 @@ test('browser: failure does not fetch private data and explicit retry restores a
     } finally {await f.ctx.close();}
   } finally {await browser.close();}
 });
+
+test('browser: background/foreground recheck immediately retires private top-layer preview; scoped guests never inherit it',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  const identity={...role.guest,airdrop:{enabled:true,guestAllowed:false,guestReceiveAllowed:true,nodes:[]}};
+  let next=role.admin, checks=0;
+  const f=await pageFixture(browser,{auth:()=>{checks++;return next;}});
+  try {
+    const {page,requests,errors}=f, name='私有示例.png';
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[{name:'fixture-private.png',metadata:{fileName:name,
+      fileType:'image',mimeType:'image/png',fileSize:68,folderPath:''}}],after:null}}));
+    await page.route('**/file/fixture-private.png',r=>r.fulfill({contentType:'image/png',
+      body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+rDaoAAAAASUVORK5CYII=','base64')}));
+    await page.goto(origin+'/?view=files',{waitUntil:'domcontentloaded'});
+    const row=page.locator('.nf-main').getByText(name,{exact:true}), dialog=page.locator('body > dialog.ql-dialog[open]');
+    await row.click(); await dialog.waitFor({state:'visible'});
+    const lifecycle=hidden=>page.evaluate(h=>{
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>h?'hidden':'visible'});
+      document.dispatchEvent(new Event('visibilitychange'));
+      return {covered:document.documentElement.hasAttribute('data-native-covered'),preview:!!document.querySelector('body > dialog.ql-dialog')};
+    },hidden);
+    const pending=Promise.withResolvers(); next=pending.promise;
+    assert.deepEqual(await lifecycle(true),{covered:true,preview:false});
+    assert.deepEqual(await lifecycle(false),{covered:true,preview:false});
+    // The page is still covered during a deliberately held auth response.
+    await page.waitForFunction(()=>document.documentElement.hasAttribute('data-native-covered'));
+    pending.resolve(role.admin);
+    await page.waitForFunction(()=>!document.documentElement.hasAttribute('data-native-covered'));
+    assert.equal(await dialog.count(),0); await row.click(); await dialog.waitFor({state:'visible'});
+    // A failed recheck lands on promo and retains the exact administrator return location.
+    next=identity; await lifecycle(true); await lifecycle(false);
+    await page.waitForURL(/\/promo\.html/);
+    assert.equal(new URL(page.url()).searchParams.get('from'),'/?view=files');
+    const privateBefore=requests.filter(privateRoute).length;
+    // Authorised guest upload and receiving still work independently of the private preview.
+    await page.goto(origin+'/?upload=1',{waitUntil:'domcontentloaded'}); await page.locator('[data-native-upload-ready]').waitFor();
+    assert.equal(await page.locator(rootSelector).getAttribute('data-auth-state'),'guest');
+    assert.equal(await page.locator('[data-native-view="files"],body > dialog.ql-dialog').count(),0);
+    await page.goto(origin+'/?receive=1',{waitUntil:'domcontentloaded'}); await page.getByRole('dialog',{name:'隔空投送'}).waitFor();
+    assert.equal(await page.locator('[data-native-upload-ready],body > dialog.ql-dialog').count(),0);
+    assert.equal(requests.filter(privateRoute).length,privateBefore); assert.ok(checks>=5);assert.deepEqual(errors,[]);
+  } finally {await f.ctx.close();await browser.close();}
+});

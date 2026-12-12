@@ -95,8 +95,13 @@ export function createWorkspace(vue, win) {
   let admission = null;
   const scrollAt = {home:0,files:0,settings:0};
   const current = () => win.location.pathname + win.location.search + win.location.hash;
-  const setCovered = (/** @type {boolean} */ on) => win.document.documentElement.toggleAttribute('data-native-covered', on);
-  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false});
+  const auth = vue.reactive({status:'pending', epoch:0, session:null, checking:false, covered:false});
+  const setCovered = (/** @type {boolean} */ on) => {
+    // CSS covers body-level top-layer UI immediately; its owner also destroys
+    // private dialogs synchronously so a still-valid recheck cannot reopen them.
+    win.document.documentElement.toggleAttribute('data-native-covered', on);
+    auth.covered = on;
+  };
   const route = vue.reactive(fromAddress(initial));
   const transfers = vue.reactive({count:0});
   const ws = vue.reactive({auth, route, transfers, notice:'', loginHref:workspaceLogin(win.location.origin,current()),

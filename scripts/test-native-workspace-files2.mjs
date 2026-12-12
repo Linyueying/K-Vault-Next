@@ -144,6 +144,13 @@ test('vendored Vue render: native component routes, private actions, preview reu
   assert.equal(new URLSearchParams(preview.props.href.split('?')[1]).get('url'),fileHref(row));
   preview.props.onClick({preventDefault(){},currentTarget:{}}); assert.equal(registry.preview[1],0);
   const describe=registry.preview[3](registry.preview[0][0]); assert.equal(describe.url,'https://kv.test'+fileHref(row));
+  // Body-level QuickLook is destroyed while covered and does not consume a captured row click.
+  ws.auth.covered=true; assert.equal(registry.closed,true); registry.preview=null;
+  let prevented=false; preview.props.onClick({preventDefault(){prevented=true;},currentTarget:{}});
+  assert.equal(prevented,true); assert.equal(registry.preview,null);
+  ws.auth.covered=false; assert.equal(registry.preview,null);
+  preview.props.onClick({preventDefault(){},currentTarget:{}}); assert.equal(registry.preview[1],0);
+
   find(v=>v.props?.['aria-label']==='文件操作：'+row.name).props.onClick(); const download=button('下载'); download.props.onClick();
   assert.equal(registry.download.file.name,row.name); assert.equal(registry.download.source,'admin');
   button('图片').props.onClick(); await Vue.nextTick(); await tick(); assert.match(requests.at(-1),/scope=all/); assert.equal(button('上传到当前目录'),undefined);
