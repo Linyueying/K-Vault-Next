@@ -347,17 +347,13 @@ export const FilesView = {
     }
     const button = (label,action,other={}) => h('button',{type:'button',onClick:action,...other},label);
     const glyphs={
-      search:'m21 21-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
-      refresh:'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5',
-      folder:'M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
-      upload:'M12 16V4m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
-      filter:'M3 4h7m4 0h7M14 2v4M3 12h5m4 0h9M8 10v4M3 20h9m4 0h5M16 18v4',
-      grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
-      home:'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
-      favorite:'M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4Z'
-    };
-    const glyph=k=>h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.75','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'nf-glyph'},[h('path',{d:glyphs[k]})]);
-    const toolFace=content=>h('span',{class:'nf-tool-face','data-smoothed-surface':''},content);
+      favorite:'M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4Z',
+      star:'m12 3 2.85 5.8 6.4.93-4.63 4.5 1.1 6.37L12 17.6l-5.72 3 1.1-6.37-4.63-4.5 6.4-.93Z',
+      trash:'M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7',
+      tree:'M3 3h6v6H3zM15 15h6v6h-6zM6 9v7a2 2 0 0 0 2 2h7M15 5h6v6h-6zM6 12h5a2 2 0 0 0 2-2V8h2',
+      select:'M9 12l2 2 5-5M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4Z',
+      search:'m21 21-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',refresh:'M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7',upload:'M12 16V4m-4 4 4-4 4 4M5 16v4h14v-4',filter:'M4 6h16M7 12h10m-7 6h4',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',list:'M7 5h14M7 12h14M7 19h14M3 5h.01M3 12h.01M3 19h.01'};
+    const glyph=k=>h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.75','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'nf-glyph'},[glyphs[k]?h('path',{d:glyphs[k]}):h('use',{href:'#nv-'+k})]);
     // Sort and filters share the accessible product picker and its native select fallback.
     const choice=(label,value,options,apply,extra='')=>{
       const select=h('select',{class:'select','aria-label':label,value,onChange:e=>{
@@ -386,31 +382,41 @@ export const FilesView = {
     const submit = event => { event.preventDefault(); change({path:route.value.path,category:route.value.category,q:draft.value.trim(),scope:route.value.category ? 'all' : scope.value}); };
     const parts = p => p.split('/').filter(Boolean);
     const crumbs = () => {
-      const arr = parts(route.value.path); const root = button([glyph('home'),'根目录'],() => openFolder(''),{'aria-current':!arr.length ? 'location' : undefined});
-      return h('ol',{class:'nf-crumbs','aria-label':'当前路径'},[h('li',{key:''},root),...arr.map((part,i) => {
-        const p = arr.slice(0,i+1).join('/'); return h('li',{key:p},button(part,() => openFolder(p),{'aria-current':i === arr.length-1 ? 'location' : undefined}));
+      const arr = parts(route.value.path);
+      const root = arr.length?button('根目录',() => openFolder('')):h('h2',{'aria-current':'location'},'全部文件');
+      return h('ol',{class:'nf-crumbs','aria-label':'当前路径',key:route.value.path,
+        // Reveal the current folder without scrolling the page or moving keyboard focus.
+        onVnodeMounted:({el})=>{if(arr.length)el.scrollLeft=el.scrollWidth;}
+      },[h('li',{key:''},root),...arr.map((part,i) => {
+        const p = arr.slice(0,i+1).join('/'); return h('li',{key:p},button(part,() => openFolder(p),{title:p,'aria-current':i === arr.length-1 ? 'location' : undefined}));
       })]);
     };
     const tree = () => {
       const nodes = treeOpen.value ? treeSlice(children.value,expanded.value,treeCap.value) : [];
-      return h('details',{class:'nf-tree',open:treeOpen.value,onToggle:e => { treeOpen.value = e.currentTarget.open; }},[
-        h('summary','浏览目录树'),treeOpen.value && h('div',{class:'nf-tree-items'},[
-          button('根目录',() => openFolder(''),{class:'nf-tree-root'}),...nodes.slice(0,treeCap.value).map(({node,level}) => {
-            const hasChildren = children.value.has(node.path); const isOpen = expanded.value.has(node.path);
-            return h('div',{key:node.path,class:'nf-tree-row',style:{'--nf-depth':Math.min(level,5)}},[
-              hasChildren ? button(isOpen ? '−' : '+',() => { const set = new Set(expanded.value); if (isOpen) set.delete(node.path); else set.add(node.path); expanded.value = set; },
-                {'aria-expanded':String(isOpen),'aria-label':(isOpen ? '收起 ' : '展开 ') + node.path}) : h('span',{'aria-hidden':'true'},'·'),
-              button(node.name,() => openFolder(node.path),{title:node.path}),
-            ]);
-          }),nodes.length > treeCap.value && button('显示更多目录',() => { treeCap.value += batch; }),
-        ])]);
+      const current = path => route.value.path===path ? 'location' : undefined;
+      return h('div',{class:'nf-tree'},[
+        button([glyph('tree'),h('span','目录树')],()=>{treeOpen.value=!treeOpen.value;},
+          {class:'nf-nav-item','aria-label':'目录树',title:'目录树','aria-expanded':String(treeOpen.value)}),
+        h(Transition,{name:'collapse'},()=>treeOpen.value && h('div',{class:'collapse'},[
+          h('div',{class:'collapse__inner'},[h('div',{class:'nf-tree-items'},[
+            button('根目录',() => openFolder(''),{class:'nf-tree-root','aria-current':current('')}),
+            ...nodes.slice(0,treeCap.value).map(({node,level}) => {
+              const hasChildren = children.value.has(node.path); const isOpen = expanded.value.has(node.path);
+              return h('div',{key:node.path,class:'nf-tree-row',style:{'--nf-depth':Math.min(level,5)}},[
+                hasChildren ? button(isOpen ? '−' : '+',() => { const set = new Set(expanded.value); if (isOpen) set.delete(node.path); else set.add(node.path); expanded.value = set; },
+                  {'aria-expanded':String(isOpen),'aria-label':(isOpen ? '收起 ' : '展开 ') + node.path}) : h('span',{'aria-hidden':'true'},'·'),
+                button(node.name,() => openFolder(node.path),{title:node.path,'aria-current':current(node.path)}),
+              ]);
+            }),nodes.length > treeCap.value && button('显示更多目录',() => { treeCap.value += batch; }),
+          ])])
+        ]))
+      ]);
     };
     const folderRow = (node) => {
       const active=selectionKeys.value.has('dir:'+node.path), menuKey='folder:'+node.path;
-      return h('li',{class:['nf-entry nf-dir',active&&'is-selected'],key:'dir:'+node.path,'data-smoothed-surface':mode.value==='grid'?'':null},[
-        button([icon(node,true,false,active),h('span',{class:'nf-identity'},[h('strong',node.name)])],
+      return h('li',{class:['nf-entry nf-dir',active&&'is-selected'],key:'dir:'+node.path},[
+        button([icon(node,true,false,active),h('span',{class:'nf-identity'},[h('strong',node.name),node.count!==null&&h('small',node.count+' 个文件')])],
           () => selecting.value?specialties.toggle(node.path,'folder'):openFolder(node.path),{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
-        mode.value==='list'?[dataCell('—','time'),dataCell('—','size'),dataCell('—','storage')]:null,
         selecting.value&&specialties.selection(node.path,'folder'),
         ...menu.render(menuKey,'目录操作：'+node.name,()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(node.path),()=>{
           const [rename,move]=organizer.folderButtons(node.path);
@@ -424,11 +430,13 @@ export const FilesView = {
       const name = displayName(row); const meta = row.metadata; const size = meta.fileSize == null ? '—' : kv?.formatBytes?.(meta.fileSize) || '—';
       const storage=fileStorages[readStorage(meta.storageType)]||'—', time=timeText(meta.TimeStamp);
       const dir = isFolderPath(meta.folderPath) ? meta.folderPath : null;
+      const context=[isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':''].filter(Boolean).join(' · ');
+      const details=[size,storage].filter(text=>text!=='—').join(' · ');
       const href = '/preview.html?' + new URLSearchParams({url:fileHref(row),title:name,...(meta.fileSize > 0 ? {size:String(meta.fileSize)} : {})});
       const managed=!isReceipt && io.mayOpen(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
       const chosen=selectionKeys.value.has('file:'+row.name);
-      return h('li',{class:['nf-entry',chosen&&'is-selected'],key:'file:'+row.name,'data-smoothed-surface':mode.value==='grid'?'':null,...(target&&{tabindex:-1,'data-native-located':'',
+      return h('li',{class:['nf-entry',chosen&&'is-selected'],key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
         ref:el=>{if(el && focused!==row.name && !workspace.auth.covered) {focused=row.name;Vue.nextTick(()=>{
           if(el.isConnected && workspace.route.locate===row.name && workspace.route.section==='files' && !workspace.auth.covered)el.focus();
         });}}}),'data-file-origin':isReceipt ? 'receipt' : 'index'},[
@@ -437,8 +445,8 @@ export const FilesView = {
           else preview(row,e);
         }},[icon(row,false,managed&&!previewCovered(),chosen),h('span',{class:'nf-identity'},[
           h('strong',name),
-          h('small',{class:isReceipt||cross.value?'nf-caption nf-caption--always':'nf-caption'},
-            [isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':'',size!=='—'?size:'',mode.value==='list'&&storage!=='—'?storage:''].filter(Boolean).join(' · '))])]),
+          (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
+            [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])]),
         mode.value==='list'?[dataCell(time,'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
         selecting.value&&managed&&specialties.selection(row,'file'),
         ...menu.render('file:'+row.name,'文件操作：'+name,()=>mayRead(row),()=>{
@@ -457,53 +465,98 @@ export const FilesView = {
     };
     const note = (msg,action,label='重试') => h('div',{class:'nf-note',role:'status'},[h('span',msg),action && button(label,action)]);
     const empty = (msg,filtered) => h('div',{class:'nf-note nv-empty',role:'status'},[
-      h('svg',{'aria-hidden':'true',class:'nv-empty-mark'},[h('use',{href:filtered?'#nv-search':'#nv-folder'})]),h('span',msg)]);
-    const heading = () => h('header',{class:'nf-intro nf-original-title'},[
-      h('h2',{id:'nf-title'},'文件'),fileAreas()
-    ]);
-    function fileAreas(){return h('div',{class:'kv-segment nf-file-areas',role:'group','aria-label':'文件区域'},[['','全部文件'],['trash','回收站']].map(([tool,label])=>{
-      const current=(workspace.route.tool||'')===tool;return h('a',{key:label,class:'kv-segment__item',href:workspace.href('files',{tool}),'aria-current':current?'true':undefined,'aria-selected':undefined,onClick:e=>{
-        if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();
-        if(!current&&workspace.route.section==='files'&&workspace.auth.status==='admin'&&!workspace.auth.checking&&!workspace.auth.covered)workspace.navigate('files',{tool});
-      }},label);
-    }));}
+      h('svg',{'aria-hidden':'true',class:'nv-empty-mark'},[h('use',{href:filtered?'#nv-search':'#nv-folder'})]),h('strong',msg),
+      filtered?button('清除筛选并返回根目录',()=>change(library)):!route.value.path&&io.mayUpload()&&uploadButton()]);
+    const library = {...directoryLink(''),storage:'',favorite:false,tool:''};
+    function fileAreas(){
+      const {tool,category,favorite,scope}=workspace.route;
+      const bin=tool==='trash', starred=!bin&&favorite&&scope==='all'&&!category;
+      const link=(label,mark,patch,current)=>h('a',{key:label,class:'nf-nav-item',href:workspace.href('files',patch),
+        'aria-current':current?'page':undefined,onClick:e=>{
+          if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+          e.preventDefault();
+          if(!previewCovered())change(patch);
+        }},[glyph(mark),label]);
+      return h('aside',{class:'nf-sidebar','aria-label':'文件导航'},[
+        h('div',{class:'nf-file-areas',role:'group','aria-label':'文件区域'},[
+          link('全部文件','folder',bin?{tool:''}:library,!bin&&!starred&&!category),
+          link('我的收藏','star',{...library,favorite:true,scope:'all'},starred),
+          link('回收站','trash',{tool:'trash'},bin)
+        ]),
+        h('div',{class:'nf-shortcuts',role:'group','aria-label':'分类浏览'},[
+          h('h3','文件类型'),...Object.entries(fileCategories).map(([id,label])=>
+            link(label,id==='document'?'file':id,{...library,category:id,scope:'all'},!bin&&category===id))
+        ]),
+        !bin&&!cross.value&&state.folderReady&&tree()
+      ]);
+    }
+    const uploadButton=()=>button([glyph('upload'),h('span','上传')],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},
+      {class:'nf-upload',disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'});
+    const heading = () => {
+      const {path,category,favorite}=route.value;
+      const title=category?fileCategories[category]:favorite?'我的收藏':'全部目录';
+      return h('header',{class:'nf-intro nf-original-title'},[
+        cross.value?h('h2',title):crumbs(),
+        h('div',{class:'nf-local-buttons'},[
+          button([glyph('select'),h('span',selecting.value?'完成':'选择')],toggleSelection,
+            {class:'nf-select-mode','aria-label':selecting.value?'完成选择':'选择','aria-pressed':String(selecting.value)}),
+          ...organizer.header(path,!cross.value),
+          !cross.value&&path&&uploadButton()
+        ])
+      ]);
+    };
+    // Keep pinned and unconfirmed entries ahead of directories. Slice once so
+    // switching layouts never changes pagination or the order of the results.
+    function results(all){
+      const items=all.slice(0,cap.value);
+      const list=(label,rows)=>h(TransitionGroup,{...motion.group(),'aria-label':label},()=>
+        rows.map(item=>'metadata' in item?fileRow(item):folderRow(item)));
+      if(mode.value==='list'||!items.length)return [h('section',{class:'nf-group',key:'文件'},[
+        null,list('文件与文件夹',items)
+      ])];
+      const groups=[];
+      for(const item of items){
+        const folder=!('metadata' in item);
+        if(groups.at(-1)?.folder!==folder)groups.push({folder,rows:[]});
+        groups.at(-1).rows.push(item);
+      }
+      return groups.map(({folder,rows},i)=>{
+        const label=folder?'文件夹':i===0&&groups.length>1?'置顶':'文件';
+        return h('section',{class:'nf-group',key:label},[
+          h('h3',[label,h('span',rows.length)]),list(label,rows)
+        ]);
+      });
+    }
     return () => {
       if (workspace.auth.status !== 'admin' || !seen.value) return h('section',{class:'nf-view','aria-label':'文件'},[
         h('h2','文件'),h('p',{class:'nf-note'},workspace.auth.status === 'pending' ? '确认身份后显示文件。' : '文件管理仅对已验证的管理员开放。')]);
-      if(workspace.route.tool==='trash')return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
-        heading(),h('div',{class:'nf-sheet',ref:motion.sheet},[tools.render()])]);
-      if (!filesQuery(route.value)) return h('section',{class:'nf-view','aria-label':'文件'},[h('h2','文件'),
+      if(workspace.route.tool==='trash')return h('section',{class:'nf-view nf-browser','aria-label':'文件'},[
+        fileAreas(),h('div',{class:'nf-pane'},[h('h2',{class:'nf-bin-title'},'回收站'),h('div',{class:'nf-sheet',ref:motion.sheet},[tools.render()])])]);
+      if (!filesQuery(route.value)) return h('section',{class:'nf-view nf-browser','aria-label':'文件'},[
         fileAreas(),note('目录或筛选条件无效，尚未读取文件。',() => change({...directoryLink(''),storage:'',favorite:false}),'清除条件，回到根目录')]);
       const {category,path,q} = route.value, all = entries.value;
+      const clearSearch=()=>change({q:'',scope:(category||route.value.favorite&&cross.value)?'all':'folder'});
+      const filterCount = Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite);
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
-      return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
+      const content=h('div',{class:'nf-pane'},[
         heading(),
-        h('div',{class:'nf-card nf-classic-toolbar'},[
-          h('div',{class:'nf-pathline'},[cross.value?h('span',{class:'nf-cross-label'},category?`${fileCategories[category]} · 全部目录`:'全部目录'):crumbs(),
-            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步'),
-            !cross.value&&state.folderReady&&tree()]),
+        h('div',{class:'nf-controls'},[
           h('div',{class:'nf-searchline'},[
             h('form',{class:'nf-search',onSubmit:submit},[
-              button(glyph('search'),null,{type:'submit',class:'nf-search-submit','aria-label':'搜索',title:'搜索'}),
               h('input',{type:'search',value:draft.value,maxlength:240,placeholder:category?'搜索此分类':scope.value==='all'?'搜索全库':'搜索本目录','aria-label':'搜索文件名',
-                onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();draft.value='';change({q:'',scope:category?'all':'folder'});}}}),
+                onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();draft.value='';clearSearch();}}}),
               draft.value&&!category&&button(scope.value==='all'?'全库':'本目录',()=>{scope.value=scope.value==='all'?'folder':'all';},{'aria-label':'搜索范围：'+(scope.value==='all'?'全库':'本目录')}),
-              q&&button('清除',()=>change({q:'',scope:category?'all':'folder'}))]),
-            button(glyph('refresh'),refreshProtectedIndex,{class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy})]),
-          h('div',{class:'nf-classic-actions'},[
-            h('div',{class:'nf-local-buttons'},[
-              ...organizer.header(path,!cross.value,toolFace([glyph('folder'),h('span',['新建',h('span',{class:'nf-folder-label'},'文件夹')])])),
-              button(toolFace('选择'),toggleSelection,{class:'btn btn--ghost nf-select-mode','aria-label':'选择','aria-pressed':String(selecting.value)}),
-              !cross.value&&button(toolFace([glyph('upload'),'上传']),()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},{class:'btn btn--ghost',disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'})
-            ]),
-            h('div',{class:'nf-options'},[
+              button(glyph('search'),null,{type:'submit',class:'nf-search-submit','aria-label':'搜索',title:'搜索'}),
+              q&&button('清除',clearSearch)]),
+            button(glyph('refresh'),refreshProtectedIndex,{class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy}),
+            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步')]),
+          h('div',{class:'nf-options'},[
               choice('排序方式',sort.value,fileSorts,next=>change({sort:next}),'nf-file-sort'),
-              button([glyph('filter'),(category||route.value.storage||route.value.favorite)?h('i',{class:'nf-filter-count'},Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite)):null],
+              button([glyph('filter'),h('span','筛选'),filterCount>1?h('i',{class:'nf-filter-count'},filterCount):null],
                 ()=>{filterOpen.value=!filterOpen.value;},{class:'nf-filter-trigger',title:'筛选','aria-label':'筛选','aria-expanded':String(filterOpen.value),'aria-controls':'nf-file-filters'}),
               h('div',{class:'kv-segment nf-view-toggle',role:'group','aria-label':'显示选项'},[['grid','平铺视图'],['list','列表视图']].map(([id,label])=>
                 button(glyph(id),()=>switchMode(id),{class:'kv-segment__item','aria-label':label,title:label,'aria-pressed':String(mode.value===id)})))
-            ])
-          ]),
+            ]),
           h(Transition,{name:'collapse'},()=>filterOpen.value?h('div',{id:'nf-file-filters',class:'collapse'},[h('div',{class:'collapse__inner'},[
             h('div',{class:'nf-inline-filter',onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();filterOpen.value=false;browser.document.querySelector('.nf-filter-trigger')?.focus();}}},[
               h('div',{class:'nf-filter-field'},[h('strong','文件类型'),
@@ -518,17 +571,28 @@ export const FilesView = {
               ])
             ])
           ])]):null),
-          h(Transition,{name:'collapse'},()=>category||route.value.storage||route.value.favorite?h('div',{class:'collapse'},[
+          h(Transition,{name:'collapse'},()=>filterCount?h('div',{class:'collapse'},[
             h('div',{class:'collapse__inner'},[h('div',{class:'nf-active-filters'},[
               category&&button(fileCategories[category]+' ×',()=>change({category:'',scope:'folder'})),
               route.value.storage&&button(fileStorages[route.value.storage]+' ×',()=>change({storage:''})),
               route.value.favorite&&button('仅收藏 ×',()=>change({favorite:false})),
-              button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}))
+              // For an all-library query, clearing every filter also restores folder scope.
+              (filterCount>1||(!category&&route.value.scope==='all'))&&button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}))
             ])])]):null),
         ]),
-        h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[!cross.value&&path&&io.mayUpload()&&button('回收当前目录',e=>tools.trashFolder(e)),!cross.value&&checkLinks.folder(path)&&button('核对当前目录',()=>checkLinks.openFolder(path)),!cross.value&&path&&io.mayUpload()&&button('分享当前目录',e=>tools.shareFolder(e)),selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
-          selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
-        tools.render(), organizer.render(), specialties.toolbar(), specialties.render(),
+        h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[
+          !cross.value&&path&&io.mayUpload()&&button('回收当前目录',e=>tools.trashFolder(e)),
+          !cross.value&&checkLinks.folder(path)&&button('核对当前目录',()=>checkLinks.openFolder(path)),
+          !cross.value&&path&&io.mayUpload()&&button('分享当前目录',e=>tools.shareFolder(e))
+        ]),
+        tools.render(), organizer.render(),
+        h('div',{class:'nf-batch-panel'},[h('div',[
+          h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'所选文件工具'},[
+            selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
+            selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
+          specialties.toolbar()
+        ])]),
+        specialties.render(),
         located.phase==='loading' && note('正在索引中定位指定文件…'),
         located.phase==='more' && note('已核对部分索引，尚未定位文件。',bookmark.more,'继续定位'),
         located.phase==='error' && note('暂时无法核对目标文件，未更改文件。',bookmark.more),
@@ -538,14 +602,13 @@ export const FilesView = {
         state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
         h('div',{class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&(all.length>0||state.busy)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
-        h('div',{ref:motion.sheet,class:['nf-sheet','nf-sheet--'+mode.value],'data-smoothed-surface':'','aria-busy':String(state.busy||state.folderBusy)},[
+        h('div',{ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy)},[
           h('div',{class:'nf-content'},[
-            h(TransitionGroup,motion.group(),
-              () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item))),
+            results(all),
             state.busy && note('正在读取文件…'),
             state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
-              (state.after ? note('这批记录没有匹配项，还有记录未搜索。') : !state.folderBusy && !state.folderError && empty(route.value.favorite ? '没有匹配的收藏文件。' : q || category || route.value.storage ? '没有匹配的文件。' : '这个目录是空的。',q||category||route.value.storage||route.value.favorite)),
-          ]),
+              (state.after ? note('本批无匹配项，还有记录待查。') : !state.folderBusy && !state.folderError && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
+          ])
         ]),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',revealMore) : state.after && !state.listError ?
@@ -554,6 +617,7 @@ export const FilesView = {
           all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),
         ]),
       ]);
+      return h('section',{class:'nf-view nf-browser','aria-label':'文件'},[fileAreas(),content]);
     };
   },
 };

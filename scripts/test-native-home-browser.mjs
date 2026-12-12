@@ -597,3 +597,58 @@ test('browser: Files commands float above list and grid, restore focus and retir
     }
   } finally {await browser.close();}
 });
+
+test('browser: Files keeps the original glyphs and order across layouts, selection and library navigation',
+  {skip:!enabled,timeout:60_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,motion] of [[320,'dark','reduce'],[390,'light','no-preference'],[1440,'light','no-preference']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        await page.emulateMedia({reducedMotion:motion});
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'文档',fileCount:0}]}}));
+        const keys=['合同.pdf','资料.zip','录音.mp3'].map((name,i)=>({name,
+          metadata:{fileName:name,fileSize:420,folderPath:'',TimeStamp:1000-i,storageType:'r2'}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+        await page.goto(origin+'/?view=files');
+        await page.locator('.nf-entry').nth(3).waitFor();
+        const icons=()=>page.locator('.nf-entry .nf-icon').evaluateAll(nodes=>nodes.map(el=>[
+          el.dataset.family,el.querySelector('i').className,el.nextElementSibling.querySelector('strong').textContent
+        ]));
+        const sort=page.locator('.nf-file-sort .kv-choice-trigger');
+        await sort.press('ArrowDown');
+        assert.equal(await sort.getAttribute('aria-expanded'),'true');
+        await page.keyboard.press('Escape');
+        assert.ok(await sort.evaluate(el=>document.activeElement===el));
+        const original=await icons();
+        assert.deepEqual(original.map(([family])=>family),['folder','pdf','archive','audio']);
+        const folder=page.locator('.nf-dir');
+        const height=await folder.evaluate(el=>el.offsetHeight);
+        await page.locator('.nf-select-mode').click();
+        await folder.locator('input').check();
+        assert.equal(await folder.evaluate(el=>el.offsetHeight),height);
+        await page.locator('.nf-select-mode').click();
+        const animated=await page.evaluate(async()=>{
+          document.querySelector('.nf-view-toggle button:last-child').click();
+          await window.Vue.nextTick();
+          return getComputedStyle(document.querySelector('.nf-content')).animationName==='kv-content-in';
+        });
+        assert.equal(animated,motion==='no-preference');
+        assert.deepEqual(await icons(),original);
+        await page.locator('.nf-view-toggle button').first().click();
+        await page.locator('.nf-list--grid').first().waitFor();
+        assert.deepEqual(await icons(),original);
+        await page.getByRole('link',{name:'我的收藏',exact:true}).click();
+        const query=new URL(page.url()).searchParams;
+        assert.equal(query.get('favorite'),'1');
+        assert.equal(query.get('scope'),'all');
+        await page.getByRole('link',{name:'全部文件',exact:true}).click();
+        await folder.waitFor();
+        await page.locator('.nf-tree button').first().click();
+        await page.locator('.nf-tree-items').waitFor();
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});

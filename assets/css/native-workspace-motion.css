@@ -11,7 +11,7 @@
 /* Only the visibility patch lacks usable row geometry. Keep normal moves for
    data changes (sort/filter/append) and reserve the async directory control. */
 [data-nv-swapping-files] .nf-view .nf-item-move { transition: none; }
-.nf-view .nf-pathline { min-height: var(--h-ctrl-lg); }
+
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-sheet [data-nv-enter] {
     animation: kv-content-in var(--dur-fast) var(--ease-fluid) backwards;
@@ -36,6 +36,28 @@
   }
   html:not([data-perf="low"]) .nv-dock a[data-section]:not([aria-disabled="true"]):active > svg {
     transform: scale(.88);
+  }
+  /* Keep the file surface responsive to a quick reversal. Translate is
+     independent of the transform used by Vue for a real sort. */
+  html:not([data-perf=low]) .nf-view .nf-batch-panel {
+    transition:grid-template-rows var(--dur-base) var(--ease-apple)
+  }
+  html:not([data-perf=low]) .nf-view .nf-tree .nf-nav-item::after {
+    transition:transform var(--dur-base) var(--ease-fluid)
+  }
+  html:not([data-perf=low]) .nf-view .nf-icon-control[aria-busy=true] .nf-glyph {
+    animation:spin .9s linear infinite
+  }
+  html:not([data-perf=low]) .nf-view :is(.nf-nav-item,.nf-icon-control,.nf-crumbs button,.nf-tree-row button) {
+    transition:color var(--dur-fast) var(--ease-fluid),background-color var(--dur-fast) var(--ease-fluid)
+  }
+  html:not([data-perf=low]) .nf-view .nf4-check input { animation:countIn var(--dur-base) var(--ease-fluid) backwards }
+  @media (hover:hover) and (pointer:fine) {
+    html:not([data-perf=low]) .nv-body .nf-view .nf-list--grid .nf-entry:not(.nf-item-enter-active,.nf-item-move) {
+      transition:translate var(--dur-base) var(--ease-fluid),background-color var(--dur-fast) var(--ease-fluid),
+        border-color var(--dur-fast) var(--ease-fluid),box-shadow var(--dur-base) var(--ease-fluid);
+    }
+    html:not([data-perf=low]) .nf-view .nf-list--grid .nf-entry:hover:not(:active,:has(dialog),.is-selected) { translate:0 -2px }
   }
   /* Small enough to fit inside the narrowest gutter. Only transform and opacity;
      no snapshots or crossfade between private sections, nor persistent layer. */
