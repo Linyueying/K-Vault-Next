@@ -23,6 +23,15 @@ test('boot-only header styles require the existing product marker and do not mat
   }
 });
 
+test('standalone Vault has a direct workbench return instead of legacy global navigation', () => {
+  const header = section(read('vault.html'), '<header ', '</header>');
+  assert.doesNotMatch(header, /<nav\b|data-kv-nav-toggle|history\.back/);
+  assert.match(header, /<a\b[^>]*href="\/"[^>]*aria-label="返回工作台"[^>]*>\s*<svg\b[^>]*aria-hidden="true"/);
+  for (const control of ['@click="lock"', '@click="logout"', 'data-theme-toggle']) {
+    assert.ok(header.includes(control), control);
+  }
+});
+
 test('upload, portal and preview navigation use inline glyphs, not the font', async () => {
   const uploadDock = section(await readPageSource('upload.html'), '<nav v-if="!transferRetryId" class="dock', '</nav>');
   const portalDock = section(read('index2.html'), '<nav class="dock"', '</nav>');

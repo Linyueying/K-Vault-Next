@@ -31,21 +31,15 @@
 
 <div id="app" v-cloak>
   <div class="kv-header-wrap kv-header-wrap--static">
-        <header class="kv-header" data-kv-header>
-          <a class="kv-brand" href="/">
-            <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" /></span>
-            <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
-            <span class="kv-brand__tag">密码库</span>
+        <header class="kv-header vault-header" data-kv-header>
+          <a class="kv-icon-btn vault-back" href="/" aria-label="返回工作台" title="返回工作台">
+            <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="m15 5-7 7 7 7" />
+            </svg>
+            返回
           </a>
-          <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
-            <a href="/">首页</a>
-            <a href="/upload.html">上传</a>
-            <a href="/show">Show</a>
-            <a href="/vault.html" aria-current="page">密码库</a>
-            <a href="/webdav.html">接入</a>
-            <a href="/admin/files">后台</a>
-          </nav>
+          <span class="kv-brand__name">密码库</span>
+          <span class="kv-brand__tag" data-brand-name>K-Vault-Next</span>
           <div class="kv-actions">
             <button type="button" class="kv-pill-btn vault-lock-btn" v-if="phase==='unlocked'" @click="lock">
               <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true">
@@ -68,13 +62,6 @@
               <svg class="kv-theme__ico kv-theme__ico--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4" />
                 <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-            </button>
-            <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 7h16" />
-                <path d="M4 12h16" />
-                <path d="M4 17h16" />
               </svg>
             </button>
           </div>

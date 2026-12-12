@@ -71,6 +71,23 @@ h1, h2, p { margin: 0; }
   white-space: nowrap;
 }
 
+.vault-back {
+  display: inline-flex;
+  flex: none;
+  width: auto;
+  min-width: 44px;
+  height: 44px;
+  padding-inline: 4px 8px;
+  color: var(--vault-accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vault-header .kv-brand__tag { overflow: hidden; text-overflow: ellipsis; }
+.vault-header .kv-actions { margin-inline-start: auto; }
+@media (max-width: 820px) {
+  .vault-header .kv-actions button { min-width: 44px; min-height: 44px; }
+}
+
 .vault-lock-btn {
   border: 1px solid var(--vault-line);
   background: var(--vault-surface);

@@ -337,6 +337,82 @@ test('browser: Files replaces folders in place without stale rows, a second vert
   } finally {folders.resolve();child.resolve();await browser.close();}
 });
 
+test('browser: scrolled Files keeps long folders in place, exposes short ones below the bar and restores expanded parents',
+  {skip:!enabled,timeout:60_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,height,mode,motion] of [[320,800,'list','no-preference'],[1440,800,'grid','reduce'],[1366,416,'grid','reduce']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      const children=Promise.withResolvers(),short=Promise.withResolvers();
+      try {
+        await page.setViewportSize({width,height});
+        await page.emulateMedia({reducedMotion:motion});
+        await page.addInitScript(value=>localStorage.setItem('adminViewMode',value),mode);
+        const dirs=(prefix,n)=>Array.from({length:n},(_,i)=>({path:prefix+i}));
+        const folders=[...dirs('D',80),...dirs('D64/E',40),...dirs('D23/T',40)];
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{success:true,folders}}));
+        await page.route('**/api/manage/list?*',async r=>{
+          const path=new URL(r.request().url()).searchParams.get('folder');
+          if(path==='D64/E23')await children.promise;
+          if(path==='D0')await short.promise;
+          await r.fulfill({json:{keys:[],after:null}});
+        });
+        const folder=n=>page.getByRole('button',{name:'打开文件夹 '+n,exact:true});
+        const y=()=>page.evaluate(()=>scrollY);
+        const settled=()=>page.waitForFunction(()=>!document.querySelector('.nf-sync,.nf-item-enter-active')&&
+          !document.querySelector('.nf-stage').getAnimations().length);
+        const center=el=>el.evaluate(e=>{scrollTo(0,scrollY+e.getBoundingClientRect().top-innerHeight/2);return scrollY;});
+        const tap=async el=>{
+          const b=await el.boundingBox();
+          assert.ok(b&&b.y>0&&b.y+b.height<page.viewportSize().height);
+          await page.mouse.click(b.x+b.width/2,b.y+b.height/2);
+        };
+        await page.goto(origin+'/?view=files');
+        await folder('D23').waitFor();await settled();
+        const longY=await center(folder('D23'));
+        await tap(folder('D23'));await folder('T0').waitFor();await settled();
+        assert.ok(longY>0);assert.equal(await y(),longY,'a long destination retains exactly the same page offset');
+        await page.goBack();await folder('D23').waitFor();await settled();
+        await page.getByRole('button',{name:'显示更多条目'}).click();
+        await folder('D64').waitFor();await settled();
+        const parentY=await center(folder('D64'));
+        await tap(folder('D64'));
+        await folder('E23').waitFor();await settled();
+        assert.ok(parentY>0);
+        assert.equal(await y(),Math.min(parentY,await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight)));
+        const childY=await center(folder('E23'));
+        await folder('E23').evaluate(el=>el.focus({preventScroll:true}));
+        await page.keyboard.press('Enter');
+        await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'E23'}).waitFor();
+        assert.equal(await y(),childY,'no focus or scroll reset while waiting');
+        assert.equal(await page.locator('.nf-entry').count(),0);
+        children.resolve();
+        await page.locator('.nf-stage .nv-empty').waitFor();await settled();
+        const shortY=await y();
+        assert.ok(shortY>0&&shortY<=childY);
+        assert.ok(await page.locator('.nf-stage .nv-empty').evaluate(el=>{
+          const r=el.getBoundingClientRect();
+          return r.top>=Math.max(0,document.querySelector('.nv-bar').getBoundingClientRect().bottom)-1 && r.bottom<innerHeight &&
+            el.closest('.nf-stage').offsetHeight<=innerHeight;
+        }),'a short folder stays in view without a full-height blank tail');
+        for(const [operation,visible,offset] of [['goBack',folder('E23'),childY],['goForward',page.locator('.nf-stage .nv-empty'),shortY],
+          ['goBack',folder('E23'),childY],['goBack',folder('D64'),parentY]]){
+          await page[operation]();await visible.waitFor();await settled();assert.equal(await y(),offset);
+        }
+        await page.evaluate(()=>scrollTo(0,64));
+        await tap(folder('D0'));await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'D0'}).waitFor();
+        assert.equal(await y(),64,'a shallow scroll must not be forced to the list or to the page top');
+        await page.evaluate(()=>scrollTo(0,32));short.resolve();
+        await page.locator('.nf-stage .nv-empty').waitFor();await settled();
+        assert.equal(await y(),32,'a late result cannot undo scrolling during a read');
+        await tap(page.locator('.nf-crumbs button').first());await folder('D0').waitFor();await settled();
+        assert.equal(await y(),32);assert.equal(new URL(page.url()).searchParams.has('folder'),false);
+        assert.deepEqual(errors,[]);
+      } finally {children.resolve();short.resolve();await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: retained file tiles and rows stay in place on every frame of tab return and Back',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();

@@ -30,17 +30,14 @@
 }
 .nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
 .nv-body .kv-segment__count { font-variant-numeric:tabular-nums }
-.nf-view .nf-search,.nshare .ns-search {
+.nshare .ns-search {
   min-height:var(--h-ctrl-lg); border:1px solid transparent; border-radius:var(--r-md);
   background:var(--nv-well); padding-inline:var(--sp-3) var(--sp-1);
 }
-.nf-view .nf-search:focus-within,.nshare .ns-search:focus-within {
+.nshare .ns-search:focus-within {
   background:var(--nv-panel); border-color:var(--nv-accent); outline:3px solid var(--nv-soft); outline-offset:0;
 }
 .nf-view .nf-search input:focus-visible,.nshare .ns-search input:focus-visible { outline:none }
-.nf-view .nf-search button[type=submit].nf-search-submit {
-  background:var(--nv-panel); color:var(--nv-accent); border-radius:var(--r-sm); box-shadow:var(--shadow-sm);
-}
 .nf-view button.nf-icon-control,.nshare .ns-bar .ns-iconbtn {
   display:grid; place-items:center; border:0; min-height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); flex:none;
   border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
@@ -48,21 +45,55 @@
 
 /* A real moving thumb for the two fixed-size file selectors. Wrapped and
    scrolling segments keep their own flexible labels and per-item highlight. */
+.nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle) .kv-segment__item { min-height:var(--h-ctrl-lg); min-width:var(--h-ctrl-lg); padding-inline:var(--sp-2) }
 @supports selector(:has(*)) {
   .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle) {
-    display:inline-grid; grid-template-columns:repeat(2,1fr); position:relative; isolation:isolate;
+    display:inline-grid; grid-template-columns:repeat(2,1fr); position:relative; isolation:isolate; padding-block:0; background:transparent;
+  }
+  .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle)::after {
+    content:''; position:absolute; inset:var(--sp-1) 0; pointer-events:none;
+    border-radius:var(--r-sm); background:var(--nv-well); z-index:-2;
   }
   .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle)::before {
-    content:''; position:absolute; inset:3px auto 3px 3px; width:calc(50% - 4px); pointer-events:none;
-    border-radius:calc(var(--r-md) - 3px); box-shadow:var(--shadow-sm); background:var(--nv-panel); z-index:-1;
+    content:''; position:absolute; inset:7px auto 7px 3px; width:calc(50% - 4px); pointer-events:none;
+    border-radius:calc(var(--r-sm) - 3px); box-shadow:var(--shadow-sm); background:var(--nv-panel); z-index:-1;
   }
   .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle):has(>:last-child:is([aria-current=true],[aria-pressed=true]))::before { transform:translateX(calc(100% + 2px)) }
   .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle) .kv-segment__item:is([aria-current=true],[aria-pressed=true]) { background:none; box-shadow:none }
 }
-/* Files: one continuous inset list, or distinct icon tiles. */
-.nf-view .nf-classic-toolbar { gap:0; margin-bottom:var(--sp-2) }
+/* Files: compact local controls. Keep global search separate: it clears
+   filters, while the directory query can retain them and switch scope. */
+[data-section=files] > .nv-main { padding-top:var(--sp-2) }
+.nv-body .nf-view .nf-original-title { gap:var(--sp-2); margin:0 }
+.nv-body .nf-view .nf-original-title h2 { font-size:var(--fs-2xl) }
+/* Keep the file-area switch under the pointer when Trash omits Select. */
+.nf-view .nf-original-title:not(:has(.nf-select-mode))::after { content:""; width:var(--h-ctrl-lg) }
+.nf-view button.nf-select-mode {
+  min-width:var(--h-ctrl-lg); min-height:var(--h-ctrl-lg); padding:0 var(--sp-2);
+  color:var(--nv-accent); font-weight:600; border-radius:var(--r-sm)
+}
+.nf-view button.nf-select-mode[aria-pressed=true] { background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent) }
+.nf-view .nf-classic-toolbar { grid-template-columns:minmax(0,1fr); gap:0; padding:0; margin-bottom:var(--sp-2) }
+.nf-view .nf-classic-toolbar > :is(.nf-pathline,.collapse) { grid-column:1/-1 }
+.nf-view .nf-searchline { gap:var(--sp-1) }
+/* A 36px visual well inside a 44px hit area, including on touch devices. */
+.nf-view .nf-search {
+  position:relative; isolation:isolate; gap:0; padding:0 0 0 var(--sp-3); border:0; background:transparent;
+}
+.nf-view .nf-search::before {
+  content:""; position:absolute; inset:var(--sp-1) 0; z-index:-1;
+  border-radius:var(--r-sm); background:var(--nv-well); pointer-events:none;
+}
+.nf-view .nf-search:focus-within::before { background:var(--nv-panel); outline:2px solid var(--focus-ring) }
+.nf-view .nf-search input { min-height:var(--h-ctrl-lg); padding:0 }
+.nf-view .nf-search input::placeholder { font-size:var(--fs-md) }
+.nf-view .nf-search button,.nf-view .nf-crumbs button {
+  min-width:var(--h-ctrl-lg); min-height:var(--h-ctrl-lg); padding:0 var(--sp-1); font-size:var(--fs-sm)
+}
+.nf-view .nf-search button { flex:none; color:var(--nv-accent); white-space:nowrap }
+.nf-view .nf-search button[type=submit].nf-search-submit { min-height:var(--h-ctrl-lg); display:grid; place-items:center; background:transparent; color:var(--nv-accent) }
+.nf-view button.nf-icon-control { background:transparent }
 /* The collapsing track owns its spacing, including its first and last frame. */
-.nf-view .nf-classic-toolbar > :is(.nf-searchline,.nf-classic-actions) { margin-top:var(--sp-2) }
 .nf-view .nf-classic-toolbar > .collapse > .collapse__inner::before { content:""; display:block; height:var(--sp-2) }
 @media (max-width:540px) {
   /* A temporary sync label must not push the tree onto another line midway
@@ -72,13 +103,18 @@
 .nf-view .nf-pathline .nf-tree { min-width:0; max-width:100%; margin:0 }
 .nf-view .nf-tree summary { padding:0 var(--sp-2); line-height:var(--h-ctrl-lg); font-size:var(--fs-sm); color:var(--nv-accent) }
 .nf-view .nf-tree[open] { flex-basis:100%; padding:var(--sp-2); border-radius:var(--r-md); background:var(--nv-panel) }
-.nf-view .nf-classic-actions { gap:var(--sp-2) }
-.nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger,.nf-view .nf-bottom button {
+.nf-view .nf-classic-actions { gap:var(--sp-1) }
+.nf-view .nf-local-buttons,.nf-view .nf-options { gap:var(--sp-1) }
+.nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger {
+  min-height:var(--h-ctrl-lg); min-width:var(--h-ctrl-lg); justify-content:center;
+  padding:0 var(--sp-2); border:0; border-radius:var(--r-sm);
+  color:var(--nv-accent); font-weight:560; background:transparent;
+}
+.nf-view .nf-bottom button {
   border:none; padding-inline:var(--sp-3); border-radius:var(--r-sm); background:var(--nv-panel);
   color:var(--nv-accent); box-shadow:var(--nv-lift); font-weight:560;
 }
-.nf-view .nf-local-buttons button[aria-label="上传到当前目录"]:not(:disabled) { background:var(--nv-accent); color:var(--ui-group) }
-.nf-view .nf-local-buttons button[aria-pressed=true],.nf-view button.nf-filter-trigger[aria-expanded=true] {
+.nf-view button.nf-filter-trigger[aria-expanded=true] {
   background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent);
 }
 .nf-view .nf-inline-filter,.nf-view .nf-bin-panel .nf3-rows:not(:empty),.nf-view .nf-list--list:not(:empty),
@@ -180,10 +216,22 @@
   width:48px; height:48px; padding:var(--sp-3); color:var(--nv-accent); background:var(--nv-soft);
   border-radius:var(--r-md); fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round;
 }
+@media(min-width:900px) {
+  [data-section=files] > .nv-main { padding-top:var(--sp-5) }
+  .nf-view .nf-classic-toolbar { grid-template-columns:minmax(0,2fr) minmax(0,3fr); column-gap:var(--sp-3); align-items:center }
+}
+@media(max-width:540px) {
+  .nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger { padding-inline:var(--sp-1) }
+  .nf-view .nf-folder-label,.nf-view .nf-filter-trigger>span { display:none }
+  .nf-view .nf-file-sort button { font-size:var(--fs-sm) }
+  .nf-view .nf-filter-trigger { position:relative }
+  .nf-view .nf-filter-count { position:absolute; inset:0 0 auto auto }
+}
+@media(max-width:389px) {
+  .nf-view .nf-local-buttons .nf-glyph { display:none }
+  .nf-view .nf-file-sort .kv-choice-trigger span { width:2em; text-overflow:clip }
+}
 @media(max-width:680px) {
-  .nf-view .nf-classic-actions :is(.nf-options,.nf-local-buttons) { flex:1 1 100%; gap:var(--sp-1); justify-content:space-between }
-  .nf-view .nf-local-buttons button { flex:1 1 auto; justify-content:center; padding-inline:var(--sp-2) }
-  .nf-view .nf-filter-trigger { margin-inline-start:auto }
   .nshare .ns-toolbar [role=tablist],.ntx-inline .ntx-switch { display:flex; width:100% }
   .nshare .ns-toolbar [role=tablist] .kv-segment__item,.ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
   .nshare .ns-toolbar [role=group] { width:100% }
