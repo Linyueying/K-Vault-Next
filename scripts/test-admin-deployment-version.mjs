@@ -88,7 +88,7 @@ test('browser: version module stays off the files and auth path, then works on d
             await moduleGate.promise;
           }
           const filename = workspaceFixtureFile(u.pathname);
-          if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
+          if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html','/login.html'].includes(filename))) {
             try { return await route.fulfill({body:readFileSync(path.join(ROOT, filename)),
               contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
           }
@@ -98,32 +98,27 @@ test('browser: version module stays off the files and auth path, then works on d
         const button = panel.getByRole('button', {name:'检查更新'});
         const state = panel.getByRole('status');
         try {
-          await Promise.all([page.waitForResponse(origin + '/api/auth/check?upload=1'), page.goto(origin + '/admin/files')]);
+          await Promise.all([page.waitForResponse(origin + '/api/auth/check'), page.goto(origin + '/admin/files')]);
           await page.locator('#app.is-booted, #admin-app.is-booted').waitFor();
           assert.deepEqual([modules,versionCalls],[0,0]);
           const maintenance = '/admin/system#maintenance-settings';
           session = {authRequired:true,authenticated:false};
           await page.goto(origin + maintenance);
-          const login = page.getByRole('link',{name:'登录工作台',exact:true});
-          await login.waitFor();
-          await page.waitForFunction(target => {
-            const link = document.querySelector('[data-promo-login]');
-            return link instanceof HTMLAnchorElement && new URL(link.href).searchParams.get('redirect') === target;
-          },maintenance);
-          assert.equal(new URL(await login.getAttribute('href'),origin).searchParams.get('redirect'),maintenance);
+          await page.waitForURL(url=>url.pathname==='/login.html' &&
+            url.searchParams.get('redirect')===maintenance);
           assert.equal(await button.count(),0);
           assert.deepEqual([modules,versionCalls],[0,0]);
 
           session = {authRequired:false,authenticated:true};
           await page.goto(origin + maintenance);
-          await page.getByRole('link',{name:'进入公开上传'}).waitFor();
+          await page.getByText('此站点尚未配置管理员登录',{exact:false}).waitFor();
           assert.equal(await button.count(),0);
           assert.deepEqual([modules,versionCalls],[0,0]);
 
           session = administrator;
           holdModule = true;
           const requested = page.waitForRequest(origin + '/assets/js/admin-deployment-version.js');
-          await page.goto(origin + maintenance,{waitUntil:'domcontentloaded'});
+          await page.reload({waitUntil:'domcontentloaded'});
           await requested;
           await panel.getByText('检查中…', {exact:true}).waitFor();
           await page.getByRole('region', {name:'数据一致性检查'}).waitFor();

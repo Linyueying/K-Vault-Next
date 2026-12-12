@@ -136,7 +136,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
       if (uploadAuthReply && name === '/api/auth/check' && u.searchParams.get('upload') === '1') {
         return route.fulfill({json:await uploadAuthReply.promise});
       }
-      if (uploadAuthReply && method === 'POST' && name === '/api/manage/upload/direct') {
+      if (uploadAuthReply && method === 'POST' && name === '/upload') {
         uploadPosts.push({type:route.request().headers()['content-type'],body:route.request().postData()});
         return route.fulfill({json:[{src:'/file/r2:startup-fixture.txt'}]});
       }
@@ -198,15 +198,17 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     }}};
     const chooseFile = page.getByRole('button',{name:'选择文件',exact:true});
     const uploadFixture = {name:'startup-fixture.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic startup upload')};
+    const fixtureBeforeAuth = {...uploadFixture,name:'before-auth.txt'};
     try {
       await Promise.all([
         page.waitForRequest(origin+'/api/auth/check?upload=1'),
         page.goto(origin+'/upload.html', {waitUntil:'domcontentloaded'}),
       ]);
-      await page.locator('#workspace-bootstrap').waitFor();
-      assert.equal(await chooseFile.count(),0,'upload UI is not mounted before auth');
-      assert.equal(await page.locator('.upload-zone input[type="file"]').count(),0,'no upload admission surface before auth');
-      assert.deepEqual(writes.filter(s=>s!=='/mcp'),[],'pending upload identity cannot execute a write');
+      await chooseFile.waitFor();
+      assert.equal(await chooseFile.isDisabled(),true,'legacy upload cannot choose files before auth');
+      await page.locator('.upload-zone input[type="file"]').setInputFiles(fixtureBeforeAuth);
+      assert.deepEqual(writes.filter(s=>s!=='/mcp'),[],'pending upload guard must reject a file-input change');
+      assert.equal(await page.getByText('before-auth.txt',{exact:true}).count(),0);
     } finally {
       uploadAuthReply.resolve(uploadAuthBody);
     }
@@ -220,7 +222,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     await page.locator(`.row__title[title="${uploadFixture.name}"]`).waitFor();
     // Completion telemetry is a side effect of the real upload. It may arrive
     // before or after the result renders, but no other write is expected.
-    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/api/manage/upload/direct', ...uploadMetrics.map(()=>'/api/upload-metrics')]);
+    assert.deepEqual(writes.filter(s=>s!=='/mcp'),['/upload', ...uploadMetrics.map(()=>'/api/upload-metrics')]);
     assert.ok(uploadMetrics.length <= 1);
     for (const report of uploadMetrics) {
       assert.equal(report.source,'file');
@@ -235,8 +237,8 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
     assert.match(uploadPosts[0].body,/name="file"; filename="startup-fixture\.txt"/);
     assert.match(uploadPosts[0].body,/name="storageMode"\r?\n\r?\nr2\r?\n/);
     assert.deepEqual(uploadReads.filter(url=>!['/api/version','/api/site-branding','/api/manage/folders'].includes(new URL(url,origin).pathname)),
-      ['/api/auth/check?upload=1','/api/auth/check?upload=1'],
-      'workspace admission and the upload owner recheck are the only startup reads gating the first upload');
+      ['/api/auth/check?upload=1'],
+      'the independent upload owner check is the only startup read gating the first upload');
   } finally { await browser.close(); }
 });
 

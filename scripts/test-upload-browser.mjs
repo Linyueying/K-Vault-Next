@@ -415,7 +415,7 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       if (path === '/api/status') return route.fulfill({json:{r2:{configured:true}}});
       if (path === '/api/collect') return route.fulfill({json:{title:'示例文件收集',
         maxFileBytes:MiB, expiresAt:2000000000000}});
-      if (path === '/api/manage/upload/direct' && route.request().method() === 'POST') {
+      if (path === '/upload' && route.request().method() === 'POST') {
         const index = uploads++;
         await receipt.promise;
         return route.fulfill({json:[{src:'/file/r2:types-' + index}]});
