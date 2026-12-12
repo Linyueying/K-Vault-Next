@@ -591,12 +591,14 @@ for (const page of ['index2.html']) {
   });
 }
 
-test('native Home uses the shared Airdrop receiver and confirms receipt after handoff', async () => {
+test('the native workbench mounts a single shared Airdrop receiver and confirms receipt after handoff', async () => {
   const html=source('index.html');
   const order=['/assets/js/airdrop-wire.js','/assets/js/airdrop.js','/assets/js/native-workspace/app.mjs'].map(s=>html.indexOf(s));
   assert.ok(order[0]>=0&&order[1]>order[0]&&order[2]>order[1], 'wire then component then entry');
   assert.match(source('assets/js/native-workspace/app.mjs'), /app\.component\('airdrop-panel',(?:win|window)\.AirdropPanel\)/);
-  assert.match(source('assets/js/native-workspace/home.mjs'), /<airdrop-panel\b/);
+  assert.equal((html.match(/<workspace-airdrop-panel\b/g)||[]).length,1,'only the workbench root owns the panel');
+  assert.doesNotMatch(source('assets/js/native-workspace/home.mjs'), /<airdrop-panel\b/);
+  assert.match(source('assets/js/native-workspace/airdrop.mjs'), /<airdrop-panel\b[^>]*\bpreserve-session\b/);
   const events=[];
   const fetched=async (url,init={})=>{
     const route=new URL(url,'https://vault.test').pathname,method=init.method||'GET';

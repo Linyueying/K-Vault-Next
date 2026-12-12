@@ -22,12 +22,12 @@ async function select(page, buttonName, name, buffer) {
   await button(page,buttonName).click();
   await (await chooser).setFiles({name,mimeType:'application/octet-stream',buffer});
 }
-async function checkedRow(context,name,buffer,expected=true) {
-  const response=await context.request.get('/api/manage/list?'+new URLSearchParams({view:'browser',scope:'folder',folder}));
+async function checkedRow(context,name,buffer,expected=true,target=folder) {
+  const response=await context.request.get('/api/manage/list?'+new URLSearchParams({view:'browser',scope:'folder',folder:target}));
   assert.ok(response.ok());const found=(await response.json()).keys.filter(k=>k.metadata.fileName===name);
   assert.equal(found.length,expected?1:0,name);
   if(!expected)return;
-  const entry=found[0];assert.equal(entry.metadata.folderPath,folder);
+  const entry=found[0];assert.equal(entry.metadata.folderPath||'',target);
   const file=await context.request.get('/file/'+encodeURIComponent(entry.name));
   assert.ok(file.ok());assert.equal(hash(await file.body()),hash(buffer));return hash(buffer);
 }
@@ -53,7 +53,22 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
       const res=await r.fetch();assert.ok(res.ok());h.seen.resolve();
       await h.release.promise;await r.fulfill({response:res}).catch(()=>{});
     },{times:1});
-    await select(page,'上传到当前目录',first,small);
+    // On mobile the OS picker can background the document and dispatch change
+    // while the still-same session awaits its foreground verification response.
+    const picked=page.waitForEvent('filechooser');
+    await button(page,'上传到当前目录').click();
+    const picker=await picked, auth=hold();
+    await page.route(u=>u.pathname==='/api/auth/check',async r=>{
+      auth.seen.resolve();await auth.release.promise;await r.continue().catch(()=>{});
+    },{times:1});
+    const visibility=s=>page.evaluate(state=>{
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>state});
+      document.dispatchEvent(new Event('visibilitychange'));
+    },s);
+    await visibility('hidden');await visibility('visible');await auth.seen.promise;
+    await picker.setFiles({name:first,mimeType:'application/octet-stream',buffer:small});
+    assert.equal(requests.filter(p=>p===upload+'direct').length,0,'must not upload while auth is unconfirmed');
+    auth.release.resolve();
     await timeout(h.seen.promise,'local origin stored bytes');
     // This assertion also ensures the candidate is integrated, not using /upload.
     await page.locator('[data-native-view="transfers"] [data-native-transfer-view]').waitFor();
@@ -108,9 +123,34 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
       await nav(page,'files').click();
     }
     assert.equal(requests.filter(p=>p===upload+'complete').length,1);
+    await nav(page,'home').click();
+    for(const [buttonName,filename] of [['选择文件上传','native-home.bin'],['选择文件','native-queue.bin']]){
+      const write=stage(page,'direct');
+      await select(page,buttonName,filename,small);
+      assert.ok((await write).ok());
+      await queueRow(page,filename).getByText('已收到回执',{exact:true}).waitFor();
+      await checkedRow(env.adminContext,filename,small,true,'');
+    }
+
+    // A real admission change must discard the same held OS picker selection.
+    const deniedChooser=page.waitForEvent('filechooser');
+    await button(page,'选择文件').click();
+    const deniedInput=await deniedChooser, deny=hold(), before=requests.length;
+    await page.route(u=>u.pathname==='/api/auth/check',async r=>{
+      deny.seen.resolve();await deny.release.promise;
+      await r.fulfill({status:401,body:'session expired',contentType:'text/plain'}).catch(()=>{});
+    },{times:1});
+    await visibility('hidden');await visibility('visible');await deny.seen.promise;
+    const blocked='native-denied-picker.bin';
+    await deniedInput.setFiles({name:blocked,mimeType:'application/octet-stream',buffer:small});
+    deny.release.resolve();
+    await page.locator('[data-auth-state=error]').waitFor();
+    assert.equal(requests.length,before);
+    assert.equal(await queueRow(page,blocked).count(),0);
+    await checkedRow(env.adminContext,blocked,small,false,'');
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({lane:'LOCAL_WORKERD_NATIVE_R2',externalProvider:false,checks:[
-      'current directory direct upload, no premature receipt','one document across tabs','stored bytes and D1 row SHA-256',
+      'same-session foreground verification resumes the held picker once; invalid session never writes','all three entry points deliver actual bytes','current directory direct upload, no premature receipt','one document across tabs','stored bytes and D1 row SHA-256',
       'lost direct reply with one server write and retry disabled','same multipart session resume','confirmed cancel never published',
     ],smallSha256:hash(small),multipartSha256:hash(big)}));
   } finally {for(const g of gates)g.release.resolve();await page.close();}

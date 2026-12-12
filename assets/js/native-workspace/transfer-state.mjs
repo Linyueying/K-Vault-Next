@@ -551,9 +551,35 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     // Do not await capability fetching before opening the Android picker.
     pick?.(pickerKind==='folder'?'folder':'file'); return true;
   }
-  function picked(files) {
+  // Mobile document pickers may return a change event before the foreground
+  // authentication probe has finished. Retain this explicit selection in memory,
+  // bound to its original owner and folder. Never issue a write during the probe
+  // or carry it into a different admission.
+  function waitForPickerAdmission(owner) {
+    if (!owns(owner)) return Promise.resolve(false);
+    if (!workspace.auth.checking && !workspace.auth.covered) return Promise.resolve(true);
+    const watch=win.Vue?.watch;
+    if (!watch) return Promise.resolve(false);
+    return new Promise(resolve=>{
+      const signal=owner.abort.signal;
+      const stop=watch(()=>[workspace.auth.checking,workspace.auth.covered,workspace.auth.epoch],()=>{
+        if (!owns(owner)) finish(false);
+        else if (!workspace.auth.checking && !workspace.auth.covered) finish(true);
+      },{flush:'post'});
+      const timer=setTimeout(()=>{
+        if (owns(owner)) state.message='会话验证超时，没有上传。请重新选择文件。';
+        finish(false);
+      },20000);
+      function abort(){finish(false);}
+      function finish(ok){stop();clearTimeout(timer);signal.removeEventListener('abort',abort);resolve(ok);}
+      signal.addEventListener('abort',abort,{once:true});
+    });
+  }
+  async function picked(files) {
     const prev=pickRequest; pickRequest=null;
-    return prev && owns(prev.owner) ? drop(files,prev.path) : Promise.resolve(false);
+    if (!prev || !files?.length || !(await waitForPickerAdmission(prev.owner))) return false;
+    if (!owns(prev.owner) || workspace.auth.checking || workspace.auth.covered) return false;
+    return drop(files,prev.path);
   }
   /** User-entered source/referrer remain in this tab only (never copied into shared snapshots). */
   function urlInputs(raw) {
