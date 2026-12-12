@@ -38,7 +38,9 @@ test('D1 scoped pages use bounded keysets, include Unicode queries, and never re
   assert.deepEqual((await video.json()).keys.map(key => key.name), ['object-0510']);
   const folder = await page(env,{scope:'folder',q:'相册',folder:'2026/photos',after:'d:0399'});
   const root = await page(env,{scope:'folder',q:'相册',folder:'',after:'d:0399'});
-  assert.equal((await folder.json()).keys.length,1);
+  const [projected]=(await folder.json()).keys;
+  assert.equal(projected.name,'object-0401');assert.equal(projected.id,'0401'); // Do not guess a D1 identifier from its KV object name.
+  const oldPage=await page(env,{});assert.equal(Object.hasOwn((await oldPage.json()).keys[0],'id'),false);
   assert.equal((await root.json()).keys.length,0);
 });
 test('KV scoped sparse pages advance their own cursor and filter metadata before returning', async () => {
@@ -61,9 +63,71 @@ test('KV scoped sparse pages advance their own cursor and filter metadata before
   const first = await page(env,query);
   assert.deepEqual(await first.json(),{keys:[],after:'k:next'});
   const second = await page(env,{...query,after:'k:next'});
-  assert.deepEqual((await second.json()).keys.map(row => row.name),['record-2']);
+  const [legacy]=(await second.json()).keys;assert.equal(legacy.name,'record-2');assert.equal(Object.hasOwn(legacy,'id'),false);
   assert.deepEqual(calls,[[200,undefined],[200,'next']]);
   assert.equal((await page(env,{...query,after:'d:42'})).status,400);
   assert.equal((await page(env,{...query,q:'x'.repeat(241)})).status,400);
   assert.equal((await page(env,{...query,type:'unknown'})).status,400);
+});
+
+test('only verifiable D1 media with a positive size, stable ID and current unrestricted Show eligibility receives a public-candidate revision',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());env.img_url={get:async()=>null,list:async()=>({keys:[],list_complete:true})};
+  const stmt=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,file_size,folder_path,mime,uploaded_at,updated_at,share_max_downloads) VALUES(?,?,'r2',?,?,'',?,123,?,?)");
+  const data=[['ok.jpg','r2:ok.jpg','普通.jpg',1,'image/jpeg',null,0],['zero.png','r2:zero.png','空.png',0,'image/png',0,0],
+    ['limit.png','r2:limit.png','限.png',1,'image/png',0,1],['mismatch','r2:diff.jpg','非通常.jpg',1,'image/jpeg',0,0],
+    ['svg.jpg','r2:svg.jpg','不符.jpg',1,'image/svg+xml',0,0],['doc.txt','r2:doc.txt','文档.txt',2,'text/plain',456,0]];
+  for(const values of data)stmt.run(...values);
+  const result=(await(await page(env,{scope:'all'})).json()).keys;assert.equal(result.length,data.length);
+  assert.deepEqual(result.filter(r=>Object.hasOwn(r,'showVersion')).map(r=>[r.id,r.showVersion]),[['ok.jpg',0]]);
+  const legacy=(await(await page(env,{})).json()).keys;assert.ok(legacy.every(r=>!Object.hasOwn(r,'showVersion')));
+});
+
+test('favorite filter uses existing bounded D1 index and preserves sparse-page/trashed semantics',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());env.img_url={get:async()=>null,list:async()=>{throw Error('unexpected fallback');}};
+  const stmt=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,file_size,folder_path,uploaded_at,liked,trashed_at) VALUES(?,?,'r2',?,1,?,123,?,?)");
+  for(let i=0;i<202;i++){
+    const id=String(i).padStart(4,'0');
+    stmt.run(id,'r2:fixture-'+id,i===200?'résumé.txt':'fixture-'+id+'.txt',i>=200?'docs':'',i>=200?1:0,i===201?123:null);
+  }
+  const query={scope:'all',favorite:'1'};
+  const first=await page(env,query);
+  assert.deepEqual(await first.json(),{keys:[],after:'d:0199'});
+  const next=await page(env,{...query,after:'d:0199'});
+  assert.deepEqual((await next.json()).keys.map(r=>r.metadata.fileName),['résumé.txt']);
+  assert.equal((await page(env,{favorite:'1'})).status,400);
+  assert.equal((await page(env,{...query,favorite:'true'})).status,400);
+  assert.equal((await (await page(env,{scope:'all'})).json()).keys.length,200);
+});
+test('KV favorite filter stays bounded, preserves continuation, and does not fake availability',async()=>{
+  const calls=[];
+  const env={img_url:{get:async()=>null,list:async({limit,cursor})=>{
+    calls.push([limit,cursor]);
+    return cursor?{keys:[{name:'fixture-2',metadata:{liked:true,TimeStamp:123,fileName:'saved.txt',folderPath:'docs'}}],list_complete:true}:
+      {keys:[{name:'fixture-1',metadata:{liked:false,TimeStamp:123,fileName:'note.txt',folderPath:'docs'}}],list_complete:false,cursor:'next'};
+  }}};
+  const query={scope:'folder',folder:'docs',favorite:'1'};
+  assert.deepEqual(await (await page(env,query)).json(),{keys:[],after:'k:next'});
+  assert.deepEqual((await (await page(env,{...query,after:'k:next'})).json()).keys.map(r=>r.name),['fixture-2']);
+  assert.deepEqual(calls,[[200,undefined],[200,'next']]);
+  env.img_url.list=async()=>{throw Error('offline');};
+  assert.equal((await page(env,query)).status,503);
+});
+
+test('scoped D1 projection offers R2 move only with trustworthy Telegram locator; legacy KV label alone is insufficient',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());env.img_url={get:async()=>null,list:async()=>{throw Error('unexpected KV path');}};
+  const ins=env._db.prepare("INSERT INTO files(id,kv_key,storage,storage_key,storage_extra,file_name,file_size,folder_path,uploaded_at) VALUES(?,?,?,?,?,'sample.txt',8,'',123)");
+  const fileId='AgACAgUAAxkBAAIDXWNnWF1YJXkmVhFwtv0VF1zTZVh';
+  const knownLegacy=fileId+'.txt';
+  ins.run('01','canonical-explicit','telegram','canonical-explicit',JSON.stringify({telegramFileId:fileId}));
+  ins.run('02','legacy-kv-explicit','kv','legacy-kv-explicit',JSON.stringify({telegramFileId:fileId}));
+  ins.run('03','legacy-kv-unknown','kv','legacy-kv-unknown',null);
+  ins.run('04','unknown-telegram','telegram','unknown-telegram',null);
+  ins.run('05',knownLegacy,'telegram',knownLegacy,null);
+  ins.run('06','chunked-good','telegram','chunked-good',JSON.stringify({telegramChunked:true,telegramChunks:[{i:0,size:4,fileId},{i:1,size:4,fileId}]}));
+  ins.run('07','chunked-bad','telegram','chunked-bad',JSON.stringify({telegramChunked:true,telegramChunks:[{i:0,size:7,fileId}]}));
+  ins.run('08','not-telegram','s3','not-telegram',JSON.stringify({telegramFileId:fileId}));
+  const fresh=(await(await page(env,{scope:'all'})).json()).keys;
+  assert.deepEqual(fresh.filter(r=>r.r2MoveSource===true).map(r=>r.id),['01','02','05','06']);
+  for(const item of fresh)assert.ok(!Object.hasOwn(item,'telegramFileId')&&!Object.hasOwn(item,'telegramChunks'));
+  assert.ok((await(await page(env,{})).json()).keys.every(r=>!Object.hasOwn(r,'r2MoveSource')));
 });

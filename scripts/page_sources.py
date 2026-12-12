@@ -8,7 +8,7 @@ import subprocess
 @lru_cache(maxsize=1)
 def pages():
     script = Path(__file__).resolve().with_name('source-pages.mjs')
-    return json.loads(subprocess.check_output(['node', str(script)], cwd=script.parent.parent))
+    return json.loads(subprocess.check_output(['node', str(script), '--with-historic'], cwd=script.parent.parent))
 
 
 def read_page(name):

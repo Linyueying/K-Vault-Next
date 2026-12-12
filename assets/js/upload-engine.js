@@ -1227,7 +1227,7 @@
     }
 
     function requestChunkSession(ctx, initStatusText, createPayload, measure, computeDelay) {
-      const maxInitAttempts = 3;
+      const maxInitAttempts = ctx.receiptOnly ? 1 : 3;
       return retry(async () => {
         ctx.onStatus?.(initStatusText, "info");
         const { response: initRes, data } = await measure("initMs", () => ctx.fetchControl(ctx.endpoint("init"), {
@@ -1319,6 +1319,12 @@
           if (protectOriginal() && (isUploadExpiredError(error) || isTransientUploadError(error))) throw unknownCompletion();
           throw error;
         });
+        // Lookup-only admission never falls through to fresh work, chunk writes
+        // or completion. A sampled original must verify the completed manifest.
+        if(ctx.receiptOnly && (initData.completed!==true || !/^[a-f0-9]{64}$/i.test(initData.completionSha256 || "")))throw unknownCompletion();
+        if((ctx.receiptOnly||ctx.pinStorage) && initData.completionSha256 &&
+          (!Number.isSafeInteger(initData.chunkSize)||initData.chunkSize<1||initData.chunkSize>50*MB||Math.ceil(file.size/initData.chunkSize)>MAX_TOTAL_CHUNKS))throw unknownCompletion();
+        if (ctx.pinStorage && initData.storageMode && initData.storageMode !== mode) throw unknownCompletion();
         if (protectOriginal() && !initData.completed && (!item.uploadId || initData.uploadId !== item.uploadId)) {
           throw unknownCompletion();
         }
@@ -1810,15 +1816,25 @@
   /**
    * Adapter for the admin file dialog. Keeps its own storage capabilities
    * and resume state; callers supply a File and the already selected target.
+   * @param {{protocol?: ReturnType<typeof createFileUploader>, fetcher?: typeof fetch, assertAllowed?: () => void,
+   *   publicNodes?: () => KVaultAdminUploadNode[]}} [binding] - Explicit scoped workbench binding.
    */
-  function createAdminFilesUploader() {
-    const uploader = createFileUploader({ env: scope });
+  function createAdminFilesUploader(binding = {}) {
+    // With no binding this is the unchanged legacy Files dialog. The native
+    // workbench supplies one verified-session transport and a shared R2/TG
+    // request window; guest bindings cannot inherit admin URLs/checkpoints.
+    const fetcher = binding.fetcher || scope.fetch;
+    const uploader = binding.protocol || createFileUploader({ env: scope, fetch: fetcher });
     let configured = null;
     let pendingOptions = null;
 
     function fetchOptionsOnce(signal) {
       return (async () => {
-        const { response, data } = await fetchJson(ADMIN_UPLOAD_PATH + "options", {
+        binding.assertAllowed?.();
+        const { response, data } = binding.publicNodes
+          ? { response: { ok: true, status: 200 }, data: { options: binding.publicNodes() } }
+          : await fetchJson(ADMIN_UPLOAD_PATH + "options", {
+          fetcher,
           timeoutMs: 12000,
           request: { credentials: "same-origin", signal, cache: "no-store" },
         });
@@ -1830,6 +1846,9 @@
         }
         const nodes = new Map();
         for (const node of data.options) {
+          // Even an overly broad public bootstrap must not grant admin multipart
+          // endpoints or non-public providers in the native workbench.
+          if (binding.publicNodes && (!["telegram", "r2"].includes(node?.id) || node.supportsChunkUpload !== false)) continue;
           if (!ADMIN_UPLOAD_MODES.has(node?.id) || typeof node.label !== "string" || !node.label ||
               !Number.isSafeInteger(node.maxBytes) || node.maxBytes <= 0 ||
               !Number.isSafeInteger(node.directThreshold) || node.directThreshold <= 0) continue;
@@ -1891,7 +1910,7 @@
 
     async function adminResumeStore(storage, folderPath) {
       const hash = await hashFileBlob(new (scope.Blob)([JSON.stringify([storage, folderPath])]), scope.crypto);
-      return createResumeStore("adminChunkResume:" + hash + ":");
+      return createResumeStore((binding.publicNodes ? "publicChunkResume:" : "adminChunkResume:") + hash + ":");
     }
     /**
      * Looks up a matching original S3 session, not permission for a fresh
@@ -1912,10 +1931,11 @@
      * rejects; an uncertain result also rejects (with outcomeUnknown) and
      * must not be blindly replayed.
      * @param {File} file
-     * @param {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number }} options
+     * @param {{ folderPath: string, storage: KVaultAdminUploadStorage, signal?: AbortSignal, onProgress?: (update: KVaultAdminUploadProgress) => void, metricsQueuedAt?: number, shareOptions?: Record<string, unknown>, onDispatch?: (kind:string) => void, onSession?: (uploadId:string, clear:()=>void, checkpoint?:{fileId:string,chunkSize:number}) => void, receiptOnly?:boolean, retryOriginal?: {name:string,size:number,lastModified:number,mode:string,folderPath:string,fileId?:string,uploadId?:string,chunkSize?:number}, onReceipt?: (result:any) => void }} options
      * @returns {Promise<KVaultAdminUploadResult>}
      */
-    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt } = {}) {
+    async function upload(file, { folderPath, storage, signal, onProgress, metricsQueuedAt, shareOptions, onDispatch, onSession, onReceipt,retryOriginal,receiptOnly } = {}) {
+      binding.assertAllowed?.();
       signal?.throwIfAborted();
       if (!configured) await getOptions({ signal });
       const node = configured.get(storage);
@@ -1930,10 +1950,38 @@
       }
 
       const origin = scope.location.origin;
-      const endpoint = action => origin + ADMIN_UPLOAD_PATH + action;
+      const endpoint = action => binding.publicNodes
+        ? origin + (action === "direct" ? "/upload" : "/api/chunked-upload/" + action)
+        : origin + ADMIN_UPLOAD_PATH + action;
       const resumeStore = await adminResumeStore(node.id, folderPath);
       const oversize = file.size > node.maxBytes;
-      const known = oversize ? await findNativeResume(file, folderPath) : null;
+      // Optional native handoff. A bookmark never overrides the named File,
+      // owner, provider, path or SHA. Never discover a *different* checkpoint.
+      let original=null;
+      if(retryOriginal){
+        const r=retryOriginal;
+        if(binding.publicNodes || r.name!==file.name || r.size!==file.size || r.lastModified!==file.lastModified ||
+           r.mode!==storage || r.folderPath!==folderPath)throw new Error("所选文件或目标与原记录不一致");
+        if(r.uploadId){
+          if(!/^[0-9a-f]{16,64}$/i.test(r.uploadId) || !/^sha256-sample-v1-[a-f0-9]{64}$/.test(r.fileId || "") ||
+             await computeFileId(file)!==r.fileId)throw new Error("文件指纹与原分片记录不匹配");
+          signal?.throwIfAborted();binding.assertAllowed?.();
+          original={fileId:r.fileId,uploadId:r.uploadId,chunkSize:r.chunkSize};
+        }
+      }
+      // The legacy document stored checkpoints in a different namespace. Only
+      // consult it for the explicitly pinned original sampled session; a same-
+      // name/file collision in another folder is never admission to that upload.
+      const legacyStore=original ? createResumeStore("chunkResume:") : null;
+      const readCheckpoint=id=>{
+        const own=resumeStore.read(id);
+        if(!original || !legacyStore || id!==original.fileId || own?.uploadId===original.uploadId)return own;
+        const saved=legacyStore.read(id);
+        return saved?.uploadId===original.uploadId && saved.mode===node.id && saved.fileName===file.name && saved.size===file.size ? saved : null;
+      };
+      if(receiptOnly&&!original)throw unknownCompletion();
+      const known = retryOriginal ? original : oversize ? await findNativeResume(file, folderPath) : null;
+      if(oversize && retryOriginal && !matchesNativeS3Resume({mode:storage,fileName:file.name,size:file.size,uploadId:known?.uploadId},file,known?.fileId))throw new Error("原记录不满足原生 S3 核对条件");
       signal?.throwIfAborted();
       if (oversize && !known) throw new Error("文件大小超出此存储节点的允许范围");
 
@@ -1969,6 +2017,7 @@
       const isActive = () => !aborted && !signal?.aborted;
       const assertActive = () => {
         if (!isActive()) throw new Error("__ABORTED__");
+        binding.assertAllowed?.();
       };
 
       const notify = (done = false) => {
@@ -2022,7 +2071,9 @@
       const sendXhr = (url, body, onXhrProgress, timeoutMs, contentType, sha256, ticket, headers) => {
         let bodySent = false;
         const sample = metrics?.request(task, url, body?.size ?? file.size);
+        assertActive();
         const request = xhrJson(url, {
+          signal,
           onBytes: bytes => sample?.progress(bytes),
           body,
           timeoutMs,
@@ -2041,7 +2092,8 @@
             }
           },
           onOpen: xhr => {
-            if (url === endpoint("direct")) task.directStarted = true;
+            assertActive();
+            if (url === endpoint("direct")) { task.directStarted = true; onDispatch?.("direct"); }
             activeXhrs.add(xhr);
           },
           onSettled: xhr => {
@@ -2068,7 +2120,9 @@
         try {
           const req = Object.assign({ credentials: "include" }, fetchOptions);
           if (!req.signal) req.signal = ctrl.signal;
-          const result = await fetchJson(url, { request: req, fetcher: scope.fetch, timeoutMs });
+          assertActive();
+          if (url === endpoint("complete")) onDispatch?.("complete");
+          const result = await fetchJson(url, { request: req, fetcher, timeoutMs });
           if (url === endpoint("complete") &&
               (result.response.ok || result.response.status === 408 || result.response.status >= 500) &&
               result.data?.code !== "CHUNKS_INCOMPLETE") {
@@ -2142,18 +2196,27 @@
           item: task,
           mode: node.id,
           folderPath,
-          shareOptions: null,
+          shareOptions: shareOptions || null,
           limit: node,
           directThreshold: node.directThreshold,
           strictNoReplay: true,
+          disableResumeLookup: Boolean(retryOriginal),
+          pinStorage: Boolean(retryOriginal),
+          receiptOnly: receiptOnly===true,
           endpoint,
           isActive,
           assertActive,
           withSlot,
           sendXhr,
           fetchControl,
-          readResume: id => resumeStore.read(id),
-          writeResume: (id, state) => resumeStore.write(id, state),
+          readResume: readCheckpoint,
+          writeResume: (id, state) => {
+            resumeStore.write(id, state);
+            if (state?.uploadId) onSession?.(state.uploadId, () => {
+              // A different tab or a later session may own a newer checkpoint.
+              if (resumeStore.read(id)?.uploadId === state.uploadId) resumeStore.clear(id);
+            }, {fileId:id,chunkSize:state.chunkSize});
+          },
           clearResume: id => resumeStore.clear(id),
           waitForOnline,
           sleep: ms => sleepForTask(ms),
@@ -2199,7 +2262,8 @@
           },
           onComplete: result => {
             if (!result?.src) throw new Error("存储回执无效");
-            resumeStore.clear(task.fileId);
+            if(!original || !resumeStore.read(task.fileId) || resumeStore.read(task.fileId)?.uploadId===original.uploadId)resumeStore.clear(task.fileId);
+            if(legacyStore && legacyStore.read(task.fileId)?.uploadId===original.uploadId)legacyStore.clear(task.fileId);
             task.uploadId = null;
             task.chunkSize = 0;
             task.chunkDone = [];
@@ -2217,6 +2281,7 @@
         // slashes. Encode that key as one segment just like the admin file list.
         const url = origin + filePrefix + encodeURIComponent(key);
         outcome = "complete";
+        onReceipt?.(finalResult);
         notify(true);
         return { name: file.name, url, size: file.size };
       } catch (error) {

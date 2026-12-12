@@ -144,9 +144,9 @@ let checked = 0;
 for (const file of PAGES) {
   const warns = [];
   try {
-    const tpl = file === 'upload.html' || file === 'admin.html'
-      ? await readWorkspaceTemplate(file)
-      : appTemplate(fs.readFileSync(file, 'utf-8'));
+    const tpl = fs.existsSync(file)
+      ? appTemplate(fs.readFileSync(file, 'utf-8'))
+      : appTemplate(await readWorkspaceTemplate(file));
     if (!tpl?.trim()) throw new Error('找不到 Vue 模板');
     checked += 1;
     Vue.compile(tpl, {

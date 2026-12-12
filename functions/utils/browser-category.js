@@ -1,4 +1,7 @@
 // @ts-check
+import { nativeShowVersion } from './show.js';
+import { hasTelegramMigrationLocator } from './data-consistency-telegram.js';
+import { STORAGE_MODES } from './storage-capabilities.js';
 import { FILE_TYPES } from './file-type.js';
 import { d1FileToKey } from './file-record.js';
 import { isD1Required } from './d1-authority.js';
@@ -8,7 +11,7 @@ import { normalizeFolderPath, normalizeKey, shouldIncludeKey } from './file-list
 
 const PAGE_SIZE = 200;
 const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0' };
-/** @typedef {{type:string, term:string, folder:string|null}} FileQuery */
+/** @typedef {{type:string, term:string, folder:string|null, favorite?:boolean,storage?:string}} FileQuery */
 
 /** Only explicit scoped queries take this path. The existing unscoped /list API stays compatible.
  * @param {URLSearchParams} params @returns {FileQuery|null} */
@@ -17,15 +20,22 @@ export function browserFileQuery(params) {
   const raw = params.get('q') || '';
   const term = raw.trim().toLowerCase();
   const scope = params.get('scope');
-  if (scope !== 'all' && scope !== 'folder') return null;
-  return {type, term, folder: scope === 'folder' ? normalizeFolderPath(params.get('folder') || '') : null};
+  const favorites = params.getAll('favorite');
+  const favorite = favorites[0] ?? null;
+  if ((scope !== 'all' && scope !== 'folder') || (favorite !== null && favorite !== '1') || favorites.length > 1) return null;
+  const rawStorage=params.getAll('storage');
+  const value=String(rawStorage[0]||'').toLowerCase(),storage=value==='kv'?'telegram':value==='all'?'':value;
+  if(rawStorage.length>1||(storage&&!STORAGE_MODES.includes(storage)))return null;
+  return {type, term, ...(storage?{storage}:{}), folder: scope === 'folder' ? normalizeFolderPath(params.get('folder') || '') : null, ...(favorite === '1' ? {favorite:true} : {})};
 }
 
 /** Apply exactly the display-name and normalized metadata rules, including non-ASCII lowercasing.
  * @param {{name:string,metadata?:any}} entry @param {FileQuery} query */
-function matchEntry(entry, {type, term, folder}) {
+function matchEntry(entry, {type, term, folder, favorite, storage}) {
   const data = entry.metadata || {};
   return (folder === null || data.folderPath === folder)
+    && (!storage || storage===(data.storageType==='kv'?'telegram':data.storageType))
+    && (!favorite || data.liked === true)
     && (!type || type === 'all' || type === data.fileType)
     && (!term || String(data.fileName || entry.name).toLowerCase().includes(term) || entry.name.toLowerCase().includes(term));
 }
@@ -61,8 +71,11 @@ export async function listBrowserQuery(env, query, after) {
     const rows = (await env.DB.prepare(
       'SELECT * FROM files WHERE id > ? AND trashed_at IS NULL AND is_folder = 0 AND file_name != \'\' ORDER BY id LIMIT ?'
     ).bind(after.slice(2), PAGE_SIZE + 1).all()).results || [];
-    const keys = rows.slice(0,PAGE_SIZE).map((/** @type {import('./metadata-d1.js').D1FileRow} */ row) => normalizeKey(d1FileToKey(row)))
-      .filter((/** @type {{name:string,metadata?:any}} */ key) => matchEntry(key, query));
+    const keys = rows.slice(0,PAGE_SIZE).flatMap((/** @type {import('./metadata-d1.js').D1FileRow} */ row) => {
+      const item=normalizeKey(d1FileToKey(row));if(!matchEntry(item,query))return [];
+      const version=['image','video'].includes(item.metadata.fileType)?nativeShowVersion(row):null;
+      return [{...item,id:row.id,...(version!==null?{showVersion:version}:{}),...(hasTelegramMigrationLocator(row)?{r2MoveSource:true}:{})}];
+    });
     return json({keys, after:rows.length > PAGE_SIZE ? 'd:' + rows[PAGE_SIZE - 1].id : null});
   } catch {
     // Source changes must restart, never replay a D1 cursor against KV or return

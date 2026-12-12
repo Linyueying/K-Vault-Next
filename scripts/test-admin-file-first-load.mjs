@@ -1,12 +1,12 @@
 import { readAdminAppSource } from './test-utils.mjs';
-import { readWorkspaceTemplate } from './source-pages.mjs';
+import { readPageSource, readWorkspaceTemplate } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = await readWorkspaceTemplate('admin.html');
-const shell = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const shell = await readPageSource('admin.html');
 const css = readFileSync(new URL('../assets/css/admin.css', import.meta.url), 'utf8');
 const script = readAdminAppSource();
 const tick = () => new Promise(resolve => setImmediate(resolve));

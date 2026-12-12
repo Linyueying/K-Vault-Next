@@ -234,7 +234,7 @@ export async function onRequest(context) {
     }
   }
   try {
-    // Keep the old physical bookmarks after the files are retired. Do not
+    // Keep previously bookmarked .html URLs on the native entry. Do not
     // change any other public document or run upload POST on an HTML alias.
     const pathname = new URL(context.request.url).pathname.replace(/\/+$/, '');
     const response = await (pathname === '/admin.html' || pathname === '/upload.html'

@@ -91,7 +91,13 @@ export async function withNavigationFixture(worktree, callback, {tempParent = tm
               }
               assert.equal(phase, 'ready');
             };
-            return await run({origin, browser, login, adminContext, guestContext, activateD1});
+            const confirmFixturePassword = async page => {
+              assert.equal(new URL(page.url()).origin,origin);
+              const dialog=page.locator('dialog.kv-step-up[open]');
+              await dialog.locator('input[type=password]').fill(password);
+              await dialog.getByRole('button',{name:'验证密码'}).click();
+            };
+            return await run({origin, browser, login, adminContext, guestContext, activateD1, confirmFixturePassword});
           } finally {
             for (const context of contexts) await context.close();
           }

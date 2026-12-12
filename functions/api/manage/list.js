@@ -137,6 +137,7 @@ export async function onRequest(context) {
   if (url.searchParams.get('view') === 'browser') {
     const after = url.searchParams.get('after') || '';
     const query = browserFileQuery(url.searchParams);
+    if (!query && (url.searchParams.has('favorite')||url.searchParams.has('storage'))) return Response.json({error:'查询范围或筛选参数无效。'},{status:400,headers:{'Cache-Control':'no-store'}});
     return query ? listBrowserQuery(env, query, after) : browseFiles(env, after);
   }
 

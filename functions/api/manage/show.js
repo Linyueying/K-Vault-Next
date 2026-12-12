@@ -1,7 +1,7 @@
 // @ts-check
 import { sanitizeShareText } from '../../utils/share-options.js';
 import {
-  SHOW_WRITE_LIMIT, showCursor, showFiles, showJson, showKind, showPage, showReady,
+  SHOW_WRITE_LIMIT, guardedShowPublish, showCursor, showFiles, showJson, showKind, showPage, showReady,
 } from '../../utils/show.js';
 
 /**
@@ -64,7 +64,7 @@ export async function onRequestPost({ request, env }) {
 
   const entries = Array.isArray(body?.entries) ? body.entries
     : Array.isArray(body?.keys) ? body.keys.map(key => ({ key })) : [];
-  if (body?.action !== 'publish' || !entries.length || entries.length > SHOW_WRITE_LIMIT ||
+  if (!['publish','publish-indexed'].includes(body?.action) || !entries.length || entries.length > SHOW_WRITE_LIMIT ||
       entries.some(entry => typeof entry?.key !== 'string' || !entry.key.trim() || entry.key.length > 512 ||
         (entry.title !== undefined && typeof entry.title !== 'string'))) {
     return showJson({ error: '请选择要发布的图片或视频' }, 400);
@@ -72,6 +72,11 @@ export async function onRequestPost({ request, env }) {
   const titles = new Map(entries.map(entry => [entry.key, sanitizeShareText(entry.title, 120)]));
   const keys = [...titles.keys()];
   const tag = normalizeTag(body.tag);
+  // Older deployments reject this action, instead of silently ignoring a new ifMatch field.
+  if(body.action==='publish-indexed'||Object.hasOwn(body,'ifMatch')) {
+    if(entries.length!==1)return showJson({error:'带来源核对的发布只能选择一个作品。'},400);
+    return guardedShowPublish(env,keys[0],titles.get(keys[0]),tag,body.ifMatch);
+  }
   const files = await showFiles(env, keys);
   const accepted = keys.filter(key => showKind(key, files.get(key)));
   const timestamp = Date.now();

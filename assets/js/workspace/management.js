@@ -21,7 +21,7 @@ export const adminScripts = [
   '/assets/js/transfer-center.js', '/assets/js/transfer-records.js', '/assets/js/collect-admin.js',
   '/assets/js/upload-metrics.js', '/assets/js/upload-engine.js', '/assets/js/admin-upload-ui.js',
   '/assets/js/device-preferences.js', '/assets/js/product-controls.js', '/assets/vendor/qrcode.js',
-  '/assets/js/admin-format.js', '/assets/js/admin-settings-access.js', '/assets/js/admin-settings-storage.js',
+  '/assets/js/admin-format.js', '/assets/js/admin-settings-access.js', '/assets/js/admin-consistency.js', '/assets/js/admin-settings-storage.js',
   '/assets/js/admin-settings-brand.js', '/assets/js/admin-airdrop.js', '/assets/js/admin-settings-groups.js',
   '/assets/js/admin-shares.js', '/assets/js/admin-folder-node.js', '/assets/js/admin-files.js',
   '/assets/js/admin.js',

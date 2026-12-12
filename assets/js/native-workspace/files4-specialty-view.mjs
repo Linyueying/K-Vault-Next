@@ -1,0 +1,128 @@
+// @ts-check
+import {createFileSpecialties,MAX_SELECTION,mayMoveTelegram,planMixedSelection,specialtyState} from './files4-specialties.mjs';
+
+/** @typedef {import('./files2-controller.mjs').FileEntry} File */
+/** @typedef {import('./files2-controller.mjs').FilesWorkspace} Workspace */
+/** @typedef {{kind:'file',row:File}|{kind:'folder',path:string}} Selection */
+/** @typedef {{
+ * mayFile:(r:File)=>boolean, mayFolder:(p:string)=>boolean, refresh:()=>unknown|Promise<unknown>,
+ * readReady:()=>boolean, mayWrite?:()=>boolean, openTrash?:(e:any)=>void,
+ * fileSelected?:()=>File[], toggleFile?:(row:File)=>void, clearFiles?:()=>void,
+ * moveSelected?:(items:Selection[],e:any)=>void, copySelected?:(files:File[])=>unknown,
+ * downloadSelected?:(files:File[])=>unknown
+ * }} Access */
+
+/** Native Files-owned controls. These build VNodes only and do not create a second app or own navigation.
+ * @param {Workspace} ws @param {Access} access */
+export function useFileSpecialties(ws,access){
+  const g=/** @type {any} */(globalThis);
+  const {h,ref,shallowRef,shallowReactive,watch,onBeforeUnmount,nextTick}=g.Vue;
+  const state=shallowReactive(specialtyState()), selected=shallowRef(new Map()), confirmation=shallowRef(null);
+  const error=ref(''), dialog=ref(null), heading=ref(null), reviewedList=ref(false);
+  const controller=createFileSpecialties(ws,access,state,g.KVaultTransferCenter);
+  const sharedFiles=Boolean(access.fileSelected&&access.toggleFile&&access.clearFiles);
+  let alive=true,revision=0,focusBack=null;
+  const active=()=>alive&&ws.auth.status==='admin'&&!ws.auth.checking&&!ws.auth.covered&&ws.route.section==='files'&&ws.route.tool!=='trash';
+  const canStart=()=>active()&&controller.available()&&(!access.mayWrite||access.mayWrite());
+  const valid=item=>item.kind==='file'?access.mayFile(item.row):access.mayFolder(item.path);
+  const btn=(label,fn,props={})=>h('button',{type:'button',onClick:fn,...props},label);
+  function hide(){
+    revision++;confirmation.value=null;
+    if(dialog.value?.open)dialog.value.close();
+    const target=focusBack;focusBack=null;
+    nextTick(()=>{if(target?.isConnected&&active())target.focus({preventScroll:true});});
+  }
+  function clearSelection(){selected.value=new Map();if(sharedFiles)access.clearFiles();}
+  function clear(){hide();clearSelection();error.value='';reviewedList.value=false;}
+  watch(()=>[ws.auth.epoch,ws.auth.status],()=>{controller.forget();clear();},{flush:'sync'});
+  watch(()=>[ws.route.section,ws.route.path,ws.route.q,ws.route.category,ws.route.scope,ws.route.storage,ws.route.tool,/** @type {any} */(ws.route).favorite],(next,last)=>{if(next.some((value,i)=>value!==last[i])){controller.interrupt();clear();}},{flush:'sync'});
+  watch(()=>ws.auth.checking||ws.auth.covered,on=>{if(on){controller.interrupt();hide();}},{flush:'sync'});
+  onBeforeUnmount(()=>{alive=false;controller.forget();clear();});
+  const key=item=>item.kind==='file'?'file:'+item.row.name:'folder:'+item.path;
+  /** @returns {Selection[]} */
+  const members=()=>[
+    ...selected.value.values(),
+    ...(sharedFiles?access.fileSelected().map(row=>({kind:/** @type {'file'} */('file'),row})):[])
+  ].filter(valid);
+  const fileMembers=()=>members().flatMap(item=>item.kind==='file'?[item.row]:[]);
+  const chosen=value=>value.kind==='file'&&sharedFiles?fileMembers().some(row=>row.name===value.row.name):selected.value.has(key(value));
+  const entry=(item,kind)=>/** @type {Selection} */(kind==='folder'?{kind,path:item}:{kind,row:item});
+  /** @param {File|string} item @param {'file'|'folder'} kind */
+  function toggle(item,kind){
+    const value=entry(item,kind);
+    if(!active()||!valid(value))return;
+    if(!chosen(value)&&members().length>=MAX_SELECTION){error.value='最多选择 100 个条目。';return;}
+    if(value.kind==='file'&&sharedFiles)access.toggleFile(value.row);
+    else {
+      const id=key(value),set=new Map(selected.value);
+      if(set.has(id))set.delete(id);else set.set(id,value);
+      selected.value=set;
+    }
+    error.value='';
+  }
+  /** @param {File|string} item @param {'file'|'folder'} kind */
+  function selection(item,kind){
+    const value=entry(item,kind);
+    if(!active()||!valid(value))return null;
+    const name=value.kind==='folder'?value.path:String(value.row.metadata.fileName||value.row.name);
+    return h('label',{class:'nf4-check'},[
+      h('input',{type:'checkbox',checked:chosen(value),onChange:()=>toggle(item,kind),'aria-label':'批量选择：'+name}),h('span','批量')]);
+  }
+  function stage(kind,items,e){
+    if(!canStart()||!items.length||!items.every(valid))return;
+    let targets;
+    try{targets=planMixedSelection(items);}catch(err){error.value=err.message;return;}
+    focusBack=e?.currentTarget;confirmation.value={kind,items:items.slice(),targets};error.value='';
+    nextTick(()=>{if(!active()||!confirmation.value||!dialog.value)return;dialog.value.showModal();heading.value?.focus({preventScroll:true});});
+  }
+  /** @param {File} row */
+  function fileActions(row){
+    if(!access.mayFile(row)||!active())return [];
+    return [btn(row.metadata.liked?'取消收藏':'收藏',()=>{if(canStart())void controller.favorite(row);},{disabled:!canStart()}),
+      ...(mayMoveTelegram(row)?[btn('移动到 R2',e=>stage('move', [{kind:'file',row}],e),{disabled:!canStart()})]:[])];
+  }
+  async function verifyRead(){
+    const ticket=revision,epoch=ws.auth.epoch;reviewedList.value=false;
+    try{await access.refresh();}catch{return;}
+    if(active()&&epoch===ws.auth.epoch&&ticket===revision&&access.readReady())reviewedList.value=true;
+  }
+  function toolbar(){
+    if(!active())return null;
+    const chosen=members(),ofFiles=fileMembers(),folders=chosen.length-ofFiles.length;
+    const needsReview=['unknown','pending'].includes(state.status);
+    const progress=state.kind==='move-r2'&&Number.isFinite(state.bytes)&&Number.isFinite(state.byteTotal)?` ${state.bytes} / ${state.byteTotal} 字节。`:'';
+    const partial=state.kind==='trash-mixed'&&state.status!=='done'&&state.confirmed?` 已确认 ${state.confirmed} 项。`:'';
+    return h('div',{class:'nf4-specialties'},[
+      h('div',{class:'nf-actions',role:'group','aria-label':'收藏与批量操作'},[
+        btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
+        chosen.length?h('span',`已选 ${ofFiles.length} 个文件、${folders} 个文件夹`):null,
+        chosen.length&&btn('清空批量选择',clearSelection),
+        chosen.length&&btn('批量移入回收站',e=>stage('trash',chosen,e),{disabled:!canStart()}),
+        chosen.length&&access.moveSelected&&btn('批量移动',e=>{if(canStart())try{access.moveSelected?.(planMixedSelection(chosen),e);}catch(err){error.value=err.message;}},{disabled:!canStart()}),
+        ofFiles.length&&access.copySelected&&btn('复制所选文件链接',()=>{if(canStart())void access.copySelected?.(ofFiles);},{disabled:!canStart()}),
+        ofFiles.length&&access.downloadSelected&&btn('下载所选文件',()=>{if(canStart())void access.downloadSelected?.(ofFiles);},{disabled:!canStart()}),
+      ]),
+      error.value&&h('p',{class:'nf-note',role:'status'},error.value),
+      state.message&&h('p',{class:'nf-note',role:'status'},state.message+progress+partial),
+      (state.continuation||state.undo.length>0)&&access.openTrash&&btn('查看回收站',access.openTrash),
+      needsReview&&btn('刷新文件列表核对',verifyRead),
+      reviewedList.value&&needsReview&&btn('我已核对，不自动继续',()=>{if(controller.reviewed())reviewedList.value=false;}),
+    ]);
+  }
+  function render(){
+    const plan=confirmation.value;
+    if(!plan||!active())return null;
+    const move=plan.kind==='move',count=plan.targets.length;
+    return h('dialog',{ref:dialog,class:'nf3-dialog','aria-labelledby':'nf4-heading',onCancel:e=>{e.preventDefault();hide();}},[
+      h('div',{class:'nf3-head'},[h('h3',{ref:heading,id:'nf4-heading',tabindex:-1},move?'确认移动到 R2':'确认批量回收'),btn('取消',hide)]),
+      h('p',{class:'nf-note'},move?'先核对 R2 已配置，再开始迁移。原链接保持；Telegram 源副本回收状态以服务端回执为准。':'目录中所有内容一并回收；重复选中的子目录或文件不另行处理。遇到状态不明，不会重发或提交余下条目。'),
+      h('ol',{class:'nf3-rows'},plan.targets.map(t=>h('li',{key:key(t)},t.kind==='folder'?'文件夹：'+t.path:'文件：'+(t.row.metadata.fileName||t.row.name)))),
+      btn(move?'核对 R2 并开始':`确认回收 ${count} 项`,()=>{
+        if(!canStart()||confirmation.value!==plan||!plan.items.every(valid)){hide();return;}
+        hide();reviewedList.value=false;
+        if(move)void controller.moveR2(plan.targets[0].row);
+        else {clearSelection();void controller.trashBatch(plan.items);}
+      },{class:'btn btn--primary'})]);
+  }
+  return {selection,toggle,fileActions,toolbar,render,selected:members,controller};
+}

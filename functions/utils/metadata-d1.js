@@ -844,10 +844,10 @@ export async function updateShareOptions(env, id, kvKey, sharePatch) {
  * @param {any} env
  * @param {string} id - 裸 ID（已剥离存储前缀）
  * @param {{fileName?: string, folderPath?: string|null}} [patch]
- * @param {{expectedLocation?: FileLocation}} [options]
+ * @param {{expectedLocation?: FileLocation, expectedFile?: {key:string,name:string,folder:string,time:number}, existingFolder?:string}} [options]
  * @returns {Promise<{ok: boolean, updated?: number, disabled?: boolean, error?: string}>}
  */
-export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation } = {}) {
+export async function updateFileMetadataFields(env, id, patch = {}, { expectedLocation, expectedFile, existingFolder } = {}) {
   await ensureSchema(env);
   if (!isD1Enabled(env) || !id) return { ok: false, disabled: true };
 
@@ -876,10 +876,22 @@ export async function updateFileMetadataFields(env, id, patch = {}, { expectedLo
   values.push(String(id));
   if (expectedLocation) values.push(expectedLocation.folderPath, expectedLocation.fileName, expectedLocation.storageKey);
 
+  // Native organizer: protect the actual row on the final write, not just a prior read.
+  let exact = '';
+  if (expectedFile) {
+    exact = " AND is_folder = 0 AND COALESCE(NULLIF(kv_key, ''), id) = ? AND COALESCE(folder_path, '') = ? AND file_name = ? AND uploaded_at = ?";
+    values.push(expectedFile.key,expectedFile.folder,expectedFile.name,expectedFile.time);
+    if (existingFolder) {
+      // Includes empty markers and implicit parents. A vanished destination is never recreated by the UPDATE.
+      // '/' is immediately before '0' in SQLite's default BINARY order. This prefix range can seek the folder_path index even for Unicode folder names.
+      exact += " AND EXISTS (SELECT 1 FROM files dest WHERE dest.trashed_at IS NULL AND (dest.folder_path = ? OR (dest.folder_path >= ? AND dest.folder_path < ?)))";
+      values.push(existingFolder,existingFolder+'/',existingFolder+'0');
+    }
+  }
   try {
     const res = await env.DB.prepare(
       `UPDATE files SET ${assignments.join(', ')} WHERE id = ? AND trashed_at IS NULL${expectedLocation ?
-        ' AND is_folder = 0 AND folder_path IS ? AND file_name = ? AND storage_key IS ?' : ''}`
+        ' AND is_folder = 0 AND folder_path IS ? AND file_name = ? AND storage_key IS ?' : ''}${exact}`
     ).bind(...values).run();
     await forgetRecordCache(env, String(id)).catch(() => {});
     return { ok: true, updated: changedCount(res) };

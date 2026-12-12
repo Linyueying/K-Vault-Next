@@ -1,7 +1,7 @@
 // Required by the PR's Chromium job. Only loopback traffic is permitted. The
 // page and Pages handlers are real; KV, D1 and the R2 binding are test doubles.
 // The first attempt writes part 0 and leaves its other XHRs awaiting a reply.
-import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -144,7 +144,7 @@ async function workbench(t, mobile, names, folders = []) {
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(payload);
     } else if (req.method === 'GET' && (u.pathname === '/upload.html' || u.pathname === '/admin/files' || u.pathname.startsWith('/assets/'))) {
       const path = workspaceFixtureFile(u.pathname);
-      const body = await readFile(join(ROOT, path)).catch(() => null);
+      const body = historicDocumentBytes(path) ?? await readFile(join(ROOT, path)).catch(() => null);
       res.writeHead(body ? 200 : 404, {'Content-Type':types[extname(path)] || 'application/octet-stream'}).end(body);
     } else if (req.method === 'POST' && u.pathname === '/api/upload-metrics') {
       req.resume(); res.writeHead(204).end();
@@ -415,14 +415,15 @@ test('upload, Airdrop and collect render distinct file formats at desktop and ph
       if (path === '/api/status') return route.fulfill({json:{r2:{configured:true}}});
       if (path === '/api/collect') return route.fulfill({json:{title:'示例文件收集',
         maxFileBytes:MiB, expiresAt:2000000000000}});
-      if (path === '/api/manage/upload/direct' && route.request().method() === 'POST') {
+      if (path === '/upload' && route.request().method() === 'POST') {
         const index = uploads++;
         await receipt.promise;
         return route.fulfill({json:[{src:'/file/r2:types-' + index}]});
       }
       if (path === '/api/upload-metrics') return route.fulfill({status:204});
       if (path === '/upload.html' || path === '/collect.html' || path.startsWith('/assets/')) {
-        const body = await readFile(join(ROOT,workspaceFixtureFile(path))).catch(() => null);
+        const logical=workspaceFixtureFile(path);
+        const body=historicDocumentBytes(logical) ?? await readFile(join(ROOT,logical)).catch(() => null);
         return route.fulfill({status:body ? 200 : 404, body:body ?? '',
           contentType:types[extname(path)] || 'application/octet-stream'});
       }

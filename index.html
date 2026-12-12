@@ -3,29 +3,174 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>K-Vault-NEXT</title>
-  <meta name="description" content="K-Vault-NEXT · 个人云盘工作台：上传、文件管理、隔空投送与密码库">
-  <meta property="og:title" content="K-Vault-NEXT">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f4f8fc" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#070c15" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7fafd" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a1220" media="(prefers-color-scheme: dark)">
+  <title>K-Vault-NEXT</title>
+  <meta name="description" content="K-Vault-NEXT · 个人云盘、分享与传输工作台">
+  <meta property="og:title" content="K-Vault-NEXT">
   <link rel="icon" type="image/x-icon" href="/assets/img/favicon.ico">
   <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
-  <link rel="stylesheet" href="/assets/css/workspace-shell.css">
+  <!-- Only the public scoped admission check starts before the app. No token, private list or persisted identity. -->
+  <script>
+    window.KVaultInitialAdmission = fetch('/api/auth/check?upload=1', { credentials: 'same-origin', cache: 'no-store', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined, headers: {Accept:'application/json'} })
+      .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+  </script>
+  <link rel="modulepreload" href="/assets/js/native-workspace/state.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/bookmark-target.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/shares.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/airdrop.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/home.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files2-controller.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/settings.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/settings-model.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/transfer.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/transfer-state.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/transfer-url.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/transfer-history.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/transfer-entry.mjs">
+  <link rel="modulepreload" href="/assets/js/transfer-records.js">
+  <link rel="modulepreload" href="/assets/js/native-workspace/transfer-observers.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files3-receipts.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files3-tools-view.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files3-tools-read.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files3-actions.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files4-organize.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files4-locate.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files4-specialties.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files4-specialty-view.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/files4-move-set.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/settings-advanced.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/settings-advanced-model.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/settings-reports.mjs">
+  <link rel="modulepreload" href="/assets/js/native-workspace/settings-consistency.mjs">
+  <link rel="modulepreload" href="/assets/js/upload-engine.js">
+  <link rel="modulepreload" href="/assets/js/index-url-transfer.js">
+  <link rel="modulepreload" href="/assets/js/admin-deployment-version.js">
   <link rel="modulepreload" href="/assets/js/workspace/routes.js">
   <link rel="modulepreload" href="/assets/js/workspace/session.js">
-  <link rel="modulepreload" href="/assets/js/workspace/assets.js">
-  <script type="module" src="/assets/js/workspace/workspace.js"></script>
+  <link rel="modulepreload" href="/assets/js/corner-geometry.mjs">
+  <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/assets/css/design-system.css">
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/quick-look.css">
+  <link rel="stylesheet" href="/assets/css/transfer-console.css">
+  <link rel="stylesheet" href="/assets/css/airdrop.css">
+  <link rel="stylesheet" href="/assets/css/native-workspace.css">
+  <link rel="stylesheet" href="/assets/css/native-workspace-files2.css">
+  <link rel="stylesheet" href="/assets/css/native-workspace-settings.css">
+  <link rel="stylesheet" href="/assets/css/native-workspace-transfer.css">
+  <link rel="stylesheet" href="/assets/css/passkey.css">
+  <script defer src="/assets/vendor/vue.global.prod.min.js"></script>
+  <script defer src="/assets/js/theme.js?v=20260305"></script>
+  <script defer src="/assets/js/device-preferences.js"></script>
+  <script defer src="/assets/js/app-core.js"></script>
+  <script defer src="/assets/js/admin-consistency.js"></script>
+  <script defer src="/assets/vendor/webauthn/browser.js"></script>
+  <script defer src="/assets/js/passkey.js"></script>
+  <script defer src="/assets/js/transfer-center.js"></script>
+  <script defer src="/assets/js/download-engine.js"></script>
+  <script defer src="/assets/js/preview-gestures.js"></script>
+  <script defer src="/assets/js/quick-look.js"></script>
+  <script defer src="/assets/js/upload-metrics.js"></script>
+  <script defer src="/assets/vendor/qrcode.js"></script>
+  <script defer src="/assets/js/airdrop-wire.js"></script>
+  <script defer src="/assets/js/airdrop.js"></script>
+  <script type="module" src="/assets/js/native-workspace/app.mjs"></script>
+  <script type="module" src="/assets/js/product-corner-path.js"></script>
+  <script defer src="/assets/js/branding.js"></script>
 </head>
-<body class="workspace-body">
-  <div id="workspace-entry" class="workspace-shell">
-    <main class="workspace-shell__message" id="workspace-bootstrap" role="status">
-      <h1>正在加载工作台…</h1>
-      <p id="workspace-bootstrap-note" hidden>暂时无法验证会话。请重试或登录。</p>
-      <button id="workspace-bootstrap-retry" class="workspace-shell__retry" type="button" hidden>重试</button>
-      <a id="workspace-bootstrap-login" class="workspace-shell__link" href="/login.html" hidden>登录</a>
-      <noscript><p>工作台需要 JavaScript。<a href="/promo.html">打开宣传页</a></p></noscript>
+<body class="nv-body">
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="nv-icons">
+    <symbol id="nv-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="nv-folder" viewBox="0 0 24 24"><path d="M3 8V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8Zm0 1h18"/></symbol>
+    <symbol id="nv-settings" viewBox="0 0 24 24"><path d="M4 6h8m5 0h3M4 12h2m5 0h9M4 18h9m5 0h2"/><circle cx="14.5" cy="6" r="2.5"/><circle cx="8.5" cy="12" r="2.5"/><circle cx="15.5" cy="18" r="2.5"/></symbol>
+    <symbol id="nv-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="nv-shares" viewBox="0 0 24 24"><circle cx="6" cy="12" r="3"/><circle cx="17" cy="5" r="3"/><circle cx="17" cy="19" r="3"/><path d="m8.6 10.4 5.8-3.8m-5.8 7 5.8 3.8"/></symbol>
+    <symbol id="nv-transfer" viewBox="0 0 24 24"><path d="M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4"/></symbol>
+    <symbol id="nv-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="nv-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="nv-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9.5" r="1.3"/><path d="m5 18 5-5 3 3 3-4 4 4"/></symbol>
+    <symbol id="nv-video" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
+    <symbol id="nv-audio" viewBox="0 0 24 24"><path d="M9 17V6l11-2v11M9 9l11-2"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="17" cy="15.5" rx="3" ry="2.5"/></symbol>
+    <symbol id="nv-file" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M8.5 13h7M8.5 16.5h5"/></symbol>
+    <symbol id="nv-air" viewBox="0 0 24 24"><path d="M5.2 16.5a8 8 0 1 1 13.6 0m-10.5-1.7a4.5 4.5 0 1 1 7.4 0M12 15l4.5 6h-9z"/></symbol>
+    <symbol id="nv-inbox" viewBox="0 0 24 24"><path d="m3 13 3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zm0 0h5l2 3h4l2-3h5"/></symbol>
+    <symbol id="nv-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5m-4 4v2"/></symbol>
+    <symbol id="nv-stack" viewBox="0 0 150 100">
+      <g fill="currentColor"><path opacity=".18" d="m9 60 60-34 69 33-61 36z"/><path opacity=".29" d="m10 48 60-33 68 32-61 35z"/>
+        <path opacity=".5" d="M11 37 71 5l67 30-61 35z"/></g>
+      <g fill="none" stroke="currentColor" stroke-width="1.2"><path d="m11 37 66 33 61-35M10 48l67 34 61-35M9 60l68 35 61-36"/><path d="m58 41 17-10 16 7m-16-7v17"/></g>
+    </symbol>
+  </svg>
+  <a href="#workspace-content" class="nv-skip">跳到内容</a>
+  <div id="workspace-entry" data-auth-state="pending">
+    <header class="nv-bar">
+      <div class="nv-bar-inner">
+        <a class="nv-brand" :href="w.href('home')" href="/" @click="go($event,'home')" aria-label="云盘首页">
+          <img src="/assets/img/logo-64.png" width="34" height="34" alt=""><span data-brand-name>K-Vault-NEXT</span>
+        </a>
+        <!-- One navigation element: CSS moves these SAME links into the mobile bottom dock. -->
+        <nav class="nv-dock" aria-label="工作台分区">
+          <a data-section="home" :href="w.href('home')" href="/" :aria-current="current('home')" @click="go($event,'home')"><svg aria-hidden="true"><use href="#nv-home"/></svg><span>首页</span></a>
+          <a data-section="files" :href="w.href('files')" href="/?view=files" :aria-disabled="!admin" :aria-current="current('files')" @click="go($event,'files')"><svg aria-hidden="true"><use href="#nv-folder"/></svg><span>文件</span></a>
+          <a data-section="shares" :href="w.href('shares')" href="/?view=shares" :aria-disabled="!admin" :aria-current="current('shares')" @click="go($event,'shares')">
+            <svg aria-hidden="true"><use href="#nv-shares"/></svg><span>分享</span></a>
+          <a data-section="transfers" :href="w.href('transfers')" href="/?view=transfers" :aria-disabled="!transferMember" :aria-current="current('transfers')" @click="go($event,'transfers')">
+            <svg aria-hidden="true"><use href="#nv-transfer"/></svg><span>传输</span><span class="nv-count" v-if="admin &amp;&amp; w.transfers.count" v-cloak :aria-label="w.transfers.count+' 项进行中'">{{ w.transfers.count }}</span></a>
+          <a data-section="settings" :href="w.href('settings')" href="/?view=settings" :aria-current="current('settings')" @click="go($event,'settings')"><svg aria-hidden="true"><use href="#nv-settings"/></svg><span>设置</span></a>
+        </nav>
+        <form data-smoothed-surface class="nv-search" role="search" action="/" @submit.prevent="searchFiles">
+          <input type="hidden" name="view" value="files"><input type="hidden" name="scope" value="all">
+          <svg aria-hidden="true"><use href="#nv-search"/></svg>
+          <input type="search" name="q" v-model="query" :disabled="!admin" maxlength="240" placeholder="搜索文件" aria-label="搜索全部文件">
+          <button type="submit" v-if="admin &amp;&amp; query.trim()" v-cloak>搜索</button>
+        </form>
+        <div class="nv-global-actions" role="group" aria-label="全局操作">
+          <button type="button" class="nv-top-action" data-global-upload data-smoothed-surface :disabled="!mayUpload" @click="w.uploadTo()">
+            <svg aria-hidden="true"><use href="#nv-upload"/></svg><span>上传</span></button>
+          <button v-if="airdrop.available.value" type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
+            <svg aria-hidden="true"><use href="#nv-air"/></svg><span>隔空投送</span></button>
+        </div>
+        <details class="nv-account" ref="account"><summary aria-label="账户" title="账户"><svg aria-hidden="true"><use href="#nv-user"/></svg></summary>
+          <div class="nv-account-menu" v-cloak><strong>{{ admin ? '管理员' : '访客' }}</strong>
+            <button v-if="admitted" type="button" @click="account.open=false; w.navigate('settings')">设置</button>
+            <div v-if="admitted" class="nv-extensions">
+              <strong>扩展工具 · 新标签页打开</strong>
+              <a v-if="admin" href="/vault.html" target="_blank" rel="noopener noreferrer">密码库 <span aria-hidden="true">↗</span></a>
+              <a href="/show" target="_blank" rel="noopener noreferrer">公开影像展 <span aria-hidden="true">↗</span></a>
+              <a v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer">外部接入 <span aria-hidden="true">↗</span></a>
+            </div>
+            <button v-if="admin" type="button" @click="account.open=false; w.logout()">退出登录</button>
+            <a v-else :href="w.loginHref">登录工作台</a>
+          </div>
+        </details>
+      </div>
+    </header>
+    <main id="workspace-content" class="nv-main" tabindex="-1">
+      <!-- Public HTML at the first paint, even while Vue/assets/auth are unavailable. -->
+      <section class="nv-skeleton" data-native-skeleton v-if="!admitted &amp;&amp; w.auth.status!=='error'" aria-label="工作台骨架" aria-busy="true">
+        <p class="nv-kicker">工作台</p><h1>我的云盘</h1>
+        <div class="nv-skel-hero" aria-hidden="true"><div></div><div></div><svg viewBox="0 0 150 100"><use href="#nv-stack"/></svg></div>
+        <div class="nv-skel-tiles" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <p class="nv-skel-note" role="status">正在验证访问权限…</p>
+        <details class="nv-fallback"><summary>无法打开？</summary><a href="/promo.html">公开首页</a> · <a href="/login.html">登录</a> · <a href="" @click.prevent="w.verify()">重试</a></details>
+      </section>
+      <template v-if="w.auth.status==='error'"><section class="nv-error" role="alert"><p class="nv-kicker">访问状态</p>
+        <h1>暂时无法验证会话</h1><p>尚未加载私人文件。重试，或重新登录后继续。</p>
+        <button type="button" class="btn btn--primary" @click="w.verify()">重试</button>
+        <a :href="w.loginHref">登录工作台</a></section></template>
+      <template v-if="admitted">
+        <div :key="'home:'+w.auth.epoch" data-native-view="home" data-protected v-show="w.route.section==='home'"><home-view :workspace="w" :airdrop="airdrop"></home-view></div>
+        <div v-if="admin" :key="'files:'+w.auth.epoch" data-native-view="files" data-protected v-show="w.route.section==='files'"><files-view :workspace="w"></files-view></div>
+        <div v-if="admin" :key="'shares:'+w.auth.epoch" data-native-view="shares" data-protected v-show="w.route.section==='shares'"><shares-view :workspace="w"></shares-view></div>
+        <div v-if="transferMember" data-native-view="transfers" data-protected v-show="w.route.section==='transfers'"><transfer-view :workspace="w"></transfer-view></div>
+        <div :key="'settings:'+w.auth.epoch" data-native-view="settings" data-protected v-show="w.route.section==='settings'"><settings-view :workspace="w"></settings-view></div>
+      </template>
+      <noscript><p>工作台需要 JavaScript。<a href="/promo.html">打开公开首页</a></p></noscript>
     </main>
+    <workspace-airdrop-panel :controller="airdrop"></workspace-airdrop-panel>
   </div>
 </body>
 </html>

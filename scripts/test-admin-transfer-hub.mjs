@@ -1,6 +1,6 @@
 // Admin-only view tests. Browser cases use the real admin page, registry and scheduler;
 // all requests are intercepted, and no storage provider or real file is involved.
-import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import { readPageSource } from './source-pages.mjs';
 import { readAdminAppSource } from './test-utils.mjs';
 import assert from 'node:assert/strict';
@@ -13,7 +13,7 @@ import { runInNewContext } from 'node:vm';
 const root = new URL('../', import.meta.url);
 const html = await readPageSource('admin.html');
 const src = readAdminAppSource();
-const shell = readFileSync(new URL('index.html', root), 'utf8');
+
 
 function harness(options = {}) {
   const events = [], requests = [];
@@ -179,7 +179,10 @@ for (const [width, dark] of [[320, true], [1440, false]]) {
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), path = url.pathname;
       if (url.origin !== origin) return route.abort();
-      if (workspaceFixtureFile(path) === '/index.html') return route.fulfill({contentType:'text/html', body:shell});
+      const doc = workspaceFixtureFile(path);
+      if (['/index.html','/admin.html','/upload.html'].includes(doc)) return route.fulfill({
+        contentType:'text/html', body:historicDocumentBytes(doc) ?? readFileSync(new URL('.'+doc,root),'utf8'),
+      });
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true, authRequired:true}});
       if (path.startsWith('/api/')) return route.fulfill({json:{success:true, keys:[], folders:[]}});
       if (path.startsWith('/assets/')) {
@@ -285,7 +288,10 @@ for (const [width, mode] of [[320, 'list'], [380, 'list'], [1180, 'grid']]) {
     await page.route('**/*', async route => {
       const {origin:where,pathname:path} = new URL(route.request().url());
       if (where !== origin) return route.abort();
-      if (workspaceFixtureFile(path) === '/index.html') return route.fulfill({contentType:'text/html',body:shell});
+      const doc = workspaceFixtureFile(path);
+      if (['/index.html','/admin.html','/upload.html'].includes(doc)) return route.fulfill({
+        contentType:'text/html', body:historicDocumentBytes(doc) ?? readFileSync(new URL('.'+doc,root),'utf8'),
+      });
       if (path === '/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path === '/api/admin/d1-upgrade') return route.fulfill({json:{phase:'ready'}});
       if (path === '/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
@@ -473,7 +479,10 @@ for (const [name,width,height,dark] of [['narrow',360,740,true],['desktop',1100,
     await page.route('**/*', async route=>{
       const u=new URL(route.request().url()), path=u.pathname;
       if (u.origin!==origin) return route.abort();
-      if (workspaceFixtureFile(path) === '/index.html') return route.fulfill({contentType:'text/html',body:shell});
+      const doc = workspaceFixtureFile(path);
+      if (['/index.html','/admin.html','/upload.html'].includes(doc)) return route.fulfill({
+        contentType:'text/html', body:historicDocumentBytes(doc) ?? readFileSync(new URL('.'+doc,root),'utf8'),
+      });
       if (path==='/api/auth/check') return route.fulfill({json:{authenticated:true,authRequired:true}});
       if (path==='/api/manage/list') return route.fulfill({json:{keys:files,after:null}});
       if (path==='/api/manage/folders') return route.fulfill({json:{folders:[]}});

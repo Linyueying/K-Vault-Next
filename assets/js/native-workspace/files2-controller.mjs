@@ -1,0 +1,156 @@
+// @ts-check
+/** @typedef {{section:string, path:string, category:string, q:string, scope?:string, storage?:string, sort?:string, favorite?:boolean, tool?:string, collectDraft?:boolean, locate?:string}} FilesRoute */
+/** @typedef {{auth:{status:string,epoch:number,checking?:boolean,covered?:boolean}, route:FilesRoute, verifiedFetch:(url:string, init?:RequestInit)=>Promise<Response>, navigate:(section:string, patch:object, options?:object)=>void, uploadTo:(path:string)=>void}} FilesWorkspace */
+/** @typedef {{name:string, id?:string, showVersion?:number, metadata:Record<string,any>}} FileEntry */
+/** @typedef {{path:string,name:string,parent:string,count:number|null}} FolderEntry */
+export const fileCategories = Object.freeze({image:'图片',video:'视频',audio:'音频',document:'其他'});
+
+// Same seven selectable providers as the server capability registry. Tokens use this same frontend catalog;
+// this list describes metadata, not availability or write permission. The historical `kv` label means Telegram.
+export const fileStorages=Object.freeze({telegram:'Telegram',r2:'Cloudflare R2',s3:'Amazon S3',discord:'Discord',huggingface:'Hugging Face',github:'GitHub',webdav:'WebDAV'});
+export const fileStorageIds=Object.freeze(Object.keys(fileStorages));
+export const fileSorts=Object.freeze({dateDesc:'时间：最新在前',dateAsc:'时间：最早在前',nameAsc:'名称：升序',nameDesc:'名称：降序',sizeDesc:'大小：从大到小',sizeAsc:'大小：从小到大'});
+export function readStorage(raw){const v=String(raw||'').toLowerCase();return v===''||v==='all'?'':v==='kv'?'telegram':Object.hasOwn(fileStorages,v)?v:'!';}
+/** Folder URLs may not silently normalize to a different (especially root) upload destination.
+ * @param {unknown} value @returns {value is string} */
+export function isFolderPath(value) {
+  return typeof value === 'string' && (value === '' || (!/[\\\x00-\x1f\x7f]/u.test(value) &&
+    value.split('/').every(s => s && s.trim() === s && s !== '.' && s !== '..')));
+}
+
+/** Every read, including a plain root visit, uses the bounded, server-filtered route.
+ * @param {FilesRoute} route @returns {{query:string, cross:boolean}|null} */
+export function filesQuery(route) {
+  if ((route.storage && !Object.hasOwn(fileStorages,route.storage)) || !isFolderPath(route.path) || typeof route.q !== 'string' ||
+      (route.category !== '' && !Object.hasOwn(fileCategories,route.category))) return null;
+  const term = route.q.trim();
+  if ([...term.toLowerCase()].length > 240 || /[\x00-\x1f\x7f]/u.test(term)) return null;
+  const cross = Boolean(route.category || ((term || route.storage || route.favorite===true) && route.scope === 'all'));
+  const params = new URLSearchParams({view:'browser', scope:cross ? 'all' : 'folder'});
+  if (!cross) params.set('folder',route.path);
+  if (term) params.set('q',term);
+  if (route.storage) params.set('storage',route.storage);
+  if (route.favorite===true) params.set('favorite','1');
+  if (route.category) params.set('type',route.category);
+  return {query:params.toString(), cross};
+}
+
+/** @param {FileEntry} entry @returns {string} */
+export function fileHref(entry) { return '/file/' + encodeURIComponent(entry.name); }
+
+/** @returns {{rows:FileEntry[], folders:FolderEntry[], after:string|null, listReady:boolean, folderReady:boolean, busy:boolean, folderBusy:boolean, listError:string, folderError:string}} */
+export function filesState() {
+  return {rows:[], folders:[], after:null, listReady:false, folderReady:false, busy:false, folderBusy:false, listError:'', folderError:''};
+}
+
+/** @param {unknown} value @returns {value is FileEntry} */
+function entryValid(value) {
+  const row = /** @type {Partial<FileEntry>|null} */ (value);
+  return typeof row?.name === 'string' && row.name !== '' && row.name !== '.' && row.name !== '..' &&
+    !/[\x00-\x1f\x7f]/u.test(row.name) && typeof row.metadata === 'object' && row.metadata !== null;
+}
+
+/** Use the authenticated tree, not a path inferred from the first page of files; includes empty folders.
+ * @param {any} body @returns {FolderEntry[]} */
+function readFolders(body) {
+  if (!Array.isArray(body?.folders) || body.success === false) throw Error();
+  const unique = new Map();
+  for (const item of body.folders) {
+    if (!isFolderPath(item?.path) || !item.path) throw Error();
+    const cut = item.path.lastIndexOf('/');
+    unique.set(item.path,{path:item.path, name:item.path.slice(cut + 1), parent:cut < 0 ? '' : item.path.slice(0,cut),
+      count:Number.isSafeInteger(item.fileCount) && item.fileCount >= 0 ? item.fileCount : null});
+  }
+  return [...unique.values()];
+}
+
+/** Private data stays only in the live instance. Views can hide without replaying reads.
+ * File and folder reads start independently; late/aborted responses are never committed, even before Vue's next tick.
+ * @param {FilesWorkspace} workspace @param {ReturnType<typeof filesState>} state */
+export function createFilesBrowser(workspace, state) {
+  let epoch = workspace.auth.epoch;
+  let key = '';
+  /** @type {Set<string>} */ let knownFolders = new Set();
+  let stopped = false;
+  /** @type {AbortController|null} */ let listJob = null;
+  /** @type {AbortController|null} */ let folderJob = null;
+  /** @type {Set<string>} */ const visited = new Set();
+  const active = () => !stopped && workspace.auth.status === 'admin' && workspace.auth.epoch === epoch && workspace.route.section === 'files' && workspace.route.tool !== 'trash';
+  const current = () => active() && Boolean(key) && filesQuery(workspace.route)?.query === key;
+  const stopList = () => { listJob?.abort(); listJob = null; state.busy = false; };
+  const stopFolders = () => { folderJob?.abort(); folderJob = null; state.folderBusy = false; };
+  const stopReads = () => { stopList(); stopFolders(); };
+  const resetList = () => { stopList(); visited.clear(); Object.assign(state,{rows:[],after:null,listReady:false,listError:''}); };
+  // Invoked synchronously when the auth identity changes, including while Files is hidden.
+  const resetAuth = () => { stopReads(); key = ''; epoch = workspace.auth.epoch; visited.clear(); knownFolders.clear(); Object.assign(state,filesState()); };
+  /** @param {string} path */
+  const hasFolder = path => state.folderReady && (path === '' || knownFolders.has(path));
+
+  /** @param {string} url @param {AbortController} job */
+  const json = async (url,job) => {
+    const res = await workspace.verifiedFetch(url,{signal:job.signal,cache:'no-store',headers:{Accept:'application/json'}});
+    if (!res.ok) throw Error();
+    return res.json();
+  };
+  const folders = async () => {
+    if (!active() || folderJob) return;
+    const job = folderJob = new AbortController(); state.folderBusy = true; state.folderError = '';
+    try {
+      const data = await json('/api/manage/folders',job);
+      if (folderJob !== job || !active()) return;
+      const nodes = readFolders(data); knownFolders = new Set(nodes.map(node => node.path));
+      state.folders = nodes; state.folderReady = true;
+    } catch {
+      if (folderJob === job && active()) { state.folderReady = false; state.folderError = '目录树未能读取，请重试。'; }
+    } finally { if (folderJob === job) { folderJob = null; state.folderBusy = false; } }
+  };
+  /** One click = at most one server page. A page with zero hits and a continuation is not an empty result.
+   * @param {string|null} after */
+  const page = async (after) => {
+    if (!current() || listJob) return;
+    const job = listJob = new AbortController();
+    const same = () => listJob === job && current();
+    state.busy = true; state.listError = '';
+    try {
+      const params = new URLSearchParams(key); if (after) params.set('after',after);
+      const data = await json('/api/manage/list?' + params,job);
+      if (!same()) return;
+      if (!Array.isArray(data?.keys) || data.keys.length > 200 || data.success === false || !data.keys.every(entryValid) ||
+          (data.after !== null && (typeof data.after !== 'string' || !/^[dk]:.+$/u.test(data.after) ||
+            data.after.length > 4096 || data.after === after || visited.has(data.after)))) throw Error();
+      const rows = after ? state.rows.slice() : []; const ids = new Set(rows.map(row => row.name));
+      for (const row of data.keys) if (!ids.has(row.name)) { ids.add(row.name); rows.push(row); }
+      if (after) visited.add(after);
+      state.rows = rows; state.after = data.after; state.listReady = true;
+    } catch {
+      if (same()) state.listError = after ? '下一批文件未能读取，已显示的文件不受影响。' : '文件列表未能读取，请重试。';
+    } finally { if (listJob === job) { listJob = null; state.busy = false; } }
+  };
+  /** @param {boolean} [refresh] @returns {Promise<unknown>} */
+  const sync = async (refresh = false) => {
+    if (workspace.auth.epoch !== epoch || workspace.auth.status !== 'admin') resetAuth();
+    if (!active()) {
+      stopReads();
+      // The bin is a separate local area: no hidden library/tree reads or drop targets.
+      // A restore may change either index, so revisit the authoritative list on leaving it.
+      if(workspace.route.section==='files'&&workspace.route.tool==='trash'){key='';state.folderReady=false;state.folderError='';}
+      return;
+    }
+    const route = filesQuery(workspace.route);
+    const incoming = route?.query || '';
+    if (incoming !== key || refresh) { resetList(); key = incoming; }
+    if (!route) { state.listError = '目录或搜索条件无效，请重新选择。'; return; }
+    if (refresh) { stopFolders(); state.folderReady = false; state.folderError = ''; }
+    // A category/global search doesn't need the full tree. Do not sequence list behind tree.
+    return Promise.all([!route.cross && !state.folderReady && !state.folderError ? folders() : undefined,
+      !state.listReady && !state.listError ? page(null) : undefined]);
+  };
+  return { sync, resetAuth, current, hasFolder, next:() => state.after && page(state.after), retryList:() => page(state.after),
+    retryFolders:folders, dispose:() => { stopped = true; resetAuth(); },
+    /** @returns {boolean} */
+    mayUpload:() => current() && !filesQuery(workspace.route)?.cross && state.folderReady && !state.folderError && !state.folderBusy &&
+      hasFolder(workspace.route.path),
+    /** @param {FileEntry} row */
+    mayOpen:row => current() && state.listReady && state.rows.includes(row),
+  };
+}

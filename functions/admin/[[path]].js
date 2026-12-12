@@ -1,7 +1,7 @@
 import { serveWorkspacePage } from '../utils/workspace-page.js';
 
 // Keep the browser URL (including legacy query arguments) while serving the
-// shared shell. The static-asset and non-navigation rules stay the same.
+// native application. The static-asset and non-navigation rules stay the same.
 /** 带扩展名的路径段（如 `foo.js`、`logo.png`）视为静态资源，不接管。 */
 const HAS_EXTENSION = /\.[a-z0-9]+$/i;
 
@@ -15,16 +15,16 @@ const HAS_EXTENSION = /\.[a-z0-9]+$/i;
 function adminSubPath(request) {
   try {
     const pathname = new URL(request.url).pathname;
-    return decodeURIComponent(pathname.replace(/^\/admin\/?/, ''));
+    return decodeURIComponent(pathname.replace(/^\/admin\/?/, '')).replace(/\/+$/, '');
   } catch {
-    return '';
+    return null;
   }
 }
 
 export async function onRequest(context) {
   const { request } = context;
 
-  // 只有导航类请求才回落到 admin.html。POST/PUT/DELETE 落到这里说明
+  // 只有导航类请求才交给工作台。POST/PUT/DELETE 落到这里说明
   // 是打错的接口地址，返回一个 200 的 HTML 只会让人更难排查。
   const method = String(request.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
@@ -35,7 +35,7 @@ export async function onRequest(context) {
   // 不把它伪装成 200 的 HTML —— 否则调试时会被一个「看起来正常」的
   // 响应误导（拿 .js 的路径却收到 HTML）。
   const subPath = adminSubPath(request);
-  if (HAS_EXTENSION.test(subPath)) {
+  if (subPath === null || HAS_EXTENSION.test(subPath)) {
     return new Response('Not Found', {
       status: 404,
       headers: { 'content-type': 'text/plain; charset=utf-8' },

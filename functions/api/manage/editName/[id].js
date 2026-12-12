@@ -1,4 +1,5 @@
 // @ts-check
+import { changeExactFile } from '../../../utils/organize-exact-file.js';
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 import { getRecordWithKey as findRecordWithKey, deriveIndexId, putKvFileMetadata, registerFileRecord } from '../../../utils/file-record.js';
 import { updateFileMetadataFields } from '../../../utils/metadata-d1.js';
@@ -54,6 +55,11 @@ export async function onRequest(context) {
   const { request, params, env } = context;
 
   const url = new URL(request.url);
+  // No newName query = older versions reject this JSON-only request, rather than acting on a looser identity.
+  if (request.method === 'POST' && !url.searchParams.has('newName') && !params.name) {
+    const b=await request.json().catch(()=>null);
+    return changeExactFile(env,url,b?.exactFile,{kind:'rename',value:b?.displayName});
+  }
   const requestedName = (url.searchParams.get('newName') || params.name || '').trim();
 
   if (!requestedName) {

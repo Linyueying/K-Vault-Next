@@ -100,3 +100,22 @@ npm test
 python3 -m http.server 8788 --bind 127.0.0.1 &
 node scripts/verify/smoke.mjs
 ```
+
+## Retired host scopes
+
+`/admin*`、`/upload`、`/upload.html` 是原生工作台的长期 HTTP 入口，不是磁盘文件名。
+五区验收必须访问真实 Pages 入口；`phase4-route-compatibility.mjs` 验证实际 GET/HEAD/POST 响应，
+原生 UI 脚本检查真实渲染。路由或页面失效不能以“找不到就跳过”代替。
+
+原 admin/upload 组件的单独对照仅使用 `scripts/fixtures/legacy-workspace/*.fixture`。
+它们是以 SHA‑256 固定的两份 gzip **数据**，不是可打开的 HTML。只有 Node
+的 `historic-document.mjs` 解码；没有浏览器入口、部署步骤或服务端读取。
+`_routes.json` 仍把非 assets 路径交给 Functions；中间件在静态文件查找前对
+`/scripts/` 返回 404。当前产品检查不应把这些对照算成原生体验测试。
+
+老 `dock-indicator`、`folder-ops`、`glass-fx`、`guest-banner-login`、`overflow-x`、
+`queue-collapse`、`queue-node-badge`、`select-bar-actions`、`sync-status` 等脚本针对旧界面控件；
+`phase2-shell`、`phase4-browser` 和 `phase5-management-names` 也各自描述其原阶段，
+不用于证明当前五区通过。这些手工对照可在保留原文档的阶段 2/3 工作树运行。
+`native-stage2-legacy-pages.mjs <旧阶段工作树>` 会在其真实双文档路由上检查，不在当前
+部署临时补回页面。公开分享、Vault、收件和原上传协议的独立检查不受退役影响。

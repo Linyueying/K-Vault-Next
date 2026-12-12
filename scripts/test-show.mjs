@@ -1,3 +1,4 @@
+import {showKind} from '../functions/utils/show.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { onRequestGet as viewShow } from '../functions/api/show.js';
@@ -199,4 +200,54 @@ test('Show runtime settings validate, persist to KV, control /api/show, and rese
   assert.equal(reset.show.style, 'journal');
   assert.equal(reset.show.enabled, true);
   assert.equal(reset.show.pageSize, 12);
+});
+
+test('Show eligibility treats only absent/disabled or explicit zero quotas as unrestricted; unusual legacy values fail closed',()=>{
+  for(const value of [undefined,null,'',0,'0',' 00 '])assert.equal(showKind('asset.png',{fileName:'photo.png',shareMaxDownloads:value}),'image');
+  for(const value of [1,42,'7',-1,0.5,'-2',false,true,{},'not-a-number',' '])assert.equal(showKind('asset.png',{fileName:'photo.png',shareMaxDownloads:value}),null);
+});
+test('a quota hides an existing exhibit without mutating its metadata; blocked uploads cannot be added, and withdrawal remains available',async t=>{
+  const {DB,_db}=makeMigratedEnv();t.after(()=>_db.close());DB.batch=async stmts=>Promise.all(stmts.map(st=>st.run()));
+  const env={DB,BASIC_USER:'test',BASIC_PASS:'test',DISABLE_RATE_LIMIT:'true',img_url:{getWithMetadata:async()=>null}};
+  const insert=_db.prepare("INSERT INTO files(id,kv_key,storage,file_name,uploaded_at,share_max_downloads) VALUES(?,?,'r2',?,?,?)");
+  insert.run('normal.jpg','r2:normal.jpg','普通照片.jpg',1000,0);insert.run('limited.jpg','r2:limited.jpg','限次照片.jpg',1000,2);
+  const manage=async body=>{const c={env,data:{},request:request('/api/manage/show',body,true)};c.next=()=>body?updateShow(c):listShow(c);return(await manageMiddleware[1](c)).json();};
+  const publicPage=async()=>(await viewShow({env,request:request('/api/show')})).json();
+  const added=await manage({action:'publish',entries:[{key:'r2:normal.jpg',title:'原有公开标题'},{key:'r2:limited.jpg'}]});assert.deepEqual(added,{added:1,existing:0,rejected:1});
+  const [entry]=(await publicPage()).items;assert.equal(entry.title,'原有公开标题');
+  _db.prepare('UPDATE files SET share_max_downloads=1 WHERE id=?').run('normal.jpg');
+  assert.deepEqual((await publicPage()).items,[]);
+  assert.deepEqual(await manage({action:'publish',entries:[{key:'r2:normal.jpg',title:'不得覆盖原公开标题'}]}),{added:0,existing:0,rejected:1});
+  const [hidden]=(await manage()).items;assert.equal(hidden.kind,null);assert.equal(hidden.customTitle,'原有公开标题');
+  assert.deepEqual(await manage({action:'remove',id:hidden.id}),{ok:true});assert.equal((await manage()).items.length,0);
+  _db.prepare('UPDATE files SET share_max_downloads=0 WHERE id=?').run('normal.jpg');assert.deepEqual((await publicPage()).items,[]);
+  assert.equal(_db.prepare('SELECT COUNT(*) AS n FROM files').get().n,2);
+});
+test('guarded native publish atomically matches selected D1 metadata; races fail closed without falling back to KV',async t=>{
+  const {DB,_db}=makeMigratedEnv();t.after(()=>_db.close());let legacyReads=0,interpose=null;
+  const env={BASIC_USER:'test',BASIC_PASS:'test',DISABLE_RATE_LIMIT:'true',DB:{...DB,prepare(sql){
+    if(interpose && sql.startsWith('INSERT INTO show_entries(file_key')){const before=interpose;interpose=null;before();}
+    return DB.prepare(sql);
+  },batch:async list=>Promise.all(list.map(s=>s.run()))},img_url:{get:async()=>null,getWithMetadata:async()=>{legacyReads++;return {metadata:{fileName:'old.jpg'}};}}};
+  const ins=_db.prepare("INSERT INTO files(id,kv_key,storage,file_name,file_size,folder_path,uploaded_at,updated_at) VALUES(?,?,'r2',?,100,'exhibit',123,456)");
+  const add=()=>ins.run('fixture.jpg','r2:fixture.jpg','原图.jpg');add();
+  const m={id:'fixture.jpg',fileName:'原图.jpg',folder:'exhibit',size:100,at:123,version:456};
+  const pkt={action:'publish-indexed',entries:[{key:'r2:fixture.jpg',title:'确认公开的标题'}],tag:'合成',ifMatch:m};
+  const submit=async(body,admin=true)=>{const c={env,data:{},request:request('/api/manage/show',body,admin)};c.next=()=>updateShow(c);return manageMiddleware[1](c);};
+  const missing={...pkt};delete missing.ifMatch;assert.equal((await submit(missing)).status,400);
+  assert.equal((await submit({...pkt,ifMatch:{id:1}})).status,400);assert.equal(_db.prepare('SELECT count(*) AS n FROM show_entries').get().n,0);
+  assert.equal((await submit(pkt,false)).status,401);assert.equal((await submit({...pkt,ifMatch:null})).status,400);
+  assert.equal((await submit({...pkt,entries:[...pkt.entries,pkt.entries[0]]})).status,400);
+  for(const patch of [{id:'other'},{fileName:'别的文件.jpg'},{folder:'wrong'},{size:101},{at:124},{version:457}])assert.equal((await submit({...pkt,ifMatch:{...m,...patch}})).status,409);
+  for(const [column,value] of [['file_name','改名.jpg'],['folder_path','renamed'],['share_password_hash','synthetic'],['share_max_downloads',1],['list_type','Block'],['trashed_at',99],['mime','image/svg+xml'],['storage_extra','{"sharePasswordHash":"synthetic"}']]){
+    _db.prepare('DELETE FROM files').run();add();
+    interpose=()=>_db.prepare('UPDATE files SET '+column+'=?').run(value);
+    assert.equal((await submit(pkt)).status,409,column);assert.equal(_db.prepare('SELECT count(*) AS n FROM show_entries').get().n,0);
+  }
+  _db.prepare('DELETE FROM files').run();assert.equal((await submit(pkt)).status,409);assert.equal(legacyReads,0);
+  add();assert.deepEqual(await(await submit(pkt)).json(),{added:1,existing:0,rejected:0});
+  assert.deepEqual(await(await submit({...pkt,entries:[{key:'r2:fixture.jpg',title:'不覆盖原作品'}]})).json(),{added:0,existing:1,rejected:0});
+  const result=_db.prepare('SELECT title,tag FROM show_entries').get();assert.equal(result.title,'确认公开的标题');assert.equal(result.tag,'合成');
+  assert.equal(legacyReads,0);
+  assert.deepEqual(await(await submit({...pkt,action:'publish'})).json(),{added:0,existing:1,rejected:0});
 });

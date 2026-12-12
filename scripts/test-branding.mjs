@@ -16,6 +16,7 @@ import {
   invalidateRuntimeConfigCache,
 } from '../functions/utils/runtime-config.js';
 import { onRequestGet } from '../functions/api/site-branding.js';
+import { onRequestGet as readSettings, onRequestPost as writeSettings } from '../functions/api/manage/settings.js';
 
 let pass = 0;
 let fail = 0;
@@ -120,6 +121,29 @@ console.log('[4] 接口在 KV 异常时仍返回默认');
 }
 
 // ============================================================================
+console.log('[5] 管理接口提交、独立冷读与公开站点读回');
+{
+  invalidateRuntimeConfigCache();
+  const kv = makeKv({ 'config:branding': { siteName: '原名称', siteTitle: '原标题' } });
+  const env = { img_url: kv, SITE_NAME: '部署名称', SITE_TITLE: '部署标题' };
+  const submit = branding => writeSettings({ env, request: new Request('https://kv.example/api/manage/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ branding }),
+  }) });
+  const saved = await (await submit({ siteName: ' 新站点 ', ignored: true })).json();
+  check('[5] 保存回执返回新名称且不覆盖其他字段', saved.success && saved.branding.siteName === '新站点' && saved.branding.siteTitle === '原标题');
+  invalidateRuntimeConfigCache();
+  const privateRead = await (await readSettings({ env })).json();
+  invalidateRuntimeConfigCache();
+  const publicRead = await (await onRequestGet({ env })).json();
+  check('[5] 管理读取和公开读取都能从已落库状态恢复', privateRead.branding.siteName === '新站点' && publicRead.siteName === '新站点');
+  check('[5] 只持久化两个允许字段', Object.keys(kv._store.get('config:branding')).sort().join(',') === 'siteName,siteTitle');
+  const reset = await (await submit({ siteTitle: '  ' })).json();
+  check('[5] 显式空标题回到部署基线，已改名称不变', reset.branding.siteName === '新站点' && reset.branding.siteTitle === '部署标题');
+  const writes = kv._stats.put;
+  check('[5] 拒绝错误类型和超长输入，未写入', (await submit({ siteName: false })).status === 400 &&
+    (await submit({ siteTitle: 'x'.repeat(121) })).status === 400 && kv._stats.put === writes);
+}
+
 console.log('');
 console.log(`品牌测试完成：${pass} 通过 / ${fail} 失败`);
 if (fail > 0) process.exit(1);

@@ -129,3 +129,9 @@ R2 读取当前绑定的原生对象元数据。S3 仅核对同一已记录节�
 - **`dev`**：仓库默认分支，也是日常开发和隔离预览分支。新功能与修复先通过 PR 到 `dev`；生产由维护者按发布流程从通过验证的改动发布，不直接改写 `main`。Pages 配置及升级见[部署与恢复手册](guides/pages-deployment.md)。
 - **提交前缀**：遵循 Conventional Commits（`feat:` / `fix:` / `style:` / `refactor:` / `perf:` / `docs:` / `chore:`）。
 - **开源协议**：本项目遵循 **GNU AGPL-3.0**（详见 [`LICENSE`](../LICENSE) 与 [`NOTICE`](../NOTICE)）。
+
+### 原生文件整理接口
+
+已验证管理员在「文件」中创建、改名或移动目录，沿用 `/api/manage/folders` 的 POST/PUT。文件改名和移动使用原管理路由的精确模式：`POST /api/manage/editName/:key` 的 JSON 为 `{exactFile,displayName}`（不带 `newName` 查询），`POST /api/manage/files/move-folder` 的 JSON 为 `{exactFile,targetFolderPath}`（不含 `ids` 或 `files`）。`exactFile` 包含实际列表的 `key/name/folder/time` 和存在时的 D1 `id`；请求不接受上传回执作文件标识。旧服务不认识这两种形状时会拒绝，不按同名文件猜测。旧调用保持原契约。
+
+D1 的单文件写在 UPDATE 中核对精确键、名称、目录与上传时间，移动同时要求目标目录仍存在；源不符返回冲突。旧纯 KV 无跨请求的条件事务，只在写前核对同一精确键。目标仅为隐式目录且没有可用快照时，单次最多查 8 页（每页 256 个键）、复核 4 个候选；证据不足返回 422 / FOLDER_TARGET_UNVERIFIED，不移动、不创建目标，也不退到根目录。无法核实的旧记录或未确认的目录不进入迁移写入；网络或回执不明先刷新核对，不自动重发。目录整树变更沿用其原有存储事务/最终一致性边界，没有新增迁移、权限或公开写入口。

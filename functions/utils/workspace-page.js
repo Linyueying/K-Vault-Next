@@ -1,7 +1,7 @@
 // @ts-check
 
 /**
- * Serve the public, data-free workspace shell without changing the user's URL.
+ * Serve a public, data-free entry document without changing the browser URL.
  * The original route still controls middleware, authorization, and client state;
  * only the static asset lookup is redirected internally.
  * @param {{request: Request, env?: {ASSETS?: {fetch: (request: Request) => Promise<Response>}},

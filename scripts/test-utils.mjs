@@ -34,7 +34,7 @@ export function readAdminAppSource({ root = ROOT } = {}) {
   const qr = ordered.indexOf('assets/vendor/qrcode.js');
   const files = ordered.slice(qr + 1);
   if (qr < 0 || files.at(-1) !== 'assets/js/admin.js' || new Set(files).size !== files.length ||
-      files.some(file => !/^assets\/js\/admin(?:-[\w-]+)?\.js$/.test(file))) {
+      files.some(file => file !== 'assets/js/device-preferences.js' && !/^assets\/js\/admin(?:-[\w-]+)?\.js$/.test(file))) {
     throw new Error('Expected admin feature modules followed by one admin.js after QRCode');
   }
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');
