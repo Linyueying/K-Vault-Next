@@ -8,6 +8,12 @@
   background: var(--nv-soft); box-shadow: inset 0 0 0 1px var(--nv-line);
 }
 .nv-dock[data-nv-marker] a[data-section][aria-current="page"] { background: transparent; }
+/* Only the visibility patch lacks usable row geometry. Keep normal moves for
+   data changes (sort/filter/append) and reserve the async directory control. */
+[data-nv-swapping-files] .nf-view .nf-item-move { transition: none; }
+.nf-view .nf-pathline { min-height: var(--h-ctrl-lg); }
+html[data-perf="low"] .nf-view .nf-item-enter-from { transform: none; opacity: 1; }
+html[data-perf="low"] .nf-view .nf-item-enter-active { transition: none; }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-perf="low"]):not([data-native-covered]) .nv-dock[data-nv-travel]::before {
     transition: transform var(--dur-slow) var(--ease-apple);
@@ -22,14 +28,14 @@
      no snapshots or crossfade between private sections, nor persistent layer. */
   html:not([data-perf="low"]):not([data-native-covered]) .nv-main > [data-nv-enter] {
     --nv-shift: min(1.6vw, 10px);
-    animation: nv-page-reveal var(--dur-slow) var(--ease-fluid) backwards;
+    animation: nv-page-reveal var(--dur-base) var(--ease-apple) backwards;
   }
   html:not([data-perf="low"]):not([data-native-covered]) .nv-main > [data-nv-enter="previous"] {
     --nv-shift: max(-1.6vw, -10px);
   }
 }
 @keyframes nv-page-reveal {
-  from { opacity: .38; transform: translate3d(var(--nv-shift), 4px, 0); }
+  from { opacity: .58; transform: translate3d(var(--nv-shift), 0, 0); }
   65% { opacity: 1; }
   to { opacity: 1; transform: none; }
 }

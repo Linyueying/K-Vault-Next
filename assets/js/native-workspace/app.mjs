@@ -109,6 +109,14 @@ const app = createApp({
     watch(() => w.auth.covered, covered => {
       if (covered) stopMotion();
     },{flush:'sync'});
+    // v-show gives every hidden row the same (0,0) bounds. Skip the Files
+    // TransitionGroup move probe only for this patch, not for the duration of
+    // the reveal: even a sort on the next tick must still animate normally.
+    watch(() => w.route.section, (to, from) => {
+      if (to !== 'files' && from !== 'files') return;
+      root.setAttribute('data-nv-swapping-files','');
+      void nextTick().then(() => root.removeAttribute('data-nv-swapping-files'));
+    });
     watch(() => w.route.section, section => {
       const from = previous;
       previous = section;

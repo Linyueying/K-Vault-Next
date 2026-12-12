@@ -244,3 +244,130 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     assert.deepEqual(errors,[]);
   } finally {await f.ctx.close();await browser.close();}
 });
+
+test('browser: retained file tiles and rows stay in place on every frame of tab return and Back',
+  {skip:!enabled,timeout:60_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,mode,theme] of [[320,'list','dark'],[390,'grid','light'],[1440,'grid','dark']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      const folders=Promise.withResolvers();
+      try {
+        await page.setViewportSize({width,height:540});
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.addInitScript(value=>localStorage.setItem('adminViewMode',value),mode);
+        const keys=Array.from({length:40},(_,i)=>({name:'item-'+i+'.txt',metadata:{
+          fileName:'item-'+i+'.txt',TimeStamp:1000-i,fileSize:68,storageType:'r2',folderPath:''}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+        await page.route('**/api/manage/folders*',async r=>{await folders.promise;await r.fulfill({json:{success:true,folders:[]}});});
+        await page.goto(origin+'/');
+        await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
+        await page.locator(layout+' a[data-section=files]').click();
+        await page.locator('.nf-list--'+mode+' .nf-entry').last().waitFor();
+        await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
+        const top=()=>page.locator('.nf-search').evaluate(el=>el.getBoundingClientRect().top);
+        const before=await top();
+        folders.resolve();
+        await page.locator('.nf-tree').waitFor();
+        assert.equal(await top(),before,'folder control arriving late must not push down the toolbar');
+        const result=await page.evaluate(async()=>{
+          const find=s=>document.querySelector(s), frame=()=>new Promise(requestAnimationFrame);
+          const go=async to=>{
+            find('.nv-dock a[data-section="'+to+'"]').click();
+            await window.Vue.nextTick();
+          };
+          const view=find('[data-native-view=files]'),rows=[...find('.nf-list').children];
+          const elements=[find('.nf-file-areas'),find('.nf-search'),rows[0],rows[16],rows.at(-1)];
+          const coords=()=>elements.map(e=>e.getBoundingClientRect().top);
+          scrollTo(0,480);
+          const y=scrollY,expected=coords();
+          let drift=0;
+          for(const from of ['home','settings']){
+            await go(from);scrollTo(0,300);await frame();
+            if(from==='home')await go('files');
+            else {
+              await new Promise(resolve=>{addEventListener('popstate',resolve,{once:true});history.back();});
+              await window.Vue.nextTick();
+            }
+            // Include the first paint and the settled frame, not just animation events.
+            const deadline=performance.now()+3000;
+            do {
+              await frame();
+              if(performance.now()>deadline)throw new Error('Files transition did not settle');
+              drift=Math.max(drift,Math.abs(scrollY-y),...coords().map((v,i)=>Math.abs(v-expected[i])));
+            } while(view.hasAttribute('data-nv-enter'));
+          }
+          const select=find('.nf-file-sort select');
+          select.value='dateAsc';select.dispatchEvent(new Event('change',{bubbles:true}));
+          await window.Vue.nextTick();
+          return {y,drift,sortMoves:!!find('.nf-item-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
+        });
+        assert.ok(result.y>0);
+        assert.ok(result.drift<1,width+'px: vertical jump of '+result.drift+'px');
+        assert.equal(result.current,'files');
+        assert.ok(result.sortMoves,'real row reordering still animates');
+        assert.deepEqual(errors,[]);
+      } finally {folders.resolve();await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+test('browser: Files commands float above list and grid, restore focus and retire on cover or Back',
+  {skip:!enabled,timeout:50_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,mode] of [[320,'light','list'],[390,'dark','grid'],[1200,'light','grid']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        const name='菜单回归.pdf',writes=[];
+        page.setDefaultTimeout(5000);
+        page.on('request',req=>{if(req.method()==='POST')writes.push(new URL(req.url()).pathname);});
+        await page.addInitScript(m=>localStorage.setItem('adminViewMode',m),mode);
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[{name:'item-1',metadata:{
+          fileName:name,fileSize:42,folderPath:'',TimeStamp:1728359869440,storageType:'r2'}}],after:null}}));
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders:[{path:'目录',fileCount:0}]}}));
+        if(width===390)await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.goto(origin+'/');
+        const files=page.locator('.nv-dock [data-section=files]');
+        await files.click();
+        const file=page.locator('.nf-entry[data-file-origin] .nf-more'),folder=page.locator('.nf-dir .nf-more');
+        const menu=page.locator('dialog.file-action-dialog[open]');
+        const height=()=>file.evaluate(el=>el.closest('li').offsetHeight);
+        const focus=el=>el.evaluate(e=>document.activeElement===e);
+        await folder.waitFor();await page.locator('[data-nv-enter]').waitFor({state:'detached'});
+        const before=await height();
+        await file.press('Enter');await menu.waitFor();
+        assert.equal(await height(),before);
+        assert.equal(await file.getAttribute('aria-expanded'),'true');
+        const snapshot=await menu.evaluate(async el=>{
+          const style=getComputedStyle(el);
+          const animations=el.getAnimations();await Promise.all(animations.map(a=>a.finished));
+          const r=el.getBoundingClientRect(),dock=document.querySelector('.nv-dock');
+          const bottom=getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top:innerHeight;
+          return [el.matches(':modal'),style.backgroundColor,r.left>0&&r.right<innerWidth&&r.top>0&&r.bottom<bottom,
+            el.querySelectorAll('.file-action-group').length,el.querySelectorAll('.kv-command-item svg').length,
+            style.animationName,document.activeElement?.textContent];
+        });
+        assert.deepEqual(snapshot,[true,theme==='light'?'rgb(255, 255, 255)':'rgb(30, 41, 59)',true,4,8,
+          width===390?'menuIn':'none','下载']);
+        await page.keyboard.press('End');assert.ok(await focus(menu.locator('.is-danger')));
+        await page.keyboard.press('ArrowDown');assert.ok(await focus(menu.getByRole('button',{name:'下载'})));
+        await page.keyboard.press('Escape');await menu.waitFor({state:'detached'});assert.ok(await focus(file));
+        await folder.click();await menu.getByRole('button',{name:'重命名文件夹'}).waitFor();
+        await page.mouse.click(2,2);await menu.waitFor({state:'detached'});assert.ok(await focus(folder));
+        await file.click();await menu.getByRole('button',{name:'移入回收站'}).click();
+        await page.getByRole('button',{name:'确认：移入回收站'}).waitFor();
+        assert.equal(await menu.count(),0);await page.keyboard.press('Escape');
+        await page.waitForFunction(()=>document.activeElement?.classList.contains('nf-more'));
+        assert.ok(await focus(file));assert.deepEqual(writes,[]);
+        await file.click();await menu.waitFor();await page.goBack();await page.locator('[data-native-view=home]').waitFor();
+        assert.equal(await menu.count(),0);await files.click();await file.click();await menu.waitFor();
+        assert.equal(await page.evaluate(()=>{
+          Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
+          document.dispatchEvent(new Event('visibilitychange'));
+          return !!document.querySelector('dialog.file-action-dialog[open]');
+        }),false);
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});

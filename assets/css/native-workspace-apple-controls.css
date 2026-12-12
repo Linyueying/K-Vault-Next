@@ -99,14 +99,18 @@
 .nf-view .nf4-specialties .nf-actions button { min-height:var(--h-ctrl-lg); padding:var(--sp-2); border-radius:var(--r-sm); color:var(--nv-accent); background:var(--nv-panel) }
 .nf-view .nf-entry .nf-more { min-height:44px; min-width:44px; border-radius:var(--r-md); color:var(--text-muted); font-weight:750; letter-spacing:.07em }
 .nf-view .nf-entry .nf-more[aria-expanded=true] { color:var(--nv-accent); background:var(--nv-soft) }
-.nf-view .nf-entry .nf-actions.kv-command-surface {
-  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(8rem,100%),1fr)); gap:var(--sp-1);
-  background:var(--nv-well); box-shadow:none; border-radius:var(--r-md); padding:var(--sp-1); margin:0;
+/* Geometry only: product-controls owns the solid card, separators and command rows. */
+.nf-view .file-action-dialog {
+  position:fixed; inset:0 auto auto 0; margin:0; padding:0; border:0; overflow:hidden; font:inherit;
+  --actions-width:calc(100vw - 24px); width:max-content; min-width:min(196px,var(--actions-width)); max-width:min(264px,var(--actions-width));
 }
-.nf-view .nf-actions .kv-command-item {
-  min-width:0; min-height:44px; padding:var(--sp-2); border-radius:var(--r-sm); font-size:var(--fs-md); overflow-wrap:anywhere;
-}
-.nf-view .nf-actions .kv-command-item.is-danger { color:var(--c-danger) }
+.nf-view .file-action-dialog[open] { display:flex; flex-direction:column }
+.nf-view .file-action-dialog::backdrop { background:transparent; backdrop-filter:none }
+.nf-view .file-action-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:6px 0; overflow-wrap:anywhere }
+.nf-view .file-action-opt:focus-visible { outline-offset:-2px }
+.nf-view .file-action-opt:disabled { background:transparent; cursor:not-allowed }
+.nf-view .file-action-opt.is-danger,.nf-view .file-action-opt.is-danger svg { color:var(--c-danger-strong); opacity:1 }
+.nf-view .file-action-opt.is-danger:hover { background:var(--c-danger-soft) }
 .nf-view .nf-bottom { gap:var(--sp-2); justify-content:center; padding-block:var(--sp-2) }
 .nf-total { color:var(--text-muted); font-size:var(--fs-sm); font-variant-numeric:tabular-nums }
 .nf-view .nf-bottom .nf-batch { background:transparent; box-shadow:none }
@@ -196,8 +200,9 @@
   html:not([data-perf=low]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .collapse-enter-active .nf-inline-filter,
-  html:not([data-perf=low]) .nf-view .nf-actions.kv-command-surface,
   html:not([data-perf=low]) .nf-view .nf-tree[open] .nf-tree-items { animation:rowExpandIn var(--dur-fast) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:menuIn var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-view .file-action-dialog[open].is-closing { animation:menuOut var(--dur-fast) var(--ease-apple) forwards }
   html:not([data-perf=low]) .nf-view .nf-picked { animation:countIn var(--dur-base) var(--ease-apple) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
@@ -210,6 +215,6 @@
 }
 html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item { transition:none }
 @media(forced-colors:active) {
-  .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }
+  .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.file-action-dialog,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }
   .nv-body .kv-segment__item:is([aria-current=true],[aria-pressed=true],[aria-selected=true]) { outline:2px solid Highlight; outline-offset:-2px }
 }
