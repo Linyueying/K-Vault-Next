@@ -1,5 +1,8 @@
 // Auth, history, the document, and the sole root app belong to the workspace.
-import {GROUPS, NODE_LABELS, cardOf, groupOf, changes, optionsFor, createSettingsStore} from './settings-model.mjs';
+import {ConsistencySettings,takeCheck} from './settings-consistency.mjs';
+import {takePublication} from './settings-advanced-model.mjs';
+import {AdvancedSettings} from './settings-advanced.mjs';
+import {GROUPS, NODE_LABELS, cardOf, groupOf, changes, canRestore, optionsFor, createSettingsStore} from './settings-model.mjs';
 
 const icons={
   device:'M7 3h10v18H7z M10 6h4 M11 18h2', storage:'M4 5h16v5H4z M4 14h16v5H4z M7 7.5h1 M7 16.5h1',
@@ -29,7 +32,7 @@ export const SettingsView={
   setup(props) {
     const {h,reactive,ref,watch,nextTick,onMounted,onBeforeUnmount}=globalThis.Vue;
     const ws=props.workspace;
-    const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''), heading=ref(null);
+    const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''),copied=ref(''), heading=ref(null),inspection=ref(null),publication=ref(null);
     const prefs=()=>globalThis.KVaultDevicePrefs, theme=()=>globalThis.ThemeManager;
     const refreshLocal=()=>{
       local.theme=theme()?.getTheme?.() || 'light';
@@ -40,7 +43,17 @@ export const SettingsView={
     onMounted(()=>{ for(const name of ['kvault:device-preference','theme:change','storage']) window.addEventListener(name,refreshEvent); });
     onBeforeUnmount(()=>{ store.dispose();for(const name of ['kvault:device-preference','theme:change','storage']) window.removeEventListener(name,refreshEvent); });
     watch(()=>[ws.route.section,ws.route.group,ws.auth.status,ws.auth.epoch,ws.auth.checking],([section,id],old)=>{
-      void store.sync();
+      copied.value='';
+      if(section==='settings' && id==='maintenance' && ws.auth.status==='admin'){
+        const seed=takeCheck(ws);if(seed)inspection.value={epoch:ws.auth.epoch,target:seed};
+        if(inspection.value?.epoch!==ws.auth.epoch)inspection.value=null;
+      }else inspection.value=null;
+      // A File-row handoff opens an inspector, not the other maintenance or settings APIs.
+      if(section==='settings' && id==='site' && ws.auth.status==='admin'){
+        const selected=takePublication(ws);if(selected)publication.value={epoch:ws.auth.epoch,target:selected};
+        if(publication.value?.epoch!==ws.auth.epoch)publication.value=null;
+      }else publication.value=null;
+      if(!inspection.value&&!publication.value)void store.sync();
       if(section==='settings' && id==='device') {refreshLocal();note.value='';}
       if(section==='settings' && old?.[0]===section && id!==old[1]) {
         void nextTick(()=>{if(ws.route.section===section && ws.route.group===id) heading.value?.focus({preventScroll:true});});
@@ -124,12 +137,24 @@ export const SettingsView={
       return row(id,f.label,'',h('input',{...shared,type:number?'number':'text',min:f.min,max:number?f.max:undefined,
         step:f.step,maxlength:number?undefined:f.max,autocomplete:'off',onInput:e=>set(e.target.value)}));
     }
+    function accessLinks(k){
+      const url=globalThis.location.origin+(k==='mcp'?'/mcp':'/dav/'),go=k==='mcp'?'/webdav.html?tab=mcp':'/webdav.html';
+      return h('div',[hint((k==='mcp'?'Streamable HTTP：':'挂载地址：')+url),
+        h('div',{class:'ns-actions'},[action('复制地址',async()=>{
+          const epoch=ws.auth.epoch;let message='未能复制，可手动选取上方地址。';
+          try{await navigator.clipboard.writeText(url);message='地址已复制。';}catch{}
+          if(ws.auth.status==='admin'&&ws.auth.epoch===epoch&&ws.route.section==='settings'&&ws.route.group==='services')copied.value={key:k,message};
+        }),h('a',{class:'ns-btn',href:go,target:'_blank',rel:'noopener noreferrer'},'打开接入说明')]),
+        copied.value?.key===k?h('p',{role:'status'},copied.value.message):null]);
+    }
     function card(g,key,rec) {
       const [label,desc,fields]=cardOf(key),c=rec.cards[key];
       if(!c) return h('div',{key,class:'ns-card'},[h('h3',label),hint('此部署未返回完整配置，无法在这里编辑。')]);
       const busy=key==='storage' || !rec.meta.kv || ['saving','checking','uncertain'].includes(c.status),dirty=changes(c);
       const review=c.status==='review';
       return h('div',{key,class:'ns-card','data-settings-card':key},[h('h3',label),hint(desc),
+        ['mcp','webdav'].includes(key)&&c.base.enabled?accessLinks(key):null,
+        key==='show'&&['journal','gallery','filmstrip'].includes(c.draft.style)?h('a',{class:'ns-btn',href:'/show?preview_style='+c.draft.style,target:'_blank',rel:'noopener noreferrer'},'在公开页预览样式'):null,
         ...fields.map(f=>editor(g,key,c,f,rec.meta,busy)),
         !rec.meta.kv ? hint('未绑定可写 KV。此处仅显示当前配置。') : null,
         review?h('div',{class:'ns-review'},[
@@ -141,6 +166,13 @@ export const SettingsView={
           action(review?'确认保存':c.status==='saving'?'正在保存…':'检查更改',()=>review ? void store.save(g.id,key):store.review(g.id,key),
             {class:'ns-btn ns-primary',disabled:busy}),
           action('撤销本项更改',()=>store.reset(g.id,key),{disabled:busy})]):null,
+        canRestore(key,c) && rec.meta.kv && !dirty.length && !['uncertain','checking','saving'].includes(c.status) ?
+          (c.status==='restore-review' ? h('div',{class:'ns-review'},[
+            h('strong','恢复「'+label+'」的部署默认值？'),
+            hint(key==='webdav'?'将删除后台保存的账号、密码及设置覆盖。已挂载客户端可能断开。':
+              key==='mcp'?'将删除端点及工具开关的覆盖，已连接客户端可能断开。':'仅清除本站保存的这一组覆盖，恢复部署时的配置。'),
+            h('div',{class:'ns-actions'},[action('确认恢复',()=>void store.restore(g.id,key)),action('取消',()=>store.reset(g.id,key))])]):
+          action('恢复部署默认值',()=>store.reviewRestore(g.id,key))) : null,
         c.status==='uncertain'? action('重新读取此项',()=>void store.reloadCard(g.id,key)):null,
         c.status==='checking'?hint('正在核对当前设置…'):null,
         c.message?h('p',{class:'ns-note',role:['error','uncertain'].includes(c.status)?'alert':'status'},c.message):null,
@@ -150,15 +182,21 @@ export const SettingsView={
       if(ws.auth.status!=='admin') return [h('div',{class:'ns-card'},[h('h3','此分组需要管理员登录'),
         hint('本机偏好仍然可以使用。'),link('device','打开本机偏好',{class:'ns-btn'}),
         h('a',{class:'ns-btn',href:ws.loginHref},'登录管理账户')])];
-      const rec=store.state.records[g.id], advanced=h('a',{class:'ns-advanced',href:'/admin/system#'+g.id+'-settings'},
-        [h('strong','打开完整设置'),h('small',g.advanced),h('span',{'aria-hidden':'true'},'↗')]);
+      if(g.id==='site' && publication.value?.epoch===ws.auth.epoch)return [
+        h(AdvancedSettings,{workspace:ws,group:'site',initialPublication:publication.value.target,key:'publish'+ws.auth.epoch,
+          onCloseFocused:()=>{publication.value=null;void store.sync();}})];
+      if(g.id==='maintenance' && inspection.value?.epoch===ws.auth.epoch)return [
+        h(ConsistencySettings,{workspace:ws,initialTarget:inspection.value.target,key:'focused'+ws.auth.epoch,
+          onCloseFocused:()=>{inspection.value=null;void store.sync();}})];
+      const extras=[h(AdvancedSettings,{key:g.id+ws.auth.epoch,workspace:ws,group:g.id,onSettingsChanged:(key,view)=>store.adopt(g.id,key,view)}),g.id==='maintenance'?h(ConsistencySettings,{key:'checks'+ws.auth.epoch,workspace:ws}):null];
+      const rec=store.state.records[g.id];
       if(rec?.phase!=='ready') return [h('div',{class:'ns-card'},[
         h('p',{role:rec?.phase==='error'?'alert':'status'},rec?.message || '正在读取此分组…'),
-        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),advanced];
+        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),rec?.phase==='error'?extras:null];
       return [
         g.id==='maintenance' ? h('dl',{class:'ns-bindings'},['d1','kv'].flatMap(k=>[
           h('dt',k.toUpperCase()+' 绑定'),h('dd',rec.meta[k]?'已配置':'未配置')])):null,
-        ...g.keys.map(k=>card(g,k,rec)),advanced,
+        ...g.keys.map(k=>card(g,k,rec)),extras,
         action('刷新本组',()=>void store.load(g.id,true),{disabled:Object.values(rec.cards).some(c=>changes(c).length || c?.status==='saving')}),
       ];
     }

@@ -1,5 +1,7 @@
 # Native Workspace Stage 2
 
+> 历史记录：此处“三分区”是阶段 2 的当时设计。当前工作台的一层五区导航、旧地址归属与回归范围以 [Native Workspace: Five Sections](native-workspace-five-sections.md) 为准。
+
 ## Provenance and promotion
 
 The native single-interface plan supersedes the loader-and-template architecture, not the public endpoints or storage contract. The original baseline is `81c13e7`. Baseline PR #147 (`f427b20`) is an ancestor of `dev`. The exact #149 extraction changes are already present via `865aa11`; equivalent #148 product extraction and verification are present via `7ecf0c5` and `8e7489c`. Do not remerge their original branch heads on top of the accumulated equivalent content. The #149 performance evidence is still pinned to the original #149 head and the frozen baseline, even though Stage 2 builds from a different revision. The independent 360×800 dark-guest retest used four rounds of sixteen cold pairs (AB/BA balanced). FCP paired median was 0 ms (bootstrap 95% interval −8 to +16 ms). The old +24 ms was not reproduced, but the rule against regression is not satisfied by these data. The old 15 pairs and a contaminated retest block were not pooled.

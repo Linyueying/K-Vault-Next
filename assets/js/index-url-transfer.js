@@ -433,6 +433,8 @@
         task.totalChunks = totalChunks;
         task.storage = initData.storageMode || probe.storage;
         task.telegramChunked = Boolean(initData.telegramChunked || task.storage === "telegram");
+        // Optional owner bridge after the real session is known. Older consoles do not install it.
+        this.onUrlOriginalSession?.(uploadId, fileId, task.storage);
 
         const partsMap = new Map();
         const uploadedSet = new Set();

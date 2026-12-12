@@ -1,10 +1,16 @@
 // @ts-check
-/** @typedef {{section:string, path:string, category:string, q:string, scope?:string}} FilesRoute */
+/** @typedef {{section:string, path:string, category:string, q:string, scope?:string, storage?:string, sort?:string, favorite?:boolean, tool?:string, collectDraft?:boolean, locate?:string}} FilesRoute */
 /** @typedef {{auth:{status:string,epoch:number,checking?:boolean,covered?:boolean}, route:FilesRoute, verifiedFetch:(url:string, init?:RequestInit)=>Promise<Response>, navigate:(section:string, patch:object, options?:object)=>void, uploadTo:(path:string)=>void}} FilesWorkspace */
-/** @typedef {{name:string, metadata:Record<string,any>}} FileEntry */
+/** @typedef {{name:string, id?:string, showVersion?:number, metadata:Record<string,any>}} FileEntry */
 /** @typedef {{path:string,name:string,parent:string,count:number|null}} FolderEntry */
 export const fileCategories = Object.freeze({image:'图片',video:'视频',audio:'音频',document:'其他'});
 
+// Same seven selectable providers as the server capability registry. Tokens use this same frontend catalog;
+// this list describes metadata, not availability or write permission. The historical `kv` label means Telegram.
+export const fileStorages=Object.freeze({telegram:'Telegram',r2:'Cloudflare R2',s3:'Amazon S3',discord:'Discord',huggingface:'Hugging Face',github:'GitHub',webdav:'WebDAV'});
+export const fileStorageIds=Object.freeze(Object.keys(fileStorages));
+export const fileSorts=Object.freeze({dateDesc:'时间：最新在前',dateAsc:'时间：最早在前',nameAsc:'名称：升序',nameDesc:'名称：降序',sizeDesc:'大小：从大到小',sizeAsc:'大小：从小到大'});
+export function readStorage(raw){const v=String(raw||'').toLowerCase();return v===''||v==='all'?'':v==='kv'?'telegram':Object.hasOwn(fileStorages,v)?v:'!';}
 /** Folder URLs may not silently normalize to a different (especially root) upload destination.
  * @param {unknown} value @returns {value is string} */
 export function isFolderPath(value) {
@@ -15,14 +21,16 @@ export function isFolderPath(value) {
 /** Every read, including a plain root visit, uses the bounded, server-filtered route.
  * @param {FilesRoute} route @returns {{query:string, cross:boolean}|null} */
 export function filesQuery(route) {
-  if (!isFolderPath(route.path) || typeof route.q !== 'string' ||
+  if ((route.storage && !Object.hasOwn(fileStorages,route.storage)) || !isFolderPath(route.path) || typeof route.q !== 'string' ||
       (route.category !== '' && !Object.hasOwn(fileCategories,route.category))) return null;
   const term = route.q.trim();
   if ([...term.toLowerCase()].length > 240 || /[\x00-\x1f\x7f]/u.test(term)) return null;
-  const cross = Boolean(route.category || (term && route.scope === 'all'));
+  const cross = Boolean(route.category || ((term || route.storage || route.favorite===true) && route.scope === 'all'));
   const params = new URLSearchParams({view:'browser', scope:cross ? 'all' : 'folder'});
   if (!cross) params.set('folder',route.path);
   if (term) params.set('q',term);
+  if (route.storage) params.set('storage',route.storage);
+  if (route.favorite===true) params.set('favorite','1');
   if (route.category) params.set('type',route.category);
   return {query:params.toString(), cross};
 }
@@ -67,7 +75,7 @@ export function createFilesBrowser(workspace, state) {
   /** @type {AbortController|null} */ let listJob = null;
   /** @type {AbortController|null} */ let folderJob = null;
   /** @type {Set<string>} */ const visited = new Set();
-  const active = () => !stopped && workspace.auth.status === 'admin' && workspace.auth.epoch === epoch && workspace.route.section === 'files';
+  const active = () => !stopped && workspace.auth.status === 'admin' && workspace.auth.epoch === epoch && workspace.route.section === 'files' && workspace.route.tool !== 'trash';
   const current = () => active() && Boolean(key) && filesQuery(workspace.route)?.query === key;
   const stopList = () => { listJob?.abort(); listJob = null; state.busy = false; };
   const stopFolders = () => { folderJob?.abort(); folderJob = null; state.folderBusy = false; };
@@ -121,7 +129,13 @@ export function createFilesBrowser(workspace, state) {
   /** @param {boolean} [refresh] @returns {Promise<unknown>} */
   const sync = async (refresh = false) => {
     if (workspace.auth.epoch !== epoch || workspace.auth.status !== 'admin') resetAuth();
-    if (!active()) { stopReads(); return; }
+    if (!active()) {
+      stopReads();
+      // The bin is a separate local area: no hidden library/tree reads or drop targets.
+      // A restore may change either index, so revisit the authoritative list on leaving it.
+      if(workspace.route.section==='files'&&workspace.route.tool==='trash'){key='';state.folderReady=false;state.folderError='';}
+      return;
+    }
     const route = filesQuery(workspace.route);
     const incoming = route?.query || '';
     if (incoming !== key || refresh) { resetList(); key = incoming; }

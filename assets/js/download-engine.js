@@ -83,6 +83,7 @@
  * @property {boolean} [accelerated]
  * @property {boolean} [quiet]
  * @property {boolean} [trackTransfer]
+ * @property {() => boolean} [observeNativeAdmin] - Verified native owner opts in to sanitized transfer observation; never a download permission.
  * @property {boolean} [useBrowserStorage]
  * @property {boolean} [liveTelegram]
  * @property {boolean} [autoSave] - False disables the experimental live handoff.
@@ -90,6 +91,7 @@
  * @property {HeadersInit} [headers] - Forwarded only for the experimental live handoff.
  * @property {RequestCredentials} [credentials] - Forwarded only for the experimental live handoff.
  * @property {number} [maxConcurrency]
+ * @property {() => boolean} [allowStart] - Guard each queued download or retry.
  * @property {(size: number) => void} [onPrepare]
  * @property {(job: KVaultDownloadJob) => void} [onJob]
  * @property {(update: KVaultDownloadProgress) => void} [onProgress]
@@ -2129,7 +2131,19 @@
     var admin = /^\/admin(?:\/|\.html$|$)/.test(path);
     var workbench = /^\/upload(?:\.html|\/)?$/.test(path) && input.trackTransfer === true;
     var review = path === "/api/manage/collect" && input.source === "direct" && input.trackTransfer === true;
-    var center = (admin || workbench || review) && scope.KVaultTransferCenter;
+    var root = scope.document?.getElementById?.("workspace-entry");
+    var nativeHost = root && (admin || ["/", "/index", "/index.html", "/upload", "/upload.html"].includes(path));
+    // A retained old bookmark may now contain the native app. Its pathname
+    // alone must NOT opt in public upload/downloads or an expired identity.
+    var stillNativeOwner = function () {
+      try { return root.dataset?.authState === "admin" && root.hasAttribute("data-workspace-ready") &&
+        typeof input.allowStart === "function" && input.allowStart() === true; } catch (_) { return false; }
+    };
+    if (nativeHost) {
+      if (!["home","admin"].includes(input.source) || typeof input.observeNativeAdmin !== "function" || !stillNativeOwner()) return null;
+      try { if (input.observeNativeAdmin() !== true) return null; } catch (_) { return null; }
+    }
+    var center = (nativeHost || admin || workbench || review) && scope.KVaultTransferCenter;
     if (typeof center?.begin !== "function") return null;
     var handle;
     var queued = false, removed = false;
@@ -2140,6 +2154,7 @@
       !/[/\\]|^(?:data|blob):|[?#&](?:password|token|key|sig(?:nature)?)=/i.test(fileName)
       ? fileName : "下载文件";
     function publish(method, patch) {
+      if (nativeHost && !stillNativeOwner()) return;
       try {
         if (method === "begin") handle = center.begin(patch);
         else handle?.[method](patch);
@@ -2265,6 +2280,7 @@
       }
 
       try {
+        if (input.allowStart && input.allowStart() !== true) return result("cancelled");
         if (input.blob != null || typeof input.loadBlob === "function") {
           // Protocol-specific loaders (AirDrop) keep their verified and
           // authenticated receipt handshake. They never use the generic HEAD.

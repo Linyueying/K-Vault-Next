@@ -233,10 +233,15 @@
       baseUrl: { type: String, default: '' },
       // Native workspace gates cloud reads separately from public local sending/receiving.
       allowCloudPicker: { type: Boolean, default: true },
-      fetchCloud: { type: Function, default: null }
+      fetchCloud: { type: Function, default: null },
+      // Workspace is the single owner of route replay. Legacy standalone pages retain their defaults.
+      readAddress: { type: Boolean, default: true },
+      rootShareLink: { type: Boolean, default: false },
+      canStart: { type: Function, default: null },
+      preserveSession: { type: Boolean, default: false }
     },
 
-    emits: ['close', 'toast', 'request-open'],
+    emits: ['close', 'toast', 'request-open', 'minimize'],
 
     data() {
       return {
@@ -384,7 +389,7 @@
       shareUrl() {
         if (!this.code) return '';
         try {
-          const u = new URL(window.location.href);
+          const u = this.rootShareLink ? new URL('/', window.location.origin) : new URL(window.location.href);
           u.search = '?airdrop=' + this.code;
           u.hash = '';
           return u.toString();
@@ -505,6 +510,7 @@
         document.addEventListener('visibilitychange', this.onVisibilityChange);
       } catch (e) { /* 非浏览器环境忽略 */ }
       try {
+        if (this.readAddress === false) return;
         const p = new URLSearchParams(window.location.search).get('airdrop');
         if (this.mayReceive && CODE_PATTERN.test(p || '')) {
           this.pendingCode = p;
@@ -541,7 +547,7 @@
           this.noticeTone = 'warn';
           return;
         }
-        if (this.pendingCode && this.mayReceive) {
+        if (this.pendingCode && this.mayReceive && (!this.canStart || this.canStart())) {
           this.role = 'recv';
           this.joinCode = this.pendingCode;
           this.pendingCode = '';
@@ -551,6 +557,11 @@
       },
 
       onClose() {
+        // The global shell may collapse a genuine room without canceling. Never retain a live camera while hidden.
+        if (this.preserveSession && this.inFlight && this.code && this.token) {
+          this.stopScan();
+          return;
+        }
         ++this.startTicket;
         if (!this.code && !this.token) this.busy = false;
         this.stopPolling();
@@ -626,6 +637,7 @@
 
       // ── 发端 ──────────────────────────────────────────
       async chooseSend() {
+        if (this.canStart && !this.canStart()) return;
         if (this.busy || this.leaving) return;
         AdSound.unlock(); // 手势内解锁音频上下文（浏览器自动播放策略）
         if (!this.maySend) {
@@ -674,6 +686,7 @@
 
       // ── 收端 ──────────────────────────────────────────
       chooseRecv() {
+        if (this.canStart && !this.canStart()) return;
         AdSound.unlock(); // 手势内解锁音频上下文
         if (!this.mayReceive) {
           this.notice = '当前未开放访客接收投送，请登录后重试。';
@@ -697,7 +710,7 @@
       },
 
       async joinRoom() {
-        if (this.busy || this.leaving || !this.mayReceive) return;
+        if (this.busy || this.leaving || !this.mayReceive || (this.canStart && !this.canStart())) return;
         AdSound.unlock();
         const code = this.joinCode.trim();
         if (!CODE_PATTERN.test(code)) {
@@ -1481,6 +1494,8 @@
                   aria-label="提示音" :aria-pressed="soundOn">
             <i class="fas" :class="soundOn ? 'fa-music' : 'fa-ban'" aria-hidden="true"></i>
           </button>
+          <button v-if="preserveSession && inFlight && code && token" type="button" class="ad-icon-btn"
+                  @click="$emit('minimize')" aria-label="收起隔空投送" title="收起隔空投送"><span aria-hidden="true">−</span></button>
           <button type="button" ref="closeDialog" class="ad-icon-btn" @click="requestClose" aria-label="关闭隔空投送" title="关闭">
             <i class="fas fa-xmark" aria-hidden="true"></i>
           </button>

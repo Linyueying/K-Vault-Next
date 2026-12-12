@@ -20,7 +20,7 @@ const cards = {
   session: ['登录会话','更改“保持登录”会话的有效时长。', [num('rememberHours','有效时长（小时）',1,8760)]],
   hotlink: ['防盗链','约束文件和缩略图的外部引用来源。', [
     bool('enabled','启用防盗链'),{key:'allowedOrigins',label:'允许的来源（每行一个）',type:'origins'}]],
-  webdav: ['WebDAV','已设置账号与密码后可开启服务。更换凭据或选择挂载目录请使用完整设置。', [
+  webdav: ['WebDAV','已设置账号与密码后可开启服务。更换凭据或目录请打开本组的“WebDAV 凭据与挂载”。', [
     bool('enabled','启用网络磁盘'),bool('readOnly','仅允许读取')]],
   mcp: ['MCP','启用后仍按 Token 权限和工具开关控制访问。', [
     bool('enabled','启用 MCP 端点'),{key:'disabledTools',label:'允许调用的工具',type:'tools'}]],
@@ -30,7 +30,7 @@ const cards = {
     bool('enabled','启用影像展'),select('style','展示样式',{journal:'叙事',gallery:'画廊',filmstrip:'胶片'}),text('title','主标题',40),
     text('eyebrow','眉标',40),text('intro','封面简介',160),num('pageSize','每页作品数',6,36),
     bool('showShareButton','显示分享按钮'),bool('showTagFilter','显示标签筛选'),bool('showCaptions','显示作品说明'),bool('allowDownload','允许下载原图')]],
-  storage: ['索引写入','这里显示已保存的策略。能否修改取决于 D1 迁移状态，请在完整设置中检查并更改。', [bool('writeKvLegacy','同时写入旧 KV 索引')]],
+  storage: ['索引写入','这里显示已保存的策略。能否修改取决于 D1 迁移状态，请在本组的“数据库维护”检查并更改。', [bool('writeKvLegacy','同时写入旧 KV 索引')]],
 };
 export const GROUPS = [
   ['device','本机偏好','外观、动效与上传默认值',[],''],
@@ -43,6 +43,9 @@ export const GROUPS = [
 export const groupOf = id => GROUPS.find(g=>g.id===id);
 export const cardOf = key => cards[key];
 const ENDPOINT='/api/manage/settings';
+// These groups already exposed reset-to-deployment in the original admin. Migration-sensitive storage is separate.
+const RESETTABLE=new Set(['guest','airdrop','session','thumb','webdav','mcp','branding','show']);
+export const canRestore=(key,card)=>RESETTABLE.has(key) && card?.source==='kv';
 const same = (a,b) => JSON.stringify(a)===JSON.stringify(b);
 const clone = value => Array.isArray(value) ? [...value] : value;
 const own = (object,key) => Object.hasOwn(object || {},key);
@@ -77,7 +80,7 @@ function projectCard(key,raw) {
     const v=data[f.key];
     base[f.key]=f.type==='mib' ? v / 1048576 : f.type==='origins' ? v.join('\n') : clone(v);
   }
-  return {base,draft:Object.fromEntries(Object.entries(base).map(([k,v])=>[k,clone(v)])),status:'',message:'',review:null};
+  return {source:data.source==='kv'?'kv':data.source==='env'?'env':null,base,draft:Object.fromEntries(Object.entries(base).map(([k,v])=>[k,clone(v)])),status:'',message:'',review:null};
 }
 export function changes(card) {
   return card ? Object.keys(card.base).filter(k=>!same(card.base[k],card.draft[k])) : [];
@@ -112,8 +115,8 @@ function makePatch(key,card,meta) {
   for (const f of cards[key][2]) {
     if (!same(card.draft[f.key],card.base[f.key])) patch[f.key]=normalized(f,card.draft[f.key],meta);
   }
-  if (key==='show' && ['title','eyebrow','intro'].some(f=>patch[f]==='')) throw Error('请填写影像展文案，或在完整设置中恢复部署默认值。');
-  if (key==='webdav' && patch.enabled===true && !meta.webdavReady) throw Error('请先在完整设置中配置 WebDAV 账号和密码。');
+  if (key==='show' && ['title','eyebrow','intro'].some(f=>patch[f]==='')) throw Error('请填写影像展文案，或用本项的“恢复部署默认值”。');
+  if (key==='webdav' && patch.enabled===true && !meta.webdavReady) throw Error('请先在本组的“WebDAV 凭据与挂载”设置账号和密码。');
   return patch;
 }
 function confirms(key,patch,data,meta) {
@@ -159,7 +162,7 @@ export function createSettingsStore(workspace,reactive=x=>x) {
       if(!raw || typeof raw.hasKvBinding!=='boolean' || typeof raw.hasD1Binding!=='boolean') throw Error('设置响应不完整，未启用编辑。');
       rec.meta=projectMeta(id,raw);
       rec.cards=Object.fromEntries(group.keys.map(k=>[k,projectCard(k,raw)])); rec.phase='ready';
-    } catch(error) { if(accept()) {rec.phase='error';rec.message='未能读取设置。请检查连接，或打开完整设置。';} }
+    } catch(error) { if(accept()) {rec.phase='error';rec.message='未能读取设置。请检查连接后重新读取。';} }
     finally { if(read?.controller===controller) read=null; }
   }
   function sync() {
@@ -212,6 +215,36 @@ export function createSettingsStore(workspace,reactive=x=>x) {
       if(owns(id,rec)) { c.status='uncertain';c.message=e instanceof TypeError ? '连接中断，保存结果未知。请重新读取核对。' : '保存未确认。请重新读取核对，勿重复提交。'; }
     }
   }
+  // Merge a verified response from an adjacent advanced control without unmounting the open inspector or dropping drafts.
+  function adopt(id,key,raw) {
+    const rec=state.records[id];
+    if(!rec || !active(id) || !owns(id,rec) || rec.phase!=='ready' || !groupOf(id)?.keys.includes(key) ||
+        raw?.success!==true || typeof raw.hasKvBinding!=='boolean' || typeof raw.hasD1Binding!=='boolean')return;
+    const old=rec.cards[key],next=projectCard(key,raw);if(!next)return;
+    rec.meta=projectMeta(id,raw);
+    if(old && ['saving','uncertain','checking'].includes(old.status))return;
+    if(old)for(const f of changes(old))next.draft[f]=clone(old.draft[f]);
+    if(changes(next).length)next.message='站点值已更新，已保留你的草稿。请核对后再保存。';
+    rec.cards[key]=next;
+  }
+  function reviewRestore(id,key) {
+    const c=cardFor(id,key);
+    if(!canRestore(key,c) || changes(c).length || ['saving','uncertain','checking'].includes(c.status))return;
+    c.review=null;c.status='restore-review';c.message='';
+  }
+  async function restore(id,key) {
+    const c=cardFor(id,key),rec=state.records[id];
+    if(!canRestore(key,c) || c.status!=='restore-review' || changes(c).length)return;
+    c.status='saving';c.message='';
+    try {
+      const r=await workspace.verifiedFetch(ENDPOINT+'?group='+encodeURIComponent(key),{method:'DELETE',cache:'no-store',headers:{Accept:'application/json'}});
+      if(!r.ok)throw Error();
+      const data=await r.json(),next=projectCard(key,data);
+      if(!owns(id,rec))return;
+      if(data.success!==true || !next || next.source!=='env')throw Error();
+      rec.meta=projectMeta(id,data);rec.cards[key]={...next,status:'saved',message:'已恢复到部署配置，服务器已确认。'};
+    } catch {if(owns(id,rec)){c.status='uncertain';c.message='恢复结果未确认。请重新读取此项，不要重复提交。';}}
+  }
   async function reloadCard(id,key) {
     const c=cardFor(id,key),rec=state.records[id];
     if(!c || c.status!=='uncertain') return;
@@ -225,5 +258,5 @@ export function createSettingsStore(workspace,reactive=x=>x) {
       rec.cards[key]={...readback,status:'',message:'已重新读取当前站点值，请核对。'};
     } catch {if(owns(id,rec) && c.status==='checking') {c.status='uncertain';c.message='仍未能核对，未重新提交。';}}
   }
-  return {state,load,sync,edit,reset,review,save,reloadCard,dispose(){ disposed=true;revoke(); }};
+  return {state,load,sync,edit,reset,review,save,adopt,reviewRestore,restore,reloadCard,dispose(){ disposed=true;revoke(); }};
 }

@@ -61,3 +61,10 @@ html[data-theme=dark] .native-settings {
   html:not([data-perf=low]) .native-settings :is(.ns-card,.ns-groups,.ns-review) {animation:ns-enter .16s ease-out;}
   @keyframes ns-enter {from{opacity:.8;transform:translateY(3px);}to{opacity:1;transform:none;}}
 }
+.native-settings .ns-admin-rows {list-style:none;padding:0;margin:.6rem 0;}
+.native-settings .ns-admin-rows li {padding:.55rem .15rem;border-block-start:1px solid var(--ns-line);overflow-wrap:anywhere;}
+.native-settings .ns-admin-sub {border-inline-start:3px solid var(--ns-line);margin:.7rem 0;padding:.35rem .65rem;}
+.native-settings .ns-control {display:grid;gap:.3rem;margin:.65rem 0;font-size:.92rem;min-width:0;}
+.native-settings .ns-control input {width:100%;min-height:44px;min-width:0;border:1px solid var(--ns-line);background:var(--ns-panel);color:inherit;border-radius:.5rem;padding:.35rem .6rem;font:inherit;}
+.native-settings .ns-tick {display:inline-flex;align-items:center;gap:.5rem;min-height:44px;}
+.native-settings .ns-admin-sub .ns-tools {display:flex;gap:.1rem .9rem;flex-wrap:wrap;margin:.6rem 0;}

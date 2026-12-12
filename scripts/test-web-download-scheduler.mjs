@@ -562,3 +562,17 @@ test('only admin or explicitly authenticated workbench clicks enter transfer his
   assert.equal((await broken.run(base)).kind, 'handed-off');
   assert.equal(broken.anchors.length, 1);
 });
+
+test('primary native download history is explicit administrator opt-in, never pathname or a guest/public share',async()=>{
+  for(const [path,role,optIn,started,expected] of [
+    ['/','admin',true,true,1],['/','admin',false,true,0],['/admin/files','guest',true,true,0],
+    ['/upload','open',true,true,0],['/','admin',true,false,0],['/share.html','admin',true,true,0],
+  ]){
+    const center=downloadHistory(),p=testPage({path,center});
+    p.window.document={getElementById:()=>({dataset:{authState:role},hasAttribute:k=>k==='data-workspace-ready'})};
+    await p.run({url:fileUrl(),fileName:'native.bin',file:{storage:'r2'},source:'admin',trackTransfer:true,
+      allowStart:()=>started,...(optIn&&{observeNativeAdmin:()=>true})});
+    assert.equal(center.rows.length,expected,path+':'+role+':'+optIn+':'+started);
+    assert.doesNotMatch(JSON.stringify(center.events),/synthetic-bundle|password|https?:/i);
+  }
+});

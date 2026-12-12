@@ -61,18 +61,21 @@ test('Open is not admin. All guest paths are explicit and cannot inherit admin f
   for (const [auth,expected] of [[guest,'guest'],[open,'open']]) {
     const {ws,win,pages,calls} = fixture('/?upload=1');
     await ws.verify(Promise.resolve(auth)); assert.equal(ws.auth.status,expected);
-    ws.navigate('files'); assert.equal(ws.route.section,'home');
+    ws.navigate('files');ws.navigate('shares');assert.equal(ws.route.section,'home');
     await assert.rejects(ws.verifiedFetch('/api/manage/list'),{name:'AbortError'});
     ws.uploadTo('private'); assert.deepEqual(pages,[]);
     ws.navigate('settings',{group:'security'});
     assert.equal(win.location.search,'?view=settings&group=device&upload=1');
     const reload = fixture(win.location.href); await reload.ws.verify(Promise.resolve(auth));
     assert.equal(reload.ws.auth.status,expected); assert.equal(reload.ws.route.group,'device');
-    ws.uploadTo(); assert.deepEqual(pages,[['assign','/upload']]); assert.deepEqual(calls,[]);
+    ws.navigate('transfers',{transferTab:'history'});assert.equal(ws.route.section,'transfers');assert.equal(ws.route.transferTab,'queue');
+    assert.equal(win.location.search,'?view=transfers&upload=1');const reentry=fixture(win.location.href);await reentry.ws.verify(Promise.resolve(auth));
+    assert.equal(reentry.ws.auth.status,expected);assert.deepEqual(reentry.calls,[]);
+    ws.uploadTo(); assert.deepEqual(pages,[]); assert.deepEqual(calls,[]);
   }
   const {ws,pages} = fixture('/?airdrop=123456');
   await ws.verify(Promise.resolve(guest)); assert.equal(ws.auth.session.mode,'guest-airdrop');
-  ws.uploadTo(); ws.openTransfers(); assert.deepEqual(pages,[]);
+  ws.uploadTo(); ws.openTransfers();ws.navigate('transfers');assert.equal(ws.route.section,'home');assert.deepEqual(pages,[]);
 });
 test('Admin article state survives navigation/back; navigating Home never replays an old Airdrop code',async () => {
   const {ws,win,pages} = fixture('/?airdrop=123456'); await ws.verify(admitted);
@@ -82,15 +85,62 @@ test('Admin article state survives navigation/back; navigating Home never replay
   assert.equal(ws.route.path,'项目/图'); assert.equal(ws.href('settings'),'/?view=settings&group=storage');
   ws.navigate('home'); assert.equal(win.location.search,''); assert.equal(ws.route.airdrop,'');
   ws.uploadTo('a/..'); assert.deepEqual(pages,[]); ws.uploadTo('');
-  assert.deepEqual(pages,[['assign','/upload?folder=']]);
+  assert.deepEqual(pages,[],'no second document when the transfer owner is absent');
 });
-test('Existing locators, special management sections, settings anchors and uploads retain real destination & parameters',async () => {
-  for (const [source,to] of [
-    ['/?view=files&folder=&locate=a%2Fb#row','/admin/files?folder=&locate=a%2Fb#row'],
-    ['/?view=files&section=shares&tab=collect','/admin/shares?tab=collect'],
-    ['/?view=settings#storage-settings','/admin/system#storage-settings'],
-    ['/?view=uploads&folder=a%2Fb#queue','/upload?folder=a%2Fb#queue'],
-  ]) {const {ws,pages,calls} = fixture(source); await ws.verify(admitted); assert.deepEqual(pages,[['replace',to]]); assert.deepEqual(calls,[]);}
+test('bookmarks render at the correct primary section without rewriting parameters or the exact login return',async()=>{
+  for(const [path,section,group,locate,tab,draft] of [
+    ['/admin/files?folder=&locate=a%2Fb#row','files','','a/b','files',false],
+    ['/?view=files&section=shares&tab=collect#saved','shares','','','collect',false],
+    ['/admin/shares?tab=collect&folder=Art%2FA&x=1&x=2#position','shares','','','collect',true],
+    ['/?view=files&section=shares&tab=bundles&x=1&x=2#position','shares','','','bundles',false],
+    ['/admin/shares?x=1&x=2#position','shares','','','files',false],
+    ['/?view=files&tool=links&favorite=1&x=1&x=2#position','shares','','','collect',false],
+    ['/admin/system#storage-settings','settings','storage','','files',false],
+    ['/admin.html#security-settings','settings','security','','files',false],
+    ['/admin/access/','settings','services','','files',false],['/admin/storage','settings','storage','','files',false],
+    ['/?view=uploads&folder=a%2Fb#queue','transfers','','','files',false],
+    ['/admin/transfers?retry=r#pending','transfers','','','files',false],
+    ['/?view=shares&tab=collect&folder=&x=1#draft','shares','','','collect',true],
+    ['/?view=transfers&tab=history','transfers','','','files',false],
+  ]){
+    const {ws,pages,calls,win}=fixture(path);await ws.verify(admitted);
+    assert.deepEqual([ws.route.section,ws.route.group,ws.route.locate,ws.route.shareTab,ws.route.collectDraft],[section,group,locate,tab,draft]);
+    assert.equal(win.location.href,new URL(path,origin).href);
+    assert.equal(new URL(ws.loginHref,origin).searchParams.get('redirect'),path);
+    if(path.includes('Art%2FA'))assert.equal(ws.route.path,'Art/A');
+    assert.deepEqual(pages,[]);assert.deepEqual(calls,[]);
+  }
+});
+test('legacy transfers are presented after admission once per navigation; no write, replay or stale retry on primary tab switch',async()=>{
+  const path='/upload.html?folder=one&folder=two&retry=example#history',got=[];
+  const {ws,win,pages}=fixture(path);ws.transfers.openEntry=p=>got.push([p.getAll('folder'),p.get('retry'),p.get('tab'),ws.auth.checking]);
+  await ws.verify(admitted);await ws.verify(admitted,true);
+  assert.deepEqual(got,[[['one','two'],'example','history',false]]);
+  ws.navigate('settings');ws.navigate('transfers');assert.ok(!win.location.search.includes('retry'));assert.equal(got.length,1);
+  ws.navigate('settings');win.history.pushState(null,'',path);win.dispatchEvent(new Event('popstate'));win.dispatchEvent(new Event('hashchange'));
+  assert.equal(got.length,2);assert.deepEqual(pages,[]);
+});
+test('switching/share tabs retain file filters and group but do not replay previous locate, collection draft or upgrade authority',async()=>{
+  const a=fixture('/?view=files&locate=file-id&storage=github&sort=sizeDesc');await a.ws.verify(admitted);
+  a.ws.navigate('files',{tool:'links',path:'folder',collectDraft:true});assert.equal(a.ws.route.section,'shares');
+  assert.equal(a.ws.route.collectDraft,true);assert.equal(a.win.location.search,'?view=shares&tab=collect&folder=folder');
+  a.ws.navigate('files');assert.equal(a.ws.route.locate,'');assert.equal(a.ws.route.storage,'github');assert.equal(a.ws.route.sort,'sizeDesc');
+  assert.equal(a.ws.href('shares'),'/?view=shares&tab=collect');a.ws.navigate('shares');assert.equal(a.ws.route.collectDraft,false);
+  assert.deepEqual(a.calls,[]);assert.deepEqual(a.pages,[]);
+  for(const path of ['/admin/transfers?upload=1','/admin/shares?tab=collect&folder=x#private','/admin/system?group=device&upload=1',
+    '/?view=shares&upload=1','/?view=transfers','/?view=transfers&upload=1&folder=x','/?view=transfers&upload=1&retry=r',
+    '/?view=transfers&tab=history&upload=1','/?view=shares&view=transfers&upload=1']){
+    const d=fixture(path);await d.ws.verify(Promise.resolve(guest));assert.equal(d.ws.auth.status,'anonymous',path);
+    assert.deepEqual(d.calls,[]);assert.equal(new URL(d.pages[0][1],origin).searchParams.get('from'),path);
+  }
+});
+test('trash stays in Files; close a direct bookmark without going off-site or losing non-owned query parameters',async()=>{
+  const path='/admin/trash?x=1&x=2#position',d=fixture(path);await d.ws.verify(admitted);
+  assert.equal(d.ws.route.section,'files');assert.equal(d.ws.route.tool,'trash');assert.equal(new URL(d.win.location.href).pathname,'/admin/trash');
+  d.ws.closeFileTool();let dst=new URL(d.win.location.href);
+  assert.equal(dst.pathname,'/');assert.equal(dst.hash,'#position');assert.deepEqual(dst.searchParams.getAll('x'),['1','2']);
+  assert.equal(d.ws.route.tool,'');assert.deepEqual(d.pages,[]);assert.deepEqual(d.calls,[]);
+  for(const v of ['true','2','', '1&favorite=1'])assert.equal(fromAddress(readWorkspaceRoute(origin+'/admin/files?favorite='+v)).favorite,false);
 });
 test('Malformed and out-of-order checks cannot reveal a private screen',async() => {
   const {ws,calls} = fixture();
@@ -166,4 +216,20 @@ test('Mixed guest-upload plus Airdrop code does not join without receive permiss
     await work; assert.equal(polls,0); assert.equal(view.code,''); assert.equal(view.token,'');
   }
   assert.equal(requests,2);
+});
+
+test('global counters survive pagehide, failed checks or a foreground cover but are forgotten on real loss or explicit logout with the inspector closed',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>Response.json({authenticated:false,authRequired:true}));
+  for(const action of ['pagehide','probe','unavailable','guest','logout','401','cross-tab']){
+    const {win,ws,respond}=fixture();let clears=0;win.KVaultConsistency={forgetGlobalCheckpoint(){clears++;}};
+    await ws.verify(admitted);assert.equal(clears,0);
+    if(action==='pagehide')win.dispatchEvent(new Event('pagehide'));
+    if(action==='probe')await ws.verify(admitted,true);
+    if(action==='unavailable')await ws.verify(Promise.reject(Error('no network')),true);
+    if(action==='guest')await ws.verify(Promise.resolve({authenticated:false,authRequired:true}),true);
+    if(action==='logout'){await ws.logout();await tick();}
+    if(action==='401'){respond.next=async()=>new Response('',{status:401});await assert.rejects(ws.verifiedFetch('/api/admin/db-status'));await tick();}
+    if(action==='cross-tab'){const e=new Event('storage');Object.assign(e,{key:'kvault:native-session-closed'});win.dispatchEvent(e);await tick();}
+    if(['pagehide','probe','unavailable'].includes(action))assert.equal(clears,0,action);else assert.ok(clears>=1,action);
+  }
 });

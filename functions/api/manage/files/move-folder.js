@@ -1,4 +1,5 @@
 // @ts-check
+import { changeExactFile } from '../../../utils/organize-exact-file.js';
 import { d1Unavailable, isD1Required } from '../../../utils/d1-authority.js';
 ﻿import {
   getRecordWithKey as findRecordWithKey,
@@ -155,6 +156,11 @@ export async function onRequestPost(context) {
   }
 
   const body = await request.json().catch(() => ({}));
+  // Older deployments reject this shape (there are no ids/files); never resolve a native target by its display name.
+  if (body && Object.hasOwn(body,'exactFile')) {
+    if (Object.hasOwn(body,'ids') || Object.hasOwn(body,'files')) return jsonResponse({ success:false, error:'Ambiguous file target.' },400);
+    return changeExactFile(env,new URL(request.url),body.exactFile,{kind:'move',value:body.targetFolderPath});
+  }
   const ids = collectMoveIdentifiers(body);
   const targetFolderPath = normalizeFolderPath(body.targetFolderPath || body.folderPath || body.path || '');
 

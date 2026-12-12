@@ -5,21 +5,22 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {GROUPS,createSettingsStore} from '../assets/js/native-workspace/settings-model.mjs';
 import {SettingsView} from '../assets/js/native-workspace/settings.mjs';
-import {onRequestGet,onRequestPost} from '../functions/api/manage/settings.js';
+import {onRequestGet,onRequestPost,onRequestDelete} from '../functions/api/manage/settings.js';
 import {invalidateRuntimeConfigCache} from '../functions/utils/runtime-config.js';
 
 const deferred=()=>{let resolve;const promise=new Promise(fn=>resolve=fn);return {promise,resolve};};
 function lane(group='site',status='admin') {
   invalidateRuntimeConfigCache();
   const values=new Map();
-  const kv={async get(k,opt){if(!values.has(k))return null;return opt?.type==='json'?JSON.parse(values.get(k)):values.get(k);},async put(k,v){values.set(k,v);}};
+  const kv={async get(k,opt){if(!values.has(k))return null;return opt?.type==='json'?JSON.parse(values.get(k)):values.get(k);},async put(k,v){values.set(k,v);},async delete(k){values.delete(k);}};
   const env={img_url:kv,SITE_NAME:'基线名称',SITE_TITLE:'基线标题'},calls=[];
   const ws={auth:{status,epoch:0,checking:false},route:{section:'settings',group},
     href:(s,{group})=>'/?view='+s+'&group='+group,loginHref:'/login.html',
     async verifiedFetch(path,init={}) {
-      assert.equal(path,'/api/manage/settings');
+      assert.equal(path.split('?')[0],'/api/manage/settings');
       calls.push({method:init.method||'GET',body:init.body?JSON.parse(init.body):null,signal:init.signal});
       assert.equal(ws.auth.status,'admin');
+      if(init.method==='DELETE')return onRequestDelete({env,request:new Request('https://test.invalid'+path,init)});
       return init.method==='POST' ? onRequestPost({env,request:new Request('https://test.invalid'+path,init)}) : onRequestGet({env});
     },
   };
@@ -97,6 +98,24 @@ test('migration-dependent dual write remains read-only here even when D1 is boun
   await store.sync();
   store.edit('maintenance','storage','writeKvLegacy',false);store.review('maintenance','storage');await store.save('maintenance','storage');
   assert.equal(requests,1);assert.equal(store.state.records.maintenance.cards.storage.draft.writeKvLegacy,raw.storage.writeKvLegacy);
+});
+test('confirmed one-group reset restores the environment, never restores on entry or navigation, and preserves a dirty sibling card',async()=>{
+  const {ws,store,calls,read}=lane();
+  await store.sync();store.edit('site','branding','siteName','自定义');store.review('site','branding');await store.save('site','branding');
+  store.edit('site','show','intro','另一组草稿');
+  await store.restore('site','branding');assert.equal(calls.filter(c=>c.method==='DELETE').length,0);
+  store.reviewRestore('site','branding');ws.route.section='home';await store.restore('site','branding');assert.equal(calls.filter(c=>c.method==='DELETE').length,0);
+  ws.route.section='settings';await store.restore('site','branding');assert.equal(calls.filter(c=>c.method==='DELETE').length,1);
+  assert.equal(store.state.records.site.cards.branding.source,'env');assert.equal(store.state.records.site.cards.show.draft.intro,'另一组草稿');
+  invalidateRuntimeConfigCache();assert.equal((await (await read()).json()).branding.siteName,'基线名称');
+});
+test('verified advanced writes rebase local drafts without unmounting, leaking extra fields, or silently clearing edits',async()=>{
+  const {store,read}=lane('services');await store.sync();
+  const rec=store.state.records.services,raw=await(await read()).json();
+  store.edit('services','webdav','readOnly',true);
+  store.adopt('services','webdav',{...raw,success:true,webdav:{...raw.webdav,username:'active-test-user',hasPassword:true,password:'never-retain'}});
+  assert.equal(rec.phase,'ready');assert.equal(rec.meta.webdavReady,true);assert.equal(rec.cards.webdav.draft.readOnly,true);
+  assert.ok(!JSON.stringify(rec).includes('never-retain'));assert.ok(!JSON.stringify(rec).includes('active-test-user'));
 });
 test('drafts stay mounted across sections; manual refresh never drops unsaved siblings',async()=>{
   const {ws,store,calls}=lane();await store.sync();
