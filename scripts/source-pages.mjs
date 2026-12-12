@@ -1,7 +1,7 @@
-// Source-only views for existing checks. Never serve these strings in test browsers:
-// actual requests must load index.html plus its real session and lazy workspace.
+// Source checks use actual independent documents and the native index.
+// Reconstruct the old shell only when verifying a historical candidate.
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -16,6 +16,26 @@ const read = path => readFileSync(join(root,path),'utf8');
 const mod = name => import(pathToFileURL(join(root,workspace + name + '.js')).href);
 const escape = s => s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const assetPath = url => new URL(url, 'https://workspace.invalid').pathname;
+
+function hasDirectDocument(name) {
+  if (!existsSync(join(root,name))) return false;
+  return name !== 'index.html' || read(name).includes('/assets/js/native-workspace/');
+}
+
+function directAssets(name) {
+  const html = read(name);
+  const styles = [...html.matchAll(/<link\b[^>]*\brel=["']stylesheet["'][^>]*\bhref=["']([^"']+)["']/gi)]
+    .map(m => m[1]).filter(path => path.startsWith('/assets/'));
+  const scripts = [...html.matchAll(/<script\b([^>]*)>/gi)].flatMap(([,attrs]) => {
+    const src = /\bsrc=["'](\/assets\/[^"']+)["']/i.exec(attrs)?.[1];
+    return src ? [{src,module:/\btype=["']module["']/i.test(attrs)}] : [];
+  });
+  const classics = scripts.filter(x => !x.module).map(x => x.src);
+  for (const {src} of scripts) assert.ok(existsSync(join(root,'.'+assetPath(src))), 'missing script: '+src);
+  return {styles:requireAssets(styles,'.css'),viewClassicScripts:classics,classicScripts:classics,
+    modules:scripts.filter(x=>x.module).map(x=>x.src)};
+}
+
 
 function requireAssets(urls, ext) {
   assert.ok(Array.isArray(urls), 'use the real declared workspace assets');
@@ -41,6 +61,7 @@ function firstByPath(urls) {
 export async function readWorkspaceTemplate(name) {
   const view = views.get(name);
   assert.ok(view, 'not a workspace view: ' + name);
+  if (hasDirectDocument(name)) return read(name);
   const adapter = await mod(adapters[view]);
   const template = view === 'admin' ? (await adapter.loadTemplate()).default :
     view === 'home' ? adapter.homeTemplate : adapter.uploadTemplate;
@@ -52,6 +73,7 @@ export async function readWorkspaceTemplate(name) {
 export async function readWorkspaceAssets(name) {
   const view = views.get(name);
   assert.ok(view, 'not a workspace view: ' + name);
+  if (hasDirectDocument(name)) return directAssets(name);
   const source = read(workspace + adapters[view] + '.js');
   const adapter = await mod(adapters[view]);
   const boot = (await mod('assets')).workspaceBootScripts;
@@ -78,7 +100,7 @@ export async function readWorkspaceAssets(name) {
 export async function readPageSource(name) {
   assert.ok(pageNames.includes(name), 'unknown source page: ' + name);
   const view = views.get(name);
-  if (!view) return read(name);
+  if (!view || hasDirectDocument(name)) return read(name);
 
   const shell = read('index.html');
   const entry = '<script type="module" src="/assets/js/workspace/workspace.js"></script>';

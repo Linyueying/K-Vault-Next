@@ -86,7 +86,7 @@ test('browser: Telegram opt-in is scoped, sampled files are not green, and confi
         }
         if (u.pathname.startsWith('/api/')) return route.fulfill({json:{}});
         const filename = workspaceFixtureFile(u.pathname);
-        if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html'].includes(filename))) {
+        if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
           try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
             contentType:mime[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }

@@ -1,0 +1,63 @@
+/* Native settings content only. The workspace owns the one primary navigation and page skeleton. */
+.native-settings {
+  --ns-muted: var(--text-sub,#48586a); --ns-panel: var(--glass-surface-flat,#fff);
+  --ns-line: var(--ui-separator,#d9e1e8); --ns-tint: var(--primary-surface,#e1f0f8);
+  --ns-accent: var(--primary-dark,#075a84); --ns-focus:var(--focus-ring,#265d89);
+  width: min(100%, 48rem); margin-inline: auto; min-width: 0; padding: .5rem 0 1.5rem; color: inherit;
+}
+html[data-theme=dark] .native-settings {
+  --ns-panel:#142233; --ns-line:#344454; --ns-tint:#1e364c; --ns-accent:#b4dff8; --ns-muted:#bacadd; --ns-focus:#b4dff8;
+}
+.native-settings *, .native-settings *::before, .native-settings *::after { box-sizing:border-box; }
+.native-settings .ns-title { margin: .35rem 0 .45rem; font: inherit; font-size:clamp(1.55rem,4.5vw,2.1rem);font-weight:700;line-height:1.25; }
+.native-settings .ns-title:focus {outline: none;}
+.native-settings .ns-hint, .native-settings .ns-note { margin: .28rem 0 .85rem; line-height: 1.5; font-size:.9rem; color:var(--ns-muted); overflow-wrap:anywhere; }
+.native-settings .ns-note {margin-block:.75rem 0;}
+.native-settings .ns-groups { margin:1.25rem 0; border:1px solid var(--ns-line); border-radius:1rem; background:var(--ns-panel); padding:0; list-style:none; }
+.native-settings .ns-groups li + li { border-block-start:1px solid var(--ns-line); }
+.native-settings .ns-group { color:inherit; display:flex; align-items:center; gap:.8rem; padding:.85rem clamp(.75rem,3.6vw,1.35rem); min-height:4.4rem; text-decoration:none; }
+.native-settings .ns-groups li:first-child .ns-group {border-start-start-radius:1rem;border-start-end-radius:1rem;}
+.native-settings .ns-groups li:last-child .ns-group {border-end-start-radius:1rem;border-end-end-radius:1rem;}
+.native-settings .ns-icon { display:grid;place-items:center; background:var(--ns-tint);color:var(--ns-accent);border-radius:.72rem; width:2.3rem;height:2.3rem;flex-shrink:0;}
+.native-settings .ns-icon svg {width:1.22rem;height:1.22rem;}
+.native-settings .ns-group-text {min-width:0;flex:1;}
+.native-settings .ns-group-text strong, .native-settings .ns-group-text small, .native-settings .ns-row label small {display:block;overflow-wrap:anywhere;}
+.native-settings small, .native-settings .ns-scope {color:var(--ns-muted);font-size:.8rem;line-height:1.45;}
+.native-settings .ns-group-text small, .native-settings .ns-row label small {margin-top:.2rem;}
+.native-settings .ns-chevron {font-size:1.35rem;color:var(--ns-muted);}
+.native-settings .ns-back, .native-settings .ns-btn {display:inline-flex;align-items:center;justify-content:center;min-height:44px;font:inherit;line-height:1.3; text-decoration:none; cursor:pointer;}
+.native-settings .ns-back {color:var(--ns-accent);padding:.35rem .2rem;}
+.native-settings .ns-btn {border:1px solid var(--ns-line);color:inherit;background:var(--ns-panel);border-radius:.65rem;padding:.48rem .85rem;}
+.native-settings .ns-btn.ns-primary {background:var(--ns-tint);color:var(--ns-accent);}
+.native-settings .ns-btn:disabled {cursor:not-allowed; opacity:.55;}
+.native-settings .ns-card, .native-settings .ns-advanced, .native-settings .ns-bindings {border:1px solid var(--ns-line);border-radius:1rem;background:var(--ns-panel);padding:clamp(.85rem,3vw,1.3rem);margin:.8rem 0;}
+.native-settings .ns-card h3 {margin:0 0 .35rem;font-size:1.03rem;}
+.native-settings .ns-card>.ns-hint {margin-bottom:.65rem;}
+.native-settings .ns-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,44%);gap:.8rem;align-items:center;min-height:3.3rem;padding-block:.4rem;}
+.native-settings .ns-row+.ns-row {border-top:1px solid var(--ns-line);}
+.native-settings .ns-row label {font-size:.92rem;overflow-wrap:anywhere;}
+.native-settings .ns-row input:not([type=checkbox]), .native-settings select, .native-settings textarea {
+  max-width:100%;min-width:0;width:100%;min-height:44px; padding:.4rem .55rem; border:1px solid var(--ns-line); border-radius:.5rem;
+  font:inherit;font-size:1rem;color:inherit;background:var(--ns-panel);
+}
+.native-settings textarea {resize:vertical;}
+.native-settings input[type=checkbox] {accent-color:var(--ns-accent);}
+.native-settings .ns-switch {width:1.35rem;height:1.35rem;justify-self:end;margin:.7rem;}
+.native-settings .ns-tools {border:1px solid var(--ns-line);border-radius:.6rem;padding:.55rem .75rem;min-width:0;}
+.native-settings .ns-tools label {display:flex;align-items:center;min-height:44px;gap:.5rem;font-size:.9rem;overflow-wrap:anywhere;}
+.native-settings .ns-actions {display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem;}
+.native-settings .ns-review {margin:.6rem 0;padding:.7rem;border-inline-start:3px solid var(--ns-accent);background:var(--ns-tint);border-radius:.3rem;overflow-wrap:anywhere;}
+.native-settings .ns-review ul {padding-left:1.4rem; margin:.4rem 0;}
+.native-settings .ns-review .ns-hint {margin-bottom:0;}
+.native-settings .ns-bindings {display:grid;grid-template-columns:1fr auto;gap:.5rem;}
+.native-settings .ns-bindings dd {margin:0;}
+.native-settings .ns-advanced {color:var(--ns-accent);text-decoration:none;display:grid;grid-template-columns:minmax(0,1fr) auto;}
+.native-settings .ns-advanced small {grid-column:1;}
+.native-settings .ns-advanced>span {grid-row:1/3;grid-column:2;align-self:center;}
+.native-settings :is(a,button,select,input,textarea):focus-visible {outline:2px solid var(--ns-focus);outline-offset:2px;}
+@media (hover:hover) { .native-settings .ns-group:hover,.native-settings .ns-advanced:hover {background:var(--ns-tint);} }
+@media (max-width:24rem) { .native-settings .ns-row:has(textarea), .native-settings .ns-row:has(input[type=text]) {grid-template-columns:minmax(0,1fr);gap:.35rem;} }
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]) .native-settings :is(.ns-card,.ns-groups,.ns-review) {animation:ns-enter .16s ease-out;}
+  @keyframes ns-enter {from{opacity:.8;transform:translateY(3px);}to{opacity:1;transform:none;}}
+}

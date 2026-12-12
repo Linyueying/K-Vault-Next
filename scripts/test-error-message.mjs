@@ -109,7 +109,7 @@ console.log('\n[5] 页面与前端脚本已不再直接拼接 error 对象');
   ];
   const jsDir = path.join(root, 'assets/js');
   const jsFiles = fs.readdirSync(jsDir, { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && entry.name.endsWith('.js') && entry.name !== 'app-core.js')
+    .filter(entry => entry.isFile() && /\.m?js$/.test(entry.name) && entry.name !== 'app-core.js')
     .map(entry => path.relative(root, path.join(entry.parentPath, entry.name)))
     .sort();
   const code = [...htmlFiles, ...jsFiles].map(rel => [rel, fs.readFileSync(path.join(root, rel), 'utf8')]);

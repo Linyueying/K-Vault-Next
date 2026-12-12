@@ -74,7 +74,7 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
             if (url.pathname === '/api/manage/list') return route.fulfill({json:{success:true,files:[],folders:[],total:0,hasMore:false}});
             if (url.pathname.startsWith('/api/')) return route.fulfill({json:{success:true}});
             const file = workspaceFixtureFile(url.pathname).slice(1);
-            if (file !== 'index.html' && !file.startsWith('assets/')) return route.fulfill({status:404});
+            if (!['index.html','admin.html','upload.html'].includes(file) && !file.startsWith('assets/')) return route.fulfill({status:404});
             try {
               const ext = file.split('.').pop();
               return await route.fulfill({body:readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
@@ -134,7 +134,7 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
           assert.equal(await dock.getByRole('button',{name:'上传设置'}).getAttribute('aria-current'),'true');
           await admin.bringToFront();
           await admin.emulateMedia({ reducedMotion: width === 320 ? 'reduce' : 'no-preference' });
-          await admin.waitForFunction(() => document.querySelector('#admin-app').classList.contains('is-booted'));
+          await admin.waitForFunction(() => document.querySelector('#app.is-booted, #admin-app.is-booted') !== null);
           const panel = name => admin.locator('main.section-host > [data-section="' + name + '"]');
           const slots = reference.getByRole('button');
           const search = panel('files').getByRole('searchbox');

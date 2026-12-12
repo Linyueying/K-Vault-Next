@@ -23,14 +23,14 @@ function fixture(path, method = 'GET', assetResponse) {
   return { context, log };
 }
 
-for (const [route, handler] of [
-  ['/admin/files?q=sample&folder=directory&locate=example', admin],
-  ['/admin/transfers?retry=example', admin],
-  ['/admin/system?airdrop=open', admin],
-  ['/admin.html?q=sample', middleware],
-  ['/upload?folder=directory', onRequestGet],
-  ['/upload.html?retry=example', middleware],
-  ['/upload.html/?folder=directory', middleware],
+for (const [route, handler, documentPath] of [
+  ['/admin/files?q=sample&folder=directory&locate=example', admin, '/admin.html'],
+  ['/admin/transfers?retry=example', admin, '/admin.html'],
+  ['/admin/system?airdrop=open', admin, '/admin.html'],
+  ['/admin.html?q=sample', middleware, '/admin.html'],
+  ['/upload?folder=directory', onRequestGet, '/upload.html'],
+  ['/upload.html?retry=example', middleware, '/upload.html'],
+  ['/upload.html/?folder=directory', middleware, '/upload.html'],
 ]) {
   test('legacy navigation retains original route ' + route, async () => {
     const { context, log } = fixture(route);
@@ -40,7 +40,7 @@ for (const [route, handler] of [
     assert.equal(response.headers.get('Location'), null);
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
     assert.equal(log.length, 1);
-    assert.equal(log[0].url, 'http://localhost/');
+    assert.equal(log[0].url, 'http://localhost' + documentPath);
     assert.equal(log[0].method, 'GET');
     assert.deepEqual([...log[0].headers], []);
   });
@@ -50,6 +50,7 @@ test('legacy HEAD is bodyless; static and non-navigation paths stay separate', a
   const head = fixture('/upload?folder=directory', 'HEAD');
   const result = await onRequestHead(head.context);
   assert.equal(result.status, 200);
+  assert.equal(head.log[0].url, 'http://localhost/upload.html');
   assert.equal(head.log[0].method, 'HEAD');
   assert.equal(result.body, null);
   for (const route of ['/admin/asset.js', '/admin/asset.css']) {
@@ -70,7 +71,7 @@ test('legacy HEAD is bodyless; static and non-navigation paths stay separate', a
   assert.equal(typeof onRequestPost, 'function');
 });
 
-test('missing or redirecting shell fails closed without changing browser location', async () => {
+test('missing or redirecting legacy document fails closed without changing browser location', async () => {
   for (const assetResponse of [
     new Response(null, { status: 301, headers: { Location: '/index.html' } }),
     new Response('bogus', { headers: { 'Content-Type': 'text/plain' } }),

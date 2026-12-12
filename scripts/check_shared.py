@@ -265,7 +265,11 @@ def main():
         if p == 'admin.html':
             html += '\n' + admin_code
         if p == 'index.html':
-            html += '\n' + read('assets/js/home-workbench.js')
+            if '/assets/js/native-workspace/' in html:
+                from glob import glob
+                html += '\n' + '\n'.join(read(p) for p in sorted(glob('assets/js/native-workspace/*.mjs')))
+            else:
+                html += '\n' + read('assets/js/home-workbench.js')
         if p == 'promo.html':
             script = '<script src="./assets/js/promo.js"></script>'
             if html.count(script) != 1 or html.find(script) < html.find('</main>'):

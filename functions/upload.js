@@ -41,8 +41,13 @@ const MB = 1024 * 1024;
 // 128MB isolate 上限 —— 宁可把大文件推去分片通道，也不冒 OOM 风险。
 const DIRECT_UPLOAD_MAX_BYTES = MAX_IN_MEMORY_ASSEMBLY;
 
-export const onRequestGet = serveWorkspacePage;
-export const onRequestHead = serveWorkspacePage;
+export async function onRequestGet(context) {
+  return serveWorkspacePage(context, '/upload.html');
+}
+
+export async function onRequestHead(context) {
+  return serveWorkspacePage(context, '/upload.html');
+}
 
 export const onRequestPost = observeUploadRequest('direct', handleDirectUpload);
 

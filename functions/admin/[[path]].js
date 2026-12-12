@@ -1,7 +1,7 @@
 import { serveWorkspacePage } from '../utils/workspace-page.js';
 
 // Keep the browser URL (including legacy query arguments) while serving the
-// shared shell. The static-asset and non-navigation rules stay the same.
+// legacy admin document in Phase 2. The static-asset and non-navigation rules stay the same.
 /** 带扩展名的路径段（如 `foo.js`、`logo.png`）视为静态资源，不接管。 */
 const HAS_EXTENSION = /\.[a-z0-9]+$/i;
 
@@ -42,5 +42,5 @@ export async function onRequest(context) {
     });
   }
 
-  return serveWorkspacePage(context);
+  return serveWorkspacePage(context, '/admin.html');
 }

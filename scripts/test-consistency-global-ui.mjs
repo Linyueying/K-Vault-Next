@@ -74,7 +74,7 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
         }
         if (u.pathname.startsWith('/api/')) return route.fulfill({json:{}});
         const filename = workspaceFixtureFile(u.pathname);
-        if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html'].includes(filename))) {
+        if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
           try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
             contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }

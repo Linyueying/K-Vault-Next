@@ -1,5 +1,5 @@
 import { readAdminAppSource } from './test-utils.mjs';
-import { readWorkspaceTemplate, readWorkspaceAssets } from './source-pages.mjs';
+import { readPageSource, readWorkspaceTemplate, readWorkspaceAssets } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
 const html = await readWorkspaceTemplate('admin.html');
-const shell = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const shell = await readPageSource('admin.html');
 const source = read('assets/js/admin-upload-ui.js');
 const wait = () => new Promise(resolve => setImmediate(resolve));
 const file = (name, size = 50) => ({ name, size });

@@ -230,7 +230,10 @@
       capability: { type: Object, default: () => ({}) },
       // index 页当前选的存储节点（如 'r2' / 'telegram' / 'auto'），用于默认选中
       defaultNode: { type: String, default: '' },
-      baseUrl: { type: String, default: '' }
+      baseUrl: { type: String, default: '' },
+      // Native workspace gates cloud reads separately from public local sending/receiving.
+      allowCloudPicker: { type: Boolean, default: true },
+      fetchCloud: { type: Function, default: null }
     },
 
     emits: ['close', 'toast', 'request-open'],
@@ -254,6 +257,7 @@
         noticeTone: 'info', // info|warn|error
         pollTimer: null,
         pollBusy: false,
+        startTicket: 0, // Ignore a pending create/join after the owning dialog or session was closed.
         leaving: false, // 正在主动离开（取消/关面板）：在途轮询的回包一律作废
         pausedByIdle: false, // C：等待相位 5 分钟无进展后自动暂停
         lastActivityAt: 0, // 最近一次「世界变了」的时间戳（状态/文件数/进度）
@@ -502,7 +506,7 @@
       } catch (e) { /* 非浏览器环境忽略 */ }
       try {
         const p = new URLSearchParams(window.location.search).get('airdrop');
-        if (CODE_PATTERN.test(p || '')) {
+        if (this.mayReceive && CODE_PATTERN.test(p || '')) {
           this.pendingCode = p;
           this.$emit('request-open');
         }
@@ -512,6 +516,8 @@
     },
 
     beforeUnmount() {
+      ++this.startTicket;
+      this.leaving = true;
       try {
         document.removeEventListener('visibilitychange', this.onVisibilityChange);
       } catch (e) { /* 非浏览器环境忽略 */ }
@@ -535,7 +541,7 @@
           this.noticeTone = 'warn';
           return;
         }
-        if (this.pendingCode) {
+        if (this.pendingCode && this.mayReceive) {
           this.role = 'recv';
           this.joinCode = this.pendingCode;
           this.pendingCode = '';
@@ -545,6 +551,8 @@
       },
 
       onClose() {
+        ++this.startTicket;
+        if (!this.code && !this.token) this.busy = false;
         this.stopPolling();
         this.stopScan();
         if (this.code && this.token && this.inFlight) {
@@ -567,6 +575,7 @@
       },
 
       reset() {
+        ++this.startTicket;
         this.stopPolling();
         this.stopTick();
         /* 必须停扫码：收端点「扫码」后直接点取消，走的就是 reset() 这条路。
@@ -617,12 +626,14 @@
 
       // ── 发端 ──────────────────────────────────────────
       async chooseSend() {
+        if (this.busy || this.leaving) return;
         AdSound.unlock(); // 手势内解锁音频上下文（浏览器自动播放策略）
         if (!this.maySend) {
           this.notice = '当前身份不能发起投送，请登录后重试。';
           this.noticeTone = 'warn';
           return;
         }
+        const ticket = ++this.startTicket;
         this.busy = true;
         this.errorMsg = '';
         try {
@@ -630,6 +641,7 @@
             method: 'POST', cache: 'no-store'
           }));
           const data = await res.json().catch(() => ({}));
+          if (ticket !== this.startTicket || this.leaving || !this.maySend) return;
           if (!window.KVaultAirdropWire.confirmed(res, data)) {
             this.errorMsg = data.error || '创建投送房间失败。';
             this.notice = this.errorMsg;
@@ -652,10 +664,11 @@
           this.lastActivityAt = Date.now();
           this.startPolling();
         } catch (e) {
+          if (ticket !== this.startTicket) return;
           this.notice = '网络异常，无法创建投送房间。';
           this.noticeTone = 'error';
         } finally {
-          this.busy = false;
+          if (ticket === this.startTicket) this.busy = false;
         }
       },
 
@@ -684,7 +697,7 @@
       },
 
       async joinRoom() {
-        if (this.busy) return;
+        if (this.busy || this.leaving || !this.mayReceive) return;
         AdSound.unlock();
         const code = this.joinCode.trim();
         if (!CODE_PATTERN.test(code)) {
@@ -692,10 +705,12 @@
           this.noticeTone = 'warn';
           return;
         }
+        const ticket = ++this.startTicket;
         this.busy = true;
         try {
           const res = await fetch(this.api('/api/airdrop/join'), window.KVaultAirdropWire.jsonPost({ code }));
           const data = await res.json().catch(() => ({}));
+          if (ticket !== this.startTicket || this.leaving || !this.mayReceive) return;
           if (!window.KVaultAirdropWire.confirmed(res, data)) {
             this.errorMsg = data.error || '加入失败。';
             this.notice = this.errorMsg;
@@ -712,10 +727,11 @@
           this.playLinkPulse();
           this.startPolling();
         } catch (e) {
+          if (ticket !== this.startTicket) return;
           this.notice = '网络异常，无法连接对方。';
           this.noticeTone = 'error';
         } finally {
-          this.busy = false;
+          if (ticket === this.startTicket) this.busy = false;
         }
       },
 
@@ -1061,10 +1077,12 @@
        * 看到过期结果。
        */
       async pickCloud() {
+        if (!this.allowCloudPicker) return;
         this.cloudOpen = true;
         this.cloudLoading = true;
         try {
-          const res = await fetch(this.api('/api/manage/list?limit=200'), {
+          const readCloud = this.fetchCloud || fetch;
+          const res = await readCloud(this.api('/api/manage/list?limit=200'), {
             credentials: 'same-origin',
             cache: 'no-store'
           });
@@ -1575,7 +1593,7 @@
           <button class="ad-btn ad-btn--primary" @click="pickLocal">
             <i aria-hidden="true" class="fas fa-folder-open"></i><span>从本地选取</span>
           </button>
-          <button class="ad-btn" @click="pickCloud" :disabled="cloudLoading">
+          <button v-if="allowCloudPicker" class="ad-btn" @click="pickCloud" :disabled="cloudLoading">
             <i aria-hidden="true" class="fas fa-cloud-arrow-up"></i><span>{{ cloudLoading ? '读取中…' : '从云端选取' }}</span>
           </button>
         </div>

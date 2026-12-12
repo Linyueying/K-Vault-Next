@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import {ROOT} from './test-utils.mjs';
+
+const enabled=Boolean(process.env.KVAULT_FIRST_PAINT_BROWSER);
+const origin='https://native-workspace-fixture.invalid';
+const mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.mjs':'application/javascript',
+  '.svg':'image/svg+xml','.woff2':'font/woff2','.png':'image/png','.webp':'image/webp'};
+const privateRoute=path=>/^\/api\/(?:manage(?:\/|$)|admin(?:\/|$)|status$)/.test(path);
+const staticCode=path=>/^\/assets\/[^?]+\.(?:m?js|css)$/.test(path);
+const rootSelector='#workspace-entry';
+const layout='nav[aria-label="工作台分区"]';
+const role={admin:{authenticated:true,authRequired:true},
+  guest:{authenticated:false,authRequired:true,uploadBootstrap:{version:1,status:200,storage:{guestUpload:{enabled:true}}}},
+  open:{authenticated:true,authRequired:false}};
+
+async function createBrowser() {
+  const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
+  return chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+}
+
+async function pageFixture(browser,{width=360,theme='dark',auth=role.admin}={}) {
+  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce'});
+  const page=await ctx.newPage(), requests=[], errors=[];
+  await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
+  page.on('request',r=>requests.push(new URL(r.url()).pathname));
+  page.on('pageerror',err=>errors.push(err.message));
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==='/api/auth/check'){
+      const response=typeof auth==='function'?await auth():auth;
+      return response instanceof Response?route.fulfill({status:response.status,body:await response.text()}):route.fulfill({json:response});
+    }
+    if(url.pathname==='/api/site-branding')return route.fulfill({json:{siteName:'原生工作台合成站点'}});
+    if(url.pathname==='/api/status')return route.fulfill({json:{r2:{available:true,enabled:true}}});
+    if(url.pathname==='/api/manage/list')return route.fulfill({json:{success:true,keys:[],after:null,hasMore:false}});
+    if(url.pathname==='/api/manage/folders')return route.fulfill({json:{success:true,folders:[]}});
+    if(url.pathname==='/api/manage/settings')return route.fulfill({json:{success:true}});
+    if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});
+    const file=url.pathname==='/'?'/index.html':url.pathname==='/promo'?'/promo.html':url.pathname;
+    if(!/^\/(?:assets\/[A-Za-z0-9_.\/-]+|index\.html|promo\.html|login\.html)$/.test(file)||file.includes('..'))return route.fulfill({status:404});
+    try {
+      const body=await readFile(path.join(ROOT,file.slice(1)));
+      return route.fulfill({body,contentType:mime[path.extname(file)]||'application/octet-stream'});
+    } catch {return route.fulfill({status:404});}
+  });
+  return {ctx,page,requests,errors};
+}
+
+test('browser: native entry paints before auth and never requests code on section switches',
+  {skip:!enabled,timeout:60_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme] of [[1100,'light'],[360,'dark']]){
+      const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+      const f=await pageFixture(browser,{width,theme,auth:()=>{entered.resolve();return gate.promise;}});
+      try {
+        const {page,requests,errors}=f;
+        await page.goto(origin+'/',{waitUntil:'domcontentloaded'});
+        await entered.promise;
+        await page.locator(layout).waitFor();
+        await page.locator('#workspace-content').waitFor();
+        assert.equal(await page.locator(rootSelector).getAttribute('data-auth-state'),'pending');
+        assert.equal(requests.some(privateRoute),false);
+        assert.equal(await page.getByText('正在加载工作台',{exact:false}).count(),0);
+        gate.resolve(role.admin);
+        await page.locator(rootSelector+'[data-workspace-ready][data-auth-state=admin]').waitFor();
+        await page.locator('[data-native-upload-ready]').waitFor();
+        await page.waitForLoadState('networkidle');
+        const start=requests.length;
+        await page.evaluate(()=>{window.__nativeHomeDom=document.querySelector('[data-native-view=home]');});
+        for(const area of ['files','settings','home']){
+          await page.locator(layout+' a[data-section="'+area+'"]').click();
+          await page.locator('[data-native-view="'+area+'"]').waitFor();
+          assert.equal(await page.locator(layout).count(),1);
+        }
+        assert.equal(await page.evaluate(()=>window.__nativeHomeDom===document.querySelector('[data-native-view=home]')),true);
+        assert.deepEqual(requests.slice(start).filter(staticCode),[]);
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+        assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+        assert.deepEqual(errors,[]);
+      } finally {gate.resolve(role.admin);await f.ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: signed-out users see promo, guest and open credentials cannot open private file views',
+  {skip:!enabled,timeout:60_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [auth,expected] of [[role.guest,'guest'],[role.open,'open']]){
+      const f=await pageFixture(browser,{auth});
+      try {
+        const {page,requests}=f;
+        const returnTo='/?view=settings&group=storage#return-fixture';
+        await page.goto(origin+returnTo);
+        await page.waitForURL(u=>/^\/promo(?:\.html)?$/.test(u.pathname));
+        assert.equal(new URL(page.url()).searchParams.get('from'),returnTo);
+        if(expected==='guest') await page.waitForFunction(()=>new URL(document.querySelector('[data-promo-login]').href).searchParams.get('redirect')==='/?view=settings&group=storage#return-fixture');
+        else await page.waitForFunction(()=>document.querySelector('[data-promo-login]')?.getAttribute('href')==='/?upload=1');
+        assert.equal(requests.some(privateRoute),false);
+        await page.goto(origin+'/?upload=1');
+        await page.locator(rootSelector+'[data-workspace-ready][data-auth-state="'+expected+'"]').waitFor();
+        await page.locator('[data-native-upload-ready]').waitFor();
+        assert.equal(await page.locator(layout+' a[data-section="files"]').getAttribute('aria-disabled'),'true');
+        assert.equal(await page.locator('[data-native-view="files"]').count(),0);
+        assert.equal(requests.some(privateRoute),false);
+      } finally {await f.ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: failure does not fetch private data and explicit retry restores admitted workbench',
+  {skip:!enabled,timeout:40_000},async()=>{
+  const browser=await createBrowser();
+  let attempts=0;
+  try {
+    const f=await pageFixture(browser,{auth:()=>++attempts===1?new Response('test-only failure',{status:503}):role.admin});
+    try {
+      const {page,requests}=f;
+      await page.goto(origin+'/');
+      await page.locator(rootSelector+'[data-auth-state=error]').waitFor();
+      assert.equal(requests.some(privateRoute),false);
+      await page.getByRole('button',{name:/重试/}).click();
+      await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
+      await page.locator('[data-native-upload-ready]').waitFor();
+      assert.equal(attempts,2);
+    } finally {await f.ctx.close();}
+  } finally {await browser.close();}
+});

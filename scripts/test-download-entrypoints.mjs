@@ -554,7 +554,7 @@ test('actual Show button keeps the permission gate and closes with the normal li
   assert.equal(calls[1][1].source, 'show');
 });
 
-for (const page of ['index.html', 'index2.html']) {
+for (const page of ['index2.html']) {
   test(page + ': real delivery callback uses scheduler before GET and posts the receipt only after handoff', async () => {
     const calls = [];
     const h = mount('home', { fetch: async (path, options) => {
@@ -591,11 +591,47 @@ for (const page of ['index.html', 'index2.html']) {
   });
 }
 
+test('native Home uses the shared Airdrop receiver and confirms receipt after handoff', async () => {
+  const html=source('index.html');
+  const order=['/assets/js/airdrop-wire.js','/assets/js/airdrop.js','/assets/js/native-workspace/app.mjs'].map(s=>html.indexOf(s));
+  assert.ok(order[0]>=0&&order[1]>order[0]&&order[2]>order[1], 'wire then component then entry');
+  assert.match(source('assets/js/native-workspace/app.mjs'), /app\.component\('airdrop-panel',window\.AirdropPanel\)/);
+  assert.match(source('assets/js/native-workspace/home.mjs'), /<airdrop-panel\b/);
+  const events=[];
+  const fetched=async (url,init={})=>{
+    const route=new URL(url,'https://vault.test').pathname,method=init.method||'GET';
+    events.push(method+' '+route);
+    if(method==='GET') return new Response(new Uint8Array([1,2,3]),{
+      headers:{'X-KVault-Download-Receipt':'sent-by-server','Content-Length':'3'},
+    });
+    if(route==='/api/airdrop/download'){
+      assert.ok(events.includes('browser handed off'));
+      assert.equal(new Headers(init.headers).get('X-KVault-Download-Receipt'),'sent-by-server');
+    }
+    return Response.json({ok:true});
+  };
+  const win={KVault:{scheduleDownload:async args=>{
+    const file=await args.loadBlob();
+    assert.equal(file.blob.size,3);
+    events.push('browser handed off');
+    return {kind:'handed-off',method:'blob',size:file.blob.size};
+  }}};
+  const ctx={window:win,fetch:fetched,Headers,Response,Blob,URL,URLSearchParams,AbortController,Uint8Array,setTimeout,clearTimeout};
+  vm.runInNewContext(source('assets/js/airdrop-wire.js')+'\n'+source('assets/js/airdrop.js'),ctx);
+  const receiver={leaving:false,phase:'linked',session:{files:[{size:3,name:'fixture.bin'}]},
+    riskAccepted:true,code:'123456',token:'fixture-receipt-owner',api:path=>path,
+    stopPolling(){},onFinished(){events.push('finished');},failWith(message){assert.fail(message);}};
+  await win.AirdropPanel.methods.beginDownload.call(receiver);
+  assert.equal(receiver.phase,'done');
+  assert.deepEqual(events,['GET /api/airdrop/download','browser handed off',
+    'POST /api/airdrop/download','POST /api/airdrop/complete','finished']);
+});
+
 test('review and browser actions do not reintroduce executable download bypasses', async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const pages = readdirSync(root).filter(name => name.endsWith('.html'));
   const javascript = readdirSync(join(root, 'assets/js'), { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && entry.name.endsWith('.js') && entry.name !== 'download-engine.js')
+    .filter(entry => entry.isFile() && /\.m?js$/.test(entry.name) && entry.name !== 'download-engine.js')
     .map(entry => relative(root, join(entry.parentPath, entry.name)));
   const parts = [...pages, ...javascript].map(path => [path, source(path)]);
   const workspaceViews = ['index.html', 'upload.html', 'admin.html'];

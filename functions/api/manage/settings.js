@@ -350,7 +350,7 @@ function validateStorage(input) {
  * 层 trim / 截断）。这里只负责"非字符串 / 超长"这类硬错误；空串在归一化时
  * 回落到环境变量基线（= K-Vault-NEXT），所以不算错误 —— 那是"恢复默认"的正常操作。
  */
-function validateBranding(input) {
+function validateBranding(input, env) {
     if (!input || typeof input !== 'object') return { error: 'branding 必须是对象。' };
     if (input.siteName === undefined && input.siteTitle === undefined) {
         return { ok: true, value: {} };
@@ -366,7 +366,14 @@ function validateBranding(input) {
     if (errName) return { error: errName };
     const errTitle = check(input.siteTitle, 'siteTitle');
     if (errTitle) return { error: errTitle };
-    return { ok: true, value: {} };
+    // saveRuntimeConfig merges against the currently saved value. Omitted fields
+    // stay intact; only an explicitly cleared field selects its deployment default.
+    const baseline = readBrandingConfigFromEnv(env);
+    const value = {};
+    for (const key of ['siteName', 'siteTitle']) {
+        if (input[key] !== undefined) value[key] = input[key].trim() || baseline[key];
+    }
+    return { ok: true, value };
 }
 
 /**
@@ -672,7 +679,7 @@ export async function onRequestPost(context) {
     if (uploadInput) checks.push(['upload', validateUpload(uploadInput), uploadInput]);
     if (downloadInput) checks.push(['download', { value: { telegramLiveEnabled: downloadInput.telegramLiveEnabled } }, downloadInput]);
     if (storageInput) checks.push(['storage', validateStorage(storageInput), storageInput]);
-    if (brandingInput) checks.push(['branding', validateBranding(brandingInput), brandingInput]);
+    if (brandingInput) checks.push(['branding', validateBranding(brandingInput, env), brandingInput]);
     if (airdropInput) checks.push(['airdrop', validateAirdrop(airdropInput), airdropInput]);
     if (webdavInput) checks.push(['webdav', validateWebdavServer(webdavInput), webdavInput]);
     if (mcpInput) checks.push(['mcp', validateMcp(mcpInput), mcpInput]);

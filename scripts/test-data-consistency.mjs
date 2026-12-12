@@ -1,3 +1,4 @@
+import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
 import './test-consistency-telegram-api.mjs';
 import './test-consistency-targets.mjs';
 import assert from 'node:assert/strict';
@@ -267,8 +268,8 @@ test('browser: real admin read-only report handles retry, coverage and paging on
         if (u.pathname === '/api/admin/d1-upgrade') return request.fulfill({json:{phase:'ready'}});
         if (u.pathname === '/api/manage/settings') return request.fulfill({json:{success:true}});
         if (u.pathname.startsWith('/api/')) return request.fulfill({status:404, json:{}});
-        const filename = u.pathname === '/admin/system' ? '/index.html' : u.pathname;
-        if (!filename.includes('..') && (filename.startsWith('/assets/') || filename === '/index.html')) {
+        const filename = workspaceFixtureFile(u.pathname);
+        if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/admin.html'].includes(filename))) {
           try { return await request.fulfill({body:readFileSync(path.join(ROOT, filename)),
             contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }

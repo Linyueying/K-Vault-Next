@@ -12,27 +12,24 @@ from page_sources import pages, read_page
 def with_page_styles(path, html):
     """展开实际装载的页面专用样式，沿用原有逐页检查。"""
     page = os.path.basename(path)
+    native_entry = page == 'index.html' and '/assets/js/native-workspace/' in html
     stylesheets = {
-        'admin.html': 'assets/css/admin.css',
-        'index.html': 'assets/css/home-workbench.css',
-        'promo.html': 'assets/css/promo.css',
+        'admin.html': ['assets/css/admin.css'],
+        'index.html': ['assets/css/home-workbench.css', 'assets/css/workspace-shell.css'],
+        'promo.html': ['assets/css/promo.css'],
     }
-    relative = stylesheets.get(page)
-    if relative is None:
-        return html
-    tag = (f'<link rel="stylesheet" href="./{relative}" />' if page == 'promo.html'
-           else f'<link rel="stylesheet" href="/{relative}">')
-    if html.partition('</head>')[0].count(tag) != 1:
-        raise SystemExit(f'[检查] {page} 的 head 必须同步加载唯一的 {relative}')
-    css_path = os.path.join(os.path.dirname(path), relative)
-    with io.open(css_path, encoding='utf-8') as f:
-        html = html.replace(tag, '<style>' + f.read() + '</style>', 1)
-    if page == 'index.html':
-        shell = 'assets/css/workspace-shell.css'
-        tag = f'<link rel="stylesheet" href="/{shell}">'
+    styles = stylesheets.get(page, [])
+    if native_entry:
+        styles = re.findall(r'<link[^>]+rel="stylesheet"[^>]+href="/(assets/css/native-workspace[-\w]*\.css)"', html)
+        if not styles or len(set(styles)) != len(styles):
+            raise SystemExit('[检查] index.html 须在 head 声明无重复的原生工作台样式')
+    for relative in styles:
+        tag = (f'<link rel="stylesheet" href="./{relative}" />' if page == 'promo.html'
+               else f'<link rel="stylesheet" href="/{relative}">')
         if html.partition('</head>')[0].count(tag) != 1:
-            raise SystemExit('[检查] index.html 缺工作台壳样式')
-        with io.open(os.path.join(os.path.dirname(path), shell), encoding='utf-8') as f:
+            raise SystemExit(f'[检查] {page} 的 head 必须同步加载唯一的 {relative}')
+        css_path = os.path.join(os.path.dirname(path), relative)
+        with io.open(css_path, encoding='utf-8') as f:
             html = html.replace(tag, '<style>' + f.read() + '</style>', 1)
     return html
 
@@ -66,7 +63,7 @@ def check(path):
             problems.append('style@%d: 花括号未配平，剩余 %d' % (line, depth))
 
     # 2) 内联 CSS 里是否仍在重复定义共享层已提供的关键帧
-    n = len(re.findall(r'@keyframes', html))
+    n = len(re.findall(r'@keyframes', source))
     if n:
         problems.append('内联仍定义 %d 处 @keyframes（应只在 design-system.css）' % n)
 

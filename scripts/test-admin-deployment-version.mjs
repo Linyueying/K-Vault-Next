@@ -88,7 +88,7 @@ test('browser: version module stays off the files and auth path, then works on d
             await moduleGate.promise;
           }
           const filename = workspaceFixtureFile(u.pathname);
-          if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html'].includes(filename))) {
+          if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
             try { return await route.fulfill({body:readFileSync(path.join(ROOT, filename)),
               contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
           }
@@ -99,7 +99,7 @@ test('browser: version module stays off the files and auth path, then works on d
         const state = panel.getByRole('status');
         try {
           await Promise.all([page.waitForResponse(origin + '/api/auth/check?upload=1'), page.goto(origin + '/admin/files')]);
-          await page.locator('#admin-app.is-booted').waitFor();
+          await page.locator('#app.is-booted, #admin-app.is-booted').waitFor();
           assert.deepEqual([modules,versionCalls],[0,0]);
           const maintenance = '/admin/system#maintenance-settings';
           session = {authRequired:true,authenticated:false};

@@ -54,7 +54,7 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
           }
           if(url.pathname.startsWith('/api/')) return route.fulfill({json:{}});
           const filename=workspaceFixtureFile(url.pathname);
-          if(!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html'].includes(filename))) {
+          if(!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
             try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
               contentType:mime[path.extname(filename)]||'application/octet-stream'}); } catch {}
           }
