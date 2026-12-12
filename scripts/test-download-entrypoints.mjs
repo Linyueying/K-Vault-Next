@@ -595,7 +595,7 @@ test('native Home uses the shared Airdrop receiver and confirms receipt after ha
   const html=source('index.html');
   const order=['/assets/js/airdrop-wire.js','/assets/js/airdrop.js','/assets/js/native-workspace/app.mjs'].map(s=>html.indexOf(s));
   assert.ok(order[0]>=0&&order[1]>order[0]&&order[2]>order[1], 'wire then component then entry');
-  assert.match(source('assets/js/native-workspace/app.mjs'), /app\.component\('airdrop-panel',window\.AirdropPanel\)/);
+  assert.match(source('assets/js/native-workspace/app.mjs'), /app\.component\('airdrop-panel',(?:win|window)\.AirdropPanel\)/);
   assert.match(source('assets/js/native-workspace/home.mjs'), /<airdrop-panel\b/);
   const events=[];
   const fetched=async (url,init={})=>{
