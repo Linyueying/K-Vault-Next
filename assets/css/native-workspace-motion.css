@@ -12,9 +12,22 @@
    data changes (sort/filter/append) and reserve the async directory control. */
 [data-nv-swapping-files] .nf-view .nf-item-move { transition: none; }
 .nf-view .nf-pathline { min-height: var(--h-ctrl-lg); }
-html[data-perf="low"] .nf-view .nf-item-enter-from { transform: none; opacity: 1; }
-html[data-perf="low"] .nf-view .nf-item-enter-active { transition: none; }
 @media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-sheet [data-nv-enter] {
+    animation: kv-content-in var(--dur-fast) var(--ease-fluid) backwards;
+  }
+  html:not([data-perf=low]):not([data-native-covered]) .nf-view :is(.nf-stage,.nf-sheet) {
+    transition: min-height var(--dur-base) var(--ease-fluid);
+  }
+  html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-item-enter-active {
+    transition: transform var(--dur-base) var(--ease-fluid), opacity var(--dur-fast) var(--ease-fluid);
+  }
+  html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-item-enter-from:not(.nf-item-move) {
+    transform: translate3d(0, var(--sp-1), 0); opacity: .6;
+  }
+  html:not([data-perf=low]):not([data-native-covered]) #workspace-entry:not([data-nv-swapping-files]) .nf-view .nf-item-move {
+    transition: transform var(--dur-base) var(--ease-fluid);
+  }
   html:not([data-perf="low"]):not([data-native-covered]) .nv-dock[data-nv-travel]::before {
     transition: transform var(--dur-slow) var(--ease-apple);
   }
@@ -32,10 +45,6 @@ html[data-perf="low"] .nf-view .nf-item-enter-active { transition: none; }
   }
   html:not([data-perf="low"]):not([data-native-covered]) .nv-main > [data-nv-enter="previous"] {
     --nv-shift: max(-1.6vw, -10px);
-  }
-  /* Keep the Files workspace anchored. Only local directory/view changes slide. */
-  html:not([data-perf="low"]):not([data-native-covered]) .nv-main > [data-native-view="files"][data-nv-enter] {
-    --nv-shift: 0px;
   }
 }
 @keyframes nv-page-reveal {

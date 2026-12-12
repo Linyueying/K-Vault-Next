@@ -232,9 +232,10 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
       await window.Vue.nextTick();
       const visible=[...document.querySelectorAll('[data-native-view]')].filter(el=>getComputedStyle(el).display!=='none');
       const current=visible[0],lens=getComputedStyle(nav,'::before');
+      const subject=current.querySelector('.nf-content') || current;
       return {active:nav.querySelector('[aria-current="page"]').dataset.section,
-        visible:visible.map(el=>el.dataset.nativeView),motion:getComputedStyle(current).animationName,
-        direction:current.getAttribute('data-nv-enter'),travel:lens.transitionProperty==='transform'&&parseFloat(lens.transitionDuration)>0,
+        visible:visible.map(el=>el.dataset.nativeView),motion:getComputedStyle(subject).animationName,
+        direction:subject.getAttribute('data-nv-enter'),travel:lens.transitionProperty==='transform'&&parseFloat(lens.transitionDuration)>0,
         overflow:document.documentElement.scrollWidth>innerWidth+1};
     },section);
     await aligned();
@@ -244,7 +245,7 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     assert.deepEqual(selected,{active:'settings',visible:['settings'],motion:'nv-page-reveal',direction:'next',travel:true,overflow:false});
     const back=await step('home');
     assert.equal(back.direction,'previous');assert.deepEqual(back.visible,['home']);
-    assert.equal((await step('files')).direction,'next');
+    assert.equal((await step('files')).motion,'kv-content-in');
     await aligned();
     await page.locator('[data-nv-enter]').waitFor({state:'detached'});
     assert.equal((await step('files')).motion,'none','same link does not replay');
@@ -257,17 +258,17 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.deepEqual(await step('settings'),{active:'settings',visible:['settings'],motion:'none',direction:null,travel:false,overflow:false});
     await page.emulateMedia({reducedMotion:'no-preference'});
-    assert.equal((await step('files')).motion,'nv-page-reveal');
+    assert.equal((await step('files')).motion,'kv-content-in');
     await page.evaluate(()=>document.documentElement.dataset.perf='low');
     await page.locator('[data-nv-enter]').waitFor({state:'detached',timeout:2000});
     assert.deepEqual(await step('home'),{active:'home',visible:['home'],motion:'none',direction:null,travel:false,overflow:false});
     await page.evaluate(()=>delete document.documentElement.dataset.perf);
-    assert.equal((await step('files')).motion,'nv-page-reveal');
+    assert.equal((await step('files')).motion,'kv-content-in');
     const concealed=await page.evaluate(()=>{
       Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
       document.dispatchEvent(new Event('visibilitychange'));
       const view=document.querySelector('[data-native-view=files]');
-      return [getComputedStyle(view).visibility,view.hasAttribute('data-nv-enter'),document.querySelector('.nv-dock').hasAttribute('data-nv-travel')];
+      return [getComputedStyle(view).visibility,!!view.querySelector('[data-nv-enter]'),document.querySelector('.nv-dock').hasAttribute('data-nv-travel')];
     });
     assert.deepEqual(concealed,['hidden',false,false]);
     assert.deepEqual(errors,[]);
@@ -299,6 +300,10 @@ test('browser: Files replaces folders in place without stale rows, a second vert
     const height=await page.locator('.nf-list').evaluate(el=>el.offsetHeight);
     await page.evaluate(()=>{
       window.frames=[];
+      window.entrances=[];
+      document.addEventListener('animationstart',event=>{
+        if(event.animationName==='kv-content-in')window.entrances.push([event.target.className,event.target.querySelectorAll('.nf-entry').length]);
+      });
       const sample=()=>{
         const list=document.querySelector('.nf-list');
         const prefix=document.querySelector('.nf-crumbs li + li')?'child-':'root-';
@@ -322,12 +327,19 @@ test('browser: Files replaces folders in place without stale rows, a second vert
     await page.locator('.nf-crumbs li + li').waitFor();
     assert.equal(await page.locator('.nf-entry').count(),0,'the previous directory cannot stay clickable while reading');
     assert.ok(await page.locator('.nf-stage').evaluate(el=>el.offsetHeight)>=height,'the original height survives a slow response');
+    // Deliberately outlast 160ms: no wasted reveal on a loading placeholder.
+    await page.waitForTimeout(210);
+    assert.deepEqual(await page.evaluate(()=>window.entrances),[]);
+    assert.ok(await page.locator('.nf-sheet').evaluate(el=>el.offsetHeight)>=height);
     child.resolve();
     await page.locator('.nf-entry').nth(39).waitFor();
+    await page.waitForFunction(()=>window.entrances.length>0);
+    await page.locator('.nf-content[data-nv-enter]').waitFor({state:'detached'});
+    assert.deepEqual(await page.evaluate(()=>window.entrances),[['nf-content',40]]);
     for(const mode of ['grid','list']){
       await tap(page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1));
       await page.locator('.nf-list--'+mode+' .nf-entry').nth(39).waitFor();
-      await page.waitForFunction(()=>!document.querySelector('.nf-item-enter-active,[data-nv-panel-enter]'));
+      await page.waitForFunction(()=>!document.querySelector('.nf-item-enter-active,[data-nv-enter]'));
     }
     const frames=await page.evaluate(()=>{cancelAnimationFrame(window.raf);return window.frames;});
     assert.ok(frames.length>2);
@@ -360,7 +372,7 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         const folder=n=>page.getByRole('button',{name:'打开文件夹 '+n,exact:true});
         const y=()=>page.evaluate(()=>scrollY);
         const settled=()=>page.waitForFunction(()=>!document.querySelector('.nf-sync,.nf-item-enter-active')&&
-          !document.querySelector('.nf-stage').getAnimations().length);
+          !document.querySelector('.nf-stage').getAnimations().length&&!document.querySelector('.nf-sheet').getAnimations().length);
         const center=el=>el.evaluate(e=>{scrollTo(0,scrollY+e.getBoundingClientRect().top-innerHeight/2);return scrollY;});
         const tap=async el=>{
           const b=await el.boundingBox();
@@ -444,12 +456,12 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
             find('.nv-dock a[data-section="'+to+'"]').click();
             await window.Vue.nextTick();
           };
-          const view=find('[data-native-view=files]'),rows=[...find('.nf-list').children];
-          const elements=[find('.nf-file-areas'),find('.nf-search'),rows[0],rows[16],rows.at(-1)];
+          const view=find('[data-native-view=files]'),sheet=find('.nf-content'),surface=find('.nf-sheet'),rows=[...find('.nf-list').children];
+          const elements=[find('.nf-file-areas'),find('.nf-search'),surface,rows[0],rows[16],rows.at(-1)];
           const coords=()=>elements.map(e=>e.getBoundingClientRect().top);
           scrollTo(0,480);
           const y=scrollY,expected=coords();
-          let drift=0;
+          let drift=0,unexpected=false;
           for(const from of ['home','settings']){
             await go(from);scrollTo(0,300);await frame();
             if(from==='home')await go('files');
@@ -462,15 +474,21 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
             do {
               await frame();
               if(performance.now()>deadline)throw new Error('Files transition did not settle');
-              drift=Math.max(drift,Math.abs(scrollY-y),...coords().map((v,i)=>Math.abs(v-expected[i])));
-            } while(view.hasAttribute('data-nv-enter'));
+              // Only the shared sheet may move (4px down to rest). Navigation, search
+              // and each row relative to the sheet must remain exactly anchored.
+              const pose=new DOMMatrixReadOnly(getComputedStyle(sheet).transform);
+              unexpected ||= getComputedStyle(surface).opacity!=='1' || pose.m42 < -.01 || pose.m42>4.01 || !!pose.m41 || getComputedStyle(view).animationName!=='none' ||
+                !!view.querySelector('.nf-item-enter-active,.nf-item-move') || rows.some(el=>!el.isConnected);
+              drift=Math.max(drift,Math.abs(scrollY-y),...coords().map((v,i)=>Math.abs(v-expected[i]-(i>=3?pose.m42:0))));
+            } while(sheet.hasAttribute('data-nv-enter'));
           }
           const select=find('.nf-file-sort select');
           select.value='dateAsc';select.dispatchEvent(new Event('change',{bubbles:true}));
           await window.Vue.nextTick();
-          return {y,drift,sortMoves:!!find('.nf-item-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
+          return {y,drift,unexpected,sortMoves:!!find('.nf-item-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
         });
         assert.ok(result.y>0);
+        assert.equal(result.unexpected,false,'only the incoming sheet may play one short reveal');
         assert.ok(result.drift<1,width+'px: vertical jump of '+result.drift+'px');
         assert.equal(result.current,'files');
         assert.ok(result.sortMoves,'real row reordering still animates');
@@ -479,6 +497,46 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
     }
   } finally {await browser.close();}
 });
+test('browser: Files uses one short reveal, retained keys, and position-only sorting without a stagger',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:390});
+    const keys=Array.from({length:43},(_,i)=>({name:'item-'+i+'.txt',metadata:{
+      TimeStamp:1000-i,fileSize:68,storageType:'r2',folderPath:''}}));
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+    await page.goto(origin+'/?view=files');
+    await page.locator('.nf-entry').nth(39).waitFor();
+    const cold=await page.evaluate(()=>[...document.querySelectorAll('[data-nv-enter],.nf-item-enter-active')].length);
+    assert.equal(cold,0,'no per-row entrance on the primary read');
+    const measured=await page.evaluate(async()=>{
+      const el=s=>document.querySelector(s),tick=()=>window.Vue.nextTick();
+      const row=el('.nf-entry'), sheet=el('.nf-content');
+      el('.nf-view-toggle button:last-child').click(); await tick();
+      const anim=sheet.getAnimations().find(a=>a.animationName==='kv-content-in');
+      const timing=anim.effect.getTiming(),initial=anim.effect.getKeyframes()[0];
+      const unchanged=row===el('.nf-entry')&&!el('.nf-item-enter-active');
+      el('.nf-view-toggle button:first-child').click(); await tick();
+      const count=sheet.getAnimations().filter(a=>a.animationName==='kv-content-in').length;
+      await Promise.allSettled(sheet.getAnimations().map(a=>a.finished));
+      el('.nf-bottom button').click(); await tick();
+      const entering=[...sheet.querySelectorAll('.nf-item-enter-active')];
+      const props=entering.map(e=>{const c=getComputedStyle(e);return [c.transitionDuration,c.transitionDelay,new DOMMatrixReadOnly(c.transform).m42];});
+      const selected=el('.nf-file-sort select');
+      selected.value='dateAsc'; selected.dispatchEvent(new Event('change',{bubbles:true})); await tick();
+      const moved=el('.nf-item-move'),css=getComputedStyle(moved);
+      return {duration:timing.duration,fill:timing.fill,offset:new DOMMatrixReadOnly(initial.transform).m42,
+        opacity:Number(initial.opacity),unchanged,count,props,move:[css.transitionDuration,css.transitionProperty],
+        last:sheet.querySelector('.nf-entry:last-child')===row};
+    });
+    assert.deepEqual(measured,{duration:160,fill:'backwards',offset:4,opacity:.6,unchanged:true,count:1,
+      props:Array.from({length:3},()=>['0.24s, 0.16s','0s, 0s',4]),move:['0.24s','transform'],last:true});
+    await page.waitForFunction(()=>!document.querySelector('.nf-item-move,.nf-item-enter-active,[data-nv-enter]'));
+    assert.deepEqual(errors,[]);
+  } finally {await browser.close();}
+});
+
 test('browser: Files commands float above list and grid, restore focus and retire on cover or Back',
   {skip:!enabled,timeout:50_000},async()=>{
   const browser=await createBrowser();

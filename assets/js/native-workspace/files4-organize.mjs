@@ -163,8 +163,8 @@ export function useFileOrganizer(ws,ctx){
     if(!p||!ctx.ready()||!ctx.has(p))return [];
     return [btn('重命名文件夹',e=>folder(p,e,'rename-folder')),btn('移动文件夹',e=>folder(p,e,'move-folder'))];
   }
-  function header(p,canCreate){
-    return [canCreate&&ctx.ready()&&ctx.has(p)&&btn(h('span',['新建',h('span',{class:'nf-folder-label'},'文件夹')]),e=>folder(p,e,'create'),{'aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e))];
+  function header(p,canCreate,createLabel){
+    return [canCreate&&ctx.ready()&&ctx.has(p)&&btn(createLabel,e=>folder(p,e,'create'),{class:'btn btn--primary','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e))];
   }
   function render(){
     if(!panel.value||!admitted())return null;

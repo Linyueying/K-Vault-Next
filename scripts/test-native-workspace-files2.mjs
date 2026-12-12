@@ -211,7 +211,14 @@ test('vendored Vue render: native component routes, private actions, preview reu
 
   find(v=>v.props?.['aria-label']==='文件操作：'+row.name).props.onClick(); const download=button('下载'); download.props.onClick();
   assert.equal(registry.download.file.name,row.name); assert.equal(registry.download.source,'admin');
-  button('筛选').props.onClick(); button('图片').props.onClick(); await Vue.nextTick(); await tick(); assert.match(requests.at(-1),/scope=all/); assert.equal(button('上传到当前目录'),undefined);
+  button('筛选').props.onClick();
+  const types=find(v=>v.type==='select'&&v.props['aria-label']==='文件类型');
+  const image=types.children.find(v=>v.children==='图片');
+  assert.equal(image.props.value,'image');
+  types.props.onChange({currentTarget:{value:image.props.value}});
+  await Vue.nextTick(); await tick();
+  assert.match(requests.at(-1),/scope=all/); assert.match(requests.at(-1),/type=image/);
+  assert.equal(button('上传到当前目录'),undefined);
   assert.equal(button('平铺视图').props['aria-pressed'],'true'); button('列表视图').props.onClick(); assert.equal(button('列表视图').props['aria-pressed'],'true');
   registry.download=null; ws.auth={status:'guest',epoch:2}; download.props.onClick(); upload.props.onClick(); await Vue.nextTick();
   assert.equal(registry.download,null); assert.equal(button('下载'),undefined); assert.equal(registry.closed,true);

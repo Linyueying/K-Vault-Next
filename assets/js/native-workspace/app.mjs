@@ -123,7 +123,8 @@ const app = createApp({
       settle();
       const motion = admitted.value && !w.auth.covered && !w.auth.checking && activeMotion();
       align(motion);
-      if (!motion) return;
+      // Files owns a content-only reveal; its tools and view stay anchored.
+      if (!motion || section==='files') return;
       const target = root.querySelector('[data-native-view="'+section+'"]');
       if (target instanceof HTMLElement) {
         arriving = target;

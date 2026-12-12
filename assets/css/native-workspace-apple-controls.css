@@ -24,11 +24,11 @@
 .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item:is([aria-pressed=true],[aria-selected=true],[aria-current=true]) {
   background:var(--nv-panel); color:var(--nv-accent); box-shadow:var(--shadow-sm); font-weight:650;
 }
-.nv-body .nshare .kv-segment[role=group],.nv-body .nf-inline-filter .kv-segment { padding:0; background:none; gap:var(--sp-1) }
-.nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item {
+.nv-body .nshare .kv-segment[role=group] { padding:0; background:none; gap:var(--sp-1) }
+.nv-body .nshare .kv-segment[role=group] .kv-segment__item {
   border-radius:var(--r-pill); padding-inline:var(--sp-2); font-size:var(--fs-sm); box-shadow:none;
 }
-.nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
+.nv-body .nshare .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
 .nv-body .kv-segment__count { font-variant-numeric:tabular-nums }
 .nshare .ns-search {
   min-height:var(--h-ctrl-lg); border:1px solid transparent; border-radius:var(--r-md);
@@ -66,33 +66,30 @@
 [data-section=files] > .nv-main { padding-top:var(--sp-2) }
 .nv-body .nf-view .nf-original-title { gap:var(--sp-2); margin:0 }
 .nv-body .nf-view .nf-original-title h2 { font-size:var(--fs-2xl) }
-/* Keep the file-area switch under the pointer when Trash omits Select. */
-.nf-view .nf-original-title:not(:has(.nf-select-mode))::after { content:""; width:var(--h-ctrl-lg) }
-.nf-view button.nf-select-mode {
-  min-width:var(--h-ctrl-lg); min-height:var(--h-ctrl-lg); padding:0 var(--sp-2);
-  color:var(--nv-accent); font-weight:600; border-radius:var(--r-sm)
-}
-.nf-view button.nf-select-mode[aria-pressed=true] { background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent) }
-.nf-view .nf-classic-toolbar { grid-template-columns:minmax(0,1fr); gap:0; padding:0; margin-bottom:var(--sp-2) }
+/* Same path / search / action rows as the standalone browser. Keep the
+   directory commands together, without a second global header. */
+.nf-view .nf-classic-toolbar { grid-template-columns:minmax(0,1fr); gap:0; padding:0; margin-bottom:var(--sp-4) }
 .nf-view .nf-classic-toolbar > :is(.nf-pathline,.collapse) { grid-column:1/-1 }
-.nf-view .nf-searchline { gap:var(--sp-1) }
+.nf-view .nf-searchline { gap:var(--sp-2) }
 /* A 36px visual well inside a 44px hit area, including on touch devices. */
 .nf-view .nf-search {
-  position:relative; isolation:isolate; gap:0; padding:0 0 0 var(--sp-3); border:0; background:transparent;
+  position:relative; isolation:isolate; gap:0; padding:0; border:0; background:transparent;
 }
 .nf-view .nf-search::before {
   content:""; position:absolute; inset:var(--sp-1) 0; z-index:-1;
-  border-radius:var(--r-sm); background:var(--nv-well); pointer-events:none;
+  border-radius:var(--r-sm); border:1px solid var(--nf-line); background:var(--nv-panel); pointer-events:none;
 }
 .nf-view .nf-search:focus-within::before { background:var(--nv-panel); outline:2px solid var(--focus-ring) }
 .nf-view .nf-search input { min-height:var(--h-ctrl-lg); padding:0 }
-.nf-view .nf-search input::placeholder { font-size:var(--fs-md) }
+.nf-view .nf-search input::placeholder { font-size:var(--fs-md); color:var(--nf-secondary) }
 .nf-view .nf-search button,.nf-view .nf-crumbs button {
   min-width:var(--h-ctrl-lg); min-height:var(--h-ctrl-lg); padding:0 var(--sp-1); font-size:var(--fs-sm)
 }
 .nf-view .nf-search button { flex:none; color:var(--nv-accent); white-space:nowrap }
-.nf-view .nf-search button[type=submit].nf-search-submit { min-height:var(--h-ctrl-lg); display:grid; place-items:center; background:transparent; color:var(--nv-accent) }
-.nf-view button.nf-icon-control { background:transparent }
+.nf-view .nf-search button[type=submit].nf-search-submit { display:grid; place-items:center; background:transparent; color:var(--nf-secondary) }
+.nf-view button.nf-icon-control { background:transparent; color:var(--text-sub) }
+.nf-view .nf-classic-toolbar .nf-glyph { width:var(--sp-4); height:var(--sp-4) }
+.nf-view .nf-classic-toolbar :is(.nf-icon-control,.nf-filter-trigger) .nf-glyph { width:18px; height:18px }
 /* The collapsing track owns its spacing, including its first and last frame. */
 .nf-view .nf-classic-toolbar > .collapse > .collapse__inner::before { content:""; display:block; height:var(--sp-2) }
 @media (max-width:540px) {
@@ -104,12 +101,24 @@
 .nf-view .nf-tree summary { padding:0 var(--sp-2); line-height:var(--h-ctrl-lg); font-size:var(--fs-sm); color:var(--nv-accent) }
 .nf-view .nf-tree[open] { flex-basis:100%; padding:var(--sp-2); border-radius:var(--r-md); background:var(--nv-panel) }
 .nf-view .nf-classic-actions { gap:var(--sp-1) }
-.nf-view .nf-local-buttons,.nf-view .nf-options { gap:var(--sp-1) }
-.nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger {
-  min-height:var(--h-ctrl-lg); min-width:var(--h-ctrl-lg); justify-content:center;
-  padding:0 var(--sp-2); border:0; border-radius:var(--r-sm);
-  color:var(--nv-accent); font-weight:560; background:transparent;
+.nf-view .nf-local-buttons,.nf-view .nf-options { gap:var(--sp-2) }
+.nf-view .nf-options { margin-inline-start:auto }
+.nf-view .nf-local-buttons .btn,.nf-view button.nf-filter-trigger {
+  display:inline-flex; justify-content:center; min-width:var(--h-ctrl-lg); min-height:var(--h-ctrl-lg);
+  padding:0; border:0; border-radius:var(--r-xs); background:transparent; color:var(--text-sub); font-weight:500;
 }
+.nf-view .nf-local-buttons .nf-tool-face {
+  display:inline-flex; align-items:center; justify-content:center; gap:var(--sp-1);
+  min-width:var(--h-ctrl-lg); height:var(--h-ctrl); padding:0 var(--sp-3); border-radius:var(--r-xs);
+  background:var(--nv-panel); border:1px solid var(--nf-line); font-size:var(--fs-md);
+}
+.nf-view .nf-local-buttons .btn--primary .nf-tool-face {
+  background:var(--action-bg); color:var(--action-text); border-color:transparent; font-weight:600;
+}
+.nf-view .nf-local-buttons .btn[aria-pressed=true] .nf-tool-face {
+  background:var(--nv-soft); color:var(--nv-accent); border-color:currentColor; font-weight:650;
+}
+.nf-view .nf-file-sort .kv-choice-trigger { color:var(--nf-secondary); font-size:var(--fs-md) }
 .nf-view .nf-bottom button {
   border:none; padding-inline:var(--sp-3); border-radius:var(--r-sm); background:var(--nv-panel);
   color:var(--nv-accent); box-shadow:var(--nv-lift); font-weight:560;
@@ -117,23 +126,19 @@
 .nf-view button.nf-filter-trigger[aria-expanded=true] {
   background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent);
 }
-.nf-view .nf-inline-filter,.nf-view .nf-bin-panel .nf3-rows:not(:empty),.nf-view .nf-list--list:not(:empty),
-.nf-view .nf-list--grid .nf-entry,.native-settings :is(.ns-groups,.ns-card,.ns-bindings),
+.nf-view .nf-bin-panel .nf3-rows:not(:empty),.native-settings :is(.ns-groups,.ns-card,.ns-bindings),
 .ntx-inline :is(.ntx-config,.ntx-group,.ntx-url,.ntx-msg,.kv-transfer-card) {
   background:var(--nv-panel); border:1px solid var(--nv-hairline); border-radius:var(--r-lg); box-shadow:var(--nv-lift);
 }
-.nf-view .nf-list--list .nf-entry+.nf-entry,.native-settings .ns-groups li+li,.nshare .nf3-rows>.ns-row+.ns-row {
+.nf-view .nf-inline-filter { background:var(--nv-panel); border:1px solid var(--nv-hairline); border-radius:var(--r-sm) }
+.native-settings .ns-groups li+li,.nshare .nf3-rows>.ns-row+.ns-row {
   position:relative; border-top:0;
 }
-.nf-view .nf-list--list .nf-entry+.nf-entry::before,.native-settings .ns-groups li+li::before,.nshare .nf3-rows>.ns-row+.ns-row::before {
+.native-settings .ns-groups li+li::before,.nshare .nf3-rows>.ns-row+.ns-row::before {
   content:''; position:absolute; inset:0 var(--sp-4) auto 3.5rem; height:1px; background:var(--nv-hairline); pointer-events:none;
 }
-:is(.nf-view .nf-list--list,.nf-file-rows) .nf-icon { font-size:1.32rem }
-.nf-view .nf-list--grid { gap:var(--sp-3) }
-.nf-view .nf-list--grid .nf-entry .nf-main { min-height:116px; padding:var(--sp-3); gap:var(--sp-2); border-radius:inherit }
-.nf-view .nf-list--grid .nf-icon { border-radius:var(--r-md); width:44px; height:44px }
-.nf-view .nf-list--grid .nf-icon[data-family=pdf] { background:var(--c-danger-soft); color:var(--c-danger) }
-.nf-view .nf-list--grid .nf-icon[data-family=archive] { background:color-mix(in srgb,var(--c-warn) 13%,transparent); color:var(--c-warn) }
+.nf-file-rows .nf-icon { font-size:1.32rem }
+.nf-view .nf-list--list .nf-icon { font-size:var(--fs-xl) }
 .nf-view .nf-entry.is-selected { background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent) }
 .nf-view .nf-list--list .nf-entry>.nf4-check { background:transparent }
 .nf-view .nf-entry .nf4-check input { width:20px; height:20px; margin:0; accent-color:var(--nv-accent) }
@@ -218,18 +223,27 @@
 }
 @media(min-width:900px) {
   [data-section=files] > .nv-main { padding-top:var(--sp-5) }
-  .nf-view .nf-classic-toolbar { grid-template-columns:minmax(0,2fr) minmax(0,3fr); column-gap:var(--sp-3); align-items:center }
+  .nf-view .nf-classic-toolbar { margin-bottom:var(--sp-6) }
 }
 @media(max-width:540px) {
-  .nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger { padding-inline:var(--sp-1) }
-  .nf-view .nf-folder-label,.nf-view .nf-filter-trigger>span { display:none }
-  .nf-view .nf-file-sort button { font-size:var(--fs-sm) }
-  .nf-view .nf-filter-trigger { position:relative }
-  .nf-view .nf-filter-count { position:absolute; inset:0 0 auto auto }
+  .nf-view .nf-folder-label { display:none }
+  .nf-view .nf-local-buttons { gap:var(--sp-1) }
+  .nf-view .nf-local-buttons .nf-tool-face { padding-inline:var(--sp-2); font-size:var(--fs-sm) }
+  .nf-view .nf-file-sort .kv-choice-trigger { font-size:var(--fs-sm) }
+  .nf-view .nf-options { gap:0 }
+  /* Remove rail padding, not hit area: resolving folder permissions must
+     not make a 384px or 420px toolbar gain a row. */
+  .nv-body .nf-view .nf-view-toggle { padding-inline:0 }
 }
-@media(max-width:389px) {
+@media(min-width:384px) and (max-width:423px) {
   .nf-view .nf-local-buttons .nf-glyph { display:none }
-  .nf-view .nf-file-sort .kv-choice-trigger span { width:2em; text-overflow:clip }
+}
+@media(max-width:383px) {
+  .nf-view .nf-classic-actions { display:grid; grid-template-columns:minmax(0,1fr); gap:0 }
+  .nf-view .nf-local-buttons .btn { flex:1 }
+  .nf-view .nf-local-buttons .nf-tool-face { width:100% }
+  .nf-view .nf-options { margin-inline-start:0 }
+  .nf-view .nf-file-sort { margin-inline-end:auto }
 }
 @media(max-width:680px) {
   .nshare .ns-toolbar [role=tablist],.ntx-inline .ntx-switch { display:flex; width:100% }
@@ -243,16 +257,19 @@
 }
 @media(pointer:coarse) {
   .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item,
-  .nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger,.nf-view .nf-bottom button { min-height:var(--h-ctrl-lg) }
+  .nf-view .nf-bottom button { min-height:var(--h-ctrl-lg) }
   .nf-view .nf-search input,.nshare .ns-search input,.ntx-inline .ntx-url textarea { font-size:var(--fs-lg) }
 }
 @media(hover:hover) {
   .nshare .ns-row:hover,.nf-view .nf-list--list .nf-entry:not(.is-selected):hover { background:var(--nv-well) }
   .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px); color:var(--nv-accent) }
-  .nf-view .nf-list--grid .nf-entry:not(.is-selected):hover { box-shadow:var(--shadow-soft); border-color:var(--nv-line) }
+  .nf-view .nf-list--grid .nf-entry:not(.is-selected):hover { background:color-mix(in srgb,var(--nv-panel),var(--text-main) 5%) }
 }
 @media(prefers-reduced-motion:no-preference) {
-  html:not([data-perf=low]) .nf-view :is(.nf-file-areas,.nf-view-toggle)::before { transition:transform var(--dur-base) var(--ease-fluid) }
+  html:not([data-perf=low]) .nv-body .nf-view
+    :is(.nf-entry:not(.nf-item-enter-active,.nf-item-move,.nf-item-still),.nf-more,.nf-filter-trigger,.nf-local-buttons button,.nf-search,.kv-segment__item,.nf-icon-control) {
+    transition:var(--transition-control);
+  }
   html:not([data-perf=low]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .collapse-enter-active .nf-inline-filter,
@@ -263,11 +280,11 @@
   html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .ntx-inline .ntx-options>summary::after,
-  html:not([data-perf=low]) .nv-body :is(.nf-view,.native-settings,.nshare,.ntx-inline)
+  html:not([data-perf=low]) .nv-body :is(.native-settings,.nshare,.ntx-inline)
     :is(.nf-entry:not(.nf-item-enter-active,.nf-item-move,.nf-item-still,.nf-item-leave-active),.nf-more,.nf-filter-trigger,.nf-local-buttons button,.nf-search,.ns-search,.ns-row,.ns-iconbtn,.ns-chevron) {
     transition:background-color var(--dur-fast) var(--ease-fluid),box-shadow var(--dur-fast) var(--ease-fluid),transform var(--dur-fast) var(--ease-fluid);
   }
-  html:not([data-perf=low]) .nv-body :is(.nf-local-buttons button,.nf-filter-trigger,.nf-more,.ns-iconbtn,.kv-segment__item,.ns-group):not(:disabled):active { transform:scale(.97) }
+  html:not([data-perf=low]) .nv-body :is(.nf-local-buttons button,.nf-filter-trigger,.nf-more,.ns-iconbtn,.kv-segment__item,.ns-group):not(.nf-view *):not(:disabled):active { transform:scale(.97) }
 }
 html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item { transition:none }
 @media(forced-colors:active) {

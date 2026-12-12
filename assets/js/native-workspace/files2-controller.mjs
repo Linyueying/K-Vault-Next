@@ -9,7 +9,7 @@ export const fileCategories = Object.freeze({image:'图片',video:'视频',audio
 // this list describes metadata, not availability or write permission. The historical `kv` label means Telegram.
 export const fileStorages=Object.freeze({telegram:'Telegram',r2:'Cloudflare R2',s3:'Amazon S3',discord:'Discord',huggingface:'Hugging Face',github:'GitHub',webdav:'WebDAV'});
 export const fileStorageIds=Object.freeze(Object.keys(fileStorages));
-export const fileSorts=Object.freeze({dateDesc:'时间：最新在前',dateAsc:'时间：最早在前',nameAsc:'名称：升序',nameDesc:'名称：降序',sizeDesc:'大小：从大到小',sizeAsc:'大小：从小到大'});
+export const fileSorts=Object.freeze({dateDesc:'按时间倒序',dateAsc:'按时间升序',nameAsc:'按名称升序',nameDesc:'按名称降序',sizeDesc:'按大小倒序',sizeAsc:'按大小升序'});
 export function readStorage(raw){const v=String(raw||'').toLowerCase();return v===''||v==='all'?'':v==='kv'?'telegram':Object.hasOwn(fileStorages,v)?v:'!';}
 /** Folder URLs may not silently normalize to a different (especially root) upload destination.
  * @param {unknown} value @returns {value is string} */

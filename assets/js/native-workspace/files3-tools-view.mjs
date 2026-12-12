@@ -202,5 +202,6 @@ export function useNativeFileTools(ws,files,owner='files'){
   function listDisplay(){const ok=inline&&active(),locked=Boolean(!ok||editor.value||as.confirmation||as.busy||as.secret||as.link);
     return {locked,canRefresh:!locked&&!rs.busy&&Boolean(panel.value),stats:ok&&rs.ready&&!rs.error?rs.stats:null,count:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)?rs.stats?.total??null:null};}
   function refreshCurrent(){if(listDisplay().canRefresh){qr.value=null;return refreshPanel();}}
-  return {listDisplay,refreshCurrent,show,visit,render,shareFile,trashFile,shareSelected,trashFolder:e=>withFolder('trash-folder',e),shareFolder:e=>withFolder('share-folder',e),fence,canCopy:()=>!as.busy&&!as.needsReview&&!fence.busy&&!fence.review};
+  const binResult=()=>rs.error?'error':rs.kind==='trash'&&rs.ready?'ready':'pending';
+  return {binResult,listDisplay,refreshCurrent,show,visit,render,shareFile,trashFile,shareSelected,trashFolder:e=>withFolder('trash-folder',e),shareFolder:e=>withFolder('share-folder',e),fence,canCopy:()=>!as.busy&&!as.needsReview&&!fence.busy&&!fence.review};
 }

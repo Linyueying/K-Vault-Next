@@ -106,6 +106,9 @@
   --dur-fast: 0.16s;
   --dur-base: 0.24s;
   --dur-slow: 0.34s;
+  --transition-control: background-color var(--dur-fast) var(--ease-press),
+                        color var(--dur-fast) var(--ease-press),
+                        border-color var(--dur-fast) var(--ease-press);
   --dur-enter: 0.5s;
   /* L4：原本是 `all var(--dur-base) var(--ease-fluid)`。`all` 会让浏览器监听该元素
      上**所有**属性的变化，其中 width / height / padding / margin 这类布局属性一旦
@@ -969,6 +972,10 @@ html[data-theme="dark"] .toast-stack {
 }
 
 /* 页签内容错峰 */
+@keyframes kv-content-in {
+  from { opacity: .6; transform: translate3d(0, var(--sp-1), 0); }
+  to { opacity: 1; transform: none; }
+}
 @keyframes paneItemIn { from { opacity: 0; transform: translate3d(0, 8px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
 
 /* 兼容别名：旧页面用过的名字，统一在这里收口（新代码请用上面的规范名）。
