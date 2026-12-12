@@ -274,6 +274,69 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
   } finally {await f.ctx.close();await browser.close();}
 });
 
+test('browser: Files replaces folders in place without stale rows, a second vertical entrance or a collapsed loading stage',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const folders=Promise.withResolvers(),child=Promise.withResolvers();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:320});
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+    await page.route('**/api/manage/folders*',async r=>{
+      await folders.promise;
+      await r.fulfill({json:{success:true,folders:[{path:'folder-0'},{path:'folder-1'},{path:'folder-2'}]}});
+    });
+    await page.route('**/api/manage/list?*',async r=>{
+      const folder=new URL(r.request().url()).searchParams.get('folder');
+      if(folder)await child.promise;
+      const keys=Array.from({length:40},(_,i)=>({name:(folder?'child-':'root-')+i+'.txt',
+        metadata:{folderPath:folder,TimeStamp:1000-i,fileSize:68,storageType:'r2'}}));
+      await r.fulfill({json:{keys,after:null}});
+    });
+    await page.goto(origin+'/?view=files');
+    await page.locator('.nf-entry').nth(39).waitFor();
+    await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
+    const height=await page.locator('.nf-list').evaluate(el=>el.offsetHeight);
+    await page.evaluate(()=>{
+      window.frames=[];
+      const sample=()=>{
+        const list=document.querySelector('.nf-list');
+        const prefix=document.querySelector('.nf-crumbs li + li')?'child-':'root-';
+        const stale=[...list.querySelectorAll('[data-file-origin] .nf-identity strong')].some(el=>!el.textContent.startsWith(prefix));
+        window.frames.push([list.childElementCount,document.querySelectorAll('.nf-item-move').length,
+          new DOMMatrixReadOnly(getComputedStyle(list).transform).m42,document.querySelector('.nf-search').getBoundingClientRect().top,scrollY,stale]);
+        window.raf=requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    // A locator click retries by scrolling a moving target to the top. These
+    // controls are already visible; use an actual pointer without moving the page.
+    const tap=async locator=>{
+      const box=await locator.boundingBox();
+      assert.ok(box);
+      await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+    };
+    folders.resolve();
+    await page.locator('.nf-dir').first().waitFor();
+    await tap(page.locator('.nf-dir .nf-main').first());
+    await page.locator('.nf-crumbs li + li').waitFor();
+    assert.equal(await page.locator('.nf-entry').count(),0,'the previous directory cannot stay clickable while reading');
+    assert.ok(await page.locator('.nf-stage').evaluate(el=>el.offsetHeight)>=height,'the original height survives a slow response');
+    child.resolve();
+    await page.locator('.nf-entry').nth(39).waitFor();
+    for(const mode of ['grid','list']){
+      await tap(page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1));
+      await page.locator('.nf-list--'+mode+' .nf-entry').nth(39).waitFor();
+      await page.waitForFunction(()=>!document.querySelector('.nf-item-enter-active,[data-nv-panel-enter]'));
+    }
+    const frames=await page.evaluate(()=>{cancelAnimationFrame(window.raf);return window.frames;});
+    assert.ok(frames.length>2);
+    const bad=frames.find(([n,moves,dy,top,y,stale])=>n>40||moves||dy||top!==frames[0][3]||y||stale);
+    assert.equal(bad,undefined,'unexpected [rows,moves,dy,top,scrollY,stale]: '+JSON.stringify(bad));
+    assert.deepEqual(errors,[]);
+  } finally {folders.resolve();child.resolve();await browser.close();}
+});
+
 test('browser: retained file tiles and rows stay in place on every frame of tab return and Back',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();

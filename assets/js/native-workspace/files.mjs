@@ -1,6 +1,5 @@
 // @ts-check
 import {useFileCommandMenu} from './file-command-menu.mjs';
-import {watchPanel} from './panel-motion.mjs';
 import {createBookmarkLocator} from './files4-locate.mjs';
 import {handoffPublication,handoffPublications,publicationFromRow} from './settings-advanced-model.mjs';
 import {handoffCheck,validCheckTarget} from './settings-consistency.mjs';
@@ -45,6 +44,52 @@ function treeSlice(children, expanded, cap) {
   return result;
 }
 
+// Match the original file stage, without retaining an outgoing private list.
+// Only a real keyed reorder owns FLIP. A toolbar reflow, a late directory
+// index, or a hidden parent becoming visible is NOT an item moving.
+function fileStage(Vue,workspace,state,mode,sort,route) {
+  const stage=Vue.shallowRef(null),back=Vue.ref(false);
+  const reading=()=>state.busy&&!state.listReady;
+  const active=()=>workspace.route.section==='files'&&!workspace.route.tool&&
+    workspace.auth.status==='admin'&&!workspace.auth.covered;
+  let reorder=false;
+  Vue.watch([sort,()=>state.rows],([order,rows],[previous,old])=>{
+    if (!active()||reading()||(order===previous&&rows.length>=old.length)) return;
+    reorder=true;
+    void Vue.nextTick(()=>{reorder=false;});
+  });
+  Vue.watch([mode,()=>route.value.path],([view,path],[oldView,oldPath])=>{
+    back.value=view!==oldView?view==='grid':path.split('/').filter(Boolean).length<oldPath.split('/').filter(Boolean).length;
+  });
+  // Hold only the previous geometry through the asynchronous loading gap.
+  // The real content is always in flow and wins immediately if it is taller.
+  Vue.watch([active,reading,mode],([visible,pending,view],[wasVisible,,oldView])=>{
+    const el=stage.value;
+    if(!el)return;
+    if(visible&&wasVisible&&(pending||view!==oldView)){
+      const height=el.offsetHeight;
+      el.style.transition='none';
+      el.style.minHeight=height+'px';
+    }
+    if(!visible||!pending)void Vue.nextTick(()=>{
+      if(!el.style.minHeight||(active()&&reading()))return;
+      // Commit the lock before releasing it, including synchronous mode changes.
+      void el.offsetHeight;
+      el.style.transition='';
+      el.style.minHeight='';
+    });
+  });
+  return {stage,group:()=>({
+    key:mode.value,tag:'ul',name:'nf-item',appear:true,
+    moveClass:reorder?'nf-item-move':'nf-item-still',
+    // Vue otherwise waits for the hover transition on every removed row.
+    // The previous folder must be gone before painting the new breadcrumb.
+    onLeave:(_el,done)=>done(),
+    class:['nf-list','nf-list--'+mode.value,back.value&&'nf-list--back'],
+    'aria-label':'文件与文件夹'
+  })};
+}
+
 /** Native file browser. It never starts a Vue app or owns site navigation, auth or transfer scheduling. */
 export const FilesView = {
   name:'FilesView', props:{workspace:{type:Object,required:true}},
@@ -76,7 +121,7 @@ export const FilesView = {
     const mode = ref('grid'), cap = ref(batch);
     const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch);
     const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
-    watchPanel(watch,()=>workspace.route.section==='files'&&!workspace.auth.covered&&!workspace.route.tool?mode.value:null,'.nf-view .nf-list:not(:empty)');
+    const motion=fileStage(Vue,workspace,state,mode,sort,route);
     const toggleSelection=()=>{selecting.value=!selecting.value;if(!selecting.value)specialties.clearSelection();};
     const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
     const selected = shallowRef(new Map());
@@ -418,8 +463,9 @@ export const FilesView = {
         !cross.value && state.folderError && note(state.folderError,io.retryFolders),
         folderMissing && note('目录不存在或已移动。不会改为上传到根目录。',() => openFolder(''),'回到根目录'),
         state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
+        h('div',{class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&all.length>0&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
-        h(TransitionGroup,{key:mode.value,tag:'ul',name:'nf-item',class:['nf-list','nf-list--'+mode.value],'aria-label':'文件与文件夹'},
+        h(TransitionGroup,motion.group(),
           () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item))),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.busy && note('正在读取文件…'),
@@ -429,6 +475,7 @@ export const FilesView = {
           button('继续读取下一批',io.next,{disabled:state.busy}) : null,
           state.listReady&&!state.listError&&all.length>0&&h('span',{class:'nf-total'},'已显示 '+Math.min(cap.value,all.length)+' 项'),
           all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),
+        ]),
       ]);
     };
   },

@@ -33,6 +33,10 @@ html[data-perf="low"] .nf-view .nf-item-enter-active { transition: none; }
   html:not([data-perf="low"]):not([data-native-covered]) .nv-main > [data-nv-enter="previous"] {
     --nv-shift: max(-1.6vw, -10px);
   }
+  /* Keep the Files workspace anchored. Only local directory/view changes slide. */
+  html:not([data-perf="low"]):not([data-native-covered]) .nv-main > [data-native-view="files"][data-nv-enter] {
+    --nv-shift: 0px;
+  }
 }
 @keyframes nv-page-reveal {
   from { opacity: .58; transform: translate3d(var(--nv-shift), 0, 0); }

@@ -60,7 +60,15 @@
   .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle) .kv-segment__item:is([aria-current=true],[aria-pressed=true]) { background:none; box-shadow:none }
 }
 /* Files: one continuous inset list, or distinct icon tiles. */
-.nf-view .nf-classic-toolbar { gap:var(--sp-2); margin-bottom:var(--sp-2) }
+.nf-view .nf-classic-toolbar { gap:0; margin-bottom:var(--sp-2) }
+/* The collapsing track owns its spacing, including its first and last frame. */
+.nf-view .nf-classic-toolbar > :is(.nf-searchline,.nf-classic-actions) { margin-top:var(--sp-2) }
+.nf-view .nf-classic-toolbar > .collapse > .collapse__inner::before { content:""; display:block; height:var(--sp-2) }
+@media (max-width:540px) {
+  /* A temporary sync label must not push the tree onto another line midway
+     through a directory change. The visible reading status stays in the stage. */
+  .nf-view .nf-crumbs:has(li + li) + .nf-sync { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+}
 .nf-view .nf-pathline .nf-tree { min-width:0; max-width:100%; margin:0 }
 .nf-view .nf-tree summary { padding:0 var(--sp-2); line-height:var(--h-ctrl-lg); font-size:var(--fs-sm); color:var(--nv-accent) }
 .nf-view .nf-tree[open] { flex-basis:100%; padding:var(--sp-2); border-radius:var(--r-md); background:var(--nv-panel) }
@@ -208,7 +216,7 @@
   html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .ntx-inline .ntx-options>summary::after,
   html:not([data-perf=low]) .nv-body :is(.nf-view,.native-settings,.nshare,.ntx-inline)
-    :is(.nf-entry:not(.nf-item-enter-active,.nf-item-move),.nf-more,.nf-filter-trigger,.nf-local-buttons button,.nf-search,.ns-search,.ns-row,.ns-iconbtn,.ns-chevron) {
+    :is(.nf-entry:not(.nf-item-enter-active,.nf-item-move,.nf-item-still,.nf-item-leave-active),.nf-more,.nf-filter-trigger,.nf-local-buttons button,.nf-search,.ns-search,.ns-row,.ns-iconbtn,.ns-chevron) {
     transition:background-color var(--dur-fast) var(--ease-fluid),box-shadow var(--dur-fast) var(--ease-fluid),transform var(--dur-fast) var(--ease-fluid);
   }
   html:not([data-perf=low]) .nv-body :is(.nf-local-buttons button,.nf-filter-trigger,.nf-more,.ns-iconbtn,.kv-segment__item,.ns-group):not(:disabled):active { transform:scale(.97) }

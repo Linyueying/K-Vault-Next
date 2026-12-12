@@ -1,5 +1,5 @@
 /* Native Files: section controls, not a second app bar. One flat surface for list mode. */
-.nf-view { --nf-accent-ink: var(--primary-dark); min-width: 0; color: var(--text-main); }
+.nf-view { overflow-anchor: none; --nf-accent-ink: var(--primary-dark); min-width: 0; color: var(--text-main); }
 html[data-theme="dark"] .nf-view { --nf-accent-ink: var(--primary-light); }
 .nf-view h2, .nf-view h3, .nf-view p, .nf-view ul, .nf-view ol { margin: 0; }
 .nf-intro, .nf-toolbar, .nf-bottom, .nf-options, .nf-note { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
@@ -55,8 +55,15 @@ html[data-theme="dark"] .nf-view { --nf-accent-ink: var(--primary-light); }
 .nf-note, .nf-bottom { padding: .7rem .1rem; font-size: .85rem; }
 .nf-bottom { justify-content: space-between; }
 .nf-bottom a { margin-inline-start: auto; }
-.nf-item-enter-active, .nf-item-move { transition: transform .2s ease-out, opacity .18s; }
-.nf-item-enter-from { transform: translateY(.25rem); opacity: .2; }
+.nf-stage { display: flow-root; min-height: 0; }
+.nf-list--back { --nf-step: -8px; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf=low]) .nf-stage { transition: min-height var(--dur-base) var(--ease-apple); }
+}
+.nf-item-move { transition: transform .32s var(--ease-apple); }
+.nf-item-enter-active { transition: transform var(--dur-base) var(--ease-fluid), opacity var(--dur-fast) var(--ease-apple); }
+.nf-item-enter-from { transform: translate3d(var(--nf-step,8px),0,0); opacity: .25; }
+[data-nv-enter] .nf-view .nf-item-enter-from { transform: none; opacity: 1; }
 @media (max-width: 540px) {
   .nf-card { padding: .6rem; }
   .nf-view button:not(.nf-main), .nf-view summary { min-height: 2.75rem; }
