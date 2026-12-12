@@ -1,9 +1,19 @@
+import {watchPanel} from './panel-motion.mjs';
 // Auth, history, the document, and the sole root app belong to the workspace.
 import {ConsistencySettings,takeCheck} from './settings-consistency.mjs';
 import {takePublication} from './settings-advanced-model.mjs';
 import {AdvancedSettings} from './settings-advanced.mjs';
 import {GROUPS, NODE_LABELS, cardOf, groupOf, changes, canRestore, optionsFor, createSettingsStore} from './settings-model.mjs';
 
+// Small standalone shapes, not icon fonts. Labels remain the accessible names.
+const groupMarks = {
+  device:'M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM10 18.5h4',
+  storage:'M7 18H6a4.5 4.5 0 0 1-.6-9A7 7 0 0 1 19 8a5 5 0 0 1-.5 10H17M12 21V10m-4 4 4-4 4 4',
+  security:'M12 2 3.5 5v6c0 5 4.5 9 8.5 11 4-2 8.5-6 8.5-11V5zM8 12l2.5 2.5L16 9',
+  services:'M9 14a4.5 4.5 0 0 0 6.4 0l4-4a4.5 4.5 0 0 0-6.4-6.4l-2 2M15 10a4.5 4.5 0 0 0-6.4 0l-4 4A4.5 4.5 0 0 0 11 20.4l2-2',
+  site:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 9h18M9 9v11M6 6.5h.2',
+  maintenance:'M2 12h5l3-8 4 16 3-8h5',
+};
 const LOCAL = [
   ['parallelUpload','并行上传','同时传输多个本地文件。'],
   ['overflowFallback','超限时使用备用节点','仅在已有权限且有可用备用节点时生效。'],
@@ -27,6 +37,7 @@ export const SettingsView={
     const {h,reactive,ref,watch,nextTick,onMounted,onBeforeUnmount,resolveDirective,withDirectives}=globalThis.Vue;
     const choice=globalThis.KVaultControls && resolveDirective('product-choice'),area=ref(null);
     const ws=props.workspace;
+    watchPanel(watch,()=>ws.route.section==='settings'&&!ws.auth.covered?ws.route.group||'overview':null,'.native-settings .ns-pane');
     const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''),copied=ref(''), heading=ref(null),inspection=ref(null),publication=ref(null);
     const prefs=()=>globalThis.KVaultDevicePrefs, theme=()=>globalThis.ThemeManager;
     const refreshLocal=()=>{
@@ -73,7 +84,9 @@ export const SettingsView={
     function overview() {
       const isAdmin=ws.auth.status==='admin';
       return [head('设置'),h('ul',{class:'ns-groups','aria-label':'设置分组','data-smoothed-surface':''},
-        GROUPS.map(g=>h('li',{key:g.id},[link(g.id,[h('span',{class:'ns-group-text'},[
+        GROUPS.map(g=>h('li',{key:g.id},[link(g.id,[
+          h('svg',{class:'ns-group-mark',viewBox:'0 0 24 24','aria-hidden':'true'},[h('path',{d:groupMarks[g.id]})]),
+          h('span',{class:'ns-group-text'},[
           h('strong',g.title),h('small',g.hint)]),
           !isAdmin?h('span',{class:'ns-scope'},g.id==='device'?'本机':'管理员'):null,chevron()],
           {class:'ns-group','data-settings-group':g.id})])))];
@@ -210,7 +223,7 @@ export const SettingsView={
       const g=groupOf(ws.route.group);
       const content=g ? [head(g.title,ws.auth.status==='admin'),
         ...(g.id==='device'?device():protectedView(g))]:overview();
-      return h('section',{class:'native-settings',ref:area,'aria-label':'设置','data-native-settings':''},content);
+      return h('section',{class:'native-settings',ref:area,'aria-label':'设置','data-native-settings':''},[content[0],h('div',{class:'ns-pane'},content.slice(1))]);
     };
   },
 };

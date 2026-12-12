@@ -7,14 +7,47 @@ const categories = [
   ['audio','音频','audio','is-green'], ['document','其他文件','file','nv-home-neutral'],
 ];
 
+// Entirely decorative artwork within one real file picker. No thumbnails or remote resources.
+const FolderArt = {
+  template:`<svg aria-hidden="true" class="nv-folder-art" viewBox="0 0 192 134" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="nh-back" x2="0" y2="1"><stop stop-color="var(--primary)"/><stop offset="1" stop-color="var(--primary-dark)"/></linearGradient>
+      <linearGradient id="nh-front" x2=".16" y2="1">
+        <stop stop-color="var(--nh-sky)"/><stop offset=".45" stop-color="var(--primary-light)"/><stop offset="1" stop-color="var(--primary)"/>
+      </linearGradient>
+      <linearGradient id="nh-gloss" x2=".55" y2=".75"><stop stop-color="white" stop-opacity=".46"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>
+      <path id="nh-front-shape" d="M22 67q-2-11 10-11h47q5 0 10-4l6-5q4-3 9-3h57q12 0 10 11l-10 53q-2 11-13 11H43q-11 0-13-11Z"/>
+    </defs>
+    <ellipse cx="96" cy="119" rx="64" ry="5" fill="var(--primary)" opacity=".12"/>
+    <path fill="url(#nh-back)" d="M25 43q-1-12 11-12h34q4 0 8 4l6 6h70q12 0 11 12l-5 54a11 11 0 0 1-11 11H41a11 11 0 0 1-11-11Z"/>
+    <g class="nh-paper nh-paper--photo">
+      <rect x="42" y="20" width="66" height="76" rx="8" fill="white" stroke="var(--nh-sky)"/>
+      <rect x="48" y="26" width="54" height="48" rx="4" fill="var(--nh-sky)"/>
+      <circle cx="87" cy="40" r="6" fill="white"/>
+      <path d="m48 61 15-16q2-2 4 0l12 13 7-6q2-2 4 0l12 10v9q0 3-3 3H51q-3 0-3-3Z" fill="var(--primary)" opacity=".58"/>
+    </g>
+    <g class="nh-paper nh-paper--note">
+      <rect x="93" y="14" width="54" height="76" rx="7" fill="white" stroke="var(--nh-sky)"/>
+      <path stroke="var(--primary)" stroke-width="3" stroke-linecap="round" d="M102 25h20"/>
+      <path stroke="var(--nh-sky)" stroke-width="2.6" stroke-linecap="round" d="M102 34h34m-34 7h29m-29 7h35m-35 7h23"/>
+    </g>
+    <g class="nh-flap">
+      <use href="#nh-front-shape" fill="url(#nh-front)" stroke="var(--nh-sky)"/>
+      <use href="#nh-front-shape" fill="url(#nh-gloss)" opacity=".32"/>
+      <path d="M96 98V74m-10 10 10-10 10 10" fill="none" stroke="white" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+  </svg>`
+};
+
 /** The landing page contains shortcuts only. The root owns file picking, receipt delivery and
  * Airdrop; Files and Transfers own their lists. Visiting Home must not fetch a second list. */
 export const HomeView = {
   name:'HomeView', props:{workspace:{type:Object,required:true},airdrop:{type:Object,default:null}},
+  components:{FolderArt},
   setup(props) {
     const win=/** @type {HomeWindow} */(window);
     if(!win.Vue)throw Error('VUE_UNAVAILABLE');
-    const {computed}=win.Vue,w=props.workspace;
+    const {computed,ref,watch}=win.Vue,w=props.workspace;
     const admin=computed(()=>w.auth.status==='admin');
     const canUpload=computed(()=>{
       const role=uploadRole(w.auth);
@@ -22,20 +55,37 @@ export const HomeView = {
     });
     const canReceive=computed(()=>props.airdrop?.available.value===true&&props.airdrop?.access?.value?.receive===true);
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
-    const categoryRoute=key=>({path:'',q:'',category:key,scope:'all'});
-    return {w,admin,canUpload,canReceive,canOpenAir,categories,categoryRoute,receive:()=>props.airdrop?.open(true)};
+    const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
+    // Feedback only: do not consume drop/paste or start any work here.
+    const dragged=ref(false);
+    function drag(event) {
+      dragged.value=event.type==='dragenter'&&Array.from(event.dataTransfer?.types||[]).includes('Files');
+    }
+    watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
+    return {w,admin,canUpload,canReceive,canOpenAir,categories,categoryRoute,drag,dragged,receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
       <header class="nv-page-title"><div><p class="nv-kicker">{{ admin ? '工作台' : '访客工作台' }}</p>
-        <h1 id="nv-home-title">{{ admin ? '我的云盘' : '文件传输' }}</h1></div></header>
+        <h1 id="nv-home-title">{{ admin ? '我的云盘' : '文件传输' }}</h1></div>
+        <div class="nv-library-pins" v-if="admin">
+          <a :href="w.href('files',categoryRoute('',true))" @click.left.exact.prevent="w.navigate('files',categoryRoute('',true))">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 2.9 5.9 6.5 1-4.7 4.5 1.1 6.5L12 18l-5.8 2.9 1.1-6.5-4.7-4.5 6.5-1Z"/></svg>收藏</a>
+          <a :href="w.href('files',{tool:'trash'})" @click.left.exact.prevent="w.navigate('files',{tool:'trash'})">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3m-9 1 1 12q0 2 2 2h6q2 0 2-2l1-12M10 10v7m4-7v7"/></svg>回收站</a>
+        </div>
+      </header>
       <div class="nv-home-grid" :class="{'nv-home-grid--member':admin && canUpload}">
         <section v-if="canUpload" class="ui-group nv-home-card nv-home-upload" aria-labelledby="nv-upload-title" data-smoothed-surface>
-          <div class="nv-home-card-heading"><div><h2 id="nv-upload-title">快速上传</h2><p>选择文件，在传输中查看进度和结果。</p></div></div>
-          <button type="button" class="kv-transfer-drop nv-home-drop" :data-native-upload-ready="w.auth.checking || w.auth.covered ? null : ''"
-            :disabled="w.auth.checking || w.auth.covered" aria-label="选择文件上传" @click="w.uploadTo()">
-            <span class="kv-transfer-drop__icon" aria-hidden="true"><svg><use href="#nv-upload"/></svg></span>
-            <strong class="kv-transfer-drop__title">选择文件</strong><small class="kv-transfer-drop__hint">也可拖入文件，或粘贴截图</small>
+          <div class="nv-home-section-title"><h2 id="nv-upload-title">快速上传</h2>
+            <a v-if="admin" :href="w.href('transfers',{transferTab:'url'})" @click.left.exact.prevent="w.navigate('transfers',{transferTab:'url'})">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 6-6m-3 8-2.3 2.3a5 5 0 0 1-7-7L5 10m7-3 2.3-2.3a5 5 0 0 1 7 7L19 14"/></svg>URL 转存</a>
+          </div>
+          <button type="button" class="kv-transfer-drop nv-home-drop" :class="{dragover:dragged}" :data-native-upload-ready="w.auth.checking || w.auth.covered ? null : ''"
+            :disabled="w.auth.checking || w.auth.covered" aria-label="选择文件上传" @click="w.uploadTo()" @dragenter="drag" @dragleave="drag" @drop="drag">
+            <span class="kv-transfer-drop__icon" aria-hidden="true"><folder-art/></span>
+            <strong class="kv-transfer-drop__title"><svg aria-hidden="true"><use href="#nv-upload"/></svg>{{dragged?'松开以上传':'选择文件'}}</strong>
+            <small class="kv-transfer-drop__hint">也可拖入文件，或粘贴截图</small>
           </button>
         </section>
         <section v-else-if="canReceive" class="ui-group nv-home-card nv-home-receive" aria-labelledby="nv-receive-title" data-smoothed-surface>
@@ -47,7 +97,7 @@ export const HomeView = {
         <section v-if="admin" class="ui-group nv-home-card nv-home-types" aria-labelledby="nv-types-heading" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-types-heading">文件分类</h2>
             <a :href="w.href('files',categoryRoute(''))" @click.left.exact.prevent="w.navigate('files',categoryRoute(''))">全部文件<span aria-hidden="true"> ›</span></a></div>
-          <div class="nv-categories"><a class="ui-row" v-for="[key,label,glyph,tone] in categories" :key="key"
+          <div class="nv-categories"><a class="ui-row" v-for="([key,label,glyph,tone]) in categories" :key="key"
             :href="w.href('files',categoryRoute(key))" @click.left.exact.prevent="w.navigate('files',categoryRoute(key))">
             <span class="ui-row__icon nv-tile-icon" :class="tone" aria-hidden="true"><i class="kv-file-icon" :class="'kv-file-icon--'+glyph"></i></span><span>{{ label }}</span></a></div>
         </section>
@@ -57,8 +107,12 @@ export const HomeView = {
           <div class="nv-tools">
             <a class="ui-row" v-if="admin" :href="w.href('shares',{shareTab:'collect',path:'',collectDraft:false})" @click.left.exact.prevent="w.navigate('shares',{shareTab:'collect',path:'',collectDraft:false})">
               <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-inbox"/></svg></span><span class="ui-row__body"><b class="ui-row__title">收文件</b><small class="ui-row__sub">管理收件链接</small></span><span aria-hidden="true">›</span></a>
-            <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>
-              <span class="ui-row__body"><b class="ui-row__title">密码库</b><small class="ui-row__sub">打开独立安全空间</small></span><span aria-hidden="true">↗</span></a>
+            <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon is-purple" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>
+              <span class="ui-row__body"><b class="ui-row__title">密码库</b><small class="ui-row__sub">独立安全空间</small></span><span aria-hidden="true">↗</span></a>
+            <a class="ui-row" href="/show" target="_blank" rel="noopener noreferrer" aria-label="公开影像展，新标签页打开"><span class="ui-row__icon is-green" aria-hidden="true"><svg><use href="#nv-image"/></svg></span>
+              <span class="ui-row__body"><b class="ui-row__title">公开影像展</b><small class="ui-row__sub">浏览公开作品</small></span><span aria-hidden="true">↗</span></a>
+            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，新标签页打开"><span class="ui-row__icon nv-home-neutral" aria-hidden="true"><svg><use href="#nv-folder"/></svg></span>
+              <span class="ui-row__body"><b class="ui-row__title">外部接入</b><small class="ui-row__sub">WebDAV 与 MCP</small></span><span aria-hidden="true">↗</span></a>
           </div>
         </section>
       </div>

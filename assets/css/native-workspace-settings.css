@@ -13,7 +13,7 @@ html[data-theme=dark] .native-settings {
 .native-settings .ns-title,.native-settings .ns-section-lead h3 {margin:0;font-size:.85rem;line-height:1.4;font-weight:550;letter-spacing:0;color:var(--ns-muted)}
 .native-settings .ns-title:focus {outline:none}
 .native-settings .ns-hint,.native-settings .ns-note {margin:.25rem 0 .65rem;line-height:1.5;font-size:.8rem;color:var(--ns-muted);overflow-wrap:anywhere}
-.native-settings>.ns-hint,.native-settings>.ns-note {margin:.6rem 1rem}
+.native-settings .ns-pane>.ns-hint,.native-settings .ns-pane>.ns-note {margin:.6rem 1rem}
 .native-settings .ns-note:empty {display:none}
 .native-settings .ns-groups,.native-settings .ns-card,.native-settings .ns-bindings {
   position:relative;min-width:0;background:var(--ns-panel);--kv-corner-fill:var(--ns-panel);border:1px solid var(--ns-line);border-radius:var(--ns-radius);
@@ -111,8 +111,6 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
 }
 @media (prefers-reduced-motion:no-preference) {
   html:not([data-perf=low]) .native-settings :is(.ns-group,.ns-operation,.ns-toggle-row,.ns-btn,.ns-back) {transition:background-color .16s ease,color .15s ease}
-  html:not([data-perf=low]) .native-settings :is(.ns-card,.ns-groups) {animation:ns-enter .18s var(--ease-apple,ease-out)}
-  @keyframes ns-enter {from{opacity:.78;transform:translateY(3px)} to{opacity:1;transform:none}}
 }
 @media (forced-colors:active) {
   .native-settings .switch__track {border:1px solid ButtonText}

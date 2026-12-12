@@ -1,0 +1,215 @@
+/* Native workspace only. Keep the product components' semantics, keyboard
+   handling, loading states and contrast tokens. No additional backdrop layers. */
+.nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) {
+  --nv-hairline:color-mix(in srgb,var(--text-main) 9%,transparent);
+  --nv-lift:0 1px 3px color-mix(in srgb,var(--text-main) 4%,transparent),0 7px 24px -12px color-mix(in srgb,var(--text-main) 9%,transparent);
+  --nv-well:color-mix(in srgb,var(--text-main) 6%,var(--ui-bg));
+  --ns-line:var(--nv-hairline); --ns-separator:var(--nv-hairline); --ns-shadow:var(--nv-lift);
+}
+.nv-body :is(.nf-original-title h2,.ns-bar h1,.native-settings .ns-title,.ntx-page-title h1) {
+  margin:0; font-size:clamp(1.75rem,3vw,2.25rem); font-weight:710; line-height:1.2; letter-spacing:-.04em; color:var(--text-main);
+}
+.nf-view .nf-original-title,.native-settings .ns-head,.ntx-inline .ntx-page-title {
+  min-height:var(--h-ctrl-lg); margin:0 0 var(--sp-3); padding:0;
+}
+
+/* A joined track for primary selectors. Secondary filters stay unboxed;
+   selected text, shape and pressed state all carry meaning without color. */
+.nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment {
+  gap:2px; padding:3px; background:var(--nv-well); border-radius:var(--r-md);
+}
+.nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item {
+  border-radius:calc(var(--r-md) - 3px); min-height:var(--h-ctrl); font-weight:550; color:var(--text-sub);
+}
+.nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item:is([aria-pressed=true],[aria-selected=true],[aria-current=true]) {
+  background:var(--nv-panel); color:var(--nv-accent); box-shadow:var(--shadow-sm); font-weight:650;
+}
+.nv-body .nshare .kv-segment[role=group],.nv-body .nf-inline-filter .kv-segment { padding:0; background:none; gap:var(--sp-1) }
+.nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item {
+  border-radius:var(--r-pill); padding-inline:var(--sp-2); font-size:var(--fs-sm); box-shadow:none;
+}
+.nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
+.nv-body .kv-segment__count { font-variant-numeric:tabular-nums }
+.nf-view .nf-search,.nshare .ns-search {
+  min-height:var(--h-ctrl-lg); border:1px solid transparent; border-radius:var(--r-md);
+  background:var(--nv-well); padding-inline:var(--sp-3) var(--sp-1);
+}
+.nf-view .nf-search:focus-within,.nshare .ns-search:focus-within {
+  background:var(--nv-panel); border-color:var(--nv-accent); outline:3px solid var(--nv-soft); outline-offset:0;
+}
+.nf-view .nf-search input:focus-visible,.nshare .ns-search input:focus-visible { outline:none }
+.nf-view .nf-search button[type=submit].nf-search-submit {
+  background:var(--nv-panel); color:var(--nv-accent); border-radius:var(--r-sm); box-shadow:var(--shadow-sm);
+}
+.nf-view button.nf-icon-control,.nshare .ns-bar .ns-iconbtn {
+  display:grid; place-items:center; border:0; min-height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); flex:none;
+  border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
+}
+
+/* A real moving thumb for the two fixed-size file selectors. Wrapped and
+   scrolling segments keep their own flexible labels and per-item highlight. */
+@supports selector(:has(*)) {
+  .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle) {
+    display:inline-grid; grid-template-columns:repeat(2,1fr); position:relative; isolation:isolate;
+  }
+  .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle)::before {
+    content:''; position:absolute; inset:3px auto 3px 3px; width:calc(50% - 4px); pointer-events:none;
+    border-radius:calc(var(--r-md) - 3px); box-shadow:var(--shadow-sm); background:var(--nv-panel); z-index:-1;
+  }
+  .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle):has(>:last-child:is([aria-current=true],[aria-pressed=true]))::before { transform:translateX(calc(100% + 2px)) }
+  .nv-body .nf-view :is(.nf-file-areas,.nf-view-toggle) .kv-segment__item:is([aria-current=true],[aria-pressed=true]) { background:none; box-shadow:none }
+}
+/* Files: one continuous inset list, or distinct icon tiles. */
+.nf-view .nf-classic-toolbar { gap:var(--sp-2); margin-bottom:var(--sp-2) }
+.nf-view .nf-pathline .nf-tree { min-width:0; max-width:100%; margin:0 }
+.nf-view .nf-tree summary { padding:0 var(--sp-2); line-height:var(--h-ctrl-lg); font-size:var(--fs-sm); color:var(--nv-accent) }
+.nf-view .nf-tree[open] { flex-basis:100%; padding:var(--sp-2); border-radius:var(--r-md); background:var(--nv-panel) }
+.nf-view .nf-classic-actions { gap:var(--sp-2) }
+.nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger,.nf-view .nf-bottom button {
+  border:none; padding-inline:var(--sp-3); border-radius:var(--r-sm); background:var(--nv-panel);
+  color:var(--nv-accent); box-shadow:var(--nv-lift); font-weight:560;
+}
+.nf-view .nf-local-buttons button[aria-label="上传到当前目录"]:not(:disabled) { background:var(--nv-accent); color:var(--ui-group) }
+.nf-view .nf-local-buttons button[aria-pressed=true],.nf-view button.nf-filter-trigger[aria-expanded=true] {
+  background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent);
+}
+.nf-view .nf-inline-filter,.nf-view .nf-bin-panel .nf3-rows:not(:empty),.nf-view .nf-list--list:not(:empty),
+.nf-view .nf-list--grid .nf-entry,.native-settings :is(.ns-groups,.ns-card,.ns-bindings),
+.ntx-inline :is(.ntx-config,.ntx-group,.ntx-url,.ntx-msg,.kv-transfer-card) {
+  background:var(--nv-panel); border:1px solid var(--nv-hairline); border-radius:var(--r-lg); box-shadow:var(--nv-lift);
+}
+.nf-view .nf-list--list .nf-entry+.nf-entry,.native-settings .ns-groups li+li,.nshare .nf3-rows>.ns-row+.ns-row {
+  position:relative; border-top:0;
+}
+.nf-view .nf-list--list .nf-entry+.nf-entry::before,.native-settings .ns-groups li+li::before,.nshare .nf3-rows>.ns-row+.ns-row::before {
+  content:''; position:absolute; inset:0 var(--sp-4) auto 3.5rem; height:1px; background:var(--nv-hairline); pointer-events:none;
+}
+.nf-view .nf-list--list .nf-icon { font-size:1.32rem }
+.nf-view .nf-list--grid { gap:var(--sp-3) }
+.nf-view .nf-list--grid .nf-entry .nf-main { min-height:116px; padding:var(--sp-3); gap:var(--sp-2); border-radius:inherit }
+.nf-view .nf-list--grid .nf-icon { border-radius:var(--r-md); width:44px; height:44px }
+.nf-view .nf-list--grid .nf-icon[data-family=pdf] { background:var(--c-danger-soft); color:var(--c-danger) }
+.nf-view .nf-list--grid .nf-icon[data-family=archive] { background:color-mix(in srgb,var(--c-warn) 13%,transparent); color:var(--c-warn) }
+.nf-view .nf-entry.is-selected { background:var(--nv-soft); box-shadow:inset 0 0 0 1px var(--nv-accent) }
+.nf-view .nf-list--list .nf-entry>.nf4-check { background:transparent }
+.nf-view .nf-entry .nf4-check input { width:20px; height:20px; margin:0; accent-color:var(--nv-accent) }
+.nf-view .nf-list--grid .nf-entry:has(.nf4-check) .nf-icon { width:36px; height:36px; border-radius:var(--r-sm); font-size:22px }
+.nf-view .nf4-specialties .nf-actions:has(>span) { padding:var(--sp-2); margin-bottom:var(--sp-3); border-radius:var(--r-md); background:var(--nv-soft) }
+.nf-view .nf4-specialties .nf-actions>span { flex-basis:100%; padding:var(--sp-1) var(--sp-2); font-size:var(--fs-md); font-weight:600 }
+.nf-view .nf4-specialties .nf-actions button { min-height:var(--h-ctrl-lg); padding:var(--sp-2); border-radius:var(--r-sm); color:var(--nv-accent); background:var(--nv-panel) }
+.nf-view .nf-entry .nf-more { min-height:44px; min-width:44px; border-radius:var(--r-md); color:var(--text-muted); font-weight:750; letter-spacing:.07em }
+.nf-view .nf-entry .nf-more[aria-expanded=true] { color:var(--nv-accent); background:var(--nv-soft) }
+.nf-view .nf-entry .nf-actions.kv-command-surface {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(8rem,100%),1fr)); gap:var(--sp-1);
+  background:var(--nv-well); box-shadow:none; border-radius:var(--r-md); padding:var(--sp-1); margin:0;
+}
+.nf-view .nf-actions .kv-command-item {
+  min-width:0; min-height:44px; padding:var(--sp-2); border-radius:var(--r-sm); font-size:var(--fs-md); overflow-wrap:anywhere;
+}
+.nf-view .nf-actions .kv-command-item.is-danger { color:var(--c-danger) }
+.nf-view .nf-bottom { gap:var(--sp-2); justify-content:center; padding-block:var(--sp-2) }
+.nf-total { color:var(--text-muted); font-size:var(--fs-sm); font-variant-numeric:tabular-nums }
+.nf-view .nf-bottom .nf-batch { background:transparent; box-shadow:none }
+.nv-body .nf3-dialog { border-radius:var(--r-xl); padding:clamp(1rem,3vw,1.5rem); border:1px solid var(--nv-line) }
+
+/* Settings: one symbol for each real settings group; chevrons are disclosure
+   affordances, not additional navigation. */
+.native-settings .ns-groups { padding:0 }
+.native-settings .ns-group { gap:var(--sp-3); min-height:4.75rem }
+.native-settings .ns-groups li+li::before { inset-inline-start:calc(var(--ns-inset) + 36px + var(--sp-3)) }
+.native-settings .ns-group-text strong { font-weight:610 }
+.native-settings .ns-group-mark {
+  width:36px; height:36px; padding:7px; border-radius:var(--r-sm); flex:none;
+  color:white; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round;
+  background:linear-gradient(155deg,color-mix(in srgb,var(--mark) 82%,white),var(--mark) 75%);
+  --mark:var(--c-info);
+}
+.native-settings [data-settings-group=storage] .ns-group-mark { --mark:#3869de }
+.native-settings [data-settings-group=security] .ns-group-mark { --mark:#169a74 }
+.native-settings [data-settings-group=services] .ns-group-mark { --mark:#8255d1 }
+.native-settings [data-settings-group=site] .ns-group-mark { --mark:#df7a1d }
+.native-settings [data-settings-group=maintenance] .ns-group-mark { --mark:#65768e }
+.native-settings :is(.ns-back,.ns-btn) { border-radius:var(--r-md); padding-inline:var(--sp-3) }
+.native-settings .ns-back { background:var(--nv-soft) }
+.native-settings .ns-row { min-height:3.75rem }
+.native-settings .ns-scope,.nshare .ns-badge,.ntx-page-title small { background:var(--nv-soft); border-radius:var(--r-pill); padding:.2rem .55rem }
+.native-settings .ns-scope { flex:none; font-size:var(--fs-xs); color:var(--nv-accent) }
+
+/* Shares and transfers reuse the same icon wells, status chips and empty states. */
+.nshare .ns-toolbar { align-items:center; gap:var(--sp-2) }
+.nshare .nf3-rows:not(:empty),.nshare .ns-empty { border-radius:var(--r-lg); border:1px solid var(--nv-hairline) }
+.nshare .nf3-rows>.ns-row+.ns-row::before { inset-inline-start:4rem }
+.nshare .ns-file-icon { color:var(--nv-accent); background:var(--nv-soft); border-radius:var(--r-sm) }
+.nshare .ns-row-actions .ns-iconbtn { border-radius:var(--r-sm) }
+.nshare .ns-row-actions .ns-iconbtn.is-danger { color:var(--c-danger) }
+.ntx-inline .ntx-drop {
+  border:1px dashed color-mix(in srgb,var(--nv-accent) 45%,transparent); border-radius:var(--r-xl);
+  background:linear-gradient(150deg,var(--nv-soft),transparent 82%),var(--nv-panel);
+}
+.ntx-inline .ntx-drop.dragover { background:var(--nv-soft); outline:2px solid var(--nv-accent) }
+.ntx-inline .kv-transfer-drop__icon { border-radius:var(--r-lg); color:var(--nv-accent); background:var(--nv-panel); border:0; box-shadow:var(--nv-lift) }
+.ntx-inline .ntx-drop .btn { border-radius:var(--r-pill); min-height:var(--h-ctrl-lg) }
+.ntx-inline .ntx-drop .btn--primary { background:var(--nv-accent); color:var(--ui-group) }
+.ntx-inline .ntx-config :is(.ntx-dest,.ntx-setting+.ntx-setting) { border-color:var(--nv-hairline) }
+.ntx-inline .ntx-config .ntx-glyph { color:var(--nv-accent) }
+.ntx-inline .ntx-setting,.ntx-inline .ntx-options>summary { font-size:var(--fs-md); min-height:52px }
+.ntx-inline .ntx-section-title { font-size:var(--fs-xl); font-weight:640 }
+.ntx-inline .kv-transfer-card__status {
+  padding:.18rem .5rem; background:color-mix(in srgb,currentColor 10%,transparent);
+  border-radius:var(--r-pill); font-size:var(--fs-sm); line-height:1.45;
+}
+.ntx-inline .kv-transfer-progress { height:6px; border-radius:var(--r-pill); background:var(--nv-well) }
+.ntx-inline :is(.ntx-url textarea,.ntx-url input,.ntx-search input) { border-color:transparent; background:var(--nv-well); border-radius:var(--r-sm) }
+.nv-body .nv-empty,.nshare .ns-empty {
+  display:grid; place-items:center; gap:var(--sp-2); text-align:center; padding:var(--sp-5);
+  border-radius:var(--r-lg); background:var(--nv-panel); color:var(--text-muted); font-size:var(--fs-md);
+}
+.nv-body .nv-empty-mark,.nshare .ns-empty>.ns-ico {
+  width:48px; height:48px; padding:var(--sp-3); color:var(--nv-accent); background:var(--nv-soft);
+  border-radius:var(--r-md); fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round;
+}
+@media(max-width:680px) {
+  .nf-view .nf-classic-actions :is(.nf-options,.nf-local-buttons) { flex:1 1 100%; gap:var(--sp-1); justify-content:space-between }
+  .nf-view .nf-local-buttons button { flex:1 1 auto; justify-content:center; padding-inline:var(--sp-2) }
+  .nf-view .nf-filter-trigger { margin-inline-start:auto }
+  .nshare .ns-toolbar [role=tablist],.ntx-inline .ntx-switch { display:flex; width:100% }
+  .nshare .ns-toolbar [role=tablist] .kv-segment__item,.ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
+  .nshare .ns-toolbar [role=group] { width:100% }
+  .nshare .ns-toolbar [role=group] .kv-segment__item { flex:1 0 auto }
+}
+@media(max-width:540px) {
+  .nv-body .nf3-dialog { border-radius:var(--r-xl) var(--r-xl) 0 0; padding-block-end:max(1rem,env(safe-area-inset-bottom)) }
+  .nv-body .nf3-dialog::before { content:''; display:block; width:36px; height:4px; margin:0 auto var(--sp-3); border-radius:var(--r-pill); background:var(--nv-line) }
+}
+@media(pointer:coarse) {
+  .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item,
+  .nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger,.nf-view .nf-bottom button { min-height:var(--h-ctrl-lg) }
+  .nf-view .nf-search input,.nshare .ns-search input,.ntx-inline .ntx-url textarea { font-size:var(--fs-lg) }
+}
+@media(hover:hover) {
+  .nshare .ns-row:hover,.nf-view .nf-list--list .nf-entry:not(.is-selected):hover { background:var(--nv-well) }
+  .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px); color:var(--nv-accent) }
+  .nf-view .nf-list--grid .nf-entry:not(.is-selected):hover { box-shadow:var(--shadow-soft); border-color:var(--nv-line) }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]) .nf-view :is(.nf-file-areas,.nf-view-toggle)::before { transition:transform var(--dur-base) var(--ease-fluid) }
+  html:not([data-perf=low]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-view .collapse-enter-active .nf-inline-filter,
+  html:not([data-perf=low]) .nf-view .nf-actions.kv-command-surface,
+  html:not([data-perf=low]) .nf-view .nf-tree[open] .nf-tree-items { animation:rowExpandIn var(--dur-fast) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-view .nf-picked { animation:countIn var(--dur-base) var(--ease-apple) backwards }
+  html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .ntx-inline .ntx-options>summary::after,
+  html:not([data-perf=low]) .nv-body :is(.nf-view,.native-settings,.nshare,.ntx-inline)
+    :is(.nf-entry:not(.nf-item-enter-active,.nf-item-move),.nf-more,.nf-filter-trigger,.nf-local-buttons button,.nf-search,.ns-search,.ns-row,.ns-iconbtn,.ns-chevron) {
+    transition:background-color var(--dur-fast) var(--ease-fluid),box-shadow var(--dur-fast) var(--ease-fluid),transform var(--dur-fast) var(--ease-fluid);
+  }
+  html:not([data-perf=low]) .nv-body :is(.nf-local-buttons button,.nf-filter-trigger,.nf-more,.ns-iconbtn,.kv-segment__item,.ns-group):not(:disabled):active { transform:scale(.97) }
+}
+html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item { transition:none }
+@media(forced-colors:active) {
+  .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }
+  .nv-body .kv-segment__item:is([aria-current=true],[aria-pressed=true],[aria-selected=true]) { outline:2px solid Highlight; outline-offset:-2px }
+}

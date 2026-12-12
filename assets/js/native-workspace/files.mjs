@@ -1,4 +1,5 @@
 // @ts-check
+import {watchPanel} from './panel-motion.mjs';
 import {createBookmarkLocator} from './files4-locate.mjs';
 import {handoffPublication,handoffPublications,publicationFromRow} from './settings-advanced-model.mjs';
 import {handoffCheck,validCheckTarget} from './settings-consistency.mjs';
@@ -17,18 +18,6 @@ const emptyRoute = () => ({section:'files',path:'',category:'',q:'',scope:'folde
 /** @param {FileEntry} row */
 const displayName = row => String(row.metadata.fileName || row.name);
 const directoryLink = (/** @type {string} */ path) => ({path,category:'',q:'',scope:'folder'});
-/** @param {Route} route @returns {string} */
-function legacyFiles(route) {
-  const params = new URLSearchParams(); const query = filesQuery(route);
-  if (!query) return '/admin/files';
-  if (!query.cross) params.set('folder',route.path);
-  if (route.q) params.set('q',route.q);
-  if (route.category) params.set('type',route.category);
-  if (route.favorite) params.set('favorite','1');if(route.storage)params.set('storage',route.storage);if(route.sort)params.set('sort',route.sort);
-  if (route.q || route.category || route.favorite || route.storage) params.set('scope',query.cross ? 'all' : 'folder');
-  return '/admin/files?' + params;
-}
-
 // The D1 row ID is not necessarily the KV key. A receipt or a KV-only item does not establish it.
 export function createFileCheckLinks(workspace,io) {
   const file=row=>{
@@ -86,6 +75,8 @@ export const FilesView = {
     const mode = ref('grid'), cap = ref(batch), menu = ref('');
     const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch);
     const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
+    watchPanel(watch,()=>workspace.route.section==='files'&&!workspace.auth.covered&&!workspace.route.tool?mode.value:null,'.nf-view .nf-list:not(:empty)');
+    const toggleSelection=()=>{selecting.value=!selecting.value;if(!selecting.value)specialties.clearSelection();};
     const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
     const selected = shallowRef(new Map());
     const mayFile=row => io.mayOpen(row) || (io.current() && Number.isFinite(row.metadata.TimeStamp) && state.rows.some(hit=>
@@ -335,10 +326,13 @@ export const FilesView = {
           ...(managed?[...organizer.fileButtons(row),...specialties.fileActions(row)]:[]),button('下载',() => download(row)),managed&&button('分享文件',e=>tools.shareFile(row,e)),managed&&button(selected.value.has(row.name)?'移出所选':'加入所选',()=>specialties.toggle(row,'file')),
           managed&&publicationFromRow(row)&&button('准备公开到影像展',()=>handoffPublication(workspace,row,io.mayOpen)),
           managed&&checkLinks.file(row)&&button('核对文件一致性',()=>checkLinks.openFile(row)),
-          managed&&button('移入回收站',e=>tools.trashFile(row,e)),button(copyDestination(row) ? '复制链接' : '分享链接待确认',() => copy(row),{disabled:!copyDestination(row)}),isReceipt && button('隐藏本次回执',() => receipts.forget(row)),cross.value && dir !== null && button('打开所在目录',() => { if (mayRead(row)) openFolder(dir); }),
+          managed&&button('移入回收站',e=>tools.trashFile(row,e),{class:'is-danger'}),button(copyDestination(row) ? '复制链接' : '分享链接待确认',() => copy(row),{disabled:!copyDestination(row)}),isReceipt && button('隐藏本次回执',() => receipts.forget(row)),cross.value && dir !== null && button('打开所在目录',() => { if (mayRead(row)) openFolder(dir); }),
         ])]);
     };
     const note = (msg,action,label='重试') => h('div',{class:'nf-note',role:'status'},[h('span',msg),action && button(label,action)]);
+    const empty = (msg,filtered) => h('div',{class:'nf-note nv-empty',role:'status'},[
+      h('svg',{'aria-hidden':'true',class:'nv-empty-mark'},[h('use',{href:filtered?'#nv-search':'#nv-folder'})]),h('span',msg)]);
+    const heading = () => h('header',{class:'nf-intro nf-original-title'},[h('h2',{id:'nf-title'},'文件'),fileAreas()]);
     function fileAreas(){return h('div',{class:'kv-segment nf-file-areas',role:'group','aria-label':'文件区域'},[['','全部文件'],['trash','回收站']].map(([tool,label])=>{
       const current=(workspace.route.tool||'')===tool;return h('a',{key:label,class:'kv-segment__item',href:workspace.href('files',{tool}),'aria-current':current?'true':undefined,'aria-selected':undefined,onClick:e=>{
         if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();
@@ -349,16 +343,17 @@ export const FilesView = {
       if (workspace.auth.status !== 'admin' || !seen.value) return h('section',{class:'nf-view','aria-label':'文件'},[
         h('h2','文件'),h('p',{class:'nf-note'},workspace.auth.status === 'pending' ? '确认身份后显示文件。' : '文件管理仅对已验证的管理员开放。')]);
       if(workspace.route.tool==='trash')return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
-        h('div',{class:'nf-intro nf-original-title'},[h('h2',{id:'nf-title'},'文件'),fileAreas()]),tools.render()]);
+        heading(),tools.render()]);
       if (!filesQuery(route.value)) return h('section',{class:'nf-view','aria-label':'文件'},[h('h2','文件'),
         fileAreas(),note('目录或筛选条件无效，尚未读取文件。',() => change({...directoryLink(''),storage:'',favorite:false}),'清除条件，回到根目录')]);
       const {category,path,q} = route.value, all = entries.value;
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
       return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
-        h('div',{class:'nf-intro nf-original-title'},[h('h2',{id:'nf-title'},'文件'),fileAreas()]),
+        heading(),
         h('div',{class:'nf-card nf-classic-toolbar'},[
           h('div',{class:'nf-pathline'},[cross.value?h('span',{class:'nf-cross-label'},category?`${fileCategories[category]} · 全部目录`:'全部目录'):crumbs(),
-            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步')]),
+            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步'),
+            !cross.value&&state.folderReady&&tree()]),
           h('div',{class:'nf-searchline'},[
             h('form',{class:'nf-search',onSubmit:submit},[glyph('search'),
               h('input',{type:'search',value:draft.value,maxlength:240,placeholder:'搜索文件和文件夹','aria-label':'搜索文件名',
@@ -370,7 +365,7 @@ export const FilesView = {
           h('div',{class:'nf-classic-actions'},[
             h('div',{class:'nf-local-buttons'},[
               ...organizer.header(path,!cross.value),
-              button('选择',()=>{selecting.value=!selecting.value;if(!selecting.value)specialties.clearSelection();},{'aria-pressed':String(selecting.value)}),
+              button('选择',toggleSelection,{'aria-pressed':String(selecting.value)}),
               !cross.value&&button([glyph('upload'),'上传'],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},{disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'})
             ]),
             h('div',{class:'nf-options'},[
@@ -405,7 +400,6 @@ export const FilesView = {
               route.value.favorite&&button('仅收藏 ×',()=>change({favorite:false})),
               button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}))
             ])])]):null),
-          !cross.value&&state.folderReady&&tree(),
         ]),
         h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[!cross.value&&path&&io.mayUpload()&&button('回收当前目录',e=>tools.trashFolder(e)),!cross.value&&checkLinks.folder(path)&&button('核对当前目录',()=>checkLinks.openFolder(path)),!cross.value&&path&&io.mayUpload()&&button('分享当前目录',e=>tools.shareFolder(e)),selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
           selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
@@ -423,10 +417,11 @@ export const FilesView = {
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.busy && note('正在读取文件…'),
         state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
-          (state.after ? note('这批记录没有匹配项，还有记录未搜索。') : !state.folderBusy && !state.folderError && note(route.value.favorite ? '没有匹配的收藏文件。' : q || category || route.value.storage ? '没有匹配的文件。' : '这个目录是空的。')),
+          (state.after ? note('这批记录没有匹配项，还有记录未搜索。') : !state.folderBusy && !state.folderError && empty(route.value.favorite ? '没有匹配的收藏文件。' : q || category || route.value.storage ? '没有匹配的文件。' : '这个目录是空的。',q||category||route.value.storage||route.value.favorite)),
         h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',() => { cap.value += batch; }) : state.after && !state.listError ?
           button('继续读取下一批',io.next,{disabled:state.busy}) : null,
-          h('a',{href:legacyFiles(route.value)},'更多操作（批量管理） ↗')]),
+          state.listReady&&!state.listError&&all.length>0&&h('span',{class:'nf-total'},'已显示 '+Math.min(cap.value,all.length)+' 项'),
+          all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),
       ]);
     };
   },

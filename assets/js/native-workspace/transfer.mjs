@@ -1,4 +1,5 @@
 // @ts-check
+import {watchPanel} from './panel-motion.mjs';
 import {TransferHistory} from './transfer-history.mjs';
 import {createWorkspaceTransfers} from './transfer-state.mjs';
 export {createWorkspaceTransfers} from './transfer-state.mjs';
@@ -63,6 +64,7 @@ function transferSurface(inline){return {
     const {ref,computed,watch,onMounted,onBeforeUnmount,nextTick}=/** @type {any} */(window).Vue;
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
     if(inline)tx.bindSection(true);
+    if(inline)watchPanel(watch,()=>ws.route.section==='transfers'&&s.open&&!ws.auth.covered?s.tab:null,'.ntx-inline #ntx-content');
     const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(60);
     const batch=ref(null),dragging=ref(false),admittedAt=ref(Date.now());
     const node=computed(()=>s.nodes.find(n=>n.id===s.selected));
@@ -179,7 +181,7 @@ function transferSurface(inline){return {
       <input ref="picker" type="file" multiple hidden @change="picked" @cancel.stop="picked">
       ${inline?'<section class="ntx ntx-inline" aria-labelledby="ntx-title" data-native-transfer-view>':'<dialog ref="dialog" class="ntx" aria-labelledby="ntx-title" @cancel.prevent="tx.close()" @click.self="tx.close()">'}
         <section v-if="s.open" class="ntx-inner">
-          ${inline?'<header class="nv-page-title ntx-page-title"><div><p class="nv-kicker">工作台</p><h1 id="ntx-title">传输</h1></div><small v-if="tx.count" role="status">{{tx.count}} 项待处理</small></header>':
+          ${inline?'<header class="nv-page-title ntx-page-title"><h1 id="ntx-title">传输</h1><small v-if="tx.count" role="status">{{tx.count}} 项待处理</small></header>':
             '<header class="ntx-heading"><div><small>工作台</small><h2 id="ntx-title">传输面板</h2></div><button class="btn btn--sm" ref="tabFirst" type="button" aria-label="关闭传输面板" @click="tx.close()">关闭</button></header>'}
           <template v-if="exclusive">
             <h3>{{s.entry.kind==='retry'?'重试原传输':'核对传输入口'}}</h3>
@@ -237,7 +239,7 @@ function transferSurface(inline){return {
               <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('clear').length" @click="bulk('clear')">移除已结束的 URL 任务…</button></div>
               <div v-if="batch" class="ntx-msg" role="group"><p>{{batch.verb==='cancel'?'取消所选的':'只从队列移除'}} {{batch.ids.length}} 项。结果未定的任务不在其中。</p>
               <button class="btn btn--sm" type="button" @click="batch=null">返回</button> <button class="btn btn--sm" type="button" @click="doBatch">确认</button></div></details>
-            <p v-if="!s.tasks.length && !observed.length" class="ntx-empty">队列为空。开始传输后，进度会显示在这里。</p>
+            <p v-if="!s.tasks.length && !observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
             <ol v-if="s.tasks.length" class="ntx-list" aria-label="本次传输"><li v-for="r in items" :key="r.id" class="kv-transfer-card">
               <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
               <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{r.status==='done'?'已收到回执':phases[r.status]}}</span></div>

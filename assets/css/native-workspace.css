@@ -136,7 +136,5 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 }
 @media (prefers-reduced-motion:no-preference){
   html:not([data-perf="low"]) .nv-dock a {transition:background-color 160ms ease,color 160ms ease,transform 150ms ease}
-  html:not([data-perf="low"]) .nv-section-enter {animation:nv-section-arrive 170ms ease-out both}
 }
-@keyframes nv-section-arrive {from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media (forced-colors:active){.nv-body :is(.nv-dock,.nv-top-action) {border:1px solid CanvasText}.nv-dock a[aria-current="page"]{outline:2px solid Highlight}}

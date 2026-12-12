@@ -180,3 +180,67 @@ test('browser: background/foreground recheck immediately retires private top-lay
     assert.equal(requests.filter(privateRoute).length,privateBefore); assert.ok(checks>=5);assert.deepEqual(errors,[]);
   } finally {await f.ctx.close();await browser.close();}
 });
+
+test('browser: one dock tracks rapid switches, Back and resize; private views never overlap or wait for motion',
+  {skip:!enabled,timeout:50_000},async()=>{
+  const browser=await createBrowser();
+  const f=await pageFixture(browser,{width:390,theme:'light'});
+  try {
+    const {page,errors}=f;
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.goto(origin+'/?view=files');
+    await page.locator('[data-native-view=files]').waitFor();
+    const dock=page.locator(layout);
+    const aligned=async()=>page.waitForFunction(()=>{
+      const nav=document.querySelector('.nv-dock'),link=nav.querySelector('[aria-current="page"]');
+      const marker=getComputedStyle(nav,'::before'),matrix=new DOMMatrixReadOnly(marker.transform);
+      return Math.abs(matrix.m41-link.offsetLeft)<1 && Math.abs(matrix.m42-link.offsetTop)<1 &&
+        Math.abs(parseFloat(marker.width)-link.offsetWidth)<1 && Math.abs(parseFloat(marker.height)-link.offsetHeight)<1;
+    },null,{timeout:3000});
+    const step=section=>page.evaluate(async target=>{
+      const nav=document.querySelector('.nv-dock');
+      nav.querySelector('[data-section="'+target+'"]').click();
+      await window.Vue.nextTick();
+      const visible=[...document.querySelectorAll('[data-native-view]')].filter(el=>getComputedStyle(el).display!=='none');
+      const current=visible[0],lens=getComputedStyle(nav,'::before');
+      return {active:nav.querySelector('[aria-current="page"]').dataset.section,
+        visible:visible.map(el=>el.dataset.nativeView),motion:getComputedStyle(current).animationName,
+        direction:current.getAttribute('data-nv-enter'),travel:lens.transitionProperty==='transform'&&parseFloat(lens.transitionDuration)>0,
+        overflow:document.documentElement.scrollWidth>innerWidth+1};
+    },section);
+    await aligned();
+    assert.equal(await page.locator('[data-nv-enter]').count(),0,'cold bookmark does not slide in');
+    const retained=await page.locator('[data-native-view=files]').elementHandle();
+    const selected=await step('settings');
+    assert.deepEqual(selected,{active:'settings',visible:['settings'],motion:'nv-page-reveal',direction:'next',travel:true,overflow:false});
+    const back=await step('home');
+    assert.equal(back.direction,'previous');assert.deepEqual(back.visible,['home']);
+    assert.equal((await step('files')).direction,'next');
+    await aligned();
+    await page.locator('[data-nv-enter]').waitFor({state:'detached'});
+    assert.equal((await step('files')).motion,'none','same link does not replay');
+    await page.goBack(); await page.locator('[data-native-view=home]').waitFor(); await aligned();
+    assert.equal(await retained.evaluate(el=>el===document.querySelector('[data-native-view=files]')),true);
+    for (const width of [320,1440]) {
+      await page.setViewportSize({width,height:820}); await aligned();
+      assert.equal(await dock.count(),1);
+    }
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.deepEqual(await step('settings'),{active:'settings',visible:['settings'],motion:'none',direction:null,travel:false,overflow:false});
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    assert.equal((await step('files')).motion,'nv-page-reveal');
+    await page.evaluate(()=>document.documentElement.dataset.perf='low');
+    await page.locator('[data-nv-enter]').waitFor({state:'detached',timeout:2000});
+    assert.deepEqual(await step('home'),{active:'home',visible:['home'],motion:'none',direction:null,travel:false,overflow:false});
+    await page.evaluate(()=>delete document.documentElement.dataset.perf);
+    assert.equal((await step('files')).motion,'nv-page-reveal');
+    const concealed=await page.evaluate(()=>{
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
+      document.dispatchEvent(new Event('visibilitychange'));
+      const view=document.querySelector('[data-native-view=files]');
+      return [getComputedStyle(view).visibility,view.hasAttribute('data-nv-enter'),document.querySelector('.nv-dock').hasAttribute('data-nv-travel')];
+    });
+    assert.deepEqual(concealed,['hidden',false,false]);
+    assert.deepEqual(errors,[]);
+  } finally {await f.ctx.close();await browser.close();}
+});

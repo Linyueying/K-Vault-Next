@@ -1,4 +1,5 @@
 // @ts-check
+import {watchPanel} from './panel-motion.mjs';
 import {useNativeFileTools} from './files3-tools-view.mjs';
 import {isFolderPath} from './files2-controller.mjs';
 
@@ -40,6 +41,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   const folder=()=>typeof ws.route.path==='string'?ws.route.path:ws.route.path==null?'':'/';
   const paths=shallowRef(new Set()),status=ref('idle'),pick=ref(false),term=ref(''),cap=ref(40);
   const search=ref(''),filter=ref('all');
+  watchPanel(watch,()=>active()?tab()+':'+filter.value:null,'.nshare > [role=tabpanel]:not([hidden])');
   let job=null,alive=true;const abort=()=>{job?.abort();job=null;paths.value=new Set();status.value='idle';};
   const folderKnown=p=>active()&&status.value==='ready'&&p===folder()&&paths.value.has(p);
   const needsTree=()=>active()&&(tab()==='collect'||(tab()==='bundles'&&(pick.value||folder()!=='')));
