@@ -65,6 +65,7 @@ const app = createApp({
   },
 });
 if (win.AirdropPanel) app.component('airdrop-panel',win.AirdropPanel);
+/** @type {Window & {KVaultControls?:{installVue:(app:any)=>void}}} */ (window).KVaultControls?.installVue(app);
 app.mount(root);
 root.setAttribute('data-workspace-ready','');
 const first = win.KVaultInitialAdmission;

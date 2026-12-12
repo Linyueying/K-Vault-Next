@@ -4,6 +4,32 @@ import {isFolderPath} from './files2-controller.mjs';
 
 const tabs={files:'文件分享',bundles:'合集分享',collect:'收文件'};
 const safePath=p=>isFolderPath(p)&&p.length<=512;
+const strokes={
+  share:'M18 5a2.5 2.5 0 1 0 0 .01m-12 7a2.5 2.5 0 1 0 0 .01m12 7a2.5 2.5 0 1 0 0 .01M8 10.8l7.9-4.6M8 13.2l7.9 4.6',
+  search:'M20 20l-5-5M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14',
+  refresh:'M20.5 9a8.5 8.5 0 0 0-15-3L3 8.5M3 3v5.5h5.5M3.5 15a8.5 8.5 0 0 0 15 3l2.5-2.5M21 21v-5.5h-5.5',
+  open:'M13 4h7v7m0-7-9 9m-1-7H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5',
+  copy:'M10 15h-2a4 4 0 0 1 0-8h4m1 2h3a4 4 0 0 1 0 8h-4m-4-5h8',
+  edit:'m4 16-.9 4.9 4.9-.9L20.3 7.7a2.6 2.6 0 0 0-3.7-3.7L4 16zm10.5-10.5 3.7 3.7',
+  qr:'M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm9-3h3v3h-3zm6 0h3v3m-9 3h3v3m3-3h3v3',
+  revoke:'M9 3h6m-12 4h18m-15 0 1 13h10l1-13m-8 4v6m4-6v6',
+  stack:'m3 7 9-4 9 4-9 4-9-4zm0 5 9 4 9-4m-18 5 9 4 9-4',
+  inbox:'m3 13 3-8h12l3 8v6H3v-6zm0 0h5l2 3h4l2-3h5',
+  folder:'M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+  lock:'M6 10h12v10H6zm2 0V7a4 4 0 0 1 8 0v3',
+};
+const filters={all:'全部',active:'生效中',expired:'已过期',password:'密码保护'};
+const providers={r2:'R2',telegram:'Telegram',s3:'S3',webdav:'WebDAV',github:'GitHub',discord:'Discord',huggingface:'Hugging Face'};
+const iconLabel={'编辑':'edit','复制链接':'copy','查看分享二维码':'qr','查看分享':'open','撤销分享':'revoke'};
+const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
+const expiry=n=>{if(n===0)return '永久有效';if(!nonnegative(n))return '';const d=new Date(n);return Number.isFinite(d.getTime())?'有效至 '+d.toLocaleDateString('zh-CN'):'';};
+/** Presentation-only filtering of a verified, already loaded share list. Never fetch another section, calculate server totals or derive a capability. */
+export function filterShareDisplay(rows,kind,input,status){
+  if(!['shares','bundles'].includes(kind))return rows;
+  const q=String(input||'').trim().toLowerCase();
+  return rows.filter(r=>(kind!=='shares'||status==='all'||(status==='password'?r.passwordProtected===true:status==='active'?r.active===true:status==='expired'&&r.expired===true))&&
+    (!q||(kind==='shares'?[r.fileName,r.shareSlug]:[r.folderPath,r.title,r.slug]).some(v=>typeof v==='string'&&v.toLowerCase().includes(q))));
+}
 /** Primary Shares content. It uses the established share/Collect reader, command confirmations and local QR encoder.
  * No new app, nested page chrome or mounted legacy template. The only automatic reads belong to the selected tab. */
 export const SharesView={name:'SharesView',props:{workspace:{type:Object,required:true}},setup({workspace:ws}){
@@ -13,6 +39,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   // Never normalize a missing/malformed explicit destination into a writable root.
   const folder=()=>typeof ws.route.path==='string'?ws.route.path:ws.route.path==null?'':'/';
   const paths=shallowRef(new Set()),status=ref('idle'),pick=ref(false),term=ref(''),cap=ref(40);
+  const search=ref(''),filter=ref('all');
   let job=null,alive=true;const abort=()=>{job?.abort();job=null;paths.value=new Set();status.value='idle';};
   const folderKnown=p=>active()&&status.value==='ready'&&p===folder()&&paths.value.has(p);
   const needsTree=()=>active()&&(tab()==='collect'||(tab()==='bundles'&&(pick.value||folder()!=='')));
@@ -27,12 +54,44 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     }catch{if(same()){paths.value=new Set();status.value='error';}}finally{if(job===own)job=null;}
   }
   watch(()=>[ws.route.section,ws.route.shareTab,ws.auth.epoch,ws.auth.status,ws.auth.checking,ws.auth.covered],()=>{
-    abort();pick.value=false;term.value='';cap.value=40;
+    abort();pick.value=false;term.value=search.value='';filter.value='all';cap.value=40;
   },{flush:'sync'});
   watch(()=>[needsTree(),ws.auth.epoch,tab()],()=>{if(needsTree()&&status.value==='idle')void loadFolders();},{immediate:true,flush:'post'});
   const list=computed(()=>{const q=term.value.toLowerCase(),out=[];for(const p of paths.value){if(!q||p.toLowerCase().includes(q)){out.push(p);if(out.length>cap.value)break;}}return out;});
+  const kv=/** @type {any} */(globalThis).KVault;
+  const ico=key=>h('svg',{class:'ns-ico',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'},[h('path',{d:strokes[key]})]);
+  const chip=(text,kind='')=>text&&h('span',{class:['ns-badge',kind&&'ns-badge--'+kind]},text);
+  const byStatus=r=>r.expired===true?'已过期':r.active===true?'生效中':'状态未返回';
+  function row({r,k,label,sub,controls,key}){
+    const file=k==='shares',bundle=k==='bundles',link=k==='links',folderShare=bundle&&r.folderShare;
+    const title=file?r.fileName||'未命名文件':bundle?(folderShare?r.folderPath||r.title:r.title)||'文件合集':label;
+    const media=file||k==='inbox',fIcon=media&&kv?.fileIconClass?.(r.fileName||r.name||'',r.fileType||'',false);
+    const icon=fIcon?h('i',{class:fIcon}):ico(link?'copy':folderShare?'folder':bundle?'stack':'inbox');
+    const meta=file?[r.shareSlug?'/s/'+r.shareSlug:'自动短链',nonnegative(r.fileSize)?kv?.formatBytes?.(r.fileSize):'',expiry(r.shareExpiresAt),providers[r.storageType]||'']:
+      bundle?[nonnegative(r.fileCount)?r.fileCount+' 个文件':'',expiry(r.expiresAt),nonnegative(r.missingCount)&&r.missingCount>0?'有 '+r.missingCount+' 个成员未找到':'']:
+      link?[r.folder_path||'根目录',r.backend==='r2'?'私有 R2':r.backend==='telegram'?'Telegram':'存储未返回',r.expires_at>0?expiry(r.expires_at):'']:
+      [sub];
+    const linkStatus=link&&(r.revoked?'已撤销':r.target_lost?'目标不可用':!nonnegative(r.expires_at)||r.expires_at===0?'状态未返回':r.expires_at<=Date.now()?'已到期':'收件中');
+    const badges=file||bundle?[folderShare&&chip('实时'),r.passwordProtected===true&&chip([ico('lock'),'密码'],'lock'),byStatus(r)!=='生效中'&&chip(byStatus(r),'warn')]:link?[chip(linkStatus,linkStatus==='收件中'?'':'warn')]:[];
+    const nameTag=file?r.shareTitle:folderShare?r.title:'';
+    // Only presentation changes: exact handlers, disabled state, href and protections remain owned by the original controls.
+    const rendered=controls.filter(Boolean).map(node=>{const action=node.children,glyph=iconLabel[action];
+      if(!glyph)return node;return h(node.type,{...node.props,class:['ns-iconbtn',glyph==='revoke'&&'is-danger'],'aria-label':action,title:action},[ico(glyph)]);});
+    return h('li',{class:['ns-row',r.expired===true&&'is-muted'],key},[
+      h('div',{class:'ns-main'},[h('span',{class:['ns-file-icon',folderShare&&'is-folder'],'aria-hidden':'true'},[icon]),h('div',{class:'ns-body'},[
+        h('div',{class:'ns-name-line'},[h('strong',{class:'ns-name',title},title),nameTag&&nameTag!==title&&h('span',{class:'ns-tag',title:nameTag},nameTag)]),
+        h('div',{class:'ns-meta'},[...meta.filter(Boolean).map((v,i)=>h('span',{class:['ns-meta-piece',file&&i===0&&'ns-slug']},v)),...badges])])]),
+      h('div',{class:'ns-row-actions',role:'group','aria-label':'行操作'},rendered)]);
+  }
+  function displayState(k,type){const pending=type==='loading',noMatch=type==='filter',title=noMatch?'没有匹配的分享':
+      ({shares:'暂无文件分享',bundles:'暂无合集或目录分享',links:'还没有收件链接',inbox:'暂无投递记录'})[k];
+    return h('div',{class:'ns-empty',role:'status'},[pending?h('span',{class:'spinner-ring','aria-hidden':'true'}):ico(noMatch?'search':k==='bundles'?'stack':k==='shares'?'share':'inbox'),
+      h('strong',pending?'正在加载…':title),!pending&&(noMatch?btn('清除筛选',()=>{search.value='';filter.value='all';}):
+        h('span',({shares:'在「文件」里选择要分享的文件，即可创建外链。',bundles:'在「文件」里选择多项，或分享一个实际目录。',links:'创建收件链接，就可以收作业、照片和其他文件。',inbox:'收到的文件会显示在这里，检查后再接收。'})[k]))]);
+  }
+  const appearance={row,displayState,filterRows:(rows,k)=>filterShareDisplay(rows,k,search.value,filter.value)};
   const tools=useNativeFileTools(ws,{mayFile:()=>false,selected:()=>[],folder,mayFolder:folderKnown,
-    refresh:async()=>{},committed:()=>{}},'shares');
+    refresh:async()=>{},committed:()=>{},appearance},'shares');
   onBeforeUnmount(()=>{alive=false;abort();});
   const btn=(label,click,extra={})=>h('button',{type:'button',onClick:click,...extra},label);
   const go=(section,patch)=>{if(active())ws.navigate(section,patch);};
@@ -49,13 +108,22 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;})])]);}
   return ()=>{
     if(!active())return h('section',{class:'nshare','aria-label':'分享'},[h('h2','分享'),h('p','请先验证管理员身份。')]);
-    const k=tab();return h('article',{class:'nshare','aria-labelledby':'nshare-title'},[
-      h('div',{class:'nv-page-title'},[h('div',[h('p',{class:'nv-kicker'},'我的云盘'),h('h1',{id:'nshare-title'},'分享')])]),
-      h('div',{class:'nshare-tabs',role:'group','aria-label':'分享类型'},Object.entries(tabs).map(([key,title])=>jump(title,'shares',
-        {shareTab:key,path:k===key?folder():'',collectDraft:false},{key,'aria-current':k===key?'true':undefined}))),
-      k==='collect'||k==='bundles'?folders():null,
-      k!=='collect'&&h('p',{class:'nf-note'},[k==='files'?'要创建单文件分享，先选择文件。 ':'要创建文件合集，先选择要分享的文件。 ',jump('去文件选择','files',{path:'',q:'',category:'',scope:'folder',favorite:false,storage:'',tool:''})]),
-      tools.render(),
+    const k=tab(),state=tools.listDisplay(),bundle=k==='bundles',ph=bundle?'搜索目录路径、标题或短链':'搜索文件名或短链';
+    const countKey={all:'total',active:'active',expired:'expired',password:'passwordProtected'};
+    return h('article',{class:'nshare','aria-labelledby':'nshare-title'},[
+      h('header',{class:'ns-bar'},[h('div',[h('h1',{id:'nshare-title'},'分享管理'),h('p',{class:'ns-subtitle'},'管理文件外链、合集与收件记录。')]),
+        btn(ico('refresh'),tools.refreshCurrent,{class:'ns-iconbtn','aria-label':'刷新分享列表',title:'刷新分享列表',disabled:!state.canRefresh})]),
+      k!=='collect'&&h('label',{class:'ns-search'},[ico('search'),h('input',{type:'search',placeholder:ph,'aria-label':ph,disabled:state.locked,value:search.value,onInput:e=>{search.value=e.target.value;}})]),
+      h('div',{class:'ns-toolbar'},[h('div',{class:'kv-segment kv-segment--scroll',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},Object.entries(tabs).map(([key,title])=>jump(
+        [h('span',title),key!=='collect'&&h('span',{class:'kv-segment__count','aria-hidden':'true'},k===key&&state.count!==null?String(state.count):'—')],'shares',
+        {shareTab:key,path:k===key?folder():'',collectDraft:false},{key,id:'nshare-tab-'+key,class:'kv-segment__item',role:'tab','aria-selected':String(k===key),'aria-controls':'nshare-page-'+key,tabindex:k===key?0:-1,
+          onKeydown:e=>{if(e.key===' '&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();e.currentTarget.click();}}}))),
+        k==='files'&&h('div',{class:'kv-segment kv-segment--scroll',role:'group','aria-label':'按分享状态筛选'},Object.entries(filters).map(([id,label])=>btn([
+          h('span',label),nonnegative(state.stats?.[countKey[id]])&&h('span',{class:'kv-segment__count','aria-hidden':'true'},String(state.stats[countKey[id]]))],()=>{filter.value=id;},{key:id,class:'kv-segment__item',disabled:state.locked,'aria-pressed':String(filter.value===id)})))]),
+      ...Object.keys(tabs).map(key=>h('section',{key,id:'nshare-page-'+key,role:'tabpanel','aria-labelledby':'nshare-tab-'+key,hidden:k!==key},k===key?[
+      k==='collect'||bundle?folders():null,
+      k!=='collect'&&h('p',{class:'ns-shortcut'},[bundle?'新建合集可在文件页选择多项，也可在此分享一个目录。 ':'新建分享从选择文件开始。 ',jump('去文件选择','files',{path:'',q:'',category:'',scope:'folder',favorite:false,storage:'',tool:''})]),
+      tools.render()]:[])),
     ]);
   };
 }};

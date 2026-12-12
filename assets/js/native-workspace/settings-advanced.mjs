@@ -199,8 +199,9 @@ export const AdvancedSettings={
       const items=PANELS[props.group]||[];
       if(!items.length || ws.auth.status!=='admin' || ws.route.section!=='settings' || ws.route.group!==props.group)return null;
       const item=s.panel==='publication'?['publication','公开到影像展']:items.find(([k])=>k===s.panel);
-      if(!item)return h('div',{class:'ns-card'},[h('h3','管理操作'),hint('只有打开某项后才读取对应数据。'),h('div',{class:'ns-actions'},
-        items.map(([k,t])=>btn(t,()=>void hub.open(k),k==='passkeys'&&ws.auth.session?.auth?.passkeyAvailable!==true)))]);
+      if(!item)return h('div',{class:'ns-card'},[h('h3','管理操作'),hint('只有打开某项后才读取对应数据。'),h('div',{class:'ns-operation-list'},
+        items.map(([k,t])=>h('button',{type:'button',key:k,class:'ns-operation',disabled:k==='passkeys'&&ws.auth.session?.auth?.passkeyAvailable!==true,
+          onClick:()=>void hub.open(k)},t)))]);
       const content=s.loaded && s.data ? (s.panel==='publication'?publication(s.data):s.panel==='show'?exhibition(s.data):s.panel==='tokens'?tokens(s.data):s.panel==='webdav'?webdav(s.data):['devices','passkeys'].includes(s.panel)?proofPanels(s.data):maintenance(s.data)) : [];
       return h('div',{class:'ns-card','data-settings-panel':s.panel},[h('h3',item[1]),btn('关闭此项',close),
         ...content,publicationResults(),s.busy?hint('正在处理…'):null,

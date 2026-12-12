@@ -45,7 +45,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
   const hold=()=>{const g={seen:Promise.withResolvers(),release:Promise.withResolvers()};gates.push(g);return g;};
   try {
     await page.goto(env.origin+'/?view=files&folder='+folder);
-    await page.locator('button:not([disabled])').filter({hasText:'上传到当前目录'}).waitFor();
+    await button(page,'上传到当前目录').and(page.locator('button:enabled')).waitFor();
     const documentId=await page.evaluate(()=>performance.timeOrigin);
     const first='native-direct.bin', small=Buffer.from('native transfer: actual local R2 and D1');
     const h=hold();
@@ -56,10 +56,10 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     await select(page,'上传到当前目录',first,small);
     await timeout(h.seen.promise,'local origin stored bytes');
     // This assertion also ensures the candidate is integrated, not using /upload.
-    const dialog=page.getByRole('dialog',{name:'传输面板'});
-    await dialog.waitFor();
-    assert.equal(await queueRow(page,first).getByText('已保存',{exact:true}).count(),0);
-    await button(page,'关闭传输面板').click();await nav(page,'settings').click();await nav(page,'files').click();
+    await page.locator('[data-native-view="transfers"] [data-native-transfer-view]').waitFor();
+    assert.equal(await page.getByRole('dialog',{name:'传输面板'}).count(),0);
+    assert.equal(await queueRow(page,first).getByText('已收到回执',{exact:true}).count(),0);
+    await nav(page,'settings').click();await nav(page,'files').click();
     assert.equal(await page.evaluate(()=>performance.timeOrigin),documentId);
     const done=stage(page,'direct');h.release.resolve();assert.equal((await done).status(),200);
     await page.locator('[data-native-view="files"]').getByText(first,{exact:true}).first().waitFor();
@@ -75,7 +75,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     await lostRow.getByText('结果待核对',{exact:true}).waitFor();
     assert.equal(await button(lostRow,'重试').count(),0);await checkedRow(env.adminContext,lost,small);
     assert.equal(requests.filter(p=>p===upload+'direct').length,2); // no blind replay
-    await button(page,'关闭传输面板').click();
+    await nav(page,'files').click();
 
     const big=Buffer.alloc(21*1024**2+11,19), name='native-resume.bin', stopped='native-cancel.bin';
     let chunkHold;
@@ -95,7 +95,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
         await button(row,'暂停').click();await button(row,'继续').waitFor();
         chunkHold=null;h.release.resolve();const complete=stage(page,'complete');
         await button(row,'继续').click();assert.equal((await complete).status(),200);
-        await row.getByText('已保存',{exact:true}).waitFor();
+        await row.getByText('已收到回执',{exact:true}).waitFor();
         assert.ok(inits.length>=2 && typeof inits.at(-1).uploadId==='string' && inits.at(-1).uploadId);
         await checkedRow(env.adminContext,name,big);
       }else{
@@ -105,7 +105,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
         await row.getByText('已取消',{exact:true}).waitFor();
         await checkedRow(env.adminContext,stopped,big,false);
       }
-      await button(page,'关闭传输面板').click();
+      await nav(page,'files').click();
     }
     assert.equal(requests.filter(p=>p===upload+'complete').length,1);
     assert.deepEqual(errors,[]);

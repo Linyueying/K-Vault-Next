@@ -235,8 +235,10 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   function listRecords(owner){
     if(!owns(owner)||owner.role!=='admin')return;
     try{const own=new Set(state.tasks.map(r=>r.id));
-      state.records=(records()?.list()||[]).map(originalRecord).filter(r=>r&&!own.has(r.id)).slice(0,200)
-        .map(({id,name,status,outcomeUnknown,size,mode})=>({id,name,status,outcomeUnknown,size,mode}));
+      // Success receipts already have their own history. Recovery only needs
+      // failures and uncertain writes, never another "recent uploads" feed.
+      state.records=(records()?.list()||[]).map(originalRecord).filter(r=>r&&r.status==='failed'&&!own.has(r.id)).slice(0,200)
+        .map(({id,name,status,outcomeUnknown,size,mode,retryable,matchable})=>({id,name,status,outcomeUnknown,size,mode,canRecover:!outcomeUnknown&&retryable&&matchable}));
     }catch{state.records=[];}
   }
   function clearEntry(){++entrySeq;sourceRecord=null;originalPick=null;state.entry=null;}

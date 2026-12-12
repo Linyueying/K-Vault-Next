@@ -6,7 +6,7 @@ import {useFileOrganizer} from './files4-organize.mjs';
 import {useFileSpecialties} from './files4-specialty-view.mjs';
 import {useNativeFileTools} from './files3-tools-view.mjs';
 import {createFileReceipts} from './files3-receipts.mjs';
-import { createFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, filesState, isFolderPath } from './files2-controller.mjs';
+import { createFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, filesState, isFolderPath, readStorage } from './files2-controller.mjs';
 
 /** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
 /** @typedef {import('./files2-controller.mjs').FilesRoute} Route */
@@ -62,7 +62,7 @@ export const FilesView = {
   setup({workspace}) {
     const browser = /** @type {any} */ (globalThis);
     const {Vue, KVault:kv} = browser;
-    const {h, ref, shallowRef, shallowReactive, computed, watch, onBeforeUnmount, TransitionGroup} = Vue;
+    const {h, ref, shallowRef, shallowReactive, computed, watch, onBeforeUnmount, Transition, TransitionGroup, withDirectives, resolveDirective, cloneVNode} = Vue;
     const state = shallowReactive(filesState()); const io = createFilesBrowser(workspace,state);
     const located=shallowReactive({phase:'idle',row:null}), bookmark=createBookmarkLocator(workspace,located);
     const verifiedFolder=io.mayUpload;
@@ -85,7 +85,8 @@ export const FilesView = {
     const rememberedSort=ref('dateDesc'),sort=computed(()=>workspace.route.sort||rememberedSort.value);
     const mode = ref('grid'), cap = ref(batch), menu = ref('');
     const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch);
-    const transfer = shallowRef(null);
+    const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
+    const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
     const selected = shallowRef(new Map());
     const mayFile=row => io.mayOpen(row) || (io.current() && Number.isFinite(row.metadata.TimeStamp) && state.rows.some(hit=>
       hit.name===row.name && hit.metadata.TimeStamp===row.metadata.TimeStamp && hit.metadata.folderPath===row.metadata.folderPath && hit.metadata.fileSize===row.metadata.fileSize && hit.metadata.storageType===row.metadata.storageType));
@@ -116,7 +117,7 @@ export const FilesView = {
     const specialties=useFileSpecialties(workspace,{
       mayFile:io.mayOpen,mayFolder:path=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(path),
       refresh:()=>io.sync(true),readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
-      mayWrite:tools.canCopy,openTrash:e=>tools.visit('trash',e),
+      mayWrite:tools.canCopy,showFavoriteToggle:false,openTrash:e=>tools.visit('trash',e),
       fileSelected:()=>[...selected.value.values()],toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
       moveSelected:(items,event)=>organizer.moveSelected(items,event),
       copySelected:rows=>copyFiles(rows),downloadSelected:rows=>downloadFiles(rows),
@@ -125,9 +126,9 @@ export const FilesView = {
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
     const previewCovered = () => workspace.auth.checking || workspace.auth.covered || workspace.auth.status !== 'admin';
     watch(previewCovered, covered => { if (covered) closePreview(); },{flush:'sync'});
-    const cleanControls = () => { selected.value = new Map(); menu.value = ''; treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
+    const cleanControls = () => { selecting.value=false; selected.value = new Map(); menu.value = ''; treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
     watch(() => [workspace.auth.status,workspace.auth.epoch], () => {
-      io.resetAuth(); receipts.clear(); cleanControls(); endDownload(); seen.value = false; route.value = emptyRoute(); draft.value = ''; scope.value = 'folder';
+      filterOpen.value=false;io.resetAuth(); receipts.clear(); cleanControls(); endDownload(); seen.value = false; route.value = emptyRoute(); draft.value = ''; scope.value = 'folder';
     },{flush:'sync'});
     watch(() => [workspace.auth.status,workspace.auth.epoch,workspace.route.section,workspace.route.path,workspace.route.q,workspace.route.category,workspace.route.scope,workspace.route.favorite,workspace.route.storage,workspace.route.tool,tools.fence.version], () => {
       if (workspace.auth.status === 'admin' && workspace.route.section === 'files') {
@@ -138,7 +139,7 @@ export const FilesView = {
           route.value = {...next};
         }
         seen.value = true;
-      } else { menu.value = ''; closePreview(); }
+      } else { menu.value = ''; filterOpen.value=false; closePreview(); }
       if(workspace.route.section==='files'&&workspace.auth.status==='admin'&&visibleProtection.value!==tools.fence.version)void refreshProtectedIndex();else void io.sync();
     }, {immediate:true});
     onBeforeUnmount(() => {
@@ -248,13 +249,32 @@ export const FilesView = {
       })).finally(()=>{if(batchDownload===action){batchDownload=null;transfer.value=null;}});
     }
     const button = (label,action,other={}) => h('button',{type:'button',onClick:action,...other},label);
-    const icon = (row,folder=false) => h('span',{class:'nf-icon','aria-hidden':'true'},[
-      h('i',{class:kv?.fileIconClass?.(folder ? '' : displayName(row),folder ? '' : row.metadata.mimeType,folder) || 'kv-file-icon'})]);
+    const commandGroup = (label, items) => h('div',{class:'nf-actions kv-command-surface',role:'group','aria-label':label},
+      items.filter(Boolean).map(item=>cloneVNode(item,{class:'kv-command-item'})));
+    const glyphs={search:'m21 21-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',refresh:'M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7',upload:'M12 16V4m-4 4 4-4 4 4M5 16v4h14v-4',filter:'M4 6h16M7 12h10m-7 6h4',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',list:'M7 5h14M7 12h14M7 19h14M3 5h.01M3 12h.01M3 19h.01',home:'m3 10 9-7 9 7v10h-6v-6H9v6H3z'};
+    const glyph=k=>h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.75','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'nf-glyph'},[h('path',{d:glyphs[k]})]);
+    const selectionKeys=computed(()=>new Set(specialties.selected().map(x=>x.kind==='file'?'file:'+x.row.name:'dir:'+x.path)));
+    const icon = (row,folder=false,thumbnail=false,chosen=false) => {
+      const name=folder?'':displayName(row), mime=folder?'':row.metadata.mimeType;
+      const family=kv?.fileIconFamily?.(name,mime,folder)||'file';
+      const guarded=!folder&&(row.metadata.sharePasswordHash||row.metadata.shareExpiresAt||row.metadata.shareMaxDownloads);
+      return h('span',{class:'nf-icon','data-family':family,'aria-hidden':'true'},[
+        h('i',{class:kv?.fileIconClass?.(name,mime,folder)||'kv-file-icon'}),
+        thumbnail&&kv?.thumbUrl&&!guarded&&family==='image'&&!/\.svgz?$/i.test(name)&&h('img',{
+          src:kv.thumbUrl(fileHref(row))+'?thumbOnly=1',alt:'',loading:'lazy',decoding:'async',draggable:false,
+          onError:e=>{e.currentTarget.hidden=true;}
+        }),
+        chosen&&h('span',{class:'nf-picked'},'✓')
+      ]);
+    };
+    const timeFormat=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+    const timeText=raw=>{const n=Number(raw);return Number.isFinite(n)&&n>0&&n<8640000000000000?timeFormat.format(n):'—';};
+    const dataCell=(value,kind)=>h('span',{class:'nf-col nf-col--'+kind,title:value},value);
     const switchMode = value => { mode.value = value; try { localStorage.setItem('adminViewMode',value); } catch { /* continue in memory */ } };
     const submit = event => { event.preventDefault(); change({path:route.value.path,category:route.value.category,q:draft.value.trim(),scope:route.value.category ? 'all' : scope.value}); };
     const parts = p => p.split('/').filter(Boolean);
     const crumbs = () => {
-      const arr = parts(route.value.path); const root = button('根目录',() => openFolder(''),{'aria-current':!arr.length ? 'location' : undefined});
+      const arr = parts(route.value.path); const root = button([glyph('home'),'根目录'],() => openFolder(''),{'aria-current':!arr.length ? 'location' : undefined});
       return h('ol',{class:'nf-crumbs','aria-label':'当前路径'},[h('li',{key:''},root),...arr.map((part,i) => {
         const p = arr.slice(0,i+1).join('/'); return h('li',{key:p},button(part,() => openFolder(p),{'aria-current':i === arr.length-1 ? 'location' : undefined}));
       })]);
@@ -273,32 +293,45 @@ export const FilesView = {
           }),nodes.length > treeCap.value && button('显示更多目录',() => { treeCap.value += batch; }),
         ])]);
     };
-    const folderRow = (node) => h('li',{class:'nf-entry nf-dir',key:'dir:'+node.path},[
-      button([icon(node,true),h('span',{class:'nf-identity'},[h('strong',node.name),h('small',node.count === null ? '文件夹' : `${node.count} 个直属文件`)])],
-        () => openFolder(node.path),{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
-      specialties.selection(node.path,'folder'),
-      button('···',()=>{if(io.current()&&io.hasFolder(node.path))menu.value=menu.value==='folder:'+node.path?'':'folder:'+node.path;},
-        {class:'nf-more','aria-expanded':String(menu.value==='folder:'+node.path),'aria-label':'目录操作：'+node.name}),
-      menu.value==='folder:'+node.path&&h('div',{class:'nf-actions',role:'group','aria-label':'目录操作'},organizer.folderButtons(node.path))]);
+    const folderRow = (node) => {
+      const active=selectionKeys.value.has('dir:'+node.path), menuKey='folder:'+node.path;
+      const summary=node.count===null?'文件夹':`${node.count} 个直属文件`;
+      return h('li',{class:['nf-entry nf-dir',active&&'is-selected'],key:'dir:'+node.path},[
+        button([icon(node,true,false,active),h('span',{class:'nf-identity'},[h('strong',node.name),h('small',summary)])],
+          () => selecting.value?specialties.toggle(node.path,'folder'):openFolder(node.path),{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
+        mode.value==='list'?[dataCell('—','time'),dataCell('—','size'),dataCell('—','storage')]:null,
+        selecting.value&&specialties.selection(node.path,'folder'),
+        button('···',()=>{if(io.current()&&io.hasFolder(node.path))menu.value=menu.value===menuKey?'':menuKey;},
+          {class:'nf-more','aria-expanded':String(menu.value===menuKey),'aria-label':'目录操作：'+node.name}),
+        menu.value===menuKey&&commandGroup('目录操作',organizer.folderButtons(node.path))]);
+    };
     let focused='';
     watch(()=>[workspace.auth.epoch,workspace.route.section,workspace.route.locate],()=>{focused='';});
     const fileRow = (row) => {
       const isReceipt = receipts.matches(row,route.value);
-      const name = displayName(row); const meta = row.metadata; const size = meta.fileSize == null ? '大小未知' : kv?.formatBytes?.(meta.fileSize) || '';
+      const name = displayName(row); const meta = row.metadata; const size = meta.fileSize == null ? '—' : kv?.formatBytes?.(meta.fileSize) || '—';
+      const storage=fileStorages[readStorage(meta.storageType)]||'—', time=timeText(meta.TimeStamp);
       const dir = isFolderPath(meta.folderPath) ? meta.folderPath : null;
       const href = '/preview.html?' + new URLSearchParams({url:fileHref(row),title:name,...(meta.fileSize > 0 ? {size:String(meta.fileSize)} : {})});
       const opened = menu.value === row.name;
       const managed=!isReceipt && io.mayOpen(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
-      return h('li',{class:'nf-entry',key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
+      const chosen=selectionKeys.value.has('file:'+row.name);
+      return h('li',{class:['nf-entry',chosen&&'is-selected'],key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
         ref:el=>{if(el && focused!==row.name && !workspace.auth.covered) {focused=row.name;Vue.nextTick(()=>{
           if(el.isConnected && workspace.route.locate===row.name && workspace.route.section==='files' && !workspace.auth.covered)el.focus();
         });}}}),'data-file-origin':isReceipt ? 'receipt' : 'index'},[
-        h('a',{class:'nf-main',href,title:name,onClick:e => preview(row,e)},[icon(row),h('span',{class:'nf-identity'},[
-          h('strong',name),h('small',[(isReceipt ? '存储已回执，索引待确认 · ' : '')+size,cross.value && dir !== null ? ` · ${dir || '根目录'}` : ''].join(''))])]),
-        managed&&specialties.selection(row,'file'),
+        h('a',{class:'nf-main',href,title:name,onClick:e=>{
+          if(selecting.value&&managed&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();specialties.toggle(row,'file');}
+          else preview(row,e);
+        }},[icon(row,false,managed&&!previewCovered(),chosen),h('span',{class:'nf-identity'},[
+          h('strong',name),
+          h('small',{class:isReceipt||cross.value?'nf-caption nf-caption--always':'nf-caption'},
+            [isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':'',size!=='—'?size:'',storage!=='—'?storage:''].filter(Boolean).join(' · '))])]),
+        mode.value==='list'?[dataCell(time,'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
+        selecting.value&&managed&&specialties.selection(row,'file'),
         button('···',() => { if (mayRead(row)) menu.value = opened ? '' : row.name; },{class:'nf-more','aria-expanded':String(opened),'aria-label':'文件操作：'+name,title:'文件操作'}),
-        opened && h('div',{class:'nf-actions',role:'group','aria-label':'文件操作'},[
+        opened && commandGroup('文件操作',[
           ...(managed?[...organizer.fileButtons(row),...specialties.fileActions(row)]:[]),button('下载',() => download(row)),managed&&button('分享文件',e=>tools.shareFile(row,e)),managed&&button(selected.value.has(row.name)?'移出所选':'加入所选',()=>specialties.toggle(row,'file')),
           managed&&publicationFromRow(row)&&button('准备公开到影像展',()=>handoffPublication(workspace,row,io.mayOpen)),
           managed&&checkLinks.file(row)&&button('核对文件一致性',()=>checkLinks.openFile(row)),
@@ -306,8 +339,8 @@ export const FilesView = {
         ])]);
     };
     const note = (msg,action,label='重试') => h('div',{class:'nf-note',role:'status'},[h('span',msg),action && button(label,action)]);
-    function fileAreas(){return h('div',{class:'nshare-tabs',role:'group','aria-label':'文件区域'},[['','全部文件'],['trash','回收站']].map(([tool,label])=>{
-      const current=(workspace.route.tool||'')===tool;return h('a',{key:label,href:workspace.href('files',{tool}),'aria-current':current?'true':undefined,onClick:e=>{
+    function fileAreas(){return h('div',{class:'kv-segment nf-file-areas',role:'group','aria-label':'文件区域'},[['','全部文件'],['trash','回收站']].map(([tool,label])=>{
+      const current=(workspace.route.tool||'')===tool;return h('a',{key:label,class:'kv-segment__item',href:workspace.href('files',{tool}),'aria-current':current?'true':undefined,'aria-selected':undefined,onClick:e=>{
         if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();
         if(!current&&workspace.route.section==='files'&&workspace.auth.status==='admin'&&!workspace.auth.checking&&!workspace.auth.covered)workspace.navigate('files',{tool});
       }},label);
@@ -316,35 +349,67 @@ export const FilesView = {
       if (workspace.auth.status !== 'admin' || !seen.value) return h('section',{class:'nf-view','aria-label':'文件'},[
         h('h2','文件'),h('p',{class:'nf-note'},workspace.auth.status === 'pending' ? '确认身份后显示文件。' : '文件管理仅对已验证的管理员开放。')]);
       if(workspace.route.tool==='trash')return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
-        h('div',{class:'nf-intro'},[h('div',[h('h2',{id:'nf-title'},'文件'),h('p','查看已回收项目，按原记录恢复或永久删除。')])]),fileAreas(),tools.render()]);
+        h('div',{class:'nf-intro nf-original-title'},[h('h2',{id:'nf-title'},'文件'),fileAreas()]),tools.render()]);
       if (!filesQuery(route.value)) return h('section',{class:'nf-view','aria-label':'文件'},[h('h2','文件'),
         fileAreas(),note('目录或筛选条件无效，尚未读取文件。',() => change({...directoryLink(''),storage:'',favorite:false}),'清除条件，回到根目录')]);
       const {category,path,q} = route.value, all = entries.value;
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
       return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
-        h('div',{class:'nf-intro'},[h('div',[h('h2',{id:'nf-title'},'文件'),h('p',cross.value ? '跨目录检索整个文件库。' : '浏览目录，预览或下载文件。')]),
-          !cross.value && button('上传到当前目录',() => { if (io.mayUpload()) workspace.uploadTo(workspace.route.path); },{class:'btn btn--primary',disabled:!io.mayUpload()})]),
-        fileAreas(),h('div',{class:'nf-card'},[
-          h('div',{class:'nf-categories',role:'group','aria-label':'文件分类'},Object.entries({'':'目录',...fileCategories}).map(([id,label]) =>
-            button(label,() => change({path,category:id,q:'',scope:id ? 'all' : 'folder'}),{key:id,'aria-pressed':String(category === id)}))),
-          !cross.value && crumbs(),
-          h('form',{class:'nf-search',onSubmit:submit},[h('input',{type:'search',value:draft.value,placeholder:category ? '搜索此分类中的文件' : '搜索文件名','aria-label':'搜索文件名',
-            onInput:e => { draft.value = e.target.value; }}),!category && button(scope.value === 'all' ? '全库' : '本目录',() => { scope.value = scope.value === 'all' ? 'folder' : 'all'; },
-              {'aria-label':'搜索范围：'+(scope.value === 'all' ? '全库' : '本目录')+'，点击切换'}),h('button',{type:'submit'},'搜索'),
-            q && button('清除',() => change({path,category,q:'',scope:category ? 'all' : 'folder'}))]),
-          !cross.value && state.folderReady && tree(),
+        h('div',{class:'nf-intro nf-original-title'},[h('h2',{id:'nf-title'},'文件'),fileAreas()]),
+        h('div',{class:'nf-card nf-classic-toolbar'},[
+          h('div',{class:'nf-pathline'},[cross.value?h('span',{class:'nf-cross-label'},category?`${fileCategories[category]} · 全部目录`:'全部目录'):crumbs(),
+            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步')]),
+          h('div',{class:'nf-searchline'},[
+            h('form',{class:'nf-search',onSubmit:submit},[glyph('search'),
+              h('input',{type:'search',value:draft.value,maxlength:240,placeholder:'搜索文件和文件夹','aria-label':'搜索文件名',
+                onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();draft.value='';change({q:'',scope:category?'all':'folder'});}}}),
+              draft.value&&!category&&button(scope.value==='all'?'全库':'本目录',()=>{scope.value=scope.value==='all'?'folder':'all';},{'aria-label':'搜索范围：'+(scope.value==='all'?'全库':'本目录')}),
+              button('搜索',null,{type:'submit',class:'nf-search-submit'}),
+              q&&button('清除',()=>change({q:'',scope:category?'all':'folder'}))]),
+            button(glyph('refresh'),refreshProtectedIndex,{class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy})]),
+          h('div',{class:'nf-classic-actions'},[
+            h('div',{class:'nf-local-buttons'},[
+              ...organizer.header(path,!cross.value),
+              button('选择',()=>{selecting.value=!selecting.value;if(!selecting.value)specialties.clearSelection();},{'aria-pressed':String(selecting.value)}),
+              !cross.value&&button([glyph('upload'),'上传'],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},{disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'})
+            ]),
+            h('div',{class:'nf-options'},[
+              h('span',{class:'kv-choice nf-file-sort'},[
+                (()=>{const control=h('select',{class:'select','aria-label':'排序方式',value:sort.value,onChange:e=>{
+                  const next=e.currentTarget.value;if(next!==sort.value&&Object.hasOwn(fileSorts,next))change({sort:next});
+                }},Object.entries(fileSorts).map(([id,label])=>h('option',{key:id,value:id},label)));
+                  return productChoice?withDirectives(control,[[productChoice]]):control;})()
+              ]),
+              button([glyph('filter'),h('span','筛选'),(category||route.value.storage||route.value.favorite)?h('i',{class:'nf-filter-count'},Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite)):null],
+                ()=>{filterOpen.value=!filterOpen.value;},{class:'nf-filter-trigger',title:'筛选','aria-label':'筛选','aria-expanded':String(filterOpen.value),'aria-controls':'nf-file-filters'}),
+              h('div',{class:'kv-segment nf-view-toggle',role:'group','aria-label':'显示选项'},[['grid','平铺视图'],['list','列表视图']].map(([id,label])=>
+                button(glyph(id),()=>switchMode(id),{class:'kv-segment__item','aria-label':label,title:label,'aria-pressed':String(mode.value===id)})))
+            ])
+          ]),
+          h(Transition,{name:'collapse'},()=>filterOpen.value?h('div',{id:'nf-file-filters',class:'collapse'},[h('div',{class:'collapse__inner'},[
+            h('div',{class:'nf-inline-filter',onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();filterOpen.value=false;browser.document.querySelector('.nf-filter-trigger')?.focus();}}},[
+              h('strong','文件类型'),h('div',{class:'kv-segment kv-segment--wrap',role:'group','aria-label':'文件类型'},
+                Object.entries({'':'全部类型',...fileCategories}).map(([id,label])=>button(label,()=>change({path,category:id,q:'',scope:id?'all':'folder'}),{class:'kv-segment__item',key:id,'aria-pressed':String(category===id)}))),
+              h('strong','存储节点'),h('div',{class:'kv-segment kv-segment--wrap',role:'group','aria-label':'存储节点'},
+                Object.entries({'':'全部存储',...fileStorages}).map(([id,label])=>button(label,()=>change({storage:id}),{class:'kv-segment__item',key:id,'aria-pressed':String(id===(route.value.storage||''))}))),
+              h('label',{class:'nf-favorite-switch'},[h('span','仅看收藏'),h('span',{class:'switch'},[
+                h('input',{type:'checkbox','aria-label':'仅看收藏',checked:route.value.favorite,onChange:e=>change({favorite:e.currentTarget.checked})}),
+                h('span',{class:'switch__track'}),h('span',{class:'switch__thumb'})
+              ])])
+            ])
+          ])]):null),
+          h(Transition,{name:'collapse'},()=>category||route.value.storage||route.value.favorite?h('div',{class:'collapse'},[
+            h('div',{class:'collapse__inner'},[h('div',{class:'nf-active-filters'},[
+              category&&button(fileCategories[category]+' ×',()=>change({category:'',scope:'folder'})),
+              route.value.storage&&button(fileStorages[route.value.storage]+' ×',()=>change({storage:''})),
+              route.value.favorite&&button('仅收藏 ×',()=>change({favorite:false})),
+              button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}))
+            ])])]):null),
+          !cross.value&&state.folderReady&&tree(),
         ]),
-        h('div',{class:'nf3-entry',role:'group','aria-label':'文件工具'},[!cross.value&&path&&io.mayUpload()&&button('回收当前目录',e=>tools.trashFolder(e)),!cross.value&&checkLinks.folder(path)&&button('核对当前目录',()=>checkLinks.openFolder(path)),!cross.value&&path&&io.mayUpload()&&button('分享当前目录',e=>tools.shareFolder(e)),selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
+        h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[!cross.value&&path&&io.mayUpload()&&button('回收当前目录',e=>tools.trashFolder(e)),!cross.value&&checkLinks.folder(path)&&button('核对当前目录',()=>checkLinks.openFolder(path)),!cross.value&&path&&io.mayUpload()&&button('分享当前目录',e=>tools.shareFolder(e)),selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
           selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
-        h('div',{class:'nf3-entry'},organizer.header(path,!cross.value)), tools.render(), organizer.render(), specialties.toolbar(), specialties.render(),
-        h('div',{class:'nf-toolbar'},[h('h3',category ? `${fileCategories[category]}文件` : q ? '搜索结果' : path ? parts(path).at(-1) : '根目录'),
-          h('div',{class:'nf-options'},[button('刷新',refreshProtectedIndex,{disabled:state.busy || state.folderBusy}),
-            h('details',{class:'nf-sort'},[h('summary',route.value.storage?'存储：'+fileStorages[route.value.storage]:'全部存储'),h('div',Object.entries({'':'全部存储',...fileStorages}).map(([id,label])=>button(label,e=>{
-              e.currentTarget.closest('details').open=false;change({storage:id});},{'aria-pressed':String(id===(route.value.storage||''))}))) ]),
-            h('details',{class:'nf-sort'},[h('summary','排序'),h('div',[h('small','对已载入项排序'),...Object.entries(fileSorts).map(([id,label]) => button(label,e => {
-              e.currentTarget.closest('details').open = false; change({sort:id});
-            },{'aria-pressed':String(id === sort.value)}))])]),
-            ...[['list','列表'],['grid','网格']].map(([id,label]) => button(label,() => switchMode(id),{'aria-pressed':String(mode.value === id)}))])]),
+        tools.render(), organizer.render(), specialties.toolbar(), specialties.render(),
         located.phase==='loading' && note('正在索引中定位指定文件…'),
         located.phase==='more' && note('已核对部分索引，尚未定位文件。',bookmark.more,'继续定位'),
         located.phase==='error' && note('暂时无法核对目标文件，未更改文件。',bookmark.more),
@@ -352,7 +417,8 @@ export const FilesView = {
         !cross.value && state.folderError && note(state.folderError,io.retryFolders),
         folderMissing && note('目录不存在或已移动。不会改为上传到根目录。',() => openFolder(''),'回到根目录'),
         state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
-        h(TransitionGroup,{tag:'ul',name:'nf-item',class:['nf-list','nf-list--'+mode.value],'aria-label':'文件与文件夹'},
+        mode.value==='list'&&all.length>0&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
+        h(TransitionGroup,{key:mode.value,tag:'ul',name:'nf-item',class:['nf-list','nf-list--'+mode.value],'aria-label':'文件与文件夹'},
           () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item))),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.busy && note('正在读取文件…'),

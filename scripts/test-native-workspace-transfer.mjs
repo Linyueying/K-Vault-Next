@@ -351,6 +351,17 @@ function retryRecord(f,r,atLock){
     withLock:async(id,run)=>{access.push('lock');await atLock?.(map);return run(true);}};
   return {map,access};
 }
+test('recovery lists failed or unknown uploads only; success receipts remain in browser history',()=>{
+  const meta={mode:'r2',name:'file',size:3,status:'failed',lastModified:1,folderPath:''};
+  const success='old-success-ui-123', failed='old-failure-ui-123',unknown='old-unknown-ui-123';
+  const f=rig({existing:{uploadHistory:JSON.stringify([{id:success,name:'saved.txt',url:'/file/saved',uploadTime:1}])}});
+  const {map}=retryRecord(f,{...meta,id:success,status:'success'});map.set(failed,{...meta,id:failed});map.set(unknown,{...meta,id:unknown,outcomeUnknown:true});
+  f.tx.open('queue','');f.tx.refreshRecords();
+  assert.deepEqual(f.tx.state.records.map(r=>[r.id,r.canRecover]),[[failed,true],[unknown,false]]);
+  f.tx.open('history','');assert.deepEqual(f.tx.state.history.map(r=>r.id),[success]);
+  assert.equal(map.size,3);assert.equal(f.xhrs.length,0);
+});
+
 test('old upload folder/retry bookmarks never degrade to new root writes or leak legacy receipts to guests',async()=>{
   const id='old-retry-file-123',r={id,name:'a.txt',size:3,lastModified:12,folderPath:'original',mode:'r2',status:'failed',updatedAt:1};
   for(const role of ['guest','open','pending']){

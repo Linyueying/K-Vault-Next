@@ -4,14 +4,8 @@ import {takePublication} from './settings-advanced-model.mjs';
 import {AdvancedSettings} from './settings-advanced.mjs';
 import {GROUPS, NODE_LABELS, cardOf, groupOf, changes, canRestore, optionsFor, createSettingsStore} from './settings-model.mjs';
 
-const icons={
-  device:'M7 3h10v18H7z M10 6h4 M11 18h2', storage:'M4 5h16v5H4z M4 14h16v5H4z M7 7.5h1 M7 16.5h1',
-  security:'M12 3l8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6z M8.5 11.5l2.5 2.5 4.5-5',
-  services:'M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0z M12 17v4',
-  site:'M3 5h18v14H3z M3 9h18 M6 7h1', maintenance:'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
-};
 const LOCAL = [
-  ['parallelUpload','并行上传','在上传台并行传输多个文件。'],
+  ['parallelUpload','并行上传','同时传输多个本地文件。'],
   ['overflowFallback','超限时使用备用节点','仅在已有权限且有可用备用节点时生效。'],
   ['liveEngine','界面动效','关闭可减少界面动效；同时尊重系统的减少动态效果设置。'],
 ];
@@ -30,7 +24,8 @@ function valueText(f,x,meta) {
 export const SettingsView={
   name:'SettingsView',props:{workspace:{type:Object,required:true}},
   setup(props) {
-    const {h,reactive,ref,watch,nextTick,onMounted,onBeforeUnmount}=globalThis.Vue;
+    const {h,reactive,ref,watch,nextTick,onMounted,onBeforeUnmount,resolveDirective,withDirectives}=globalThis.Vue;
+    const choice=globalThis.KVaultControls && resolveDirective('product-choice'),area=ref(null);
     const ws=props.workspace;
     const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''),copied=ref(''), heading=ref(null),inspection=ref(null),publication=ref(null);
     const prefs=()=>globalThis.KVaultDevicePrefs, theme=()=>globalThis.ThemeManager;
@@ -39,9 +34,12 @@ export const SettingsView={
       local.storageMode=prefs()?.get('storageMode') || '';
       for(const [k] of LOCAL) local[k]=k==='parallelUpload' ? prefs()?.get(k)==='1' : prefs()?.get(k)!=='0';
     };
+    // A top-layer choice must not survive navigation or the foreground admission cover.
+    const closeChoices=()=>{for(const el of area.value?.querySelectorAll?.('.kv-choice-panel')||[])if(el.matches(':popover-open'))el.hidePopover();};
+    watch(()=>[ws.route.section,ws.route.group,ws.auth.epoch,ws.auth.status,ws.auth.covered],closeChoices,{flush:'sync'});
     const refreshEvent=()=>{ if(ws.route.section==='settings' && ws.route.group==='device') refreshLocal(); };
     onMounted(()=>{ for(const name of ['kvault:device-preference','theme:change','storage']) window.addEventListener(name,refreshEvent); });
-    onBeforeUnmount(()=>{ store.dispose();for(const name of ['kvault:device-preference','theme:change','storage']) window.removeEventListener(name,refreshEvent); });
+    onBeforeUnmount(()=>{ closeChoices();store.dispose();for(const name of ['kvault:device-preference','theme:change','storage']) window.removeEventListener(name,refreshEvent); });
     watch(()=>[ws.route.section,ws.route.group,ws.auth.status,ws.auth.epoch,ws.auth.checking],([section,id],old)=>{
       copied.value='';
       if(section==='settings' && id==='maintenance' && ws.auth.status==='admin'){
@@ -67,16 +65,18 @@ export const SettingsView={
       onClick:e=>{ if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
         e.preventDefault();ws.navigate('settings',{group:id}); },
     },children);
-    const icon=(id)=>h('span',{class:'ns-icon','aria-hidden':'true'},[h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.75,
-      'stroke-linecap':'round','stroke-linejoin':'round',focusable:'false'},[h('path',{d:icons[id]})])]);
+    const head=(label,back=false)=>h('header',{class:'ns-head'},[title(label),
+      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null]);
+    const chevron=()=>h('svg',{class:'ns-chevron',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'},
+      [h('path',{d:'m9 18 6-6-6-6'})]);
     const hint=(s)=>h('p',{class:'ns-hint'},s);
     function overview() {
       const isAdmin=ws.auth.status==='admin';
-      return [title('设置'),hint('按分组调整本机偏好和站点配置。'),h('ul',{class:'ns-groups','aria-label':'设置分组'},
-        GROUPS.map(g=>h('li',{key:g.id},[link(g.id,[icon(g.id),h('span',{class:'ns-group-text'},[
+      return [head('设置'),h('ul',{class:'ns-groups','aria-label':'设置分组','data-smoothed-surface':''},
+        GROUPS.map(g=>h('li',{key:g.id},[link(g.id,[h('span',{class:'ns-group-text'},[
           h('strong',g.title),h('small',g.hint)]),
-          h('span',{class:'ns-scope'},g.id==='device'?'本机':!isAdmin?'管理员':''),h('span',{class:'ns-chevron','aria-hidden':'true'},'›')],
-          {class:'ns-group', 'data-settings-group':g.id})])) )];
+          !isAdmin?h('span',{class:'ns-scope'},g.id==='device'?'本机':'管理员'):null,chevron()],
+          {class:'ns-group','data-settings-group':g.id})])))];
     }
     function setLocal(key,value) {
       if(ws.route.section!=='settings' || ws.route.group!=='device') return;
@@ -97,39 +97,42 @@ export const SettingsView={
       } catch {note.value='本机未能保存此偏好。';}
       refreshLocal();
     }
+    const labels=(label,desc)=>[h('span',label),desc?h('small',desc):null];
     const row=(id,label,desc,control)=>h('div',{class:'ns-row'},[
-      h('label',{for:id},[h('span',label),desc ? h('small',desc):null]),control]);
-    const check=(id,checked,fn,disabled=false,extra={})=>h('input',{id,type:'checkbox',role:'switch',class:'ns-switch',checked,
-      disabled,onChange:e=>fn(e.target.checked),...extra});
+      h('label',{for:id,class:'ns-row-title'},labels(label,desc)),control]);
+    const toggleRow=(id,label,desc,checked,fn,disabled=false)=>h('label',{class:'ns-row ns-toggle-row',for:id},[
+      h('span',{class:'ns-row-title'},labels(label,desc)),h('span',{class:'switch'},[
+        h('input',{id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>fn(e.target.checked)}),
+        h('span',{class:'switch__track','aria-hidden':'true'}),h('span',{class:'switch__thumb','aria-hidden':'true'})])]);
     const opt=(value,label,disabled=false)=>h('option',{key:value,value,disabled},label);
+    // The product picker only decorates the same select; the regular control still works without popovers.
+    function picker(attrs,options){
+      const el=h('select',attrs,options);
+      return h('span',{class:'kv-choice ns-choice'},[choice?withDirectives(el,[[choice]]):el]);
+    }
     function device(){
       const nodes=enabledNodes(ws);
-      return [hint('只影响当前浏览器。这里不读取、不修改站点设置。'),
-        h('div',{class:'ns-card'},[
-          h('h3','外观与动效'),
-          row('ns-theme','外观','',h('select',{id:'ns-theme',value:local.theme,onChange:e=>setLocal('theme',e.target.value)},
-            [opt('light','明亮'),opt('dark','深色')])),
-          row('ns-live','界面动效',LOCAL[2][2],check('ns-live',local.liveEngine,v=>setLocal('liveEngine',v))),
-        ]),
-        h('div',{class:'ns-card'},[h('h3','上传默认值'),
-          row('ns-default-node','首选上传节点',nodes.length?'可选择此部署已启用的节点。':'当前权限不提供可选节点。',
-            h('select',{id:'ns-default-node',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
-              opt('','由上传台选择'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
-              ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
-          ...LOCAL.slice(0,2).map(([k,label,desc])=>row('ns-'+k,label,desc,check('ns-'+k,local[k],v=>setLocal(k,v)))),
-        ]),h('p',{role:'status',class:'ns-hint'},note.value)];
+      return [h('div',{class:'ns-card ns-options','data-smoothed-surface':''},[
+        row('ns-theme','外观主题','',picker({id:'ns-theme','aria-label':'外观主题',value:local.theme,onChange:e=>setLocal('theme',e.target.value)},
+          [opt('light','浅色'),opt('dark','深色')])),
+        row('ns-default-node','首选上传节点',nodes.length?'只影响本机；上传时仍可单独选择。':'当前权限不提供可选节点。',
+          picker({id:'ns-default-node','aria-label':'首选上传节点',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
+            opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
+            ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
+        ...LOCAL.map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
+      ]),hint('只影响当前浏览器，不会修改站点设置。'),h('p',{role:'status',class:'ns-note'},note.value)];
     }
     function editor(g,key,c,f,meta,busy){
       const id='ns-'+key+'-'+f.key, v=c.draft[f.key], set=x=>store.edit(g.id,key,f.key,x);
       const shared={id,disabled:busy,value:v};
-      if(f.type==='bool') return row(id,f.label,'',check(id,v,set,busy));
+      if(f.type==='bool') return toggleRow(id,f.label,'',v,set,busy);
       if(f.type==='tools') return h('fieldset',{class:'ns-tools',disabled:busy},[
         h('legend',f.label),...meta.tools.map(name=>h('label',{key:name},[
           h('input',{type:'checkbox',checked:!v.includes(name),onChange:e=>set(e.target.checked?v.filter(x=>x!==name):[...new Set([...v,name])])}),
           h('span',name)])),!meta.tools.length?hint('未返回工具目录。'):null]);
       if(f.type==='select') {
         const labels=optionsFor(f,meta);
-        return row(id,f.label,'',h('select',{...shared,onChange:e=>set(e.target.value)},[
+        return row(id,f.label,'',picker({...shared,'aria-label':f.label,onChange:e=>set(e.target.value)},[
           ...(!Object.hasOwn(labels,v) ? [opt(v,'现有值（当前不可选）',true)]:[]),...Object.entries(labels).map(([k,label])=>opt(k,label))]));
       }
       if(f.type==='origins') return row(id,f.label,'',h('textarea',{...shared,rows:3,maxlength:9700,onInput:e=>set(e.target.value)}));
@@ -152,7 +155,9 @@ export const SettingsView={
       if(!c) return h('div',{key,class:'ns-card'},[h('h3',label),hint('此部署未返回完整配置，无法在这里编辑。')]);
       const busy=key==='storage' || !rec.meta.kv || ['saving','checking','uncertain'].includes(c.status),dirty=changes(c);
       const review=c.status==='review';
-      return h('div',{key,class:'ns-card','data-settings-card':key},[h('h3',label),hint(desc),
+      return h('section',{key,class:'ns-block','data-settings-card':key},[
+        h('div',{class:'ns-section-lead'},[h('h3',label),hint(desc)]),
+        h('div',{class:'ns-card ns-options','data-smoothed-surface':''},[
         ['mcp','webdav'].includes(key)&&c.base.enabled?accessLinks(key):null,
         key==='show'&&['journal','gallery','filmstrip'].includes(c.draft.style)?h('a',{class:'ns-btn',href:'/show?preview_style='+c.draft.style,target:'_blank',rel:'noopener noreferrer'},'在公开页预览样式'):null,
         ...fields.map(f=>editor(g,key,c,f,rec.meta,busy)),
@@ -176,7 +181,7 @@ export const SettingsView={
         c.status==='uncertain'? action('重新读取此项',()=>void store.reloadCard(g.id,key)):null,
         c.status==='checking'?hint('正在核对当前设置…'):null,
         c.message?h('p',{class:'ns-note',role:['error','uncertain'].includes(c.status)?'alert':'status'},c.message):null,
-      ]);
+      ])]);
     }
     function protectedView(g) {
       if(ws.auth.status!=='admin') return [h('div',{class:'ns-card'},[h('h3','此分组需要管理员登录'),
@@ -203,9 +208,9 @@ export const SettingsView={
     return ()=>{
       // On suspected expiry the root hides covered content immediately; additionally do not paint retained private cards here.
       const g=groupOf(ws.route.group);
-      const content=g ? [ws.auth.status==='admin' ? link('','‹ 全部设置',{class:'ns-back'}) : null,title(g.title),
+      const content=g ? [head(g.title,ws.auth.status==='admin'),
         ...(g.id==='device'?device():protectedView(g))]:overview();
-      return h('section',{class:'native-settings','aria-label':'设置','data-native-settings':''},content);
+      return h('section',{class:'native-settings',ref:area,'aria-label':'设置','data-native-settings':''},content);
     };
   },
 };

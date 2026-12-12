@@ -6,7 +6,7 @@ import {createFileSpecialties,MAX_SELECTION,mayMoveTelegram,planMixedSelection,s
 /** @typedef {{kind:'file',row:File}|{kind:'folder',path:string}} Selection */
 /** @typedef {{
  * mayFile:(r:File)=>boolean, mayFolder:(p:string)=>boolean, refresh:()=>unknown|Promise<unknown>,
- * readReady:()=>boolean, mayWrite?:()=>boolean, openTrash?:(e:any)=>void,
+ * readReady:()=>boolean, mayWrite?:()=>boolean, showFavoriteToggle?:boolean, openTrash?:(e:any)=>void,
  * fileSelected?:()=>File[], toggleFile?:(row:File)=>void, clearFiles?:()=>void,
  * moveSelected?:(items:Selection[],e:any)=>void, copySelected?:(files:File[])=>unknown,
  * downloadSelected?:(files:File[])=>unknown
@@ -94,7 +94,7 @@ export function useFileSpecialties(ws,access){
     const partial=state.kind==='trash-mixed'&&state.status!=='done'&&state.confirmed?` 已确认 ${state.confirmed} 项。`:'';
     return h('div',{class:'nf4-specialties'},[
       h('div',{class:'nf-actions',role:'group','aria-label':'收藏与批量操作'},[
-        btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
+        access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
         chosen.length?h('span',`已选 ${ofFiles.length} 个文件、${folders} 个文件夹`):null,
         chosen.length&&btn('清空批量选择',clearSelection),
         chosen.length&&btn('批量移入回收站',e=>stage('trash',chosen,e),{disabled:!canStart()}),
@@ -124,5 +124,5 @@ export function useFileSpecialties(ws,access){
         else {clearSelection();void controller.trashBatch(plan.items);}
       },{class:'btn btn--primary'})]);
   }
-  return {selection,toggle,fileActions,toolbar,render,selected:members,controller};
+  return {selection,toggle,clearSelection,fileActions,toolbar,render,selected:members,controller};
 }

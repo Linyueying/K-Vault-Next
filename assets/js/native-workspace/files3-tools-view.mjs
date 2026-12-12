@@ -26,7 +26,7 @@ export function privateQrShape(encoder,kind,raw,origin){
   }catch{return null;}
 }
 /** Creates a content-local, keyboard-accessible modal within the one native Vue app.
- * @param {any} ws @param {{mayFile:(row:any)=>boolean,mayFolder:(path:string)=>boolean,refresh:()=>Promise<unknown>,selected:()=>any[],folder:()=>string,committed:(command:any,result:any)=>void}} files @param {'files'|'shares'} [owner] */
+ * @param {any} ws @param {{mayFile:(row:any)=>boolean,mayFolder:(path:string)=>boolean,refresh:()=>Promise<unknown>,selected:()=>any[],folder:()=>string,committed:(command:any,result:any)=>void,appearance?:any}} files @param {'files'|'shares'} [owner] */
 export function useNativeFileTools(ws,files,owner='files'){
   const browser=/** @type {any} */(globalThis),{Vue,KVault:kv}=browser;
   const {h,ref,shallowRef,shallowReactive,watch,onBeforeUnmount,nextTick}=Vue;
@@ -35,6 +35,8 @@ export function useNativeFileTools(ws,files,owner='files'){
   const embedded=k=>inline||(k==='trash'&&bin());
   const tabKind=()=>({files:'shares',bundles:'bundles',collect:'links'})[ws.route.shareTab||'files']||'shares';
   const rs=shallowReactive(fileToolState()), reader=createFileToolsReader(ws,rs,owner), as=shallowReactive(actionsState());
+  const appearance=inline?files.appearance:null;
+  const filtered=Vue.computed(()=>appearance?appearance.filterRows(rs.rows,rs.kind):rs.rows);
   const panel=ref(''),editor=shallowRef(null),form=ref({}),error=ref(''),dialog=ref(null),heading=ref(null),locators=ref(null),limit=ref(30),checked=ref(false),reloaded=ref(false);
   let ticket=0,locatorSeq=0,focusBack=null,routeOpened=false;
   const compose=ref(false),qr=shallowRef(null);
@@ -113,7 +115,7 @@ export function useNativeFileTools(ws,files,owner='files'){
   const summary=k=>{
     if(!['shares','bundles'].includes(k)||rs.error||!rs.ready)return null;
     if(!rs.stats)return message('服务器未返回可核对的分享统计。');
-    return h('section',{'aria-label':'服务端分享统计'},[h('h4','分享统计'),h('dl',{class:'nf3-stats'},Object.entries(rs.stats).map(([key,n])=>h('div',{key},[h('dt',metricLabels[key]),h('dd',String(n))])))]);
+    return h(inline?'details':'section',{class:'ns-metrics','aria-label':'服务端分享统计'},[h(inline?'summary':'h4','分享统计'),h('dl',{class:'nf3-stats'},Object.entries(rs.stats).map(([key,n])=>h('div',{key},[h('dt',metricLabels[key]),h('dd',String(n))])))]);
   };
   async function getLocators(r){if(!rowIs(r,'inbox')||r.storage!=='telegram')return;const rev=ticket,seq=++locatorSeq,epoch=ws.auth.epoch;
     locators.value=null;error.value='';try{const res=await ws.verifiedFetch('/api/manage/collect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'telegram-locators',id:r.id})});
@@ -121,17 +123,18 @@ export function useNativeFileTools(ws,files,owner='files'){
       locators.value={row:r,items:b.locators.filter(i=>typeof i.name==='string'&&typeof i.status==='string').slice(0,100),total:b.locators.length};checked.value=false;
     }catch{if(rev===ticket&&seq===locatorSeq&&active())error.value='未能核对定位信息。';}}
   function drawRow(r,k){const valid=()=>rowIs(r,k),t=listedTarget(r,k);
-    if(k==='shares'||k==='bundles')return h('li',{key:t.key||t.slug},[h('strong',t.label),message([(r.folderShare?'实时目录 · ':'')+(r.expired===true?'已到期':r.active===true?'分享中':'状态未返回'),r.passwordProtected?'需要口令':''].filter(Boolean).join(' · ')),
-      group([h('a',{href:r.sharePath,target:'_blank',rel:'noopener noreferrer'},'查看分享'),qrButton('share',()=>r.sharePath,valid,'查看分享二维码'),btn('复制链接',()=>{if(valid())void copy(new URL(r.sharePath,location.origin).href);}),
+    const record=(key,label,sub,controls)=>appearance?appearance.row({r,k,key,label,sub,controls}):h('li',{key},[h('strong',label),message(sub),group(controls)]);
+    if(k==='shares'||k==='bundles')return record(t.key||t.slug,t.label,[(r.folderShare?'实时目录 · ':'')+(r.expired===true?'已到期':r.active===true?'分享中':'状态未返回'),r.passwordProtected?'需要口令':''].filter(Boolean).join(' · '),
+      [h('a',{href:r.sharePath,target:'_blank',rel:'noopener noreferrer'},'查看分享'),qrButton('share',()=>r.sharePath,valid,'查看分享二维码'),btn('复制链接',()=>{if(valid())void copy(new URL(r.sharePath,location.origin).href);}),
         btn('编辑',()=>edit(k==='shares'?'edit-share':'edit-bundle',t,valid,{title:r.shareTitle||r.title||'',description:r.shareDescription||r.description||'',slug:r.shareSlug||r.slug||''})),
-        btn('撤销分享',()=>stage(k==='shares'?'revoke-share':'revoke-bundle',t,valid))])]);
-    if(k==='links')return h('li',{key:r.id},[h('strong',r.title),message(`${r.backend==='r2'?'私有 R2':'Telegram'} · ${r.folder_path||'根目录'} · ${r.revoked?'已撤销':r.target_lost?'目标不可用':Number(r.expires_at)<=Date.now()?'已到期':'收件中'}`),group([
-      btn('查看投递',e=>{if(valid())show('inbox',e,r.id);}),!r.revoked&&btn('撤销收件链接',()=>stage('collect-revoke',t,valid))])]);
-    if(k==='inbox')return h('li',{key:r.id},[h('strong',r.name),message((entryNames[r.state]||'状态待核对')+' · '+kv.formatBytes(r.bytes)),group([
+        btn('撤销分享',()=>stage(k==='shares'?'revoke-share':'revoke-bundle',t,valid))]);
+    if(k==='links')return record(r.id,r.title,`${r.backend==='r2'?'私有 R2':'Telegram'} · ${r.folder_path||'根目录'} · ${r.revoked?'已撤销':r.target_lost?'目标不可用':Number(r.expires_at)<=Date.now()?'已到期':'收件中'}`,[
+      btn('查看投递',e=>{if(valid())show('inbox',e,r.id);}),!r.revoked&&btn('撤销收件链接',()=>stage('collect-revoke',t,valid))]);
+    if(k==='inbox')return record(r.id,r.name,(entryNames[r.state]||'状态待核对')+(Number.isSafeInteger(r.bytes)&&r.bytes>=0?' · '+kv.formatBytes(r.bytes):''),[
       r.state==='received'&&btn('检查下载',()=>{if(valid())kv.scheduleDownload({url:location.origin+'/api/manage/collect?download='+encodeURIComponent(r.id),fileName:r.name,source:'direct',trackTransfer:true,telegram:r.storage==='telegram'});}),
       r.state==='received'&&btn('接收',()=>stage('collect-accept',t,valid)),['received','discard'].includes(r.state)&&btn('拒收或继续清理',()=>stage('collect-reject',t,valid)),
       r.storage==='telegram'&&r.state==='mp_open'&&btn('停止投递',()=>stage('collect-stop-telegram',t,valid)),
-      r.storage==='telegram'&&['mp_open','mp_cleanup','tg_discard'].includes(r.state)&&btn('核对原频道定位',()=>getLocators(r))])]);
+      r.storage==='telegram'&&['mp_open','mp_cleanup','tg_discard'].includes(r.state)&&btn('核对原频道定位',()=>getLocators(r))]);
     return h('li',{key:r.kind+':'+r.id},[h('strong',r.name||r.folderPath||r.id),message(`${r.kind==='folder'?'目录':'文件'} · ${r.folderPath||'根目录'} · ${r.processing?'有待继续的操作':r.purging?'永久删除中':'已回收'}`),group([
       r.processing?btn('继续该任务',()=>stage('resume',t,valid)):(!r.purging&&btn('恢复',()=>stage('restore',t,valid))),!r.processing&&btn(r.purging?'继续永久删除':'永久删除',()=>stage('purge',t,valid))])]);}
   function drawEditor(){const cfg=editor.value,k=cfg.kind,collect=k==='collect-create',editing=k.startsWith('edit-');return h('form',{class:'nf3-form',onSubmit:e=>{e.preventDefault();const fields={...form.value};if(editing){for(const key of ['title','description','slug','days','password'])if(!fields.dirty[key])delete fields[key];}stage(k,cfg.target,cfg.valid,fields);}},[
@@ -154,14 +157,15 @@ export function useNativeFileTools(ws,files,owner='files'){
     if(k==='inbox')return group([btn('返回收件链接',e=>show('links',e))]);
     return group([btn('刷新回收站',refreshPanel,{disabled:rs.busy||as.busy>0}),btn('核对目录任务状态',async()=>{await refreshPanel();if(active()&&rs.kind==='trash'&&rs.ready&&rs.next===null&&!rs.error){writes.reconcileJobs(rs.rows);error.value='已核对完整回收站列表，没有自动继续任何操作。';}}),current&&files.mayFolder(current)&&btn('回收当前目录',e=>withFolder('trash-folder',e))]);}
   function render(){if(!panel.value||!active())return null;const k=panel.value,l=locators.value;
+    const animated=appearance&&rs.rows.length<=40,rowsTag=animated?Vue.TransitionGroup:'ul';
     const local=embedded(k),contextual=!local,id=inline?'nshare-panel-heading':local?'nf-bin-heading':'nf3-heading';
-    return h(local?'section':'dialog',local?{class:inline?'nshare-panel':'nshare-panel nf-bin-panel','aria-labelledby':id}:{ref:dialog,class:'nf3-dialog','aria-labelledby':id,onCancel:e=>{e.preventDefault();dismiss();}},[
+    return h(local?'section':'dialog',local?{class:inline?'nshare-panel':'nshare-panel nf-bin-panel','aria-labelledby':id}:{ref:dialog,class:'nf3-dialog','data-share-surface':k==='trash'?undefined:'context','aria-labelledby':id,onCancel:e=>{e.preventDefault();dismiss();}},[
       h('div',{class:'nf3-head'},[h('h3',{id,ref:heading,tabindex:-1},titles[k]),!local&&btn('关闭',dismiss,{'aria-label':'关闭文件工具'})]),
       as.busy>0&&message(`正在确认 ${as.busy} 项操作，请勿重复提交。`),error.value&&message(error.value),as.feedback&&message(as.feedback),
       (as.needsReview||fence.review)&&h('div',{class:'nf3-confirm'},[message('未知结果不会重放。先刷新并核对实际列表，再决定下一步。'),
         fence.review&&(!inline||k!==fence.review)?btn('前往对应分享列表核对',()=>ws.navigate('shares',{shareTab:fence.review==='bundles'?'bundles':'files'})):
           !local&&k==='trash'?btn('前往回收站核对',e=>visit('trash',e)):group([btn('重新读取并核对',async()=>{const rev=ticket;await refreshPanel();await files.refresh();reloaded.value=rev===ticket&&rs.ready&&!rs.error;}),reloaded.value&&btn('我已核对列表',()=>{writes.reviewed(k);reloaded.value=false;})])]),
-      as.confirmation ? h('div',{class:'nf3-confirm'},[h('h4',labels[as.confirmation.kind]),h('strong',as.confirmation.subject),message(as.confirmation.warning),group([btn('取消',writes.discard),btn('确认：'+labels[as.confirmation.kind],()=>writes.confirm(),{class:'btn btn--primary'})])]) :
+      as.confirmation ? h('div',{class:'nf3-confirm','data-destructive':/^(?:revoke|collect-revoke|collect-reject|collect-stop)/.test(as.confirmation.kind)?'':undefined},[h('h4',labels[as.confirmation.kind]),h('strong',as.confirmation.subject),message(as.confirmation.warning),group([btn('取消',writes.discard),btn('确认：'+labels[as.confirmation.kind],()=>writes.confirm(),{class:'btn btn--primary'})])]) :
         editor.value ? drawEditor() : h('div',[as.secret&&h('div',{class:'nf3-confirm'},[message('仅此一次：保存后再关闭。'),h('input',{value:as.secret,readonly:true,'aria-label':'一次性收件链接',autocomplete:'off',spellcheck:false}),btn('复制收件链接',()=>copy(as.secret)),qrButton('collect',()=>as.secret,()=>panel.value==='links'&&Boolean(as.secret),'显示本次收件码'),btn('已保存，清除显示',()=>{writes.hide();wipe();})]),
           as.link&&group([h('a',{href:as.link,target:'_blank',rel:'noopener noreferrer'},'打开已确认分享'),btn('复制已确认分享',()=>copy(as.link)),qrButton('share',()=>as.link,()=>Boolean(as.link),'显示本次分享码')]),
           qr.value&&h('figure',{class:'nf3-qr'},[h('svg',{viewBox:`0 0 ${qr.value.size} ${qr.value.size}`,role:'img','aria-label':qr.value.label,'shape-rendering':'crispEdges'},[
@@ -171,7 +175,12 @@ export function useNativeFileTools(ws,files,owner='files'){
           l&&k==='inbox'&&h('div',{class:'nf3-confirm'},[message(`原频道定位 ${l.total} 条，最多显示前 100 条。`),...l.items.map(i=>h('p',i.name+' · '+i.status)),
             ['mp_cleanup','tg_discard'].includes(l.row.state)&&h('label',[h('input',{type:'checkbox',checked:checked.value,onChange:e=>{checked.value=e.target.checked;}}),' 我已在原频道核对并删除残留']),
             checked.value&&btn('登记人工核对',()=>stage('collect-confirm-telegram-cleanup',listedTarget(l.row,k),()=>rowIs(l.row,k)&&locators.value===l,{attested:true})),btn('隐藏定位信息',()=>{locators.value=null;checked.value=false;})]),
-          rs.error&&group([message(rs.error),btn('重试读取',reader.retry)]),rs.busy&&message('正在读取此面板…'),rs.ready&&!rs.rows.length&&!rs.error&&message('没有可显示的记录。'),
-          !contextual&&h('ul',{class:'nf3-rows'},rs.rows.slice(0,limit.value).map(r=>drawRow(r,k))),group([rs.rows.length>limit.value&&btn('显示更多',()=>{limit.value+=30;}),rs.next!==null&&btn('读取下一批',reader.next,{disabled:rs.busy})])])]);}
-  return {show,visit,render,shareFile,trashFile,shareSelected,trashFolder:e=>withFolder('trash-folder',e),shareFolder:e=>withFolder('share-folder',e),fence,canCopy:()=>!as.busy&&!as.needsReview&&!fence.busy&&!fence.review};
+          rs.error&&group([message(rs.error),btn('重试读取',reader.retry)]),rs.busy&&(appearance&&!rs.ready?appearance.displayState(k,'loading'):message('正在读取此面板…')),
+          rs.ready&&!filtered.value.length&&!rs.error&&(appearance?appearance.displayState(k,rs.rows.length?'filter':'empty'):message('没有可显示的记录。')),
+          !contextual&&filtered.value.length>0&&h(rowsTag,{...(animated?{name:'list',tag:'ul'}:{}),class:'nf3-rows','aria-label':titles[k]+'列表'},animated?{default:()=>filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))}:filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))),group([filtered.value.length>limit.value&&btn('显示更多',()=>{limit.value+=30;}),rs.next!==null&&btn('读取下一批',reader.next,{disabled:rs.busy})])])]);}
+  // The header is presentation-only. It sees checked totals (or null), never underlying secret fields or unverified counts.
+  function listDisplay(){const ok=inline&&active(),locked=Boolean(!ok||editor.value||as.confirmation||as.busy||as.secret||as.link);
+    return {locked,canRefresh:!locked&&!rs.busy&&Boolean(panel.value),stats:ok&&rs.ready&&!rs.error?rs.stats:null,count:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)?rs.stats?.total??null:null};}
+  function refreshCurrent(){if(listDisplay().canRefresh){qr.value=null;return refreshPanel();}}
+  return {listDisplay,refreshCurrent,show,visit,render,shareFile,trashFile,shareSelected,trashFolder:e=>withFolder('trash-folder',e),shareFolder:e=>withFolder('share-folder',e),fence,canCopy:()=>!as.busy&&!as.needsReview&&!fence.busy&&!fence.review};
 }

@@ -131,12 +131,13 @@ test('vendored Vue render: native component routes, private actions, preview reu
   const requests = [];
   const ws=Vue.reactive({route:{...home(),path:'家/相册'},auth:{status:'pending',epoch:1},verifiedFetch:async url=>{
     requests.push(url); return response(url.includes('/folders') ? tree : page([row]));
-  },navigate(section,patch) { Object.assign(this.route,patch,{section}); }, uploadTo(path){registry.upload=path;}});
+  },href(section,patch) { return '/?'+new URLSearchParams({view:section,...patch}); },
+    navigate(section,patch) { Object.assign(this.route,patch,{section}); }, uploadTo(path){registry.upload=path;}});
   const effect=Vue.effectScope(); t.after(()=>effect.stop()); const render=effect.run(()=>FilesView.setup({workspace:ws}));
   function nodes() { const out=[]; const visit=n=>{ if (!n || typeof n!=='object') return; if (Array.isArray(n)) return n.forEach(visit);
     out.push(n); if (typeof n.children?.default==='function') visit(n.children.default()); else visit(n.children); }; visit(render()); return out; }
   const find = pred => nodes().find(pred);
-  const button = text => find(v=>v.type==='button' && v.children===text);
+  const button = text => find(v=>v.type==='button' && (v.children===text || v.props?.['aria-label']===text));
   assert.equal(requests.length,0); assert.equal(button('上传到当前目录'),undefined);
   ws.auth.status='admin'; await Vue.nextTick(); await tick(); assert.equal(requests.length,2);
   const upload=button('上传到当前目录'); assert.equal(upload.props.disabled,false); upload.props.onClick(); assert.equal(registry.upload,'家/相册');
@@ -153,8 +154,8 @@ test('vendored Vue render: native component routes, private actions, preview reu
 
   find(v=>v.props?.['aria-label']==='文件操作：'+row.name).props.onClick(); const download=button('下载'); download.props.onClick();
   assert.equal(registry.download.file.name,row.name); assert.equal(registry.download.source,'admin');
-  button('图片').props.onClick(); await Vue.nextTick(); await tick(); assert.match(requests.at(-1),/scope=all/); assert.equal(button('上传到当前目录'),undefined);
-  assert.equal(button('网格').props['aria-pressed'],'true'); button('列表').props.onClick(); assert.equal(button('列表').props['aria-pressed'],'true');
+  button('筛选').props.onClick(); button('图片').props.onClick(); await Vue.nextTick(); await tick(); assert.match(requests.at(-1),/scope=all/); assert.equal(button('上传到当前目录'),undefined);
+  assert.equal(button('平铺视图').props['aria-pressed'],'true'); button('列表视图').props.onClick(); assert.equal(button('列表视图').props['aria-pressed'],'true');
   registry.download=null; ws.auth={status:'guest',epoch:2}; download.props.onClick(); upload.props.onClick(); await Vue.nextTick();
   assert.equal(registry.download,null); assert.equal(button('下载'),undefined); assert.equal(registry.closed,true);
 });

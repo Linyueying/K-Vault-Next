@@ -37,7 +37,7 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
   const fileTab=label=>hrefLink(files.getByRole('group',{name:'文件区域'}),label);
   const binPanel=files.locator('.nf-bin-panel'), confirmBin=label=>button(binPanel,'确认：'+label);
   const binBusy=binPanel.getByText(/^正在确认 \d+ 项操作/);
-  const shareTab=label=>hrefLink(shares.getByRole('group',{name:'分享类型'}),label);
+  const shareTab=label=>shares.getByRole('tablist',{name:'分享类型'}).getByRole('tab',{name:label,exact:true});
   const confirmShare=label=>button(primary,'确认：'+label);
   const shareBusy=primary.getByText(/^正在确认 \d+ 项操作/);
   const row=files.locator('[data-file-origin="index"]').filter({hasText:name});
@@ -88,7 +88,7 @@ const checks=await withNavigationFixture(repo,f=>f.withPages(async({origin,admin
     await binPanel.getByRole('heading',{name:'回收站',exact:true}).waitFor();assert.equal(await binBusy.count(),0);assert.equal(await dialog.count(),0);
     const settled=waitWrite(writeShare);release.resolve();await settled;await binBusy.waitFor({state:'hidden'});
     assert.equal(await binPanel.getByText('分享已撤销。',{exact:true}).count(),0);assert.equal(await receipt.count(),0);
-    await section('shares').click();await primary.getByText('没有可显示的记录。',{exact:true}).waitFor();
+    await section('shares').click();await primary.getByText('暂无文件分享',{exact:true}).waitFor();
     assert.equal(await shareRow.count(),0);await section('files').click();await fileTab('全部文件').click();
     checks.push('confirmed revoke really disables the public alias; its delayed real reply does not appear in a different panel');
 

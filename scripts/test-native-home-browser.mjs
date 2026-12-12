@@ -12,9 +12,13 @@ const privateRoute=path=>/^\/api\/(?:manage(?:\/|$)|admin(?:\/|$)|status$)/.test
 const staticCode=path=>/^\/assets\/[^?]+\.(?:m?js|css)$/.test(path);
 const rootSelector='#workspace-entry';
 const layout='nav[aria-label="工作台分区"]';
+// Scope write capability exactly as the public bootstrap does; no private provider details.
+const publicBootstrap=open=>({version:1,status:200,storage:{guestUpload:{enabled:true,maxFileSize:1048576},
+  ...(open?{telegram:{configured:true}}:{}),
+  uploadLimits:{telegram:{maxBytes:1048576,directThreshold:1048576,supportsChunkUpload:false}}}});
 const role={admin:{authenticated:true,authRequired:true},
-  guest:{authenticated:false,authRequired:true,uploadBootstrap:{version:1,status:200,storage:{guestUpload:{enabled:true}}}},
-  open:{authenticated:true,authRequired:false}};
+  guest:{authenticated:false,authRequired:true,uploadBootstrap:publicBootstrap(false)},
+  open:{authenticated:true,authRequired:false,uploadBootstrap:publicBootstrap(true)}};
 
 async function createBrowser() {
   const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
@@ -70,6 +74,8 @@ test('browser: native entry paints before auth and never requests code on sectio
         await page.locator(rootSelector+'[data-workspace-ready][data-auth-state=admin]').waitFor();
         await page.locator('[data-native-upload-ready]').waitFor();
         await page.waitForLoadState('networkidle');
+        assert.equal(requests.includes('/api/manage/list'),false,'Home does not fetch a duplicate recent-files list');
+        assert.equal(await page.getByText(/最近(?:上传)?文件/).count(),0);
         const start=requests.length;
         await page.evaluate(()=>{window.__nativeHomeDom=document.querySelector('[data-native-view=home]');});
         for(const area of ['files','settings','home']){

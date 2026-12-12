@@ -64,10 +64,22 @@ function transferSurface(inline){return {
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
     if(inline)tx.bindSection(true);
     const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(60);
-    const batch=ref(null);
+    const batch=ref(null),dragging=ref(false),admittedAt=ref(Date.now());
+    const node=computed(()=>s.nodes.find(n=>n.id===s.selected));
+    // An old *confirmed upload* belongs in History. A live transfer finishing
+    // in another tab while this session is open still gets its visible outcome.
+    const observed=computed(()=>s.observed.filter(r=>r.local||r.kind!=='upload'||r.status!=='done'||r.updatedAt>=admittedAt.value));
+    watch(()=>ws.auth.epoch,()=>{admittedAt.value=Date.now();dragging.value=false;});
+    const icon=r=>/** @type {any} */(window).KVault?.fileIconClass?.(r.name,'',r.isFolder===true)||'kv-file-icon kv-file-icon--file';
+    const tone=k=>({running:'info',queued:'info',paused:'warn',cancelling:'warn',unknown:'warn',failed:'error',done:'success'}[k]||'');
+    function drag(e){dragging.value=!ws.auth.checking && s.path!==null && Array.from(e.dataTransfer?.types||[]).includes('Files');}
+    function dropClick(e){if(!e.target?.closest?.('button') && s.path!==null)tx.choose(s.path);}
+    function invalid(e){const d=e.target?.closest?.('details');if(d)d.open=true;}
+    function leave(e){if(!e.currentTarget.contains(e.relatedTarget))dragging.value=false;}
     const cooldownNow=ref(Date.now());let clock=null,previous=null,pickMode='file';
     const isAdmin=computed(()=>ws.auth.status==='admin');
     function onDrop(e) {
+      dragging.value=false;
       if(!Array.from(e.dataTransfer?.types || []).includes('Files') || e.defaultPrevented)return;
       e.preventDefault();
       if(ws.auth.checking || !['admin','guest','open'].includes(ws.auth.status))return;
@@ -140,7 +152,7 @@ function transferSurface(inline){return {
     function pct(r) {
       if(r.status==='done')return 100;
       const total=r.driver?.totalBytes ?? r.total, done=r.driver?.receivedBytes ?? r.bytes;
-      return total>0 ? Math.min(99,Math.max(0,Math.floor(100*done/total))) : null;
+      return total>0 && Number.isFinite(done) ? Math.min(99,Math.max(0,Math.floor(100*done/total))) : null;
     }
     const mayPause=r=>r.status==='queued' || (r.status==='running' && r.pauseable && (r.kind!=='url' || r.driver?.rangeChunked && !r.driver.pendingUrlComplete));
     const mayRetry=r=>r.status!=='unknown' && (r.status==='paused' || r.retryable) && r.cooldownUntil <= cooldownNow.value;
@@ -152,14 +164,14 @@ function transferSurface(inline){return {
       try{const text=await navigator.clipboard.readText();if(epoch!==ws.auth.epoch||ws.auth.checking||!s.open||s.tab!=='url')return;
         const urls=[];for(const token of text.split(/\s+/)){try{const u=new URL(token);if(['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!urls.includes(u.href))urls.push(u.href);}catch{} if(urls.length===21)break;}
         if(!urls.length){s.message='剪贴板里没有 HTTP/HTTPS 文件链接。';return;}
-        tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只已填入前 20 个链接，尚未提交。':'已填入 '+urls.length+' 个链接，尚未提交。';
+        tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':'已填入 '+urls.length+' 个链接，尚未提交。';
       }catch{if(epoch===ws.auth.epoch)s.message='未获剪贴板权限，请直接粘贴。';}
     }
     function bulk(verb){const ids=tx.urlBatch(verb),epoch=ws.auth.epoch;if(!ids.length)return;
       if(verb==='retry')void tx.applyUrlBatch(verb,ids,epoch);else batch.value={verb,ids,epoch};}
     function doBatch(){const b=batch.value;batch.value=null;if(b)void tx.applyUrlBatch(b.verb,b.ids,b.epoch);}
-    watch(()=>[ws.auth.epoch,s.open,s.tab],()=>{batch.value=null;});
-    return {tx,s,ws,inline,isAdmin,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,
+    watch(()=>[ws.auth.epoch,s.open,s.tab],()=>{batch.value=null;dragging.value=false;});
+    return {tx,s,ws,inline,isAdmin,node,observed,dragging,drag,leave,dropClick,invalid,icon,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,
       tab:name=>tx.selectSurfaceTab(name), items:computed(()=>s.tasks.slice(-limit.value).reverse())};
   },
   template:`
@@ -168,95 +180,113 @@ function transferSurface(inline){return {
       ${inline?'<section class="ntx ntx-inline" aria-labelledby="ntx-title" data-native-transfer-view>':'<dialog ref="dialog" class="ntx" aria-labelledby="ntx-title" @cancel.prevent="tx.close()" @click.self="tx.close()">'}
         <section v-if="s.open" class="ntx-inner">
           ${inline?'<header class="nv-page-title ntx-page-title"><div><p class="nv-kicker">工作台</p><h1 id="ntx-title">传输</h1></div><small v-if="tx.count" role="status">{{tx.count}} 项待处理</small></header>':
-            '<header class="ntx-heading"><div><small>工作台</small><h2 id="ntx-title">传输面板</h2></div><button ref="tabFirst" type="button" aria-label="关闭传输面板" @click="tx.close()">关闭</button></header>'}
+            '<header class="ntx-heading"><div><small>工作台</small><h2 id="ntx-title">传输面板</h2></div><button class="btn btn--sm" ref="tabFirst" type="button" aria-label="关闭传输面板" @click="tx.close()">关闭</button></header>'}
           <template v-if="exclusive">
             <h3>{{s.entry.kind==='retry'?'重试原传输':'核对传输入口'}}</h3>
             <p v-if="s.entry.name"><strong>{{s.entry.name}}</strong><br>{{bytes(s.entry.size)}} · {{s.entry.mode}} · {{s.entry.path || '根目录'}}</p>
             <p role="status">{{s.entry.text}}</p>
             <template v-if="s.entry.kind==='retry' && s.entry.ready">
               <p class="ntx-hint">不会自动重传、切换存储节点或目录。旧记录不保存密码，请核对本次分享设置。</p>
-              <label>分享设置<select v-model="s.entry.shareChoice"><option disabled value="">请选择</option>
-              <option v-if="!s.entry.requiresShare" value="plain">不设置分享保护（可用文件直链）</option><option value="protected">填写原短链、密码或有效期</option></select></label>
+              <div class="ntx-setting"><label for="ntx-resume-share">分享设置</label><span class="kv-choice"><select id="ntx-resume-share" aria-label="分享设置" v-model="s.entry.shareChoice" v-product-choice><option disabled value="">请选择</option>
+              <option v-if="!s.entry.requiresShare" value="plain">不设置分享保护（可用文件直链）</option><option value="protected">填写原短链、密码或有效期</option></select></span></div>
               <template v-if="s.entry.shareChoice==='protected'"><label>原短链别名<input v-model="s.entry.slug" maxlength="64"></label>
               <label>原访问密码<input v-model="s.entry.password" type="password" maxlength="200" autocomplete="off"></label>
-              <label>原有效期<select v-model.number="s.entry.ttl"><option v-for="([v,t]) in [[0,'不限'],[3600,'1 小时'],[86400,'1 天'],[604800,'7 天'],[2592000,'30 天'],[31536000,'365 天']]" :value="v">{{t}}</option></select></label></template>
-              <button type="button" :disabled="s.entry.checking || !s.entry.shareChoice" @click="chooseOriginal">{{s.entry.checking?'正在校验':'选择原文件并重试'}}</button>
+              <div class="ntx-setting"><label for="ntx-resume-ttl">原有效期</label><span class="kv-choice"><select id="ntx-resume-ttl" aria-label="原有效期" v-model.number="s.entry.ttl" v-product-choice><option v-for="([v,t]) in [[0,'不限'],[3600,'1 小时'],[86400,'1 天'],[604800,'7 天'],[2592000,'30 天'],[31536000,'365 天']]" :value="v">{{t}}</option></select></span></div></template>
+              <button class="btn btn--sm" type="button" :disabled="s.entry.checking || !s.entry.shareChoice" @click="chooseOriginal">{{s.entry.checking?'正在校验':'选择原文件并重试'}}</button>
             </template>
-            <button v-if="isAdmin && s.entry.path!=null" type="button" @click="ws.navigate('files',{path:s.entry.path,scope:'folder',q:'',category:''});tx.close()">核对原目录</button>
-            <button v-if="inline" type="button" @click="tx.ordinaryQueue()">退出此入口，进入普通队列</button>
+            <button class="btn btn--sm" v-if="isAdmin && s.entry.path!=null" type="button" @click="ws.navigate('files',{path:s.entry.path,scope:'folder',q:'',category:''});tx.close()">核对原目录</button>
+            <button class="btn btn--sm" v-if="inline" type="button" @click="tx.ordinaryQueue()">退出此入口，进入普通队列</button>
           </template><template v-else>
-          <div class="ntx-switch" role="group" aria-label="传输面板内容">
+          <div class="kv-segment kv-segment--wrap ntx-switch" role="tablist" data-kv-tabkeys aria-label="传输工具">
             <button v-for="([k,n]) in [['queue','队列'],['url',isAdmin?'URL 转存':'访客 URL 转存'],['history',isAdmin?'本机历史':'我的本机记录']]" :key="k"
-              type="button" :aria-pressed="s.tab===k" @click="tab(k)">{{n}}</button>
+              class="kv-segment__item" type="button" role="tab" :id="'ntx-tab-'+k" aria-controls="ntx-content" :aria-selected="s.tab===k" :tabindex="s.tab===k?0:-1" @click="tab(k)">{{n}}</button>
           </div>
+          <div id="ntx-content" role="tabpanel" :aria-labelledby="'ntx-tab-'+s.tab" tabindex="0">
           <p v-if="s.message" class="ntx-msg" role="status">{{s.message}}</p>
-          <template v-if="s.tab!=='history'">
-            <p class="ntx-dest">目标目录 <strong>{{isAdmin?(s.path===null?'请先进入目标目录':s.path || '根目录'):'访客上传'}}</strong>
-              <button v-if="inline && isAdmin" type="button" @click="ws.navigate('files',{path:s.path || '',scope:'folder',q:'',category:''})">去文件区选择目录</button></p>
-            <details class="ntx-options"><summary>传输选项<span>{{s.nodes.find(n=>n.id===s.selected)?.label || '选择节点'}}</span></summary>
-              <label>存储节点<select v-model="s.selected" @change="tx.cancelProbe();tx.savePreference('storageMode')"><option disabled value="">请选择</option>
-                <option v-for="n in s.nodes" :key="n.id" :value="n.id">{{n.label}} · {{bytes(n.maxBytes)}}</option></select></label>
-              <label v-if="isAdmin"><input v-model="s.parallel" @change="tx.savePreference('parallelUpload')" type="checkbox"> 并行传输</label>
-              <label v-if="isAdmin"><input v-model="s.overflow" @change="tx.cancelProbe();tx.savePreference('overflowFallback')" type="checkbox"> 单文件超限时使用可用的备用节点</label>
-              <label v-if="isAdmin"><input v-model="s.shareEnabled" type="checkbox"> 上传时设置分享选项</label>
+          <section v-if="s.tab==='queue'" class="kv-transfer-drop ntx-drop" :class="{dragover:dragging}" aria-labelledby="ntx-upload"
+            @dragenter="drag" @dragover="drag" @dragleave="leave" @click="dropClick">
+            <div class="kv-transfer-drop__icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ntx-glyph"><path d="M7 17H6a4.5 4.5 0 0 1-.6-9 7 7 0 0 1 13.2-1 5 5 0 0 1 .4 10h-2M12 21V11m-4 4 4-4 4 4"/></svg></div>
+            <h2 class="kv-transfer-drop__title" id="ntx-upload">上传文件</h2>
+            <p class="kv-transfer-drop__hint">将文件拖到这里，也可以直接粘贴。</p>
+            <div class="ntx-actions"><button class="btn btn--primary" type="button" :disabled="s.path===null" @click="tx.choose(s.path)">选择文件</button>
+              <button class="btn" type="button" :disabled="s.path===null" @click="chooseFolder">选择文件夹</button></div>
+          </section>
+          <div v-if="s.tab!=='history'" class="ntx-config">
+            <div class="ntx-setting ntx-dest"><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-folder"/></svg> 目标目录</span>
+              <button v-if="inline && isAdmin" class="text-btn" type="button" @click="ws.navigate('files',{path:s.path || '',scope:'folder',q:'',category:''})"
+                :aria-label="'去文件区选择目录，当前：'+(s.path===null?'未选择':s.path || '根目录')">{{s.path===null?'选择目录':s.path || '根目录'}} <span aria-hidden="true">›</span></button>
+              <strong v-else>{{isAdmin?(s.path===null?'请先进入目标目录':s.path || '根目录'):'访客上传'}}</strong></div>
+            <details class="ntx-options"><summary><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-settings"/></svg> 传输选项</span><small>{{node?node.label+' · '+bytes(node.maxBytes):s.loading?'正在读取…':'选择节点'}}</small></summary>
+              <div class="ntx-setting"><label for="ntx-node">存储节点</label><span class="kv-choice"><select id="ntx-node" aria-label="存储节点" v-model="s.selected" v-product-choice @change="tx.cancelProbe();tx.savePreference('storageMode')"><option disabled value="">请选择</option>
+                <option v-for="n in s.nodes" :key="n.id" :value="n.id">{{n.label}} · {{bytes(n.maxBytes)}}</option></select></span></div>
+              <label v-if="isAdmin" class="ntx-setting">并行传输<span class="ui-switch"><input v-model="s.parallel" @change="tx.savePreference('parallelUpload')" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
+              <label v-if="isAdmin" class="ntx-setting">单文件超限时使用备用节点<span class="ui-switch"><input v-model="s.overflow" @change="tx.cancelProbe();tx.savePreference('overflowFallback')" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
+              <label v-if="isAdmin" class="ntx-setting">上传时设置分享选项<span class="ui-switch"><input v-model="s.shareEnabled" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
               <template v-if="isAdmin && s.shareEnabled">
-                <label>自定义短链<input v-model="s.slug" maxlength="64" placeholder="可选"></label>
-                <label>访问密码<input v-model="s.password" type="password" maxlength="200" autocomplete="off" placeholder="可选"></label>
-                <label>有效期<select v-model.number="s.ttl"><option v-for="([v,t]) in [[0,'不限'],[3600,'1 小时'],[86400,'1 天'],[604800,'7 天'],[2592000,'30 天'],[31536000,'365 天']]" :value="v">{{t}}</option></select></label>
+                <label class="ntx-setting">自定义短链<input v-model="s.slug" maxlength="64" placeholder="可选"></label>
+                <label class="ntx-setting">访问密码<input v-model="s.password" type="password" maxlength="200" autocomplete="off" placeholder="可选"></label>
+                <div class="ntx-setting"><label for="ntx-ttl">有效期</label><span class="kv-choice"><select id="ntx-ttl" aria-label="有效期" v-model.number="s.ttl" v-product-choice><option v-for="([v,t]) in [[0,'不限'],[3600,'1 小时'],[86400,'1 天'],[604800,'7 天'],[2592000,'30 天'],[31536000,'365 天']]" :key="v" :value="v">{{t}}</option></select></span></div>
               </template>
             </details>
-          </template>
+          </div>
           <template v-if="s.tab==='queue'">
-            <div class="ntx-actions"><button class="ntx-primary" type="button" :disabled="s.path===null" @click="tx.choose(s.path)">选择文件</button>
-              <button type="button" :disabled="s.path===null" @click="chooseFolder">选择文件夹</button></div>
+            <h2 class="ntx-section-title">传输队列</h2>
             <details v-if="s.tasks.some(r=>r.kind==='url')" class="ntx-options"><summary>批量操作 URL 任务</summary>
-              <div class="ntx-actions"><button type="button" :disabled="!tx.urlBatch('retry').length" @click="bulk('retry')">重试可重试的失败项</button>
-              <button type="button" :disabled="!tx.urlBatch('cancel').length" @click="bulk('cancel')">取消进行中或等待的 URL 任务…</button>
-              <button type="button" :disabled="!tx.urlBatch('clear').length" @click="bulk('clear')">移除已结束的 URL 任务…</button></div>
+              <div class="ntx-actions"><button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('retry').length" @click="bulk('retry')">重试可重试的失败项</button>
+              <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('cancel').length" @click="bulk('cancel')">取消进行中或等待的 URL 任务…</button>
+              <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('clear').length" @click="bulk('clear')">移除已结束的 URL 任务…</button></div>
               <div v-if="batch" class="ntx-msg" role="group"><p>{{batch.verb==='cancel'?'取消所选的':'只从队列移除'}} {{batch.ids.length}} 项。结果未定的任务不在其中。</p>
-              <button type="button" @click="batch=null">返回</button> <button type="button" @click="doBatch">确认</button></div></details>
-            <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty">还没有传输任务。选择文件或直接拖入，切换分区不会中断传输。</p>
-            <ol v-if="s.tasks.length" class="ntx-list"><li v-for="r in items" :key="r.id">
-              <div class="ntx-line"><strong>{{r.name}}</strong><small>{{r.status==='done'?'已保存':phases[r.status]}}</small></div>
-              <small>{{r.storage}} · {{r.path || '根目录'}} <template v-if="r.total!=null"> · {{bytes(r.total)}}</template></small>
-              <progress v-if="['running','done'].includes(r.status)" max="100" :value="pct(r) ?? undefined" :aria-label="r.name+'传输进度'"></progress>
-              <p>{{r.status==='unknown'?r.detail:r.driver?.message || r.detail}}</p>
+              <button class="btn btn--sm" type="button" @click="batch=null">返回</button> <button class="btn btn--sm" type="button" @click="doBatch">确认</button></div></details>
+            <p v-if="!s.tasks.length && !observed.length" class="ntx-empty">队列为空。开始传输后，进度会显示在这里。</p>
+            <ol v-if="s.tasks.length" class="ntx-list" aria-label="本次传输"><li v-for="r in items" :key="r.id" class="kv-transfer-card">
+              <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
+              <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{r.status==='done'?'已收到回执':phases[r.status]}}</span></div>
+              <p class="kv-transfer-card__meta"><span>{{r.storage}} · {{r.path || '根目录'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span><span v-if="r.status==='running' && pct(r)!==null">{{pct(r)}}%</span></p>
+              <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && pct(r)!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="pct(r) ?? undefined" :aria-label="r.name+'传输进度'"></progress>
+              <p class="kv-transfer-card__detail">{{r.status==='unknown'?r.detail:r.driver?.message || r.detail}}</p>
               <div class="ntx-row-actions">
-                <button v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
-                <button v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
-                <button v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
+                <button class="btn btn--ghost btn--sm" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
+                <button class="btn btn--ghost btn--sm" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
+                <button class="btn btn--ghost btn--sm" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
                 <a v-if="r.status==='done' && r.link" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
-                <button v-if="r.status==='done' && r.link" type="button" @click="copy(r.link)">复制链接</button>
-                <button v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
-                <button v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
+                <button class="btn btn--ghost btn--sm" v-if="r.status==='done' && r.link" type="button" @click="copy(r.link)">复制链接</button>
+                <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
+                <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
+              </div>
               </div>
             </li></ol>
-            <button v-if="s.tasks.length>limit" type="button" @click="limit+=60">显示更多</button>
-            <details v-if="isAdmin" class="ntx-options" @toggle="$event.target.open && tx.refreshRecords()"><summary>本机传输回执</summary>
-              <p class="ntx-hint">只在创建记录的浏览器可用。未确认的写入不会重传。</p><p v-if="!s.records.length">暂无其他传输回执。</p>
-              <ol class="ntx-list"><li v-for="r in s.records.slice(0,limit)" :key="r.id"><div class="ntx-line"><strong>{{r.name}}</strong><small>{{r.status==='success'?'已成功':r.outcomeUnknown?'结果待核对':'失败'}}</small></div>
-              <button type="button" @click="tx.reviewRecord(r.id)">{{r.status==='failed'&&!r.outcomeUnknown?'核对并选择原文件':'查看记录'}}</button></li></ol>
-              <button v-if="s.records.length>limit" type="button" @click="limit+=60">显示更多回执</button></details>
-            <details v-if="isAdmin && s.observed.length" :open="!s.tasks.length || undefined" class="ntx-options"><summary>下载与其他传输<span>{{s.observed.length}} 条</span></summary>
-              <p class="ntx-hint">其他标签页和上次会话的任务只读；进度未确认不代表文件已保存。</p>
-              <ol class="ntx-list"><li v-for="r in s.observed.slice(0,limit)" :key="r.id">
-                <div class="ntx-line"><strong>{{r.name}}</strong><small>{{phases[r.status]}}</small></div>
-                <small>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'其他标签页 · 只读'}}</small>
+            <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=60">显示更多</button>
+            <details v-if="isAdmin && observed.length" :open="!s.tasks.length && observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{observed.length}} 项</small></summary>
+              <p class="ntx-hint">其他标签页的任务只读。交给浏览器不代表已保存。</p>
+              <ol class="ntx-list"><li v-for="r in observed.slice(0,limit)" :key="r.id" class="kv-transfer-card">
+                <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
+                <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
+                <p class="kv-transfer-card__meta"><span>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'其他标签页 · 只读'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span></p>
+                <progress v-if="r.status==='running' && (r.local || r.progress!=null) || r.status==='paused' && r.progress!=null" class="kv-transfer-progress" max="100" :value="r.progress ?? undefined" :aria-label="r.name+'传输进度'"></progress>
                 <div v-if="r.local" class="ntx-row-actions"><template v-for="([a,k,n]) in [['pause','canPause','暂停'],['resume','canResume','继续'],['retry','canRetry','重试'],['cancel','canCancel','取消']]">
-                  <button v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div>
-              </li></ol>
+                  <button class="btn btn--ghost btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
+              </li></ol><button class="btn btn--sm" v-if="observed.length>limit" type="button" @click="limit+=60">显示更多任务</button>
             </details>
+            <details v-if="isAdmin" class="ntx-options ntx-group" @toggle="$event.target.open && tx.refreshRecords()"><summary>恢复或核对旧上传</summary>
+              <p v-if="!s.records.length" class="ntx-hint">此浏览器没有需要处理的旧上传。</p>
+              <ol v-else class="ntx-list"><li v-for="r in s.records.slice(0,limit)" :key="r.id" class="kv-transfer-card">
+                <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
+                <div class="kv-transfer-card__body"><strong class="kv-transfer-card__name">{{r.name}}</strong><p class="kv-transfer-card__meta">{{r.mode}} · {{bytes(r.size)}} · {{r.outcomeUnknown?'结果待核对':'失败'}}</p>
+                <div class="ntx-row-actions"><button class="btn btn--ghost btn--sm" type="button" @click="tx.reviewRecord(r.id)">{{r.canRecover?'核对并选择原文件':'核对原记录'}}</button></div></div></li></ol>
+              <button class="btn btn--sm" v-if="s.records.length>limit" type="button" @click="limit+=60">显示更多任务</button></details>
           </template>
-          <form v-else-if="s.tab==='url'" class="ntx-url" @submit.prevent="tx.addLinks(s.urlText,s.path)">
+          <form v-else-if="s.tab==='url'" class="ntx-url" @invalid.capture="invalid" @submit.prevent="tx.addLinks(s.urlText,s.path)">
+            <h2 class="ntx-section-title">从链接转存</h2>
             <label>文件直链<textarea v-model="s.urlText" @input="tx.cancelProbe()" rows="4" placeholder="每行一个 HTTP/HTTPS 链接，最多 20 个" required></textarea></label>
+            <details class="ntx-options"><summary>可选参数</summary>
             <label>自定义文件名<input v-model="s.urlName" @input="tx.cancelProbe()" maxlength="255" placeholder="单个链接可用"></label>
-            <label>来源页 Referer<input v-model="s.referer" @input="tx.cancelProbe()" placeholder="可选" type="url"></label>
+            <label>来源页 Referer<input v-model="s.referer" @input="tx.cancelProbe()" placeholder="可选" type="url"></label></details>
             <p v-if="s.probeLabel" role="status">{{s.probeLabel}}</p>
-            <div class="ntx-actions"><button type="button" @click="pasteUrls">粘贴链接</button><button type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
-              <button class="ntx-primary" type="submit" :disabled="s.path===null || !s.urlText.trim()">加入转存队列</button></div>
+            <div class="ntx-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
+              <button class="btn btn--primary" type="submit" :disabled="s.path===null || !s.urlText.trim()">加入转存队列</button></div>
           </form>
           <transfer-history v-else :tx="tx" :workspace="ws" :bytes="bytes"/>
-          </template>
+          </div></template>
 
         </section>
       ${inline?'</section>':'</dialog>'}
