@@ -86,22 +86,32 @@ export function useFileSpecialties(ws,access){
     try{await access.refresh();}catch{return;}
     if(active()&&epoch===ws.auth.epoch&&ticket===revision&&access.readReady())reviewedList.value=true;
   }
-  function toolbar(){
+  const dockButton=(name,icon,text,click,props={})=>btn([
+    h('i',{class:'fas fa-'+icon,'aria-hidden':'true'}),h('span',text)
+  ],click,{'aria-label':name,title:name,...props});
+  /** Render the current selection and its existing commands.
+   * @param {(() => void) | null} [finish] Exit selection mode when active.
+   * @returns {any} Vue toolbar node or null outside Files. */
+  function toolbar(finish=null){
     if(!active())return null;
     const chosen=members(),ofFiles=fileMembers(),folders=chosen.length-ofFiles.length;
     const needsReview=['unknown','pending'].includes(state.status);
     const progress=state.kind==='move-r2'&&Number.isFinite(state.bytes)&&Number.isFinite(state.byteTotal)?` ${state.bytes} / ${state.byteTotal} 字节。`:'';
     const partial=state.kind==='trash-mixed'&&state.status!=='done'&&state.confirmed?` 已确认 ${state.confirmed} 项。`:'';
     return h('div',{class:'nf4-specialties'},[
-      h('div',{class:'nf-actions',role:'group','aria-label':'收藏与批量操作'},[
-        access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
-        chosen.length?h('span',`已选 ${ofFiles.length} 个文件、${folders} 个文件夹`):null,
-        chosen.length&&btn('清空批量选择',clearSelection),
-        chosen.length&&btn('批量移入回收站',e=>stage('trash',chosen,e),{disabled:!canStart()}),
-        chosen.length&&access.moveSelected&&btn('批量移动',e=>{if(canStart())try{access.moveSelected?.(planMixedSelection(chosen),e);}catch(err){error.value=err.message;}},{disabled:!canStart()}),
-        ofFiles.length&&access.copySelected&&btn('复制所选文件链接',()=>{if(canStart())void access.copySelected?.(ofFiles);},{disabled:!canStart()}),
-        ofFiles.length&&access.downloadSelected&&btn('下载所选文件',()=>{if(canStart())void access.downloadSelected?.(ofFiles);},{disabled:!canStart()}),
-      ]),
+      access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
+      h(g.Vue.Transition,{name:'bar',onBeforeLeave:el=>{el.inert=true;}},()=>chosen.length||finish?
+        h('div',{class:'nf-actions nf-selection-bar',role:'group','aria-label':'收藏与批量操作'},[
+          h('span',{role:'status'},`已选 ${ofFiles.length} 个文件、${folders} 个文件夹`),
+          h('div',{class:'nf-selection-commands'},[
+            chosen.length>0&&dockButton('清空批量选择','check-double','清空',clearSelection),
+            chosen.length>0&&access.moveSelected&&dockButton('批量移动','folder-tree','移动到',e=>{if(canStart())try{access.moveSelected?.(planMixedSelection(chosen),e);}catch(err){error.value=err.message;}},{disabled:!canStart()}),
+            ofFiles.length>0&&access.copySelected&&dockButton('复制所选文件链接','link','复制链接',()=>{if(canStart())void access.copySelected?.(ofFiles);},{disabled:!canStart()}),
+            ofFiles.length>0&&access.downloadSelected&&dockButton('下载所选文件','download','下载',()=>{if(canStart())void access.downloadSelected?.(ofFiles);},{disabled:!canStart()}),
+            chosen.length>0&&dockButton('批量移入回收站','trash-can','回收',e=>stage('trash',chosen,e),{disabled:!canStart(),class:'is-danger'}),
+            finish&&dockButton('退出选择','xmark','完成',finish)
+          ])
+        ]):null),
       error.value&&h('p',{class:'nf-note',role:'status'},error.value),
       state.message&&h('p',{class:'nf-note',role:'status'},state.message+progress+partial),
       (state.continuation||state.undo.length>0)&&access.openTrash&&btn('查看回收站',access.openTrash),

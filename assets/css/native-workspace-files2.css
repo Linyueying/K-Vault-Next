@@ -14,19 +14,11 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-view button:not(.btn,.kv-segment__item,.kv-choice-trigger,.kv-command-item), .nf-view summary, .nf-view .nf-bottom a { color: var(--text-sub); font: inherit; cursor: pointer; }
 .nf-view button:not(.btn,.kv-segment__item,.kv-choice-trigger,.kv-command-item), .nf-view summary { padding: .4rem .65rem; border: 0; border-radius: var(--r-xs); background: transparent; font-size: .85rem; }
 .nf-view button:disabled { cursor: default; opacity: .56; }
-.nf-view button:not(.btn,.kv-segment__item,.kv-choice-trigger,.kv-command-item):not(:disabled):hover, .nf-view summary:hover, .nf-main:hover { background: rgba(var(--primary-rgb), .08); }
+.nf-view button:not(.btn,.kv-segment__item,.kv-choice-trigger,.kv-command-item,.nf-main):not(:disabled):hover, .nf-view summary:hover { background: rgba(var(--primary-rgb), .08); }
 .nf-view :is(button,a,input,summary):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .nf-categories, .nf-search, .nf-crumbs, .nf-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
 .nf-categories button[aria-pressed=true], .nf-options button[aria-pressed=true] { color: var(--nf-accent-ink); background: var(--primary-surface); font-weight: 650; }
-.nf-view .nf-crumbs { padding: .5rem 0 .2rem; list-style: none; }
-.nf-crumbs li { min-width: 0; max-width: 100%; }
-.nf-crumbs li + li::before { content: '/'; margin-inline-end: .18rem; color: var(--text-muted); }
 .nf-crumbs button, .nf-toolbar h3, .nf-tree-row button { max-width: 100%; overflow-wrap: anywhere; }
-.nf-view .nf-crumbs button[aria-current=location] { font-weight: 700; color: var(--text-main); }
-.nf-search { margin: .45rem 0 .15rem; }
-.nf-search input { color: var(--text-main); font: inherit; font-size: .9rem; min-width: 6.2rem; flex: 1 1 12rem; padding: .62rem .8rem; border: 1px solid var(--ui-separator, var(--glass-border)); background: var(--surface-2); border-radius: var(--r-sm); }
-.nf-view .nf-search button[type=submit] { color: var(--nf-accent-ink); background: var(--primary-surface); }
-.nf-tree { margin-top: .55rem; }
 .nf-tree summary { width: fit-content; }
 .nf-tree-items { margin: .4rem 0; max-height: 18rem; overflow: auto; }
 .nf-tree-row { --nf-depth: 0; display: flex; align-items: center; gap: .22rem; margin-inline-start: calc(var(--nf-depth) * .65rem); }
@@ -34,14 +26,11 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-tree-row > :last-child { text-align: start; }
 .nf-toolbar { margin: 1.1rem .1rem .55rem; }
 .nf-toolbar h3 { font-size: 1.03rem; }
-.nf-options { gap: .12rem; }
 .nf-view .nf-list { list-style: none; padding: 0; }
-.nf-list--grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(160px,100%),1fr)); gap: .55rem; }
 .nf-entry { position: relative; min-width: 0; display: flex; align-items: start; flex-wrap: wrap; }
 .nf-list--list .nf-entry { border: 0; border-radius: 0; background: transparent; }
-.nf-list--list .nf-entry + .nf-entry { border-top: 1px solid var(--ui-separator, var(--glass-border)); }
-.nf-view .nf-main { flex: 1; min-width: 0; min-height: 3.35rem; padding: .65rem .75rem; border-radius: var(--r-sm); display: flex; gap: .65rem; align-items: center; text-align: start; text-decoration: none; color: var(--text-main); }
-.nf-list--grid .nf-main { min-height: 5.6rem; flex-direction: column; align-items: start; gap: .5rem; }
+.nf-view .nf-main { flex: 1; min-width: 0; border-radius: var(--r-sm); display: flex; align-items: center; text-align: start; text-decoration: none; color: var(--text-main); }
+.nf-list--grid .nf-main { flex-direction: column; align-items: start; }
 .nf-identity { display: grid; gap: .14rem; min-width: 0; max-width: 100%; }
 .nf-identity strong, .nf-identity small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nf-identity strong { font-size: .9rem; font-weight: 620; }
@@ -56,14 +45,39 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-note, .nf-bottom { padding: .7rem .1rem; font-size: .85rem; }
 .nf-bottom { justify-content: space-between; }
 .nf-bottom a { margin-inline-start: auto; }
-.nf-stage, .nf-sheet, .nf-content { display: flow-root; min-height: 0; }
+.nf-stage { display: flow-root; min-height: 0; overflow-x:clip; overflow-clip-margin:5px; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-perf=low]) .nf-filter-count { animation:pop .24s var(--ease-apple) backwards }
+  html:not([data-perf=low]) .nf-icon-control[aria-busy=true] .nf-glyph { animation:spin .8s linear infinite }
+  html:not([data-perf=low]) .nf-stage { transition: min-height var(--dur-base) var(--ease-apple); }
+}
+.nf-sheet,.nf-content { display:flow-root; min-height:0 }
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]) .nf-list:is(.view-back-enter-active,.view-forward-enter-active) {
+    animation:nf-slide-in .46s var(--ease-fluid) backwards;
+  }
+  .nf-list.view-back-enter-active { --nf-direction:-32px }
+  .nf-list>.nf-entry:is(.nf-item-enter-active,.nf-item-move) { animation:none }
+}
+@keyframes nf-slide-in {
+  from { transform:translate3d(var(--nf-direction,32px),0,0) scale(.982) }
+  to { transform:none }
+}
 @media (max-width: 540px) {
   .nf-card { padding: .6rem; }
   .nf-view button:not(.nf-main), .nf-view summary { min-height: 2.75rem; }
-  .nf-list--grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .nf-more { flex: none; }
-  .nf-list--grid .nf-main { padding-inline: .5rem; }
   .nf-toolbar { align-items: flex-start; }
+}
+html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-perf=low] .nf-active-filters button {
+  transition:none; animation:none; transform:none; opacity:1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nf-view .nf-list,.nf-view .nf-list>.nf-entry,.nf-view .nf-active-filters button {
+    transition:none; animation:none; transform:none; opacity:1;
+  }
+  .nf-view .nf-item-enter-active, .nf-view .nf-item-move { transition: none; }
+  .nf-view .nf-item-enter-from { transform: none; opacity: 1; }
 }
 /* Phase 3: content-local tools, not additional site navigation. The native dialog owns focus and blocks the background. */
 .nf3-entry,.nf3-actions,.nf3-head{display:flex;align-items:center;flex-wrap:wrap;gap:.35rem}
@@ -82,48 +96,175 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 
 .nshare{min-width:0;--nf-accent-ink:var(--primary-dark)}html[data-theme="dark"] .nshare{--nf-accent-ink:var(--primary-light)}.nshare-tabs,.nshare-picker{display:flex;gap:.5rem;flex-wrap:wrap;margin:.7rem 0}.nshare-tabs a,.nshare-panel button,.nshare-destination button{display:inline-flex;align-items:center;justify-content:center;min-height:2.65rem;padding:.4rem .7rem;background:var(--surface-2);color:var(--text-main);border:1px solid var(--ui-separator);border-radius:var(--r-sm);font:inherit;cursor:pointer}.nshare-tabs a[aria-current]{font-weight:700;color:var(--nf-accent-ink);border-color:currentColor}.nshare-panel,.nshare-destination{margin:.8rem 0;padding:1rem;border-radius:var(--r-md);background:var(--glass-elevated);border:1px solid var(--ui-separator);overflow-wrap:anywhere}.nshare-panel h3{margin:.2rem 0}.nshare-panel a{color:var(--nf-accent-ink)}.nshare button:disabled{opacity:.6;cursor:not-allowed}.nshare-picker input{min-width:0;max-width:100%;font:inherit}.nshare .nf3-qr{max-width:100%}
 
-/* Files presentation follows the familiar compact toolbar, flat list A and icon tiles B.
-   The nested controls are local to Files; the five-area app continues to own the only dock. */
-.nf-view .nf-original-title{margin:.15rem 0 .65rem;align-items:center}
-.nf-searchline,.nf-local-buttons,.nf-active-filters{display:flex;min-width:0;align-items:center;gap:8px}
-.nf-view .nf-crumbs button{display:inline-flex;align-items:center;gap:5px;padding:3px 6px;min-height:2rem}
-.nf-crumbs li{font-size:.86rem;color:var(--text-sub)}
-.nf-crumbs li + li::before{content:'›';opacity:.55}
-.nf-glyph{width:18px;height:18px;flex:none}
-.nf-view .nf-search{flex:1 1 auto;min-width:0;flex-wrap:nowrap;margin:0;padding:0 8px;min-height:44px;border:1px solid var(--ui-separator);border-radius:var(--r-sm);background:var(--glass-surface-flat)}
-.nf-search>.nf-glyph{color:var(--text-muted)}
-.nf-view .nf-search input{min-width:0;flex:1 1 0;border:0;border-radius:0;background:transparent;padding:.45rem 0}
-.nf-view .nf-search .nf-search-submit{min-height:36px;background:var(--primary-surface);white-space:nowrap}
-.nf-view .nf-icon-control{display:grid;place-items:center;width:44px;height:44px;flex:none;background:var(--glass-surface-flat);border:1px solid var(--ui-separator)}
-.nf-sync{font-size:.76rem;color:var(--text-muted)}
-.nf-local-buttons,.nf-active-filters{flex-wrap:wrap}
-.nf-view .nf-local-buttons button,.nf-view .nf-option summary{display:inline-flex;align-items:center;gap:5px;min-height:40px;border:1px solid var(--ui-separator);border-radius:var(--r-sm);background:var(--glass-surface-flat);white-space:nowrap}
-.nf-view .nf-local-buttons button[aria-pressed=true]{background:var(--primary-surface);color:var(--nf-accent-ink)}
-.nf-view .nf-filter-trigger{display:inline-flex;align-items:center;gap:var(--sp-1);min-height:var(--h-ctrl);border:1px solid var(--ui-separator);border-radius:var(--r-sm);background:var(--glass-surface-flat)}
-.nf-view .nf-filter-trigger[aria-expanded=true]{background:var(--primary-surface);color:var(--nf-accent-ink)}
-@media(max-width:660px){.nf-view .nf-controls .nf-inline-filter{grid-template-columns:1fr}}
-.nf-controls{--nf-secondary:var(--text-sub)}
-.nf-view .nf-inline-filter{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-3);padding:var(--sp-3);font-size:var(--fs-md)}
-.nf-view .nf-filter-field{display:grid;justify-items:start;align-content:start;gap:var(--sp-1);min-width:0}
-.nf-view .nf-filter-field strong{color:var(--nf-secondary);font-size:var(--fs-sm);font-weight:600}
-.nf-view .nf-filter-field .kv-choice{max-width:100%}
-.nf-view .nf-filter-field :is(.kv-choice-trigger,select:not([hidden])),.nf-view .nf-favorite-switch{
-  display:flex;align-items:center;gap:var(--sp-2);padding:0 var(--sp-3);min-height:var(--h-ctrl-lg);cursor:pointer;
-  color:var(--text-main);font-size:var(--fs-md);background:var(--nv-well);border-radius:var(--r-xs)
+/* The file browser keeps the admin palette local to its toolbar and entries. */
+[data-section=files] > .nv-main:has(.nf-browser) {
+  max-width:1320px;
+  padding-inline:max(var(--sp-5),env(safe-area-inset-left)) max(var(--sp-5),env(safe-area-inset-right));
 }
-.nf-view .nf-filter-field .kv-choice-trigger[aria-expanded=true],.nf-view .nf-favorite-switch:has(input:checked){background:var(--nv-soft);color:var(--nv-accent)}
-.nf-view .nf-favorite-switch{width:100%}
-.nf-view .nf-favorite-switch .switch{margin-inline-start:auto}
-.nf-view .nf-favorite-switch:has(input:focus-visible){outline:2px solid var(--focus-ring);outline-offset:2px}
-.nf-view .nf-view-toggle .kv-segment__item{display:grid;place-items:center;min-width:2.35rem;min-height:var(--h-ctrl);padding:0 var(--sp-2)}
-.nf-view .nf-file-sort select:not([hidden]){min-width:0;min-height:var(--h-ctrl);font:inherit;color:var(--text-main)}
-.nf-view .nf-active-filters{margin:.1rem 0;color:var(--text-sub)}
-.nf-view .nf-active-filters button{padding:.26rem .6rem;min-height:32px;border-radius:var(--r-pill);background:var(--primary-surface);font-size:.75rem}
+.nf-browser {
+  isolation:isolate;
+  --nf-line:rgba(60,60,67,.14);
+  --nf-surface:rgba(255,255,255,.94);
+  --nf-raised:#fff;
+  --nf-fill:rgba(15,23,42,.055);
+  --nf-folder:#b45309;
+  --text-muted:#475569;
+  --primary-text:#0369a1;
+  --fs-xs:.75rem;
+}
+.nf-browser .ambient-glow { z-index:-1 }
+.nf-browser .orb-1 {
+  top:-10%; left:5%; width:420px; height:420px;
+  background:radial-gradient(circle,rgba(56,189,248,.18),rgba(56,189,248,.05) 42%,transparent 72%);
+}
+.nf-browser .orb-2 {
+  bottom:5%; right:-5%; width:460px; height:460px;
+  background:radial-gradient(circle,rgba(14,165,233,.12),rgba(14,165,233,.03) 42%,transparent 72%);
+}
+html[data-theme=dark] .nf-browser {
+  --nf-line:rgba(148,163,184,.22);
+  --nf-surface:rgba(30,41,59,.72);
+  --nf-raised:rgba(51,65,85,.95);
+  --nf-fill:rgba(148,163,184,.14);
+  --nf-folder:#fcd34d;
+  --text-muted:#a3b1c6;
+  --primary-text:#7dd3fc;
+}
+.nf-view .nf-classic-toolbar {
+  --nf-gap:8px;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:var(--nf-gap);
+  padding:2px 0 var(--sp-2); margin-bottom:var(--sp-5); background:transparent; border:0;
+}
+.nf-pathline,.nf-searchline,.nf-classic-actions,.nf-local-buttons,.nf-active-filters,.nf-options {
+  display:flex; min-width:0; align-items:center; gap:var(--sp-2);
+}
+.nf-pathline,.nf-classic-actions { justify-content:space-between; flex-wrap:wrap }
+.nf-view .nf-crumbs,.nf-cross-label {
+  flex:1 1 0; min-width:0; padding:0; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none;
+  font-size:.86rem; font-weight:650; white-space:nowrap;
+}
+.nf-crumbs li { display:inline-flex; align-items:center; flex:none; min-width:0; max-width:100% }
+.nf-crumbs li+li::before { content:'›'; margin-right:4px; color:var(--text-muted); opacity:.55 }
+.nf-view .nf-crumbs button {
+  display:inline-flex; gap:5px; align-items:center; padding:3px 6px; max-width:100%;
+  color:var(--text-muted); font-weight:500; font-size:.86rem; border-radius:6px;
+}
+.nf-view .nf-crumbs button:focus-visible { outline-offset:-2px }
+.nf-view .nf-crumbs button[aria-current=location] { color:var(--text-main); font-weight:650; padding-left:2px }
+.nf-crumbs button span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.nf-glyph { width:16px; height:16px; flex:none }
+.nf-sync { width:7px; height:7px; flex:none; background:var(--primary); border-radius:50% }
+.nf-view .nf-tree { min-width:0; max-width:100% }
+ .nf-view .nf-tree .nf-nav-item { display:flex; align-items:center; gap:4px; font-size:var(--fs-sm); padding:0 4px; min-height:34px }
+.nf-view .nf-tree .nf-nav-item::before { content:'▸' }
+.nf-view .nf-tree .nf-nav-item[aria-expanded=true]::before { transform:rotate(90deg) }
+.nf-view .nf-tree .collapse { position:absolute; z-index:4; right:0; top:100%; margin:0; width:min(360px,100%) }
+.nf-view .nf-tree-items { padding:var(--sp-2); border-radius:var(--r-md); background:var(--nf-raised); box-shadow:var(--shadow-elevated) }
+.nf-pathline { position:relative; min-height:44px }
+.nf-favorites { display:grid; place-items:center; width:26px; height:34px; color:var(--text-muted) }
+.nf-favorites[aria-current=page] { color:var(--primary-text); background:var(--nf-fill); border-radius:8px }
+.nf-view .nf-file-areas a { text-decoration:none }
+.nf-view .nf-search {
+  flex:1 1 auto; min-width:0; flex-wrap:nowrap; gap:8px; height:36px; padding:0 12px 0 4px;
+  border-radius:10px; border:1px solid var(--nf-line); background:var(--nf-surface);
+}
+.nf-view .nf-search:focus-within {
+  background:var(--nf-raised); border-color:var(--focus-ring); box-shadow:0 0 0 3px rgba(var(--primary-rgb),.12);
+}
+.nf-view .nf-search input {
+  flex:1; min-width:0; padding:0; border:0; background:transparent; font:inherit; font-size:.86rem; color:var(--text-main);
+}
+.nf-view .nf-search input::placeholder { color:var(--text-muted) }
+.nf-view .nf-search button { padding:0 4px; flex:none; font-size:var(--fs-xs); white-space:nowrap }
+.nf-view button.nf-search-submit,.nf-view button.nf-icon-control {
+  display:grid; place-items:center; padding:0; width:36px; min-height:36px; color:var(--text-sub); flex:none;
+}
+.nf-view .nf-search .nf-search-submit { width:28px; margin-right:-6px; color:var(--text-muted) }
+.nf-local-buttons { flex-wrap:wrap }
+.nf-view .nf-local-buttons button,.nf-view button.nf-filter-trigger {
+  display:inline-flex; justify-content:center; align-items:center; gap:6px;
+  min-height:34px; padding:0 10px; border:1px solid var(--nf-line); border-radius:8px;
+  color:var(--text-sub); background:var(--nf-surface); font-size:.82rem; font-weight:560; white-space:nowrap;
+}
+.nf-view .nf-local-buttons button:not(.nf-new-folder):not(:disabled):hover { border-color:rgba(var(--primary-rgb),.32); background:var(--nf-raised) }
+.nf-view .nf-local-buttons button.nf-new-folder {
+  padding-inline:12px; border:0; border-radius:9px; background:var(--action-bg); color:var(--action-text); font-weight:600;
+}
+.nf-view .nf-local-buttons button.nf-new-folder:not(:disabled):hover { background:var(--action-bg); opacity:.9 }
+.nf-view button.nf-filter-trigger { position:relative; border:0; background:transparent }
+.nf-view button.nf-filter-trigger:is([aria-expanded=true],:has(.nf-filter-count)),
+.nf-view .nf-local-buttons button[aria-pressed=true] { background:rgba(var(--primary-rgb),.12); color:var(--primary-text) }
+.nf-filter-count {
+  display:grid; place-items:center; position:absolute; top:-4px; right:-4px; min-width:16px; height:16px; padding:0 4px;
+  border-radius:var(--r-pill); background:var(--primary); color:#fff; font-size:.64rem; font-weight:700; font-style:normal;
+}
+.nf-options { margin-inline-start:auto; flex-wrap:nowrap }
+.nf-file-sort :is(.kv-choice-trigger,select) { max-width:132px; font-size:.82rem }
+.nf-file-sort select,.nf-filter-choice select { font:inherit; color:var(--text-sub); background:var(--nf-surface); border:0; min-height:34px }
+.nf-view .nf-view-toggle .kv-segment__item { display:grid; place-items:center }
+
+/* Put the gap inside the collapsing track to avoid a jump on the last frame. */
+.nf-classic-toolbar .collapse { margin-top:calc(-1 * var(--nf-gap)) }
+.nf-classic-toolbar .collapse__inner > * { margin-top:var(--nf-gap) }
+.nf-inline-filter {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:var(--sp-3); padding:12px;
+  background:var(--nf-surface); border-radius:14px; border:1px solid var(--nv-hairline); box-shadow:0 2px 10px -4px rgba(15,23,42,.06);
+}
+.nf-filter-field { display:grid; gap:6px; min-width:0 }
+.nf-filter-field strong,.nf-active-filters>span { color:var(--text-muted); font-size:.75rem; font-weight:600; padding-left:2px }
+.nf-filter-choice { justify-self:start }
+.nf-filter-choice :is(.kv-choice-trigger,select),.nf-favorite-switch {
+  display:flex; align-items:center; gap:8px; min-height:36px; border-radius:10px; padding:0 11px;
+  background:var(--nf-fill); color:var(--text-main); font-size:.82rem; font-weight:560;
+}
+.nf-filter-choice.is-set .kv-choice-trigger { color:var(--primary-text); background:rgba(var(--primary-rgb),.1) }
+.nf-favorite-switch .switch { margin-inline-start:auto }
+.nf-favorite-switch .nf-glyph { color:var(--text-muted) }
+.nf-active-filters { flex-wrap:wrap; gap:6px }
+.nf-view .nf-active-filters button {
+  display:inline-flex; align-items:center; gap:5px; padding:4px 9px; background:rgba(var(--primary-rgb),.09);
+  color:var(--primary-text); border-radius:8px; font-size:var(--fs-xs); font-weight:600;
+}
+.nf-active-filters .nf-glyph { width:12px; height:12px }
+.nf-view .nf-active-filters button.nf-clear { background:transparent; color:var(--text-muted) }
 .nf-view .nf-context-actions:empty,.nf4-specialties:not(:has(button,p,span)){display:none}
-.nf-view .nf-list--grid{grid-template-columns:repeat(auto-fill,minmax(min(178px,100%),1fr));align-content:start;gap:var(--sp-2)}
-.nf-view .nf-list--grid .nf-entry{display:block;min-height:104px;background:var(--glass-surface-flat);border:1px solid var(--ui-separator);border-radius:var(--r-sm)}
-.nf-view .nf-list--grid .nf-entry .nf-main{width:100%;min-height:104px;gap:var(--sp-1);padding:10px 36px 10px 12px}
-.nf-view .nf-list--grid .nf-more{position:absolute;right:3px;top:3px;min-width:40px;min-height:40px}
+
+/* Batch commands sit above the workspace navigation on touch layouts. */
+.nf-browser:has(.nf-selection-bar) { padding-bottom:96px }
+.nf-selection-bar {
+  position:fixed; left:50%; bottom:max(var(--sp-4),env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:10;
+  width:min(680px,calc(100% - 2 * var(--nv-edge))); justify-content:space-between; flex-wrap:nowrap;
+  padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-radius:var(--r-lg);
+  background:var(--glass-elevated); border:1px solid var(--glass-border-ice); box-shadow:var(--shadow-elevated);
+}
+.nf-selection-bar>span { color:var(--primary-text); font-weight:700; font-size:var(--fs-md); font-variant-numeric:tabular-nums }
+.nf-selection-commands { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(52px,1fr); gap:4px }
+.nf-view .nf-selection-commands button {
+  display:grid; place-items:center; gap:2px; min-height:44px; padding:4px 0;
+  border-radius:var(--r-sm); font-size:.66rem; font-weight:600; white-space:nowrap;
+}
+.nf-selection-commands i { font-size:.94rem; color:var(--primary) }
+.nf-selection-commands .is-danger i { color:var(--c-danger-strong) }
+@media(max-width:959px) {
+  .nf-selection-bar { bottom:calc(64px + max(var(--sp-3),env(safe-area-inset-bottom))) }
+}
+@media(max-width:600px) {
+  .nf-browser:has(.nf-selection-bar) { padding-bottom:112px }
+  .nf-selection-bar { display:grid; grid-template-columns:minmax(0,1fr); padding:var(--sp-2); gap:4px }
+  .nf-selection-bar>span { padding-inline:4px }
+  .nf-selection-commands { grid-auto-columns:minmax(0,1fr); gap:2px }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]) .nf-selection-commands i { transition:transform .4s var(--ease-spring) }
+  html:not([data-perf=low]) .nf-selection-commands button:hover i { transform:scale(1.14) translateY(-1px) }
+}
+html[data-perf=low] .nf-selection-bar { animation:none }
+
+/* Grid and list share the same entry content and command menu. */
+.nf-view .nf-list--grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(178px,100%),1fr));align-content:start;gap:var(--sp-2)}
+.nf-view .nf-list--grid .nf-entry{display:block;min-height:104px;background:var(--nf-surface);border:1px solid var(--nf-line);border-radius:var(--r-sm)}
+.nf-view .nf-list--grid .nf-entry .nf-main{width:100%;min-height:102px;gap:var(--sp-1);padding:10px var(--sp-3) var(--sp-2);border-radius:inherit}
+.nf-view .nf-list--grid .nf-more{position:absolute;right:4px;top:3px}
 .nf-view .nf-icon{position:relative;isolation:isolate;overflow:visible}
 .nf-view .nf-list--grid .nf-icon{width:40px;height:40px;font-size:26px;border-radius:var(--r-sm);color:var(--primary-text);background:rgba(var(--primary-rgb),.1)}
 .nf-view .nf-list--grid .nf-icon:has(img:not([hidden])){width:64px;background:var(--ui-fill)}
@@ -132,20 +273,18 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 :is(.nf-view,.nf-file-rows) .nf-icon[data-family=folder]{color:var(--c-warn)}
 .nf-view .nf-list--grid .nf-icon[data-family=folder]{background:color-mix(in srgb,var(--c-warn) 14%,transparent)}
 .nf-view .nf-list--grid .nf-icon[data-family=apk]{background:color-mix(in srgb,var(--c-success) 13%,transparent);color:var(--c-success-text)}
-.nf-view .nf-picked{position:absolute;z-index:2;right:-4px;bottom:-4px;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--action-bg);color:var(--action-text);font-size:.61rem;line-height:1}
+.nf-view .nf-picked{position:absolute;z-index:2;right:-4px;bottom:-4px;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--primary);color:#fff;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);font-size:.61rem;line-height:1}
 .nf-view .nf-list--grid .nf-identity strong{font-size:.86rem;font-weight:650}
 .nf-view .nf-list-heading,.nf-view .nf-list--list .nf-entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
-.nf-view .nf-list-heading{margin:4px 0;padding:0 var(--sp-3);font-size:var(--fs-xs);font-weight:600;color:var(--text-muted)}
-.nf-view .nf-list--list{background:var(--glass-surface-flat);box-shadow:inset 0 0 0 1px var(--ui-separator);border:0;border-radius:var(--r-md)}
-.nf-view .nf-list--list:empty{box-shadow:none;background:transparent}
+.nf-view .nf-list-heading{margin-bottom:var(--sp-3);padding:0 var(--sp-3);font-size:var(--fs-xs);font-weight:600;color:var(--text-muted)}
+.nf-view .nf-list--list{background:var(--nf-surface);box-shadow:none;border:1px solid var(--nf-line);border-radius:var(--r-md)}
+.nf-view .nf-list--list:empty{border:0;background:transparent}
 .nf-view .nf-list--list .nf-entry{min-height:64px;padding:var(--sp-2) var(--sp-3);border-radius:0}
-.nf-view .nf-list--list .nf-entry+.nf-entry{border-top:1px solid var(--ui-separator)}
-.nf-view .nf-list--list .nf-entry:first-child{border-radius:var(--r-md) var(--r-md) 0 0}
+.nf-view .nf-list--list .nf-entry+.nf-entry{border-top:1px solid var(--nf-line)}
+.nf-view .nf-list--list .nf-entry:first-child{border-start-start-radius:var(--r-md);border-start-end-radius:var(--r-md)}
 .nf-view .nf-list--list .nf-entry:last-child{border-end-start-radius:var(--r-md);border-end-end-radius:var(--r-md)}
-.nf-view .nf-list--list .nf-main{min-height:44px;padding:0}
+.nf-view .nf-list--list .nf-main{min-height:44px;padding:0;gap:var(--sp-2)}
 :is(.nf-view .nf-list--list,.nf-file-rows) .nf-icon{width:34px;height:34px;border-radius:var(--r-sm);background:transparent}
-.nf-view .nf-list--list .nf-dir .nf-main{grid-column:1/-2}
-.nf-view .nf-list--list .nf-dir:has(.nf4-check) .nf-main{padding-inline-end:var(--h-ctrl-lg)}
 @media(min-width:681px){
   /* The desktop columns already show size and storage. Keep the path and unconfirmed receipt visible. */
   .nf-view .nf-list--list .nf-caption:not(.nf-caption--always),.nf-view .nf-list--list .nf-inline-meta{display:none}
@@ -153,20 +292,46 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-view .nf-list--list .nf-actions{grid-column:1/-1;padding:0}
 .nf-view .nf-col{color:var(--text-sub);font-size:var(--fs-xs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nf-view .nf-entry.is-selected{background:var(--primary-surface)}
-.nf-view .nf-entry>.nf4-check{position:absolute;inset:0 45px auto auto;z-index:2;min-width:44px;justify-content:center}
-.nf-view .nf-list--list .nf-entry>.nf4-check{inset:10px 47px auto auto;background:var(--glass-surface-flat);border-radius:var(--r-sm)}
-.nf-view .nf4-check span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.nf-view .nf-dir .nf-identity strong { color:var(--primary-text) }
+.nf-view .nf-list--list .nf-identity strong { font-size:.85rem; font-weight:600 }
+.nf-view .nf-list--list .nf-icon { font-size:1.15rem; color:var(--primary-text) }
+.nf-view .nf-list .nf-icon[data-family=folder] { color:var(--nf-folder) }
+.nf-view .nf-list--list .nf-picked { inset:auto 0 0 auto }
+.nf-view .nf-stage .nv-empty { padding:56px var(--sp-5); background:var(--nf-surface); border:1px solid var(--nf-line); border-radius:var(--r-md) }
+/* The thumbnail badge is the visible check. Keep the native checkbox over
+   the icon for keyboard selection without shrinking or moving the title. */
+.nf-view .nf-entry>.nf4-check {
+  position:absolute; top:8px; left:10px; width:44px; height:44px; cursor:pointer;
+}
+.nf-view .nf-list--list .nf-entry>.nf4-check { top:50%; transform:translateY(-50%); left:7px }
+.nf-view .nf4-check:focus-within { outline:2px solid var(--focus-ring); border-radius:var(--r-sm) }
+.nf-view .nf4-check input { width:100%; height:100%; cursor:pointer; opacity:0 }
+.nf-view .nf4-check span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 @media(hover:hover){
-  .nf-view .nf-list--list .nf-entry:not(.is-selected):hover{background:var(--ui-fill)}
-  .nf-view .nf-list--grid .nf-entry:not(.is-selected):hover{background:var(--glass-elevated)}
+  .nf-view .nf-list--list .nf-entry:not(.is-selected):is(:hover,:has(.nf-more[aria-expanded=true])){background:var(--nf-fill)}
+  .nf-view .nf-list--grid .nf-entry:not(.is-selected):is(:hover,:has(.nf-more[aria-expanded=true])){background:color-mix(in srgb,var(--nf-raised),var(--text-main) 5%)}
 }
 @media(max-width:680px){
   .nf-view .nf-list-heading,.nf-view .nf-list--list .nf-col{display:none}
-  .nf-view .nf-list--list .nf-entry{min-height:66px;grid-template-columns:minmax(0,1fr) 44px;gap:4px;padding:5px 8px}
-  .nf-view .nf-list--list .nf-entry:has(.nf4-check) .nf-main{padding-right:44px}
-  .nf-view .nf-list--list .nf-entry>.nf4-check{inset:8px 47px auto auto}
+  .nf-view .nf-list--list .nf-entry{grid-template-columns:minmax(0,1fr) 44px;gap:10px;padding:var(--sp-2) 10px;min-height:60px}
   .nf-view .nf-list--grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .nf-view .nf-list--grid .nf-main .nf-identity{width:100%}
+  [data-section=files] > .nv-main:has(.nf-browser) { padding-inline:var(--nv-edge) }
+  .nf-view .nf-classic-toolbar { --nf-gap:6px; padding-top:0; margin-bottom:var(--sp-4) }
+  .nf-local-buttons,.nf-classic-actions { gap:6px }
+  .nf-view .nf-local-buttons button,.nf-view .nf-local-buttons button.nf-new-folder { padding-inline:7px; gap:4px; font-size:.8rem }
+  .nf-local-buttons .nf-glyph { width:14px; height:14px }
+  .nf-options,.nf-pathline { gap:4px }
+  .nf-view .nf-folder-label { display:none }
+  .nf-view button.nf-filter-trigger { padding:0 6px }
+  .nf-file-sort :is(.kv-choice-trigger,select) { max-width:88px; font-size:.78rem }
+  .nf-inline-filter { grid-template-columns:1fr; padding:10px; gap:10px }
+}
+@media(max-width:389px) {
+  .nf-local-buttons .nf-glyph { display:none }
+  .nf-crumbs li:first-child:not(:last-child) button span { display:none }
+  .nf-view .nf-tree .nf-nav-item { padding:0; font-size:.75rem }
+  .nf-view .nf-tree .nf-nav-item::before { display:none }
 }
 @media(forced-colors:active){
   .nf-view .nf-list--list:not(:empty),.nf-view .nf-list--grid .nf-entry{outline:1px solid CanvasText;outline-offset:-1px}

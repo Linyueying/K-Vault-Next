@@ -164,7 +164,11 @@ export function useFileOrganizer(ws,ctx){
     return [btn('重命名文件夹',e=>folder(p,e,'rename-folder')),btn('移动文件夹',e=>folder(p,e,'move-folder'))];
   }
   function header(p,canCreate){
-    return [canCreate&&ctx.ready()&&ctx.has(p)&&btn(h('span',['新建',h('span',{class:'nf-folder-label'},'文件夹')]),e=>folder(p,e,'create'),{class:'nf-create','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e))];
+    return [canCreate&&ctx.ready()&&ctx.has(p)&&btn([
+      h('svg',{class:'nf-glyph',viewBox:'0 0 24 24','aria-hidden':'true',fill:'none',stroke:'currentColor','stroke-width':1.75,'stroke-linecap':'round'},
+        [h('path',{d:'M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'})]),
+      h('span',['新建',h('span',{class:'nf-folder-label'},'文件夹')])
+    ],e=>folder(p,e,'create'),{class:'nf-new-folder','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e))];
   }
   function render(){
     if(!panel.value||!admitted())return null;

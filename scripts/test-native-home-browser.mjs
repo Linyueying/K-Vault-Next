@@ -652,3 +652,69 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
     }
   } finally {await browser.close();}
 });
+
+test('browser: classic Files toolbar, filters, selection bar and directional view motion stay local to Files',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,motion] of [[320,'dark','reduce'],[390,'light','no-preference'],[1440,'light','no-preference']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.emulateMedia({reducedMotion:motion});
+        const reads=[];
+        await page.route('**/api/manage/list?*',r=>{
+          reads.push(new URL(r.request().url()).searchParams);
+          return r.fulfill({json:{keys:[{name:'photo.png',metadata:{
+            fileName:'photo.png',fileSize:42,folderPath:'',TimeStamp:1728359869440,storageType:'r2'
+          }}],after:null}});
+        });
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders:[{path:'相册',fileCount:3}]}}));
+        await page.goto(origin+'/?view=files');
+        const files=page.locator('.nf-browser');
+        await files.getByText('3 个文件',{exact:true}).waitFor();
+        await files.locator('[data-file-origin]').waitFor();
+        const search=await files.locator('.nf-search').boundingBox();
+        const actions=await files.locator('.nf-classic-actions').boundingBox();
+        assert.ok(search.y+search.height<=actions.y && search.width>actions.width*.75);
+        assert.equal(await files.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+        for(const [mode,direction] of [['list','forward'],['grid','back']]){
+          const effect=await files.evaluate(async(el,mode)=>{
+            el.querySelectorAll('.nf-view-toggle button')[mode==='list'?1:0].click();
+            await window.Vue.nextTick();
+            const list=el.querySelector('.nf-list');
+            return [list.className,getComputedStyle(list.firstElementChild).animationName];
+          },mode);
+          if(motion!=='reduce')assert.match(effect[0],new RegExp('view-'+direction+'-enter-active'));
+          assert.equal(effect[1],motion==='reduce'?'none':'paneItemIn');
+        }
+        await files.locator('.nf-select-mode').click();
+        await files.locator('[data-file-origin] .nf-main').click();
+        const bar=files.locator('.nf-selection-bar');
+        await bar.getByRole('button',{name:'下载所选文件'}).waitFor();
+        assert.ok(await bar.evaluate(async el=>{
+          await Promise.all(el.getAnimations().map(a=>a.finished));
+          const box=el.getBoundingClientRect(),dock=document.querySelector('.nv-dock');
+          return el.scrollWidth<=el.clientWidth && box.left>=0 && box.right<=innerWidth &&
+            box.bottom<=(getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top:innerHeight);
+        }));
+        await bar.getByRole('button',{name:'退出选择'}).click();
+        await bar.waitFor({state:'detached'});
+        assert.equal(reads.length,1);
+        await files.locator('.nf-filter-trigger').click();
+        const types=files.getByRole('button',{name:'文件类型：全部类型'});
+        await types.click();
+        await files.getByRole('radiogroup',{name:'文件类型'}).getByText('图片').click();
+        await files.getByRole('button',{name:'移除筛选：图片'}).waitFor();
+        await files.locator('.nf-sync').waitFor({state:'detached'});
+        assert.equal(reads.at(-1).get('type'),'image');
+        assert.equal(reads.at(-1).get('scope'),'all');
+        await files.getByRole('button',{name:'移除筛选：图片'}).click();
+        await types.waitFor();
+        await files.locator('.nf-sync').waitFor({state:'detached'});
+        assert.equal(reads.at(-1).get('scope'),'folder');
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
