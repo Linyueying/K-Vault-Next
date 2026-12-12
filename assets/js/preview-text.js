@@ -151,7 +151,7 @@
 
     if (!page.childElementCount) {
       const empty = document.createElement("p");
-      empty.textContent = "Markdown 文件没有可展示的内容。";
+      empty.textContent = "暂无 Markdown 内容。";
       page.appendChild(empty);
     }
   }
@@ -198,10 +198,9 @@
     }
 
     const title = valid ? "JSON 结构预览" : "JSON 源码预览";
-    const detail = valid ? "已格式化为只读结构，适合快速检查 API 响应、配置和元数据。" : "以只读源码展示。";
+    const detail = valid ? "已格式化，只读。" : "只读，显示原文。";
     const wrapper = createPage(title, detail, [
-      ["状态", valid ? "解析成功" : "回退源码"],
-      ["结构", summary],
+      [valid ? "结构" : "原因", summary],
       ["大小", sizeLabel],
       ["行数", String(formatted.split("\n").length)]
     ]);
@@ -267,7 +266,7 @@
     const maxCols = Math.min(40, Math.max(...rows.map((row) => row.length)));
     const previewRows = rows.slice(0, 260);
     const title = `${extension.toUpperCase()} 表格预览`;
-    const wrapper = createPage(title, "只渲染前 260 行和前 40 列，避免大文件阻塞浏览器。", [
+    const wrapper = createPage(title, "只读，最多显示前 260 行、40 列。", [
       [truncated ? "已读取行数" : "总行数", String(rows.length)],
       ["预览行", String(previewRows.length)],
       ["列数", String(maxCols)],

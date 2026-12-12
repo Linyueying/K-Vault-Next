@@ -115,8 +115,8 @@ h1, h2, p { margin: 0; }
 /* ===== Lock / Setup Gateway ===== */
 .vault-gateway {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(340px, 1fr);
-  max-width: 980px;
+  grid-template-columns: minmax(0, .85fr) minmax(340px, 1fr);
+  max-width: 800px;
   margin: clamp(16px, 4vh, 48px) auto 0;
   border: 1px solid var(--vault-line);
   border-radius: 22px;
@@ -128,44 +128,28 @@ h1, h2, p { margin: 0; }
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-rows: 1fr auto;
-  min-height: 420px;
-  color: #f0f8ff;
+  align-content: center;
+  gap: var(--sp-4);
+  padding: var(--sp-6);
   background: #10253f;
 }
-.gateway-copy { padding: 0 clamp(24px, 3.6vw, 48px) clamp(24px, 3.6vw, 40px); }
-.gateway-copy h1 { margin-bottom: 10px; font-size: clamp(2rem, 3.6vw, 3rem); font-weight: 750; letter-spacing: -.03em; line-height: 1.15; }
-.gateway-copy p { max-width: 30em; color: #c6def4; font-size: .9rem; line-height: 1.7; }
-.gateway-features { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 16px; color: #c6def4; font-size: .75rem; }
-.gateway-features span { padding: 4px 10px; border: 1px solid rgba(193, 227, 255, .25); border-radius: 999px; background: rgba(191, 226, 255, .07); }
-.gateway-features i { margin-right: 4px; }
+.gateway-intro p { color: #c6def4; font-size: var(--fs-md); line-height: 1.6; }
 .lock-wrap {
   align-self: center;
   width: 100%;
-  padding: clamp(24px, 4vw, 52px);
+  padding: clamp(var(--sp-5), 3vw, 36px);
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
-.lock-icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  flex: none;
-  border: 1px solid var(--vault-line);
-  border-radius: 12px;
-  color: var(--vault-accent);
-  background: var(--vault-soft);
-}
 .lock-wrap .input { min-height: 44px; }
 .lock-wrap .btn--primary { min-height: 44px; }
 .lock-wrap .field + .field { margin-top: 12px; }
-.gate-title { margin: 12px 0 4px; font-size: 1.35rem; font-weight: 700; }
+.gate-title { margin-bottom: var(--sp-3); font-size: var(--fs-2xl); font-weight: 700; }
 .card-title { display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .card-title i { color: var(--vault-accent); }
-.card-desc { color: var(--vault-sub); font-size: .86rem; margin-bottom: 18px; }
+.card-desc { color: var(--vault-sub); font-size: var(--fs-md); margin-bottom: var(--sp-4); }
 .gate-error { min-height: 1em; margin: 6px 0; color: var(--c-danger-strong); font-size: .8rem; }
 
 /* ===== Compact Single-Row Unlocked Header ===== */
@@ -968,9 +952,11 @@ html[data-theme="dark"] [data-kind="note"] { --record-ink: #fde68a; }
   .detail-actions { gap: 5px; }
   .cf-val { min-width: min(100%, 190px); }
   .vault-gateway { grid-template-columns: 1fr; margin-top: 4px; border-radius: 18px; }
-  .gateway-intro { min-height: 0; }
-  .gateway-copy h1 { margin-bottom: 6px; }
-  .gateway-features { margin-top: 12px; }
+  .gateway-intro {
+    grid-template-columns: 56px minmax(0, 1fr);
+    align-items: center;
+    padding: var(--sp-4) var(--sp-5);
+  }
 }
 
 @media (max-width: 520px) {
@@ -1007,16 +993,14 @@ html[data-theme="dark"] [data-kind="note"] { --record-ink: #fde68a; }
   position: relative;
   display: grid;
   width: 100%;
-  min-height: 220px;
   place-items: center;
   isolation: isolate;
   perspective: 800px;
 }
-.gateway-art { padding-block: 18px 10px; }
 .seal-dial {
   position: relative;
   display: grid;
-  width: min(60%, 240px);
+  width: min(60%, 176px);
   aspect-ratio: 1;
   place-items: center;
   transform: rotateX(var(--seal-tilt-x, 0deg)) rotateY(var(--seal-tilt-y, 0deg));
@@ -1063,10 +1047,8 @@ html[data-theme="dark"] [data-kind="note"] { --record-ink: #fde68a; }
   font-size: clamp(1.3rem, 2.5vw, 2.1rem);
 }
 @media (max-width: 860px) {
-  .gateway-art { min-height: 124px; padding-block: 10px 4px; }
-  .gateway-art .seal-dial { width: min(38%, 130px); }
-  .gateway-copy { padding-bottom: 18px; }
-  .gateway-copy p { font-size: .84rem; }
+  .gateway-art .seal-dial { width: 100%; }
+  .gateway-art .seal-core { font-size: var(--fs-sm); }
 }
 
 /* ===== Restrained, Reduced-Motion-Safe Transitions ===== */

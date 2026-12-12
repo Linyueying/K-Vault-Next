@@ -15,9 +15,9 @@ const groupMarks = {
   maintenance:'M2 12h5l3-8 4 16 3-8h5',
 };
 const LOCAL = [
-  ['parallelUpload','并行上传','同时传输多个本地文件。'],
-  ['overflowFallback','超限时使用备用节点','仅在已有权限且有可用备用节点时生效。'],
-  ['liveEngine','界面动效','关闭可减少界面动效；同时尊重系统的减少动态效果设置。'],
+  ['parallelUpload','并行上传本地文件',''],
+  ['overflowFallback','超限时使用备用节点','需有可用节点及使用权限。'],
+  ['liveEngine','界面动效','遵循系统的「减少动态效果」设置。'],
 ];
 function enabledNodes(ws) {
   const bootstrap=ws.auth.session?.auth?.uploadBootstrap;
@@ -128,12 +128,12 @@ export const SettingsView={
       return [h('div',{class:'ns-card ns-options','data-smoothed-surface':''},[
         row('ns-theme','外观主题','',picker({id:'ns-theme','aria-label':'外观主题',value:local.theme,onChange:e=>setLocal('theme',e.target.value)},
           [opt('light','浅色'),opt('dark','深色')])),
-        row('ns-default-node','首选上传节点',nodes.length?'只影响本机；上传时仍可单独选择。':'当前权限不提供可选节点。',
+        row('ns-default-node','首选上传节点',nodes.length?'上传时可改。':'当前权限下无可选节点。',
           picker({id:'ns-default-node','aria-label':'首选上传节点',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
         ...LOCAL.map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
-      ]),hint('只影响当前浏览器，不会修改站点设置。'),h('p',{role:'status',class:'ns-note'},note.value)];
+      ]),hint('仅限当前浏览器，不影响站点设置。'),h('p',{role:'status',class:'ns-note'},note.value)];
     }
     function editor(g,key,c,f,meta,busy){
       const id='ns-'+key+'-'+f.key, v=c.draft[f.key], set=x=>store.edit(g.id,key,f.key,x);
@@ -165,11 +165,11 @@ export const SettingsView={
     }
     function card(g,key,rec) {
       const [label,desc,fields]=cardOf(key),c=rec.cards[key];
-      if(!c) return h('div',{key,class:'ns-card'},[h('h3',label),hint('此部署未返回完整配置，无法在这里编辑。')]);
+      if(!c) return h('div',{key,class:'ns-card'},[h('h3',label),hint('配置不完整，暂不可编辑。')]);
       const busy=key==='storage' || !rec.meta.kv || ['saving','checking','uncertain'].includes(c.status),dirty=changes(c);
       const review=c.status==='review';
       return h('section',{key,class:'ns-block','data-settings-card':key},[
-        h('div',{class:'ns-section-lead'},[h('h3',label),hint(desc)]),
+        h('div',{class:'ns-section-lead'},[h('h3',label),desc?hint(desc):null]),
         h('div',{class:'ns-card ns-options','data-smoothed-surface':''},[
         ['mcp','webdav'].includes(key)&&c.base.enabled?accessLinks(key):null,
         key==='show'&&['journal','gallery','filmstrip'].includes(c.draft.style)?h('a',{class:'ns-btn',href:'/show?preview_style='+c.draft.style,target:'_blank',rel:'noopener noreferrer'},'在公开页预览样式'):null,
@@ -178,7 +178,7 @@ export const SettingsView={
         review?h('div',{class:'ns-review'},[
           h('strong','确认更改「'+label+'」？'),
           h('ul',fields.filter(f=>dirty.includes(f.key)).map(f=>h('li',{key:f.key},f.label+'：'+valueText(f,c.base[f.key],rec.meta)+' → '+valueText(f,c.draft[f.key],rec.meta)))),
-          hint(key==='mcp' && c.draft.enabled && rec.meta.tools.length && rec.meta.tools.every(name=>c.draft.disabledTools.includes(name)) ? '所有工具都已关闭，连接的客户端将无法调用任何工具。' : '更改保存在站点，与此设备的本机偏好无关。'),
+          hint(key==='mcp' && c.draft.enabled && rec.meta.tools.length && rec.meta.tools.every(name=>c.draft.disabledTools.includes(name)) ? '所有工具都已关闭，连接的客户端将无法调用任何工具。' : '更改对站点生效，不影响本机偏好。'),
         ]):null,
         dirty.length && !['checking','uncertain'].includes(c.status) ? h('div',{class:'ns-actions'},[
           action(review?'确认保存':c.status==='saving'?'正在保存…':'检查更改',()=>review ? void store.save(g.id,key):store.review(g.id,key),
@@ -198,7 +198,7 @@ export const SettingsView={
     }
     function protectedView(g) {
       if(ws.auth.status!=='admin') return [h('div',{class:'ns-card'},[h('h3','此分组需要管理员登录'),
-        hint('本机偏好仍然可以使用。'),link('device','打开本机偏好',{class:'ns-btn'}),
+        link('device','打开本机偏好',{class:'ns-btn'}),
         h('a',{class:'ns-btn',href:ws.loginHref},'登录管理账户')])];
       if(g.id==='site' && publication.value?.epoch===ws.auth.epoch)return [
         h(AdvancedSettings,{workspace:ws,group:'site',initialPublication:publication.value.target,key:'publish'+ws.auth.epoch,

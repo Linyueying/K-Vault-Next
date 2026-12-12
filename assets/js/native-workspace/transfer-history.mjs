@@ -76,19 +76,18 @@ export const TransferHistory={
     const icon=r=>win.KVault?.fileIconClass?.(r.name,'',false)||'kv-file-icon kv-file-icon--file';
     return {s,icon,query,filter,sort,format,count,selected,checked,list,confirm,review,remove,all,toggle,save,copy,scanLinks,stop,checking,progress};
   },
-  template:`<section class="ntx-history" aria-labelledby="ntx-history-title">
-    <h2 id="ntx-history-title" class="ntx-section-title">上传记录</h2>
-    <p class="ntx-hint">只显示此身份在本浏览器收到的回执，不是云端文件清单。</p>
-    <p v-if="!s.history.length" class="ntx-empty">还没有本机上传记录。</p>
-    <template v-else><label class="ntx-search">查找历史<input v-model="query" type="search" placeholder="文件名或链接"></label>
+  template:`<section class="ntx-history" aria-label="上传记录">
+    <p class="ntx-hint">仅显示当前身份在此浏览器的上传回执，非云端清单。</p>
+    <p v-if="!s.history.length" class="ntx-empty" role="status">暂无本机上传记录</p>
+    <template v-else><div class="ntx-search"><input v-model="query" type="search" aria-label="搜索本机上传记录" placeholder="搜索文件名或链接"></div>
     <details class="ntx-options ntx-group"><summary>筛选、排序与链接格式</summary>
       <div class="ntx-setting"><label for="ntx-history-type">类型</label><span class="kv-choice"><select v-model="filter" id="ntx-history-type" aria-label="类型" v-product-choice><option v-for="([v,t]) in [['all','全部'],['image','图片'],['video','视频'],['audio','音频'],['doc','文档'],['other','其他']]" :key="v" :value="v">{{t}}</option></select></span></div>
       <div class="ntx-setting"><label for="ntx-history-sort">排序</label><span class="kv-choice"><select v-model="sort" id="ntx-history-sort" aria-label="排序" v-product-choice><option v-for="([v,t]) in [['new','最新'],['old','最早'],['name','名称'],['size','大小']]" :key="v" :value="v">{{t}}</option></select></span></div>
       <div class="ntx-setting"><label for="ntx-history-format">链接格式</label><span class="kv-choice"><select v-model="format" id="ntx-history-format" aria-label="链接格式" v-product-choice><option v-for="([v,t]) in [['url','链接'],['markdown','Markdown'],['html','HTML'],['bbcode','BBCode'],['ubb','UBB']]" :key="v" :value="v">{{t}}</option></select></span></div>
     </details>
-    <p v-if="!list.length" class="ntx-empty">没有匹配记录。</p><div v-else class="ntx-actions">
-      <button class="btn btn--sm" type="button" @click="all">{{checked.length===list.length?'取消全选':'选择全部匹配项'}}</button>
-      <button class="btn btn--sm" type="button" @click="save">{{checked.length?'导出所选':'导出匹配项'}}</button>
+    <p v-if="!list.length" class="ntx-empty">没有匹配的记录</p><div v-else class="ntx-actions">
+      <button class="btn btn--sm" type="button" @click="all">{{checked.length===list.length?'取消全选':'全选匹配项'}}</button>
+      <button class="btn btn--sm" type="button" @click="save">{{checked.length?'导出所选 ('+checked.length+')':'导出匹配项'}}</button>
       <template v-if="checked.length">
         <button class="btn btn--ghost btn--sm" type="button" @click="copy(checked)">复制所选链接</button>
         <button class="btn btn--sm" type="button" :disabled="s.historyDownloadBusy || !checked.some(r=>r.link===r.url)" @click="tx.downloadHistory(checked.map(r=>r.identity),workspace.auth.epoch)">下载所选普通文件</button>
@@ -100,11 +99,11 @@ export const TransferHistory={
       <div class="kv-transfer-card__body"><div class="ntx-line"><span class="kv-transfer-card__name"><a v-if="r.link" :href="r.link" target="_blank" rel="noopener noreferrer">{{r.name}}</a><span v-else>{{r.name}} · 分享链接待核对</span></span><small>{{bytes(r.size)}}</small></div>
       <p class="kv-transfer-card__meta">{{r.folderPath || '根目录'}} · {{r.storageMode}} <template v-if="r.uploadTime"> · {{new Date(r.uploadTime).toLocaleDateString()}}</template></p>
       <div class="ntx-row-actions"><button class="btn btn--ghost btn--sm" v-if="r.link===r.url" :disabled="s.historyDownloadBusy" type="button" @click="tx.downloadHistory([r.identity],workspace.auth.epoch)">下载</button><button class="btn btn--ghost btn--sm" v-if="r.link" type="button" @click="copy([r])">复制链接</button>
-      <button class="btn btn--ghost btn--sm" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">查看云端目录</button>
+      <button class="btn btn--ghost btn--sm" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">云端目录</button>
       <button class="btn btn--ghost btn--sm" type="button" @click="review([r])">移除本机记录</button></div></div></li></ol>
     <button class="btn btn--sm" v-if="list.length>count" type="button" @click="count+=60">显示更多</button>
     <details class="ntx-options ntx-group"><summary>维护本机记录</summary><div class="ntx-actions"><button class="btn btn--sm" type="button" v-if="checking" @click="stop">停止核对（{{progress}}）</button>
     <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--sm" type="button" @click="review(s.history)">清空本机历史…</button></div></details>
-    <div v-if="confirm" class="ntx-msg" role="group" aria-label="确认移除本机记录"><p>仅移除这 {{confirm.length}} 条本机记录，云端文件和分享不会改变。</p>
+    <div v-if="confirm" class="ntx-msg" role="group" aria-label="确认移除本机记录"><p>仅移除 {{confirm.length}} 条本机记录，不影响云端文件和分享。</p>
     <button class="btn btn--sm" type="button" @click="confirm=null">保留</button> <button class="btn btn--sm" type="button" @click="remove">确认移除</button></div></template></section>`,
 };

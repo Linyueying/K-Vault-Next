@@ -41,54 +41,7 @@
     min-height: 100%;
   }
 
-  /* ===== 顶部极简栏：只有品牌名 + 主题切换，不提供任何后台入口 ===== */
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 14px 20px;
-    gap: 12px;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    font-weight: 700;
-    font-size: 0.95rem;
-    letter-spacing: 0.01em;
-  }
-  .brand-mark {
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, var(--primary-light), var(--primary));
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #fff;
-    font-size: 0.8rem;
-    box-shadow: 0 4px 12px rgba(var(--primary-rgb), 0.35);
-  }
-  .brand-sub {
-    font-size: var(--fs-xs);
-    font-weight: 500;
-    color: var(--text-muted);
-  }
-  .icon-btn {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    border: 1px solid var(--glass-border-ice);
-    background: var(--surface-1);
-    color: var(--text-sub);
-    cursor: pointer;
-    font-size: 0.95rem;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: var(--transition);
-  }
-  .icon-btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-soft); }
+  .kv-header-wrap { --kv-header-max: 1000px; }
 
   main {
     flex: 1;
@@ -100,7 +53,7 @@
     padding: 8px 16px 40px;
   }
 
-  .stage { width: 100%; max-width: 1000px; }
+  .stage { min-width: 0; width: 100%; max-width: 1000px; }
   .stage.center {
     display: flex;
     align-items: center;
@@ -130,13 +83,7 @@
      这里只保留分享页特有的裁剪增量，用于裁掉预览区的溢出内容 */
   .card { overflow: hidden; }
 
-  /* ===== 首屏入场编排（与 index / admin / paste / webdav 同一套 riseIn / riseInSm / pop） ===== */
-  .state-box,
-  .password-gate { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
-  .layout .card:not(.share-primary-card) { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
-  .layout .side .card { animation-delay: 0.12s; }
-  .hero { animation: riseInSm 0.44s var(--ease-fluid) 0.1s backwards; }
-  .bitem { animation: riseInSm 0.4s var(--ease-fluid) backwards; }
+  .bitem { animation: riseInSm var(--dur-base) var(--ease-fluid) backwards; }
 
   /* ===== 类型配色 =====
      图标不再用 emoji：文件类型一眼可辨，也给页面一点产品感。
@@ -160,8 +107,8 @@
     padding: var(--sp-4);
   }
   .hero__thumb {
-    width: 64px;
-    height: 64px;
+    width: 48px;
+    height: 48px;
     flex: none;
     border-radius: var(--r-lg);
     display: flex;
@@ -171,6 +118,7 @@
     color: var(--tone, var(--primary));
     background: var(--tone-soft, rgba(var(--primary-rgb), 0.12));
   }
+  .share-primary-card .hero .btn { flex: none; min-height: var(--h-ctrl-lg); }
   .hero__text { min-width: 0; flex: 1; }
   .hero__name {
     margin: 0;
@@ -180,7 +128,7 @@
     word-break: break-word;
   }
   .hero__sub {
-    margin-top: 6px;
+    margin-top: var(--sp-1);
     display: flex;
     flex-wrap: wrap;
     gap: 2px 10px;
@@ -207,18 +155,6 @@
     line-height: 1.6;
   }
 
-  /* ===== 主区：预览 ===== */
-  .preview-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    flex-wrap: wrap;
-    padding: 0 var(--sp-4) var(--sp-4);
-  }
-  .preview-bar__hint {
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
-  }
   /* ===== 主区：合集工具栏 =====
      改成允许换行。原来是 nowrap：窄屏上搜索框被压到只剩几十像素，排序框与
      方向按钮被挤出卡片边界，而外层 .card 的 overflow:hidden 会直接把它们裁掉 ——
@@ -228,7 +164,7 @@
     align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
-    padding: var(--sp-3) var(--sp-4);
+    padding: 0 var(--sp-4) var(--sp-3);
   }
   .toolbar--split {
     border-top: 1px solid var(--glass-border);
@@ -271,10 +207,9 @@
     margin-left: auto;
     font-size: var(--fs-xs);
     color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
+  p.toolbar__stat { margin: 0 var(--sp-4) var(--sp-2); }
   .pickline {
     flex: none;
     display: flex;
@@ -284,7 +219,6 @@
     color: var(--text-sub);
     user-select: none;
   }
-  .pickline strong { color: var(--primary); }
 
   /* ===== 主区：合集清单 ===== */
   .bundle-warn {
@@ -344,6 +278,7 @@
   }
   .bitem__main { min-width: 0; flex: 1; }
   .bitem__name {
+    display: block;
     font-size: var(--fs-sm);
     font-weight: 600;
     white-space: nowrap;
@@ -351,6 +286,7 @@
     text-overflow: ellipsis;
   }
   .bitem__sub {
+    flex-wrap: wrap;
     margin-top: 2px;
     display: flex;
     gap: 8px;
@@ -525,7 +461,7 @@
   }
   /* 侧栏按钮是整条通栏的主操作，不是行内小件：一律撑满宽度、居中排布。
      .btn--lg 在窄侧栏里会被自身的 padding 撑出横向滚动，这里覆掉。 */
-  .side__actions .btn {
+  .side__actions > .btn {
     flex: none;
     width: 100%;
     justify-content: center;
@@ -536,31 +472,19 @@
   .side__actions .kv-transfer-card__actions { margin-top: var(--sp-2); }
   .share-transfer--paused .progress__val { background: var(--c-warn); }
   .side__hint {
+    margin: 0;
     font-size: var(--fs-xs);
     color: var(--text-muted);
     text-align: center;
     line-height: 1.6;
   }
-  /* 「已选 N 个 · 共 X」是紧跟按钮的即时反馈，不是说明文案，
-     用主色＋等宽感知的字重把它从灰字里拎出来。 */
-  .side__hint + .side__hint { margin-top: calc(-1 * var(--sp-1)); }
-
   /* ===== 侧栏：元信息 ===== */
   .meta {
     border-top: 1px solid var(--glass-border);
     padding: var(--sp-4);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
-  }
-  .meta__title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--fs-xs);
-    font-weight: 700;
-    color: var(--text-sub);
-    letter-spacing: 0.02em;
+    gap: var(--sp-2);
   }
   /* 标签列定宽 + 值列自适应：值里可能塞进度条，必须允许收缩（minmax(0,1fr)） */
   .meta__row {
@@ -613,7 +537,8 @@
     gap: 10px;
     text-align: center;
     max-width: 400px;
-    padding: 34px 26px;
+    padding: var(--sp-5);
+    overflow-wrap: anywhere;
     border-radius: var(--r-lg);
     background: var(--surface-1);
     border: 1px solid var(--glass-border);
@@ -639,18 +564,23 @@
     line-height: 1.6;
   }
 
-  /* ===== 密码门 ===== */
-  /* .password-gate 系列已上收到 design-system.css（以本页的令牌版为准，
-     preview 原先那版把令牌写成了硬编码回退值，换主题不跟随）。
-     本页的入场动画增量在上方「首屏入场编排」里统一声明。 */
+  .password-gate { width: 100%; }
+  .password-gate-form { min-height: var(--h-ctrl-lg); }
 
   /* ===== 窄屏收敛 ===== */
   @media (max-width: 480px) {
     main { padding: 4px 12px 32px; }
     .hero { padding: var(--sp-3); gap: var(--sp-3); }
-    .hero__thumb { width: 52px; height: 52px; font-size: 1.25rem; }
+    .hero__thumb { width: 40px; height: 40px; font-size: var(--fs-lg); }
     .hero__name { font-size: var(--fs-md); }
-    .toolbar { padding: var(--sp-3); }
+    .password-gate { padding: var(--sp-4); }
+    .hero__time { display: none; }
+    .toolbar { padding-inline: var(--sp-3); }
+    .toolbar:not(.toolbar--split) .search { flex-basis: 100%; }
+    .viewswitch { margin-left: auto; }
+    .bitem { gap: var(--sp-2); padding-inline: var(--sp-2); }
+    .side__linkrow .btn { min-height: var(--h-ctrl-lg); }
+    .meta__note { display: inline; margin-left: var(--sp-1); }
     .blist { padding: 0 var(--sp-2) var(--sp-2); }
     .side__actions, .meta { padding: var(--sp-3); }
     .meta__row { grid-template-columns: 64px minmax(0, 1fr); }
@@ -667,15 +597,6 @@
             <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
             <span class="kv-brand__tag">文件分享</span>
           </a>
-          <nav class="kv-nav" aria-label="主导航">
-            <span class="kv-nav__pill" aria-hidden="true"></span>
-            <a href="/">首页</a>
-            <a href="/upload.html">上传</a>
-            <a href="/show">Show</a>
-            <a href="/vault.html">密码库</a>
-            <a href="/webdav.html">接入</a>
-            <a href="/admin/files">后台</a>
-          </nav>
           <div class="kv-actions">
             <button class="kv-theme" type="button" @click="toggleTheme" :title="theme === 'dark' ? '切换到浅色' : '切换到深色'" aria-label="切换主题">
               <svg class="kv-theme__ico kv-theme__ico--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -686,13 +607,6 @@
                 <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
               </svg>
             </button>
-            <button class="kv-nav-toggle" type="button" data-kv-nav-toggle aria-label="展开导航菜单" aria-expanded="false">
-              <svg class="lucide-ico" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 7h16" />
-                <path d="M4 12h16" />
-                <path d="M4 17h16" />
-              </svg>
-            </button>
           </div>
         </header>
       </div>
@@ -700,9 +614,9 @@
   <main>
     <!-- ===== 加载中 ===== -->
     <div v-if="state === 'loading'" class="stage center">
-      <div class="loading">
+      <div class="loading" role="status">
         <div class="spinner"></div>
-        <p class="loading-text">正在加载分享内容…</p>
+        <p class="loading-text">正在加载分享…</p>
       </div>
     </div>
 
@@ -710,13 +624,13 @@
     <div v-else-if="state === 'password'" class="stage center">
       <div class="password-gate">
         <div class="password-gate-icon"><i class="fas fa-lock"></i></div>
-        <div class="password-gate-title">该分享需要访问密码</div>
-        <div class="password-gate-desc">请输入分享者提供的密码以查看和下载文件。</div>
+        <div class="password-gate-title">请输入分享者提供的访问密码</div>
         <form class="password-gate-form" @submit.prevent="submitPassword">
           <input
             ref="passwordField"
             type="password"
             v-model="passwordInput"
+            aria-label="访问密码"
             placeholder="访问密码"
             autocomplete="off"
             :disabled="verifying"
@@ -725,13 +639,13 @@
             <span v-text="verifying ? '验证中…' : '解锁'"></span>
           </button>
         </form>
-        <div class="password-gate-error" v-if="passwordError" v-text="passwordError"></div>
+        <div class="password-gate-error" role="alert" v-if="passwordError" v-text="passwordError"></div>
       </div>
     </div>
 
     <!-- ===== 失效 / 未找到 ===== -->
     <div v-else-if="state === 'error'" class="stage center">
-      <div class="state-box" :class="errorTone">
+      <div class="state-box" role="alert" :class="errorTone">
         <div class="state-icon"><i :class="errorIcon"></i></div>
         <div class="state-title" v-text="errorTitle"></div>
         <div class="state-desc" v-text="errorMessage"></div>
@@ -758,9 +672,12 @@
                 <div class="hero__sub">
                   <span v-text="typeLabel"></span>
                   <span v-text="formatSize(info.fileSize)"></span>
-                  <span v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
+                  <span class="hero__time" v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
                 </div>
               </div>
+              <button class="btn btn--sm" type="button" @click="openPreview(info, $event.currentTarget)">
+                <i class="fas fa-eye" aria-hidden="true"></i> 预览
+              </button>
             </div>
 
             <!-- 分享者写的说明。没有就不占位，而不是留一块空白。 -->
@@ -769,13 +686,6 @@
             <div class="blocked" v-if="blockReason">
               <i class="fas fa-triangle-exclamation"></i>
               <span v-text="blockReason"></span>
-            </div>
-
-            <div class="preview-bar">
-              <button class="btn btn--sm" type="button" @click="openPreview(info, $event.currentTarget)">
-                <i class="fas fa-eye" aria-hidden="true"></i>
-                <span>预览</span>
-              </button>
             </div>
 
           </template>
@@ -790,7 +700,7 @@
                   <span v-text="bundleFiles.length + ' 个文件'"></span>
                   <span v-text="'共 ' + formatSize(bundleTotalSize)"></span>
                   <span v-if="folderShare"><i class="fas fa-arrows-rotate"></i> 目录实时同步</span>
-                  <span v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
+                  <span class="hero__time" v-if="info.uploadTime" v-text="formatRelative(info.uploadTime)"></span>
                 </div>
               </div>
             </div>
@@ -805,13 +715,13 @@
             <!-- 部分成员在上传后被删除：明确提示，不静默少列 -->
             <div class="bundle-warn" v-if="missingCount > 0">
               <i class="fas fa-triangle-exclamation"></i>
-              有 {{ missingCount }} 个文件已失效，未在下方列出。
+              {{ missingCount }} 个文件已失效，未列出。
             </div>
 
             <div class="toolbar">
               <div class="search">
                 <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>
-                <input class="input" type="search" v-model="bundleQuery" placeholder="搜索文件名" />
+                <input class="input" type="search" v-model="bundleQuery" aria-label="搜索文件名" placeholder="搜索文件名" />
               </div>
               <select class="select" v-model="bundleSort" aria-label="排序方式">
                 <option value="name">按名称</option>
@@ -827,9 +737,9 @@
               <!-- 列表 / 网格切换：图片类合集用网格挑图比读文件名快得多，
                    但文档类合集用列表能看清完整文件名 —— 两种都得有。 -->
               <div class="viewswitch" role="group" aria-label="视图切换">
-                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'list' }"
+                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'list' }" :aria-pressed="bundleView === 'list'"
                         @click="bundleView = 'list'" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
-                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'grid' }"
+                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'grid' }" :aria-pressed="bundleView === 'grid'"
                         @click="bundleView = 'grid'" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
               </div>
             </div>
@@ -842,12 +752,12 @@
                 <span>全选</span>
               </span>
               <span class="toolbar__stat">
-                已选 <strong>{{ pickedCount }}</strong> · 显示 {{ filteredFiles.length }} / {{ bundleFiles.length }} ·
-                {{ formatSize(filteredTotalSize) }}
+                <template v-if="bundleQuery">显示 {{ filteredFiles.length }} / {{ bundleFiles.length }} · {{ formatSize(filteredTotalSize) }}</template>
+                <template v-if="pickedCount">{{ bundleQuery ? ' · ' : '' }}已选 {{ pickedCount }} 个</template>
               </span>
             </div>
 
-            <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新暂时失败，仍显示上次读取的文件。</p>
+            <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新失败，仍显示上次的文件。</p>
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
             <ul class="blist" v-if="bundleView === 'list'">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem" :class="{ 'is-picked': f.selected }">
@@ -871,7 +781,7 @@
                     <i class="fas fa-eye" aria-hidden="true"></i>
                   </button>
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载">
+                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载" :aria-label="'下载 ' + f.fileName">
                     <i class="fas fa-arrow-down"></i>
                   </button>
                 </span>
@@ -879,7 +789,7 @@
               </li>
               <li v-if="!filteredFiles.length" class="empty-state empty-state--sm">
                 <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
+                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>暂无文件</span>
               </li>
             </ul>
 
@@ -893,11 +803,11 @@
                 </span>
                 <span class="bcell__acts">
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览">
+                          @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览" :aria-label="'预览 ' + f.fileName">
                     <i class="fas fa-eye"></i>
                   </button>
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
-                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载">
+                          @click="downloadShareFile(f)" :disabled="fastDl.active || fastDl.preparing || fastDlBatch" title="下载" :aria-label="'下载 ' + f.fileName">
                     <i class="fas fa-arrow-down"></i>
                   </button>
                 </span>
@@ -906,7 +816,7 @@
               </li>
               <li v-if="!filteredFiles.length" class="empty-state empty-state--sm" style="grid-column: 1 / -1;">
                 <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>此分享内暂无文件</span>
+                <span v-if="bundleQuery">没有匹配「{{ bundleQuery }}」的文件</span><span v-else>暂无文件</span>
               </li>
             </ul>
 
@@ -938,40 +848,27 @@
                   type="button"
                   @click="startFastDownload()"
                 >
-                  <i class="fas fa-bolt"></i> 多路断点加速下载
+                  <i class="fas fa-bolt"></i> 加速下载（可续传）
                 </button>
-                <div class="side__linkrow">
-                  <button class="btn btn--sm" type="button" @click="copyShareLink">
-                    <i class="fas fa-link"></i> 复制链接
-                  </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
-                    <i class="fas fa-qrcode"></i> 二维码
-                  </button>
-                </div>
               </template>
               <template v-else>
                 <button class="btn btn--primary btn--lg" type="button" @click="downloadPicked" :disabled="!pickedCount || fastDl.active || fastDl.preparing || fastDlBatch">
                   <i class="fas fa-arrow-down"></i>
-                  <span v-text="pickedCount ? '下载所选（' + pickedCount + '）' : '下载所选'"></span>
+                  下载所选<span v-if="pickedCount">（{{ pickedCount }} 个 · {{ formatSize(pickedTotalSize) }}）</span>
                 </button>
                 <button class="btn btn--lg" type="button" @click="downloadAll" :disabled="fastDl.active || fastDl.preparing || fastDlBatch">
                   <i class="fas fa-layer-group"></i> 下载全部（{{ bundleFiles.length }}）
                 </button>
-                <p class="side__hint" v-if="pickedCount">
-                  已选 {{ pickedCount }} 个 · 共 {{ formatSize(pickedTotalSize) }}
-                </p>
-                <p class="side__hint">
-                  多个文件会依次触发下载，浏览器可能会询问是否允许。
-                </p>
+                <p class="side__hint" v-if="bundleFiles.length > 1">文件将依次下载，浏览器可能请求授权。</p>
+              </template>
                 <div class="side__linkrow">
                   <button class="btn btn--sm" type="button" @click="copyShareLink">
-                    <i class="fas fa-link"></i> 复制链接
+                    <i class="fas fa-link" aria-hidden="true"></i> 复制链接
                   </button>
                   <button class="btn btn--sm" type="button" @click="qrVisible = true">
-                    <i class="fas fa-qrcode"></i> 二维码
+                    <i class="fas fa-qrcode" aria-hidden="true"></i> 二维码
                   </button>
                 </div>
-              </template>
                 <div v-if="fastDl.active" class="kv-transfer-card" :class="{ 'share-transfer--paused': fastDl.paused }">
                   <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas fa-arrow-down"></i></span>
                   <div class="kv-transfer-card__body">
@@ -994,9 +891,7 @@
                 </div>
             </div>
 
-            <div class="meta">
-              <div class="meta__title"><i class="fas fa-circle-info"></i> 分享信息</div>
-
+            <div class="meta" role="group" aria-label="分享信息">
               <div class="meta__row">
                 <span class="meta__k">类型</span>
                 <span class="meta__v" v-text="isBundle ? (folderShare ? '目录分享' : '合集分享') : typeLabel"></span>
@@ -1358,7 +1253,7 @@ setTimeout(function () {
       },
       pickedCount: function () { return this.pickedFiles.length; },
 
-      /** 已选文件的总体积。侧栏那条「已选 N 个 · 共 X」用它。 */
+      /** 已选文件的总体积。侧栏那条「下载所选」用它。 */
       pickedTotalSize: function () {
         var total = 0;
         var list = this.pickedFiles;
@@ -1450,7 +1345,7 @@ setTimeout(function () {
       this.shareId = target.value;
       this.isBundle = target.isBundle;
       if (!this.shareId) {
-        this.showError('链接不完整', '这个分享链接缺少必要参数，请向分享者索取完整链接。', 'fas fa-link', 'danger');
+        this.showError('链接不完整', '请向分享者索取完整链接。', 'fas fa-link', 'danger');
         return;
       }
       this.loadInfo();
@@ -1544,7 +1439,7 @@ setTimeout(function () {
             if (self.retainBundleOnError(opts)) return;
             self.showError(
               '加载失败',
-              '无法连接到服务器，请检查网络后重试。',
+              '无法连接服务器，请检查网络后重试。',
               'fas fa-plug-circle-xmark', 'danger'
             );
             console.error('share-info request failed:', err);
@@ -1655,7 +1550,7 @@ setTimeout(function () {
         if (status === 410) {
           this.showError(
               '分享已过期',
-              '这份分享的有效期已经结束，请联系分享者重新分享。',
+              '请联系分享者重新分享。',
               'fas fa-hourglass-end', 'warn'
           );
           return;
@@ -1664,7 +1559,7 @@ setTimeout(function () {
         if (status === 404) {
           this.showError(
             '链接已失效',
-            '这个分享链接不存在，或分享已被取消。请确认链接是否完整、是否正确。',
+            '分享不存在或已取消，请核对链接。',
             'fas fa-magnifying-glass', 'danger'
           );
           return;

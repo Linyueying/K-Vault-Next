@@ -62,7 +62,7 @@ export const AdvancedSettings={
         box(f.enabled,v=>{f.enabled=v;},'启用此 Token'),
         field(editRow?'有效期（留空不修改）':'有效期',select(f.days,v=>{f.days=v;},
           [['',editRow?'保持不变':'不设置期限'],['7','7 天'],['30','30 天'],['90','90 天'],['365','365 天'],...(editRow?[['0','改为永久']]:[])])),
-        editRow?.extraPolicies?hint('此 Token 有额外策略。为保留限制，不在这里更改策略。'):null,
+        editRow?.extraPolicies?hint('此 Token 有额外策略，相关限制不可在此修改。'):null,
         flagSet('允许的节点（不选则不限制）',TOKEN_STORAGES,f.allowed,v=>{f.allowed=v;},{},editRow?.extraPolicies),
         field('允许的目录前缀',input(f.folder,v=>{f.folder=v;},{disabled:locked||!!editRow?.extraPolicies,maxlength:1024})),
         field('每个文件上限（MiB，留空不限）',input(f.maxMiB,v=>{f.maxMiB=v;},{type:'number',min:0,step:'any',disabled:locked||!!editRow?.extraPolicies})),
@@ -75,7 +75,7 @@ export const AdvancedSettings={
           ' · '+(r.expiresAt?'有效期至 '+date(r.expiresAt):'永久有效')),h('div',{class:'ns-actions'},[
             btn('编辑',()=>startForm(r),locked),btn(r.enabled?'停用':'启用',()=>hub.prepare('toggle',{id:r.id}),locked),
             btn('轮换密钥',()=>hub.prepare('rotate',{id:r.id}),locked),btn('删除',()=>hub.prepare('delete',{id:r.id}),locked),
-          ])]),!d.rows.length?hint('还没有 API Token。'):null,more(d.rows)];
+          ])]),!d.rows.length?hint('暂无 API Token。'):null,more(d.rows)];
     }
     function proofPanels(d){
       const devices=s.panel==='devices',locked=s.busy||!!s.review;
@@ -127,12 +127,12 @@ export const AdvancedSettings={
     }
     function exhibition(d){
       const locked=s.busy||!!s.review, f=work.value;
-      return [hint('仅管理已在影像展里的作品。不会把文件自动公开，也不会在列表载入图片或视频。'),
+      return [hint('仅列已展示作品，不自动公开文件或加载媒体。'),
         h('details',[h('summary','旧 KV 作品如何管理？'),
           hint('已经展出的作品仍可撤下；来源仍符合公开条件的作品也可修改标题、说明与标签。没有 D1 文件索引的历史文件，不能直接新增为展品。'),
           hint('如确需发布，先到系统维护核对索引迁移；确认文件已正确导入后，再到文件中选择。不会替你开始迁移。'),
           btn('查看系统维护',()=>ws.navigate('settings',{group:'maintenance'}),locked)]),
-        ...(!d.rows.length?[hint('此页没有作品。')]:[]),
+        ...(!d.rows.length?[hint('本页暂无作品。')]:[]),
         list(d.rows,r=>[h('strong',r.title),hint([r.kind==='image'?'图片':r.kind==='video'?'视频':'源文件已不可公开',r.tag,date(r.at)].filter(Boolean).join(' · ')),
           r.caption?hint(r.caption):null,h('div',{class:'ns-actions'},[r.kind?btn('编辑作品',()=>{
             hub.cancel();work.value={id:r.id,title:r.customTitle,caption:r.caption,tag:r.tag};},locked):null,
@@ -166,7 +166,7 @@ export const AdvancedSettings={
           hint('投送 '+n(d.total)+' 次 · 完成 '+n(d.completed)+' · 失败 '+n(d.failed)+' · 访客 '+n(d.guests)+' · 传输 '+bytes(d.bytes)+' · 活跃房间 '+n(d.active)+' · 成功率 '+(d.rate===null?'未核验':d.rate+'%')),
           h('details',[h('summary','逐日与最近记录'),h('ul',d.days.map(r=>h('li',{key:r.day},r.day+'：完成 '+n(r.completed)+' / '+n(r.total)))),
             h('ul',d.recent.map((r,i)=>h('li',{key:i},[date(r.at),r.guest?'访客':'账户',r.name||'未命名',outcome[r.outcome]||'未知状态',bytes(r.size),r.duration===null?'耗时未记录':'耗时 '+Math.round(r.duration/1000)+' 秒'].join(' · ')))),
-            hint('本视图不展示房间取件码和 IP 地址。')]),
+            hint('不显示取件码和 IP 地址。')]),
           btn('清空全部投送记录',()=>hub.prepare('clear'),s.busy || !!s.review)] )];
 
       const ops=availableDatabaseActions(d),seriesKind=databaseSeriesKind(d),locked=s.busy||!!s.review;
@@ -199,11 +199,12 @@ export const AdvancedSettings={
       const items=PANELS[props.group]||[];
       if(!items.length || ws.auth.status!=='admin' || ws.route.section!=='settings' || ws.route.group!==props.group)return null;
       const item=s.panel==='publication'?['publication','公开到影像展']:items.find(([k])=>k===s.panel);
-      if(!item)return h('div',{class:'ns-card'},[h('h3','管理操作'),hint('只有打开某项后才读取对应数据。'),h('div',{class:'ns-operation-list'},
+      if(!item)return h('div',{class:'ns-card ns-operation-list',role:'group','aria-label':'管理操作'},
         items.map(([k,t])=>h('button',{type:'button',key:k,class:'ns-operation',disabled:k==='passkeys'&&ws.auth.session?.auth?.passkeyAvailable!==true,
-          onClick:()=>void hub.open(k)},t)))]);
+          onClick:()=>void hub.open(k)},t)));
       const content=s.loaded && s.data ? (s.panel==='publication'?publication(s.data):s.panel==='show'?exhibition(s.data):s.panel==='tokens'?tokens(s.data):s.panel==='webdav'?webdav(s.data):['devices','passkeys'].includes(s.panel)?proofPanels(s.data):maintenance(s.data)) : [];
-      return h('div',{class:'ns-card','data-settings-panel':s.panel},[h('h3',item[1]),btn('关闭此项',close),
+      return h('div',{class:'ns-card','data-settings-panel':s.panel},[
+        h('div',{class:'ns-panel-head'},[h('h3',item[1]),btn('关闭此项',close)]),
         ...content,publicationResults(),s.busy?hint('正在处理…'):null,
         s.review?h('div',{class:'ns-review'},[h('strong','确认以下操作？'),hint(s.review),
           h('div',{class:'ns-actions'},[btn(s.panel==='publication'?'确认公开':'确认操作',()=>void hub.commit(),s.busy),btn('取消',hub.cancel,s.busy)])]):null,

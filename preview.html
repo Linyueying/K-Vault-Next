@@ -250,17 +250,20 @@
     }
 
     .status {
-      max-width: 540px;
-      padding: 32px;
+      max-width: min(100%, 540px);
+      padding: var(--sp-5);
+      font-size: var(--fs-md);
+      line-height: 1.6;
+      overflow-wrap: anywhere;
       text-align: center;
       color: var(--muted);
     }
 
     .status strong {
       display: block;
-      margin-bottom: 8px;
+      margin-bottom: var(--sp-1);
       color: var(--text);
-      font-size: 17px;
+      font-size: var(--fs-lg);
     }
 
     .status.error strong {
@@ -268,49 +271,21 @@
     }
 
     .deferred-gate {
-      width: min(520px, calc(100% - 40px));
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      border-radius: 16px;
-      padding: 28px;
-      color: #fff;
-      background:
-        linear-gradient(135deg, rgba(15, 23, 42, 0.78), rgba(37, 99, 235, 0.42)),
-        radial-gradient(circle at 18% 12%, rgba(255, 255, 255, 0.22), transparent 32%);
-      box-shadow: 0 18px 46px rgba(2, 8, 23, 0.32);
+      width: min(420px, calc(100% - 32px));
+      padding: var(--sp-5);
+      border: 1px solid var(--ql-line);
+      border-radius: var(--r-lg);
+      color: var(--ql-text);
+      background: var(--ql-paper);
       cursor: pointer;
       text-align: center;
-      -webkit-backdrop-filter: blur(14px);
-      backdrop-filter: blur(14px);
     }
 
     .deferred-gate strong,
-    .deferred-gate span {
-      display: block;
-    }
-
-    .deferred-gate strong {
-      margin-bottom: 8px;
-      font-size: 18px;
-    }
-
-    .deferred-gate span {
-      color: rgba(255, 255, 255, 0.78);
-      font-size: 13px;
-      line-height: 1.6;
-    }
-
-    .deferred-gate .gate-icon {
-      width: 46px;
-      height: 46px;
-      margin: 0 auto 14px;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(255, 255, 255, 0.16);
-      font-size: 20px;
-    }
-
+    .deferred-gate span { display: block; }
+    .deferred-gate strong { margin-bottom: var(--sp-1); font-size: var(--fs-lg); }
+    .deferred-gate span { color: var(--ql-muted); font-size: var(--fs-md); line-height: 1.6; }
+    .deferred-gate .gate-icon { color: var(--ql-accent); font-size: var(--fs-xl); margin-bottom: var(--sp-2); }
 
     body.embed {
       background: #070b12;
@@ -405,7 +380,6 @@
 
     .media-frame,
     .audio-console,
-    .summary-view,
     .archive-view,
     .font-view,
     .data-view,
@@ -475,7 +449,6 @@
     }
 
     .audio-title span,
-    .summary-meta,
     .archive-meta {
       color: rgba(255, 255, 255, 0.68);
       font-size: 13px;
@@ -514,8 +487,7 @@
     .markdown-view,
     .data-view,
     .archive-view,
-    .font-view,
-    .summary-view {
+    .font-view {
       width: 100%;
       height: calc(100vh - 220px);
       min-height: 520px;
@@ -528,8 +500,7 @@
     .markdown-page,
     .data-page,
     .archive-page,
-    .font-page,
-    .summary-page {
+    .font-page {
       max-width: 980px;
       min-height: 100%;
       margin: 0 auto;
@@ -585,31 +556,22 @@
       white-space: pre;
     }
 
-    .data-summary,
-    .summary-stack {
-      display: grid;
-      gap: 10px;
-      margin-bottom: 18px;
-    }
-
     .data-summary {
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sp-1) var(--sp-4);
+      margin-block: var(--sp-2) var(--sp-3);
+      padding-block: var(--sp-2);
+      border-block: 1px solid var(--ql-line);
+      font-size: var(--fs-sm);
+      line-height: 1.6;
+      overflow-wrap: anywhere;
     }
 
-    .data-chip,
-    .summary-chip {
-      border: 1px solid #d8e0ea;
-      border-radius: 8px;
-      padding: 11px 12px;
-      background: #f8fafc;
-    }
-
-    .data-chip strong,
-    .summary-chip strong {
-      display: block;
-      margin-bottom: 3px;
-      font-size: 12px;
-      color: #667085;
+    .data-chip strong {
+      margin-inline-end: var(--sp-1);
+      font-weight: 500;
+      color: var(--ql-muted);
     }
 
     .table-scroll,
@@ -669,6 +631,11 @@
     }
 
     .ql-reader-meta > .kv-file-icon { align-self: center; }
+    .ql-reader .ql-reader-bar .ql-reader-meta { flex-wrap: nowrap; align-items: center; gap: var(--sp-1); }
+    .ql-reader-bar #fileType { overflow: hidden; text-overflow: ellipsis; }
+    .ql-reader-bar #fileSize { flex: none; }
+    .viewer .password-gate { width: calc(100% - 2rem); }
+    .viewer .password-gate-form { min-height: var(--h-ctrl-lg); }
 
     .archive-entry-preview {
       margin-top: 16px;
@@ -716,59 +683,21 @@
       line-height: 1.75;
     }
 
-    .summary-icon {
-      width: 54px;
-      height: 54px;
-      border-radius: 8px;
-      display: grid;
-      place-items: center;
-      margin-bottom: 14px;
-      color: #101828;
-      background: linear-gradient(135deg, #ccfbf1, #fef3c7);
-      font-size: 24px;
-      font-weight: 800;
-    }
-
-    .summary-page h2,
     .archive-page h2,
     .font-page h2,
     .data-page h2 {
-      margin: 0 0 8px;
-      line-height: 1.25;
+      margin: 0 0 var(--sp-1);
+      font-size: var(--fs-xl);
+      line-height: 1.3;
     }
 
-    .summary-page p,
     .archive-page p,
     .font-page p,
     .data-page p {
-      color: #475467;
-      line-height: 1.7;
-    }
-
-    .deferred-gate {
-      position: relative;
-      overflow: hidden;
-      border-radius: 8px;
-      background:
-        linear-gradient(135deg, rgba(8, 13, 22, 0.92), rgba(19, 78, 74, 0.76)),
-        #0b1220;
-    }
-
-    .deferred-gate::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      background-image:
-        linear-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-      background-size: 18px 18px;
-      filter: blur(1px);
-      opacity: 0.44;
-    }
-
-    .deferred-gate > * {
-      position: relative;
-      z-index: 1;
+      margin: 0;
+      color: var(--ql-muted);
+      font-size: var(--fs-md);
+      line-height: 1.5;
     }
 
     body.embed {
@@ -788,8 +717,7 @@
     body.embed .markdown-view,
     body.embed .data-view,
     body.embed .archive-view,
-    body.embed .font-view,
-    body.embed .summary-view {
+    body.embed .font-view {
       height: 100vh;
       min-height: 100vh;
     }
@@ -821,8 +749,7 @@
     .data-page,
     .archive-page,
     .email-page,
-    .font-page,
-    .summary-page {
+    .font-page {
       border-color: rgba(15, 143, 138, 0.16);
       box-shadow: var(--shadow);
     }
@@ -864,13 +791,11 @@
     }
 
     .audio-title span,
-    .summary-meta,
     .archive-meta {
       color: var(--muted);
     }
 
-    .audio-mark,
-    .summary-icon {
+    .audio-mark {
       background: linear-gradient(135deg, #e7fbf7, #c8f0e8);
       color: var(--brand-dark);
     }
@@ -884,8 +809,7 @@
     .data-view,
     .archive-view,
     .email-view,
-    .font-view,
-    .summary-view {
+    .font-view {
       background: #edf7f5;
     }
 
@@ -974,29 +898,6 @@
       min-height: inherit;
     }
 
-    .deferred-gate {
-      border: 1px solid rgba(15, 143, 138, 0.2);
-      color: var(--text);
-      background:
-        linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(229, 247, 244, 0.88));
-      box-shadow: var(--shadow);
-    }
-
-    .deferred-gate::before {
-      background-image:
-        linear-gradient(rgba(15, 143, 138, 0.07) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(15, 143, 138, 0.05) 1px, transparent 1px);
-    }
-
-    .deferred-gate span {
-      color: var(--muted);
-    }
-
-    .deferred-gate .gate-icon {
-      background: #e5f7f4;
-      color: var(--brand-dark);
-    }
-
     body.embed .enhanced-view,
     body.embed .email-view {
       height: 100vh;
@@ -1045,8 +946,7 @@
       .data-view,
       .archive-view,
       .email-view,
-      .font-view,
-      .summary-view {
+      .font-view {
         padding: 10px;
       }
 
@@ -1054,8 +954,7 @@
       .data-page,
       .archive-page,
       .email-page,
-      .font-page,
-      .summary-page {
+      .font-page {
         padding: 18px;
       }
 
@@ -1088,10 +987,37 @@
       }
     }
 
-    /* ===== 访问密码门（受密码保护的文件） =====
-       整组已上收到 design-system.css。
-       原实现把设计令牌全写成了硬编码回退值（#0ea5e9 / #ef4444 / #64748b），
-       换主题时弹层颜色不跟随；现统一走共享层的令牌版。 */
+    /* 资料预览使用 Quick Look 的纸面与主题，窄屏不再套多层大边距。 */
+    .ql-reader :is(.data-view, .archive-view, .email-view, .font-view, .markdown-view) {
+      background: var(--ql-paper);
+      padding: 0;
+    }
+
+    .ql-reader .viewer :is(.data-page, .archive-page, .email-page, .font-page, .markdown-page) {
+      padding: clamp(var(--sp-4), 3vw, var(--sp-6));
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      overflow-wrap: anywhere;
+    }
+
+    .ql-reader :is(.table-scroll, .archive-list, .email-body, .font-sample) {
+      background: var(--ql-paper);
+      border-color: var(--ql-line);
+    }
+
+    .ql-reader :is(.table-preview th, .email-attachment, .email-header) {
+      background: var(--ql-stage);
+      color: var(--ql-text);
+      border-color: var(--ql-line);
+    }
+
+    .ql-reader :is(.table-preview td, .archive-row) { border-color: var(--ql-line); }
+    @media (max-width: 480px) {
+      .viewer .password-gate { padding: var(--sp-4); }
+      .ql-reader .email-header { grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-2); }
+      .ql-reader .email-attachment { flex-wrap: wrap; gap: var(--sp-1); }
+    }
   </style>
   <link rel="stylesheet" href="/assets/css/mobile-refactor.css">
   <link rel="stylesheet" href="/assets/css/quick-look.css">

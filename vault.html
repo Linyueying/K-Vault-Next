@@ -87,9 +87,9 @@
   <!-- 未登录 -->
   <div v-else-if="!authenticated" class="vault-surface empty-state">
     <i aria-hidden="true" class="fas fa-lock"></i>
-    <div>{{ sessionExpired ? '登录会话已失效，密码库已锁定。' : '需要登录后才能使用密码库。' }}</div>
+    <div>{{ sessionExpired ? '登录会话已失效，密码库已锁定。' : '请先登录以使用密码库。' }}</div>
     <div class="btn-row" style="justify-content:center;margin-top:14px">
-      <a class="btn btn--primary" href="./login.html?redirect=%2Fvault.html"><i aria-hidden="true" class="fas fa-right-to-bracket"></i>前往登录</a>
+      <a class="btn btn--primary" href="./login.html?redirect=%2Fvault.html"><i aria-hidden="true" class="fas fa-right-to-bracket"></i>登录</a>
     </div>
   </div>
 
@@ -97,35 +97,27 @@
   <div v-else-if="!cryptoOk || phase==='unsupported'" class="vault-surface empty-state">
     <i aria-hidden="true" class="fas fa-triangle-exclamation"></i>
     <div>当前环境不支持 Web Crypto，无法加密密码库。</div>
-    <div class="hint" style="max-width:440px;margin:8px auto 0">请通过 HTTPS 或 localhost 访问本站，并使用较新版本的现代浏览器。</div>
+    <div class="hint" style="max-width:440px;margin:8px auto 0">请使用新版浏览器，通过 HTTPS 或 localhost 访问。</div>
   </div>
 
   <template v-else>
 
     <div v-if="phase==='setup' || phase==='locked'" class="vault-gateway" :data-busy="busy">
-      <section class="gateway-intro" aria-labelledby="vault-title">
+      <div class="gateway-intro">
         <vault-seal class="gateway-art"></vault-seal>
-        <div class="gateway-copy">
-          <h1 id="vault-title">密码库</h1>
-          <p>在此设备解锁你的登录信息与私密记录。云端同步仅传输密文。</p>
-          <div class="gateway-features">
-            <span><i aria-hidden="true" class="fas fa-lock"></i> AES-GCM 加密</span>
-            <span><i aria-hidden="true" class="fas fa-clock-rotate-left"></i> 两步验证码</span>
-          </div>
-        </div>
-      </section>
+        <p>登录信息、私密记录和两步验证码在本机解锁。云端仅同步 AES-GCM 密文。</p>
+      </div>
       <form v-if="phase==='setup'" class="vault-surface lock-wrap" @submit.prevent="setupVault">
-        <div class="lock-icon"><i aria-hidden="true" class="fas fa-user-shield"></i></div>
-        <h2 class="gate-title">创建主密码</h2>
-        <div class="card-desc">请设置至少 12 位的主密码。忘记主密码后，已加密的内容将无法找回。</div>
+        <h1 class="gate-title">创建主密码</h1>
+        <p class="card-desc" id="master-warning">忘记主密码后，已加密的内容将无法找回。</p>
         <div class="field">
-          <label for="setup-master">主密码</label>
-          <input id="setup-master" class="input" type="password" v-model="masterPassword" autocomplete="new-password" placeholder="至少 12 位" :disabled="busy">
+          <label for="setup-master">主密码（至少 12 位）</label>
+          <input id="setup-master" class="input" type="password" v-model="masterPassword" autocomplete="new-password" aria-describedby="master-warning" :disabled="busy">
           <div class="field-help" v-if="masterPassword" :class="strengthAdviceClass(masterPassword)">{{ strengthAdviceText(masterPassword) }}</div>
         </div>
         <div class="field">
           <label for="setup-confirm">确认主密码</label>
-          <input id="setup-confirm" class="input" type="password" v-model="masterPassword2" autocomplete="new-password" placeholder="再输一次" :disabled="busy">
+          <input id="setup-confirm" class="input" type="password" v-model="masterPassword2" autocomplete="new-password" :disabled="busy">
         </div>
         <div class="gate-error" aria-live="polite">{{ lockError }}</div>
         <button class="btn btn--primary btn--block" :disabled="busy" type="submit">
@@ -134,12 +126,10 @@
       </form>
 
       <form v-else class="vault-surface lock-wrap" @submit.prevent="unlock">
-        <div class="lock-icon"><i aria-hidden="true" class="fas fa-lock"></i></div>
-        <h2 class="gate-title">解锁密码库</h2>
-        <div class="card-desc">输入主密码，在此设备查看和编辑记录。</div>
+        <h1 class="gate-title">解锁密码库</h1>
         <div class="field">
           <label for="unlock-master">主密码</label>
-          <input id="unlock-master" class="input" type="password" v-model="masterPassword" autocomplete="current-password" placeholder="输入主密码"
+          <input id="unlock-master" class="input" type="password" v-model="masterPassword" autocomplete="current-password"
                  :disabled="busy || unlockLockedSeconds > 0">
         </div>
         <div class="gate-error" v-if="unlockLockedSeconds > 0">
@@ -153,14 +143,14 @@
         <div class="hint" style="margin-top:10px" v-if="unlockGuard.fails > 0 && unlockLockedSeconds === 0">
           <i aria-hidden="true" class="fas fa-triangle-exclamation"></i> 已连续失败 {{ unlockGuard.fails }} 次，剩余 {{ unlockFailsLeft }} 次尝试后进入冷却。
         </div>
-        <div class="hint" style="margin-top:12px">密码库位置：{{ syncRevision > 0 ? ('云端已同步 · v' + syncRevision) : '仅本地' }}<span v-if="envelope && envelope.meta"> · {{ envelope.meta.itemCount || 0 }} 条记录</span></div>
+        <div class="hint" style="margin-top:12px">{{ syncRevision > 0 ? ('云端已同步 · v' + syncRevision) : '仅本地' }}<span v-if="envelope && envelope.meta"> · {{ envelope.meta.itemCount || 0 }} 条记录</span></div>
       </form>
     </div>
 
     <template v-else>
       <section class="workspace-head" aria-labelledby="workspace-title">
         <div class="workspace-identity">
-          <h1 id="workspace-title">密码库</h1>
+          <h1 id="workspace-title" class="vault-sr-only">密码库</h1>
           <button type="button" class="sync-trigger" :class="syncTriggerClass" :disabled="syncState==='syncing'"
                   @click="syncNow({ manual: true })" :title="syncText" :aria-description="lastSyncedAt ? '上次同步 ' + formatTime(lastSyncedAt) : undefined">
             <span :class="syncDotClass" aria-hidden="true"></span>
@@ -520,7 +510,7 @@
             <div class="hr"></div>
             <div class="card-title" style="font-size:.85rem"><i aria-hidden="true" class="fas fa-note-sticky"></i>笔记内容</div>
             <div class="field" style="margin-top:10px">
-              <textarea class="textarea" v-model="draft.notes" placeholder="在下方备注里写下任意内容…" style="min-height:120px"></textarea>
+              <textarea class="textarea" v-model="draft.notes" aria-label="笔记内容" style="min-height:120px"></textarea>
             </div>
           </template>
 
@@ -698,8 +688,7 @@
 
         <div v-else class="pane-empty pane-arrival">
           <span class="pane-empty__mark" aria-hidden="true"><i class="fas fa-lock"></i></span>
-          <h2>查看记录</h2>
-          <p>从左侧列表选择一条记录，或点击「新建」添加。</p>
+          <h2>选择一条记录查看详情</h2>
         </div>
       </section>
     </div>
@@ -914,7 +903,7 @@
       </div>
       <div class="modal-body">
         <div class="settings-row">
-          <div><div style="font-weight:700;font-size:.85rem">自动锁定</div><div class="hint">无操作多久后自动锁定密码库</div></div>
+          <div><div style="font-weight:700;font-size:.85rem">自动锁定</div><div class="hint">无操作时锁定</div></div>
           <span class="kv-choice"><select v-product-choice class="select" style="width:130px" aria-label="自动锁定" v-model.number="doc.settings.autoLockMinutes" :disabled="busy" @change="onSettingsChange">
             <option :value="1">1 分钟</option>
             <option :value="5">5 分钟</option>

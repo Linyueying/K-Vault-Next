@@ -79,16 +79,63 @@ test('a late list cannot overwrite a newer route, an offscreen view or a new pri
   assert.deepEqual(state,filesState()); assert.equal(io.mayOpen(old),false);
 });
 
-test('sparse pages require explicit continuation, retry is non-destructive, duplicates and old cursor cycles are rejected', async () => {
+test('sparse reads add 15 unique files per action, commit complete pages and never read without a cursor', async () => {
+  const {io,requests,state}=harness({...home(),category:'image',q:'图 +'});
+  const rows=(start,count)=>Array.from({length:count},(_,i)=>item('图 + '+(start+i)+'.png'));
+  const first=io.sync(); requests[0].reply(page(rows(0,5),'d:200')); await tick();
+  assert.equal(state.rows.length,5); assert.equal(state.listReady,true); assert.equal(state.busy,true);
+  assert.equal(requests[1].url,requests[0].url+'&after=d%3A200');
+  assert.equal(requests[0].init.signal,requests[1].init.signal);
+  await io.next(); await io.sync(); assert.equal(requests.length,2,'no parallel fills');
+  requests[1].reply(page(rows(5,10),'d:400')); await first;
+  assert.equal(state.rows.length,15); assert.equal(state.after,'d:400'); assert.equal(requests.length,2);
+  const more=io.next(); requests[2].reply(page(rows(14,15),'d:600')); await tick();
+  assert.equal(state.rows.length,29,'a repeated key is not a new hit');
+  requests[3].reply(page(rows(29,22),'d:800')); await more;
+  assert.equal(state.rows.length,51,'do not truncate a full page at 15');
+  assert.equal(requests.length,4); assert.equal(state.after,'d:800');
+  const last=io.next(); requests[4].reply(page(rows(51,5))); await last; await io.next();
+  assert.equal(requests.length,5); assert.equal(state.rows.length,56); assert.equal(state.after,null);
+});
+
+test('zero-hit pages stop at the scan budget and a manual next starts at the unconsumed cursor', async () => {
+  const {io,requests,state}=harness({...home(),category:'audio'});
+  const task=io.sync();
+  for(const cursor of ['k:1','k:2','k:3']){requests.at(-1).reply(page([],cursor));await tick();}
+  assert.equal(requests.length,3); await task; assert.equal(state.listReady,true); assert.equal(state.after,'k:3');
+  assert.equal(state.busy,false); assert.equal(state.listError,''); assert.deepEqual(state.rows,[]);
+  const more=io.next(); assert.match(requests[3].url,/after=k%3A3$/);
+  requests[3].reply(page([item('one.ogg')])); await more;
+  assert.equal(state.rows.length,1); assert.equal(state.after,null); assert.equal(requests.length,4);
+});
+
+test('sparse continuation failures are non-destructive, retry keeps the failed cursor and rejects old cycles', async () => {
   const {io,requests,state}=harness({...home(),category:'video'});
-  let task=io.sync(); requests[0].reply(page([],'d:200')); await task;
-  assert.equal(state.listReady,true); assert.equal(state.after,'d:200'); assert.equal(requests.length,1);
-  task=io.next(); await io.next(); assert.equal(requests.length,2); requests[1].reply(page([row],'d:400')); await task;
-  task=io.next(); requests[2].reply({},503); await task; assert.equal(state.rows.length,1); assert.equal(state.after,'d:400'); assert.match(state.listError,/下一批/);
-  task=io.retryList(); requests[3].reply(page([row,item('last.mp4')],'d:200')); await task;
+  let task=io.sync(); requests[0].reply(page([],'d:200')); await tick();
+  assert.equal(state.listReady,true); assert.equal(state.after,'d:200'); assert.equal(requests.length,2);
+  await io.next(); assert.equal(requests.length,2); requests[1].reply(page([row],'d:400')); await tick();
+  requests[2].reply({},503); await task; assert.equal(state.rows.length,1); assert.equal(state.after,'d:400'); assert.match(state.listError,/下一批/);
+  task=io.retryList(); assert.equal(requests[3].url,requests[2].url); requests[3].reply(page([row,item('last.mp4')],'d:200')); await task;
   assert.match(state.listError,/下一批/); assert.deepEqual(state.rows.map(r=>r.name),[row.name]);
   task=io.retryList(); requests[4].reply(page([row,item('last.mp4')])); await task;
   assert.equal(state.listError,''); assert.equal(state.after,null); assert.deepEqual(state.rows.map(r=>r.name),[row.name,'last.mp4']);
+});
+
+test('switching folders, revoking admission or rechecking identity stops sparse reads without leaking stale rows', async () => {
+  const {ws,io,requests,state}=harness({...home(),path:'家/相册'});
+  const pending=io.sync(); requests[0].reply(tree); requests[1].reply(page([row],'d:200')); await tick();
+  ws.route.path='空目录'; const next=io.sync();
+  assert.equal(requests[2].init.signal.aborted,true); assert.deepEqual(state.rows,[]);
+  requests[3].reply(page([])); await next;
+  requests[2].reply(page([item('late.png')],'d:400')); await pending;
+  assert.equal(requests.length,4); assert.deepEqual(state.rows,[]); assert.equal(state.after,null);
+  ws.route.path='家/相册'; const covered=io.sync(); ws.auth.covered=true;
+  requests[4].reply(page([row],'d:200')); await covered;
+  assert.equal(requests.length,5); assert.equal(state.after,'d:200'); assert.equal(state.busy,false);
+  ws.auth.covered=false; const last=io.next(); ws.auth={status:'guest',epoch:2}; await io.sync();
+  assert.equal(requests[5].init.signal.aborted,true);
+  requests[5].reply(page([item('private.png')],'d:400')); await last;
+  assert.deepEqual(state,filesState()); assert.equal(requests.length,6);
 });
 
 test('bad payloads are not treated as a successful empty search', async () => {
@@ -118,6 +165,16 @@ test('real Pages handlers and migrated in-memory D1: nested paths, category acro
   ws.route.category='image'; await io.sync(); assert.deepEqual(state.rows.map(r=>r.metadata.fileName),['猫.JPG','海边.jpg']);
   ws.route={...home(),q:'猫',scope:'all'}; await io.sync(); assert.deepEqual(state.rows.map(r=>r.metadata.fileName),['猫.JPG','猫.txt']);
   assert.equal(requests.filter(url=>url.pathname.endsWith('/folders')).length,1);
+
+  // Exercise the real 200-candidate D1 scan: 5 hits + 10 hits, with a third page left untouched.
+  for (let i=0;i<400;i++) {
+    const hit=i<5||(i>=200&&i<210)||i===399;
+    insert.run('scan-'+String(i).padStart(3,'0'),'key-'+i,(hit?'匹配':'跳过')+i+'.txt','资料');
+  }
+  const start=requests.length;
+  ws.route={...home(),q:'匹配',scope:'all'}; await io.sync();
+  assert.equal(requests.length-start,2); assert.equal(state.rows.length,15); assert.match(state.after,/^d:/);
+  await io.next(); assert.equal(requests.length-start,3); assert.equal(state.rows.length,16); assert.equal(state.after,null);
 });
 
 test('vendored Vue render: native component routes, private actions, preview reuse, scoped upload and expiry', async t => {

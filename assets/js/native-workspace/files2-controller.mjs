@@ -104,24 +104,33 @@ export function createFilesBrowser(workspace, state) {
       if (folderJob === job && active()) { state.folderReady = false; state.folderError = '目录树未能读取，请重试。'; }
     } finally { if (folderJob === job) { folderJob = null; state.folderBusy = false; } }
   };
-  /** One click = at most one server page. A page with zero hits and a continuation is not an empty result.
+  // A server page scans at most 200 candidates *before* applying filters.
+  // Fill sparse results, but never chase a cursor through the entire collection.
+  const minimumHits = 15, maxPages = 3;
+  /** Each action gets one bounded run. Commit whole pages as they arrive, so
+   * a failed continuation preserves both the visible rows and its retry cursor.
    * @param {string|null} after */
   const page = async (after) => {
     if (!current() || listJob) return;
     const job = listJob = new AbortController();
     const same = () => listJob === job && current();
     state.busy = true; state.listError = '';
+    let added = 0;
     try {
-      const params = new URLSearchParams(key); if (after) params.set('after',after);
-      const data = await json('/api/manage/list?' + params,job);
-      if (!same()) return;
-      if (!Array.isArray(data?.keys) || data.keys.length > 200 || data.success === false || !data.keys.every(entryValid) ||
-          (data.after !== null && (typeof data.after !== 'string' || !/^[dk]:.+$/u.test(data.after) ||
-            data.after.length > 4096 || data.after === after || visited.has(data.after)))) throw Error();
-      const rows = after ? state.rows.slice() : []; const ids = new Set(rows.map(row => row.name));
-      for (const row of data.keys) if (!ids.has(row.name)) { ids.add(row.name); rows.push(row); }
-      if (after) visited.add(after);
-      state.rows = rows; state.after = data.after; state.listReady = true;
+      for (let read = 0; read < maxPages; read++) {
+        const params = new URLSearchParams(key); if (after) params.set('after',after);
+        const data = await json('/api/manage/list?' + params,job);
+        if (!same()) return;
+        if (!Array.isArray(data?.keys) || data.keys.length > 200 || data.success === false || !data.keys.every(entryValid) ||
+            (data.after !== null && (typeof data.after !== 'string' || !/^[dk]:.+$/u.test(data.after) ||
+              data.after.length > 4096 || data.after === after || visited.has(data.after)))) throw Error();
+        const rows = after ? state.rows.slice() : []; const ids = new Set(rows.map(row => row.name));
+        for (const row of data.keys) if (!ids.has(row.name)) { ids.add(row.name); rows.push(row); added++; }
+        if (after) visited.add(after);
+        state.rows = rows; state.after = data.after; state.listReady = true;
+        after = data.after;
+        if (!after || added >= minimumHits || !same() || workspace.auth.checking || workspace.auth.covered) return;
+      }
     } catch {
       if (same()) state.listError = after ? '下一批文件未能读取，已显示的文件不受影响。' : '文件列表未能读取，请重试。';
     } finally { if (listJob === job) { listJob = null; state.busy = false; } }

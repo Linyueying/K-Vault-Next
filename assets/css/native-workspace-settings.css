@@ -22,18 +22,20 @@ html[data-theme=dark] .native-settings {
 html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box-shadow:none}
 .native-settings .ns-groups {list-style:none;margin:0;padding:4px 0}
 .native-settings .ns-group,.native-settings .ns-operation {
-  display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:56px;width:100%;min-width:0;margin:0;
-  padding:14px var(--ns-inset);color:inherit;text-decoration:none;text-align:start;background:transparent;border:0;font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;
+  display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:var(--h-ctrl-lg);width:100%;min-width:0;margin:0;
+  padding:var(--sp-2) var(--ns-inset);color:inherit;text-decoration:none;text-align:start;background:transparent;border:0;font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;
 }
 .native-settings .ns-groups li+li,.native-settings .ns-operation+.ns-operation {border-top:1px solid var(--ns-separator)}
 .native-settings .ns-groups li:first-child .ns-group,.native-settings .ns-operation:first-child {border-start-start-radius:var(--ns-radius);border-start-end-radius:var(--ns-radius)}
 .native-settings .ns-groups li:last-child .ns-group,.native-settings .ns-operation:last-child {border-end-start-radius:var(--ns-radius);border-end-end-radius:var(--ns-radius)}
 .native-settings .ns-group-text,.native-settings .ns-row-title {min-width:0;overflow-wrap:anywhere}
-.native-settings .ns-group-text {flex:1}
+.native-settings .ns-groups .ns-group,.native-settings .ns-options .ns-row {min-height:calc(var(--h-ctrl-lg) + var(--sp-2))}
+.native-settings .ns-group-text {flex:1;display:flex;align-items:baseline;flex-wrap:wrap;gap:0 var(--sp-2)}
 .native-settings .ns-group-text strong,.native-settings .ns-row-title>span,.native-settings .ns-operation {
   display:block;color:var(--text-main);font-size:.96rem;font-weight:500;line-height:1.38;letter-spacing:-.01em;
 }
-.native-settings .ns-group-text small,.native-settings .ns-row-title small {display:block;margin-top:3px}
+.native-settings .ns-group-text small {margin-inline-start:auto}
+.native-settings .ns-row-title small {display:block;margin-top:2px}
 .native-settings small,.native-settings .ns-scope {color:var(--ns-muted);font-size:.78rem;line-height:1.45}
 .native-settings .ns-chevron {width:16px;height:16px;flex:none;fill:none;stroke:var(--ns-muted);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
 .native-settings .ns-back,.native-settings .ns-btn {display:inline-flex;align-items:center;justify-content:center;min-height:44px;text-align:center;text-decoration:none;cursor:pointer;font:inherit;line-height:1.35}
@@ -41,16 +43,18 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
 .native-settings .ns-btn {border:1px solid var(--ns-line);border-radius:10px;background:transparent;color:var(--text-main);padding:.45rem .8rem;font-size:.86rem;font-weight:500}
 .native-settings .ns-btn.ns-primary {border-color:transparent;background:var(--ns-tint);color:var(--ns-accent)}
 .native-settings :is(button,input,select,textarea):disabled {opacity:.55;cursor:not-allowed}
-.native-settings .ns-card,.native-settings .ns-bindings {margin:0 0 1rem;padding:clamp(.88rem,2vw,1.25rem)}
+.native-settings .ns-card,.native-settings .ns-bindings {margin:0 0 var(--sp-3);padding:clamp(.88rem,2vw,1.25rem)}
 .native-settings .ns-card h3 {margin:0 0 .3rem;font-size:1rem;font-weight:600}
-.native-settings .ns-section-lead {padding:0 1rem .45rem}
+.native-settings .ns-panel-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2);margin-bottom:var(--sp-2)}
+.native-settings .ns-panel-head h3 {margin:0}
+.native-settings .ns-section-lead {padding:0 var(--ns-inset) var(--sp-1)}
 .native-settings .ns-section-lead .ns-hint {margin:.15rem 0 0}
-.native-settings .ns-card.ns-options {padding:4px 0}
+.native-settings .ns-card.ns-options {padding:0}
 .native-settings .ns-options>:not(.ns-row) {margin-inline:var(--ns-inset)}
 .native-settings .ns-options :is(.ns-actions,.ns-review,.ns-tools),.native-settings .ns-options>.ns-btn {margin-block:.6rem}
 .native-settings .ns-row {
-  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);gap:14px;align-items:center;min-height:56px;
-  padding:7px var(--ns-inset);position:relative;min-width:0;
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);gap:var(--sp-3);align-items:center;
+  padding:var(--sp-1) var(--ns-inset);position:relative;min-width:0;
 }
 .native-settings .ns-row+.ns-row {border-top:1px solid var(--ns-separator)}
 .native-settings .ns-row:first-child {border-start-start-radius:var(--ns-radius);border-start-end-radius:var(--ns-radius)}
@@ -81,7 +85,7 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
 .native-settings .ns-review .ns-hint {margin-bottom:0}
 .native-settings .ns-bindings {display:grid;grid-template-columns:1fr auto;gap:.45rem}
 .native-settings .ns-bindings dd {margin:0;color:var(--ns-muted)}
-.native-settings .ns-operation-list {margin:.45rem calc(-1 * clamp(.88rem,2vw,1.25rem)) -.65rem}
+.native-settings .ns-card.ns-operation-list {padding:0}
 .native-settings .ns-operation {display:flex;min-height:52px;padding-block:11px}
 .native-settings .ns-operation::after {content:'';display:block;width:7px;height:7px;margin-inline-end:3px;border:solid var(--ns-muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg);flex:none}
 .native-settings .ns-admin-rows {list-style:none;padding:0;margin:.65rem 0}
@@ -99,7 +103,6 @@ html[data-theme=dark] .native-settings :is(.ns-groups,.ns-card,.ns-bindings){box
 .native-settings :is(.ns-group,.ns-operation:not(:disabled),.ns-toggle-row:not(:has(:disabled))):active {background:var(--ns-press)}
 @media (max-width:640px) {
   .native-settings {--ns-inset:16px}
-  .native-settings .ns-row,.native-settings .ns-group {min-height:54px}
   .native-settings .ns-actions>.ns-btn {flex:1 1 auto}
 }
 @media (max-width:24rem) {

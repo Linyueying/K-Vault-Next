@@ -86,10 +86,10 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       h('div',{class:'ns-row-actions',role:'group','aria-label':'行操作'},rendered)]);
   }
   function displayState(k,type){const pending=type==='loading',noMatch=type==='filter',title=noMatch?'没有匹配的分享':
-      ({shares:'暂无文件分享',bundles:'暂无合集或目录分享',links:'还没有收件链接',inbox:'暂无投递记录'})[k];
+      ({shares:'暂无文件分享',bundles:'暂无合集或目录分享',links:'暂无收件链接',inbox:'暂无投递记录'})[k];
     return h('div',{class:'ns-empty',role:'status'},[pending?h('span',{class:'spinner-ring','aria-hidden':'true'}):ico(noMatch?'search':k==='bundles'?'stack':k==='shares'?'share':'inbox'),
-      h('strong',pending?'正在加载…':title),!pending&&(noMatch?btn('清除筛选',()=>{search.value='';filter.value='all';}):
-        h('span',({shares:'在「文件」里选择要分享的文件，即可创建外链。',bundles:'在「文件」里选择多项，或分享一个实际目录。',links:'创建收件链接，就可以收作业、照片和其他文件。',inbox:'收到的文件会显示在这里，检查后再接收。'})[k]))]);
+      h('strong',pending?'正在加载…':title),noMatch&&btn('清除筛选',()=>{search.value='';filter.value='all';}),
+      !pending&&k==='inbox'&&h('span','请先检查文件再接收。')]);
   }
   const appearance={row,displayState,filterRows:(rows,k)=>filterShareDisplay(rows,k,search.value,filter.value)};
   const tools=useNativeFileTools(ws,{mayFile:()=>false,selected:()=>[],folder,mayFolder:folderKnown,
@@ -102,29 +102,29 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   }},label);
   const picked=p=>{if(!active()||status.value!=='ready'||!paths.value.has(p))return;pick.value=false;term.value='';cap.value=40;go('shares',{shareTab:tab(),path:p,collectDraft:false});};
   function folders(){const p=folder();return h('section',{class:'nshare-destination','aria-label':tab()==='collect'?'收件目标目录':'实时分享目录'},[
-    h('div',{class:'nf3-actions'},[h('strong',tab()==='collect'?'收件目标目录':'实时分享目录'),h('span',p||'根目录'),btn(pick.value?'收起目录':'选择目录',()=>{pick.value=!pick.value;},{'aria-expanded':String(pick.value)})]),
-    status.value==='error'&&h('p',{role:'status'},['目录未能读取。不会改为写入根目录。 ',btn('重读目录',loadFolders)]),
-    status.value==='ready'&&!paths.value.has(p)&&h('p',{role:'status'},'此目录不存在或无法核实，请重新选择。'),
+    h('div',{class:'nf3-actions'},[h('strong',tab()==='collect'?'收件到':'实时分享目录'),h('span',p||(tab()==='collect'?'根目录':'未选择')),btn(pick.value?'收起目录':'选择目录',()=>{pick.value=!pick.value;},{'aria-expanded':String(pick.value)})]),
+    status.value==='error'&&h('p',{role:'status'},['目录读取失败，不会改用根目录。 ',btn('重读目录',loadFolders)]),
+    status.value==='ready'&&!paths.value.has(p)&&h('p',{role:'status'},'目录不存在或未核实，请重选。'),
     pick.value&&h('div',{class:'nshare-picker'},[h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'输入目录名',value:term.value,onInput:e=>{term.value=e.target.value;cap.value=40;}}),
       status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
       list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;})])]);}
   return ()=>{
     if(!active())return h('section',{class:'nshare','aria-label':'分享'},[h('h2','分享'),h('p','请先验证管理员身份。')]);
-    const k=tab(),state=tools.listDisplay(),bundle=k==='bundles',ph=bundle?'搜索目录路径、标题或短链':'搜索文件名或短链';
+    const k=tab(),state=tools.listDisplay(),bundle=k==='bundles',ph=bundle?'搜索目录、标题或短链':'搜索文件名或短链';
     const countKey={all:'total',active:'active',expired:'expired',password:'passwordProtected'};
     return h('article',{class:'nshare','aria-labelledby':'nshare-title'},[
-      h('header',{class:'ns-bar'},[h('div',[h('h1',{id:'nshare-title'},'分享管理'),h('p',{class:'ns-subtitle'},'管理文件外链、合集与收件记录。')]),
+      h('header',{class:'ns-bar'},[h('h1',{id:'nshare-title'},'分享'),
+        k!=='collect'&&jump(bundle?'选文件建合集':'选文件分享','files',{path:'',q:'',category:'',scope:'folder',favorite:false,storage:'',tool:''},{class:'text-btn ns-shortcut'}),
         btn(ico('refresh'),tools.refreshCurrent,{class:'ns-iconbtn','aria-label':'刷新分享列表',title:'刷新分享列表',disabled:!state.canRefresh})]),
-      k!=='collect'&&h('label',{class:'ns-search'},[ico('search'),h('input',{type:'search',placeholder:ph,'aria-label':ph,disabled:state.locked,value:search.value,onInput:e=>{search.value=e.target.value;}})]),
       h('div',{class:'ns-toolbar'},[h('div',{class:'kv-segment kv-segment--scroll',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},Object.entries(tabs).map(([key,title])=>jump(
-        [h('span',title),key!=='collect'&&h('span',{class:'kv-segment__count','aria-hidden':'true'},k===key&&state.count!==null?String(state.count):'—')],'shares',
+        [h('span',title),key==='bundles'&&bundle&&state.count!==null&&h('span',{class:'kv-segment__count','aria-hidden':'true'},String(state.count))],'shares',
         {shareTab:key,path:k===key?folder():'',collectDraft:false},{key,id:'nshare-tab-'+key,class:'kv-segment__item',role:'tab','aria-selected':String(k===key),'aria-controls':'nshare-page-'+key,tabindex:k===key?0:-1,
           onKeydown:e=>{if(e.key===' '&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();e.currentTarget.click();}}}))),
+        k!=='collect'&&h('label',{class:'ns-search'},[ico('search'),h('input',{type:'search',placeholder:ph,'aria-label':ph,disabled:state.locked,value:search.value,onInput:e=>{search.value=e.target.value;}})]),
         k==='files'&&h('div',{class:'kv-segment kv-segment--scroll',role:'group','aria-label':'按分享状态筛选'},Object.entries(filters).map(([id,label])=>btn([
           h('span',label),nonnegative(state.stats?.[countKey[id]])&&h('span',{class:'kv-segment__count','aria-hidden':'true'},String(state.stats[countKey[id]]))],()=>{filter.value=id;},{key:id,class:'kv-segment__item',disabled:state.locked,'aria-pressed':String(filter.value===id)})))]),
       ...Object.keys(tabs).map(key=>h('section',{key,id:'nshare-page-'+key,role:'tabpanel','aria-labelledby':'nshare-tab-'+key,hidden:k!==key},k===key?[
-      k==='collect'||bundle?folders():null,
-      k!=='collect'&&h('p',{class:'ns-shortcut'},[bundle?'新建合集可在文件页选择多项，也可在此分享一个目录。 ':'新建分享从选择文件开始。 ',jump('去文件选择','files',{path:'',q:'',category:'',scope:'folder',favorite:false,storage:'',tool:''})]),
+      (k==='collect'||bundle)&&!state.inbox?folders():null,
       tools.render()]:[])),
     ]);
   };

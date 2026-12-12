@@ -277,10 +277,21 @@ test('public file glyphs are distinct in share lists, previews and failed Show m
       return geometry.mask;
     };
 
+    async function checkGuestActions() {
+      assert.equal(await page.locator('header nav, header [data-kv-nav-toggle]').count(), 0);
+      const qr = page.getByRole('button', { name: '二维码', exact: true });
+      assert.ok(await qr.evaluate(button => {
+        const card = button.closest('.card').getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        return box.width > 0 && box.left >= card.left && box.right <= card.right;
+      }), 'the QR action must fit inside its clipped card');
+    }
     await page.goto(origin + '/share.html?s=fixture');
     const pdf = await verifyIcon('.hero__thumb', 'pdf');
+    await checkGuestActions();
     await page.goto(origin + '/share.html?b=fixture');
     const folder = await verifyIcon('.hero__thumb', 'folder');
+    await checkGuestActions();
     const archive = await verifyIcon('.blist', 'archive');
     const generic = await verifyIcon('.blist', 'file');
     await verifyIcon('.blist', 'image'); // Both the thumbnail and original failed.
