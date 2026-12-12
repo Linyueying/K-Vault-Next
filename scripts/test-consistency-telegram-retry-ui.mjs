@@ -1,4 +1,4 @@
-import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -55,7 +55,7 @@ test('browser: resume Telegram throttled checks without losing counts or the ini
           if(url.pathname.startsWith('/api/')) return route.fulfill({json:{}});
           const filename=workspaceFixtureFile(url.pathname);
           if(!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
-            try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
+            try { return await route.fulfill({body:historicDocumentBytes(filename) ?? readFileSync(path.join(ROOT,filename)),
               contentType:mime[path.extname(filename)]||'application/octet-stream'}); } catch {}
           }
           return route.fulfill({status:404});

@@ -1,4 +1,4 @@
-import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -75,7 +75,7 @@ test('browser: global consistency scans serially and resumes from a minimal tab 
         if (u.pathname.startsWith('/api/')) return route.fulfill({json:{}});
         const filename = workspaceFixtureFile(u.pathname);
         if (!filename.includes('..') && (filename.startsWith('/assets/') || ['/index.html','/promo.html','/admin.html','/upload.html'].includes(filename))) {
-          try { return await route.fulfill({body:readFileSync(path.join(ROOT,filename)),
+          try { return await route.fulfill({body:historicDocumentBytes(filename) ?? readFileSync(path.join(ROOT,filename)),
             contentType:types[path.extname(filename)] || 'application/octet-stream'}); } catch {}
         }
         return route.fulfill({status:404});

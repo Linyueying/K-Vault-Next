@@ -234,11 +234,11 @@ export async function onRequest(context) {
     }
   }
   try {
-    // Serve the independent legacy documents through the same safe lookup. Do not
+    // Keep previously bookmarked .html URLs on the native entry. Do not
     // change any other public document or run upload POST on an HTML alias.
     const pathname = new URL(context.request.url).pathname.replace(/\/+$/, '');
     const response = await (pathname === '/admin.html' || pathname === '/upload.html'
-      ? serveWorkspacePage(context, pathname)
+      ? serveWorkspacePage(context)
       : context.next());
     if (bucket?.public && response && !notFoundCooldown.retryAfter(ip)) {
       if (response.status === 404) notFoundCooldown.fail(ip);

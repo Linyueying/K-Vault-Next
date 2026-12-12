@@ -1,5 +1,5 @@
 // All data is synthetic. Chromium fixtures use in-process responses or disposable local Pages state.
-import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import './test-data-consistency.mjs';
 import './test-consistency-providers.mjs';
 import './test-consistency-ui.mjs';
@@ -150,7 +150,7 @@ test('browser: private 401; valid auth + unknown storage; retries; collect, Show
       if (pair) return route.fulfill({status:pair[0],json:pair[1]});
       const source = workspaceFixtureFile(name);
       if (!source.includes('..') && (/^\/assets\//.test(source)||/^\/\w+\.html$/.test(source))) {
-        try { return await route.fulfill({body: readFileSync(path.join(ROOT,source)),contentType:types[path.extname(source)]||'application/octet-stream'}); } catch {}
+        try { return await route.fulfill({body: historicDocumentBytes(source) ?? readFileSync(path.join(ROOT,source)),contentType:types[path.extname(source)]||'application/octet-stream'}); } catch {}
       }
       return route.fulfill({status:404,json:{}});
     });

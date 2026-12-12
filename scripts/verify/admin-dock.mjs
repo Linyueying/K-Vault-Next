@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadPlaywright, findChrome } from './_playwright.mjs';
-import { workspaceFixtureFile } from '../browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from '../browser-workspace-fixture.mjs';
 
 const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ executablePath: findChrome(), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -42,7 +42,7 @@ try {
         return route.fulfill({ json });
       }
       const path = workspaceFixtureFile(url.pathname).slice(1);
-      try { return await route.fulfill({ body:await readFile(source + path), contentType:mime[path.split('.').pop()] || 'application/octet-stream' }); }
+      try { return await route.fulfill({ body:historicDocumentBytes(path) ?? await readFile(source + path), contentType:mime[path.split('.').pop()] || 'application/octet-stream' }); }
       catch { return route.fulfill({ status:404, body:'' }); }
     });
     const page = await context.newPage();

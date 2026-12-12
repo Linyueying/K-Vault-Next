@@ -1,4 +1,4 @@
-import { workspaceFixtureFile } from './browser-workspace-fixture.mjs';
+import { historicWorkspaceFixtureFile as workspaceFixtureFile, historicDocumentBytes } from './browser-workspace-fixture.mjs';
 import { readPageSource } from './source-pages.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -77,7 +77,7 @@ test('browser: upload and admin use the same bottom dock and upload keeps its ow
             if (!['index.html','admin.html','upload.html'].includes(file) && !file.startsWith('assets/')) return route.fulfill({status:404});
             try {
               const ext = file.split('.').pop();
-              return await route.fulfill({body:readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
+              return await route.fulfill({body:historicDocumentBytes(file) ?? readFileSync(new URL('../' + file, import.meta.url)),contentType:types[ext] || 'application/octet-stream'});
             } catch { return route.fulfill({status:404}); }
           });
           await Promise.all([page.goto(origin+'/upload.html'),admin.goto(origin+'/admin/files')]);

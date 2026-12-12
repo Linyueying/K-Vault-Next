@@ -146,7 +146,7 @@ for (const file of PAGES) {
   try {
     const tpl = fs.existsSync(file)
       ? appTemplate(fs.readFileSync(file, 'utf-8'))
-      : await readWorkspaceTemplate(file);
+      : appTemplate(await readWorkspaceTemplate(file));
     if (!tpl?.trim()) throw new Error('找不到 Vue 模板');
     checked += 1;
     Vue.compile(tpl, {
