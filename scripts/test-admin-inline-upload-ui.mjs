@@ -590,20 +590,6 @@ for (const width of [1100, 360]) {
     t.after(acknowledgeUpload);
     await page.addInitScript(dark => {
       localStorage.setItem('theme', dark ? 'dark' : 'light');
-      // Capture the genuine mounted proxy only so the presentation test can
-      // inject data normally rejected by the registry. No product test global.
-      Object.defineProperty(window, 'KVaultAdminWorkspace', {
-        configurable: true,
-        set(workspace) {
-          const mount = workspace.mount;
-          workspace.mount = function (...args) {
-            return window.fixtureAdminView = mount.apply(this, args);
-          };
-          Object.defineProperty(window, 'KVaultAdminWorkspace', {
-            value: workspace, writable: true, configurable: true,
-          });
-        },
-      });
     }, width < 400);
     const mime = { js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml', png: 'image/png' };
     page.on('pageerror', error => errors.push(error.message));
@@ -682,12 +668,12 @@ for (const width of [1100, 360]) {
     // Exercise the presentation boundary with malformed producer data; the
     // normal registry already sanitizes such values before publishing them.
     await page.evaluate(() => {
-      const app = window.fixtureAdminView;
+      const app = window.kvApp;
       app.transferLiveRows = app.transferLiveRows.map(item => item.name === 'motion.txt'
         ? { ...item, progress: NaN } : item);
     });
     assert.equal(await meterRatio(), '0', 'a non-finite value must not reach the CSS custom property');
-    await page.evaluate(() => { window.fixtureAdminView.transferLiveRows = window.KVaultTransferCenter.list(); });
+    await page.evaluate(() => { window.kvApp.transferLiveRows = window.KVaultTransferCenter.list(); });
     assert.equal(await animation(fill), 'adminTransferPending');
     await row.getByRole('button', { name: '暂停 motion.txt' }).click();
     await row.getByText('已暂停').waitFor();
