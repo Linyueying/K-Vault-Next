@@ -159,7 +159,7 @@
     <main id="workspace-content" class="nv-main" tabindex="-1">
       <!-- Public HTML at the first paint, even while Vue/assets/auth are unavailable. -->
       <section class="nv-skeleton" data-native-skeleton v-if="!admitted &amp;&amp; w.auth.status!=='error'" aria-label="工作台骨架" aria-busy="true">
-        <h1>我的云盘</h1>
+        <p class="nv-kicker">工作台</p><h1>我的云盘</h1>
         <div class="nv-skel-hero" aria-hidden="true"><div></div><div></div><svg viewBox="0 0 150 100"><use href="#nv-stack"/></svg></div>
         <div class="nv-skel-tiles" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
         <p class="nv-skel-note" role="status">正在验证访问权限…</p>

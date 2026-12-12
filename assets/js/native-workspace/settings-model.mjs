@@ -6,39 +6,39 @@ const text = (key, label, max) => ({key, label, type:'text', max});
 const select = (key, label, options) => ({key, label, type:'select', options});
 export const NODE_LABELS = Object.freeze({telegram:'Telegram',r2:'Cloudflare R2',s3:'S3',discord:'Discord',huggingface:'Hugging Face',github:'GitHub'});
 const cards = {
-  upload: ['分片暂存', '不改变文件的最终存储节点。', [
+  upload: ['分片暂存', '临时分片写入哪里，不改变最终文件的存储节点。', [
     select('chunkBackend','暂存后端',{auto:'自动选择',kv:'KV',r2:'R2'})]],
-  thumb: ['图片缩略图','仅影响新生成的缩略图。', [
+  thumb: ['图片缩略图','调整新生成缩略图的尺寸、质量与存储位置。', [
     bool('enabled','生成缩略图'),num('maxEdge','最长边（像素）',64,2048),num('quality','图片质量',0.1,1,0.01),select('backend','存储位置','available')]],
-  download: ['实验下载','Telegram 分片实时下载不影响默认方式。', [bool('telegramLiveEnabled','开放实时下载选项')]],
-  guest: ['访客上传','', [
-    bool('enabled','允许未登录访客上传'),size(),num('dailyLimit','每日次数',1,10000)]],
-  airdrop: ['隔空投送','发送和接收权限分开设置。', [
+  download: ['实验下载','允许使用 Telegram 分片实时下载，不替换默认下载方式。', [bool('telegramLiveEnabled','开放实时下载选项')]],
+  guest: ['访客上传','允许未登录访客上传，并限制每次文件大小与每日次数。', [
+    bool('enabled','允许访客上传'),size(),num('dailyLimit','每日次数',1,10000)]],
+  airdrop: ['隔空投送','发起和接收是两项独立权限。', [
     bool('enabled','启用隔空投送'),bool('guestAllowed','访客可发起投送'),bool('guestReceiveAllowed','访客可接收投送'),
     size(),num('dailyLimit','每日次数',1,10000),num('ttlMinutes','房间有效期（分钟）',1,1440),
     num('statsRetention','记录保留条数（0 不自动清理）',0,100000)]],
-  session: ['登录会话','', [num('rememberHours','保持登录时长（小时）',1,8760)]],
-  hotlink: ['防盗链','限制文件和缩略图的外部引用。', [
+  session: ['登录会话','更改“保持登录”会话的有效时长。', [num('rememberHours','有效时长（小时）',1,8760)]],
+  hotlink: ['防盗链','约束文件和缩略图的外部引用来源。', [
     bool('enabled','启用防盗链'),{key:'allowedOrigins',label:'允许的来源（每行一个）',type:'origins'}]],
-  webdav: ['WebDAV','需已有账号和密码；更改请到「WebDAV 凭据与挂载」。', [
+  webdav: ['WebDAV','已设置账号与密码后可开启服务。更换凭据或目录请打开本组的“WebDAV 凭据与挂载”。', [
     bool('enabled','启用网络磁盘'),bool('readOnly','仅允许读取')]],
-  mcp: ['MCP','访问受 Token 权限和工具开关限制。', [
+  mcp: ['MCP','启用后仍按 Token 权限和工具开关控制访问。', [
     bool('enabled','启用 MCP 端点'),{key:'disabledTools',label:'允许调用的工具',type:'tools'}]],
-  branding: ['网站信息','留空恢复部署默认值。', [text('siteName','站点名称',120),text('siteTitle','页面标题',120)]],
-  office: ['Office 在线预览','由第三方提供预览。', [bool('enabled','允许 Office 在线预览')]],
-  show: ['公开影像展','', [
+  branding: ['网站信息','留空可恢复部署时的名称或标题。', [text('siteName','站点名称',120),text('siteTitle','页面标题',120)]],
+  office: ['Office 在线预览','开启后可使用第三方在线预览服务。', [bool('enabled','允许 Office 在线预览')]],
+  show: ['公开影像展','管理展示样式和公开页面提供的操作。', [
     bool('enabled','启用影像展'),select('style','展示样式',{journal:'叙事',gallery:'画廊',filmstrip:'胶片'}),text('title','主标题',40),
     text('eyebrow','眉标',40),text('intro','封面简介',160),num('pageSize','每页作品数',6,36),
     bool('showShareButton','显示分享按钮'),bool('showTagFilter','显示标签筛选'),bool('showCaptions','显示作品说明'),bool('allowDownload','允许下载原图')]],
-  storage: ['索引写入','此处只读。能否在「数据库维护」修改取决于 D1 迁移状态。', [bool('writeKvLegacy','同时写入旧 KV 索引')]],
+  storage: ['索引写入','这里显示已保存的策略。能否修改取决于 D1 迁移状态，请在本组的“数据库维护”检查并更改。', [bool('writeKvLegacy','同时写入旧 KV 索引')]],
 };
 export const GROUPS = [
-  ['device','本机偏好','外观、上传',[],''],
-  ['storage','存储与传输','分片、配额',['upload','thumb','download'],'查看用量与配额明细'],
-  ['security','访问与安全','访客、登录',['guest','airdrop','session','hotlink'],'管理通行密钥、使用记录与会话'],
-  ['services','接入服务','WebDAV、MCP、API',['webdav','mcp'],'管理凭据、挂载目录与 API Token'],
-  ['site','站点与展示','预览、影像展',['branding','office','show'],'管理影像展作品、恢复部署配置'],
-  ['maintenance','系统维护','索引、检查',['storage'],'检查版本、升级数据库与核对数据一致性'],
+  ['device','本机偏好','外观、动效与上传默认值',[],''],
+  ['storage','存储与传输','上传、缩略图与下载',['upload','thumb','download'],'查看用量与配额明细'],
+  ['security','访问与安全','访客权限、投送与登录',['guest','airdrop','session','hotlink'],'管理通行密钥、使用记录与会话'],
+  ['services','接入服务','WebDAV、MCP 与 API Token',['webdav','mcp'],'管理凭据、挂载目录与 API Token'],
+  ['site','站点与展示','站点品牌、在线预览与影像展',['branding','office','show'],'管理影像展作品、恢复部署配置'],
+  ['maintenance','系统维护','存储绑定、索引与维护',['storage'],'检查版本、升级数据库与核对数据一致性'],
 ].map(([id,title,hint,keys,advanced])=>Object.freeze({id,title,hint,keys,advanced}));
 export const groupOf = id => GROUPS.find(g=>g.id===id);
 export const cardOf = key => cards[key];

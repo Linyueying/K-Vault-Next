@@ -35,39 +35,76 @@
         padding: 0 var(--sp-5) 48px;
       }
 
-      .access-head {
+      .access-topbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: var(--sp-3);
+        gap: var(--sp-4);
+        padding: 6px 0;
+        animation: riseInSm 0.44s var(--ease-fluid) backwards;
+      }
+      .access-brand { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; color: inherit; text-decoration: none; }
+      .access-brand__logo {
+        width: 38px; height: 38px; flex: none;
+        display: flex; align-items: center; justify-content: center;
+        border-radius: var(--r-sm);
+        background: linear-gradient(135deg, #fff, #e0f2fe);
+        border: 1px solid var(--glass-border-ice);
+        box-shadow: 0 4px 12px rgba(2, 132, 199, 0.14);
+      }
+      .access-brand__logo img { width: 24px; height: 24px; object-fit: contain; }
+      .access-brand__text { display: flex; flex-direction: column; min-width: 0; }
+      .access-brand__text strong { font-size: var(--fs-lg); font-weight: 800; letter-spacing: -0.02em; }
+      .access-brand__text span { color: var(--text-muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.04em; }
+      .access-nav { display: flex; align-items: center; gap: 2px; }
+      .access-nav a {
+        padding: 7px 11px;
+        border-radius: var(--r-pill);
+        color: var(--text-sub);
+        font-size: var(--fs-sm);
+        font-weight: 600;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: var(--transition);
+      }
+      .access-nav a:hover { color: var(--primary-dark); background: rgba(var(--primary-rgb), 0.07); }
+      html[data-theme="dark"] .access-nav a:hover { color: var(--primary-light); }
+      .access-theme {
+        width: var(--h-ctrl-sm); height: var(--h-ctrl-sm);
+        margin-left: 2px;
+        border: 1px solid transparent; border-radius: var(--r-pill);
+        background: transparent; color: var(--text-muted);
+        cursor: pointer; transition: var(--transition);
+      }
+      .access-theme:hover { color: var(--primary); border-color: var(--glass-border-ice); background: var(--glass-surface); }
+
+      .access-head {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: var(--sp-4);
         flex-wrap: wrap;
-        padding: var(--sp-3) 0;
+        padding: 34px 0 18px;
+        animation: riseIn 0.5s var(--ease-fluid) 0.04s backwards;
       }
       .access-head h1 {
-        margin: 0;
-        font-size: var(--fs-2xl);
-        line-height: 1.25;
-        letter-spacing: -.02em;
+        font-size: clamp(2rem, 4vw, 2.5rem);
+        line-height: 1.1;
+        letter-spacing: -0.04em;
+        font-weight: 800;
+        background: linear-gradient(135deg, var(--text-main) 30%, var(--primary));
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        background-clip: text;
       }
-      .access-tabs .access-tab { min-width: 5rem; }
+      .access-head p { margin-top: 6px; color: var(--ui-secondary); font-size: var(--fs-md); }
       .access-panel { display: none; }
       .access-panel.is-active { display: block; animation: riseIn 0.36s var(--ease-fluid) backwards; }
       .access-panel .ui-group { margin-top: 4px; }
       .access-panel .ui-actions { margin-top: 12px; }
-      .access-panel .ui-row {
-        min-height: var(--h-ctrl-lg);
-        padding-block: var(--sp-2);
-        gap: var(--sp-2);
-      }
-      .access-panel code.ui-row__value {
-        max-width: none;
-        white-space: normal;
-        overflow-wrap: anywhere;
-      }
-      #davMeta:empty { display: none; }
       .dav-root-row { flex-wrap: wrap; }
-      .dav-root-row .select { flex: 1 1 80px; min-width: 0; height: var(--h-ctrl-lg); }
-      .dav-root-status { margin: 0 var(--sp-4) var(--sp-2); overflow-wrap: anywhere; }
+      .dav-root-row .select { flex: 1 1 180px; min-width: 0; }
+      .dav-root-status { margin-inline: var(--sp-4); }
 
       .seg-tabs { margin-bottom: var(--sp-3); }
       .guide { display: none; }
@@ -130,7 +167,18 @@
 
       @media (max-width: 640px) {
         .access-shell { padding: 0 var(--sp-3) 36px; }
+        .access-brand { flex: 0 0 auto; }
+        .access-brand__logo { width: 34px; height: 34px; }
+        .access-brand__text strong { font-size: var(--fs-md); max-width: 90px; }
+        .access-nav { gap: 0; }
+        .access-nav a { padding: 6px 7px; font-size: var(--fs-xs); }
+        .access-nav__home, .access-nav__admin { display: none; }
+        .access-head { padding-top: 28px; align-items: stretch; }
+        .access-head h1 { font-size: 2rem; }
+        .access-tabs { width: 100%; }
+        .access-tab { flex: 1; }
         .code-block pre { font-size: 11px; }
+        .ui-row code.ui-row__value { max-width: 48%; }
       }
     </style>
   <link rel="stylesheet" href="/assets/css/product-controls.css">
@@ -148,6 +196,7 @@
           <a class="kv-brand" href="/">
             <span class="kv-brand__mark"><img src="/assets/img/logo-64.png" alt="K-Vault-Next" onerror="this.onerror=null;this.src='/assets/img/favicon.ico';" /></span>
             <span class="kv-brand__name" data-brand-name>K-Vault-Next</span>
+            <span class="kv-brand__tag">WebDAV · MCP</span>
           </a>
           <nav class="kv-nav" aria-label="主导航">
             <span class="kv-nav__pill" aria-hidden="true"></span>
@@ -182,13 +231,16 @@
     <div class="access-shell">
       <main>
         <div class="access-head">
-          <h1>外部接入</h1>
+          <div>
+            <h1>接入</h1>
+            <p>挂成磁盘，或交给 AI。</p>
+          </div>
           <div class="access-tabs kv-segment" data-kv-tabkeys role="tablist" aria-label="接入方式">
             <button class="kv-segment__item access-tab is-active" type="button" role="tab" aria-selected="true" data-tab="webdav" id="tab-webdav" aria-controls="panel-webdav" tabindex="0">
-              WebDAV
+              <i class="fas fa-hard-drive"></i>WebDAV
             </button>
             <button class="kv-segment__item access-tab" type="button" role="tab" aria-selected="false" data-tab="mcp" id="tab-mcp" aria-controls="panel-mcp" tabindex="-1">
-              MCP
+              <i class="fas fa-robot"></i>MCP
             </button>
           </div>
         </div>
@@ -199,8 +251,8 @@
             <div class="ui-row">
               <span class="ui-row__icon"><i class="fas fa-hard-drive"></i></span>
               <span class="ui-row__body">
-                <span class="ui-row__title">磁盘挂载</span>
-                <span class="ui-row__sub" id="davMeta"></span>
+                <span class="ui-row__title">WebDAV</span>
+                <span class="ui-row__sub" id="davMeta">检测中</span>
               </span>
               <span class="ui-badge" id="davBadge">检测中</span>
               <button type="button" class="btn btn--sm" id="davStatusRetry" hidden>重试</button>
@@ -234,7 +286,7 @@
               <p class="ui-note dav-root-status" id="davRootStatus" role="status"></p>
               <button type="button" class="btn btn--sm" id="davRootRetry" hidden>重新读取目录</button>
             </form>
-            <p class="ui-note">保存后，所有 /dav/ 客户端都将看到所选目录。建议先暂停备份。</p>
+            <p class="ui-note">保存后，所有使用 /dav/ 的客户端都会看到所选目录的内容。切换前建议暂停备份任务。</p>
           </section>
 
           <div class="ui-actions">
@@ -242,8 +294,8 @@
             <button class="btn btn--lg" type="button" data-open-sheet="dav-guide"><i class="fas fa-list-check"></i>挂载步骤</button>
           </div>
 
-          <p class="ui-note login-note" id="davLogin" hidden><a id="davLoginLink" href="./login.html?redirect=%2Fwebdav.html">登录</a>后查看完整连接信息。</p>
-          <p class="ui-note">客户端常以明文保存密码。请用独立密码并始终使用 HTTPS。</p>
+          <p class="ui-note login-note" id="davLogin" hidden>登录后可查看用户名与完整连接信息。<a id="davLoginLink" href="./login.html?redirect=%2Fwebdav.html">去登录</a></p>
+          <p class="ui-note">客户端通常需要明文保存密码，建议单独设置，并始终走 HTTPS。</p>
         </section>
 
         <!-- MCP -->
@@ -252,7 +304,7 @@
             <div class="ui-row">
               <span class="ui-row__icon is-purple"><i class="fas fa-robot"></i></span>
               <span class="ui-row__body">
-                <span class="ui-row__title">AI 工具</span>
+                <span class="ui-row__title">MCP</span>
                 <span class="ui-row__sub">Streamable HTTP</span>
               </span>
               <span class="ui-badge" id="mcpBadge">检测中</span>
@@ -275,7 +327,7 @@
             <button class="btn btn--lg" type="button" data-open-sheet="mcp-clients"><i class="fas fa-code"></i>客户端配置</button>
           </div>
 
-          <p class="ui-note">Token 仅在创建时显示一次。可用工具受后台开关限制。</p>
+          <p class="ui-note">Token 只在创建时显示一次；工具还受后台的可用工具开关约束。</p>
         </section>
       </main>
 
@@ -309,17 +361,17 @@
         <div class="ui-group">
           <div class="ui-field">
             <label class="ui-field__label" for="probeUser">用户名</label>
-            <input id="probeUser" type="text" autocomplete="off" spellcheck="false" />
+            <input id="probeUser" type="text" placeholder="用户名" autocomplete="off" spellcheck="false" />
           </div>
           <div class="ui-field">
             <label class="ui-field__label" for="probePass">密码</label>
-            <input id="probePass" type="password" autocomplete="new-password" />
+            <input id="probePass" type="password" placeholder="密码" autocomplete="new-password" />
           </div>
         </div>
         <div class="ui-actions">
           <button class="btn btn--lg btn--primary" type="button" id="probeBtn"><i class="fas fa-plug-circle-check"></i>测试</button>
         </div>
-        <p class="ui-note" id="probeResult" role="status"></p>
+        <p class="ui-note" id="probeResult">填入账号密码，验证服务端是否可达。</p>
       </div>
     </section>
 
@@ -395,7 +447,7 @@
         <div class="ui-actions">
           <button class="btn btn--lg btn--primary" type="button" id="mcpTest"><i class="fas fa-satellite-dish"></i>测试</button>
         </div>
-        <p class="ui-note" id="mcpTestResult" role="status">验证能否列出工具。</p>
+        <p class="ui-note" id="mcpTestResult">填入 API Token，验证能否列出工具。</p>
       </div>
     </section>
 
@@ -466,7 +518,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
           <span class="mini-chip"><i class="fas fa-trash"></i>删除</span>
           <span class="mini-chip"><i class="fas fa-file-lines"></i>文本片段</span>
         </div>
-        <p class="ui-note">后台开关控制工具可用性，Token scope 限定操作权限。</p>
+        <p class="ui-note">后台开关决定「哪些工具可用」，Token scope 决定「这个 Token 能做什么」。</p>
       </div>
     </section>
 
@@ -626,12 +678,13 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
         function loadSettings() {
           $("davStatusRetry").hidden = true;
           setBadge($("davBadge"), null, "检测中");
-          $("davMeta").textContent = "";
+          $("davMeta").textContent = "正在读取配置";
           return fetch("/api/manage/settings", { credentials: "include" })
             .then(function (res) {
               if (res.status === 401) {
                 showLogin();
                 setBadge($("davBadge"), null, "登录后可见");
+                $("davMeta").textContent = "登录后台可查看配置";
                 return null;
               }
               if (!res.ok) throw new Error("无法读取 WebDAV 配置");
@@ -645,7 +698,7 @@ bearer_token_env_var = "KVAULT_API_TOKEN"</code></pre>
               setBadge($("davBadge"), enabled, enabled ? "已开启" : "未开启");
               $("davMeta").textContent = enabled
                 ? (w.readOnly ? "只读" : "读写") + " · " + (backendLabels[w.backend] || w.backend || "—")
-                : "";
+                : "未开启";
               if (w.username) {
                 davUserValue = w.username;
                 $("davUser").textContent = w.username;

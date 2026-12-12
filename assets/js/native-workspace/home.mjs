@@ -66,8 +66,8 @@ export const HomeView = {
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
-      <header class="nv-page-title">
-        <h1 id="nv-home-title">{{ admin ? '我的云盘' : '访客传输' }}</h1>
+      <header class="nv-page-title"><div><p class="nv-kicker">{{ admin ? '工作台' : '访客工作台' }}</p>
+        <h1 id="nv-home-title">{{ admin ? '我的云盘' : '文件传输' }}</h1></div>
         <div class="nv-library-pins" v-if="admin">
           <a :href="w.href('files',categoryRoute('',true))" @click.left.exact.prevent="w.navigate('files',categoryRoute('',true))">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 2.9 5.9 6.5 1-4.7 4.5 1.1 6.5L12 18l-5.8 2.9 1.1-6.5-4.7-4.5 6.5-1Z"/></svg>收藏</a>
@@ -84,14 +84,14 @@ export const HomeView = {
           <button type="button" class="kv-transfer-drop nv-home-drop" :class="{dragover:dragged}" :data-native-upload-ready="w.auth.checking || w.auth.covered ? null : ''"
             :disabled="w.auth.checking || w.auth.covered" aria-label="选择文件上传" @click="w.uploadTo()" @dragenter="drag" @dragleave="drag" @drop="drag">
             <span class="kv-transfer-drop__icon" aria-hidden="true"><folder-art/></span>
-            <strong class="kv-transfer-drop__title">{{dragged?'松开以上传':'选择文件'}}</strong>
-            <small class="kv-transfer-drop__hint">拖入文件或粘贴截图</small>
+            <strong class="kv-transfer-drop__title"><svg aria-hidden="true"><use href="#nv-upload"/></svg>{{dragged?'松开以上传':'选择文件'}}</strong>
+            <small class="kv-transfer-drop__hint">也可拖入文件，或粘贴截图</small>
           </button>
         </section>
         <section v-else-if="canReceive" class="ui-group nv-home-card nv-home-receive" aria-labelledby="nv-receive-title" data-smoothed-surface>
           <div class="nv-home-card-heading"><span class="ui-row__icon nv-home-mark" aria-hidden="true"><svg><use href="#nv-air"/></svg></span>
-            <h2 id="nv-receive-title">接收文件</h2></div>
-          <button type="button" class="btn btn--primary" :disabled="!canOpenAir" @click="receive">输入发送方的六位连接码</button>
+            <div><h2 id="nv-receive-title">接收文件</h2><p>使用发送方提供的六位连接码配对。</p></div></div>
+          <button type="button" class="btn btn--primary" :disabled="!canOpenAir" @click="receive">输入连接码</button>
         </section>
 
         <section v-if="admin" class="ui-group nv-home-card nv-home-types" aria-labelledby="nv-types-heading" data-smoothed-surface>
@@ -106,13 +106,13 @@ export const HomeView = {
           <div class="nv-home-section-title"><h2 id="nv-tools-heading">常用工具</h2></div>
           <div class="nv-tools">
             <a class="ui-row" v-if="admin" :href="w.href('shares',{shareTab:'collect',path:'',collectDraft:false})" @click.left.exact.prevent="w.navigate('shares',{shareTab:'collect',path:'',collectDraft:false})">
-              <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-inbox"/></svg></span><b class="ui-row__title">收文件</b><span aria-hidden="true">›</span></a>
+              <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-inbox"/></svg></span><span class="ui-row__body"><b class="ui-row__title">收文件</b><small class="ui-row__sub">管理收件链接</small></span><span aria-hidden="true">›</span></a>
             <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon is-purple" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>
-              <b class="ui-row__title">密码库</b><span aria-hidden="true">↗</span></a>
+              <span class="ui-row__body"><b class="ui-row__title">密码库</b><small class="ui-row__sub">独立安全空间</small></span><span aria-hidden="true">↗</span></a>
             <a class="ui-row" href="/show" target="_blank" rel="noopener noreferrer" aria-label="公开影像展，新标签页打开"><span class="ui-row__icon is-green" aria-hidden="true"><svg><use href="#nv-image"/></svg></span>
-              <b class="ui-row__title">公开影像展</b><span aria-hidden="true">↗</span></a>
-            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，WebDAV 与 MCP，新标签页打开" title="WebDAV 与 MCP"><span class="ui-row__icon nv-home-neutral" aria-hidden="true"><svg><use href="#nv-folder"/></svg></span>
-              <b class="ui-row__title">外部接入</b><span aria-hidden="true">↗</span></a>
+              <span class="ui-row__body"><b class="ui-row__title">公开影像展</b><small class="ui-row__sub">浏览公开作品</small></span><span aria-hidden="true">↗</span></a>
+            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，新标签页打开"><span class="ui-row__icon nv-home-neutral" aria-hidden="true"><svg><use href="#nv-folder"/></svg></span>
+              <span class="ui-row__body"><b class="ui-row__title">外部接入</b><small class="ui-row__sub">WebDAV 与 MCP</small></span><span aria-hidden="true">↗</span></a>
           </div>
         </section>
       </div>

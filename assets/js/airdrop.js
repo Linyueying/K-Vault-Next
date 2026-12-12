@@ -490,11 +490,12 @@
 
       statusTitle() {
         const map = {
+          choose: '在设备间传文件',
           joining: '输入对方的连接码',
           waiting: '等待对方连接',
           review: '等待确认文件风险',
           linked: '已连接',
-          picking: '选择文件（可多选）',
+          picking: '选择中转节点与文件',
           uploading: '正在上传到存储节点',
           staged: '已送达存储节点',
           'waiting-file': '等待对方发送文件',
@@ -508,19 +509,21 @@
 
       statusSub() {
         const map = {
-          choose: '请在两台设备上打开本站。',
-          waiting: this.phase === 'waiting' && this.qrSvg ? '请对方扫码或输码，连接后选文件。' : '请对方输入连接码，连接后选文件。',
+          choose: '两台设备打开本站，一端发送，另一端接收。',
+          joining: '输入 6 位数字，或扫描发送方的二维码。',
+          waiting: this.phase === 'waiting' && this.qrSvg ? '请对方扫码或输入连接码，配对后再选文件。' : '请对方输入连接码，配对后再选文件。',
           review: '确认前浏览器不会下载文件。',
-          linked: this.role === 'send' ? '请选择文件。' : '等待对方选择文件。',
-          uploading: '上传后检查文件类型。有风险提示时需对方确认。',
+          linked: this.role === 'send' ? '对方已就位，选好节点和文件即可发送。' : '连接已建立，等对方选择文件。',
+          picking: this.nodeList.length > 1 ? '选择中转节点，再选取要发送的文件（可多选）。' : `中转节点：${this.backendLabel} · 单文件上限 ${this.maxLabel}。`,
+          uploading: '上传后会检查文件类型。有风险提示时，等待对方决定是否接收。',
           staged: '文件已就绪，等待对方接收。',
-          'waiting-file': '请保持此页打开。',
+          'waiting-file': '保持此页打开，文件到达后会在这里显示。',
           downloading: this.session?.fileCount ? `已接收 ${this.doneCount} / ${this.session.fileCount} 个文件` : '',
           /* 内置浏览器（微信/QQ）里下载根本落不了盘，已引导去系统浏览器重开。
              这里给出明确出口，避免用户以为是卡住了。 */
-          guard: '微信或 QQ 内无法保存文件。请点右上角「···」选「在浏览器打开」，或复制本页链接到系统浏览器接收。',
+          guard: '微信 / QQ 内置浏览器无法保存文件，请点右上角「···」选择「在浏览器打开」，或复制本页链接到系统浏览器 —— 对方发来的文件还在等你接收。',
           done: this.role === 'send' ? '对方已接收文件。' : '文件已交给浏览器保存。',
-          failed: this.errorMsg || '请重新投送。'
+          failed: this.errorMsg || '可以重新开始一次投送。'
         };
         return map[this.phase] || '';
       },
@@ -1589,6 +1592,7 @@
               <i class="ad-orbit__ripple"></i>
               <span>${art.air}</span>
             </div>
+            <h3 v-if="preserveSession" class="ad-stage__title">{{ statusTitle }}</h3>
             <p>{{ statusSub }}</p>
           </div>
           <div class="ad-roles" role="group" aria-label="选择此设备的用途" :aria-busy="busy">
@@ -1596,7 +1600,7 @@
               <span class="ad-role__icon">${art.send}</span>
               <span class="ad-role__text">
                 <strong>{{ busy ? '正在创建连接…' : '发送文件' }}</strong><br v-if="!preserveSession">
-                <small>{{ maySend ? '生成连接码' : '登录后可发送' }}</small>
+                <small>{{ maySend ? '创建连接，等待对方加入' : '登录后可发送' }}</small>
               </span>
               <span v-if="preserveSession && maySend" class="ad-role__chevron">${art.more}</span>
             </button>
@@ -1631,6 +1635,7 @@
           <div v-if="transferring" class="ad-progress kv-transfer-card">
             <span class="kv-transfer-card__icon" aria-hidden="true"><i class="fas" :class="role === 'send' ? 'fa-upload' : 'fa-arrow-down'"></i></span>
             <div class="kv-transfer-card__body">
+              <strong class="kv-transfer-card__name">{{ role === 'send' ? '正在发送文件' : '正在接收文件' }}</strong>
               <div class="kv-transfer-card__meta"><span class="kv-transfer-card__status">{{ Math.round(activeProgress * 100) }}%</span></div>
               <progress class="kv-transfer-progress" :value="activeProgress" max="1" :aria-label="role === 'send' ? '上传进度' : '接收进度'"></progress>
             </div>
@@ -1664,8 +1669,8 @@
 
         <!-- 收端：输入连接码 / 扫码 -->
         <div class="ad-join" v-if="role === 'recv' && phase === 'joining'">
-          <input class="ad-code-input" :value="joinCode" placeholder="6 位数字"
-                 @input="updateJoinCode" @keyup.enter="joinRoom" aria-label="连接码" aria-description="6 位数字"
+          <input class="ad-code-input" :value="joinCode" placeholder="6 位数字连接码"
+                 @input="updateJoinCode" @keyup.enter="joinRoom" aria-label="连接码"
                  autocomplete="off" spellcheck="false" inputmode="numeric" enterkeyhint="go" dir="ltr" />
           <div class="ad-actions">
             <button class="ad-btn ad-btn--primary" @click="joinRoom" :disabled="busy">
@@ -1679,7 +1684,7 @@
             <video ref="scanVideo" muted playsinline></video>
           </div>
           <button class="ad-back" @click="backToChoose">
-            ${art.back}<span>重新选择</span>
+            ${art.back}<span>返回重新选择</span>
           </button>
         </div>
 
@@ -1710,7 +1715,7 @@
         <!-- 已选文件清单（多文件） -->
         <div class="ad-files" v-if="role === 'send' && selectedFiles.length">
           <div class="ad-files__head">
-            <span>已选 {{ selectedFiles.length }} 个文件</span>
+            <span>已选择 {{ selectedFiles.length }} 个文件</span>
             <span v-if="totalSelectedSize">{{ formatSizeLabel(totalSelectedSize) }}</span>
           </div>
           <div class="ad-files__list">
@@ -1718,7 +1723,7 @@
               <span class="ad-file__icon kv-transfer-card__icon" aria-hidden="true"><i :class="fileIcon(f)"></i></span>
               <span class="kv-transfer-card__body">
                 <span class="ad-file__name kv-transfer-card__name">{{ f.name }}</span>
-                <span class="kv-transfer-card__meta">{{ formatSizeLabel(f.size) }} · {{ f.kind === 'local' ? '本地' : '云端' }}</span>
+                <span class="kv-transfer-card__meta">{{ formatSizeLabel(f.size) }} · 来自{{ f.kind === 'local' ? '本地' : '云端' }}</span>
               </span>
               <!-- 只有选文件阶段可移除；传输/完成后这颗 × 只是视觉噪音，直接不渲染 -->
               <button class="btn btn--ghost btn--icon btn--sm" v-if="phase === 'picking'" @click="removeFile(i)" title="移除" aria-label="移除文件">

@@ -93,17 +93,16 @@ export const ConsistencySettings={
     return ()=>{
       if(ws.auth.status!=='admin'||ws.route.section!=='settings'||ws.route.group!=='maintenance')return null;
       const c=panel.value;
-      if(!c)return h('div',{class:'ns-card'},[btn('打开一致性检查',()=>open(props.initialTarget||null)),hint('全局或抽样核对索引，只读，不修改或删除文件。')]);
+      if(!c)return h('div',{class:'ns-card'},[h('h3','数据一致性'),hint('按索引逐批核对，或只做抽样。不会修改、修复或删除文件。'),btn('打开一致性检查',()=>open(props.initialTarget||null))]);
       const s=c.s,global=kind.value==='global',running=global?s.globalCheckState==='running':s.consistencyBusy;
       const retry=c.retry(),blocked=c.needsTelegram(kind.value)&&retry>now.value;
       const progress=s.globalCheckProgress,summary=global?s.globalConsistencySummary():s.consistencySummary();
       const canResume=global?!!progress&&!['running','done','idle'].includes(s.globalCheckState):s.consistencyQueue.length>0&&!running;
       return h('div',{class:'ns-card','data-native-consistency':''},[
-        h('div',{class:'ns-panel-head'},[h('h3',{ref:head,tabindex:-1},'数据一致性检查'),btn('关闭检查面板',()=>{clear();if(props.initialTarget)emit('close-focused');})]),
-        hint('只读检查。新增文件可能不在本轮范围内，分片抽查不代表完整内容校验。'),
+        h('h3',{ref:head,tabindex:-1},'数据一致性检查'),btn('关闭检查面板',()=>{clear();if(props.initialTarget)emit('close-focused');}),hint('所有请求均为只读；新增文件不保证纳入本轮全局范围。分片抽查不代表完整内容校验。'),
         h('fieldset',{class:'ns-tools'},[h('legend','检查范围'),...[['global','全局记录'],['sample','抽样'],...(target.value?[[target.value.kind,target.value.label]]:[])].map(([k,t])=>
           h('label',{key:k},[h('input',{type:'radio',name:'ns-check-scope',checked:kind.value===k,onChange:()=>mode(c,k)}),t]))]),
-        !target.value?hint('单项检查请从「文件」选择文件或目录。'):null,
+        !target.value?hint('要检查某个文件或目录，请先在文件管理选中该项。'):null,
         ['global','folder'].includes(kind.value)?h('label',{class:'ns-tick'},[h('input',{type:'checkbox',checked:global?s.globalCheckTelegram:s.consistencyTelegram,
           disabled:running||retry>now.value,onChange:e=>{if(global)s.setGlobalConsistencyTelegram(e.target.checked);else s.setFolderConsistencyTelegram(e.target.checked);}}),'同时核对 Telegram（可能触发限流）']):null,
         h('div',{class:'ns-actions'},[btn('开始新检查',()=>void run(c,false),running||blocked),

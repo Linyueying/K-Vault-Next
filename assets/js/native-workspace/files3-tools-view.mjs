@@ -79,7 +79,7 @@ export function useNativeFileTools(ws,files,owner='files'){
     if(!panel.value&&e?.currentTarget)focusBack=e.currentTarget;
   }
   function startCollect(){const p=files.folder(),store=rs.backends?.[rs.defaultStorage]?rs.defaultStorage:['r2','telegram'].find(s=>rs.backends?.[s]);
-    if(!active()||rs.kind!=='links'||!files.mayFolder(p)||!store){error.value='请选择有效目录和可用的收件存储。';return;}
+    if(!active()||rs.kind!=='links'||!files.mayFolder(p)||!store){error.value='请先进入真实目录，并确认有可用的收件存储。';return;}
     edit('collect-create',{path:p,label:'目标目录：'+(p||'根目录')},()=>active()&&rs.kind==='links'&&files.mayFolder(p),{storage:store,days:7,maxFiles:20,fileMiB:10,totalMiB:100});}
   watch(()=>compose.value&&panel.value==='links'&&rs.ready&&active()&&files.mayFolder(files.folder()),ok=>{
     if(ok){compose.value=false;startCollect();} // An explicit legacy collect+folder may open a draft. No POST until manual confirmation.
@@ -108,10 +108,10 @@ export function useNativeFileTools(ws,files,owner='files'){
     qr.value=null;if(!active()||as.needsReview||fence.review||fence.busy||as.busy||!valid())return;
     const raw=read();if(kind==='collect'&&(!as.secret||raw!==as.secret))return; // Never regenerate a previous capability from an inbox row.
     const shape=privateQrShape(browser.QRCode,kind,raw,location.origin);
-    if(!shape){error.value='无法在本机生成二维码，请复制链接。';return;}
+    if(!shape){error.value='此链接无法在本机生成二维码，可手动复制链接。';return;}
     error.value='';qr.value={...shape,label:kind==='collect'?'一次性收件链接二维码':'分享链接二维码'};
   },{disabled:Boolean(as.needsReview||as.busy||fence.busy||fence.review)});}
-  const metricLabels={total:'总数',active:'生效中',expired:'已过期',passwordProtected:'口令保护',totalFiles:'文件数（按合集计）',missingFiles:'未找到的文件'};
+  const metricLabels={total:'总数',active:'生效中',expired:'已过期',passwordProtected:'口令保护',totalFiles:'收录成员（按合集计）',missingFiles:'未找到的成员'};
   const summary=k=>{
     if(!['shares','bundles'].includes(k)||rs.error||!rs.ready)return null;
     if(!rs.stats)return message('服务器未返回可核对的分享统计。');
@@ -156,23 +156,22 @@ export function useNativeFileTools(ws,files,owner='files'){
       r.storage==='telegram'&&['mp_open','mp_cleanup','tg_discard'].includes(r.state)&&btn('核对原频道定位',()=>getLocators(r))]);
     return binRow(r,t,valid);}
   function drawEditor(){const cfg=editor.value,k=cfg.kind,collect=k==='collect-create',editing=k.startsWith('edit-');return h('form',{class:'nf3-form',onSubmit:e=>{e.preventDefault();const fields={...form.value};if(editing){for(const key of ['title','description','slug','days','password'])if(!fields.dirty[key])delete fields[key];}stage(k,cfg.target,cfg.valid,fields);}},[
-    h('h4',labels[k]),message(cfg.target.label),editing&&message('未改动项保留原设置。旧记录可能不显示标题和说明。'),field(collect?'收件标题':'分享标题','title','text',{maxlength:collect?80:200,required:collect}),
+    h('h4',labels[k]),message(cfg.target.label),editing&&message('未改动的字段保持原设置；部分旧索引列表不返回原分享标题和说明。'),field(collect?'收件标题':'分享标题','title','text',{maxlength:collect?80:200,required:collect}),
     ...(collect?[h('div',{class:'nf3-field'},[h('span','收件存储'),group(['r2','telegram'].filter(s=>rs.backends?.[s]).map(s=>btn(s==='r2'?'私有 R2':'Telegram',()=>{form.value.storage=s;},{'aria-pressed':String(form.value.storage===s)})))]),
       field('可收文件数','maxFiles','number',{min:1,max:500}),field('单文件上限（MiB）','fileMiB','number',{min:1,max:2048}),field('总上限（MiB）','totalMiB','number',{min:1,max:4096})]
-      :[field('说明','description','text',{maxlength:2000}),field(k==='edit-bundle'?'合集短链名（只读）':'短链名（可选）','slug','text',{maxlength:64,autocomplete:'off',readonly:k==='edit-bundle'}),
-        field(editing?'新口令（留空不变）':'访问口令（可选）','password','password',{maxlength:200,autocomplete:'new-password'}),
+      :[field('说明','description','text',{maxlength:2000}),field(k==='edit-bundle'?'原合集短链名（不能直接改名）':'短链名（可选）','slug','text',{maxlength:64,autocomplete:'off',readonly:k==='edit-bundle'}),
+        field(editing?'新口令（留空保留原设置）':'访问口令（可选）','password','password',{maxlength:200,autocomplete:'new-password'}),
         k==='share-folder'&&h('label',[h('input',{type:'checkbox',checked:form.value.recursive,onChange:e=>{form.value.recursive=e.target.checked;}}),' 包含子目录'])]),
-    field(collect?'有效天数':editing?'有效天数（留空不变，0 为永久）':'有效天数（0 为永久）','days','number',{min:collect?1:0,max:collect?30:3650}),group([h('button',{type:'submit'},'核对并继续'),btn('取消',wipe)])]);}
+    field(collect?'有效天数':editing?'有效天数（留空保留，0 为永久）':'有效天数（0 为永久）','days','number',{min:collect?1:0,max:collect?30:3650}),group([h('button',{type:'submit'},'核对并继续'),btn('取消',wipe)])]);}
   function shareSelected(e){const snapshot=files.selected();if(snapshot.length<2||snapshot.length>100||!snapshot.every(files.mayFile)||!show('bundles',e))return;
     edit('share-set',{keys:snapshot.map(r=>r.name),label:`选中的 ${snapshot.length} 个文件`},()=>snapshot.every(files.mayFile));}
   function tools(k){const current=files.folder(),selected=files.selected();
     if(k==='shares'||k==='bundles')return group([
       k==='bundles'&&current&&files.mayFolder(current)&&btn('分享当前目录',e=>withFolder('share-folder',e)),selected.length>1&&btn(`分享所选 ${selected.length} 项`,()=>{
         const snapshot=selected.slice();edit('share-set',{keys:snapshot.map(r=>r.name),label:`选中的 ${snapshot.length} 个文件`},()=>snapshot.every(files.mayFile));})]);
-    if(k==='links')return group([compose.value&&!files.mayFolder(files.folder())&&message('目录尚未核实，不会改用根目录。'),btn('新建收件链接',startCollect,{disabled:!rs.ready||!files.mayFolder(current)||!(rs.backends?.r2||rs.backends?.telegram)}),rs.ready&&!(rs.backends?.r2||rs.backends?.telegram)&&message('没有可用的收件存储。'),
-      h('details',{class:'ns-collect-tools'},[h('summary','收件设置与清理'),group([
-        ...['r2','telegram'].filter(s=>rs.backends?.[s]&&rs.defaultStorage!==s).map(s=>btn('设为默认：'+(s==='r2'?'私有 R2':'Telegram'),()=>stage('collect-set-default-storage',{label:s},()=>rs.kind==='links'&&rs.backends?.[s],{storage:s}))),
-        btn('核对并清理待处理项',()=>stage('collect-cleanup',{label:'已到期的待清理收件'},()=>rs.kind==='links'&&rs.ready),{disabled:!rs.ready})])])]);
+    if(k==='links')return group([compose.value&&!files.mayFolder(files.folder())&&message('目标目录尚未核实，不会改用根目录。'),btn('新建收件链接',startCollect,{disabled:!rs.ready||!files.mayFolder(current)||!(rs.backends?.r2||rs.backends?.telegram)}),rs.ready&&!(rs.backends?.r2||rs.backends?.telegram)&&message('没有可用的收件存储。'),
+      ...['r2','telegram'].filter(s=>rs.backends?.[s]&&rs.defaultStorage!==s).map(s=>btn('默认使用 '+(s==='r2'?'私有 R2':'Telegram'),()=>stage('collect-set-default-storage',{label:s},()=>rs.kind==='links'&&rs.backends?.[s],{storage:s}))),
+      btn('核对并清理待处理项',()=>stage('collect-cleanup',{label:'已到期的待清理收件'},()=>rs.kind==='links'&&rs.ready),{disabled:!rs.ready})]);
     if(k==='inbox')return group([btn('返回收件链接',e=>show('links',e))]);
     return h('div',{class:'nf3-actions nf-bin-tools'},[btn('核对目录任务',async()=>{await refreshPanel();if(active()&&rs.kind==='trash'&&rs.ready&&rs.next===null&&!rs.error){writes.reconcileJobs(rs.rows);error.value='已核对回收站，未自动继续任务。';}},{'aria-label':'核对目录任务状态',disabled:rs.busy||as.busy>0}),
       current&&files.mayFolder(current)&&btn('回收当前目录',e=>withFolder('trash-folder',e)),
@@ -181,7 +180,7 @@ export function useNativeFileTools(ws,files,owner='files'){
     const animated=appearance&&rs.rows.length<=40,rowsTag=animated?Vue.TransitionGroup:'ul';
     const local=embedded(k),contextual=!local,id=inline?'nshare-panel-heading':local?'nf-bin-heading':'nf3-heading';
     return h(local?'section':'dialog',local?{class:inline?'nshare-panel':'nshare-panel nf-bin-panel','aria-labelledby':id}:{ref:dialog,class:'nf3-dialog','data-share-surface':k==='trash'?undefined:'context','aria-labelledby':id,onCancel:e=>{e.preventDefault();dismiss();}},[
-      h('div',{class:['nf3-head',local&&k!=='inbox'&&'ns-panel-label']},[h('h3',{id,ref:heading,tabindex:-1},titles[k]),!local&&btn('关闭',dismiss,{'aria-label':'关闭文件工具'})]),
+      h('div',{class:'nf3-head'},[h('h3',{id,ref:heading,tabindex:-1},titles[k]),!local&&btn('关闭',dismiss,{'aria-label':'关闭文件工具'})]),
       as.busy>0&&message(`正在确认 ${as.busy} 项操作，请勿重复提交。`),error.value&&message(error.value),as.feedback&&message(as.feedback),
       (as.needsReview||fence.review)&&h('div',{class:'nf3-confirm'},[message('未知结果不会重放。先刷新并核对实际列表，再决定下一步。'),
         fence.review&&(!inline||k!==fence.review)?btn('前往对应分享列表核对',()=>ws.navigate('shares',{shareTab:fence.review==='bundles'?'bundles':'files'})):
@@ -196,12 +195,12 @@ export function useNativeFileTools(ws,files,owner='files'){
           l&&k==='inbox'&&h('div',{class:'nf3-confirm'},[message(`原频道定位 ${l.total} 条，最多显示前 100 条。`),...l.items.map(i=>h('p',i.name+' · '+i.status)),
             ['mp_cleanup','tg_discard'].includes(l.row.state)&&h('label',[h('input',{type:'checkbox',checked:checked.value,onChange:e=>{checked.value=e.target.checked;}}),' 我已在原频道核对并删除残留']),
             checked.value&&btn('登记人工核对',()=>stage('collect-confirm-telegram-cleanup',listedTarget(l.row,k),()=>rowIs(l.row,k)&&locators.value===l,{attested:true})),btn('隐藏定位信息',()=>{locators.value=null;checked.value=false;})]),
-          rs.error&&group([message(rs.error),btn('重试读取',reader.retry)]),rs.busy&&(appearance&&!rs.ready?appearance.displayState(k,'loading'):message(k==='trash'?'正在读取回收站…':'正在读取此面板…')),
-          rs.ready&&!filtered.value.length&&!rs.error&&(appearance?appearance.displayState(k,rs.rows.length?'filter':'empty'):h('div',{class:'nv-empty',role:'status'},[binGlyph(false,'nv-empty-mark'),h('span','没有可显示的记录。')])),
+          rs.error&&group([message(rs.error),btn('重试读取',reader.retry)]),rs.busy&&(appearance&&!rs.ready?appearance.displayState(k,'loading'):message('正在读取此面板…')),
+          rs.ready&&!filtered.value.length&&!rs.error&&(appearance?appearance.displayState(k,rs.rows.length?'filter':'empty'):k==='trash'?h('div',{class:'nv-empty',role:'status'},[binGlyph(false,'nv-empty-mark'),h('span','没有可显示的记录。')]):message('没有可显示的记录。')),
           !contextual&&filtered.value.length>0&&h(rowsTag,{...(animated?{name:'list',tag:'ul'}:{}),class:k==='trash'?'nf3-rows nf-file-rows':'nf3-rows','aria-label':titles[k]+'列表'},animated?{default:()=>filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))}:filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))),group([filtered.value.length>limit.value&&btn('显示更多',()=>{limit.value+=30;}),rs.next!==null&&btn('读取下一批',reader.next,{disabled:rs.busy})])])]);}
   // The header is presentation-only. It sees checked totals (or null), never underlying secret fields or unverified counts.
   function listDisplay(){const ok=inline&&active(),locked=Boolean(!ok||editor.value||as.confirmation||as.busy||as.secret||as.link);
-    return {locked,inbox:panel.value==='inbox',canRefresh:!locked&&!rs.busy&&Boolean(panel.value),stats:ok&&rs.ready&&!rs.error?rs.stats:null,count:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)?rs.stats?.total??null:null};}
+    return {locked,canRefresh:!locked&&!rs.busy&&Boolean(panel.value),stats:ok&&rs.ready&&!rs.error?rs.stats:null,count:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)?rs.stats?.total??null:null};}
   function refreshCurrent(){if(listDisplay().canRefresh){qr.value=null;return refreshPanel();}}
   return {listDisplay,refreshCurrent,show,visit,render,shareFile,trashFile,shareSelected,trashFolder:e=>withFolder('trash-folder',e),shareFolder:e=>withFolder('share-folder',e),fence,canCopy:()=>!as.busy&&!as.needsReview&&!fence.busy&&!fence.review};
 }

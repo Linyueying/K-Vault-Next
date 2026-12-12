@@ -344,7 +344,7 @@ export const FilesView = {
     const tree = () => {
       const nodes = treeOpen.value ? treeSlice(children.value,expanded.value,treeCap.value) : [];
       return h('details',{class:'nf-tree',open:treeOpen.value,onToggle:e => { treeOpen.value = e.currentTarget.open; }},[
-        h('summary','目录树'),treeOpen.value && h('div',{class:'nf-tree-items'},[
+        h('summary','浏览目录树'),treeOpen.value && h('div',{class:'nf-tree-items'},[
           button('根目录',() => openFolder(''),{class:'nf-tree-root'}),...nodes.slice(0,treeCap.value).map(({node,level}) => {
             const hasChildren = children.value.has(node.path); const isOpen = expanded.value.has(node.path);
             return h('div',{key:node.path,class:'nf-tree-row',style:{'--nf-depth':Math.min(level,5)}},[
@@ -360,6 +360,7 @@ export const FilesView = {
       return h('li',{class:['nf-entry nf-dir',active&&'is-selected'],key:'dir:'+node.path},[
         button([icon(node,true,false,active),h('span',{class:'nf-identity'},[h('strong',node.name)])],
           () => selecting.value?specialties.toggle(node.path,'folder'):openFolder(node.path),{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
+        mode.value==='list'?[dataCell('—','time'),dataCell('—','size'),dataCell('—','storage')]:null,
         selecting.value&&specialties.selection(node.path,'folder'),
         ...menu.render(menuKey,'目录操作：'+node.name,()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(node.path),()=>{
           const [rename,move]=organizer.folderButtons(node.path);
@@ -373,8 +374,6 @@ export const FilesView = {
       const name = displayName(row); const meta = row.metadata; const size = meta.fileSize == null ? '—' : kv?.formatBytes?.(meta.fileSize) || '—';
       const storage=fileStorages[readStorage(meta.storageType)]||'—', time=timeText(meta.TimeStamp);
       const dir = isFolderPath(meta.folderPath) ? meta.folderPath : null;
-      const context=[isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':''].filter(Boolean).join(' · ');
-      const details=[size,storage].filter(text=>text!=='—').join(' · ');
       const href = '/preview.html?' + new URLSearchParams({url:fileHref(row),title:name,...(meta.fileSize > 0 ? {size:String(meta.fileSize)} : {})});
       const managed=!isReceipt && io.mayOpen(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
@@ -388,8 +387,8 @@ export const FilesView = {
           else preview(row,e);
         }},[icon(row,false,managed&&!previewCovered(),chosen),h('span',{class:'nf-identity'},[
           h('strong',name),
-          (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
-            [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])]),
+          h('small',{class:isReceipt||cross.value?'nf-caption nf-caption--always':'nf-caption'},
+            [isReceipt?'索引待确认':'',cross.value&&dir!==null?dir||'根目录':'',size!=='—'?size:'',storage!=='—'?storage:''].filter(Boolean).join(' · '))])]),
         mode.value==='list'?[dataCell(time,'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
         selecting.value&&managed&&specialties.selection(row,'file'),
         ...menu.render('file:'+row.name,'文件操作：'+name,()=>mayRead(row),()=>{
@@ -421,18 +420,17 @@ export const FilesView = {
     }));}
     return () => {
       if (workspace.auth.status !== 'admin' || !seen.value) return h('section',{class:'nf-view','aria-label':'文件'},[
-        h('h2','文件'),h('p',{class:'nf-note'},workspace.auth.status === 'pending' ? '正在验证身份…' : '仅管理员可管理文件。')]);
+        h('h2','文件'),h('p',{class:'nf-note'},workspace.auth.status === 'pending' ? '确认身份后显示文件。' : '文件管理仅对已验证的管理员开放。')]);
       if(workspace.route.tool==='trash')return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
         heading(),tools.render()]);
       if (!filesQuery(route.value)) return h('section',{class:'nf-view','aria-label':'文件'},[h('h2','文件'),
-        fileAreas(),note('目录或筛选无效，未读取文件。',() => change({...directoryLink(''),storage:'',favorite:false}),'清除筛选并返回根目录')]);
+        fileAreas(),note('目录或筛选条件无效，尚未读取文件。',() => change({...directoryLink(''),storage:'',favorite:false}),'清除条件，回到根目录')]);
       const {category,path,q} = route.value, all = entries.value;
-      const filterCount = Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite);
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
       return h('section',{class:'nf-view','aria-labelledby':'nf-title'},[
         heading(),
         h('div',{class:'nf-card nf-classic-toolbar'},[
-          h('div',{class:'nf-pathline'},[cross.value?h('span',{class:'nf-cross-label'},'全部目录'):crumbs(),
+          h('div',{class:'nf-pathline'},[cross.value?h('span',{class:'nf-cross-label'},category?`${fileCategories[category]} · 全部目录`:'全部目录'):crumbs(),
             (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步'),
             !cross.value&&state.folderReady&&tree()]),
           h('div',{class:'nf-searchline'},[
@@ -455,7 +453,7 @@ export const FilesView = {
                 }},Object.entries(fileSorts).map(([id,label])=>h('option',{key:id,value:id},label)));
                   return productChoice?withDirectives(control,[[productChoice]]):control;})()
               ]),
-              button([glyph('filter'),h('span','筛选'),filterCount>1?h('i',{class:'nf-filter-count'},filterCount):null],
+              button([glyph('filter'),h('span','筛选'),(category||route.value.storage||route.value.favorite)?h('i',{class:'nf-filter-count'},Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite)):null],
                 ()=>{filterOpen.value=!filterOpen.value;},{class:'nf-filter-trigger',title:'筛选','aria-label':'筛选','aria-expanded':String(filterOpen.value),'aria-controls':'nf-file-filters'}),
               h('div',{class:'kv-segment nf-view-toggle',role:'group','aria-label':'显示选项'},[['grid','平铺视图'],['list','列表视图']].map(([id,label])=>
                 button(glyph(id),()=>switchMode(id),{class:'kv-segment__item','aria-label':label,title:label,'aria-pressed':String(mode.value===id)})))
@@ -473,24 +471,23 @@ export const FilesView = {
               ])])
             ])
           ])]):null),
-          h(Transition,{name:'collapse'},()=>filterCount?h('div',{class:'collapse'},[
+          h(Transition,{name:'collapse'},()=>category||route.value.storage||route.value.favorite?h('div',{class:'collapse'},[
             h('div',{class:'collapse__inner'},[h('div',{class:'nf-active-filters'},[
               category&&button(fileCategories[category]+' ×',()=>change({category:'',scope:'folder'})),
               route.value.storage&&button(fileStorages[route.value.storage]+' ×',()=>change({storage:''})),
               route.value.favorite&&button('仅收藏 ×',()=>change({favorite:false})),
-              // For an all-library query, clearing every filter also restores folder scope.
-              (filterCount>1||(!category&&route.value.scope==='all'))&&button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}))
+              button('清除筛选',()=>change({storage:'',favorite:false,category:'',scope:'folder'}))
             ])])]):null),
         ]),
         h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[!cross.value&&path&&io.mayUpload()&&button('回收当前目录',e=>tools.trashFolder(e)),!cross.value&&checkLinks.folder(path)&&button('核对当前目录',()=>checkLinks.openFolder(path)),!cross.value&&path&&io.mayUpload()&&button('分享当前目录',e=>tools.shareFolder(e)),selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
           selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
         tools.render(), organizer.render(), specialties.toolbar(), specialties.render(),
-        located.phase==='loading' && note('正在查找文件…'),
-        located.phase==='more' && note('已查部分索引，暂未找到。',bookmark.more,'继续定位'),
-        located.phase==='error' && note('暂时无法核对，文件未更改。',bookmark.more),
-        located.phase==='missing' && note('索引中未找到文件，未上传或更改。'),
+        located.phase==='loading' && note('正在索引中定位指定文件…'),
+        located.phase==='more' && note('已核对部分索引，尚未定位文件。',bookmark.more,'继续定位'),
+        located.phase==='error' && note('暂时无法核对目标文件，未更改文件。',bookmark.more),
+        located.phase==='missing' && note('当前索引中没有找到该文件；未执行上传或其他操作。'),
         !cross.value && state.folderError && note(state.folderError,io.retryFolders),
-        folderMissing && note('目录不存在或已移动，不会上传到根目录。',() => openFolder(''),'回到根目录'),
+        folderMissing && note('目录不存在或已移动。不会改为上传到根目录。',() => openFolder(''),'回到根目录'),
         state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
         h('div',{class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&all.length>0&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
@@ -499,9 +496,9 @@ export const FilesView = {
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.busy && note('正在读取文件…'),
         state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
-          (state.after ? note('本批无匹配项，还有记录待查。') : !state.folderBusy && !state.folderError && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
+          (state.after ? note('这批记录没有匹配项，还有记录未搜索。') : !state.folderBusy && !state.folderError && empty(route.value.favorite ? '没有匹配的收藏文件。' : q || category || route.value.storage ? '没有匹配的文件。' : '这个目录是空的。',q||category||route.value.storage||route.value.favorite)),
         h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',revealMore) : state.after && !state.listError ?
-          button('读取下一批',io.next,{disabled:state.busy}) : null,
+          button('继续读取下一批',io.next,{disabled:state.busy}) : null,
           state.listReady&&!state.listError&&all.length>0&&h('span',{class:'nf-total'},'已显示 '+Math.min(cap.value,all.length)+' 项'),
           all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),
         ]),

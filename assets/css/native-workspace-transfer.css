@@ -8,14 +8,14 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-page-title h1 { margin:0; font-size:clamp(1.7rem,3.5vw,2.25rem); line-height:1.2; letter-spacing:-.045em }
 .ntx-inline #ntx-content { max-width:52rem; min-width:0 }
 .ntx-switch { margin-bottom:var(--sp-4) }
+.ntx-section-title { margin:var(--sp-5) 0 var(--sp-2); font-size:var(--fs-lg); line-height:1.3; letter-spacing:-.02em }
 .ntx-heading,.ntx-line,.ntx-setting,.ntx-options>summary { display:flex; align-items:center; gap:var(--sp-2) }
 .ntx-heading,.ntx-line,.ntx-setting { justify-content:space-between }
 .ntx small,.ntx-hint { color:var(--text-muted); font-size:var(--fs-sm) }
 .ntx-glyph { display:inline-block; width:1.1rem; height:1.1rem; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; vertical-align:middle }
-.ntx-config,.ntx-group,.ntx-url,.ntx-msg { margin:var(--sp-3) 0; padding:0 var(--sp-4); background:var(--glass-surface-flat);
+.ntx-config,.ntx-group,.ntx-empty,.ntx-url,.ntx-msg { margin:var(--sp-3) 0; padding:0 var(--sp-4); background:var(--glass-surface-flat);
   border:1px solid var(--glass-border); border-radius:var(--r-md) }
-.ntx-msg,.ntx-url { padding:var(--sp-4) }
-.ntx-empty { padding-block:var(--sp-3); text-align:center }
+.ntx-msg,.ntx-empty,.ntx-url { padding:var(--sp-4) }
 .ntx-empty,.ntx-hint { margin-block:var(--sp-2); color:var(--text-muted); font-size:var(--fs-sm) }
 .ntx-config .ntx-dest { border-bottom:1px solid var(--glass-border); padding-block:0 }
 .ntx-setting,.ntx-options>summary { min-height:48px; line-height:1.35 }
@@ -38,12 +38,7 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-options[open]>:last-child:not(summary) { margin-bottom:var(--sp-2) }
 .ntx-actions,.ntx-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2) }
 .ntx-drop:has(button:enabled) { cursor:pointer }
-.ntx-drop.kv-transfer-drop { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:var(--sp-2) var(--sp-4); padding:var(--sp-3) }
-.ntx-drop .kv-transfer-drop__title { margin:0; display:flex; align-items:center; gap:var(--sp-2); font-size:var(--fs-md); font-weight:580 }
-.ntx-drop .kv-transfer-drop__icon { width:var(--h-ctrl); height:var(--h-ctrl); margin:0 }
-.ntx-drop .kv-transfer-drop__icon svg { width:1.25rem; height:1.25rem }
-.ntx-drop .ntx-actions { justify-content:center }
-.ntx-row-actions>a { display:inline-flex; align-items:center; min-height:var(--h-ctrl-lg); font-size:var(--fs-sm) }
+.ntx-drop .ntx-actions { justify-content:center; margin-top:var(--sp-3) }
 .ntx-row-actions { gap:var(--sp-1) }
 .ntx-row-actions:has(>button,>a) { margin-top:var(--sp-1) }
 @media(max-width:640px) { .ntx .btn { max-width:100%; white-space:normal; height:auto; min-height:var(--h-ctrl-lg) } }
@@ -61,10 +56,10 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-list a { color:var(--primary-dark) }
 html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
 .ntx-url,.ntx-search,.ntx-url label { display:grid; gap:var(--sp-2) }
+.ntx-url>h2,.ntx-history>h2 { margin-top:0 }
 .ntx-url label,.ntx-search { font-size:var(--fs-sm); font-weight:600 }
-.ntx-url textarea { resize:vertical; min-height:5rem; font-weight:400 }
+.ntx-url textarea { resize:vertical; min-height:5rem }
 .ntx-search { max-width:36rem }
-.ntx-search input[type=search] { min-height:var(--h-ctrl-lg); font-weight:400 }
 .ntx-url-actions { justify-content:flex-end }
 .ntx-check { flex:none; align-self:center; display:grid; place-items:center; min-width:44px; min-height:44px; margin-inline-start:calc(0px - var(--sp-2)) }
 .ntx-check input { accent-color:var(--primary) }
@@ -76,16 +71,6 @@ html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
   .ntx .ntx-check { margin-inline:calc(0px - var(--sp-2)) }
   .ntx-history .kv-transfer-card__icon { width:30px; height:30px }
   .ntx-line { align-items:flex-start; flex-wrap:wrap; gap:var(--sp-1) var(--sp-2) }
-}
-/* Keep both destination rows and the URL action above the dock on short phones. */
-@media (max-width:640px) and (max-height:640px) {
-  .ntx-inline .ntx-inner .ntx-page-title { min-height:0; margin-bottom:var(--sp-2) }
-  .ntx-inline .ntx-switch { margin-bottom:var(--sp-2) }
-  .ntx-inline .ntx-config,.ntx-inline .ntx-url { margin-block:var(--sp-2) }
-  .ntx-inline .ntx-url { padding-block:var(--sp-2); gap:var(--sp-1) }
-  .ntx-inline .ntx-url label { gap:var(--sp-1) }
-  .ntx-inline .ntx-url textarea { min-height:3.5rem; height:3.5rem }
-  .ntx-inline .ntx-config .ntx-dest,.ntx-inline :is(.ntx-url,.ntx-config)>.ntx-options>summary { min-height:var(--h-ctrl-lg) }
 }
 @media (prefers-reduced-motion:no-preference) {
   html:not([data-perf=low]) .ntx-drop .kv-transfer-drop__icon { transition:transform var(--dur-base) var(--ease-apple) }

@@ -201,6 +201,7 @@
 .ntx-inline .ntx-config :is(.ntx-dest,.ntx-setting+.ntx-setting) { border-color:var(--nv-hairline) }
 .ntx-inline .ntx-config .ntx-glyph { color:var(--nv-accent) }
 .ntx-inline .ntx-setting,.ntx-inline .ntx-options>summary { font-size:var(--fs-md); min-height:52px }
+.ntx-inline .ntx-section-title { font-size:var(--fs-xl); font-weight:640 }
 .ntx-inline .kv-transfer-card__status {
   padding:.18rem .5rem; background:color-mix(in srgb,currentColor 10%,transparent);
   border-radius:var(--r-pill); font-size:var(--fs-sm); line-height:1.45;

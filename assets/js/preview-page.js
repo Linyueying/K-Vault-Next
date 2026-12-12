@@ -130,7 +130,7 @@
         try {
           state.fileUrl = resolveRequestedUrl();
           if (!state.fileUrl) {
-            showStatus("预览链接不完整", "请重新打开完整链接。", "error");
+            showStatus("缺少预览参数", "请提供 file、f 或 url 参数。", "error");
             return;
           }
           if (getLocalFileId(state.fileUrl)) {
@@ -215,7 +215,7 @@
         }
         if (response.status === 410) {
           setFilePassword("");
-          showStatus("链接已失效", "分享已过期，请联系分享者。", "error");
+          showStatus("链接已失效", "该分享链接已过期。", "error");
           return true;
         }
         return false;
@@ -277,16 +277,13 @@
 
         const title = document.createElement("strong");
         title.className = "password-gate-title";
-        title.textContent = "请输入分享者提供的访问密码";
+        title.textContent = "该文件需要访问密码";
         gate.appendChild(title);
 
-        if (message) {
-          const desc = document.createElement("span");
-          desc.className = "password-gate-desc";
-          desc.setAttribute("role", "alert");
-          desc.textContent = message;
-          gate.appendChild(desc);
-        }
+        const desc = document.createElement("span");
+        desc.className = "password-gate-desc";
+        desc.textContent = message || "请输入分享者提供的访问密码后重试。";
+        gate.appendChild(desc);
 
         const form = document.createElement("form");
         form.className = "password-gate-form";
@@ -295,18 +292,16 @@
         input.type = "password";
         input.autocomplete = "current-password";
         input.placeholder = "访问密码";
-        input.setAttribute("aria-label", "访问密码");
         form.appendChild(input);
 
         const submit = document.createElement("button");
         submit.type = "submit";
-        submit.textContent = "解锁";
+        submit.textContent = "解锁预览";
         form.appendChild(submit);
         gate.appendChild(form);
 
         const errorBox = document.createElement("span");
         errorBox.className = "password-gate-error";
-        errorBox.setAttribute("role", "alert");
         errorBox.hidden = true;
         gate.appendChild(errorBox);
 
@@ -420,12 +415,10 @@
       function updateHeader() {
         document.title = `${state.fileName} | K-Vault`;
         els.fileName.textContent = state.fileName;
-        els.fileName.title = state.fileName;
         // A display-title override may omit the file’s extension.
         const iconName = getExtension(state.fileName) ? state.fileName : urlPathName(state.fileUrl);
         els.fileKindIcon.className = KVault.fileIconClass(iconName, state.contentType);
         els.fileType.textContent = displayTypeName(state.kind, state.extension);
-        els.fileType.title = els.fileType.textContent;
         if (state.fileSize > 0) {
           els.fileSize.hidden = false;
           els.fileSize.textContent = formatSize(state.fileSize);
@@ -452,9 +445,7 @@
           summary: "安全摘要",
           text: "文本"
         };
-        if (!ext) return names[kind] || "文件";
-        if (!names[kind] || kind === "summary" || names[kind].startsWith(suffix)) return suffix;
-        return `${names[kind]} · ${suffix}`;
+        return `${names[kind] || "暂不支持"} · ${suffix}`;
       }
 
       function formatSize(bytes) {
@@ -474,11 +465,11 @@
         icon.textContent = state.kind === "video" || state.kind === "audio" ? "▶" : "◉";
 
         const title = document.createElement("strong");
-        title.textContent = "加载预览";
+        title.textContent = "点击加载预览";
 
         const detail = document.createElement("span");
         const sizeText = state.fileSize > 0 ? ` · ${formatSize(state.fileSize)}` : "";
-        detail.textContent = `${displayTypeName(state.kind, state.extension)}${sizeText}。点击后才读取文件。`;
+        detail.textContent = `${displayTypeName(state.kind, state.extension)}${sizeText}。预览器会在点击后再读取文件内容。`;
 
         button.append(icon, title, detail);
         button.addEventListener("click", async () => {
@@ -545,7 +536,7 @@
         } else if (["docx", "xlsx", "pptx"].includes(state.kind)) {
           await renderOpenXml(state.kind);
         } else {
-          showStatus("暂不支持此格式", "请下载后用本地应用打开。", "info");
+          showStatus("此格式暂不支持在线预览", "可以直接下载后用本地应用打开。");
         }
       }
 
@@ -635,7 +626,7 @@
       }
 
       async function renderEnhancedFileViewer() {
-        showStatus("正在加载增强预览…");
+        showStatus("正在启动增强预览", "命中重型业务附件，将按需加载专用浏览器端渲染器。");
         await loadEnhancedViewerEngine();
 
         clearViewer();
@@ -830,7 +821,7 @@
         iframe.title = state.fileName;
         const source = new URL(state.authUrl || state.fileUrl);
         if (!/^https?:$/.test(source.protocol) && !/^data:application\/pdf[;,]/i.test(source.href)) {
-          showStatus("无法内嵌此 PDF", "请下载后用阅读器打开。", "info");
+          showStatus("此 PDF 来源无法内嵌", "可以下载后使用本地阅读器打开。", "info");
           return;
         }
         source.hash = "toolbar=1&navpanes=0&view=FitH";
@@ -845,7 +836,7 @@
       }
 
       async function renderText() {
-        showStatus("正在读取文本…");
+        showStatus("正在读取文本", "请稍候");
         const text = await fetchText("文本");
         clearViewer();
         els.viewer.appendChild(KVaultPreviewText.createPlainView(text));
@@ -897,7 +888,7 @@
       }
 
       async function renderMarkdown() {
-        showStatus("正在读取 Markdown", "只读预览，不执行脚本。");
+        showStatus("正在渲染 Markdown", "以只读阅读面展示，不执行文档中的脚本。");
         const text = await fetchText("Markdown");
         clearViewer();
         els.viewer.appendChild(KVaultPreviewText.createMarkdownView(text));
@@ -905,7 +896,7 @@
       }
 
       async function renderJson() {
-        showStatus("正在解析 JSON…");
+        showStatus("正在解析 JSON", "会先在浏览器本地格式化，解析失败时回退为源码预览。");
         const text = await fetchText("JSON");
         const view = KVaultPreviewText.createJsonView(text, textDataOptions());
         clearViewer();
@@ -914,14 +905,14 @@
       }
 
       async function renderTableData() {
-        showStatus("正在读取表格…");
+        showStatus("正在读取表格数据", "CSV/TSV 会转换成可横向滚动的只读表格。");
         const text = await fetchText("表格");
         const view = KVaultPreviewText.createTableView(text, state.extension, textDataOptions());
         if (view) {
           clearViewer();
           els.viewer.appendChild(view);
         } else {
-          showStatus("暂无完整表格行", "当前读取范围内未找到完整行。", "info");
+          showStatus("暂无完整表格行", "当前读取范围内没有完整数据行。", "info");
         }
         appendTextBudgetNotice();
       }
@@ -943,10 +934,15 @@
       async function renderArchive() {
         const ext = state.extension;
         if (!LOCAL_ARCHIVE_EXTS.has(ext)) {
-          renderCapabilitySummary("压缩包", "不自动下载解压。请下载后查看目录。");
+          renderCapabilitySummary({
+            title: "压缩包已识别",
+            detail: "此压缩格式已进入增强预览候选。增强引擎不可用时，K-Vault 不会在本地回退模式整包下载解析，避免大文件阻塞浏览器。",
+            category: "归档容器",
+            notes: [["策略", "ZIP/JAR/TAR/TAR.GZ 可本地读取目录。"], ["建议", "RAR、7Z、XZ、ZST 等格式使用增强预览或下载到本地工具打开。"]]
+          });
           return;
         }
-        showStatus("正在读取压缩包目录…");
+        showStatus("正在读取压缩包目录", "仅在需要时解析目录，避免一次性展开大文件。");
         const response = await fetchFileContent("压缩包");
         const buffer = await response.arrayBuffer();
 
@@ -976,14 +972,18 @@
           }
         }
 
-        renderCapabilitySummary("压缩包", "无法读取目录，请下载后查看。");
+        renderCapabilitySummary({
+          title: "压缩包已识别",
+          detail: "当前轻量预览已支持 ZIP/JAR 目录读取和 TAR/TAR.GZ 目录读取。RAR、7Z、BZ2、XZ 需要更重的 WASM 解压器，建议下载或后续接入专用渲染器。",
+          category: "归档容器"
+        });
       }
 
       function renderArchivePage(title, entries, source) {
         const visibleEntries = entries.filter((entry) => !entry.name.endsWith("/")).slice(0, 500);
         const wrapper = createPagedView("archive-view", "archive-page");
         const page = wrapper.firstElementChild;
-        appendPageHeading(page, title, `共 ${entries.length} 项，显示前 ${visibleEntries.length} 个文件。`);
+        appendPageHeading(page, title, `共识别 ${entries.length} 个条目，当前展示前 ${visibleEntries.length} 个文件。`);
         page.appendChild(createDataSummary([
           ["格式", state.extension.toUpperCase()],
           ["文件数", String(entries.filter((entry) => !entry.isDirectory).length)],
@@ -1122,9 +1122,9 @@
       }
 
       async function renderFont() {
-        showStatus("正在加载字体样张…");
+        showStatus("正在加载字体样张", "字体只会临时注册到当前预览页。");
         if (!("FontFace" in window)) {
-          showStatus("浏览器不支持字体预览", "请下载后用字体管理器查看。", "error");
+          showStatus("当前浏览器不支持 FontFace 预览", "可以下载字体后用本地字体管理器查看。", "error");
           return;
         }
 
@@ -1145,7 +1145,7 @@
 
         const wrapper = createPagedView("font-view", "font-page");
         const page = wrapper.firstElementChild;
-        appendPageHeading(page, "字体样张", "字体仅在此页加载，不会安装到系统。");
+        appendPageHeading(page, "字体样张", "使用浏览器字体接口在本页临时加载，离开预览后不会写入系统。");
         page.appendChild(createDataSummary([
           ["格式", state.extension.toUpperCase()],
           ["大小", state.fileSize > 0 ? formatSize(state.fileSize) : "未知"],
@@ -1171,11 +1171,15 @@
 
       async function renderEmail() {
         if (state.extension === "msg") {
-          renderCapabilitySummary("Outlook 邮件", "不执行邮件中的脚本。请下载后用邮件应用查看。");
+          renderCapabilitySummary({
+            title: "Outlook 邮件已识别",
+            detail: "MSG 属于复合二进制邮件容器。增强预览可用时会交给 File Viewer 邮件渲染器；本地回退模式提供安全摘要，避免误读私有二进制内容。",
+            category: "邮件归档"
+          });
           return;
         }
 
-        showStatus("正在本地解析邮件…");
+        showStatus("正在解析邮件", "会在浏览器本地提取头信息、正文和附件清单。");
         const text = await (await fetchFileContent("邮件")).text();
         const mailText = state.extension === "mbox" ? firstMboxMessage(text) : text;
         const parsed = parseEmailMessage(mailText);
@@ -1185,7 +1189,7 @@
         wrapper.className = "email-view";
         const page = document.createElement("article");
         page.className = "email-page";
-        appendPageHeading(page, parsed.subject || "邮件预览", "只读预览，不执行邮件脚本。");
+        appendPageHeading(page, parsed.subject || "邮件预览", "只读展示邮件头信息、正文和附件名称，不执行邮件中的脚本。");
 
         const header = document.createElement("div");
         header.className = "email-header";
@@ -1356,28 +1360,147 @@
         return template.content.textContent.replace(/\n{3,}/g, "\n\n").trim();
       }
 
-      // 未能展示正文时，只显示文件信息和下一步。格式识别不触发内容读取。
-      function renderCapabilitySummary(category, detail) {
-        const ext = state.extension;
-        if (!category) {
-          const groups = [
-            [OFFICE_COMPAT_EXTS, "办公文档"],
-            [TYPESET_EXTS, ext === "ofd" ? "OFD 版式文档" : "排版文档"],
-            [CAD_EXTS, "工程图纸", "不执行不可信的二进制指令。请用专业软件查看图层。"],
-            [DRAWING_EXTS, "绘图文件"],
-            [MINDMAP_EXTS, "脑图"],
-            [GEO_EXTS, "地理数据", "未解析坐标，请下载后用地图软件查看。"],
-            [MODEL_EXTS, "三维模型"],
-            [EBOOK_EXTS, "电子书"],
-            [EDA_EXTS, "电子设计文件", "请下载后用专业软件查看。预览不能替代电气或几何校核。"],
-            [DATA_ASSET_EXTS, "数据文件", "不执行 WASM 或展开未知二进制内容。请用本地工具查看。"]
-          ];
-          if (["psd", "ai", "eps"].includes(ext)) category = "设计文件";
-          else [, category, detail] = groups.find(([extensions]) => extensions.has(ext)) || [null, "文件", "不会执行未知格式，请下载后用本地应用查看。"];
+      function renderCapabilitySummary(options = {}) {
+        const info = getCapabilityInfo(state.extension);
+        const title = options.title || info.title;
+        const detail = options.detail || info.detail;
+        const category = options.category || info.category;
+        const notes = options.notes || info.notes;
+        const wrapper = createPagedView("summary-view", "summary-page");
+        const page = wrapper.firstElementChild;
+
+        const icon = document.createElement("div");
+        icon.className = "summary-icon";
+        icon.textContent = (state.extension || "文件").slice(0, 3).toUpperCase();
+        page.appendChild(icon);
+        appendPageHeading(page, title, detail);
+        page.appendChild(createDataSummary([
+          ["格式", state.extension ? state.extension.toUpperCase() : "未知"],
+          ["类别", category],
+          ["大小", state.fileSize > 0 ? formatSize(state.fileSize) : "未知"],
+          ["处理", "安全摘要"]
+        ]));
+
+        const stack = document.createElement("div");
+        stack.className = "summary-stack";
+        for (const item of notes) {
+          const chip = document.createElement("div");
+          chip.className = "summary-chip";
+          const strong = document.createElement("strong");
+          strong.textContent = item[0];
+          const span = document.createElement("span");
+          span.textContent = item[1];
+          chip.append(strong, span);
+          stack.appendChild(chip);
         }
-        const format = ext ? " · " + ext.toUpperCase() : "";
-        const size = state.fileSize > 0 ? " · " + formatSize(state.fileSize) : "";
-        showStatus(category + format + size, detail || "仅显示文件信息，请下载后用本地应用查看。", "info");
+        page.appendChild(stack);
+
+        clearViewer();
+        els.viewer.appendChild(wrapper);
+      }
+
+      function getCapabilityInfo(ext) {
+        const groups = [
+          {
+            match: ["doc", "dot", "rtf", "odt", "xls", "xlsb", "xlt", "xltm", "ods", "fods", "numbers", "ppt", "odp"],
+            title: "Office 兼容文档已识别",
+            category: "办公文档",
+            detail: "增强预览可用时会交给 File Viewer 的 Office 链路处理；本地回退模式会保留文件信息和下载入口。",
+            notes: [["覆盖", "包含旧版 Word、Excel、PPT、RTF、OpenDocument 等业务文档。"], ["建议", "若需要完全还原版式，可保持增强预览资产可访问。"]]
+          },
+          {
+            match: ["ofd"],
+            title: "OFD 版式文档已识别",
+            category: "国产版式文档",
+            detail: "增强预览可用时会交给 OFD 浏览器端渲染器；回退模式提供安全摘要和下载入口。",
+            notes: [["场景", "电子发票、公文、归档材料。"], ["边界", "OFD 高保真渲染需要专用解析器。"]]
+          },
+          {
+            match: ["eml", "msg", "mbox"],
+            title: "邮件归档已识别",
+            category: "邮件",
+            detail: "EML/MBOX 会尽量在本地提取正文和附件名；MSG 可交给增强预览邮件链路，回退时只做安全摘要。",
+            notes: [["安全", "邮件 HTML 不会执行脚本。"], ["附件", "增强预览可进一步处理邮件中的附件预览。"]]
+          },
+          {
+            match: ["dwg", "dxf", "dwf", "dwfx", "xps"],
+            title: "工程图纸已识别",
+            category: "工程图纸（CAD/DWF）",
+            detail: "K-Vault 已识别工程图纸类型。当前轻量预览提供安全摘要，完整矢量/图层渲染建议后续接入专用 CAD 渲染器。",
+            notes: [["边界", "不在浏览器里执行不可信二进制指令。"], ["建议", "业务侧优先提供 PDF、DXF 或受控 CAD 预览服务。"]]
+          },
+          {
+            match: ["drawio", "dio", "excalidraw", "mermaid", "mmd", "plantuml", "puml"],
+            title: "绘图/流程图已识别",
+            category: "绘图文件",
+            detail: "增强预览可用时会尝试渲染 Draw.io、Excalidraw、Mermaid、PlantUML 等图形；回退模式给出安全摘要。",
+            notes: [["场景", "架构图、流程图、白板草图、UML。"], ["策略", "图形渲染属于按需加载能力，不进入后台首屏。"]]
+          },
+          {
+            match: ["xmind"],
+            title: "XMind 脑图已识别",
+            category: "脑图",
+            detail: "增强预览可用时会解析 XMind 包结构并渲染脑图；回退模式保留安全摘要。",
+            notes: [["场景", "知识结构、会议纪要、项目规划。"], ["建议", "需要高质量脑图缩放时使用增强预览链路。"]]
+          },
+          {
+            match: ["geojson", "kml", "gpx", "shp"],
+            title: "地理数据已识别",
+            category: "地理数据",
+            detail: "增强预览可用时会尝试转为 GeoJSON 并渲染点线面；回退模式不解析坐标数据。",
+            notes: [["场景", "轨迹、边界、轻量 GIS 数据。"], ["边界", "复杂坐标系和大体积 SHP 需要专用渲染器。"]]
+          },
+          {
+            match: ["psd", "ai", "eps"],
+            title: "设计资产已识别",
+            category: "设计文件",
+            detail: "当前提供文件摘要。PSD 图层、AI/PDF-backed 文件和 EPS 需要专用解析器才能高保真展示。",
+            notes: [["可落地能力", "图片类资产仍会直接走浏览器原生解码。"], ["建议", "设计源文件可同时导出 PNG/SVG 作为快速预览。"]]
+          },
+          {
+            match: ["sqlite", "sqlite3", "db", "parquet", "avro", "wasm", "webarchive"],
+            title: "结构化数据已识别",
+            category: "数据资产",
+            detail: "当前提供安全摘要。SQLite、Parquet、Avro 和 WASM 需要按需加载 WASM 与后台线程后才适合完整解析。",
+            notes: [["安全", "不执行 WASM，也不展开未知二进制内容。"], ["建议", "大数据文件优先在业务层提供抽样或分页索引。"]]
+          },
+          {
+            match: ["glb", "gltf", "obj", "stl", "ply", "fbx", "dae", "3ds", "3mf", "usd", "usdz", "kmz", "step", "stp", "iges", "igs", "ifc"],
+            title: "三维 / BIM 文件已识别",
+            category: "三维模型",
+            detail: "当前提供安全摘要。完整三维预览需要 Three.js 加载器或更重的几何 WASM 内核。",
+            notes: [["推荐格式", "浏览器预览优先使用 GLB/GLTF。"], ["边界", "STEP/IFC/IGES 通常需要专业几何内核。"]]
+          },
+          {
+            match: ["epub", "umd"],
+            title: "电子书已识别",
+            category: "电子书",
+            detail: "增强预览可用时会读取目录与章节资源；回退模式提供安全摘要。",
+            notes: [["场景", "培训手册、长篇阅读材料。"], ["策略", "正文解析按需执行，避免大文件阻塞。"]]
+          },
+          {
+            match: ["olb", "dra", "gds", "oas", "oasis"],
+            title: "EDA 文件已识别",
+            category: "电子设计附件",
+            detail: "增强预览可用时会尝试读取版图或封装结构；回退模式只做安全摘要。",
+            notes: [["场景", "元件库、封装图纸、芯片版图初筛。"], ["边界", "预览不替代专业电气/几何校核。"]]
+          },
+          {
+            match: ["typ", "typst"],
+            title: "专业文档类型已识别",
+            category: "排版文档",
+            detail: "当前提供安全摘要。此类格式可后续按业务优先级接入独立渲染器，避免拖慢普通文件首屏。",
+            notes: [["策略", "命中格式后再加载重型依赖。"], ["建议", "常用附件优先沉淀为 PDF、Markdown、图片或稳定交换格式。"]]
+          }
+        ];
+
+        const found = groups.find((group) => group.match.includes(ext));
+        return found || {
+          title: "文件类型已识别",
+          category: "其他文件",
+          detail: "当前格式暂未提供高保真在线渲染，K-Vault 会保留下载和直链能力。",
+          notes: [["下一步", "可按真实业务样本补充专用预览链路。"], ["安全", "未知格式不会在预览页执行。"]]
+        };
       }
 
       function createPagedView(wrapperClass, pageClass) {
@@ -1415,11 +1538,11 @@
 
       async function renderOpenXml(kind) {
         if (!("DecompressionStream" in window)) {
-          showStatus("浏览器不支持本地 Office 预览", "请更新浏览器或下载后打开。", "error");
+          showStatus("当前浏览器不支持本地 Office 解压预览", "请使用最新版 Chrome、Edge 或 Firefox，或下载文件后打开。", "error");
           return;
         }
 
-        showStatus("正在本地解析文档", "不会发送到外部预览服务。");
+        showStatus("正在解析文档", "文档会在浏览器本地渲染，不会发送到外部预览服务。");
         const response = await fetchFileContent("文档");
 
         const zip = await loadZip(await response.arrayBuffer());
