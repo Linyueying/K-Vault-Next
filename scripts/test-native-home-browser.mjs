@@ -181,6 +181,35 @@ test('browser: background/foreground recheck immediately retires private top-lay
   } finally {await f.ctx.close();await browser.close();}
 });
 
+test('browser: native AirDrop keeps keyboard focus and centers the receiver inside the visual viewport',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,guestReceiveAllowed:true,nodes:[{key:'r2',label:'R2',maxBytes:1024}]}};
+  const {ctx,page,errors}=await pageFixture(browser,{width:390,theme:'light',auth});
+  try {
+    await page.goto(origin+'/');
+    const open=page.locator('[data-global-airdrop]'),panel=page.getByRole('dialog',{name:'隔空投送',exact:true});
+    await open.click();
+    const receive=panel.getByRole('button',{name:/接收文件/});
+    await receive.focus();await page.keyboard.press('Tab');
+    assert.ok(await panel.getByRole('button',{name:'提示音'}).evaluate(el=>el===document.activeElement));
+    await page.keyboard.press('Shift+Tab');assert.ok(await receive.evaluate(el=>el===document.activeElement));
+    await receive.click();await panel.getByRole('textbox',{name:'连接码'}).waitFor();
+    assert.ok(await panel.evaluate(el=>el.contains(document.activeElement)),'removing the role button must not drop focus to the page');
+    const centered=await panel.evaluate(el=>{
+      const v=visualViewport;
+      for(const [k,value] of Object.entries({width:358,height:315,offsetLeft:14,offsetTop:155}))
+        Object.defineProperty(v,k,{configurable:true,value});
+      v.dispatchEvent(new Event('resize'));v.dispatchEvent(new Event('scroll'));
+      const r=el.getBoundingClientRect(),input=el.querySelector('input.ad-code-input').getBoundingClientRect();
+      return Math.abs(r.x+r.width/2-v.offsetLeft-v.width/2)<1 && Math.abs(r.y+r.height/2-v.offsetTop-v.height/2)<1 &&
+        input.top>=v.offsetTop && input.bottom<=v.offsetTop+v.height;
+    });
+    assert.ok(centered);await page.keyboard.press('Escape');await panel.waitFor({state:'detached'});
+    assert.ok(await open.evaluate(el=>el===document.activeElement));assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
 test('browser: one dock tracks rapid switches, Back and resize; private views never overlap or wait for motion',
   {skip:!enabled,timeout:50_000},async()=>{
   const browser=await createBrowser();

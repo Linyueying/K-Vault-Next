@@ -581,11 +581,6 @@
       }
     },
 
-    updated() {
-      // A phase swap or disabled submit can remove the focused control before the next Tab.
-      if (this.visible && this.preserveSession && document.activeElement === document.body) this.focusDialog();
-    },
-
     beforeUnmount() {
       ++this.startTicket;
       this.leaving = true;
@@ -634,6 +629,12 @@
         if (this.code && this.token && this.inFlight) {
           this.cancelRoom(true);
         }
+      },
+
+      // The actual dialog renders inside a Transition slot. Its buttons may disappear
+      // between phases even when the outer AirDrop component itself does not update.
+      restorePanelFocus() {
+        if (this.visible && this.preserveSession && document.activeElement === document.body) this.focusDialog();
       },
 
       focusDialog() {
@@ -1560,7 +1561,7 @@
 <transition name="dialog" @before-enter="opener = $event.ownerDocument.activeElement" @after-enter="focusDialog" @after-leave="opener?.focus()">
   <div class="modal-mask modal-mask--center ad-mask" v-if="visible" v-ad-viewport="preserveSession" @click.self="dismissPanel">
     <div ref="dialog" class="modal ad-modal" :data-phase="phase" :data-role="role" role="dialog" aria-modal="true" aria-labelledby="ad-title"
-         @click.stop @keydown.tab="keepTabInside" @keydown.esc.stop="dismissPanel">
+         @vue:updated="restorePanelFocus" @click.stop @keydown.tab="keepTabInside" @keydown.esc.stop="dismissPanel">
       <header class="ad-head" :inert="phase === 'review' || cloudOpen">
         <span class="ad-grip" v-if="!preserveSession" aria-hidden="true"></span>
         <div class="ad-brand">
