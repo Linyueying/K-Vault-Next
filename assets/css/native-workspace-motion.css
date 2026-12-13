@@ -26,7 +26,7 @@
   html:not([data-perf=low]) .nf-view .nf-batch-panel {
     transition:grid-template-rows var(--dur-base) var(--ease-apple)
   }
-  html:not([data-perf=low]) .nf-view .nf-tree .nf-nav-item::before, html:not([data-perf=low]) .nf-tree :is(.nf-disclosure,.nf-glyph) {
+  html:not([data-perf=low]) .nf-view .nf-tree .nf-nav-item::before, html:not([data-perf=low]) .nf-tree :is(.nf-switcher-icon,.nf-glyph) {
     transition:transform var(--dur-base) var(--ease-fluid)
   }
   html:not([data-perf=low]) .nf-view :is(.nf-nav-item,.nf-icon-control,.nf-crumbs button,.nf-tree-row button) {
@@ -140,9 +140,6 @@
 .nf-view button.nf-more.nf-copied::after { content:'✓'; font-size:1rem }
 .nf-mobile-search { transition-property:max-height,opacity,scale,margin-bottom; overflow:clip; max-height:64px; transform-origin:90% 0; overflow-clip-margin:3px }
 .nf-mobile-search[aria-hidden=true] { max-height:0; opacity:0; visibility:hidden; margin-bottom:calc(-1 * var(--nf-gap)) }
-.nf-tree .nf-disclosure { display:inline-block }
-.nf-tree [aria-expanded=true]>.nf-disclosure { transform:rotate(90deg) }
-.nf-tree-items [aria-current=location] { background:var(--primary-surface); color:var(--primary-text) }
 .nf-browser .nf-stage { outline:2px dashed transparent; outline-offset:4px; border-radius:var(--r-md) }
 .nf-browser.nf-dragging .nf-stage { outline-color:var(--primary); background:var(--primary-surface) }
 .nf-selection-bar b { display:inline-block; font-weight:inherit }
@@ -194,9 +191,14 @@
     & .nf-selection-bar.bar-leave-active { animation-duration:.16s }
     & .nf-note,& .nv-empty,& .nf3-confirm { animation:nf-feedback .2s var(--ease-fluid) backwards }
     & .nv-empty>i { animation:nf-choice-in .24s var(--ease-fluid) }
+    & .nf-folders-pop-enter-active,& .nf-folders-pop-leave-active {
+      transition:opacity var(--dur-fast) var(--ease-fluid),translate var(--dur-fast) var(--ease-fluid);
+    }
+    & .nf-folders-pop-enter-from,& .nf-folders-pop-leave-to { opacity:0; translate:0 -4px; pointer-events:none }
+    & .nf-folder-disclosure > .nf-switcher-icon { transition:rotate var(--dur-fast) var(--ease-fluid) }
     & .nf-tree-row { overflow:clip }
     & .nf-branch-enter-active,& .nf-branch-leave-active {
-      transition:max-height .2s var(--ease-fluid),opacity .16s ease;
+      transition:max-height var(--dur-base) var(--ease-fluid),opacity var(--dur-fast) var(--ease-fluid);
       max-height:4rem
     }
     & .nf-branch-enter-from,& .nf-branch-leave-to { max-height:0; opacity:0; pointer-events:none }

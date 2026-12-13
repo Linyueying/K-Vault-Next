@@ -45,6 +45,56 @@ function treeSlice(children, expanded, cap) {
   return result;
 }
 
+/** Directory navigation is distinct from the row's disclosure action.
+ * @param {{path:string,children:Map<string,FolderEntry[]>,expanded:Set<string>,cap:number,enter:(path:string,event:MouseEvent)=>void,toggle:(path:string)=>void,more:()=>void}} props */
+function FolderTreePanel(props) {
+  const {h,TransitionGroup} = (/** @type {any} */ (globalThis)).Vue;
+  const marks = {
+    home:'m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
+    folder:'M3 8V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8Zm0 1h18',
+    check:'m5 12 5 5L20 7',
+    chevron:'m9 5 7 7-7 7',
+    plus:'M12 5v14M5 12h14'
+  };
+  const icon=(/** @type {keyof typeof marks} */ kind)=>h('svg',{
+    class:'nf-switcher-icon',viewBox:'0 0 24 24','aria-hidden':'true',fill:'none',stroke:'currentColor','stroke-width':1.75,
+    'stroke-linecap':'round','stroke-linejoin':'round'
+  },[h('path',{d:marks[kind]})]);
+  const current=(/** @type {string} */ path)=>props.path===path?'location':undefined;
+  const destination=(/** @type {string} */ path,/** @type {string} */ name)=>h('button',{
+    type:'button',class:'nf-folder-destination','aria-current':current(path),title:path||name,onClick:(/** @type {MouseEvent} */ event)=>props.enter(path,event)
+  },[
+    h('span',{class:['nf-folder-badge',!path&&'nf-folder-badge--root']},icon(path?'folder':'home')),
+    h('span',{class:'nf-switcher-name'},name),
+    current(path)&&h('span',{class:'nf-folder-current'},icon('check'))
+  ]);
+  const rows=treeSlice(props.children,props.expanded,props.cap);
+  return h('nav',{id:'nf-folder-switcher','aria-label':'切换目录',class:'nf-folder-switcher','data-smoothed-surface':'',
+    onVnodeMounted:({el})=>{
+      const selected=el.querySelector('.nf-tree-items [aria-current=location]');
+      const list=el.querySelector('.nf-tree-items');
+      if(selected&&list)list.scrollTop=Math.max(0,selected.getBoundingClientRect().top-list.getBoundingClientRect().top-list.clientHeight/2);
+    }
+  },[
+    h('header',{class:'nf-folder-switcher-head'},h('span','切换目录')),
+    h(TransitionGroup,{tag:'ul',name:'nf-branch',class:'nf-tree-items'},()=>[
+      h('li',{key:'root:',class:'nf-tree-root'},destination('','根目录')),
+      ...rows.slice(0,props.cap).map(({node,level})=>{
+        const expanded=props.expanded.has(node.path);
+        return h('li',{key:'branch:'+node.path,class:['nf-tree-row',level>1&&'is-nested',current(node.path)&&'is-current'],
+          style:{'--nf-depth':Math.min(level-1,4)}},[
+          destination(node.path,node.name),
+          props.children.has(node.path)&&h('button',{type:'button',class:'nf-folder-disclosure','aria-expanded':String(expanded),
+            'aria-label':(expanded?'收起 ':'展开 ')+node.path,onClick:()=>props.toggle(node.path)},icon('chevron'))
+        ]);
+      }),
+      rows.length>props.cap&&h('li',{key:'more:',class:'nf-tree-more'},h('button',{
+        type:'button',onClick:props.more,class:'nf-folder-more'
+      },[icon('plus'),h('span','显示更多目录')]))
+    ])
+  ]);
+}
+
 // Only directory browsing and local text searches include folder rows.
 const showsFolders=(route,cross)=>!cross&&!route.storage&&!route.favorite;
 
@@ -214,7 +264,15 @@ export const FilesView = {
     const skeleton=fileSkeleton(Vue,mode);
     const revealMore=()=>{cap.value+=batch;};
     const searchOpen=ref(false), searchInput=ref(null), searchToggle=ref(null);
-    const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch);
+    const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch), treeRoot=ref(null), treeTrigger=ref(null);
+    watch(treeOpen,(open,_,cleanup)=>{
+      if(!open)return;
+      const outside=(/** @type {PointerEvent} */ event)=>{
+        if(treeRoot.value&&!event.composedPath().includes(treeRoot.value))treeOpen.value=false;
+      };
+      document.addEventListener('pointerdown',outside,true);
+      cleanup(()=>document.removeEventListener('pointerdown',outside,true));
+    });
     const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
     const toggleSelection=()=>{selecting.value=!selecting.value;if(!selecting.value)specialties.clearSelection();};
     const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
@@ -261,7 +319,7 @@ export const FilesView = {
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
     const previewCovered = () => workspace.auth.checking || workspace.auth.covered || workspace.auth.status !== 'admin';
     const menu=useFileCommandMenu(Vue,()=>!previewCovered()&&workspace.route.section==='files'&&!workspace.route.tool);
-    watch(previewCovered, covered => { if (covered) {menu.close();closePreview();} else io.scheduleUploads(); },{flush:'sync'});
+    watch(previewCovered, covered => { if (covered) {treeOpen.value=false;menu.close();closePreview();} else io.scheduleUploads(); },{flush:'sync'});
     watch(()=>[workspace.route.section,workspace.route.tool,mode.value,state.rows,state.folders],()=>menu.close(),{flush:'sync'});
     watch(()=>props.compact,()=>{menu.close();treeOpen.value=false;});
     const cleanControls = () => { searchOpen.value=false; selecting.value=false; selected.value = new Map(); menu.close(); treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
@@ -318,7 +376,7 @@ export const FilesView = {
         seen.value = true;
       } else {
         if(wasFiles)presentation.remember();
-        menu.close(); filterOpen.value=false; closePreview();
+        treeOpen.value=false; menu.close(); filterOpen.value=false; closePreview();
       }
       if(workspace.route.section==='files'&&workspace.auth.status==='admin'&&visibleProtection.value!==tools.fence.version)void refreshProtectedIndex();else void io.sync();
     }, {immediate:true});
@@ -490,40 +548,31 @@ export const FilesView = {
       }
       treeOpen.value=!treeOpen.value;
     }
-    function locateTree({el}){
-      const item=el.querySelector('[aria-current=location]');
-      if(item)el.scrollTop=Math.max(0,item.getBoundingClientRect().top-el.getBoundingClientRect().top-el.clientHeight/2);
-    }
-    const tree = (title='目录树') => {
-      const nodes = treeOpen.value ? treeSlice(children.value,expanded.value,treeCap.value) : [];
-      const current = path => route.value.path===path ? 'location' : undefined;
-      return h('div',{class:'nf-tree',
-        onKeydown:e=>{
-          if(e.key!=='Escape'||!treeOpen.value)return;
-          treeOpen.value=false;
-          e.currentTarget.querySelector('.nf-nav-item')?.focus({preventScroll:true});
-        },
-        onFocusout:e=>{if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget))treeOpen.value=false;}
-      },[
-        button(props.compact?[h('span',title),state.folderReady&&glyph('down')]:title,
-          toggleTree,
-          {class:'nf-nav-item',disabled:!state.folderReady,'aria-label':props.compact?title+'，目录树':'目录树',
-            'aria-current':props.compact?'location':undefined,title:route.value.path||'目录树','aria-expanded':String(treeOpen.value)}),
-        h(Transition,{name:'collapse'},()=>treeOpen.value && h('div',{class:'collapse'},[
-          h('div',{class:'collapse__inner'},[h(TransitionGroup,{tag:'div',name:'nf-branch',class:'nf-tree-items',onVnodeMounted:locateTree},()=>[
-            button('根目录',() => openFolder(''),{key:'root:',class:'nf-tree-root','aria-current':current('')}),
-            ...nodes.slice(0,treeCap.value).map(({node,level}) => {
-              const hasChildren = children.value.has(node.path); const isOpen = expanded.value.has(node.path);
-              return h('div',{key:'branch:'+node.path,class:'nf-tree-row',style:{'--nf-depth':Math.min(level,5)}},[
-                hasChildren ? button(h('span',{class:'nf-disclosure','aria-hidden':'true'},'▸'),() => { const set = new Set(expanded.value); if (isOpen) set.delete(node.path); else set.add(node.path); expanded.value = set; },
-                  {'aria-expanded':String(isOpen),'aria-label':(isOpen ? '收起 ' : '展开 ') + node.path}) : h('span',{'aria-hidden':'true'},'·'),
-                button(node.name,() => openFolder(node.path),{title:node.path,'aria-current':current(node.path)}),
-              ]);
-            }),nodes.length > treeCap.value && button('显示更多目录',() => { treeCap.value += batch; },{key:'more:'}),
-          ])])
-        ]))
-      ]);
-    };
+    const tree = (title='目录树') => h('div',{class:'nf-tree',ref:treeRoot,
+      onKeydown:e=>{
+        if(e.key!=='Escape'||!treeOpen.value)return;
+        e.preventDefault();e.stopPropagation();treeOpen.value=false;
+        treeTrigger.value?.focus({preventScroll:true});
+      },
+      onFocusout:e=>{if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget))treeOpen.value=false;}
+    },[
+      button(props.compact?[h('span',title),state.folderReady&&glyph('down')]:title,
+        toggleTree,
+        {class:'nf-nav-item',ref:treeTrigger,disabled:!state.folderReady,'aria-label':props.compact?title+'，目录树':'目录树',
+          'aria-current':props.compact?'location':undefined,title:route.value.path||'目录树',
+          'aria-controls':treeOpen.value?'nf-folder-switcher':undefined,'aria-expanded':String(treeOpen.value)}),
+      h(Transition,{name:'nf-folders-pop',onBeforeEnter:el=>{el.inert=false;},onBeforeLeave:el=>{el.inert=true;}},
+        ()=>treeOpen.value&&h(FolderTreePanel,{
+          path:route.value.path,children:children.value,expanded:expanded.value,cap:treeCap.value,
+          enter:(path,event)=>{
+            if(previewCovered()||!state.folderReady||(path!==''&&!io.hasFolder(path)))return;
+            openFolder(path);
+            if(event.detail===0)void Vue.nextTick(()=>treeTrigger.value?.focus({preventScroll:true}));
+          },
+          toggle:path=>{const set=new Set(expanded.value);if(set.has(path))set.delete(path);else set.add(path);expanded.value=set;},
+          more:()=>{treeCap.value+=batch;}
+        }))
+    ]);
     const compactPath = (path,category) => {
       if(cross.value)return h('div',{class:'nf-cross-label'},[
         button([glyph('back'),'全部文件'],()=>change(library)),

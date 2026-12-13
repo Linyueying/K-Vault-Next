@@ -197,7 +197,6 @@ html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-dang
   html:not([data-perf=low]) .nf-view .nf-file-areas::before { transition:transform var(--dur-base) var(--ease-fluid) }
   html:not([data-perf=low]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
-  html:not([data-perf=low]) .nf-view .nf-tree[open] .nf-tree-items { animation:rowExpandIn var(--dur-fast) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:nf-menu-in .2s var(--ease-fluid) backwards }
   @supports (transition-behavior:allow-discrete) and (overlay:auto) {
     html:not([data-perf=low]) .nf-view .file-action-dialog.is-closing {
@@ -253,14 +252,14 @@ html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item
   .nf-browser .nf-pathline > button.nf-more { font-size:var(--fs-xl); font-weight:750; letter-spacing:.08em }
   .nf-browser .nf-pathline > button .nf-glyph { width:21px; height:21px }
   .nf-pathline > .nf-crumbs,.nf-browser .nf-cross-label { display:flex; align-items:center; gap:var(--sp-2); overflow:visible }
-  .nf-pathline > .nf-crumbs li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
-  .nf-pathline > .nf-crumbs li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
-  .nf-pathline > .nf-crumbs li:last-child { flex:1; justify-content:center }
-  .nf-pathline > .nf-crumbs li:only-child { justify-content:flex-start }
-  .nf-pathline > .nf-crumbs li:first-child:not(:last-child) button,.nf-browser .nf-cross-label button {
+  .nf-pathline > .nf-crumbs > li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
+  .nf-pathline > .nf-crumbs > li:last-child { flex:1; justify-content:center }
+  .nf-pathline > .nf-crumbs > li:only-child { justify-content:flex-start }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:last-child) > button,.nf-browser .nf-cross-label button {
     display:flex; align-items:center; padding:0; gap:2px; color:var(--primary-text); font-size:var(--fs-md); min-height:44px;
   }
-  .nf-pathline > .nf-crumbs li:first-child:not(:last-child) button span { display:block }
+  .nf-pathline > .nf-crumbs > li:first-child:not(:last-child) > button span { display:block }
   .nf-browser .nf-tree button.nf-nav-item,.nf-browser .nf-cross-label strong {
     color:var(--text-main); font-size:var(--fs-xl); font-weight:680; min-height:44px; padding:0; opacity:1;
   }
@@ -270,7 +269,6 @@ html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item
     width:18px; height:18px; padding:3px; border-radius:50%; background:var(--nf-fill); color:var(--text-sub);
   }
   .nf-browser .nf-tree .nf-nav-item[aria-expanded=true] .nf-glyph { transform:rotate(180deg) }
-  .nf-browser .nf-tree-items { white-space:normal }
   .nf-browser .nf-options { width:100%; gap:0; margin:0 }
   .nf-browser .nf-file-sort { margin-right:auto; min-width:0 }
   .nf-browser .nf-file-sort :is(.kv-choice-trigger,select) { max-width:132px; padding-inline-start:2px; font-size:var(--fs-md); min-height:44px }

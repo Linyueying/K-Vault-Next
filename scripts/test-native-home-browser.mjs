@@ -1059,3 +1059,63 @@ test('browser: mobile Files owns the directory commands, with a single dock and 
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 });
+
+test('browser: Files folder switcher shows hierarchy and separates opening a folder from expanding it',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,motion,low] of [[320,'dark','reduce',false],[390,'light','no-preference',false],[1440,'dark','no-preference',true]]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      try {
+        await page.emulateMedia({reducedMotion:motion});
+        if(low)await page.addInitScript(()=>localStorage.setItem('liveEngine','0'));
+        page.setDefaultTimeout(4500);
+        const parent='00 学习',child=parent+'/课程', other='01 文档', grandson=child+'/'+ '超过正常长度的文件夹名称'.repeat(4);
+        const folders=[parent,child,grandson,other,...Array.from({length:43},(_,i)=>'目录 '+(i+10))]
+          .map(path=>({path,fileCount:0}));
+        await page.route('**/api/manage/folders',r=>r.fulfill({json:{folders}}));
+        await page.route('**/api/manage/list?*',r=>{
+          const folder=new URL(r.request().url()).searchParams.get('folder')||'';
+          return r.fulfill({json:{keys:[{name:'report.pdf',metadata:{fileName:'课程讲义.pdf',folderPath:folder,storageType:'r2'}}],after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder='+encodeURIComponent(child));
+        const trigger=page.locator('.nf-tree button.nf-nav-item');
+        await trigger.and(page.locator(':enabled')).waitFor();
+        const url=page.url(), listReads=()=>page.evaluate(()=>performance.getEntriesByType('resource').filter(x=>x.name.includes('/api/manage/list?')).length);
+        await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+        const before=await listReads(), y=await page.locator('.nf-sheet').evaluate(el=>el.getBoundingClientRect().top);
+        await trigger.click();
+        const panel=page.getByRole('navigation',{name:'切换目录'});
+        await panel.waitFor();
+        assert.equal(await trigger.getAttribute('aria-controls'),'nf-folder-switcher');
+        assert.equal(await panel.locator('[aria-current=location]').count(),1);
+        await panel.getByRole('button',{name:'课程',exact:true}).waitFor();
+        assert.equal(await panel.getByRole('button',{name:'课程',exact:true}).getAttribute('aria-current'),'location');
+        const toggle=panel.getByRole('button',{name:'展开 '+child,exact:true});
+        assert.ok((await toggle.boundingBox()).width>=44);
+        assert.ok((await panel.getByRole('button',{name:'课程',exact:true}).boundingBox()).height>=44);
+        await toggle.click();
+        const leaf=panel.locator('.nf-folder-destination').filter({hasText:'超过正常长度'});
+        await leaf.waitFor();
+        assert.equal(page.url(),url);
+        assert.equal(await listReads(),before,'expanding a branch is local');
+        assert.equal(await page.locator('.nf-sheet').evaluate(el=>el.getBoundingClientRect().top),y);
+        assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth));
+        assert.ok(await leaf.evaluate(el=>{const text=el.querySelector('.nf-switcher-name');return text.scrollWidth>text.clientWidth;}));
+        await panel.getByRole('button',{name:'收起 '+child,exact:true}).click();
+        await leaf.waitFor({state:'detached'});
+        await panel.getByRole('button',{name:'显示更多目录',exact:true}).click();
+        assert.equal(await panel.locator('.nf-tree-row').count(),46);
+        await panel.getByRole('button',{name:'课程',exact:true}).focus();
+        await page.keyboard.press('Escape');
+        await panel.waitFor({state:'hidden'});
+        assert.ok(await trigger.evaluate(el=>document.activeElement===el));
+        await trigger.click();
+        await panel.getByRole('button',{name:other,exact:true}).click();
+        await page.waitForURL(u=>u.searchParams.get('folder')===other);
+        await panel.waitFor({state:'hidden'});
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
