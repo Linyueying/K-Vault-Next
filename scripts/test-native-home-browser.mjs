@@ -1310,3 +1310,69 @@ test('browser: desktop workbench keeps the same width when only the long view ne
     }
   } finally {await browser.close();}
 });
+
+test('browser: confirmed transfer actions share one surface and retain separate open and copy controls',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme,touch] of [[320,'dark',true],[390,'light',true],[1440,'light',false]]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:touch});
+      const release=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(6000);
+        await ctx.addInitScript(()=>{
+          const clipboard={writeText:async value=>{window.copiedTransferFixture=value;}};
+          Object.defineProperty(navigator,'clipboard',{value:clipboard});
+        });
+        await ctx.route('**/file/transfer-fixture.txt',r=>r.fulfill({contentType:'text/plain',body:'fixture'}));
+        await page.route('**/api/manage/upload/options',r=>r.fulfill({json:{options:[{
+          id:'r2',label:'R2',maxBytes:1048576,directThreshold:65536,supportsChunkUpload:true}]}}));
+        const fileName='transfer-fixture.txt';
+        const link='/file/'+fileName;
+        let uploads=0;
+        await page.route('**/api/manage/upload/direct',async r=>{
+          uploads++;
+          await release.promise;
+          return r.fulfill({json:[{src:link,fileName,size:7}]});
+        });
+        await page.goto(origin+'/?view=transfers');
+        const view=page.locator('[data-native-transfer-view]');
+        const choosing=page.waitForEvent('filechooser');
+        await view.getByRole('button',{name:'选择文件',exact:true}).click();
+        await (await choosing).setFiles({name:fileName,mimeType:'text/plain',buffer:Buffer.from('fixture')});
+        const card=view.locator('.kv-transfer-card').filter({hasText:fileName});
+        const group=card.getByRole('group',{name:'回执操作'});
+        await card.waitFor();
+        assert.equal(await group.count(),0,'no receipt actions until upload is confirmed');
+        release.resolve();
+        const open=group.getByRole('link',{name:'打开文件',exact:true});
+        const copy=group.getByRole('button',{name:'复制链接',exact:true});
+        await open.waitFor();
+        assert.equal(await open.getAttribute('target'),'_blank');
+        assert.equal(await open.getAttribute('rel'),'noopener noreferrer');
+        const boxes=await group.evaluate(el=>[...el.children].map(c=>{
+          const b=c.getBoundingClientRect();
+          return [b.left,b.right,b.top,b.width,b.height];
+        }));
+        assert.equal(boxes.length,2);
+        assert.ok(boxes.every(([l,r,,,h])=>r-l>=44&&h>=44));
+        assert.equal(boxes[0][1],boxes[1][0]);
+        assert.equal(boxes[0][2],boxes[1][2]);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        if(touch)await copy.tap();
+        else {
+          await open.focus();
+          await page.keyboard.press('Tab');
+          assert.ok(await copy.evaluate(el=>document.activeElement===el&&el.matches(':focus-visible')));
+          await page.keyboard.press('Enter');
+        }
+        assert.equal(await page.evaluate(()=>window.copiedTransferFixture),origin+link);
+        const [opened]=await Promise.all([page.waitForEvent('popup'),touch?open.tap():open.press('Enter')]);
+        await opened.waitForLoadState();
+        assert.equal(new URL(opened.url()).pathname,link);
+        assert.equal(uploads,1);
+        assert.deepEqual(errors,[]);
+      } finally {release.resolve();await ctx.close();}
+    }
+  } finally {await browser.close();}
+});

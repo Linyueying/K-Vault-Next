@@ -341,12 +341,14 @@ function transferSurface(inline){return {
               <p class="kv-transfer-card__meta"><span>{{r.storage}} · {{r.path || '根目录'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span><span v-if="r.status==='running' && pct(r)!==null">{{pct(r)}}%</span></p>
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && pct(r)!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="pct(r) ?? undefined" :aria-label="r.name+'传输进度'"></progress>
               <p class="kv-transfer-card__detail">{{r.status==='unknown'?r.detail:r.driver?.message || r.detail}}</p>
-              <div class="ntx-row-actions">
+              <div v-if="r.status==='done' && r.link" class="ntx-receipt-actions" role="group" aria-label="回执操作">
+                <a class="ntx-receipt-action" :href="r.link" target="_blank" rel="noopener noreferrer"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 3.5h7v7M20 4 10 14M9 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg><span>打开文件</span></a>
+                <button class="ntx-receipt-action" type="button" @click="copy(r.link)"><svg class="ntx-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8.25" y="8.25" width="12.75" height="13.25" rx="2.75"/><path d="M15.75 5.25a2.75 2.75 0 0 0-2.75-2.75H5.75A2.75 2.75 0 0 0 3 5.25V13a2.75 2.75 0 0 0 2.75 2.75"/></svg><span>复制链接</span></button>
+              </div>
+              <div v-else class="ntx-row-actions">
                 <button class="btn btn--ghost btn--sm" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
                 <button class="btn btn--ghost btn--sm" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
                 <button class="btn btn--ghost btn--sm" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
-                <a v-if="r.status==='done' && r.link" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
-                <button class="btn btn--ghost btn--sm" v-if="r.status==='done' && r.link" type="button" @click="copy(r.link)">复制链接</button>
                 <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
                 <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
               </div>
