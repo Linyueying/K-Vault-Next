@@ -40,6 +40,37 @@ test('Deep links normalize file query/category and preserve explicit root, inval
   assert.equal(nativeHref(nativeRoute('settings',{group:'bogus'})),'/?view=settings');
   assert.equal(nativeHref(nativeRoute('home'),new URLSearchParams('redirect=https://evil.test/')),'/');
 });
+test('Shares picker targets survive href, reload and history without creating a Collect draft or falling back to root',async()=>{
+  const read=path=>fromAddress(readWorkspaceRoute(origin+path),'old-files-directory');
+  for(const shareTab of ['bundles','collect']){
+    const path='项目/图片 + A',base='/?view=shares&tab='+shareTab;
+    const target=base+'&'+new URLSearchParams({path});
+    const {ws,win,calls,pages}=fixture(base);
+    await ws.verify(admitted);
+    ws.navigate('shares',{shareTab,path,collectDraft:false});
+    assert.equal(ws.route.path,path);
+    assert.equal(win.location.search,target.slice(1));
+    assert.equal(ws.href('shares'),target);
+    assert.equal(read(target).path,path);
+    assert.equal(read(target).collectDraft,false);
+    ws.navigate('files');
+    win.history.pushState(null,'',target);win.dispatchEvent(new Event('popstate'));
+    assert.equal(ws.route.path,path);
+    assert.equal(ws.route.collectDraft,false);
+    assert.deepEqual(calls,[]);assert.deepEqual(pages,[]);
+    for(const suffix of ['&path=a&path=b','&folder=&path=other','&folder=a&folder=b','&path=a%2F..']){
+      const invalid=read(base+suffix);
+      assert.equal(invalid.path,'/',suffix);
+      assert.equal(invalid.collectDraft,false,suffix);
+      assert.equal(read(nativeHref(invalid)).path,'/',suffix);
+    }
+    assert.equal(read('/admin/shares?tab='+shareTab).path,'');
+  }
+  assert.equal(read('/?view=shares&path=ignore').path,'');
+  const legacy=read('/admin/shares?tab=collect&folder=Art%2FA');
+  assert.equal(legacy.collectDraft,true);
+  assert.equal(nativeHref(legacy),'/?view=shares&tab=collect&folder=Art%2FA');
+});
 test('Only explicit device bookmark gets a guest home capability check; no guest files or admin settings exception',() => {
   const mode = p => admissionRoute(readWorkspaceRoute(origin+p)).view;
   assert.equal(mode('/?view=settings&group=device&receive=1'),'home');

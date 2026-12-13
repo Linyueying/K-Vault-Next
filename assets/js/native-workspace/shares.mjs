@@ -6,7 +6,7 @@ import {isFolderPath} from './files2-controller.mjs';
 const tabs={files:'文件分享',bundles:'合集分享',collect:'收文件'};
 const safePath=p=>isFolderPath(p)&&p.length<=512;
 const strokes={
-  share:'M18 5a2.5 2.5 0 1 0 0 .01m-12 7a2.5 2.5 0 1 0 0 .01m12 7a2.5 2.5 0 1 0 0 .01M8 10.8l7.9-4.6M8 13.2l7.9 4.6',
+  plus:'M12 5v14M5 12h14',
   search:'M20 20l-5-5M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14',
   refresh:'M20.5 9a8.5 8.5 0 0 0-15-3L3 8.5M3 3v5.5h5.5M3.5 15a8.5 8.5 0 0 0 15 3l2.5-2.5M21 21v-5.5h-5.5',
   open:'M13 4h7v7m0-7-9 9m-1-7H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5',
@@ -40,7 +40,8 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   // Never normalize a missing/malformed explicit destination into a writable root.
   const folder=()=>typeof ws.route.path==='string'?ws.route.path:ws.route.path==null?'':'/';
   const paths=shallowRef(new Set()),status=ref('idle'),pick=ref(false),term=ref(''),cap=ref(40);
-  const search=ref(''),filter=ref('all');
+  const search=ref(''),filter=ref('all'),searchInput=ref(null),searchFocused=ref(false),folderToggle=ref(null);
+  const retainTools=ref(false);
   watchPanel(watch,()=>active()?tab()+':'+filter.value:null,'.nshare > [role=tabpanel]:not([hidden])');
   let job=null,alive=true;const abort=()=>{job?.abort();job=null;paths.value=new Set();status.value='idle';};
   const folderKnown=p=>active()&&status.value==='ready'&&p===folder()&&paths.value.has(p);
@@ -56,9 +57,13 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     }catch{if(same()){paths.value=new Set();status.value='error';}}finally{if(job===own)job=null;}
   }
   watch(()=>[ws.route.section,ws.route.shareTab,ws.auth.epoch,ws.auth.status,ws.auth.checking,ws.auth.covered],()=>{
-    abort();pick.value=false;term.value=search.value='';filter.value='all';cap.value=40;
+    abort();pick.value=searchFocused.value=retainTools.value=false;term.value=search.value='';filter.value='all';cap.value=40;
   },{flush:'sync'});
-  watch(()=>[needsTree(),ws.auth.epoch,tab()],()=>{if(needsTree()&&status.value==='idle')void loadFolders();},{immediate:true,flush:'post'});
+  watch(()=>[needsTree(),ws.auth.epoch,tab()],()=>{
+    // A dismissed picker must not strand a future open in the loading state.
+    if(!needsTree()){if(status.value==='loading')abort();return;}
+    if(status.value==='idle')void loadFolders();
+  },{immediate:true,flush:'post'});
   const list=computed(()=>{const q=term.value.toLowerCase(),out=[];for(const p of paths.value){if(!q||p.toLowerCase().includes(q)){out.push(p);if(out.length>cap.value)break;}}return out;});
   const kv=/** @type {any} */(globalThis).KVault;
   const ico=key=>h('svg',{class:'ns-ico',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'},[h('path',{d:strokes[key]})]);
@@ -78,18 +83,35 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     const nameTag=file?r.shareTitle:folderShare?r.title:'';
     // Only presentation changes: exact handlers, disabled state, href and protections remain owned by the original controls.
     const rendered=controls.filter(Boolean).map(node=>{const action=node.children,glyph=iconLabel[action];
-      if(!glyph)return node;return h(node.type,{...node.props,class:['ns-iconbtn',glyph==='revoke'&&'is-danger'],'aria-label':action,title:action},[ico(glyph)]);});
+      if(!glyph)return node;return h(node.type,{...node.props,class:['ns-iconbtn',glyph==='revoke'&&'is-danger',glyph==='copy'&&'ns-copy'],'aria-label':action,title:action},[ico(glyph)]);});
     return h('li',{class:['ns-row',r.expired===true&&'is-muted'],key},[
       h('div',{class:'ns-main'},[h('span',{class:['ns-file-icon',folderShare&&'is-folder'],'aria-hidden':'true'},[icon]),h('div',{class:'ns-body'},[
         h('div',{class:'ns-name-line'},[h('strong',{class:'ns-name',title},title),nameTag&&nameTag!==title&&h('span',{class:'ns-tag',title:nameTag},nameTag)]),
         h('div',{class:'ns-meta'},[...meta.filter(Boolean).map((v,i)=>h('span',{class:['ns-meta-piece',file&&i===0&&'ns-slug']},v)),...badges])])]),
       h('div',{class:'ns-row-actions',role:'group','aria-label':'行操作'},rendered)]);
   }
-  function displayState(k,type){const pending=type==='loading',noMatch=type==='filter',title=noMatch?'没有匹配的分享':
-      ({shares:'暂无文件分享',bundles:'暂无合集或目录分享',links:'还没有收件链接',inbox:'暂无投递记录'})[k];
-    return h('div',{class:'ns-empty',role:'status'},[pending?h('span',{class:'spinner-ring','aria-hidden':'true'}):ico(noMatch?'search':k==='bundles'?'stack':k==='shares'?'share':'inbox'),
-      h('strong',pending?'正在加载…':title),!pending&&(noMatch?btn('清除筛选',()=>{search.value='';filter.value='all';}):
-        h('span',({shares:'在「文件」里选择要分享的文件，即可创建外链。',bundles:'在「文件」里选择多项，或分享一个实际目录。',links:'创建收件链接，就可以收作业、照片和其他文件。',inbox:'收到的文件会显示在这里，检查后再接收。'})[k]))]);
+  // Static line art, never a thumbnail or an external share URL.
+  const documentMark=()=>h('svg',{class:'ns-ico',viewBox:'0 0 32 32','aria-hidden':'true',focusable:'false'},[
+    h('path',{d:'M11 27H7.5A3.5 3.5 0 0 1 4 23.5v-17A3.5 3.5 0 0 1 7.5 3H17l7 7v3M17 3v5a2 2 0 0 0 2 2h5M9 13h7M9 18h3'}),
+    h('path',{d:'M17 21l-1.5 1.5a4 4 0 0 0 5.7 5.7l2-2m-2.3-8.4 2-2a4 4 0 0 1 5.7 5.7L27 23m-8.5 2.5 7-7'})
+  ]);
+  function displayState(k,type){
+    if(type==='loading')return h('div',{class:'ns-empty is-loading',role:'status'},[
+      h('span',{class:'spinner-ring','aria-hidden':'true'}),h('strong','正在加载…')]);
+    const noMatch=type==='filter',bundle=k==='bundles';
+    const [title,hint]=noMatch?['没有匹配的分享','试试其他关键词，或清除筛选。']:({
+      shares:['暂无文件分享','在文件的「···」菜单里选择「分享文件」，即可创建链接。'],
+      bundles:['暂无合集或目录分享','选择多个文件创建合集，或在上方选择要分享的目录。'],
+      links:['还没有收件链接','新建链接后，其他人就能向你提交文件。'],
+      inbox:['暂无投递记录','收到的文件会显示在这里，检查后再接收。']
+    })[k];
+    return h('div',{class:['ns-empty',noMatch?'is-filter':'is-blank'],role:'status'},[
+      h('span',{class:'ns-empty-mark','aria-hidden':'true'},[noMatch?ico('search'):k==='shares'?documentMark():ico(bundle?'stack':'inbox')]),
+      h('strong',title),h('span',{class:'ns-empty-hint'},hint),
+      noMatch?btn('清除筛选',()=>{
+        search.value='';filter.value='all';searchInput.value?.focus({preventScroll:true});
+      }):(k==='shares'||bundle)&&createLink(bundle?'选择多个文件':'选择文件')
+    ]);
   }
   const appearance={row,displayState,filterRows:(rows,k)=>filterShareDisplay(rows,k,search.value,filter.value)};
   const tools=useNativeFileTools(ws,{mayFile:()=>false,selected:()=>[],folder,mayFolder:folderKnown,
@@ -100,32 +122,92 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   const jump=(label,section,patch,other={})=>h('a',{...other,href:ws.href(section,patch),onClick:e=>{
     if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();go(section,patch);
   }},label);
-  const picked=p=>{if(!active()||status.value!=='ready'||!paths.value.has(p))return;pick.value=false;term.value='';cap.value=40;go('shares',{shareTab:tab(),path:p,collectDraft:false});};
-  function folders(){const p=folder();return h('section',{class:'nshare-destination','aria-label':tab()==='collect'?'收件目标目录':'实时分享目录'},[
-    h('div',{class:'nf3-actions'},[h('strong',tab()==='collect'?'收件目标目录':'实时分享目录'),h('span',p||'根目录'),btn(pick.value?'收起目录':'选择目录',()=>{pick.value=!pick.value;},{'aria-expanded':String(pick.value)})]),
-    status.value==='error'&&h('p',{role:'status'},['目录未能读取。不会改为写入根目录。 ',btn('重读目录',loadFolders)]),
-    status.value==='ready'&&!paths.value.has(p)&&h('p',{role:'status'},'此目录不存在或无法核实，请重新选择。'),
-    pick.value&&h('div',{class:'nshare-picker'},[h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'输入目录名',value:term.value,onInput:e=>{term.value=e.target.value;cap.value=40;}}),
-      status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
-      list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;})])]);}
+  function createLink(label){
+    const hasDirectory=tab()==='bundles'&&folder()!==''&&folderKnown(folder());
+    return jump([ico('plus'),h('span',label)],'files',
+      {path:'',q:'',category:'',scope:'folder',favorite:false,storage:'',tool:''},
+      {class:['btn ns-create',hasDirectory?'ns-create--secondary':'btn--primary'],title:'前往文件选择'});
+  }
+  function closePicker(){
+    pick.value=false;term.value='';cap.value=40;folderToggle.value?.focus({preventScroll:true});
+  }
+  function picked(p){
+    if(!active()||status.value!=='ready'||!paths.value.has(p))return;
+    closePicker();go('shares',{shareTab:tab(),path:p,collectDraft:false});
+  }
+  function folders(){
+    const p=folder(),label=tab()==='collect'?'收件目标目录':'实时分享目录';
+    return h('section',{class:'nshare-destination','aria-label':label},[
+      h('div',{class:'nf3-actions'},[
+        h('strong',{class:'ns-destination-label'},label),
+        h('span',{class:'ns-destination-path',title:p||'根目录'},p||'根目录'),
+        btn(pick.value?'收起目录':'选择目录',()=>{if(pick.value)closePicker();else pick.value=true;},{
+          class:'ns-folder-toggle',ref:folderToggle,'aria-expanded':String(pick.value),'aria-controls':pick.value?'ns-folders':undefined
+        })
+      ]),
+      status.value==='error'&&h('p',{role:'status'},['目录未能读取。不会改为写入根目录。 ',btn('重读目录',loadFolders)]),
+      status.value==='ready'&&!paths.value.has(p)&&h('p',{role:'status'},'此目录不存在或无法核实，请重新选择。'),
+      pick.value&&h('div',{class:'nshare-picker',id:'ns-folders',onKeydown:e=>{
+        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();closePicker();}
+      }},[
+        h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'输入目录名',value:term.value,onInput:e=>{term.value=e.target.value;cap.value=40;}}),
+        status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),
+        status.value==='ready'&&!list.value.length&&h('p',{role:'status'},'没有匹配的目录。'),
+        h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
+        list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;})
+      ])
+    ]);
+  }
+  function tabBar(current){
+    return h('div',{class:'ns-toolbar'},[
+      h('div',{class:'kv-segment kv-segment--scroll ns-tabs',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},
+        Object.entries(tabs).map(([key,title])=>jump([h('span',title)],'shares',
+          {shareTab:key,path:current===key?folder():'',collectDraft:false},{
+            key,id:'nshare-tab-'+key,class:'kv-segment__item',role:'tab','aria-selected':String(current===key),
+            'aria-controls':'nshare-page-'+key,tabindex:current===key?0:-1,
+            onKeydown:e=>{if(e.key===' '&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();e.currentTarget.click();}}
+          })))
+    ]);
+  }
+  function searchTools(bundle,locked){
+    const ph=bundle?'搜索目录路径、标题或短链':'搜索文件名或短链';
+    return h('div',{class:'ns-tools'},[
+      h('label',{class:'ns-search'},[ico('search'),h('input',{
+        ref:searchInput,type:'search',placeholder:ph,'aria-label':ph,disabled:locked,value:search.value,
+        onInput:e=>{search.value=e.target.value;},onFocus:()=>{searchFocused.value=true;},onBlur:()=>{searchFocused.value=false;}
+      })]),
+      !bundle&&h('div',{class:'kv-segment kv-segment--scroll ns-filters',role:'group','aria-label':'按分享状态筛选'},
+        Object.entries(filters).map(([id,label])=>btn([h('span',label)],()=>{filter.value=id;},{
+          key:id,class:'kv-segment__item',disabled:locked,'aria-pressed':String(filter.value===id)
+        })))
+    ]);
+  }
+  async function refresh(){
+    const state=tools.listDisplay();
+    if(!state.canRefresh)return;
+    // Keep the controls in place during a refresh, never the previous records.
+    retainTools.value=state.hasRows;
+    try{await tools.refreshCurrent();}finally{retainTools.value=false;}
+  }
   return ()=>{
     if(!active())return h('section',{class:'nshare','aria-label':'分享'},[h('h2','分享'),h('p','请先验证管理员身份。')]);
-    const k=tab(),state=tools.listDisplay(),bundle=k==='bundles',ph=bundle?'搜索目录路径、标题或短链':'搜索文件名或短链';
-    const countKey={all:'total',active:'active',expired:'expired',password:'passwordProtected'};
-    return h('article',{class:'nshare','aria-labelledby':'nshare-title'},[
-      h('header',{class:'ns-bar'},[h('div',[h('h1',{id:'nshare-title'},'分享管理'),h('p',{class:'ns-subtitle'},'管理文件外链、合集与收件记录。')]),
-        btn(ico('refresh'),tools.refreshCurrent,{class:'ns-iconbtn','aria-label':'刷新分享列表',title:'刷新分享列表',disabled:!state.canRefresh})]),
-      k!=='collect'&&h('label',{class:'ns-search'},[ico('search'),h('input',{type:'search',placeholder:ph,'aria-label':ph,disabled:state.locked,value:search.value,onInput:e=>{search.value=e.target.value;}})]),
-      h('div',{class:'ns-toolbar'},[h('div',{class:'kv-segment kv-segment--scroll',role:'tablist','data-kv-tabkeys':'','aria-label':'分享类型'},Object.entries(tabs).map(([key,title])=>jump(
-        [h('span',title),key!=='collect'&&h('span',{class:'kv-segment__count','aria-hidden':'true'},k===key&&state.count!==null?String(state.count):'—')],'shares',
-        {shareTab:key,path:k===key?folder():'',collectDraft:false},{key,id:'nshare-tab-'+key,class:'kv-segment__item',role:'tab','aria-selected':String(k===key),'aria-controls':'nshare-page-'+key,tabindex:k===key?0:-1,
-          onKeydown:e=>{if(e.key===' '&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){e.preventDefault();e.currentTarget.click();}}}))),
-        k==='files'&&h('div',{class:'kv-segment kv-segment--scroll',role:'group','aria-label':'按分享状态筛选'},Object.entries(filters).map(([id,label])=>btn([
-          h('span',label),nonnegative(state.stats?.[countKey[id]])&&h('span',{class:'kv-segment__count','aria-hidden':'true'},String(state.stats[countKey[id]]))],()=>{filter.value=id;},{key:id,class:'kv-segment__item',disabled:state.locked,'aria-pressed':String(filter.value===id)})))]),
+    const k=tab(),state=tools.listDisplay(),bundle=k==='bundles',collect=k==='collect';
+    const hasList=state.hasRows||retainTools.value;
+    const showTools=!collect&&(hasList||searchFocused.value||search.value!==''||filter.value!=='all');
+    return h('article',{class:'nshare','data-tab':k,'aria-labelledby':'nshare-title'},[
+      h('header',{class:'ns-bar'},[
+        h('h1',{id:'nshare-title'},'分享管理'),
+        h('div',{class:'ns-bar-actions'},[
+          btn(ico('refresh'),refresh,{class:'ns-iconbtn ns-refresh','aria-label':'刷新分享列表',title:'刷新分享列表','aria-busy':String(state.busy),disabled:!state.canRefresh}),
+          !collect&&hasList&&!state.locked&&createLink(bundle?'新建合集':'新建分享')
+        ])
+      ]),
+      tabBar(k),
+      showTools&&searchTools(bundle,state.locked),
       ...Object.keys(tabs).map(key=>h('section',{key,id:'nshare-page-'+key,role:'tabpanel','aria-labelledby':'nshare-tab-'+key,hidden:k!==key},k===key?[
-      k==='collect'||bundle?folders():null,
-      k!=='collect'&&h('p',{class:'ns-shortcut'},[bundle?'新建合集可在文件页选择多项，也可在此分享一个目录。 ':'新建分享从选择文件开始。 ',jump('去文件选择','files',{path:'',q:'',category:'',scope:'folder',favorite:false,storage:'',tool:''})]),
-      tools.render()]:[])),
+        collect||bundle?folders():null,
+        tools.render()
+      ]:[])),
     ]);
   };
 }};

@@ -115,6 +115,7 @@ export function useNativeFileTools(ws,files,owner='files'){
   const summary=k=>{
     if(!['shares','bundles'].includes(k)||rs.error||!rs.ready)return null;
     if(!rs.stats)return message('服务器未返回可核对的分享统计。');
+    if(inline&&!rs.rows.length&&Object.values(rs.stats).every(n=>n===0))return null;
     return h(inline?'details':'section',{class:'ns-metrics','aria-label':'服务端分享统计'},[h(inline?'summary':'h4','分享统计'),h('dl',{class:'nf3-stats'},Object.entries(rs.stats).map(([key,n])=>h('div',{key},[h('dt',metricLabels[key]),h('dd',String(n))])))]);
   };
   async function getLocators(r){if(!rowIs(r,'inbox')||r.storage!=='telegram')return;const rev=ticket,seq=++locatorSeq,epoch=ws.auth.epoch;
@@ -143,16 +144,17 @@ export function useNativeFileTools(ws,files,owner='files'){
   }
   function drawRow(r,k){const valid=()=>rowIs(r,k),t=listedTarget(r,k);
     const record=(key,label,sub,controls)=>appearance?appearance.row({r,k,key,label,sub,controls}):h('li',{key},[h('strong',label),message(sub),group(controls)]);
+    const danger=inline?{class:'ns-danger-text'}:{};
     if(k==='shares'||k==='bundles')return record(t.key||t.slug,t.label,[(r.folderShare?'实时目录 · ':'')+(r.expired===true?'已到期':r.active===true?'分享中':'状态未返回'),r.passwordProtected?'需要口令':''].filter(Boolean).join(' · '),
       [h('a',{href:r.sharePath,target:'_blank',rel:'noopener noreferrer'},'查看分享'),qrButton('share',()=>r.sharePath,valid,'查看分享二维码'),btn('复制链接',()=>{if(valid())void copy(new URL(r.sharePath,location.origin).href);}),
         btn('编辑',()=>edit(k==='shares'?'edit-share':'edit-bundle',t,valid,{title:r.shareTitle||r.title||'',description:r.shareDescription||r.description||'',slug:r.shareSlug||r.slug||''})),
         btn('撤销分享',()=>stage(k==='shares'?'revoke-share':'revoke-bundle',t,valid))]);
     if(k==='links')return record(r.id,r.title,`${r.backend==='r2'?'私有 R2':'Telegram'} · ${r.folder_path||'根目录'} · ${r.revoked?'已撤销':r.target_lost?'目标不可用':Number(r.expires_at)<=Date.now()?'已到期':'收件中'}`,[
-      btn('查看投递',e=>{if(valid())show('inbox',e,r.id);}),!r.revoked&&btn('撤销收件链接',()=>stage('collect-revoke',t,valid))]);
+      btn('查看投递',e=>{if(valid())show('inbox',e,r.id);}),!r.revoked&&btn('撤销收件链接',()=>stage('collect-revoke',t,valid),danger)]);
     if(k==='inbox')return record(r.id,r.name,(entryNames[r.state]||'状态待核对')+(Number.isSafeInteger(r.bytes)&&r.bytes>=0?' · '+kv.formatBytes(r.bytes):''),[
       r.state==='received'&&btn('检查下载',()=>{if(valid())kv.scheduleDownload({url:location.origin+'/api/manage/collect?download='+encodeURIComponent(r.id),fileName:r.name,source:'direct',trackTransfer:true,telegram:r.storage==='telegram'});}),
-      r.state==='received'&&btn('接收',()=>stage('collect-accept',t,valid)),['received','discard'].includes(r.state)&&btn('拒收或继续清理',()=>stage('collect-reject',t,valid)),
-      r.storage==='telegram'&&r.state==='mp_open'&&btn('停止投递',()=>stage('collect-stop-telegram',t,valid)),
+      r.state==='received'&&btn('接收',()=>stage('collect-accept',t,valid)),['received','discard'].includes(r.state)&&btn('拒收或继续清理',()=>stage('collect-reject',t,valid),danger),
+      r.storage==='telegram'&&r.state==='mp_open'&&btn('停止投递',()=>stage('collect-stop-telegram',t,valid),danger),
       r.storage==='telegram'&&['mp_open','mp_cleanup','tg_discard'].includes(r.state)&&btn('核对原频道定位',()=>getLocators(r))]);
     return binRow(r,t,valid);}
   function drawEditor(){const cfg=editor.value,k=cfg.kind,collect=k==='collect-create',editing=k.startsWith('edit-');return h('form',{class:'nf3-form',onSubmit:e=>{e.preventDefault();const fields={...form.value};if(editing){for(const key of ['title','description','slug','days','password'])if(!fields.dirty[key])delete fields[key];}stage(k,cfg.target,cfg.valid,fields);}},[
@@ -166,10 +168,11 @@ export function useNativeFileTools(ws,files,owner='files'){
   function shareSelected(e){const snapshot=files.selected();if(snapshot.length<2||snapshot.length>100||!snapshot.every(files.mayFile)||!show('bundles',e))return;
     edit('share-set',{keys:snapshot.map(r=>r.name),label:`选中的 ${snapshot.length} 个文件`},()=>snapshot.every(files.mayFile));}
   function tools(k){const current=files.folder(),selected=files.selected();
+    const primary=inline?{class:'btn btn--primary ns-create'}:{};
     if(k==='shares'||k==='bundles')return group([
-      k==='bundles'&&current&&files.mayFolder(current)&&btn('分享当前目录',e=>withFolder('share-folder',e)),selected.length>1&&btn(`分享所选 ${selected.length} 项`,()=>{
+      k==='bundles'&&current&&files.mayFolder(current)&&btn('分享当前目录',e=>withFolder('share-folder',e),primary),selected.length>1&&btn(`分享所选 ${selected.length} 项`,()=>{
         const snapshot=selected.slice();edit('share-set',{keys:snapshot.map(r=>r.name),label:`选中的 ${snapshot.length} 个文件`},()=>snapshot.every(files.mayFile));})]);
-    if(k==='links')return group([compose.value&&!files.mayFolder(files.folder())&&message('目标目录尚未核实，不会改用根目录。'),btn('新建收件链接',startCollect,{disabled:!rs.ready||!files.mayFolder(current)||!(rs.backends?.r2||rs.backends?.telegram)}),rs.ready&&!(rs.backends?.r2||rs.backends?.telegram)&&message('没有可用的收件存储。'),
+    if(k==='links')return group([compose.value&&!files.mayFolder(files.folder())&&message('目标目录尚未核实，不会改用根目录。'),btn('新建收件链接',startCollect,{...primary,disabled:!rs.ready||!files.mayFolder(current)||!(rs.backends?.r2||rs.backends?.telegram)}),rs.ready&&!(rs.backends?.r2||rs.backends?.telegram)&&message('没有可用的收件存储。'),
       ...['r2','telegram'].filter(s=>rs.backends?.[s]&&rs.defaultStorage!==s).map(s=>btn('默认使用 '+(s==='r2'?'私有 R2':'Telegram'),()=>stage('collect-set-default-storage',{label:s},()=>rs.kind==='links'&&rs.backends?.[s],{storage:s}))),
       btn('核对并清理待处理项',()=>stage('collect-cleanup',{label:'已到期的待清理收件'},()=>rs.kind==='links'&&rs.ready),{disabled:!rs.ready})]);
     if(k==='inbox')return group([btn('返回收件链接',e=>show('links',e))]);
@@ -202,9 +205,10 @@ export function useNativeFileTools(ws,files,owner='files'){
             name:'nf-bin',tag:'ul',inert:rs.busy||!!rs.error||undefined,
             onBeforeLeave:el=>{el.inert=true;el.style.top=el.offsetTop+'px';}
           }:animated?{name:'list',tag:'ul'}:{}),class:k==='trash'?'nf3-rows nf-file-rows':'nf3-rows','aria-label':titles[k]+'列表'},animated?{default:()=>filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))}:filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))),group([filtered.value.length>limit.value&&btn('显示更多',()=>{limit.value+=30;}),rs.next!==null&&btn('读取下一批',reader.next,{disabled:rs.busy})])])]);}
-  // The header is presentation-only. It sees checked totals (or null), never underlying secret fields or unverified counts.
+  // The toolbar only needs to know whether there are records to filter.
   function listDisplay(){const ok=inline&&active(),locked=Boolean(!ok||editor.value||as.confirmation||as.busy||as.secret||as.link);
-    return {locked,canRefresh:!locked&&!rs.busy&&Boolean(panel.value),stats:ok&&rs.ready&&!rs.error?rs.stats:null,count:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)?rs.stats?.total??null:null};}
+    return {locked,canRefresh:!locked&&!rs.busy&&Boolean(panel.value),busy:ok&&rs.busy,
+      hasRows:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)&&rs.rows.length>0};}
   function refreshCurrent(){if(listDisplay().canRefresh){qr.value=null;return refreshPanel();}}
   const binResult=()=>rs.error?'error':rs.kind==='trash'&&rs.ready?'ready':'pending';
   return {binResult,listDisplay,refreshCurrent,show,visit,render,shareFile,trashFile,shareSelected,trashFolder:e=>withFolder('trash-folder',e),shareFolder:e=>withFolder('share-folder',e),fence,canCopy:()=>!as.busy&&!as.needsReview&&!fence.busy&&!fence.review};

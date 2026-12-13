@@ -128,7 +128,15 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
 .nf3-qr{display:grid;justify-items:start;gap:.4rem;margin:.6rem 0;font-size:.86rem}.nf3-qr svg{display:block;width:min(13rem,100%);height:auto;forced-color-adjust:none}
 .nf3-stats{display:flex;flex-wrap:wrap;gap:.5rem 1rem;margin:.35rem 0 .75rem}.nf3-stats dt{font-size:.8rem;color:var(--text-muted)}.nf3-stats dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
 
-.nshare{min-width:0;--nf-accent-ink:var(--primary-dark)}html[data-theme="dark"] .nshare{--nf-accent-ink:var(--primary-light)}.nshare-tabs,.nshare-picker{display:flex;gap:.5rem;flex-wrap:wrap;margin:.7rem 0}.nshare-tabs a,.nshare-panel button,.nshare-destination button{display:inline-flex;align-items:center;justify-content:center;min-height:2.65rem;padding:.4rem .7rem;background:var(--surface-2);color:var(--text-main);border:1px solid var(--ui-separator);border-radius:var(--r-sm);font:inherit;cursor:pointer}.nshare-tabs a[aria-current]{font-weight:700;color:var(--nf-accent-ink);border-color:currentColor}.nshare-panel,.nshare-destination{margin:.8rem 0;padding:1rem;border-radius:var(--r-md);background:var(--glass-elevated);border:1px solid var(--ui-separator);overflow-wrap:anywhere}.nshare-panel h3{margin:.2rem 0}.nshare-panel a{color:var(--nf-accent-ink)}.nshare button:disabled{opacity:.6;cursor:not-allowed}.nshare-picker input{min-width:0;max-width:100%;font:inherit}.nshare .nf3-qr{max-width:100%}
+/* The recycle bin also uses the shared record panel. Keep its defaults
+   separate so they don't override .btn or icon actions in Shares. */
+:where(.nf-view) .nshare-panel button {
+  display:inline-flex; align-items:center; justify-content:center; min-height:2.65rem; padding:.4rem .7rem;
+  background:var(--surface-2); color:var(--text-main); border:1px solid var(--ui-separator); border-radius:var(--r-sm); font:inherit; cursor:pointer
+}
+:where(.nf-view) .nshare-panel { margin:.8rem 0; padding:1rem; border-radius:var(--r-md); background:var(--glass-elevated); border:1px solid var(--ui-separator); overflow-wrap:anywhere }
+:where(.nf-view) .nshare-panel h3 { margin:.2rem 0 }
+:where(.nf-view) .nshare-panel a { color:var(--nf-accent-ink) }
 
 /* The file browser keeps the admin palette local to its toolbar and entries. */
 [data-section=files] > .nv-main:has(.nf-browser) {
@@ -416,68 +424,220 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 }
 .nf-bin-row .nf-bin-status{position:absolute;width:1px;height:1px;min-height:0;margin:0;overflow:hidden;clip-path:inset(50%)}
 html[data-perf="low"] .nf-view .collapse-enter-active,html[data-perf="low"] .nf-view .collapse-leave-active{animation:none}
-/* Shares: the old management record toolbar, grouped rows and local receipt cards.
-   Segment behavior/material belongs to product-controls; all rules below are share-scoped. */
+/* Contextual Files dialogs and the inline Shares editor share field/QR geometry. */
 .nshare,.nf3-dialog[data-share-surface]{
   --ns-fill:var(--ui-group);--ns-line:var(--ui-separator);
   --ns-muted-fill:var(--ui-fill);
   --ns-radius:var(--ui-radius);--ns-shadow:var(--shadow-soft);
   color:var(--text-main)
 }
-.nshare{display:grid;gap:10px;min-width:0}.nshare [role=tabpanel]{min-width:0}.nshare [hidden]{display:none!important}
-.nshare .ns-bar,.nshare .ns-toolbar,.nshare .ns-row-actions,.nshare .ns-main,.nshare .ns-name-line,.nshare .ns-meta{display:flex;align-items:center}
-.nshare .ns-bar{justify-content:space-between;gap:8px;min-height:36px}.nshare .ns-bar h1{margin:0;font-size:1.06rem;line-height:1.25;font-weight:650;letter-spacing:-.015em}
-.nshare .ns-subtitle,.nshare .ns-shortcut{margin:3px 0 0;color:var(--text-muted);font-size:.81rem;line-height:1.5}
-.nshare .ns-shortcut{margin:0 0 9px}.nshare .ns-shortcut a{color:var(--nf-accent-ink);text-underline-offset:.15em}
-.nshare .ns-search{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;border:1px solid var(--ns-line);border-radius:var(--r-sm);background:var(--ns-fill);color:var(--text-muted)}
-.nshare .ns-search:focus-within{outline:2px solid var(--focus-ring);outline-offset:1px}
-.nshare .ns-search input{width:100%;min-width:0;padding:7px 0;color:var(--text-main);background:transparent;border:0;font:inherit;font-size:.87rem}
-.nshare .ns-search input:focus{outline:none}.nshare .ns-toolbar{flex-wrap:wrap;justify-content:space-between;gap:8px}
-.nshare .ns-toolbar .kv-segment__item{text-decoration:none}.nshare .ns-ico{display:block;flex:none;width:17px;height:17px;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;fill:none}
-.nshare .nshare-panel{margin:0;padding:0;border:0;box-shadow:none;background:transparent}.nshare .nf3-head{margin:0 0 4px;min-height:27px}
-.nshare .nf3-head h3{margin:0;font-size:.86rem;font-weight:640;color:var(--text-sub)}.nshare .nf3-actions:empty,.nshare .ns-row-actions:empty{display:none}
-.nshare :is(.nshare-panel,.nshare-destination) button:not(.btn):not(.ns-iconbtn),.nshare .ns-empty button{
-  min-height:32px;padding:0 9px;border:0;border-radius:var(--r-xs);color:var(--text-sub);background:transparent;font-size:.8rem;font-weight:570
-}
-.nshare :is(.nshare-panel,.nshare-destination) button:not(:disabled):hover{background:var(--ns-muted-fill);color:var(--text-main)}
-.nshare .ns-iconbtn{display:inline-grid;place-items:center;width:32px;height:32px;min-height:32px;padding:0;border:0;border-radius:var(--r-xs);background:transparent;color:var(--text-sub);cursor:pointer}
-.nshare .ns-iconbtn:hover{color:var(--text-main);background:var(--ns-muted-fill)}.nshare .ns-iconbtn.is-danger:hover{color:var(--c-danger);background:var(--c-danger-soft)}
-.nshare .ns-metrics{padding:5px 0 8px;color:var(--text-sub);font-size:.78rem}.nshare .ns-metrics summary{width:fit-content;cursor:pointer;font-weight:600}
-.nshare .nf3-stats{gap:0;padding:0;margin:8px 0 0;border-radius:var(--r-md);background:var(--ns-fill);box-shadow:var(--ns-shadow)}
-.nshare .nf3-stats>div{display:flex;flex:1 1 6.5rem;flex-direction:column-reverse;align-items:center;justify-content:center;padding:9px 8px;border-inline-end:1px solid var(--ns-line)}
-.nshare .nf3-stats>div:last-child{border:0}.nshare .nf3-stats dt{font-size:.72rem}.nshare .nf3-stats dd{font-size:1.18rem;color:var(--text-main)}
-.nshare .nf3-rows,.nshare .ns-empty,.nshare .nf3-form,.nshare .nf3-confirm,.nshare .nf3-qr{
-  margin:8px 0;padding:0;border:0;border-radius:var(--ns-radius);background:var(--ns-fill);box-shadow:var(--ns-shadow)
-}
-.nshare .nf3-rows{padding:3px 0;list-style:none}
-.nshare .nf3-rows>.ns-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;min-height:64px;padding:12px 16px;border:none}
-.nshare .nf3-rows>.ns-row+.ns-row{border-block-start:1px solid var(--ns-line)}
-.nshare .ns-main{min-width:0;flex:1;gap:12px}.nshare .ns-body,.nshare .ns-name-line{min-width:0}.nshare .ns-name-line{gap:7px}
-.nshare .ns-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.92rem;font-weight:580;line-height:1.35}
-.nshare .ns-file-icon{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:var(--r-xs);background:var(--ns-muted-fill);color:var(--text-sub)}
-.nshare .ns-file-icon .ns-ico{width:19px;height:19px}.nshare .ns-file-icon.is-folder{background:color-mix(in srgb,var(--c-warn) 14%,transparent);color:var(--text-sub)}
-.nshare .ns-meta{flex-wrap:wrap;gap:3px 6px;margin-top:3px;color:var(--text-muted);font-size:.77rem;line-height:1.45;overflow-wrap:anywhere}
-.nshare .ns-meta-piece+.ns-meta-piece:before{content:'·';margin-inline-end:6px;color:var(--text-muted)}.nshare .ns-slug{font-family:var(--font-mono,monospace)}
-.nshare .ns-tag,.nshare .ns-badge{max-width:12rem;border-radius:var(--r-xs);padding:1px 7px;font-size:.7rem;font-weight:600;line-height:1.5;color:var(--text-sub);background:var(--ns-muted-fill)}
-.nshare .ns-tag{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.nshare .ns-badge{display:inline-flex;align-items:center;gap:3px}
-.nshare .ns-badge--lock{color:var(--nf-accent-ink);background:color-mix(in srgb,var(--primary) 12%,transparent)}
-.nshare .ns-badge--warn{color:var(--text-sub);background:color-mix(in srgb,var(--c-warn) 14%,transparent)}
-.nshare .ns-badge .ns-ico{width:12px;height:12px}.nshare .ns-row-actions{flex-wrap:wrap;flex:none;gap:3px;justify-content:flex-end}
-.nshare .ns-empty{display:grid;justify-items:center;gap:7px;padding:32px 16px;color:var(--text-muted);text-align:center;font-size:.81rem}
-.nshare .ns-empty>.ns-ico,.nshare .ns-empty>.spinner-ring{width:27px;height:27px;color:var(--text-muted)}.nshare .ns-empty strong{font-size:.94rem;font-weight:580;color:var(--text-main)}
-.nshare .nshare-destination{margin:0 0 9px;padding:9px 12px;background:var(--ns-fill);border:0;border-radius:var(--r-sm);box-shadow:var(--ns-shadow);font-size:.83rem}
-.nshare .nshare-destination>.nf3-actions>:last-child{margin-inline-start:auto}.nshare .nshare-picker{align-items:center}.nshare .nshare-picker input{padding:6px 9px;border:1px solid var(--ns-line);background:transparent;color:var(--text-main);border-radius:var(--r-xs)}
 .nshare .nf3-form,.nshare .nf3-confirm,.nshare .nf3-qr,.nf3-dialog[data-share-surface] :is(.nf3-form,.nf3-confirm,.nf3-qr){gap:9px;padding:15px 16px}
 :is(.nshare,.nf3-dialog[data-share-surface]) :is(.nf3-confirm,.nf3-form) h4{margin:0;color:var(--text-main);font-size:1rem}
 :is(.nshare,.nf3-dialog[data-share-surface]) .nf3-field input,:is(.nshare,.nf3-dialog[data-share-surface]) .nf3-confirm>input{width:100%;min-height:36px;border-color:var(--ns-line);border-radius:var(--r-xs);background:var(--glass-surface-flat)}
 :is(.nshare,.nf3-dialog[data-share-surface]) .nf3-confirm>.nf3-actions,:is(.nshare,.nf3-dialog[data-share-surface]) .nf3-form>.nf3-actions{justify-content:flex-end}
-.nshare .nf3-form button[type=submit]:not(.ns-iconbtn){background:var(--action-bg);color:var(--action-text)}.nshare .nf3-confirm[data-destructive] .btn--primary{background:var(--c-danger);color:white}
 :is(.nshare,.nf3-dialog[data-share-surface]) .nf3-qr{display:grid;justify-items:center;width:min(100%,22rem);text-align:center}
 :is(.nshare,.nf3-dialog[data-share-surface]) .nf3-qr svg{width:min(13rem,100%);height:auto;border-radius:var(--r-xs);border:1px solid var(--ns-line)}
 :is(.nshare,.nf3-dialog[data-share-surface]) .nf3-qr figcaption{font-size:.8rem;color:var(--text-muted)}
-html[data-theme=dark] .nshare :is(.nf3-rows,.ns-empty,.nf3-form,.nf3-confirm,.nf3-qr,.nf3-stats){box-shadow:inset 0 0 0 1px var(--ns-line)}
-@media(max-width:640px){.nshare .nf3-rows>.ns-row{align-items:stretch;flex-direction:column;gap:4px;padding:12px}.nshare .ns-toolbar{justify-content:flex-start}.nshare .ns-row-actions{gap:1px}.nshare .ns-tag{max-width:34%}.nshare .ns-name{white-space:normal;overflow-wrap:anywhere}}
-@media(pointer:coarse){.nshare .ns-iconbtn,.nshare :is(.nshare-panel,.nshare-destination) button:not(.btn):not(.ns-iconbtn){min-height:44px}.nshare .ns-iconbtn{width:44px}}
-@media(prefers-reduced-motion:reduce){.nshare :is(.spinner-ring,.list-enter-active,.list-leave-active,.list-move){animation:none!important;transition:none!important}}
-html[data-perf=low] .nshare :is(.spinner-ring,.list-enter-active,.list-leave-active,.list-move){animation:none!important;transition:none!important}
-@media(forced-colors:active){.nshare :is(.nf3-rows,.ns-empty,.nf3-confirm,.ns-file-icon,.ns-search){border:1px solid CanvasText}}
+
+/* Shares management only. The tools can disappear on a verified empty tab;
+   the heading, refresh and three destinations stay put. */
+.nshare {
+  --ns-gutter:var(--sp-4); --ns-icon-size:var(--h-ctrl);
+  display:grid; align-items:center; grid-template-columns:minmax(0,1fr); gap:var(--sp-3);
+  min-width:0; color:var(--text-main); overflow-wrap:anywhere
+}
+.nshare [hidden] { display:none!important }
+.nshare :is(.ns-bar,[role=tabpanel]) { grid-column:1/-1 }
+.nshare :is(.ns-bar,.ns-bar-actions,.ns-tools,.ns-search,.ns-row-actions,.ns-main,.ns-name-line,.ns-meta) {
+  display:flex; align-items:center; min-width:0; gap:var(--sp-2)
+}
+.nshare .ns-bar { min-height:var(--h-ctrl-lg); justify-content:space-between; flex-wrap:wrap }
+.nshare .ns-bar-actions { margin-inline-start:auto }
+.nshare .ns-ico { display:block; flex:none; width:1.15rem; height:1.15rem; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.nshare .ns-iconbtn {
+  display:inline-grid; place-items:center; flex:none; width:var(--ns-icon-size); height:var(--ns-icon-size);
+  padding:0; border:0; border-radius:var(--r-sm); color:var(--text-sub); background:none
+}
+.nshare .ns-create { min-height:var(--h-ctrl-lg); gap:var(--sp-1); font-size:var(--fs-md) }
+/* The legacy dark-theme anchor rule must not override the primary button's
+   contrast pair. Apply to links in both the header and the empty state. */
+.nshare a.ns-create.btn--primary { background:var(--action-bg); color:var(--action-text) }
+.nshare a.ns-create.ns-create--secondary { color:var(--nv-accent); border-color:var(--ns-line); background:var(--ns-fill) }
+.nshare .ns-create .ns-ico { stroke-width:2 }
+.nshare .ns-tabs { width:100%; display:flex }
+.nshare .ns-tabs .kv-segment__item { flex:1 1 0; min-width:max-content; padding-inline:var(--sp-2); font-size:var(--fs-md); text-decoration:none }
+.nshare .ns-search { flex:1 1 0; color:var(--text-muted); padding-inline:var(--sp-3) }
+.nshare .ns-search input { min-width:0; width:100%; border:0; padding:var(--sp-2) 0; font:inherit; font-size:var(--fs-md); background:none; color:var(--text-main) }
+.nshare .ns-search input::placeholder { color:var(--text-muted); opacity:1 }
+.nshare button:disabled { cursor:not-allowed; opacity:.5 }
+.nshare :is([role=tabpanel],.nshare-panel,.nshare-panel>div:not([class]),.nshare-picker) {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:var(--sp-3); min-width:0
+}
+.nshare .nf3-head,.nshare :is(h3,p,.nf3-qr) { margin:0 }
+.nshare .nf3-head h3 { font-size:var(--fs-lg); font-weight:630 }
+.nshare[data-tab]:not([data-tab=collect]) .nshare-panel>.nf3-head {
+  position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap
+}
+.nshare .nf-note { padding:0; font-size:var(--fs-md); color:var(--text-sub) }
+.nshare .nf3-actions { gap:var(--sp-2); min-width:0 }
+.nshare :is(.nf3-actions,.ns-row-actions):empty { display:none }
+.nshare :where(.nshare-panel,.nshare-destination) button:where(:not(.btn,.ns-iconbtn)) {
+  display:inline-flex; align-items:center; justify-content:center; padding:var(--sp-1) var(--sp-2);
+  max-width:100%; min-height:var(--ns-icon-size); border:0; border-radius:var(--r-sm);
+  color:var(--nv-accent); background:none; font-size:var(--fs-md); font-weight:560; overflow-wrap:anywhere
+}
+.nshare .nf3-actions a { display:inline-flex; align-items:center; min-height:var(--ns-icon-size); color:var(--nv-accent); text-underline-offset:.18em }
+.nshare .nf3-actions [aria-pressed=true],.nshare .ns-iconbtn.ns-copy,.nshare .ns-empty button { background:var(--nv-soft); color:var(--nv-accent) }
+.nshare :is(.ns-iconbtn,.ns-metrics summary,.kv-segment__item,.nshare-picker button):focus-visible { outline-offset:-2px }
+
+/* Empty vs filtered vs busy: one contextual action, no extra heading or zero tally. */
+.nshare :is(.ns-empty,.nf3-rows,.nf3-form,.nf3-confirm,.nf3-qr,.nshare-destination,.nf3-stats) {
+  min-width:0; background:var(--ns-fill); border:1px solid var(--ns-line); border-radius:var(--r-lg); box-shadow:var(--ns-shadow)
+}
+.nshare .ns-empty {
+  display:grid; justify-items:center; align-content:center; gap:var(--sp-2); text-align:center;
+  padding:clamp(var(--sp-6),6vh,4rem) var(--sp-4); color:var(--text-muted); font-size:var(--fs-md)
+}
+.nshare .ns-empty-mark {
+  display:grid; place-items:center; width:4.25rem; height:4.25rem; margin-bottom:var(--sp-2); border-radius:var(--r-lg);
+  color:var(--nv-accent); background:linear-gradient(145deg,var(--nv-soft),var(--ui-fill))
+}
+.nshare .ns-empty-mark .ns-ico { width:2.35rem; height:2.35rem; stroke-width:1.55 }
+.nshare .ns-empty strong { font-size:var(--fs-xl); line-height:1.35; color:var(--text-main); font-weight:650; letter-spacing:-.01em }
+.nshare .ns-empty-hint { max-width:29em; line-height:1.65; text-wrap:balance }
+.nshare .ns-empty :is(button,.ns-create) { margin-top:var(--sp-3); min-height:var(--h-ctrl-lg); padding-inline:var(--sp-5) }
+.nshare .ns-empty.is-loading { min-height:10rem }
+.nshare .is-loading strong { color:var(--text-sub); font-weight:500; font-size:var(--fs-md) }
+.nshare .is-loading .spinner-ring { width:var(--sp-6); height:var(--sp-6); color:var(--nv-accent) }
+
+/* Consistent list inset and a compact, keyboard-accessible disclosure. */
+.nshare .ns-metrics { color:var(--text-sub); font-size:var(--fs-sm) }
+.nshare .ns-metrics summary {
+  display:flex; align-items:center; gap:var(--sp-2); min-height:var(--ns-icon-size); width:fit-content; padding-inline:var(--sp-1) var(--sp-2);
+  cursor:pointer; list-style:none; border-radius:var(--r-xs); font-weight:600
+}
+.nshare summary::-webkit-details-marker { display:none }
+.nshare .ns-metrics summary::after {
+  content:''; width:6px; height:6px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor;
+  transform:translateY(-2px) rotate(45deg)
+}
+.nshare .ns-metrics[open] summary::after { transform:translateY(2px) rotate(225deg) }
+.nshare .nf3-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--sp-3) 0; padding:var(--sp-3) 0; margin:var(--sp-1) 0 0 }
+.nshare[data-tab=bundles] .nf3-stats { grid-template-columns:repeat(6,minmax(0,1fr)) }
+.nshare .nf3-stats>div { display:flex; flex-direction:column-reverse; align-items:center; justify-content:end; text-align:center; padding-inline:var(--sp-2) }
+.nshare .nf3-stats dt { font-size:var(--fs-sm); text-wrap:balance }
+.nshare .nf3-stats dd { font-size:var(--fs-xl); color:var(--text-main) }
+.nshare .nf3-rows { margin:0; position:relative }
+.nshare .nf3-rows>.ns-row {
+  display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3); min-width:0;
+  min-height:4.5rem; padding:var(--sp-3) var(--ns-gutter); border:0
+}
+.nshare .ns-row:first-child { border-start-start-radius:var(--r-lg); border-start-end-radius:var(--r-lg) }
+.nshare .ns-row:last-child { border-end-start-radius:var(--r-lg); border-end-end-radius:var(--r-lg) }
+.nshare .ns-main { flex:1 1 0; gap:var(--sp-3) }
+.nshare .ns-body { min-width:0 }
+.nshare .ns-file-icon {
+  display:grid; place-items:center; flex:none; width:var(--h-ctrl); height:var(--h-ctrl);
+  border-radius:var(--r-sm); color:var(--nv-accent); background:var(--nv-soft); font-size:var(--fs-xl)
+}
+.nshare .ns-file-icon.is-folder { background:color-mix(in srgb,var(--c-warn) 14%,transparent); color:var(--text-sub) }
+.nshare .ns-name { min-width:0; font-size:var(--fs-lg); font-weight:610; line-height:1.35 }
+.nshare .is-muted .ns-name { color:var(--text-sub) }
+/* Separators live in the column gap; clip the one before a wrapped line. */
+.nshare .ns-meta {
+  flex-wrap:wrap; gap:var(--sp-1) var(--sp-3); margin-top:var(--sp-1); overflow:clip;
+  color:var(--text-muted); font-size:var(--fs-sm); font-variant-numeric:tabular-nums
+}
+.nshare .ns-meta-piece { position:relative; min-width:0 }
+.nshare .ns-meta-piece+.ns-meta-piece::before {
+  content:'·'; position:absolute; inset-inline-end:100%; top:0; width:var(--sp-3); text-align:center
+}
+.nshare .ns-slug { font-family:var(--font-mono) }
+.nshare .ns-tag { flex:none; max-width:35%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:var(--fs-sm); color:var(--text-muted) }
+.nshare .ns-badge { display:inline-flex; align-items:center; gap:var(--sp-1); font-size:var(--fs-sm); font-weight:560; color:var(--nv-accent) }
+.nshare .ns-badge .ns-ico { width:.9rem; height:.9rem }
+.nshare .ns-row-actions { flex-wrap:wrap; gap:var(--sp-1); max-width:52%; justify-content:flex-end }
+.nshare .nf3-rows~.nf3-actions { justify-content:center }
+
+/* The verified destination stays legible even if its full path needs several lines. */
+.nshare .nshare-destination { padding:var(--sp-2) var(--ns-gutter); font-size:var(--fs-md) }
+.nshare .nshare-destination>.nf3-actions {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 var(--sp-2)
+}
+.nshare .ns-destination-label { font-size:var(--fs-sm); font-weight:500; color:var(--text-muted) }
+.nshare .ns-destination-path { font-weight:600 }
+.nshare .ns-folder-toggle { grid-area:1/2/3/3 }
+.nshare .nshare-picker { margin-block:var(--sp-3) var(--sp-2); border-top:1px solid var(--ns-line); padding-top:var(--sp-3) }
+.nshare .nshare-picker input {
+  min-height:var(--h-ctrl-lg); min-width:0; font-size:var(--fs-lg); padding-inline:var(--sp-3);
+  background:var(--nv-well); border:1px solid transparent; border-radius:var(--r-sm); color:var(--text-main)
+}
+.nshare .nshare-picker .nf3-actions {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(15rem,100%),1fr)); gap:var(--sp-1);
+  max-height:min(40vh,18rem); overflow:auto; overscroll-behavior:contain
+}
+.nshare .nshare-picker .nf3-actions button {
+  min-width:0; justify-content:space-between; padding:var(--sp-2) var(--sp-3); text-align:start; color:var(--text-main)
+}
+.nshare .nshare-picker [aria-pressed=true]::after { content:'✓'; flex:none; margin-inline-start:var(--sp-2); color:var(--nv-accent) }
+.nshare :is(.nf3-form,.nf3-confirm,.nf3-field) { grid-template-columns:minmax(0,1fr); gap:var(--sp-3) }
+.nshare .nf3-field { gap:var(--sp-1); font-size:var(--fs-md); color:var(--text-sub) }
+.nshare .nf3-form .nf3-field input,.nshare .nf3-confirm>input {
+  min-height:var(--h-ctrl-lg); font-size:var(--fs-lg); border-radius:var(--r-sm)
+}
+.nshare :is(.nf3-form,.nf3-confirm) label:has([type=checkbox]) { display:flex; align-items:center; min-height:var(--h-ctrl-lg); font-size:var(--fs-md) }
+.nshare .nf3-form button[type=submit] { padding-inline:var(--sp-4); background:var(--action-bg); color:var(--action-text) }
+.nshare .nf3-confirm button.btn { height:auto; min-height:var(--h-ctrl-lg); white-space:normal; padding-block:var(--sp-2) }
+.nshare .nf3-confirm[data-destructive] .btn--primary { background:var(--c-danger); color:white }
+.nshare .nf3-qr { justify-self:center }
+.nshare .nf3-qr figcaption { font-size:var(--fs-sm) }
+@media(min-width:960px) {
+  .nshare[data-tab] { grid-template-columns:20rem minmax(0,1fr); gap:var(--sp-4) var(--sp-5) }
+  .nshare .ns-tools { gap:var(--sp-4) }
+}
+@media(min-width:681px) {
+  .nshare .nf3-field { grid-template-columns:minmax(12rem,32%) minmax(0,1fr); gap:var(--sp-4); align-items:center }
+  .nshare .ns-filters { flex:none }
+}
+@media(max-width:680px),(pointer:coarse) {
+  .nshare { --ns-icon-size:var(--h-ctrl-lg) }
+  .nv-body .nshare :is(.ns-tabs,.ns-filters) .kv-segment__item { min-height:var(--h-ctrl-lg) }
+}
+@media(max-width:680px) {
+  .nshare { --ns-gutter:var(--sp-3) }
+  .nshare .ns-tools { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--sp-1) }
+  .nshare .ns-filters .kv-segment__item { flex:1 0 auto }
+  .nshare .nf3-rows>.ns-row { flex-direction:column; align-items:stretch; gap:var(--sp-2); padding-bottom:var(--sp-2) }
+  .nshare .ns-main { flex:auto; align-items:start }
+  .nshare .ns-row-actions { max-width:100% }
+  .nshare[data-tab=bundles] .nf3-stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:359px) {
+  .nshare .ns-bar-actions { gap:var(--sp-1) }
+  .nshare .ns-bar .ns-create { padding-inline:var(--sp-3); font-size:var(--fs-sm) }
+  .nshare .nf3-stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-height:500px) {
+  .nshare .ns-empty { padding-block:var(--sp-4) }
+  .nshare .ns-empty-mark { width:3rem; height:3rem; margin-bottom:0; border-radius:var(--r-md) }
+  .nshare .ns-empty-mark .ns-ico { width:1.65rem; height:1.65rem }
+}
+@media(hover:hover) {
+  .nshare :is(.ns-iconbtn:not(.is-danger),.ns-metrics summary,.nf3-actions button:not(.btn,[type=submit],[aria-pressed=true])):not(:disabled):hover {
+    background:var(--nv-soft); color:var(--nv-accent)
+  }
+  .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text):not(:disabled):hover { background:var(--c-danger-soft) }
+  .nshare a.ns-create.ns-create--secondary:hover { background:var(--nv-soft) }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]) .nshare .ns-metrics summary::after { transition:transform var(--dur-fast) var(--ease-fluid) }
+  html:not([data-perf=low]) .nshare .ns-refresh[aria-busy=true] .ns-ico { animation:nf-refresh .9s linear infinite }
+}
+@media(prefers-reduced-motion:reduce) {
+  .nshare :is(.spinner-ring,.list-enter-active,.list-leave-active,.list-move,.btn) { animation:none!important; transition:none!important; transform:none!important }
+}
+html[data-perf=low] .nshare :is(.spinner-ring,.list-enter-active,.list-leave-active,.list-move,.btn) { animation:none!important; transition:none!important; transform:none!important }
+@media(forced-colors:active) {
+  .nshare :is(.nf3-rows,.ns-empty,.nf3-confirm,.ns-file-icon,.ns-search,.nshare-destination) { border:1px solid CanvasText }
+  .nshare [aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px }
+}

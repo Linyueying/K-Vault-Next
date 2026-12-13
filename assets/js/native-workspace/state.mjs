@@ -45,12 +45,14 @@ export function nativeRoute(section, value = {}) {
     return nativeRoute('shares',{shareTab:value.tool==='links'?'collect':value.tool==='bundles'?'bundles':'files',path:value.path,collectDraft:value.collectDraft});
   }
   const files = section === 'files', shares=section==='shares', tab=shares?shareTab(value.shareTab):'files';
-  const draft=shares&&tab==='collect'&&value.collectDraft===true;
   const category = files && fileTypes.has(value.category || '') ? value.category : '';
-  const rawPath = value.path ?? '';
+  const rawPath = value.path === undefined ? '' : value.path;
+  // Selecting a destination does not imply opening the legacy Collect draft.
+  const shareTarget=shares&&(tab==='bundles'||tab==='collect');
+  const path=(files||shareTarget)&&rawPath!==''?folder(rawPath)||'/':'';
+  const draft=shares&&tab==='collect'&&value.collectDraft===true&&path!=='/';
   const tool=files && value.tool==='trash'?'trash':'';
-  // Invalid explicit folders must never become a successful root list/upload.
-  return { section, path: (files||draft) && rawPath !== '' ? folder(rawPath) || '/' : '', category: category || '',
+  return { section, path, category: category || '',
     q: files ? clean(value.q, 480) : '', scope: files && (category || value.scope === 'all') ? 'all' : 'folder',
     storage:files?readStorage(value.storage):'',sort:files&&Object.hasOwn(fileSorts,value.sort||'')?value.sort||'':'',
     favorite:files && value.favorite===true,tool,shareTab:tab,transferTab:section==='transfers'?transferTab(value.transferTab):'queue',collectDraft:draft,
@@ -68,8 +70,13 @@ export function fromAddress(source,oldFolder){
   const airEntry=b?.transferEntry==='upload'&&!p.has('retry')&&(code.length===6||receive);
   const section=airEntry?'home':b?.section||v||(source.view==='uploads'?'transfers':source.view);
   const loc=once(p,'locate'),badLocate=p.has('locate')&&(!clean(loc,2048)||['.','..'].includes(loc));
-  const path=b?.path??(badLocate||p.getAll('folder').length>1||(!p.has('folder')&&p.getAll('path').length>1)?'/':
+  let path=b?.path??(badLocate||p.getAll('folder').length>1||(!p.has('folder')&&p.getAll('path').length>1)?'/':
     p.has('folder')?p.get('folder')||'':p.has('path')?p.get('path')||'':section==='files'&&!p.has('locate')&&!p.has('scope')&&typeof oldFolder==='string'?oldFolder:'');
+  if(section==='shares'){
+    // Never inherit an old Files history folder or guess between conflicting targets.
+    const dirs=[...p.getAll('folder'),...p.getAll('path')];
+    path=badLocate||dirs.length>1?'/':dirs[0]??'';
+  }
   return nativeRoute(section,{path,category:p.get('type')||p.get('category')||'',scope:p.get('scope')==='all'?'all':'folder',
     storage:p.getAll('storage').length>1?'!':p.get('storage')||'',sort:once(p,'sort'),
     favorite:once(p,'favorite')==='1',tool:b?.fileTool||'',shareTab:b?.shareTab||shareTab(tab),transferTab:b?.transferTab||transferTab(tab),
@@ -96,6 +103,7 @@ export function nativeHref(route, home = new URLSearchParams()) {
   } else if(route.section==='shares'){
     if(route.shareTab!=='files')q.set('tab',route.shareTab);
     if(route.collectDraft)q.set('folder',route.path);
+    else if(route.shareTab!=='files'&&route.path)q.set('path',route.path);
   } else if(route.section==='transfers'){
     if(route.transferTab!=='queue')q.set('tab',route.transferTab);
     if(home.get('upload')==='1')q.set('upload','1');
@@ -297,7 +305,10 @@ export function createWorkspace(vue, win) {
     const next = {...from,...patch};
     if (section === 'home') { next.airdrop = ''; next.receive = false; }
     if (section === 'settings' && admission && auth.status !== 'admin') next.group = 'device';
-    if(section==='shares'&&!('collectDraft' in patch)){next.collectDraft=false;next.path='';}
+    if(section==='shares'&&!('collectDraft' in patch)){
+      next.collectDraft=false;
+      if(!('path' in patch)&&(from.collectDraft||next.shareTab!==from.shareTab))next.path='';
+    }
     if(section==='transfers'&&auth.status!=='admin')next.transferTab='queue';
     if (section==='files' && !('tool' in patch)) next.tool=''; // Opening a sheet never becomes the tab's default.
     if ('tool' in patch && !('collectDraft' in patch)) next.collectDraft=false;

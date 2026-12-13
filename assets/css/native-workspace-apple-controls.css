@@ -31,16 +31,15 @@
 .nv-body :is(.nshare,.nf-inline-filter) .kv-segment[role=group] .kv-segment__item[aria-pressed=true] { background:var(--nv-soft) }
 .nv-body .kv-segment__count { font-variant-numeric:tabular-nums }
 .nshare .ns-search {
-  min-height:var(--h-ctrl-lg); border:1px solid transparent; border-radius:var(--r-md);
-  background:var(--nv-well); padding-inline:var(--sp-3) var(--sp-1);
+  min-height:var(--h-ctrl-lg); border:1px solid var(--nv-line); border-radius:var(--r-sm);
+  background:var(--nv-panel);
 }
 .nshare .ns-search:focus-within {
-  background:var(--nv-panel); border-color:var(--nv-accent); outline:3px solid var(--nv-soft); outline-offset:0;
+  border-color:var(--focus-ring); outline:3px solid var(--nv-soft); outline-offset:0;
 }
 .nf-view .nf-search input:focus-visible,.nshare .ns-search input:focus-visible { outline:none }
 .nshare .ns-bar .ns-iconbtn {
-  display:grid; place-items:center; border:0; min-height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); flex:none;
-  border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
+  height:var(--h-ctrl-lg); width:var(--h-ctrl-lg); border-radius:50%; color:var(--nv-accent); background:var(--nv-soft);
 }
 
 /* A real moving thumb for the file area selector. Wrapped and
@@ -142,13 +141,13 @@
 .native-settings .ns-scope,.nshare .ns-badge,.ntx-page-title small { background:var(--nv-soft); border-radius:var(--r-pill); padding:.2rem .55rem }
 .native-settings .ns-scope { flex:none; font-size:var(--fs-xs); color:var(--nv-accent) }
 
-/* Shares and transfers reuse the same icon wells, status chips and empty states. */
-.nshare .ns-toolbar { align-items:center; gap:var(--sp-2) }
-.nshare .nf3-rows:not(:empty),.nshare .ns-empty { border-radius:var(--r-lg); border:1px solid var(--nv-hairline) }
-.nshare .nf3-rows>.ns-row+.ns-row::before { inset-inline-start:4rem }
-.nshare .ns-file-icon { color:var(--nv-accent); background:var(--nv-soft); border-radius:var(--r-sm) }
-.nshare .ns-row-actions .ns-iconbtn { border-radius:var(--r-sm) }
-.nshare .ns-row-actions .ns-iconbtn.is-danger { color:var(--c-danger) }
+/* Match the Settings inset separator to the Files icon and allow Vue
+   to lift outgoing rows out of flow while the retained rows settle. */
+.nshare .nf3-rows>.ns-row+.ns-row::before { inset-inline:calc(var(--ns-gutter) + var(--h-ctrl) + var(--sp-3)) var(--ns-gutter) }
+.nshare .nf3-rows>.ns-row.list-leave-active { position:absolute }
+.nshare .ns-badge.ns-badge--warn { background:color-mix(in srgb,var(--c-warn) 14%,transparent); color:var(--text-sub) }
+.nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text) { color:color-mix(in srgb,var(--c-danger) 85%,var(--text-main)) }
+html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-danger-text) { color:color-mix(in srgb,var(--c-danger) 60%,var(--text-main)) }
 .ntx-inline .ntx-drop {
   border:1px dashed color-mix(in srgb,var(--nv-accent) 45%,transparent); border-radius:var(--r-xl);
   background:linear-gradient(150deg,var(--nv-soft),transparent 82%),var(--nv-panel);
@@ -167,19 +166,17 @@
 }
 .ntx-inline .kv-transfer-progress { height:6px; border-radius:var(--r-pill); background:var(--nv-well) }
 .ntx-inline :is(.ntx-url textarea,.ntx-url input,.ntx-search input) { border-color:transparent; background:var(--nv-well); border-radius:var(--r-sm) }
-.nv-body .nv-empty,.nshare .ns-empty {
+.nv-body .nv-empty {
   display:grid; place-items:center; gap:var(--sp-2); text-align:center; padding:var(--sp-5);
   border-radius:var(--r-lg); background:var(--nv-panel); color:var(--text-muted); font-size:var(--fs-md);
 }
-.nv-body .nv-empty-mark,.nshare .ns-empty>.ns-ico {
+.nv-body .nv-empty-mark {
   width:48px; height:48px; padding:var(--sp-3); color:var(--nv-accent); background:var(--nv-soft);
   border-radius:var(--r-md); fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round;
 }
 @media(max-width:680px) {
-  .nshare .ns-toolbar [role=tablist],.ntx-inline .ntx-switch { display:flex; width:100% }
-  .nshare .ns-toolbar [role=tablist] .kv-segment__item,.ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
-  .nshare .ns-toolbar [role=group] { width:100% }
-  .nshare .ns-toolbar [role=group] .kv-segment__item { flex:1 0 auto }
+  .ntx-inline .ntx-switch { display:flex; width:100% }
+  .ntx-inline .ntx-switch .kv-segment__item { flex:1 0 auto; padding-inline:var(--sp-2) }
 }
 @media(max-width:540px) {
   .nv-body .nf3-dialog { border-radius:var(--r-xl) var(--r-xl) 0 0; padding-block-end:max(1rem,env(safe-area-inset-bottom)) }
