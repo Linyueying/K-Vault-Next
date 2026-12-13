@@ -1,6 +1,7 @@
 // @ts-check
 // Vue owns the nodes. This module only owns their temporary presentation.
 const ease='cubic-bezier(.16,1,.3,1)';
+const maxEffects=64;
 const press='cubic-bezier(.4,0,.2,1)';
 /** Measure one viewport in document order. Both layouts have monotonically
  * increasing row bottoms. Skip the offscreen prefix even after "show more".
@@ -14,7 +15,7 @@ function positions(list,detail) {
     if(rows[mid].getBoundingClientRect().bottom<0)low=mid+1;
     else high=mid;
   }
-  for(let i=low;i<rows.length;i++){
+  for(let i=low;i<rows.length&&result.size<maxEffects;i++){
     const row=rows[i], box=row.getBoundingClientRect();
     if(box.top>innerHeight)break;
     if(!box.height||row.hasAttribute('data-nf-exit'))continue;
@@ -47,7 +48,7 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
     for(const [animation,finish] of running){animation.cancel();finish();}
   }
   function play(node,frames,duration,id,done=()=>{},easing=ease){
-    if(!node?.isConnected||!enabled()){done();return;}
+    if(running.size>=maxEffects||!node?.isConnected||!enabled()){done();return;}
     const animation=node.animate(frames,{duration,easing,id});
     const finish=()=>{if(running.delete(animation))done();};
     running.set(animation,finish);
@@ -122,13 +123,14 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
     Object.assign(el.style,{top:old.y+'px',left:old.x+'px',width:old.box.width+'px',height:old.box.height+'px'});
     play(el,[{opacity:1,transform:'none'},{opacity:0,transform:'scale(.96)'}],160,'nf-remove',done,press);
   }
-  function move(row,from,to,layout){
+  function move(row,from,to,layout,detail){
     const dx=from.box.left-to.box.left,dy=from.box.top-to.box.top;
     const offset=(x,y)=>'translate3d('+x+'px,'+y+'px,0)';
     if(Math.abs(dx)+Math.abs(dy)>.5){
       play(row,[{transform:offset(dx,dy)},{transform:'none'}],layout?320:280,'nf-move');
     }
     if(layout){
+      if(!detail.parts)return;
       // Invert the child's displacement relative to the moving card. Scale
       // only the icon; text and focus outlines keep their natural proportions.
       for(const part of ['icon','label']){
@@ -139,6 +141,7 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
         const scale=part==='icon'?' scale('+a.width/b.width+','+a.height/b.height+')':'';
         play(node,[{transformOrigin:'0 0',transform:pos+scale},{transformOrigin:'0 0',transform:'none'}],320,'nf-'+part);
       }
+      if(!detail.columns)return;
       for(const col of row.querySelectorAll('.nf-col,.nf-more,.nf-caption'))
         play(col,[{opacity:0},{opacity:0,offset:.28},{opacity:1}],300,'nf-detail');
       play(row,[{backgroundColor:from.background},{backgroundColor:to.background}],260,'nf-card');
@@ -172,9 +175,12 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
     }
     const layout=action==='layout';
     const after=positions(list.value,layout);
+    // Reserve movement for every visible card before spending the budget on
+    // icon, label, column and surface effects on very tall screens.
+    const detail={parts:after.size*3<=maxEffects,columns:after.size*10<=maxEffects};
     for(const [row,to] of after){
       const from=previous.get(row);
-      if(from)move(row,from,to,layout);
+      if(from)move(row,from,to,layout,detail);
       else if(!layout&&priorOrder.has(row)){
         // A reverse sort can bring an entirely different viewport into view.
         // Convey its direction without flying distant rows across the screen.
@@ -186,10 +192,22 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
           {backgroundColor:to.background}],1200,'nf-upload');
     }
   });
-  // Hold the previous geometry through the asynchronous loading gap.
-  // A short destination needs just enough runway to keep its first row
-  // below the sticky bar. Let native scroll clamping and history do the rest:
-  // never scroll back over a gesture made while the request was in flight.
+  // After the new slice mounts, reserve space for an uncached return before
+  // scrolling once. Later network responses may release height but never scroll.
+  Vue.watch(route,()=>{
+    const top=presentation.scrollTarget(),el=stage.value;
+    if(top===null||!active()||!el||workspace.route.locate)return;
+    if(top>0&&reading()&&sheet.value){
+      const surface=sheet.value;
+      const required=innerHeight+top-(surface.getBoundingClientRect().top+scrollY);
+      if(required>surface.offsetHeight){
+        el.style.transition=surface.style.transition='none';
+        surface.style.minHeight=Math.ceil(required)+'px';
+      }
+    }
+    globalThis.scrollTo?.({top,behavior:'instant'});
+  },{flush:'post'});
+  // Keep the stage stable during a read and let the browser clamp a short result.
   let folderChange=false;
   Vue.watch([active,reading,mode,()=>route.value.path],([visible,pending,view,path],[wasVisible,,oldView,oldPath])=>{
     const el=stage.value,surface=sheet.value;

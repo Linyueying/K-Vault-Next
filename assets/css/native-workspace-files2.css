@@ -278,7 +278,7 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 .nf-view .nf-list--list .nf-actions{grid-column:1/-1;padding:0}
 .nf-view .nf-col{color:var(--text-sub);font-size:var(--fs-xs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Use the same column tracks, row heights and responsive breakpoints as real entries. */
-.nf-view .nf-skeleton { pointer-events:none }
+.nf-view .nf-skeleton { position:sticky; top:0; pointer-events:none }
 .nf-view .nf-skeleton .nf-identity { width:100%; gap:8px }
 .nf-view .nf-skeleton :is(.nf-icon,.nf-identity i,.nf-col) {
   background:color-mix(in srgb,var(--text-main) 10%,transparent)
@@ -292,9 +292,6 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 .nf-view .nf-skeleton .nf-col--size { width:53% }
 @media(min-width:681px) {
   .nf-view .nf-skeleton.nf-list--list .nf-identity i:last-child { display:none }
-}
-@media(max-width:680px) {
-  .nf-view .nf-skeleton.nf-list--grid .nf-entry:nth-child(n+9) { display:none }
 }
 @media(prefers-reduced-motion:no-preference) {
   html:not([data-perf=low]) .nf-view .nf-skeleton { animation:nf-breathe 1.6s ease-in-out infinite }

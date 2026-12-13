@@ -203,7 +203,12 @@
   html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .nf-tree[open] .nf-tree-items { animation:rowExpandIn var(--dur-fast) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:nf-menu-in .2s var(--ease-fluid) backwards }
-  html:not([data-perf=low]) .nf-view .file-action-dialog[open].is-closing { animation:menuOut var(--dur-fast) var(--ease-apple) forwards }
+  @supports (transition-behavior:allow-discrete) and (overlay:auto) {
+    html:not([data-perf=low]) .nf-view .file-action-dialog.is-closing {
+      transition:overlay var(--dur-fast) allow-discrete,display var(--dur-fast) allow-discrete;
+      animation:menuOut var(--dur-fast) var(--ease-apple) forwards
+    }
+  }
   html:not([data-perf=low]) .nf-view .nf-picked { animation:nf-pick .22s var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }

@@ -566,6 +566,41 @@ test('browser: Files opens long and short children at the top and restores expan
   } finally {await browser.close();}
 });
 
+test('browser: Files restores expanded search results without a cached directory snapshot',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser();
+  const returning=Promise.withResolvers();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:390});
+    const folders=Array.from({length:90},(_,i)=>({path:'Group'+i}));
+    await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders}}));
+    let searches=0;
+    await page.route('**/api/manage/list?*',async r=>{
+      if(new URL(r.request().url()).searchParams.has('q')&&++searches>1)await returning.promise;
+      return r.fulfill({json:{keys:[],after:null}});
+    });
+    await page.goto(origin+'/?view=files&q=Group');
+    await page.getByRole('button',{name:'显示更多条目'}).click();
+    const child=page.getByRole('button',{name:'打开文件夹 Group68',exact:true});
+    const top=await child.evaluate(el=>{
+      el.scrollIntoView({block:'center',behavior:'instant'});
+      return scrollY;
+    });
+    assert.ok(top>page.viewportSize().height);
+    await child.click();
+    await page.locator('.nf-stage .nv-empty').waitFor();
+    assert.equal(await page.evaluate(()=>scrollY),0);
+    await page.goBack();
+    await page.locator('.nf-skeleton').waitFor();
+    assert.equal(await page.evaluate(()=>scrollY),top);
+    await page.evaluate(()=>scrollBy(0,-80));
+    returning.resolve();
+    await child.waitFor();
+    assert.equal(await page.evaluate(()=>scrollY),top-80);
+    assert.deepEqual(errors,[]);
+  }finally{returning.resolve();await browser.close();}
+});
+
 test('browser: retained file tiles and rows stay in place on every frame of tab return and Back',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();
@@ -585,11 +620,14 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
         await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
         await page.locator(layout+' a[data-section=files]').click();
         await page.locator('.nf-skeleton').waitFor();
+        const placeholder=await page.locator('.nf-skeleton').evaluate(el=>el.childElementCount);
         folders.resolve();
         await page.locator('.nf-skeleton').waitFor({state:'detached'});
         await page.locator('.nf-content .nf-list--'+mode+' .nf-entry').last().waitFor();
         await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-reveal'));
         await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
+        const visible=await page.locator('.nf-content .nf-entry').evaluateAll(rows=>rows.filter(row=>row.getBoundingClientRect().top<innerHeight).length);
+        assert.equal(placeholder,visible,'skeleton matches rows in the first viewport');
         const top=()=>page.locator(width<960?'.nf-search-toggle':'.nf-search').evaluate(el=>el.getBoundingClientRect().top);
         const before=await top();
         await page.locator('.nf-tree').waitFor();
@@ -678,6 +716,13 @@ test('browser: Files morphs visible icons once, preserves keys, and sorts withou
         last:sheet.querySelector('.nf-entry:last-child')===row};
     });
     assert.deepEqual(measured,{duration:320,unchanged:true,cancelled:true,bounded:true,size:43,moved:true,last:true});
+    await page.setViewportSize({width:2560,height:3200});
+    const count=await page.evaluate(async()=>{
+      document.querySelector('.nf-view-toggle button:last-child').click();
+      await window.Vue.nextTick();
+      return document.querySelector('.nf-content').getAnimations({subtree:true}).filter(a=>a.id).length;
+    });
+    assert.ok(count>0&&count<=64,'bounded large-screen FLIP count: '+count);
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 });
@@ -722,12 +767,30 @@ test('browser: Files commands float above list and grid, restore focus and retir
           width===390?'nf-menu-in':'none','下载']);
         await page.keyboard.press('End');assert.ok(await focus(menu.locator('.is-danger')));
         await page.keyboard.press('ArrowDown');assert.ok(await focus(menu.getByRole('button',{name:'下载'})));
-        await page.keyboard.press('Escape');await menu.waitFor({state:'detached'});assert.ok(await focus(file));
+        if(width===390){
+          const released=await menu.evaluate(el=>{
+            el.dispatchEvent(new Event('cancel',{cancelable:true}));
+            return !el.matches(':modal')&&!el.open;
+          });
+          assert.ok(released,'the menu must release the page before menuOut finishes');
+        }else await page.keyboard.press('Escape');
+        await menu.waitFor({state:'detached'});assert.ok(await focus(file));
         await folder.click();await menu.getByRole('button',{name:'重命名文件夹'}).waitFor();
         await page.mouse.click(2,2);await menu.waitFor({state:'detached'});assert.ok(await focus(folder));
         await file.click();await menu.getByRole('button',{name:'移入回收站'}).click();
         await page.getByRole('button',{name:'确认：移入回收站'}).waitFor();
-        assert.equal(await menu.count(),0);await page.keyboard.press('Escape');
+        assert.equal(await menu.count(),0);
+        if(width===390){
+          const hit=await file.evaluate(async trigger=>{
+            const dialog=document.querySelector('.nf3-dialog[open]');
+            await Promise.allSettled(dialog.getAnimations().map(a=>a.finished));
+            dialog.dispatchEvent(new Event('cancel',{cancelable:true}));
+            await window.Vue.nextTick();
+            const b=trigger.getBoundingClientRect();
+            return !dialog.open&&trigger.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+          });
+          assert.ok(hit,'the closing dialog and backdrop must release pointer input immediately');
+        }else await page.keyboard.press('Escape');
         await page.waitForFunction(()=>document.activeElement?.classList.contains('nf-more'));
         assert.ok(await focus(file));assert.deepEqual(writes,[]);
         await file.click();await menu.waitFor();await page.goBack();await page.locator('[data-native-view=home]').waitFor();

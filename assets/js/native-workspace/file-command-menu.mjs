@@ -67,7 +67,7 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
       onClick:event=>{
         if(!admitted()||!allowed())return;
         close();
-        if(!expanded)active.value={key,trigger:event?.currentTarget};
+        if(!expanded||owner.closing)active.value={key,trigger:event?.currentTarget,instance:Symbol(key)};
       }},content);
     if(!expanded)return [trigger];
     const current=()=>active.value===owner;
@@ -97,9 +97,15 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
       if(!current()||owner.closing)return;
       owner.closing=true;
       const el=event.currentTarget;
+      // Release native modality now. The top-layer exit is purely visual,
+      // and a second tap may already belong to another menu or dialog.
+      owner.stop?.();
+      el.inert=true;
       el.classList.add('is-closing');
+      el.close();
+      if(admitted())owner.trigger?.focus({preventScroll:true});
       const exit=el.getAnimations?.().find(a=>a.animationName==='menuOut');
-      const done=()=>{if(current())close(true);};
+      const done=()=>{if(current())close();};
       if(exit)exit.finished.then(done,done);else done();
     }
     const groups=commands().map(group=>{
@@ -116,8 +122,8 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
       });
       return rows.length?h('div',{class:'file-action-group',role:'group'},rows):null;
     });
-    return [trigger,h('dialog',{key:'commands:'+key,class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
-      onVnodeMounted:open,onVnodeBeforeUnmount:()=>{if(current())close();},onClose:()=>{if(current())close(true);},
+    return [trigger,h('dialog',{key:owner.instance,class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
+      onVnodeMounted:open,onVnodeBeforeUnmount:()=>{if(current())close();},onClose:()=>{if(current()&&!owner.closing)close(true);},
       onKeydown:navigate,onCancel:dismiss,onClick:e=>{if(e.target===e.currentTarget)dismiss(e);}},
       [h('div',{class:'file-action-body'},groups)])];
   }

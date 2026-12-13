@@ -51,7 +51,18 @@ const showsFolders=(route,cross)=>!cross&&!route.storage&&!route.favorite;
 // Keep display snapshots separate from the controller's authoritative rows,
 // cursors and permissions. A cached directory is read-only until revalidated.
 function filePresentation(Vue,workspace,state,route,entries,cap,pending) {
-  const recent=new Map();
+  const recent=new Map(), positions=new Map();
+  // Offset and expansion are safe to keep even when the row cache is
+  // invalidated, too large or filtered. Never store a different tab's scroll.
+  const positionKey=r=>!r.tool&&!r.locate&&filesQuery(r)?.query;
+  let target=null;
+  function remember(){
+    const key=positionKey(route.value);
+    if(!key||pending.value||!state.listReady)return;
+    positions.delete(key);
+    positions.set(key,{top:globalThis.scrollY||0,cap:cap.value});
+    if(positions.size>32)positions.delete(positions.keys().next().value);
+  }
   const retained=Vue.shallowRef(null), skeleton=Vue.ref(false);
   const ordinary=r=>!r.tool&&!r.locate&&!r.category&&!r.q&&!r.storage&&!r.favorite&&isFolderPath(r.path);
   const begin=(rows=null)=>{
@@ -59,36 +70,33 @@ function filePresentation(Vue,workspace,state,route,entries,cap,pending) {
     pending.value=true;
   };
   const clear=()=>{
-    recent.clear();
+    recent.clear();target=null;
     retained.value=null;
     pending.value=false;
   };
   function navigate(next) {
     const prior=route.value;
-    if(next.tool){clear();return;}
+    if(next.tool){clear();return batch;}
     if(prior.path!==next.path&&ordinary(prior)&&!pending.value&&state.listReady&&state.folderReady&&
         !state.listError&&!state.folderError&&!state.busy&&!state.folderBusy&&cap.value<=400){
       const rows=entries.value.slice(0,cap.value);
       recent.delete(prior.path);
-      recent.set(prior.path,{rows,y:globalThis.scrollY||0});
+      recent.set(prior.path,rows);
       if(recent.size>8)recent.delete(recent.keys().next().value);
     }
     const saved=ordinary(next)?recent.get(next.path):null;
     // Preserve keyed matches while a filter on the same directory is pending.
     const same=prior.path===next.path&&!prior.tool&&!prior.locate&&!next.locate;
-    begin(same&&state.listReady?entries.value.slice(0,cap.value):saved?.rows);
-    if(prior.path!==next.path&&!next.locate){
-      const epoch=workspace.auth.epoch, path=next.path;
-      const returning=path===''||prior.path.startsWith(path+'/');
-      const top=returning&&saved?saved.y:0;
-      // Reset on entry before the first paint. A cached parent restores once,
-      // without waiting for a response or overriding subsequent gestures.
-      void Vue.nextTick(()=>{
-        if(workspace.auth.epoch===epoch&&workspace.route.section==='files'&&
-            workspace.route.path===path&&!workspace.route.tool&&!workspace.route.locate)
-          globalThis.scrollTo?.({top,behavior:'instant'});
-      });
+    begin(same&&state.listReady?entries.value.slice(0,cap.value):saved);
+    const position=positions.get(positionKey(next));
+    const changed=prior.path!==next.path;
+    const parent=changed&&(!next.path||prior.path.startsWith(next.path+'/'));
+    target=null;
+    if(!next.locate){
+      if(parent||prior.tool||(!changed&&position))target=position?.top||0;
+      else if(changed)target=0;
     }
+    return position?.cap||batch;
   }
   function reload(keep=false) {
     recent.clear();
@@ -119,19 +127,47 @@ function filePresentation(Vue,workspace,state,route,entries,cap,pending) {
     cleanup(()=>clearTimeout(timer));
   });
   const visible=Vue.computed(()=>pending.value?retained.value||[]:entries.value);
-  return {pending,loading,visible,skeleton,navigate,reload,clear,invalidate:()=>recent.clear()};
+  return {pending,loading,visible,skeleton,navigate,reload,clear,remember,
+    reset:()=>{positions.clear();clear();},scrollTarget:()=>target,invalidate:()=>recent.clear()};
 }
 
-function fileSkeleton(h,mode) {
-  const list=mode==='list';
-  return h('ul',{class:['nf-list','nf-list--'+mode,'nf-skeleton'],'aria-hidden':'true',inert:true},
-    Array.from({length:list?7:12},(_,i)=>h('li',{class:'nf-entry',key:i},[
-      h('span',{class:'nf-main'},[
-        h('span',{class:'nf-icon'}),
-        h('span',{class:'nf-identity'},[h('i'),h('i')])
-      ]),
-      list&&['time','size','storage'].map(kind=>h('span',{class:'nf-col nf-col--'+kind}))
-    ])));
+// Measure the same responsive tracks as real rows, only while a placeholder
+// is mounted. A long refresh can start with the sheet far above the viewport.
+function fileSkeleton(Vue,mode) {
+  const {h}=Vue, count=Vue.ref(1);
+  let disconnect;
+  const measure=el=>{
+    if(!el.isConnected||!el.firstElementChild)return;
+    const style=getComputedStyle(el);
+    const columns=style.display==='grid'?style.gridTemplateColumns.split(' ').length:1;
+    const stride=el.firstElementChild.offsetHeight+(parseFloat(style.rowGap)||0);
+    if(!stride)return;
+    const available=innerHeight-Math.max(0,el.firstElementChild.getBoundingClientRect().top);
+    count.value=Math.min(batch,columns*Math.max(1,Math.ceil(available/stride)));
+  };
+  const mount=({el})=>{
+    const resize=()=>measure(el);
+    resize();
+    const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(resize);
+    observer?.observe(el);
+    window.addEventListener('resize',resize);
+    disconnect=()=>{
+      observer?.disconnect();
+      window.removeEventListener('resize',resize);
+    };
+  };
+  return ()=>{
+    const list=mode.value==='list';
+    return h('ul',{class:['nf-list','nf-list--'+mode.value,'nf-skeleton'],'aria-hidden':'true',inert:true,
+      onVnodeMounted:mount,onVnodeUpdated:({el})=>measure(el),onVnodeBeforeUnmount:()=>disconnect?.()},
+      Array.from({length:count.value},(_,i)=>h('li',{class:'nf-entry',key:i},[
+        h('span',{class:'nf-main'},[
+          h('span',{class:'nf-icon'}),
+          h('span',{class:'nf-identity'},[h('i'),h('i')])
+        ]),
+        list&&['time','size','storage'].map(kind=>h('span',{class:'nf-col nf-col--'+kind}))
+      ])));
+  };
 }
 
 /** Native file browser. It never starts a Vue app or owns site navigation, auth or transfer scheduling. */
@@ -175,16 +211,8 @@ export const FilesView = {
     const route = shallowRef(emptyRoute()), seen = ref(false), draft = ref(''), scope = ref('folder');
     const rememberedSort=ref('dateDesc'),sort=computed(()=>workspace.route.sort||rememberedSort.value);
     const mode = ref('grid'), cap = ref(batch);
-    // Back needs the original slice before the browser restores its offset.
-    // Remember expansion limits independently of the smaller display cache.
-    const limits=new Map();
-    const revealMore=()=>{
-      cap.value+=batch;
-      const key=filesQuery(route.value)?.query;
-      if(!key)return;
-      limits.delete(key);limits.set(key,cap.value);
-      if(limits.size>16)limits.delete(limits.keys().next().value);
-    };
+    const skeleton=fileSkeleton(Vue,mode);
+    const revealMore=()=>{cap.value+=batch;};
     const searchOpen=ref(false), searchInput=ref(null), searchToggle=ref(null);
     const treeOpen = ref(false), expanded = ref(new Set()), treeCap = ref(batch);
     const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
@@ -264,10 +292,11 @@ export const FilesView = {
     });
     const presentation=filePresentation(Vue,workspace,state,route,entries,cap,pendingRead);
     watch(() => [workspace.auth.status,workspace.auth.epoch], () => {
-      limits.clear();presentation.clear();
+      presentation.reset();
       filterOpen.value=false;io.resetAuth(); receipts.clear(); cleanControls(); endDownload(); seen.value = false; route.value = emptyRoute(); draft.value = ''; scope.value = 'folder';
     },{flush:'sync'});
-    watch(() => [workspace.auth.status,workspace.auth.epoch,workspace.route.section,workspace.route.path,workspace.route.q,workspace.route.category,workspace.route.scope,workspace.route.favorite,workspace.route.storage,workspace.route.tool,tools.fence.version], () => {
+    watch(() => [workspace.auth.status,workspace.auth.epoch,workspace.route.section,workspace.route.path,workspace.route.q,workspace.route.category,workspace.route.scope,workspace.route.favorite,workspace.route.storage,workspace.route.tool,tools.fence.version], (_,previous) => {
+      const wasFiles=previous?.[2]==='files';
       if (workspace.auth.status === 'admin' && workspace.route.section === 'files') {
         const next = workspace.route;
         if (!seen.value) {
@@ -280,13 +309,17 @@ export const FilesView = {
           } catch { /* local preference optional */ }
         }
         if (!seen.value || next.q !== route.value.q || next.scope !== route.value.scope || next.path !== route.value.path || next.category !== route.value.category || next.favorite !== route.value.favorite || next.storage !== route.value.storage || next.tool !== route.value.tool) {
-          presentation.navigate(next);
+          if(wasFiles)presentation.remember();
+          const limit=presentation.navigate(next);
           cleanControls(); draft.value = next.q; scope.value = next.category || next.scope === 'all' ? 'all' : 'folder';
-          if(next.path!==route.value.path&&!next.tool&&!next.locate)cap.value=limits.get(filesQuery(next)?.query)||batch;
+          cap.value=limit;
           route.value = {...next};
         }
         seen.value = true;
-      } else { menu.close(); filterOpen.value=false; closePreview(); }
+      } else {
+        if(wasFiles)presentation.remember();
+        menu.close(); filterOpen.value=false; closePreview();
+      }
       if(workspace.route.section==='files'&&workspace.auth.status==='admin'&&visibleProtection.value!==tools.fence.version)void refreshProtectedIndex();else void io.sync();
     }, {immediate:true});
     onBeforeUnmount(() => {
@@ -731,7 +764,7 @@ export const FilesView = {
         h('div',{key:'stage',class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&(all.length>0||showSkeleton)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
         h('div',{key:'sheet',ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy)},[
-          h(Transition,{name:'nf-placeholder'},()=>showSkeleton?fileSkeleton(h,mode.value):null),
+          h(Transition,{name:'nf-placeholder'},()=>showSkeleton?skeleton():null),
           h(Transition,{css:false,onLeave:motion.leaveFolder},()=>h('div',{key:'directory:'+path,class:'nf-content',inert:pending||undefined},[
             h(TransitionGroup,motion.group(),
               () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item)))
