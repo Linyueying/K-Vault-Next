@@ -23,6 +23,7 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-setting,.ntx-options>summary { min-height:48px; line-height:1.35 }
 .ntx-setting { padding:var(--sp-1) 0; font-size:var(--fs-sm) }
 .ntx-setting>span:first-child,.ntx-options>summary>span:first-child { display:inline-flex; align-items:center; gap:var(--sp-2) }
+.ntx-setting>span.ntx-pref-copy:first-child { display:grid; gap:var(--sp-1); min-width:0; padding-block:var(--sp-1) }
 .ntx-setting .ntx-glyph,.ntx-options .ntx-glyph { color:var(--text-muted); flex:none }
 .ntx-setting .kv-choice,.ntx-setting>.text-btn,.ntx-setting input:not([type=checkbox]),.ntx-setting select { min-width:0; max-width:64% }
 .ntx-setting .text-btn { white-space:normal; text-align:end; min-height:44px }

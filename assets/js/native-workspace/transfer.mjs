@@ -283,8 +283,14 @@ function transferSurface(inline){return {
             <details class="ntx-options"><summary><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-settings"/></svg> 传输选项</span><small>{{node?node.label+' · '+bytes(node.maxBytes):s.loading?'正在读取…':'选择节点'}}</small></summary>
               <div class="ntx-setting"><label for="ntx-node">存储节点</label><span class="kv-choice"><select id="ntx-node" aria-label="存储节点" v-model="s.selected" v-product-choice @change="tx.cancelProbe();tx.savePreference('storageMode')"><option disabled value="">请选择</option>
                 <option v-for="n in s.nodes" :key="n.id" :value="n.id">{{n.label}} · {{bytes(n.maxBytes)}}</option></select></span></div>
-              <label v-if="isAdmin" class="ntx-setting">并行传输<span class="ui-switch"><input v-model="s.parallel" @change="tx.savePreference('parallelUpload')" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
-              <label v-if="isAdmin" class="ntx-setting">单文件超限时使用备用节点<span class="ui-switch"><input v-model="s.overflow" @change="tx.cancelProbe();tx.savePreference('overflowFallback')" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
+              <label v-if="isAdmin" class="ntx-setting">
+                <span class="ntx-pref-copy">并行传输<small :id="inline?'ntx-parallel-help':'ntx-dialog-parallel-help'">当前浏览器标签页最多同时处理 2 项任务（本地文件上传和 URL 转存合计）。关闭时逐项传输。</small></span>
+                <span class="ui-switch"><input v-model="s.parallel" @change="tx.savePreference('parallelUpload')" type="checkbox" role="switch" aria-label="并行传输" :aria-describedby="inline?'ntx-parallel-help':'ntx-dialog-parallel-help'"><span aria-hidden="true"></span></span>
+              </label>
+              <label v-if="isAdmin" class="ntx-setting">
+                <span class="ntx-pref-copy">文件过大时改用备用节点<small :id="inline?'ntx-overflow-help':'ntx-dialog-overflow-help'">仅当文件超过所选节点的单文件大小上限时，才尝试改用能容纳该文件的备用节点。首选节点不变。</small></span>
+                <span class="ui-switch"><input v-model="s.overflow" @change="tx.cancelProbe();tx.savePreference('overflowFallback')" type="checkbox" role="switch" aria-label="文件过大时改用备用节点" :aria-describedby="inline?'ntx-overflow-help':'ntx-dialog-overflow-help'"><span aria-hidden="true"></span></span>
+              </label>
               <label v-if="isAdmin" class="ntx-setting">上传时设置分享选项<span class="ui-switch"><input v-model="s.shareEnabled" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
               <transition v-if="isAdmin" name="collapse" @before-leave="el=>el.inert=true">
                 <div v-if="s.shareEnabled" class="collapse ntx-share-options"><div class="collapse__inner">

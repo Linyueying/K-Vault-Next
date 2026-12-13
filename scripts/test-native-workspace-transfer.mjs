@@ -130,6 +130,32 @@ test('queued cancellation stops automatic dispatch; explicit retry still uses it
   assert.equal(f.receipts.length,2);
 });
 
+test('parallel preference gives only admins two shared slots for local uploads and URL transfers',async()=>{
+  for(const [role,value,slots] of [['admin','1',2],['admin','0',1],['guest','1',1],['open','1',1]]){
+    const gate=Promise.withResolvers();
+    const f=rig({role,existing:{parallelUpload:value},async handle(path,body){
+      if(body.action==='probe')return Response.json({ok:true,rangeChunked:false});
+      await gate.promise;
+      return new Response(JSON.stringify({type:'result',status:200,data:[{src:'/file/from-url',size:1}]})+'\n',
+        {headers:{'Content-Type':'application/x-ndjson'}});
+    }});
+    await f.tx.drop([new File(['a'],'a')],'');
+    await wait(()=>f.xhrs.length===1);
+    await f.tx.addLinks('https://cdn.test/b','');
+    await f.tx.drop([new File(['c'],'c')],'');
+    const state=()=>f.tx.state.tasks.map(r=>r.status);
+    assert.deepEqual(state(),['running',slots===2?'running':'queued','queued']);
+    f.xhrs[0].reply([{src:'/file/a',size:1}]);
+    await wait(()=>state()[0]==='done' && state()[1]==='running' && f.xhrs.length===slots);
+    assert.deepEqual(state(),['done','running',slots===2?'running':'queued']);
+    gate.resolve();
+    await wait(()=>f.xhrs.length===2);
+    f.xhrs[1].reply([{src:'/file/c',size:1}]);
+    await f.tx.idle();
+    assert.deepEqual(state(),['done','done','done']);
+  }
+});
+
 test('actual range upload reuses server part receipts, completion, and authorized requests only',async()=>{
   const M=1024**2,size=8*M+3,id='a'.repeat(32), indexes=[];
   const f=rig({handle(path,body){

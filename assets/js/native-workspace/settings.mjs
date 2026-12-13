@@ -15,8 +15,8 @@ const groupMarks = {
   maintenance:'M2 12h5l3-8 4 16 3-8h5',
 };
 const LOCAL = [
-  ['parallelUpload','并行上传','同时传输多个本地文件。'],
-  ['overflowFallback','超限时使用备用节点','仅在已有权限且有可用备用节点时生效。'],
+  ['parallelUpload','并行传输','仅对管理员生效。开启后，当前浏览器标签页最多同时处理 2 项任务（本地文件上传和 URL 转存合计）。关闭时逐项传输。不改变单个文件的分片方式。'],
+  ['overflowFallback','文件过大时改用备用节点','仅管理员可用。文件超过所选节点的单文件大小上限时，尝试改用能容纳该文件的备用节点。不会因空间不足或网络故障切换。'],
   ['liveEngine','界面动效','关闭可减少界面动效；同时尊重系统的减少动态效果设置。'],
 ];
 function enabledNodes(ws) {
@@ -110,12 +110,12 @@ export const SettingsView={
       } catch {note.value='本机未能保存此偏好。';}
       refreshLocal();
     }
-    const labels=(label,desc)=>[h('span',label),desc?h('small',desc):null];
+    const labels=(label,desc,helpId)=>[h('span',label),desc?h('small',{id:helpId},desc):null];
     const row=(id,label,desc,control)=>h('div',{class:'ns-row'},[
       h('label',{for:id,class:'ns-row-title'},labels(label,desc)),control]);
     const toggleRow=(id,label,desc,checked,fn,disabled=false)=>h('label',{class:'ns-row ns-toggle-row',for:id},[
-      h('span',{class:'ns-row-title'},labels(label,desc)),h('span',{class:'switch'},[
-        h('input',{id,type:'checkbox',role:'switch','aria-label':label,checked,disabled,onChange:e=>fn(e.target.checked)}),
+      h('span',{class:'ns-row-title'},labels(label,desc,id+'-help')),h('span',{class:'switch'},[
+        h('input',{id,type:'checkbox',role:'switch','aria-label':label,'aria-describedby':desc?id+'-help':undefined,checked,disabled,onChange:e=>fn(e.target.checked)}),
         h('span',{class:'switch__track','aria-hidden':'true'}),h('span',{class:'switch__thumb','aria-hidden':'true'})])]);
     const opt=(value,label,disabled=false)=>h('option',{key:value,value,disabled},label);
     // The product picker only decorates the same select; the regular control still works without popovers.
