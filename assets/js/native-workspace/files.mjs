@@ -77,13 +77,16 @@ function filePresentation(Vue,workspace,state,route,entries,cap) {
     // Preserve keyed matches while a filter on the same directory is pending.
     const same=prior.path===next.path&&!prior.tool&&!prior.locate&&!next.locate;
     begin(same&&state.listReady?entries.value.slice(0,cap.value):saved?.rows);
-    if(saved&&prior.path.startsWith(next.path?next.path+'/':'')&&prior.path!==next.path){
+    if(prior.path!==next.path&&!next.locate){
       const epoch=workspace.auth.epoch, path=next.path;
-      // Restore after the cached slice is in the DOM, never after the network reply.
+      const returning=path===''||prior.path.startsWith(path+'/');
+      const top=returning&&saved?saved.y:0;
+      // Reset on entry before the first paint. A cached parent restores once,
+      // without waiting for a response or overriding subsequent gestures.
       void Vue.nextTick(()=>{
         if(workspace.auth.epoch===epoch&&workspace.route.section==='files'&&
-            workspace.route.path===path&&ordinary(workspace.route)&&recent.get(path)===saved)
-          globalThis.scrollTo?.({top:saved.y,behavior:'instant'});
+            workspace.route.path===path&&!workspace.route.tool&&!workspace.route.locate)
+          globalThis.scrollTo?.({top,behavior:'instant'});
       });
     }
   }

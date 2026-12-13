@@ -310,6 +310,7 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 .nf-view .nf-list .nf-icon[data-family=folder] { color:var(--nf-folder) }
 .nf-view .nf-list--list .nf-choice { inset:auto 0 0 auto }
 .nf-view .nf-stage .nv-empty { padding:56px var(--sp-5); background:var(--nf-surface); border:1px solid var(--nf-line); border-radius:var(--r-md) }
+@media(max-height:500px) { .nf-view .nf-stage .nv-empty { padding-block:var(--sp-2); grid-auto-flow:column; justify-content:center } }
 /* The thumbnail badge is the visible check. Keep the native checkbox over
    the icon for keyboard selection without shrinking or moving the title. */
 .nf-view .nf-entry>.nf4-check {

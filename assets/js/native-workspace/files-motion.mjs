@@ -58,18 +58,26 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
   Vue.onBeforeUnmount(()=>{stop();perf?.disconnect();media?.removeEventListener?.('change',stop);});
 
   let before=new Map(),kind='',direction=0,arriving=0;
-  let additions=new Set(),priorOrder=new WeakMap();
+  let additions=new Set(),priorOrder=new WeakMap(),replacing=false;
   // A single pre-patch read followed by a single post-patch read. In-flight
   // positions are sampled before cancellation, so reversal starts where seen.
   Vue.watch([active,route,mode,visible,cap,pending,loading,received],
     ([on,r,view,rows,count,busy,waiting,uploads],[wasOn,prior,old,items,limit,,wasWaiting,oldUploads])=>{
       kind='';before=new Map();
       if(!on||!wasOn||!enabled()||!sheet.value){
-        arriving=0;stop();
+        arriving=0;replacing=false;stop();
         if(on&&!wasOn&&enabled()&&!waiting&&sheet.value&&r===prior)kind='return';
         return;
       }
       const changed=r.path!==prior.path;
+      // Query changes replace a result set. Never animate the removed rows
+      // on top of matches, including when an inert slice spans several ticks.
+      if(r!==prior){replacing=!changed;if(replacing)stop();}
+      if(replacing){
+        arriving=0;
+        if(!busy){kind='reveal';replacing=false;}
+        return;
+      }
       if(changed){
         const back=r.path===''||prior.path.startsWith(r.path+'/');
         direction=back?-1:1;
@@ -80,7 +88,7 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
             play(trail,[{opacity:.35,translate:(6*direction)+'px 0'},{opacity:1,translate:'none'}],180,'nf-path');
           }
         });
-      } else if(r!==prior)arriving=0;
+      }
       if(changed||waiting||wasWaiting){
         if(changed||waiting)stop();
         if(!waiting)kind=arriving?'folder':'reveal';

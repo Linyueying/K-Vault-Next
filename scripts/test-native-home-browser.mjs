@@ -437,7 +437,45 @@ test('browser: returning to uncached root waits for both responses and reveals o
   } finally {await browser.close();}
 });
 
-test('browser: scrolled Files keeps long folders in place, exposes short ones below the bar and restores expanded parents',
+test('browser: a search replaces its results without painting departing rows underneath',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,errors}=await pageFixture(browser,{width:1200});
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.route('**/api/manage/list?*',r=>{
+      const q=new URL(r.request().url()).searchParams.get('q');
+      const keys=(q?['match.txt']:['before.txt','match.txt','after.txt']).map(name=>({name,metadata:{folderPath:''}}));
+      return r.fulfill({json:{keys,after:null}});
+    });
+    await page.goto(origin+'/?view=files');
+    await page.getByText('before.txt',{exact:true}).waitFor();
+    for(const mode of ['grid','list']){
+      await page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1).click();
+      const result=await page.evaluate(async()=>{
+        const form=document.querySelector('form.nf-search'),input=form.querySelector('input');
+        const root=document.querySelector('.nf-content');
+        const settled=new Promise(resolve=>{
+          const observer=new MutationObserver(()=>{
+            if(root.inert||!location.search.includes('match'))return;
+            observer.disconnect();
+            resolve([[...root.querySelectorAll('strong')].map(el=>el.textContent),
+              root.getAnimations({subtree:true}).some(a=>a.id==='nf-remove')]);
+          });
+          observer.observe(root,{attributes:true,childList:true,subtree:true});
+        });
+        input.value='match';input.dispatchEvent(new Event('input'));form.requestSubmit();
+        return settled;
+      });
+      assert.deepEqual(result,[['match.txt'],false]);
+      await page.locator('form.nf-search').getByRole('button',{name:'清除',exact:true}).click();
+      await page.getByText('before.txt',{exact:true}).waitFor();
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close();}
+});
+
+test('browser: Files opens long and short children at the top and restores expanded parents',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -473,25 +511,26 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         await folder('D23').waitFor();await settled();
         const longY=await center(folder('D23'));
         await tap(folder('D23'));await folder('T0').waitFor();await settled();
-        assert.ok(longY>0);assert.equal(await y(),longY,'a long destination retains exactly the same page offset');
-        await page.goBack();await folder('D23').waitFor();await settled();
+        assert.ok(longY>0);assert.equal(await y(),0,'a long child opens at the top');
+        await page.goBack();await folder('D23').waitFor();await settled();assert.equal(await y(),longY);
         await page.getByRole('button',{name:'显示更多条目'}).click();
         await folder('D64').waitFor();await settled();
         const parentY=await center(folder('D64'));
         await tap(folder('D64'));
         await folder('E23').waitFor();await settled();
         assert.ok(parentY>0);
-        assert.equal(await y(),Math.min(parentY,await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight)));
+        assert.equal(await y(),0,'entering from the expanded slice also resets scroll');
         const childY=await center(folder('E23'));
         await folder('E23').evaluate(el=>el.focus({preventScroll:true}));
         await page.keyboard.press('Enter');
         await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'E23'}).waitFor();
-        assert.equal(await y(),childY,'no focus or scroll reset while waiting');
+        assert.equal(await y(),0,'keyboard navigation resets scroll before the response');
+        assert.ok(await page.locator('.nf-crumbs').evaluate(el=>el.getBoundingClientRect().top>=0));
         assert.equal(await page.locator('.nf-content:not([inert]) .nf-entry').count(),0);
         children.resolve();
         await page.locator('.nf-stage .nv-empty').waitFor();await settled();
         const shortY=await y();
-        assert.ok(shortY>0&&shortY<=childY);
+        assert.equal(shortY,0);
         assert.ok(await page.locator('.nf-stage .nv-empty').evaluate(el=>{
           const r=el.getBoundingClientRect();
           return r.top>=Math.max(0,document.querySelector('.nv-bar').getBoundingClientRect().bottom)-1 && r.bottom<innerHeight &&
@@ -503,7 +542,7 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         }
         await page.evaluate(()=>scrollTo(0,64));
         await tap(folder('D0'));await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'D0'}).waitFor();
-        assert.equal(await y(),64,'a shallow scroll must not be forced to the list or to the page top');
+        assert.equal(await y(),0,'even a shallow offset must reset on entry');
         await page.evaluate(()=>scrollTo(0,32));short.resolve();
         await page.locator('.nf-stage .nv-empty').waitFor();await settled();
         assert.equal(await y(),32,'a late result cannot undo scrolling during a read');
