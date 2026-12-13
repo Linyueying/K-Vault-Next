@@ -692,10 +692,14 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
         await files.locator('[data-file-origin] .nf-main').click();
         const bar=files.locator('.nf-selection-bar');
         await bar.getByRole('button',{name:'下载所选文件'}).waitFor();
-        assert.ok(await bar.evaluate(async el=>{
-          await Promise.all(el.getAnimations().map(a=>a.finished));
+        // Vue can retire the enter class before the CSS animation's finished
+        // promise resolves. Measure the live bar after that lifecycle instead.
+        await files.locator('.nf-selection-bar:not(.bar-enter-active)').waitFor();
+        assert.ok(await bar.evaluate(el=>{
           const box=el.getBoundingClientRect(),dock=document.querySelector('.nv-dock');
-          return el.scrollWidth<=el.clientWidth && box.left>=0 && box.right<=innerWidth &&
+          return el.isConnected && !el.inert && box.width>0 && box.height>0 && box.top>=0 &&
+            el.getAnimations().every(a=>a.playState==='finished') && getComputedStyle(el).opacity==='1' &&
+            el.scrollWidth<=el.clientWidth && box.left>=0 && box.right<=innerWidth &&
             box.bottom<=(getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top:innerHeight);
         }));
         await bar.getByRole('button',{name:'退出选择'}).click();
@@ -715,6 +719,69 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
         assert.equal(reads.at(-1).get('scope'),'folder');
         assert.deepEqual(errors,[]);
       } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: same-query Files refresh holds scroll through a sparse continuation, never old rows',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,mode,empty] of [[390,'list',false],[1440,'grid',false],[390,'list',true]]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      const first=Promise.withResolvers(),more=Promise.withResolvers();
+      try {
+        await page.setViewportSize({width,height:420});
+        await page.addInitScript(m=>localStorage.setItem('adminViewMode',m),mode);
+        const rows=(start,n)=>Array.from({length:n},(_,i)=>({name:'report-'+(i+start)+'.txt',
+          metadata:{TimeStamp:1000-i-start,fileSize:42,folderPath:'',storageType:'r2'}}));
+        const reads=[];
+        let refresh=false;
+        await page.route('**/api/manage/list?*',async r=>{
+          const params=new URL(r.request().url()).searchParams;
+          const after=params.get('after');
+          if(refresh){
+            reads.push(params);
+            await (after?more:first).promise;
+            return r.fulfill({json:after?{keys:rows(5,35),after:null}:{keys:rows(0,5),after:'d:new'}});
+          }
+          return r.fulfill({json:empty?{keys:[],after:null}:after?
+            {keys:rows(20,20),after:null}:{keys:rows(0,20),after:'d:old'}});
+        });
+        const anchor=page.getByText('report-35.txt',{exact:true});
+        const idle=()=>page.locator('.nf-sync').waitFor({state:'detached'});
+        await page.goto(origin+'/?view=files&q=report');
+        const button=page.getByRole('button',{name:'刷新文件列表',exact:true});
+        await button.waitFor();await idle();
+        if(!empty){
+          await page.getByRole('button',{name:'读取下一批'}).click();
+          await anchor.waitFor();await idle();
+          await anchor.evaluate(e=>scrollTo(0,scrollY+e.getBoundingClientRect().top-innerHeight/2));
+        }
+        const y=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve(scrollY))));
+        const before=await y();
+        if(!empty)assert.ok(before>0);
+        refresh=true;
+        // Do not let a locator's automatic scroll-to-button hide a page clamp.
+        await button.evaluate(el=>el.click());
+        await page.locator('.nf-sync').waitFor();
+        assert.equal(await page.locator('.nf-entry').count(),0);
+        assert.equal(await y(),before);
+        first.resolve();
+        await page.getByText('report-0.txt',{exact:true}).waitFor();
+        assert.equal(await page.locator('.nf-entry').count(),5,'show the first page before the continuation');
+        assert.equal(await y(),before,'a partial result must not collapse the old viewport');
+        if(!empty)await page.evaluate(()=>scrollBy(0,-90));
+        const moved=await y();
+        assert.equal(moved,empty?0:before-90);
+        more.resolve();
+        await anchor.waitFor();await idle();
+        assert.equal(await y(),moved,'do not restore over a gesture');
+        assert.equal(await page.locator('.nf-stage').evaluate(el=>el.style.minHeight),'');
+        assert.equal(await page.locator('.nf-entry').count(),40);
+        assert.deepEqual(reads.map(q=>[q.get('q'),q.get('after')]),[['report',null],['report','d:new']]);
+        assert.deepEqual(errors,[]);
+      } finally {first.resolve();more.resolve();await ctx.close();}
     }
   } finally {await browser.close();}
 });
