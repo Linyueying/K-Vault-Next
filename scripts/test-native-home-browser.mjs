@@ -166,9 +166,17 @@ test('browser: failure does not fetch private data and explicit retry restores a
     const f=await pageFixture(browser,{auth:()=>++attempts===1?new Response('test-only failure',{status:503}):role.admin});
     try {
       const {page,requests}=f;
-      await page.goto(origin+'/');
+      const returnTo='/?view=home#retry-fixture';
+      await page.goto(origin+returnTo);
       await page.locator(rootSelector+'[data-auth-state=error]').waitFor();
       assert.equal(requests.some(privateRoute),false);
+      const login=page.locator('.nv-error').getByRole('link',{name:'登录工作台',exact:true});
+      const url=new URL(await login.getAttribute('href'),origin);
+      assert.equal(url.origin,origin);
+      assert.equal(url.pathname,'/login.html');
+      assert.equal(url.searchParams.get('redirect'),returnTo);
+      assert.ok(await login.evaluate(el=>el.matches('a.btn')&&el.getBoundingClientRect().height>=44),
+        'The login link must keep a visible, touch-sized button surface');
       await page.getByRole('button',{name:/重试/}).click();
       await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
       await page.locator('[data-native-upload-ready]').waitFor();

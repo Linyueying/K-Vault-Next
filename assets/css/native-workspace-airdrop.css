@@ -106,7 +106,11 @@ html[data-theme="dark"] [data-native-airdrop] .ad-mask { background:rgba(0,4,12,
 [data-native-airdrop] .ad-flow.is-paired .ad-device__icon { color:var(--ad-success) }
 [data-native-airdrop] .ad-status { text-align:center; overflow-wrap:anywhere }
 [data-native-airdrop] .ad-join { gap:var(--sp-3) }
-[data-native-airdrop] .ad-back { display:flex; gap:var(--sp-1); align-items:center; justify-self:center }
+[data-native-airdrop] .ad-back {
+  display:flex; gap:var(--sp-1); align-items:center; justify-self:center;
+  padding:var(--sp-2) var(--sp-3); border:1px solid var(--ad-line); border-radius:var(--r-pill);
+  background:var(--ad-surface); font:600 var(--fs-md) var(--font-sans);
+}
 [data-native-airdrop] .ad-code-input {
   min-width:0; font-size:var(--fs-2xl); letter-spacing:.25em; border-radius:var(--r-md); caret-color:var(--ad-blue);
 }
@@ -186,7 +190,7 @@ html[data-perf="low"] [data-native-airdrop] .ad-mask:is(.dialog-enter-from,.dial
   [data-native-airdrop] .ad-mask:is(.dialog-enter-from,.dialog-leave-to) .ad-modal { transform:none }
 }
 @media (forced-colors:active) {
-  [data-native-airdrop] :is(.ad-icon-btn,.ad-modal,.ad-role,.ad-role__icon,.ad-btn,.ad-node-pick) { border:1px solid ButtonText }
+  [data-native-airdrop] :is(.ad-icon-btn,.ad-modal,.ad-role,.ad-role__icon,.ad-btn,.ad-back,.ad-node-pick) { border:1px solid ButtonText }
   [data-native-airdrop] :is(.ad-btn--primary,.ad-node-pick.is-on) { border:2px solid Highlight }
   [data-native-airdrop] .ad-qr-wrap { forced-color-adjust:none }
 }

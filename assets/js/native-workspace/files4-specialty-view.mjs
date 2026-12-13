@@ -99,7 +99,7 @@ export function useFileSpecialties(ws,access){
     const progress=state.kind==='move-r2'&&Number.isFinite(state.bytes)&&Number.isFinite(state.byteTotal)?` ${state.bytes} / ${state.byteTotal} 字节。`:'';
     const partial=state.kind==='trash-mixed'&&state.status!=='done'&&state.confirmed?` 已确认 ${state.confirmed} 项。`:'';
     return h('div',{class:'nf4-specialties'},[
-      access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
+      access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{class:'btn','aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
       h(g.Vue.Transition,{name:'bar',onBeforeLeave:el=>{el.inert=true;}},()=>chosen.length||finish?
         h('div',{class:'nf-actions nf-selection-bar',role:'group','aria-label':'收藏与批量操作'},[
           h('span',{role:'status'},['已选 ',h('b',{key:'f'+ofFiles.length},ofFiles.length+' '),'个文件、',h('b',{key:'d'+folders},folders+' '),'个文件夹']),
@@ -114,9 +114,9 @@ export function useFileSpecialties(ws,access){
         ]):null),
       error.value&&h('p',{class:'nf-note',role:'status'},error.value),
       state.message&&h('p',{class:'nf-note',role:'status'},state.message+progress+partial),
-      (state.continuation||state.undo.length>0)&&access.openTrash&&btn('查看回收站',access.openTrash),
-      needsReview&&btn('刷新文件列表核对',verifyRead),
-      reviewedList.value&&needsReview&&btn('我已核对，不自动继续',()=>{if(controller.reviewed())reviewedList.value=false;}),
+      (state.continuation||state.undo.length>0)&&access.openTrash&&btn('查看回收站',access.openTrash,{class:'btn'}),
+      needsReview&&btn('刷新文件列表核对',verifyRead,{class:'btn'}),
+      reviewedList.value&&needsReview&&btn('我已核对，不自动继续',()=>{if(controller.reviewed())reviewedList.value=false;},{class:'btn btn--primary'}),
     ]);
   }
   function render(){
@@ -124,7 +124,7 @@ export function useFileSpecialties(ws,access){
     if(!plan||!active())return null;
     const move=plan.kind==='move',count=plan.targets.length;
     return h('dialog',{ref:dialog,class:'nf3-dialog','aria-labelledby':'nf4-heading',onCancel:e=>{e.preventDefault();hide();}},[
-      h('div',{class:'nf3-head'},[h('h3',{ref:heading,id:'nf4-heading',tabindex:-1},move?'确认移动到 R2':'确认批量回收'),btn('取消',hide)]),
+      h('div',{class:'nf3-head'},[h('h3',{ref:heading,id:'nf4-heading',tabindex:-1},move?'确认移动到 R2':'确认批量回收'),btn('取消',hide,{class:'btn'})]),
       h('p',{class:'nf-note'},move?'先核对 R2 已配置，再开始迁移。原链接保持；Telegram 源副本回收状态以服务端回执为准。':'目录中所有内容一并回收；重复选中的子目录或文件不另行处理。遇到状态不明，不会重发或提交余下条目。'),
       h('ol',{class:'nf3-rows'},plan.targets.map(t=>h('li',{key:key(t)},t.kind==='folder'?'文件夹：'+t.path:'文件：'+(t.row.metadata.fileName||t.row.name)))),
       btn(move?'核对 R2 并开始':`确认回收 ${count} 项`,()=>{
@@ -132,7 +132,7 @@ export function useFileSpecialties(ws,access){
         hide();reviewedList.value=false;
         if(move)void controller.moveR2(plan.targets[0].row);
         else {clearSelection();void controller.trashBatch(plan.items);}
-      },{class:'btn btn--primary'})]);
+      },{class:move?'btn btn--primary':'btn btn--danger-solid'})]);
   }
   return {selection,toggle,clearSelection,fileActions,toolbar,render,selected:members,controller};
 }

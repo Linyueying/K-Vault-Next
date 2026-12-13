@@ -134,7 +134,7 @@
           <input type="hidden" name="view" value="files"><input type="hidden" name="scope" value="all">
           <svg aria-hidden="true"><use href="#nv-search"/></svg>
           <input type="search" name="q" v-model="query" :disabled="!admin" maxlength="240" placeholder="搜索文件" aria-label="搜索全部文件">
-          <button type="submit" v-if="admin &amp;&amp; query.trim()" v-cloak>搜索</button>
+          <button type="submit" class="btn btn--sm" v-if="admin &amp;&amp; query.trim()" v-cloak>搜索</button>
         </form>
         <div class="nv-global-actions" role="group" aria-label="全局操作">
           <button type="button" class="nv-top-action" data-global-upload data-smoothed-surface :disabled="!mayUpload" @click="w.uploadTo()">
@@ -151,12 +151,22 @@
         <div class="nv-skel-hero" aria-hidden="true"><div></div><div></div><svg viewBox="0 0 150 100"><use href="#nv-stack"/></svg></div>
         <div class="nv-skel-tiles" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
         <p class="nv-skel-note" role="status">正在验证访问权限…</p>
-        <details class="nv-fallback"><summary>无法打开？</summary><a href="/promo.html">公开首页</a> · <a href="/login.html">登录</a> · <a href="" @click.prevent="w.verify()">重试</a></details>
+        <details class="nv-fallback"><summary>无法打开？</summary>
+          <div class="nv-entry-actions">
+            <a class="btn btn--lg" href="/promo.html">公开首页</a>
+            <a class="btn btn--lg" href="/login.html">登录</a>
+            <!-- Keep a working reload link even if Vue never mounts. -->
+            <a class="btn btn--primary btn--lg" href="" @click.prevent="w.verify()">重试</a>
+          </div>
+        </details>
       </section>
       <template v-if="w.auth.status==='error'"><section class="nv-error" role="alert"><p class="nv-kicker">访问状态</p>
         <h1>暂时无法验证会话</h1><p>尚未加载私人文件。重试，或重新登录后继续。</p>
-        <button type="button" class="btn btn--primary" @click="w.verify()">重试</button>
-        <a :href="w.loginHref">登录工作台</a></section></template>
+        <div class="nv-entry-actions">
+          <button type="button" class="btn btn--primary btn--lg" @click="w.verify()">重试</button>
+          <a class="btn btn--lg" :href="w.loginHref">登录工作台</a>
+        </div>
+      </section></template>
       <template v-if="admitted">
         <div :key="'home:'+w.auth.epoch" data-native-view="home" data-protected v-show="w.route.section==='home'"><home-view :compact="compact" :workspace="w" :airdrop="airdrop"></home-view></div>
         <div v-if="admin" :key="'files:'+w.auth.epoch" data-native-view="files" data-protected v-show="w.route.section==='files'"><files-view :compact="compact" :airdrop="airdrop" :workspace="w"></files-view></div>
@@ -167,22 +177,22 @@
             <teleport to=".nv-bar-inner" :disabled="compact">
               <details class="nv-account" ref="account"><summary aria-label="账户" title="账户"><svg aria-hidden="true"><use href="#nv-user"/></svg></summary>
                 <div class="nv-account-menu" v-cloak><strong>{{ admin ? '管理员' : '访客' }}</strong>
-                  <button v-if="!compact && admitted" type="button" @click="account.open=false; w.navigate('settings')">设置</button>
+                  <button v-if="!compact && admitted" type="button" class="nv-menu-row" @click="account.open=false; w.navigate('settings')">设置</button>
                   <div v-if="admitted" class="nv-extensions">
                     <strong>扩展工具 · 新标签页打开</strong>
-                    <a v-if="admin" href="/vault.html" target="_blank" rel="noopener noreferrer">密码库 <span aria-hidden="true">↗</span></a>
-                    <a href="/show" target="_blank" rel="noopener noreferrer">公开影像展 <span aria-hidden="true">↗</span></a>
-                    <a v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer">外部接入 <span aria-hidden="true">↗</span></a>
+                    <a v-if="admin" class="nv-menu-row" href="/vault.html" target="_blank" rel="noopener noreferrer">密码库 <span aria-hidden="true">↗</span></a>
+                    <a class="nv-menu-row" href="/show" target="_blank" rel="noopener noreferrer">公开影像展 <span aria-hidden="true">↗</span></a>
+                    <a v-if="admin" class="nv-menu-row" href="/webdav.html" target="_blank" rel="noopener noreferrer">外部接入 <span aria-hidden="true">↗</span></a>
                   </div>
-                  <button v-if="admin" type="button" @click="account.open=false; w.logout()">退出登录</button>
-                  <a v-else :href="w.loginHref">登录工作台</a>
+                  <button v-if="admin" type="button" class="btn btn--lg" @click="account.open=false; w.logout()">退出登录</button>
+                  <a v-else class="btn btn--primary btn--lg" :href="w.loginHref">登录工作台</a>
                 </div>
               </details>
             </teleport>
           </settings-view>
         </div>
       </template>
-      <noscript><p>工作台需要 JavaScript。<a href="/promo.html">打开公开首页</a></p></noscript>
+      <noscript><p>工作台需要 JavaScript。</p><a class="btn btn--primary btn--lg" href="/promo.html">打开公开首页</a></noscript>
     </main>
     <workspace-airdrop-panel :controller="airdrop"></workspace-airdrop-panel>
   </div>

@@ -189,8 +189,8 @@ export const SettingsView={
             h('strong','恢复「'+label+'」的部署默认值？'),
             hint(key==='webdav'?'将删除后台保存的账号、密码及设置覆盖。已挂载客户端可能断开。':
               key==='mcp'?'将删除端点及工具开关的覆盖，已连接客户端可能断开。':'仅清除本站保存的这一组覆盖，恢复部署时的配置。'),
-            h('div',{class:'ns-actions'},[action('确认恢复',()=>void store.restore(g.id,key)),action('取消',()=>store.reset(g.id,key))])]):
-          action('恢复部署默认值',()=>store.reviewRestore(g.id,key))) : null,
+            h('div',{class:'ns-actions'},[action('确认恢复',()=>void store.restore(g.id,key),{class:'ns-btn btn--danger-solid'}),action('取消',()=>store.reset(g.id,key))])]):
+          action('恢复部署默认值',()=>store.reviewRestore(g.id,key),{class:'ns-btn btn--danger'})) : null,
         c.status==='uncertain'? action('重新读取此项',()=>void store.reloadCard(g.id,key)):null,
         c.status==='checking'?hint('正在核对当前设置…'):null,
         c.message?h('p',{class:'ns-note',role:['error','uncertain'].includes(c.status)?'alert':'status'},c.message):null,
@@ -198,8 +198,8 @@ export const SettingsView={
     }
     function protectedView(g) {
       if(ws.auth.status!=='admin') return [h('div',{class:'ns-card'},[h('h3','此分组需要管理员登录'),
-        hint('本机偏好仍然可以使用。'),link('device','打开本机偏好',{class:'ns-btn'}),
-        h('a',{class:'ns-btn',href:ws.loginHref},'登录管理账户')])];
+        hint('本机偏好仍然可以使用。'),h('div',{class:'ns-actions'},[link('device','打开本机偏好',{class:'ns-btn'}),
+          h('a',{class:'ns-btn ns-primary',href:ws.loginHref},'登录管理账户')])])];
       if(g.id==='site' && publication.value?.epoch===ws.auth.epoch)return [
         h(AdvancedSettings,{workspace:ws,group:'site',initialPublication:publication.value.target,key:'publish'+ws.auth.epoch,
           onCloseFocused:()=>{publication.value=null;void store.sync();}})];
@@ -210,7 +210,7 @@ export const SettingsView={
       const rec=store.state.records[g.id];
       if(rec?.phase!=='ready') return [h('div',{class:'ns-card'},[
         h('p',{role:rec?.phase==='error'?'alert':'status'},rec?.message || '正在读取此分组…'),
-        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true)):null]),rec?.phase==='error'?extras:null];
+        rec?.phase==='error' ? action('重新读取',()=>void store.load(g.id,true),{class:'ns-btn ns-primary'}):null]),rec?.phase==='error'?extras:null];
       return [
         g.id==='maintenance' ? h('dl',{class:'ns-bindings'},['d1','kv'].flatMap(k=>[
           h('dt',k.toUpperCase()+' 绑定'),h('dd',rec.meta[k]?'已配置':'未配置')])):null,

@@ -110,7 +110,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       h('strong',title),h('span',{class:'ns-empty-hint'},hint),
       noMatch?btn('清除筛选',()=>{
         search.value='';filter.value='all';searchInput.value?.focus({preventScroll:true});
-      }):(k==='shares'||bundle)&&createLink(bundle?'选择多个文件':'选择文件')
+      },{class:'btn'}):(k==='shares'||bundle)&&createLink(bundle?'选择多个文件':'选择文件')
     ]);
   }
   const appearance={row,displayState,filterRows:(rows,k)=>filterShareDisplay(rows,k,search.value,filter.value)};
@@ -142,10 +142,10 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
         h('strong',{class:'ns-destination-label'},label),
         h('span',{class:'ns-destination-path',title:p||'根目录'},p||'根目录'),
         btn(pick.value?'收起目录':'选择目录',()=>{if(pick.value)closePicker();else pick.value=true;},{
-          class:'ns-folder-toggle',ref:folderToggle,'aria-expanded':String(pick.value),'aria-controls':pick.value?'ns-folders':undefined
+          class:'btn btn--sm ns-folder-toggle',ref:folderToggle,'aria-expanded':String(pick.value),'aria-controls':pick.value?'ns-folders':undefined
         })
       ]),
-      status.value==='error'&&h('p',{role:'status'},['目录未能读取。不会改为写入根目录。 ',btn('重读目录',loadFolders)]),
+      status.value==='error'&&h('p',{role:'status'},['目录未能读取。不会改为写入根目录。 ',btn('重读目录',loadFolders,{class:'btn'})]),
       status.value==='ready'&&!paths.value.has(p)&&h('p',{role:'status'},'此目录不存在或无法核实，请重新选择。'),
       pick.value&&h('div',{class:'nshare-picker',id:'ns-folders',onKeydown:e=>{
         if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();closePicker();}
@@ -154,7 +154,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
         status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),
         status.value==='ready'&&!list.value.length&&h('p',{role:'status'},'没有匹配的目录。'),
         h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
-        list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;})
+        list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;},{class:'btn'})
       ])
     ]);
   }

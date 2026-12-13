@@ -17,13 +17,13 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
   border:1px solid var(--glass-border); border-radius:var(--r-md) }
 .ntx-msg,.ntx-empty,.ntx-url { padding:var(--sp-4) }
 .ntx-empty,.ntx-hint { margin-block:var(--sp-2); color:var(--text-muted); font-size:var(--fs-sm) }
-.ntx-config .ntx-dest { border-bottom:1px solid var(--glass-border); padding-block:0 }
+.ntx-config .ntx-dest { border-bottom:1px solid var(--glass-border) }
 .ntx-setting,.ntx-options>summary { min-height:48px; line-height:1.35 }
 .ntx-setting { padding:var(--sp-1) 0; font-size:var(--fs-sm) }
 .ntx-setting>span:first-child,.ntx-options>summary>span:first-child { display:inline-flex; align-items:center; gap:var(--sp-2) }
 .ntx-setting .ntx-glyph,.ntx-options .ntx-glyph { color:var(--text-muted); flex:none }
-.ntx-setting .kv-choice,.ntx-setting>.text-btn,.ntx-setting input:not([type=checkbox]),.ntx-setting select { min-width:0; max-width:64% }
-.ntx-setting .text-btn { white-space:normal; text-align:end; min-height:44px }
+.ntx-setting .kv-choice,.ntx-setting input:not([type=checkbox]),.ntx-setting select { min-width:0; max-width:64% }
+.ntx-config .ntx-dest>.btn { min-width:0; max-width:64%; height:auto; min-height:var(--h-ctrl-lg); white-space:normal; overflow-wrap:anywhere; text-align:end }
 .ntx-setting .kv-choice select { max-width:100% }
 .ntx-setting+.ntx-setting { border-top:1px solid var(--glass-border) }
 .ntx :where(textarea,input[type=search],input[type=url],input[type=password],input:not([type]),select:not([hidden])) {
@@ -47,14 +47,13 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-compact.ntx-list { gap:0; margin:0 }
 .ntx-compact>li { display:flex; align-items:center; gap:var(--sp-2); min-width:0; min-height:60px; padding-block:var(--sp-2); position:relative }
 .ntx-compact>li+li::before { content:""; position:absolute; inset:0 0 auto calc(34px + var(--sp-2)); height:1px; background:var(--nv-hairline,var(--glass-border)) }
-.ntx-compact .text-btn,.ntx-compact .btn { min-width:44px; min-height:44px; font-size:var(--fs-sm); color:var(--nv-accent,var(--primary-dark)); padding-inline:var(--sp-1) }
-.ntx-compact .text-btn { max-width:40%; white-space:normal; overflow-wrap:anywhere }
+.ntx-compact>li>.btn { max-width:40%; white-space:normal; overflow-wrap:anywhere; height:auto; min-height:var(--h-ctrl-lg) }
 .ntx-compact .ntx-row-actions { margin:0 }
 .ntx-list .kv-transfer-card__body { gap:var(--sp-1) }
 .ntx-list .kv-transfer-card__icon { align-self:flex-start }
 .ntx-list .kv-transfer-card__status { flex:none; font-size:var(--fs-xs) }
-.ntx-list a { color:var(--primary-dark) }
-html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
+.ntx-list .kv-transfer-card__name a { color:var(--primary-dark) }
+html[data-theme=dark] .ntx-list .kv-transfer-card__name a { color:var(--primary-light) }
 .ntx-url,.ntx-search,.ntx-url label { display:grid; gap:var(--sp-2) }
 .ntx-url>h2,.ntx-history>h2 { margin-top:0 }
 .ntx-url label,.ntx-search { font-size:var(--fs-sm); font-weight:600 }
