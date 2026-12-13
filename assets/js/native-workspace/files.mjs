@@ -48,7 +48,16 @@ function treeSlice(children, expanded, cap) {
 // first response, a late folder index and a layout switch are not new files.
 function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools) {
   const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null);
-  const reading=()=>state.busy&&!state.listReady;
+  // A manual refresh can commit a short first page before the bounded
+  // continuation or folder index arrives. Keep the height, never old rows.
+  const refreshing=Vue.shallowRef(null);
+  async function refresh(read) {
+    const source=route.value;
+    if(sheet.value?.querySelector('.nf-entry'))refreshing.value=source;
+    try { await read(); }
+    finally { if(refreshing.value===source)refreshing.value=null; }
+  }
+  const reading=()=>state.busy&&!state.listReady||refreshing.value===route.value;
   const blocked=()=>workspace.auth.status!=='admin'||workspace.auth.checking||workspace.auth.covered;
   const active=()=>workspace.route.section==='files'&&!workspace.route.tool&&!blocked();
   const motionAllowed=()=>globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches&&
@@ -142,7 +151,7 @@ function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools) {
       el.style.minHeight=floor;
     });
   });
-  return {stage,sheet,group:()=>({
+  return {stage,sheet,refresh,group:()=>({
     tag:'ul',name:'nf-item',css:adding,
     moveClass:reorder?'nf-item-move':'nf-item-still',
     // Vue otherwise waits for the hover transition on every removed row.
@@ -551,7 +560,7 @@ export const FilesView = {
                 onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();draft.value='';clearSearch();}}}),
               draft.value&&!category&&button(scope.value==='all'?'全库':'本目录',()=>{scope.value=scope.value==='all'?'folder':'all';},{'aria-label':'搜索范围：'+(scope.value==='all'?'全库':'本目录')}),
               q&&button('清除',()=>clearSearch())]),
-            button(glyph('refresh'),refreshProtectedIndex,{class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy})]),
+            button(glyph('refresh'),()=>motion.refresh(refreshProtectedIndex),{class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy})]),
           h('div',{class:'nf-classic-actions'},[
             h('div',{class:'nf-local-buttons'},[
               ...organizer.header(path,!cross.value),
