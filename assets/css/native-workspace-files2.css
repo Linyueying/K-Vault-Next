@@ -53,10 +53,10 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 }
 .nf-sheet,.nf-content { display:flow-root; min-height:0 }
 @media(prefers-reduced-motion:no-preference) {
-  html:not([data-perf=low]) .nf-list:is(.view-back-enter-active,.view-forward-enter-active) {
+  html:not([data-perf=low]) .nf-list:is(.nf-folder-back,.nf-folder-forward,.view-back-enter-active,.view-forward-enter-active) {
     animation:nf-slide-in .46s var(--ease-fluid) backwards;
   }
-  .nf-list.view-back-enter-active { --nf-direction:-32px }
+  .nf-list:is(.nf-folder-back,.view-back-enter-active) { --nf-direction:-32px }
   .nf-list>.nf-entry:is(.nf-item-enter-active,.nf-item-move) { animation:none }
 }
 @keyframes nf-slide-in {

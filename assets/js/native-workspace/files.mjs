@@ -46,7 +46,7 @@ function treeSlice(children, expanded, cap) {
 
 // Only an addition or a real keyed reorder belongs to TransitionGroup. The
 // first response, a late folder index and a layout switch are not new files.
-function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools) {
+function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entries) {
   const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null);
   // A manual refresh can commit a short first page before the bounded
   // continuation or folder index arrives. Keep the height, never old rows.
@@ -72,15 +72,25 @@ function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools) {
     if(adding||reorder)direction.value='';
     void Vue.nextTick(()=>{reorder=adding=false;});
   });
-  // A route change arms one entrance. The first committed result consumes
-  // it, not the loading message, a delayed folder index or a failed request.
-  const result=()=>workspace.route.tool==='trash'?tools.binResult():state.listError?'error':
-    state.listReady&&(state.rows.length||!state.folderBusy)?'ready':'pending';
+  // A parent folder can already have visible children from the directory tree.
+  // Reveal those immediately, without replaying when the file request finishes.
+  const result=()=>{
+    if(workspace.route.tool==='trash')return tools.binResult();
+    if(state.listError)return 'error';
+    if(entries.value.length)return 'ready';
+    return state.listReady&&!state.folderBusy?'ready':'pending';
+  };
   // Keep the same keyed rows and slide the collection on layout changes.
   Vue.watch([active,mode,()=>route.value.path],([visible,view,path],[wasVisible,old,prior])=>{
     if(!visible||!wasVisible||!motionAllowed()){direction.value='';return;}
-    const back=view!==old?view==='grid':path.split('/').filter(Boolean).length<prior.split('/').filter(Boolean).length;
-    direction.value=back?'view-back-enter-active':'view-forward-enter-active';
+    if(view!==old){
+      direction.value=view==='grid'?'view-back-enter-active':'view-forward-enter-active';
+      return;
+    }
+    // Slide the folder as a unit. Files joining mid-slide must not inherit
+    // the per-item stagger used when switching between grid and list.
+    const back=path.split('/').filter(Boolean).length<prior.split('/').filter(Boolean).length;
+    direction.value=back?'nf-folder-back':'nf-folder-forward';
   });
   let pendingReveal=false;
   Vue.watch(blocked,hidden=>{
@@ -280,7 +290,6 @@ export const FilesView = {
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       closePreview(); endDownload(); receipts.clear(); bookmark.reset(); io.dispose();
     });
-    const motion=fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools);
     // Reuse one collator only after Files is actually browsed, not on the Home bootstrap.
     let collator;
     const byName = (a,b) => (collator ||= new Intl.Collator('zh-CN',{numeric:true})).compare(a,b);
@@ -306,6 +315,7 @@ export const FilesView = {
       }
       return [...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
     });
+    const motion=fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entries);
     const mayRead = row => io.mayOpen(row) || bookmark.has(row) || (io.current() && receipts.matches(row,workspace.route));
     const copyDestination = row => {
       if (!tools.canCopy()||visibleProtection.value!==tools.fence.version) return '';  // A write, or a lost acknowledgement, may have changed protection.

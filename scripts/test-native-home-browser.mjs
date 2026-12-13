@@ -388,6 +388,47 @@ test('browser: Files replaces folders in place without stale rows, a second vert
   } finally {folders.resolve();child.resolve();await browser.close();}
 });
 
+test('browser: returning to root animates visible folders immediately and never replays when files arrive',
+  {skip:!enabled,timeout:25_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1200]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      const rootFiles=Promise.withResolvers();
+      try {
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'child'}]}}));
+        await page.route('**/api/manage/list?*',async r=>{
+          const folder=new URL(r.request().url()).searchParams.get('folder');
+          if(!folder)await rootFiles.promise;
+          return r.fulfill({json:{keys:[{name:(folder||'root')+'.txt',metadata:{folderPath:folder}}],after:null}});
+        });
+        await page.goto(origin+'/?view=files&folder=child');
+        await page.getByText('child.txt',{exact:true}).waitFor();
+        await page.locator('.nf-sync').waitFor({state:'detached'});
+        const initial=await page.locator('.nf-crumbs button').first().evaluate(async back=>{
+          const content=document.querySelector('.nf-content');
+          window.entrances=[];
+          content.addEventListener('animationstart',e=>window.entrances.push(e.animationName));
+          back.click();
+          await window.Vue.nextTick();
+          const animations=content.getAnimations({subtree:true}).filter(a=>a.animationName);
+          const snapshot=[content.querySelectorAll('.nf-dir').length,animations.map(a=>a.animationName).sort()];
+          await Promise.all(animations.map(a=>a.finished));
+          return snapshot;
+        });
+        assert.deepEqual(initial,[1,['kv-content-in','nf-slide-in']]);
+        rootFiles.resolve();
+        await page.getByText('root.txt',{exact:true}).waitFor();
+        await page.locator('.nf-content[data-nv-enter],.nf-folder-back').first().waitFor({state:'detached'});
+        assert.deepEqual(await page.evaluate(()=>window.entrances.sort()),['kv-content-in','nf-slide-in']);
+        assert.deepEqual(errors,[]);
+      } finally {rootFiles.resolve();await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
 test('browser: scrolled Files keeps long folders in place, exposes short ones below the bar and restores expanded parents',
   {skip:!enabled,timeout:60_000},async()=>{
   const browser=await createBrowser();
@@ -415,8 +456,10 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         const center=el=>el.evaluate(e=>{scrollTo(0,scrollY+e.getBoundingClientRect().top-innerHeight/2);return scrollY;});
         const tap=async el=>{
           const b=await el.boundingBox();
-          assert.ok(b&&b.y>0&&b.y+b.height<page.viewportSize().height);
-          await page.mouse.click(b.x+b.width/2,b.y+b.height/2);
+          // The mobile breadcrumb can be partly above the viewport at scrollY=32.
+          // Tap its visible part without Playwright scrolling it into view.
+          assert.ok(b&&b.y+b.height>0&&b.y+b.height<page.viewportSize().height);
+          await page.mouse.click(b.x+b.width/2,(Math.max(0,b.y)+b.y+b.height)/2);
         };
         await page.goto(origin+'/?view=files');
         await folder('D23').waitFor();await settled();
