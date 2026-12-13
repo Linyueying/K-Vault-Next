@@ -53,28 +53,52 @@ try {
     await page.waitForURL('**' + admin);
   }
 
-  await passwordLogin();
-  const panel = page.getByRole('region', { name: 'Passkey', exact: true });
+  const settings = page.locator('[data-native-settings]');
+  const panel = settings.locator('[data-settings-panel="passkeys"]');
+  const key = panel.getByRole('listitem').filter({ hasText: '虚拟认证器' });
   const dialog = page.getByRole('dialog', { name: '二次认证' });
-  await panel.getByRole('textbox', { name: 'Passkey 名称' }).fill('虚拟认证器');
-  await panel.getByRole('button', { name: '添加 Passkey' }).click();
+
+  // The old bookmark must open Security directly; navigating there by hand
+  // would mask a broken deep link. Its management panels load on demand.
+  async function openPasskeys() {
+    await settings.getByRole('heading', { name: '访问与安全', exact: true }).waitFor();
+    await settings.getByRole('button', { name: '通行密钥', exact: true }).click();
+    await panel.getByRole('heading', { name: '通行密钥', exact: true }).waitFor();
+  }
+
+  await passwordLogin();
+  await openPasskeys();
+  await panel.getByLabel('新通行密钥备注', { exact: true }).fill('虚拟认证器');
+  await panel.getByRole('button', { name: '登记通行密钥', exact: true }).click();
+  await panel.getByRole('button', { name: '确认操作', exact: true }).click();
   await dialog.getByLabel('站点登录密码').fill(password);
   await dialog.getByRole('button', { name: '验证密码' }).click();
-  await panel.getByText('虚拟认证器', { exact: true }).waitFor();
+  await key.getByText('虚拟认证器', { exact: true }).waitFor();
 
   await context.clearCookies();
   await page.goto(origin + login);
   await page.getByRole('button', { name: '使用 Passkey 登录' }).click();
   await page.waitForURL('**' + admin);
 
-  await panel.getByRole('button', { name: '撤销', exact: true }).click();
-  await page.locator('.dialog-panel').getByRole('button', { name: '确认撤销' }).click();
+  await openPasskeys();
+  await key.getByRole('button', { name: '撤销此通行密钥', exact: true }).click();
+  await panel.getByRole('button', { name: '确认操作', exact: true }).click();
   await dialog.getByRole('button', { name: '使用 Passkey', exact: true }).click();
-  await page.waitForURL(url => url.pathname === '/login' || url.pathname === '/login.html');
 
+  // Revoking the key used for this session signs it out. Follow the real
+  // anonymous landing page and keep the original security bookmark intact.
+  await page.waitForURL(url => url.pathname === '/promo' || url.pathname === '/promo.html');
+  assert.equal(new URL(page.url()).searchParams.get('from'), admin);
+  const session = await context.request.get(origin + '/api/auth/check');
+  assert.equal(session.status(), 200);
+  assert.equal((await session.json()).authenticated, false);
+  await page.locator('[data-promo-login]').click();
+  await page.waitForURL(url => url.pathname === '/login' || url.pathname === '/login.html');
   assert.equal(new URL(page.url()).searchParams.get('redirect'), admin);
   await passwordLogin(true);
-  await panel.getByText('此域名尚未登记 Passkey。', { exact: true }).waitFor();
+  await openPasskeys();
+  await panel.getByText('还没有通行密钥。', { exact: true }).waitFor();
+  assert.equal(await key.count(), 0);
   assert.deepEqual(errors, []);
   console.log('Local Wrangler/D1 and Chromium virtual authenticator: registration, Passkey login, step-up, revocation and password recovery passed.');
 } finally {
