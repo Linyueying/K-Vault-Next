@@ -115,7 +115,6 @@
 .nf-view .file-action-opt.is-danger,.nf-view .file-action-opt.is-danger svg { color:var(--c-danger-strong); opacity:1 }
 .nf-view .file-action-opt.is-danger:hover { background:var(--c-danger-soft) }
 .nf-view .nf-bottom { gap:var(--sp-2); justify-content:center; padding-block:var(--sp-2) }
-.nf-view .nf-bottom .nf-batch { background:transparent; box-shadow:none }
 .nv-body .nf3-dialog { border-radius:var(--r-xl); padding:clamp(1rem,3vw,1.5rem); border:1px solid var(--nv-line) }
 
 /* Settings: one symbol for each real settings group; chevrons are disclosure

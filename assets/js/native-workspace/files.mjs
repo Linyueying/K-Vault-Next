@@ -725,6 +725,8 @@ export const FilesView = {
       const needsTree=showsFolders(route.value,cross.value);
       const searching=searchOpen.value||!!q;
       const select=button(selecting.value?'完成':'选择',toggleSelection,{class:'nf-select-mode',disabled:pending,'aria-pressed':String(selecting.value)});
+      const more=all.length>cap.value ? button('显示更多条目',revealMore) :
+        state.after&&!state.listError ? button('读取下一批',io.next,{disabled:state.busy}) : null;
       const filterCount = Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite);
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
       return h('section',{class:['nf-view nf-browser',dragging.value&&'nf-dragging'],'aria-label':'文件',
@@ -823,9 +825,7 @@ export const FilesView = {
         state.paging && note('正在加载更多…'),
         !pending && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
           (state.after ? note('本批无匹配项，还有记录待查。') : (!needsTree || (!state.folderBusy && !state.folderError)) && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
-        !pending && h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',revealMore) : state.after && !state.listError ?
-          button('读取下一批',io.next,{disabled:state.busy}) : null,
-          !props.compact&&all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),
+        !pending && more && h('div',{class:'nf-bottom'},[more]),
         ]),
       ]);
     };

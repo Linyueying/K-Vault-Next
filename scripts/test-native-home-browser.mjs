@@ -932,8 +932,10 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           },mode);
           assert.deepEqual(effect,[true,'none',motion!=='reduce']);
         }
-        await files.locator('.nf-select-mode').click();
+        assert.equal(await files.locator('.nf-bottom').count(),0,'a complete list has no duplicate selection footer');
+        await files.getByRole('button',{name:'选择',exact:true}).click();
         await files.locator('[data-file-origin] .nf-main').click();
+        assert.equal(await files.locator('.nf-bottom').count(),0,'selection does not add a second footer');
         const bar=files.locator('.nf-selection-bar');
         await bar.getByRole('button',{name:'下载所选文件'}).waitFor();
         // Vue can retire the enter class before the CSS animation's finished
