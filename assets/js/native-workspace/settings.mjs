@@ -33,7 +33,7 @@ function valueText(f,x,meta) {
 }
 export const SettingsView={
   name:'SettingsView',props:{workspace:{type:Object,required:true}},
-  setup(props) {
+  setup(props,{slots}) {
     const {h,reactive,ref,watch,nextTick,onMounted,onBeforeUnmount,resolveDirective,withDirectives}=globalThis.Vue;
     const choice=globalThis.KVaultControls && resolveDirective('product-choice'),area=ref(null);
     const ws=props.workspace;
@@ -77,7 +77,7 @@ export const SettingsView={
         e.preventDefault();ws.navigate('settings',{group:id}); },
     },children);
     const head=(label,back=false)=>h('header',{class:'ns-head'},[title(label),
-      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null]);
+      back?link('','‹ 全部设置',{class:'ns-back',title:'返回全部设置'}):null,slots.default?.()]);
     const chevron=()=>h('svg',{class:'ns-chevron',viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'},
       [h('path',{d:'m9 18 6-6-6-6'})]);
     const hint=(s)=>h('p',{class:'ns-hint'},s);

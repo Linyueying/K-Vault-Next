@@ -194,3 +194,14 @@ html[data-perf=low] .nv-body :is(.nv-home .ui-row,.nv-home-drop,.nv-dock a) {tra
   .nv-home :is(.nv-library-pins a,.kv-transfer-drop__title,.nv-home-card,.nv-home-drop),.nv-body :is(.nv-search,.nv-account-menu,.nv-dock) {border:1px solid CanvasText}
   .nv-home .nv-home-drop .kv-transfer-drop__title {color:ButtonText;background:ButtonFace}
 }
+
+/* The fixed dock is a child of the desktop header. Leave that one nav mounted. */
+@media(max-width:959px) {
+  .nv-bar { border:0; background:none }
+  .nv-bar-inner { display:contents }
+  .nv-bar-inner > :not(.nv-dock) { display:none }
+  .nv-body .nv-main { padding-top:calc(var(--sp-4) + env(safe-area-inset-top)) }
+  .nv-home .nv-kicker { display:flex; align-items:center; gap:var(--sp-1) }
+  .nv-home .nv-tools button.ui-row { width:100%; background:none; border:0; text-align:start; color:inherit }
+  .ns-head .nv-account summary svg { width:1.3rem; height:1.3rem; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round }
+}

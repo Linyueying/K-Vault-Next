@@ -1,6 +1,8 @@
 // @ts-check
 // Keep the retired file-action dialog's glyphs, not its page, permission model or command handlers.
 const icons = {
+  refresh:'M21 4v6h-6M3 20v-6h6M3.5 9A9 9 0 0 1 19 6l2 4M3 14l2 4a9 9 0 0 0 15.5-3',
+  create:'M3 5h7l2 3h9v12H3z M9 14h6m-3-3v6',
   download:'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
   check:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M9 12l2 2 4-4',
   link:'M9 17H7A5 5 0 0 1 7 7h2 M15 7h2a5 5 0 1 1 0 10h-2 M8 12h8',
@@ -26,8 +28,10 @@ function place(dialog,trigger) {
   const w=dialog.offsetWidth, h=dialog.offsetHeight;
   const left=Math.max(x+12,Math.min(rect.right-w,x+width-w-12));
   const up=h>bottom-rect.top&&rect.bottom-top>bottom-rect.top;
+  // Directory commands open below the title so the user retains the folder context.
+  const anchor=trigger.closest('.nf-pathline')?rect.bottom+4:rect.top;
   dialog.style.left=Math.round(left)+'px';
-  dialog.style.top=Math.round(Math.max(top,Math.min(up?rect.bottom-h:rect.top,bottom-h)))+'px';
+  dialog.style.top=Math.round(Math.max(top,Math.min(up?rect.bottom-h:anchor,bottom-h)))+'px';
   dialog.style.transformOrigin=Math.round(Math.max(0,Math.min(w,rect.left+rect.width/2-left)))+'px '+(up?'bottom':'top');
 }
 
@@ -53,15 +57,18 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
     if(restore&&admitted())owner.trigger?.focus({preventScroll:true});
   }
   onBeforeUnmount(()=>close());
-  function render(key,label,allowed,commands) {
+  /** @param {string} key @param {string} label @param {()=>boolean} allowed
+   * @param {()=>object[]} commands @param {any} [content] Optional trigger glyph.
+   * @returns {any[]} Trigger followed by its open dialog, if any. */
+  function render(key,label,allowed,commands,content='···') {
     const owner=active.value, expanded=owner?.key===key;
-    const trigger=h('button',{type:'button',class:'nf-more','aria-label':label,'aria-haspopup':'dialog',
+    const trigger=h('button',{key,type:'button',class:'nf-more','aria-label':label,'aria-haspopup':'dialog',
       'aria-expanded':String(expanded),'aria-controls':expanded?'nf-file-commands':undefined,
       onClick:event=>{
         if(!admitted()||!allowed())return;
         close();
         if(!expanded)active.value={key,trigger:event?.currentTarget};
-      }},'···');
+      }},content);
     if(!expanded)return [trigger];
     const current=()=>active.value===owner;
     function open({el}) {
@@ -109,7 +116,7 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
       });
       return rows.length?h('div',{class:'file-action-group',role:'group'},rows):null;
     });
-    return [trigger,h('dialog',{class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
+    return [trigger,h('dialog',{key:'commands:'+key,class:'file-action-dialog kv-command-surface',id:'nf-file-commands','aria-label':label,
       onVnodeMounted:open,onVnodeBeforeUnmount:()=>{if(current())close();},onClose:()=>{if(current())close(true);},
       onKeydown:navigate,onCancel:dismiss,onClick:e=>{if(e.target===e.currentTarget)dismiss(e);}},
       [h('div',{class:'file-action-body'},groups)])];

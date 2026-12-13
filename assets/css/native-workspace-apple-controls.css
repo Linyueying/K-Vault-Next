@@ -103,6 +103,8 @@
 .nf-view .nf-entry .nf-more[aria-expanded=true] { color:var(--nv-accent); background:var(--nv-soft) }
 /* Geometry only: product-controls owns the solid card, separators and command rows. */
 .nf-view .file-action-dialog {
+  /* Anchor coordinates must take effect on the first frame, including reduced motion. */
+  transition-property:none;
   position:fixed; inset:0 auto auto 0; margin:0; padding:0; border:0; overflow:hidden; font:inherit;
   --actions-width:calc(100vw - 24px); width:max-content; min-width:min(196px,var(--actions-width)); max-width:min(264px,var(--actions-width));
 }
@@ -221,4 +223,51 @@ html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item
 @media(forced-colors:active) {
   .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.file-action-dialog,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }
   .nv-body .kv-segment__item:is([aria-current=true],[aria-pressed=true],[aria-selected=true]) { outline:2px solid Highlight; outline-offset:-2px }
+}
+
+/* On phones the current folder opens the tree. Only its parent and the
+   current folder share the space left by the three trailing controls. */
+@media(max-width:959px) {
+  .nv-body [data-section=files] > .nv-main { padding-top:calc(var(--sp-2) + env(safe-area-inset-top)) }
+  .nf-browser .ambient-glow,.nf-searchline[hidden] { display:none }
+  .nf-view .nf-classic-toolbar { --nf-gap:4px; padding:0; margin-bottom:var(--sp-2) }
+  .nf-browser .nf-pathline { flex-wrap:nowrap; gap:0; min-height:52px }
+  .nf-pathline .nf-sync { position:absolute; left:0; bottom:0 }
+  .nf-browser .nf-pathline > button,.nf-browser .nf-options > button {
+    display:grid; place-items:center; flex:none; padding:0; min-width:44px; min-height:44px; color:var(--text-main);
+  }
+  .nf-browser .nf-pathline > button.nf-more { font-size:var(--fs-xl); font-weight:750; letter-spacing:.08em }
+  .nf-browser .nf-pathline > button .nf-glyph { width:21px; height:21px }
+  .nf-browser .nf-crumbs,.nf-browser .nf-cross-label { display:flex; align-items:center; gap:var(--sp-2); overflow:visible }
+  .nf-browser .nf-crumbs li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
+  .nf-browser .nf-crumbs li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
+  .nf-browser .nf-crumbs li:last-child { flex:1; justify-content:center }
+  .nf-browser .nf-crumbs li:only-child { justify-content:flex-start }
+  .nf-browser .nf-crumbs li:first-child:not(:last-child) button,.nf-browser .nf-cross-label button {
+    display:flex; align-items:center; padding:0; gap:2px; color:var(--primary-text); font-size:var(--fs-md); min-height:44px;
+  }
+  .nf-browser .nf-crumbs li:first-child:not(:last-child) button span { display:block }
+  .nf-browser .nf-tree button.nf-nav-item,.nf-browser .nf-cross-label strong {
+    color:var(--text-main); font-size:var(--fs-xl); font-weight:680; min-height:44px; padding:0; opacity:1;
+  }
+  .nf-browser .nf-cross-label button { flex:none }
+  .nf-browser .nf-cross-label strong { min-height:auto; overflow:hidden; text-overflow:ellipsis }
+  .nf-browser .nf-tree .nf-nav-item .nf-glyph {
+    width:18px; height:18px; padding:3px; border-radius:50%; background:var(--nf-fill); color:var(--text-sub);
+  }
+  .nf-browser .nf-tree .nf-nav-item[aria-expanded=true] .nf-glyph { transform:rotate(180deg) }
+  .nf-browser .nf-tree-items { white-space:normal }
+  .nf-browser .nf-options { width:100%; gap:0; margin:0 }
+  .nf-browser .nf-file-sort { margin-right:auto; min-width:0 }
+  .nf-browser .nf-file-sort :is(.kv-choice-trigger,select) { max-width:132px; padding-inline-start:2px; font-size:var(--fs-md); min-height:44px }
+  .nf-browser .nf-options button.nf-select-mode { color:var(--primary-text); font-size:var(--fs-md); padding-inline:var(--sp-2) }
+  .nf-browser .nf-options .nf-glyph { width:18px; height:18px }
+  .nf-browser .nf-options .nf-filter-count { top:0; right:0 }
+  .nv-body .nf-browser .nf-view-toggle { padding:0; background:none }
+  .nv-body .nf-browser .nf-view-toggle::before,.nv-body .nf-browser .nf-view-toggle button[aria-pressed=true] { display:none }
+  .nv-body .nf-browser .nf-view-toggle button.kv-segment__item { width:44px; min-height:44px; color:var(--text-sub) }
+  .nf-browser .nf-search input { font-size:1rem }
+  .nf-browser .nf-list--list .nf-entry { min-height:72px }
+  .nf-browser .nf-list--list .nf-identity strong { font-size:.95rem }
+  .nf-browser .nf-list--list .nf-identity small { font-size:var(--fs-sm); color:var(--text-muted) }
 }

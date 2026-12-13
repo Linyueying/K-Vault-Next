@@ -138,22 +138,9 @@
         <div class="nv-global-actions" role="group" aria-label="全局操作">
           <button type="button" class="nv-top-action" data-global-upload data-smoothed-surface :disabled="!mayUpload" @click="w.uploadTo()">
             <svg aria-hidden="true"><use href="#nv-upload"/></svg><span>上传</span></button>
-          <button v-if="airdrop.available.value" type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
+          <button v-if="!compact && airdrop.available.value" type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
             <svg aria-hidden="true"><use href="#nv-air"/></svg><span>隔空投送</span></button>
         </div>
-        <details class="nv-account" ref="account"><summary aria-label="账户" title="账户"><svg aria-hidden="true"><use href="#nv-user"/></svg></summary>
-          <div class="nv-account-menu" v-cloak><strong>{{ admin ? '管理员' : '访客' }}</strong>
-            <button v-if="admitted" type="button" @click="account.open=false; w.navigate('settings')">设置</button>
-            <div v-if="admitted" class="nv-extensions">
-              <strong>扩展工具 · 新标签页打开</strong>
-              <a v-if="admin" href="/vault.html" target="_blank" rel="noopener noreferrer">密码库 <span aria-hidden="true">↗</span></a>
-              <a href="/show" target="_blank" rel="noopener noreferrer">公开影像展 <span aria-hidden="true">↗</span></a>
-              <a v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer">外部接入 <span aria-hidden="true">↗</span></a>
-            </div>
-            <button v-if="admin" type="button" @click="account.open=false; w.logout()">退出登录</button>
-            <a v-else :href="w.loginHref">登录工作台</a>
-          </div>
-        </details>
       </div>
     </header>
     <main id="workspace-content" class="nv-main" tabindex="-1">
@@ -170,11 +157,29 @@
         <button type="button" class="btn btn--primary" @click="w.verify()">重试</button>
         <a :href="w.loginHref">登录工作台</a></section></template>
       <template v-if="admitted">
-        <div :key="'home:'+w.auth.epoch" data-native-view="home" data-protected v-show="w.route.section==='home'"><home-view :workspace="w" :airdrop="airdrop"></home-view></div>
-        <div v-if="admin" :key="'files:'+w.auth.epoch" data-native-view="files" data-protected v-show="w.route.section==='files'"><files-view :workspace="w"></files-view></div>
+        <div :key="'home:'+w.auth.epoch" data-native-view="home" data-protected v-show="w.route.section==='home'"><home-view :compact="compact" :workspace="w" :airdrop="airdrop"></home-view></div>
+        <div v-if="admin" :key="'files:'+w.auth.epoch" data-native-view="files" data-protected v-show="w.route.section==='files'"><files-view :compact="compact" :airdrop="airdrop" :workspace="w"></files-view></div>
         <div v-if="admin" :key="'shares:'+w.auth.epoch" data-native-view="shares" data-protected v-show="w.route.section==='shares'"><shares-view :workspace="w"></shares-view></div>
         <div v-if="transferMember" data-native-view="transfers" data-protected v-show="w.route.section==='transfers'"><transfer-view :workspace="w"></transfer-view></div>
-        <div :key="'settings:'+w.auth.epoch" data-native-view="settings" data-protected v-show="w.route.section==='settings'"><settings-view :workspace="w"></settings-view></div>
+        <div :key="'settings:'+w.auth.epoch" data-native-view="settings" data-protected v-show="w.route.section==='settings'">
+          <settings-view :workspace="w">
+            <teleport to=".nv-bar-inner" :disabled="compact">
+              <details class="nv-account" ref="account"><summary aria-label="账户" title="账户"><svg aria-hidden="true"><use href="#nv-user"/></svg></summary>
+                <div class="nv-account-menu" v-cloak><strong>{{ admin ? '管理员' : '访客' }}</strong>
+                  <button v-if="!compact && admitted" type="button" @click="account.open=false; w.navigate('settings')">设置</button>
+                  <div v-if="admitted" class="nv-extensions">
+                    <strong>扩展工具 · 新标签页打开</strong>
+                    <a v-if="admin" href="/vault.html" target="_blank" rel="noopener noreferrer">密码库 <span aria-hidden="true">↗</span></a>
+                    <a href="/show" target="_blank" rel="noopener noreferrer">公开影像展 <span aria-hidden="true">↗</span></a>
+                    <a v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer">外部接入 <span aria-hidden="true">↗</span></a>
+                  </div>
+                  <button v-if="admin" type="button" @click="account.open=false; w.logout()">退出登录</button>
+                  <a v-else :href="w.loginHref">登录工作台</a>
+                </div>
+              </details>
+            </teleport>
+          </settings-view>
+        </div>
       </template>
       <noscript><p>工作台需要 JavaScript。<a href="/promo.html">打开公开首页</a></p></noscript>
     </main>

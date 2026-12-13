@@ -42,7 +42,7 @@ const FolderArt = {
 /** The landing page contains shortcuts only. The root owns file picking, receipt delivery and
  * Airdrop; Files and Transfers own their lists. Visiting Home must not fetch a second list. */
 export const HomeView = {
-  name:'HomeView', props:{workspace:{type:Object,required:true},airdrop:{type:Object,default:null}},
+  name:'HomeView', props:{compact:Boolean,workspace:{type:Object,required:true},airdrop:{type:Object,default:null}},
   components:{FolderArt},
   setup(props) {
     const win=/** @type {HomeWindow} */(window);
@@ -66,7 +66,7 @@ export const HomeView = {
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
-      <header class="nv-page-title"><div><p class="nv-kicker">{{ admin ? '工作台' : '访客工作台' }}</p>
+      <header class="nv-page-title"><div><p class="nv-kicker"><img v-if="compact" src="/assets/img/logo-64.png" width="24" height="24" alt="">{{ admin ? '工作台' : '访客工作台' }}</p>
         <h1 id="nv-home-title">{{ admin ? '我的云盘' : '文件传输' }}</h1></div>
         <div class="nv-library-pins" v-if="admin">
           <a :href="w.href('files',categoryRoute('',true))" @click.left.exact.prevent="w.navigate('files',categoryRoute('',true))">
@@ -105,6 +105,8 @@ export const HomeView = {
         <section class="ui-group nv-home-card nv-home-tools" aria-labelledby="nv-tools-heading" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-tools-heading">常用工具</h2></div>
           <div class="nv-tools">
+            <button v-if="compact && airdrop?.available.value" type="button" class="ui-row" data-global-airdrop :disabled="!canOpenAir" @click="airdrop.open()">
+              <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-air"/></svg></span><span class="ui-row__body"><b class="ui-row__title">隔空投送</b><small class="ui-row__sub">连接其他设备</small></span><span aria-hidden="true">›</span></button>
             <a class="ui-row" v-if="admin" :href="w.href('shares',{shareTab:'collect',path:'',collectDraft:false})" @click.left.exact.prevent="w.navigate('shares',{shareTab:'collect',path:'',collectDraft:false})">
               <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-inbox"/></svg></span><span class="ui-row__body"><b class="ui-row__title">收文件</b><small class="ui-row__sub">管理收件链接</small></span><span aria-hidden="true">›</span></a>
             <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon is-purple" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>

@@ -21,6 +21,12 @@ const app = createApp({
   components:{HomeView,FilesView,SharesView,TransferView,SettingsView,WorkspaceAirdropPanel},
   setup() {
     const w = workspace, query = ref(''), account = ref(/** @type {HTMLDetailsElement|null} */ (null));
+    // Match the breakpoint where the single navigation strip becomes a bottom dock.
+    const narrow = win.matchMedia('(max-width:959px)');
+    const compact = ref(narrow.matches);
+    const syncWidth = () => { compact.value = narrow.matches; account.value?.removeAttribute('open'); };
+    narrow.addEventListener('change',syncWidth);
+    onBeforeUnmount(()=>narrow.removeEventListener('change',syncWidth));
     const admin = computed(() => w.auth.status === 'admin');
     const admitted = computed(() => ['admin','guest','open'].includes(w.auth.status));
     const airdrop=createWorkspaceAirdrop(w,win);
@@ -118,6 +124,7 @@ const app = createApp({
       void nextTick().then(() => root.removeAttribute('data-nv-swapping-files'));
     });
     watch(() => w.route.section, section => {
+      account.value?.removeAttribute('open');
       const from = previous;
       previous = section;
       settle();
@@ -140,7 +147,7 @@ const app = createApp({
       }
     });
     watchSyncEffect(() => { root.dataset.authState = w.auth.status; root.dataset.section = w.route.section; });
-    return {w,admin,admitted,transferMember,mayUpload,airdrop,query,account,searchFiles,go,current};
+    return {w,compact,admin,admitted,transferMember,mayUpload,airdrop,query,account,searchFiles,go,current};
   },
 });
 if (win.AirdropPanel) app.component('airdrop-panel',win.AirdropPanel);
