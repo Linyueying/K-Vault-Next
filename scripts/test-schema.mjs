@@ -506,6 +506,44 @@ async function main() {
     for (const database of [full, prior, old]) database._db.close();
   }
 
+  console.log('[14] 旧影像展来源迁移、失败重试与保留');
+  {
+    const {onRequestGet: publicShow} = await import('../functions/api/show.js');
+    const {onRequestGet: managedShow} = await import('../functions/api/manage/show.js');
+    const old = partialEnv('0038_staged_upload_sessions');
+    old._db.exec(`
+      INSERT INTO files(id,kv_key,storage,file_name,file_size,uploaded_at) VALUES('art.jpg','r2:art.jpg','r2','当前图片.jpg',128,123);
+      INSERT INTO show_entries(file_key,published_at,title,caption,tag) VALUES('r2:art.jpg',123,'名称','说明','标签');
+      INSERT INTO show_entries(file_key,published_at,title) VALUES('r2:old.jpg',122,'旧展品');
+    `);
+    let legacyReads = 0;
+    const env = {...old,img_url:{getWithMetadata:async () => {legacyReads++;return {metadata:{fileName:'旧图片.jpg'}};}}};
+    const get = () => publicShow({env,request:new Request('https://example.test/api/show')});
+    const {batch,prepare} = env.DB;
+    env.DB.prepare = sql => Object.assign(prepare(sql),{sql});
+    env.DB.batch = async list => list.some(s => s.sql?.includes('show_source_deleted')) ?
+      list.map(() => ({success:false})) : batch(list);
+    check('[14a] 生命周期规则未齐时停止展示', (await get()).status === 503 &&
+      !old._db.prepare("SELECT 1 FROM schema_migrations WHERE version='0040_show_source_lifecycle'").get());
+    env.DB.batch = batch;
+    const response = await get();
+    check('[14b] 重试可恢复，不按同键或同时间自动公开', response.status === 200 && !(await response.json()).items.length && !legacyReads);
+    const managed = await managedShow({env,request:new Request('https://example.test/api/manage/show')});
+    const {items} = await managed.json();
+    check('[14c] 管理端保留旧文案，仅提供合格 D1 候选',items.length === 2 && items.every(i => i.sourcePending && !i.src) &&
+      !items[0].candidate && items[1].candidate?.fileName === '当前图片.jpg' && items[1].title === '名称' &&
+      items[1].caption === '说明' && items[1].tag === '标签' && !legacyReads);
+    const forced = await ensureSchema(env,{force:true});
+    check('[14d] 重复迁移不重绑、不删除',forced.ok && !forced.applied.length &&
+      old._db.prepare('SELECT COUNT(*) AS n FROM show_entries WHERE source_ref IS NULL').get().n === 2 &&
+      old._db.prepare('SELECT COUNT(*) AS n FROM files').get().n === 1);
+    old._db.exec('DROP TRIGGER show_source_deleted');
+    const status = await schemaStatus(env, {counts:false});
+    check('[14e] 只恢复版本号而缺少来源触发器时停止展示', !status.healthy &&
+      status.objects.show_source_deleted === false && (await get()).status === 503 && !legacyReads);
+    old._db.close();
+  }
+
   console.log(`\n===== 结果: ${pass} 通过 / ${fail} 失败 =====`);
   process.exit(fail === 0 ? 0 : 1);
 }

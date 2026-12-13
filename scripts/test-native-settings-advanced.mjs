@@ -218,8 +218,8 @@ test('original registration target, challenge and one-time verification are scop
 test('native Show lists only projected metadata and explicitly edits/withdraws existing entries through the authenticated handlers',async t=>{
   const {env,ws,hub,serve,calls}=await lane(t,'site');
   const file=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,uploaded_at,share_password_hash) VALUES(?,?,'r2',?,?,?)");
-  const add=env._db.prepare("INSERT INTO show_entries(file_key,published_at,title,caption,tag) VALUES(?,?,'','','')");
-  for(let i=1;i<=14;i++){const key='synthetic-'+i+'.jpg';file.run(key,'r2:'+key,'作品 '+i+'.jpg',1750000000000,i===14?'not-public':null);add.run('r2:'+key,1750000000000);}
+  const add=env._db.prepare("INSERT INTO show_entries(file_key,published_at,title,caption,tag,source_ref) VALUES(?,?,'','','','d1:'||?)");
+  for(let i=1;i<=14;i++){const key='synthetic-'+i+'.jpg';file.run(key,'r2:'+key,'作品 '+i+'.jpg',1750000000000,i===14?'not-public':null);add.run('r2:'+key,1750000000000,key);}
   assert.equal(calls.length,0);assert.equal((await serve('/api/manage/show',{},'')).status,401);await hub.open('show');
   const {s}=hub;assert.ok(s.loaded,s.message);assert.equal(s.data.rows.length,12);assert.equal(s.data.next,3);assert.equal(s.data.rows[0].kind,null);
   assert.equal(JSON.stringify(s.data).includes('synthetic'),false);assert.equal(JSON.stringify(s.data).includes('/file/'),false);
@@ -344,4 +344,31 @@ test('denied, hidden, changed or uncertain Show selection cannot be replayed; no
   const h=createAdvancedSettings(ws,'site');h.openPublication(target);h.prepare('publish',{title:'',tag:''});h.conceal();await h.commit();assert.equal(posts,0);
   h.openPublication(target);h.prepare('publish',{title:'',tag:''});await h.commit();await h.commit();assert.equal(posts,1);assert.ok(h.s.failed);assert.match(h.s.message,/结果未确认/);
   h.openPublication(target);h.prepare('publish',{title:'',tag:''});ws.route.section='home';await h.commit();assert.equal(posts,1);
+});
+
+test('Show: manager can review the current D1 candidate without a raw locator; no implicit publishing',async t=>{
+  const {env,ws,hub,serve,calls}=await lane(t,'site');
+  env._db.exec(`INSERT INTO files(id,kv_key,storage,file_name,file_size,uploaded_at,folder_path)
+    VALUES('internal.jpg','r2:internal.jpg','r2','核对照片.jpg',1024,1700000000000,'相册');
+    INSERT INTO show_entries(file_key,published_at,title,caption,tag)
+    VALUES('r2:internal.jpg',1750000000000,'原展示名','原说明','周末')`);
+  const listed=async()=>(await(await publicShow({env,request:new Request(origin+'/api/show')})).json()).items;
+  const posts=()=>calls.filter(([m])=>m==='POST').length;
+  await hub.open('show');
+  const r=hub.s.data.rows[0];
+  assert.ok(r.sourcePending&&r.candidate);assert.ok(!JSON.stringify(r).includes('internal.jpg'));
+  assert.deepEqual(await listed(),[]);
+  const review=()=>hub.prepare('confirm-source',{id:r.id});
+  review();assert.equal(hub.confirmLabel,'确认公开');assert.match(hub.s.review,/核对照片.jpg/);assert.match(hub.s.review,/原说明/);
+  hub.cancel();await hub.commit();assert.equal(posts(),0);
+  review();hub.conceal();await hub.commit();assert.equal(posts(),0);
+  const proof={action:'confirm-source',id:r.id,stamp:r.candidate.stamp};
+  assert.equal((await serve('/api/manage/show',{method:'POST',body:JSON.stringify(proof)},'')).status,401);
+  assert.deepEqual(await listed(),[]);
+  hub.prepare('edit',{id:r.id,title:r.customTitle,caption:'修改说明',tag:r.tag});assert.equal(hub.confirmLabel,'确认操作');assert.match(hub.s.review,/不会公开/);
+  await hub.commit();assert.equal(posts(),2);assert.deepEqual(await listed(),[]);
+  review();assert.match(hub.s.review,/修改说明/);await Promise.all([hub.commit(),hub.commit()]);
+  assert.equal(posts(),3);assert.equal(hub.s.failed,false,hub.s.message);
+  assert.equal(hub.s.data.rows[0].kind,'image');assert.equal((await listed())[0].caption,'修改说明');
+  ws.auth.epoch++;review();await hub.commit();assert.equal(posts(),3);
 });

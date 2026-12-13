@@ -787,6 +787,75 @@ paths:
         '200': { description: New secret + updated record }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/AdminAuthNotConfigured' }
+  /api/show:
+    get:
+      tags: [Assets]
+      summary: Public gallery of currently eligible media
+      security: []
+      parameters:
+        - { in: query, name: before, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: |
+            No-store page with settings, items and next. Hidden entries are filtered
+            after paging, so an empty page can have a non-null cursor. No candidate,
+            sourcePending, stamp, storage metadata or admin-only fileKey is returned.
+        '400': { description: Invalid cursor }
+        '503': { description: Gallery or index unavailable }
+  /api/manage/show:
+    get:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Review active and hidden gallery entries
+      parameters:
+        - { in: query, name: before, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: |
+            No-store items and next. An unverified item has kind null, no src,
+            sourcePending true and an optional candidate containing fileName,
+            folder, size in bytes, at in milliseconds and stamp. This is a possible
+            current D1 source, NOT proof of the original file. An opaque stamp is
+            a write precondition, never a credential. Reading never republishes.
+        '400': { description: Invalid cursor }
+        '401': { description: Admin authentication required }
+        '503': { description: Admin credentials or gallery index unavailable }
+    post:
+      tags: [Admin]
+      security: [{siteSession: []}, {siteBasic: []}]
+      summary: Publish, edit, withdraw or explicitly confirm a gallery source
+      description: |
+        Use confirm-source with id and the current candidate stamp only after
+        explicit review of the file, publication scope and existing copy. Success
+        keeps the exhibit ID, title, caption, tag and original publication time.
+        edit-pending only updates hidden copy. Neither edit action publishes.
+        publish-indexed needs one entry and its D1 ifMatch. Legacy publish accepts
+        keys or entries (1-24); it does not rebind an existing hidden exhibit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [publish, publish-indexed, edit, edit-pending, remove, confirm-source] }
+                id: { type: integer, minimum: 1 }
+                stamp: { type: string, pattern: '^[a-f0-9]{64}$' }
+                title: { type: string, maxLength: 120 }
+                caption: { type: string, maxLength: 800 }
+                tag: { type: string, maxLength: 40 }
+                keys: { type: array, minItems: 1, maxItems: 24, items: { type: string } }
+                entries: { type: array, minItems: 1, maxItems: 24, items: { type: object } }
+                ifMatch: { type: object }
+      responses:
+        '200': { description: Acknowledgement, or added/existing/rejected counts for publication }
+        '400': { description: Invalid request }
+        '401': { description: Admin authentication required }
+        '403': { description: Invalid origin or forbidden request }
+        '404': { description: Exhibit no longer exists }
+        '409': { description: Exhibit or source changed. Read and review again before any new write. }
+        '503': { description: Gallery unavailable or unconfirmed result. Do not retry blindly. }
   /api/manage/settings:
     get:
       tags: [Admin]

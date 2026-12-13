@@ -130,12 +130,15 @@ export const AdvancedSettings={
       return [hint('仅管理已在影像展里的作品。不会把文件自动公开，也不会在列表载入图片或视频。'),
         h('details',[h('summary','旧 KV 作品如何管理？'),
           hint('已经展出的作品仍可撤下；来源仍符合公开条件的作品也可修改标题、说明与标签。没有 D1 文件索引的历史文件，不能直接新增为展品。'),
-          hint('如确需发布，先到系统维护核对索引迁移；确认文件已正确导入后，再到文件中选择。不会替你开始迁移。'),
+          hint('先到系统维护检查迁移。文件已正确导入后，旧作品可在此核对；新作品请从文件中选择。不会替你开始迁移。'),
           btn('查看系统维护',()=>ws.navigate('settings',{group:'maintenance'}),locked)]),
+        d.rows.some(r=>r.sourcePending)?hint('待核对的作品已隐藏。仅在确认当前文件可公开时重新发布，原文案将保留。'):null,
         ...(!d.rows.length?[hint('此页没有作品。')]:[]),
-        list(d.rows,r=>[h('strong',r.title),hint([r.kind==='image'?'图片':r.kind==='video'?'视频':'源文件已不可公开',r.tag,date(r.at)].filter(Boolean).join(' · ')),
-          r.caption?hint(r.caption):null,h('div',{class:'ns-actions'},[r.kind?btn('编辑作品',()=>{
+        list(d.rows,r=>[h('strong',r.title),hint([r.kind==='image'?'图片':r.kind==='video'?'视频':r.sourcePending?'来源待核对 · 已隐藏':'源文件已不可公开',r.tag,date(r.at)].filter(Boolean).join(' · ')),
+          r.caption?hint(r.caption):null,r.sourcePending&&!r.candidate?hint('暂无可公开的 D1 候选文件。'):null,
+          h('div',{class:'ns-actions'},[r.kind||r.sourcePending?btn(r.sourcePending?'编辑文案':'编辑作品',()=>{
             hub.cancel();work.value={id:r.id,title:r.customTitle,caption:r.caption,tag:r.tag};},locked):null,
+          r.candidate?btn('核对当前文件',()=>{work.value=null;hub.prepare('confirm-source',{id:r.id});},locked):null,
           btn('撤下作品',()=>{work.value=null;hub.prepare('remove',{id:r.id});},locked)])]),
         f?h('div',{class:'ns-admin-sub'},[h('h4','编辑作品'),
           field('作品标题（留空沿用文件名）',input(f.title,v=>{f.title=v;},{maxlength:120})),
@@ -206,7 +209,7 @@ export const AdvancedSettings={
       return h('div',{class:'ns-card','data-settings-panel':s.panel},[h('h3',item[1]),btn('关闭此项',close),
         ...content,publicationResults(),s.busy?hint('正在处理…'):null,
         s.review?h('div',{class:'ns-review'},[h('strong','确认以下操作？'),hint(s.review),
-          h('div',{class:'ns-actions'},[btn(s.panel==='publication'?'确认公开':'确认操作',()=>void hub.commit(),s.busy),btn('取消',hub.cancel,s.busy)])]):null,
+          h('div',{class:'ns-actions'},[btn(hub.confirmLabel,()=>void hub.commit(),s.busy),btn('取消',hub.cancel,s.busy)])]):null,
         receipt(),s.message?h('p',{class:'ns-note',role:s.failed?'alert':'status'},s.message):null,
         s.panel==='publication'?btn('核对已展示作品',()=>void hub.open('show'),s.busy||!!s.review):s.panel==='connections'?(s.failed&&!s.loaded?btn('返回检测说明',()=>void hub.open('connections'),s.busy):null):btn('重新读取',()=>void hub.open(s.panel,{range:s.data?.range}),s.busy || !!s.review),
       ]);

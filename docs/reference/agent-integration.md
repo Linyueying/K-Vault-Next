@@ -23,6 +23,10 @@ curl -X POST "https://your-kvault-domain/api/admin/tokens" \
 
 Telegram 实验下载属于站点管理设置，不属于 REST v1 Token 或 MCP 的权限。管理员通过 `GET /api/manage/settings` 查看 `download.telegramLiveEnabled`；向同一路径 POST `{"download":{"telegramLiveEnabled":true}}` 开放可选入口，传 `false` 关闭。只接受 JSON 布尔值，`DELETE /api/manage/settings?group=download` 恢复默认关闭。客户端的普通文件下载不需要读管理设置。
 
+### 影像展来源复核（仅管理员）
+
+`GET /api/show` 是公开清单，不含待核对的作品、候选文件或核对值。按 `next` 继续翻页，不能把带游标的空页当作结束。`/api/manage/show` 只接受站点管理员会话或 Basic，不属于 REST v1 Token 的 `share` 权限。管理端 GET 可返回 `sourcePending: true`；只有合格的当前 D1 文件才有 `candidate`，这不是原文件身份的证明。保留原展品文案时，先请管理员在“设置 → 站点与展示 → 影像展作品”核对具体文件和公开范围，确认后才向同一路径 POST `{action:"confirm-source", id, stamp: candidate.stamp}`。不要自动批量确认。只编辑待核对的标题、说明或标签用 `edit-pending`，不公开文件。若收到 409 则重新读取并核对；回执未知不要重发。见[来源与回退边界](native-settings-parity.md#indexed-publication-contract)。
+
 ### 数据一致性诊断（仅管理员）
 
 浏览器会话或管理员 Basic 可调用 `GET /api/admin/db-status?check=consistency`。不要发送 REST v1 Token：这是独立的只读管理检查，同源、禁止缓存，也不接受 `apply=1`。默认抽查；指定目标时传 `target=file&fileId=...`（精确 D1 文件 ID）或 `target=folder&folderPath=...`（规范目录路径），返回单个 `records` 检查。 定向全局核对传 `target=global&scope=records`；首次省略 `after` 和 `through`，随后把响应的 `through` 原样随 `after=next` 发送，至 `next` 为空结束。全局只查仍在使用的索引文件，不做孤儿对象扫描，也不是跨系统快照。继续分页时保留同一目标，传该类别的 `scope` 与 `after=next`；单文件不分页并自动核对 Telegram；目录与全局可明确加 `telegram=1`（续页保持相同选项）。Telegram 限流时 `records.retryAfter` 返回应等待的秒数，未核对的文件不记入当页计数；等待后有 `next` 就从它继续，否则重试本页。若首次全局检查就在第一条被限流，用 `after=0` 和响应的 `through` 重试，保留原扫描范围。结果区分 `scanned`、`verified`、`notChecked` 和 `sampled`（首尾通过但未覆盖整文件，是 `notChecked` 的子集）。只在 `records` 返回经授权的 `problemFiles`（确认的问题）及 `reviewFiles`（已尝试但需复查的 Telegram 文件），只给文件名、目录、固定原因和不透明定位编号。只有 `no_issues_found` 表示当前报告范围内有实际核对且未发现异常；其他状态不代表全站异常或正常。结果仅供复核，不提供修复或删除；详见[开发指南](../development.md#数据一致性检查)。
