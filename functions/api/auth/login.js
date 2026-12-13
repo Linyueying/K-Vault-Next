@@ -155,8 +155,21 @@ export async function onRequestPost(context) {
       if (passMatch) {
         // 登录成功：清零失败计数
         await resetFailures(env, username, 'login-account');
-        const { durationMs, maxAge } = await resolveSessionPolicy(env, { remember });
-        const sessionToken = await createSession(username, env, request, { remember, durationMs });
+        let sessionToken, maxAge;
+        try {
+          const policy = await resolveSessionPolicy(env, { remember });
+          maxAge = policy.maxAge;
+          sessionToken = await createSession(username, env, request, { remember, durationMs: policy.durationMs });
+        } catch {
+          // A backend failure is not a bad password; never issue a cookie or replace an existing session.
+        }
+        if (!sessionToken) {
+          emitOperationalEvent('auth_error', 'session');
+          return Response.json({
+            success: false, code: 'SESSION_UNAVAILABLE',
+            message: '密码已验证，但暂时无法建立登录会话。请稍后再试。',
+          }, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '30' } });
+        }
 
         return new Response(JSON.stringify({
           success: true,

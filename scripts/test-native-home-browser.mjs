@@ -1376,3 +1376,41 @@ test('browser: confirmed transfer actions share one surface and retain separate 
     }
   } finally {await browser.close();}
 });
+
+test('browser: login stays put on auth service errors and redirects only after confirming the new session',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const {page,ctx}=await pageFixture(browser,{});
+  try {
+    page.setDefaultTimeout(5000);
+    let checkMode='preview',loginMode='success',checks=0,posts=0;
+    await page.route('**/api/auth/check',r=>{
+      checks++;
+      if(checkMode==='preview')return r.fulfill({status:403,json:{code:'PREVIEW_AUTH_NOT_CONFIGURED'}});
+      if(checkMode==='unavailable')return r.fulfill({status:503,json:{code:'SESSION_UNAVAILABLE'}});
+      return r.fulfill({json:{authenticated:checkMode==='admitted',authRequired:true}});
+    });
+    await page.route('**/api/auth/login',r=>{
+      posts++;
+      return loginMode==='unavailable'
+        ?r.fulfill({status:503,json:{success:false,code:'SESSION_UNAVAILABLE'}})
+        :r.fulfill({json:{success:true}});
+    });
+    const error=page.locator('#errorText'),button=page.locator('#loginBtn');
+    const stay=()=>assert.equal(new URL(page.url()).pathname,'/login.html');
+    await page.goto(origin+'/login.html?redirect=%2F%3Fview%3Dfiles');
+    await error.getByText(/预览站点没有配置登录/).waitFor();
+    stay();assert.equal(posts,0);
+    await page.locator('#username').fill('session-fixture');
+    await page.locator('#password').fill('test-only');
+    loginMode='unavailable';await button.click();
+    await error.getByText(/会话服务暂不可用/).waitFor();
+    stay();assert.equal(posts,1);
+    loginMode='success';checkMode='anonymous';await button.click();
+    await error.getByText(/未建立会话/).waitFor();
+    stay();assert.equal(posts,2);assert.equal(checks,2);
+    checkMode='admitted';await button.click();
+    await page.waitForURL(url=>url.pathname==='/'&&url.searchParams.get('view')==='files');
+    assert.equal(posts,3);
+  } finally {await ctx.close();await browser.close();}
+});

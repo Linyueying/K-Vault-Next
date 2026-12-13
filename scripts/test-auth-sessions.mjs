@@ -522,3 +522,60 @@ test('Vault stops future requests and cancels ongoing sync when a protected requ
   await assert.rejects(client.pull(), { name: 'AbortError' });
   assert.equal(calls, 2);
 });
+
+test('password login returns a retryable service error without replacing the session if issuance fails', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const existing = await signIn(env, 'Existing browser');
+  // An unsuccessful session insert must not send an invalid cookie to either browser.
+  const original = env.DB.batch;
+  const tryLogin = () => login(context(env, '/api/auth/login', existing, {
+    method: 'POST', body: JSON.stringify({ username, password }),
+  }));
+  for (const failure of [() => [{}, {}, { meta: { changes: 0 } }], () => { throw new Error('fixture unavailable'); }]) {
+    env.DB.batch = async () => failure();
+    const response = await tryLogin();
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('Set-Cookie'), null);
+    assert.equal(response.headers.get('Retry-After'), '30');
+    assert.equal((await response.json()).code, 'SESSION_UNAVAILABLE');
+    const admitted = await check(context(env, '/api/auth/check', existing));
+    assert.equal((await admitted.json()).authenticated, true);
+  }
+  env.DB.batch = original;
+  assert.equal((await tryLogin()).status, 200);
+});
+
+test('a cold deployment reuses the complete auth schema even while unrelated migration writes are unavailable', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const existing = await signIn(env, 'Before a new deployment');
+  const binding = wrapAsD1(db);
+  let migrationWrites = 0;
+  env.DB = {
+    ...binding,
+    prepare(sql) {
+      if (/CREATE TABLE IF NOT EXISTS schema_migrations/i.test(sql)) {
+        migrationWrites++;
+        throw new Error('fixture: unrelated migration path is not accepting writes');
+      }
+      return binding.prepare(sql);
+    },
+  };
+  const result = await check(context(env, '/api/auth/check', existing));
+  assert.equal((await result.json()).authenticated, true);
+  const next = await signIn(env, 'After a new deployment');
+  assert.notEqual(next, existing);
+  const reopened = await check(context(env, '/api/auth/check', next));
+  assert.equal((await reopened.json()).authenticated, true);
+  assert.equal(migrationWrites, 0);
+  // Missing auth migration evidence must not be treated as an initialized auth schema.
+  db.prepare("DELETE FROM schema_migrations WHERE version = '0027_passkeys'").run();
+  const incomplete = { ...env, DB: { ...env.DB } };
+  const denied = await check(context(incomplete, '/api/auth/check', next));
+  assert.equal(denied.status, 503);
+  assert.equal((await denied.json()).authenticated, false);
+  assert.equal(migrationWrites, 1);
+});

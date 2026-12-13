@@ -1003,6 +1003,36 @@ export const MIGRATIONS = [
 // Cache success and single-flight independently for each D1 binding. A failed
 // probe does not poison the next request or another database in this isolate.
 let schemaCache = new WeakMap();
+let authSchemaReady = new WeakSet();
+
+/**
+ * Auth has its own complete migration chain. On an already initialized
+ * site, a cold deployment need not run unrelated schema writes just to
+ * validate or issue a session. Fresh/incomplete databases still use the
+ * normal migration runner; this does not relax file authority checks.
+ * @param {import('./auth-sessions.js').AuthEnv} env
+ * @returns {Promise<boolean>}
+ */
+export async function ensureAuthSchema(env) {
+  const db = env.DB;
+  if (!db?.prepare) return false;
+  if (schemaCache.get(db)?.ready || authSchemaReady.has(db)) return true;
+  const inFlight = schemaCache.get(db)?.inFlight;
+  if (inFlight && (await inFlight).ok) return true;
+  try {
+    const row = /** @type {{present?: number}|null} */ (await db.prepare(
+      `SELECT COUNT(*) AS present FROM ${META_TABLE} WHERE version IN (?, ?, ?)`
+    ).bind('0025_auth_sessions', '0026_session_passkey', '0027_passkeys').first());
+    if (row?.present === 3) {
+      authSchemaReady.add(db);
+      return true;
+    }
+  } catch {
+    // An older or unavailable database is handled by the existing runner.
+  }
+  return (await ensureSchema(env)).ok;
+}
+
 
 export async function ensureSchema(env, { force = false } = {}) {
   if (!isD1Enabled(env)) return { ok: false, disabled: true };
@@ -1013,6 +1043,7 @@ export async function ensureSchema(env, { force = false } = {}) {
   if (cache.ready && !force) return { ok: true, skipped: true };
 
   cache.ready = false;
+  if (force) authSchemaReady.delete(db);
   cache.inFlight = runMigrations(env)
     .then((result) => {
       cache.ready = result.ok;
@@ -1411,7 +1442,10 @@ export async function schemaStatus(env, options = {}) {
 
   result.healthy = !result.error && result.missing.length === 0 && allTablesExist && shapeOk;
   const cached = schemaCache.get(env.DB);
-  if (!result.healthy && cached) cached.ready = false;
+  if (!result.healthy) {
+    if (cached) cached.ready = false;
+    authSchemaReady.delete(env.DB);
+  }
 
   return result;
 }
@@ -1422,4 +1456,5 @@ export async function schemaStatus(env, options = {}) {
  */
 export function resetSchemaCache() {
   schemaCache = new WeakMap();
+  authSchemaReady = new WeakSet();
 }

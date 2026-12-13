@@ -1,4 +1,4 @@
-import { ensureSchema } from './schema.js';
+import { ensureAuthSchema } from './schema.js';
 import { getSessionConfig, DEFAULT_SESSION_REMEMBER_HOURS } from './runtime-config.js';
 
 /** @typedef {import('./core-contracts.js').SessionMethod} SessionMethod */
@@ -83,7 +83,7 @@ export async function resolveSessionPolicy(env, { remember = true } = {}) {
 
 /** @param {AuthEnv} env @returns {Promise<AuthDatabase>} */
 async function sessionDatabase(env) {
-  if (!(await ensureSchema(env)).ok) throw new Error('Session schema unavailable');
+  if (!await ensureAuthSchema(env)) throw new Error('Session schema unavailable');
   // These operations use the primary binding directly, without replica bookmarks.
   return /** @type {AuthDatabase} */ (env.DB);
 }
