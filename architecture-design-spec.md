@@ -12,13 +12,11 @@
 
 ### 2.1 页面入口与兼容边界
 
-下表以仓库根目录跟踪的 HTML 文件为准，共 15 个，包含兼容跳转和备用页面。新增、改名或移除入口时，应同步更新本表并检查旧链接和主要调用方。
+下表列出仓库根目录跟踪的 13 个 HTML 文件，包含兼容跳转和备用页面。旧管理和上传地址是 HTTP 入口，不是额外的 HTML 文件，见 §2.3。新增、改名或移除入口时，应同步更新本表并检查旧链接和主要调用方。
 
 | 页面 | 职责与约束 |
 | :--- | :--- |
-| 工作台 `index.html` | 工作台薄壳负责认证入口、路由、布局和视图装配。首页快传及投送代码在按需启动的首页模块，文件／设置／高级上传暂沿用旧页。 |
-| 上传台 `upload.html` | `assets/js/index.js` 保留队列调度核心和页面生命周期；对话框、历史与鉴权、分享、缩略图、队列视图分别归 `index-dialog.js`、`index-history.js`、`index-share.js`、`index-thumb.js`、`index-queue-view.js`；投送组件由 `airdrop.js` 装配。 |
-| 后台 `admin.html` | 页面保留模板和装配；`admin.js` 编排路由、首屏、各设置分组的加载与保存；文件、分享及各设置分组由对应 `admin-*.js` 负责。保留启动兜底、Vue 状态初始化、自动保存与权限边界。 |
+| 工作台 `index.html` | HTML 直接显示首屏骨架；`assets/js/native-workspace/app.mjs` 装配唯一的 Vue 应用，`state.mjs` 编排会话和导航。首页、文件、分享、传输、设置是分区组件，不加载旧页模板。 |
 | 预览 `preview.html` | `preview-page.js` 负责访问状态、读取预算、取消、下载与渲染选择；`preview-text.js` 只负责文本、Markdown、JSON 和表格渲染，不自行请求或绕过入口校验。手势和有界读取归 `preview-gestures.js`、`preview-read.js`。 |
 | 密码库 `vault.html` | `vault-page.js` 编排本页状态与交互，`vault-render.js` 管渲染，`vault-core.js` 管客户端加解密与文档合并，`vault-envelope.js` 管密文信封，`vault-sync.js` 管本地状态和云同步。独立安全与同步约束见 §3.2。 |
 | 展廊 `show.html` | 公开精选列表，页内启动请求与 `show.js` 消费 `/api/show`；只展示服务端授权公开的结果，不以管理 API 代替公共接口。 |
@@ -38,14 +36,12 @@
 
 保留入口现有的经典脚本或 ES module 装载方式及相对顺序，包括 `async`／`defer`、初始化和生命周期。先原样外提，再按职责拆；不要在同一个移动提交中更改 DOM、交互、首屏、队列合帧或其他性能参数。验证实际页面入口，不只测试工具函数。
 
-### 2.3 单入口整合：先拆分，再组装
+### 2.3 原生工作台和兼容地址
 
-- 先机械拆出首页与宣传页的内联样式/脚本，再按[工作台壳与并行入口验收](docs/reference/single-entry-phase2.md)组装。
-  选型固定为原生 ES Modules 编排与仓库本地 Vue 3；不增加构建步骤、不增加生产依赖。
-- 工作台中已挂载的模块在分区切换时不销毁。按已确认的权限和首次访问加载数据与资产；
-  直达设置不能借首页启动流程预读文件列表。旧管理、上传入口在对应阶段验收和切换前保持可用。
-- 暂不合并隔空投送 UI 状态机。首页模块、上传台的 `airdrop.js` 和备用首页各自接入 `/api/airdrop/`；
-  先对照连接码、发/收权限、轮询、交付回执、取消和重试，再仅提取已证明等价的协议行为。
+- 以[五区工作台](docs/reference/native-workspace-five-sections.md)为准；[工作台壳与并行入口验收](docs/reference/single-entry-phase2.md)仅是历史记录。原生 ES Modules 配合仓库本地 Vue 3，分区代码从 HTML 预加载，不为切换分区再取代码或重建应用。桌面顶栏与移动 Dock 只显示一套主导航。
+- 按已确认的权限和首次访问加载分区数据；未认证不取私有数据，直达设置不预读文件列表。切换分区保留已挂载的视图和待传任务，身份失效时清除私有状态。上传与隔空投送是全局操作，各入口共享传输队列与投送会话；保留连接码、发/收权限、轮询、回执、取消及重试协议。
+- 旧 `/admin`、`/admin/…`、`/admin.html`、`/upload`、`/upload.html` 的页面 GET/HEAD 内部返回工作台，无外部重定向；不能吞掉查询、片段或旧链接的认证意图。`assets/js/native-workspace/bookmark-target.mjs` 解释旧书签。管理端传输与获准访客上传虽同属传输区，权限不互换，打开书签不自动重试。原 `POST /upload` 仍交上传处理器；`POST /upload.html` 不是上传别名。
+- 用[退役清单](docs/reference/native-workspace-host-retirement.md)核对旧客户端与在途任务兼容性。测试专用旧文档不能作为当前界面的验收证据；在本机 Pages 上跑 `node scripts/verify/phase4-route-compatibility.mjs` 和 `npm run test:native-workspace-transfer:pages` 验证真实入口及上传回执。
 
 ## 3. 后端：路由保留顺序，存储差异留在适配层
 
