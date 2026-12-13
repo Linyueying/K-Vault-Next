@@ -78,10 +78,12 @@ test('browser: native entry paints before auth and never requests code on sectio
         assert.equal(await page.getByText(/最近(?:上传)?文件/).count(),0);
         const start=requests.length;
         await page.evaluate(()=>{window.__nativeHomeDom=document.querySelector('[data-native-view=home]');});
-        for(const area of ['files','settings','home']){
+        for(const area of ['files','shares','transfers','settings','home']){
           await page.locator(layout+' a[data-section="'+area+'"]').click();
           await page.locator('[data-native-view="'+area+'"]').waitFor();
           assert.equal(await page.locator(layout).count(),1);
+          assert.equal(await page.locator(layout+' a[aria-current=page]').getAttribute('data-section'),area);
+          assert.equal(await page.locator('[data-native-view]:visible').count(),1);
         }
         assert.equal(await page.evaluate(()=>window.__nativeHomeDom===document.querySelector('[data-native-view=home]')),true);
         assert.deepEqual(requests.slice(start).filter(staticCode),[]);
@@ -90,6 +92,43 @@ test('browser: native entry paints before auth and never requests code on sectio
         assert.deepEqual(errors,[]);
       } finally {gate.resolve(role.admin);await f.ctx.close();}
     }
+  } finally {await browser.close();}
+});
+
+test('browser: old share and upload bookmarks retain one primary selection and never dispatch a write on Back',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    const {page,ctx,errors}=await pageFixture(browser);
+    try {
+      // GET/HEAD alias delivery is verified by the local Pages route rehearsal.
+      // Here mount the shipped index at those exact URLs to exercise the Vue router.
+      const body=await readFile(path.join(ROOT,'index.html'));
+      await page.route(u=>u.origin===origin&&['/admin/shares','/upload.html'].includes(u.pathname),
+        route=>route.fulfill({body,contentType:'text/html'}));
+      const writes=[];
+      page.on('request',r=>{if(r.method()!=='GET'&&r.method()!=='HEAD')writes.push(new URL(r.url()).pathname);});
+      for(const [bookmark,section,selected] of [
+        ['/admin/shares?tab=collect&folder=&source=a&source=b#saved','shares','#nshare-tab-collect'],
+        ['/upload.html?source=a&source=b#history','transfers','#ntx-tab-history'],
+      ]){
+        await page.goto(origin+bookmark);
+        const primary=page.locator(layout+' a[aria-current=page]');
+        const check=async()=>{
+          await page.locator(selected+'[aria-selected=true]').waitFor();
+          assert.equal(await primary.getAttribute('data-section'),section);
+          assert.equal(await page.locator('[data-native-view]:visible').getAttribute('data-native-view'),section);
+          assert.equal(page.url(),origin+bookmark);
+        };
+        await check();
+        const started=await page.evaluate(()=>performance.timeOrigin);
+        await page.locator(layout+' a[data-section=home]').click();
+        await page.locator('[data-native-view=home]').waitFor();
+        await page.goBack();await check();
+        assert.equal(await page.evaluate(()=>performance.timeOrigin),started);
+      }
+      assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+    } finally {await ctx.close();}
   } finally {await browser.close();}
 });
 
