@@ -31,10 +31,12 @@ function positions(list,detail) {
  * finished synchronously on identity changes, navigation or interrupted reads.
  * @param {any} Vue @param {any} workspace @param {any} inputs
  * @returns {object & Record<string,any>} Vue refs and transition hooks */
-export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received}) {
+export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state}) {
   const {pending,loading,visible}=presentation;
   const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null),list=Vue.shallowRef(null);
-  const reading=()=>pending.value;
+  // The first usable page releases input. Only the height lock needs to
+  // survive automatic continuation; explicit pagination never replaces rows.
+  const reading=()=>pending.value||(state.busy&&!state.paging);
   const active=()=>workspace.route.section==='files'&&!workspace.route.tool&&
     workspace.auth.status==='admin'&&!workspace.auth.checking&&!workspace.auth.covered;
   const media=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -113,7 +115,7 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
   }
   function leaveRow(el,done){
     const old=before.get(el);
-    if(kind!=='diff'||!old||!enabled()){done();return;}
+    if(kind!=='diff'||state.busy||!old||!enabled()){done();return;}
     el.inert=true;
     el.setAttribute('aria-hidden','true');
     el.dataset.nfExit='';

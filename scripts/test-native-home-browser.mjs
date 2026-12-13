@@ -376,11 +376,23 @@ test('browser: Files replaces folders in place without stale rows, a second vert
     await page.waitForTimeout(210);
     assert.deepEqual(await page.evaluate(()=>window.entrances),[]);
     assert.ok(await page.locator('.nf-sheet').evaluate(el=>el.offsetHeight)>=height);
+    const commands=page.getByRole('button',{name:'更多操作',exact:true});
+    const share=page.getByRole('button',{name:'分享当前目录'});
+    await commands.click();
+    assert.equal(await share.count(),0,'the tree alone cannot authorize current-folder actions');
+    assert.equal(await page.getByRole('button',{name:'回收当前目录'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'核对当前目录'}).count(),0);
+    await page.keyboard.press('Escape');
+    await page.locator('.file-action-dialog').waitFor({state:'detached'});
     child.resolve();
-    await page.locator('.nf-entry').nth(39).waitFor();
+    await page.locator('.nf-content:not([inert]) .nf-entry').nth(39).waitFor();
     await page.waitForFunction(()=>window.entrances.length>0);
     await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-directory-in'));
     assert.deepEqual(await page.evaluate(()=>window.entrances),[['nf-content',40]]);
+    await commands.click();
+    await share.waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.file-action-dialog').waitFor({state:'detached'});
     for(const mode of ['grid','list']){
       await tap(page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1));
       await page.locator('.nf-list--'+mode+' .nf-entry').nth(39).waitFor();
@@ -867,7 +879,7 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
   } finally {await browser.close();}
 });
 
-test('browser: same-query Files refresh holds scroll through a sparse continuation with inert previous rows',
+test('browser: same-query Files refresh releases fresh rows during sparse reads and bounds inert snapshots',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -913,9 +925,15 @@ test('browser: same-query Files refresh holds scroll through a sparse continuati
         await page.locator('.nf-sync').waitFor();
         assert.equal(await page.locator('.nf-content[inert] .nf-entry').count(),empty?0:40);
         assert.equal(await y(),before);
+        if(width===1440){
+          await page.locator('.nf-skeleton').waitFor({timeout:2000});
+          assert.equal(await page.locator('.nf-content .nf-entry').count(),0,'retire an unresponsive snapshot');
+          assert.equal(await y(),before);
+        }
         first.resolve();
-        await page.getByText('report-0.txt',{exact:true}).waitFor();
-        assert.equal(await page.locator('.nf-content .nf-entry').count(),empty?5:40,'keep the previous slice until the sparse refresh completes');
+        await page.locator('.nf-content:not([inert])').getByText('report-0.txt',{exact:true}).waitFor({timeout:2500});
+        assert.equal(await page.locator('.nf-content .nf-entry').count(),5,'show the first usable page before continuation');
+        assert.equal(await page.locator('.nf-sync').count(),1);
         assert.equal(await y(),before,'a partial result must not collapse the old viewport');
         if(!empty)await page.evaluate(()=>scrollBy(0,-90));
         const moved=await y();

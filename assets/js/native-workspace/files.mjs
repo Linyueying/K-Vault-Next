@@ -50,9 +50,9 @@ const showsFolders=(route,cross)=>!cross&&!route.storage&&!route.favorite;
 
 // Keep display snapshots separate from the controller's authoritative rows,
 // cursors and permissions. A cached directory is read-only until revalidated.
-function filePresentation(Vue,workspace,state,route,entries,cap) {
+function filePresentation(Vue,workspace,state,route,entries,cap,pending) {
   const recent=new Map();
-  const pending=Vue.ref(false), retained=Vue.shallowRef(null), skeleton=Vue.ref(false);
+  const retained=Vue.shallowRef(null), skeleton=Vue.ref(false);
   const ordinary=r=>!r.tool&&!r.locate&&!r.category&&!r.q&&!r.storage&&!r.favorite&&isFolderPath(r.path);
   const begin=(rows=null)=>{
     retained.value=rows?.length?rows:null;
@@ -102,15 +102,20 @@ function filePresentation(Vue,workspace,state,route,entries,cap) {
     // When re-entering an interrupted read, sync may still be queued this tick.
     if(query&&!state.listReady&&!state.listError)return;
     if(query&&showsFolders(r,query.cross)&&!state.folderReady&&!state.folderError)return;
-    if(state.busy&&(retained.value||!state.rows.length))return;
+    if(state.busy&&!state.rows.length&&!state.listError)return;
     retained.value=null;
     pending.value=false;
   });
   const loading=Vue.computed(()=>pending.value&&!retained.value);
-  Vue.watch([loading,route,()=>workspace.route.section],([waiting,,section],_,cleanup)=>{
+  Vue.watch([pending,route,()=>workspace.route.section],([waiting,,section],_,cleanup)=>{
     skeleton.value=false;
     if(!waiting||section!=='files')return;
-    const timer=setTimeout(()=>{skeleton.value=true;},150);
+    // A cached slice bridges a quick response only. Expire it directly into
+    // the placeholder; the request and its authorization gate stay active.
+    const timer=setTimeout(()=>{
+      retained.value=null;
+      skeleton.value=true;
+    },retained.value?1000:150);
     cleanup(()=>clearTimeout(timer));
   });
   const visible=Vue.computed(()=>pending.value?retained.value||[]:entries.value);
@@ -140,8 +145,10 @@ export const FilesView = {
     const {h, ref, shallowRef, shallowReactive, computed, watch, onBeforeUnmount, Transition, TransitionGroup, withDirectives, resolveDirective} = Vue;
     const state = shallowReactive(filesState()); const io = createFilesBrowser(workspace,state);
     const located=shallowReactive({phase:'idle',row:null}), bookmark=createBookmarkLocator(workspace,located);
+    const pendingRead=ref(false);
+    const directoryReady=()=>!pendingRead.value&&io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError;
     const verifiedFolder=io.mayUpload;
-    io.mayUpload=()=>verifiedFolder() && (!workspace.route.locate || (located.phase==='found' &&
+    io.mayUpload=()=>!pendingRead.value&&verifiedFolder() && (!workspace.route.locate || (located.phase==='found' &&
       located.row?.name===workspace.route.locate && located.row?.metadata.folderPath===workspace.route.path));
     watch(()=>[workspace.auth.status,workspace.auth.epoch,workspace.auth.covered,workspace.auth.checking,
       workspace.route.section,workspace.route.tool,workspace.route.locate,workspace.route.path==='/'],bookmark.sync,{immediate:true});
@@ -152,7 +159,7 @@ export const FilesView = {
       return io.sync(true);
     }
     const organizer=useFileOrganizer(workspace,{mayFile:io.mayOpen,has:io.hasFolder,folders:()=>state.folders.map(f=>f.path),
-      ready:()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError,load:io.retryFolders,refresh:reload,
+      ready:directoryReady,load:io.retryFolders,refresh:reload,
       listReady:()=>io.current()&&state.listReady&&!state.listError});
     const received = shallowRef([]);
     const receipts = createFileReceipts(workspace,location.origin,rows => { received.value = rows; });
@@ -215,7 +222,7 @@ export const FilesView = {
       queued?.stop(); job?.cancel?.();
     };
     const specialties=useFileSpecialties(workspace,{
-      mayFile:io.mayOpen,mayFolder:path=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(path),
+      mayFile:io.mayOpen,mayFolder:path=>directoryReady()&&io.hasFolder(path),
       refresh:reload,readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
       mayWrite:tools.canCopy,showFavoriteToggle:false,openTrash:e=>tools.visit('trash',e),
       fileSelected:()=>[...selected.value.values()],toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
@@ -255,7 +262,7 @@ export const FilesView = {
       }
       return [...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
     });
-    const presentation=filePresentation(Vue,workspace,state,route,entries,cap);
+    const presentation=filePresentation(Vue,workspace,state,route,entries,cap,pendingRead);
     watch(() => [workspace.auth.status,workspace.auth.epoch], () => {
       limits.clear();presentation.clear();
       filterOpen.value=false;io.resetAuth(); receipts.clear(); cleanControls(); endDownload(); seen.value = false; route.value = emptyRoute(); draft.value = ''; scope.value = 'folder';
@@ -287,7 +294,7 @@ export const FilesView = {
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
-    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received});
+    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state});
     const dialogView=child=>h(Transition,{css:false,onLeave:motion.leaveDialog},
       ()=>child?Vue.cloneVNode(child,{closedby:'any'}):null);
     const dragging=ref(false);
