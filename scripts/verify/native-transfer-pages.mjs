@@ -12,12 +12,14 @@ const path=r=>new URL(r.url()).pathname;
 const stage=(page,tail)=>page.waitForResponse(r=>path(r)===upload+tail && r.request().method()==='POST');
 const nav=(page,key)=>page.locator('.nv-nav a[data-section="'+key+'"], [data-section="'+key+'"][aria-current], a[data-section="'+key+'"]').first();
 const button=(p,n)=>p.getByRole('button',{name:n,exact:true});
+const indexedRow=(p,n)=>p.locator('[data-native-view="files"] [data-file-origin="index"]').filter({hasText:n});
 const queueRow=(p,n)=>p.locator('.ntx-list > li').filter({hasText:n});
 const timeout=(p,label)=>new Promise((resolve,reject)=>{
   const t=setTimeout(()=>reject(Error('Timed out: '+label)),30000);
   p.then(resolve,reject).finally(()=>clearTimeout(t));
 });
 async function select(page, buttonName, name, buffer) {
+  if(buttonName==='上传文件')await button(page,'添加').click();
   const chooser=page.waitForEvent('filechooser');
   await button(page,buttonName).click();
   await (await chooser).setFiles({name,mimeType:'application/octet-stream',buffer});
@@ -45,7 +47,9 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
   const hold=()=>{const g={seen:Promise.withResolvers(),release:Promise.withResolvers()};gates.push(g);return g;};
   try {
     await page.goto(env.origin+'/?view=files&folder='+folder);
-    await button(page,'上传到当前目录').and(page.locator('button:enabled')).waitFor();
+    await page.locator('.nf-sheet[aria-busy="false"]').waitFor({state:'attached'});
+    await button(page,'添加').click();
+    await button(page,'上传文件').and(page.locator('button:enabled')).waitFor();
     const documentId=await page.evaluate(()=>performance.timeOrigin);
     const first='native-direct.bin', small=Buffer.from('native transfer: actual local R2 and D1');
     const h=hold();
@@ -56,7 +60,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     // On mobile the OS picker can background the document and dispatch change
     // while the still-same session awaits its foreground verification response.
     const picked=page.waitForEvent('filechooser');
-    await button(page,'上传到当前目录').click();
+    await button(page,'上传文件').click();
     const picker=await picked, auth=hold();
     await page.route(u=>u.pathname==='/api/auth/check',async r=>{
       auth.seen.resolve();await auth.release.promise;await r.continue().catch(()=>{});
@@ -79,13 +83,15 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     const done=stage(page,'direct');h.release.resolve();assert.equal((await done).status(),200);
     await page.locator('[data-native-view="files"]').getByText(first,{exact:true}).first().waitFor();
     assert.equal(requests.filter(p=>p===upload+'direct').length,1);
+    await indexedRow(page,first).waitFor();
+    assert.equal(await page.locator('[data-file-origin]').filter({hasText:first}).count(),1,'receipt replaced by the exact index row');
     await checkedRow(env.adminContext,first,small);
 
     const lost='native-uncertain.bin';
     await page.route(u=>u.pathname===upload+'direct',async r=>{
       const res=await r.fetch();assert.ok(res.ok());await r.abort('connectionreset');
     },{times:1});
-    await select(page,'上传到当前目录',lost,small);
+    await select(page,'上传文件',lost,small);
     const lostRow=queueRow(page,lost);
     await lostRow.getByText('结果待核对',{exact:true}).waitFor();
     assert.equal(await button(lostRow,'重试').count(),0);await checkedRow(env.adminContext,lost,small);
@@ -104,7 +110,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     for(const disposition of ['resume','cancel']) {
       const filename=disposition==='resume'?name:stopped, h=chunkHold=hold();
       const firstPart=page.waitForResponse(r=>path(r)===upload+'chunk' && new URL(r.url()).searchParams.get('chunkIndex')==='0' && r.status()===200);
-      await select(page,'上传到当前目录',filename,big);await Promise.all([firstPart,timeout(h.seen.promise,'held multipart lane')]);
+      await select(page,'上传文件',filename,big);await Promise.all([firstPart,timeout(h.seen.promise,'held multipart lane')]);
       const row=queueRow(page,filename);
       if(disposition==='resume') {
         await button(row,'暂停').click();await button(row,'继续').waitFor();
@@ -121,6 +127,9 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
         await checkedRow(env.adminContext,stopped,big,false);
       }
       await nav(page,'files').click();
+      if(disposition==='resume')await indexedRow(page,name).waitFor();
+      else assert.equal(await indexedRow(page,stopped).count(),0);
+      assert.equal(await page.evaluate(()=>performance.timeOrigin),documentId);
     }
     assert.equal(requests.filter(p=>p===upload+'complete').length,1);
     await nav(page,'home').click();
@@ -150,7 +159,7 @@ await withNavigationFixture(repo,fixture=>fixture.withPages(async env=>{
     await checkedRow(env.adminContext,blocked,small,false,'');
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({lane:'LOCAL_WORKERD_NATIVE_R2',externalProvider:false,checks:[
-      'same-session foreground verification resumes the held picker once; invalid session never writes','all three entry points deliver actual bytes','current directory direct upload, no premature receipt','one document across tabs','stored bytes and D1 row SHA-256',
+      'same-session foreground verification resumes the held picker once; invalid session never writes','all three entry points deliver actual bytes','direct and multipart receipts auto-refresh the index in place and on return','one document across tabs','stored bytes and D1 row SHA-256',
       'lost direct reply with one server write and retry disabled','same multipart session resume','confirmed cancel never published',
     ],smallSha256:hash(small),multipartSha256:hash(big)}));
   } finally {for(const g of gates)g.release.resolve();await page.close();}

@@ -201,11 +201,10 @@ export const FilesView = {
     const received = shallowRef([]);
     const receipts = createFileReceipts(workspace,location.origin,rows => { received.value = rows; });
     const allowDrop = () => io.mayUpload();
-    const onReceipt = entry => {
-      const added=receipts.add(entry,state.rows);
-      if(added)presentation.invalidate();
-      return added;
-    };
+    const onReceipt = entry => receipts.add(entry,state.rows,path=>{
+      presentation.invalidate();
+      io.uploaded(path);
+    });
     // Private shared store only; never consume a global DOM event or infer a management identity from a delivery URL.
     workspace.canUploadHere = allowDrop; workspace.onUploadReceipt = onReceipt;
     watch(() => state.rows,rows => receipts.reconcile(rows),{flush:'sync'});
@@ -262,7 +261,7 @@ export const FilesView = {
     const closePreview = () => { if (ownsPreview) { browser.KVaultQuickLook?.close(); ownsPreview = false; } };
     const previewCovered = () => workspace.auth.checking || workspace.auth.covered || workspace.auth.status !== 'admin';
     const menu=useFileCommandMenu(Vue,()=>!previewCovered()&&workspace.route.section==='files'&&!workspace.route.tool);
-    watch(previewCovered, covered => { if (covered) {menu.close();closePreview();} },{flush:'sync'});
+    watch(previewCovered, covered => { if (covered) {menu.close();closePreview();} else io.scheduleUploads(); },{flush:'sync'});
     watch(()=>[workspace.route.section,workspace.route.tool,mode.value,state.rows,state.folders],()=>menu.close(),{flush:'sync'});
     watch(()=>props.compact,()=>{menu.close();treeOpen.value=false;});
     const cleanControls = () => { searchOpen.value=false; selecting.value=false; selected.value = new Map(); menu.close(); treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };

@@ -223,3 +223,72 @@ test('vendored Vue render: native component routes, private actions, preview reu
   registry.download=null; ws.auth={status:'guest',epoch:2}; download.props.onClick(); upload.props.onClick(); await Vue.nextTick();
   assert.equal(registry.download,null); assert.equal(button('下载'),undefined); assert.equal(registry.closed,true);
 });
+
+async function waitForRead(requests,n) {
+  for(let i=0;requests.length<n&&i<200;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(requests.length,n);
+}
+
+test('a committed transfer revalidates only its cached scope, defers while hidden and coalesces during a read', async t => {
+  const {io,ws,requests,state}=harness({...home(),path:'家/相册',storage:'r2',q:'照片'});
+  t.after(io.dispose);
+  const first=io.sync();requests[0].reply(tree);requests[1].reply(page([row]));await first;
+  const prior=state.rows[0];
+  ws.route={...home(),section:'transfers'};await io.sync();
+  io.uploaded('家/相册'); io.uploaded('家/相册');
+  await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(requests.length,2,'no hidden management read');
+  ws.route={...home(),path:'家/相册',storage:'r2',q:'照片'};await io.sync();
+  await waitForRead(requests,3);
+  assert.equal(requests[2].url,requests[1].url,'same folder, query and storage filter');
+  assert.ok(io.mayOpen(prior),'keep verified rows through reconciliation');
+  io.uploaded('家/相册');io.uploaded('家/相册');
+  requests[2].reply(page([row,item('照片1.jpg')],'d:200'));await tick();
+  assert.equal(requests.length,4);assert.deepEqual(state.rows,[row],'a sparse partial page must not replace the visible list');
+  requests[3].reply(page([item('照片2.jpg')]));await tick();
+  assert.equal(state.rows.length,3);assert.ok(io.mayOpen(prior),'unchanged selected row retains identity');
+  await waitForRead(requests,5);
+  requests[4].reply(page([row,item('照片3.jpg')]));await tick();
+  assert.deepEqual(state.rows.map(r=>r.name),[row.name,'照片3.jpg']);
+  io.uploaded('另一个目录');await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(requests.length,5,'no unrelated folder or extra tree reads');
+});
+
+test('receipt refresh respects authorization, preserves the paging tail and ignores late results', async t => {
+  const {io,ws,requests,state}=harness({...home(),category:'image'});
+  t.after(io.dispose);
+  const old=Array.from({length:15},(_,i)=>item('图'+i+'.png'));
+  const first=io.sync();requests[0].reply(page(old,'d:200'));await first;
+  const second=io.next();requests[1].reply(page([row]));await second;
+  ws.auth.covered=true;io.uploaded('家/相册');
+  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(requests.length,2);
+  ws.auth.covered=false;await io.sync();
+  await waitForRead(requests,3);
+  assert.equal(requests[2].url,requests[0].url);
+  requests[2].reply(page([item('新增.png'),...old.slice(1)],'d:200'));await tick();
+  assert.equal(state.rows.length,16);assert.equal(state.after,null);assert.equal(state.rows.at(-1).name,row.name);
+  assert.equal(state.rows[0].name,'新增.png');assert.ok(!state.rows.some(r=>r.name===old[0].name));
+  io.uploaded('家/相册');await waitForRead(requests,4);
+  ws.route=home();const next=io.sync();assert.ok(requests[3].init.signal.aborted);
+  requests[3].reply(page([item('过期.png')]));requests[4].reply(tree);requests[5].reply(page([item('根目录.txt')]));await next;
+  assert.deepEqual(state.rows.map(r=>r.name),['根目录.txt']);
+  io.uploaded('');ws.auth={status:'guest',epoch:2};io.resetAuth();
+  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(requests.length,6);assert.deepEqual(state,filesState());
+});
+
+
+test('failed automatic revalidation retains loaded results and retries only the read from the head', async t => {
+  const {io,requests,state}=harness({...home(),category:'image'});
+  t.after(io.dispose);
+  const old=Array.from({length:15},(_,i)=>item('图'+i+'.png'));
+  const first=io.sync();requests[0].reply(page(old,'d:200'));await first;
+  io.uploaded('');
+  await waitForRead(requests,2);
+  requests[1].reply(page([item('new.png')],'d:180'));await tick();
+  requests[2].reply({},503);await tick();
+  assert.deepEqual(state.rows,old);assert.equal(state.after,'d:200');assert.match(state.listError,/未能更新/);
+  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(requests.length,3,'no background retry loop');
+  const manual=io.retryList();assert.equal(requests[3].url,requests[0].url);
+  requests[3].reply(page([item('new.png'),...old]));await manual;
+  assert.equal(state.listError,'');assert.equal(state.rows.length,16);assert.equal(state.after,null);
+});

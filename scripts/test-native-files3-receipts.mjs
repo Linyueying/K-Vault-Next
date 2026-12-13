@@ -23,7 +23,10 @@ test('exact server identities replace receipts; lookalike names, guessed Telegra
   const {io,rows}=lane(); io.add(make('signed-id'),[]); const [entry]=rows();
   io.reconcile([{name:'tg-different-key',metadata:{...entry.metadata}}]); assert.equal(rows().length,1);
   io.reconcile([{name:'signed-id',metadata:{fileName:'new-server-name'}}]); assert.deepEqual(rows(),[]);
-  assert.equal(io.add(make('signed-id'),[{name:'signed-id',metadata:{}}]),false);
+  const paths=[];
+  assert.equal(io.add(make('signed-id'),[{name:'signed-id',metadata:{}}],path=>paths.push(path)),false);
+  assert.equal(io.add(make('wrong-session',{epoch:2}),[],path=>paths.push(path)),false);
+  assert.deepEqual(paths,['相册'],'only a validated receipt invalidates the query, even for an existing key');
   io.add(make('new-id',{nameKnown:false,fileName:'URL fallback.jpg'}),[]); assert.equal(rows()[0].metadata.fileName,'刚上传的文件');
   assert.equal(io.matches(rows()[0],route({q:'jpg'})),false); assert.equal(io.matches(rows()[0],route({})),true);
   io.forget(rows()[0]); assert.deepEqual(rows(),[]);

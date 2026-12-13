@@ -28,12 +28,14 @@ export function createFileReceipts(ws,origin,changed) {
   const clear=()=>{shelf.clear(); epoch=ws.auth.epoch; changed([]);};
   const snapshot=()=>{changed([...shelf.values()].reverse());};
   const current=()=>ws.auth.status==='admin' && ws.auth.epoch===epoch;
-  /** @param {any} receipt @param {FileEntry[]} known */
-  function add(receipt,known) {
+  /** @param {any} receipt @param {FileEntry[]} known
+   * @param {(path:string)=>void} [confirmed] A verified write can replace an already indexed key. */
+  function add(receipt,known,confirmed) {
     if (!current() || receipt?.epoch!==epoch || !isFolderPath(receipt.folderPath)) return false;
     const key=receipt.key;
     if (typeof key!=='string' || !key || key.length>8192 || key==='.' || key==='..' || /[\x00-\x1f\x7f]/u.test(key)) return false;
     try { if (receipt.url!==origin+'/file/'+encodeURIComponent(key)) return false; } catch { return false; }
+    confirmed?.(receipt.folderPath);
     if (known.some(row=>row.name===key) || shelf.has(key)) return false;
     const name=receipt.nameKnown===true && typeof receipt.fileName==='string' && receipt.fileName.trim() ? receipt.fileName : '';
     const storage=['r2','s3','telegram','discord','huggingface','github','webdav'].includes(receipt.storageMode) ? receipt.storageMode : '';
