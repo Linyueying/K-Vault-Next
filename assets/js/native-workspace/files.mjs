@@ -195,6 +195,7 @@ export const FilesView = {
       return io.sync(true);
     }
     const organizer=useFileOrganizer(workspace,{mayFile:io.mayOpen,has:io.hasFolder,folders:()=>state.folders.map(f=>f.path),
+      children:p=>children.value.get(p)||[],crumbs:(p,enter)=>crumbs(p,enter,'目标路径'),
       ready:directoryReady,load:io.retryFolders,refresh:reload,
       listReady:()=>io.current()&&state.listReady&&!state.listError});
     const received = shallowRef([]);
@@ -470,16 +471,16 @@ export const FilesView = {
     };
     const submit = event => { event.preventDefault(); change({path:route.value.path,category:route.value.category,q:draft.value.trim(),scope:route.value.category ? 'all' : scope.value}); };
     const parts = p => p.split('/').filter(Boolean);
-    const crumbs = () => {
-      const arr = parts(route.value.path);
-      const root = button([glyph('home'),h('span','根目录')],() => openFolder(''),{
+    const crumbs = (path=route.value.path,enter=openFolder,title='当前路径') => {
+      const arr = parts(path);
+      const root = button([glyph('home'),h('span','根目录')],() => enter(''),{
         'aria-label':'根目录','aria-current':!arr.length ? 'location' : undefined
       });
       return h('ol',{
-        key:route.value.path,class:'nf-crumbs','aria-label':'当前路径',
+        key:path,class:'nf-crumbs','aria-label':title,
         onVnodeMounted:({el})=>{if(arr.length)el.scrollLeft=el.scrollWidth;}
       },[h('li',{key:''},root),...arr.map((part,i) => {
-        const p = arr.slice(0,i+1).join('/'); return h('li',{key:p},button([h('span',part)],() => openFolder(p),{title:part,'aria-current':i === arr.length-1 ? 'location' : undefined}));
+        const p = arr.slice(0,i+1).join('/'); return h('li',{key:p},button([h('span',part)],() => enter(p),{title:part,'aria-current':i === arr.length-1 ? 'location' : undefined}));
       })]);
     };
     function toggleTree(){

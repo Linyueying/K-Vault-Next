@@ -243,15 +243,15 @@ html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item
   }
   .nf-browser .nf-pathline > button.nf-more { font-size:var(--fs-xl); font-weight:750; letter-spacing:.08em }
   .nf-browser .nf-pathline > button .nf-glyph { width:21px; height:21px }
-  .nf-browser .nf-crumbs,.nf-browser .nf-cross-label { display:flex; align-items:center; gap:var(--sp-2); overflow:visible }
-  .nf-browser .nf-crumbs li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
-  .nf-browser .nf-crumbs li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
-  .nf-browser .nf-crumbs li:last-child { flex:1; justify-content:center }
-  .nf-browser .nf-crumbs li:only-child { justify-content:flex-start }
-  .nf-browser .nf-crumbs li:first-child:not(:last-child) button,.nf-browser .nf-cross-label button {
+  .nf-pathline > .nf-crumbs,.nf-browser .nf-cross-label { display:flex; align-items:center; gap:var(--sp-2); overflow:visible }
+  .nf-pathline > .nf-crumbs li+li::before,.nf-browser .nf-tree .nf-nav-item::before { display:none }
+  .nf-pathline > .nf-crumbs li:first-child:not(:only-child) { width:clamp(66px,calc(100% - 116px),44%) }
+  .nf-pathline > .nf-crumbs li:last-child { flex:1; justify-content:center }
+  .nf-pathline > .nf-crumbs li:only-child { justify-content:flex-start }
+  .nf-pathline > .nf-crumbs li:first-child:not(:last-child) button,.nf-browser .nf-cross-label button {
     display:flex; align-items:center; padding:0; gap:2px; color:var(--primary-text); font-size:var(--fs-md); min-height:44px;
   }
-  .nf-browser .nf-crumbs li:first-child:not(:last-child) button span { display:block }
+  .nf-pathline > .nf-crumbs li:first-child:not(:last-child) button span { display:block }
   .nf-browser .nf-tree button.nf-nav-item,.nf-browser .nf-cross-label strong {
     color:var(--text-main); font-size:var(--fs-xl); font-weight:680; min-height:44px; padding:0; opacity:1;
   }
