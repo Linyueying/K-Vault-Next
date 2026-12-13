@@ -9,7 +9,7 @@
 ## 改动边界
 
 - 保持零生产运行时 npm 依赖、无编译打包、根目录可直接发布。通用工具复用 `app-core.js`，上传和下载复用各自引擎；公共样式以 `assets/css/design-system.css` 为准，不在 HTML 内联样式定义 `@keyframes`。
-- 页面入口只编排本页；模块按职责拆，保留脚本装载、首屏、生命周期和 CSS 级联。首页与上传台是独立入口。Phase 3 暂缓，默认不动首页内联脚本或合并投送实现。预览渲染模块不接管权限、下载或请求取消。先原样移动，再改变职责；不为满足行数指标顺手改行为。
+- 页面入口只编排本页；模块按职责拆，保留脚本装载、首屏、生命周期和 CSS 级联。首页、文件、分享、传输、设置共用一个 [Vue 工作台](docs/reference/native-workspace-five-sections.md)、一套主导航、一个上传队列和一个隔空投送会话。旧管理和上传地址的 GET/HEAD 是兼容入口，不恢复旧 HTML；保留原 `POST /upload`。预览渲染模块不接管权限、下载或请求取消。先原样移动，再改变职责；不为满足行数指标顺手改行为。
 - 直链和分片完成的 Pages 路由保留公开契约及执行顺序，新增实现归对应的 `functions/utils/file-delivery/` 或 `functions/utils/upload-completion/`。不改变管理端默认拒绝、分享访问、受保护内容的缓存隔离及锁的生命周期。上传完成以回执为准，结果未知不盲目重发；取消后不自动重启。保持流式和有界内存。
 - Vault 的明文、主密码和派生密钥不离开客户端；保留密文同步的 D1 版本条件写、冲突合并、防回滚及删除／重建校验。涉及 Vault 跑 `npm run test:vault`；涉及页面行为另跑 `npm run test:vault:browser`。
 - 保持文件、分享短链、API 和配置兼容。不把某个存储后端的假设套给其他后端；不记录真实凭据。涉及 API 或配置按[开发指南](docs/development.md)同步文档；D1 只修改 `functions/utils/schema.js`，用 `npm run d1:migrations` 生成 SQL。涉及既有数据要说明升级及回退路径。

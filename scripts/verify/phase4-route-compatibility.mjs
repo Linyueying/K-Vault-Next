@@ -5,8 +5,9 @@ import { resolve } from 'node:path';
 import { withNavigationFixture } from './navigation-pages-fixture.mjs';
 const source = resolve(process.argv[2] || '.');
 const shell = await readFile(source + '/index.html', 'utf8');
-const independent = ['promo','login','share','collect','preview','show','vault'];
-const aliases = ['/admin','/admin/','/admin.html','/admin/files','/admin/shares','/admin/trash','/admin/transfers','/admin/system','/upload','/upload/','/upload.html','/upload.html/'];
+const independent = ['promo','login','share','collect','preview','show','vault','webdav','index2','collect-admin','gallery','paste'];
+const aliases = ['/admin','/admin/','/admin.html','/admin.html/','/admin/files','/admin/shares','/admin/trash','/admin/transfers',
+  '/admin/system','/admin/settings','/admin/storage','/admin/access','/upload','/upload/','/upload.html','/upload.html/'];
 const proof = await withNavigationFixture(source, fx => fx.withPages(async env => {
   const guest = env.guestContext.request, admin = env.adminContext.request;
   for (const path of aliases) {
@@ -40,6 +41,41 @@ const proof = await withNavigationFixture(source, fx => fx.withPages(async env =
   const reread=await admin.get(receipt.src);
   assert.equal(reread.status(),200);
   assert.deepEqual(await reread.body(),data);
-  return {documentReads:aliases.length*2,independent:independent.length,sha256:createHash('sha256').update(data).digest('hex')};
+  // Verify the actual login handoff, not just the HTML returned by the alias.
+  const bookmark='/admin/system?source=a&source=b#security-settings';
+  const page=await env.guestContext.newPage(),privateReads=[],errors=[];
+  try {
+    await page.setViewportSize({width:360,height:800});
+    page.on('pageerror',e=>errors.push(e.name));
+    page.on('request',r=>{
+      const path=new URL(r.url()).pathname;
+      if(/^\/api\/(admin|manage)\//.test(path))privateReads.push(path);
+    });
+    await page.goto(bookmark);
+    await page.waitForURL(u=>u.pathname==='/promo'||u.pathname==='/promo.html');
+    assert.equal(new URL(page.url()).searchParams.get('from'),bookmark);
+    const login=page.locator('[data-promo-login]');
+    await login.waitFor();
+    await page.waitForFunction(path=>new URL(document.querySelector('[data-promo-login]').href).searchParams.get('redirect')===path,bookmark);
+    const target=new URL(await login.getAttribute('href'),env.origin);
+    assert.equal(target.origin,env.origin);
+    assert.match(target.pathname,/^\/login(?:\.html)?$/);
+    assert.deepEqual(privateReads,[]);
+    await env.login(page,target.searchParams.get('redirect'));
+    const security=page.locator('[data-native-view=settings]').getByRole('heading',{name:'访问与安全',exact:true});
+    await security.waitFor();
+    assert.equal(page.url(),env.origin+bookmark);
+    const doc=await page.evaluate(()=>performance.timeOrigin);
+    await page.locator('nav a[data-section=shares]').click();
+    await page.locator('[data-native-view=shares]').waitFor();
+    await page.goBack();await security.waitFor();
+    assert.equal(page.url(),env.origin+bookmark);
+    assert.equal(await page.evaluate(()=>performance.timeOrigin),doc);
+    await page.reload();await security.waitFor();
+    assert.equal(page.url(),env.origin+bookmark);
+    assert.equal(privateReads.includes('/api/manage/list'),false);
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+  return {documentReads:aliases.length*2,independent:independent.length,securityBookmark:'login / Back / reload',sha256:createHash('sha256').update(data).digest('hex')};
 }));
 console.log(proof);
