@@ -20,9 +20,10 @@ const role={admin:{authenticated:true,authRequired:true},
   guest:{authenticated:false,authRequired:true,uploadBootstrap:publicBootstrap(false)},
   open:{authenticated:true,authRequired:false,uploadBootstrap:publicBootstrap(true)}};
 
-async function createBrowser() {
+async function createBrowser({classicScrollbar=false}={}) {
   const {chromium}=await import(process.env.KVAULT_PLAYWRIGHT_MODULE||'playwright-core');
-  return chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
+  return chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage'],
+    ignoreDefaultArgs:classicScrollbar?['--hide-scrollbars']:undefined});
 }
 
 async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false}={}) {
@@ -1251,6 +1252,59 @@ test('browser: desktop transfer surfaces align with the workspace without stretc
         await panel.locator('.ntx-history').waitFor();
         if(width>=960)await equalWidth(panel,view);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: desktop workbench keeps the same width when only the long view needs a scrollbar',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser({classicScrollbar:true});
+  try {
+    for(const width of [1100,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        await page.setViewportSize({width,height:900});
+        page.setDefaultTimeout(4500);
+        // Exercise a classic scrollbar even where the host browser uses overlays.
+        await page.addInitScript(()=>{
+          localStorage.setItem('adminViewMode','list');
+          const style=document.createElement('style');
+          style.textContent='html::-webkit-scrollbar { width: 17px }';
+          document.addEventListener('DOMContentLoaded',()=>document.head.append(style),{once:true});
+        });
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{
+          keys:Array.from({length:24},(_,i)=>({name:'scrollbar-'+i+'.txt',
+            metadata:{TimeStamp:1000-i,fileSize:42,folderPath:'',storageType:'r2'}})),after:null
+        }}));
+        await page.goto(origin+'/?view=settings');
+        const nav=page.locator(layout);
+        const snapshot=()=>page.evaluate(()=>{
+          const root=document.documentElement,main=document.querySelector('.nv-main'),bar=document.querySelector('.nv-bar-inner');
+          return {gutter:innerWidth-root.clientWidth,overflows:root.scrollHeight>innerHeight,
+            horizontal:root.scrollWidth>root.clientWidth,
+            rects:[main,bar,document.body].map(el=>{const r=el.getBoundingClientRect();return [r.left,r.width];})};
+        });
+        await page.locator('.ns-groups').waitFor();
+        const short=await snapshot();
+        assert.equal(short.overflows,false);
+        await nav.getByRole('link',{name:'文件',exact:true}).click();
+        await page.locator('.nf-entry[data-file-origin]').nth(13).waitFor();
+        const long=await snapshot();
+        assert.equal(long.overflows,true);
+        assert.ok(long.gutter>0,'test uses a width-consuming scrollbar');
+        assert.deepEqual(short.rects.slice(1),long.rects.slice(1),'header and document keep the same geometry');
+        const center=([left,w])=>left+w/2;
+        assert.equal(center(short.rects[0]),center(long.rects[0]),'the content center does not move');
+        if(width===1100)assert.deepEqual(short.rects[0],long.rects[0]);
+        // Very wide Files has an intentionally wider maximum than Settings.
+        assert.equal(short.horizontal||long.horizontal,false);
+        await nav.getByRole('link',{name:'设置',exact:true}).click();
+        await page.locator('.ns-groups').waitFor();
+        assert.deepEqual(await snapshot(),short);
+        await page.setViewportSize({width:390,height:900});
+        assert.equal(await page.locator('html').evaluate(el=>getComputedStyle(el).scrollbarGutter),'auto');
         assert.deepEqual(errors,[]);
       } finally {await ctx.close();}
     }

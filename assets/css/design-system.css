@@ -215,6 +215,13 @@ html[data-theme="dark"]  { color-scheme: dark; }
    ========================================================================== */
 [v-cloak] { display: none !important; }
 
+/* Desktop classic scrollbars must not resize the viewport layout when the
+   active page switches between short and long content. Overlay scrollbars
+   and mobile keep their existing behavior. */
+@media (min-width: 960px) {
+  html { scrollbar-gutter: stable; }
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 
 :where(a, button, input, textarea, select, summary):focus-visible {
