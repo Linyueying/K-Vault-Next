@@ -44,27 +44,97 @@ function treeSlice(children, expanded, cap) {
   return result;
 }
 
-// Only an addition or a real keyed reorder belongs to TransitionGroup. The
-// first response, a late folder index and a layout switch are not new files.
-function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entries) {
-  const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null);
-  // A manual refresh can commit a short first page before the bounded
-  // continuation or folder index arrives. Keep the height, never old rows.
-  const refreshing=Vue.shallowRef(null);
-  async function refresh(read) {
-    const source=route.value;
-    if(sheet.value?.querySelector('.nf-entry'))refreshing.value=source;
-    try { await read(); }
-    finally { if(refreshing.value===source)refreshing.value=null; }
+// Only directory browsing and local text searches include folder rows.
+const showsFolders=(route,cross)=>!cross&&!route.storage&&!route.favorite;
+
+// Keep display snapshots separate from the controller's authoritative rows,
+// cursors and permissions. A cached directory is read-only until revalidated.
+function filePresentation(Vue,workspace,state,route,entries,cap) {
+  const recent=new Map();
+  const pending=Vue.ref(false), retained=Vue.shallowRef(null), skeleton=Vue.ref(false);
+  const ordinary=r=>!r.tool&&!r.locate&&!r.category&&!r.q&&!r.storage&&!r.favorite&&isFolderPath(r.path);
+  const begin=(rows=null)=>{
+    retained.value=rows?.length?rows:null;
+    pending.value=true;
+  };
+  const clear=()=>{
+    recent.clear();
+    retained.value=null;
+    pending.value=false;
+  };
+  function navigate(next) {
+    const prior=route.value;
+    if(next.tool){clear();return;}
+    if(prior.path!==next.path&&ordinary(prior)&&!pending.value&&state.listReady&&state.folderReady&&
+        !state.listError&&!state.folderError&&!state.busy&&!state.folderBusy&&cap.value<=400){
+      const rows=entries.value.slice(0,cap.value);
+      recent.delete(prior.path);
+      recent.set(prior.path,{rows,y:window.scrollY});
+      if(recent.size>8)recent.delete(recent.keys().next().value);
+    }
+    const saved=ordinary(next)?recent.get(next.path):null;
+    begin(saved?.rows);
+    if(saved&&prior.path.startsWith(next.path?next.path+'/':'')&&prior.path!==next.path){
+      const epoch=workspace.auth.epoch, path=next.path;
+      // Restore after the cached slice is in the DOM, never after the network reply.
+      void Vue.nextTick(()=>{
+        if(workspace.auth.epoch===epoch&&workspace.route.section==='files'&&
+            workspace.route.path===path&&ordinary(workspace.route)&&recent.get(path)===saved)
+          window.scrollTo({top:saved.y,behavior:'instant'});
+      });
+    }
   }
-  const reading=()=>state.busy&&!state.listReady||refreshing.value===route.value;
+  function reload(keep=false) {
+    recent.clear();
+    begin(keep?entries.value.slice(0,cap.value):null);
+  }
+  // Only gate a new query. A local retry or pagination must leave usable rows
+  // mounted. Skip empty scan pages until we have a hit or the bounded run ends.
+  Vue.watchEffect(()=>{
+    if(!pending.value||workspace.route.section!=='files')return;
+    const r=route.value, query=filesQuery(r);
+    // When re-entering an interrupted read, sync may still be queued this tick.
+    if(query&&!state.listReady&&!state.listError)return;
+    if(query&&showsFolders(r,query.cross)&&!state.folderReady&&!state.folderError)return;
+    if(state.busy&&(retained.value||!state.rows.length))return;
+    retained.value=null;
+    pending.value=false;
+  });
+  const loading=Vue.computed(()=>pending.value&&!retained.value);
+  Vue.watch([loading,route,()=>workspace.route.section],([waiting,,section],_,cleanup)=>{
+    skeleton.value=false;
+    if(!waiting||section!=='files')return;
+    const timer=setTimeout(()=>{skeleton.value=true;},150);
+    cleanup(()=>clearTimeout(timer));
+  });
+  const visible=Vue.computed(()=>pending.value?retained.value||[]:entries.value);
+  return {pending,loading,visible,skeleton,navigate,reload,clear,invalidate:()=>recent.clear()};
+}
+
+function fileSkeleton(h,mode) {
+  const list=mode==='list';
+  return h('ul',{class:['nf-list','nf-list--'+mode,'nf-skeleton'],'aria-hidden':'true',inert:true},
+    Array.from({length:list?7:12},(_,i)=>h('li',{class:'nf-entry',key:i},[
+      h('span',{class:'nf-main'},[
+        h('span',{class:'nf-icon'}),
+        h('span',{class:'nf-identity'},[h('i'),h('i')])
+      ]),
+      list&&['time','size','storage'].map(kind=>h('span',{class:'nf-col nf-col--'+kind}))
+    ])));
+}
+
+// Animate the combined directory once, reserving per-item transitions for later additions.
+function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,presentation) {
+  const {pending,loading}=presentation;
+  const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null);
+  const reading=()=>pending.value;
   const blocked=()=>workspace.auth.status!=='admin'||workspace.auth.checking||workspace.auth.covered;
   const active=()=>workspace.route.section==='files'&&!workspace.route.tool&&!blocked();
   const motionAllowed=()=>globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches&&
     document.documentElement.dataset.perf!=='low';
   const direction=Vue.ref('');
   let reorder=false,adding=false;
-  Vue.watch([sort,()=>state.rows,cap,received,()=>state.listReady],([order,rows,count,uploads,ready],[previous,old,limit,receipts,wasReady])=>{
+  Vue.watch([sort,()=>state.rows,cap,received,()=>state.listReady&&!pending.value],([order,rows,count,uploads,ready],[previous,old,limit,receipts,wasReady])=>{
     if(!active()||!motionAllowed()||!ready||!wasReady)return;
     adding=rows.length>old.length||count>limit||uploads.length>receipts.length;
     reorder=order!==previous||rows!==old||uploads!==receipts;
@@ -72,14 +142,8 @@ function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entrie
     if(adding||reorder)direction.value='';
     void Vue.nextTick(()=>{reorder=adding=false;});
   });
-  // A parent folder can already have visible children from the directory tree.
-  // Reveal those immediately, without replaying when the file request finishes.
-  const result=()=>{
-    if(workspace.route.tool==='trash')return tools.binResult();
-    if(state.listError)return 'error';
-    if(entries.value.length)return 'ready';
-    return state.listReady&&!state.folderBusy?'ready':'pending';
-  };
+  const result=()=>workspace.route.tool==='trash'?tools.binResult():
+    loading.value?'pending':state.listError&&!presentation.visible.value.length?'error':'ready';
   // Keep the same keyed rows and slide the collection on layout changes.
   Vue.watch([active,mode,()=>route.value.path],([visible,view,path],[wasVisible,old,prior])=>{
     if(!visible||!wasVisible||!motionAllowed()){direction.value='';return;}
@@ -87,12 +151,11 @@ function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entrie
       direction.value=view==='grid'?'view-back-enter-active':'view-forward-enter-active';
       return;
     }
-    // Slide the folder as a unit. Files joining mid-slide must not inherit
-    // the per-item stagger used when switching between grid and list.
+    // Slide the combined folder as a unit, without the layout toggle's stagger.
     const back=path.split('/').filter(Boolean).length<prior.split('/').filter(Boolean).length;
     direction.value=back?'nf-folder-back':'nf-folder-forward';
   });
-  let pendingReveal=false;
+  let pendingReveal=active();
   Vue.watch(blocked,hidden=>{
     if(!hidden)return;
     pendingReveal=false;
@@ -160,7 +223,7 @@ function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entrie
       el.style.minHeight=floor;
     });
   });
-  return {stage,sheet,refresh,group:()=>({
+  return {stage,sheet,group:()=>({
     tag:'ul',name:'nf-item',css:adding,
     moveClass:reorder?'nf-item-move':'nf-item-still',
     // Vue otherwise waits for the hover transition on every removed row.
@@ -189,13 +252,22 @@ export const FilesView = {
     watch(()=>[workspace.auth.status,workspace.auth.epoch,workspace.auth.covered,workspace.auth.checking,
       workspace.route.section,workspace.route.tool,workspace.route.locate,workspace.route.path==='/'],bookmark.sync,{immediate:true});
     const checkLinks=createFileCheckLinks(workspace,io);
+    function reload(keep=false) {
+      if(workspace.route.tool==='trash')presentation.clear();
+      else presentation.reload(keep);
+      return io.sync(true);
+    }
     const organizer=useFileOrganizer(workspace,{mayFile:io.mayOpen,has:io.hasFolder,folders:()=>state.folders.map(f=>f.path),
-      ready:()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError,load:io.retryFolders,refresh:()=>io.sync(true),
+      ready:()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError,load:io.retryFolders,refresh:reload,
       listReady:()=>io.current()&&state.listReady&&!state.listError});
     const received = shallowRef([]);
     const receipts = createFileReceipts(workspace,location.origin,rows => { received.value = rows; });
     const allowDrop = () => io.mayUpload();
-    const onReceipt = entry => receipts.add(entry,state.rows);
+    const onReceipt = entry => {
+      const added=receipts.add(entry,state.rows);
+      if(added)presentation.invalidate();
+      return added;
+    };
     // Private shared store only; never consume a global DOM event or infer a management identity from a delivery URL.
     workspace.canUploadHere = allowDrop; workspace.onUploadReceipt = onReceipt;
     watch(() => state.rows,rows => receipts.reconcile(rows),{flush:'sync'});
@@ -203,7 +275,7 @@ export const FilesView = {
     const rememberedSort=ref('dateDesc'),sort=computed(()=>workspace.route.sort||rememberedSort.value);
     const mode = ref('grid'), cap = ref(batch);
     // Back needs the original slice before the browser restores its offset.
-    // Keep only display limits for recent expanded queries, never rows or cursors.
+    // Remember expansion limits independently of the smaller display cache.
     const limits=new Map();
     const revealMore=()=>{
       cap.value+=batch;
@@ -232,12 +304,16 @@ export const FilesView = {
     };
     const reviewSelected=()=>{const rows=publicationSelection();if(rows)handoffPublications(workspace,rows,io.mayOpen);};
     const tools = useNativeFileTools(workspace,{mayFile,mayFolder:path=>path===workspace.route.path && io.mayUpload(),
-      folder:()=>workspace.route.path,selected:()=>[...selected.value.values()],refresh:()=>io.sync(true),committed:(command,result)=>{
+      folder:()=>workspace.route.path,selected:()=>[...selected.value.values()],refresh:reload,committed:(command,result)=>{
+        presentation.invalidate();
         if(command.kind==='trash-file'&&!result.pending){if(workspace.route.locate===command.target){bookmark.reset();located.phase='missing';}state.rows=state.rows.filter(row=>row.name!==command.target);const set=new Map(selected.value);set.delete(command.target);selected.value=set;}
       }});
     const visibleProtection=ref(tools.fence.version);
-    async function refreshProtectedIndex(){const version=tools.fence.version,epoch=workspace.auth.epoch;await io.sync(true);
-      if(epoch===workspace.auth.epoch&&version===tools.fence.version&&io.current()&&state.listReady&&!state.listError)visibleProtection.value=version;}
+    async function refreshProtectedIndex(keep=false){
+      const version=tools.fence.version,epoch=workspace.auth.epoch;
+      await reload(keep);
+      if(epoch===workspace.auth.epoch&&version===tools.fence.version&&io.current()&&state.listReady&&!state.listError)visibleProtection.value=version;
+    }
     let downloadJob = null, batchDownload = null;
     const endDownload = () => {
       const job = downloadJob, queued = batchDownload;
@@ -246,7 +322,7 @@ export const FilesView = {
     };
     const specialties=useFileSpecialties(workspace,{
       mayFile:io.mayOpen,mayFolder:path=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(path),
-      refresh:()=>io.sync(true),readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
+      refresh:reload,readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
       mayWrite:tools.canCopy,showFavoriteToggle:false,openTrash:e=>tools.visit('trash',e),
       fileSelected:()=>[...selected.value.values()],toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
       moveSelected:(items,event)=>organizer.moveSelected(items,event),
@@ -260,8 +336,34 @@ export const FilesView = {
     watch(()=>[workspace.route.section,workspace.route.tool,mode.value,state.rows,state.folders],()=>menu.close(),{flush:'sync'});
     watch(()=>props.compact,()=>{menu.close();treeOpen.value=false;});
     const cleanControls = () => { searchOpen.value=false; selecting.value=false; selected.value = new Map(); menu.close(); treeOpen.value = false; expanded.value = new Set(); treeCap.value = cap.value = batch; closePreview(); };
+    // Reuse one collator only after Files is actually browsed, not on the Home bootstrap.
+    let collator;
+    const byName = (a,b) => (collator ||= new Intl.Collator('zh-CN',{numeric:true})).compare(a,b);
+    const children = computed(() => {
+      /** @type {Map<string,FolderEntry[]>} */ const groups = new Map();
+      for (const node of state.folders) { if (!groups.has(node.parent)) groups.set(node.parent,[]); groups.get(node.parent).push(node); }
+      for (const list of groups.values()) list.sort((a,b) => byName(a.name,b.name));
+      return groups;
+    });
+    const cross = computed(() => Boolean(filesQuery(route.value)?.cross));
+    const entries = computed(() => {
+      const term = route.value.q.trim().toLowerCase();
+      const dirs = !showsFolders(route.value,cross.value) || !state.folderReady ? [] : (children.value.get(route.value.path) || []).filter(node => !term || node.name.toLowerCase().includes(term));
+      const files = state.rows.slice().sort((a,b) => {
+        const order=sort.value,field=order.startsWith('size')?'fileSize':'TimeStamp';
+        const delta=order.startsWith('name')?0:(Number(a.metadata[field])||0)-(Number(b.metadata[field])||0);
+        const n=byName(displayName(a),displayName(b));return (order.endsWith('Desc')?-delta:delta)||(order==='nameDesc'?-n:n)||byName(a.name,b.name);
+      });
+      let pin=null;
+      if (bookmark.has(located.row)) {
+        const idx=files.findIndex(it=>it.name===located.row.name);
+        pin=idx<0?located.row:files.splice(idx,1)[0];
+      }
+      return [...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
+    });
+    const presentation=filePresentation(Vue,workspace,state,route,entries,cap);
     watch(() => [workspace.auth.status,workspace.auth.epoch], () => {
-      limits.clear();
+      limits.clear();presentation.clear();
       filterOpen.value=false;io.resetAuth(); receipts.clear(); cleanControls(); endDownload(); seen.value = false; route.value = emptyRoute(); draft.value = ''; scope.value = 'folder';
     },{flush:'sync'});
     watch(() => [workspace.auth.status,workspace.auth.epoch,workspace.route.section,workspace.route.path,workspace.route.q,workspace.route.category,workspace.route.scope,workspace.route.favorite,workspace.route.storage,workspace.route.tool,tools.fence.version], () => {
@@ -277,6 +379,7 @@ export const FilesView = {
           } catch { /* local preference optional */ }
         }
         if (!seen.value || next.q !== route.value.q || next.scope !== route.value.scope || next.path !== route.value.path || next.category !== route.value.category || next.favorite !== route.value.favorite || next.storage !== route.value.storage || next.tool !== route.value.tool) {
+          presentation.navigate(next);
           cleanControls(); draft.value = next.q; scope.value = next.category || next.scope === 'all' ? 'all' : 'folder';
           if(next.path!==route.value.path&&!next.tool&&!next.locate)cap.value=limits.get(filesQuery(next)?.query)||batch;
           route.value = {...next};
@@ -288,34 +391,9 @@ export const FilesView = {
     onBeforeUnmount(() => {
       if (workspace.canUploadHere === allowDrop) workspace.canUploadHere = null;
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
-      closePreview(); endDownload(); receipts.clear(); bookmark.reset(); io.dispose();
+      closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
-    // Reuse one collator only after Files is actually browsed, not on the Home bootstrap.
-    let collator;
-    const byName = (a,b) => (collator ||= new Intl.Collator('zh-CN',{numeric:true})).compare(a,b);
-    const children = computed(() => {
-      /** @type {Map<string,FolderEntry[]>} */ const groups = new Map();
-      for (const node of state.folders) { if (!groups.has(node.parent)) groups.set(node.parent,[]); groups.get(node.parent).push(node); }
-      for (const list of groups.values()) list.sort((a,b) => byName(a.name,b.name));
-      return groups;
-    });
-    const cross = computed(() => Boolean(filesQuery(route.value)?.cross));
-    const entries = computed(() => {
-      const term = route.value.q.trim().toLowerCase();
-      const dirs = route.value.storage || route.value.favorite || cross.value || !state.folderReady ? [] : (children.value.get(route.value.path) || []).filter(node => !term || node.name.toLowerCase().includes(term));
-      const files = state.rows.slice().sort((a,b) => {
-        const order=sort.value,field=order.startsWith('size')?'fileSize':'TimeStamp';
-        const delta=order.startsWith('name')?0:(Number(a.metadata[field])||0)-(Number(b.metadata[field])||0);
-        const n=byName(displayName(a),displayName(b));return (order.endsWith('Desc')?-delta:delta)||(order==='nameDesc'?-n:n)||byName(a.name,b.name);
-      });
-      let pin=null;
-      if (bookmark.has(located.row)) {
-        const idx=files.findIndex(it=>it.name===located.row.name);
-        pin=idx<0?located.row:files.splice(idx,1)[0];
-      }
-      return [...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
-    });
-    const motion=fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,entries);
+    const motion=fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,presentation);
     const mayRead = row => io.mayOpen(row) || bookmark.has(row) || (io.current() && receipts.matches(row,workspace.route));
     const copyDestination = row => {
       if (!tools.canCopy()||visibleProtection.value!==tools.fence.version) return '';  // A write, or a lost acknowledgement, may have changed protection.
@@ -580,7 +658,7 @@ export const FilesView = {
         {air:air&&button('隔空投送',()=>airdrop.open(),{disabled:!airdrop.canOpen.value})}
       ],glyph('plus'));
     };
-    const refreshList=()=>motion.refresh(refreshProtectedIndex);
+    const refreshList=()=>refreshProtectedIndex(true);
     const directoryMenu = path => {
       const here=!cross.value&&path&&io.mayUpload();
       const check=!cross.value&&checkLinks.folder(path);
@@ -623,9 +701,11 @@ export const FilesView = {
         heading(),h('div',{class:'nf-sheet',ref:motion.sheet},[tools.render()])]);
       if (!filesQuery(route.value)) return h('section',{class:'nf-view','aria-label':'文件'},[h('h2','文件'),
         fileAreas(),note('目录或筛选无效，未读取文件。',() => change({...directoryLink(''),storage:'',favorite:false}),'清除筛选并返回根目录')]);
-      const {category,path,q} = route.value, all = entries.value;
+      const {category,path,q} = route.value, all = presentation.visible.value;
+      const pending=presentation.pending.value, showSkeleton=presentation.loading.value&&presentation.skeleton.value;
+      const needsTree=showsFolders(route.value,cross.value);
       const searching=searchOpen.value||!!q;
-      const select=button(selecting.value?'完成':'选择',toggleSelection,{class:'nf-select-mode','aria-pressed':String(selecting.value)});
+      const select=button(selecting.value?'完成':'选择',toggleSelection,{class:'nf-select-mode',disabled:pending,'aria-pressed':String(selecting.value)});
       const filterCount = Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite);
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
       return h('section',{class:'nf-view nf-browser','aria-label':'文件'},[
@@ -705,24 +785,23 @@ export const FilesView = {
         located.phase==='more' && note('已查部分索引，暂未找到。',bookmark.more,'继续定位'),
         located.phase==='error' && note('暂时无法核对，文件未更改。',bookmark.more),
         located.phase==='missing' && note('索引中未找到文件，未上传或更改。'),
-        !cross.value && state.folderError && note(state.folderError,io.retryFolders),
-        folderMissing && note('目录不存在或已移动，不会上传到根目录。',() => openFolder(''),'回到根目录'),
-        state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
+        !pending && !cross.value && state.folderError && note(state.folderError,io.retryFolders),
+        !pending && folderMissing && note('目录不存在或已移动，不会上传到根目录。',() => openFolder(''),'回到根目录'),
+        !pending && state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
         h('div',{class:'nf-stage',ref:motion.stage},[
-        mode.value==='list'&&(all.length>0||state.busy)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
+        mode.value==='list'&&(all.length>0||showSkeleton)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
         h('div',{ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy)},[
-          h('div',{class:'nf-content'},[
+          showSkeleton&&fileSkeleton(h,mode.value),
+          h('div',{class:'nf-content',inert:pending||undefined},[
             h(TransitionGroup,motion.group(),
               () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item))),
           ])
         ]),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
-        state.busy && (all.length?note('正在读取文件…'):h('div',{class:'nv-empty empty-state',role:'status'},[
-          h('div',{class:'spinner-ring','aria-hidden':'true'}),'正在读取文件…'
-        ])),
-        state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
-          (state.after ? note('本批无匹配项，还有记录待查。') : !state.folderBusy && !state.folderError && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
-        h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',revealMore) : state.after && !state.listError ?
+        state.paging && note('正在加载更多…'),
+        !pending && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
+          (state.after ? note('本批无匹配项，还有记录待查。') : (!needsTree || (!state.folderBusy && !state.folderError)) && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
+        !pending && h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',revealMore) : state.after && !state.listError ?
           button('读取下一批',io.next,{disabled:state.busy}) : null,
           state.listReady&&!state.listError&&all.length>0&&h('span',{class:'nf-total'},'已显示 '+Math.min(cap.value,all.length)+' 项'),
           !props.compact&&all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),

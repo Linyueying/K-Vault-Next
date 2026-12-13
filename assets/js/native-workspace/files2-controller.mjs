@@ -38,9 +38,9 @@ export function filesQuery(route) {
 /** @param {FileEntry} entry @returns {string} */
 export function fileHref(entry) { return '/file/' + encodeURIComponent(entry.name); }
 
-/** @returns {{rows:FileEntry[], folders:FolderEntry[], after:string|null, listReady:boolean, folderReady:boolean, busy:boolean, folderBusy:boolean, listError:string, folderError:string}} */
+/** @returns {{rows:FileEntry[], folders:FolderEntry[], after:string|null, listReady:boolean, folderReady:boolean, busy:boolean, paging:boolean, folderBusy:boolean, listError:string, folderError:string}} */
 export function filesState() {
-  return {rows:[], folders:[], after:null, listReady:false, folderReady:false, busy:false, folderBusy:false, listError:'', folderError:''};
+  return {rows:[], folders:[], after:null, listReady:false, folderReady:false, busy:false, paging:false, folderBusy:false, listError:'', folderError:''};
 }
 
 /** @param {unknown} value @returns {value is FileEntry} */
@@ -77,7 +77,7 @@ export function createFilesBrowser(workspace, state) {
   /** @type {Set<string>} */ const visited = new Set();
   const active = () => !stopped && workspace.auth.status === 'admin' && workspace.auth.epoch === epoch && workspace.route.section === 'files' && workspace.route.tool !== 'trash';
   const current = () => active() && Boolean(key) && filesQuery(workspace.route)?.query === key;
-  const stopList = () => { listJob?.abort(); listJob = null; state.busy = false; };
+  const stopList = () => { listJob?.abort(); listJob = null; state.busy = false; state.paging = false; };
   const stopFolders = () => { folderJob?.abort(); folderJob = null; state.folderBusy = false; };
   const stopReads = () => { stopList(); stopFolders(); };
   const resetList = () => { stopList(); visited.clear(); Object.assign(state,{rows:[],after:null,listReady:false,listError:''}); };
@@ -88,9 +88,14 @@ export function createFilesBrowser(workspace, state) {
 
   /** @param {string} url @param {AbortController} job */
   const json = async (url,job) => {
-    const res = await workspace.verifiedFetch(url,{signal:job.signal,cache:'no-store',headers:{Accept:'application/json'}});
-    if (!res.ok) throw Error();
-    return res.json();
+    // Bound each request, including the body. A timeout still owns its job so
+    // the existing error and retry paths can release the other half of the view.
+    const timer = setTimeout(() => job.abort(), 15000);
+    try {
+      const res = await workspace.verifiedFetch(url,{signal:job.signal,cache:'no-store',headers:{Accept:'application/json'}});
+      if (!res.ok) throw Error();
+      return await res.json();
+    } finally { clearTimeout(timer); }
   };
   const folders = async () => {
     if (!active() || folderJob) return;
@@ -114,7 +119,7 @@ export function createFilesBrowser(workspace, state) {
     if (!current() || listJob) return;
     const job = listJob = new AbortController();
     const same = () => listJob === job && current();
-    state.busy = true; state.listError = '';
+    state.busy = true; state.paging = after !== null; state.listError = '';
     let added = 0;
     try {
       for (let read = 0; read < maxPages; read++) {
@@ -133,7 +138,7 @@ export function createFilesBrowser(workspace, state) {
       }
     } catch {
       if (same()) state.listError = after ? '下一批文件未能读取，已显示的文件不受影响。' : '文件列表未能读取，请重试。';
-    } finally { if (listJob === job) { listJob = null; state.busy = false; } }
+    } finally { if (listJob === job) { listJob = null; state.busy = false; state.paging = false; } }
   };
   /** @param {boolean} [refresh] @returns {Promise<unknown>} */
   const sync = async (refresh = false) => {

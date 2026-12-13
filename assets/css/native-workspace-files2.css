@@ -291,6 +291,33 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 }
 .nf-view .nf-list--list .nf-actions{grid-column:1/-1;padding:0}
 .nf-view .nf-col{color:var(--text-sub);font-size:var(--fs-xs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Use the same column tracks, row heights and responsive breakpoints as real entries. */
+.nf-view .nf-skeleton { pointer-events:none }
+.nf-view .nf-skeleton .nf-identity { width:100%; gap:8px }
+.nf-view .nf-skeleton :is(.nf-icon,.nf-identity i,.nf-col) {
+  background:color-mix(in srgb,var(--text-main) 10%,transparent)
+}
+.nf-view .nf-skeleton :where(.nf-identity i,.nf-col) {
+  display:block; width:72%; height:10px; border-radius:var(--r-pill)
+}
+.nf-view .nf-skeleton .nf-entry:nth-child(3n+2) .nf-identity i:first-child { width:51% }
+.nf-view .nf-skeleton .nf-entry:nth-child(3n) .nf-identity i:first-child { width:86% }
+.nf-view .nf-skeleton .nf-identity i:last-child { width:36%; height:7px }
+.nf-view .nf-skeleton .nf-col--size { width:53% }
+@media(min-width:681px) {
+  .nf-view .nf-skeleton.nf-list--list .nf-identity i:last-child { display:none }
+}
+@media(max-width:680px) {
+  .nf-view .nf-skeleton.nf-list--grid .nf-entry:nth-child(n+9) { display:none }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .nf-browser .nf-content[data-nv-enter] { --dur-fast:180ms }
+  html:not([data-perf=low]) .nf-view .nf-skeleton { animation:nf-breathe 1.6s ease-in-out infinite }
+}
+@keyframes nf-breathe { 50% { opacity:.55 } }
+@media(forced-colors:active) {
+  .nf-view .nf-skeleton :is(.nf-icon,.nf-identity i,.nf-col) { outline:1px solid GrayText }
+}
 .nf-view .nf-entry.is-selected{background:var(--primary-surface)}
 .nf-view .nf-dir .nf-identity strong { color:var(--primary-text) }
 .nf-view .nf-list--list .nf-identity strong { font-size:.85rem; font-weight:600 }
