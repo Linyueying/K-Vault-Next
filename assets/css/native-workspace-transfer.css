@@ -68,6 +68,12 @@ html[data-theme=dark] .ntx-list a { color:var(--primary-light) }
 .ntx-check { flex:none; align-self:center; display:grid; place-items:center; min-width:44px; min-height:44px; margin-inline-start:calc(0px - var(--sp-2)) }
 .ntx-check input { accent-color:var(--primary) }
 .ntx :where(button,input,select,textarea,summary,a,[role=tabpanel]):focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px }
+/* Match the desktop workbench edges while keeping form fields easy to scan.
+   The tablet/mobile inline layout and the compatibility dialog stay as-is. */
+@media (min-width:960px) {
+  .ntx-inline #ntx-content { max-width:none }
+  .ntx-inline .ntx-url label { max-width:42rem }
+}
 @media (max-width:540px) {
   .ntx-inline #ntx-content { width:100% }
   .ntx .ntx-switch>.kv-segment__item { min-height:44px; padding-inline:.58rem }

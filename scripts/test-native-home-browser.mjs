@@ -1192,3 +1192,41 @@ test('browser: device theme switches immediately and survives reload',
     }
   } finally {await browser.close();}
 });
+
+test('browser: desktop transfer surfaces align with the workspace without stretching URL fields',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,959,960,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.goto(origin+'/?view=transfers');
+        const view=page.locator('[data-native-transfer-view]');
+        const panel=view.getByRole('tabpanel');
+        const viewWidth=async locator=>(await locator.boundingBox()).width;
+        const equalWidth=async(a,b)=>assert.ok(Math.abs(await viewWidth(a)-await viewWidth(b))<2);
+        await panel.locator('.ntx-drop').waitFor();
+        if(width>=960)await equalWidth(panel,view);
+        else if(width===959)assert.equal(await viewWidth(panel),832,'preserve the tablet width');
+        else await equalWidth(panel,view);
+        await equalWidth(panel.locator('.ntx-drop'),panel);
+        await equalWidth(panel.locator('.ntx-empty'),panel);
+        await view.getByRole('tab',{name:'URL 转存',exact:true}).click();
+        const form=panel.locator('.ntx-url');
+        const input=form.getByLabel('文件直链');
+        await input.waitFor();
+        await equalWidth(form,panel);
+        if(width>=960) assert.ok(await viewWidth(input)<=42*16+1);
+        if(width===390) assert.ok(await viewWidth(input)>await viewWidth(form)-40);
+        await input.fill('https://example.invalid/test.bin');
+        assert.ok(await view.getByRole('button',{name:'加入转存队列'}).isEnabled());
+        await view.getByRole('tab',{name:'本机历史',exact:true}).click();
+        await panel.locator('.ntx-history').waitFor();
+        if(width>=960)await equalWidth(panel,view);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
