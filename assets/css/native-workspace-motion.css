@@ -59,6 +59,50 @@
   .nv-dock a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
+/* In-flow disclosures only. Native open, keyboard handling and toggle events
+   stay synchronous; the browser retargets a reversal from the current size.
+   No starting style: an initially open group is already at its natural size. */
+@supports selector(details::details-content) and (interpolate-size:allow-keywords) and
+          (transition-behavior:allow-discrete) and (interactivity:inert) {
+  @media (prefers-reduced-motion:no-preference) {
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body
+      :is(details.ntx-options,details.ns-metrics,.native-settings .ns-card details,details.nv-fallback) {
+      &::details-content {
+        display:flow-root; interpolate-size:allow-keywords;
+        block-size:0; overflow:clip; overflow-clip-margin:var(--sp-1); opacity:0;
+        transition:block-size var(--dur-base) var(--ease-fluid),
+                   opacity var(--dur-fast) var(--ease-fluid),
+                   content-visibility var(--dur-base) var(--ease-fluid) allow-discrete;
+      }
+      &[open]::details-content { block-size:auto; opacity:1 }
+      /* The UA can still paint closing content; it must no longer accept
+         focus or input. Never lock the summary itself, even for one frame. */
+      &:not([open]) > :not(summary) { interactivity:inert; pointer-events:none }
+    }
+  }
+}
+
+/* Vue disclosures share the design-system collapse track. Shares keeps
+   the track stable across reversals; only its transient rows leave the DOM. */
+.nshare .ns-picker-fold[inert] { grid-template-rows:0fr; pointer-events:none }
+.nshare .ns-picker-fold>.collapse__inner { overflow:clip; overflow-clip-margin:var(--sp-2) }
+.ntx :is(.collapse-enter-active,.collapse-leave-active) { animation:none }
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]):not([data-native-covered]) .nshare .ns-picker-fold {
+    transition:grid-template-rows var(--dur-base) var(--ease-fluid)
+  }
+  html:not([data-perf=low]):not([data-native-covered]) .nshare .ns-picker-leave-active {
+    transition:opacity var(--dur-base) var(--ease-fluid)
+  }
+  html:not([data-perf=low]):not([data-native-covered]) .nshare .ns-picker-leave-to { opacity:0 }
+  html:not([data-perf=low]):not([data-native-covered]) .ntx .collapse-enter-active {
+    animation:collapseIn var(--dur-base) var(--ease-fluid) both
+  }
+  html:not([data-perf=low]):not([data-native-covered]) .ntx .collapse-leave-active {
+    animation:collapseOut var(--dur-base) var(--ease-fluid) both
+  }
+}
+
 /* File surfaces share a stable origin. Outgoing nodes have no hit targets
    and occupy no space while their replacements are measured. */
 .nf-sheet,.nf-content>.nf-list,.nf-file-rows { position:relative }

@@ -34,7 +34,7 @@ export function filterShareDisplay(rows,kind,input,status){
 /** Primary Shares content. It uses the established share/Collect reader, command confirmations and local QR encoder.
  * No new app, nested page chrome or mounted legacy template. The only automatic reads belong to the selected tab. */
 export const SharesView={name:'SharesView',props:{workspace:{type:Object,required:true}},setup({workspace:ws}){
-  const {h,ref,shallowRef,computed,watch,onBeforeUnmount}=/** @type {any} */(globalThis).Vue;
+  const {h,ref,shallowRef,computed,watch,onBeforeUnmount,Transition}=/** @type {any} */(globalThis).Vue;
   const active=()=>ws.auth.status==='admin'&&ws.route.section==='shares'&&!ws.auth.covered&&!ws.auth.checking;
   const tab=()=>Object.hasOwn(tabs,ws.route.shareTab)?ws.route.shareTab:'files';
   // Never normalize a missing/malformed explicit destination into a writable root.
@@ -132,8 +132,21 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     pick.value=false;term.value='';cap.value=40;folderToggle.value?.focus({preventScroll:true});
   }
   function picked(p){
-    if(!active()||status.value!=='ready'||!paths.value.has(p))return;
+    if(!pick.value||!active()||status.value!=='ready'||!paths.value.has(p))return;
     closePicker();go('shares',{shareTab:tab(),path:p,collectDraft:false});
+  }
+  function picker(p){
+    return h('div',{class:'collapse__inner'},[
+      h('div',{class:'nshare-picker',id:'ns-folders',onKeydown:e=>{
+        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();closePicker();}
+      }},[
+        h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'输入目录名',value:term.value,onInput:e=>{term.value=e.target.value;cap.value=40;}}),
+        status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),
+        status.value==='ready'&&!list.value.length&&h('p',{role:'status'},'没有匹配的目录。'),
+        h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
+        list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;},{class:'btn'})
+      ])
+    ]);
   }
   function folders(){
     const p=folder(),label=tab()==='collect'?'收件目标目录':'实时分享目录';
@@ -147,14 +160,9 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
       ]),
       status.value==='error'&&h('p',{role:'status'},['目录未能读取。不会改为写入根目录。 ',btn('重读目录',loadFolders,{class:'btn'})]),
       status.value==='ready'&&!paths.value.has(p)&&h('p',{role:'status'},'此目录不存在或无法核实，请重新选择。'),
-      pick.value&&h('div',{class:'nshare-picker',id:'ns-folders',onKeydown:e=>{
-        if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();closePicker();}
-      }},[
-        h('input',{type:'search','aria-label':'筛选目标目录',placeholder:'输入目录名',value:term.value,onInput:e=>{term.value=e.target.value;cap.value=40;}}),
-        status.value==='loading'&&h('p',{role:'status'},'正在读取目录…'),
-        status.value==='ready'&&!list.value.length&&h('p',{role:'status'},'没有匹配的目录。'),
-        h('div',{class:'nf3-actions'},list.value.slice(0,cap.value).map(x=>btn(x||'根目录',()=>picked(x),{key:x,'aria-pressed':String(x===p)}))),
-        list.value.length>cap.value&&btn('显示更多目录',()=>{cap.value+=40;},{class:'btn'})
+      // Keep only the grid track mounted so rapid reversals retain their height.
+      h('div',{class:'collapse ns-picker-fold',inert:!pick.value||undefined},[
+        h(Transition,{name:'ns-picker'},()=>pick.value?picker(p):null)
       ])
     ]);
   }

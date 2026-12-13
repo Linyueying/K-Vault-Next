@@ -65,19 +65,46 @@ function transferSurface(inline){return {
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
     if(inline)tx.bindSection(true);
     if(inline)watchPanel(watch,()=>ws.route.section==='transfers'&&s.open&&!ws.auth.covered?s.tab:null,'.ntx-inline #ntx-content');
-    const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(60);
-    const batch=ref(null),dragging=ref(false),admittedAt=ref(Date.now());
+    const pageSize=60;
+    const dialog=ref(null), picker=ref(null), tabFirst=ref(null), limit=ref(pageSize);
+    const batch=ref(null),dragging=ref(false);
+    const queueTitle=ref(null),clearButton=ref(null),keepButton=ref(null),clearNotice=ref('');
+    const clearable=computed(()=>tx.clearableIds());
+    const clearing=computed(()=>batch.value?.verb==='clear'?batch.value:null);
     const node=computed(()=>s.nodes.find(n=>n.id===s.selected));
-    // An old *confirmed upload* belongs in History. A live transfer finishing
-    // in another tab while this session is open still gets its visible outcome.
-    const observed=computed(()=>s.observed.filter(r=>r.local||r.kind!=='upload'||r.status!=='done'||r.updatedAt>=admittedAt.value));
-    watch(()=>ws.auth.epoch,()=>{admittedAt.value=Date.now();dragging.value=false;});
+    // A large file pick queues its oldest items first. Keep those live rows in
+    // the first page without reordering on progress or changing scheduler order.
+    function pageRows(rows){
+      if(rows.length<=pageSize)return rows;
+      const live=[],rest=[];
+      for(const r of rows)(r.status==='running'||r.status==='cancelling'?live:rest).push(r);
+      return live.concat(rest).slice(0,limit.value);
+    }
+    const items=computed(()=>pageRows(s.tasks.slice().reverse()));
+    const observed=computed(()=>pageRows(s.observed));
+    const urlActions=computed(()=>s.tasks.some(r=>r.kind==='url'&&
+      (['queued','running','paused'].includes(r.status)||r.status==='failed'&&r.retryable)));
     const family=r=>/** @type {any} */(window).KVault?.fileIconFamily?.(r.name,'',r.isFolder===true)||'file';
     const icon=r=>/** @type {any} */(window).KVault?.fileIconClass?.(r.name,'',r.isFolder===true)||'kv-file-icon kv-file-icon--file';
     const tone=k=>({running:'info',queued:'info',paused:'warn',cancelling:'warn',unknown:'warn',failed:'error',done:'success'}[k]||'');
     function drag(e){dragging.value=!ws.auth.checking && s.path!==null && Array.from(e.dataTransfer?.types||[]).includes('Files');}
     function dropClick(e){if(!e.target?.closest?.('button') && s.path!==null)tx.choose(s.path);}
-    function invalid(e){const d=e.target?.closest?.('details');if(d)d.open=true;}
+    function invalid(e){
+      const field=e.target, form=e.currentTarget, d=field.closest('details');
+      if(!d||d.open)return;
+      d.open=true;
+      // An opening disclosure may still be inert during native validation.
+      // Only retry focus for the first invalid control, never resubmit.
+      const previous=document.activeElement;
+      function reveal(retry){
+        if(!field.isConnected||!d.open||!s.open||s.tab!=='url'||ws.auth.covered||ws.auth.checking||
+          form.querySelector('textarea:invalid,input:invalid,select:invalid')!==field||
+          (document.activeElement!==previous&&document.activeElement!==document.body))return;
+        field.focus();
+        if(retry&&document.activeElement!==field)requestAnimationFrame(()=>reveal(false));
+      }
+      requestAnimationFrame(()=>reveal(true));
+    }
     function leave(e){if(!e.currentTarget.contains(e.relatedTarget))dragging.value=false;}
     const cooldownNow=ref(Date.now());let clock=null,previous=null,pickMode='file';
     const isAdmin=computed(()=>ws.auth.status==='admin');
@@ -112,7 +139,7 @@ function transferSurface(inline){return {
     watch(()=>s.open,async open=>{
       if(clock){clearInterval(clock);clock=null;}
       if(open){
-        limit.value=60;cooldownNow.value=Date.now();
+        limit.value=pageSize;cooldownNow.value=Date.now();
         clock=setInterval(()=>{cooldownNow.value=Date.now();},1000);
       }
       // Inline has no top-layer element; never steal focus from an Android
@@ -170,12 +197,38 @@ function transferSurface(inline){return {
         tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':'已填入 '+urls.length+' 个链接，尚未提交。';
       }catch{if(epoch===ws.auth.epoch)s.message='未获剪贴板权限，请直接粘贴。';}
     }
-    function bulk(verb){const ids=tx.urlBatch(verb),epoch=ws.auth.epoch;if(!ids.length)return;
-      if(verb==='retry')void tx.applyUrlBatch(verb,ids,epoch);else batch.value={verb,ids,epoch};}
-    function doBatch(){const b=batch.value;batch.value=null;if(b)void tx.applyUrlBatch(b.verb,b.ids,b.epoch);}
-    watch(()=>[ws.auth.epoch,s.open,s.tab],()=>{batch.value=null;dragging.value=false;});
-    return {tx,s,ws,inline,isAdmin,node,observed,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,
-      tab:name=>tx.selectSurfaceTab(name), items:computed(()=>s.tasks.slice(-limit.value).reverse())};
+    function bulk(verb){
+      const ids=tx.urlBatch(verb),epoch=ws.auth.epoch;if(!ids.length)return;
+      batch.value=null;clearNotice.value='';
+      if(verb==='retry')void tx.applyUrlBatch(verb,ids,epoch);else batch.value={verb,ids,epoch};
+    }
+    function closeClear(confirmed=false){
+      batch.value=null;
+      nextTick(()=>{(confirmed?queueTitle.value:clearButton.value||queueTitle.value)?.focus({preventScroll:true});});
+    }
+    function reviewClear(){
+      if(clearing.value)return closeClear();
+      // Confirm these attempts only. Newly settled transfers must remain visible.
+      const ids=tx.clearableIds();if(!ids.length)return;
+      clearNotice.value='';batch.value={verb:'clear',ids,epoch:ws.auth.epoch};
+      nextTick(()=>keepButton.value?.focus());
+    }
+    function doBatch(verb){
+      const b=batch.value;if(!b||b.verb!==verb)return;
+      if(b.verb==='clear'){
+        closeClear(true);
+        const count=tx.clearCompleted(b.ids,b.epoch);
+        clearNotice.value=count?'已从本页移除 '+count+' 条记录。':'记录已变化，未清理。';
+      }else{
+        batch.value=null;void tx.applyUrlBatch(b.verb,b.ids,b.epoch);
+      }
+    }
+    watch(()=>[ws.auth.epoch,ws.auth.checking,ws.auth.covered,s.open,s.tab,s.entry],()=>{
+      batch.value=null;dragging.value=false;clearNotice.value='';
+    },{flush:'sync'});
+    watch(urlActions,available=>{if(!available&&batch.value?.verb==='cancel')batch.value=null;});
+    return {tx,s,ws,inline,isAdmin,node,items,observed,urlActions,dragging,drag,leave,dropClick,invalid,icon,family,tone,batch,bulk,doBatch,pasteUrls,exclusive,chooseOriginal,dialog,picker,chooseFolder,tabFirst,picked,phases,bytes,pct,mayPause,mayRetry,copy,limit,pageSize,
+      queueTitle,clearButton,keepButton,clearable,clearing,clearNotice,reviewClear,closeClear,tab:name=>tx.selectSurfaceTab(name)};
   },
   template:`
     <div class="ntx-root">
@@ -241,14 +294,39 @@ function transferSurface(inline){return {
             </details>
           </div>
           <template v-if="s.tab==='queue'">
-            <h2 class="ntx-section-title">传输队列</h2>
-            <details v-if="s.tasks.some(r=>r.kind==='url')" class="ntx-options"><summary>批量操作 URL 任务</summary>
+            <div class="ntx-heading ntx-queue-head">
+              <h2 ref="queueTitle" tabindex="-1" class="ntx-section-title">传输队列</h2>
+              <button ref="clearButton" v-if="clearable.length || clearing" type="button" class="btn btn--danger btn--sm"
+                :aria-expanded="!!clearing" :aria-controls="clearing?'ntx-clear-review':undefined" @click="reviewClear">清理已结束（{{clearing?clearing.ids.length:clearable.length}}）</button>
+            </div>
+            <transition name="collapse" @before-leave="el=>el.inert=true">
+              <div v-if="clearing" class="collapse" id="ntx-clear-review">
+                <div class="collapse__inner">
+                  <div class="ntx-msg" role="group" aria-labelledby="ntx-clear-title" aria-describedby="ntx-clear-note" @keydown.esc.prevent.stop="closeClear()">
+                    <strong id="ntx-clear-title">仅从本页移除这 {{clearing.ids.length}} 条记录？</strong>
+                    <p class="ntx-hint" id="ntx-clear-note">不会停止下载、删除文件或本机历史。其他标签页不受影响，刷新后部分记录可能重新出现。</p>
+                    <div class="ntx-actions">
+                      <button class="btn btn--sm" ref="keepButton" type="button" @click="closeClear()">保留</button>
+                      <button class="btn btn--danger-solid btn--sm" type="button" @click="doBatch('clear')">确认清理</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </transition>
+            <p v-if="clearNotice" class="ntx-hint" role="status">{{clearNotice}}</p>
+            <details v-if="urlActions" class="ntx-options"><summary>批量操作 URL 任务</summary>
               <div class="ntx-actions"><button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('retry').length" @click="bulk('retry')">重试可重试的失败项</button>
-              <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('cancel').length" @click="bulk('cancel')">取消进行中或等待的 URL 任务…</button>
-              <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('clear').length" @click="bulk('clear')">移除已结束的 URL 任务…</button></div>
-              <div v-if="batch" class="ntx-msg" role="group"><p>{{batch.verb==='cancel'?'取消所选的':'只从队列移除'}} {{batch.ids.length}} 项。结果未定的任务不在其中。</p>
-              <button class="btn btn--sm" type="button" @click="batch=null">返回</button> <button class="btn btn--sm" type="button" @click="doBatch">确认</button></div></details>
-            <p v-if="!s.tasks.length && !observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
+              <button class="btn btn--sm" type="button" :disabled="!tx.urlBatch('cancel').length" @click="bulk('cancel')">取消进行中或等待的 URL 任务…</button></div>
+              <transition name="collapse" @before-leave="el=>el.inert=true">
+                <div v-if="batch?.verb==='cancel'" class="collapse"><div class="collapse__inner">
+                  <div class="ntx-msg" role="group"><p>取消所选的 {{batch.ids.length}} 项。结果未定的任务不在其中。</p>
+                    <button class="btn btn--sm" type="button" @click="batch=null">返回</button>
+                    <button class="btn btn--sm" type="button" @click="doBatch('cancel')">确认</button>
+                  </div>
+                </div></div>
+              </transition>
+            </details>
+            <p v-if="!s.tasks.length && !s.observed.length" class="ntx-empty nv-empty"><svg class="nv-empty-mark" aria-hidden="true"><use href="#nv-transfer"/></svg>队列为空。开始传输后，进度会显示在这里。</p>
             <ol v-if="s.tasks.length" class="ntx-list" aria-label="本次传输"><li v-for="r in items" :key="r.id" class="kv-transfer-card">
               <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
               <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{r.status==='done'?'已收到回执':phases[r.status]}}</span></div>
@@ -266,17 +344,17 @@ function transferSurface(inline){return {
               </div>
               </div>
             </li></ol>
-            <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=60">显示更多</button>
-            <details v-if="isAdmin && observed.length" :open="!s.tasks.length && observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{observed.length}} 项</small></summary>
-              <p class="ntx-hint">其他标签页的任务只读。交给浏览器不代表已保存。</p>
-              <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="r in observed.slice(0,limit)" :key="r.id">
+            <button class="btn btn--sm" v-if="s.tasks.length>limit" type="button" @click="limit+=pageSize">显示更多</button>
+            <details v-if="isAdmin && s.observed.length" :open="!s.tasks.length && s.observed.some(r=>['running','queued','paused','unknown','failed'].includes(r.status)) || undefined" class="ntx-options ntx-group"><summary>下载与其他传输<small>{{s.observed.length}} 项</small></summary>
+              <p class="ntx-hint">历史记录和其他标签页的任务只读。交给浏览器不代表已保存。</p>
+              <ol class="ntx-list ntx-compact nf-file-rows" aria-label="下载与其他传输"><li v-for="r in observed" :key="r.id">
                 <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
                 <div class="kv-transfer-card__body"><div class="ntx-line"><strong class="kv-transfer-card__name">{{r.name}}</strong><span class="kv-transfer-card__status" :class="'kv-transfer-card__status--'+tone(r.status)">{{phases[r.status]}}</span></div>
-                <p class="kv-transfer-card__meta"><span>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'其他标签页 · 只读'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span></p>
+                <p class="kv-transfer-card__meta"><span>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'只读记录'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span></p>
                 <progress v-if="r.status==='running' && (r.local || r.progress!=null) || r.status==='paused' && r.progress!=null" class="kv-transfer-progress" max="100" :value="r.progress ?? undefined" :aria-label="r.name+'传输进度'"></progress>
                 <div v-if="r.local && (r.canPause || r.canResume || r.canRetry || r.canCancel)" class="ntx-row-actions"><template v-for="([a,k,n]) in [['pause','canPause','暂停'],['resume','canResume','继续'],['retry','canRetry','重试'],['cancel','canCancel','取消']]">
                   <button class="btn btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
-              </li></ol><button class="btn btn--sm" v-if="observed.length>limit" type="button" @click="limit+=60">显示更多任务</button>
+              </li></ol><button class="btn btn--sm" v-if="s.observed.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button>
             </details>
             <details v-if="isAdmin" class="ntx-options ntx-group" @toggle="$event.target.open && tx.refreshRecords()"><summary>恢复或核对旧上传</summary>
               <p v-if="!s.records.length" class="ntx-hint">此浏览器没有需要处理的旧上传。</p>
@@ -285,7 +363,7 @@ function transferSurface(inline){return {
                 <div class="kv-transfer-card__body"><strong class="kv-transfer-card__name">{{r.name}}</strong>
                   <p class="kv-transfer-card__meta"><span>{{r.mode}} · {{bytes(r.size)}}</span><span :class="r.outcomeUnknown?'kv-transfer-card__status--warn':'kv-transfer-card__status--error'">{{r.outcomeUnknown?'结果待核对':'失败'}}</span></p></div>
                 <button class="btn btn--sm" type="button" @click="tx.reviewRecord(r.id)">{{r.canRecover?'核对并选择原文件':'核对原记录'}}</button></li></ol>
-              <button class="btn btn--sm" v-if="s.records.length>limit" type="button" @click="limit+=60">显示更多任务</button></details>
+              <button class="btn btn--sm" v-if="s.records.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button></details>
           </template>
           <div v-else-if="s.tab==='url'" class="ntx-actions ntx-url-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>
             <button class="btn btn--primary" type="submit" form="ntx-url-form" :disabled="s.path===null || !s.urlText.trim()">加入转存队列</button></div>

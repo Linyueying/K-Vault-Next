@@ -90,7 +90,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   const win = hooks.win || window, reactive = hooks.reactive || win.Vue.reactive;
   const engine = hooks.engine || win.KVaultUploadEngine, origin = win.location.origin;
   // File, controller, checkpoints and URL credentials are keyed by private row ID.
-  const internals = new Map();
+  const internals = new Map(), accepted = new WeakMap();
   const state = reactive({open:false, tab:'queue', path:'', entry:null,records:[], historyDownloadBusy:false,nodes:[], selected:'', loading:false, message:'', tasks:[], history:[], observed:[],
     overflow:true, shareEnabled:false, slug:'', password:'', ttl:0, urlText:'', urlName:'', referer:'', probing:false, probeLabel:'', parallel:false});
   let probeJob=null, preview=null, entrySeq=0,sourceRecord=null,originalPick=null;
@@ -119,7 +119,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if (next === marker || dead) return;
     marker = next; reset();
     if (!role) return;
-    const owner = {epoch:workspace.auth.epoch, role, abort:new AbortController(), keys:role === 'admin' ? 'uploadHistory' : guestHistory,
+    const owner = {epoch:workspace.auth.epoch, role, admittedAt:Date.now(), scope:++serial,
+      abort:new AbortController(), keys:role === 'admin' ? 'uploadHistory' : guestHistory,
       protocol:null, client:null, fetched:null, populated:false,observer:null,historyJobs:new Set()};
     current = owner;
     owner.protocol = engine.createFileUploader({env:win, fetch:(target, init) => request(owner,target,init)});
@@ -207,7 +208,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   function observeDownload() {
     const owner=current;if(!mayStart() || owner.role!=='admin')return false;
     if(!owner.observer && win.KVaultTransferCenter){
-      try{owner.observer=transferObserver(win.KVaultTransferCenter,{own:()=>owns(owner),watch:win.Vue?.watch,view:rows=>{state.observed=rows;}});}
+      try{owner.observer=transferObserver(win.KVaultTransferCenter,{own:()=>owns(owner),watch:win.Vue?.watch,
+        admittedAt:owner.admittedAt,scope:owner.scope,view:rows=>{state.observed=rows;}});}
       catch{return false;}
     }
     return !!owner.observer;
@@ -396,6 +398,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     const record = {id:row.id,name,fileName:name,url,size,storageMode:storage,folderPath:row.path,uploadTime:Date.now(),
       sharePath:links.sharePath,shareSlug:links.shareSlug,shareProtected:!!receipt.sharePasswordProtected,shareRequested:row.shareRequested,
       shareExpiresAt:Number(receipt.shareExpiresAt) || 0};
+    accepted.set(row,'receipt:'+ ++serial);
     row.storage=storage;row.status='done'; row.detail=links.link?'已收到存储回执':'文件已保存；分享链接未确认。'; row.bytes=row.total=size;
     row.url=url; row.link=links.link; row.name=name;
     try {
@@ -730,20 +733,52 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       row.detail='还没有核实原任务的完成回执；未创建新任务，也没有重发文件或分片。';
     }return false;}finally{row.checking=false;}
   }
+  // Only publish() issues a key. In particular a cancelled native upload
+  // still offers retry, and a failed task can retain a live resume checkpoint.
+  function receiptKey(row) {
+    if(row.status!=='done'||row.checking||row.retryable||row.driver)return '';
+    const d=internals.get(row.id);
+    return d?.owner===current&&!d.run ? accepted.get(row)||'' : '';
+  }
+  const queueActive=()=>mayStart()&&state.open&&state.tab==='queue'&&!blocksEntry(state.path)&&
+    (!sectionHost||workspace.route.section==='transfers'&&(workspace.route.transferTab||'queue')==='queue');
+  /** Keep this exact snapshot during confirmation. No file IDs or URLs.
+   * @returns {string[]} */
+  function clearableIds() {
+    if(!queueActive())return [];
+    const ids=state.tasks.map(receiptKey).filter(Boolean);
+    if(current.role==='admin'&&current.observer)ids.push(...state.observed.map(current.observer.key).filter(Boolean));
+    return ids;
+  }
+  /** Remove only confirmed uploads from this queue; dismiss other settled
+   * summaries in this view only. No registry writes, deletes or transport calls.
+   * @param {string[]} ids @param {number} epoch @returns {number} */
+  function clearCompleted(ids,epoch) {
+    if(!Array.isArray(ids)||!queueActive()||current.epoch!==epoch)return 0;
+    const requested=new Set(ids), selected=new Set(clearableIds().filter(id=>requested.has(id)));
+    if(!selected.size)return 0;
+    const owner=current, keep=state.tasks.filter(row=>!selected.has(receiptKey(row)));
+    const removed=state.tasks.length-keep.length;
+    if(removed){
+      for(const row of state.tasks)if(selected.has(receiptKey(row)))internals.delete(row.id);
+      state.tasks=keep;
+    }
+    return removed+(owns(owner)&&owner.role==='admin'&&owner.observer ? owner.observer.dismiss(selected) : 0);
+  }
   function urlBatch(verb){
     if(!mayStart()||!['retry','cancel','clear'].includes(verb))return [];
     return state.tasks.filter(r=>r.kind==='url'&&!r.checking&&(verb==='retry'?r.status==='failed'&&r.retryable&&r.cooldownUntil<=Date.now():
       verb==='cancel'?['queued','running','paused'].includes(r.status):
-      (['done','cancelled','failed'].includes(r.status)&&!r.driver?.uploadId&&!r.driver?.cancelPending))).map(r=>r.id);
+      !!receiptKey(r))).map(r=>r.id);
   }
   async function applyUrlBatch(verb,ids,epoch){
     if(!mayStart()||current.epoch!==epoch||!['retry','cancel','clear'].includes(verb)||!Array.isArray(ids))return false;
     const owner=current,valid=new Set(urlBatch(verb)),selected=new Set(ids.filter(x=>valid.has(x)));
+    if(verb==='clear')return clearCompleted(state.tasks.filter(r=>selected.has(r.id)).map(receiptKey),epoch)>0;
     if(verb==='cancel')for(const row of state.tasks)if(selected.has(row.id)&&row.status==='queued')pause(row);
     for(const row of [...state.tasks]){
       if(!owns(owner))return false;if(!selected.has(row.id))continue;
-      if(verb==='cancel')await cancel(row);else if(verb==='retry')retry(row);
-      else{state.tasks=state.tasks.filter(r=>r.id!==row.id);internals.delete(row.id);}
+      if(verb==='cancel')await cancel(row);else retry(row);
     }
     return true;
   }
@@ -762,7 +797,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   }
   win.addEventListener?.('storage',preference);win.addEventListener?.('kvault:device-preference',preference);
   function dispose() {stopWatching?.();win.removeEventListener?.('storage',preference);win.removeEventListener?.('kvault:device-preference',preference);dead=true;reset();pick=null;}
-  return {state,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
+  return {state,clearableIds,clearCompleted,downloadHistory,observeDownload,bindSection,activateSection,ordinaryQueue,selectSurfaceTab,savePreference,canInspect,inspect,urlBatch,applyUrlBatch,open,openEntry,reviewRecord,beginOriginalPick,pickedOriginal,refreshRecords:()=>{if(mayStart())listRecords(current);},removeLocalHistory,historyActive,close,syncSession,dispose,choose,picked,drop,addLinks,probe,cancelProbe,pause,retry,cancel,
     get count(){return state.tasks.filter(t=>!terminal.has(t.status)).length + state.observed.filter(t=>t.local && ['queued','running','paused'].includes(t.status)).length;},
     observedAction:(row,verb)=>current?.observer?.action(row,verb) || false,
     bindPicker:cb=>{pick=cb;}, idle:()=>pump(), destination,

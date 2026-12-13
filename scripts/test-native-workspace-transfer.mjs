@@ -156,6 +156,8 @@ test('native multipart pause preserves original session; ambiguous cancel is not
     const row=f.tx.state.tasks[0];
     if(outcome==='pause'){
       assert.equal(f.tx.pause(row),true);await f.tx.idle();assert.equal(row.status,'paused');
+      const saved=new Map(f.prefs);
+      assert.deepEqual(f.tx.clearableIds(),[]);assert.equal(f.tx.clearCompleted([row.id],1),0);assert.deepEqual(f.prefs,saved);
       assert.equal(f.calls.some(c=>c.path.endsWith('/abort')),false);assert.equal(f.tx.retry(row),true);
       await wait(()=>f.xhrs.length===2);const inits=f.calls.filter(c=>c.path.endsWith('/init'));assert.equal(inits[1].body.uploadId,id);
       f.xhrs[1].reply({success:true,partNumber:1,etag:'e',sha256:f.xhrs[1].headers.get('X-Chunk-SHA256')});await f.tx.idle();assert.equal(row.status,'done');
@@ -241,6 +243,8 @@ test('URL cooldown limits user-initiated retries, and ambiguous public eligibili
   }});
   await f.tx.addLinks('https://cdn.test/f','');await f.tx.idle();
   const row=f.tx.state.tasks[0];assert.equal(row.status,'failed');assert.ok(row.cooldownUntil>Date.now()+50000);
+  assert.deepEqual(f.tx.clearableIds(),[]);assert.deepEqual(f.tx.urlBatch('clear'),[]);
+  assert.equal(await f.tx.applyUrlBatch('clear',[row.id],1),false);
   assert.equal(f.tx.retry(row),false);assert.equal(f.calls.length,1);
   f.ws.auth.session.auth.uploadBootstrap.storage.guestUpload.enabled=false;f.tx.syncSession();
   assert.equal(f.tx.open('queue'),false);assert.equal(f.tx.state.tasks.length,0);
@@ -301,6 +305,83 @@ function attachCenter(f,storage=f.win.localStorage){
   vm.runInNewContext(registrySource,{window:w,setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),clearTimeout});
   f.win.KVaultTransferCenter=w.KVaultTransferCenter;return w.KVaultTransferCenter;
 }
+test('queue confirmation is scoped to the current user, surface and original verified receipt snapshot',async()=>{
+  const f=rig({handle:(_path,b)=>b.action==='probe'?Response.json({ok:true,rangeChunked:false}):Response.json([{src:'/file/link',size:4}])});
+  await f.tx.drop([new File(['a'],'item')],'folder');await wait(()=>f.xhrs.length===1);
+  f.xhrs[0].reply([{src:'/file/one',sharePasswordProtected:true,sharePath:'/s/secret'}]);await f.tx.idle();
+  const ids=f.tx.clearableIds();assert.equal(ids.length,1);
+  await f.tx.addLinks('https://source.test/link','folder');await f.tx.idle();
+  assert.equal(f.tx.clearableIds().length,2);
+  const saved=new Map(f.prefs),before=f.calls.length,received=[...f.receipts];
+  assert.equal(f.tx.clearCompleted(ids,99),0);
+  f.ws.auth.checking=true;assert.equal(f.tx.clearCompleted(ids,1),0);f.ws.auth.checking=false;
+  f.ws.auth=auth('guest',1);assert.equal(f.tx.clearCompleted(ids,1),0);f.ws.auth=auth();
+  f.tx.close();assert.equal(f.tx.clearCompleted(ids,1),0);
+  f.tx.open('history','');assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(f.tx.state.history.length,2);
+  f.tx.open('queue','');f.tx.bindSection(true);assert.equal(f.tx.clearCompleted(ids,1),0);
+  f.ws.route={section:'transfers',transferTab:'queue'};
+  f.tx.state.message='preserve';assert.equal(f.tx.clearCompleted([...ids,...ids,'bogus'],1),1);
+  assert.equal(f.tx.state.message,'preserve');assert.equal(f.tx.clearCompleted(ids,1),0);
+  assert.deepEqual(f.tx.state.tasks.map(r=>r.kind),['url']);
+  assert.equal(f.tx.clearCompleted(f.tx.clearableIds(),1),1);assert.equal(f.tx.state.tasks.length,0);
+  assert.deepEqual(f.prefs,saved);assert.deepEqual(f.receipts,received);assert.equal(f.tx.state.history.length,2);
+  assert.equal(f.calls.length,before);assert.equal(f.xhrs.length,1);
+  f.tx.dispose();
+});
+
+test('clearing a mixed queue leaves pending, unknown, paused and retryable cancellations untouched',async()=>{
+  const f=rig();
+  await f.tx.drop(['done','unknown','running','paused','cancelled','queued'].map(name=>new File(['x'],name)),'');
+  await wait(()=>f.xhrs.length===1);f.xhrs[0].reply([{src:'/file/one'}]);
+  await wait(()=>f.xhrs.length===2);f.xhrs[1].onerror();await wait(()=>f.xhrs.length===3);
+  const [ok,uncertain,running,paused,cancelled,queued]=f.tx.state.tasks;
+  assert.equal(f.tx.pause(paused),true);assert.equal(await f.tx.cancel(cancelled),true);
+  const ids=f.tx.clearableIds(),saved=new Map(f.prefs);
+  assert.equal(ids.length,1);assert.equal(f.tx.clearCompleted([...ids,...f.tx.state.tasks.map(r=>r.id)],1),1);
+  assert.deepEqual(f.tx.state.tasks,[uncertain,running,paused,cancelled,queued]);
+  assert.deepEqual(f.tx.state.tasks.map(r=>r.status),['unknown','running','paused','cancelled','queued']);
+  assert.equal(cancelled.retryable,true);assert.equal(ok.status,'done');assert.deepEqual(f.prefs,saved);
+  assert.equal(f.xhrs.length,3);f.xhrs[2].reply([{src:'/file/two'}]);
+  await wait(()=>f.xhrs.length===4);f.xhrs[3].reply([{src:'/file/three'}]);await f.tx.idle();
+  assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(f.tx.clearableIds().length,2);
+  f.tx.dispose();
+});
+
+test('other transfer receipts are dismissed per session and attempt, never deleted or mistaken for a browser save',()=>{
+  const a=rig(),source=attachCenter(a);a.tx.open('queue','');
+  const finished=source.begin({kind:'download'});finished.finish({status:'done'});
+  for(const status of ['cancelled','handed-off','unknown','failed'])source.begin({kind:'download'}).finish({status});
+  source.begin({kind:'move',status:'paused'});
+  const b=rig(),center=attachCenter(b,a.win.localStorage);b.tx.open('queue','');
+  center.begin({kind:'airdrop'}).finish({status:'done'});
+  const snapshot=b.tx.clearableIds(), saved=new Map(a.prefs),previous=center.list();
+  assert.equal(snapshot.length,4);assert.equal(b.tx.clearCompleted(snapshot,1),4);
+  assert.deepEqual(b.tx.state.observed.map(r=>r.status).sort(),['failed','paused','unknown']);
+  assert.deepEqual(a.prefs,saved);assert.deepEqual(center.list(),previous);
+  assert.equal(a.tx.state.observed.length,6);
+  const again=center.begin({id:finished.id,kind:'download'});
+  assert.equal(again.id,finished.id);assert.equal(b.tx.state.observed.find(r=>r.id===again.id).status,'running');
+  again.finish({status:'done'});assert.equal(b.tx.clearCompleted(snapshot,1),0);
+  assert.equal(b.tx.state.observed.length,4);assert.equal(b.tx.clearableIds().length,1);
+  const stale=b.tx.clearableIds();b.ws.auth=auth('guest',2);b.tx.syncSession();
+  assert.equal(b.tx.state.observed.length,0);assert.deepEqual(b.tx.clearableIds(),[]);
+  b.ws.auth=auth('admin',3);b.tx.syncSession();b.tx.open('queue','');
+  assert.equal(b.tx.clearCompleted(stale,3),0);assert.equal(b.tx.clearableIds().length,4);
+  a.tx.dispose();b.tx.dispose();
+});
+
+test('confirmation rereads actual producer controls even before its debounced retry update',async()=>{
+  const f=rig(),center=attachCenter(f);f.tx.open('queue','');
+  const h=center.begin({kind:'download'});h.finish({status:'cancelled'});
+  const ids=f.tx.clearableIds();assert.equal(ids.length,1);
+  let retries=0;
+  h.update({onRetry:()=>{retries++;}});
+  assert.equal(f.tx.clearCompleted(ids,1),0);assert.equal(retries,0);
+  assert.equal(f.tx.state.observed[0].canRetry,true);
+  assert.equal(await f.tx.observedAction(f.tx.state.observed[0],'retry'),true);
+  assert.equal(retries,1);f.tx.dispose();
+});
+
 test('other tabs observe the existing registry but cannot cancel, rehydrate credentials, or duplicate writes',async()=>{
   const a=rig(), center=attachCenter(a);
   await a.tx.drop([new File(['x'],'innocent.txt')],'private-dest');await wait(()=>a.xhrs.length===1);

@@ -67,6 +67,7 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 
 - **浮层入场和出场成对。** 排序等单选浮层复用 [product-controls.css](assets/css/product-controls.css) 的 `cfg-pop` 动效，以触发器侧为锚点，面板按高度逐步揭开，文字不拉伸；关闭时反向收拢并淡出，含向上翻转。点击选择、重复点击触发器、点外部和 Esc 都要正常关闭。支持顶层离场过渡时，先停止接收点击和焦点，再播完离场；不为动效替换原生关闭行为。
 - **改变布局就让相邻内容跟随。** 筛选抽屉和筛选标签行复用 [design-system.css](assets/css/design-system.css) 的 `collapse` 高度过渡，把间距放进随高度收放的区域。下面的文件列表应跟随推开和收回，不要只给面板做淡入、让列表硬跳。选项变动涉及文件重排时，复用 [admin-files.js](assets/js/admin-files.js) 已有的条目位置过渡，不重复挂载列表。
+- **原生折叠区只动正文。** 工作台中占据文档流的 `details` 复用[原生折叠过渡](assets/css/native-workspace-motion.css)：高度按 `--dur-base` 和 `--ease-fluid` 在零与内容实际高度间过渡，淡入淡出用 `--dur-fast`。不拦截 `summary`、延迟切换 `open` 或重建内容；默认展开不播入场，反复点击从当前高度折返，收起时正文立即停止接收点击和焦点。减弱动效、低性能或能力不完整时直接使用原生展开。账户浮层、菜单和侧栏不套用此规则。
 - **验收看过程，不只看最终截图。** 实测桌面和窄屏的开启、关闭、快速切换和排序/筛选后的列表位置。保持焦点回退、触控、数据查询与保存原样；系统减弱动效时直接更新，低性能模式跳过布局类动画。首屏就位不加动画。
 
 ### 连续曲率圆角：平滑度 0.6

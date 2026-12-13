@@ -11,6 +11,8 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-section-title { margin:var(--sp-5) 0 var(--sp-2); font-size:var(--fs-lg); line-height:1.3; letter-spacing:-.02em }
 .ntx-heading,.ntx-line,.ntx-setting,.ntx-options>summary { display:flex; align-items:center; gap:var(--sp-2) }
 .ntx-heading,.ntx-line,.ntx-setting { justify-content:space-between }
+.ntx-queue-head { flex-wrap:wrap; min-height:var(--h-ctrl-lg); margin:var(--sp-4) 0 var(--sp-2) }
+.ntx-queue-head .ntx-section-title { margin:0 }
 .ntx small,.ntx-hint { color:var(--text-muted); font-size:var(--fs-sm) }
 .ntx-glyph { display:inline-block; width:1.1rem; height:1.1rem; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; vertical-align:middle }
 .ntx-config,.ntx-group,.ntx-empty,.ntx-url,.ntx-msg { margin:var(--sp-3) 0; padding:0 var(--sp-4); background:var(--glass-surface-flat);
@@ -35,7 +37,8 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-options>summary::after { content:''; flex:none; margin-inline-start:auto; width:7px; height:7px; border-right:1.5px solid var(--text-muted); border-bottom:1.5px solid var(--text-muted); transform:rotate(45deg) }
 .ntx-options>summary:has(>small)::after { margin-inline-start:2px }
 .ntx-options[open]>summary::after { transform:rotate(225deg) }
-.ntx-options[open]>:last-child:not(summary) { margin-bottom:var(--sp-2) }
+/* This space is inside ::details-content; retain it through the closing frame. */
+.ntx-options>:last-child:not(summary) { margin-bottom:var(--sp-2) }
 .ntx-actions,.ntx-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2) }
 .ntx-drop:has(button:enabled) { cursor:pointer }
 .ntx-drop .ntx-actions { justify-content:center; margin-top:var(--sp-3) }
