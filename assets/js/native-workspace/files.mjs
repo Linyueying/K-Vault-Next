@@ -687,7 +687,7 @@ export const FilesView = {
         h('div',{class:'nf-card nf-classic-toolbar'},[
           h('div',{class:'nf-pathline'},[
             props.compact?compactPath(path,category):cross.value?h('span',{class:'nf-cross-label'},category?fileCategories[category]+' · 全部目录':'全部目录'):crumbs(),
-            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status','aria-label':'正在同步',title:'正在同步'}),
+            (state.busy||state.folderBusy)&&h('span',{class:'nf-sync',role:'status'},'正在同步'),
             props.compact?[
               button(glyph(searching?'close':'search'),toggleSearch,{ref:searchToggle,class:'nf-search-toggle',
                 'aria-label':searching?'关闭搜索':'展开搜索','aria-expanded':String(searching)}),
@@ -777,7 +777,6 @@ export const FilesView = {
           (state.after ? note('本批无匹配项，还有记录待查。') : (!needsTree || (!state.folderBusy && !state.folderError)) && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
         !pending && h('div',{class:'nf-bottom'},[all.length > cap.value ? button('显示更多条目',revealMore) : state.after && !state.listError ?
           button('读取下一批',io.next,{disabled:state.busy}) : null,
-          state.listReady&&!state.listError&&all.length>0&&h('span',{class:'nf-total'},'已显示 '+Math.min(cap.value,all.length)+' 项'),
           !props.compact&&all.length>0&&button(selecting.value?'完成选择':'批量管理',toggleSelection,{class:'nf-batch'})]),
         ]),
       ]);
