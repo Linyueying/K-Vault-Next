@@ -91,6 +91,12 @@ export function createFileToolsReader(ws,state,owner='files') {
   }
   /** @param {Kind} kind @param {string} [link] */
   function open(kind,link='') {
+    // Retain an inert bin until the replacement list arrives, so confirmed
+    // restores and permanent deletions can leave their original positions.
+    if(kind==='trash'&&state.kind==='trash'&&state.ready&&admitted()){
+      job?.abort();job=null;state.next=null;
+      return read(0);
+    }
     close();
     if (!admitted() || (owner==='shares'&&kind==='trash') || !Object.hasOwn(fields,kind) || (kind==='inbox' && !collectId(link))) return;
     state.kind=kind;state.link=kind==='inbox' ? link : '';return read(0);

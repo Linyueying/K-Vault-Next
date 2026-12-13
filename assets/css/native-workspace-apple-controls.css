@@ -202,9 +202,9 @@
   html:not([data-perf=low]) [data-nv-panel-enter=a] { animation:paneItemIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) [data-nv-panel-enter=b] { animation:riseInSm var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .nf-tree[open] .nf-tree-items { animation:rowExpandIn var(--dur-fast) var(--ease-fluid) backwards }
-  html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:menuIn var(--dur-base) var(--ease-fluid) backwards }
+  html:not([data-perf=low]) .nf-view .file-action-dialog[open] { animation:nf-menu-in .2s var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-view .file-action-dialog[open].is-closing { animation:menuOut var(--dur-fast) var(--ease-apple) forwards }
-  html:not([data-perf=low]) .nf-view .nf-picked { animation:pop .26s var(--ease-spring) both }
+  html:not([data-perf=low]) .nf-view .nf-picked { animation:nf-pick .22s var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nv-body .nf3-dialog[open]::backdrop { animation:fadeIn var(--dur-fast) var(--ease-fluid) backwards }
   html:not([data-perf=low]) .nf-browser .nf-entry:not(.nf-item-enter-active,.nf-item-move,.nf-item-still) { transition:background-color .18s ease }

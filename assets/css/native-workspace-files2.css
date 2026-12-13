@@ -48,21 +48,9 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-stage { display: flow-root; min-height: 0; overflow-x:clip; overflow-clip-margin:5px; }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-perf=low]) .nf-filter-count { animation:pop .24s var(--ease-apple) backwards }
-  html:not([data-perf=low]) .nf-icon-control[aria-busy=true] .nf-glyph { animation:spin .8s linear infinite }
   html:not([data-perf=low]) .nf-stage { transition: min-height var(--dur-base) var(--ease-apple); }
 }
 .nf-sheet,.nf-content { display:flow-root; min-height:0 }
-@media(prefers-reduced-motion:no-preference) {
-  html:not([data-perf=low]) .nf-list:is(.nf-folder-back,.nf-folder-forward,.view-back-enter-active,.view-forward-enter-active) {
-    animation:nf-slide-in .46s var(--ease-fluid) backwards;
-  }
-  .nf-list:is(.nf-folder-back,.view-back-enter-active) { --nf-direction:-32px }
-  .nf-list>.nf-entry:is(.nf-item-enter-active,.nf-item-move) { animation:none }
-}
-@keyframes nf-slide-in {
-  from { transform:translate3d(var(--nf-direction,32px),0,0) scale(.982) }
-  to { transform:none }
-}
 @media (max-width: 540px) {
   .nf-card { padding: .6rem; }
   .nf-view button:not(.nf-main), .nf-view summary { min-height: 2.75rem; }
@@ -76,8 +64,6 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
   .nf-view .nf-list,.nf-view .nf-list>.nf-entry,.nf-view .nf-active-filters button {
     transition:none; animation:none; transform:none; opacity:1;
   }
-  .nf-view .nf-item-enter-active, .nf-view .nf-item-move { transition: none; }
-  .nf-view .nf-item-enter-from { transform: none; opacity: 1; }
 }
 /* Phase 3: content-local tools, not additional site navigation. The native dialog owns focus and blocks the background. */
 .nf3-entry,.nf3-actions,.nf3-head{display:flex;align-items:center;flex-wrap:wrap;gap:.35rem}
@@ -267,13 +253,13 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 .nf-view .nf-list--grid .nf-more{position:absolute;right:4px;top:3px}
 .nf-view .nf-icon{position:relative;isolation:isolate;overflow:visible}
 .nf-view .nf-list--grid .nf-icon{width:40px;height:40px;font-size:26px;border-radius:var(--r-sm);color:var(--primary-text);background:rgba(var(--primary-rgb),.1)}
-.nf-view .nf-list--grid .nf-icon:has(img:not([hidden])){width:64px;background:var(--ui-fill)}
+.nf-view .nf-list--grid .nf-icon:has(img){width:64px;background:var(--ui-fill)}
 .nf-view .nf-icon img{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
 .nf-view .nf-icon img[hidden]{display:none}
 :is(.nf-view,.nf-file-rows) .nf-icon[data-family=folder]{color:var(--c-warn)}
 .nf-view .nf-list--grid .nf-icon[data-family=folder]{background:color-mix(in srgb,var(--c-warn) 14%,transparent)}
 .nf-view .nf-list--grid .nf-icon[data-family=apk]{background:color-mix(in srgb,var(--c-success) 13%,transparent);color:var(--c-success-text)}
-.nf-view .nf-picked{position:absolute;z-index:2;right:-4px;bottom:-4px;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--primary);color:#fff;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);font-size:.61rem;line-height:1}
+.nf-view .nf-choice{position:absolute;z-index:2;right:-4px;bottom:-4px;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--primary);color:#fff;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);font-size:.61rem;line-height:1}
 .nf-view .nf-list--grid .nf-identity strong{font-size:.86rem;font-weight:650}
 .nf-view .nf-list-heading,.nf-view .nf-list--list .nf-entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
 .nf-view .nf-list-heading{margin-bottom:var(--sp-3);padding:0 var(--sp-3);font-size:var(--fs-xs);font-weight:600;color:var(--text-muted)}
@@ -311,7 +297,6 @@ html[data-perf=low] .nf-selection-bar { animation:none }
   .nf-view .nf-skeleton.nf-list--grid .nf-entry:nth-child(n+9) { display:none }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .nf-browser .nf-content[data-nv-enter] { --dur-fast:180ms }
   html:not([data-perf=low]) .nf-view .nf-skeleton { animation:nf-breathe 1.6s ease-in-out infinite }
 }
 @keyframes nf-breathe { 50% { opacity:.55 } }
@@ -323,7 +308,7 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 .nf-view .nf-list--list .nf-identity strong { font-size:.85rem; font-weight:600 }
 .nf-view .nf-list--list .nf-icon { font-size:1.15rem; color:var(--primary-text) }
 .nf-view .nf-list .nf-icon[data-family=folder] { color:var(--nf-folder) }
-.nf-view .nf-list--list .nf-picked { inset:auto 0 0 auto }
+.nf-view .nf-list--list .nf-choice { inset:auto 0 0 auto }
 .nf-view .nf-stage .nv-empty { padding:56px var(--sp-5); background:var(--nf-surface); border:1px solid var(--nf-line); border-radius:var(--r-md) }
 /* The thumbnail badge is the visible check. Keep the native checkbox over
    the icon for keyboard selection without shrinking or moving the title. */

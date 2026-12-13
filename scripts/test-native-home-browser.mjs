@@ -273,7 +273,7 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
       const current=visible[0],lens=getComputedStyle(nav,'::before');
       const subject=current.querySelector('.nf-content') || current;
       return {active:nav.querySelector('[aria-current="page"]').dataset.section,
-        visible:visible.map(el=>el.dataset.nativeView),motion:getComputedStyle(subject).animationName,
+        visible:visible.map(el=>el.dataset.nativeView),motion:subject.getAnimations().find(a=>a.id==='nf-return')?.id||getComputedStyle(subject).animationName,
         direction:subject.getAttribute('data-nv-enter'),travel:lens.transitionProperty==='transform'&&parseFloat(lens.transitionDuration)>0,
         overflow:document.documentElement.scrollWidth>innerWidth+1};
     },section);
@@ -284,9 +284,10 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     assert.deepEqual(selected,{active:'settings',visible:['settings'],motion:'nv-page-reveal',direction:'next',travel:true,overflow:false});
     const back=await step('home');
     assert.equal(back.direction,'previous');assert.deepEqual(back.visible,['home']);
-    assert.equal((await step('files')).motion,'kv-content-in');
+    assert.equal((await step('files')).motion,'nf-return');
     await aligned();
     await page.locator('[data-nv-enter]').waitFor({state:'detached'});
+    await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-return'));
     assert.equal((await step('files')).motion,'none','same link does not replay');
     await page.goBack(); await page.locator('[data-native-view=home]').waitFor(); await aligned();
     assert.equal(await retained.evaluate(el=>el===document.querySelector('[data-native-view=files]')),true);
@@ -297,12 +298,12 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.deepEqual(await step('settings'),{active:'settings',visible:['settings'],motion:'none',direction:null,travel:false,overflow:false});
     await page.emulateMedia({reducedMotion:'no-preference'});
-    assert.equal((await step('files')).motion,'kv-content-in');
+    assert.equal((await step('files')).motion,'nf-return');
     await page.evaluate(()=>document.documentElement.dataset.perf='low');
     await page.locator('[data-nv-enter]').waitFor({state:'detached',timeout:2000});
     assert.deepEqual(await step('home'),{active:'home',visible:['home'],motion:'none',direction:null,travel:false,overflow:false});
     await page.evaluate(()=>delete document.documentElement.dataset.perf);
-    assert.equal((await step('files')).motion,'kv-content-in');
+    assert.equal((await step('files')).motion,'nf-return');
     const concealed=await page.evaluate(()=>{
       Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
       document.dispatchEvent(new Event('visibilitychange'));
@@ -334,17 +335,23 @@ test('browser: Files replaces folders in place without stale rows, a second vert
       await r.fulfill({json:{keys,after:null}});
     });
     await page.goto(origin+'/?view=files');
-    await page.locator('.nf-entry').nth(39).waitFor();
+    await page.locator('.nf-skeleton').waitFor();
+    assert.equal(await page.locator('.nf-content .nf-entry').count(),0,'files wait for the folder index');
+    folders.resolve();
+    await page.locator('.nf-skeleton').waitFor({state:'detached'});
+    await page.locator('.nf-content .nf-entry').nth(39).waitFor();
     await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
     const height=await page.locator('.nf-list').evaluate(el=>el.offsetHeight);
     await page.evaluate(()=>{
       window.frames=[];
       window.entrances=[];
-      document.addEventListener('animationstart',event=>{
-        if(event.animationName==='kv-content-in')window.entrances.push([event.target.className,event.target.querySelectorAll('.nf-entry').length]);
-      });
+      const animate=Element.prototype.animate;
+      Element.prototype.animate=function(frames,options){
+        if(options?.id==='nf-directory-in')window.entrances.push([this.className,this.querySelectorAll('.nf-entry').length]);
+        return animate.call(this,frames,options);
+      };
       const sample=()=>{
-        const list=document.querySelector('.nf-list');
+        const list=document.querySelector('.nf-content:not([data-nf-exit]) .nf-list');
         const prefix=document.querySelector('.nf-crumbs li + li')?'child-':'root-';
         const stale=[...list.querySelectorAll('[data-file-origin] .nf-identity strong')].some(el=>!el.textContent.startsWith(prefix));
         window.frames.push([list.childElementCount,document.querySelectorAll('.nf-item-move').length,
@@ -360,11 +367,10 @@ test('browser: Files replaces folders in place without stale rows, a second vert
       assert.ok(box);
       await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
     };
-    folders.resolve();
     await page.locator('.nf-dir').first().waitFor();
     await tap(page.locator('.nf-dir .nf-main').first());
     await page.locator('.nf-crumbs li + li').waitFor();
-    assert.equal(await page.locator('.nf-entry').count(),0,'the previous directory cannot stay clickable while reading');
+    assert.equal(await page.locator('.nf-content:not([inert]) .nf-entry').count(),0,'the previous directory cannot stay clickable while reading');
     assert.ok(await page.locator('.nf-stage').evaluate(el=>el.offsetHeight)>=height,'the original height survives a slow response');
     // Deliberately outlast 160ms: no wasted reveal on a loading placeholder.
     await page.waitForTimeout(210);
@@ -373,7 +379,7 @@ test('browser: Files replaces folders in place without stale rows, a second vert
     child.resolve();
     await page.locator('.nf-entry').nth(39).waitFor();
     await page.waitForFunction(()=>window.entrances.length>0);
-    await page.locator('.nf-content[data-nv-enter]').waitFor({state:'detached'});
+    await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-directory-in'));
     assert.deepEqual(await page.evaluate(()=>window.entrances),[['nf-content',40]]);
     for(const mode of ['grid','list']){
       await tap(page.locator('.nf-view-toggle button').nth(mode==='grid'?0:1));
@@ -388,7 +394,7 @@ test('browser: Files replaces folders in place without stale rows, a second vert
   } finally {folders.resolve();child.resolve();await browser.close();}
 });
 
-test('browser: returning to root animates visible folders immediately and never replays when files arrive',
+test('browser: returning to uncached root waits for both responses and reveals once in reverse',
   {skip:!enabled,timeout:25_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -408,21 +414,23 @@ test('browser: returning to root animates visible folders immediately and never 
         await page.getByText('child.txt',{exact:true}).waitFor();
         await page.locator('.nf-sync').waitFor({state:'detached'});
         const initial=await page.locator('.nf-crumbs button').first().evaluate(async back=>{
-          const content=document.querySelector('.nf-content');
           window.entrances=[];
-          content.addEventListener('animationstart',e=>window.entrances.push(e.animationName));
-          back.click();
-          await window.Vue.nextTick();
-          const animations=content.getAnimations({subtree:true}).filter(a=>a.animationName);
-          const snapshot=[content.querySelectorAll('.nf-dir').length,animations.map(a=>a.animationName).sort()];
-          await Promise.all(animations.map(a=>a.finished));
-          return snapshot;
+          const animate=Element.prototype.animate;
+          Element.prototype.animate=function(frames,options){
+            if(options?.id==='nf-directory-in')window.entrances.push([frames[0].transform,options.duration]);
+            return animate.call(this,frames,options);
+          };
+          back.click();await window.Vue.nextTick();
+          return [document.querySelectorAll('.nf-content:not([inert]) .nf-dir').length,
+            document.querySelector('.nf-content[data-nf-exit]')?.inert];
         });
-        assert.deepEqual(initial,[1,['kv-content-in','nf-slide-in']]);
+        assert.deepEqual(initial,[0,true]);
+        await page.locator('.nf-skeleton').waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.entrances),[]);
         rootFiles.resolve();
         await page.getByText('root.txt',{exact:true}).waitFor();
-        await page.locator('.nf-content[data-nv-enter],.nf-folder-back').first().waitFor({state:'detached'});
-        assert.deepEqual(await page.evaluate(()=>window.entrances.sort()),['kv-content-in','nf-slide-in']);
+        await page.locator('.nf-dir').waitFor();
+        assert.deepEqual(await page.evaluate(()=>window.entrances),[['translateX(-16px)',240]]);
         assert.deepEqual(errors,[]);
       } finally {rootFiles.resolve();await ctx.close();}
     }
@@ -479,7 +487,7 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         await page.keyboard.press('Enter');
         await page.locator('.nf-crumbs [aria-current=location]').filter({hasText:'E23'}).waitFor();
         assert.equal(await y(),childY,'no focus or scroll reset while waiting');
-        assert.equal(await page.locator('.nf-entry').count(),0);
+        assert.equal(await page.locator('.nf-content:not([inert]) .nf-entry').count(),0);
         children.resolve();
         await page.locator('.nf-stage .nv-empty').waitFor();await settled();
         const shortY=await y();
@@ -500,7 +508,7 @@ test('browser: scrolled Files keeps long folders in place, exposes short ones be
         await page.locator('.nf-stage .nv-empty').waitFor();await settled();
         assert.equal(await y(),32,'a late result cannot undo scrolling during a read');
         await tap(page.locator('.nf-crumbs button').first());await folder('D0').waitFor();await settled();
-        assert.equal(await y(),32);assert.equal(new URL(page.url()).searchParams.has('folder'),false);
+        assert.equal(await y(),64,'breadcrumb restores the cached parent');assert.equal(new URL(page.url()).searchParams.has('folder'),false);
         assert.deepEqual(errors,[]);
       } finally {children.resolve();short.resolve();await ctx.close();}
     }
@@ -525,11 +533,14 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
         await page.goto(origin+'/');
         await page.locator(rootSelector+'[data-auth-state=admin]').waitFor();
         await page.locator(layout+' a[data-section=files]').click();
-        await page.locator('.nf-list--'+mode+' .nf-entry').last().waitFor();
+        await page.locator('.nf-skeleton').waitFor();
+        folders.resolve();
+        await page.locator('.nf-skeleton').waitFor({state:'detached'});
+        await page.locator('.nf-content .nf-list--'+mode+' .nf-entry').last().waitFor();
+        await page.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='nf-reveal'));
         await page.waitForFunction(()=>!document.querySelector('[data-nv-enter],.nf-item-enter-active'));
         const top=()=>page.locator(width<960?'.nf-search-toggle':'.nf-search').evaluate(el=>el.getBoundingClientRect().top);
         const before=await top();
-        folders.resolve();
         await page.locator('.nf-tree').waitFor();
         assert.equal(await top(),before,'folder control arriving late must not push down the toolbar');
         const result=await page.evaluate(async()=>{
@@ -562,12 +573,12 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
               unexpected ||= getComputedStyle(surface).opacity!=='1' || pose.m42 < -.01 || pose.m42>4.01 || !!pose.m41 || getComputedStyle(view).animationName!=='none' ||
                 !!view.querySelector('.nf-item-enter-active,.nf-item-move') || rows.some(el=>!el.isConnected);
               drift=Math.max(drift,Math.abs(scrollY-y),...coords().map((v,i)=>Math.abs(v-expected[i]-(i>=3?pose.m42:0))));
-            } while(sheet.hasAttribute('data-nv-enter'));
+            } while(sheet.getAnimations().some(a=>a.id==='nf-return'));
           }
           const select=find('.nf-file-sort select');
           select.value='dateAsc';select.dispatchEvent(new Event('change',{bubbles:true}));
           await window.Vue.nextTick();
-          return {y,drift,unexpected,sortMoves:!!find('.nf-item-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
+          return {y,drift,unexpected,sortMoves:sheet.getAnimations({subtree:true}).some(a=>a.id==='nf-move'),current:find('.nv-dock [aria-current=page]').dataset.section};
         });
         assert.ok(result.y>0);
         assert.equal(result.unexpected,false,'only the incoming sheet may play one short reveal');
@@ -579,7 +590,7 @@ test('browser: retained file tiles and rows stay in place on every frame of tab 
     }
   } finally {await browser.close();}
 });
-test('browser: Files uses one short reveal, retained keys, and position-only sorting without a stagger',
+test('browser: Files morphs visible icons once, preserves keys, and sorts without a stagger',
   {skip:!enabled,timeout:30_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -597,25 +608,25 @@ test('browser: Files uses one short reveal, retained keys, and position-only sor
       const el=s=>document.querySelector(s),tick=()=>window.Vue.nextTick();
       const row=el('.nf-entry'), sheet=el('.nf-content');
       el('.nf-view-toggle button:last-child').click(); await tick();
-      const anim=sheet.getAnimations().find(a=>a.animationName==='kv-content-in');
-      const timing=anim.effect.getTiming(),initial=anim.effect.getKeyframes()[0];
-      const unchanged=row===el('.nf-entry')&&!el('.nf-item-enter-active');
+      const effects=()=>sheet.getAnimations({subtree:true}).filter(a=>a.id);
+      const anim=effects().find(a=>a.id==='nf-icon');
+      const unchanged=row===el('.nf-entry')&&!sheet.getAnimations().length;
+      const duration=anim.effect.getTiming().duration;
       el('.nf-view-toggle button:first-child').click(); await tick();
-      const count=sheet.getAnimations().filter(a=>a.animationName==='kv-content-in').length;
-      await Promise.allSettled(sheet.getAnimations().map(a=>a.finished));
+      const cancelled=anim.playState==='idle';
+      const icons=effects().filter(a=>a.id==='nf-icon');
+      const bounded=icons.length>0&&icons.length<40&&new Set(icons.map(a=>a.effect.target)).size===icons.length;
+      await Promise.allSettled(effects().map(a=>a.finished));
       el('.nf-bottom button').click(); await tick();
-      const entering=[...sheet.querySelectorAll('.nf-item-enter-active')];
-      const props=entering.map(e=>{const c=getComputedStyle(e);return [c.transitionDuration,c.transitionDelay,new DOMMatrixReadOnly(c.transform).m42];});
+      const size=sheet.querySelectorAll('.nf-entry').length;
       const selected=el('.nf-file-sort select');
       selected.value='dateAsc'; selected.dispatchEvent(new Event('change',{bubbles:true})); await tick();
-      const moved=el('.nf-item-move'),css=getComputedStyle(moved);
-      return {duration:timing.duration,fill:timing.fill,offset:new DOMMatrixReadOnly(initial.transform).m42,
-        opacity:Number(initial.opacity),unchanged,count,props,move:[css.transitionDuration,css.transitionProperty],
+      const moves=effects().filter(a=>a.id==='nf-move');
+      return {duration,unchanged,cancelled,bounded,size,moved:moves.length>0&&moves.every(a=>
+        a.effect.getTiming().duration===280&&a.effect.getTiming().delay===0&&a.effect.getKeyframes().every(f=>!!f.transform)),
         last:sheet.querySelector('.nf-entry:last-child')===row};
     });
-    assert.deepEqual(measured,{duration:160,fill:'backwards',offset:4,opacity:.6,unchanged:true,count:1,
-      props:Array.from({length:3},()=>['0.24s, 0.16s','0s, 0s',4]),move:['0.24s','transform'],last:true});
-    await page.waitForFunction(()=>!document.querySelector('.nf-item-move,.nf-item-enter-active,[data-nv-enter]'));
+    assert.deepEqual(measured,{duration:320,unchanged:true,cancelled:true,bounded:true,size:43,moved:true,last:true});
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 });
@@ -657,7 +668,7 @@ test('browser: Files commands float above list and grid, restore focus and retir
             style.animationName,document.activeElement?.textContent];
         });
         assert.deepEqual(snapshot,[true,theme==='light'?'rgb(255, 255, 255)':'rgb(30, 41, 59)',true,4,8,
-          width===390?'menuIn':'none','下载']);
+          width===390?'nf-menu-in':'none','下载']);
         await page.keyboard.press('End');assert.ok(await focus(menu.locator('.is-danger')));
         await page.keyboard.press('ArrowDown');assert.ok(await focus(menu.getByRole('button',{name:'下载'})));
         await page.keyboard.press('Escape');await menu.waitFor({state:'detached'});assert.ok(await focus(file));
@@ -715,7 +726,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         const animated=await page.evaluate(async()=>{
           document.querySelector('.nf-view-toggle button:last-child').click();
           await window.Vue.nextTick();
-          return getComputedStyle(document.querySelector('.nf-content')).animationName==='kv-content-in';
+          return document.querySelector('.nf-content').getAnimations({subtree:true}).some(a=>a.id==='nf-icon');
         });
         assert.equal(animated,motion==='no-preference');
         assert.deepEqual(await icons(),original);
@@ -766,20 +777,21 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           await files.getByRole('button',{name:'展开搜索'}).click();
           assert.ok(await files.locator('.nf-search input').evaluate(el=>el===document.activeElement));
         }
+        await page.waitForFunction(()=>!document.querySelector('.nf-searchline').getAnimations().length);
         const search=await files.locator('.nf-search').boundingBox();
         const actions=await files.locator('.nf-classic-actions').boundingBox();
         assert.ok(search.y+search.height<=actions.y && search.width>actions.width*.75);
         if(width<960)await files.getByRole('button',{name:'关闭搜索'}).click();
         assert.equal(await files.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
-        for(const [mode,direction] of [['list','forward'],['grid','back']]){
+        for(const mode of ['list','grid']){
           const effect=await files.evaluate(async(el,mode)=>{
             el.querySelectorAll('.nf-view-toggle button')[mode==='list'?1:0].click();
             await window.Vue.nextTick();
             const list=el.querySelector('.nf-list');
-            return [list.className,getComputedStyle(list.firstElementChild).animationName];
+            return [list.classList.contains('nf-list--'+mode),getComputedStyle(list.firstElementChild).animationName,
+              list.getAnimations({subtree:true}).some(a=>a.id==='nf-label')];
           },mode);
-          if(motion!=='reduce')assert.match(effect[0],new RegExp('view-'+direction+'-enter-active'));
-          assert.equal(effect[1],motion==='reduce'?'none':'paneItemIn');
+          assert.deepEqual(effect,[true,'none',motion!=='reduce']);
         }
         await files.locator('.nf-select-mode').click();
         await files.locator('[data-file-origin] .nf-main').click();
@@ -816,7 +828,7 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
   } finally {await browser.close();}
 });
 
-test('browser: same-query Files refresh holds scroll through a sparse continuation, never old rows',
+test('browser: same-query Files refresh holds scroll through a sparse continuation with inert previous rows',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   try {
@@ -860,11 +872,11 @@ test('browser: same-query Files refresh holds scroll through a sparse continuati
         if(width<960)await moreMenu.evaluate(el=>el.click());
         await button.evaluate(el=>el.click());
         await page.locator('.nf-sync').waitFor();
-        assert.equal(await page.locator('.nf-entry').count(),0);
+        assert.equal(await page.locator('.nf-content[inert] .nf-entry').count(),empty?0:40);
         assert.equal(await y(),before);
         first.resolve();
         await page.getByText('report-0.txt',{exact:true}).waitFor();
-        assert.equal(await page.locator('.nf-entry').count(),5,'show the first page before the continuation');
+        assert.equal(await page.locator('.nf-content .nf-entry').count(),empty?5:40,'keep the previous slice until the sparse refresh completes');
         assert.equal(await y(),before,'a partial result must not collapse the old viewport');
         if(!empty)await page.evaluate(()=>scrollBy(0,-90));
         const moved=await y();

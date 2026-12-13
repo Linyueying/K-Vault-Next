@@ -8,28 +8,12 @@
   background: var(--nv-soft); box-shadow: inset 0 0 0 1px var(--nv-line);
 }
 .nv-dock[data-nv-marker] a[data-section][aria-current="page"] { background: transparent; }
-/* Only the visibility patch lacks usable row geometry. Keep normal moves for
-   data changes (sort/filter/append) and reserve the async directory control. */
-[data-nv-swapping-files] .nf-view .nf-item-move { transition: none; }
-
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-sheet [data-nv-enter] {
-    animation: kv-content-in var(--dur-fast) var(--ease-fluid) backwards;
-  }
   html:not([data-perf=low]):not([data-native-covered]) .nf-view :is(.nf-stage,.nf-sheet) {
     transition: min-height var(--dur-base) var(--ease-fluid);
   }
-  html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-item-enter-active {
-    transition: transform var(--dur-base) var(--ease-fluid), opacity var(--dur-fast) var(--ease-fluid);
-  }
-  html:not([data-perf=low]):not([data-native-covered]) .nf-view .nf-item-enter-from:not(.nf-item-move) {
-    transform: translate3d(0, var(--sp-1), 0); opacity: .6;
-  }
-  html:not([data-perf=low]):not([data-native-covered]) #workspace-entry:not([data-nv-swapping-files]) .nf-view .nf-item-move {
-    transition: transform var(--dur-base) var(--ease-fluid);
-  }
   html:not([data-perf="low"]):not([data-native-covered]) .nv-dock[data-nv-travel]::before {
-    transition: transform var(--dur-slow) var(--ease-apple);
+    transition: transform .28s var(--ease-apple);
   }
   html:not([data-perf="low"]) .nv-dock a[data-section] > svg {
     transition: transform var(--dur-fast) var(--ease-press);
@@ -42,16 +26,12 @@
   html:not([data-perf=low]) .nf-view .nf-batch-panel {
     transition:grid-template-rows var(--dur-base) var(--ease-apple)
   }
-  html:not([data-perf=low]) .nf-view .nf-tree .nf-nav-item::after {
+  html:not([data-perf=low]) .nf-view .nf-tree .nf-nav-item::before, html:not([data-perf=low]) .nf-tree :is(.nf-disclosure,.nf-glyph) {
     transition:transform var(--dur-base) var(--ease-fluid)
-  }
-  html:not([data-perf=low]) .nf-view .nf-icon-control[aria-busy=true] .nf-glyph {
-    animation:spin .9s linear infinite
   }
   html:not([data-perf=low]) .nf-view :is(.nf-nav-item,.nf-icon-control,.nf-crumbs button,.nf-tree-row button) {
     transition:color var(--dur-fast) var(--ease-fluid),background-color var(--dur-fast) var(--ease-fluid)
   }
-  html:not([data-perf=low]) .nf-view .nf4-check input { animation:countIn var(--dur-base) var(--ease-fluid) backwards }
   @media (hover:hover) and (pointer:fine) {
     html:not([data-perf=low]) .nv-body .nf-view .nf-list--grid .nf-entry:not(.nf-item-enter-active,.nf-item-move) {
       transition:translate var(--dur-base) var(--ease-fluid),background-color var(--dur-fast) var(--ease-fluid),
@@ -78,3 +58,119 @@
   .nv-dock[data-nv-marker]::before { display: none; }
   .nv-dock a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
+
+/* File surfaces share a stable origin. Outgoing nodes have no hit targets
+   and occupy no space while their replacements are measured. */
+.nf-sheet,.nf-content>.nf-list,.nf-file-rows { position:relative }
+.nf-view [data-nf-exit],.nf-view .nf-placeholder-leave-active {
+  position:absolute; inset:0 0 auto; pointer-events:none; width:100%; overflow:clip
+}
+.nf-view .nf-list>.nf-entry[data-nf-exit] { position:absolute; right:auto; bottom:auto; margin:0 }
+.nf-view .nf-icon img:not([data-ready]) { opacity:0 }
+.nf-view .nf-icon:has(img[data-ready])>i { visibility:hidden }
+.nf-view .nf-favorite-mark {
+  position:absolute; top:-4px; right:-4px; line-height:0; z-index:2;
+  color:var(--c-warn); background:var(--nf-surface); border-radius:5px; padding:1px
+}
+.nf-view .nf-favorite-mark svg { width:13px; height:13px; fill:currentColor }
+.nf-choice:not(.nf-picked) { background:var(--nf-raised); border:1px solid var(--text-muted); box-shadow:none }
+.nf-choice:not(.nf-picked) i { opacity:0; transform:scale(.55) }
+.nf-view button.nf-more.nf-copied { font-size:0; color:var(--c-success-text) }
+.nf-view button.nf-more.nf-copied::after { content:'✓'; font-size:1rem }
+.nf-mobile-search { transition-property:max-height,opacity,scale,margin-bottom; overflow:clip; max-height:64px; transform-origin:90% 0; overflow-clip-margin:3px }
+.nf-mobile-search[aria-hidden=true] { max-height:0; opacity:0; visibility:hidden; margin-bottom:calc(-1 * var(--nf-gap)) }
+.nf-tree .nf-disclosure { display:inline-block }
+.nf-tree [aria-expanded=true]>.nf-disclosure { transform:rotate(90deg) }
+.nf-tree-items [aria-current=location] { background:var(--primary-surface); color:var(--primary-text) }
+.nf-browser .nf-stage { outline:2px dashed transparent; outline-offset:4px; border-radius:var(--r-md) }
+.nf-browser.nf-dragging .nf-stage { outline-color:var(--primary); background:var(--primary-surface) }
+.nf-selection-bar b { display:inline-block; font-weight:inherit }
+.nf-bin-panel .nf3-rows .nf-bin-leave-active { position:absolute; width:100%; pointer-events:none }
+.nf-bin-panel .nf3-rows:empty { margin:0; border:0 }
+
+@keyframes nf-menu-in {
+  from { opacity:0; transform:scale(.96) }
+  72% { opacity:1; transform:scale(1.009) }
+  to { transform:none }
+}
+@keyframes nf-pick {
+  from { opacity:.25; transform:scale(.8) }
+  60% { opacity:1; transform:scale(1.1) }
+  to { transform:none }
+}
+@keyframes nf-feedback { from { opacity:0; translate:0 5px } }
+@keyframes nf-count { from { translate:0 3px; opacity:.4 } }
+@keyframes nf-choice-in { from { scale:.78; opacity:0 } }
+@keyframes nf-refresh { to { rotate:1turn } }
+
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]):not([data-native-covered]) .nf-view {
+    & .nf-placeholder-enter-active { animation:none; transition:opacity .16s var(--ease-fluid) }
+    & .nf-placeholder-leave-active { transition:opacity .12s ease-out; animation:none }
+    & .nf-placeholder-enter-from,& .nf-placeholder-leave-to { opacity:0 }
+    & .nf-icon img { transition:opacity .2s ease-out }
+    & .nf-icon img[data-instant] { transition:none }
+    & .nf-main { transition:scale .16s var(--ease-fluid),background-color .16s ease }
+    & .nf-main:active { scale:.98; transition-duration:90ms }
+    & :is(.nf-local-buttons,.nf-options,.nf-pathline,.nf-selection-commands,.nf3-actions) button:not(.nf-more) {
+      transition:scale .16s var(--ease-fluid),background-color .16s ease,color .16s ease
+    }
+    & :is(.nf-local-buttons,.nf-options,.nf-pathline,.nf-selection-commands,.nf3-actions) button:not(.nf-more):active { scale:.94; transition-duration:90ms }
+    & .nf-active-filters .pop-move { transition:transform .24s var(--ease-fluid) }
+    & .nf-filter-trigger .nf-glyph { transition:rotate .2s var(--ease-fluid) }
+    & .nf-filter-trigger[aria-expanded=true] .nf-glyph { rotate:90deg }
+    & .nf-mobile-search { transition:max-height .24s var(--ease-fluid),opacity .16s ease,scale .2s var(--ease-fluid),margin-bottom .24s ease }
+    & .nf-mobile-search[aria-hidden=true] { scale:.96; transition-property:max-height,opacity,scale,margin-bottom,visibility }
+    & .nf-stage { transition:min-height .24s var(--ease-fluid),outline-color .16s ease,background-color .16s ease }
+    & .nf-choice { animation:nf-choice-in .16s var(--ease-fluid); transition:background-color .16s ease,border-color .16s ease }
+    & .nf-choice.nf-picked { animation:nf-pick .22s var(--ease-fluid) }
+    & .nf-choice i { transition:transform .16s var(--ease-fluid),opacity .14s ease }
+    & .nf-selection-bar b { animation:nf-count .18s var(--ease-fluid) }
+    & .nf-selection-bar.bar-enter-active { animation-duration:.28s }
+    & .nf-selection-bar.bar-leave-active { animation-duration:.16s }
+    & .nf-note,& .nv-empty,& .nf3-confirm { animation:nf-feedback .2s var(--ease-fluid) backwards }
+    & .nv-empty>i { animation:nf-choice-in .24s var(--ease-fluid) }
+    & .nf-tree-row { overflow:clip }
+    & .nf-branch-enter-active,& .nf-branch-leave-active {
+      transition:max-height .2s var(--ease-fluid),opacity .16s ease;
+      max-height:4rem
+    }
+    & .nf-branch-enter-from,& .nf-branch-leave-to { max-height:0; opacity:0; pointer-events:none }
+    & .nf-bin-move { transition:transform .24s var(--ease-fluid) }
+    & .nf-bin-enter-active,& .nf-bin-leave-active { transition:opacity .16s ease,transform .16s var(--ease-press) }
+    & .nf-bin-enter-from,& .nf-bin-leave-to { opacity:0; transform:scale(.96) }
+    & .nf-file-rows { animation:nf-feedback .24s var(--ease-fluid) backwards }
+    & .nf-icon-control[aria-busy=true] .nf-glyph { animation:nf-refresh .9s linear infinite }
+  }
+  /* close() releases focus immediately. Keep the top-layer surface only
+     while CSS can animate both display and overlay without blocking input. */
+  @supports (transition-behavior:allow-discrete) and (overlay:auto) {
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog {
+      --nf-rest:translateY(8px) scale(.97);
+      opacity:0; transform:var(--nf-rest); animation:none;
+      transition:opacity .16s ease,transform .16s var(--ease-press),overlay .16s allow-discrete,display .16s allow-discrete
+    }
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open] {
+      opacity:1; transform:none; transition-duration:.24s; transition-timing-function:var(--ease-fluid)
+    }
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog::backdrop {
+      opacity:0; animation:none; transition:opacity .16s ease,overlay .16s allow-discrete,display .16s allow-discrete
+    }
+    html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open]::backdrop { opacity:1 }
+    @media(max-width:540px) {
+      html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog { --nf-rest:translateY(32px) }
+    }
+    @starting-style {
+      html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open] { opacity:0; transform:var(--nf-rest) }
+      html:not([data-perf=low]):not([data-native-covered]) .nv-body .nf-view dialog.nf3-dialog[open]::backdrop { opacity:0 }
+    }
+  }
+}
+
+/* Focus must be possible in the same tick as opening. A global reduced
+   transition duration can otherwise hold visibility:hidden for one frame. */
+@media(prefers-reduced-motion:reduce) {
+  .nf-view .nf-mobile-search { transition:none !important }
+  .nf-view .nf-mobile-search[aria-hidden=true] { display:none }
+}
+html[data-perf=low] .nf-mobile-search[aria-hidden=true] { display:none }

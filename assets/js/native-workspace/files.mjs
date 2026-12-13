@@ -1,4 +1,5 @@
 // @ts-check
+import {useFilesMotion} from './files-motion.mjs';
 import {useFileCommandMenu} from './file-command-menu.mjs';
 import {createBookmarkLocator} from './files4-locate.mjs';
 import {handoffPublication,handoffPublications,publicationFromRow} from './settings-advanced-model.mjs';
@@ -69,18 +70,20 @@ function filePresentation(Vue,workspace,state,route,entries,cap) {
         !state.listError&&!state.folderError&&!state.busy&&!state.folderBusy&&cap.value<=400){
       const rows=entries.value.slice(0,cap.value);
       recent.delete(prior.path);
-      recent.set(prior.path,{rows,y:window.scrollY});
+      recent.set(prior.path,{rows,y:globalThis.scrollY||0});
       if(recent.size>8)recent.delete(recent.keys().next().value);
     }
     const saved=ordinary(next)?recent.get(next.path):null;
-    begin(saved?.rows);
+    // Preserve keyed matches while a filter on the same directory is pending.
+    const same=prior.path===next.path&&!prior.tool&&!prior.locate&&!next.locate;
+    begin(same&&state.listReady?entries.value.slice(0,cap.value):saved?.rows);
     if(saved&&prior.path.startsWith(next.path?next.path+'/':'')&&prior.path!==next.path){
       const epoch=workspace.auth.epoch, path=next.path;
       // Restore after the cached slice is in the DOM, never after the network reply.
       void Vue.nextTick(()=>{
         if(workspace.auth.epoch===epoch&&workspace.route.section==='files'&&
             workspace.route.path===path&&ordinary(workspace.route)&&recent.get(path)===saved)
-          window.scrollTo({top:saved.y,behavior:'instant'});
+          globalThis.scrollTo?.({top:saved.y,behavior:'instant'});
       });
     }
   }
@@ -123,118 +126,6 @@ function fileSkeleton(h,mode) {
     ])));
 }
 
-// Animate the combined directory once, reserving per-item transitions for later additions.
-function fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,presentation) {
-  const {pending,loading}=presentation;
-  const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null);
-  const reading=()=>pending.value;
-  const blocked=()=>workspace.auth.status!=='admin'||workspace.auth.checking||workspace.auth.covered;
-  const active=()=>workspace.route.section==='files'&&!workspace.route.tool&&!blocked();
-  const motionAllowed=()=>globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches&&
-    document.documentElement.dataset.perf!=='low';
-  const direction=Vue.ref('');
-  let reorder=false,adding=false;
-  Vue.watch([sort,()=>state.rows,cap,received,()=>state.listReady&&!pending.value],([order,rows,count,uploads,ready],[previous,old,limit,receipts,wasReady])=>{
-    if(!active()||!motionAllowed()||!ready||!wasReady)return;
-    adding=rows.length>old.length||count>limit||uploads.length>receipts.length;
-    reorder=order!==previous||rows!==old||uploads!==receipts;
-    // End the stagger before Vue measures row transforms for sorting.
-    if(adding||reorder)direction.value='';
-    void Vue.nextTick(()=>{reorder=adding=false;});
-  });
-  const result=()=>workspace.route.tool==='trash'?tools.binResult():
-    loading.value?'pending':state.listError&&!presentation.visible.value.length?'error':'ready';
-  // Keep the same keyed rows and slide the collection on layout changes.
-  Vue.watch([active,mode,()=>route.value.path],([visible,view,path],[wasVisible,old,prior])=>{
-    if(!visible||!wasVisible||!motionAllowed()){direction.value='';return;}
-    if(view!==old){
-      direction.value=view==='grid'?'view-back-enter-active':'view-forward-enter-active';
-      return;
-    }
-    // Slide the combined folder as a unit, without the layout toggle's stagger.
-    const back=path.split('/').filter(Boolean).length<prior.split('/').filter(Boolean).length;
-    direction.value=back?'nf-folder-back':'nf-folder-forward';
-  });
-  let pendingReveal=active();
-  Vue.watch(blocked,hidden=>{
-    if(!hidden)return;
-    pendingReveal=false;
-    sheet.value?.querySelector('[data-nv-enter]')?.removeAttribute('data-nv-enter');
-  },{flush:'sync'});
-  Vue.watch([()=>workspace.route.section,mode,route,blocked,result],
-    ([section,view,query,covered,status],[from,old,previous,wasCovered],cleanup)=>{
-      if(section!=='files'||covered||wasCovered||status==='error'||!motionAllowed()){pendingReveal=false;return;}
-      if(section!==from||view!==old||query!==previous)pendingReveal=true;
-      if(!pendingReveal||status!=='ready')return;
-      pendingReveal=false;
-      const el=sheet.value?.querySelector('.nf-content,.nf-file-rows,.nv-empty');
-      if(!el)return;
-      let current=true;
-      const clear=()=>{if(current)el.removeAttribute('data-nv-enter');};
-      cleanup(()=>{clear();current=false;});
-      el.setAttribute('data-nv-enter','content');
-      // The parent's v-show patch can still be pending. Read the actual
-      // animation after it, without waiting to show the result or restore focus.
-      void Vue.nextTick(()=>{
-        if(!current)return;
-        const animation=el.getAnimations?.().find(a=>a.animationName==='kv-content-in');
-        if(!animation){clear();return;}
-        if(animation.currentTime>0)animation.currentTime=0;
-        animation.finished.then(clear,clear);
-      });
-    },{flush:'post'});
-  // Hold the previous geometry through the asynchronous loading gap.
-  // A short destination needs just enough runway to keep its first row
-  // below the sticky bar. Let native scroll clamping and history do the rest:
-  // never scroll back over a gesture made while the request was in flight.
-  let folderChange=false;
-  Vue.watch([active,reading,mode,()=>route.value.path],([visible,pending,view,path],[wasVisible,,oldView,oldPath])=>{
-    const el=stage.value,surface=sheet.value;
-    if(!el)return;
-    if(visible&&wasVisible&&(pending||view!==oldView)){
-      if(path!==oldPath){
-        folderChange=!workspace.route.locate;
-        // Keep the toolbar's space through the read so the viewport cannot clamp early.
-        const view=el.closest('.nf-browser');
-        if(folderChange)view.style.minHeight=view.offsetHeight+'px';
-        else view.style.minHeight='';
-      }
-      const height=el.offsetHeight;
-      if(surface){surface.style.transition='none';surface.style.minHeight=surface.offsetHeight+'px';}
-      el.style.transition='none';
-      el.style.minHeight=height+'px';
-    }
-    if(!visible||!pending)void Vue.nextTick(()=>{
-      if(el.style.transition!=='none'||!el.isConnected||(active()&&reading()))return;
-      // Commit the lock before releasing it, including synchronous mode changes.
-      void el.offsetHeight;
-      if(folderChange)el.closest('.nf-browser').style.minHeight='';
-      let floor='';
-      if(folderChange&&active()&&!workspace.route.locate&&window.scrollY>0){
-        const bar=document.querySelector('.nv-bar')?.getBoundingClientRect().bottom||0;
-        // In short landscape windows the bar scrolls out of view.
-        const top=Math.max(el.getBoundingClientRect().top,Math.max(0,bar)+8);
-        const bottom=parseFloat(getComputedStyle(el.closest('.nv-main')).paddingBottom)||0;
-        floor=`max(0px, calc(100dvh - ${Math.round(top+bottom)}px))`;
-      }
-      folderChange=false;
-      if(surface){surface.style.transition='';surface.style.minHeight='';}
-      el.style.transition='';
-      el.style.minHeight=floor;
-    });
-  });
-  return {stage,sheet,group:()=>({
-    tag:'ul',name:'nf-item',css:adding,
-    moveClass:reorder?'nf-item-move':'nf-item-still',
-    // Vue otherwise waits for the hover transition on every removed row.
-    // The previous folder must be gone before painting the new breadcrumb.
-    onLeave:(_el,done)=>done(),
-    class:['nf-list','nf-list--'+mode.value,result()==='ready'&&direction.value],
-    onAnimationend:e=>{if(e.animationName==='nf-slide-in')direction.value='';},
-    'aria-label':'文件与文件夹'
-  })};
-}
-
 /** Native file browser. It never starts a Vue app or owns site navigation, auth or transfer scheduling. */
 export const FilesView = {
   name:'FilesView', props:{workspace:{type:Object,required:true},compact:Boolean,airdrop:Object},
@@ -252,7 +143,7 @@ export const FilesView = {
     watch(()=>[workspace.auth.status,workspace.auth.epoch,workspace.auth.covered,workspace.auth.checking,
       workspace.route.section,workspace.route.tool,workspace.route.locate,workspace.route.path==='/'],bookmark.sync,{immediate:true});
     const checkLinks=createFileCheckLinks(workspace,io);
-    function reload(keep=false) {
+    function reload(keep=true) {
       if(workspace.route.tool==='trash')presentation.clear();
       else presentation.reload(keep);
       return io.sync(true);
@@ -393,7 +284,21 @@ export const FilesView = {
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
-    const motion=fileStage(Vue,workspace,state,mode,sort,route,cap,received,tools,presentation);
+    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received});
+    const dialogView=child=>h(Transition,{css:false,onLeave:motion.leaveDialog},
+      ()=>child?Vue.cloneVNode(child,{closedby:'any'}):null);
+    const dragging=ref(false);
+    const dragEnd=()=>{dragging.value=false;};
+    const dragStart=e=>{
+      dragging.value=allowDrop()&&!previewCovered()&&Array.from(e.dataTransfer?.types||[]).includes('Files');
+    };
+    watch([previewCovered,route,()=>workspace.route.section],dragEnd);
+    globalThis.addEventListener?.('dragend',dragEnd);
+    globalThis.addEventListener?.('blur',dragEnd);
+    onBeforeUnmount(()=>{
+      globalThis.removeEventListener?.('dragend',dragEnd);
+      globalThis.removeEventListener?.('blur',dragEnd);
+    });
     const mayRead = row => io.mayOpen(row) || bookmark.has(row) || (io.current() && receipts.matches(row,workspace.route));
     const copyDestination = row => {
       if (!tools.canCopy()||visibleProtection.value!==tools.fence.version) return '';  // A write, or a lost acknowledgement, may have changed protection.
@@ -438,10 +343,11 @@ export const FilesView = {
         return {key:item.name,url,name:displayName(item),size:item.metadata.fileSize,nativeImage:true,copyUrl:copyDestination(item),download:() => download(item)};
       });
     };
-    const copy = async (row) => {
+    const copy = async (row,trigger) => {
       if (!mayRead(row)) return;
       const link=copyDestination(row); if (!link) return notify('尚未收到有效的分享链接，不提供替代直链。','info');
       const ok = await kv.copyText(link);
+      if(ok&&mayRead(row)&&trigger?.isConnected)motion.copied(trigger);
       if (mayRead(row)) notify(ok ? '已复制文件链接' : '未能复制，请重试。',ok ? 'success' : 'error');
     };
     async function copyFiles(rows) {
@@ -487,6 +393,13 @@ export const FilesView = {
     };
     const glyph=k=>h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.75','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',class:'nf-glyph'},[h('path',{d:glyphs[k]})]);
     const selectionKeys=computed(()=>new Set(specialties.selected().map(x=>x.kind==='file'?'file:'+x.row.name:'dir:'+x.path)));
+    // Decode once per mounted thumbnail. A failed image leaves the type icon intact.
+    const thumbnailReady=async e=>{
+      const img=e.currentTarget,url=img.currentSrc,epoch=workspace.auth.epoch;
+      try { await img.decode?.(); } catch { if(!img.naturalWidth)return; }
+      if(img.isConnected&&img.currentSrc===url&&img.naturalWidth&&epoch===workspace.auth.epoch)
+        img.dataset.ready='';
+    };
     const icon = (row,folder=false,thumbnail=false,chosen=false) => {
       const name=folder?'':displayName(row), mime=folder?'':row.metadata.mimeType;
       const family=kv?.fileIconFamily?.(name,mime,folder)||'file';
@@ -495,9 +408,11 @@ export const FilesView = {
         h('i',{class:kv?.fileIconClass?.(name,mime,folder)||'kv-file-icon'}),
         thumbnail&&kv?.thumbUrl&&!guarded&&family==='image'&&!/\.svgz?$/i.test(name)&&h('img',{
           src:kv.thumbUrl(fileHref(row))+'?thumbOnly=1',alt:'',loading:'lazy',decoding:'async',draggable:false,
-          onError:e=>{e.currentTarget.hidden=true;}
+          onVnodeMounted:({el})=>{if(el.complete&&el.naturalWidth){el.dataset.instant='';el.dataset.ready='';}},
+          onLoad:thumbnailReady,onError:e=>{delete e.currentTarget.dataset.ready;e.currentTarget.hidden=true;}
         }),
-        chosen&&h('span',{class:'nf-picked','data-corner-profile':'round'},h('i',{class:'fas fa-check'}))
+        !folder&&row.metadata.liked&&h('span',{class:'nf-favorite-mark'},glyph('bookmark')),
+        (selecting.value||chosen)&&h('span',{class:['nf-choice',chosen&&'nf-picked'],'data-corner-profile':'round'},h('i',{class:'fas fa-check'}))
       ]);
     };
     const timeFormat=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
@@ -524,6 +439,18 @@ export const FilesView = {
         const p = arr.slice(0,i+1).join('/'); return h('li',{key:p},button([h('span',part)],() => openFolder(p),{title:part,'aria-current':i === arr.length-1 ? 'location' : undefined}));
       })]);
     };
+    function toggleTree(){
+      if(!treeOpen.value){
+        const trail=parts(route.value.path),open=new Set(expanded.value);
+        for(let n=1;n<trail.length;n++)open.add(trail.slice(0,n).join('/'));
+        expanded.value=open;
+      }
+      treeOpen.value=!treeOpen.value;
+    }
+    function locateTree({el}){
+      const item=el.querySelector('[aria-current=location]');
+      if(item)el.scrollTop=Math.max(0,item.getBoundingClientRect().top-el.getBoundingClientRect().top-el.clientHeight/2);
+    }
     const tree = (title='目录树') => {
       const nodes = treeOpen.value ? treeSlice(children.value,expanded.value,treeCap.value) : [];
       const current = path => route.value.path===path ? 'location' : undefined;
@@ -536,20 +463,20 @@ export const FilesView = {
         onFocusout:e=>{if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget))treeOpen.value=false;}
       },[
         button(props.compact?[h('span',title),state.folderReady&&glyph('down')]:title,
-          ()=>{treeOpen.value=!treeOpen.value;},
+          toggleTree,
           {class:'nf-nav-item',disabled:!state.folderReady,'aria-label':props.compact?title+'，目录树':'目录树',
             'aria-current':props.compact?'location':undefined,title:route.value.path||'目录树','aria-expanded':String(treeOpen.value)}),
         h(Transition,{name:'collapse'},()=>treeOpen.value && h('div',{class:'collapse'},[
-          h('div',{class:'collapse__inner'},[h('div',{class:'nf-tree-items'},[
-            button('根目录',() => openFolder(''),{class:'nf-tree-root','aria-current':current('')}),
+          h('div',{class:'collapse__inner'},[h(TransitionGroup,{tag:'div',name:'nf-branch',class:'nf-tree-items',onVnodeMounted:locateTree},()=>[
+            button('根目录',() => openFolder(''),{key:'root:',class:'nf-tree-root','aria-current':current('')}),
             ...nodes.slice(0,treeCap.value).map(({node,level}) => {
               const hasChildren = children.value.has(node.path); const isOpen = expanded.value.has(node.path);
-              return h('div',{key:node.path,class:'nf-tree-row',style:{'--nf-depth':Math.min(level,5)}},[
-                hasChildren ? button(isOpen ? '−' : '+',() => { const set = new Set(expanded.value); if (isOpen) set.delete(node.path); else set.add(node.path); expanded.value = set; },
+              return h('div',{key:'branch:'+node.path,class:'nf-tree-row',style:{'--nf-depth':Math.min(level,5)}},[
+                hasChildren ? button(h('span',{class:'nf-disclosure','aria-hidden':'true'},'▸'),() => { const set = new Set(expanded.value); if (isOpen) set.delete(node.path); else set.add(node.path); expanded.value = set; },
                   {'aria-expanded':String(isOpen),'aria-label':(isOpen ? '收起 ' : '展开 ') + node.path}) : h('span',{'aria-hidden':'true'},'·'),
                 button(node.name,() => openFolder(node.path),{title:node.path,'aria-current':current(node.path)}),
               ]);
-            }),nodes.length > treeCap.value && button('显示更多目录',() => { treeCap.value += batch; }),
+            }),nodes.length > treeCap.value && button('显示更多目录',() => { treeCap.value += batch; },{key:'more:'}),
           ])])
         ]))
       ]);
@@ -560,7 +487,7 @@ export const FilesView = {
         h('strong',category?fileCategories[category]:route.value.favorite?'我的收藏':'全部目录')
       ]);
       const names=parts(path),parent=names.slice(0,-1).join('/');
-      return h('ol',{class:'nf-crumbs','aria-label':'当前路径'},[
+      return h('ol',{key:path,class:'nf-crumbs','aria-label':'当前路径'},[
         path&&h('li',button([glyph('back'),h('span',names.at(-2)||'根目录')],()=>openFolder(parent),{title:parent||'根目录'})),
         h('li',tree(names.at(-1)||'全部文件'))
       ]);
@@ -597,14 +524,14 @@ export const FilesView = {
       const managed=!isReceipt && io.mayOpen(row);
       const target=workspace.route.locate===row.name && located.phase==='found' && dir===workspace.route.path;
       const chosen=selectionKeys.value.has('file:'+row.name);
-      return h('li',{'data-corner-profile':'round',class:['nf-entry',chosen&&'is-selected'],key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
+      return h('li',{'data-corner-profile':'round',class:['nf-entry',chosen&&'is-selected'],'data-ql-key':row.name,'data-liked':meta.liked?'':null,key:'file:'+row.name,...(target&&{tabindex:-1,'data-native-located':'',
         ref:el=>{if(el && focused!==row.name && !workspace.auth.covered) {focused=row.name;Vue.nextTick(()=>{
           if(el.isConnected && workspace.route.locate===row.name && workspace.route.section==='files' && !workspace.auth.covered)el.focus();
         });}}}),'data-file-origin':isReceipt ? 'receipt' : 'index'},[
         h('a',{class:'nf-main',href,title:name,onClick:e=>{
           if(selecting.value&&managed&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();specialties.toggle(row,'file');}
           else preview(row,e);
-        }},[icon(row,false,managed&&!previewCovered(),chosen),h('span',{class:'nf-identity'},[
+        }},[icon(row,false,(managed||presentation.pending.value&&!isReceipt)&&!previewCovered(),chosen),h('span',{class:'nf-identity'},[
           h('strong',name),
           (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
             [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])]),
@@ -617,7 +544,7 @@ export const FilesView = {
           return [
             {download:button('下载',()=>download(row)),check:managed&&checkLinks.file(row)&&button('核对文件一致性',()=>checkLinks.openFile(row)),
               folder:cross.value&&dir!==null&&button('打开所在目录',()=>{if(mayRead(row))openFolder(dir);})},
-            {shares:managed&&button('分享文件',e=>tools.shareFile(row,e)),link:button(copyable?'复制链接':'分享链接待确认',()=>copy(row),{disabled:!copyable}),
+            {shares:managed&&button('分享文件',e=>tools.shareFile(row,e)),link:button(copyable?'复制链接':'分享链接待确认',e=>copy(row,e.currentTarget),{disabled:!copyable}),
               show:managed&&publicationFromRow(row)&&button('准备公开到影像展',()=>handoffPublication(workspace,row,io.mayOpen))},
             {rename,favorite,move,cloud,select:managed&&button(selected.value.has(row.name)?'移出所选':'加入所选',()=>specialties.toggle(row,'file'))},
             {trash:managed&&button('移入回收站',e=>tools.trashFile(row,e),{class:'is-danger'}),hide:isReceipt&&button('隐藏本次回执',()=>receipts.forget(row))},
@@ -708,7 +635,8 @@ export const FilesView = {
       const select=button(selecting.value?'完成':'选择',toggleSelection,{class:'nf-select-mode',disabled:pending,'aria-pressed':String(selecting.value)});
       const filterCount = Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite);
       const folderMissing = !cross.value && state.folderReady && path && !io.hasFolder(path);
-      return h('section',{class:'nf-view nf-browser','aria-label':'文件'},[
+      return h('section',{class:['nf-view nf-browser',dragging.value&&'nf-dragging'],'aria-label':'文件',
+        onDragenter:dragStart,onDragleave:e=>{if(!e.currentTarget.contains(e.relatedTarget))dragEnd();},onDrop:dragEnd},[
         h('div',{class:'ambient-glow','aria-hidden':'true'},[
           h('div',{class:'ambient-orb orb-1'}),h('div',{class:'ambient-orb orb-2'})
         ]),
@@ -730,14 +658,15 @@ export const FilesView = {
                   e.preventDefault();if(!previewCovered())change({...library,favorite:true,scope:'all'});
                 }},[glyph('star')]),fileAreas()],
             ...directoryMenu(path)]),
-          h('div',{class:'nf-searchline',hidden:props.compact&&!searching},[
+          h('div',{class:['nf-searchline',props.compact&&'nf-mobile-search'],'aria-hidden':props.compact&&!searching?'true':undefined,
+            inert:props.compact&&!searching||undefined},[
             h('form',{class:'nf-search',onSubmit:submit},[
               button(glyph('search'),null,{type:'submit',class:'nf-search-submit','aria-label':'搜索',title:'搜索'}),
               h('input',{ref:searchInput,type:'search',value:draft.value,maxlength:240,placeholder:category?'搜索此分类':scope.value==='all'?'搜索全库':'搜索文件和文件夹','aria-label':'搜索文件名',
                 onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();if(props.compact)toggleSearch();else clearSearch();}}}),
               draft.value&&!category&&button(scope.value==='all'?'全库':'本目录',()=>{scope.value=scope.value==='all'?'folder':'all';},{'aria-label':'搜索范围：'+(scope.value==='all'?'全库':'本目录')}),
               q&&button('清除',()=>clearSearch())]),
-            !props.compact&&button(glyph('refresh'),refreshList,{class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy})]),
+            !props.compact&&button(glyph('refresh'),refreshList,{onVnodeBeforeUpdate:motion.finishSpin,class:'nf-icon-control','aria-label':'刷新文件列表',title:'刷新文件列表',disabled:state.busy||state.folderBusy,'aria-busy':state.busy||state.folderBusy})]),
           h('div',{class:'nf-classic-actions'},[
             !props.compact&&h('div',{class:'nf-local-buttons'},[
               ...organizer.header(path,!cross.value),
@@ -780,7 +709,8 @@ export const FilesView = {
         ]),
         h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
           selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
-        tools.render(), organizer.render(), specialties.toolbar(selecting.value?toggleSelection:null), specialties.render(),
+        dialogView(tools.render()),dialogView(organizer.render()),
+        specialties.toolbar(selecting.value?toggleSelection:null),dialogView(specialties.render()),
         located.phase==='loading' && note('正在查找文件…'),
         located.phase==='more' && note('已查部分索引，暂未找到。',bookmark.more,'继续定位'),
         located.phase==='error' && note('暂时无法核对，文件未更改。',bookmark.more),
@@ -788,14 +718,14 @@ export const FilesView = {
         !pending && !cross.value && state.folderError && note(state.folderError,io.retryFolders),
         !pending && folderMissing && note('目录不存在或已移动，不会上传到根目录。',() => openFolder(''),'回到根目录'),
         !pending && state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
-        h('div',{class:'nf-stage',ref:motion.stage},[
+        h('div',{key:'stage',class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&(all.length>0||showSkeleton)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
-        h('div',{ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy)},[
-          showSkeleton&&fileSkeleton(h,mode.value),
-          h('div',{class:'nf-content',inert:pending||undefined},[
+        h('div',{key:'sheet',ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy)},[
+          h(Transition,{name:'nf-placeholder'},()=>showSkeleton?fileSkeleton(h,mode.value):null),
+          h(Transition,{css:false,onLeave:motion.leaveFolder},()=>h('div',{key:'directory:'+path,class:'nf-content',inert:pending||undefined},[
             h(TransitionGroup,motion.group(),
-              () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item))),
-          ])
+              () => all.slice(0,cap.value).map(item => 'metadata' in item ? fileRow(item) : folderRow(item)))
+          ]))
         ]),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.paging && note('正在加载更多…'),

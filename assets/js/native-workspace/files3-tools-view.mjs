@@ -43,7 +43,7 @@ export function useNativeFileTools(ws,files,owner='files'){
   // Any new read, different receipt, write or uncertain result invalidates the previously rendered code.
   watch(()=>[rs.rows,as.secret,as.link,as.busy,as.needsReview],()=>{qr.value=null;},{flush:'sync'});
   const active=()=>ws.auth.status==='admin'&&!ws.auth.checking&&!ws.auth.covered&&ws.route.section===owner;
-  const rowIs=(r,kind)=>active()&&rs.kind===kind&&rs.rows.includes(r);
+  const rowIs=(r,kind)=>active()&&rs.kind===kind&&rs.rows.includes(r)&&(kind!=='trash'||(!rs.busy&&!rs.error));
   const refreshPanel=async()=>{const k=rs.kind,id=rs.link;if(k)await reader.open(k,id);};
   const writes=createFileActions(ws,as,location.origin,async(command,result)=>{
     if(!active())return;files.committed(command,result);
@@ -175,9 +175,10 @@ export function useNativeFileTools(ws,files,owner='files'){
     if(k==='inbox')return group([btn('返回收件链接',e=>show('links',e))]);
     return h('div',{class:'nf3-actions nf-bin-tools'},[btn('核对目录任务',async()=>{await refreshPanel();if(active()&&rs.kind==='trash'&&rs.ready&&rs.next===null&&!rs.error){writes.reconcileJobs(rs.rows);error.value='已核对回收站，未自动继续任务。';}},{'aria-label':'核对目录任务状态',disabled:rs.busy||as.busy>0}),
       current&&files.mayFolder(current)&&btn('回收当前目录',e=>withFolder('trash-folder',e)),
-      btn(binGlyph(true),refreshPanel,{class:'nf-icon-control','aria-label':'刷新回收站',title:'刷新回收站',disabled:rs.busy||as.busy>0})]);}
+      btn(binGlyph(true),refreshPanel,{class:'nf-icon-control','aria-label':'刷新回收站',title:'刷新回收站','aria-busy':rs.busy,disabled:rs.busy||as.busy>0})]);}
   function render(){if(!panel.value||!active())return null;const k=panel.value,l=locators.value;
-    const animated=appearance&&rs.rows.length<=40,rowsTag=animated?Vue.TransitionGroup:'ul';
+    const binRows=k==='trash'&&bin();
+    const animated=binRows||appearance&&rs.rows.length<=40,rowsTag=animated?Vue.TransitionGroup:'ul';
     const local=embedded(k),contextual=!local,id=inline?'nshare-panel-heading':local?'nf-bin-heading':'nf3-heading';
     return h(local?'section':'dialog',local?{class:inline?'nshare-panel':'nshare-panel nf-bin-panel','aria-labelledby':id}:{ref:dialog,class:'nf3-dialog','data-share-surface':k==='trash'?undefined:'context','aria-labelledby':id,onCancel:e=>{e.preventDefault();dismiss();}},[
       h('div',{class:'nf3-head'},[h('h3',{id,ref:heading,tabindex:-1},titles[k]),!local&&btn('关闭',dismiss,{'aria-label':'关闭文件工具'})]),
@@ -195,9 +196,12 @@ export function useNativeFileTools(ws,files,owner='files'){
           l&&k==='inbox'&&h('div',{class:'nf3-confirm'},[message(`原频道定位 ${l.total} 条，最多显示前 100 条。`),...l.items.map(i=>h('p',i.name+' · '+i.status)),
             ['mp_cleanup','tg_discard'].includes(l.row.state)&&h('label',[h('input',{type:'checkbox',checked:checked.value,onChange:e=>{checked.value=e.target.checked;}}),' 我已在原频道核对并删除残留']),
             checked.value&&btn('登记人工核对',()=>stage('collect-confirm-telegram-cleanup',listedTarget(l.row,k),()=>rowIs(l.row,k)&&locators.value===l,{attested:true})),btn('隐藏定位信息',()=>{locators.value=null;checked.value=false;})]),
-          rs.error&&group([message(rs.error),btn('重试读取',reader.retry)]),rs.busy&&(appearance&&!rs.ready?appearance.displayState(k,'loading'):message('正在读取此面板…')),
+          rs.error&&group([message(rs.error),btn('重试读取',reader.retry)]),rs.busy&&!(binRows&&rs.ready)&&(appearance&&!rs.ready?appearance.displayState(k,'loading'):message('正在读取此面板…')),
           rs.ready&&!filtered.value.length&&!rs.error&&(appearance?appearance.displayState(k,rs.rows.length?'filter':'empty'):k==='trash'?h('div',{class:'nv-empty',role:'status'},[binGlyph(false,'nv-empty-mark'),h('span','没有可显示的记录。')]):message('没有可显示的记录。')),
-          !contextual&&filtered.value.length>0&&h(rowsTag,{...(animated?{name:'list',tag:'ul'}:{}),class:k==='trash'?'nf3-rows nf-file-rows':'nf3-rows','aria-label':titles[k]+'列表'},animated?{default:()=>filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))}:filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))),group([filtered.value.length>limit.value&&btn('显示更多',()=>{limit.value+=30;}),rs.next!==null&&btn('读取下一批',reader.next,{disabled:rs.busy})])])]);}
+          !contextual&&(filtered.value.length>0||binRows&&rs.ready)&&h(rowsTag,{...(binRows?{
+            name:'nf-bin',tag:'ul',inert:rs.busy||!!rs.error||undefined,
+            onBeforeLeave:el=>{el.inert=true;el.style.top=el.offsetTop+'px';}
+          }:animated?{name:'list',tag:'ul'}:{}),class:k==='trash'?'nf3-rows nf-file-rows':'nf3-rows','aria-label':titles[k]+'列表'},animated?{default:()=>filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))}:filtered.value.slice(0,limit.value).map(r=>drawRow(r,k))),group([filtered.value.length>limit.value&&btn('显示更多',()=>{limit.value+=30;}),rs.next!==null&&btn('读取下一批',reader.next,{disabled:rs.busy})])])]);}
   // The header is presentation-only. It sees checked totals (or null), never underlying secret fields or unverified counts.
   function listDisplay(){const ok=inline&&active(),locked=Boolean(!ok||editor.value||as.confirmation||as.busy||as.secret||as.link);
     return {locked,canRefresh:!locked&&!rs.busy&&Boolean(panel.value),stats:ok&&rs.ready&&!rs.error?rs.stats:null,count:ok&&rs.ready&&!rs.error&&['shares','bundles'].includes(rs.kind)?rs.stats?.total??null:null};}

@@ -102,7 +102,7 @@ export function useFileSpecialties(ws,access){
       access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
       h(g.Vue.Transition,{name:'bar',onBeforeLeave:el=>{el.inert=true;}},()=>chosen.length||finish?
         h('div',{class:'nf-actions nf-selection-bar',role:'group','aria-label':'收藏与批量操作'},[
-          h('span',{role:'status'},`已选 ${ofFiles.length} 个文件、${folders} 个文件夹`),
+          h('span',{role:'status'},['已选 ',h('b',{key:'f'+ofFiles.length},ofFiles.length+' '),'个文件、',h('b',{key:'d'+folders},folders+' '),'个文件夹']),
           h('div',{class:'nf-selection-commands'},[
             chosen.length>0&&dockButton('清空批量选择','check-double','清空',clearSelection),
             chosen.length>0&&access.moveSelected&&dockButton('批量移动','folder-tree','移动到',e=>{if(canStart())try{access.moveSelected?.(planMixedSelection(chosen),e);}catch(err){error.value=err.message;}},{disabled:!canStart()}),
