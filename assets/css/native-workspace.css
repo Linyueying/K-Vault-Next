@@ -45,8 +45,7 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-account-menu button,.nv-account-menu a { text-align:start; min-height:42px; color:var(--text-main);padding:.5rem .7rem; border:0; border-radius:var(--r-xs); background:transparent; text-decoration:none }
 .nv-account-menu :is(button,a):hover { background:var(--nv-soft) }
 .nv-dock { grid-column:2; grid-row:1;display:flex;align-items:center;gap:.22rem;margin-inline-start:.8rem }
-.nv-dock a { position:relative;display:flex; align-items:center; justify-content:center; gap:.4rem; min-width:4rem; min-height:44px; padding:.5rem .65rem;border-radius:var(--r-sm); color:var(--text-sub);text-decoration:none;font-size:.9rem;font-weight:600 }
-.nv-dock a[aria-current="page"] {background:var(--nv-soft);color:var(--nv-accent)}
+.nv-dock a { position:relative;display:flex; align-items:center; justify-content:center; gap:.4rem; min-width:4rem; min-height:44px; padding:.5rem .65rem;color:var(--text-sub);text-decoration:none;font-size:.9rem;font-weight:600 }
 .nv-dock a[aria-disabled="true"] { color:var(--text-muted) }
 .nv-main { max-width:71rem; margin:0 auto; padding:clamp(1.6rem,4vw,3rem) var(--nv-edge) 4rem; outline:none; min-height:70vh }
 .nv-page-title { display:flex;align-items:center;justify-content:space-between;gap:1rem }
@@ -111,9 +110,6 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-error .nv-entry-actions {display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-3)}
 .nv-error .nv-entry-actions a {background:var(--nv-wash);border-color:color-mix(in srgb,var(--text-main) 17%,transparent);color:var(--text-main)}
 .nv-error .nv-entry-actions a:hover {background:var(--nv-soft);color:var(--nv-accent)}
-@media (min-width:720px) {
-  .nv-dock a:hover {border-color:var(--nv-accent);background:var(--nv-soft)}
-}
 /* One nav moves, rather than duplicating its role, focus targets or selection. */
 @media (max-width:959px) {
   .nv-body {--nv-edge:max(.85rem,env(safe-area-inset-left))}
@@ -138,6 +134,6 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
   .nv-bar-inner {gap:.32rem}
 }
 @media (prefers-reduced-motion:no-preference){
-  html:not([data-perf="low"]) .nv-dock a {transition:background-color 160ms ease,color 160ms ease,transform 150ms ease}
+  html:not([data-perf="low"]) .nv-dock a {transition:color var(--dur-fast) var(--ease-fluid)}
 }
 @media (forced-colors:active){.nv-body :is(.nv-dock,.nv-top-action) {border:1px solid CanvasText}.nv-dock a[aria-current="page"]{outline:2px solid Highlight}}

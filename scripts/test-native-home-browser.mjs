@@ -260,7 +260,7 @@ test('browser: native AirDrop keeps keyboard focus and centers the receiver insi
 test('browser: one dock tracks rapid switches, Back and resize; private views never overlap or wait for motion',
   {skip:!enabled,timeout:50_000},async()=>{
   const browser=await createBrowser();
-  const f=await pageFixture(browser,{width:390,theme:'light'});
+  const f=await pageFixture(browser,{width:390,theme:'light',auth:{...role.admin,airdrop:{enabled:true,nodes:[]}}});
   try {
     const {page,errors}=f;
     await page.emulateMedia({reducedMotion:'no-preference'});
@@ -270,8 +270,12 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     const aligned=async()=>page.waitForFunction(()=>{
       const nav=document.querySelector('.nv-dock'),link=nav.querySelector('[aria-current="page"]');
       const marker=getComputedStyle(nav,'::before'),matrix=new DOMMatrixReadOnly(marker.transform);
-      return Math.abs(matrix.m41-link.offsetLeft)<1 && Math.abs(matrix.m42-link.offsetTop)<1 &&
-        Math.abs(parseFloat(marker.width)-link.offsetWidth)<1 && Math.abs(parseFloat(marker.height)-link.offsetHeight)<1;
+      const center=matrix.m41+parseFloat(marker.left)+parseFloat(marker.width)/2;
+      const top=matrix.m42+parseFloat(marker.top);
+      const expectedTop=innerWidth<960?link.offsetTop-1:link.offsetTop+link.offsetHeight-3;
+      return Math.abs(center-(link.offsetLeft+link.offsetWidth/2))<1 &&
+        Math.abs(top-expectedTop)<1 && parseFloat(marker.height)===3 &&
+        parseFloat(marker.width)<link.offsetWidth;
     },null,{timeout:3000});
     const step=section=>page.evaluate(async target=>{
       const nav=document.querySelector('.nv-dock');
@@ -299,10 +303,32 @@ test('browser: one dock tracks rapid switches, Back and resize; private views ne
     assert.equal((await step('files')).motion,'none','same link does not replay');
     await page.goBack(); await page.locator('[data-native-view=home]').waitFor(); await aligned();
     assert.equal(await retained.evaluate(el=>el===document.querySelector('[data-native-view=files]')),true);
-    for (const width of [320,1440]) {
+    for (const width of [320,959,960,1440]) {
       await page.setViewportSize({width,height:820}); await aligned();
       assert.equal(await dock.count(),1);
+      const nav=await dock.evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        const links=[...el.querySelectorAll('a')].map(a=>a.getBoundingClientRect());
+        return {edges:[rect.left,rect.right,rect.bottom],width:innerWidth,height:innerHeight,
+          position:getComputedStyle(el).position,blur:getComputedStyle(el).backdropFilter,
+          target:links.every(b=>b.width>=44&&b.height>=44&&b.left>=0&&b.right<=innerWidth),
+          overflow:document.documentElement.scrollWidth>innerWidth};
+      });
+      assert.ok(nav.target&&!nav.overflow);
+      assert.equal(nav.blur,'none');
+      if(width<960)assert.deepEqual([nav.position,...nav.edges],['fixed',0,nav.width,nav.height]);
+      else {
+        assert.equal(nav.position,'relative');
+        const actions=await page.locator('.nv-bar .nv-global-actions').boundingBox();
+        const search=await page.locator('.nv-bar .nv-search').boundingBox();
+        assert.ok(actions&&search&&nav.edges[1]<=search.x+1&&search.x+search.width<=actions.x+1);
+      }
     }
+    await page.emulateMedia({forcedColors:'active'});
+    assert.equal(await dock.evaluate(el=>getComputedStyle(el,'::before').display),'none');
+    assert.equal(await dock.locator('a[aria-current="page"]').evaluate(el=>getComputedStyle(el).outlineStyle),'solid');
+    await page.emulateMedia({forcedColors:'none'});
+
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.deepEqual(await step('settings'),{active:'settings',visible:['settings'],motion:'none',direction:null,travel:false,overflow:false});
     await page.emulateMedia({reducedMotion:'no-preference'});
