@@ -277,7 +277,7 @@ function transferSurface(inline){return {
           </form>
           <div v-if="s.tab!=='history'" class="ntx-config">
             <div class="ntx-setting ntx-dest"><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-folder"/></svg> 目标目录</span>
-              <button v-if="inline && isAdmin" class="btn btn--sm" type="button" @click="ws.navigate('files',{path:s.path || '',scope:'folder',q:'',category:''})"
+              <button v-if="inline && isAdmin" class="text-btn" type="button" @click="ws.navigate('files',{path:s.path || '',scope:'folder',q:'',category:''})"
                 :aria-label="'去文件区选择目录，当前：'+(s.path===null?'未选择':s.path || '根目录')">{{s.path===null?'选择目录':s.path || '根目录'}} <span aria-hidden="true">›</span></button>
               <strong v-else>{{isAdmin?(s.path===null?'请先进入目标目录':s.path || '根目录'):'访客上传'}}</strong></div>
             <details class="ntx-options"><summary><span><svg aria-hidden="true" class="ntx-glyph"><use href="#nv-settings"/></svg> 传输选项</span><small>{{node?node.label+' · '+bytes(node.maxBytes):s.loading?'正在读取…':'选择节点'}}</small></summary>
@@ -334,13 +334,13 @@ function transferSurface(inline){return {
               <progress v-if="['running','done'].includes(r.status) || r.status==='paused' && pct(r)!==null" class="kv-transfer-progress" :class="{'is-done':r.status==='done'}" max="100" :value="pct(r) ?? undefined" :aria-label="r.name+'传输进度'"></progress>
               <p class="kv-transfer-card__detail">{{r.status==='unknown'?r.detail:r.driver?.message || r.detail}}</p>
               <div class="ntx-row-actions">
-                <button class="btn btn--sm" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
-                <button class="btn btn--sm" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
-                <button class="btn btn--sm" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
-                <a class="btn btn--sm" v-if="r.status==='done' && r.link" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
-                <button class="btn btn--sm" v-if="r.status==='done' && r.link" type="button" @click="copy(r.link)">复制链接</button>
-                <button class="btn btn--sm" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
-                <button class="btn btn--sm" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
+                <button class="btn btn--ghost btn--sm" v-if="mayPause(r)" type="button" @click="tx.pause(r)">暂停</button>
+                <button class="btn btn--ghost btn--sm" v-if="mayRetry(r)" type="button" @click="tx.retry(r)">{{r.status==='paused'?'继续':'重试'}}</button>
+                <button class="btn btn--ghost btn--sm" v-if="['queued','running','paused'].includes(r.status)" type="button" @click="tx.cancel(r)">取消</button>
+                <a v-if="r.status==='done' && r.link" :href="r.link" target="_blank" rel="noopener noreferrer">打开文件</a>
+                <button class="btn btn--ghost btn--sm" v-if="r.status==='done' && r.link" type="button" @click="copy(r.link)">复制链接</button>
+                <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && (r.checking || tx.canInspect(r))" :disabled="r.checking" type="button" @click="tx.inspect(r)">{{r.checking?'正在核对…':'向服务器核对原任务'}}</button>
+                <button class="btn btn--ghost btn--sm" v-if="r.status==='unknown' && isAdmin" type="button" @click="tx.close();ws.navigate('files',{path:r.path,scope:'folder',q:'',category:''})">核对目标目录</button>
               </div>
               </div>
             </li></ol>
@@ -353,7 +353,7 @@ function transferSurface(inline){return {
                 <p class="kv-transfer-card__meta"><span>{{{upload:'上传',download:'下载',move:'移动',airdrop:'隔空投送'}[r.kind]}} · {{r.local?'本标签页':'只读记录'}}</span><span v-if="r.total!=null">{{bytes(r.total)}}</span></p>
                 <progress v-if="r.status==='running' && (r.local || r.progress!=null) || r.status==='paused' && r.progress!=null" class="kv-transfer-progress" max="100" :value="r.progress ?? undefined" :aria-label="r.name+'传输进度'"></progress>
                 <div v-if="r.local && (r.canPause || r.canResume || r.canRetry || r.canCancel)" class="ntx-row-actions"><template v-for="([a,k,n]) in [['pause','canPause','暂停'],['resume','canResume','继续'],['retry','canRetry','重试'],['cancel','canCancel','取消']]">
-                  <button class="btn btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
+                  <button class="btn btn--ghost btn--sm" v-if="r[k]" type="button" @click="tx.observedAction(r,a)">{{n}}</button></template></div></div>
               </li></ol><button class="btn btn--sm" v-if="s.observed.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button>
             </details>
             <details v-if="isAdmin" class="ntx-options ntx-group" @toggle="$event.target.open && tx.refreshRecords()"><summary>恢复或核对旧上传</summary>
@@ -362,7 +362,7 @@ function transferSurface(inline){return {
                 <span class="nf-icon" :data-family="family(r)" aria-hidden="true"><i :class="icon(r)"></i></span>
                 <div class="kv-transfer-card__body"><strong class="kv-transfer-card__name">{{r.name}}</strong>
                   <p class="kv-transfer-card__meta"><span>{{r.mode}} · {{bytes(r.size)}}</span><span :class="r.outcomeUnknown?'kv-transfer-card__status--warn':'kv-transfer-card__status--error'">{{r.outcomeUnknown?'结果待核对':'失败'}}</span></p></div>
-                <button class="btn btn--sm" type="button" @click="tx.reviewRecord(r.id)">{{r.canRecover?'核对并选择原文件':'核对原记录'}}</button></li></ol>
+                <button class="text-btn" type="button" @click="tx.reviewRecord(r.id)">{{r.canRecover?'核对并选择原文件':'核对原记录'}}</button></li></ol>
               <button class="btn btn--sm" v-if="s.records.length>limit" type="button" @click="limit+=pageSize">显示更多任务</button></details>
           </template>
           <div v-else-if="s.tab==='url'" class="ntx-actions ntx-url-actions"><button class="btn btn--sm" type="button" @click="pasteUrls">粘贴链接</button><button class="btn btn--sm" type="button" :disabled="s.probing || !s.urlText.trim()" @click="tx.probe()">{{s.probing?'预检中…':'预检链接'}}</button>

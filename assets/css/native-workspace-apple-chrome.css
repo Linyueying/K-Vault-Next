@@ -23,8 +23,7 @@ html[data-theme=dark] .nv-body {
 .nv-search input::placeholder {color:var(--text-sub)}
 .nv-search svg { color:var(--text-muted) }
 .nv-search:focus-within { outline-color:var(--focus-ring); background:var(--nv-panel) }
-.nv-search:has(button:not([v-cloak])) { padding-inline-end:0 }
-.nv-body .nv-search button { flex:none; padding:0 var(--sp-2); white-space:nowrap }
+.nv-search button { padding:0; white-space:nowrap; min-height:100% }
 .nv-global-actions { gap:var(--sp-2) }
 .nv-global-actions .nv-top-action { padding:0 var(--sp-4); gap:var(--sp-1) }
 .nv-top-action[data-global-upload] { color:var(--action-text); background:var(--action-bg); border:0 }
@@ -35,7 +34,7 @@ html[data-theme=dark] .nv-body {
   background:var(--nv-glass); box-shadow:var(--shadow-elevated); border-radius:var(--r-lg); padding:var(--sp-2);
   transform-origin:top right; gap:var(--sp-1)
 }
-.nv-account-menu .nv-menu-row {
+.nv-account-menu :is(button,a) {
   display:flex; align-items:center; border-radius:var(--r-sm); min-height:var(--h-ctrl-lg);
   padding:var(--sp-2) var(--sp-3); font-size:var(--fs-md)
 }
@@ -82,7 +81,8 @@ html[data-theme=dark] .nv-body {
   .nv-search {gap:var(--sp-1); padding-inline:var(--sp-2)}
   .nv-search input {font-size:var(--fs-lg)}
   .nv-search input::placeholder {font-size:var(--fs-md)}
-  .nv-search:has(button:not([v-cloak])) svg {display:none}
+  .nv-search:has(button) svg {display:none}
+  .nv-search button {min-width:var(--h-ctrl-lg); margin-inline-end:calc(0px - var(--sp-2))}
 }
 @media(max-width:359px){
   .nv-dock {left:max(var(--sp-2),env(safe-area-inset-left));right:max(var(--sp-2),env(safe-area-inset-right))}
@@ -119,7 +119,7 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-home-card {--kv-corner-fill:var(--nv-panel);background:var(--kv-corner-fill);border-color:var(--nv-line);border-radius:var(--r-xl);box-shadow:var(--shadow-soft)}
 .nv-home h2 {font-size:var(--fs-xl);font-weight:640;letter-spacing:-.025em}
 .nv-home .nv-home-section-title { min-height:var(--h-ctrl); gap:var(--sp-1) }
-.nv-home .nv-home-section-title .btn {gap:var(--sp-1)}
+.nv-home .nv-home-section-title a {white-space:nowrap;gap:var(--sp-1); color:var(--nv-accent); font-weight:550}
 .nv-home .nv-home-section-title a span {font-size:var(--fs-xl);line-height:1}
 .nv-home .nv-home-upload {gap:var(--sp-2)}
 .nv-home .nv-home-drop {
@@ -151,6 +151,7 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-tools .ui-row>span:last-child {flex:none;font-size:var(--fs-lg)}
 @media(max-width:799px){
   .nv-home .nv-home-card {padding:var(--sp-3) var(--sp-4) var(--sp-4);border-radius:var(--r-lg)}
+  .nv-home .nv-home-section-title a {font-size:var(--fs-sm)}
   .nv-home .nv-home-drop .kv-transfer-drop__icon {width:7rem;margin:0}
   .nv-home .nv-home-drop {padding-block:var(--sp-3) var(--sp-4);border-radius:var(--r-md)}
   .nv-home .nv-home-upload {gap:var(--sp-1)}

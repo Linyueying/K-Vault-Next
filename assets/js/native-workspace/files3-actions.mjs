@@ -9,7 +9,7 @@ const treeId=v=>typeof v==='string'&&/^tree:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0
 function insist(value,message='目标无效，请重新读取列表。'){if(!value)throw Error(message);}
 const simple=(v,max)=>{insist(typeof v==='string'&&[...v].length<=max,'文字过长或格式无效。');return v.trim();};
 const statuses={accept:['received'],reject:['received','discard'], 'stop-telegram':['mp_open'], 'confirm-telegram-cleanup':['mp_cleanup','tg_discard']};
-/** @typedef {{kind:string,subject:string,warning:string,permanent?:boolean,lock:string,url:string,method?:'POST'|'PUT',body:Record<string,any>,target:string,success:(b:any,origin:string)=>Record<string,any>}} Command */
+/** @typedef {{kind:string,subject:string,warning:string,lock:string,url:string,method?:'POST'|'PUT',body:Record<string,any>,target:string,success:(b:any,origin:string)=>Record<string,any>}} Command */
 /** Only a same-origin standalone share, never a direct-link substitute. @param {unknown} raw @param {string} origin */
 function short(raw,origin){if(typeof raw!=='string'||!/^\/s\/[^/\\?#\x00-\x1f\x7f]+$/u.test(raw))return '';try{const u=new URL(raw,origin),key=decodeURIComponent(raw.slice(3));return u.origin===origin&&u.pathname.startsWith('/s/')&&key&&!['.','..'].includes(key)?u.href:'';}catch{return '';}}
 /** Build a confirmation from an actual server row or a validated creation target. Only enumerated route/operation pairs exist here.
@@ -88,8 +88,7 @@ export function fileAction(kind,target,form={}) {
   if(!trashing)body.trashedAt=target.trashedAt;
   if(kind==='trash-folder')body.operation='tree:'+crypto.randomUUID(); // Generated once per accepted intent, never on a retry timer.
   const label=String(target.label||target.name||id);
-  const permanent=kind==='purge'||(kind==='resume'&&target.operation==='purge');
-  return {kind,subject:label,target:id,permanent,warning:permanent?'永久删除后无法撤销。Telegram 原频道消息清理以服务端独立回执为准。':trashing?'此项将移入回收站，正常文件列表不再显示。':kind==='resume'?'继续已核对的同一个目录任务，不重新启动删除。':'按服务器保存的位置恢复。如位置冲突，以返回的实际路径为准。',
+  return {kind,subject:label,target:id,warning:kind==='purge'||(kind==='resume'&&target.operation==='purge')?'永久删除后无法撤销。Telegram 原频道消息清理以服务端独立回执为准。':trashing?'此项将移入回收站，正常文件列表不再显示。':kind==='resume'?'继续已核对的同一个目录任务，不重新启动删除。':'按服务器保存的位置恢复。如位置冲突，以返回的实际路径为准。',
     lock:'trash:'+entryKind+':'+id,url:'/api/manage/trash',body,success(b){insist(b?.success===true);
       if(b.pending){const e=b.entry;const continuation=e?.kind==='folder'&&e.processing===true&&treeId(e.id)&&finite(e.trashedAt,1,Number.MAX_SAFE_INTEGER)
         ? {id:e.id,trashedAt:e.trashedAt}:null;
@@ -127,7 +126,7 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
   const invalidate=()=>{hide();epoch=ws.auth.epoch;for(const entry of queue.splice(0)){if(fence?.epoch===entry.epoch&&shareGroup(entry.command))fence.busy=false;entry.resolve();}keys.clear();waiting.clear();Object.assign(state,actionsState());};
   /** @param {Command} command @param {()=>boolean} valid */
   function stage(command,valid){if(!admitted()||!valid()||state.needsReview||shareBlocked(command)||(owner==='shares'&&!shareGroup(command)&&!command.kind.startsWith('collect-'))||held(command)||keys.has(command.lock)||pending)return false;
-    state.feedback=state.secret=state.link='';pending={command,valid,epoch,revision};state.confirmation={subject:command.subject,kind:command.kind,warning:command.warning,permanent:command.permanent};return true;}
+    state.feedback=state.secret=state.link='';pending={command,valid,epoch,revision};state.confirmation={subject:command.subject,kind:command.kind,warning:command.warning};return true;}
   async function pump(){if(worker)return;worker=true;
     try {while(queue.length){const item=queue.shift(),{command,valid}=item;const same=()=>item.epoch===ws.auth.epoch&&ws.auth.status==='admin'&&epoch===item.epoch;
       const show=()=>same()&&item.revision===revision&&ws.route.section===owner;let sent=false,receipt=false;

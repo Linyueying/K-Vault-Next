@@ -78,7 +78,7 @@ export const HomeView = {
       <div class="nv-home-grid" :class="{'nv-home-grid--member':admin && canUpload}">
         <section v-if="canUpload" class="ui-group nv-home-card nv-home-upload" aria-labelledby="nv-upload-title" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-upload-title">快速上传</h2>
-            <a v-if="admin" class="btn btn--sm" :href="w.href('transfers',{transferTab:'url'})" @click.left.exact.prevent="w.navigate('transfers',{transferTab:'url'})">
+            <a v-if="admin" :href="w.href('transfers',{transferTab:'url'})" @click.left.exact.prevent="w.navigate('transfers',{transferTab:'url'})">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 6-6m-3 8-2.3 2.3a5 5 0 0 1-7-7L5 10m7-3 2.3-2.3a5 5 0 0 1 7 7L19 14"/></svg>URL 转存</a>
           </div>
           <button type="button" class="kv-transfer-drop nv-home-drop" :class="{dragover:dragged}" :data-native-upload-ready="w.auth.checking || w.auth.covered ? null : ''"
@@ -96,7 +96,7 @@ export const HomeView = {
 
         <section v-if="admin" class="ui-group nv-home-card nv-home-types" aria-labelledby="nv-types-heading" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-types-heading">文件分类</h2>
-            <a class="btn btn--sm" :href="w.href('files',categoryRoute(''))" @click.left.exact.prevent="w.navigate('files',categoryRoute(''))">全部文件<span aria-hidden="true"> ›</span></a></div>
+            <a :href="w.href('files',categoryRoute(''))" @click.left.exact.prevent="w.navigate('files',categoryRoute(''))">全部文件<span aria-hidden="true"> ›</span></a></div>
           <div class="nv-categories"><a class="ui-row" v-for="([key,label,glyph,tone]) in categories" :key="key"
             :href="w.href('files',categoryRoute(key))" @click.left.exact.prevent="w.navigate('files',categoryRoute(key))">
             <span class="ui-row__icon nv-tile-icon" :class="tone" aria-hidden="true"><i class="kv-file-icon" :class="'kv-file-icon--'+glyph"></i></span><span>{{ label }}</span></a></div>

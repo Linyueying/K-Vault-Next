@@ -100,20 +100,13 @@ rg -n 'Design Tokens|focus-visible|prefers-reduced-motion' assets/css/design-sys
 | 从若干选项中选一个设置值 | [admin.html](admin.html)：**Show 展示样式**与后台上传存储位置，搜 `picker:showStyle`、`picker:adminUploadStorage`、`toggleCfgPicker`。 | 不用原生 `<select>`、纯操作菜单或仅样式相似的自制下拉替换。 |
 | 并列视图、标签或短过滤项 | [admin.html](admin.html) 的分享子标签及 `.seg`、`.seg__opt`；其他页面找对应现有组件。 | 不把视图导航做成持久设置，或用表单下拉替代页签。 |
 | 开或关，且表示持续状态 | [assets/css/design-system.css](assets/css/design-system.css) 的 `.switch`，参考 [admin.html](admin.html) 的 `.cfg-row--switch`。 | 不用开关执行一次性删除、刷新或下载。 |
-| 提交、取消、文件工具栏 | [基础按钮](assets/css/design-system.css) 与[工作台控件](assets/css/native-workspace-apple-controls.css)：独立操作用 `.btn` 和对应层级，见下文。 | 不为同一工具栏加第三种按钮材质；跳转用链接，原地执行用按钮。 |
+| 提交、取消、文件工具栏 | [assets/css/design-system.css](assets/css/design-system.css)：`.btn`、`.btn--primary`、`.btn--ghost`；[admin.html](admin.html) 文件工具栏用 `.tool-btn`。 | 不为同一工具栏加第三种按钮材质；跳转用链接，原地执行用按钮。 |
 | 文件命令、确认或模态编辑 | [admin.html](admin.html)：`fileActionDialog`、`.file-action-dialog`、`askConfirm`；后台原地上传用原生 `<dialog>`。 | 命令列表不是设置选项；危险操作不能只靠菜单文字变红来确认。 |
 | 非关键补充说明 | [admin.html](admin.html)：`<q-tip>` / `qTipComponent`，例如版本更新用 `glyph="?"`。 | 不把确认、错误、重试入口藏在悬停提示里。 |
 | 文件、队列、拖放、进度 | [admin.html](admin.html) 的文件页与 `adminUploadDialog`；[assets/css/transfer-console.css](assets/css/transfer-console.css) 的 `.kv-transfer-*`。 | 不为上传、收文件、下载分别发明进度条；视觉复用不意味着放宽鉴权。 |
 | 文件预览、下载与操作反馈 | [assets/js/quick-look.js](assets/js/quick-look.js)、[assets/js/download-engine.js](assets/js/download-engine.js)、[assets/js/app-core.js](assets/js/app-core.js)：`KVaultQuickLook`、`KVault.scheduleDownload`、`KVault.showToast`。 | 不用自制 iframe、Toast 或伪进度替代现有预览、待办错误与控制流程。 |
 
 这不是禁止原生控件：文件选择继续用 `<input type="file">`，模态可用原生 `<dialog>`；文件页排序和设置项优先用共享单选浮层，旧浏览器保留可用的原生回退。
-
-### 工作台独立操作按钮
-
-- **按用途，不按标签判断。** 在[工作台](index.html)里，复制、重试、取消、显示更多等独立操作，在未悬停时就要看得出可点。原地操作用 `<button type="button">`，真正提交表单才用 `type="submit"`；登录、打开分享等明确的下一步可以是带 `href` 的按钮式链接。保留链接的键盘、另开标签页和无脚本回退行为。
-- **每组只突出一个主动作。** 次要操作用 `.btn`（淡底、细边框）；主要操作加 `.btn--primary`，前景、背景成对使用 `--action-text`、`--action-bg`。撤销分享、移除记录等危险入口加 `.btn--danger`，破坏性操作的最终确认用 `.btn--danger-solid`，文案明确说明后果。设置里已有的 `.ns-btn`、`.ns-primary` 沿用同一套样式。视觉层级不改变操作权限、确认次数或禁用条件。
-- **不要把每个点击目标变成按钮。** 主导航、页签、面包屑、文件行、菜单项、目录和设置选择器用各自的选中、展开与焦点反馈；正文中的网址、文件名和说明链接保留链接样式。`.btn--ghost` 留给上下文明确的轻量控件，例如已有工具条里的关闭图标，不用它或 `.text-btn` 单独承载文字命令。
-- **尺寸与状态。** 独立按钮最小点击区为 44 × 44 CSS px（`--h-ctrl-lg`）；`.btn--sm` 缩小字号和内边距，不缩小触屏命中区。长文案和按钮组允许换行，搜索框内的操作出现时不改变工具栏高度。浅深主题下检查链接访问前后、悬停、按下、禁用、键盘焦点和强制配色；减弱动效或低性能模式下不做位移。适配限定在 `.nv-body` 内，不全局覆盖 `a`、`button` 或 `.btn`。
 
 ## 4. 必看示例：Show 展示样式与上传存储位置
 

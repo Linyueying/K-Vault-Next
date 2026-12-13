@@ -75,7 +75,7 @@ export const ConsistencySettings={
     onMounted(()=>{document.addEventListener('visibilitychange',hiding);window.addEventListener('pagehide',pageHide);});
     watch(()=>[ws.route.section,ws.route.group,ws.auth.epoch,ws.auth.status],()=>{if(ws.route.section!=='settings'||ws.route.group!=='maintenance'||ws.auth.status!=='admin')clear();});
     onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',hiding);window.removeEventListener('pagehide',pageHide);clear();});
-    const btn=(name,fn,disabled=false,primary=false)=>h('button',{type:'button',class:primary?'ns-btn ns-primary':'ns-btn',onClick:fn,disabled},name);
+    const btn=(name,fn,disabled=false)=>h('button',{type:'button',class:'ns-btn',onClick:fn,disabled},name);
     const hint=t=>h('p',{class:'ns-hint'},t);
     function mode(c,k){
       const t=k==='sample'?{kind:'sample',value:'',label:'抽样检查'}:k==='global'?{kind:'global'}:target.value;
@@ -105,8 +105,8 @@ export const ConsistencySettings={
         !target.value?hint('要检查某个文件或目录，请先在文件管理选中该项。'):null,
         ['global','folder'].includes(kind.value)?h('label',{class:'ns-tick'},[h('input',{type:'checkbox',checked:global?s.globalCheckTelegram:s.consistencyTelegram,
           disabled:running||retry>now.value,onChange:e=>{if(global)s.setGlobalConsistencyTelegram(e.target.checked);else s.setFolderConsistencyTelegram(e.target.checked);}}),'同时核对 Telegram（可能触发限流）']):null,
-        h('div',{class:'ns-actions'},[btn('开始新检查',()=>void run(c,false),running||blocked,!canResume),
-          canResume?btn('从断点继续',()=>void run(c,true),blocked,true):null,running?btn('暂停检查',()=>{c.pause();scheduleClock();}):null]),
+        h('div',{class:'ns-actions'},[btn('开始新检查',()=>void run(c,false),running||blocked),
+          canResume?btn('从断点继续',()=>void run(c,true),blocked):null,running?btn('暂停检查',()=>{c.pause();scheduleClock();}):null]),
         blocked?hint('Telegram 正在冷却，请在 '+new Date(retry).toLocaleTimeString()+' 后手动继续。受限页不会消耗游标。'):null,
         h('p',{'data-check-verdict':summary.kind,role:'status'},summary.title),
         global&&progress?hint('已扫描 '+progress.scanned+' · 已核验 '+progress.verified+' · 未核验 '+progress.unchecked+' · 抽查 '+(progress.sampled||0)+' · 发现项 '+progress.issues):null,

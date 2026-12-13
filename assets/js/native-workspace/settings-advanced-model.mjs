@@ -485,7 +485,7 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
   function prepare(kind,params={}) {
     if(!s.loaded || s.busy || !current(revision) || ws.auth.checking)return;
     pending=null;s.review='';s.issued='';s.failed=false;s.message='';
-    try{pending={...build(kind,params,revision),kind};s.review=pending.desc;}
+    try{pending=build(kind,params,revision);s.review=pending.desc;}
     catch(e){s.failed=true;s.message=settledError(e,false);}
   }
   function cancel(){pending=null;s.review='';}
@@ -502,6 +502,5 @@ export function createAdvancedSettings(ws,group,{reactive=x=>x,passkey=()=>globa
     }catch(e){if(current(rev)){s.failed=true;s.message=settledError(e,true);s.loaded=false;}}
     finally{if(current(rev))s.busy=false;}
   }
-  // Expose just the staged operation kind for confirmation styling, never its arguments.
-  return {s,get reviewKind(){return pending?.kind;},open,openPublication,stopPublication,pageShow,matchLocator,stopSeries,prepare,commit,cancel,close,conceal,dispose(){close();dead=true;}};
+  return {s,open,openPublication,stopPublication,pageShow,matchLocator,stopSeries,prepare,commit,cancel,close,conceal,dispose(){close();dead=true;}};
 }

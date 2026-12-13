@@ -90,21 +90,21 @@ export const TransferHistory={
       <button class="btn btn--sm" type="button" @click="all">{{checked.length===list.length?'取消全选':'选择全部匹配项'}}</button>
       <button class="btn btn--sm" type="button" @click="save">{{checked.length?'导出所选':'导出匹配项'}}</button>
       <template v-if="checked.length">
-        <button class="btn btn--sm" type="button" @click="copy(checked)">复制所选链接</button>
+        <button class="btn btn--ghost btn--sm" type="button" @click="copy(checked)">复制所选链接</button>
         <button class="btn btn--sm" type="button" :disabled="s.historyDownloadBusy || !checked.some(r=>r.link===r.url)" @click="tx.downloadHistory(checked.map(r=>r.identity),workspace.auth.epoch)">下载所选普通文件</button>
-        <button class="btn btn--danger btn--sm" type="button" @click="review(checked)">移除所选本机记录</button>
+        <button class="btn btn--sm" type="button" @click="review(checked)">移除所选本机记录</button>
       </template></div>
     <ol v-if="list.length" class="ntx-list"><li v-for="r in list.slice(0,count)" :key="r.identity" class="kv-transfer-card">
       <label class="ntx-check"><input type="checkbox" :checked="selected.has(r.identity)" @change="toggle(r)" :aria-label="'选择 '+r.name"></label>
       <span class="kv-transfer-card__icon" aria-hidden="true"><i :class="icon(r)"></i></span>
       <div class="kv-transfer-card__body"><div class="ntx-line"><span class="kv-transfer-card__name"><a v-if="r.link" :href="r.link" target="_blank" rel="noopener noreferrer">{{r.name}}</a><span v-else>{{r.name}} · 分享链接待核对</span></span><small>{{bytes(r.size)}}</small></div>
       <p class="kv-transfer-card__meta">{{r.folderPath || '根目录'}} · {{r.storageMode}} <template v-if="r.uploadTime"> · {{new Date(r.uploadTime).toLocaleDateString()}}</template></p>
-      <div class="ntx-row-actions"><button class="btn btn--sm" v-if="r.link===r.url" :disabled="s.historyDownloadBusy" type="button" @click="tx.downloadHistory([r.identity],workspace.auth.epoch)">下载</button><button class="btn btn--sm" v-if="r.link" type="button" @click="copy([r])">复制链接</button>
-      <button class="btn btn--sm" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">查看云端目录</button>
-      <button class="btn btn--danger btn--sm" type="button" @click="review([r])">移除本机记录</button></div></div></li></ol>
+      <div class="ntx-row-actions"><button class="btn btn--ghost btn--sm" v-if="r.link===r.url" :disabled="s.historyDownloadBusy" type="button" @click="tx.downloadHistory([r.identity],workspace.auth.epoch)">下载</button><button class="btn btn--ghost btn--sm" v-if="r.link" type="button" @click="copy([r])">复制链接</button>
+      <button class="btn btn--ghost btn--sm" v-if="workspace.auth.status==='admin'" type="button" @click="tx.close();workspace.navigate('files',{path:r.folderPath,scope:'folder',q:'',category:''})">查看云端目录</button>
+      <button class="btn btn--ghost btn--sm" type="button" @click="review([r])">移除本机记录</button></div></div></li></ol>
     <button class="btn btn--sm" v-if="list.length>count" type="button" @click="count+=60">显示更多</button>
     <details class="ntx-options ntx-group"><summary>维护本机记录</summary><div class="ntx-actions"><button class="btn btn--sm" type="button" v-if="checking" @click="stop">停止核对（{{progress}}）</button>
-    <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--danger btn--sm" type="button" @click="review(s.history)">清空本机历史…</button></div></details>
+    <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--sm" type="button" @click="review(s.history)">清空本机历史…</button></div></details>
     <div v-if="confirm" class="ntx-msg" role="group" aria-label="确认移除本机记录"><p>仅移除这 {{confirm.length}} 条本机记录，云端文件和分享不会改变。</p>
-    <button class="btn btn--sm" type="button" @click="confirm=null">保留</button> <button class="btn btn--danger-solid btn--sm" type="button" @click="remove">确认移除</button></div></template></section>`,
+    <button class="btn btn--sm" type="button" @click="confirm=null">保留</button> <button class="btn btn--sm" type="button" @click="remove">确认移除</button></div></template></section>`,
 };

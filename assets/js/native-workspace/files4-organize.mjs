@@ -138,7 +138,7 @@ export function useFileOrganizer(ws,ctx){
     return h('div',{class:'nf3-confirm'},[h('strong','目标：'+label(r.dest)),
       msg('已确认 '+marks.filter(x=>x==='已确认').length+' 项，未提交 '+marks.filter(x=>x==='未提交').length+' 项。'+(setBusy.value?'正在逐项提交。':'本次已停止，不会自动重发。')),
       h('ul',{class:'nf3-rows'},r.names.map((n,i)=>h('li',{key:i},n+' · '+marks[i]))),
-      setBusy.value&&btn('停止后续项目',()=>{if(setJob)setJob.stop=true;},{class:'btn'})]);
+      setBusy.value&&btn('停止后续项目',()=>{if(setJob)setJob.stop=true;})]);
   }
   function stage(){
     const cfg=op.value;if(!cfg)return;if(!writable(cfg)){error.value='目标已变化，未提交。请重新读取并选择。';return;}error.value='';
@@ -174,7 +174,7 @@ export function useFileOrganizer(ws,ctx){
       h('svg',{class:'nf-glyph',viewBox:'0 0 24 24','aria-hidden':'true',fill:'none',stroke:'currentColor','stroke-width':1.75,'stroke-linecap':'round'},
         [h('path',{d:'M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'})]),
       h('span',['新建',h('span',{class:'nf-folder-label'},'文件夹')])
-    ],e=>folder(p,e,'create'),{class:inMenu?undefined:'nf-new-folder','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e),{class:inMenu?undefined:'btn btn--sm'})];
+    ],e=>folder(p,e,'create'),{class:inMenu?undefined:'nf-new-folder','aria-label':titles.create,title:titles.create}),(a.needsReview||setNeedsReview.value||report.value)&&btn('核对上次整理',e=>open(null,e))];
   }
   // The software keyboard can shrink only the visual viewport, leaving dvh unchanged.
   function fitFolderDialog(el){
@@ -220,7 +220,7 @@ export function useFileOrganizer(ws,ctx){
         ...matches.slice(0,limit.value).map(node=>btn([
           folderIcon(),h('span',node.name),h('i',{class:'fas fa-chevron-right','aria-hidden':'true'})
         ],()=>enter(node.path),{key:node.path,class:'kv-command-item'})),
-        matches.length>limit.value&&btn('显示更多目录',()=>{limit.value+=40;},{class:'btn btn--block'}),
+        matches.length>limit.value&&btn('显示更多目录',()=>{limit.value+=40;},{class:'btn btn--ghost btn--block'}),
         !matches.length&&msg(term?'没有匹配的文件夹':'此处没有其他文件夹')
       ]),
       folderActions(btn('移动到此处',stage,{class:'btn btn--primary',disabled:Boolean(hint)}))
@@ -250,7 +250,7 @@ export function useFileOrganizer(ws,ctx){
     const editing=isFolder&&!confirm&&!a.busy&&!a.feedback&&!a.needsReview;
     let picker=null;
     if(cfg&&move&&!isFolder&&!confirm&&!draftSet.value&&!report.value&&!a.needsReview&&!a.busy&&!a.feedback){
-      if(!ctx.ready())picker=h('div',[msg('需要一个已核实的目标目录。'),btn('读取可用目录',()=>ctx.load(),{class:'btn'})]);
+      if(!ctx.ready())picker=h('div',[msg('需要一个已核实的目标目录。'),btn('读取可用目录',()=>ctx.load())]);
       else{
         const term=filter.value.trim().toLowerCase();
         const matches=ctx.folders().filter(p=>p.toLowerCase().includes(term));
@@ -258,7 +258,7 @@ export function useFileOrganizer(ws,ctx){
         picker=h('div',{class:'nf3-form'},[
           h('label',{class:'nf3-field'},[h('span','筛选目标目录'),h('input',{type:'search',value:filter.value,onInput:e=>{filter.value=e.target.value;limit.value=40;}})]),
           h('div',{class:'nf3-actions',role:'group','aria-label':'选择目标目录'},['',...matches.slice(0,limit.value)].map(p=>btn(label(p),()=>choose(p),{'aria-pressed':String(dest.value===p),key:'dest:'+p}))),
-          matches.length>limit.value&&btn('显示更多目录',()=>{limit.value+=40;},{class:'btn'}),msg(dest.value===null?'尚未选择位置。':'已选目标：'+label(dest.value))]);
+          matches.length>limit.value&&btn('显示更多目录',()=>{limit.value+=40;}),msg(dest.value===null?'尚未选择位置。':'已选目标：'+label(dest.value))]);
       }
     }
     return h('dialog',{class:['nf3-dialog',isFolder&&'nf-folder-dialog kv-command-surface',editing&&move&&'is-browsing'],ref:dialog,'aria-labelledby':'nf4-organize-title','data-protected':'',onCancel:e=>{e.preventDefault();close();}},[
@@ -266,28 +266,28 @@ export function useFileOrganizer(ws,ctx){
         isFolder&&h('span',{class:'nf-folder-mark'},folderIcon()),
         h('div',[h('h3',{id:'nf4-organize-title',ref:head,tabindex:-1},k?titles[k]:'核对文件整理'),
           editing&&h('p',{class:'nf-folder-source',title:cfg.path},cfg.path)]),
-        !editing&&btn('关闭',()=>close(),{class:'btn'})
+        !editing&&btn('关闭',()=>close())
       ]),
       !editing&&error.value&&msg(error.value),a.feedback&&msg(a.feedback),a.busy?msg('正在等待服务器确认，不会重复提交。'):null,
       report.value&&drawSetResult(report.value),
       (a.needsReview||setNeedsReview.value)?h('div',{class:'nf3-confirm'},[msg('上次操作未完整确认。先重新读取并核对实际目录与文件，再决定是否重新操作。'),
-        btn('重新读取文件和目录',async()=>{const n=stamp;await ctx.refresh();if(admitted()&&!ctx.ready())await ctx.load();if(n===stamp)reviewed.value=ctx.ready()&&ctx.listReady();},{class:'btn'}),
-        reviewed.value&&btn('我已核对，不自动重试',()=>{writes.reviewed();setNeedsReview.value=false;report.value=null;close();},{class:'btn btn--primary'})]):
+        btn('重新读取文件和目录',async()=>{const n=stamp;await ctx.refresh();if(admitted()&&!ctx.ready())await ctx.load();if(n===stamp)reviewed.value=ctx.ready()&&ctx.listReady();}),
+        reviewed.value&&btn('我已核对，不自动重试',()=>{writes.reviewed();setNeedsReview.value=false;report.value=null;close();})]):
       draftSet.value?h('div',{class:'nf3-confirm'},[h('strong','移动到：'+label(draftSet.value.dest)),msg(moving+' 文件夹会连同全部子目录移动。只提交一次确认，逐项执行；遇到冲突或回执不明即停，已完成的不回滚。'),
         h('ul',{class:'nf3-rows'},draftSet.value.items.map((i,n)=>h('li',{key:n},i.label+(i.command?'':' · 已在目标，不移动')))),
         draftSet.value.covered>0&&msg(draftSet.value.covered+' 项已包含在其上级目录中，不另行移动。'),
-        h('div',{class:'nf3-actions'},[btn('返回修改',()=>{draftSet.value=null;},{class:'btn'}),btn('确认：批量移动',confirmSet,{class:'btn btn--primary'})])]):
+        h('div',{class:'nf3-actions'},[btn('返回修改',()=>{draftSet.value=null;}),btn('确认：批量移动',confirmSet,{class:'btn btn--primary'})])]):
       report.value?null:confirm?h('div',{class:'nf3-confirm'},[
         !isFolder&&h('strong',confirm.subject),msg(confirm.warning),
         h('div',{class:'nf3-actions'},[
-          btn('返回修改',writes.discard,{class:'btn'}),
+          btn('返回修改',writes.discard,{class:isFolder?'btn':undefined}),
           btn(isFolder?(move?'确认移动':'确认重命名'):'确认：'+titles[confirm.kind],writes.confirm,{class:'btn btn--primary'})
         ])
       ]):
       editing?folderEditor(cfg):cfg&&!a.feedback&&!a.busy?h('form',{class:'nf3-form',onSubmit:e=>{e.preventDefault();stage();}},[
         msg(k==='move-set'?'已选择 '+cfg.items.length+' 项，请明确选择目标目录。':'row' in cfg?'文件：'+cfg.row.metadata.fileName+' · 当前目录：'+label(cfg.row.metadata.folderPath):(k==='create'?'父目录：':'当前目录：')+label(cfg.path)),
         move?picker:h('label',{class:'nf3-field'},[h('span',k==='create'?'新文件夹名称':'新名称'),h('input',{ref:input,value:field.value,required:true,maxlength:k==='rename-file'?180:512,autocomplete:'off',onInput:e=>{field.value=e.target.value;error.value='';}})]),
-        h('div',{class:'nf3-actions'},[btn('取消',()=>close(),{class:'btn'}),h('button',{type:'submit',class:'btn btn--primary',disabled:move&&dest.value===null},'核对并继续')])]):null]);
+        h('div',{class:'nf3-actions'},[btn('取消',()=>close()),h('button',{type:'submit',disabled:move&&dest.value===null},'核对并继续')])]):null]);
   }
   return {render,fileButtons,folderButtons,header,moveSelected};
 }
