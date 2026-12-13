@@ -1,4 +1,5 @@
 // @ts-check
+import {fileDialog,dialogActions} from './file-dialog.mjs';
 import {createFileToolsReader,fileToolState} from './files3-tools-read.mjs';
 import {isFolderPath} from './files2-controller.mjs';
 import {actionsState,createFileActions,fileAction,shareFence} from './files3-actions.mjs';
@@ -179,23 +180,49 @@ export function useNativeFileTools(ws,files,owner='files'){
     return h('div',{class:'nf3-actions nf-bin-tools'},[btn('核对目录任务',async()=>{await refreshPanel();if(active()&&rs.kind==='trash'&&rs.ready&&rs.next===null&&!rs.error){writes.reconcileJobs(rs.rows);error.value='已核对回收站，未自动继续任务。';}},{'aria-label':'核对目录任务状态',disabled:rs.busy||as.busy>0}),
       current&&files.mayFolder(current)&&btn('回收当前目录',e=>withFolder('trash-folder',e)),
       btn(binGlyph(true),refreshPanel,{class:'nf-icon-control','aria-label':'刷新回收站',title:'刷新回收站','aria-busy':rs.busy,disabled:rs.busy||as.busy>0})]);}
+  function undoButton(){
+    const u=as.undo;
+    return u&&btn('撤销回收：'+u.name,()=>stage('restore',u,()=>as.undo===u&&active()));
+  }
+  function trashDialog(id){
+    const pending=as.confirmation,restore=pending?.kind==='restore';
+    const danger=Boolean(pending&&!restore);
+    const title=restore?(as.undo?.kind==='folder'?'恢复文件夹':'恢复文件'):danger?'移入回收站':titles.trash;
+    return fileDialog({dialog,heading,id,title,subject:pending?.subject,close:dismiss,showClose:!pending,
+      icon:restore?'fas fa-trash-arrow-up':'fas fa-trash-can',danger},[
+      error.value&&message(error.value),
+      as.busy>0&&message(`正在确认 ${as.busy} 项操作，请勿重复提交。`),
+      !pending&&as.feedback&&message(as.feedback),
+      fence.review&&btn('前往对应分享列表核对',()=>ws.navigate('shares',{shareTab:fence.review==='bundles'?'bundles':'files'})),
+      as.needsReview&&message('未知结果不会重放。请先核对回收站和文件列表。'),
+      pending?[
+        message(restore?pending.warning:pending.kind==='trash-folder'?'文件夹及其全部内容将一起移入回收站。':'移入后，可在回收站中恢复此文件。'),
+        dialogActions(restore?writes.discard:dismiss,btn('确认：'+labels[pending.kind],writes.confirm,
+          {class:danger?'btn btn--danger-solid':'btn btn--primary'}))
+      ]:!as.busy&&h('div',{class:'nf-trash-result'},[
+        !as.needsReview&&undoButton(),
+        btn(as.needsReview?'前往回收站核对':'前往回收站',e=>visit('trash',e),{class:'btn btn--primary'})
+      ])
+    ]);
+  }
   function render(){if(!panel.value||!active())return null;const k=panel.value,l=locators.value;
     const binRows=k==='trash'&&bin();
     const animated=binRows||appearance&&rs.rows.length<=40,rowsTag=animated?Vue.TransitionGroup:'ul';
     const local=embedded(k),contextual=!local,id=inline?'nshare-panel-heading':local?'nf-bin-heading':'nf3-heading';
-    return h(local?'section':'dialog',local?{class:inline?'nshare-panel':'nshare-panel nf-bin-panel','aria-labelledby':id}:{ref:dialog,class:'nf3-dialog','data-share-surface':k==='trash'?undefined:'context','aria-labelledby':id,onCancel:e=>{e.preventDefault();dismiss();}},[
+    if(contextual&&k==='trash')return trashDialog(id);
+    return h(local?'section':'dialog',local?{class:inline?'nshare-panel':'nshare-panel nf-bin-panel','aria-labelledby':id}:{ref:dialog,class:'nf3-dialog','data-share-surface':'context','aria-labelledby':id,onCancel:e=>{e.preventDefault();dismiss();}},[
       h('div',{class:'nf3-head'},[h('h3',{id,ref:heading,tabindex:-1},titles[k]),!local&&btn('关闭',dismiss,{'aria-label':'关闭文件工具'})]),
       as.busy>0&&message(`正在确认 ${as.busy} 项操作，请勿重复提交。`),error.value&&message(error.value),as.feedback&&message(as.feedback),
       (as.needsReview||fence.review)&&h('div',{class:'nf3-confirm'},[message('未知结果不会重放。先刷新并核对实际列表，再决定下一步。'),
         fence.review&&(!inline||k!==fence.review)?btn('前往对应分享列表核对',()=>ws.navigate('shares',{shareTab:fence.review==='bundles'?'bundles':'files'})):
-          !local&&k==='trash'?btn('前往回收站核对',e=>visit('trash',e)):group([btn('重新读取并核对',async()=>{const rev=ticket;await refreshPanel();await files.refresh();reloaded.value=rev===ticket&&rs.ready&&!rs.error;}),reloaded.value&&btn('我已核对列表',()=>{writes.reviewed(k);reloaded.value=false;})])]),
+          group([btn('重新读取并核对',async()=>{const rev=ticket;await refreshPanel();await files.refresh();reloaded.value=rev===ticket&&rs.ready&&!rs.error;}),reloaded.value&&btn('我已核对列表',()=>{writes.reviewed(k);reloaded.value=false;})])]),
       as.confirmation ? h('div',{class:'nf3-confirm','data-destructive':/^(?:revoke|collect-revoke|collect-reject|collect-stop)/.test(as.confirmation.kind)?'':undefined},[h('h4',labels[as.confirmation.kind]),h('strong',as.confirmation.subject),message(as.confirmation.warning),group([btn('取消',writes.discard),btn('确认：'+labels[as.confirmation.kind],()=>writes.confirm(),{class:as.confirmation.kind==='purge'?'btn btn--danger-solid':'btn btn--primary'})])]) :
         editor.value ? drawEditor() : h('div',[as.secret&&h('div',{class:'nf3-confirm'},[message('仅此一次：保存后再关闭。'),h('input',{value:as.secret,readonly:true,'aria-label':'一次性收件链接',autocomplete:'off',spellcheck:false}),btn('复制收件链接',()=>copy(as.secret)),qrButton('collect',()=>as.secret,()=>panel.value==='links'&&Boolean(as.secret),'显示本次收件码'),btn('已保存，清除显示',()=>{writes.hide();wipe();})]),
           as.link&&group([h('a',{href:as.link,target:'_blank',rel:'noopener noreferrer'},'打开已确认分享'),btn('复制已确认分享',()=>copy(as.link)),qrButton('share',()=>as.link,()=>Boolean(as.link),'显示本次分享码')]),
           qr.value&&h('figure',{class:'nf3-qr'},[h('svg',{viewBox:`0 0 ${qr.value.size} ${qr.value.size}`,role:'img','aria-label':qr.value.label,'shape-rendering':'crispEdges'},[
             h('rect',{width:qr.value.size,height:qr.value.size,fill:'#fff'}),h('path',{d:qr.value.path,fill:'#111'})]),
             h('figcaption',qr.value.label+' · 仅在本机生成'),btn('隐藏二维码',()=>{qr.value=null;})]),
-          !contextual&&summary(k),k==='trash'&&as.undo&&btn('撤销回收：'+as.undo.name,()=>{const u=as.undo;stage('restore',u,()=>as.undo===u&&active());}),contextual?btn(k==='trash'?'前往回收站':'前往分享管理',e=>visit(k,e)):tools(k),
+          !contextual&&summary(k),k==='trash'&&undoButton(),contextual?btn('前往分享管理',e=>visit(k,e)):tools(k),
           l&&k==='inbox'&&h('div',{class:'nf3-confirm'},[message(`原频道定位 ${l.total} 条，最多显示前 100 条。`),...l.items.map(i=>h('p',i.name+' · '+i.status)),
             ['mp_cleanup','tg_discard'].includes(l.row.state)&&h('label',[h('input',{type:'checkbox',checked:checked.value,onChange:e=>{checked.value=e.target.checked;}}),' 我已在原频道核对并删除残留']),
             checked.value&&btn('登记人工核对',()=>stage('collect-confirm-telegram-cleanup',listedTarget(l.row,k),()=>rowIs(l.row,k)&&locators.value===l,{attested:true})),btn('隐藏定位信息',()=>{locators.value=null;checked.value=false;})]),

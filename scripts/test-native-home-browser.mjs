@@ -786,8 +786,24 @@ test('browser: Files commands float above list and grid, restore focus and retir
         await menu.waitFor({state:'detached'});assert.ok(await focus(file));
         await folder.click();await menu.getByRole('button',{name:'重命名文件夹'}).waitFor();
         await page.mouse.click(2,2);await menu.waitFor({state:'detached'});assert.ok(await focus(folder));
+        const panel=page.locator('dialog.nf-folder-dialog[open]');
+        if(width===320){
+          await file.click();await menu.getByRole('button',{name:'重命名',exact:true}).click();
+          const input=panel.getByLabel('新名称');
+          assert.equal(await input.inputValue(),name);
+          assert.equal(await input.getAttribute('maxlength'),'180');
+          await input.fill('资料.pdf');await panel.getByRole('button',{name:'下一步'}).click();
+          await panel.getByText(/资料\.pdf/).waitFor();await page.keyboard.press('Escape');
+          await file.click();await menu.getByRole('button',{name:'移动到…'}).click();
+          const move=panel.getByRole('button',{name:'移动到此处'});
+          assert.ok(await move.isDisabled());
+          await panel.getByRole('button',{name:'目录',exact:true}).click();
+          await move.click();await panel.getByText(/从「根目录」移动到「目录」/).waitFor();
+          await page.keyboard.press('Escape');
+        }
         await file.click();await menu.getByRole('button',{name:'移入回收站'}).click();
         await page.getByRole('button',{name:'确认：移入回收站'}).waitFor();
+        assert.equal(await panel.locator('.btn--danger-solid').count(),1);
         assert.equal(await menu.count(),0);
         if(width===390){
           const hit=await file.evaluate(async trigger=>{

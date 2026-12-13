@@ -244,7 +244,7 @@ export const FilesView = {
       else presentation.reload(keep);
       return io.sync(true);
     }
-    const organizer=useFileOrganizer(workspace,{mayFile:io.mayOpen,has:io.hasFolder,folders:()=>state.folders.map(f=>f.path),
+    const organizer=useFileOrganizer(workspace,{mayFile:io.mayOpen,has:io.hasFolder,
       children:p=>children.value.get(p)||[],crumbs:(p,enter)=>crumbs(p,enter,'目标路径'),
       ready:directoryReady,load:io.retryFolders,refresh:reload,
       listReady:()=>io.current()&&state.listReady&&!state.listError});

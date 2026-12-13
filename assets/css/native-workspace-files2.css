@@ -72,7 +72,7 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
 .nf3-rows{list-style:none;padding:0}.nf3-rows>li{padding:.65rem 0;border-top:1px solid var(--ui-separator)}.nf3-rows .nf-note{padding:.25rem 0}
 @media(max-width:540px){.nf3-dialog{inset:auto 0 0;width:100%;max-height:88dvh;padding-bottom:max(1rem,env(safe-area-inset-bottom));border-radius:var(--r-md) var(--r-md) 0 0}}
 
-/* Folder edits stay centered inside the visible viewport, including above the keyboard. */
+/* File and folder operations stay centered inside the visible viewport, including above the keyboard. */
 .nv-body .nf-view .nf-folder-dialog {
   --folder-height:100dvh;
   --folder-top:0px;
@@ -87,8 +87,13 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
 .nf-folder-dialog .nf3-head { flex:none; flex-wrap:nowrap; margin:0; gap:var(--sp-3) }
 .nf-folder-dialog .nf3-head>div { flex:1; min-width:0 }
 .nf-folder-dialog .nf3-head h3 { font-size:1.1rem; line-height:1.35; font-weight:650 }
-.nf-folder-dialog .nf-folder-source { color:var(--text-muted); font-size:.85rem; margin-top:2px; max-height:3em; overflow:auto; line-height:1.5 }
+.nf-folder-dialog .nf-folder-source { display:block; font-weight:400; color:var(--text-muted); font-size:.85rem; margin-top:2px; max-height:3em; overflow:auto; line-height:1.5 }
 .nf-folder-mark { display:grid; place-items:center; flex:none; width:42px; height:42px; font-size:22px; border-radius:var(--r-md); color:var(--nf-folder); background:color-mix(in srgb,currentColor 11%,transparent) }
+.nf-folder-mark.is-file { color:var(--primary-text) }
+.nf-folder-mark.is-danger { color:var(--c-danger-strong) }
+.nf-folder-dialog .nf3-rows { max-height:min(15rem,32dvh); overflow:auto; overscroll-behavior:contain; font-size:var(--fs-sm) }
+.nf-folder-dialog .nf-trash-result { display:grid; gap:var(--sp-2); grid-template-columns:minmax(0,1fr) }
+.nf-folder-dialog .nf-trash-result button { overflow-wrap:anywhere }
 .nf-folder-editor,.nf-folder-dialog .nf3-confirm { display:flex; flex-direction:column; gap:var(--sp-4); padding:0 }
 .nf-folder-editor [role=alert] { color:var(--c-danger-strong); font-size:var(--fs-sm) }
 .nf-folder-name { display:flex; align-items:center; gap:var(--sp-3); font-size:.94rem; font-weight:550 }
@@ -96,9 +101,9 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
 .nf-folder-name .cfg-input,.nf-folder-search input { font:inherit; font-size:16px; font-weight:400; color:var(--text-main) }
 .nf-view .nf-folder-name .cfg-input:focus,.nf-view .nf-folder-search input:focus { outline:none }
 .nf-folder-name .cfg-input:focus,.nf-folder-search:focus-within { border-color:var(--focus-ring); box-shadow:inset 0 0 0 1px var(--focus-ring) }
-.nf-folder-dialog :is(.nf-folder-actions,.nf3-actions) { display:grid; grid-template-columns:2fr 3fr; gap:var(--sp-2); flex:none }
+.nf-folder-dialog .nf-folder-actions { display:grid; grid-template-columns:2fr 3fr; gap:var(--sp-2); flex:none }
 .nf-folder-dialog .btn { min-width:0; min-height:44px; padding:0 var(--sp-2); border-radius:var(--r-md); font-size:.94rem }
-.nf-folder-dialog .btn:not([class~="btn--primary"]) { background:var(--nf-fill); border-color:transparent; color:var(--text-main) }
+.nf-folder-dialog .nf-folder-actions>.btn:first-child { background:var(--nf-fill); border-color:transparent; color:var(--text-main) }
 .nf-folder-dialog .nf-note { line-height:1.6; font-size:.92rem }
 .nf-folder-dialog.is-browsing .nf-folder-editor { flex:1; min-height:0; gap:var(--sp-2) }
 .nf-folder-path,.nf-folder-search { display:flex; align-items:center; gap:var(--sp-2); flex:none }

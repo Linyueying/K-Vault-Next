@@ -1,4 +1,5 @@
 // @ts-check
+import {fileDialog,dialogActions} from './file-dialog.mjs';
 import {createFileSpecialties,MAX_SELECTION,mayMoveTelegram,planMixedSelection,specialtyState} from './files4-specialties.mjs';
 
 /** @typedef {import('./files2-controller.mjs').FileEntry} File */
@@ -123,16 +124,16 @@ export function useFileSpecialties(ws,access){
     const plan=confirmation.value;
     if(!plan||!active())return null;
     const move=plan.kind==='move',count=plan.targets.length;
-    return h('dialog',{ref:dialog,class:'nf3-dialog','aria-labelledby':'nf4-heading',onCancel:e=>{e.preventDefault();hide();}},[
-      h('div',{class:'nf3-head'},[h('h3',{ref:heading,id:'nf4-heading',tabindex:-1},move?'确认移动到 R2':'确认批量回收'),btn('取消',hide)]),
+    return fileDialog({dialog,heading,id:'nf4-heading',title:move?'确认移动到 R2':'确认批量回收',
+      icon:move?'fas fa-cloud':'fas fa-trash-can',danger:!move,close:hide},[
       h('p',{class:'nf-note'},move?'先核对 R2 已配置，再开始迁移。原链接保持；Telegram 源副本回收状态以服务端回执为准。':'目录中所有内容一并回收；重复选中的子目录或文件不另行处理。遇到状态不明，不会重发或提交余下条目。'),
       h('ol',{class:'nf3-rows'},plan.targets.map(t=>h('li',{key:key(t)},t.kind==='folder'?'文件夹：'+t.path:'文件：'+(t.row.metadata.fileName||t.row.name)))),
-      btn(move?'核对 R2 并开始':`确认回收 ${count} 项`,()=>{
+      dialogActions(hide,btn(move?'核对 R2 并开始':`确认回收 ${count} 项`,()=>{
         if(!canStart()||confirmation.value!==plan||!plan.items.every(valid)){hide();return;}
         hide();reviewedList.value=false;
         if(move)void controller.moveR2(plan.targets[0].row);
         else {clearSelection();void controller.trashBatch(plan.items);}
-      },{class:'btn btn--primary'})]);
+      },{class:move?'btn btn--primary':'btn btn--danger-solid'}))]);
   }
   return {selection,toggle,clearSelection,fileActions,toolbar,render,selected:members,controller};
 }
