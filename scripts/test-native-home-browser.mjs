@@ -1044,6 +1044,10 @@ test('browser: mobile Files owns the directory commands, with a single dock and 
   try {
     const auth={...role.admin,airdrop:{enabled:true,nodes:[]}};
     const {page,errors}=await pageFixture(browser,{width:320,theme:'light',auth});
+    const writes=[];
+    page.on('request',req=>{
+      if(['POST','PUT','PATCH','DELETE'].includes(req.method()))writes.push(new URL(req.url()).pathname);
+    });
     page.setDefaultTimeout(4000);
     await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'模块'}]}}));
     await page.goto(origin+'/?view=files&folder='+encodeURIComponent('模块'));
@@ -1055,11 +1059,15 @@ test('browser: mobile Files owns the directory commands, with a single dock and 
     assert.equal(await files.locator('.nf-context-actions').isVisible(),false);
     assert.ok(await files.locator('.nf-list--list').count());
     const menu=files.locator('.file-action-dialog[open]');
-    await files.getByRole('button',{name:'添加',exact:true}).click();
+    const add=files.getByRole('button',{name:'添加',exact:true});
+    await add.click();
     for(const name of ['上传文件','新建文件夹','隔空投送'])assert.ok(await menu.getByRole('button',{name}).isEnabled());
-    await menu.getByText('新建文件夹').click();
-    await files.getByRole('heading',{name:'新建文件夹'}).waitFor();
-    await files.getByRole('button',{name:'关闭',exact:true}).click();
+    await menu.getByRole('button',{name:'新建文件夹',exact:true}).click();
+    const create=files.getByRole('dialog',{name:'新建文件夹',exact:true});
+    await create.getByLabel('新文件夹名称',{exact:true}).fill('取消后不应创建');
+    await create.getByRole('button',{name:'取消',exact:true}).click();
+    await create.waitFor({state:'detached'});
+    assert.ok(await add.evaluate(el=>document.activeElement===el),'cancel returns focus to 添加');
     await files.getByRole('button',{name:'更多操作'}).click();
     await menu.waitFor();
     const position=await menu.evaluate(el=>el.matches(':modal')&&el.getBoundingClientRect().left>=10);
@@ -1072,6 +1080,7 @@ test('browser: mobile Files owns the directory commands, with a single dock and 
     await page.setViewportSize({width:1200,height:800});
     await page.locator('.nv-bar .nv-account summary').waitFor();
     assert.equal(await account.count(),1);
+    assert.deepEqual(writes,[],'cancelling a filled form must not submit a write');
     assert.deepEqual(errors,[]);
   } finally {await browser.close();}
 });
