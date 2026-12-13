@@ -25,10 +25,10 @@ async function createBrowser() {
   return chromium.launch({executablePath:process.env.CHROME_PATH,args:['--no-sandbox','--disable-dev-shm-usage']});
 }
 
-async function pageFixture(browser,{width=360,theme='dark',auth=role.admin}={}) {
-  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce'});
+async function pageFixture(browser,{width=360,theme='dark',auth=role.admin,seedTheme=true,hasTouch=false}={}) {
+  const ctx=await browser.newContext({viewport:{width,height:800},colorScheme:theme,reducedMotion:'reduce',hasTouch});
   const page=await ctx.newPage(), requests=[], errors=[];
-  await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
+  if(seedTheme)await page.addInitScript(theme=>localStorage.setItem('theme',theme),theme);
   page.on('request',r=>requests.push(new URL(r.url()).pathname));
   page.on('pageerror',err=>errors.push(err.message));
   await page.route('**/*',async route=>{
@@ -1139,6 +1139,52 @@ test('browser: Files folder switcher shows hierarchy and separates opening a fol
         await panel.getByRole('button',{name:other,exact:true}).click();
         await page.waitForURL(u=>u.searchParams.get('folder')===other);
         await panel.waitFor({state:'hidden'});
+        assert.deepEqual(errors,[]);
+      } finally {await ctx.close();}
+    }
+  } finally {await browser.close();}
+});
+
+test('browser: device theme switches immediately and survives reload',
+  {skip:!enabled,timeout:35_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440]){
+      const hasTouch=width===390;
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:'light',seedTheme:false,hasTouch});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.goto(origin+'/?view=settings');
+        await page.getByRole('link',{name:/本机偏好/}).click();
+        const trigger=page.locator('.ns-choice').filter({has:page.locator('#ns-theme')}).locator('.kv-choice-trigger');
+        const choices=page.getByRole('radiogroup',{name:'外观主题',exact:true});
+        const card=page.locator('.ns-options');
+        const color=()=>card.evaluate(el=>getComputedStyle(el).backgroundColor);
+        const light=await color();
+        async function choose(label,mode){
+          const option=choices.getByText(label,{exact:true});
+          if(hasTouch){await trigger.tap();await option.tap();}
+          else {await trigger.click();await option.click();}
+          await choices.waitFor({state:'hidden'});
+          await page.waitForFunction(mode=>document.documentElement.dataset.theme===mode,mode);
+          assert.equal(await page.evaluate(()=>localStorage.getItem('theme')),mode);
+          assert.equal(await trigger.getAttribute('aria-label'),'外观主题：'+label);
+        }
+        await choose('深色','dark');
+        await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor!==light,light);
+        await choose('浅色','light');
+        await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor===light,light);
+        await choose('深色','dark');
+        await page.reload();
+        await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+        await trigger.waitFor();
+        assert.equal(await trigger.getAttribute('aria-label'),'外观主题：深色');
+        await trigger.press('ArrowDown');
+        await choices.getByRole('radio',{name:'深色',exact:true}).press('Home');
+        await choices.getByRole('radio',{name:'浅色',exact:true}).press('Enter');
+        await choices.waitFor({state:'hidden'});
+        assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+        assert.ok(await trigger.evaluate(el=>document.activeElement===el));
         assert.deepEqual(errors,[]);
       } finally {await ctx.close();}
     }
