@@ -114,9 +114,14 @@
 
       let previewRequests = new AbortController();
       let imageGestures = null;
+      let copyTimer = 0;
       window.addEventListener("pagehide", () => {
         previewRequests.abort();
         clearViewer();
+        if (copyTimer) {
+          window.clearTimeout(copyTimer);
+          setCopyFeedback(false);
+        }
       });
       window.addEventListener("pageshow", event => {
         if (event.persisted) {
@@ -1923,17 +1928,24 @@
         els.viewer.appendChild(status);
       }
 
+      function setCopyFeedback(copied) {
+        if (!copied) copyTimer = 0;
+        els.copyBtn.toggleAttribute("data-copied", copied);
+        els.copyBtn.querySelector(".ql-button__label").textContent = copied ? "已复制" : "复制直链";
+      }
+
       async function copyDirectLink() {
         if (!state.fileUrl) return;
+        const { signal } = previewRequests;
         try {
           await navigator.clipboard.writeText(state.fileUrl);
+          if (signal.aborted) return;
           if (window.KVault) KVault.showToast("直链已复制", "success");
-          els.copyBtn.textContent = "已复制";
-          window.setTimeout(() => {
-            els.copyBtn.textContent = "复制直链";
-          }, 1400);
+          setCopyFeedback(true);
+          window.clearTimeout(copyTimer);
+          copyTimer = window.setTimeout(() => setCopyFeedback(false), 1400);
         } catch {
-          window.prompt("复制直链", state.fileUrl);
+          if (!signal.aborted) window.prompt("复制直链", state.fileUrl);
         }
       }
 

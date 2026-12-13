@@ -39,7 +39,7 @@
       position: absolute; inset: -24px;
       background-size: cover; background-position: center;
       filter: blur(4px) saturate(1.08);
-      opacity: 0; transition: opacity 0.85s var(--ease-apple);
+      opacity: 0;
     }
     .spot-bg__img.is-ready { opacity: 0.52; }
     html[data-theme="dark"] .spot-bg__img.is-ready { opacity: 0.24; }
@@ -81,7 +81,7 @@
       display: flex; flex-direction: column; justify-content: center; gap: 22px;
     }
 
-    .head { text-align: center; animation: riseInSm 0.45s var(--ease-fluid); }
+    .head { text-align: center; }
     .head h1 { font-size: clamp(1.7rem, 4.2vw, 2.4rem); font-weight: 760; letter-spacing: -0.035em; }
     .head__meta {
       margin-top: 10px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
@@ -107,7 +107,6 @@
       backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
       -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
       overflow: hidden;
-      transition: box-shadow 0.28s var(--ease-fluid), border-color 0.28s var(--ease-fluid);
     }
     html[data-theme="dark"] .spotlight {
       background: rgba(15, 23, 42, 0.84);
@@ -126,7 +125,6 @@
     .omni__icon {
       width: 24px; display: grid; place-items: center;
       color: var(--primary); flex: none;
-      transition: transform 0.2s var(--ease-spring);
     }
     .omni__input {
       flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
@@ -151,14 +149,13 @@
       gap: 3px;
     }
     html[data-theme="dark"] .palette { border-top-color: rgba(148, 163, 184, 0.14); }
-    .palette.show { display: grid; animation: paneItemIn 0.2s var(--ease-fluid); }
+    .palette.show { display: grid; }
 
     .cmd {
       width: 100%; border: 0; background: transparent; color: var(--text-main);
       display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px;
       padding: 9px 10px; border-radius: var(--r-sm);
       font: inherit; text-align: left; cursor: pointer;
-      transition: background-color 0.14s ease;
     }
     .cmd:hover, .cmd.is-selected { background: rgba(var(--primary-rgb), 0.1); }
     .cmd__ico {
@@ -179,7 +176,7 @@
       background: rgba(var(--primary-rgb), 0.03);
     }
     html[data-theme="dark"] .drawer { border-top-color: rgba(148, 163, 184, 0.14); background: rgba(var(--primary-rgb), 0.05); }
-    .drawer.show { display: grid; animation: paneItemIn 0.24s var(--ease-fluid); }
+    .drawer.show { display: grid; }
     .drawer__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .drawer__title { font-size: var(--fs-sm); font-weight: 700; display: flex; align-items: center; gap: 8px; }
     .drawer__title i { color: var(--primary); }
@@ -227,9 +224,8 @@
       background: var(--glass-surface); border: 1px solid var(--glass-border);
       box-shadow: var(--shadow-soft);
       text-decoration: none; color: var(--text-main); font: inherit; cursor: pointer;
-      transition: var(--transition);
     }
-    .dock-item:hover:not(:disabled) { transform: translateY(-3px); box-shadow: var(--shadow-elevated); border-color: rgba(var(--primary-rgb), 0.4); }
+    .dock-item:hover:not(:disabled) { box-shadow: var(--shadow-elevated); border-color: rgba(var(--primary-rgb), 0.4); }
     .dock-item:disabled { opacity: 0.45; cursor: not-allowed; }
     .dock-item__ico {
       width: 38px; height: 38px; border-radius: 12px;
@@ -243,14 +239,13 @@
     /* ---------- 最近直链胶囊 ---------- */
     .recent {
       display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
-      animation: fadeIn 0.4s ease;
     }
     .recent-chip {
       display: inline-flex; align-items: center; gap: 6px; max-width: 210px;
       padding: 5px 11px; border-radius: var(--r-pill);
       background: var(--glass-subtle); border: 1px solid var(--glass-border);
       font: inherit; font-size: var(--fs-xs); font-weight: 600; color: var(--text-sub);
-      cursor: pointer; transition: var(--transition);
+      cursor: pointer;
     }
     .recent-chip:hover { border-color: rgba(var(--primary-rgb), 0.45); color: var(--primary-dark); }
     html[data-theme="dark"] .recent-chip:hover { color: var(--primary-light); }
@@ -263,7 +258,12 @@
       background: rgba(var(--primary-rgb), 0.12);
       backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     }
-    .drag-mask.show { display: grid; animation: fadeIn 0.18s ease; }
+    .drag-mask.show { display: grid; }
+    @media (prefers-reduced-motion:no-preference) {
+      html:not([data-perf=low]) .spot-bg__img { transition: opacity var(--dur-base) var(--ease-fluid); }
+      html:not([data-perf=low]) .spotlight { transition: var(--transition-state); }
+      html:not([data-perf=low]) .drag-mask.show { animation: fadeIn var(--dur-fast) var(--ease-fluid); }
+    }
     .drag-mask__box { width: min(calc(100% - var(--sp-6)), 26rem); pointer-events: none; }
     .drag-mask__box .kv-transfer-drop__hint { display: block; }
 
@@ -310,6 +310,11 @@
           type="text"
           class="omni__input"
           id="omniInput"
+          role="combobox"
+          aria-label="查找模块、接收文件或转存链接"
+          aria-autocomplete="list"
+          aria-controls="palette"
+          aria-expanded="false"
           placeholder="输入 6 位取件码、粘贴 URL 转存、拖入文件，或搜索模块…"
           autocomplete="off"
           spellcheck="false"
@@ -324,10 +329,10 @@
       <input type="file" id="airdropFileInput" multiple hidden>
 
       <!-- 命令建议列表 -->
-      <div class="palette" id="palette" role="listbox"></div>
+      <div class="palette kv-feedback" id="palette" role="listbox" aria-label="命令建议"></div>
 
       <!-- 内联运行态抽屉（快传 / URL 转存 / 隔空投送） -->
-      <div class="drawer" id="drawer">
+      <div class="drawer kv-feedback" id="drawer" role="region" aria-labelledby="drawerTitle">
         <div class="drawer__head">
           <div class="drawer__title" id="drawerTitle"><i class="fas fa-bolt"></i><span>就绪</span></div>
           <button type="button" class="btn btn--ghost btn--icon btn--sm" id="drawerCloseBtn" aria-label="关闭"><i class="fas fa-xmark"></i></button>
@@ -338,27 +343,27 @@
 
     <!-- 极简 Dock 快捷入口 -->
     <nav class="dock" id="dock" aria-label="快捷入口">
-      <a class="dock-item dock-item--primary" href="/upload.html" id="dockUpload" hidden>
+      <a class="dock-item dock-item--primary kv-press" href="/upload.html" id="dockUpload" hidden>
         <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 13v8M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2M8 17l4-4 4 4"/></svg></div>
         <span>上传台</span>
       </a>
-      <a class="dock-item" href="/admin.html" id="dockAdmin" hidden>
+      <a class="dock-item kv-press" href="/admin.html" id="dockAdmin" hidden>
         <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z"/></svg></div>
         <span>文件管理</span>
       </a>
-      <button type="button" class="dock-item" id="dockAirdrop" hidden>
+      <button type="button" class="dock-item kv-press" id="dockAirdrop" hidden>
         <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m22 2-7 20-4-9-9-4Zm-11 11L22 2"/></svg></div>
         <span>隔空投送</span>
       </button>
-      <a class="dock-item" href="/vault.html" id="dockVault">
+      <a class="dock-item kv-press" href="/vault.html" id="dockVault">
         <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15.5 7.5 2 2M21 7a5 5 0 0 1-6.8 4.7L7 19H3v-4l7.3-7.2A5 5 0 1 1 21 7Z"/></svg></div>
         <span>密码库</span>
       </a>
-      <a class="dock-item" href="/webdav.html" id="dockWebdav" hidden>
+      <a class="dock-item kv-press" href="/webdav.html" id="dockWebdav" hidden>
         <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="2" width="8" height="6" rx="1"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/></svg></div>
         <span>外部接入</span>
       </a>
-      <a class="dock-item" href="/show.html" id="dockShow">
+      <a class="dock-item kv-press" href="/show.html" id="dockShow">
         <div class="dock-item__ico"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="3" width="16" height="15" rx="2"/><circle cx="10" cy="8" r="1.5"/><path d="m5 15 4-4 3 3 3-3 6 5M3 7v13a1 1 0 0 0 1 1h13"/></svg></div>
         <span>公开展示</span>
       </a>
@@ -475,7 +480,7 @@
       $('recentBar').hidden = !show;
       if (!show) return;
       $('recentBar').innerHTML = list.map(function (it, i) {
-        return '<button type="button" class="recent-chip" data-recent="' + i + '" title="复制直链">' +
+        return '<button type="button" class="recent-chip kv-press" data-recent="' + i + '" title="复制直链">' +
           '<i class="' + KVault.fileIconClass(it.name, it.type) + '" aria-hidden="true"></i><span>' + escapeHtml(it.name || '文件') + '</span></button>';
       }).join('');
     }
@@ -494,7 +499,7 @@
 
     /* ================= 内联抽屉控制 ================= */
     function showDrawer(icon, title, html) {
-      $('palette').classList.remove('show');
+      togglePalette(false);
       $('drawerTitle').innerHTML = '<i class="fas ' + icon + '"></i><span>' + escapeHtml(title) + '</span>';
       $('drawerBody').innerHTML = html;
       $('drawer').classList.add('show');
@@ -585,13 +590,21 @@
       if (state.selectedIdx >= items.length) state.selectedIdx = 0;
 
       var shouldOpen = Boolean(showPalette && items.length && !$('drawer').classList.contains('show'));
-      $('palette').classList.toggle('show', shouldOpen);
       if (shouldOpen) renderPalette();
+      togglePalette(shouldOpen);
+    }
+
+    function togglePalette(open) {
+      $('palette').classList.toggle('show', open);
+      $('omniInput').setAttribute('aria-expanded', String(open));
+      if (open) $('omniInput').setAttribute('aria-activedescendant', 'omni-option-' + state.selectedIdx);
+      else $('omniInput').removeAttribute('aria-activedescendant');
     }
 
     function renderPalette() {
       $('palette').innerHTML = state.paletteItems.map(function (c, i) {
-        return '<button type="button" class="cmd' + (i === state.selectedIdx ? ' is-selected' : '') + '" data-cmd="' + i + '" role="option">' +
+        return '<button type="button" class="cmd kv-state' + (i === state.selectedIdx ? ' is-selected' : '') + '" data-cmd="' + i +
+          '" role="option" tabindex="-1" id="omni-option-' + i + '" aria-selected="' + (i === state.selectedIdx) + '">' +
           '<span class="cmd__ico"><i class="fas ' + c.ico + '"></i></span>' +
           '<span style="min-width:0"><div class="cmd__title">' + escapeHtml(c.title) + '</div><div class="cmd__desc">' + escapeHtml(c.desc) + '</div></span>' +
           '<span class="cmd__hint">' + escapeHtml(c.hint || '') + '</span>' +
@@ -602,37 +615,53 @@
     function executeSelected() {
       var item = state.paletteItems[state.selectedIdx] || state.paletteItems[0];
       if (!item) return;
-      $('palette').classList.remove('show');
+      togglePalette(false);
       item.run();
     }
 
     $('omniInput').addEventListener('focus', function () { updateOmniUI(true); });
+    $('omniInput').addEventListener('click', function () {
+      if (!$('palette').classList.contains('show')) updateOmniUI(true);
+    });
     $('omniInput').addEventListener('input', function () {
       state.selectedIdx = 0;
       if ($('drawer').classList.contains('show') && this.value.trim()) closeDrawer();
       updateOmniUI(true);
     });
     $('omniInput').addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowDown') {
+      if (e.isComposing) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (!state.paletteItems.length) return;
         e.preventDefault();
-        state.selectedIdx = (state.selectedIdx + 1) % state.paletteItems.length;
-        renderPalette();
-      } else if (e.key === 'ArrowUp') {
-        if (!state.paletteItems.length) return;
-        e.preventDefault();
-        state.selectedIdx = (state.selectedIdx - 1 + state.paletteItems.length) % state.paletteItems.length;
-        renderPalette();
+        if (!$('palette').classList.contains('show')) { updateOmniUI(true); return; }
+        // Retain the input and option nodes so changing selection only moves the highlight.
+        var length = state.paletteItems.length;
+        state.selectedIdx = (state.selectedIdx + (e.key === 'ArrowDown' ? 1 : -1) + length) % length;
+        $('palette').querySelectorAll('[data-cmd]').forEach(function (item, i) {
+          var active = i === state.selectedIdx;
+          item.classList.toggle('is-selected', active);
+          item.setAttribute('aria-selected', String(active));
+          if (active) {
+            $('omniInput').setAttribute('aria-activedescendant', item.id);
+            item.scrollIntoView({block:'nearest', behavior:'instant'});
+          }
+        });
       } else if (e.key === 'Enter') {
         e.preventDefault();
+        if (!$('palette').classList.contains('show') && detectInputMode(this.value).kind === 'search') {
+          updateOmniUI(true);
+          return;
+        }
         updateOmniUI(false);
         executeSelected();
       } else if (e.key === 'Escape') {
-        $('palette').classList.remove('show');
-        this.blur();
+        togglePalette(false);
+      } else if (e.key === 'Tab') {
+        togglePalette(false);
       }
     });
     $('omniGoBtn').addEventListener('click', function () { updateOmniUI(false); executeSelected(); });
+    $('palette').addEventListener('mousedown', function (e) { e.preventDefault(); });
     $('palette').addEventListener('click', function (e) {
       var btn = e.target.closest('[data-cmd]');
       if (!btn) return;
@@ -640,7 +669,7 @@
       executeSelected();
     });
     document.addEventListener('click', function (e) {
-      if (!e.target.closest('#spotlight')) $('palette').classList.remove('show');
+      if (!e.target.closest('#spotlight')) togglePalette(false);
     });
 
     /* 全局快捷键 Cmd/Ctrl+K 或 / 聚焦 */
@@ -823,17 +852,26 @@
       }
     }
 
-    function openAirdropSendPicker() {
+    function openAirdropSendPicker(changedNode) {
       if (!state.airdrop.enabled) { toast('隔空投送未启用或无可用中转节点', 'error'); return; }
       if (state.auth.authRequired && !state.auth.authenticated && !state.airdrop.guestAllowed) {
         toast('发起投送需要先登录', 'error');
         return;
       }
       var nodes = window.KVaultAirdropWire.nodes(state.airdrop.nodes);
+      if (changedNode && nodes.some(function (n) { return n.key === changedNode; })) {
+        state.airdropNode = changedNode;
+        $('drawerBody').querySelectorAll('[data-adnode]').forEach(function (button) {
+          var selected = button.dataset.adnode === changedNode;
+          button.classList.toggle('is-active', selected);
+          button.setAttribute('aria-pressed', String(selected));
+        });
+        return;
+      }
       if (!nodes.some(function (n) { return n.key === state.airdropNode; })) state.airdropNode = nodes[0] ? nodes[0].key : '';
       var nodeHtml = nodes.length > 1
         ? '<div class="row"><span class="note">中转节点：</span>' + nodes.map(function (n) {
-            return '<button type="button" class="node-pill' + (n.key === state.airdropNode ? ' is-active' : '') + '" data-adnode="' + escapeHtml(n.key) + '">' + escapeHtml(n.label) + '</button>';
+            return '<button type="button" class="node-pill kv-state' + (n.key === state.airdropNode ? ' is-active' : '') + '" aria-pressed="' + (n.key === state.airdropNode) + '" data-adnode="' + escapeHtml(n.key) + '">' + escapeHtml(n.label) + '</button>';
           }).join('') + '</div>'
         : '';
       showDrawer('fa-paper-plane', '隔空投送 · 发送文件',
@@ -843,8 +881,7 @@
       );
       $('drawerBody').querySelectorAll('[data-adnode]').forEach(function (b) {
         b.addEventListener('click', function () {
-          state.airdropNode = this.dataset.adnode;
-          openAirdropSendPicker();
+          openAirdropSendPicker(this.dataset.adnode);
         });
       });
       $('adChooseBtn').addEventListener('click', function () { $('airdropFileInput').click(); });

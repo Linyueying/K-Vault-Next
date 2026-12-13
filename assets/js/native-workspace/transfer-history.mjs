@@ -105,6 +105,11 @@ export const TransferHistory={
     <button class="btn btn--sm" v-if="list.length>count" type="button" @click="count+=60">显示更多</button>
     <details class="ntx-options ntx-group"><summary>维护本机记录</summary><div class="ntx-actions"><button class="btn btn--sm" type="button" v-if="checking" @click="stop">停止核对（{{progress}}）</button>
     <button class="btn btn--sm" v-else type="button" :disabled="!list.length" @click="scanLinks">检查匹配的失效链接</button><button class="btn btn--sm" type="button" @click="review(s.history)">清空本机历史…</button></div></details>
-    <div v-if="confirm" class="ntx-msg" role="group" aria-label="确认移除本机记录"><p>仅移除这 {{confirm.length}} 条本机记录，云端文件和分享不会改变。</p>
-    <button class="btn btn--sm" type="button" @click="confirm=null">保留</button> <button class="btn btn--sm" type="button" @click="remove">确认移除</button></div></template></section>`,
+    <transition name="collapse" @before-leave="el=>el.inert=true">
+      <div v-if="confirm" class="collapse"><div class="collapse__inner">
+        <div class="ntx-msg" role="group" aria-label="确认移除本机记录"><p>仅移除这 {{confirm.length}} 条本机记录，云端文件和分享不会改变。</p>
+          <button class="btn btn--sm" type="button" @click="confirm=null">保留</button> <button class="btn btn--sm" type="button" @click="remove">确认移除</button>
+        </div>
+      </div></div>
+    </transition></template></section>`,
 };

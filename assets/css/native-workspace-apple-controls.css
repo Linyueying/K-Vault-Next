@@ -190,7 +190,7 @@ html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-dang
 }
 @media(hover:hover) {
   .nshare .ns-row:hover { background:var(--nv-well) }
-  .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px); color:var(--nv-accent) }
+  .native-settings .ns-group:hover .ns-chevron { color:var(--nv-accent) }
 }
 @media(prefers-reduced-motion:no-preference) {
   html:not([data-perf=low]) .nf-view-toggle::before { transition:transform .28s var(--ease-apple) }
@@ -213,13 +213,27 @@ html[data-theme=dark] .nshare .ns-row-actions :is(.ns-iconbtn.is-danger,.ns-dang
     transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease,transform .12s var(--ease-press);
   }
   html:not([data-perf=low]) .nf-browser .nf-more:active { transform:scale(.92) }
-  html:not([data-perf=low]) .ntx-inline .ntx-options>summary::after,
-  html:not([data-perf=low]) .nv-body :is(.nf-view,.native-settings,.nshare,.ntx-inline)
-    :is(.ns-search,.ns-row,.ns-iconbtn,.ns-chevron) {
-    transition:background-color var(--dur-fast) var(--ease-fluid),box-shadow var(--dur-fast) var(--ease-fluid),transform var(--dur-fast) var(--ease-fluid);
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & .ntx .ntx-options>summary::after,
+    & .native-settings .ns-chevron { transition:transform var(--dur-fast) var(--ease-fluid) }
+    & :is(.ntx .ntx-options>summary,.nshare .ns-metrics summary,.nshare .nf3-actions button[aria-pressed],
+          .nshare .ns-search,.nshare .ns-row:not(.list-move,.list-enter-active,.list-leave-active)) {
+      transition:var(--transition-state)
+    }
+    & .nshare .ns-iconbtn,
+    & .nshare :where(.nshare-panel,.nshare-destination) button:where(:not([class~="btn"],[aria-pressed],.kv-choice-trigger,.kv-command-item)) {
+      transition:var(--transition-press);
+      &:active:not(:disabled) { scale:var(--press-scale); transition-duration:var(--dur-press) }
+    }
+    @media(hover:hover) {
+      & .native-settings .ns-group:hover .ns-chevron { transform:translateX(2px) }
+    }
   }
-  html:not([data-perf=low]) .nv-body :is(.ns-iconbtn,.kv-segment__item,.ns-group):not(:disabled):active { transform:scale(.97) }
 }
+.nshare :is(.ns-metrics summary,.nshare-picker button[aria-pressed]):not(:disabled):active {
+  background:var(--nv-soft); color:var(--nv-accent)
+}
+.ntx .ntx-options>summary:active { color:var(--nv-accent) }
 html[data-perf=low] .nv-body :is(.nf-view,.ntx-inline,.nshare) .kv-segment__item { transition:none }
 @media(forced-colors:active) {
   .nv-body :is(.nf-view,.nshare,.native-settings,.ntx-inline) :is(.kv-segment,.ns-group-mark,.nv-empty,.nf-actions,.file-action-dialog,.ntx-drop,.ntx-config,.ns-groups,.ns-card) { border:1px solid CanvasText }

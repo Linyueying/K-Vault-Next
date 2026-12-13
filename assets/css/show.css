@@ -96,11 +96,9 @@ a { color: inherit; }
   font-size: .83rem;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, transform 220ms var(--ease-print);
 }
 .pill svg { width: 18px; height: 18px; }
 .pill:hover { background: var(--paper); border-color: var(--accent); }
-.pill:active { transform: scale(.96); }
 .pill:disabled { cursor: wait; opacity: .6; }
 .share-status {
   position: absolute;
@@ -220,9 +218,7 @@ a { color: inherit; }
 .photo-stack {
   min-width: 0;
   padding-inline: 12px;
-  animation: fadeIn 480ms var(--ease-print) both;
 }
-.cover .photo-stack { animation: none; }
 .journal .photo-stack:nth-child(even) { margin-top: clamp(1.2rem, 6vw, 4rem); }
 .stack__heading, .stack__details, .stack__controls {
   display: flex;
@@ -405,11 +401,9 @@ a { color: inherit; }
   color: var(--ink);
   font: 1.7rem/1 var(--serif);
   cursor: pointer;
-  transition: background-color 190ms ease, color 190ms ease, border-color 190ms ease, transform 210ms var(--ease-print);
 }
 .stack__arrow { border-color: transparent; background: transparent; }
 .stack__arrow:hover { background: #e9decc90; color: var(--accent); }
-.stack__arrow:active, .lightbox__button:active { transform: scale(.92); }
 
 /* 关闭文案显示设置时隐藏卡片标题与说明（灯箱仍按需显示） */
 html[data-show-captions="off"] .stack__text,
@@ -485,7 +479,6 @@ html[data-show-style="gallery"] .journal__grid {
 .exhibition-room {
   display: grid;
   gap: 1.45rem;
-  animation: fadeIn 460ms var(--ease-print) both;
 }
 .exhibition-room__head {
   display: flex;
@@ -714,7 +707,6 @@ html[data-show-style="filmstrip"] .journal__grid {
   gap: 1.1rem;
   padding-top: 1.4rem;
   border-top: 1px solid #14151722;
-  animation: fadeIn 420ms var(--ease-print) both;
 }
 .film-chapter__bar {
   display: flex;
@@ -760,7 +752,6 @@ html[data-show-style="filmstrip"] .journal__grid {
   color: var(--ink);
   font: 1.25rem/1 var(--mono);
   cursor: pointer;
-  transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease;
 }
 .film-chapter__btn:hover {
   border-color: var(--ink);
@@ -1038,13 +1029,15 @@ html[data-show-style="filmstrip"] .lightbox__media {
   .stack__controls { gap: 0; }
   .stack__count { min-width: 2.25rem; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .pill, .show-header, .stack__arrow, .lightbox__button,
-  .gallery-tile, .film-frame, .film-chapter__btn { transition: none; }
-  .cover h1, .stack__pile { transform: none; }
-  .cover__tag { opacity: 1; }
-  .photo-stack, .exhibition-room, .film-chapter { animation: none; }
-  .stack-card, .show-lightbox::backdrop, .lightbox__bar, .lightbox__footer, .lightbox__media-wrap::before { transition: none; }
-  .stack-card[data-depth] { translate: none; }
-  .stack-card__media img, .gallery-tile__media img, .film-frame__media img { transform: none; transition: none; }
+/* Same switch as the lightbox and scroll choreography. Preserve the authored
+   stack layout and direct drag; only decorative motion goes away. */
+html[data-show-static] :is(.show-header, .stack-card, .gallery-tile, .film-frame, .lightbox__bar, .lightbox__footer),
+html[data-show-static] .show-lightbox::backdrop,
+html[data-show-static] .lightbox__media-wrap::before { transition: none; }
+html[data-show-static] :is(.cover h1, .stack__pile, .gallery-tile, .film-frame) { transform: none; }
+html[data-show-static] .cover__tag { opacity: 1; }
+html[data-show-static] .stack-card[data-depth] { translate: none; }
+html[data-show-static] .stack-card__media img,
+html[data-show-static] :is(.gallery-tile, .film-frame) :is(.gallery-tile__media, .film-frame__media) img {
+  transform: none; transition: none;
 }

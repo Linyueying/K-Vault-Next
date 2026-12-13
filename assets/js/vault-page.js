@@ -319,6 +319,29 @@ setTimeout(function () {
       invalidateVaultSession = function () { self.invalidateSession(); };
       this.enqueueSave = KVault.debounce(function () { self._runSave(); }, 900);
       this.restoreUi();
+      // Animate only a user change of scope or a return to the phone list.
+      // No record snapshots, search keystrokes, first unlock or periodic refresh.
+      this.$watch(function () {
+        return this.phase === "unlocked" && {
+          view: this.uiView, type: this.filterType, folder: this.filterFolder, conflict: this.filterConflict
+        };
+      }, function (next, prev) {
+        if (!prev || !next || next.view !== "list" || document.documentElement.dataset.perf === "low" ||
+            !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) return;
+        if (next.type === prev.type && next.folder === prev.folder && next.conflict === prev.conflict &&
+            !window.matchMedia("(max-width: 860px)").matches) return;
+        var list = document.querySelector(".vault-list > :is(.list-arrival, .empty-state)");
+        if (!list || list.classList.contains("kv-feedback")) return;
+        function settle(event) {
+          if (event.target !== list || event.animationName !== "kv-content-in") return;
+          list.classList.remove("kv-feedback");
+          list.removeEventListener("animationend", settle);
+          list.removeEventListener("animationcancel", settle);
+        }
+        list.addEventListener("animationend", settle);
+        list.addEventListener("animationcancel", settle);
+        list.classList.add("kv-feedback");
+      }, { flush: "post" });
       try { localStorage.removeItem("kvault.vault.iconCache"); } catch (e) {}
       this.restoreUnlockGuard();
       this.init();
@@ -1721,6 +1744,7 @@ setTimeout(function () {
       var latest;
       var controller = new AbortController();
       var options = { passive: true, signal: controller.signal };
+      function enabled() { return preference.matches && document.documentElement.dataset.perf !== "low"; }
       function reset() {
         cancelAnimationFrame(frame);
         frame = 0;
@@ -1728,11 +1752,12 @@ setTimeout(function () {
         element.style.removeProperty("--seal-tilt-y");
       }
       element.addEventListener("pointermove", function (event) {
-        if (!preference.matches || event.pointerType === "touch") return;
+        if (!enabled() || event.pointerType === "touch") return;
         latest = event;
         if (frame) return;
         frame = requestAnimationFrame(function () {
           frame = 0;
+          if (!enabled()) { reset(); return; }
           var rect = element.getBoundingClientRect();
           var x = (latest.clientX - rect.left) / rect.width - .5;
           var y = (latest.clientY - rect.top) / rect.height - .5;

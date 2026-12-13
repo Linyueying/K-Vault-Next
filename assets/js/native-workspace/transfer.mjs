@@ -286,11 +286,13 @@ function transferSurface(inline){return {
               <label v-if="isAdmin" class="ntx-setting">并行传输<span class="ui-switch"><input v-model="s.parallel" @change="tx.savePreference('parallelUpload')" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
               <label v-if="isAdmin" class="ntx-setting">单文件超限时使用备用节点<span class="ui-switch"><input v-model="s.overflow" @change="tx.cancelProbe();tx.savePreference('overflowFallback')" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
               <label v-if="isAdmin" class="ntx-setting">上传时设置分享选项<span class="ui-switch"><input v-model="s.shareEnabled" type="checkbox" role="switch"><span aria-hidden="true"></span></span></label>
-              <template v-if="isAdmin && s.shareEnabled">
-                <label class="ntx-setting">自定义短链<input v-model="s.slug" maxlength="64" placeholder="可选"></label>
-                <label class="ntx-setting">访问密码<input v-model="s.password" type="password" maxlength="200" autocomplete="off" placeholder="可选"></label>
-                <div class="ntx-setting"><label for="ntx-ttl">有效期</label><span class="kv-choice"><select id="ntx-ttl" aria-label="有效期" v-model.number="s.ttl" v-product-choice><option v-for="([v,t]) in [[0,'不限'],[3600,'1 小时'],[86400,'1 天'],[604800,'7 天'],[2592000,'30 天'],[31536000,'365 天']]" :key="v" :value="v">{{t}}</option></select></span></div>
-              </template>
+              <transition v-if="isAdmin" name="collapse" @before-leave="el=>el.inert=true">
+                <div v-if="s.shareEnabled" class="collapse ntx-share-options"><div class="collapse__inner">
+                  <label class="ntx-setting">自定义短链<input v-model="s.slug" maxlength="64" placeholder="可选"></label>
+                  <label class="ntx-setting">访问密码<input v-model="s.password" type="password" maxlength="200" autocomplete="off" placeholder="可选"></label>
+                  <div class="ntx-setting"><label for="ntx-ttl">有效期</label><span class="kv-choice"><select id="ntx-ttl" aria-label="有效期" v-model.number="s.ttl" v-product-choice><option v-for="([v,t]) in [[0,'不限'],[3600,'1 小时'],[86400,'1 天'],[604800,'7 天'],[2592000,'30 天'],[31536000,'365 天']]" :key="v" :value="v">{{t}}</option></select></span></div>
+                </div></div>
+              </transition>
             </details>
           </div>
           <template v-if="s.tab==='queue'">

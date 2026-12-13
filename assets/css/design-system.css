@@ -103,12 +103,18 @@
   --ease-fluid: cubic-bezier(0.16, 1, 0.3, 1);      /* expo-out：元素入场 */
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1); /* 回弹：开关 / 弹窗 */
   --ease-press: cubic-bezier(0.4, 0, 0.2, 1);       /* 按压反馈 */
+  --dur-press: 0.09s;
+  --press-scale: 0.97;
   --dur-fast: 0.16s;
   --dur-base: 0.24s;
   --dur-slow: 0.34s;
   --transition-control: background-color var(--dur-fast) var(--ease-press),
                         color var(--dur-fast) var(--ease-press),
                         border-color var(--dur-fast) var(--ease-press);
+  --transition-state: var(--transition-control),
+                      box-shadow var(--dur-fast) var(--ease-fluid),
+                      opacity var(--dur-fast) var(--ease-fluid);
+  --transition-press: var(--transition-state), scale var(--dur-fast) var(--ease-fluid);
   --dur-enter: 0.5s;
   /* L4：原本是 `all var(--dur-base) var(--ease-fluid)`。`all` 会让浏览器监听该元素
      上**所有**属性的变化，其中 width / height / padding / margin 这类布局属性一旦
@@ -293,7 +299,6 @@ body {
   cursor: pointer;
   white-space: nowrap;
   text-decoration: none;
-  transition: var(--transition);
   -webkit-tap-highlight-color: transparent;
   /* L6：原本这里有 will-change: transform，已删。按钮是全站数量最多、且几乎每张
      版面都有一堆的元素 —— 给 .btn 常驻提层等于「每个按钮都占一个合成层」，
@@ -301,16 +306,10 @@ body {
      自动提升并在结束后回收，效果不变，只是不再提前预热那一帧。 */
 }
 .btn i { font-size: 0.76rem; }
-.btn:hover:not(:disabled) {
+.btn:hover:not(:disabled,[aria-disabled="true"]) {
   color: var(--primary);
   border-color: rgba(var(--primary-rgb), 0.42);
   background: rgba(var(--primary-rgb), 0.06);
-  transform: translateY(-1px);
-}
-.btn:active:not(:disabled) {
-  transform: scale(0.955);
-  transition-duration: 0.09s;
-  transition-timing-function: var(--ease-press);
 }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
@@ -349,15 +348,13 @@ body {
   font: inherit; font-size: var(--fs-md); font-weight: 590;
   letter-spacing: -0.005em; color: var(--primary);
   cursor: pointer; white-space: nowrap;
-  transition: opacity var(--dur-fast), transform 0.1s var(--ease-press), color var(--dur-fast);
 }
-.text-btn:active { opacity: 0.45; transform: scale(0.94); }
+.text-btn:active:not(:disabled,[aria-disabled="true"]) { opacity: 0.82; }
 .text-btn--strong { font-weight: 700; }
 .text-btn--danger { color: var(--c-danger); }
 .text-btn--danger.armed {
   color: #fff; background: var(--c-danger);
   border-radius: var(--r-xs); padding: var(--sp-1) var(--sp-3);
-  animation: pop 0.28s var(--ease-apple);
 }
 
 /* 兼容别名：旧页面用的单连字符写法 / 无修饰符写法，统一指向上面的实现。
@@ -372,7 +369,6 @@ body {
 .btn-primary:hover:not(:disabled),
 .btn.primary:hover:not(:disabled) {
   color: #fff;
-  transform: translateY(-1px);
   box-shadow: 0 5px 14px rgba(var(--primary-rgb), 0.36);
 }
 .btn-primary:disabled,
@@ -404,14 +400,43 @@ body {
   background: linear-gradient(135deg, #f43f5e, #e11d48);
   color: #fff;
   border-color: transparent;
-  transform: translateY(-1px);
   box-shadow: 0 6px 18px rgba(225, 29, 72, 0.4);
 }
-.btn--danger-solid:active:not(:disabled) {
-  transform: scale(0.96);
-  transition-duration: 0.09s;
-  transition-timing-function: var(--ease-press);
+
+/* 行级选中只变已有色面，独立操作再叠加按压。scale 不占用定位、菜单和
+   拖动所用的 transform；不在悬停时挪动命中框。只为明确的交互组件启用。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered]))
+    :is(.kv-state, .ui-row:is(a,button), .ui-bento__card, .sync-dot) {
+    transition: var(--transition-state);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered]))
+    :is(.password-gate-form input, .input, .select, .textarea) {
+    transition: var(--transition-control);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered]))
+    :is(.kv-press, .btn, .text-btn, .ui-btn, .ui-copy, .ui-sheet__close, .ui-seg__btn, .kv-segment__item,
+        .toast__action, .kv-inapp__btn, .kv-inapp__close, .password-gate-form button, .sync-dot-btn,
+        .kv-theme, .theme-floating-toggle, .kv-icon-btn, .kv-nav-toggle, .kv-pill-btn) {
+    transition: var(--transition-press);
+    &:active:not(:disabled, [disabled], [aria-disabled="true"], [inert]) {
+      scale: var(--press-scale);
+      transition-duration: var(--dur-press);
+      transition-timing-function: var(--ease-press);
+    }
+  }
+  /* 只在操作后的反馈出现时过渡；更新正文或重新开启动效不重播。 */
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-feedback {
+    transition: opacity var(--dur-fast) var(--ease-fluid), translate var(--dur-fast) var(--ease-fluid);
+  }
+  @starting-style {
+    :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-feedback {
+      opacity: .6;
+      translate: 0 4px;
+    }
+  }
 }
+@keyframes kv-content-in { from { opacity: .6; translate: 0 4px; } }
 
 /* ==========================================================================
    5. 表单控件
@@ -426,9 +451,6 @@ body {
   color: var(--text-main);
   font: inherit;
   font-size: var(--fs-md);
-  transition: border-color var(--dur-base) var(--ease-apple),
-              box-shadow var(--dur-base) var(--ease-apple),
-              background var(--dur-base) var(--ease-apple);
 }
 .textarea { height: auto; min-height: 88px; padding: var(--sp-2) var(--sp-3); line-height: 1.6; resize: vertical; }
 .input:focus, .select:focus, .textarea:focus {
@@ -446,7 +468,7 @@ body {
 .field-help { font-size: 0.7rem; color: var(--text-muted); line-height: 1.5; }
 
 /* ==========================================================================
-   6. 开关 —— 全站唯一实现（44×26，回弹 + 按压拉伸）
+   6. 开关 —— 两种现有结构共享轨道与滑块的过渡，状态始终由 input 决定
    ========================================================================== */
 .switch {
   position: relative;
@@ -461,7 +483,6 @@ body {
   position: absolute; inset: 0;
   border-radius: 999px;
   background: #e2e5ea;
-  transition: background 0.28s var(--ease-apple);
 }
 html[data-theme="dark"] .switch__track { background: rgba(148, 163, 184, 0.28); }
 .switch__thumb {
@@ -470,18 +491,23 @@ html[data-theme="dark"] .switch__track { background: rgba(148, 163, 184, 0.28); 
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
-  /* L4：原本这里还过渡 `width 0.2s` —— width 是布局属性，按下时逐帧 layout。
-        开关的「按压反馈」用 transform 表达即可，删掉 width 的那条。 */
-  transition: transform 0.34s var(--ease-spring);
 }
-/* L4：按下反馈原本是 `width: 24px` —— 布局属性，按下期间逐帧 layout。
-       改用 transform 表达（原位轻微缩小）。必须用 :not(:checked) 限定，
-       否则会和下面 checked 态那条 translateX 抢同一个 transform。 */
-.switch input:not(:checked):active + .switch__track + .switch__thumb { transform: scale(0.94); }
 .switch input:checked + .switch__track { background: var(--primary); }
 .switch input:checked + .switch__track + .switch__thumb { transform: translateX(20px); }
-.switch input:checked:active + .switch__track + .switch__thumb { transform: translateX(17px) scale(0.94); }
 .switch input:focus-visible + .switch__track { box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.25); }
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) :is(.switch__track, .ui-switch span) {
+    transition: background-color var(--dur-fast) var(--ease-press);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .switch__thumb,
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .ui-switch span::after {
+    transition: transform var(--dur-base) var(--ease-fluid), scale var(--dur-fast) var(--ease-press);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .switch input:active:enabled ~ .switch__thumb,
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .ui-switch input:active:enabled + span::after {
+    scale: .94;
+  }
+}
 
 /* ==========================================================================
    7. 加载指示器 —— 全站唯一实现（34px，--sm 20px，--lg 44px）
@@ -535,15 +561,11 @@ html[data-theme="dark"] .toast-stack {
                   inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .toast-row {
-  --toast-exit-duration: 280ms;
   display: grid;
   grid-template-rows: 1fr;
 }
 .toast-row__inner { min-height: 0; }
-.toast-row.is-leaving {
-  grid-template-rows: 0fr;
-  transition: grid-template-rows var(--toast-exit-duration) var(--ease-out);
-}
+.toast-row.is-leaving { display: none; }
 .toast {
   pointer-events: auto;
   display: flex;
@@ -564,11 +586,21 @@ html[data-theme="dark"] .toast-stack {
   font-size: 0.82rem;
   font-weight: 600;
   line-height: 1.4;
-  animation: toastCapsuleIn 420ms var(--ease-out) both;
 }
-.toast-row.is-leaving .toast {
-  pointer-events: none;
-  animation: toastCapsuleOut var(--toast-exit-duration) var(--ease-press) both;
+/* app-core 先 inert 再等待 toastCapsuleOut；静态模式不等待计时器才隐藏。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .toast-row {
+    & .toast { animation: toastCapsuleIn var(--dur-base) var(--ease-fluid) backwards; }
+    &.is-leaving {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows var(--dur-fast) var(--ease-press);
+    }
+    &.is-leaving .toast {
+      pointer-events: none;
+      animation: toastCapsuleOut var(--dur-fast) var(--ease-press) forwards;
+    }
+  }
 }
 .toast i { flex: none; color: var(--primary); }
 .toast.success i { color: var(--toast-success); }
@@ -637,21 +669,11 @@ html[data-theme="dark"] .toast-stack {
   width: 22px; height: 22px;
   border-radius: 50%;
   border: 1.5px solid rgba(100, 116, 139, 0.45);
-  /* L2：原先由 <transition name="check"> 在这里补间 width + margin-right +
-     border-width —— 三个都是布局属性，每帧都要 layout，而它挂在 v-for 里，
-     100 行就是 100 个 Transition 实例。
-     现在模板侧改成纯 v-if，挂载时由这条 animation 直接播 pop（只有 opacity
-     与 transform，纯合成）。代价是失去「宽度撑开」的补间，选择圈改为直接出现。 */
-  animation: pop 0.28s var(--ease-apple) both;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 0.6rem;
   color: transparent;
-  transition: background var(--dur-base) var(--ease-spring),
-              border-color var(--dur-base) var(--ease-spring),
-              color var(--dur-base) var(--ease-spring),
-              transform var(--dur-base) var(--ease-spring);
 }
 /* 44px 隐形热区：移动端更好点 */
 .check::after {
@@ -661,12 +683,20 @@ html[data-theme="dark"] .toast-stack {
   width: 44px; height: 44px;
   transform: translate(-50%, -50%);
 }
-.check i { transform: scale(0.5); transition: transform var(--dur-base) var(--ease-spring); pointer-events: none; }
+.check :is(i,svg) { transform: scale(0.5); pointer-events: none; }
 .check.on { background: var(--primary); border-color: var(--primary); color: #fff; }
-.check.on i { transform: scale(1); animation: pop 0.32s var(--ease-spring); }
+.check.on :is(i,svg) { transform: scale(1); }
 .check:hover { border-color: var(--primary); }
-.check:active { transform: scale(0.9); }
 .check input { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; pointer-events: none; }
+/* 选择已有项目时才改变勾号，不为新载入的每一行播放入场。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .check {
+    transition: var(--transition-control);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .check :is(i,svg) {
+    transition: transform var(--dur-fast) var(--ease-fluid);
+  }
+}
 
 .progress {
   height: 4px;
@@ -681,9 +711,11 @@ html[data-theme="dark"] .toast-stack {
   transform: scaleX(0);
   border-radius: var(--r-pill);
   background: linear-gradient(90deg, var(--primary-light), var(--primary));
-  transition: transform 0.4s var(--ease-fluid), background 0.3s var(--ease-apple);
-  /* L6：原本常驻 will-change: transform。进度条在上传队列里是「每条一个」，
-     一下上百个任务就是上百个合成层。scaleX 过渡进行中浏览器照样会临时提层。 */
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .progress__val {
+    transition: transform var(--dur-fast) var(--ease-fluid);
+  }
 }
 .progress--lg { height: 8px; margin-top: var(--sp-2); }
 
@@ -711,8 +743,6 @@ html[data-theme="dark"] .toast-stack {
   display: inline-block;
   background: var(--text-muted);
   box-shadow: 0 0 0 0 rgba(0, 0, 0, 0);
-  transition: background var(--dur-base) var(--ease-apple),
-              box-shadow var(--dur-base) var(--ease-apple);
 }
 /* L5：三态的呼吸/告警 animation 已删除 —— box-shadow 的扩散动画不是合成器属性，
    每帧都要重绘，而同步状态点常驻屏幕上。背景色是状态本体，务必保留。 */
@@ -734,11 +764,8 @@ html[data-theme="dark"] .toast-stack {
   border: 0; background: none; cursor: pointer;
   border-radius: var(--r-pill);
   line-height: 0;
-  transition: background var(--dur-base) var(--ease-apple),
-              opacity 0.25s var(--ease-apple);
 }
 .sync-dot-btn:hover { background: var(--glass-subtle); }
-.sync-dot-btn:active { transform: scale(0.92); transition-duration: 0.09s; }
 .sync-dot-btn:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -751,7 +778,11 @@ html[data-theme="dark"] .toast-stack {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.25s var(--ease-apple), visibility 0s linear 0.25s;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .sync-dot-btn.is-idle {
+    transition: opacity var(--dur-fast) var(--ease-fluid), visibility 0s var(--dur-fast);
+  }
 }
 
 /* ==========================================================================
@@ -918,8 +949,14 @@ html[data-theme="dark"] .toast-stack {
 .collapse > * { min-height: 0; min-width: 0; }
 .collapse-enter-active > *,
 .collapse-leave-active > * { overflow: hidden; }
-.collapse-enter-active { animation: collapseIn 0.5s var(--ease-apple) both; }
-.collapse-leave-active { animation: collapseOut 0.44s var(--ease-apple) both; }
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .collapse-enter-active {
+    animation: collapseIn var(--dur-base) var(--ease-fluid) both;
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .collapse-leave-active {
+    animation: collapseOut var(--dur-base) var(--ease-fluid) both;
+  }
+}
 
 /* —— 离场中的节点必须停止响应指针（本项目最容易漏的一条）——
    Vue 的 <transition> 在 leave 期间**不移除元素**：DOM 节点连同它的 opacity /
@@ -938,7 +975,7 @@ html[data-theme="dark"] .toast-stack {
 .taskAct-leave-active,
 .menu-leave-active,
 .bar-leave-active,
-.count-leave-active { pointer-events: none; }
+.count-leave-active { pointer-events: none; interactivity: inert; }
 
 /* —— 面板外阴影在展开/收起期间的「抽搐」 ——
    上面那条 overflow:hidden 是收到 0 高度的必要条件，但它同时会裁掉面板的
@@ -962,8 +999,7 @@ html[data-theme="dark"] .toast-stack {
 @keyframes countOut { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.6) translate3d(0, 6px, 0); } }
 
 /* 上传队列整卡进出 */
-@keyframes taskIn  { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
-@keyframes taskOut { from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } to { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.98); } }
+@keyframes taskOut { to { opacity: 0; translate: 0 -4px; } }
 
 /* Indeterminate transfer meter: 34% segment traveling across a clipped track. */
 @keyframes adminTransferPending {
@@ -1031,29 +1067,32 @@ html[data-theme="dark"] .toast-stack {
 .ctrl-enter-from   { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.96); }
 .ctrl-leave-to     { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.98); }
 
-@keyframes toastCapsuleIn {
-  0% { opacity: 0; transform: translate3d(0, -26px, 0) scale(0.94); }
-  66% { opacity: 1; transform: translate3d(0, 3px, 0) scale(1.01); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
-@keyframes toastCapsuleOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  to { opacity: 0; transform: translate3d(0, -18px, 0) scale(0.96); }
-}
+@keyframes toastCapsuleIn { from { opacity: 0; translate: 0 -8px; } }
+@keyframes toastCapsuleOut { to { opacity: 0; translate: 0 -8px; } }
 
 /* 列表项（transition-group）：离场必须脱离文档流，否则剩余项要等它淡完才「跳」上来 */
 .list { position: relative; }
-.list-enter-active { animation: taskIn 0.28s var(--ease-fluid) both; }
 .list-leave-active {
-  animation: taskOut 0.18s var(--ease-press) both;
   position: absolute; left: 0; right: 0;
-  width: 100%; pointer-events: none;
+  width: 100%; pointer-events: none; interactivity: inert;
 }
-.list-move { transition: transform 0.32s var(--ease-apple); }
-
-/* 上下文菜单 */
-.menu-enter-active { animation: menuIn 0.3s var(--ease-spring) both; transform-origin: inherit; }
-.menu-leave-active { animation: menuOut 0.18s var(--ease-press) both; transform-origin: inherit; }
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .list-enter-active {
+    animation: kv-content-in var(--dur-fast) var(--ease-fluid) backwards;
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .list-leave-active {
+    animation: taskOut var(--dur-fast) var(--ease-press) forwards;
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .list-move {
+    transition: transform var(--dur-base) var(--ease-fluid);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .menu-enter-active {
+    animation: menuIn var(--dur-base) var(--ease-fluid) both; transform-origin: inherit;
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .menu-leave-active {
+    animation: menuOut var(--dur-fast) var(--ease-press) both; transform-origin: inherit;
+  }
+}
 .menu-enter-from,
 .menu-leave-to { opacity: 1; }
 
@@ -1066,10 +1105,6 @@ html[data-theme="dark"] .toast-stack {
   animation: actionOut 0.16s var(--ease-press) both;
 }
 .taskAct-enter-active { animation: actionIn 0.26s var(--ease-fluid) both; }
-
-/* 选择圈：L2 已删除。原先这里补间 width + margin-right + border-width —— 三个都是
-   布局属性，每帧 layout；现在由 .check 自身的 `animation: pop` 承担进场（见上文
-   .check 处的注释），这几个 -enter/-leave 类随之作废。 */
 
 /* 高度展开（grid-template-rows 真插值 + transition-duration 作为 Vue 的时长信号） */
 .tree-children { display: grid; grid-template-rows: 1fr; min-height: 0; }
@@ -1358,26 +1393,32 @@ html[data-theme="dark"] .toast-stack {
 }
 .preview-backdrop { --overlay-blur: 14px; }
 
-:is(.sheet-enter-active, .dialog-enter-active, .veil-enter-active) {
-  transition: opacity var(--overlay-enter) var(--ease-apple);
-}
 :is(.sheet-leave-active, .dialog-leave-active, .veil-leave-active) {
-  transition: opacity var(--overlay-leave) var(--ease-press);
-  pointer-events: none;
+  pointer-events: none; interactivity: inert;
 }
-:is(.sheet-enter-from, .dialog-enter-from, .veil-enter-from,
-    .sheet-leave-to, .dialog-leave-to, .veil-leave-to) { opacity: 0; }
-.sheet-enter-active .modal,
-.dialog-enter-active :is(.modal, .dialog-panel, .modal-card) {
-  transition: transform var(--overlay-enter) var(--ease-apple);
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) {
+    & :is(.sheet-enter-active, .dialog-enter-active, .veil-enter-active) {
+      transition: opacity var(--overlay-enter) var(--ease-apple);
+    }
+    & :is(.sheet-leave-active, .dialog-leave-active, .veil-leave-active) {
+      transition: opacity var(--overlay-leave) var(--ease-press);
+    }
+    & :is(.sheet-enter-from, .dialog-enter-from, .veil-enter-from,
+          .sheet-leave-to, .dialog-leave-to, .veil-leave-to) { opacity: 0; }
+    & .sheet-enter-active .modal,
+    & .dialog-enter-active :is(.modal, .dialog-panel, .modal-card) {
+      transition: transform var(--overlay-enter) var(--ease-apple);
+    }
+    & .sheet-leave-active .modal,
+    & .dialog-leave-active :is(.modal, .dialog-panel, .modal-card) {
+      transition: transform var(--overlay-leave) var(--ease-press);
+    }
+    & :is(.sheet-enter-from, .sheet-leave-to) .modal { transform: translate3d(0, 100%, 0); }
+    & .dialog-enter-from :is(.modal, .dialog-panel, .modal-card) { transform: translateY(12px) scale(0.96); }
+    & .dialog-leave-to :is(.modal, .dialog-panel, .modal-card) { transform: translateY(8px) scale(0.98); }
+  }
 }
-.sheet-leave-active .modal,
-.dialog-leave-active :is(.modal, .dialog-panel, .modal-card) {
-  transition: transform var(--overlay-leave) var(--ease-press);
-}
-:is(.sheet-enter-from, .sheet-leave-to) .modal { transform: translate3d(0, 100%, 0); }
-.dialog-enter-from :is(.modal, .dialog-panel, .modal-card) { transform: translateY(12px) scale(0.96); }
-.dialog-leave-to :is(.modal, .dialog-panel, .modal-card) { transform: translateY(8px) scale(0.98); }
 
 /* Native admin file modals use the same offsets; leave may interrupt enter. */
 @keyframes adminFileDialogIn{from{opacity:0;transform:translateY(12px) scale(.96)}}
@@ -1549,7 +1590,6 @@ html[data-theme="dark"] .toast-stack {
   background: var(--surface-2);
   color: inherit;
   outline: none;
-  transition: var(--transition);
 }
 .password-gate-form input:focus { border-color: var(--primary); }
 .password-gate-form button {
@@ -1563,7 +1603,6 @@ html[data-theme="dark"] .toast-stack {
   padding: 10px 16px;
   cursor: pointer;
   white-space: nowrap;
-  transition: var(--transition);
 }
 .password-gate-form button:hover:not(:disabled) { background: var(--primary-dark); }
 .password-gate-form button:disabled { opacity: 0.6; cursor: progress; }
@@ -1596,14 +1635,8 @@ html[data-theme="dark"] .toast-stack {
 /* ==========================================================================
    14. 性能分级 & 无障碍降级
    ========================================================================== */
-/* 无关的视图或菜单过渡不改变其他玻璃面的滤镜。 */
-/* 灵动引擎关闭（html[data-perf="low"]）：只撤「贵」的部分，保留入场质感。
-   早先这里是「动画全停」（duration 压到 0.01ms），代价是把弹簧手感也一起杀掉了。
-   现在改为：
-     - 撤掉 backdrop-filter（每帧都要重算模糊，是低端设备最大开销）
-     - 撤掉常驻/循环动画（ambient-orb、spin 之类会持续占 GPU）
-     - **保留**一次性的 transform + opacity 入场过渡（纯合成，开销极低）
-   这样低端设备也能拿到与高端一致的入场观感，而不再是「啪」一下出现。 */
+/* 低性能档关闭模糊与循环。交互过渡在对应组件中显式启用，不能通过
+   缩短全站时长来处理：延迟、未播放的离场终帧都可能短暂遮住控件。 */
 html[data-perf="low"] *,
 html[data-perf="low"] *::before,
 html[data-perf="low"] *::after {
@@ -1628,12 +1661,7 @@ html[data-perf="low"] .sync-dot {
   animation: none !important;
 }
 
-html[data-perf="low"] .toast {
-  background: var(--glass-elevated);
-  animation-duration: 320ms;
-}
-html[data-perf="low"] .toast-row { --toast-exit-duration: 180ms; }
-html[data-perf="low"] .toast-row.is-leaving .toast { animation-duration: var(--toast-exit-duration); }
+html[data-perf="low"] .toast { background: var(--glass-elevated); }
 @media (prefers-contrast: more) {
   .toast { background: var(--glass-elevated); border-color: var(--glass-border-ice); }
 }
@@ -1713,7 +1741,6 @@ html[data-theme="dark"][data-perf="low"] {
   position: absolute;
   inset: 0;
   background: rgba(0, 0, 0, 0.5);
-  animation: kvInappFade 0.2s var(--ease-apple);
 }
 
 .kv-inapp__card {
@@ -1725,7 +1752,6 @@ html[data-theme="dark"][data-perf="low"] {
   border: 1.5px solid var(--glass-border-ice);
   box-shadow: var(--shadow-elevated);
   text-align: center;
-  animation: kvInappPop 0.26s var(--ease-spring);
 }
 
 /* 指向右上角「···」的提示角标：iOS/Android 都是点那里出去 */
@@ -1743,7 +1769,6 @@ html[data-theme="dark"][data-perf="low"] {
   color: #fff;
   background: linear-gradient(140deg, var(--primary-light), var(--primary));
   box-shadow: 0 6px 16px -6px rgba(var(--primary-rgb), 0.6);
-  animation: kvInappNudge 1.6s var(--ease-apple) infinite;
 }
 
 .kv-inapp__title {
@@ -1813,14 +1838,6 @@ html[data-theme='dark'] .kv-inapp__tip {
   font-size: var(--fs-sm);
   font-weight: 700;
   cursor: pointer;
-  transition:
-    transform var(--dur-fast) var(--ease-press),
-    background var(--dur-base) var(--ease-apple),
-    border-color var(--dur-base) var(--ease-apple);
-}
-
-.kv-inapp__btn:active {
-  transform: scale(0.98);
 }
 
 .kv-inapp__btn:disabled {
@@ -1855,11 +1872,6 @@ html[data-theme='dark'] .kv-inapp__tip {
   background: rgba(148, 163, 184, 0.14);
 }
 
-@keyframes kvInappFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 @keyframes kvInappPop {
   from { opacity: 0; transform: scale(0.94) translate3d(0, 8px, 0); }
   to { opacity: 1; transform: none; }
@@ -1870,9 +1882,17 @@ html[data-theme='dark'] .kv-inapp__tip {
   50% { transform: translate3d(0, -4px, 0); }
 }
 
-/* 尊重「减弱动态效果」：引导层仍要出现，只是不做位移与循环提示 */
-@media (prefers-reduced-motion: reduce) {
-  .kv-inapp__arrow { animation: none; }
+/* 操作引导只在用户打开后轻点一次，不让提示箭头常驻循环。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-inapp__mask {
+    animation: fadeIn var(--dur-fast) var(--ease-fluid);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-inapp__card {
+    animation: kvInappPop var(--dur-base) var(--ease-fluid);
+  }
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-inapp__arrow {
+    animation: kvInappNudge var(--dur-slow) var(--ease-press) var(--dur-base);
+  }
 }
 
 /* ==========================================================================
@@ -1959,7 +1979,6 @@ button.ui-row,
 a.ui-row {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 0.16s ease;
 }
 
 button.ui-row:hover,
@@ -2034,7 +2053,11 @@ html[data-theme="dark"] .ui-seg {
   background: rgba(15, 23, 42, 0.068);
   pointer-events: none;
   transform: translate3d(calc(var(--seg-pos) * 100%), 0, 0);
-  transition: transform 0.3s var(--ease-apple);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .ui-seg__thumb {
+    transition: transform var(--dur-base) var(--ease-fluid);
+  }
 }
 html[data-theme="dark"] .ui-seg__thumb {
   background: rgba(255, 255, 255, 0.13);
@@ -2054,7 +2077,6 @@ html[data-theme="dark"] .ui-seg__thumb {
   cursor: pointer;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
-  transition: color 0.18s ease;
 }
 .ui-seg__btn:hover { color: var(--ui-label); }
 .ui-seg__btn.is-active {
@@ -2085,7 +2107,6 @@ html[data-theme="dark"] .ui-seg__thumb {
   text-decoration: none;
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.14s var(--ease-press), box-shadow 0.2s ease;
 }
 html[data-theme="dark"] .ui-bento__card {
   border-color: rgba(148, 163, 184, 0.12);
@@ -2100,7 +2121,6 @@ html[data-theme="dark"] .ui-bento__card:hover {
   border-color: rgba(56, 189, 248, 0.28);
   background: rgba(36, 49, 71, 0.82);
 }
-.ui-bento__card:active { transform: scale(0.985); }
 .ui-bento__card--tall {
   grid-row: span 2;
   min-height: 208px;
@@ -2270,10 +2290,8 @@ html[data-theme="dark"] .ui-badge.is-on { color: var(--c-success); }
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
-  transition: opacity 0.15s ease, transform 0.12s ease;
 }
-
-.ui-btn:active { opacity: 0.82; transform: scale(0.985); }
+.ui-btn:active:not(:disabled,[aria-disabled="true"]) { opacity: 0.82; }
 .ui-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .ui-btn--secondary {
   border: 1px solid var(--glass-border-ice);
@@ -2331,7 +2349,6 @@ html[data-theme="dark"] .ui-field select {
   inset: 0;
   border-radius: var(--r-pill);
   background: #e2e5ea;
-  transition: background-color 0.28s var(--ease-apple);
   pointer-events: none;
 }
 html[data-theme="dark"] .ui-switch span { background: rgba(148, 163, 184, 0.28); }
@@ -2345,7 +2362,6 @@ html[data-theme="dark"] .ui-switch span { background: rgba(148, 163, 184, 0.28);
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
-  transition: transform 0.34s var(--ease-spring);
 }
 .ui-switch input:checked + span { background: var(--primary); }
 .ui-switch input:checked + span::after { transform: translateX(20px); }
@@ -2376,7 +2392,6 @@ html.ui-sheet-open body { overflow: hidden; }
   inset: 0;
   z-index: 2200;
   background: rgba(0, 0, 0, 0.34);
-  transition: opacity var(--overlay-enter) var(--ease-apple), visibility 0s;
 }
 
 .ui-sheet {
@@ -2397,8 +2412,6 @@ html.ui-sheet-open body { overflow: hidden; }
   --access-sheet-position: translateY(0);
   --access-sheet-offstage: translateY(100%);
   transform: var(--access-sheet-position);
-  transition: transform var(--overlay-enter) var(--ease-apple),
-              opacity var(--overlay-enter) var(--ease-apple), visibility 0s;
 }
 
 .ui-sheet.is-hidden,
@@ -2406,21 +2419,28 @@ html.ui-sheet-open body { overflow: hidden; }
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition-duration: var(--overlay-leave), 0s;
-  transition-delay: 0s, var(--overlay-leave);
 }
 .ui-sheet.is-hidden {
   transform: var(--access-sheet-offstage);
-  transition-duration: var(--overlay-leave), var(--overlay-leave), 0s;
-  transition-delay: 0s, 0s, var(--overlay-leave);
 }
-.ui-sheet.access-panel-enter-from,
-.ui-sheet.access-panel-leave-to { opacity: 0; transform: var(--access-sheet-offstage); }
-.ui-sheet.access-panel-leave-active {
-  transition-duration: var(--overlay-leave);
-  pointer-events: none;
+.ui-sheet.access-panel-leave-active { pointer-events: none; interactivity: inert; }
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) {
+    & .ui-sheet-mask { transition: opacity var(--overlay-enter) var(--ease-apple); }
+    & .ui-sheet {
+      transition: transform var(--overlay-enter) var(--ease-apple), opacity var(--overlay-enter) var(--ease-apple);
+    }
+    & .ui-sheet-mask:is(.is-hidden, .veil-leave-active) {
+      transition: opacity var(--overlay-leave) var(--ease-press), visibility 0s var(--overlay-leave);
+    }
+    & .ui-sheet:is(.is-hidden, .access-panel-leave-active) {
+      transition: transform var(--overlay-leave) var(--ease-press), opacity var(--overlay-leave) var(--ease-press),
+                  visibility 0s var(--overlay-leave);
+    }
+    & .ui-sheet.access-panel-enter-from,
+    & .ui-sheet.access-panel-leave-to { opacity: 0; transform: var(--access-sheet-offstage); }
+  }
 }
-.ui-sheet-mask.veil-leave-active { transition: opacity var(--overlay-leave) var(--ease-press); }
 
 .ui-sheet__handle {
   width: 36px;
@@ -2499,9 +2519,6 @@ html.ui-sheet-open body { overflow: hidden; }
   .ui-sheet__handle { display: none; }
   .ui-sheet__head { padding-top: 16px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  :is(.ui-sheet, .ui-sheet-mask).is-hidden { transition-delay: 0s; }
-}
 
 /* ===== Unified Liquid Glass Navbar (Promo-style) ===== */
 .kv-header-wrap {
@@ -2564,7 +2581,6 @@ html[data-show-style="gallery"] .kv-header-wrap {
   border: 1px solid transparent;
   border-radius: 0;
   background: transparent;
-  animation: riseInSm 0.5s var(--ease-fluid) backwards;
   transition:
     background-color 380ms var(--kv-nav-ease),
     border-color 380ms var(--kv-nav-ease),
@@ -2575,6 +2591,11 @@ html[data-show-style="gallery"] .kv-header-wrap {
 }
 /* Product navigation is present without an entrance transition. The separate
    promotional page does not declare data-product-corners. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-product-corners]):not([data-perf="low"]) .kv-header {
+    animation: riseInSm var(--dur-enter) var(--ease-fluid) backwards;
+  }
+}
 html[data-product-corners] .kv-header { animation: none; }
 html[data-product-corners] .kv-nav:not(.is-pill-interacting) .kv-nav__pill { transition: none; }
 .kv-header::before {
@@ -2767,7 +2788,6 @@ html[data-show-style="gallery"] .kv-nav__pill {
   color: var(--kv-nav-sub);
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 160ms ease, color 160ms ease;
   font-size: 0.88rem;
 }
 .kv-theme:hover,
@@ -2822,7 +2842,11 @@ html[data-show-style="gallery"] .kv-icon-btn--danger:hover {
   width: 18px;
   height: 18px;
   display: block;
-  transition: transform 380ms var(--kv-nav-ease), opacity 260ms ease, color 220ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-perf="low"]):not([data-native-covered])) .kv-theme__ico {
+    transition: transform var(--dur-base) var(--ease-fluid), opacity var(--dur-fast) var(--ease-fluid);
+  }
 }
 .kv-theme__ico--moon {
   opacity: 1;
@@ -2859,7 +2883,6 @@ html[data-theme="dark"] .kv-theme__ico--sun {
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 160ms ease, color 160ms ease;
 }
 .kv-pill-btn svg {
   width: 15px;
@@ -2981,6 +3004,7 @@ html[data-show-style="gallery"] .kv-pill-btn:active {
       rgba(12, 21, 36, 0.88);
     box-shadow: 0 20px 44px -10px rgba(0, 0, 0, 0.62);
   }
+  .kv-header-wrap:not(.is-nav-open) .kv-nav { interactivity: inert; }
   .kv-header-wrap.is-nav-open .kv-nav {
     opacity: 1;
     visibility: visible;
@@ -3041,9 +3065,11 @@ html[data-theme="dark"] #homeHeader .kv-brand__mark {
   background: rgba(255, 255, 255, 0.08);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
-#homeHeader .kv-brand:hover .kv-brand__mark {
-  transform: translateY(-1px) scale(1.04);
-  box-shadow: 0 10px 24px rgba(2, 132, 199, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  html:not([data-perf="low"]) #homeHeader .kv-brand:hover .kv-brand__mark {
+    transform: translateY(-1px) scale(1.04);
+    box-shadow: 0 10px 24px rgba(2, 132, 199, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  }
 }
 #homeHeader .kv-brand__mark img {
   width: 26px;
@@ -3084,17 +3110,13 @@ html[data-theme="dark"] #homeHeader .kv-nav__pill {
   border-radius: 50%;
   background: var(--kv-nav-surface);
   box-shadow: var(--kv-nav-specular);
-  transition: var(--transition);
 }
 #homeHeader .kv-theme:hover,
 #homeHeader .kv-nav-toggle:hover {
   color: var(--kv-nav-ink);
   background: var(--kv-nav-surface-solid);
   border-color: var(--kv-nav-line-strong);
-  transform: translateY(-1px);
 }
-#homeHeader .kv-theme:active,
-#homeHeader .kv-nav-toggle:active { transform: scale(0.95); }
 #homeHeader .kv-theme__ico { width: 17px; height: 17px; }
 #homeHeader .kv-pill-btn {
   gap: 7px;
@@ -3107,15 +3129,18 @@ html[data-theme="dark"] #homeHeader .kv-nav__pill {
   box-shadow: var(--kv-nav-specular);
   font-size: 0.82rem;
   font-weight: 700;
-  transition: var(--transition);
 }
 #homeHeader .kv-pill-btn:hover {
-  transform: translateY(-1px);
   background: var(--kv-nav-surface-solid);
   border-color: rgba(2, 132, 199, 0.34);
   box-shadow: 0 8px 20px -10px rgba(15, 28, 46, 0.18), var(--kv-nav-specular);
 }
-#homeHeader .kv-pill-btn:active { transform: scale(0.97); }
+/* Preserve nav state and placement, never a delayed hidden menu. */
+html[data-perf="low"] :is(.kv-header-wrap, .kv-header, .kv-nav, .kv-nav a, .kv-nav__pill, .kv-nav-toggle path),
+html[data-perf="low"] .kv-header::before { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .kv-header-wrap :is(.kv-nav, .kv-nav a, .kv-nav__pill, .kv-nav-toggle path) { transition: none; }
+}
 @media (max-width: 1080px) {
   #homeHeader .kv-nav a { padding: 6px 11px; font-size: 0.8rem; }
 }

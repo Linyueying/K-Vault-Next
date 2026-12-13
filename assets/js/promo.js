@@ -10,25 +10,31 @@
     const stageDots = Array.from(hero?.querySelectorAll("#heroStageDots .hero-stage-dot") ?? []);
     void hydrateShowPhotos(photoCards);
 
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const preference = window.matchMedia("(prefers-reduced-motion: no-preference)");
+    const motion = { get matches() { return !preference.matches || root.documentElement.dataset.perf === "low"; } };
+    root.documentElement.toggleAttribute("data-promo-static", motion.matches);
     const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-    if (scene) mountPhotoScene(scene, photoCards, stageDots, motion, finePointer);
+    const settlePhotos = scene && mountPhotoScene(scene, photoCards, stageDots, motion, finePointer);
     const rotators = hero && mountHeroRotators(hero, motion);
     const hubEl = root.querySelector("#backendHub");
     const hub = hubEl && mountProviderHub(hubEl, motion);
 
-    motion.addEventListener("change", (event) => {
-      if (event.matches) {
+    const showcase = root.querySelector("#showcase");
+    const revealAll = showcase && mountShowcaseReveal(showcase, motion);
+    function syncMotion() {
+      root.documentElement.toggleAttribute("data-promo-static", motion.matches);
+      if (motion.matches) {
         hub?.stop();
         rotators?.stop();
+        settlePhotos?.();
+        revealAll?.();
       } else {
         rotators?.start();
         hub?.start();
       }
-    });
-
-    const showcase = root.querySelector("#showcase");
-    if (showcase) mountShowcaseReveal(showcase, motion);
+    }
+    preference.addEventListener("change", syncMotion);
+    new MutationObserver(syncMotion).observe(root.documentElement, { attributes: true, attributeFilter: ["data-perf"] });
     mountThemeFallback(root.querySelector("[data-theme-toggle]"));
     hydrateBrand(root);
   }
@@ -138,7 +144,11 @@
         card.setAttribute("aria-label", isCenter ? ("居中展示：" + title + "，再次点击进入 Show 浏览") : ("点击置中突出展示：" + title));
         if (isCenter) {
           const id = card.dataset.photoId;
-          stageDots.forEach((dot) => dot.classList.toggle("is-active", dot.dataset.focusPhoto === id));
+          stageDots.forEach((dot) => {
+            const selected = dot.dataset.focusPhoto === id;
+            dot.classList.toggle("is-active", selected);
+            dot.setAttribute("aria-pressed", String(selected));
+          });
         }
       });
     }
@@ -277,31 +287,43 @@
     });
 
     stageDots.forEach((dot) => {
+      dot.setAttribute("aria-pressed", String(dot.classList.contains("is-active")));
       dot.addEventListener("click", () => {
         const card = photoCards.find((c) => c.dataset.photoId === dot.dataset.focusPhoto);
         if (card) swapToCenter(card);
       });
     });
 
-    if (finePointer.matches && !motion.matches) {
-      let parRaf = 0;
+    let parRaf = 0;
+    if (finePointer.matches) {
       const flushParallax = () => {
         parRaf = 0;
         stage.style.setProperty("--par-x", parTargetX.toFixed(2) + "px");
         stage.style.setProperty("--par-y", parTargetY.toFixed(2) + "px");
       };
       stage.addEventListener("pointermove", (event) => {
+        if (motion.matches) return;
         const rect = stage.getBoundingClientRect();
         parTargetX = (((event.clientX - rect.left) / rect.width) - 0.5) * 18;
         parTargetY = (((event.clientY - rect.top) / rect.height) - 0.5) * 14;
         if (!parRaf) parRaf = requestAnimationFrame(flushParallax);
       }, { passive: true });
       stage.addEventListener("pointerleave", () => {
+        if (motion.matches) return;
         parTargetX = 0;
         parTargetY = 0;
         if (!parRaf) parRaf = requestAnimationFrame(flushParallax);
       }, { passive: true });
     }
+    // The slots have already been committed. Drop only in-flight effects, not
+    // the user's selected photo or its link.
+    return () => {
+      cancelAnimationFrame(parRaf);
+      parRaf = parTargetX = parTargetY = 0;
+      stage.style.removeProperty("--par-x");
+      stage.style.removeProperty("--par-y");
+      photoCards.forEach(cancelCardAnims);
+    };
   }
 
   function mountHeroRotators(hero, motion) {
@@ -316,6 +338,14 @@
     let storagePaused = false;
     let wordTimer = null;
     let storageTimer = null;
+    let detailTimer = null;
+
+    function settleDetail() {
+      clearTimeout(detailTimer);
+      detailTimer = null;
+      storageDetail.textContent = storageChips[storageIdx].dataset.detail || "";
+      storageDetail.classList.remove("is-fading");
+    }
 
     function rotateList(items, current, next, onActive) {
       const prevEl = items[current];
@@ -348,17 +378,17 @@
         chip.setAttribute("aria-pressed", String(on));
       });
       if (storageDetail && activeChip) {
+        clearTimeout(detailTimer);
+        if (motion.matches) { settleDetail(); return; }
         storageDetail.classList.add("is-fading");
-        setTimeout(() => {
-          storageDetail.textContent = activeChip.dataset.detail || "";
-          storageDetail.classList.remove("is-fading");
-        }, 140);
+        detailTimer = setTimeout(settleDetail, 140);
       }
     }
 
     function stop() {
       clearInterval(wordTimer);
       clearInterval(storageTimer);
+      if (motion.matches && detailTimer !== null) settleDetail();
     }
 
     function start() {
@@ -477,6 +507,10 @@
           card.classList.remove("is-awaiting", "is-entering");
         }, { once: true });
       });
+      return () => {
+        observer.disconnect();
+        showcase.querySelectorAll(".promo-card").forEach(card => card.classList.remove("is-awaiting", "is-entering"));
+      };
     }
   }
 

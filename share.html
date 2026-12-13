@@ -130,14 +130,6 @@
      这里只保留分享页特有的裁剪增量，用于裁掉预览区的溢出内容 */
   .card { overflow: hidden; }
 
-  /* ===== 首屏入场编排（与 index / admin / paste / webdav 同一套 riseIn / riseInSm / pop） ===== */
-  .state-box,
-  .password-gate { animation: riseIn 0.52s var(--ease-fluid) 0.04s backwards; }
-  .layout .card:not(.share-primary-card) { animation: riseIn 0.52s var(--ease-fluid) 0.06s backwards; }
-  .layout .side .card { animation-delay: 0.12s; }
-  .hero { animation: riseInSm 0.44s var(--ease-fluid) 0.1s backwards; }
-  .bitem { animation: riseInSm 0.4s var(--ease-fluid) backwards; }
-
   /* ===== 类型配色 =====
      图标不再用 emoji：文件类型一眼可辨，也给页面一点产品感。
      --tone / --tone-soft 是局部令牌，只在挂了 .tone-* 的子树里生效。 */
@@ -264,9 +256,7 @@
   .toolbar .btn--icon { flex: none; }
   .pickline .check .lucide-ico {
     width: 12px; height: 12px; pointer-events: none;
-    transform: scale(.5); transition: transform var(--dur-base) var(--ease-spring);
   }
-  .pickline .check.on .lucide-ico { transform: scale(1); animation: pop .32s var(--ease-spring); }
   .toolbar__stat {
     margin-left: auto;
     font-size: var(--fs-xs);
@@ -318,8 +308,6 @@
     border-radius: var(--r-md);
     background: var(--surface-2);
     border: 1px solid transparent;
-    transition: background var(--dur-base) var(--ease-apple),
-                border-color var(--dur-base) var(--ease-apple);
   }
   /* design-system 给 .check 挂了 44px 隐形热区（居中放大），在行间距只有 5px
      的密集清单里会跨到相邻条目上 —— 点上一行的空白处会误切下一行。
@@ -401,10 +389,8 @@
     background: var(--surface-2);
     border: 1px solid transparent;
     padding-bottom: 6px;
-    transition: border-color var(--dur-base) var(--ease-apple),
-                transform var(--dur-base) var(--ease-apple);
   }
-  .bcell:hover { border-color: var(--glass-border); transform: translateY(-1px); }
+  .bcell:hover { border-color: var(--glass-border); }
   .bcell.is-picked { border-color: rgba(var(--primary-rgb), 0.55); background: rgba(var(--primary-rgb), 0.08); }
   .bcell__pic {
     display: block;
@@ -444,9 +430,9 @@
     display: flex;
     gap: 4px;
     opacity: 0;
-    transition: opacity var(--dur-base) var(--ease-apple);
   }
-  .bcell:hover .bcell__acts, .bcell.is-picked .bcell__acts { opacity: 1; }
+  .bcell:is(:hover,:focus-within,.is-picked) .bcell__acts { opacity: 1; }
+  @media (hover:none) { .bcell__acts { opacity: 1; } }
 
   /* ===== 复制链接 / 二维码 ===== */
   .side__linkrow { display: flex; gap: 6px; }
@@ -486,8 +472,6 @@
     color: var(--text-muted);
     font-size: var(--fs-xs);
     cursor: pointer;
-    transition: background var(--dur-base) var(--ease-apple),
-                color var(--dur-base) var(--ease-apple);
   }
   .viewswitch__btn:hover { color: var(--text-main); }
   /* 选中态要一眼分出：仅靠图标形状区分"列表/网格"在深色下几乎看不出来。 */
@@ -501,6 +485,8 @@
      .overlay / .dialog-panel / .dialog-title / .dialog-message / .dialog-actions /
      .qr-panel 全部取自 design-system.css（13.9b），本页不再手抄一份 ——
      抄来的版本迟早会和 admin 的漂开。 */
+  dialog.overlay { width:100%; height:100%; max-width:none; max-height:none; margin:0; border:0; color:inherit; }
+  dialog.overlay::backdrop { background:transparent; }
   .share-result__url {
     display: flex;
     align-items: center;
@@ -725,7 +711,7 @@
             <span v-text="verifying ? '验证中…' : '解锁'"></span>
           </button>
         </form>
-        <div class="password-gate-error" v-if="passwordError" v-text="passwordError"></div>
+        <div class="password-gate-error kv-feedback" role="alert" v-if="passwordError" v-text="passwordError"></div>
       </div>
     </div>
 
@@ -746,7 +732,7 @@
       <div class="layout">
 
         <!-- ---------- 左：主体 ---------- -->
-        <section class="card share-primary-card">
+        <section class="card">
           <!-- 单文件 -->
           <template v-if="!isBundle">
             <div class="hero" :class="toneClass">
@@ -827,15 +813,16 @@
               <!-- 列表 / 网格切换：图片类合集用网格挑图比读文件名快得多，
                    但文档类合集用列表能看清完整文件名 —— 两种都得有。 -->
               <div class="viewswitch" role="group" aria-label="视图切换">
-                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'list' }"
-                        @click="bundleView = 'list'" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
-                <button type="button" class="viewswitch__btn" :class="{ on: bundleView === 'grid' }"
-                        @click="bundleView = 'grid'" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
+                <button type="button" class="viewswitch__btn kv-press" :class="{ on: bundleView === 'list' }" :aria-pressed="bundleView === 'list'"
+                        @click="switchBundleView('list')" title="列表视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+                <button type="button" class="viewswitch__btn kv-press" :class="{ on: bundleView === 'grid' }" :aria-pressed="bundleView === 'grid'"
+                        @click="switchBundleView('grid')" title="网格视图"><svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button>
               </div>
             </div>
 
             <div class="toolbar toolbar--split">
-              <span class="pickline" @click="toggleSelectAllFiltered" style="cursor: pointer;">
+              <span class="pickline" role="checkbox" tabindex="0" :aria-checked="allFilteredPicked"
+                    @keydown.space.prevent @keyup.space.prevent="toggleSelectAllFiltered" @click="toggleSelectAllFiltered" style="cursor: pointer;">
                 <span class="check" :class="{ on: allFilteredPicked }">
                   <svg class="lucide-ico lucide-ico--sm" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4 4L19 6"/></svg>
                 </span>
@@ -849,9 +836,10 @@
 
             <p v-if="bundleRefreshFailed" class="toolbar__stat" role="status">更新暂时失败，仍显示上次读取的文件。</p>
             <!-- 空态两种视图共用一份文案，只是外层容器不同 -->
-            <ul class="blist" v-if="bundleView === 'list'">
-              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem" :class="{ 'is-picked': f.selected }">
-                <span class="check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
+            <ul class="blist" v-if="bundleView === 'list'" ref="bundleResults">
+              <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl" class="bitem kv-state" :class="{ 'is-picked': f.selected }">
+                <span class="check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
+                      @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
                 <!-- 图片直接上缩略图：读文件名挑图是反人类的 -->
@@ -883,15 +871,16 @@
               </li>
             </ul>
 
-            <ul class="bgrid" v-else>
+            <ul class="bgrid" v-else ref="bundleResults">
               <li v-for="f in filteredFiles" :key="f.fileUrl || f.fileName" :data-ql-key="f.fileUrl"
-                  class="bcell" :class="[toneOf(f), { 'is-picked': f.selected }]">
+                  class="bcell kv-state" :class="[toneOf(f), { 'is-picked': f.selected }]">
                 <img v-if="f.fileUrl && isImage(f) && !f._thumbUnavailable" class="bcell__pic" :src="thumbOf(f)" :alt="f.fileName" loading="lazy" @error="onThumbError(f)" />
                 <div v-else class="bcell__ph" aria-hidden="true"><i :class="iconOf(f)"></i></div>
-                <span class="check bcell__check" :class="{ on: f.selected }" @click.stop="togglePick(f)">
+                <span class="check bcell__check" :class="{ on: f.selected }" role="checkbox" tabindex="0" :aria-label="f.fileName" :aria-checked="f.selected"
+                      @keydown.space.prevent @keyup.space.prevent="togglePick(f)" @click.stop="togglePick(f)">
                   <i class="fas fa-check"></i>
                 </span>
-                <span class="bcell__acts">
+                <span class="bcell__acts kv-state">
                   <button class="btn btn--ghost btn--icon btn--sm" type="button"
                           @click.stop="openPreview(f, $event.currentTarget.closest('li'))" title="预览">
                     <i class="fas fa-eye"></i>
@@ -944,7 +933,7 @@
                   <button class="btn btn--sm" type="button" @click="copyShareLink">
                     <i class="fas fa-link"></i> 复制链接
                   </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
+                  <button class="btn btn--sm" type="button" @click="openQr" aria-haspopup="dialog">
                     <i class="fas fa-qrcode"></i> 二维码
                   </button>
                 </div>
@@ -967,7 +956,7 @@
                   <button class="btn btn--sm" type="button" @click="copyShareLink">
                     <i class="fas fa-link"></i> 复制链接
                   </button>
-                  <button class="btn btn--sm" type="button" @click="qrVisible = true">
+                  <button class="btn btn--sm" type="button" @click="openQr" aria-haspopup="dialog">
                     <i class="fas fa-qrcode"></i> 二维码
                   </button>
                 </div>
@@ -1063,21 +1052,22 @@
     <!-- ===== 二维码 =====
          手机上"给旁边的人扫一下"比复制一串链接再发过去快得多。
          纯前端生成（vendor/qrcode.js），链接不过任何第三方服务。 -->
-    <transition name="dialog">
-    <div class="overlay" v-if="qrVisible" @click.self="qrVisible = false">
+    <transition name="dialog" @enter="presentQr" @before-leave="$event.inert = true" @after-leave="restoreQrFocus">
+    <dialog class="overlay" v-if="qrVisible" aria-labelledby="share-qr-title" @cancel.prevent="qrVisible = false"
+            @keydown.esc.prevent="qrVisible = false" @click.self="qrVisible = false">
       <div class="dialog-panel qr-panel">
-        <h2 class="dialog-title"><i class="fas fa-qrcode"></i><span>扫码打开</span></h2>
+        <h2 class="dialog-title" id="share-qr-title"><i class="fas fa-qrcode"></i><span>扫码打开</span></h2>
         <div class="dialog-message" style="word-break:break-all">{{ displayTitle }}</div>
         <div class="qr-stage" v-if="shareQr" v-html="shareQr"></div>
         <div class="share-result__url" style="display:flex;align-items:center;gap:7px;margin-top:10px">
           <code style="flex:1;min-width:0;word-break:break-all;font-size:.74rem">{{ shareUrl }}</code>
         </div>
         <div class="dialog-actions">
-          <button class="btn" @click="qrVisible = false">关闭</button>
+          <button type="button" class="btn" @click="qrVisible = false" autofocus>关闭</button>
           <button class="btn btn--primary" @click="copyShareLink"><i class="fas fa-copy"></i> 复制链接</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
     </transition>
 
@@ -1227,6 +1217,7 @@ setTimeout(function () {
            改用 fileUrl 作键，顺序怎么变都不会错位。单文件模式恒为空串。 */
         // 二维码浮层
         qrVisible: false,
+        qrSource: null,
 
         theme: 'light',
         // 有效期倒计时的触发源
@@ -1474,6 +1465,25 @@ setTimeout(function () {
     },
 
     methods: {
+      switchBundleView: function (next) {
+        if (this.bundleView === next) return;
+        this.bundleView = next;
+        // One new surface, never all rows or a silent 20-second refresh.
+        this.$nextTick(() => this.$refs.bundleResults?.classList.add('kv-feedback'));
+      },
+      openQr: function (event) {
+        this.qrSource = event.currentTarget;
+        this.qrVisible = true;
+      },
+      presentQr: function (panel) {
+        if (panel.showModal) panel.showModal();
+        else { panel.setAttribute('open', ''); panel.querySelector('button').focus(); }
+      },
+      restoreQrFocus: function () {
+        if (this.qrVisible) return;
+        if (this.qrSource?.isConnected) this.qrSource.focus({ preventScroll: true });
+        this.qrSource = null;
+      },
       // ---------- 主题 ----------
       initTheme: function () {
         var saved = '';

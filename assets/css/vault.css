@@ -17,7 +17,6 @@
   --vault-danger-bg: rgba(225, 29, 72, .08);
   --vault-danger-line: rgba(225, 29, 72, .30);
   --vault-danger-ink: #be123c;
-  --vault-settle: cubic-bezier(.22, 1, .36, 1);
   --vault-shadow: 0 1px 3px rgba(15, 23, 42, .05);
 }
 
@@ -807,7 +806,16 @@ html[data-theme="dark"] [data-kind="note"] { --record-ink: #fde68a; }
 .fb-value { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .fb-value .val { min-width: 0; flex: 1; overflow-wrap: anywhere; font-size: .88rem; }
 .mask-letter { letter-spacing: .12em; }
-.history-block summary { color: var(--vault-accent); font-size: .84rem; font-weight: 650; cursor: pointer; }
+.history-block summary {
+  display:flex; align-items:center; gap:8px; list-style:none;
+  color:var(--vault-accent); font-size:.84rem; font-weight:650; cursor:pointer;
+}
+.history-block summary::-webkit-details-marker { display:none; }
+.history-block summary::before {
+  content:""; width:6px; height:6px; margin-inline:2px; border:solid currentColor;
+  border-width:0 1.5px 1.5px 0; transform:rotate(-45deg);
+}
+.history-block[open] summary::before { transform:rotate(45deg); }
 .history-row { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--vault-line); }
 .trash-actions {
   display: flex;
@@ -1019,7 +1027,6 @@ html[data-theme="dark"] [data-kind="note"] { --record-ink: #fde68a; }
   width: min(60%, 240px);
   aspect-ratio: 1;
   place-items: center;
-  transform: rotateX(var(--seal-tilt-x, 0deg)) rotateY(var(--seal-tilt-y, 0deg));
 }
 .seal-dial::before,
 .seal-dial::after,
@@ -1069,24 +1076,41 @@ html[data-theme="dark"] [data-kind="note"] { --record-ink: #fde68a; }
   .gateway-copy p { font-size: .84rem; }
 }
 
-/* ===== Restrained, Reduced-Motion-Safe Transitions ===== */
-@media (prefers-reduced-motion: no-preference) {
-  .pane-arrival { animation: vault-fade 160ms var(--vault-settle) both; }
-  .list-arrival { animation: vault-fade 140ms var(--vault-settle) both; }
-  .menu-pop, .filter-pop { transform-origin: top right; animation: vault-pop-in 150ms var(--vault-settle) both; }
-  .vault-dialog[open] { animation: vault-pop-in 180ms var(--vault-settle) both; }
-  .totp-ring .fg { transition: stroke-dashoffset 450ms ease-out; }
-  .vi-fav, .detail-fav { transition: opacity 200ms ease; }
-  .vault-tab, .vault-filter-btn, .filter-opt, button.vault-item, .icon-btn, .sync-trigger, .menu-item {
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+/* A private view has no leave phase. Never keep a password, old result or
+   dialog on screen while hiding, locking or changing the selected record. */
+button.vault-item:active, .menu-item:active, .filter-opt:active { background-color:var(--vault-soft); }
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-perf=low]):not([data-native-covered]) .vault-shell:not([data-view=list]) .pane-arrival:not(.pane-empty) {
+    animation:kv-content-in var(--dur-fast) var(--ease-fluid) backwards;
   }
-}
-
-@keyframes vault-fade {
-  from { opacity: .65; }
-  to { opacity: 1; }
+  html:not([data-perf=low]):not([data-native-covered]) {
+    & .seal-dial { transform:rotateX(var(--seal-tilt-x,0deg)) rotateY(var(--seal-tilt-y,0deg)); }
+    & :is(.menu-pop,.filter-pop) { transform-origin:top right; animation:vault-pop-in var(--dur-fast) var(--ease-fluid) backwards; }
+    & .vault-dialog[open] { animation:adminFileDialogIn var(--dur-base) var(--ease-fluid) backwards; }
+    & .vault-dialog[open]::backdrop { animation:adminFileBackdropIn var(--dur-fast) var(--ease-fluid) backwards; }
+    & :is(.filter-add-row,.folder-action-bar) { animation:kv-content-in var(--dur-fast) var(--ease-fluid) backwards; }
+    & :is(.vault-tab,.gen-tab,.security-stat .st,.vault-filter-btn,.icon-btn,.sync-trigger,.folder-action-btn,.active-filter-clear) {
+      transition:var(--transition-press);
+    }
+    & :is(.vault-tab,.gen-tab,.security-stat .st,.vault-filter-btn,.icon-btn,.sync-trigger,.folder-action-btn,.active-filter-clear):active:not(:disabled) {
+      scale:var(--press-scale); transition-duration:var(--dur-press);
+    }
+    & :is(button.vault-item,.filter-opt,.menu-item,.search-clear,.vault-tab__count,.field-block) { transition:var(--transition-state); }
+    & button.vault-item .vi-icon { transition:scale var(--dur-fast) var(--ease-press); }
+    & button.vault-item:active .vi-icon { scale:.92; }
+    & .totp-ring .fg { transition:stroke-dashoffset var(--dur-base) var(--ease-fluid); }
+    & :is(.vi-fav,.detail-fav).loaded { transition:opacity var(--dur-fast) var(--ease-fluid); }
+    & .strength-bar span { transition:width var(--dur-base) var(--ease-fluid),background-color var(--dur-fast) var(--ease-fluid); }
+    & .history-block summary::before { transition:transform var(--dur-fast) var(--ease-fluid); }
+    /* The history disclosure opens in flow. Unlike public disclosures,
+       closing immediately restores native hidden content, even mid-open. */
+    @supports selector(details::details-content) and (interpolate-size:allow-keywords) {
+      & .history-block::details-content { block-size:0; overflow:clip; interpolate-size:allow-keywords; }
+      & .history-block[open]::details-content { block-size:auto; transition:block-size var(--dur-base) var(--ease-fluid); }
+    }
+  }
 }
 @keyframes vault-pop-in {
   from { transform: translateY(-4px) scale(.98); opacity: 0; }
-  to { transform: translateY(0) scale(1); opacity: 1; }
+  to { transform: none; opacity: 1; }
 }

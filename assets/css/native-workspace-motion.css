@@ -59,6 +59,28 @@
   .nv-dock a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
+/* Account is an anchored popup, not an in-flow disclosure. Keep the summary
+   and header still; only the absolutely positioned menu can leave. */
+@supports selector(details::details-content) and (transition-behavior:allow-discrete) and (interactivity:inert) {
+  @media(prefers-reduced-motion:no-preference) {
+    html:not([data-perf=low]):not([data-native-covered]) .nv-account {
+      &::details-content {
+        display:flow-root;
+        transition:content-visibility var(--dur-fast) allow-discrete
+      }
+      & .nv-account-menu {
+        transition:opacity var(--dur-fast) var(--ease-fluid),transform var(--dur-fast) var(--ease-fluid)
+      }
+      &:not([open]) .nv-account-menu {
+        opacity:0; transform:scale(.975); interactivity:inert; pointer-events:none
+      }
+      @starting-style {
+        &[open] .nv-account-menu { opacity:0; transform:scale(.975) }
+      }
+    }
+  }
+}
+
 /* In-flow disclosures only. Native open, keyboard handling and toggle events
    stay synchronous; the browser retargets a reversal from the current size.
    No starting style: an initially open group is already at its natural size. */
@@ -86,7 +108,6 @@
    the track stable across reversals; only its transient rows leave the DOM. */
 .nshare .ns-picker-fold[inert] { grid-template-rows:0fr; pointer-events:none }
 .nshare .ns-picker-fold>.collapse__inner { overflow:clip; overflow-clip-margin:var(--sp-2) }
-.ntx :is(.collapse-enter-active,.collapse-leave-active) { animation:none }
 @media(prefers-reduced-motion:no-preference) {
   html:not([data-perf=low]):not([data-native-covered]) .nshare .ns-picker-fold {
     transition:grid-template-rows var(--dur-base) var(--ease-fluid)
@@ -95,12 +116,6 @@
     transition:opacity var(--dur-base) var(--ease-fluid)
   }
   html:not([data-perf=low]):not([data-native-covered]) .nshare .ns-picker-leave-to { opacity:0 }
-  html:not([data-perf=low]):not([data-native-covered]) .ntx .collapse-enter-active {
-    animation:collapseIn var(--dur-base) var(--ease-fluid) both
-  }
-  html:not([data-perf=low]):not([data-native-covered]) .ntx .collapse-leave-active {
-    animation:collapseOut var(--dur-base) var(--ease-fluid) both
-  }
 }
 
 /* File surfaces share a stable origin. Outgoing nodes have no hit targets
@@ -158,10 +173,13 @@
     & .nf-icon img[data-instant] { transition:none }
     & .nf-main { transition:scale .16s var(--ease-fluid),background-color .16s ease }
     & .nf-main:active { scale:.98; transition-duration:90ms }
-    & :is(.nf-local-buttons,.nf-options,.nf-pathline,.nf-selection-commands,.nf3-actions) button:not(.nf-more) {
-      transition:scale .16s var(--ease-fluid),background-color .16s ease,color .16s ease
+    /* Only the command itself presses. Nested sort triggers and popup rows
+       must keep the rect used to place their own menu. */
+    & :is(.nf-local-buttons,.nf-options,.nf-pathline,.nf-selection-commands,.nf3-actions,
+          .nf-searchline,.nf-search,.nf-bottom,.nf-note,.nf3-head) > button:not(.nf-more,.kv-choice-trigger,.kv-command-item) {
+      transition:var(--transition-press);
+      &:active:not(:disabled,[aria-disabled=true]) { scale:var(--press-scale); transition-duration:var(--dur-press) }
     }
-    & :is(.nf-local-buttons,.nf-options,.nf-pathline,.nf-selection-commands,.nf3-actions) button:not(.nf-more):active { scale:.94; transition-duration:90ms }
     & .nf-active-filters .pop-move { transition:transform .24s var(--ease-fluid) }
     & .nf-filter-trigger .nf-glyph { transition:rotate .2s var(--ease-fluid) }
     & .nf-filter-trigger[aria-expanded=true] .nf-glyph { rotate:90deg }

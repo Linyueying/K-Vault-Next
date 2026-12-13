@@ -133,7 +133,7 @@ export const SettingsView={
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
         ...LOCAL.map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
-      ]),hint('只影响当前浏览器，不会修改站点设置。'),h('p',{role:'status',class:'ns-note'},note.value)];
+      ]),hint('只影响当前浏览器，不会修改站点设置。'),h('p',{role:'status',class:['ns-note',note.value&&'kv-feedback']},note.value)];
     }
     function editor(g,key,c,f,meta,busy){
       const id='ns-'+key+'-'+f.key, v=c.draft[f.key], set=x=>store.edit(g.id,key,f.key,x);
@@ -161,7 +161,7 @@ export const SettingsView={
           try{await navigator.clipboard.writeText(url);message='地址已复制。';}catch{}
           if(ws.auth.status==='admin'&&ws.auth.epoch===epoch&&ws.route.section==='settings'&&ws.route.group==='services')copied.value={key:k,message};
         }),h('a',{class:'ns-btn',href:go,target:'_blank',rel:'noopener noreferrer'},'打开接入说明')]),
-        copied.value?.key===k?h('p',{role:'status'},copied.value.message):null]);
+        copied.value?.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
     }
     function card(g,key,rec) {
       const [label,desc,fields]=cardOf(key),c=rec.cards[key];

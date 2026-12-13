@@ -34,7 +34,9 @@
   const stage = dialog.querySelector('.lightbox__stage');
   const zoomMedia = dialog.querySelector('.lightbox__media');
   const downloadBtn = document.getElementById('lightbox-download');
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
+  const staticView = () => !motion.matches || document.documentElement.dataset.perf === 'low';
+  const activeAnimations = new Set();
   const ease = 'cubic-bezier(.2,.8,.2,1)';
 
   const previewParam = new URLSearchParams(location.search).get('preview_style');
@@ -86,8 +88,12 @@
   }
 
   function animate(element, keyframes, duration, options = {}) {
-    if (reduced.matches || !element?.animate) return null;
-    return element.animate(keyframes, { duration, easing: ease, ...options });
+    if (staticView() || !element?.animate) return null;
+    const animation = element.animate(keyframes, { duration, easing: ease, ...options });
+    activeAnimations.add(animation);
+    const release = () => activeAnimations.delete(animation);
+    animation.finished.then(release, release);
+    return animation;
   }
 
   function setWordmarkText(el, text) {
@@ -156,7 +162,7 @@
     header.classList.toggle('is-scrolled', scrollY > 8);
     header.classList.toggle('has-title', docked);
     wordmark.classList.toggle('is-docked', docked);
-    if (reduced.matches) return;
+    if (staticView()) return;
 
     const glide = progress * progress * (3 - 2 * progress);
     coverCopy.style.setProperty('--cover-copy-alpha', (1 - glide * .94).toFixed(3));
@@ -174,7 +180,7 @@
       navigation ??= readNavigation(scrollY);
 
       const height = window.innerHeight;
-      const positions = (reduced.matches || activeStyle !== 'journal') ? [] : [...visible].map(stack => {
+      const positions = (staticView() || activeStyle !== 'journal') ? [] : [...visible].map(stack => {
         const rect = stack.getBoundingClientRect();
         const position = Math.max(-1, Math.min(1, (height / 2 - rect.top - rect.height / 2) / height));
         return { stack, position, travel: Math.min(32, rect.height * .085) };
@@ -214,8 +220,16 @@
   window.addEventListener('scroll', scheduleScroll, { passive: true });
   window.addEventListener('resize', measureScroll);
   window.addEventListener('pageshow', measureScroll);
-  reduced.addEventListener?.('change', scheduleScroll);
-  scheduleScroll();
+  function syncMotion() {
+    const off = staticView();
+    document.documentElement.toggleAttribute('data-show-static', off);
+    // Finish, don't strand, any pending stack/zoom completion and focus handoff.
+    if (off) for (const effect of activeAnimations) effect.finish();
+    scheduleScroll();
+  }
+  motion.addEventListener?.('change', syncMotion);
+  new MutationObserver(syncMotion).observe(document.documentElement, { attributes:true, attributeFilter:['data-perf'] });
+  syncMotion();
 
   function ratioFrom(media, fallback) {
     return (media?.naturalWidth && media.naturalHeight && media.naturalWidth / media.naturalHeight) ||
@@ -598,8 +612,9 @@
       c.textContent = String(count);
       btn.append(c);
       btn.addEventListener('click', () => {
+        if (activeTagFilter === key) return;
         activeTagFilter = key;
-        applyTagFilter();
+        applyTagFilter(btn);
       });
       return btn;
     };
@@ -612,7 +627,8 @@
     if (restoreFocus) filterBar.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
   }
 
-  function applyTagFilter() {
+  let filterAnimation;
+  function applyTagFilter(selected) {
     let visibleJournalCount = 0;
     for (const [key, stack] of stacks) {
       const matched = activeTagFilter === 'all' || activeTagFilter === key;
@@ -633,7 +649,13 @@
     } else {
       journal.hidden = stacks.size === 0;
     }
-    updateStatsAndFilters();
+    if (selected) {
+      // Retain the focused filter. Fade one result surface, never each group
+      // or individual thumbnail, and leave lightbox source geometry intact.
+      for (const option of filterBar.children) option.setAttribute('aria-pressed', String(option === selected));
+      filterAnimation?.cancel();
+      filterAnimation = animate(journal.hidden ? cover : grid, [{opacity:.6}, {opacity:1}], 160);
+    } else updateStatsAndFilters();
     measureScroll();
   }
 
@@ -707,12 +729,12 @@
     navNode.hidden = true;
     const prevBtn = document.createElement('button');
     prevBtn.type = 'button';
-    prevBtn.className = 'film-chapter__btn';
+    prevBtn.className = 'film-chapter__btn kv-press';
     prevBtn.setAttribute('aria-label', '向左滚动印样');
     prevBtn.textContent = '‹';
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
-    nextBtn.className = 'film-chapter__btn';
+    nextBtn.className = 'film-chapter__btn kv-press';
     nextBtn.setAttribute('aria-label', '向右滚动印样');
     nextBtn.textContent = '›';
     navNode.append(prevBtn, nextBtn);
@@ -725,7 +747,7 @@
 
     const scrollRail = (dir) => {
       const step = Math.max(260, rail.clientWidth * 0.72);
-      rail.scrollBy({ left: dir * step, behavior: reduced.matches ? 'auto' : 'smooth' });
+      rail.scrollBy({ left: dir * step, behavior: staticView() ? 'instant' : 'smooth' });
     };
     prevBtn.addEventListener('click', () => scrollRail(-1));
     nextBtn.addEventListener('click', () => scrollRail(1));
@@ -792,7 +814,7 @@
   }
 
   function snapshotMediaBadges(mediaBox) {
-    if (!mediaBox || reduced.matches) return [];
+    if (!mediaBox || staticView()) return [];
     const badges = mediaBox.querySelectorAll(':scope > .gallery-tile__index, :scope > .stack-card__play');
     const snaps = [];
     for (const badge of badges) {
@@ -809,7 +831,7 @@
 
   function playBadgeOpenTransition(snaps) {
     clearBadgeGhosts();
-    if (!snaps.length || reduced.matches) return;
+    if (!snaps.length || staticView()) return;
     for (const { badge, rect, opacity } of snaps) {
       const ghost = badge.cloneNode(true);
       ghost.classList.add('lightbox__badge-ghost');
@@ -852,7 +874,7 @@
     activeZoomMediaBox = null;
     if (!box) return;
     delete box.dataset.zoomActive;
-    if (!animateReturn || reduced.matches) return;
+    if (!animateReturn || staticView()) return;
     const badges = box.querySelectorAll(':scope > .gallery-tile__index, :scope > .stack-card__play');
     for (const badge of badges) {
       badgeReturnAnimations.get(badge)?.cancel();
@@ -916,7 +938,7 @@
     const sh = (mediaBox.offsetHeight || rect.height) * scaleY;
     const boxRadius = parseFloat(getComputedStyle(mediaBox).borderRadius) || 1;
     const img = mediaBox.querySelector('img');
-    const rawInner = (!reduced.matches && img) ? getComputedStyle(img).transform : 'none';
+    const rawInner = (!staticView() && img) ? getComputedStyle(img).transform : 'none';
     return {
       cx: rect.left + rect.width / 2,
       cy: rect.top + rect.height / 2,
@@ -974,7 +996,7 @@
   }
 
   function restingInnerTransform(mediaBox, coverScale = 1) {
-    if (reduced.matches || !mediaBox || activeStyle !== 'journal') return 'none';
+    if (staticView() || !mediaBox || activeStyle !== 'journal') return 'none';
     const stackNode = mediaBox.closest('.photo-stack');
     const py = stackNode ? (parseFloat(getComputedStyle(stackNode).getPropertyValue('--parallax-image')) || 0) : 0;
     const scaledPy = py / Math.max(.01, coverScale);
@@ -1068,7 +1090,8 @@
       ], 420);
     }
 
-    requestAnimationFrame(() => { if (dialog.open && !closing) dialog.dataset.open = 'true'; });
+    if (staticView()) dialog.dataset.open = 'true';
+    else requestAnimationFrame(() => { if (dialog.open && !closing) dialog.dataset.open = 'true'; });
   }
 
   function stepViewer(direction) {

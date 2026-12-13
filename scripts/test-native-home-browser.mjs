@@ -698,16 +698,17 @@ test('browser: Files morphs visible icons once, preserves keys, and sorts withou
     await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
     await page.addInitScript(()=>localStorage.setItem('adminViewMode','grid'));
     await page.goto(origin+'/?view=files');
-    await page.locator('.nf-entry').nth(39).waitFor();
+    // The inert, fading placeholder also has .nf-entry rows on slower first reads.
+    await page.locator('.nf-content .nf-entry').nth(39).waitFor();
     const cold=await page.evaluate(()=>[...document.querySelectorAll('[data-nv-enter],.nf-item-enter-active')].length);
     assert.equal(cold,0,'no per-row entrance on the primary read');
     const measured=await page.evaluate(async()=>{
       const el=s=>document.querySelector(s),tick=()=>window.Vue.nextTick();
-      const row=el('.nf-entry'), sheet=el('.nf-content');
+      const row=el('.nf-content .nf-entry'), sheet=el('.nf-content');
       el('.nf-view-toggle button:last-child').click(); await tick();
       const effects=()=>sheet.getAnimations({subtree:true}).filter(a=>a.id);
       const anim=effects().find(a=>a.id==='nf-icon');
-      const unchanged=row===el('.nf-entry')&&!sheet.getAnimations().length;
+      const unchanged=row===el('.nf-content .nf-entry')&&!sheet.getAnimations().length;
       const duration=anim.effect.getTiming().duration;
       el('.nf-view-toggle button:first-child').click(); await tick();
       const cancelled=anim.playState==='idle';
@@ -909,7 +910,7 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           const effect=await files.evaluate(async(el,mode)=>{
             el.querySelectorAll('.nf-view-toggle button')[mode==='list'?1:0].click();
             await window.Vue.nextTick();
-            const list=el.querySelector('.nf-list');
+            const list=el.querySelector('.nf-content > .nf-list');
             return [list.classList.contains('nf-list--'+mode),getComputedStyle(list.firstElementChild).animationName,
               list.getAnimations({subtree:true}).some(a=>a.id==='nf-label')];
           },mode);

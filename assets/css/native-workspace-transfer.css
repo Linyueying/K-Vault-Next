@@ -27,7 +27,7 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-setting .kv-choice,.ntx-setting>.text-btn,.ntx-setting input:not([type=checkbox]),.ntx-setting select { min-width:0; max-width:64% }
 .ntx-setting .text-btn { white-space:normal; text-align:end; min-height:44px }
 .ntx-setting .kv-choice select { max-width:100% }
-.ntx-setting+.ntx-setting { border-top:1px solid var(--glass-border) }
+.ntx-setting+.ntx-setting,.ntx-share-options .ntx-setting:first-child { border-top:1px solid var(--glass-border) }
 .ntx :where(textarea,input[type=search],input[type=url],input[type=password],input:not([type]),select:not([hidden])) {
   font:inherit; color:var(--text-main); background:var(--glass-surface-flat); border:1px solid var(--glass-border);
   border-radius:var(--r-xs); padding:.55rem .7rem; max-width:100%; min-width:0; box-sizing:border-box }

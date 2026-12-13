@@ -116,7 +116,7 @@
 
     <div class="show-status">
       <p id="gallery-status" role="status">正在加载作品…</p>
-      <button id="more-work" class="pill" type="button" hidden>查看更多</button>
+      <button id="more-work" class="pill kv-press" type="button" hidden>查看更多</button>
       <noscript><p>开启 JavaScript 后即可浏览作品。</p></noscript>
     </div>
   </main>
@@ -150,9 +150,9 @@
           <p class="stack__caption" hidden></p>
         </div>
         <div class="stack__controls" hidden>
-          <button class="stack__arrow" type="button" data-step="-1" aria-label="上一张">‹</button>
+          <button class="stack__arrow kv-press" type="button" data-step="-1" aria-label="上一张">‹</button>
           <span class="stack__count"></span>
-          <button class="stack__arrow" type="button" data-step="1" aria-label="下一张">›</button>
+          <button class="stack__arrow kv-press" type="button" data-step="1" aria-label="下一张">›</button>
         </div>
       </div>
     </article>
@@ -163,12 +163,12 @@
       <div class="lightbox__bar">
         <span class="lightbox__count"></span>
         <div class="lightbox__bar-actions">
-          <button type="button" class="lightbox__button lightbox__download" id="lightbox-download" aria-label="下载原文件" title="下载原文件" hidden>
+          <button type="button" class="lightbox__button lightbox__download kv-press" id="lightbox-download" aria-label="下载原文件" title="下载原文件" hidden>
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"/>
             </svg>
           </button>
-          <button class="lightbox__button" type="button" aria-label="关闭放大预览" data-close autofocus>×</button>
+          <button class="lightbox__button kv-press" type="button" aria-label="关闭放大预览" data-close autofocus>×</button>
         </div>
       </div>
       <div class="lightbox__media-wrap">
@@ -180,8 +180,8 @@
           <p hidden></p>
         </div>
         <div class="lightbox__controls" hidden>
-          <button class="lightbox__button" type="button" data-step="-1" aria-label="上一张">‹</button>
-          <button class="lightbox__button" type="button" data-step="1" aria-label="下一张">›</button>
+          <button class="lightbox__button kv-press" type="button" data-step="-1" aria-label="上一张">‹</button>
+          <button class="lightbox__button kv-press" type="button" data-step="1" aria-label="下一张">›</button>
         </div>
       </div>
     </div>
