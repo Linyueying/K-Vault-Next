@@ -22,7 +22,10 @@ function place(dialog,trigger) {
   const width=view?.width||document.documentElement.clientWidth, height=view?.height||document.documentElement.clientHeight;
   const dock=document.querySelector('.nv-dock'), bar=document.querySelector('.nv-bar')?.getBoundingClientRect();
   const top=Math.max(y+12,(bar?.bottom||0)+8);
-  const bottom=Math.min(y+height-12,dock&&getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top-10:Infinity);
+  const batch=trigger.closest('.nf-selection-bar');
+  const bottom=Math.min(y+height-12,
+    dock?.getClientRects().length&&getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top-10:Infinity,
+    batch?batch.getBoundingClientRect().top-8:Infinity);
   dialog.style.setProperty('--actions-width',Math.max(1,width-24)+'px');
   dialog.style.maxHeight=Math.max(1,Math.min(520,bottom-top))+'px';
   const w=dialog.offsetWidth, h=dialog.offsetHeight;
@@ -59,11 +62,12 @@ export function useFileCommandMenu({h,shallowRef,onBeforeUnmount},admitted) {
   onBeforeUnmount(()=>close());
   /** @param {string} key @param {string} label @param {()=>boolean} allowed
    * @param {()=>object[]} commands @param {any} [content] Optional trigger glyph.
+   * @param {boolean} [disabled] Whether the trigger can open.
    * @returns {any[]} Trigger followed by its open dialog, if any. */
-  function render(key,label,allowed,commands,content='···') {
+  function render(key,label,allowed,commands,content='···',disabled=false) {
     const owner=active.value, expanded=owner?.key===key;
     const trigger=h('button',{key,type:'button',class:'nf-more','aria-label':label,'aria-haspopup':'dialog',
-      'aria-expanded':String(expanded),'aria-controls':expanded?'nf-file-commands':undefined,
+      disabled,'aria-expanded':String(expanded),'aria-controls':expanded?'nf-file-commands':undefined,
       onClick:event=>{
         if(!admitted()||!allowed())return;
         close();

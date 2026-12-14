@@ -274,7 +274,17 @@ export const FilesView = {
       cleanup(()=>document.removeEventListener('pointerdown',outside,true));
     });
     const transfer = shallowRef(null), selecting = ref(false), filterOpen = ref(false);
-    const toggleSelection=()=>{selecting.value=!selecting.value;if(!selecting.value)specialties.clearSelection();};
+    const selectButton=ref(null), finishButton=ref(null);
+    const startSelection=()=>{
+      menu.close();selecting.value=true;
+      void Vue.nextTick(()=>{if(selecting.value&&!previewCovered())finishButton.value?.focus({preventScroll:true});});
+    };
+    const clearBatch=()=>{
+      menu.close();specialties.clearSelection();
+      void Vue.nextTick(()=>{if(!previewCovered()&&workspace.route.section==='files')
+        (selecting.value?finishButton.value:selectButton.value)?.focus({preventScroll:true});});
+    };
+    const finishSelection=()=>{selecting.value=false;clearBatch();};
     const productChoice=browser.KVaultControls ? resolveDirective('product-choice') : null;
     const selected = shallowRef(new Map());
     const mayFile=row => io.mayOpen(row) || (io.current() && Number.isFinite(row.metadata.TimeStamp) && state.rows.some(hit=>
@@ -734,7 +744,8 @@ export const FilesView = {
       const pending=presentation.pending.value, showSkeleton=presentation.loading.value&&presentation.skeleton.value;
       const needsTree=showsFolders(route.value,cross.value);
       const searching=searchOpen.value||!!q;
-      const select=button(selecting.value?'完成':'选择',toggleSelection,{class:'nf-select-mode',disabled:pending,'aria-pressed':String(selecting.value)});
+      const batchMode=selecting.value||selectionKeys.value.size>0;
+      const select=selecting.value?null:button('选择',startSelection,{ref:selectButton,class:'nf-select-mode',disabled:pending,'aria-pressed':'false'});
       const more=all.length>cap.value ? button('显示更多条目',revealMore) :
         state.after&&!state.listError ? button('读取下一批',io.next,{disabled:state.busy}) : null;
       const filterCount = Number(!!category)+Number(!!route.value.storage)+Number(!!route.value.favorite);
@@ -744,6 +755,7 @@ export const FilesView = {
         h('div',{class:'ambient-glow','aria-hidden':'true'},[
           h('div',{class:'ambient-orb orb-1'}),h('div',{class:'ambient-orb orb-2'})
         ]),
+        batchMode&&specialties.selectionHeader(finishSelection,finishButton),
         h('div',{class:'nf-card nf-classic-toolbar'},[
           h('div',{class:'nf-pathline'},[
             props.compact?compactPath(path,category):cross.value?h('span',{class:'nf-cross-label'},category?fileCategories[category]+' · 全部目录':'全部目录'):crumbs(),
@@ -814,7 +826,7 @@ export const FilesView = {
         h('div',{class:'nf3-entry nf-context-actions',role:'group','aria-label':'文件工具'},[selected.value.size>1&&button(`分享所选（${selected.value.size}）`,e=>tools.shareSelected(e)),
           selected.value.size>0&&button(`核对公开所选（${selected.value.size}）`,reviewSelected,{disabled:!publicationSelection(),title:'选择 1 至 24 个可公开的当前图片或视频；进入设置后仍需逐步核对。'})]),
         dialogView(tools.render()),dialogView(organizer.render()),
-        specialties.toolbar(selecting.value?toggleSelection:null),dialogView(specialties.render()),
+        specialties.toolbar(selecting.value,menu,clearBatch),dialogView(specialties.render()),
         located.phase==='loading' && note('正在查找文件…'),
         located.phase==='more' && note('已查部分索引，暂未找到。',bookmark.more,'继续定位'),
         located.phase==='error' && note('暂时无法核对，文件未更改。',bookmark.more),

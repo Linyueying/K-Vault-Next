@@ -888,7 +888,7 @@ test('browser: Files keeps the original glyphs and order across layouts, selecti
         await page.locator('.nf-select-mode').click();
         await folder.locator('input').check();
         assert.equal(await folder.evaluate(el=>el.offsetHeight),height);
-        await page.locator('.nf-select-mode').click();
+        await page.getByRole('button',{name:'退出选择'}).click();
         const animated=await page.evaluate(async()=>{
           document.querySelector('.nf-view-toggle button:last-child').click();
           await window.Vue.nextTick();
@@ -973,9 +973,9 @@ test('browser: classic Files toolbar, filters, selection bar and directional vie
           return el.isConnected && !el.inert && box.width>0 && box.height>0 && box.top>=0 &&
             el.getAnimations().every(a=>a.playState==='finished') && getComputedStyle(el).opacity==='1' &&
             el.scrollWidth<=el.clientWidth && box.left>=0 && box.right<=innerWidth &&
-            box.bottom<=(getComputedStyle(dock).position==='fixed'?dock.getBoundingClientRect().top:innerHeight);
+            box.bottom<=innerHeight && (innerWidth>=960 || dock.getClientRects().length===0);
         }));
-        await bar.getByRole('button',{name:'退出选择'}).click();
+        await files.getByRole('button',{name:'退出选择'}).click();
         await bar.waitFor({state:'detached'});
         assert.equal(reads.length,1);
         await files.locator('.nf-filter-trigger').click();
@@ -1599,9 +1599,91 @@ test('browser: right-hand file selection controls stay separate from menus in li
         await control.press('Space');
         assert.ok(!(await control.isChecked()));
         assert.ok(await dirControl.isChecked());
-        await selection.click();
+        await page.getByRole('button',{name:'退出选择'}).click();
         await control.waitFor({state:'detached'});
         assert.equal(await file.locator('.nf-icon .nf-check-mark').count(),0);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: lightweight batch bar replaces only the mobile dock and preserves batch actions and focus',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,theme] of [[320,'light'],[390,'dark'],[1440,'light']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(5000);
+        await page.addInitScript(()=>{
+          localStorage.setItem('adminViewMode','list');
+          Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copiedBatch=text;}}});
+        });
+        const post=[];
+        page.on('request',r=>{if(['POST','DELETE','PUT','PATCH'].includes(r.method()))post.push(r.url());});
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'项目资料',count:1}]}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[{
+          name:'sample.pdf',metadata:{fileName:'说明.pdf',mimeType:'application/pdf',folderPath:'',storageType:'r2',TimeStamp:1234,fileSize:100}
+        }],after:null}}));
+        await page.goto(origin+'/?view=files');
+        const nav=page.locator(layout),shell=page.locator('.nf-browser'),start=shell.getByRole('button',{name:'选择',exact:true});
+        const done=shell.getByRole('button',{name:'退出选择'}),bar=shell.getByRole('group',{name:'批量操作',exact:true});
+        const ctrl=shell.getByRole('checkbox',{name:'批量选择：说明.pdf'}),folder=shell.getByRole('checkbox',{name:'批量选择：项目资料'});
+        const more=bar.getByRole('button',{name:'更多批量操作'}),download=bar.getByRole('button',{name:'下载所选文件'});
+        const move=bar.getByRole('button',{name:'批量移动'}),trash=bar.getByRole('button',{name:'批量移入回收站'});
+        const commands=page.getByRole('dialog',{name:'更多批量操作'});
+        await shell.locator('.nf-entry[data-file-origin]').waitFor();
+        await start.focus();await start.press('Enter');
+        await done.waitFor();
+        assert.ok(await done.evaluate(el=>el===document.activeElement));
+        assert.equal(await nav.isVisible(),width>=960);
+        assert.ok(await more.isDisabled()&&await download.isDisabled());
+        assert.equal(await bar.getByRole('button').count(),4);
+
+        await folder.check();
+        assert.ok(await download.isDisabled());
+        await more.click();
+        assert.ok(await commands.getByRole('button',{name:'复制链接',exact:true}).isDisabled());
+        await page.keyboard.press('Escape');
+        await commands.waitFor({state:'hidden'});
+        assert.ok(await more.evaluate(el=>el===document.activeElement));
+
+        await ctrl.check();
+        assert.equal(await shell.locator('.nf-selection-header [role=status] > span').first().innerText(),'已选 2 项');
+        assert.ok(await download.isEnabled()&&await move.isEnabled()&&await trash.isEnabled());
+        await more.click();
+        await commands.waitFor();
+        const rect=await commands.boundingBox(), dockRect=await bar.boundingBox();
+        assert.ok(rect.y+rect.height<=dockRect.y&&rect.x>=0&&rect.width>100,{rect,dockRect});
+        await commands.getByRole('button',{name:'复制链接',exact:true}).click();
+        await page.waitForFunction(()=>window.__copiedBatch?.endsWith('/file/sample.pdf'));
+        assert.ok(await folder.isChecked()&&await ctrl.isChecked());
+
+        await move.click();
+        const destination=page.getByRole('dialog',{name:'批量移动',exact:true});
+        await destination.waitFor();
+        await destination.getByRole('button',{name:'取消',exact:true}).click();
+        assert.ok(await move.evaluate(el=>el===document.activeElement));
+
+        await trash.click();
+        const review=page.getByRole('dialog',{name:'确认批量回收'});
+        await review.waitFor();
+        await review.getByRole('button',{name:'取消',exact:true}).click();
+        assert.ok(await trash.evaluate(el=>el===document.activeElement));
+        assert.equal(post.length,0,'cancel must not submit a write');
+
+        await more.click();
+        await commands.getByRole('button',{name:'清空选择',exact:true}).click();
+        await ctrl.waitFor();
+        assert.ok(!(await folder.isChecked())&&!(await ctrl.isChecked())&&await more.isDisabled());
+        assert.ok(await done.evaluate(el=>el===document.activeElement));
+        assert.equal(await nav.isVisible(),width>=960);
+        await done.click();
+        await bar.waitFor({state:'detached'});
+        assert.ok(await nav.isVisible());
+        assert.ok(await start.evaluate(el=>el===document.activeElement));
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
         assert.deepEqual(errors,[]);
       }finally{await ctx.close();}
     }

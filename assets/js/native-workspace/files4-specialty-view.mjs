@@ -92,27 +92,49 @@ export function useFileSpecialties(ws,access){
   const dockButton=(name,icon,text,click,props={})=>btn([
     h('i',{class:'fas fa-'+icon,'aria-hidden':'true'}),h('span',text)
   ],click,{'aria-label':name,title:name,...props});
-  /** Render the current selection and its existing commands.
-   * @param {(() => void) | null} [finish] Exit selection mode when active.
-   * @returns {any} Vue toolbar node or null outside Files. */
-  function toolbar(finish=null){
+  /** Named count and the exit control are kept at the top of Files.
+   * @param {()=>void} finish @param {any} finishButton */
+  function selectionHeader(finish,finishButton){
     if(!active())return null;
-    const chosen=members(),ofFiles=fileMembers(),folders=chosen.length-ofFiles.length;
+    const chosen=members(), files=chosen.filter(item=>item.kind==='file').length;
+    const folders=chosen.length-files;
+    const breakdown=[files&&files+' 个文件',folders&&folders+' 个文件夹'].filter(Boolean).join('、');
+    return h('div',{class:'nf-selection-header'},[
+      h('span',{role:'status','aria-atomic':'true',title:breakdown||undefined},[
+        h('span',{'aria-hidden':'true'},chosen.length?'已选 '+chosen.length+' 项':'选择文件或文件夹'),
+        h('span',{class:'nf-selection-detail'},chosen.length?'已选 '+breakdown:'未选择文件或文件夹')
+      ]),
+      btn('完成',finish,{ref:finishButton,class:'nf-selection-done','aria-label':'退出选择'})
+    ]);
+  }
+  /** Render the existing batch commands in a four-slot toolbar and the shared More menu.
+   * @param {boolean} selecting @param {ReturnType<typeof import('./file-command-menu.mjs').useFileCommandMenu>} commandMenu
+   * @param {()=>void} clearBatch */
+  function toolbar(selecting,commandMenu,clearBatch){
+    if(!active())return null;
+    const chosen=members(),ofFiles=chosen.flatMap(item=>item.kind==='file'?[item.row]:[]);
     const needsReview=['unknown','pending'].includes(state.status);
     const progress=state.kind==='move-r2'&&Number.isFinite(state.bytes)&&Number.isFinite(state.byteTotal)?` ${state.bytes} / ${state.byteTotal} 字节。`:'';
     const partial=state.kind==='trash-mixed'&&state.status!=='done'&&state.confirmed?` 已确认 ${state.confirmed} 项。`:'';
+    const mayRun=()=>canStart()&&members().length>0;
+    const move=e=>{
+      if(!mayRun())return;
+      try{access.moveSelected?.(planMixedSelection(members()),e);}catch(err){error.value=err.message;}
+    };
     return h('div',{class:'nf4-specialties'},[
       access.showFavoriteToggle!==false&&btn('收藏筛选',()=>ws.navigate('files',{favorite:!/** @type {any} */(ws.route).favorite}),{'aria-pressed':String(Boolean(/** @type {any} */(ws.route).favorite))}),
-      h(g.Vue.Transition,{name:'bar',onBeforeLeave:el=>{el.inert=true;}},()=>chosen.length||finish?
-        h('div',{class:'nf-actions nf-selection-bar',role:'group','aria-label':'收藏与批量操作'},[
-          h('span',{role:'status'},['已选 ',h('b',{key:'f'+ofFiles.length},ofFiles.length+' '),'个文件、',h('b',{key:'d'+folders},folders+' '),'个文件夹']),
+      h(g.Vue.Transition,{name:'bar',onBeforeLeave:el=>{el.inert=true;}},()=>chosen.length||selecting?
+        h('div',{class:'nf-selection-bar',role:'group','aria-label':'批量操作'},[
           h('div',{class:'nf-selection-commands'},[
-            chosen.length>0&&dockButton('清空批量选择','check-double','清空',clearSelection),
-            chosen.length>0&&access.moveSelected&&dockButton('批量移动','folder-tree','移动到',e=>{if(canStart())try{access.moveSelected?.(planMixedSelection(chosen),e);}catch(err){error.value=err.message;}},{disabled:!canStart()}),
-            ofFiles.length>0&&access.copySelected&&dockButton('复制所选文件链接','link','复制链接',()=>{if(canStart())void access.copySelected?.(ofFiles);},{disabled:!canStart()}),
-            ofFiles.length>0&&access.downloadSelected&&dockButton('下载所选文件','download','下载',()=>{if(canStart())void access.downloadSelected?.(ofFiles);},{disabled:!canStart()}),
-            chosen.length>0&&dockButton('批量移入回收站','trash-can','回收',e=>stage('trash',chosen,e),{disabled:!canStart(),class:'is-danger'}),
-            finish&&dockButton('退出选择','xmark','完成',finish)
+            dockButton('批量移动','folder-tree','移动到',move,{disabled:!chosen.length||!canStart()||!access.moveSelected}),
+            dockButton('下载所选文件','download','下载',()=>{const rows=fileMembers();if(canStart()&&rows.length)void access.downloadSelected?.(rows);},
+              {disabled:!ofFiles.length||!canStart()||!access.downloadSelected}),
+            dockButton('批量移入回收站','trash-can','回收',e=>stage('trash',members(),e),{disabled:!chosen.length||!canStart(),class:'is-danger'}),
+            ...commandMenu.render('batch','更多批量操作',()=>active()&&members().length>0,()=>[{
+              link:btn('复制链接',()=>{const rows=fileMembers();if(canStart()&&rows.length)void access.copySelected?.(rows);},
+                {disabled:!ofFiles.length||!canStart()||!access.copySelected}),
+              hide:btn('清空选择',clearBatch),
+            }],[h('i',{class:'fas fa-ellipsis','aria-hidden':'true'}),h('span','更多')],!chosen.length)
           ])
         ]):null),
       error.value&&h('p',{class:'nf-note',role:'status'},error.value),
@@ -137,5 +159,5 @@ export function useFileSpecialties(ws,access){
         else {clearSelection();void controller.trashBatch(plan.items);}
       },{class:move?'btn btn--primary':'btn btn--danger-solid'}))]);
   }
-  return {selection,toggle,clearSelection,fileActions,toolbar,render,selected:members,controller};
+  return {selection,toggle,clearSelection,fileActions,selectionHeader,toolbar,render,selected:members,controller};
 }

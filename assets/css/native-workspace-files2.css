@@ -327,36 +327,46 @@ html[data-theme=dark] .nf-view .nf-folder-switcher { --kv-corner-fill:#334155 }
 .nf-view .nf-active-filters button.nf-clear { background:transparent; color:var(--text-muted) }
 .nf-view .nf-context-actions:empty,.nf4-specialties:not(:has(button,p,span)){display:none}
 
-/* Batch commands sit above the workspace navigation on touch layouts. */
-.nf-browser:has(.nf-selection-bar) { padding-bottom:96px }
+/* One work area: selection status above Files and four thumb-sized commands below it. */
+.nf-selection-header {
+  position:sticky;inset-block-start:var(--nv-rail-height,0px);z-index:5;
+  display:flex;justify-content:space-between;align-items:center;gap:var(--sp-2);
+  padding-inline:var(--sp-2);margin-block-end:var(--sp-2);min-block-size:44px;
+  background:var(--bg-body);border-block-end:1px solid var(--nv-line);
+  color:var(--text-main);font-size:var(--fs-md);font-weight:650;
+}
+.nf-view button.nf-selection-done {min-inline-size:44px;min-block-size:44px;color:var(--nv-accent);font-weight:650}
+.nf-selection-detail {position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.nf-browser:has(.nf-selection-bar) {padding-block-end:66px}
 .nf-selection-bar {
-  position:fixed; left:50%; bottom:max(var(--sp-4),env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:10;
-  width:min(680px,calc(100% - 2 * var(--nv-edge))); justify-content:space-between; flex-wrap:nowrap;
-  padding:var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-radius:var(--r-lg);
-  background:var(--glass-elevated); border:1px solid var(--glass-border-ice); box-shadow:var(--shadow-elevated);
+  position:fixed;inset:auto auto max(var(--sp-4),env(safe-area-inset-bottom)) 50%;transform:translateX(-50%);z-index:10;
+  inline-size:min(440px,calc(100% - 2 * var(--nv-edge)));padding:3px 6px;
+  border:1px solid var(--nv-line);border-radius:var(--r-md);
+  background:linear-gradient(var(--nv-glass),var(--nv-glass)) var(--bg-body);box-shadow:var(--shadow-elevated);
 }
-.nf-selection-bar>span { color:var(--primary-text); font-weight:700; font-size:var(--fs-md); font-variant-numeric:tabular-nums }
-.nf-selection-commands { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(52px,1fr); gap:4px }
-.nf-view .nf-selection-commands button {
-  display:grid; place-items:center; gap:2px; min-height:44px; padding:4px 0;
-  border-radius:var(--r-sm); font-size:.66rem; font-weight:600; white-space:nowrap;
+.nf-selection-commands {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px}
+.nf-view .nf-selection-commands > button {
+  display:flex;align-items:center;justify-content:center;gap:5px;min-block-size:44px;min-inline-size:44px;padding:2px;
+  border-radius:var(--r-sm);font-size:var(--fs-xs);font-weight:650;white-space:nowrap;color:var(--nv-accent);
 }
-.nf-selection-commands i { font-size:.94rem; color:var(--primary) }
-.nf-selection-commands .is-danger i { color:var(--c-danger-strong) }
+.nf-selection-commands > button i {font-size:.91rem}
+.nf-view .nf-selection-commands > .is-danger {color:var(--c-danger-strong)}
+.nf-view .nf-selection-commands > button:disabled {opacity:.45;cursor:default}
+.nf-view .nf-selection-commands > .nf-more[aria-expanded=true] {background:var(--nv-soft)}
 @media(max-width:959px) {
-  .nf-selection-bar { bottom:calc(64px + max(var(--sp-3),env(safe-area-inset-bottom))) }
+  .nf-selection-header {inset-block-start:env(safe-area-inset-top,0px)}
+  .nv-body:has(.nf-selection-bar) .nv-dock {display:none}
+  .nf-browser:has(.nf-selection-bar) {padding-block-end:0}
+  .nf-selection-bar {
+    inset:auto auto 0 50%;inline-size:100%;border-radius:0;border-inline:0;border-block-end:0;
+    padding:3px max(8px,env(safe-area-inset-right)) max(5px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+    box-shadow:none;
+  }
 }
-@media(max-width:600px) {
-  .nf-browser:has(.nf-selection-bar) { padding-bottom:112px }
-  .nf-selection-bar { display:grid; grid-template-columns:minmax(0,1fr); padding:var(--sp-2); gap:4px }
-  .nf-selection-bar>span { padding-inline:4px }
-  .nf-selection-commands { grid-auto-columns:minmax(0,1fr); gap:2px }
+@media(hover:hover) {
+  .nf-view .nf-selection-commands > button:not(:disabled):hover {background:var(--nv-soft)}
 }
-@media(prefers-reduced-motion:no-preference) {
-  html:not([data-perf=low]) .nf-selection-commands i { transition:transform .4s var(--ease-spring) }
-  html:not([data-perf=low]) .nf-selection-commands button:hover i { transform:scale(1.14) translateY(-1px) }
-}
-html[data-perf=low] .nf-selection-bar { animation:none }
+html[data-perf=low] .nf-selection-bar {animation:none}
 
 /* Grid and list share the same entry content and command menu. */
 .nf-view .nf-list--grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(178px,100%),1fr));align-content:start;gap:var(--sp-2)}

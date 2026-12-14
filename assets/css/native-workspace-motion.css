@@ -152,7 +152,6 @@
 .nf-mobile-search[aria-hidden=true] { max-height:0; opacity:0; visibility:hidden; margin-bottom:calc(-1 * var(--nf-gap)) }
 .nf-browser .nf-stage { outline:2px dashed transparent; outline-offset:4px; border-radius:var(--r-md) }
 .nf-browser.nf-dragging .nf-stage { outline-color:var(--primary); background:var(--primary-surface) }
-.nf-selection-bar b { display:inline-block; font-weight:inherit }
 .nf-bin-panel .nf3-rows .nf-bin-leave-active { position:absolute; width:100%; pointer-events:none }
 .nf-bin-panel .nf3-rows:empty { margin:0; border:0 }
 
@@ -162,7 +161,6 @@
   to { transform:none }
 }
 @keyframes nf-feedback { from { opacity:0; translate:0 5px } }
-@keyframes nf-count { from { translate:0 3px; opacity:.4 } }
 @keyframes nf-choice-in { from { scale:.78; opacity:0 } }
 @keyframes nf-refresh { to { rotate:1turn } }
 
@@ -190,7 +188,6 @@
     & .nf-stage { transition:min-height .24s var(--ease-fluid),outline-color .16s ease,background-color .16s ease }
     & .nf-check-mark { transition:border-color .16s var(--ease-fluid),background-color .16s var(--ease-fluid) }
     & .nf-check-mark svg { transition:opacity .14s var(--ease-fluid) }
-    & .nf-selection-bar b { animation:nf-count .18s var(--ease-fluid) }
     & .nf-selection-bar.bar-enter-active { animation-duration:.28s }
     & .nf-selection-bar.bar-leave-active { animation-duration:.16s }
     & .nf-note,& .nv-empty,& .nf3-confirm { animation:nf-feedback .2s var(--ease-fluid) backwards }
