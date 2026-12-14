@@ -73,3 +73,27 @@ test('the shipped Vue compiler accepts the first-paint root including all five l
   const issues=[],render=sandbox.Vue.compile(match[1],{onError:e=>issues.push(e),onWarn:e=>issues.push(e)});
   assert.deepEqual(issues,[]);assert.equal(typeof render,'function');
 });
+
+test('paint styles and deferred Vue get a head start without serializing the module graph',()=>{
+  const modules=head.indexOf('<link rel="modulepreload"');
+  const styles=head.lastIndexOf('<link rel="stylesheet"');
+  const runtime=head.match(/<script\b[^>]*src="\/assets\/vendor\/vue\.global\.prod\.min\.js"[^>]*>/);
+  assert.ok(runtime&&styles>=0&&styles<modules&&runtime.index<modules);
+  assert.match(runtime[0],/\bdefer\b/);
+  assert.match(runtime[0],/\bfetchpriority="high"/);
+  assert.ok(head.indexOf('KVaultInitialAdmission')<head.indexOf('<link rel="stylesheet"'));
+});
+
+test('the shared size formatter initializes only for actual file sizes and is reused',()=>{
+  let created=0;
+  const sandbox={window:{},Intl:{NumberFormat:class extends Intl.NumberFormat {
+    constructor(...args){super(...args);created++;}
+  }}};
+  vm.runInNewContext(read('assets/js/app-core.js'),sandbox);
+  const {formatBytes,formatSize}=sandbox.window.KVault;
+  assert.equal(formatBytes(0,{zero:'未知大小'}),'未知大小');
+  assert.equal(created,0);
+  assert.equal(formatBytes(1536),'1.5 KB');
+  assert.equal(formatSize(4*1024**2),'4 MB');
+  assert.equal(created,1);
+});

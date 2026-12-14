@@ -19,7 +19,8 @@
    *   基准：admin.html 的 Intl 版本（带本地化千分位与小数分隔）
    *   opts.zero 用于保留 share.html 「0 时显示『未知大小』」的业务语义
    * ------------------------------------------------------------------ */
-  var SIZE_FMT = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+  /** @type {Intl.NumberFormat|undefined} */
+  var SIZE_FMT;
   var SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
   function formatBytes(bytes, opts) {
@@ -28,6 +29,7 @@
     if (n <= 0) return options.zero !== undefined ? options.zero : "0 B";
     var k = 1024;
     var i = Math.min(SIZE_UNITS.length - 1, Math.floor(Math.log(n) / Math.log(k)));
+    if (!SIZE_FMT) SIZE_FMT = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
     return SIZE_FMT.format(n / Math.pow(k, i)) + " " + SIZE_UNITS[i];
   }
 
