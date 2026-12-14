@@ -292,3 +292,45 @@ test('failed automatic revalidation retains loaded results and retries only the 
   requests[3].reply(page([item('new.png'),...old]));await manual;
   assert.equal(state.listError,'');assert.equal(state.rows.length,16);assert.equal(state.after,null);
 });
+
+test('collapsed gaps consume the existing three-page budget and protect continuation state',async()=>{
+  const {io,requests,state}=harness({...home(),category:'image'});
+  const read=io.sync();
+  assert.equal(requests[0].init.headers['X-KVault-Skip-Empty'],'1');
+  requests[0].reply({...page([item('one.jpg')],'d:400'),skipped:['d:200']});
+  await tick();
+  assert.equal(requests[1].init.headers['X-KVault-Skip-Empty'],undefined);
+  requests[1].reply(page([item('two.jpg')],'d:600'));
+  await read;
+  assert.equal(requests.length,2);
+  assert.deepEqual(state.rows.map(r=>r.name),['one.jpg','two.jpg']);
+  assert.equal(state.after,'d:600');
+  const more=io.next();
+  requests[2].reply({...page([],'d:1200'),skipped:['d:800','d:1000']});
+  await more;assert.equal(requests.length,3);
+  assert.equal(state.after,'d:1200');
+  for(const skipped of [['d:200'],['d:1400','d:1400'],['d:1200'],['d:1600'],['k:1400'],['d:a','d:b','d:c'],null]){
+    const invalid=io.next();
+    requests.at(-1).reply({...page([item('invalid.jpg')],'d:1600'),skipped});
+    await invalid;
+    assert.match(state.listError,/下一批/);assert.equal(state.after,'d:1200');assert.equal(state.rows.length,2);
+  }
+  const retry=io.retryList();
+  requests.at(-1).reply({...page([item('three.jpg')]),skipped:['d:1400']});
+  await retry;assert.equal(state.listError,'');assert.equal(state.rows.length,3);
+});
+
+test('a revalidated upload landing on a formerly empty page preserves the loaded tail',async t=>{
+  const {io,requests,state}=harness({...home(),category:'image'});
+  t.after(io.dispose);
+  const old=Array.from({length:15},(_,i)=>item('old'+i+'.jpg'));
+  const first=io.sync();
+  requests[0].reply({...page(old,'d:600'),skipped:['d:200','d:400']});await first;
+  const more=io.next();requests[1].reply(page([item('tail.jpg')]));await more;
+  io.uploaded('');
+  await waitForRead(requests,3);
+  const fresh=Array.from({length:15},(_,i)=>item('new'+i+'.jpg'));
+  requests[2].reply(page(fresh,'d:200'));await tick();
+  assert.deepEqual(state.rows.map(r=>r.name),[...fresh,...old,item('tail.jpg')].map(r=>r.name));
+  assert.equal(state.after,null);
+});

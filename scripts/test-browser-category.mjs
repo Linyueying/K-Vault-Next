@@ -131,3 +131,69 @@ test('scoped D1 projection offers R2 move only with trustworthy Telegram locator
   for(const item of fresh)assert.ok(!Object.hasOwn(item,'telegramFileId')&&!Object.hasOwn(item,'telegramChunks'));
   assert.ok((await(await page(env,{})).json()).keys.every(r=>!Object.hasOwn(r,'r2MoveSource')));
 });
+
+test('opt-in D1 gaps collapse at most two empty pages, stop on a hit, and never continue on KV',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());
+  let kv=0;
+  env.img_url={get:async()=>null,list:async()=>{kv++;return {keys:[],list_complete:true};}};
+  const stmt=env._db.prepare("INSERT INTO files(id,kv_key,storage,file_name,file_size,folder_path,uploaded_at) VALUES(?,?,'r2',?,1,?,123)");
+  for(let i=0;i<810;i++){
+    const id=String(i).padStart(4,'0');
+    stmt.run(id,'data-'+id,'图'+id+'.jpg',i===221?'one':i===590?'two':i===800?'later':'elsewhere');
+  }
+  const read=(folder,after='',opt='1')=>onRequest({env,request:new Request('https://kvault.test/api/manage/list?'+
+    new URLSearchParams({view:'browser',scope:'folder',folder,after}),{headers:{'X-KVault-Skip-Empty':opt}})});
+  const first={keys:[],after:'d:0199'};
+  assert.deepEqual(await (await page(env,{scope:'folder',folder:'one'})).json(),first);
+  assert.deepEqual(await (await read('one','','99')).json(),first);
+  const hit=await read('one');
+  assert.match(hit.headers.get('Cache-Control'),/^no-store/);
+  const one=await hit.json();
+  assert.deepEqual(one.skipped,['d:0199']);assert.equal(one.after,'d:0399');
+  assert.deepEqual(one.keys.map(x=>x.id),['0221']);
+  const two=await (await read('two')).json();
+  assert.deepEqual(two.skipped,['d:0199','d:0399']);assert.equal(two.after,'d:0599');
+  assert.deepEqual(two.keys.map(x=>x.id),['0590']);
+  const gap=await (await read('later')).json();
+  assert.deepEqual(gap,{keys:[],after:'d:0599',skipped:['d:0199','d:0399']});
+  const next=await (await read('later',gap.after)).json();
+  assert.deepEqual(next.skipped,['d:0799']);assert.equal(next.after,null);
+  assert.deepEqual(next.keys.map(x=>x.id),['0800']);
+  const prepare=env.DB.prepare;
+  let scans=0;
+  env.DB.prepare=sql=>{
+    if(sql.includes('WHERE id > ?') && ++scans===2)throw Error('interrupted');
+    return prepare(sql);
+  };
+  assert.equal((await read('two')).status,503);
+  assert.equal(kv,0,'a failed D1 continuation cannot restart from a KV head');
+  assert.deepEqual(await (await read('two')).json(),two);
+  const legacyKV=await read('one','k:existing');
+  assert.deepEqual(await legacyKV.json(),{keys:[],after:null});
+  assert.equal(kv,1);
+});
+
+test('collapsed D1 reads reject a repeated or malformed terminal cursor before returning any rows',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());
+  let kv=0;
+  env.img_url={get:async()=>null,list:async()=>{kv++;return {keys:[],list_complete:true};}};
+  const read=()=>onRequest({env,request:new Request('https://kvault.test/api/manage/list?view=browser&scope=folder&folder=photos',
+    {headers:{'X-KVault-Skip-Empty':'1'}})});
+  await read(); // Complete schema admission before injecting a bad scan result.
+  const prepare=env.DB.prepare;
+  for(const bad of ['0199','0399','', 'x'.repeat(4095),'bad\nkey']){
+    let scans=0;
+    env.DB.prepare=sql=>{
+      if(!sql.includes('WHERE id > ?'))return prepare(sql);
+      const page=scans++;
+      const results=Array.from({length:201},(_,index)=>({id:String(page*200+index).padStart(4,'0'),
+        file_name:'fixture.txt',folder_path:page===2?'photos':'other'}));
+      if(page===2)results[199].id=bad;
+      return {bind:()=>({all:async()=>({results})})};
+    };
+    const res=await read();
+    assert.equal(res.status,503);assert.equal(scans,3);
+    assert.equal((await res.json()).keys,undefined);
+  }
+  assert.equal(kv,0);
+});
