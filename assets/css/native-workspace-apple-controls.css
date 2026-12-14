@@ -110,6 +110,9 @@
 .nf-view .file-action-dialog[open] { display:flex; flex-direction:column }
 .nf-view .file-action-dialog::backdrop { background:transparent; backdrop-filter:none }
 .nf-view .file-action-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:6px 0; overflow-wrap:anywhere }
+/* A menu may cover its trigger while the browser is still painting the tap highlight. */
+.nf-view :is(.nf-more,.file-action-opt) { -webkit-tap-highlight-color:transparent }
+.nf-view .file-action-opt > :is(span,svg) { pointer-events:none }
 .nf-view .file-action-opt:focus-visible { outline-offset:-2px }
 .nf-view .file-action-opt:disabled { background:transparent; cursor:not-allowed }
 .nf-view .file-action-opt.is-danger,.nf-view .file-action-opt.is-danger svg { color:var(--c-danger-strong); opacity:1 }

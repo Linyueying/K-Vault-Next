@@ -12,7 +12,7 @@ const icons = {
   move:'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z M12 10v6 M15 13l-3-3-3 3',
   cloud:'M12 13v8 M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242 M8 17l4-4 4 4',
   trash:'M3 6h18 M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6 M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2',
-  select:'M3 3h18v18H3z M8 12l3 3 5-6', hide:'M6 6l12 12 M18 6 6 18'
+  hide:'M6 6l12 12 M18 6 6 18'
 };
 
 /** @param {HTMLDialogElement} dialog @param {HTMLElement} trigger */

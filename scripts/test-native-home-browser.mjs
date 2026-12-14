@@ -768,7 +768,7 @@ test('browser: Files commands float above list and grid, restore focus and retir
   const browser=await createBrowser();
   try {
     for(const [width,theme,mode] of [[320,'light','list'],[390,'dark','grid'],[1200,'light','grid']]){
-      const {page,ctx,errors}=await pageFixture(browser,{width,theme});
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:width<960});
       try {
         const name='菜单回归.pdf',writes=[];
         page.setDefaultTimeout(5000);
@@ -799,8 +799,9 @@ test('browser: Files commands float above list and grid, restore focus and retir
             el.querySelectorAll('.file-action-group').length,el.querySelectorAll('.kv-command-item svg').length,
             style.animationName,document.activeElement?.textContent];
         });
-        assert.deepEqual(snapshot,[true,theme==='light'?'rgb(255, 255, 255)':'rgb(30, 41, 59)',true,4,8,
+        assert.deepEqual(snapshot,[true,theme==='light'?'rgb(255, 255, 255)':'rgb(30, 41, 59)',true,4,7,
           width===390?'nf-menu-in':'none','下载']);
+        assert.equal(await menu.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
         await page.keyboard.press('End');assert.ok(await focus(menu.locator('.is-danger')));
         await page.keyboard.press('ArrowDown');assert.ok(await focus(menu.getByRole('button',{name:'下载'})));
         if(width===390){
@@ -828,7 +829,23 @@ test('browser: Files commands float above list and grid, restore focus and retir
           await move.click();await panel.getByText(/从「根目录」移动到「目录」/).waitFor();
           await page.keyboard.press('Escape');
         }
-        await file.click();await menu.getByRole('button',{name:'移入回收站'}).click();
+        if(width<960){
+          assert.equal(await file.evaluate(el=>getComputedStyle(el).webkitTapHighlightColor),'rgba(0, 0, 0, 0)');
+          await file.tap();
+        }else await file.click();
+        const trash=menu.getByRole('button',{name:'移入回收站',exact:true});
+        if(width<960){
+          const tap=await trash.evaluate(async button=>{
+            await Promise.allSettled(button.closest('dialog').getAnimations().map(a=>a.finished));
+            const icon=button.querySelector('svg');
+            const b=icon.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+            return {x,y,rowOwnsTap:document.elementFromPoint(x,y)===button,
+              highlights:[button,icon].map(el=>getComputedStyle(el).webkitTapHighlightColor)};
+          });
+          assert.deepEqual(tap.highlights,['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)']);
+          assert.ok(tap.rowOwnsTap,'the decorative icon should not be its own tap target');
+          await page.touchscreen.tap(tap.x,tap.y);
+        }else await trash.click();
         await page.getByRole('button',{name:'确认：移入回收站'}).waitFor();
         assert.equal(await panel.locator('.btn--danger-solid').count(),1);
         assert.equal(await menu.count(),0);
@@ -1558,14 +1575,10 @@ test('browser: right-hand file selection controls stay separate from menus in li
         await file.waitFor();
         assert.equal(await control.count(),0);
 
-        // Existing command can select a file even without the explicit multi-select mode.
         await menu.click();
-        await page.getByRole('button',{name:'加入所选',exact:true}).click();
-        await control.waitFor();
-        assert.ok(await control.isChecked());
-        await control.focus();
-        await control.press('Space');
-        await control.waitFor({state:'detached'});
+        assert.equal(await page.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
+        await page.keyboard.press('Escape');
+        assert.equal(await control.count(),0);
         await selection.click();
 
         const verifyLayout=async()=>{
@@ -1594,6 +1607,7 @@ test('browser: right-hand file selection controls stay separate from menus in li
         await menu.click();
         await page.getByRole('dialog',{name:'文件操作：设计素材.png'}).waitFor();
         assert.ok(await control.isChecked(),'opening the neighboring menu does not toggle selection');
+        assert.equal(await page.getByRole('button',{name:/加入所选|移出所选/}).count(),0);
         await page.keyboard.press('Escape');
         await control.focus();
         await control.press('Space');
