@@ -2,6 +2,7 @@
 // Vue owns the nodes. This module only owns their temporary presentation.
 const ease='cubic-bezier(.16,1,.3,1)';
 const maxEffects=64;
+const maxBlurEffects=16;
 const press='cubic-bezier(.4,0,.2,1)';
 /** Measure one viewport in document order. Both layouts have monotonically
  * increasing row bottoms. Skip the offscreen prefix even after "show more".
@@ -121,21 +122,31 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
   }
   function leaveRow(el,done){
     const old=before.get(el);
-    // A background page/head read does not own an explicitly confirmed
-    // batch exit. Navigation and non-batch query removals still never opt in.
-    if(kind!=='diff'||!old||!enabled()||
-       (state.busy&&!preview().some(t=>t.kind==='file'&&t.row.name===el.dataset.qlKey))){done();return;}
+    if(kind!=='diff'||!old||!enabled()){done();return;}
+    // Only an explicit recycle gesture owns the dissolve, not an index diff.
+    const recycling=preview().some(t=>t.kind==='file'&&t.row.name===el.dataset.qlKey);
+    if(state.busy&&!recycling){done();return;}
     el.inert=true;
     el.setAttribute('aria-hidden','true');
-    el.dataset.nfExit='';
+    el.dataset.nfExit=recycling?'trash':'';
     Object.assign(el.style,{top:old.y+'px',left:old.x+'px',width:old.box.width+'px',height:old.box.height+'px'});
-    play(el,[{opacity:1,transform:'none'},{opacity:0,transform:'scale(.96)'}],160,'nf-remove',done,press);
+    if(!recycling){
+      play(el,[{opacity:1,transform:'none'},{opacity:0,transform:'scale(.96)'}],160,'nf-remove',done,press);
+      return;
+    }
+    old.exit=el;
+    // Fade all visible targets together. Cap only the extra filter cost on
+    // very large grids; never blur the underlying list, its text or the dock.
+    play(el,{opacity:[1,.68,0],transform:['none',mode.value==='grid'?'scale(.93)':'scale(.98)'],
+      ...(running.size<maxBlurEffects&&{filter:['blur(0px)','blur(2px)','blur(5px)']})
+    },200,'nf-remove',done,press);
   }
   function move(row,from,to,layout,detail){
     const dx=from.box.left-to.box.left,dy=from.box.top-to.box.top;
     const offset=(x,y)=>'translate3d('+x+'px,'+y+'px,0)';
     if(Math.abs(dx)+Math.abs(dy)>.5){
-      play(row,[{transform:offset(dx,dy)},{transform:'none'}],layout?320:280,'nf-move');
+      // Let the departing labels soften before their neighbours cross them.
+      play(row,[{transform:offset(dx,dy)},{transform:'none'}],layout?320:280,'nf-move',undefined,detail.recycling?press:ease);
     }
     if(layout){
       if(!detail.parts)return;
@@ -183,9 +194,20 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
     }
     const layout=action==='layout';
     const after=positions(list.value,layout);
+    const exits=[...previous.values()].filter(item=>item.exit);
+    if(exits.length){
+      // The selection tools may give way to a differently sized status line.
+      // Keep the old viewport position, accounting for the list border once.
+      const box=list.value.getBoundingClientRect();
+      const x=box.left+list.value.clientLeft,y=box.top+list.value.clientTop;
+      for(const item of exits){
+        item.exit.style.left=(item.box.left-x)+'px';
+        item.exit.style.top=(item.box.top-y)+'px';
+      }
+    }
     // Reserve movement for every visible card before spending the budget on
     // icon, label, column and surface effects on very tall screens.
-    const detail={parts:after.size*3<=maxEffects,columns:after.size*10<=maxEffects};
+    const detail={parts:after.size*3<=maxEffects,columns:after.size*10<=maxEffects,recycling:exits.length>0};
     for(const [row,to] of after){
       const from=previous.get(row);
       if(from)move(row,from,to,layout,detail);

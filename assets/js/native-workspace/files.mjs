@@ -300,10 +300,33 @@ export const FilesView = {
       const rows=[...selected.value.values()];return rows.every(r=>io.mayOpen(r)&&publicationFromRow(r))?rows:null;
     };
     const reviewSelected=()=>{const rows=publicationSelection();if(rows)handoffPublications(workspace,rows,io.mayOpen);};
+    const singlePreview=shallowRef([]),trashSources=new WeakMap();
+    const focusSelection=()=>(selecting.value?finishButton.value:selectButton.value)?.focus({preventScroll:true});
+    // Presentation only: the existing serialized writer still owns confirmation,
+    // permissions, duplicate suppression, exact receipts and undo.
+    function previewRecycle(command,row) {
+      trashSources.set(command,row);
+      const item={kind:'file',row};
+      singlePreview.value=[...singlePreview.value,item];
+      const release=()=>{
+        if(singlePreview.value.includes(item))singlePreview.value=singlePreview.value.filter(t=>t!==item);
+      };
+      // A hung request must not hide the row indefinitely. Expiring its visual
+      // mask does not release the write lock, retry or infer a failed write.
+      const timer=setTimeout(release,15000);
+      return ()=>{clearTimeout(timer);release();};
+    }
     const tools = useNativeFileTools(workspace,{mayFile,mayFolder:path=>path===workspace.route.path && io.mayUpload(),
+      mayRecycle:io.mayOpen,previewRecycle,focusSelection,
       folder:()=>workspace.route.path,selected:()=>[...selected.value.values()],refresh:reload,committed:(command,result)=>{
         presentation.invalidate();
-        if(command.kind==='trash-file'&&!result.pending){if(workspace.route.locate===command.target){bookmark.reset();located.phase='missing';}state.rows=state.rows.filter(row=>row.name!==command.target);const set=new Map(selected.value);set.delete(command.target);selected.value=set;}
+        if(command.kind!=='trash-file'||result.pending)return;
+        const source=trashSources.get(command),current=state.rows.find(row=>row.name===command.target);
+        // A concurrent read may already hold a different version at this key.
+        if(!source||current&&current!==source&&(!Number.isFinite(source.metadata.TimeStamp)||JSON.stringify(source)!==JSON.stringify(current)))return;
+        if(workspace.route.locate===command.target){bookmark.reset();located.phase='missing';}
+        if(current)state.rows=state.rows.filter(row=>row!==current);
+        const set=new Map(selected.value);set.delete(command.target);selected.value=set;
       }});
     const visibleProtection=ref(tools.fence.version);
     async function refreshProtectedIndex(keep=false){
@@ -322,7 +345,7 @@ export const FilesView = {
       refresh:reload,readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
       mayWrite:tools.canCopy,showFavoriteToggle:false,openTrash:e=>tools.visit('trash',e),
       fileSelected:()=>[...selected.value.values()],toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
-      focusSelection:()=>(selecting.value?finishButton.value:selectButton.value)?.focus({preventScroll:true}),
+      focusSelection,
       moveSelected:(items,event)=>organizer.moveSelected(items,event),
       copySelected:rows=>copyFiles(rows),downloadSelected:rows=>downloadFiles(rows),
     });
@@ -347,9 +370,14 @@ export const FilesView = {
     // Never mutate the live index or selection authority for an optimistic
     // transition. Only the readback immediately following an exact receipt
     // may shadow a stale duplicate; a new version or later read wins.
+    const recyclePreview=computed(()=>singlePreview.value.length?[...specialties.preview(),...singlePreview.value]:specialties.preview());
+    const recycling=()=>specialties.recycling()||singlePreview.value.length>0;
     const staleFiles=shallowRef(null),staleFolders=shallowRef(null);
     watch([route,()=>workspace.route.section,()=>workspace.route.locate,previewCovered,()=>workspace.auth.epoch],
-      ()=>{staleFiles.value=staleFolders.value=null;},{flush:'sync'});
+      ()=>{
+        staleFiles.value=staleFolders.value=null;
+        if(singlePreview.value.length)singlePreview.value=[];
+      },{flush:'sync'});
     // A completed head read can reuse identical row objects. Expire by read
     // rather than object lifetime; pagination does not revalidate the head.
     watch(()=>state.busy,busy=>{
@@ -386,8 +414,7 @@ export const FilesView = {
         const idx=files.findIndex(it=>it.name===located.row.name);
         pin=idx<0?located.row:files.splice(idx,1)[0];
       }
-      const preview=specialties.preview();
-      const hidden=new Set(preview.map(it=>it.kind==='file'?it.row:it.path));
+      const hidden=new Set(recyclePreview.value.map(it=>it.kind==='file'?it.row:it.path));
       const list=[...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
       if(!hidden.size&&!staleFiles.value&&!staleFolders.value)return list;
       return list.filter(row=>'metadata' in row?!staleFiles.value?.has(row)&&!hidden.has(row)
@@ -430,7 +457,7 @@ export const FilesView = {
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
-    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview:specialties.preview});
+    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview:()=>recyclePreview.value});
     const dialogView=child=>h(Transition,{css:false,onLeave:motion.leaveDialog},
       ()=>child?Vue.cloneVNode(child,{closedby:'any'}):null);
     const dragging=ref(false);
@@ -871,7 +898,7 @@ export const FilesView = {
         !pending && state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
         h('div',{key:'stage',class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&(all.length>0||showSkeleton)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
-        h('div',{key:'sheet',ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy||specialties.recycling())},[
+        h('div',{key:'sheet',ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy||recycling())},[
           h(Transition,{name:'nf-placeholder'},()=>showSkeleton?skeleton():null),
           h(Transition,{css:false,onLeave:motion.leaveFolder},()=>h('div',{key:'directory:'+path,class:'nf-content',inert:pending||undefined},[
             h(TransitionGroup,motion.group(),
@@ -880,7 +907,7 @@ export const FilesView = {
         ]),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.paging && note('正在加载更多…'),
-        !pending && !specialties.recycling() && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
+        !pending && !recycling() && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
           (state.after ? note('本批无匹配项，还有记录待查。') : (!needsTree || (!state.folderBusy && !state.folderError)) && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
         !pending && more && h('div',{class:'nf-bottom'},[more]),
         ]),

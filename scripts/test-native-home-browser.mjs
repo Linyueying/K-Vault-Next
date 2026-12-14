@@ -1708,7 +1708,9 @@ test('browser: batch recycle exits before HTTP, preserves focus, rolls back only
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   try {
-    for(const [width,outcome,mode] of [[390,'partial','normal'],[320,'denied','reduce'],[1440,'success','low']]){
+    for(const [width,outcome,mode,view='list'] of [
+      [390,'partial','normal'],[1440,'partial','normal','grid'],[320,'denied','reduce'],[1440,'success','low']
+    ]){
       const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
       const gate=Promise.withResolvers(), entered=Promise.withResolvers(), writes=[];
       const files=['a','b','c','d'].map((name,i)=>({name,id:'id-'+name,
@@ -1717,7 +1719,7 @@ test('browser: batch recycle exits before HTTP, preserves focus, rolls back only
       try {
         page.setDefaultTimeout(5000);
         await page.emulateMedia({reducedMotion:mode==='reduce'?'reduce':'no-preference'});
-        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        await page.addInitScript(view=>localStorage.setItem('adminViewMode',view),view);
         await page.route('**/api/manage/list?*',r=>{
           reads++;
           // The immediate index may lag behind a receipt. An actual new
@@ -1741,16 +1743,34 @@ test('browser: batch recycle exits before HTTP, preserves focus, rolls back only
         await trash.click();
         const dialog=page.getByRole('dialog',{name:'确认批量回收'});
         const snapshot=await dialog.getByRole('button',{name:'确认回收 3 项'}).evaluate(async button=>{
+          const confirmation=button.closest('dialog');
           const retained=document.querySelector('[data-ql-key=d]');
+          const before=new Map([...document.querySelectorAll('.nf-entry[data-ql-key]')].map(el=>[el,el.getBoundingClientRect()]));
           button.click();button.click();await window.Vue.nextTick();
           const rows=[...document.querySelectorAll('.nf-entry[data-ql-key]')];
+          const exits=rows.filter(el=>el.inert&&el.getAttribute('aria-hidden')==='true');
+          const effects=exits.map(el=>el.getAnimations().find(a=>a.id==='nf-remove'));
+          const anchored=exits.every(el=>{
+            const rect=el.getBoundingClientRect(),old=before.get(el);
+            return Math.abs(rect.x-old.x)<1&&Math.abs(rect.y-old.y)<1;
+          });
+          // Sample the same instant on each real animation, not a wall-clock timeout.
+          for(const a of effects)a.currentTime=a.effect.getTiming().duration*.4;
+          const together=effects.every(a=>a.effect.getTiming().delay===0&&a.currentTime===effects[0].currentTime);
+          const softened=exits.every(el=>{
+            const style=getComputedStyle(el);
+            const blur=parseFloat(style.filter.match(/^blur\(([\d.]+)px\)/)?.[1]);
+            return blur>0&&style.opacity>0&&style.opacity<1&&new DOMMatrix(style.transform).a<1;
+          });
           return {kept:retained.isConnected,focus:document.activeElement.getAttribute('aria-label'),
-            live:rows.filter(el=>!el.inert).map(el=>el.dataset.qlKey),
-            exits:rows.filter(el=>el.inert&&el.getAttribute('aria-hidden')==='true'&&el.getAnimations().some(a=>a.id==='nf-remove')).length,
+            live:rows.filter(el=>!el.inert).map(el=>el.dataset.qlKey),exits:exits.length,
+            dialogStable:!confirmation.getClientRects().length||getComputedStyle(confirmation).flexDirection==='column',
+            anchored,together,softened,clear:getComputedStyle(retained).filter==='none',
             moving:retained.getAnimations().some(a=>a.id==='nf-move')};
         });
         await entered.promise;
-        assert.deepEqual(snapshot,{kept:true,focus:'退出选择',live:['d'],exits:mode==='normal'?3:0,moving:mode==='normal'});
+        assert.deepEqual(snapshot,{kept:true,focus:'退出选择',live:['d'],exits:mode==='normal'?3:0,
+          dialogStable:true,anchored:true,together:true,softened:true,clear:true,moving:mode==='normal'});
         assert.equal(await page.getByText(/已确认将.*移入回收站/).count(),0);
         assert.ok(await trash.isDisabled());
         assert.equal(reads,1);assert.deepEqual(writes,['a']);
@@ -1836,4 +1856,82 @@ test('browser: batch exits survive concurrent pagination and fast receipts, not 
     await page.getByText('目录为空',{exact:true}).waitFor();
     assert.deepEqual(errors,[]);
   }finally{hold.resolve();await browser.close();}
+});
+
+test('browser: a single recycle previews only the confirmed row, preserves undo and rolls back unverified receipts',
+  {skip:!enabled,timeout:40_000},async()=>{
+  const browser=await createBrowser();
+  try{
+    for(const [width,view,outcome] of [[390,'list','last'],[1440,'grid','denied'],[320,'list','unknown'],[1200,'list','newer']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
+      const gate=Promise.withResolvers(),sent=Promise.withResolvers(),posts=[];
+      const keys=Array.from({length:outcome==='last'?1:7},(_,i)=>({name:'item-'+i,metadata:{
+        fileName:'文件 '+i,folderPath:'',TimeStamp:100-i,fileSize:120,storageType:'r2'}}));
+      const index=width===320?4:0,key=keys[index].name;
+      try{
+        page.setDefaultTimeout(4000);
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        await page.addInitScript(mode=>localStorage.setItem('adminViewMode',mode),view);
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys,after:null}}));
+        await page.route('**/api/manage/trash',async r=>{
+          const body=r.request().postDataJSON();posts.push(body);sent.resolve();await gate.promise;
+          if(body.action==='restore')return r.fulfill({json:{success:true}});
+          if(outcome==='denied')return r.fulfill({status:409,json:{success:false}});
+          return r.fulfill({json:{success:true,entry:{kind:'file',id:outcome==='unknown'?'other':key,trashedAt:123}}});
+        });
+        await page.goto(origin+'/?view=files');
+        const target=page.locator('[data-ql-key="'+key+'"]:not([inert])');
+        await target.locator('.nf-more').click();
+        await page.getByRole('button',{name:'移入回收站',exact:true}).click();
+        const dialog=page.locator('dialog.nf-folder-dialog[open]');
+        const confirm=dialog.getByRole('button',{name:'确认：移入回收站',exact:true});
+        await confirm.waitFor();
+        assert.ok(await target.isVisible());assert.equal(posts.length,0);
+        const snapshot=await confirm.evaluate(async(button,id)=>{
+          const node=document.querySelector('[data-ql-key="'+id+'"]'),box=node.getBoundingClientRect();
+          const dialog=button.closest('dialog');
+          button.click();button.click();await window.Vue.nextTick();
+          const receipt=dialog.getBoundingClientRect();
+          const anim=node.getAnimations().find(a=>a.id==='nf-remove');
+          return {inert:node.inert,hidden:node.getAttribute('aria-hidden'),exits:document.getAnimations().filter(a=>a.id==='nf-remove').length,
+            blur:anim?.effect.getKeyframes().some(k=>/blur\([1-9]/.test(k.filter)),
+            focused:dialog.contains(document.activeElement),clear:box.bottom<=receipt.top||box.top>=receipt.bottom,
+            live:[...document.querySelectorAll('.nf-entry:not([inert])')].map(e=>e.dataset.qlKey)};
+        },key);
+        assert.deepEqual(snapshot,{inert:true,hidden:'true',exits:1,blur:true,focused:true,clear:true,live:keys.map(r=>r.name).filter(id=>id!==key)});
+        await sent.promise;
+        assert.deepEqual(posts,[{action:'trash',kind:'file',id:key}]);
+        assert.equal(await page.getByText('目录为空',{exact:true}).count(),0);
+        assert.equal(await page.getByText('已移入回收站。',{exact:true}).count(),0);
+        if(outcome==='newer'){
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({state:'detached'});
+          assert.ok(await page.locator('.nf-select-mode').evaluate(el=>document.activeElement===el));
+          const newer={name:key,metadata:{...keys[index].metadata,fileName:'新版本',TimeStamp:999}};
+          await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:[newer],after:null}}));
+          await page.getByRole('button',{name:'刷新文件列表',exact:true}).click();
+          await target.getByText('新版本',{exact:true}).waitFor();
+        }
+        gate.resolve();
+        if(outcome==='newer'){
+          await page.locator('.nf-sheet[aria-busy=false]').waitFor();
+          assert.equal(await target.locator('strong').textContent(),'新版本');
+          assert.equal(posts.length,1);
+        }else if(outcome==='last'){
+          await page.getByText('目录为空',{exact:true}).waitFor();
+          await dialog.getByRole('button',{name:'撤销回收：文件 0'}).click();
+          const restore=dialog.getByRole('button',{name:'确认：恢复'});
+          await restore.waitFor();assert.equal(posts.length,1);
+          await restore.click();await target.waitFor();
+          assert.deepEqual(posts[1],{action:'restore',kind:'file',id:key,trashedAt:123});
+        }else{
+          await dialog.getByText(outcome==='denied'?/已冲突/:/未收到可信/).waitFor();
+          await target.waitFor();assert.equal(posts.length,1);
+        }
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({state:'detached'});
+        assert.deepEqual(errors,[]);
+      }finally{gate.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
 });

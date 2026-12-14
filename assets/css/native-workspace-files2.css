@@ -80,7 +80,9 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
   background:var(--kv-corner-fill); overflow-wrap:anywhere; overscroll-behavior:contain;
 }
 .nv-body .nf-view .nf-folder-dialog::before { display:none }
-.nf-view .nf-folder-dialog[open] { display:flex; flex-direction:column; gap:var(--sp-4) }
+/* The native close transition keeps display:flex after [open] is removed. */
+.nf-view .nf-folder-dialog { flex-direction:column; gap:var(--sp-4) }
+.nf-view .nf-folder-dialog[open] { display:flex }
 .nv-body .nf-view .nf-folder-dialog.is-browsing { width:min(32rem,calc(100% - 24px)); height:min(34rem,calc(var(--folder-height) - 24px)); gap:var(--sp-2) }
 .nf-folder-dialog .nf3-head { flex:none; flex-wrap:nowrap; margin:0; gap:var(--sp-3) }
 .nf-folder-dialog .nf3-head>div { flex:1; min-width:0 }
@@ -92,6 +94,12 @@ html[data-perf=low] .nf-list,html[data-perf=low] .nf-list>.nf-entry,html[data-pe
 .nf-folder-dialog .nf3-rows { max-height:min(15rem,32dvh); overflow:auto; overscroll-behavior:contain; font-size:var(--fs-sm) }
 .nf-folder-dialog .nf-trash-result { display:grid; gap:var(--sp-2); grid-template-columns:minmax(0,1fr) }
 .nf-folder-dialog .nf-trash-result button { overflow-wrap:anywhere }
+/* Single-file confirmation stays centered; only its post-confirmation receipt
+   moves out of the row's way. The native modal and its undo remain available. */
+.nv-body .nf-view .nf-folder-dialog[data-nf-receipt] { gap:var(--sp-2); width:min(23rem,calc(100% - 24px)); padding:var(--sp-3) }
+.nv-body .nf-view .nf-folder-dialog[data-nf-receipt=top] { margin-top:max(12px,env(safe-area-inset-top)) }
+.nv-body .nf-view .nf-folder-dialog[data-nf-receipt=bottom] { margin-bottom:max(12px,env(safe-area-inset-bottom)) }
+.nv-body .nf-view .nf-folder-dialog[data-nf-receipt]::backdrop { background:rgba(12,21,35,.12); backdrop-filter:none }
 .nf-folder-editor,.nf-folder-dialog .nf3-confirm { display:flex; flex-direction:column; gap:var(--sp-4); padding:0 }
 .nf-folder-editor [role=alert] { color:var(--c-danger-strong); font-size:var(--fs-sm) }
 .nf-folder-name { display:flex; align-items:center; gap:var(--sp-3); font-size:.94rem; font-weight:550 }

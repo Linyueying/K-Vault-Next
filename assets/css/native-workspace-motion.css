@@ -137,6 +137,7 @@
   position:absolute; inset:0 0 auto; pointer-events:none; width:100%; overflow:clip
 }
 .nf-view .nf-list>.nf-entry[data-nf-exit] { position:absolute; right:auto; bottom:auto; margin:0 }
+.nf-view .nf-list>.nf-entry[data-nf-exit=trash] { z-index:1 }
 .nf-view dialog:is(.nf3-dialog,.file-action-dialog):not([open]),
 .nf-view dialog:is(.nf3-dialog,.file-action-dialog):not([open])::backdrop { pointer-events:none }
 .nf-view .nf-icon img:not([data-ready]) { opacity:0 }
