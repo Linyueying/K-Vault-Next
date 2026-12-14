@@ -134,7 +134,7 @@ export const SettingsView={
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
         ...LOCAL.map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
-      ]),hint('只影响当前浏览器，不会修改站点设置。'),h('p',{role:'status',class:['ns-note',note.value&&'kv-feedback']},note.value)];
+      ]),hint('只影响当前浏览器，不会修改站点设置。'),note.value&&h('p',{role:'status',class:'ns-note kv-feedback'},note.value)];
     }
     function editor(g,key,c,f,meta,busy){
       const id='ns-'+key+'-'+f.key, v=c.draft[f.key], set=x=>store.edit(g.id,key,f.key,x);

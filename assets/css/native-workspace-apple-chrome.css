@@ -245,3 +245,9 @@ html[data-perf=low] .nv-body :is(.nv-home .ui-row,.nv-home-drop,.nv-dock a) {tra
   .nv-home .nv-tools button.ui-row { width:100%; background:none; border:0; text-align:start; color:inherit }
   .ns-head .nv-account summary svg { width:1.3rem; height:1.3rem; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round }
 }
+
+/* A capsule over a native dialog still uses the shared stack and motion. */
+.nv-body .toast-stack[data-dialog-toast] {
+  inset:auto; top:env(safe-area-inset-top,0px); left:50%; margin:0;
+  border:0; background:transparent; color:inherit;
+}

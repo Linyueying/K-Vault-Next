@@ -199,7 +199,7 @@ function transferSurface(inline){return {
       try{const text=await navigator.clipboard.readText();if(epoch!==ws.auth.epoch||ws.auth.checking||!s.open||s.tab!=='url')return;
         const urls=[];for(const token of text.split(/\s+/)){try{const u=new URL(token);if(['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!urls.includes(u.href))urls.push(u.href);}catch{} if(urls.length===21)break;}
         if(!urls.length){s.message='剪贴板里没有 HTTP/HTTPS 文件链接。';return;}
-        tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':'已填入 '+urls.length+' 个链接，尚未提交。';
+        tx.cancelProbe();s.urlText=urls.slice(0,20).join('\n');s.message=urls.length>20?'只填入前 20 个链接，尚未提交。':feedback('已填入 '+urls.length+' 个链接，尚未提交。','info');
       }catch{if(epoch===ws.auth.epoch)s.message='未获剪贴板权限，请直接粘贴。';}
     }
     function bulk(verb){
@@ -223,7 +223,7 @@ function transferSurface(inline){return {
       if(b.verb==='clear'){
         closeClear(true);
         const count=tx.clearCompleted(b.ids,b.epoch);
-        clearNotice.value=count?feedback('已从本页移除 '+count+' 条记录。'):'记录已变化，未清理。';
+        clearNotice.value=count?feedback('已从本页移除 '+count+' 条记录。'):feedback('记录已变化，未清理。','info');
       }else{
         batch.value=null;void tx.applyUrlBatch(b.verb,b.ids,b.epoch);
       }

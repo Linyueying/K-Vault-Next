@@ -62,7 +62,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
   function interrupt(){contextRevision++;}
   const available=()=>known()&&!running&&!['unknown','pending'].includes(state.status);
   const reviewed=()=>{if(known()&&!running&&['unknown','pending'].includes(state.status)){
-    Object.assign(state,specialtyState(),{status:'reviewed',message:'已结束核对；未自动重发或继续任何操作。'});return true;
+    Object.assign(state,specialtyState(),{status:'reviewed',message:ws.feedback?.('已结束核对；未自动重发或继续任何操作。','info')??'已结束核对；未自动重发或继续任何操作。'});return true;
   }return false;};
   async function send(url,body,same){
     let r,b;
@@ -93,7 +93,11 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
       });
       if(!same())return false;
       live.task?.finish?.({status:'done',bytes:state.bytes,total:state.byteTotal,detail:state.message});
-      state.status='done';return true;
+      state.status='done';
+      if(still()&&(kind!=='move-r2'||!state.message.includes('回收有警告'))){
+        state.message=ws.feedback?.(state.message)??state.message;
+      }
+      return true;
     }catch(e){
       const status=e instanceof OperationStop?e.status:began?'unknown':'rejected';
       const message=e instanceof OperationStop?e.message:'本次没有可核对的完成回执。';

@@ -341,7 +341,6 @@
         linkPulse: false,
         soundOn: AdSound.enabled,
         opener: null,
-        copiedTick: false, // 复制连接码后的短暂"已复制"反馈（~2s）
       };
     },
 
@@ -701,8 +700,6 @@
         this.busy = false;
         this.leaving = false;
         this.pausedByIdle = false;
-        clearTimeout(this.copyTickTimer);
-        this.copiedTick = false;
         this.lastActivityAt = 0;
         this.activityKey = '';
         this.fileInputKey += 1;
@@ -1134,7 +1131,6 @@
         this.phase = 'failed';
         this.notice = message;
         this.noticeTone = 'error';
-        this.toast(message, 'error');
       },
 
       onFinished() {
@@ -1534,22 +1530,20 @@
         }
         this.reset();
         if (!silent) {
-          this.notice = '已取消本次投送。';
-          this.noticeTone = 'info';
+          this.toast('已退出本次投送', 'info');
         }
       },
 
       async copyCode() {
+        const code = this.code;
+        if (!code) return;
         try {
-          await navigator.clipboard.writeText(this.code);
-          this.copiedTick = true;
+          await navigator.clipboard.writeText(code);
+          if (this.code !== code || this.leaving || !this.visible) return;
           AdSound.play('scan');
           this.toast('连接码已复制', 'success');
-          // 反馈停留 2s 后还原；copyTickTimer 用于连点时重置节拍
-          clearTimeout(this.copyTickTimer);
-          this.copyTickTimer = setTimeout(() => { this.copiedTick = false; }, 2000);
-        } catch (e) {
-          this.toast('复制失败，请手动记下连接码', 'error');
+        } catch {
+          if (this.code === code && !this.leaving && this.visible) this.toast('复制失败，请手动记下连接码', 'error');
         }
       },
 
@@ -1661,8 +1655,8 @@
             <span>连接码</span>
             <code class="ad-digits" dir="ltr">{{ code }}</code>
             <button type="button" class="ad-btn" @click="copyCode">
-              <template v-if="copiedTick">${art.check}</template><template v-else>${art.copy}</template>
-              {{ copiedTick ? '已复制' : '复制连接码' }}
+              ${art.copy}
+              复制连接码
             </button>
           </div>
         </div>

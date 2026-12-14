@@ -201,12 +201,14 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
           allowStart,trackTransfer:admin,...(admin&&{observeNativeAdmin:observeDownload}),
           onJob:job=>{if(!allowStart()){job.cancel();return;}handle=job;owner.historyJobs.add(job);},
           onSettled:()=>{if(handle)owner.historyJobs.delete(handle);},
-          notify:(msg,type,opts)=>{if(allowStart())win.KVault.showToast?.(msg,type,opts?.action?{...opts,action:()=>{if(allowStart())opts.action();}}:opts);}};
+          notify:(msg,type,opts)=>{if(allowStart()&&(opts?.action||type==='warn'||type==='error'))win.KVault.showToast?.(msg,type,opts?.action?{...opts,action:()=>{if(allowStart())opts.action();}}:opts);}};
       }));
       if(!allowStart())return false;
       const items=outcome?.kind==='batch'?outcome.outcomes||[]:[outcome];
       const saved=items.filter(x=>x?.kind==='saved').length, handed=items.filter(x=>x?.kind==='handed-off').length;
-      state.message='已接收 '+saved+' 项，已交给浏览器 '+handed+' 项，其他未确认或未启动 '+(rows.length-saved-handed)+' 项。'+(skipped?'另有 '+skipped+' 条链接未直接下载。':'');
+      const remaining=rows.length-saved-handed, summary='已接收 '+saved+' 项，已交给浏览器 '+handed+' 项。';
+      state.message=remaining||skipped?summary+(remaining?'另有 '+remaining+' 项未确认或未启动。':'')+(skipped?'另有 '+skipped+' 条链接未直接下载。':''):
+        (workspace.feedback?.(summary,'info')??summary);
       return saved+handed>0;
     }catch{if(allowStart())state.message='本次下载未确认，请查看浏览器下载记录。';return false;}
     finally{if(owns(owner))state.historyDownloadBusy=false;}
@@ -367,7 +369,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       const row=newRow('file',file.name,file.size,r.folderPath,r.mode,r.id);
       row.shareRequested=!!share || !!r.uploadId&&r.shareRequested!==false;
       internals.set(row.id,{owner,file,share,original:r,queued:performance.now()});
-      clearEntry();state.path=r.folderPath;state.tab='queue';state.message='已按原记录加入队列。';void pump();return true;
+      clearEntry();state.path=r.folderPath;state.tab='queue';state.message=workspace.feedback?.('已按原记录加入队列。','info')??'已按原记录加入队列。';void pump();return true;
     }catch(error){if(seq===entrySeq&&owns(owner))e.text=error.message||'无法恢复这条传输。';return false;}
     finally{e.checking=false;}
   }

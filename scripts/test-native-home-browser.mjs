@@ -1202,7 +1202,7 @@ test('browser: device theme switches immediately and survives reload',
         await choose('深色','dark');
         const capsule=page.locator('.toast-stack[aria-live=polite] .toast.success');
         assert.equal(await capsule.innerText(),'外观偏好已保存到本机。');
-        assert.equal(await page.locator('.ns-note').innerText(),'');
+        assert.equal(await page.locator('.ns-note').count(),0,'confirmed preferences use no duplicate inline notice');
         await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor!==light,light);
         await choose('浅色','light');
         await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor===light,light);
@@ -1439,4 +1439,99 @@ test('browser: login stays put on auth service errors and redirects only after c
     await page.waitForURL(url=>url.pathname==='/'&&url.searchParams.get('view')==='files');
     assert.equal(posts,3);
   } finally {await ctx.close();await browser.close();}
+});
+
+test('browser: native file dialogs, sharing and site settings use one capsule per confirmed action',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width<960?'light':'dark'});
+      try {
+        page.setDefaultTimeout(5000);
+        const writes=[];
+        const share={kvKey:'capsule.txt',fileName:'capsule.txt',sharePath:'/s/capsule',shareSlug:'capsule',active:true,expired:false};
+        let shared=true,brand='Before';
+        await page.route('**/api/manage/folders*',async r=>{
+          if(r.request().method()==='POST'){
+            writes.push('folder');const {path}=r.request().postDataJSON();
+            return r.fulfill({json:{success:true,path}});
+          }
+          return r.fulfill({json:{success:true,folders:[]}});
+        });
+        await page.route('**/api/manage/shares*',r=>r.fulfill({json:{success:true,shares:shared?[share]:[]}}));
+        await page.route('**/api/manage/share/capsule.txt',r=>{
+          writes.push('revoke');shared=false;
+          return r.fulfill({json:{success:true,action:'revoke',kvKey:'capsule.txt',revoked:true,active:false}});
+        });
+        await page.route('**/api/manage/settings',r=>{
+          if(r.request().method()==='POST'){writes.push('settings');brand=r.request().postDataJSON().branding.siteName;}
+          return r.fulfill({json:{success:true,hasKvBinding:true,hasD1Binding:true,
+            branding:{source:'kv',siteName:brand,siteTitle:''}}});
+        });
+        const capsule=label=>page.locator('.toast__text').getByText(label,{exact:true});
+        const onlyCapsule=async label=>{
+          await capsule(label).waitFor();
+          assert.equal(await page.getByText(label,{exact:true}).count(),1,label+' should appear only once');
+        };
+
+        await page.goto(origin+'/?view=files');
+        const files=page.locator('.nf-browser');
+        if(width<960)await files.getByRole('button',{name:'添加',exact:true}).click();
+        await files.getByRole('button',{name:'新建文件夹',exact:true}).click();
+        const folder=page.getByRole('dialog',{name:'新建文件夹',exact:true});
+        await folder.getByLabel('新文件夹名称',{exact:true}).fill('capsule-folder');
+        await folder.getByRole('button',{name:'下一步',exact:true}).click();
+        const submit=folder.getByRole('button',{name:'确认新建',exact:true});
+        await submit.click();
+        await onlyCapsule('文件夹已创建。');
+        const stack=folder.locator('.toast-stack[data-dialog-toast]');
+        assert.ok(await stack.evaluate(el=>el.matches(':popover-open')&&getComputedStyle(el).pointerEvents==='none'));
+        await folder.getByRole('button',{name:'关闭',exact:true}).click();
+        await stack.waitFor({state:'detached'});
+
+        await page.locator(layout+' a[data-section=shares]').click();
+        await page.getByRole('button',{name:'撤销分享',exact:true}).click();
+        await page.getByRole('button',{name:/^确认/}).click();
+        await onlyCapsule('分享已撤销。');
+
+        await page.locator(layout+' a[data-section=settings]').click();
+        await page.getByRole('link',{name:/站点与展示/}).click();
+        const input=page.getByRole('textbox',{name:'站点名称',exact:true});
+        await input.fill('After');
+        await page.getByRole('button',{name:'检查更改',exact:true}).click();
+        await page.getByRole('button',{name:'确认保存',exact:true}).click();
+        await onlyCapsule('站点设置已保存。');
+        assert.deepEqual(writes,['folder','revoke','settings']);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: AirDrop clipboard feedback uses only the shared capsule',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,nodes:[{key:'r2',label:'R2',maxBytes:1024}]}};
+  const {page,ctx,errors}=await pageFixture(browser,{width:390,auth});
+  try {
+    await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+      writeText:async code=>{window.copyFixture=code;}}}));
+    await page.route('**/api/airdrop/create',r=>r.fulfill({json:{ok:true,code:'135790',senderToken:'local-fixture',
+      expiresAt:Date.now()+60_000,pairingExpiresAt:Date.now()+60_000}}));
+    await page.route('**/api/airdrop/status*',r=>r.fulfill({json:{ok:true,status:'waiting'}}));
+    await page.goto(origin+'/');
+    await page.locator('[data-global-airdrop]').click();
+    const panel=page.getByRole('dialog',{name:'隔空投送',exact:true});
+    await panel.getByRole('button',{name:/发送文件/}).click();
+    const copy=panel.getByRole('button',{name:'复制连接码',exact:true});
+    await copy.click();
+    const capsule=page.locator('.toast__text').getByText('连接码已复制',{exact:true});
+    await capsule.waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.copyFixture),'135790');
+    assert.ok(await copy.isVisible());
+    assert.equal(await panel.getByText(/已复制/).count(),0);
+    assert.equal(await page.locator('.toast__text').getByText(/135790|local-fixture/).count(),0);
+    assert.deepEqual(errors,[]);
+  }finally{await ctx.close();await browser.close();}
 });

@@ -46,7 +46,7 @@ export function organizerCommand(op,input,has){
       // Old handlers reject both shapes (no ids/files; no query-string newName). Never supply aliases or a display name as an ID.
       body:move?{exactFile:t,targetFolderPath:value}:{exactFile:t,displayName:value},
       success(b){insist(b?.success===true&&b.key===t.key&&(move?b.targetFolderPath===value&&b.requested===1&&b.moved===1&&Array.isArray(b.notFound)&&b.notFound.length===0:b.fileName===value));
-        return {message:move?'服务器已确认文件已移动。':'服务器已确认文件已改名。'};}};
+        return {toast:move?'文件已移动。':'文件已重命名。'};}};
   }
   const source=op.path;insist(path(source)&&has(source)&&(k==='create'||source!==''));
   let target;
@@ -58,7 +58,7 @@ export function organizerCommand(op,input,has){
     '整棵目录「'+source+'」及其内容将变为「'+target+'」。'+(move?moving:'旧目录路径将不再可用。'),
     url:'/api/manage/folders',method:create?'POST':'PUT',body:create?{path:target}:{sourcePath:source,targetPath:target},
     success(b){insist(b?.success===true&&(create?b.path===target:b.sourcePath===source&&b.targetPath===target&&count(b.updatedFiles)&&count(b.updatedMarkers)&&b.updatedFiles+b.updatedMarkers>0));
-      return {message:create?'服务器已确认创建目录。':move?'服务器已确认移动目录。':'服务器已确认更改目录名。',...(!create?{source,target}:{})};}};
+      return {toast:create?'文件夹已创建。':move?'文件夹已移动。':'文件夹已重命名。',...(!create?{source,target}:{})};}};
 }
 
 /** Native edit/confirm UI; independent of routes and legacy markup. No fetch or write occurs on mounting.
@@ -69,6 +69,7 @@ export function useFileOrganizer(ws,ctx){
   const a=shallowReactive(actionsState()),op=shallowRef(null),panel=ref(false),field=ref(''),dest=ref(null),filter=ref(''),limit=ref(40);
   const error=ref(''),reviewed=ref(false),dialog=ref(null),input=ref(null),head=ref(null);
   const draftSet=shallowRef(null),report=shallowRef(null),setBusy=ref(false),setNeedsReview=ref(false);
+  const finished=ref(false);
   let opener=null,stamp=0,dirty=false,setJob=null,owner=0;
   const admitted=()=>ws.route.section==='files'&&ws.route.tool!=='trash'&&ws.auth.status==='admin'&&!ws.auth.covered&&!ws.auth.checking;
   const validSelection=i=>i?.kind==='file'?ctx.mayFile(i.row):i?.kind==='folder'&&Boolean(i.path)&&ctx.ready()&&ctx.has(i.path);
@@ -76,15 +77,16 @@ export function useFileOrganizer(ws,ctx){
   const setOps={valid:validSelection,has:ctx.has,command:(i,d)=>organizerCommand(i.kind==='file'?{kind:'move-file',row:i.row}:{kind:'move-folder',path:i.path},d,ctx.has)};
   const writes=createFileActions(ws,a,location.origin,async(cmd,res)=>{
     dirty=true;if(!admitted())return;
+    if(panel.value)finished.value=true;
     if(res.source&&under(ws.route.path,res.source)){
       const p=res.target+ws.route.path.slice(res.source.length);
       ws.navigate('files',{path:p,category:'',q:'',scope:'folder'},{replace:true});
+      if(admitted()&&res.toast)ws.feedback?.(res.toast);
     }
     if(admitted()){dirty=false;await ctx.refresh();}
-    if(admitted()&&!panel.value)KVault?.showToast?.(res.message,'info');
   });
   function close(focus=true){
-    stamp++;if(setJob)setJob.stop=true;draftSet.value=null;panel.value=false;op.value=null;field.value=filter.value=error.value='';dest.value=null;reviewed.value=false;writes.hide();
+    stamp++;finished.value=false;if(setJob)setJob.stop=true;draftSet.value=null;panel.value=false;op.value=null;field.value=filter.value=error.value='';dest.value=null;reviewed.value=false;writes.hide();
     const el=dialog.value;if(el?.open)el.close();const back=opener;opener=null;
     if(focus)nextTick(()=>{if(admitted()&&back?.isConnected)back.focus({preventScroll:true});});
   }
@@ -127,6 +129,10 @@ export function useFileOrganizer(ws,ctx){
       const states=await runOrganizerMove(plan,{active:()=>current()&&!job.stop&&admitted(),fetch:(url,init)=>ws.verifiedFetch(url,init),
         observe:marks=>{if(current())report.value={dest:plan.dest,names:plan.items.map(i=>i.label),states:marks,covered:plan.covered};}});
       if(!current())return;
+      if(admitted()&&!job.stop&&states.every(x=>x==='已确认'||x==='已在目标，不移动')){
+        const moved=states.filter(x=>x==='已确认').length;
+        if(moved)ws.feedback?.('已移动 '+moved+' 项。');
+      }
       setNeedsReview.value=states.some(x=>x==='回执不明'||x.startsWith('服务器拒绝')||x.startsWith('未能确认目标'));
       // Only refresh once the run has stopped, never between accepted members. This avoids invalidating the user's source row pointers mid-batch.
       if(states.some(x=>x!=='未提交'&&x!=='已在目标，不移动')){
@@ -138,7 +144,7 @@ export function useFileOrganizer(ws,ctx){
   function drawSetResult(r){
     const marks=r.states;
     return h('div',{class:'nf3-confirm'},[h('strong','目标：'+label(r.dest)),
-      msg('已确认 '+marks.filter(x=>x==='已确认').length+' 项，未提交 '+marks.filter(x=>x==='未提交').length+' 项。'+(setBusy.value?'正在逐项提交。':'本次已停止，不会自动重发。')),
+      (setBusy.value||marks.some(x=>x!=='已确认'&&x!=='已在目标，不移动'))&&msg('已确认 '+marks.filter(x=>x==='已确认').length+' 项，未提交 '+marks.filter(x=>x==='未提交').length+' 项。'+(setBusy.value?'正在逐项提交。':'本次已停止，不会自动重发。')),
       h('ul',{class:'nf3-rows'},r.names.map((n,i)=>h('li',{key:i},n+' · '+marks[i]))),
       setBusy.value&&btn('停止后续项目',()=>{if(setJob)setJob.stop=true;})]);
   }
@@ -234,7 +240,7 @@ export function useFileOrganizer(ws,ctx){
   function render(){
     if(!panel.value||!admitted())return null;
     const cfg=op.value,k=cfg?.kind,move=k?.startsWith('move-'),confirm=a.confirmation;
-    const editing=cfg&&!confirm&&!draftSet.value&&!report.value&&!a.busy&&!a.feedback&&!a.needsReview&&!setNeedsReview.value;
+    const editing=cfg&&!finished.value&&!confirm&&!draftSet.value&&!report.value&&!a.busy&&!a.feedback&&!a.needsReview&&!setNeedsReview.value;
     const meta=cfg?.row?.metadata;
     const source=meta?join(meta.folderPath,meta.fileName):k==='move-set'?'已选择 '+cfg.items.length+' 项':
       k==='create'?'父目录：'+label(cfg.path):cfg?.path;
@@ -247,7 +253,7 @@ export function useFileOrganizer(ws,ctx){
       report.value&&drawSetResult(report.value),
       (a.needsReview||setNeedsReview.value)?h('div',{class:'nf3-confirm'},[msg('上次操作未完整确认。先重新读取并核对实际目录与文件，再决定是否重新操作。'),
         btn('重新读取文件和目录',async()=>{const n=stamp;await ctx.refresh();if(admitted()&&!ctx.ready())await ctx.load();if(n===stamp)reviewed.value=ctx.ready()&&ctx.listReady();}),
-        reviewed.value&&btn('我已核对，不自动重试',()=>{writes.reviewed();setNeedsReview.value=false;report.value=null;close();})]):
+        reviewed.value&&btn('我已核对，不自动重试',()=>{setNeedsReview.value=false;report.value=null;close();writes.reviewed();})]):
       draftSet.value?h('div',{class:'nf3-confirm'},[h('strong','移动到：'+label(draftSet.value.dest)),msg(moving+' 文件夹会连同全部子目录移动。只提交一次确认，逐项执行；遇到冲突或回执不明即停，已完成的不回滚。'),
         h('ul',{class:'nf3-rows'},draftSet.value.items.map((i,n)=>h('li',{key:n},i.label+(i.command?'':' · 已在目标，不移动')))),
         draftSet.value.covered>0&&msg(draftSet.value.covered+' 项已包含在其上级目录中，不另行移动。'),

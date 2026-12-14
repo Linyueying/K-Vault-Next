@@ -2,7 +2,7 @@
 /** The native file tools do not copy a legacy Vue app. Each local panel explicitly opens
  * just its own protected read, reusing the Pages route + workspace session boundary. */
 /** @typedef {'shares'|'bundles'|'links'|'inbox'|'trash'} Kind */
-/** @typedef {{auth:{status:string,epoch:number},route:{section:string},verifiedFetch:(url:string,init:RequestInit)=>Promise<Response>}} Admin */
+/** @typedef {{auth:{status:string,epoch:number},route:{section:string,path?:string},feedback?:(text:string,tone?:'success'|'info'|'warn'|'error')=>string,verifiedFetch:(url:string,init:RequestInit)=>Promise<Response>}} Admin */
 const fields={
   shares:['kvKey','fileName','fileSize','fileType','storageType','shareSlug','shareExpiresAt','passwordProtected','shareTitle','shareDescription','active','expired'],
   bundles:['slug','title','description','type','folderShare','folderPath','includeSubfolders','fileCount','missingCount','expiresAt','passwordProtected','active','expired'],

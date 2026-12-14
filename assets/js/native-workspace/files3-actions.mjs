@@ -40,12 +40,12 @@ export function fileAction(kind,target,form={}) {
     const url=bundle?'/api/manage/share-bundle':'/api/manage/share/'+encodeURIComponent(locator);
     return {kind,target:locator,subject:name,warning:revoke?'撤销后，这条分享链接将不再可用。':kind==='share-folder'?'将实时分享此目录；后续放入的文件也可能被访问。':'能访问此分享链接的人将按所设条件查看文件。',lock:'share:'+locator,url,body,
       success(b,origin){insist(b?.success===true && b.action===body.action && (bundle ? typeof b.slug==='string'&&b.slug : b.kvKey===locator));
-        if(revoke){insist(bundle ? b.slug===locator : b.revoked===true&&b.active===false&&!b.sharePath);return {message:'分享已撤销。'};}
+        if(revoke){insist(bundle ? b.slug===locator : b.revoked===true&&b.active===false&&!b.sharePath);return {toast:'分享已撤销。'};}
         if(edit&&!bundle&&b.active===false&&!b.sharePath)return {message:'设置已保存；当前没有生效的分享链接。'};
         if(bundle&&body.slug)insist(b.slug===body.slug);if(!bundle)insist(b.active===true);
         const expected=bundle?b.slug:b.shareSlug||locator;const link=short(b.sharePath,origin);
         insist(link && b.sharePath==='/s/'+encodeURIComponent(expected),'没有可核对的分享链接。');
-        return {message:b.missing?.length?'分享已保存；部分选中的文件未加入。':'分享已保存。',link};}};
+        return {message:b.missing?.length?'分享已保存；部分选中的文件未加入。':'',toast:b.missing?.length?'':'分享已保存。',link};}};
   }
   if(kind.startsWith('collect-')) {
     const action=kind.slice(8), name=String(target?.label||'收件箱');
@@ -71,10 +71,10 @@ export function fileAction(kind,target,form={}) {
       }
     }
     return {kind,subject:name,target:target?.id||'',warning,lock,url:'/api/manage/collect',body,success(b,origin){
-      if(action==='create'){insist(collectId(b.id));const url=new URL(b.url);insist(url.origin===origin && url.pathname==='/collect.html' && !url.search && !url.username && !url.password && /^#[a-f0-9]{64}$/u.test(url.hash));return {message:'收件链接已创建；关闭后无法再次显示完整链接。',secret:url.href};}
-      if(action==='cleanup'){insist(finite(b.examined,0,100000)&&finite(b.cleaned,0,100000));return {message:`本次检查 ${b.examined} 项，清理 ${b.cleaned} 项。`};}
+      if(action==='create'){insist(collectId(b.id));const url=new URL(b.url);insist(url.origin===origin && url.pathname==='/collect.html' && !url.search && !url.username && !url.password && /^#[a-f0-9]{64}$/u.test(url.hash));return {toast:'收件链接已创建。',secret:url.href};}
+      if(action==='cleanup'){insist(finite(b.examined,0,100000)&&finite(b.cleaned,0,100000));return {toast:`本次检查 ${b.examined} 项，清理 ${b.cleaned} 项。`};}
       insist(b.ok===true);if(action==='set-default-storage')insist(b.defaultStorage===body.storage);if(action==='stop-telegram')insist(b.pendingCleanup===true);if(action==='confirm-telegram-cleanup')insist(b.manual===true);
-      return {message:b.pendingCleanup?'操作已确认，清理仍待核对。':message};}};
+      return b.pendingCleanup?{message:'操作已确认，清理仍待核对。'}:{toast:message};}};
   }
   const trashing=kind==='trash-file'||kind==='trash-folder';
   insist(trashing||['restore','purge','resume'].includes(kind));const id=target?.id,entryKind=target?.kind;
@@ -96,11 +96,11 @@ export function fileAction(kind,target,form={}) {
       const what=kind==='resume'?b.completedAction:body.action;insist(['trash','restore','purge'].includes(what));
       if(what==='trash'){const r=b.entry;insist(r&&(r.kind||'file')===entryKind&&safeKey(r.id)&&finite(r.trashedAt,1,Number.MAX_SAFE_INTEGER));
         if(entryKind==='file')insist(r.id===id);if(kind==='trash-folder')insist(r.folderPath===id);
-        return {message:'已移入回收站。',undo:{kind:r.kind||'file',id:r.id,name:label,trashedAt:r.trashedAt}};}
-      if(what==='restore')return {message:'已恢复。'+(b.restoredPath||b.restoredFilePath?'实际位置：'+(b.restoredPath||b.restoredFilePath):'')};
+        return {toast:'已移入回收站。',undo:{kind:r.kind||'file',id:r.id,name:label,trashedAt:r.trashedAt}};}
+      if(what==='restore')return {toast:'已恢复。',message:b.restoredPath||b.restoredFilePath?'实际位置：'+(b.restoredPath||b.restoredFilePath):''};
       const tg=b.telegramCleanup;
       const detail=tg ? ` Telegram：已确认 ${Number(tg.confirmed)||0}，未确认 ${Number(tg.unconfirmed)||0}，共享引用跳过 ${Number(tg.shared)||0}，定位不完整 ${Number(tg.incomplete)||0}。` : ['telegram','kv'].includes(target.storage)?' 未收到 Telegram 原频道清理回执。':'';
-      return {message:'服务器已确认永久删除操作。'+detail};}};
+      return detail?{message:'服务器已确认永久删除操作。'+detail}:{toast:'已永久删除。'};}};
 }
 
 /** @returns {{confirmation:any, busy:number, feedback:string, needsReview:boolean, secret:string, link:string, undo:any}} */
@@ -142,8 +142,12 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
         if(fence&&(shareGroup(command)||command.kind==='collect-accept'))fence.version++;
         if(result.pending&&command.kind!=='resume')waiting.set(command.lock,result.continuation);
         if(command.kind==='resume'&&!result.pending)for(const [key,job] of waiting)if(job?.id===command.target)waiting.delete(key);
-        if(show()){state.feedback=result.message;state.secret=result.secret||'';state.link=result.link||'';if(result.undo)state.undo=result.undo;else if(command.kind==='restore'||command.kind==='purge')state.undo=null;}
-        try {await applied(command,result);} catch {if(show())state.feedback+=' 列表未能同步，请手动核对。';}
+        if(show()){state.feedback=result.message||'';state.secret=result.secret||'';state.link=result.link||'';if(result.undo)state.undo=result.undo;else if(command.kind==='restore'||command.kind==='purge')state.undo=null;}
+        if(result.toast&&show()&&!(result.source&&typeof ws.route.path==='string'&&(ws.route.path===result.source||ws.route.path.startsWith(result.source+'/')))){
+          const fallback=ws.feedback?.(result.toast)??result.toast;
+          if(fallback&&show())state.feedback=[fallback,state.feedback].filter(Boolean).join(' ');
+        }
+        try {await applied(command,result);} catch {if(show())state.feedback=[state.feedback,'列表未能同步，请手动核对。'].filter(Boolean).join(' ');}
       } catch(err) {
         if(!same())continue;
         if(sent&&!receipt){if(fence&&shareGroup(command)){fence.review=shareGroup(command);fence.version++;}else state.needsReview=true;if(show())state.feedback='未收到可信的完成回执。请先核对实际列表，不会自动重发。';}
@@ -153,7 +157,7 @@ export function createFileActions(ws,state,origin,applied,owner='files',fence=nu
   function confirm(){if(!pending)return Promise.resolve();const item=pending;discard();
     if(!admitted()||item.epoch!==epoch||item.revision!==revision||!item.valid()||shareBlocked(item.command)||held(item.command)||keys.has(item.command.lock)||state.needsReview){state.feedback='目标或会话已变化，未提交。';return Promise.resolve();}
     if(fence&&shareGroup(item.command))fence.busy=true;keys.add(item.command.lock);state.busy=keys.size;const done=new Promise(resolve=>queue.push({...item,resolve}));void pump();return done;}
-  return {stage,confirm,discard,hide,invalidate,reviewed:(seen='')=>{if(admitted()&&!state.busy){if(fence?.review&&fence.review===seen){fence.review='';fence.version++;}state.needsReview=false;state.feedback='已结束核对；未自动重试任何操作。';}},pending:lock=>keys.has(lock)||waiting.has(lock),
+  return {stage,confirm,discard,hide,invalidate,reviewed:(seen='')=>{if(admitted()&&!state.busy){if(fence?.review&&fence.review===seen){fence.review='';fence.version++;}state.needsReview=false;state.feedback=ws.feedback?.('已结束核对；未自动重试任何操作。','info')??'已结束核对；未自动重试任何操作。';}},pending:lock=>keys.has(lock)||waiting.has(lock),
     /** Explicitly observed the same version in its completed, non-purging state. An absent row in an eventually consistent list proves nothing. */
     reconcileJobs:rows=>{if(!admitted())return;for(const [key,job] of waiting)if(job&&rows.some(r=>r.id===job.id&&r.trashedAt===job.trashedAt&&r.processing===false&&!r.purging))waiting.delete(key);}};
 }

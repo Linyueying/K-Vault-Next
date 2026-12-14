@@ -144,7 +144,7 @@ export function promoAddress(session, here, origin) {
 
 /** One store for all views. Admission is from the scoped server response only. A fresh
  * epoch aborts pending private reads and drops every previously mounted private view.
- * @param {{reactive: Function}} vue @param {Window & {KVault?:{showToast?:(text:string,tone:string)=>void,clearToasts?:()=>void},KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
+ * @param {{reactive: Function}} vue @param {Window & {KVault?:{showToast?:(text:string,tone:string,opts?:{dialog:Element})=>boolean|void,clearToasts?:()=>void},KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
 export function createWorkspace(vue, win) {
   const initial = readWorkspaceRoute(win.location.href);
   const remembered = {home:nativeRoute('home'),files:nativeRoute('files'),shares:nativeRoute('shares'),transfers:nativeRoute('transfers'),settings:nativeRoute('settings')};
@@ -179,8 +179,10 @@ export function createWorkspace(vue, win) {
     if (!admission || inactive || auth.checking || auth.covered) return '';
     try {
       if (!win.KVault?.showToast) return text;
-      win.KVault.showToast(text,tone);
-      return '';
+      const dialogs=Array.from(win.document.querySelectorAll?.('dialog[open]')||[]).filter(el=>el.matches(':modal'));
+      const dialog=dialogs.at(-1);
+      const shown=dialog?win.KVault.showToast(text,tone,{dialog}):win.KVault.showToast(text,tone);
+      return shown===false?text:'';
     } catch { return text; }
   }
 

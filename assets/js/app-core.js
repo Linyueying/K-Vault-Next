@@ -140,9 +140,33 @@
     }
   }
 
+  /** @param {string} message @param {string} [type]
+   * @param {{action?:()=>void,actionLabel?:string,duration?:number,dialog?:HTMLDialogElement}} [opts]
+   * @returns {boolean} False only if a native modal cannot present a capsule. */
   function showToast(message, type, opts) {
-    initToastStack();
     var options = opts || {};
+    var modal = options.dialog;
+    // Native modal dialogs make the document stack inert. Keep the same capsule markup
+    // in a manual popover owned by that dialog, above its backdrop and outside its scroll.
+    var stack;
+    if (modal) {
+      stack = /** @type {HTMLDivElement|null} */ (modal.querySelector(":scope > .toast-stack[data-dialog-toast]"));
+      if (!stack) {
+        stack = document.createElement("div");
+        stack.className = "toast-stack";
+        stack.setAttribute("data-dialog-toast", "");
+        stack.setAttribute("popover", "manual");
+        stack.setAttribute("aria-live", "polite");
+        stack.setAttribute("aria-relevant", "additions");
+        if (typeof stack.showPopover !== "function") return false;
+        modal.appendChild(stack);
+      }
+      try { if (!stack.matches(":popover-open")) stack.showPopover(); }
+      catch (_) { stack.remove(); return false; }
+    } else {
+      initToastStack();
+      stack = toastStack;
+    }
     var tone = ["success", "error", "warn", "undo"].indexOf(type) === -1 ? "info" : type;
     var text = String(message == null ? "" : message);
     var row = document.createElement("div");
@@ -164,6 +188,10 @@
       clearTimeout(timer);
       row.remove();
       toastRemovers.delete(remove);
+      if (modal) {
+        modal.removeEventListener("close", remove);
+        if (!stack.childElementCount) stack.remove();
+      }
     }
     function dismiss() {
       if (row.classList.contains("is-leaving")) return;
@@ -192,9 +220,11 @@
 
     inner.appendChild(capsule);
     row.appendChild(inner);
-    toastStack.appendChild(row);
+    stack.appendChild(row);
+    if (modal) modal.addEventListener("close", remove, { once: true });
     toastRemovers.add(remove);
     timer = setTimeout(dismiss, options.duration || toastDuration(text));
+    return true;
   }
 
   function clearToasts() {
