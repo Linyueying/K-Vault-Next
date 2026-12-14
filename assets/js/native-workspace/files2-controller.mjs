@@ -111,12 +111,13 @@ export function createFilesBrowser(workspace, state) {
   const hasFolder = path => state.folderReady && (path === '' || knownFolders.has(path));
 
   /** @param {string} url @param {AbortController} job */
-  const json = async (url,job) => {
+  const json = async (url,job,skipEmpty=false) => {
     // Bound each request, including the body. A timeout still owns its job so
     // the existing error and retry paths can release the other half of the view.
     const timer = setTimeout(() => job.abort(), 15000);
     try {
-      const res = await workspace.verifiedFetch(url,{signal:job.signal,cache:'no-store',headers:{Accept:'application/json'}});
+      const headers = {Accept:'application/json',...(skipEmpty ? {'X-KVault-Skip-Empty':'1'} : {})};
+      const res = await workspace.verifiedFetch(url,{signal:job.signal,cache:'no-store',headers});
       if (!res.ok) throw Error();
       return await res.json();
     } finally { clearTimeout(timer); }
@@ -152,14 +153,25 @@ export function createFilesBrowser(workspace, state) {
     try {
       for (let read = 0; read < maxPages; read++) {
         const params = new URLSearchParams(key); if (after) params.set('after',after);
-        const data = await json('/api/manage/list?' + params,job);
+        const skipEmpty = read === 0 && !after?.startsWith('k:');
+        const data = await json('/api/manage/list?' + params,job,skipEmpty);
         if (!same()) return;
         if (!Array.isArray(data?.keys) || data.keys.length > 200 || data.success === false || !data.keys.every(entryValid) ||
             (data.after !== null && (typeof data.after !== 'string' || !/^[dk]:.+$/u.test(data.after) ||
               data.after.length > 4096 || data.after === after || scanned.has(data.after)))) throw Error();
+        // Old servers return no skipped cursors. Charge each bridged page
+        // to this action and retain its offset for upload head revalidation.
+        const skipped = data.skipped === undefined ? [] : data.skipped;
+        if (!Array.isArray(skipped) || skipped.length >= maxPages ||
+            (skipped.length && (!skipEmpty || (data.after && !data.after.startsWith('d:')) ||
+              new Set(skipped).size !== skipped.length ||
+              skipped.some(cursor => typeof cursor !== 'string' || !/^d:.+$/u.test(cursor) ||
+                cursor.length > 4096 || cursor === after || cursor === data.after || scanned.has(cursor))))) throw Error();
+        read += skipped.length;
         const rows = version ? staged : after ? state.rows.slice() : [];
         const ids = new Set(rows.map(row => row.name));
         if (after) scanned.set(after,rows.length);
+        for (const cursor of skipped) scanned.set(cursor,rows.length);
         for (const row of data.keys) if (!ids.has(row.name)) {
           const old=prior.get(row.name);
           // Keep selection references only for byte-for-byte equivalent index rows.

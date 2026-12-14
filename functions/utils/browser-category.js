@@ -40,10 +40,12 @@ function matchEntry(entry, {type, term, folder, favorite, storage}) {
     && (!term || String(data.fileName || entry.name).toLowerCase().includes(term) || entry.name.toLowerCase().includes(term));
 }
 
-/** Return one bounded scan page, never a global count. A sparse query may return zero
+/** Return one bounded result page, never a global count. A sparse query may return zero
  * matches alongside a continuation; clients must not mistake it for a complete result.
- * @param {any} env @param {FileQuery} query @param {string} after @returns {Promise<Response>} */
-export async function listBrowserQuery(env, query, after) {
+ * @param {any} env @param {FileQuery} query @param {string} after
+ * @param {boolean} [skipEmpty] For native Files, advance across at most two empty D1 pages.
+ * @returns {Promise<Response>} */
+export async function listBrowserQuery(env, query, after, skipEmpty = false) {
   /** @param {object} data @param {number} [status] */
   const json = (data, status = 200) => Response.json(data, {status, headers:noStore});
   if ((query.type && query.type !== 'all' && !FILE_TYPES.some(value => value === query.type))
@@ -64,23 +66,40 @@ export async function listBrowserQuery(env, query, after) {
   if (after.startsWith('k:') || !isD1Enabled(env)) {
     try { return await loadKV(); } catch { return json({error:'文件列表暂时不可用，请刷新后重试。'},503); }
   }
-  try {
-    if (!(await ensureSchema(env)).ok) throw Error();
+  /** @param {string} cursor */
+  const scan = async cursor => {
     // Bound the inspected candidate rows as well as the response. Using the existing
     // ID keyset and the shared matcher avoids COUNT(*) or changing the D1 schema.
     const rows = (await env.DB.prepare(
       'SELECT * FROM files WHERE id > ? AND trashed_at IS NULL AND is_folder = 0 AND file_name != \'\' ORDER BY id LIMIT ?'
-    ).bind(after.slice(2), PAGE_SIZE + 1).all()).results || [];
+    ).bind(cursor.slice(2), PAGE_SIZE + 1).all()).results || [];
     const keys = rows.slice(0,PAGE_SIZE).flatMap((/** @type {import('./metadata-d1.js').D1FileRow} */ row) => {
       const item=normalizeKey(d1FileToKey(row));if(!matchEntry(item,query))return [];
       const version=['image','video'].includes(item.metadata.fileType)?nativeShowVersion(row):null;
       return [{...item,id:row.id,...(version!==null?{showVersion:version}:{}),...(hasTelegramMigrationLocator(row)?{r2MoveSource:true}:{})}];
     });
-    return json({keys, after:rows.length > PAGE_SIZE ? 'd:' + rows[PAGE_SIZE - 1].id : null});
+    return {keys, after:rows.length > PAGE_SIZE ? 'd:' + rows[PAGE_SIZE - 1].id : null};
+  };
+  let d1Started = false;
+  try {
+    if (!(await ensureSchema(env)).ok) throw Error();
+    let page = await scan(after);
+    d1Started = true;
+    /** @type {string[]} */
+    const skipped = [];
+    // The ordinary browser and KV keep one page per request. Only combine
+    // empty D1 pages: never delay a hit, change the matcher or truncate a page.
+    while (skipEmpty && !page.keys.length && page.after && skipped.length < 2) {
+      const cursor = page.after;
+      if (cursor.length > 4096 || !/^d:.+$/u.test(cursor) || cursor === after || skipped.includes(cursor)) throw Error();
+      skipped.push(cursor);
+      page = await scan(cursor);
+    }
+    return json(skipped.length ? {...page, skipped} : page);
   } catch {
     // Source changes must restart, never replay a D1 cursor against KV or return
     // a successful partial result if D1 is the authoritative index.
-    if (!after) {
+    if (!after && !d1Started) {
       try { return await loadKV(); } catch { /* Return the same bounded failure below. */ }
     }
     return json({error:'文件索引暂时不可用，请刷新后重试。'},503);
