@@ -35,8 +35,6 @@ html[data-theme="dark"] :is(.nf-view,.nf-file-rows) { --nf-accent-ink: var(--pri
 .nf-dir .nf-icon { color: var(--c-warn); background: color-mix(in srgb,var(--c-warn) 14%,transparent); }
 .nf-view .nf-more { min-height: 2.5rem; min-width: 2.5rem; font-weight: bold; }
 .nf-actions { width: 100%; padding: .15rem .55rem .55rem; }
-.nf4-check { display: inline-flex; align-self: start; align-items: center; gap: .22rem; min-height: 2.75rem; font-size: .75rem; white-space: nowrap; }
-.nf4-check input { inline-size: 1rem; block-size: 1rem; }
 .nf-note, .nf-bottom { padding: .7rem .1rem; font-size: .85rem; }
 .nf-bottom { justify-content: space-between; }
 .nf-bottom a { margin-inline-start: auto; }
@@ -373,7 +371,6 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 :is(.nf-view,.nf-file-rows) .nf-icon[data-family=folder]{color:var(--c-warn)}
 .nf-view .nf-list--grid .nf-icon[data-family=folder]{background:color-mix(in srgb,var(--c-warn) 14%,transparent)}
 .nf-view .nf-list--grid .nf-icon[data-family=apk]{background:color-mix(in srgb,var(--c-success) 13%,transparent);color:var(--c-success-text)}
-.nf-view .nf-choice{position:absolute;z-index:2;right:-4px;bottom:-4px;display:grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--primary);color:#fff;box-shadow:0 2px 8px rgba(var(--primary-rgb),.4);font-size:.61rem;line-height:1}
 .nf-view .nf-list--grid .nf-identity strong{font-size:.86rem;font-weight:650}
 .nf-view .nf-list-heading,.nf-view .nf-list--list .nf-entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px;align-items:center;gap:var(--sp-3)}
 .nf-view .nf-list-heading{margin-bottom:var(--sp-3);padding:0 var(--sp-3);font-size:var(--fs-xs);font-weight:600;color:var(--text-muted)}
@@ -414,23 +411,48 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 @media(forced-colors:active) {
   .nf-view .nf-skeleton :is(.nf-icon,.nf-identity i,.nf-col) { outline:1px solid GrayText }
 }
-.nf-view .nf-entry.is-selected{background:var(--primary-surface)}
+.nf-view .nf-entry.is-selected {
+  background:color-mix(in srgb,var(--primary) 5%,var(--nf-surface));
+  box-shadow:inset 2px 0 var(--primary);
+}
 .nf-view .nf-dir .nf-identity strong { color:var(--primary-text) }
 .nf-view .nf-list--list .nf-identity strong { font-size:.85rem; font-weight:600 }
 .nf-view .nf-list--list .nf-icon { font-size:1.15rem; color:var(--primary-text) }
 .nf-view .nf-list .nf-icon[data-family=folder] { color:var(--nf-folder) }
-.nf-view .nf-list--list .nf-choice { inset:auto 0 0 auto }
 .nf-view .nf-stage .nv-empty { padding:56px var(--sp-5); background:var(--nf-surface); border:1px solid var(--nf-line); border-radius:var(--r-md) }
 @media(max-height:500px) { .nf-view .nf-stage .nv-empty { padding-block:var(--sp-2); grid-auto-flow:column; justify-content:center } }
-/* The thumbnail badge is the visible check. Keep the native checkbox over
-   the icon for keyboard selection without shrinking or moving the title. */
-.nf-view .nf-entry>.nf4-check {
-  position:absolute; top:8px; left:10px; width:44px; height:44px; cursor:pointer;
+/* Keep the actual 44px checkbox under the mark, separate from the three-dot command. */
+.nf-view .nf4-check {
+  position:relative;display:grid;place-items:center;inline-size:44px;block-size:44px;cursor:pointer;
 }
-.nf-view .nf-list--list .nf-entry>.nf4-check { top:50%; transform:translateY(-50%); left:7px }
-.nf-view .nf4-check:focus-within { outline:2px solid var(--focus-ring); border-radius:var(--r-sm) }
-.nf-view .nf4-check input { width:100%; height:100%; cursor:pointer; opacity:0 }
-.nf-view .nf4-check span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.nf-view .nf4-check input {
+  position:absolute;inset:0;inline-size:100%;block-size:100%;margin:0;opacity:0;cursor:pointer;
+}
+.nf-view .nf-check-mark {
+  display:grid;place-items:center;inline-size:21px;block-size:21px;box-sizing:border-box;
+  border:1.5px solid var(--text-muted);border-radius:8px;pointer-events:none;
+  color:var(--primary-text);
+}
+.nf-view .nf-check-mark svg {inline-size:16px;block-size:16px;opacity:0}
+.nf-view .nf4-check input:checked + .nf-check-mark {
+  border:2px solid currentColor;background:color-mix(in srgb,currentColor 8%,var(--nf-raised));
+}
+.nf-view .nf4-check input:checked + .nf-check-mark svg {opacity:1}
+.nf-view .nf4-check input:focus-visible + .nf-check-mark {outline:2px solid var(--focus-ring);outline-offset:3px}
+.nf-view .nf-list--grid .nf-entry>.nf4-check {position:absolute;inset-block-start:3px;inset-inline-end:50px}
+.nf-view .nf-list--list .nf-entry>.nf-more {grid-column:-2}
+.nf-view .nf-stage:has(.nf-list--list .nf4-check) :is(.nf-list-heading,.nf-list--list .nf-entry) {
+  grid-template-columns:minmax(0,1fr) minmax(8.5rem,.42fr) minmax(5rem,.22fr) minmax(6rem,.32fr) 44px 44px;
+}
+.nf-view .nf-list--list .nf-entry>.nf4-check {grid-column:-3}
+@media(max-width:680px) {
+  .nf-view .nf-stage:has(.nf-list--list .nf4-check) .nf-list--list .nf-entry {
+    grid-template-columns:minmax(0,1fr) 44px 44px;column-gap:2px;
+  }
+}
+@media(max-width:360px) {
+  .nf-view .nf-list--grid .nf-entry:has(.nf4-check) .nf-icon:has(img) {inline-size:48px}
+}
 @media(hover:hover){
   .nf-view .nf-list--list .nf-entry:not(.is-selected):is(:hover,:has(.nf-more[aria-expanded=true])){background:var(--nf-fill)}
   .nf-view .nf-list--grid .nf-entry:not(.is-selected):is(:hover,:has(.nf-more[aria-expanded=true])){background:color-mix(in srgb,var(--nf-raised),var(--text-main) 5%)}
@@ -460,6 +482,9 @@ html[data-perf=low] .nf-selection-bar { animation:none }
 @media(forced-colors:active){
   .nf-view .nf-list--list:not(:empty),.nf-view .nf-list--grid .nf-entry{outline:1px solid CanvasText;outline-offset:-1px}
   .nf-view .nf-entry.is-selected{outline:2px solid Highlight;outline-offset:-2px}
+  .nf-view .nf-check-mark {border-color:ButtonText}
+  .nf-view .nf4-check input:checked + .nf-check-mark {border-color:Highlight;color:Highlight;forced-color-adjust:none;background:Canvas}
+  .nf-view .nf4-check input:focus-visible + .nf-check-mark {outline-color:Highlight}
 }
 .nf-view .nf-bin-panel{padding:0;border:0;margin:0;background:transparent;min-width:0}
 .nf-view .nf-bin-panel button{min-width:var(--h-ctrl-lg);min-height:var(--h-ctrl-lg);max-width:100%;overflow-wrap:anywhere}

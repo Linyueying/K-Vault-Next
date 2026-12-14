@@ -67,7 +67,9 @@ export function useFileSpecialties(ws,access){
     if(!active()||!valid(value))return null;
     const name=value.kind==='folder'?value.path:String(value.row.metadata.fileName||value.row.name);
     return h('label',{class:'nf4-check'},[
-      h('input',{type:'checkbox',checked:chosen(value),onChange:()=>toggle(item,kind),'aria-label':'批量选择：'+name}),h('span','批量')]);
+      h('input',{type:'checkbox',checked:chosen(value),onChange:()=>toggle(item,kind),'aria-label':'批量选择：'+name}),
+      h('span',{class:'nf-check-mark','aria-hidden':'true'},h('svg',{viewBox:'0 0 16 16',fill:'none'},
+        h('path',{d:'m4 8 2.5 2.5L12 5.5',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round'})))]);
   }
   function stage(kind,items,e){
     if(!canStart()||!items.length||!items.every(valid))return;

@@ -512,7 +512,7 @@ export const FilesView = {
       if(img.isConnected&&img.currentSrc===url&&img.naturalWidth&&epoch===workspace.auth.epoch)
         img.dataset.ready='';
     };
-    const icon = (row,folder=false,thumbnail=false,chosen=false) => {
+    const icon = (row,folder=false,thumbnail=false) => {
       const name=folder?'':displayName(row), mime=folder?'':row.metadata.mimeType;
       const family=kv?.fileIconFamily?.(name,mime,folder)||'file';
       const guarded=!folder&&(row.metadata.sharePasswordHash||row.metadata.shareExpiresAt||row.metadata.shareMaxDownloads);
@@ -523,8 +523,7 @@ export const FilesView = {
           onVnodeMounted:({el})=>{if(el.complete&&el.naturalWidth){el.dataset.instant='';el.dataset.ready='';}},
           onLoad:thumbnailReady,onError:e=>{delete e.currentTarget.dataset.ready;e.currentTarget.hidden=true;}
         }),
-        !folder&&row.metadata.liked&&h('span',{class:'nf-favorite-mark'},glyph('bookmark')),
-        (selecting.value||chosen)&&h('span',{class:['nf-choice',chosen&&'nf-picked'],'data-corner-profile':'round'},h('i',{class:'fas fa-check'}))
+        !folder&&row.metadata.liked&&h('span',{class:'nf-favorite-mark'},glyph('bookmark'))
       ]);
     };
     const timeFormat=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
@@ -603,10 +602,10 @@ export const FilesView = {
         node.count!==null&&(!folders||node.count) ? node.count+' 个文件' : ''
       ].filter(Boolean).join(' · ');
       return h('li',{'data-corner-profile':'round',class:['nf-entry nf-dir',active&&'is-selected'],key:'dir:'+node.path},[
-        button([icon(node,true,false,active),h('span',{class:'nf-identity'},[h('strong',node.name),summary&&h('small',summary)])],
+        button([icon(node,true),h('span',{class:'nf-identity'},[h('strong',node.name),summary&&h('small',summary)])],
           () => selecting.value?specialties.toggle(node.path,'folder'):openFolder(node.path),{class:'nf-main',title:'打开 '+node.path,'aria-label':'打开文件夹 '+node.name}),
         mode.value==='list'&&[dataCell('—','time'),dataCell('—','size'),dataCell('—','storage')],
-        selecting.value&&specialties.selection(node.path,'folder'),
+        (selecting.value||active)&&specialties.selection(node.path,'folder'),
         ...menu.render(menuKey,'目录操作：'+node.name,()=>io.current()&&state.folderReady&&!state.folderBusy&&!state.folderError&&io.hasFolder(node.path),()=>{
           const [rename,move]=organizer.folderButtons(node.path);
           return [{rename,move}];
@@ -634,12 +633,12 @@ export const FilesView = {
         h('a',{class:'nf-main',href,title:name,onClick:e=>{
           if(selecting.value&&managed&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey){e.preventDefault();specialties.toggle(row,'file');}
           else preview(row,e);
-        }},[icon(row,false,(managed||presentation.pending.value&&!isReceipt)&&!previewCovered(),chosen),h('span',{class:'nf-identity'},[
+        }},[icon(row,false,(managed||presentation.pending.value&&!isReceipt)&&!previewCovered()),h('span',{class:'nf-identity'},[
           h('strong',name),
           (context||details)&&h('small',{class:context?'nf-caption nf-caption--always':'nf-caption',title:context||undefined},
             [context,details&&h('span',{class:'nf-inline-meta'},(context?' · ':'')+details)])])]),
         mode.value==='list'?[dataCell(time,'time'),dataCell(size,'size'),dataCell(storage,'storage')]:null,
-        selecting.value&&managed&&specialties.selection(row,'file'),
+        (selecting.value||chosen)&&managed&&specialties.selection(row,'file'),
         ...menu.render('file:'+row.name,'文件操作：'+name,()=>mayRead(row),()=>{
           const [rename,move]=managed?organizer.fileButtons(row):[];
           const [favorite,cloud]=managed?specialties.fileActions(row):[];

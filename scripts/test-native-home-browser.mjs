@@ -1535,3 +1535,75 @@ test('browser: AirDrop clipboard feedback uses only the shared capsule',
     assert.deepEqual(errors,[]);
   }finally{await ctx.close();await browser.close();}
 });
+
+test('browser: right-hand file selection controls stay separate from menus in list and grid',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const width of [320,390,1440]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
+      try {
+        page.setDefaultTimeout(4000);
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        await page.route('**/api/manage/folders*',r=>r.fulfill({json:{folders:[{path:'项目资料',count:1}]}}));
+        await page.route('**/api/manage/list?*',r=>r.fulfill({json:{success:true,keys:[{
+          name:'sample.png',metadata:{fileName:'设计素材.png',mimeType:'image/png',folderPath:'',storageType:'r2',TimeStamp:1234,fileSize:100}
+        }],after:null}}));
+        await page.goto(origin+'/?view=files');
+        const file=page.locator('.nf-entry[data-file-origin="index"]'),folder=page.locator('.nf-entry.nf-dir');
+        const menu=file.getByRole('button',{name:'文件操作：设计素材.png'});
+        const control=file.getByRole('checkbox',{name:'批量选择：设计素材.png'});
+        const dirControl=folder.getByRole('checkbox',{name:'批量选择：项目资料'});
+        const selection=page.locator('.nf-select-mode');
+        await file.waitFor();
+        assert.equal(await control.count(),0);
+
+        // Existing command can select a file even without the explicit multi-select mode.
+        await menu.click();
+        await page.getByRole('button',{name:'加入所选',exact:true}).click();
+        await control.waitFor();
+        assert.ok(await control.isChecked());
+        await control.focus();
+        await control.press('Space');
+        await control.waitFor({state:'detached'});
+        await selection.click();
+
+        const verifyLayout=async()=>{
+          const box=await control.boundingBox(), dots=await menu.boundingBox();
+          assert.ok(box.width>=44&&box.height>=44&&box.x+box.width<=dots.x+0.25,JSON.stringify({width,box,dots}));
+          const mark=file.locator('.nf-check-mark');
+          const visibleHit=await mark.evaluate(el=>{
+            const box=el.getBoundingClientRect(), input=el.previousElementSibling;
+            return [box.x+1,box.x+box.width/2,box.right-1].every(x=>document.elementFromPoint(x,box.y+box.height/2)===input);
+          });
+          assert.ok(visibleHit,'left edge, center and right edge of the mark hit the native input');
+          assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+        };
+        await verifyLayout();
+        await control.focus();
+        await control.press('Space');
+        assert.ok(await control.isChecked());
+        assert.equal(await file.evaluate(el=>el.classList.contains('is-selected')),true);
+        await dirControl.click();
+        assert.ok(await dirControl.isChecked());
+
+        await page.getByRole('button',{name:'平铺视图',exact:true}).click();
+        await page.locator('.nf-list--grid:not(.nf-skeleton)').waitFor();
+        await verifyLayout();
+        assert.ok(await control.isChecked()&&await dirControl.isChecked(),'view change preserves selection');
+        await menu.click();
+        await page.getByRole('dialog',{name:'文件操作：设计素材.png'}).waitFor();
+        assert.ok(await control.isChecked(),'opening the neighboring menu does not toggle selection');
+        await page.keyboard.press('Escape');
+        await control.focus();
+        await control.press('Space');
+        assert.ok(!(await control.isChecked()));
+        assert.ok(await dirControl.isChecked());
+        await selection.click();
+        await control.waitFor({state:'detached'});
+        assert.equal(await file.locator('.nf-icon .nf-check-mark').count(),0);
+        assert.deepEqual(errors,[]);
+      }finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+});

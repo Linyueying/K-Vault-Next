@@ -146,8 +146,6 @@
   color:var(--c-warn); background:var(--nf-surface); border-radius:5px; padding:1px
 }
 .nf-view .nf-favorite-mark svg { width:13px; height:13px; fill:currentColor }
-.nf-choice:not(.nf-picked) { background:var(--nf-raised); border:1px solid var(--text-muted); box-shadow:none }
-.nf-choice:not(.nf-picked) i { opacity:0; transform:scale(.55) }
 .nf-view button.nf-more.nf-copied { font-size:0; color:var(--c-success-text) }
 .nf-view button.nf-more.nf-copied::after { content:'✓'; font-size:1rem }
 .nf-mobile-search { transition-property:max-height,opacity,scale,margin-bottom; overflow:clip; max-height:64px; transform-origin:90% 0; overflow-clip-margin:3px }
@@ -161,11 +159,6 @@
 @keyframes nf-menu-in {
   from { opacity:0; transform:scale(.96) }
   72% { opacity:1; transform:scale(1.009) }
-  to { transform:none }
-}
-@keyframes nf-pick {
-  from { opacity:.25; transform:scale(.8) }
-  60% { opacity:1; transform:scale(1.1) }
   to { transform:none }
 }
 @keyframes nf-feedback { from { opacity:0; translate:0 5px } }
@@ -195,9 +188,8 @@
     & .nf-mobile-search { transition:max-height .24s var(--ease-fluid),opacity .16s ease,scale .2s var(--ease-fluid),margin-bottom .24s ease }
     & .nf-mobile-search[aria-hidden=true] { scale:.96; transition-property:max-height,opacity,scale,margin-bottom,visibility }
     & .nf-stage { transition:min-height .24s var(--ease-fluid),outline-color .16s ease,background-color .16s ease }
-    & .nf-choice { animation:nf-choice-in .16s var(--ease-fluid); transition:background-color .16s ease,border-color .16s ease }
-    & .nf-choice.nf-picked { animation:nf-pick .22s var(--ease-fluid) }
-    & .nf-choice i { transition:transform .16s var(--ease-fluid),opacity .14s ease }
+    & .nf-check-mark { transition:border-color .16s var(--ease-fluid),background-color .16s var(--ease-fluid) }
+    & .nf-check-mark svg { transition:opacity .14s var(--ease-fluid) }
     & .nf-selection-bar b { animation:nf-count .18s var(--ease-fluid) }
     & .nf-selection-bar.bar-enter-active { animation-duration:.28s }
     & .nf-selection-bar.bar-leave-active { animation-duration:.16s }
