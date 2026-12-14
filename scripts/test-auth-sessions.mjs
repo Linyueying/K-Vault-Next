@@ -20,6 +20,7 @@ import {
   onRequestDelete as deleteSettings,
 } from '../functions/api/manage/settings.js';
 import { invalidateRuntimeConfigCache } from '../functions/utils/runtime-config.js';
+import { ensureAuthSchema, ensureSchema } from '../functions/utils/schema.js';
 import { checkAuthentication, createSession } from '../functions/utils/auth.js';
 import '../assets/js/vault-sync.js';
 
@@ -578,4 +579,117 @@ test('a cold deployment reuses the complete auth schema even while unrelated mig
   assert.equal(denied.status, 503);
   assert.equal((await denied.json()).authenticated, false);
   assert.equal(migrationWrites, 1);
+});
+
+function holdGeneralMigration(binding, { holdProbe = false } = {}) {
+  let started, release, probeStarted, releaseProbe;
+  const gate = new Promise(resolve => { release = resolve; });
+  const startedWaiting = new Promise(resolve => { started = resolve; });
+  const probeGate = new Promise(resolve => { releaseProbe = resolve; });
+  const probeWaiting = new Promise(resolve => { probeStarted = resolve; });
+  let probes = 0;
+  const DB = { ...binding, prepare(sql) {
+    if (/CREATE TABLE IF NOT EXISTS schema_migrations/i.test(sql)) {
+      return { async run() {
+        started();
+        await gate;
+        throw new Error('fixture: general migration paused and did not finish');
+      } };
+    }
+    const stmt = binding.prepare(sql);
+    if (/SELECT COUNT\(\*\) AS present FROM schema_migrations/i.test(sql)) {
+      return { bind(...args) { return { async first() {
+        probes++;
+        const result = await stmt.bind(...args).first();
+        probeStarted();
+        if (holdProbe) await probeGate;
+        return result;
+      } }; } };
+    }
+    return stmt;
+  } };
+  return { DB, startedWaiting, release, probeWaiting, releaseProbe, get probes() { return probes; } };
+}
+
+test('existing cookies and fresh login work while an unrelated upgrade is still running', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const existing = await signIn(env, 'Existing same-origin browser');
+  const held = holdGeneralMigration(wrapAsD1(db));
+  const deployment = { ...env, DB: held.DB };
+  const migration = ensureSchema(deployment);
+  let timer;
+  await held.startedWaiting;
+  // A same-origin session from before deployment and a new sign-in should both
+  // complete while the unrelated write is still gated, not after it fails.
+  const auth = (async () => {
+    const response = await check(context(deployment, '/api/auth/check', existing));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).authenticated, true);
+    const next = await signIn(deployment, 'New browser after deployment');
+    assert.notEqual(next, existing);
+    assert.equal((await (await check(context(deployment, '/api/auth/check', next))).json()).authenticated, true);
+    assert.equal(held.probes, 1);
+  })();
+  try {
+    await Promise.race([
+      auth,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Authentication waited on the unrelated migration')), 2000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    held.release();
+    await Promise.allSettled([migration, auth]);
+  }
+  assert.equal((await migration).ok, false);
+});
+
+test('incomplete auth waits for the in-flight upgrade and fails closed if it fails', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const env = { DB: wrapAsD1(db), BASIC_USER: username, BASIC_PASS: password, DISABLE_RATE_LIMIT: 'true' };
+  const cookie = await signIn(env, 'Browser before a migration');
+  db.prepare("DELETE FROM schema_migrations WHERE version = '0027_passkeys'").run();
+  const held = holdGeneralMigration(wrapAsD1(db));
+  const deployment = { ...env, DB: held.DB };
+  const migration = ensureSchema(deployment);
+  try {
+    await held.startedWaiting;
+    let finished = false;
+    const checkPending = check(context(deployment, '/api/auth/check', cookie)).then(value => { finished = true; return value; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    held.release();
+    const result = await checkPending;
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).authenticated, false);
+  } finally { held.release(); await migration; }
+});
+
+test('explicit repair retains the barrier even when a complete marker read started first', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const initial = { DB: wrapAsD1(db) };
+  assert.equal((await ensureSchema(initial)).ok, true);
+  const held = holdGeneralMigration(wrapAsD1(db), { holdProbe: true });
+  const env = { DB: held.DB };
+  let earlySettled = false;
+  const early = ensureAuthSchema(env).then(value => { earlySettled = true; return value; });
+  await held.probeWaiting;
+  const repair = ensureSchema(env, { force: true });
+  try {
+    await held.startedWaiting;
+    let laterSettled = false;
+    const later = ensureAuthSchema(env).then(value => { laterSettled = true; return value; });
+    held.releaseProbe();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(earlySettled, false);
+    assert.equal(laterSettled, false);
+    assert.equal(held.probes, 1);
+    held.release();
+    assert.equal(await early, false);
+    assert.equal(await later, false);
+    assert.equal((await repair).ok, false);
+  } finally { held.releaseProbe(); held.release(); await repair; }
 });
