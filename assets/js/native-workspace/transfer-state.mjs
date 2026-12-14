@@ -109,6 +109,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     shareEnabled:false,slug:'',password:'',ttl:0,urlText:'',urlName:'',referer:'',probing:false,probeLabel:''});
   function reset() {
     ++entrySeq; sourceRecord=null;originalPick=null;guestIntent=null;cancelProbe(); const old = current; current = null; old?.observer?.close(); old?.abort.abort();
+    clearTimeout(old?.feedbackTimer);
     for(const job of old?.historyJobs||[]){try{job.cancel?.();}catch{}}old?.historyJobs?.clear();
     for (const d of internals.values()) { d.run?.abort(); d.url?.stop(); }
     internals.clear(); pickRequest = null; blank();
@@ -116,6 +117,10 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   function syncSession() {
     const role = uploadRole(workspace.auth);
     const next = String(workspace.auth.epoch) + ':' + (role || 'none');
+    if(current && workspace.auth.covered) {
+      clearTimeout(current.feedbackTimer);
+      current.feedbackTimer=current.feedbackTotals=null;current.nextFeedback=0;
+    }
     if (next === marker || dead) return;
     marker = next; reset();
     if (!role) return;
@@ -170,7 +175,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       if(!storage || !Array.isArray(raw))throw Error();
       const kept=raw.filter(it=>!it||!removing.has(historyIdentity(it)));
       storage.setItem(current.keys,JSON.stringify(kept));restoreHistory();
-      state.message='已移除 '+(raw.length-kept.length)+' 条本机记录；没有改动云端文件。';return true;
+      const message='已移除 '+(raw.length-kept.length)+' 条本机记录；没有改动云端文件。';
+      state.message=workspace.feedback?.(message)??message;return true;
     }catch{state.message='浏览器未允许更新本机记录。';return false;}
   }
   /** Start explicitly selected ordinary receipt downloads. Re-read the current
@@ -382,6 +388,22 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     return true;
   }
   function expire(owner) { if (owns(owner) && owner.role === 'admin') void workspace.verify?.(null,false,true); }
+  // Summarize bursts without sending filenames, URLs or provider errors to the global stack.
+  // Keep the actionable receipt / retry details in the queue, even when the tab is covered.
+  function report(owner,status) {
+    if(!workspace.feedback||!owns(owner)||workspace.auth.checking||workspace.auth.covered)return;
+    const totals=owner.feedbackTotals??={done:0,failed:0,unknown:0};
+    totals[status]++;
+    if(owner.feedbackTimer)return;
+    owner.feedbackTimer=setTimeout(()=>{
+      owner.feedbackTimer=null;owner.feedbackTotals=null;
+      if(!owns(owner)||workspace.auth.checking||workspace.auth.covered)return;
+      owner.nextFeedback=Date.now()+2600;
+      const {done,failed,unknown}=totals;
+      const summary=[done&&(done===1?'上传成功':done+' 项上传成功'),failed&&failed+' 项上传失败',unknown&&unknown+' 项结果待核对'].filter(Boolean);
+      workspace.feedback(summary.join('，')+(failed||unknown?'，请查看传输队列。':''),unknown?'warn':failed?'error':'success');
+    },Math.max(240,(owner.nextFeedback||0)-Date.now()));
+  }
   function publish(owner,row,receipt,storage) {
     if (!owns(owner)) throw stale();
     const url = receiptURL(receipt?.src,origin);
@@ -418,6 +440,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       try { workspace.onUploadReceipt?.(detail); } catch {}
       try { win.dispatchEvent?.(new Event('kvault:upload-published')); } catch {}
     }
+    report(owner,'done');
     return record;
   }
   function newRow(kind, name, size, path, storage, id='') {
@@ -510,6 +533,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       row.retryable=!unknown && ![401,403,413].includes(error.status) && error.retryable!==false;
     } finally {
       if (d.run===abort) d.run=null; settled(); owner.observer?.update(row);
+      if(row.status==='failed'||row.status==='unknown')report(owner,row.status);
       if (row.status==='done') {
         d.file=d.receipt=d.share=d.clear=d.url=null; row.driver=null;
       }
@@ -782,7 +806,7 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     }
     return true;
   }
-  const stopWatching = win.Vue?.watch?.(()=>[workspace.auth.epoch,workspace.auth.status,workspace.auth.session],
+  const stopWatching = win.Vue?.watch?.(()=>[workspace.auth.epoch,workspace.auth.status,workspace.auth.session,workspace.auth.covered],
     syncSession,{flush:'sync'});
   function preference(e){
     if(!mayStart())return;

@@ -104,7 +104,7 @@ export function useNativeFileTools(ws,files,owner='files'){
   const field=(label,key,type='text',attrs={})=>h('label',{class:'nf3-field'},[h('span',label),h('input',{type,value:form.value[key],onInput:e=>{form.value[key]=e.target.value;form.value.dirty[key]=true;},...attrs})]);
   const listedTarget=(r,kind)=>kind==='shares'?{key:r.kvKey,label:r.fileName||r.kvKey}:kind==='bundles'?{slug:r.slug,label:r.title||r.slug}:{...r,label:r.name||r.title||r.folderPath||r.id};
   const message=(msg)=>h('p',{class:'nf-note',role:'status'},msg);
-  async function copy(value){if(!active()||!value)return;const epoch=ws.auth.epoch,rev=ticket;let ok=false;try{ok=await kv.copyText(value);}catch{}if(epoch===ws.auth.epoch&&rev===ticket&&active())error.value=ok?'已复制。':'无法复制，请选中后手动复制。';}
+  async function copy(value){if(!active()||!value)return;const epoch=ws.auth.epoch,rev=ticket;let ok=false;try{ok=await kv.copyText(value);}catch{}if(epoch===ws.auth.epoch&&rev===ticket&&active())error.value=ok?(ws.feedback?.('已复制。')??'已复制。'):'无法复制，请选中后手动复制。';}
   function qrButton(kind,read,valid,label){return btn(label,()=>{
     qr.value=null;if(!active()||as.needsReview||fence.review||fence.busy||as.busy||!valid())return;
     const raw=read();if(kind==='collect'&&(!as.secret||raw!==as.secret))return; // Never regenerate a previous capability from an inbox row.

@@ -63,6 +63,7 @@ function transferSurface(inline){return {
   setup(props) {
     const {ref,computed,watch,onMounted,onBeforeUnmount,nextTick}=/** @type {any} */(window).Vue;
     const ws=props.workspace, tx=ws.transfers, s=tx.state;
+    const feedback=ws.feedback??(message=>message);
     if(inline)tx.bindSection(true);
     if(inline)watchPanel(watch,()=>ws.route.section==='transfers'&&s.open&&!ws.auth.covered?s.tab:null,'.ntx-inline #ntx-content');
     const pageSize=60;
@@ -186,8 +187,12 @@ function transferSurface(inline){return {
     }
     const mayPause=r=>r.status==='queued' || (r.status==='running' && r.pauseable && (r.kind!=='url' || r.driver?.rangeChunked && !r.driver.pendingUrlComplete));
     const mayRetry=r=>r.status!=='unknown' && (r.status==='paused' || r.retryable) && r.cooldownUntil <= cooldownNow.value;
-    async function copy(url){try{await navigator.clipboard.writeText(new URL(url,location.origin).href);s.message='已复制链接。';}
-      catch{s.message='浏览器未允许复制，请长按结果链接。';}}
+    async function copy(url){
+      const epoch=ws.auth.epoch;let ok=false;
+      try{await navigator.clipboard.writeText(new URL(url,location.origin).href);ok=true;}catch{}
+      if(epoch!==ws.auth.epoch||ws.auth.checking||ws.auth.covered||!s.open||s.tab!=='queue')return;
+      s.message=ok?feedback('已复制链接。'):'浏览器未允许复制，请长按结果链接。';
+    }
     const exclusive=computed(()=>s.entry && !(s.entry.kind==='folder'&&s.entry.ready));
     async function pasteUrls(){
       const epoch=ws.auth.epoch;
@@ -218,7 +223,7 @@ function transferSurface(inline){return {
       if(b.verb==='clear'){
         closeClear(true);
         const count=tx.clearCompleted(b.ids,b.epoch);
-        clearNotice.value=count?'已从本页移除 '+count+' 条记录。':'记录已变化，未清理。';
+        clearNotice.value=count?feedback('已从本页移除 '+count+' 条记录。'):'记录已变化，未清理。';
       }else{
         batch.value=null;void tx.applyUrlBatch(b.verb,b.ids,b.epoch);
       }

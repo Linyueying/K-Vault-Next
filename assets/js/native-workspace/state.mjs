@@ -144,7 +144,7 @@ export function promoAddress(session, here, origin) {
 
 /** One store for all views. Admission is from the scoped server response only. A fresh
  * epoch aborts pending private reads and drops every previously mounted private view.
- * @param {{reactive: Function}} vue @param {Window & {KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
+ * @param {{reactive: Function}} vue @param {Window & {KVault?:{showToast?:(text:string,tone:string)=>void,clearToasts?:()=>void},KVaultTransferCenter?:any,KVaultConsistency?:{forgetGlobalCheckpoint?:()=>void}}} win */
 export function createWorkspace(vue, win) {
   const initial = readWorkspaceRoute(win.location.href);
   const remembered = {home:nativeRoute('home'),files:nativeRoute('files'),shares:nativeRoute('shares'),transfers:nativeRoute('transfers'),settings:nativeRoute('settings')};
@@ -164,12 +164,25 @@ export function createWorkspace(vue, win) {
     // private dialogs synchronously so a still-valid recheck cannot reopen them.
     win.document.documentElement.toggleAttribute('data-native-covered', on);
     auth.covered = on;
+    if (on) win.KVault?.clearToasts?.();
   };
   const route = vue.reactive(fromAddress(initial,win.history.state?.kvaultFileFolder));
   const transfers = vue.reactive({count:0});
   const ws = vue.reactive({auth, route, transfers, notice:'', loginHref:workspaceLogin(win.location.origin,current()),
-    navigate, closeFileTool, applyLocatedFolder, uploadTo, openTransfers, verifiedFetch, verify, logout, href, onUploadReceipt:null});
+    feedback, navigate, closeFileTool, applyLocatedFolder, uploadTo, openTransfers, verifiedFetch, verify, logout, href, onUploadReceipt:null});
   let offTransfers = () => {};
+
+  /** Short, non-sensitive feedback uses the existing polite capsule stack.
+   * Return text only for an inline fallback, never announce a result twice.
+   * @param {string} text @param {'success'|'info'|'warn'|'error'} [tone] @returns {string} */
+  function feedback(text,tone='success') {
+    if (!admission || inactive || auth.checking || auth.covered) return '';
+    try {
+      if (!win.KVault?.showToast) return text;
+      win.KVault.showToast(text,tone);
+      return '';
+    } catch { return text; }
+  }
 
   function invalidate() {
     toolSession='';presented='';aliasPanel=false;

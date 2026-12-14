@@ -91,6 +91,7 @@ export const SettingsView={
           !isAdmin?h('span',{class:'ns-scope'},g.id==='device'?'本机':'管理员'):null,chevron()],
           {class:'ns-group','data-settings-group':g.id})])))];
     }
+    const saved=message=>ws.feedback?.(message)??message;
     function setLocal(key,value) {
       if(ws.route.section!=='settings' || ws.route.group!=='device') return;
       try {
@@ -99,13 +100,13 @@ export const SettingsView={
           theme().setTheme(value);
           // The shared theme engine can still apply a temporary theme when storage is denied.
           let persistent=false;try{persistent=window.localStorage.getItem('theme')===value;}catch{}
-          note.value=persistent?'外观偏好已保存到本机。':'外观已切换，但此浏览器未能保存。';
+          note.value=persistent?saved('外观偏好已保存到本机。'):'外观已切换，但此浏览器未能保存。';
         } else {
           if(key==='storageMode' && value!=='' && !enabledNodes(ws).includes(value)) return;
           const encoded=key==='storageMode' ? value || null : value?'1':'0';
           if(!prefs()?.set(key,encoded)) throw Error();
           if(key==='liveEngine') prefs().applyMotion(value);
-          note.value='已保存到本机。';
+          note.value=saved('已保存到本机。');
         }
       } catch {note.value='本机未能保存此偏好。';}
       refreshLocal();
@@ -157,9 +158,11 @@ export const SettingsView={
       const url=globalThis.location.origin+(k==='mcp'?'/mcp':'/dav/'),go=k==='mcp'?'/webdav.html?tab=mcp':'/webdav.html';
       return h('div',[hint((k==='mcp'?'Streamable HTTP：':'挂载地址：')+url),
         h('div',{class:'ns-actions'},[action('复制地址',async()=>{
-          const epoch=ws.auth.epoch;let message='未能复制，可手动选取上方地址。';
-          try{await navigator.clipboard.writeText(url);message='地址已复制。';}catch{}
-          if(ws.auth.status==='admin'&&ws.auth.epoch===epoch&&ws.route.section==='settings'&&ws.route.group==='services')copied.value={key:k,message};
+          const epoch=ws.auth.epoch;let ok=false;
+          try{await navigator.clipboard.writeText(url);ok=true;}catch{}
+          if(ws.auth.status!=='admin'||ws.auth.epoch!==epoch||ws.auth.covered||ws.route.section!=='settings'||ws.route.group!=='services')return;
+          const message=ok?saved('地址已复制。'):'未能复制，可手动选取上方地址。';
+          copied.value=message?{key:k,message}:null;
         }),h('a',{class:'ns-btn',href:go,target:'_blank',rel:'noopener noreferrer'},'打开接入说明')]),
         copied.value?.key===k?h('p',{role:'status',class:'kv-feedback'},copied.value.message):null]);
     }

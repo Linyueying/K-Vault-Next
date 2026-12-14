@@ -1200,6 +1200,9 @@ test('browser: device theme switches immediately and survives reload',
           assert.equal(await trigger.getAttribute('aria-label'),'外观主题：'+label);
         }
         await choose('深色','dark');
+        const capsule=page.locator('.toast-stack[aria-live=polite] .toast.success');
+        assert.equal(await capsule.innerText(),'外观偏好已保存到本机。');
+        assert.equal(await page.locator('.ns-note').innerText(),'');
         await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor!==light,light);
         await choose('浅色','light');
         await page.waitForFunction(light=>getComputedStyle(document.querySelector('.ns-options')).backgroundColor===light,light);
@@ -1315,11 +1318,13 @@ test('browser: confirmed transfer actions share one surface and retain separate 
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
   try {
-    for(const [width,theme,touch] of [[320,'dark',true],[390,'light',true],[1440,'light',false]]){
+    for(const [width,theme,touch,motion,low] of [[320,'dark',true,'reduce',false],[390,'light',true,'no-preference',false],[1440,'light',false,'no-preference',true]]){
       const {page,ctx,errors}=await pageFixture(browser,{width,theme,hasTouch:touch});
       const release=Promise.withResolvers();
       try {
         page.setDefaultTimeout(6000);
+        await page.emulateMedia({reducedMotion:motion});
+        if(low)await page.addInitScript(()=>localStorage.setItem('liveEngine','0'));
         await ctx.addInitScript(()=>{
           const clipboard={writeText:async value=>{window.copiedTransferFixture=value;}};
           Object.defineProperty(navigator,'clipboard',{value:clipboard});
@@ -1344,10 +1349,23 @@ test('browser: confirmed transfer actions share one surface and retain separate 
         const group=card.getByRole('group',{name:'回执操作'});
         await card.waitFor();
         assert.equal(await group.count(),0,'no receipt actions until upload is confirmed');
+        const stack=page.locator('.toast-stack[aria-live=polite]');
+        assert.equal(await stack.locator('.toast').count(),0,'selecting a file is not a success');
         release.resolve();
         const open=group.getByRole('link',{name:'打开文件',exact:true});
         const copy=group.getByRole('button',{name:'复制链接',exact:true});
         await open.waitFor();
+        const receipt=stack.locator('.toast.success').filter({hasText:'上传成功'});
+        await receipt.waitFor();
+        const shape=await receipt.evaluate(el=>{
+          const b=el.getBoundingClientRect(),css=getComputedStyle(el);
+          const surface=document.body.getBoundingClientRect(),bar=document.querySelector('.nv-bar').getBoundingClientRect();
+          return {inside:b.left>=0&&b.right<=surface.right&&b.top>=bar.bottom&&b.top<bar.bottom+40,
+            centered:Math.abs(b.x+b.width/2-surface.x-surface.width/2)<1,
+            pill:parseFloat(css.borderRadius)>=b.height/2&&(!css.cornerShape||['round','superellipse(1)'].includes(css.cornerShape)),
+            animation:css.animationName,passive:css.pointerEvents==='none'};
+        });
+        assert.deepEqual(shape,{inside:true,centered:true,pill:true,animation:low||motion==='reduce'?'none':'toastCapsuleIn',passive:true});
         assert.equal(await open.getAttribute('target'),'_blank');
         assert.equal(await open.getAttribute('rel'),'noopener noreferrer');
         const boxes=await group.evaluate(el=>[...el.children].map(c=>{
@@ -1367,6 +1385,14 @@ test('browser: confirmed transfer actions share one surface and retain separate 
           await page.keyboard.press('Enter');
         }
         assert.equal(await page.evaluate(()=>window.copiedTransferFixture),origin+link);
+        await stack.locator('.toast.success').filter({hasText:'已复制链接。'}).waitFor();
+        assert.equal(await view.getByText('已复制链接。',{exact:true}).count(),0,'avoid duplicate announcements');
+        assert.equal(await stack.count(),1);
+        assert.doesNotMatch(await stack.innerText(),/transfer-fixture|https:/);
+        if(motion==='no-preference'&&!low){
+          await stack.locator('.toast-row').last().waitFor({state:'detached'});
+          assert.ok(await copy.evaluate(el=>el.isConnected),'dismissal does not replace the receipt');
+        }
         const [opened]=await Promise.all([page.waitForEvent('popup'),touch?open.tap():open.press('Enter')]);
         await opened.waitForLoadState();
         assert.equal(new URL(opened.url()).pathname,link);

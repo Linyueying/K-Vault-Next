@@ -264,3 +264,18 @@ test('global counters survive pagehide, failed checks or a foreground cover but 
     if(['pagehide','probe','unavailable'].includes(action))assert.equal(clears,0,action);else assert.ok(clears>=1,action);
   }
 });
+
+test('capsules are cleared on cover and do not announce twice or outlive admission',async()=>{
+  const {ws,win}=fixture();
+  const messages=[];
+  assert.equal(ws.feedback('未获准'),'');
+  await ws.verify(admitted);
+  assert.equal(ws.feedback('保留页内反馈'),'保留页内反馈');
+  win.KVault={showToast:(...args)=>messages.push(args),clearToasts:()=>{messages.length=0;}};
+  assert.equal(ws.feedback('复制成功'),'');
+  assert.deepEqual(messages,[['复制成功','success']]);
+  win.document.visibilityState='hidden';
+  win.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(ws.feedback('过期回执'),'');
+  assert.deepEqual(messages,[]);
+});

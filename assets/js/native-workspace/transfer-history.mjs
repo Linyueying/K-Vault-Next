@@ -40,6 +40,7 @@ export const TransferHistory={
     const win=/** @type {any} */(window),{ref,computed,onBeforeUnmount,watch}=win.Vue;
     const query=ref(''),filter=ref('all'),sort=ref('new'),format=ref('url'),count=ref(60),selected=ref(new Set()),confirm=ref(null),checking=ref(false),progress=ref(0);
     let scan=null;
+    const feedback=p.workspace.feedback??(message=>message);
     const epoch=p.workspace.auth.epoch, active=()=>p.tx.historyActive(epoch),s=p.tx.state;
     const list=computed(()=>{const kw=query.value.trim().toLowerCase();return s.history.filter(r=>(!kw||[r.name,r.link].some(v=>String(v||'').toLowerCase().includes(kw)))&&(filter.value==='all'||kind(r,win.KVault)===filter.value)).sort((a,b)=>sort.value==='name'?a.name.localeCompare(b.name,'zh-CN'):sort.value==='size'?b.size-a.size:sort.value==='old'?a.uploadTime-b.uploadTime:b.uploadTime-a.uploadTime);});
     const checked=computed(()=>list.value.filter(r=>selected.value.has(r.identity)));
@@ -49,13 +50,13 @@ export const TransferHistory={
     function remove(){if(active()&&confirm.value){p.tx.removeLocalHistory(confirm.value,epoch);confirm.value=null;selected.value=new Set();}}
     async function copy(rows){if(!active())return;const links=rows.map(r=>receiptLinkText(r,format.value,location.origin,win.KVault)).filter(Boolean);
       if(!links.length){s.message='没有可安全复制的链接。';return;}
-      try{await navigator.clipboard.writeText(links.join('\n'));if(active())s.message='已复制 '+links.length+' 条链接。';}
+      try{await navigator.clipboard.writeText(links.join('\n'));if(active())s.message=feedback('已复制 '+links.length+' 条链接。');}
       catch{if(active())s.message='未获剪贴板权限，请长按文件链接复制。';}}
     async function save(){if(!active())return;const rows=checked.value.length?checked.value:list.value;
       if(!rows.length)return;
       const lines=rows.map(r=>[r.name,absolute(r,location.origin)||'分享链接待核对',r.size,r.uploadTime?new Date(r.uploadTime).toISOString():''].map(safeCell).join('\t'));
       try{const result=await win.KVault.scheduleDownload({blob:new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}),fileName:'upload-history-'+new Date().toISOString().slice(0,10)+'.txt',trackTransfer:false});
-        if(active())s.message=result.kind==='handed-off'||result.kind==='saved'?'已将 '+rows.length+' 条记录交给浏览器保存。':'导出未确认，请重试。';}catch{if(active())s.message='浏览器未能导出历史。';}}
+        if(active())s.message=result.kind==='handed-off'||result.kind==='saved'?feedback('已将 '+rows.length+' 条记录交给浏览器保存。','info'):'导出未确认，请重试。';}catch{if(active())s.message='浏览器未能导出历史。';}}
     async function scanLinks(){if(checking.value||!active())return;
       // Never HEAD the raw target behind a password/TTL/share. Login errors and
       // offline/redirected links are not evidence of a missing file.

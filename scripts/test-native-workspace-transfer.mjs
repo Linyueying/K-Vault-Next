@@ -587,3 +587,36 @@ test('history downloads use the existing scheduler and only current ordinary lin
   f.ws.auth=auth('guest',2);f.tx.syncSession();assert.equal(got[0].allowStart(),false);assert.equal(cancelled,1);
   assert.equal(f.tx.observeDownload(),false);assert.equal(await f.tx.downloadHistory(ids,1),false);
 });
+
+test('upload capsules summarize bursts without private data and retire on cover or account change',async t=>{
+  const f=rig(),messages=[];
+  f.ws.feedback=(...args)=>messages.push(args);
+  const file=()=>new File(['x'],'private.txt');
+  await f.tx.drop([file(),file()],'private');
+  await wait(()=>f.xhrs.length===1);
+  t.mock.timers.enable({apis:['setTimeout']});
+  f.xhrs[0].reply([{src:'/file/secret-a',size:1}]);
+  await wait(()=>f.xhrs.length===2);
+  f.xhrs[1].reply([{src:'/file/secret-b',size:1}]);
+  await f.tx.idle();
+  assert.deepEqual(messages,[]);
+  t.mock.timers.tick(250);
+  assert.deepEqual(messages,[['2 项上传成功','success']]);
+  async function submit(reply){
+    const n=f.xhrs.length;
+    await f.tx.drop([file()],'private');
+    await wait(()=>f.xhrs.length>n);
+    f.xhrs[n].reply(reply);await f.tx.idle();
+  }
+  await submit([]);
+  t.mock.timers.tick(3000);
+  assert.deepEqual(messages.at(-1),['1 项结果待核对，请查看传输队列。','warn']);
+  await submit([{src:'/file/secret-c',size:1}]);
+  f.ws.auth.covered=true;f.tx.syncSession();
+  f.ws.auth.covered=false;f.tx.syncSession();
+  t.mock.timers.tick(3000);
+  await submit([{src:'/file/secret-d',size:1}]);
+  f.ws.auth=auth('guest',2);f.tx.syncSession();
+  t.mock.timers.tick(3000);
+  assert.equal(messages.length,2);
+});

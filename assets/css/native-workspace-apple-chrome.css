@@ -62,13 +62,19 @@ html[data-theme=dark] .nv-body {
 @media (hover:hover) {
   .nv-dock a:not([aria-disabled="true"]):hover {color:var(--nv-accent)}
 }
+/* The legacy toast keeps round capsule ends, not the product card curve.
+   Leave the navigation clickable under passive notices, but never disable undo. */
+.nv-body .toast { corner-shape:round; pointer-events:none }
+.nv-body .toast__action { pointer-events:auto }
 @media(min-width:960px) {
+  .nv-body { --nv-rail-height:4.25rem }
+  .nv-body .toast-stack { top:calc(var(--nv-rail-height) + env(safe-area-inset-top,0px)) }
   .nv-bar-inner {padding-block:0;gap:clamp(.5rem,1vw,1rem)}
   .nv-bar .nv-brand {gap:.5rem;font-size:1.02rem;font-weight:710}
   .nv-bar .nv-brand span {max-width:15ch}
   .nv-bar .nv-brand img {width:30px;height:30px}
   .nv-dock {--nv-rail-mark:3.4rem;margin-inline-start:clamp(.25rem,1.35vw,1.55rem)}
-  .nv-dock a {width:clamp(4.3rem,6vw,5.3rem);height:4.25rem;white-space:nowrap}
+  .nv-dock a {width:clamp(4.3rem,6vw,5.3rem);height:var(--nv-rail-height);white-space:nowrap}
   .nv-dock a svg {width:1.15rem;height:1.15rem}
   .nv-bar .nv-search {border-radius:var(--r-sm);width:min(100%,16rem);gap:.45rem;padding-inline:.75rem}
   .nv-bar .nv-global-actions {gap:.25rem}
