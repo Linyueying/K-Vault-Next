@@ -89,9 +89,10 @@ export async function listBrowserQuery(env, query, after, skipEmpty = false) {
     const skipped = [];
     // The ordinary browser and KV keep one page per request. Only combine
     // empty D1 pages: never delay a hit, change the matcher or truncate a page.
-    while (skipEmpty && !page.keys.length && page.after && skipped.length < 2) {
+    while (skipEmpty && page.after) {
       const cursor = page.after;
       if (cursor.length > 4096 || !/^d:.+$/u.test(cursor) || cursor === after || skipped.includes(cursor)) throw Error();
+      if (page.keys.length || skipped.length === 2) break;
       skipped.push(cursor);
       page = await scan(cursor);
     }

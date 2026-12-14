@@ -172,3 +172,28 @@ test('opt-in D1 gaps collapse at most two empty pages, stop on a hit, and never 
   assert.deepEqual(await legacyKV.json(),{keys:[],after:null});
   assert.equal(kv,1);
 });
+
+test('collapsed D1 reads reject a repeated or malformed terminal cursor before returning any rows',async t=>{
+  const env=makeMigratedEnv();t.after(()=>env._db.close());
+  let kv=0;
+  env.img_url={get:async()=>null,list:async()=>{kv++;return {keys:[],list_complete:true};}};
+  const read=()=>onRequest({env,request:new Request('https://kvault.test/api/manage/list?view=browser&scope=folder&folder=photos',
+    {headers:{'X-KVault-Skip-Empty':'1'}})});
+  await read(); // Complete schema admission before injecting a bad scan result.
+  const prepare=env.DB.prepare;
+  for(const bad of ['0199','0399','', 'x'.repeat(4095),'bad\nkey']){
+    let scans=0;
+    env.DB.prepare=sql=>{
+      if(!sql.includes('WHERE id > ?'))return prepare(sql);
+      const page=scans++;
+      const results=Array.from({length:201},(_,index)=>({id:String(page*200+index).padStart(4,'0'),
+        file_name:'fixture.txt',folder_path:page===2?'photos':'other'}));
+      if(page===2)results[199].id=bad;
+      return {bind:()=>({all:async()=>({results})})};
+    };
+    const res=await read();
+    assert.equal(res.status,503);assert.equal(scans,3);
+    assert.equal((await res.json()).keys,undefined);
+  }
+  assert.equal(kv,0);
+});
