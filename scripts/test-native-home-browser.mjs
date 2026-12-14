@@ -1689,3 +1689,137 @@ test('browser: lightweight batch bar replaces only the mobile dock and preserves
     }
   }finally{await browser.close();}
 });
+
+test('browser: batch recycle exits before HTTP, preserves focus, rolls back only unconfirmed rows and respects motion preferences',
+  {skip:!enabled,timeout:45_000},async()=>{
+  const browser=await createBrowser();
+  try {
+    for(const [width,outcome,mode] of [[390,'partial','normal'],[320,'denied','reduce'],[1440,'success','low']]){
+      const {page,ctx,errors}=await pageFixture(browser,{width,theme:width===390?'dark':'light',hasTouch:width<960});
+      const gate=Promise.withResolvers(), entered=Promise.withResolvers(), writes=[];
+      const files=['a','b','c','d'].map((name,i)=>({name,id:'id-'+name,
+        metadata:{fileName:name,folderPath:'',storageType:'r2',TimeStamp:100-i,fileSize:123}}));
+      let reads=0;
+      try {
+        page.setDefaultTimeout(5000);
+        await page.emulateMedia({reducedMotion:mode==='reduce'?'reduce':'no-preference'});
+        await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+        await page.route('**/api/manage/list?*',r=>{
+          reads++;
+          // The immediate index may lag behind a receipt. An actual new
+          // version at the same key, however, must not be filtered out.
+          const keys=outcome==='success'&&reads>1?[{...files[0],metadata:{...files[0].metadata,TimeStamp:200}},files[3]]:files;
+          return r.fulfill({json:{keys,after:null}});
+        });
+        await page.route('**/api/manage/trash',async r=>{
+          const body=r.request().postDataJSON();writes.push(body.id);
+          if(writes.length===1){entered.resolve();await gate.promise;}
+          if(outcome==='denied')return r.fulfill({status:409,json:{success:false}});
+          if(outcome==='partial'&&writes.length===2)return r.fulfill({status:503,json:{success:false}});
+          return r.fulfill({json:{success:true,entry:{kind:'file',id:body.id,trashedAt:1234}}});
+        });
+        await page.goto(origin+'/?view=files');
+        await page.locator('.nf-entry[data-ql-key=d]').waitFor();
+        if(mode==='low')await page.evaluate(()=>document.documentElement.dataset.perf='low');
+        await page.getByRole('button',{name:'选择',exact:true}).click();
+        for(const name of ['a','b','c'])await page.getByRole('checkbox',{name:'批量选择：'+name,exact:true}).check();
+        const trash=page.getByRole('button',{name:'批量移入回收站'});
+        await trash.click();
+        const dialog=page.getByRole('dialog',{name:'确认批量回收'});
+        const snapshot=await dialog.getByRole('button',{name:'确认回收 3 项'}).evaluate(async button=>{
+          const retained=document.querySelector('[data-ql-key=d]');
+          button.click();button.click();await window.Vue.nextTick();
+          const rows=[...document.querySelectorAll('.nf-entry[data-ql-key]')];
+          return {kept:retained.isConnected,focus:document.activeElement.getAttribute('aria-label'),
+            live:rows.filter(el=>!el.inert).map(el=>el.dataset.qlKey),
+            exits:rows.filter(el=>el.inert&&el.getAttribute('aria-hidden')==='true'&&el.getAnimations().some(a=>a.id==='nf-remove')).length,
+            moving:retained.getAnimations().some(a=>a.id==='nf-move')};
+        });
+        await entered.promise;
+        assert.deepEqual(snapshot,{kept:true,focus:'退出选择',live:['d'],exits:mode==='normal'?3:0,moving:mode==='normal'});
+        assert.equal(await page.getByText(/已确认将.*移入回收站/).count(),0);
+        assert.ok(await trash.isDisabled());
+        assert.equal(reads,1);assert.deepEqual(writes,['a']);
+        gate.resolve();
+        await page.locator('.nf-sheet[aria-busy=false] .nf-content:not([inert])').waitFor();
+        const visible=()=>page.locator('.nf-entry[data-ql-key]:not([inert])').evaluateAll(rows=>rows.map(el=>el.dataset.qlKey));
+        assert.equal(reads,2);
+        if(outcome==='partial'){
+          await page.getByText(/已确认 1 项/).waitFor();
+          assert.deepEqual(await visible(),['b','c','d']);
+          await page.getByRole('button',{name:'刷新文件列表核对'}).click();
+          await page.getByRole('button',{name:'我已核对，不自动继续'}).waitFor();
+          assert.deepEqual(await visible(),['a','b','c','d']);
+          assert.deepEqual(writes,['a','b']);
+        }else if(outcome==='denied'){
+          await page.getByText(/HTTP 409/).waitFor();
+          assert.deepEqual(await visible(),['a','b','c','d']);
+          assert.deepEqual(writes,['a']);
+        }else{
+          assert.deepEqual(await visible(),['a','d']);
+          assert.deepEqual(writes,['a','b','c']);
+        }
+        assert.deepEqual(errors,[]);
+      }finally{gate.resolve();await ctx.close();}
+    }
+  }finally{await browser.close();}
+});
+
+test('browser: batch exits survive concurrent pagination and fast receipts, not a stale head flashing back',
+  {skip:!enabled,timeout:20_000},async()=>{
+  const browser=await createBrowser(), hold=Promise.withResolvers();
+  try{
+    const {page,errors}=await pageFixture(browser,{width:390});
+    page.setDefaultTimeout(5000);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.addInitScript(()=>localStorage.setItem('adminViewMode','list'));
+    const keys=Array.from({length:15},(_,i)=>({id:'row-'+i,name:'item-'+i,metadata:{folderPath:'',TimeStamp:100-i}}));
+    let pages=0,heads=0;
+    await page.route('**/api/manage/list?*',async r=>{
+      if(new URL(r.request().url()).searchParams.has('after')){
+        if(!pages++)await hold.promise;
+        return r.fulfill({json:{keys:[],after:null}});
+      }
+      heads++;
+      return r.fulfill({json:{keys,after:'d:more'}});
+    });
+    await page.route('**/api/manage/trash',r=>r.fulfill({json:{success:true,
+      entry:{kind:'file',id:r.request().postDataJSON().id,trashedAt:1234}}}));
+    await page.goto(origin+'/?view=files');
+    await page.locator('.nf-entry[data-ql-key=item-0]').waitFor();
+    await page.getByRole('button',{name:'选择',exact:true}).click();
+    for(const i of [0,1])await page.getByRole('checkbox',{name:'批量选择：item-'+i,exact:true}).check();
+    const more=page.getByRole('button',{name:'读取下一批'});
+    await more.evaluate(button=>button.click());
+    await page.getByText('正在加载更多…').waitFor();
+    await page.getByRole('button',{name:'批量移入回收站'}).click();
+    const settled=await page.getByRole('dialog',{name:'确认批量回收'}).getByRole('button',{name:'确认回收 2 项'}).evaluate(async button=>{
+      button.click();await window.Vue.nextTick();
+      const exits=document.getAnimations().filter(a=>a.id==='nf-remove');
+      return Promise.all(exits.map(a=>a.finished.then(()=>true,()=>false)));
+    });
+    assert.deepEqual(settled,[true,true]);
+    await page.locator('.nf-sheet[aria-busy=false] .nf-content:not([inert])').waitFor();
+    assert.equal(heads,2);
+    hold.resolve();
+    await more.evaluate(button=>button.click());
+    await more.waitFor({state:'detached'});
+    assert.equal(pages,2);
+    assert.equal(await page.locator('.nf-entry').count(),13);
+    // With no retained rows the same automatic read would normally enter
+    // the skeleton path and cancel both inert departures early.
+    await page.route('**/api/manage/list?*',r=>r.fulfill({json:{keys:keys.slice(0,2),after:null}}));
+    await page.reload();
+    await page.locator('.nf-entry[data-ql-key=item-0]').waitFor();
+    await page.getByRole('button',{name:'选择',exact:true}).click();
+    for(const i of [0,1])await page.getByRole('checkbox',{name:'批量选择：item-'+i,exact:true}).check();
+    await page.getByRole('button',{name:'批量移入回收站'}).click();
+    const completed=await page.getByRole('dialog',{name:'确认批量回收'}).getByRole('button',{name:'确认回收 2 项'}).evaluate(async button=>{
+      button.click();await window.Vue.nextTick();
+      return Promise.all(document.getAnimations().filter(a=>a.id==='nf-remove').map(a=>a.finished.then(()=>true,()=>false)));
+    });
+    assert.deepEqual(completed,[true,true]);
+    await page.getByText('目录为空',{exact:true}).waitFor();
+    assert.deepEqual(errors,[]);
+  }finally{hold.resolve();await browser.close();}
+});

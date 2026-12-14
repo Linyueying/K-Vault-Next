@@ -10,7 +10,7 @@ import {createFileSpecialties,MAX_SELECTION,mayMoveTelegram,planMixedSelection,s
  * readReady:()=>boolean, mayWrite?:()=>boolean, showFavoriteToggle?:boolean, openTrash?:(e:any)=>void,
  * fileSelected?:()=>File[], toggleFile?:(row:File)=>void, clearFiles?:()=>void,
  * moveSelected?:(items:Selection[],e:any)=>void, copySelected?:(files:File[])=>unknown,
- * downloadSelected?:(files:File[])=>unknown
+ * downloadSelected?:(files:File[])=>unknown, focusSelection?:()=>void
  * }} Access */
 
 /** Native Files-owned controls. These build VNodes only and do not create a second app or own navigation.
@@ -31,12 +31,17 @@ export function useFileSpecialties(ws,access){
     revision++;confirmation.value=null;
     if(dialog.value?.open)dialog.value.close();
     const target=focusBack;focusBack=null;
-    nextTick(()=>{if(target?.isConnected&&active())target.focus({preventScroll:true});});
+    const ticket=revision;
+    nextTick(()=>{
+      if(!target||ticket!==revision||!active())return;
+      if(target.isConnected&&!target.disabled&&!target.closest('[inert]'))target.focus({preventScroll:true});
+      else access.focusSelection?.();
+    });
   }
   function clearSelection(){selected.value=new Map();if(sharedFiles)access.clearFiles();}
   function clear(){hide();clearSelection();error.value='';reviewedList.value=false;}
   watch(()=>[ws.auth.epoch,ws.auth.status],()=>{controller.forget();clear();},{flush:'sync'});
-  watch(()=>[ws.route.section,ws.route.path,ws.route.q,ws.route.category,ws.route.scope,ws.route.storage,ws.route.tool,/** @type {any} */(ws.route).favorite],(next,last)=>{if(next.some((value,i)=>value!==last[i])){controller.interrupt();clear();}},{flush:'sync'});
+  watch(()=>[ws.route.section,ws.route.path,ws.route.q,ws.route.category,ws.route.scope,ws.route.storage,ws.route.tool,ws.route.locate,/** @type {any} */(ws.route).favorite],(next,last)=>{if(next.some((value,i)=>value!==last[i])){controller.interrupt();clear();}},{flush:'sync'});
   watch(()=>ws.auth.checking||ws.auth.covered,on=>{if(on){controller.interrupt();hide();}},{flush:'sync'});
   onBeforeUnmount(()=>{alive=false;controller.forget();clear();});
   const key=item=>item.kind==='file'?'file:'+item.row.name:'folder:'+item.path;
@@ -153,11 +158,12 @@ export function useFileSpecialties(ws,access){
       h('p',{class:'nf-note'},move?'先核对 R2 已配置，再开始迁移。原链接保持；Telegram 源副本回收状态以服务端回执为准。':'目录中所有内容一并回收；重复选中的子目录或文件不另行处理。遇到状态不明，不会重发或提交余下条目。'),
       h('ol',{class:'nf3-rows'},plan.targets.map(t=>h('li',{key:key(t)},t.kind==='folder'?'文件夹：'+t.path:'文件：'+(t.row.metadata.fileName||t.row.name)))),
       dialogActions(hide,btn(move?'核对 R2 并开始':`确认回收 ${count} 项`,()=>{
-        if(!canStart()||confirmation.value!==plan||!plan.items.every(valid)){hide();return;}
+        if(confirmation.value!==plan)return;
+        if(!canStart()||!plan.items.every(valid)){hide();return;}
         hide();reviewedList.value=false;
         if(move)void controller.moveR2(plan.targets[0].row);
         else {clearSelection();void controller.trashBatch(plan.items);}
       },{class:move?'btn btn--primary':'btn btn--danger-solid'}))]);
   }
-  return {selection,toggle,clearSelection,fileActions,selectionHeader,toolbar,render,selected:members,controller};
+  return {preview:()=>state.preview, recycling:()=>state.kind==='trash-mixed'&&state.status==='running',selection,toggle,clearSelection,fileActions,selectionHeader,toolbar,render,selected:members,controller};
 }

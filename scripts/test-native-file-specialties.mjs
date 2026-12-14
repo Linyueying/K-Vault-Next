@@ -107,3 +107,43 @@ test('one external file selection serves share and mixed tools; internal state a
   spec.toggle(candidate,'file');spec.toggle('folder','folder');
   assert.equal(picked.size,1);assert.deepEqual(spec.selected(),[folder('folder'),file()]);
 });
+
+test('batch trash projects only planned files until a receipt and rolls back the unacknowledged suffix before refresh',async()=>{
+  const input=[folder('docs'),file('covered','docs/nested'),file('first'),file('second'),file('last')];
+  const gate=Promise.withResolvers();
+  const f=fixture((_url,_method,b)=>{
+    if(b.kind==='folder')return gate.promise.then(()=>ok({success:true,entry:{kind:'folder',id:b.operation,folderPath:b.id,trashedAt:123}}));
+    return ok({success:true,entry:{kind:'file',id:b.id==='first'?b.id:'wrong',trashedAt:456}});
+  });
+  let atRefresh;
+  f.authority.refresh=()=>{atRefresh=f.s.preview;};
+  const pending=f.service.trashBatch(input);
+  assert.deepEqual(f.s.preview,input.slice(2));
+  assert.equal(f.s.confirmed,0);assert.equal(f.s.status,'running');
+  assert.equal(await f.service.trashBatch(input),false);
+  assert.equal(f.calls.length,1);
+  gate.resolve();
+  assert.equal(await pending,false);
+  assert.equal(f.s.status,'unknown');assert.equal(f.s.confirmed,2);
+  assert.deepEqual(atRefresh,[input[0],input[2]]);
+  assert.deepEqual(f.s.preview,[]);
+  assert.deepEqual(f.calls.map(([, ,body])=>body.id),['docs','first','second']);
+  assert.equal(await f.service.trashBatch(input),false);
+});
+test('batch trash cannot project a stale selection or retain it across a round trip or principal change',async()=>{
+  const input=[file('first'),file('second')];
+  const stale=fixture();stale.authority.mayFile=r=>r!==input[1].row;
+  assert.equal(await stale.service.trashBatch(input),false);
+  assert.equal(stale.calls.length,0);assert.deepEqual(stale.s.preview,[]);
+  for(const logout of [false,true]){
+    const gate=Promise.withResolvers(), f=fixture(()=>gate.promise);
+    const task=f.service.trashBatch(input);
+    assert.deepEqual(f.s.preview,input);
+    if(logout){f.ws.auth.epoch++;f.service.forget();}else f.service.interrupt();
+    assert.deepEqual(f.s.preview,[]);
+    gate.resolve(ok({success:true,entry:{kind:'file',id:'first',trashedAt:1}}));
+    assert.equal(await task,false);
+    assert.deepEqual(f.s.preview,[]);assert.equal(f.calls.length,1);assert.deepEqual(f.notes,[]);
+    if(logout)assert.deepEqual(f.s,specialtyState());
+  }
+});

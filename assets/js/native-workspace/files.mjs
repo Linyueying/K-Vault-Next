@@ -322,6 +322,7 @@ export const FilesView = {
       refresh:reload,readReady:()=>io.current()&&state.listReady&&!state.listError&&!state.busy,
       mayWrite:tools.canCopy,showFavoriteToggle:false,openTrash:e=>tools.visit('trash',e),
       fileSelected:()=>[...selected.value.values()],toggleFile:toggleSelected,clearFiles:()=>{selected.value=new Map();},
+      focusSelection:()=>(selecting.value?finishButton.value:selectButton.value)?.focus({preventScroll:true}),
       moveSelected:(items,event)=>organizer.moveSelected(items,event),
       copySelected:rows=>copyFiles(rows),downloadSelected:rows=>downloadFiles(rows),
     });
@@ -343,6 +344,35 @@ export const FilesView = {
       return groups;
     });
     const cross = computed(() => Boolean(filesQuery(route.value)?.cross));
+    // Never mutate the live index or selection authority for an optimistic
+    // transition. Only the readback immediately following an exact receipt
+    // may shadow a stale duplicate; a new version or later read wins.
+    const staleFiles=shallowRef(null),staleFolders=shallowRef(null);
+    watch([route,()=>workspace.route.section,()=>workspace.route.locate,previewCovered,()=>workspace.auth.epoch],
+      ()=>{staleFiles.value=staleFolders.value=null;},{flush:'sync'});
+    // A completed head read can reuse identical row objects. Expire by read
+    // rather than object lifetime; pagination does not revalidate the head.
+    watch(()=>state.busy,busy=>{
+      if(busy||state.paging||!io.current()||previewCovered()||!state.listReady||state.listError)return;
+      staleFiles.value=null;
+      const confirmed=specialties.preview();
+      if(!confirmed.length||specialties.recycling())return;
+      const files=new Map(confirmed.flatMap(t=>t.kind==='file'?[[t.row.name,t.row]]:[]));
+      // A legacy locate pin is a separate snapshot, not a new listing.
+      if(files.has(workspace.route.locate))bookmark.reset();
+      staleFiles.value=new Set(state.rows.filter(row=>{
+        const previous=files.get(row.name);
+        return previous&&Number.isFinite(previous.metadata.TimeStamp)&&JSON.stringify(previous)===JSON.stringify(row);
+      }));
+    },{flush:'sync'});
+    watch(()=>state.folderBusy,busy=>{
+      if(busy||!io.current()||previewCovered()||!state.folderReady||state.folderError)return;
+      staleFolders.value=null;
+      const confirmed=specialties.preview();
+      if(!confirmed.length||specialties.recycling())return;
+      const folders=new Set(confirmed.flatMap(t=>t.kind==='folder'?[t.path]:[]));
+      staleFolders.value=new Set(state.folders.filter(node=>folders.has(node.path)));
+    },{flush:'sync'});
     const entries = computed(() => {
       const term = route.value.q.trim().toLowerCase();
       const dirs = !showsFolders(route.value,cross.value) || !state.folderReady ? [] : (children.value.get(route.value.path) || []).filter(node => !term || node.name.toLowerCase().includes(term));
@@ -356,7 +386,12 @@ export const FilesView = {
         const idx=files.findIndex(it=>it.name===located.row.name);
         pin=idx<0?located.row:files.splice(idx,1)[0];
       }
-      return [...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
+      const preview=specialties.preview();
+      const hidden=new Set(preview.map(it=>it.kind==='file'?it.row:it.path));
+      const list=[...(pin?[pin]:[]),...received.value.filter(row => (!pin||row.name!==pin.name)&&receipts.matches(row,route.value)), ...dirs, ...files];
+      if(!hidden.size&&!staleFiles.value&&!staleFolders.value)return list;
+      return list.filter(row=>'metadata' in row?!staleFiles.value?.has(row)&&!hidden.has(row)
+        :!staleFolders.value?.has(row)&&!hidden.has(row.path));
     });
     const presentation=filePresentation(Vue,workspace,state,route,entries,cap,pendingRead);
     watch(() => [workspace.auth.status,workspace.auth.epoch], () => {
@@ -395,7 +430,7 @@ export const FilesView = {
       if (workspace.onUploadReceipt === onReceipt) workspace.onUploadReceipt = null;
       closePreview(); endDownload(); receipts.clear(); bookmark.reset(); presentation.clear(); io.dispose();
     });
-    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state});
+    const motion=useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview:specialties.preview});
     const dialogView=child=>h(Transition,{css:false,onLeave:motion.leaveDialog},
       ()=>child?Vue.cloneVNode(child,{closedby:'any'}):null);
     const dragging=ref(false);
@@ -836,7 +871,7 @@ export const FilesView = {
         !pending && state.listError && note(state.listError,filesQuery(route.value) ? io.retryList : () => openFolder(''),filesQuery(route.value) ? '重试' : '回到根目录'),
         h('div',{key:'stage',class:'nf-stage',ref:motion.stage},[
         mode.value==='list'&&(all.length>0||showSkeleton)&&h('div',{class:'nf-list-heading','aria-hidden':'true'},['名称','上传时间','大小','存储节点',''].map(x=>h('span',x))),
-        h('div',{key:'sheet',ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy)},[
+        h('div',{key:'sheet',ref:motion.sheet,class:'nf-sheet','aria-busy':String(state.busy||state.folderBusy||specialties.recycling())},[
           h(Transition,{name:'nf-placeholder'},()=>showSkeleton?skeleton():null),
           h(Transition,{css:false,onLeave:motion.leaveFolder},()=>h('div',{key:'directory:'+path,class:'nf-content',inert:pending||undefined},[
             h(TransitionGroup,motion.group(),
@@ -845,7 +880,7 @@ export const FilesView = {
         ]),
         transfer.value && note('下载 '+transfer.value.name+'：'+transfer.value.info,downloadJob?.cancel || batchDownload ? endDownload : null,'取消下载'),
         state.paging && note('正在加载更多…'),
-        !pending && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
+        !pending && !specialties.recycling() && state.listReady && !state.listError && !all.length && !state.busy && !folderMissing &&
           (state.after ? note('本批无匹配项，还有记录待查。') : (!needsTree || (!state.folderBusy && !state.folderError)) && empty(route.value.favorite ? '没有匹配的收藏' : q || category || route.value.storage ? '没有匹配的文件' : '目录为空',q||category||route.value.storage||route.value.favorite)),
         !pending && more && h('div',{class:'nf-bottom'},[more]),
         ]),

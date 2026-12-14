@@ -32,7 +32,7 @@ function positions(list,detail) {
  * finished synchronously on identity changes, navigation or interrupted reads.
  * @param {any} Vue @param {any} workspace @param {any} inputs
  * @returns {object & Record<string,any>} Vue refs and transition hooks */
-export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state}) {
+export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,received,state,preview}) {
   const {pending,loading,visible}=presentation;
   const stage=Vue.shallowRef(null),sheet=Vue.shallowRef(null),list=Vue.shallowRef(null);
   // The first usable page releases input. Only the height lock needs to
@@ -64,8 +64,8 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
   let additions=new Set(),priorOrder=new WeakMap(),replacing=false;
   // A single pre-patch read followed by a single post-patch read. In-flight
   // positions are sampled before cancellation, so reversal starts where seen.
-  Vue.watch([active,route,mode,visible,cap,pending,loading,received],
-    ([on,r,view,rows,count,busy,waiting,uploads],[wasOn,prior,old,items,limit,,wasWaiting,oldUploads])=>{
+  Vue.watch([active,route,mode,visible,cap,pending,loading,received,preview],
+    ([on,r,view,rows,count,busy,waiting,uploads,masked],[wasOn,prior,old,items,limit,,wasWaiting,oldUploads,priorMask])=>{
       kind='';before=new Map();
       if(!on||!wasOn||!enabled()||!sheet.value){
         arriving=0;replacing=false;stop();
@@ -92,6 +92,11 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
           }
         });
       }
+      // A fast receipt may replace the retained slice with new objects
+      // before the exit ends. Do not restart the same keyed movement.
+      if(r===prior&&view===old&&(masked.length||priorMask.length)&&running.size&&
+          [...running.keys()].some(a=>a.id==='nf-remove')&&Math.min(count,rows.length)===Math.min(limit,items.length)&&
+          rows.slice(0,count).every((row,i)=>'metadata' in row?'metadata' in items[i]&&row.name===items[i].name:row.path===items[i].path))return;
       if(changed||waiting||wasWaiting){
         if(changed||waiting)stop();
         if(!waiting)kind=arriving?'folder':'reveal';
@@ -116,7 +121,10 @@ export function useFilesMotion(Vue,workspace,{mode,route,cap,presentation,receiv
   }
   function leaveRow(el,done){
     const old=before.get(el);
-    if(kind!=='diff'||state.busy||!old||!enabled()){done();return;}
+    // A background page/head read does not own an explicitly confirmed
+    // batch exit. Navigation and non-batch query removals still never opt in.
+    if(kind!=='diff'||!old||!enabled()||
+       (state.busy&&!preview().some(t=>t.kind==='file'&&t.row.name===el.dataset.qlKey))){done();return;}
     el.inert=true;
     el.setAttribute('aria-hidden','true');
     el.dataset.nfExit='';

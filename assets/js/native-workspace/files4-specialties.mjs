@@ -6,7 +6,7 @@ import {fileAction} from './files3-actions.mjs';
 /** @typedef {import('./files2-controller.mjs').FilesWorkspace} Workspace */
 /** @typedef {{kind:'file',row:File}|{kind:'folder',path:string}} Selection */
 /** @typedef {{mayFile:(file:File)=>boolean,mayFolder:(path:string)=>boolean,refresh:()=>unknown|Promise<unknown>}} Authority */
-/** @typedef {{kind:string,status:string,message:string,confirmed:number,total:number,bytes:number|null,byteTotal:number|null,undo:any[],continuation:any}} Result */
+/** @typedef {{kind:string,status:string,message:string,confirmed:number,total:number,bytes:number|null,byteTotal:number|null,undo:any[],continuation:any,preview:Selection[]}} Result */
 const encoder=new TextEncoder();
 export const MAX_SELECTION=100;
 export const MOVE_STEPS=64;
@@ -36,7 +36,7 @@ export function mayMoveTelegram(row){
   return Boolean(row?.r2MoveSource===true&&safeKey(row.id)&&safeKey(row.name)&&['telegram','kv'].includes(row.metadata?.storageType));
 }
 /** @returns {Result} */
-export function specialtyState(){return {kind:'',status:'',message:'',confirmed:0,total:0,bytes:null,byteTotal:null,undo:[],continuation:null};}
+export function specialtyState(){return {kind:'',status:'',message:'',confirmed:0,total:0,bytes:null,byteTotal:null,undo:[],continuation:null,preview:[]};}
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const hasProgress=b=>b?.success===true&&typeof b.done==='boolean'&&count(b.bytes)&&count(b.total)&&b.bytes<=b.total&&(!b.done||b.bytes===b.total);
 const rowName=r=>String(r.metadata.fileName||r.name);
@@ -55,11 +55,11 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
   let revision=0,contextRevision=0,running=false;
   const known=()=>ws.auth.status==='admin'&&!ws.auth.checking&&!ws.auth.covered&&ws.route.section==='files'&&ws.route.tool!=='trash';
   const session=()=>ws.auth.status==='admin';
-  const route=()=>[ws.route.section,ws.route.path,ws.route.category,ws.route.q,ws.route.scope,ws.route.storage,ws.route.tool,/** @type {any} */(ws.route).favorite];
+  const route=()=>[ws.route.section,ws.route.path,ws.route.category,ws.route.q,ws.route.scope,ws.route.storage,ws.route.tool,ws.route.locate,/** @type {any} */(ws.route).favorite];
   const valid=item=>item.kind==='file'?authority.mayFile(item.row):authority.mayFolder(item.path);
   function forget(){revision++;Object.assign(state,specialtyState());}
   // Stop before the next mutation even if the user returns to the same route before this receipt.
-  function interrupt(){contextRevision++;}
+  function interrupt(){contextRevision++;if(state.preview.length)state.preview=[];}
   const available=()=>known()&&!running&&!['unknown','pending'].includes(state.status);
   const reviewed=()=>{if(known()&&!running&&['unknown','pending'].includes(state.status)){
     Object.assign(state,specialtyState(),{status:'reviewed',message:ws.feedback?.('已结束核对；未自动重发或继续任何操作。','info')??'已结束核对；未自动重发或继续任何操作。'});return true;
@@ -102,10 +102,15 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
       const status=e instanceof OperationStop?e.status:began?'unknown':'rejected';
       const message=e instanceof OperationStop?e.message:'本次没有可核对的完成回执。';
       live.task?.finish?.({status:status==='rejected'?'failed':status==='paused'?'handed-off':'unknown',detail:same()?message:'会话已变化，请重新核对任务。'});
-      if(same()){state.status=status;state.message=message;}
+      if(same()){
+        state.status=status;state.message=message;
+        // Only an acknowledged prefix may stay hidden through the readback.
+        if(kind==='trash-mixed')state.preview=still()?state.preview.slice(0,state.confirmed):[];
+      }
       return false;
     }finally{
       if(began&&still())try{await authority.refresh();}catch{}
+      if(same()&&state.preview.length)state.preview=[];
       running=false;
     }
   }
@@ -158,6 +163,11 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
     try{targets=planMixedSelection(snapshot);}catch{return false;}
     if(!targets.length||!snapshot.every(valid))return false;
     return action('trash-mixed',targets.length,async({still},request)=>{
+      // Presentation only. The original selection and authority checks below
+      // remain intact. A directory may start a long-running job: never hide it
+      // or infer its contents from a prefix before its own exact receipt.
+      const files=targets.filter(t=>t.kind==='file');
+      state.preview=files;
       for(const target of targets){
         if(!still()||!valid(target))throw new OperationStop('paused','其余选择未提交；已确认的回收结果保留。');
         const isFile=target.kind==='file',id=isFile?target.row.name:target.path;
@@ -172,6 +182,7 @@ export function createFileSpecialties(ws,authority,state,transferCenter){
         }
         if(!isFile&&result.undo?.id!==cmd.body.operation)throw new OperationStop('unknown','目录回收回执不匹配，未提交余下条目。');
         state.confirmed++;state.undo=[...state.undo,result.undo];
+        if(!isFile&&still())state.preview=[...targets.slice(0,state.confirmed),...files];
       }
       state.message=`已确认将 ${state.confirmed} 项移入回收站。`;
     });
