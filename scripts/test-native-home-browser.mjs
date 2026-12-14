@@ -96,6 +96,53 @@ test('browser: native entry paints before auth and never requests code on sectio
   } finally {await browser.close();}
 });
 
+test('browser: member Home shares one all-files search across breakpoints and preserves the drop and URL targets',
+  {skip:!enabled,timeout:30_000},async()=>{
+  const browser=await createBrowser();
+  const auth={...role.admin,airdrop:{enabled:true,nodes:[{key:'r2',label:'R2',maxBytes:1024}]}};
+  const {ctx,page,requests,errors}=await pageFixture(browser,{width:390,auth});
+  try {
+    await page.goto(origin+'/');
+    const home=page.locator('[data-native-view=home]'),search=page.getByRole('searchbox',{name:'搜索全部文件'});
+    await home.waitFor();
+    await search.fill('   暑期照片 01  ');
+    for(const width of [320,390,800,959,960,1440,390]){
+      await page.setViewportSize({width,height:800});
+      await page.waitForFunction(w=>innerWidth===w&&document.querySelector('.nv-bar').classList.contains('nv-bar--library')===(w<960),width);
+      // ResizeObserver queues the smooth border path for the next paint. Without
+      // this, hit-testing the new folder center can still use the old clip.
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await page.getByRole('search').count(),1);
+      assert.equal(await search.inputValue(),'   暑期照片 01  ');
+      assert.equal(await page.locator('[data-global-airdrop]:visible').count(),1);
+      const layout=await home.evaluate(el=>{
+        const box=selector=>el.querySelector(selector).getBoundingClientRect();
+        const upload=box('.nv-home-upload'),types=box('.nv-home-types'),tools=box('.nv-home-tools');
+        const url=box('.nv-home-url a'),air=document.querySelector('[data-global-airdrop]').getBoundingClientRect();
+        const icon=box('.nv-folder-art'),target=document.elementFromPoint(icon.x+icon.width/2,icon.y+icon.height/2);
+        return {
+          overflow:document.documentElement.scrollWidth>innerWidth,
+          bannerPicks:!!target?.closest('[data-native-upload-ready]'),
+          paired:types.left>=upload.right&&Math.abs(types.top-upload.top)<1,
+          reachable:Math.min(url.height,air.height)>=44&&tools.top>=upload.bottom&&
+            document.elementFromPoint(url.x+url.width/2,url.y+url.height/2)?.closest('a')===el.querySelector('.nv-home-url a'),
+        };
+      });
+      assert.deepEqual(layout,{overflow:false,bannerPicks:true,paired:width>=960,reachable:true},'Home at '+width+'px');
+    }
+    assert.equal(requests.some(privateRoute),false);
+    await search.press('Enter');
+    await page.locator('[data-native-view=files]').waitFor();
+    const params=new URL(page.url()).searchParams;
+    assert.equal(params.get('q'),'暑期照片 01');assert.equal(params.get('scope'),'all');
+    assert.equal(await page.locator('.nv-bar .nv-search:visible').count(),0);
+    await page.goBack();await home.waitFor();await search.waitFor();
+    await home.getByRole('link',{name:'URL 转存'}).click();
+    await page.locator('#ntx-tab-url[aria-selected=true]').waitFor();
+    assert.deepEqual(errors,[]);
+  } finally {await ctx.close();await browser.close();}
+});
+
 test('browser: old share and upload bookmarks retain one primary selection and never dispatch a write on Back',
   {skip:!enabled,timeout:45_000},async()=>{
   const browser=await createBrowser();
@@ -153,6 +200,7 @@ test('browser: signed-out users see promo, guest and open credentials cannot ope
         await page.locator('[data-native-upload-ready]').waitFor();
         assert.equal(await page.locator(layout+' a[data-section="files"]').getAttribute('aria-disabled'),'true');
         assert.equal(await page.locator('[data-native-view="files"]').count(),0);
+        assert.equal(await page.getByRole('search').count(),0);
         assert.equal(requests.some(privateRoute),false);
       } finally {await f.ctx.close();}
     }

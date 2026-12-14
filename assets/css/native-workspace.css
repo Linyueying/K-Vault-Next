@@ -87,7 +87,10 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-home .nv-tools .ui-row>span:last-child {margin-inline-start:auto;color:var(--ui-secondary)}
 @media(min-width:800px){
   .nv-home-grid {grid-template-columns:minmax(0,1.3fr) minmax(19rem,.85fr);align-items:start}
-  .nv-home-grid--member {grid-template-areas:'upload types' 'upload tools';align-items:stretch}
+  .nv-home-grid--member {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    grid-template-areas:'upload upload' 'types tools';align-items:stretch
+  }
   .nv-home-grid--member .nv-home-upload {grid-area:upload}
   .nv-home-grid--member .nv-home-types {grid-area:types}
   .nv-home-grid--member .nv-home-tools {grid-area:tools}

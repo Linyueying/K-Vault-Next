@@ -116,7 +116,7 @@
   </svg>
   <a href="#workspace-content" class="nv-skip">跳到内容</a>
   <div id="workspace-entry" data-auth-state="pending">
-    <header class="nv-bar">
+    <header class="nv-bar" :class="{'nv-bar--library':compact &amp;&amp; admin &amp;&amp; w.route.section==='home'}">
       <div class="nv-bar-inner">
         <a class="nv-brand" :href="w.href('home')" href="/" @click="go($event,'home')" aria-label="云盘首页">
           <img src="/assets/img/logo-64.png" width="34" height="34" alt=""><span data-brand-name>K-Vault-NEXT</span>
@@ -134,7 +134,7 @@
         <form data-smoothed-surface class="nv-search" role="search" action="/" @submit.prevent="searchFiles">
           <input type="hidden" name="view" value="files"><input type="hidden" name="scope" value="all">
           <svg aria-hidden="true"><use href="#nv-search"/></svg>
-          <input type="search" name="q" v-model="query" :disabled="!admin" maxlength="240" placeholder="搜索文件" aria-label="搜索全部文件">
+          <input type="search" name="q" enterkeyhint="search" v-model="query" :disabled="!admin" maxlength="240" placeholder="搜索文件" aria-label="搜索全部文件">
           <button type="submit" v-if="admin &amp;&amp; query.trim()" v-cloak>搜索</button>
         </form>
         <div class="nv-global-actions" role="group" aria-label="全局操作">
