@@ -1,6 +1,41 @@
 // @ts-check
 import '../index-url-transfer.js';
 
+/** @param {string} value @param {string} message @returns {URL} */
+function httpSource(value, message) {
+  let url;
+  try { url=new URL(value); } catch { throw Error(message); }
+  if (!['http:','https:'].includes(url.protocol) || url.username || url.password) throw Error(message);
+  return url;
+}
+
+/** Validate both preflight and queue input without persisting private source URLs.
+ * @param {string} raw
+ * @param {{urlName:string,referer:string}} fields
+ * @returns {{name:string,referer:string,urls:string[]}}
+ */
+export function parseTransferUrls(raw, fields) {
+  const name=fields.urlName.trim(), referer=fields.referer.trim();
+  if (name && (name.length>255 || /[\\/:?#&=\u0000-\u001f\u007f]/.test(name))) throw Error('请输入不含路径或链接的文件名。');
+  if (referer) httpSource(referer,'来源页必须是无用户名和密码的 HTTP/HTTPS 链接。');
+  const urls=new Set();
+  for (const token of raw.split(/\s+/).filter(Boolean)) {
+    urls.add(httpSource(token,'请输入有效的 HTTP/HTTPS 文件直链。').href);
+  }
+  if (!urls.size || urls.size>20) throw Error('每批可加入 1 至 20 个链接。');
+  return {name,referer,urls:[...urls]};
+}
+
+/** Build only the request payload; auth, cancellation and session-scoped reuse stay in the queue.
+ * @param {string} url @param {string} name @param {string} referer
+ * @param {string} storageMode @param {string} fallback
+ * @returns {{action:string,url:string,fileName:string,referer?:string,customFileName?:string,storageMode:string,overflowFallback:boolean,overflowFallbackMode:string}}
+ */
+export function urlProbeBody(url,name,referer,storageMode,fallback) {
+  return {action:'probe',url,fileName:name || new URL(url).pathname.split('/').pop() || 'remote_file',
+    referer:referer || undefined,customFileName:name || undefined,storageMode,overflowFallback:!!fallback,overflowFallbackMode:fallback};
+}
+
 // Bind the existing Range/Telegram/NDJSON state machine to ONE row of the native
 // queue. It owns source probes, server part receipts, recovery and cooldown.
 // Do not mount the old console, start its scheduler, or allocate another lane.

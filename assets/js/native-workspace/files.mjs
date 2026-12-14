@@ -8,7 +8,7 @@ import {useFileOrganizer} from './files4-organize.mjs';
 import {useFileSpecialties} from './files4-specialty-view.mjs';
 import {useNativeFileTools} from './files3-tools-view.mjs';
 import {createFileReceipts} from './files3-receipts.mjs';
-import { createFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, filesState, isFolderPath, readStorage } from './files2-controller.mjs';
+import { createFilesBrowser, fileCategories, fileStorages, fileSorts, fileHref, filesQuery, clearedSearch, filesState, isFolderPath, readStorage } from './files2-controller.mjs';
 
 /** @typedef {import('./files2-controller.mjs').FilesWorkspace & {href:(section:string,patch?:object)=>string,canUploadHere?:(()=>boolean)|null,onUploadReceipt?:((value:unknown)=>boolean)|null,transfers?:{observeDownload?:()=>boolean}}} Workspace */
 /** @typedef {import('./files2-controller.mjs').FilesRoute} Route */
@@ -608,7 +608,13 @@ export const FilesView = {
       // On narrow layouts only the alternative view remains visible.
       if(props.compact&&group&&event.detail===0)Vue.nextTick(()=>group.querySelector('[aria-pressed=false]')?.focus({preventScroll:true}));
     };
-    const submit = event => { event.preventDefault(); change({path:route.value.path,category:route.value.category,q:draft.value.trim(),scope:route.value.category ? 'all' : scope.value}); };
+    const submit = event => {
+      event.preventDefault();
+      const q=draft.value.trim();
+      if(!q)return clearSearch();
+      draft.value=q;
+      change({path:route.value.path,category:route.value.category,q,scope:route.value.category?'all':scope.value});
+    };
     const parts = p => p.split('/').filter(Boolean);
     const crumbs = (path=route.value.path,enter=openFolder,title='当前路径') => {
       const arr = parts(path);
@@ -728,16 +734,16 @@ export const FilesView = {
     const note = (msg,action,label='重试') => h('div',{class:'nf-note',role:'status'},[h('span',msg),action && button(label,action)]);
     const empty = (msg,filtered) => h('div',{class:'nf-note nv-empty empty-state','data-corner-profile':'round',role:'status'},[
       h('i',{'aria-hidden':'true',class:filtered?'fas fa-magnifying-glass':'fas fa-folder-open'}),h('span',msg),
-      filtered?button('清除筛选并返回根目录',()=>change(library)):!route.value.path&&io.mayUpload()&&uploadButton()]);
+      filtered?button('清除筛选并返回根目录',()=>change(library)):props.compact&&!route.value.path&&io.mayUpload()&&uploadButton()]);
     const library = {...directoryLink(''),storage:'',favorite:false,tool:''};
     const uploadButton=()=>button([glyph('upload'),h('span','上传')],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},
       {class:'nf-upload',disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'});
     const clearSearch=()=>{
-      const {category,favorite}=route.value;
+      const reset=clearedSearch(route.value);
       draft.value='';
       searchOpen.value=false;
-      scope.value=(category||favorite&&cross.value)?'all':'folder';
-      if(route.value.q)change({q:'',scope:scope.value});
+      scope.value=reset.scope;
+      if(route.value.q)change(reset);
     };
     const toggleSearch=()=>{
       treeOpen.value=false;
@@ -756,7 +762,7 @@ export const FilesView = {
       return menu.render('add','添加',active,()=>[
         {upload:!cross.value&&button('上传文件',()=>{if(io.mayUpload())workspace.uploadTo(path);},{disabled:!io.mayUpload()}),
           create,check:review},
-        {air:air&&button('隔空投送',()=>airdrop.open(),{disabled:!airdrop.canOpen.value})}
+        {air:air&&button(airdrop.loading?.value?'加载中…':'隔空投送',()=>airdrop.open(),{'aria-busy':airdrop.loading?.value,disabled:!airdrop.canOpen.value})}
       ],glyph('plus'));
     };
     const refreshList=()=>refreshProtectedIndex(true);
@@ -840,7 +846,7 @@ export const FilesView = {
             inert:props.compact&&!searching||undefined},[
             h('form',{class:'nf-search',onSubmit:submit},[
               button(glyph('search'),null,{type:'submit',class:'nf-search-submit','aria-label':'搜索',title:'搜索'}),
-              h('input',{ref:searchInput,type:'search',value:draft.value,maxlength:240,placeholder:category?'搜索此分类':scope.value==='all'?'搜索全库':'搜索文件和文件夹','aria-label':'搜索文件名',
+              h('input',{ref:searchInput,type:'search',value:draft.value,maxlength:240,placeholder:category?'搜索此分类':scope.value==='all'?'搜索全库':'搜索当前目录','aria-label':'搜索文件名',
                 onInput:e=>{draft.value=e.target.value;},onKeydown:e=>{if(e.key==='Escape'){e.preventDefault();if(props.compact)toggleSearch();else clearSearch();}}}),
               draft.value&&!category&&button(scope.value==='all'?'全库':'本目录',()=>{scope.value=scope.value==='all'?'folder':'all';},{'aria-label':'搜索范围：'+(scope.value==='all'?'全库':'本目录')}),
               q&&button('清除',()=>clearSearch())]),
@@ -849,7 +855,7 @@ export const FilesView = {
             !props.compact&&h('div',{class:'nf-local-buttons'},[
               ...organizer.header(path,!cross.value),
               select,
-              !cross.value&&button([glyph('upload'),'上传'],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},{disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'})
+              !cross.value&&button([glyph('upload'),'上传至此'],()=>{if(io.mayUpload())workspace.uploadTo(workspace.route.path);},{disabled:!io.mayUpload(),'aria-label':'上传到当前目录',title:'上传到当前目录'})
             ]),
             h('div',{class:'nf-options'},[
               choice('排序方式',fileSorts,sort.value,next=>{

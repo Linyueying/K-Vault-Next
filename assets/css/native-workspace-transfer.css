@@ -13,12 +13,12 @@ dialog.ntx .ntx-inner { padding:clamp(1rem,3vw,1.75rem) }
 .ntx-heading,.ntx-line,.ntx-setting { justify-content:space-between }
 .ntx-queue-head { flex-wrap:wrap; min-height:var(--h-ctrl-lg); margin:var(--sp-4) 0 var(--sp-2) }
 .ntx-queue-head .ntx-section-title { margin:0 }
-.ntx small,.ntx-hint { color:var(--text-muted); font-size:var(--fs-sm) }
+.ntx small,.ntx-empty,.ntx-hint { color:var(--text-muted); font-size:var(--fs-sm) }
 .ntx-glyph { display:inline-block; width:1.1rem; height:1.1rem; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; vertical-align:middle }
 .ntx-config,.ntx-group,.ntx-empty,.ntx-url,.ntx-msg { margin:var(--sp-3) 0; padding:0 var(--sp-4); background:var(--glass-surface-flat);
   border:1px solid var(--glass-border); border-radius:var(--r-md) }
 .ntx-msg,.ntx-empty,.ntx-url { padding:var(--sp-4) }
-.ntx-empty,.ntx-hint { margin-block:var(--sp-2); color:var(--text-muted); font-size:var(--fs-sm) }
+.ntx-empty,.ntx-hint { margin-block:var(--sp-2) }
 .ntx-config .ntx-dest { border-bottom:1px solid var(--glass-border); padding-block:0 }
 .ntx-setting,.ntx-options>summary { min-height:48px; line-height:1.35 }
 .ntx-setting { padding:var(--sp-1) 0; font-size:var(--fs-sm) }

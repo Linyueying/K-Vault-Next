@@ -3,7 +3,7 @@
 /** @typedef {import('../workspace/session.js').Session} Session */
 /** @typedef {{auth:{status:string,epoch:number,session:Session|null,checking:boolean,covered:boolean},route:{section:string,airdrop?:string,receive?:boolean},verifiedFetch:(url:string,init?:RequestInit)=>Promise<Response>}} Workspace */
 /** @typedef {{phase:string,code:string,token:string,busy:boolean,inFlight:boolean,pendingCode:string,leaving:boolean,chooseRecv:()=>void,reset:()=>void}} AirHandle */
-/** @typedef {{Vue?:Vue,AirdropPanel?:object,location:{search:string},addEventListener:(name:string,fn:()=>void)=>void,removeEventListener:(name:string,fn:()=>void)=>void,KVault?:{showToast?:(message:string,tone?:string)=>void}}} AirWindow */
+/** @typedef {{Vue?:Vue,document?:Document,KVaultAirdropWire?:object,AirdropPanel?:object,location:{search:string},addEventListener:(name:string,fn:()=>void)=>void,removeEventListener:(name:string,fn:()=>void)=>void,KVault?:{showToast?:(message:string,tone?:string)=>void}}} AirWindow */
 const codePattern=/^[0-9]{6}$/u;
 
 /** Only same-document URL query state; fragments stay opaque for the legacy route owner.
@@ -34,29 +34,70 @@ export function airdropAccess(auth){
     {enabled:false,guestAllowed:false,guestReceiveAllowed:false,nodes:[]}};
 }
 
+/** Prepare only the optional room. Templates in the document head preserve
+ * the style cascade. Download in parallel, evaluate wire before panel, and
+ * keep successful parts across retries. No route or server supplies a URL.
+ * @param {AirWindow} win @param {()=>void} register */
+function prepareRoom(win,register){
+  let ready=false;
+  /** @type {Promise<boolean>|undefined} */ let pending;
+  /** @type {Set<Element>} */ const loaded=new Set();
+  async function load(){
+    const doc=win.document;
+    if(doc){
+      const slots=/** @type {NodeListOf<HTMLTemplateElement>} */ (doc.head.querySelectorAll('template[data-airdrop-room]'));
+      const tasks=Array.from(slots,slot=>Array.from(slot.content.children,file=>{
+        if(loaded.has(file))return true;
+        const script=file.tagName==='SCRIPT';
+        const src=file.getAttribute(script?'src':'href')||'';
+        if(!/^\/assets\/(?:css\/(?:native-workspace-)?airdrop\.css|js\/airdrop(?:-wire)?\.js)$/.test(src))return false;
+        return new Promise(resolve=>{
+          const node=doc.importNode(/** @type {HTMLScriptElement|HTMLLinkElement} */(file),true);
+          if(node instanceof HTMLScriptElement)node.async=false;
+          /** @param {boolean} ok */
+          const done=ok=>{
+            clearTimeout(timer);node.onload=node.onerror=null;
+            if(ok)loaded.add(file);else node.remove();
+            resolve(ok);
+          };
+          const timer=setTimeout(()=>done(false),12000);
+          node.onload=()=>done(!script||!!(src.endsWith('-wire.js')?win.KVaultAirdropWire:win.AirdropPanel));
+          node.onerror=()=>done(false);
+          slot.before(node);
+        });
+      })).flat();
+      if(tasks.length!==4||!(await Promise.all(tasks)).every(Boolean)||!win.KVaultAirdropWire)return false;
+    }
+    if(!win.AirdropPanel)return false;
+    register();ready=true;return true;
+  }
+  return ()=>ready?true:pending??=load().catch(()=>false).finally(()=>{pending=undefined;});
+}
+
 /** One controller in the root Vue setup, never mounted in a routed region.
- * @param {Workspace} w @param {AirWindow} win
+ * @param {Workspace} w @param {AirWindow} win @param {()=>void} [register]
  */
-export function createWorkspaceAirdrop(w,win){
+export function createWorkspaceAirdrop(w,win,register=()=>{}){
   if(!win.Vue)throw new Error('VUE_UNAVAILABLE');
   const {ref,computed,watch,nextTick,onBeforeUnmount}=win.Vue;
-  const mounted=ref(false),opened=ref(false),generation=ref(0);
+  const mounted=ref(false),opened=ref(false),generation=ref(0),loading=ref(false);
   const panel=ref(/** @type {AirHandle|null} */(null));
   const access=computed(()=>airdropAccess(w.auth));
-  const available=computed(()=>!!win.AirdropPanel&&(access.value.send||access.value.receive));
+  const available=computed(()=>access.value.send||access.value.receive);
+  const prepare=prepareRoom(win,register);
   const covered=computed(()=>w.auth.covered||w.auth.checking);
   const canOpen=computed(()=>available.value&&!covered.value);
   /** @type {Set<string>} */ const attempted=new Set();
   let alive=true,opening=false,revision=0;
   const reset=()=>{
     if(!mounted.value&&!opened.value&&!opening)return;
-    revision++;opening=false;
+    revision++;opening=false;loading.value=false;
     // End local ownership before Vue flush. Never try to use tokens from a revoked epoch to send a cancel request.
     const handle=panel.value;
     if(handle){handle.reset();handle.pendingCode='';handle.leaving=true;}
     generation.value++;opened.value=false;mounted.value=false;
   };
-  const close=()=>{revision++;opening=false;opened.value=false;};
+  const close=()=>{revision++;opening=false;loading.value=false;opened.value=false;};
   const setPanel=value=>{panel.value=value;};
   function minimize(){
     const handle=panel.value;
@@ -64,14 +105,30 @@ export function createWorkspaceAirdrop(w,win){
     close(); // Only the visible modal closes; the same panel and verified room remain.
     return true;
   }
+  function link(){
+    const {code,receive}=airdropIntent(win.location.search);
+    return {code,intent:code?'code:'+code:receive?'receive':''};
+  }
   /** @param {boolean} [receive] @param {string} [code] @param {string} [intent] */
   async function open(receive=false,code='',intent=''){
     if(!alive||!canOpen.value||((receive||code)&&!access.value.receive))return false;
+    // A manual retry after a failed download must still honor the current deep link.
+    if(!mounted.value&&!intent&&access.value.receive){
+      const current=link();
+      if(current.intent&&!attempted.has(current.intent)){intent=current.intent;code=current.code;receive=true;}
+    }
     const receiveOnly=receive||(!access.value.send&&access.value.receive);
     if(opened.value)return !intent; // Opening another route must never replace an active pairing.
     if(opening||(intent&&attempted.has(intent)))return false;
-    const ticket=++revision,epoch=w.auth.epoch;opening=true;mounted.value=true;
+    const ticket=++revision,epoch=w.auth.epoch;opening=true;
     try{
+      const task=prepare();
+      loading.value=task!==true; // Intent only; background preparation is never announced.
+      const loaded=await task;
+      if(!alive||ticket!==revision||w.auth.epoch!==epoch||!canOpen.value)return false;
+      if(!loaded){toast('隔空投送加载失败，请重新点击隔空投送重试','error');return false;}
+      if(intent&&link().intent!==intent){queueMicrotask(replay);return false;}
+      mounted.value=true;
       await nextTick();
       const handle=panel.value;
       if(!alive||ticket!==revision||w.auth.epoch!==epoch||!canOpen.value||!handle||
@@ -88,18 +145,19 @@ export function createWorkspaceAirdrop(w,win){
       await nextTick();
       if(receiveOnly&&!code&&ticket===revision&&canOpen.value&&panel.value===handle&&handle.phase==='choose')handle.chooseRecv();
       return true;
-    }finally{if(ticket===revision)opening=false;}
+    }finally{if(ticket===revision){opening=false;loading.value=false;}}
   }
   function replay(){
     if(!canOpen.value||!access.value.receive||opened.value||opening)return;
-    const {code,receive}=airdropIntent(win.location.search);
-    const intent=code?'code:'+code:receive?'receive':'';
+    const {code,intent}=link();
     if(intent&&!attempted.has(intent))void open(true,code,intent);
   }
   watch(()=>w.auth.epoch,()=>{attempted.clear();reset();},{flush:'sync'});
   watch(()=>[access.value.admin,access.value.send,access.value.receive],(next,/** @type {any} */prev=undefined)=>{
     if(prev&&prev.some((allowed,i)=>allowed&&!next[i]))reset();
   },{flush:'sync'});
+  // Warm on effective permission, not on navigation or a first click.
+  watch(()=>canOpen.value,allowed=>{if(allowed)void prepare();},{immediate:true});
   watch(()=>[w.route.section,w.route.airdrop,w.route.receive,canOpen.value],replay,{immediate:true,flush:'post'});
   // Keep direct links and browser traversal compatible without mutating location or routing guests.
   win.addEventListener('popstate',replay);
@@ -111,8 +169,8 @@ export function createWorkspaceAirdrop(w,win){
     return w.verifiedFetch(target,init);
   }
   /** @param {string} message @param {string} [tone] */
-  const toast=(message,tone='info')=>{if(canOpen.value)win.KVault?.showToast?.(message,tone);};
-  return {mounted,opened,generation,available,covered,canOpen,canStart:()=>canOpen.value&&opened.value,access,open,close,minimize,setPanel,fetchCloud,toast};
+  function toast(message,tone='info'){if(canOpen.value)win.KVault?.showToast?.(message,tone);}
+  return {mounted,opened,generation,loading,available,covered,canOpen,canStart:()=>canOpen.value&&opened.value,access,open,close,minimize,setPanel,fetchCloud,toast};
 }
 
 export const WorkspaceAirdropPanel={

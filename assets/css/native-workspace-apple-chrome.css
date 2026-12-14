@@ -154,12 +154,12 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-home-section-title a span {font-size:var(--fs-xl);line-height:1}
 .nv-home .nv-home-upload {gap:var(--sp-2)}
 .nv-home .nv-home-drop {
-  padding:var(--sp-4) var(--sp-2) var(--sp-5); min-height:0;
+  padding:var(--sp-3) var(--sp-2) var(--sp-4); min-height:0;
   border:1px dashed color-mix(in srgb,var(--nv-accent) 33%,transparent);border-radius:var(--r-lg);
   background:linear-gradient(160deg,var(--nv-soft),var(--ui-fill) 62%,var(--nv-wash));gap:var(--sp-2);
 }
 .nv-home-drop>* {pointer-events:none}
-.nv-home .nv-home-drop .kv-transfer-drop__icon {width:clamp(9rem,15vw,12rem);height:auto;margin:0 0 var(--sp-2);background:none;border:0}
+.nv-home .nv-home-drop .kv-transfer-drop__icon {width:clamp(7rem,12vw,9rem);height:auto;margin:0 0 var(--sp-1);background:none;border:0}
 .nv-home .nv-home-drop svg.nv-folder-art {width:100%;height:auto;stroke:none;overflow:visible}
 .nh-paper,.nh-flap {transform-origin:center bottom;transform-box:fill-box}
 .nh-paper--photo {transform:rotate(-9deg)}
@@ -176,14 +176,24 @@ html[data-theme=dark] .nv-body {
 .nv-home .nv-tools .ui-row {gap:var(--sp-3); min-height:3.65rem; padding-inline:var(--sp-2); border-radius:var(--r-sm)}
 .nv-home .nv-tools .ui-row+.ui-row {border:0}
 .nv-home .nv-tools .ui-row+.ui-row:before {content:'';position:absolute;left:3.5rem;right:var(--sp-2);top:0;height:1px;background:var(--nv-line)}
-.nv-home .nv-tools .ui-row__icon {width:2.25rem;height:2.25rem;border-radius:var(--r-sm)}
+/* Reserve color coding for file types. Utilities retain their labels and descriptions. */
+.nv-home .nv-home-tools {box-shadow:none}
+.nv-home .nv-home-tools h2 {font-size:var(--fs-lg);color:var(--text-sub)}
+.nv-home .nv-tools .ui-row__icon {
+  width:var(--h-ctrl);height:var(--h-ctrl);border-radius:var(--r-sm);color:var(--text-sub);background:var(--nv-wash)
+}
+.nv-home .nv-home-activity {
+  margin-top:var(--nh-gap);min-height:var(--h-ctrl-lg);padding:var(--sp-2) var(--sp-4);gap:var(--sp-2);
+  font-size:var(--fs-md);color:var(--text-sub);border-radius:var(--r-md)
+}
+.nv-home .nv-home-activity > span {margin-inline-start:auto;color:var(--nv-accent);white-space:nowrap;font-weight:550}
 .nv-home .nv-tools .ui-row__sub {font-size:var(--fs-sm)}
 .nv-home .nv-tools .ui-row__title {font-size:var(--fs-md);font-weight:590}
 .nv-home .nv-tools .ui-row>span:last-child {flex:none;font-size:var(--fs-lg)}
 @media(max-width:799px){
   .nv-home .nv-home-card {padding:var(--sp-3) var(--sp-4) var(--sp-4);border-radius:var(--r-lg)}
   .nv-home .nv-home-section-title a {font-size:var(--fs-sm)}
-  .nv-home .nv-home-drop .kv-transfer-drop__icon {width:7rem;margin:0}
+  .nv-home .nv-home-drop .kv-transfer-drop__icon {width:5.5rem;margin:0}
   .nv-home .nv-home-drop {padding-block:var(--sp-3) var(--sp-4);border-radius:var(--r-md)}
   .nv-home .nv-home-upload {gap:var(--sp-1)}
   .nv-home .nv-categories {margin:0}
@@ -197,17 +207,19 @@ html[data-theme=dark] .nv-body {
   .nv-library-pins {gap:var(--sp-1)}
 }
 /* A single picker spans the member banner. The URL action stays a separate
-   sibling above its hit area; guests keep the original standalone drop zone. */
+   sibling above its hit area; guests keep the original standalone drop zone.
+   The member banner uses responsive native radii (round profile): a pixel
+   border-shape would briefly clip its hit area after a viewport resize. */
 .nv-home-grid--member .nv-home-upload {
   display:grid;position:relative;isolation:isolate;
   grid-template-columns:auto auto minmax(0,1fr);align-content:center;justify-items:start;
-  gap:var(--sp-1) var(--sp-5);min-height:13rem;padding:var(--sp-6) clamp(var(--sp-6),4vw,3rem);
+  gap:var(--sp-1) var(--sp-5);min-height:10.5rem;padding:var(--sp-5) clamp(var(--sp-6),4vw,3rem);
   background:linear-gradient(110deg,var(--nv-panel),color-mix(in srgb,var(--primary) 12%,var(--nv-panel)))
 }
 .nv-home-grid--member .nv-home-upload > .nv-home-section-title:not(.nv-home-url),
 .nv-home-grid--member .kv-transfer-drop__hint {grid-column:1/-1;min-height:0;margin:0}
-.nv-home-grid--member .nv-home-upload h2 {font-size:clamp(1.25rem,2.2vw,1.75rem)}
-.nv-home-grid--member .kv-transfer-drop__hint {font-size:var(--fs-md);margin-bottom:var(--sp-4)}
+.nv-home-grid--member .nv-home-upload h2 {font-size:clamp(1.25rem,2.2vw,1.5rem)}
+.nv-home-grid--member .kv-transfer-drop__hint {font-size:var(--fs-md);margin-bottom:var(--sp-3)}
 .nv-home-grid--member .nv-home-drop {
   padding:0;border:0;background:none;width:auto;outline-offset:2px;border-radius:var(--r-pill)
 }
@@ -218,14 +230,15 @@ html[data-theme=dark] .nv-body {
   border:2px dashed var(--nv-accent);background:var(--nv-soft)
 }
 .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {
-  position:absolute;top:50%;right:21%;transform:translate(50%,-50%);margin:0;width:clamp(10rem,17vw,14rem)
+  position:absolute;top:50%;right:21%;transform:translate(50%,-50%);margin:0;width:clamp(9rem,17vw,12rem)
 }
 .nv-home-grid--member .kv-transfer-drop__icon::before {
-  content:'';position:absolute;z-index:-1;width:120%;aspect-ratio:1;border-radius:50%;corner-shape:round;
+  content:'';position:absolute;z-index:-1;width:110%;aspect-ratio:1;border-radius:50%;corner-shape:round;
   background:color-mix(in srgb,var(--primary) 7%,transparent);
   box-shadow:0 0 0 2rem color-mix(in srgb,var(--primary) 4%,transparent),0 0 0 4rem color-mix(in srgb,var(--primary) 3%,transparent)
 }
-.nv-home .nv-home-url {position:relative}
+.nv-home .nv-home-url {position:relative;pointer-events:none}
+.nv-home .nv-home-url a {pointer-events:auto}
 .nv-home-grid--member .nv-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-1) var(--sp-3)}
 .nv-home-grid--member .nv-top-action {padding:0;border:0;background:none;font-size:var(--fs-sm);font-weight:550}
 .nv-home-grid--member .nv-top-action svg {width:1.05rem;height:1.05rem}
@@ -237,18 +250,17 @@ html[data-theme=dark] .nv-body {
   /* Wide screens pair the drop target with shortcuts and give tools a full row. */
   .nv-home-grid--member {
     grid-template-areas:'upload types' 'tools tools';
-    grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)
+    grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)
   }
-  .nv-home-grid--member .nv-home-upload {min-height:15rem;padding-inline:var(--sp-6)}
-  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {right:22%;width:clamp(10rem,15vw,13rem)}
-  .nv-home-grid--member .nv-categories {grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-2)}
+  .nv-home-grid--member .nv-home-upload {min-height:12rem;padding-inline:var(--sp-6)}
+  .nv-home-grid--member :is(.nv-home-types,.nv-home-tools) {padding-block:var(--sp-3)}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {right:20%;width:clamp(8rem,14vw,11rem)}
+  .nv-home-grid--member .nv-categories {grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-1);margin-top:var(--sp-1)}
   .nv-home-grid--member .nv-categories .ui-row {
-    flex-direction:row;justify-content:start;gap:var(--sp-3);min-height:4rem;padding:var(--sp-2)
+    flex-direction:row;justify-content:start;gap:var(--sp-3);min-height:3.5rem;padding:var(--sp-1) var(--sp-2);font-size:var(--fs-lg)
   }
   .nv-home-grid--member .nv-tools {grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-5)}
-  .nv-home-grid--member .nv-tools .ui-row {gap:var(--sp-3);min-height:4.5rem;padding-inline:var(--sp-2)}
-  .nv-home-grid--member .nv-tools .ui-row__icon {width:2.75rem;height:2.75rem;border-radius:var(--r-md)}
-  .nv-home-grid--member .nv-tools .ui-row__title {font-size:var(--fs-lg)}
+  .nv-home-grid--member .nv-tools .ui-row {gap:var(--sp-3);min-height:4rem;padding-inline:var(--sp-2)}
 }
 @media(max-width:959px){
   /* Reuse the existing search and query, not a second header or search model. */
@@ -262,15 +274,16 @@ html[data-theme=dark] .nv-body {
   [data-native-covered] .nv-bar--library .nv-search {visibility:hidden}
 }
 @media(max-width:799px){
-  .nv-home-grid--member .nv-home-upload {min-height:10rem;padding:var(--sp-5);column-gap:var(--sp-4)}
+  .nv-home-grid--member .nv-home-upload {min-height:9rem;padding:var(--sp-4);column-gap:var(--sp-4)}
   .nv-home-grid--member .kv-transfer-drop__hint {margin-bottom:var(--sp-2);font-size:var(--fs-sm)}
   .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {width:clamp(7rem,28vw,10rem);right:19%}
   .nv-home-grid--member .nv-home-drop .kv-transfer-drop__title {padding-inline:var(--sp-4);font-size:var(--fs-md)}
   .nv-home-grid--member .nv-home-url a {font-size:var(--fs-md)}
 }
 @media(max-width:479px){
-  .nv-home-grid--member .nv-home-upload {padding:var(--sp-4);min-height:9.25rem}
-  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {width:28vw;top:42%;right:17%}
+  .nv-home-grid--member .nv-home-upload {padding-block:var(--sp-3);min-height:8rem}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {width:26vw;top:42%;right:17%}
+  .nv-home-grid--member .kv-transfer-drop__hint {margin-bottom:var(--sp-1)}
   .nv-home-grid--member .nv-tools {column-gap:var(--sp-4)}
   .nv-home-grid--member .nv-tools .ui-row {padding-inline:0}
   .nv-home-grid--member .nv-tools .ui-row>span:last-child {display:none}
@@ -281,7 +294,7 @@ html[data-theme=dark] .nv-body {
   .nv-home-grid--member .nv-tools .ui-row {gap:var(--sp-1)}
 }
 @media(max-width:359px){
-  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {top:34%;right:18%}
+  .nv-home-grid--member .nv-home-drop .kv-transfer-drop__icon {top:28%;right:18%}
 }
 @media(hover:hover){
   .nv-top-action:not(:disabled):hover,.nv-library-pins a:hover,.nv-account summary:hover {box-shadow:inset 0 0 0 1px var(--nv-line)}

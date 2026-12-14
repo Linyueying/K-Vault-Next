@@ -279,3 +279,75 @@ test('capsules are cleared on cover and do not announce twice or outlive admissi
   assert.equal(ws.feedback('过期回执'),'');
   assert.deepEqual(messages,[]);
 });
+
+test('foreground verification expires even on a stuck body and never admits late or superseded responses',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const body=Promise.withResolvers(),latest=Promise.withResolvers();
+  const signals=[];
+  t.mock.method(globalThis,'fetch',async (_url,{signal})=>{
+    signals.push(signal);
+    return {ok:true,json:()=>signals.length===1?body.promise:latest.promise};
+  });
+  const {ws,win,covered,calls}=fixture('/?view=files');
+  await ws.verify(admitted);
+  const epoch=ws.auth.epoch;
+  const visible=state=>{win.document.visibilityState=state;win.document.dispatchEvent(new Event('visibilitychange'));};
+  visible('hidden');visible('visible');await tick();
+  assert.ok(covered.has('data-native-covered'));
+  assert.equal(ws.auth.checking,true);
+  await assert.rejects(ws.verifiedFetch('/api/manage/document',{method:'POST'}),{name:'AbortError'});
+  assert.deepEqual(calls,[]);
+  t.mock.timers.tick(12_000);await tick();
+  assert.equal(ws.auth.status,'error');
+  assert.equal(ws.auth.checking,false);
+  assert.equal(ws.auth.session,null);
+  assert.ok(ws.auth.epoch>epoch);
+  assert.ok(signals[0].aborted);
+  await assert.rejects(ws.verifiedFetch('/api/manage/list'),{name:'AbortError'});
+  const retry=ws.verify();
+  body.resolve(admin);await tick();
+  assert.equal(ws.auth.status,'pending');
+  latest.resolve(guest);await retry;
+  assert.equal(ws.auth.status,'anonymous');
+  assert.equal(ws.auth.session,null);
+  assert.deepEqual(calls,[]);
+});
+
+test('a manual foreground retry cancels the older probe, preserves a valid epoch and never replays writes',async t=>{
+  const blocked=Promise.withResolvers(),signals=[];
+  t.mock.method(globalThis,'fetch',async(_url,{signal})=>{
+    signals.push(signal);
+    return signals.length===1?blocked.promise:Response.json(admin);
+  });
+  const {ws,calls}=fixture('/?view=shares');
+  await ws.verify(admitted);
+  const epoch=ws.auth.epoch;
+  const prior=ws.verify(null,true);
+  await ws.verify(null,true);
+  assert.equal(signals[0].aborted,true);
+  blocked.resolve(new Response('',{status:401}));await prior;
+  assert.deepEqual([ws.auth.status,ws.auth.epoch,ws.auth.checking,ws.auth.covered],['admin',epoch,false,false]);
+  assert.deepEqual(calls,[]);
+});
+
+test('a changed or lost verified continuity tag retires old administrator state, not legacy untagged sessions',async t=>{
+  const tag='a'.repeat(64),changed='b'.repeat(64);
+  const auth=viewerTag=>({...admin,...viewerTag&&{viewerTag}});
+  let next;
+  t.mock.method(globalThis,'fetch',async (_url,{headers})=>{
+    assert.equal(new Headers(headers).get('X-KVault-Continuity'),'1');
+    return Response.json(auth(next));
+  });
+  for(const [from,to,shouldClear] of [[tag,tag,false],[tag,changed,true],[tag,null,true],[null,null,false]]){
+    const {ws}=fixture('/?view=shares');
+    await ws.verify(Promise.resolve(auth(from)));
+    const epoch=ws.auth.epoch;
+    ws.transfers.count=3;
+    next=to;
+    await ws.verify(null,true);
+    assert.equal(ws.auth.status,'admin');
+    assert.equal(ws.auth.epoch,epoch+Number(shouldClear));
+    assert.equal(ws.transfers.count,shouldClear?0:3);
+    assert.equal(ws.auth.session.auth.viewerTag,to||undefined);
+  }
+});

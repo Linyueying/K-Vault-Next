@@ -61,11 +61,44 @@ export function useNativeFileTools(ws,files,owner='files'){
       else if(single&&!bin())files.focusSelection?.();
     });}
   function dismiss(){if(!panel.value)return;close();if(active()&&ws.route.tool)ws.closeFileTool?.();}
-  function forgetPrivate(){routeOpened=false;close();writes.invalidate();shareFence(ws);}
+  // One suspended, non-reactive edit. Never retain a row, validation closure, command,
+  // password, receipt, slug input, or policy changes across a private-screen cover.
+  let suspended=null;
+  const viewerTag=()=>ws.auth.session?.auth?.viewerTag;
+  const shareId=r=>r.kvKey||r.slug;
+  const published=r=>({title:r.shareTitle||r.title||'',description:r.shareDescription||r.description||'',slug:r.shareSlug||r.slug||''});
+  function editListed(r,k,patch={}){
+    const dirty=Object.fromEntries(Object.keys(patch).map(field=>[field,true]));
+    edit(k==='shares'?'edit-share':'edit-bundle',listedTarget(r,k),()=>rowIs(r,k),{...published(r),...patch,dirty});
+  }
+  function conceal(){
+    const cfg=editor.value,tag=viewerTag();
+    if(inline&&ws.auth.status==='admin'&&['edit-share','edit-bundle'].includes(cfg?.kind)&&
+      typeof tag==='string'&&/^[a-f0-9]{64}$/u.test(tag)&&!as.confirmation&&!as.busy&&!fence.busy&&!fence.review){
+      const id=cfg.target.key||cfg.target.slug,r=rs.rows.find(row=>shareId(row)===id);
+      const patch={};
+      for(const field of ['title','description'])if(form.value.dirty[field])patch[field]=form.value[field];
+      if(r&&Object.keys(patch).length)suspended={tag,epoch:ws.auth.epoch,kind:rs.kind,id,base:published(r),patch};
+    }
+    close();
+  }
+  if(inline)watch(()=>[rs.ready,rs.error,rs.busy],()=>{
+    if(!suspended||rs.busy||(!rs.ready&&!rs.error))return;
+    const draft=suspended;suspended=null;
+    if(rs.error||!active()||editor.value||as.confirmation||draft.tag!==viewerTag()||draft.epoch!==ws.auth.epoch||
+      draft.kind!==rs.kind||rs.kind!==tabKind()||panel.value!==rs.kind)return;
+    const row=rs.rows.find(item=>shareId(item)===draft.id);
+    if(!row)return;
+    const now=published(row);
+    if(Object.keys(now).some(key=>now[key]!==draft.base[key]))return;
+    editListed(row,rs.kind,draft.patch);
+    if(editor.value)error.value=ws.feedback?.('已恢复文字草稿，其他更改请重新填写。','info')??'已恢复文字草稿，其他更改请重新填写。';
+  },{flush:'post'});
+  function forgetPrivate(){suspended=null;routeOpened=false;close();writes.invalidate();shareFence(ws);}
   watch(()=>[ws.auth.status,ws.auth.epoch],forgetPrivate,{flush:'sync'});
-  watch(()=>[ws.route.section,ws.route.path,ws.route.q,ws.route.category,ws.route.scope,ws.route.favorite,ws.route.storage,ws.route.tool,ws.route.shareTab,ws.route.collectDraft],(next,last)=>{if(next.some((v,i)=>v!==last[i])){routeOpened=false;if(panel.value)close();}},{flush:'sync'});
-  watch(()=>Boolean(ws.auth.covered||ws.auth.checking),on=>{if(on)close();},{flush:'sync'});
-  const covered=()=>{if(document.visibilityState==='hidden')close();else if(active()&&!panel.value&&(inline||bin()))show(inline?tabKind():'trash');};
+  watch(()=>[ws.route.section,ws.route.path,ws.route.q,ws.route.category,ws.route.scope,ws.route.favorite,ws.route.storage,ws.route.tool,ws.route.shareTab,ws.route.collectDraft],(next,last)=>{if(next.some((v,i)=>v!==last[i])){suspended=null;routeOpened=false;if(panel.value)close();}},{flush:'sync'});
+  watch(()=>Boolean(ws.auth.covered||ws.auth.checking),on=>{if(on)conceal();},{flush:'sync'});
+  const covered=()=>{if(document.visibilityState==='hidden')conceal();else if(active()&&!panel.value&&(inline||bin()))show(inline?tabKind():'trash');};
   if(typeof document!=='undefined')document.addEventListener('visibilitychange',covered);
   onBeforeUnmount(()=>{if(typeof document!=='undefined')document.removeEventListener('visibilitychange',covered);forgetPrivate();});
   /** @param {string} k @param {any} [event] @param {string} [link] */
@@ -172,7 +205,7 @@ export function useNativeFileTools(ws,files,owner='files'){
     const danger=inline?{class:'ns-danger-text'}:{};
     if(k==='shares'||k==='bundles')return record(t.key||t.slug,t.label,[(r.folderShare?'实时目录 · ':'')+(r.expired===true?'已到期':r.active===true?'分享中':'状态未返回'),r.passwordProtected?'需要口令':''].filter(Boolean).join(' · '),
       [h('a',{href:r.sharePath,target:'_blank',rel:'noopener noreferrer'},'查看分享'),qrButton('share',()=>r.sharePath,valid,'查看分享二维码'),btn('复制链接',()=>{if(valid())void copy(new URL(r.sharePath,location.origin).href);}),
-        btn('编辑',()=>edit(k==='shares'?'edit-share':'edit-bundle',t,valid,{title:r.shareTitle||r.title||'',description:r.shareDescription||r.description||'',slug:r.shareSlug||r.slug||''})),
+        btn('编辑',()=>editListed(r,k)),
         btn('撤销分享',()=>stage(k==='shares'?'revoke-share':'revoke-bundle',t,valid))]);
     if(k==='links')return record(r.id,r.title,`${r.backend==='r2'?'私有 R2':'Telegram'} · ${r.folder_path||'根目录'} · ${r.revoked?'已撤销':r.target_lost?'目标不可用':Number(r.expires_at)<=Date.now()?'已到期':'收件中'}`,[
       btn('查看投递',e=>{if(valid())show('inbox',e,r.id);}),!r.revoked&&btn('撤销收件链接',()=>stage('collect-revoke',t,valid),danger)]);

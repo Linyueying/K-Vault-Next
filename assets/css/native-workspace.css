@@ -7,9 +7,20 @@
 html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-body *, .nv-body *::before, .nv-body *::after { box-sizing:border-box }
 .nv-body [v-cloak], .nv-icons { display:none }
+/* Reduced motion uses a nonzero global transition duration. Cancel inherited
+   visibility transitions throughout the covered subtree in the very first
+   frame; composite the whole surface transparently even for visible children. */
+[data-native-covered] #workspace-entry > :is(.nv-main,.nv-bar)[inert] { opacity:0 }
+[data-native-covered] #workspace-entry > :is(.nv-main,.nv-bar)[inert],
+[data-native-covered] #workspace-entry > :is(.nv-main,.nv-bar)[inert] *,
+[data-native-covered] .ql-dialog { transition:none !important; visibility:hidden !important }
 [data-native-covered] [data-protected], [data-native-covered] .nv-account-menu,
 [data-native-covered] .ql-dialog { visibility:hidden; pointer-events:none }
 [data-native-covered] .ql-dialog::backdrop { background:var(--bg-body); backdrop-filter:none }
+.nv-recheck {position:fixed;inset:0;z-index:100;display:flex;padding:var(--nv-edge);overflow:auto;background:var(--ui-bg)}
+.nv-recheck .nv-error {width:min(100%,24rem);margin:auto;text-align:center}
+.nv-recheck p {margin:0 0 var(--sp-3);font-weight:600}
+.nv-recheck .btn {min-height:44px}
 .nv-body :where(button,input,summary,a):focus-visible { outline:3px solid var(--focus-ring); outline-offset:3px }
 :where(.nv-body button,.nv-body input) { font:inherit }
 .nv-body button:not(:disabled), .nv-body summary { cursor:pointer }
@@ -47,7 +58,9 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-dock { grid-column:2; grid-row:1;display:flex;align-items:center;gap:.22rem;margin-inline-start:.8rem }
 .nv-dock a { position:relative;display:flex; align-items:center; justify-content:center; gap:.4rem; min-width:4rem; min-height:44px; padding:.5rem .65rem;color:var(--text-sub);text-decoration:none;font-size:.9rem;font-weight:600 }
 .nv-dock a[aria-disabled="true"] { color:var(--text-muted) }
-.nv-main { max-width:71rem; margin:0 auto; padding:clamp(1.6rem,4vw,3rem) var(--nv-edge) 4rem; outline:none; min-height:70vh }
+/* Section geometry is not motion: the global reduced-motion duration would
+   otherwise turn max-width/padding changes into a one-frame transition. */
+.nv-main { max-width:71rem; margin:0 auto; padding:clamp(1.6rem,4vw,3rem) var(--nv-edge) 4rem; outline:none; min-height:70vh; transition-property:none }
 .nv-page-title { display:flex;align-items:center;justify-content:space-between;gap:1rem }
 .nv-page-title,.nv-skeleton>h1 { margin-bottom:1.15rem }
 .nv-kicker { font-size:.69rem;letter-spacing:.12em;font-weight:760;color:var(--text-muted);margin:0 0 .24rem }

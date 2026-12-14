@@ -693,3 +693,57 @@ test('explicit repair retains the barrier even when a complete marker read start
     assert.equal((await repair).ok, false);
   } finally { held.releaseProbe(); held.release(); await repair; }
 });
+
+test('workspace continuity is opt-in, per verified cookie and never authenticates a request', async t => {
+  invalidateRuntimeConfigCache();
+  const db = new DatabaseSync(':memory:');
+  t.after(() => { invalidateRuntimeConfigCache(); db.close(); });
+  const records = new Map();
+  const local = {
+    BASIC_USER: username, BASIC_PASS: password,
+    img_url: {
+      get: async (key, opts) => opts?.type === 'json' ? JSON.parse(records.get(key) ?? 'null') : records.get(key) ?? null,
+      put: async (key, value) => { records.set(key, value); },
+      delete: async key => { records.delete(key); },
+    },
+  };
+  const opt = { 'X-KVault-Continuity':'1' };
+  const scoped = '/api/auth/check?upload=1';
+  const read = async (env,cookie,headers=opt,path=scoped) => {
+    const response = await check(context(env,path,cookie,{headers}));
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    return response.json();
+  };
+  assert.equal('viewerTag' in await read({},null),false);
+  for (const env of [local, {...local,DB:wrapAsD1(db)}]) {
+    const first = await signIn(env,'first');
+    const second = await signIn(env,'second');
+    const ordinary = await read(env,first,{});
+    const tagged = await read(env,first);
+    const {viewerTag,...unchanged} = tagged;
+    assert.equal(ordinary.authenticated,true);
+    assert.deepEqual(unchanged,ordinary);
+    assert.match(viewerTag,/^[a-f0-9]{64}$/);
+    assert.notEqual(viewerTag,first.split('=')[1]);
+    assert.equal((await read(env,first)).viewerTag,viewerTag);
+    assert.notEqual((await read(env,second)).viewerTag,viewerTag);
+    const legacy = second.replace('k_vault_session=','katelya_session=');
+    assert.equal((await read(env,legacy+'; '+first)).viewerTag,viewerTag);
+    assert.equal((await read(env,first+'; '+legacy)).viewerTag,viewerTag);
+    assert.equal('viewerTag' in await read(env,first,opt,'/api/auth/check'),false);
+    assert.equal('viewerTag' in await read(env,null),false);
+    const basic = await read(env,null,{...opt,Authorization:'Basic '+btoa(username+':'+password)});
+    assert.equal(basic.authenticated,true);
+    assert.equal('viewerTag' in basic,false);
+    const denied = await read(env,'k_vault_session='+viewerTag);
+    assert.equal(denied.authenticated,false);
+    assert.equal('viewerTag' in denied,false);
+    if (env.DB) {
+      const rows = db.prepare('SELECT id, token_digest, credential_tag FROM auth_sessions').all();
+      for (const row of rows) for (const value of Object.values(row)) assert.ok(!JSON.stringify(tagged).includes(value));
+    } else {
+      for(const key of records.keys())assert.ok(!key.includes(viewerTag));
+    }
+  }
+});

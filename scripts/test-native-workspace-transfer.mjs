@@ -18,7 +18,7 @@ async function wait(test,label='predicate') {
   for(let i=0;i<200;i++){if(test())return;await delay(2);}
   assert.fail('Timed out: '+label);
 }
-function rig({role='admin',handle,write,existing={}}={}) {
+function rig({role='admin',handle,write,existing={},options=nodes}={}) {
   const calls=[],xhrs=[],receipts=[],prefs=new Map(Object.entries(existing)),reads=[],events=[];
   const storage={get length(){return prefs.size;},key:i=>[...prefs.keys()][i],getItem:k=>(reads.push(k),prefs.get(k)??null),setItem:(k,v)=>prefs.set(k,v),removeItem:k=>prefs.delete(k)};
   const ws={auth:auth(role),route:{section:'home',path:''},verifiedFetch:(u,i)=>net(u,i,true),
@@ -26,7 +26,7 @@ function rig({role='admin',handle,write,existing={}}={}) {
   async function net(u,init,guarded) {
     const path=new URL(u,origin).pathname,body=init.body?JSON.parse(init.body):{};
     calls.push({path,guarded,body,init});
-    if(path==='/api/manage/upload/options')return Response.json({options:nodes});
+    if(path==='/api/manage/upload/options')return Response.json({options});
     return handle?handle(path,body,init):Response.json({error:'fixture'}, {status:400});
   }
   globalThis.location={origin};
@@ -619,4 +619,51 @@ test('upload capsules summarize bursts without private data and retire on cover 
   f.ws.auth=auth('guest',2);f.tx.syncSession();
   t.mock.timers.tick(3000);
   assert.equal(messages.length,2);
+});
+
+test('URL preflight and admission share validation and snapshot the selected overflow destination',async()=>{
+  const f=rig({handle:()=>Response.json({ok:true,rangeChunked:false,size:24})});
+  const {state}=f.tx;
+  for(const [urlText,urlName,referer] of [
+    ['https://user:pass@cdn.test/file.png','',''],
+    ['https://cdn.test/file.png','bad/name',''],
+    ['https://cdn.test/file.png','','https://user:pass@example.test/'],
+    [Array.from({length:21},(_,i)=>'https://cdn.test/'+i).join('\n'),'',''],
+  ]){
+    Object.assign(state,{urlText,urlName,referer});
+    assert.equal(await f.tx.probe(),false);
+    assert.equal(await f.tx.addLinks(urlText,''),false);
+  }
+  assert.deepEqual(f.calls,[]);
+  Object.assign(state,{urlText:'https://CDN.test:443/file.png\nhttps://cdn.test/file.png',urlName:' 可选.png ',referer:' https://source.test '});
+  assert.equal(await f.tx.probe(),true);
+  const probes=()=>f.calls.filter(c=>c.body.action==='probe').map(c=>c.body);
+  assert.deepEqual(probes(),[{action:'probe',url:'https://cdn.test/file.png',fileName:'可选.png',
+    referer:'https://source.test',customFileName:'可选.png',storageMode:'r2',overflowFallback:false,overflowFallbackMode:''}]);
+  state.nodes.push({...nodes[0],id:'telegram',maxBytes:2*nodes[0].maxBytes},{...nodes[0],id:'s3',maxBytes:3*nodes[0].maxBytes});
+  assert.equal(await f.tx.probe(),true);
+  assert.deepEqual(probes()[1],{...probes()[0],overflowFallback:true,overflowFallbackMode:'s3'});
+  state.overflow=false;
+  assert.equal(await f.tx.probe(),true);
+  assert.deepEqual(probes()[2],probes()[0]);
+  assert.deepEqual(state.tasks,[]);
+});
+
+test('local files stay on the chosen node unless overflow is enabled and a larger node fits',async()=>{
+  const options=[{...nodes[0],maxBytes:2},{...nodes[0],id:'telegram',maxBytes:5},{...nodes[0],id:'github',maxBytes:8}];
+  const f=rig({options,write:req=>req.reply([{src:'/file/stored',fileName:'test.txt',size:req.body.get('file').size}])});
+  const {state}=f.tx;
+  const send=async text=>{
+    const file=new File([text],'test.txt');
+    await f.tx.drop([file],'');
+    await f.tx.idle();
+    return state.tasks.at(-1);
+  };
+  const fits=await send('12'),overflow=await send('1234');
+  assert.deepEqual([fits.storage,fits.status],['r2','done']);
+  assert.deepEqual([overflow.storage,overflow.status],['github','done']);
+  assert.equal((await send('123456789')).status,'failed');
+  state.overflow=false;
+  assert.equal((await send('123')).status,'failed');
+  assert.equal(f.xhrs.length,2);
 });

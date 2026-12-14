@@ -1,6 +1,6 @@
 // @ts-check
 import '../upload-engine.js';
-import { bindUrlTask } from './transfer-url.mjs';
+import { bindUrlTask, parseTransferUrls, urlProbeBody } from './transfer-url.mjs';
 import { transferObserver } from './transfer-observers.mjs';
 import { historyIdentity,historyLimit } from './transfer-history.mjs';
 import {transferFolder as validPath,transferEntry,originalRecord,sameOriginal,existingDestination} from './transfer-entry.mjs';
@@ -541,10 +541,16 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
       }
     }
   }
+  // File admission and URL preflight must agree on the largest eligible node.
+  function overflowNode(option) {
+    if (current.role !== 'admin' || !state.overflow) return;
+    return modes.map(id => state.nodes.find(n => n.id===id))
+      .filter(n => n && n.maxBytes>option.maxBytes).sort((a,b) => b.maxBytes-a.maxBytes)[0];
+  }
   function choice(option, size) {
-    if (current.role !== 'admin' || !state.overflow || size<=option.maxBytes) return option;
-    const candidates = modes.map(id => state.nodes.find(n => n.id===id)).filter(n => n && n.maxBytes>option.maxBytes);
-    return candidates.sort((a,b) => b.maxBytes-a.maxBytes).find(n => n.maxBytes >= size) || option;
+    if (size<=option.maxBytes) return option;
+    const fallback=overflowNode(option);
+    return fallback && fallback.maxBytes>=size ? fallback : option;
   }
   async function admit(path, make) {
     if (!validPath(path)) { workspace.notice='请打开并确认一个目标目录后再上传。'; return false; }
@@ -610,28 +616,8 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if (!owns(prev.owner) || workspace.auth.checking || workspace.auth.covered) return false;
     return drop(files,prev.path);
   }
-  /** User-entered source/referrer remain in this tab only (never copied into shared snapshots). */
-  function urlInputs(raw) {
-    const name=state.urlName.trim(), referer=state.referer.trim();
-    if (name && (name.length>255 || /[\\/:?#&=\u0000-\u001f\u007f]/.test(name))) throw Error('请输入不含路径或链接的文件名。');
-    if(referer){try{const u=new URL(referer);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error();}
-      catch{throw Error('来源页必须是无用户名和密码的 HTTP/HTTPS 链接。');}}
-    const urls=[];
-    for (const token of raw.split(/\s+/).filter(Boolean)) {
-      try {
-        const u=new URL(token); if(!['http:','https:'].includes(u.protocol) || u.username || u.password)throw Error();
-        if(!urls.includes(u.href))urls.push(u.href);
-      } catch {throw Error('请输入有效的 HTTP/HTTPS 文件直链。');}
-    }
-    if (!urls.length || urls.length>20) throw Error('每批可加入 1 至 20 个链接。');
-    return {name,referer,urls};
-  }
-  function fallbackId(option) {
-    return current.role==='admin' && state.overflow ? modes.map(id=>state.nodes.find(n=>n.id===id))
-      .filter(n=>n && n.maxBytes>option.maxBytes).sort((a,b)=>b.maxBytes-a.maxBytes)[0]?.id || '' : '';
-  }
-  function probeKey(owner,option,url,name,referer) {
-    return JSON.stringify([owner.epoch,option.id,fallbackId(option),url,name,referer]);
+  function probeKey(owner,option,fallback,url,name,referer) {
+    return JSON.stringify([owner.epoch,option.id,fallback,url,name,referer]);
   }
   function cancelProbe() {
     probeJob?.abort();probeJob=null;preview=null;state.probing=false;state.probeLabel='';
@@ -642,18 +628,18 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
     if(!mayStart()||sectionHost&&owner.role!=='admin'&&(guestIntent!=='url'||state.tab!=='url'||!state.open))return false;
     let job;
     try {
-      const {urls,name,referer}=urlInputs(state.urlText);
+      const {urls,name,referer}=parseTransferUrls(state.urlText,state);
       if(urls.length!==1)throw Error('请每次预检一条链接。');
       job=probeJob=new AbortController();state.probing=true;state.message='';
       await prepare(owner); check(owner);
       const option=state.nodes.find(n=>n.id===state.selected);
       if(!option)throw Error('请先选择可用的存储节点。');
       if(job.signal.aborted)return false;
-      const url=urls[0], key=probeKey(owner,option,url,name,referer), fallback=fallbackId(option);
+      const url=urls[0], fallback=overflowNode(option)?.id || '';
+      const key=probeKey(owner,option,fallback,url,name,referer);
       const {response,data}=await engine.fetchJson(owner.role==='admin'?'/api/manage/upload/url':'/api/upload-from-url',{
         fetcher:(u,i)=>request(owner,u,i), timeoutMs:30000,request:{method:'POST',headers:{'Content-Type':'application/json'},
-          signal:job.signal,body:JSON.stringify({action:'probe',url,fileName:name || new URL(url).pathname.split('/').pop() || 'remote_file',
-            referer:referer || undefined,customFileName:name || undefined,storageMode:option.id,overflowFallback:!!fallback,overflowFallbackMode:fallback})}});
+          signal:job.signal,body:JSON.stringify(urlProbeBody(url,name,referer,option.id,fallback))}});
       if(!owns(owner) || job!==probeJob || job.signal.aborted)return false;
       if(!response.ok || data?.ok!==true)throw Error('无法预检这个链接，请检查地址或稍后再试。');
       preview={key,data};
@@ -669,12 +655,12 @@ export function createWorkspaceTransfers(workspace, hooks = {}) {
   }
   async function addLinks(raw,path=state.path) {
     if(sectionHost&&current?.role!=='admin'&&(guestIntent!=='url'||state.tab!=='url'||!state.open))return false;
-    let values;try{values=urlInputs(raw);}catch(e){note(e);return false;}
+    let values;try{values=parseTransferUrls(raw,state);}catch(e){note(e);return false;}
     const {name,referer,urls}=values;
     return admit(path,(owner,option,share) => {
+      const fallback=overflowNode(option)?.id || '';
       for(const url of urls) {
-        const fallback=fallbackId(option);
-        const probed=urls.length===1 && preview?.key===probeKey(owner,option,url,name,referer) ? preview.data : null;
+        const probed=urls.length===1 && preview?.key===probeKey(owner,option,fallback,url,name,referer) ? preview.data : null;
         if(probed?.exceedsLimit)throw Error('预检已确认源文件超限，请选择其他可用节点。');
         const display = name && urls.length===1 ? name : 'URL 转存';
         const row=newRow('url',display,null,path,option.id);
