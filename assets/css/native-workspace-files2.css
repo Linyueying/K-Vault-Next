@@ -711,6 +711,16 @@ html[data-perf="low"] .nf-view .collapse-enter-active,html[data-perf="low"] .nf-
   .nshare .nf3-rows>.ns-row { flex-direction:column; align-items:stretch; gap:var(--sp-2); padding-bottom:var(--sp-2) }
   .nshare .ns-main { flex:auto; align-items:start }
   .nshare .ns-row-actions { max-width:100% }
+  .nshare .ns-row-actions.ns-compact,.nshare .ns-secondary {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0 var(--sp-1)
+  }
+  .nshare .ns-compact .ns-picker-fold { grid-column:1/-1 }
+  .nshare .ns-compact .ns-iconbtn {
+    display:inline-flex; justify-content:center; align-items:center; gap:var(--sp-1);
+    width:100%; min-height:var(--h-ctrl-lg); font-size:var(--fs-sm); white-space:nowrap
+  }
+  .nshare .ns-more .ns-ico { stroke-width:3 }
+  .nshare .ns-more[aria-expanded=true] { background:var(--ns-fill); color:var(--nv-accent) }
   .nshare[data-tab=bundles] .nf3-stats { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
 @media(max-width:359px) {

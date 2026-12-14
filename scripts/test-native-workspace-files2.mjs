@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { createFilesBrowser, fileHref, filesQuery, filesState, isFolderPath } from '../assets/js/native-workspace/files2-controller.mjs';
+import { createFilesBrowser, fileHref, filesQuery, clearedSearch, filesState, isFolderPath } from '../assets/js/native-workspace/files2-controller.mjs';
 import { FilesView } from '../assets/js/native-workspace/files.mjs';
 import { onRequest as manage } from '../functions/api/manage/_middleware.js';
 import { onRequest as listHandler } from '../functions/api/manage/list.js';
@@ -36,6 +36,19 @@ test('explicit folder root, cross-category and scoped Unicode queries share only
   for (const path of [null,undefined,'.','a/..','x\\y',' /a','a//b','a/']) assert.equal(isFolderPath(path),false);
   for (const patch of [{q:'🟠'.repeat(241)},{q:'bad\x00key'},{category:'constructor'},{path:'..'}]) assert.equal(filesQuery({...home(),...patch}),null);
   assert.equal(fileHref(item('r2:a/b?# 空')), '/file/r2%3Aa%2Fb%3F%23%20%E7%A9%BA');
+});
+
+test('clearing the keyword restores the directory unless another filter spans the whole library',()=>{
+  for(const [filter,scope] of [[{},'folder'],[{favorite:true},'all'],[{category:'image'},'all'],
+    [{storage:'r2'},'all'],[{scope:'folder',storage:'r2',favorite:true},'folder']]){
+    const route={...home(),path:'文稿',q:'草稿',scope:'all',...filter};
+    const reset=clearedSearch(route);
+    assert.deepEqual(reset,{q:'',scope});
+    const p=new URLSearchParams(filesQuery({...route,...reset}).query);
+    assert.equal(p.has('q'),false);
+    assert.equal(p.get('folder'),scope==='folder'?'文稿':null);
+    assert.equal(p.get('storage'),filter.storage??null);
+  }
 });
 
 test('pending, guest, anonymous, open, error and inactive sections do not start private requests', async () => {

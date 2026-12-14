@@ -18,6 +18,13 @@ export function isFolderPath(value) {
     value.split('/').every(s => s && s.trim() === s && s !== '.' && s !== '..')));
 }
 
+// Removing a keyword must not also narrow a collection, favorite or node filter.
+/** @param {FilesRoute} route @returns {{q:string,scope:'all'|'folder'}} */
+export function clearedSearch(route) {
+  const all=route.category || (route.scope==='all' && (route.favorite || route.storage));
+  return {q:'',scope:all?'all':'folder'};
+}
+
 /** Every read, including a plain root visit, uses the bounded, server-filtered route.
  * @param {FilesRoute} route @returns {{query:string, cross:boolean}|null} */
 export function filesQuery(route) {

@@ -49,11 +49,15 @@ export const HomeView = {
     if(!win.Vue)throw Error('VUE_UNAVAILABLE');
     const {computed,ref,watch}=win.Vue,w=props.workspace;
     const admin=computed(()=>w.auth.status==='admin');
+    // Only current-session receipts. No history reads, names, URL or list requests.
+    const completed=computed(()=>admin.value&&w.route.section==='home'&&!w.auth.covered&&!w.auth.checking
+      ? w.transfers.state?.tasks.reduce((count,task)=>task.status==='done'?count+1:count,0) ?? 0 : 0);
     const canUpload=computed(()=>{
       const role=uploadRole(w.auth);
       return role==='admin'||(!!role&&publicUploadNodes(w.auth.session,role).length>0);
     });
     const canReceive=computed(()=>props.airdrop?.available.value===true&&props.airdrop?.access?.value?.receive===true);
+    const loadingAir=computed(()=>props.airdrop?.loading?.value===true);
     const canOpenAir=computed(()=>props.airdrop?.canOpen.value===true);
     const categoryRoute=(key,favorite=false)=>({path:'',q:'',category:key,scope:'all',storage:'',favorite,tool:''});
     // Feedback only: do not consume drop/paste or start any work here.
@@ -62,7 +66,7 @@ export const HomeView = {
       dragged.value=event.type==='dragenter'&&Array.from(event.dataTransfer?.types||[]).includes('Files');
     }
     watch(()=>[w.auth.checking,w.auth.covered,w.route.section],()=>{dragged.value=false;});
-    return {w,admin,canUpload,canReceive,canOpenAir,categories,categoryRoute,drag,dragged,receive:()=>props.airdrop?.open(true)};
+    return {w,admin,completed,canUpload,canReceive,canOpenAir,loadingAir,categories,categoryRoute,drag,dragged,receive:()=>props.airdrop?.open(true)};
   },
   template:`
     <article class="nv-home" aria-labelledby="nv-home-title">
@@ -76,7 +80,7 @@ export const HomeView = {
         </div>
       </header>
       <div class="nv-home-grid" :class="{'nv-home-grid--member':admin && canUpload}">
-        <section v-if="canUpload" class="ui-group nv-home-card nv-home-upload" aria-labelledby="nv-upload-title" data-smoothed-surface>
+        <section v-if="canUpload" class="ui-group nv-home-card nv-home-upload" aria-labelledby="nv-upload-title" :data-corner-profile="admin ? 'round' : null" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-upload-title">快速上传</h2></div>
           <p v-if="admin" id="nv-upload-hint" class="kv-transfer-drop__hint">拖入文件，或直接粘贴截图</p>
           <button type="button" class="kv-transfer-drop nv-home-drop" :class="{dragover:dragged}" :data-native-upload-ready="w.auth.checking || w.auth.covered ? null : ''"
@@ -93,7 +97,7 @@ export const HomeView = {
         <section v-else-if="canReceive" class="ui-group nv-home-card nv-home-receive" aria-labelledby="nv-receive-title" data-smoothed-surface>
           <div class="nv-home-card-heading"><span class="ui-row__icon nv-home-mark" aria-hidden="true"><svg><use href="#nv-air"/></svg></span>
             <div><h2 id="nv-receive-title">接收文件</h2><p>使用发送方提供的六位连接码配对。</p></div></div>
-          <button type="button" class="btn btn--primary" :disabled="!canOpenAir" @click="receive">输入连接码</button>
+          <button type="button" class="btn btn--primary" :aria-busy="loadingAir" :disabled="!canOpenAir" @click="receive">{{ loadingAir ? '正在加载…' : '输入连接码' }}</button>
         </section>
 
         <section v-if="admin" class="ui-group nv-home-card nv-home-types" aria-labelledby="nv-types-heading" data-smoothed-surface>
@@ -106,22 +110,27 @@ export const HomeView = {
 
         <section class="ui-group nv-home-card nv-home-tools" aria-labelledby="nv-tools-heading" data-smoothed-surface>
           <div class="nv-home-section-title"><h2 id="nv-tools-heading">常用工具</h2>
-            <button v-if="admin && compact && airdrop?.available.value" type="button" class="nv-top-action" data-global-airdrop :disabled="!canOpenAir" @click="airdrop.open()">
-              <svg aria-hidden="true"><use href="#nv-air"/></svg>隔空投送</button>
+            <button v-if="admin && compact && airdrop?.available.value" type="button" class="nv-top-action" data-global-airdrop :aria-busy="loadingAir" :disabled="!canOpenAir" @click="airdrop.open()">
+              <svg aria-hidden="true"><use href="#nv-air"/></svg>{{ loadingAir ? '加载中…' : '隔空投送' }}</button>
           </div>
           <div class="nv-tools">
-            <button v-if="!admin && compact && airdrop?.available.value" type="button" class="ui-row" data-global-airdrop :disabled="!canOpenAir" @click="airdrop.open()">
-              <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-air"/></svg></span><span class="ui-row__body"><b class="ui-row__title">隔空投送</b><small class="ui-row__sub">连接其他设备</small></span><span aria-hidden="true">›</span></button>
+            <button v-if="!admin && compact && airdrop?.available.value" type="button" class="ui-row" data-global-airdrop :aria-busy="loadingAir" :disabled="!canOpenAir" @click="airdrop.open()">
+              <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-air"/></svg></span><span class="ui-row__body"><b class="ui-row__title">隔空投送</b><small class="ui-row__sub">{{ loadingAir ? '正在加载…' : '连接其他设备' }}</small></span><span aria-hidden="true">›</span></button>
             <a class="ui-row" v-if="admin" :href="w.href('shares',{shareTab:'collect',path:'',collectDraft:false})" @click.left.exact.prevent="w.navigate('shares',{shareTab:'collect',path:'',collectDraft:false})">
               <span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-inbox"/></svg></span><span class="ui-row__body"><b class="ui-row__title">收文件</b><small class="ui-row__sub">管理收件链接</small></span><span aria-hidden="true">›</span></a>
-            <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon is-purple" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>
+            <a class="ui-row" href="/vault.html" target="_blank" rel="noopener noreferrer" aria-label="密码库，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-lock"/></svg></span>
               <span class="ui-row__body"><b class="ui-row__title">密码库</b><small class="ui-row__sub">独立安全空间</small></span><span aria-hidden="true">↗</span></a>
-            <a class="ui-row" href="/show" target="_blank" rel="noopener noreferrer" aria-label="公开影像展，新标签页打开"><span class="ui-row__icon is-green" aria-hidden="true"><svg><use href="#nv-image"/></svg></span>
+            <a class="ui-row" href="/show" target="_blank" rel="noopener noreferrer" aria-label="公开影像展，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-image"/></svg></span>
               <span class="ui-row__body"><b class="ui-row__title">公开影像展</b><small class="ui-row__sub">浏览公开作品</small></span><span aria-hidden="true">↗</span></a>
-            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，新标签页打开"><span class="ui-row__icon nv-home-neutral" aria-hidden="true"><svg><use href="#nv-folder"/></svg></span>
+            <a class="ui-row" v-if="admin" href="/webdav.html" target="_blank" rel="noopener noreferrer" aria-label="外部接入，新标签页打开"><span class="ui-row__icon" aria-hidden="true"><svg><use href="#nv-folder"/></svg></span>
               <span class="ui-row__body"><b class="ui-row__title">外部接入</b><small class="ui-row__sub">WebDAV · MCP</small></span><span aria-hidden="true">↗</span></a>
           </div>
         </section>
       </div>
+      <a v-if="completed" class="ui-row nv-home-activity" :href="w.href('transfers',{transferTab:'queue'})"
+        @click.left.exact.prevent="w.navigate('transfers',{transferTab:'queue'})">
+        <svg aria-hidden="true"><use href="#nv-transfer"/></svg>已完成 {{ completed }} 项传输
+        <span>查看队列<span aria-hidden="true"> ›</span></span>
+      </a>
     </article>`,
 };

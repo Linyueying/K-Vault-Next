@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="/assets/img/logo-180.png">
   <!-- Only the public scoped admission check starts before the app. No token, private list or persisted identity. -->
   <script>
-    window.KVaultInitialAdmission = fetch('/api/auth/check?upload=1', { credentials: 'same-origin', cache: 'no-store', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined, headers: {Accept:'application/json'} })
+    window.KVaultInitialAdmission = fetch('/api/auth/check?upload=1', { credentials: 'same-origin', cache: 'no-store', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined, redirect: 'error', headers: {Accept:'application/json','X-KVault-Continuity':'1'} })
       .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
   </script>
   <link rel="stylesheet" href="/assets/vendor/fontawesome/css/all.min.css">
@@ -22,7 +22,8 @@
   <link rel="stylesheet" href="/assets/css/product-controls.css">
   <link rel="stylesheet" href="/assets/css/quick-look.css">
   <link rel="stylesheet" href="/assets/css/transfer-console.css">
-  <link rel="stylesheet" href="/assets/css/airdrop.css">
+  <!-- Optional room resources stay inert until admitted; preserve the cascade and classic script order. -->
+  <template data-airdrop-room><link rel="stylesheet" href="/assets/css/airdrop.css"></template>
   <link rel="stylesheet" href="/assets/css/native-workspace.css">
   <link rel="stylesheet" href="/assets/css/native-workspace-files2.css">
   <link rel="stylesheet" href="/assets/css/native-workspace-settings.css">
@@ -30,7 +31,7 @@
   <link rel="stylesheet" href="/assets/css/native-workspace-apple-chrome.css">
   <link rel="stylesheet" href="/assets/css/native-workspace-apple-controls.css">
   <link rel="stylesheet" href="/assets/css/native-workspace-motion.css">
-  <link rel="stylesheet" href="/assets/css/native-workspace-airdrop.css">
+  <template data-airdrop-room><link rel="stylesheet" href="/assets/css/native-workspace-airdrop.css"></template>
   <link rel="stylesheet" href="/assets/css/passkey.css">
   <script defer fetchpriority="high" src="/assets/vendor/vue.global.prod.min.js"></script>
   <link rel="modulepreload" href="/assets/js/native-workspace/state.mjs">
@@ -85,8 +86,10 @@
   <script defer src="/assets/js/quick-look.js"></script>
   <script defer src="/assets/js/upload-metrics.js"></script>
   <script defer src="/assets/vendor/qrcode.js"></script>
-  <script defer src="/assets/js/airdrop-wire.js"></script>
-  <script defer src="/assets/js/airdrop.js"></script>
+  <template data-airdrop-room>
+    <script defer src="/assets/js/airdrop-wire.js"></script>
+    <script defer src="/assets/js/airdrop.js"></script>
+  </template>
   <script type="module" src="/assets/js/native-workspace/app.mjs"></script>
   <script type="module" src="/assets/js/product-corner-path.js"></script>
   <script defer src="/assets/js/branding.js"></script>
@@ -124,24 +127,24 @@
         <!-- One navigation element: CSS moves these SAME links into the mobile bottom dock. -->
         <nav class="nv-dock" aria-label="工作台分区">
           <a data-section="home" :href="w.href('home')" href="/" :aria-current="current('home')" @click="go($event,'home')"><svg aria-hidden="true"><use href="#nv-home"/></svg><span>首页</span></a>
-          <a data-section="files" :href="w.href('files')" href="/?view=files" :aria-disabled="!admin" :aria-current="current('files')" @click="go($event,'files')"><svg aria-hidden="true"><use href="#nv-folder"/></svg><span>文件</span></a>
-          <a data-section="shares" :href="w.href('shares')" href="/?view=shares" :aria-disabled="!admin" :aria-current="current('shares')" @click="go($event,'shares')">
+          <a data-section="files" v-show="admin" :href="w.href('files')" href="/?view=files" :aria-disabled="!admin" :aria-current="current('files')" @click="go($event,'files')"><svg aria-hidden="true"><use href="#nv-folder"/></svg><span>文件</span></a>
+          <a data-section="shares" v-show="admin" :href="w.href('shares')" href="/?view=shares" :aria-disabled="!admin" :aria-current="current('shares')" @click="go($event,'shares')">
             <svg aria-hidden="true"><use href="#nv-shares"/></svg><span>分享</span></a>
-          <a data-section="transfers" :href="w.href('transfers')" href="/?view=transfers" :aria-disabled="!transferMember" :aria-current="current('transfers')" @click="go($event,'transfers')">
+          <a data-section="transfers" v-show="transferMember" :href="w.href('transfers')" href="/?view=transfers" :aria-disabled="!transferMember" :aria-current="current('transfers')" @click="go($event,'transfers')">
             <svg aria-hidden="true"><use href="#nv-transfer"/></svg><span>传输</span><span class="nv-count" v-if="admin &amp;&amp; w.transfers.count" v-cloak :aria-label="w.transfers.count+' 项进行中'">{{ w.transfers.count }}</span></a>
           <a data-section="settings" :href="w.href('settings')" href="/?view=settings" :aria-current="current('settings')" @click="go($event,'settings')"><svg aria-hidden="true"><use href="#nv-settings"/></svg><span>设置</span></a>
         </nav>
-        <form data-smoothed-surface class="nv-search" role="search" action="/" @submit.prevent="searchFiles">
+        <form data-smoothed-surface class="nv-search" v-show="admin" role="search" action="/" @submit.prevent="searchFiles">
           <input type="hidden" name="view" value="files"><input type="hidden" name="scope" value="all">
           <svg aria-hidden="true"><use href="#nv-search"/></svg>
-          <input type="search" name="q" enterkeyhint="search" v-model="query" :disabled="!admin" maxlength="240" placeholder="搜索文件" aria-label="搜索全部文件">
-          <button type="submit" v-if="admin &amp;&amp; query.trim()" v-cloak>搜索</button>
+          <input type="search" name="q" enterkeyhint="search" v-model="query" :disabled="!admin" maxlength="240" placeholder="搜索全部文件" aria-label="搜索全部文件">
+          <button type="submit" v-if="admin &amp;&amp; (query.trim() || activeSearch)" v-cloak>{{ query.trim() ? '搜索' : '清除' }}</button>
         </form>
         <div class="nv-global-actions" role="group" aria-label="全局操作">
-          <button type="button" class="nv-top-action" data-global-upload data-smoothed-surface :disabled="!mayUpload" @click="w.uploadTo()">
-            <svg aria-hidden="true"><use href="#nv-upload"/></svg><span>上传</span></button>
-          <button v-if="!compact && airdrop.available.value" type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
-            <svg aria-hidden="true"><use href="#nv-air"/></svg><span>隔空投送</span></button>
+          <button type="button" class="nv-top-action" data-global-upload v-show="transferMember &amp;&amp; (w.route.section!=='files' || rootUpload)" data-smoothed-surface :disabled="!mayUpload" @click="rootUpload ? w.uploadTo('') : w.uploadTo()">
+            <svg aria-hidden="true"><use href="#nv-upload"/></svg><span>上传<template v-if="rootUpload">到根目录</template></span></button>
+          <button v-if="!compact && airdrop.available.value" type="button" class="nv-top-action" data-global-airdrop data-smoothed-surface :aria-busy="airdrop.loading.value" :disabled="!airdrop.canOpen.value" @click="airdrop.open()">
+            <svg aria-hidden="true"><use href="#nv-air"/></svg><span>{{ airdrop.loading.value ? '加载中…' : '隔空投送' }}</span></button>
         </div>
       </div>
     </header>
@@ -188,6 +191,12 @@
       </template>
       <noscript><p>工作台需要 JavaScript。<a href="/promo.html">打开公开首页</a></p></noscript>
     </main>
+    <section v-cloak v-if="admitted &amp;&amp; w.auth.covered" class="nv-recheck" aria-label="会话验证">
+      <div class="nv-error">
+        <p role="status">正在验证会话…</p>
+        <button type="button" class="btn btn--primary btn--lg" @click="w.verify(null,true)">重新验证</button>
+      </div>
+    </section>
     <workspace-airdrop-panel :controller="airdrop"></workspace-airdrop-panel>
   </div>
 </body>

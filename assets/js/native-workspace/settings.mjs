@@ -40,10 +40,11 @@ export const SettingsView={
     watchPanel(watch,()=>ws.route.section==='settings'&&!ws.auth.covered?ws.route.group||'overview':null,'.native-settings .ns-pane');
     const store=createSettingsStore(ws,reactive), local=reactive({}), note=ref(''),copied=ref(''), heading=ref(null),inspection=ref(null),publication=ref(null);
     const prefs=()=>globalThis.KVaultDevicePrefs, theme=()=>globalThis.ThemeManager;
+    const canEditLocal=key=>ws.auth.status==='admin'||['theme','liveEngine','storageMode'].includes(key);
     const refreshLocal=()=>{
       local.theme=theme()?.getTheme?.() || 'light';
       local.storageMode=prefs()?.get('storageMode') || '';
-      for(const [k] of LOCAL) local[k]=k==='parallelUpload' ? prefs()?.get(k)==='1' : prefs()?.get(k)!=='0';
+      for(const [k] of LOCAL) if(canEditLocal(k)) local[k]=k==='parallelUpload' ? prefs()?.get(k)==='1' : prefs()?.get(k)!=='0';
     };
     // A top-layer choice must not survive navigation or the foreground admission cover.
     const closeChoices=()=>{for(const el of area.value?.querySelectorAll?.('.kv-choice-panel')||[])if(el.matches(':popover-open'))el.hidePopover();};
@@ -93,7 +94,7 @@ export const SettingsView={
     }
     const saved=message=>ws.feedback?.(message)??message;
     function setLocal(key,value) {
-      if(ws.route.section!=='settings' || ws.route.group!=='device') return;
+      if(ws.route.section!=='settings' || ws.route.group!=='device' || ws.auth.checking || ws.auth.covered || !canEditLocal(key)) return;
       try {
         if(key==='theme') {
           if(!['light','dark'].includes(value) || !theme()) throw Error();
@@ -133,8 +134,10 @@ export const SettingsView={
           picker({id:'ns-default-node','aria-label':'首选上传节点',value:local.storageMode,onChange:e=>setLocal('storageMode',e.target.value)},[
             opt('','使用可用节点'),...(local.storageMode&&!nodes.includes(local.storageMode)?[opt(local.storageMode,'已保存的节点（当前不可选）',true)]:[]),
             ...nodes.map(k=>opt(k,NODE_LABELS[k]))])),
-        ...LOCAL.map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
-      ]),hint('只影响当前浏览器，不会修改站点设置。'),note.value&&h('p',{role:'status',class:'ns-note kv-feedback'},note.value)];
+        ...LOCAL.filter(([k])=>canEditLocal(k)).map(([k,label,desc])=>toggleRow(k==='liveEngine'?'ns-live':'ns-'+k,label,desc,local[k],v=>setLocal(k,v))),
+      ]),hint('只影响当前浏览器，不会修改站点设置。'),
+      ws.auth.status==='guest'&&h('div',{class:'ns-actions'},[h('a',{class:'ns-btn',href:ws.loginHref},'登录以管理文件和分享')]),
+      note.value&&h('p',{role:'status',class:'ns-note kv-feedback'},note.value)];
     }
     function editor(g,key,c,f,meta,busy){
       const id='ns-'+key+'-'+f.key, v=c.draft[f.key], set=x=>store.edit(g.id,key,f.key,x);

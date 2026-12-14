@@ -19,7 +19,7 @@ export { createSession, deleteSession, generateSessionToken, resolveSessionPolic
  *   authenticated: true, reason: 'session', user: string,
  *   sessionId: string|undefined, credentialTag: string|undefined,
  *   method: string|undefined, passkeyId: string|null|undefined,
- *   createdAt: number, retryAfterMs?: never
+ *   createdAt: number, viewerTag?: string, retryAfterMs?: never
  * }} SessionAuthentication
  */
 /** @typedef {{authenticated: false, reason?: 'session-invalid'|'session-unavailable', retryAfterMs?: number, user?: never, sessionId?: never}} RejectedAuthentication */
@@ -274,6 +274,21 @@ async function guardedBasicAttempt(request, env) {
 }
 
 /**
+ * Non-authorizing indication that two native workbench responses were issued for
+ * the same verified session. KV has no row ID: use the exact random token that
+ * verifySession just accepted, never a username, password or unverified header.
+ * @param {Request} request @param {string|undefined} id @param {string} token
+ * @returns {Promise<{viewerTag?:string}>}
+ */
+async function workspaceContinuity(request, id, token) {
+  const url = new URL(request.url);
+  if (url.pathname !== '/api/auth/check' || url.searchParams.get('upload') !== '1') return {};
+  const data = JSON.stringify(['k-vault/workspace-continuity/v1', id ? 'd1' : 'kv', id || token]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return { viewerTag: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('') };
+}
+
+/**
  * @param {Request} request
  * @param {AuthEnv} env
  * @param {boolean} readOnlySession
@@ -307,6 +322,7 @@ async function authenticate(request, env, readOnlySession, guardBasic, recoveryB
         return {
           authenticated: true,
           reason: 'session',
+          ...(request.headers.get('X-KVault-Continuity') === '1' ? await workspaceContinuity(request, session.id, token) : {}),
           sessionId: session.id,
           credentialTag: session.credentialTag,
           method: session.method,

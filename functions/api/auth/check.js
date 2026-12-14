@@ -200,6 +200,7 @@ export async function onRequestGet(context) {
       guestUpload: guestConfig,
       airdrop,
       ...scopedUpload(true),
+      ...(includeUpload && authResult.reason === 'session' && authResult.viewerTag ? { viewerTag: authResult.viewerTag } : {}),
     });
 
   } catch (error) {

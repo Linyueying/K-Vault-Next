@@ -6,6 +6,7 @@ import {isFolderPath} from './files2-controller.mjs';
 const tabs={files:'文件分享',bundles:'合集分享',collect:'收文件'};
 const safePath=p=>isFolderPath(p)&&p.length<=512;
 const strokes={
+  more:'M5 12h.5m6.25 0h.5m6.25 0h.5',
   plus:'M12 5v14M5 12h14',
   search:'M20 20l-5-5M10.5 3.5a7 7 0 1 0 0 14a7 7 0 1 0 0-14',
   refresh:'M20.5 9a8.5 8.5 0 0 0-15-3L3 8.5M3 3v5.5h5.5M3.5 15a8.5 8.5 0 0 0 15 3l2.5-2.5M21 21v-5.5h-5.5',
@@ -22,6 +23,7 @@ const strokes={
 const filters={all:'全部',active:'生效中',expired:'已过期',password:'密码保护'};
 const providers={r2:'R2',telegram:'Telegram',s3:'S3',webdav:'WebDAV',github:'GitHub',discord:'Discord',huggingface:'Hugging Face'};
 const iconLabel={'编辑':'edit','复制链接':'copy','查看分享二维码':'qr','查看分享':'open','撤销分享':'revoke'};
+const shortAction={copy:'复制',edit:'编辑',qr:'二维码',open:'查看',revoke:'撤销'};
 const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
 const expiry=n=>{if(n===0)return '永久有效';if(!nonnegative(n))return '';const d=new Date(n);return Number.isFinite(d.getTime())?'有效至 '+d.toLocaleDateString('zh-CN'):'';};
 /** Presentation-only filtering of a verified, already loaded share list. Never fetch another section, calculate server totals or derive a capability. */
@@ -42,6 +44,11 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
   const paths=shallowRef(new Set()),status=ref('idle'),pick=ref(false),term=ref(''),cap=ref(40);
   const search=ref(''),filter=ref('all'),searchInput=ref(null),searchFocused=ref(false),folderToggle=ref(null);
   const retainTools=ref(false);
+  const compact=globalThis.matchMedia('(max-width:680px)'),narrow=ref(compact.matches),expanded=shallowRef(null);
+  const resize=()=>{narrow.value=compact.matches;expanded.value=null;};
+  compact.addEventListener('change',resize);
+  onBeforeUnmount(()=>compact.removeEventListener('change',resize));
+  watch(()=>[active(),tab(),folder(),search.value,filter.value,ws.auth.epoch],()=>{expanded.value=null;},{flush:'sync'});
   watchPanel(watch,()=>active()?tab()+':'+filter.value:null,'.nshare > [role=tabpanel]:not([hidden])');
   let job=null,alive=true;const abort=()=>{job?.abort();job=null;paths.value=new Set();status.value='idle';};
   const folderKnown=p=>active()&&status.value==='ready'&&p===folder()&&paths.value.has(p);
@@ -82,13 +89,33 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     const badges=file||bundle?[folderShare&&chip('实时'),r.passwordProtected===true&&chip([ico('lock'),'密码'],'lock'),byStatus(r)!=='生效中'&&chip(byStatus(r),'warn')]:link?[chip(linkStatus,linkStatus==='收件中'?'':'warn')]:[];
     const nameTag=file?r.shareTitle:folderShare?r.title:'';
     // Only presentation changes: exact handlers, disabled state, href and protections remain owned by the original controls.
-    const rendered=controls.filter(Boolean).map(node=>{const action=node.children,glyph=iconLabel[action];
-      if(!glyph)return node;return h(node.type,{...node.props,class:['ns-iconbtn',glyph==='revoke'&&'is-danger',glyph==='copy'&&'ns-copy'],'aria-label':action,title:action},[ico(glyph)]);});
+    const compactActions=narrow.value&&(file||bundle),open=expanded.value===r;
+    const rendered=[],secondary=[];
+    for(const node of controls.filter(Boolean)){
+      const action=node.children,glyph=iconLabel[action];
+      if(!glyph){rendered.push(node);continue;}
+      const group=compactActions&&['open','qr','revoke'].includes(glyph)?secondary:rendered;
+      group.push(h(node.type,{...node.props,class:['ns-iconbtn',glyph==='revoke'&&'is-danger',glyph==='copy'&&'ns-copy'],
+        'aria-label':action,title:action},[ico(glyph),compactActions&&shortAction[glyph]]));
+    }
+    if(compactActions){
+      rendered.push(h('button',{type:'button',class:'ns-iconbtn ns-more','aria-label':'更多操作','aria-expanded':open,
+        onClick:()=>{expanded.value=open?null:r;}},[ico('more'),'更多']));
+      // Reuse the picker’s reversible disclosure; a closing row goes inert immediately.
+      rendered.push(h('div',{class:'collapse ns-picker-fold',inert:!open||undefined},[
+        h(Transition,{name:'ns-picker'},()=>open?h('div',{class:'collapse__inner ns-secondary'},secondary):null)
+      ]));
+    }
+    const escape=e=>{
+      if(e.key!=='Escape'||!open||e.isComposing)return;
+      e.preventDefault();e.stopPropagation();expanded.value=null;
+      e.currentTarget.querySelector('.ns-more')?.focus({preventScroll:true});
+    };
     return h('li',{class:['ns-row',r.expired===true&&'is-muted'],key},[
       h('div',{class:'ns-main'},[h('span',{class:['ns-file-icon',folderShare&&'is-folder'],'aria-hidden':'true'},[icon]),h('div',{class:'ns-body'},[
         h('div',{class:'ns-name-line'},[h('strong',{class:'ns-name',title},title),nameTag&&nameTag!==title&&h('span',{class:'ns-tag',title:nameTag},nameTag)]),
         h('div',{class:'ns-meta'},[...meta.filter(Boolean).map((v,i)=>h('span',{class:['ns-meta-piece',file&&i===0&&'ns-slug']},v)),...badges])])]),
-      h('div',{class:'ns-row-actions',role:'group','aria-label':'行操作'},rendered)]);
+      h('div',{class:['ns-row-actions',compactActions&&'ns-compact'],onKeydown:open?escape:undefined,role:'group','aria-label':'行操作'},rendered)]);
   }
   // Static line art, never a thumbnail or an external share URL.
   const documentMark=()=>h('svg',{class:'ns-ico',viewBox:'0 0 32 32','aria-hidden':'true',focusable:'false'},[
@@ -194,7 +221,7 @@ export const SharesView={name:'SharesView',props:{workspace:{type:Object,require
     const state=tools.listDisplay();
     if(!state.canRefresh)return;
     // Keep the controls in place during a refresh, never the previous records.
-    retainTools.value=state.hasRows;
+    expanded.value=null;retainTools.value=state.hasRows;
     try{await tools.refreshCurrent();}finally{retainTools.value=false;}
   }
   return ()=>{
