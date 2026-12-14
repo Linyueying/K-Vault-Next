@@ -58,7 +58,9 @@ html[data-theme="dark"] .nv-body { --nv-accent:var(--primary-light) }
 .nv-dock { grid-column:2; grid-row:1;display:flex;align-items:center;gap:.22rem;margin-inline-start:.8rem }
 .nv-dock a { position:relative;display:flex; align-items:center; justify-content:center; gap:.4rem; min-width:4rem; min-height:44px; padding:.5rem .65rem;color:var(--text-sub);text-decoration:none;font-size:.9rem;font-weight:600 }
 .nv-dock a[aria-disabled="true"] { color:var(--text-muted) }
-.nv-main { max-width:71rem; margin:0 auto; padding:clamp(1.6rem,4vw,3rem) var(--nv-edge) 4rem; outline:none; min-height:70vh }
+/* Section geometry is not motion: the global reduced-motion duration would
+   otherwise turn max-width/padding changes into a one-frame transition. */
+.nv-main { max-width:71rem; margin:0 auto; padding:clamp(1.6rem,4vw,3rem) var(--nv-edge) 4rem; outline:none; min-height:70vh; transition-property:none }
 .nv-page-title { display:flex;align-items:center;justify-content:space-between;gap:1rem }
 .nv-page-title,.nv-skeleton>h1 { margin-bottom:1.15rem }
 .nv-kicker { font-size:.69rem;letter-spacing:.12em;font-weight:760;color:var(--text-muted);margin:0 0 .24rem }
